@@ -276,10 +276,11 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
              "Number of frames to junk at beginning of each scan", "callback", "mrInitJunkFrames"],
         ]
         defaults = {"scanNum": 1.0, "name": list(scan_names),
-                    "totalFrames": [float(x) for x in total_frames],
+                    # mrParamsDefault: grouped numeric params become numeric row vectors
+                    "totalFrames": _row([float(x) for x in total_frames]),
                     "description": list(descriptions),
-                    "nFrames": [float(x) for x in n_frames],
-                    "junkFrames": [float(x) for x in junk_frames]}
+                    "nFrames": _row([float(x) for x in n_frames]),
+                    "junkFrames": _row([float(x) for x in junk_frames])}
         stim_names, stim_vols = _get_stim_files(os.path.join(home, "Etc"))
         if stim_names:
             if is_empty(stimfile_match_list):
@@ -456,6 +457,10 @@ def _build_groups(loaded, validated, aux):
     for g in glist:
         out.append(MatStruct({f: g[f] if f in g else None for f in fields}))
     return MatStructArray(out, fields, (1, len(out)))
+
+
+def _row(values) -> np.ndarray:
+    return np.asarray(values, dtype=float).reshape(1, -1)
 
 
 def _cell1(x):

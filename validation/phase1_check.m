@@ -15,7 +15,10 @@ function phase1_check(sessionDir)
 %
 %   2) Creates a small synthetic session in <this folder>/out/mrinit (Raw/TSeries with three
 %      images, Etc with two mgl stimfiles), gets mrInit's default parameters, sets a few, and
-%      runs mrInit. mrReadme then asks "Do you want to append any notes?" -- answer n.
+%      runs mrInit. mrReadme asks "Readme.txt already exists. Do you want to create a new
+%      file called Readme.txt?" -- answer y (MATLAB's exist() finds mrTools/readme.txt on the
+%      path; there is no Readme in the new folder), then "Do you want to append any notes?"
+%      -- answer n.
 %      (mrInit saves mrSession.mat with your default MAT-file version; if that is set to v7.3
 %      in Preferences > General > MAT-Files, set it to v7 for this run.)
 %      The Python test re-runs mrInit on a copy of the same files and compares mrSession.mat
@@ -41,6 +44,10 @@ ref.date = datestr(now);
 ref.probeLabels = cellfun(@(p) tokensToLabel(p), probes, 'UniformOutput', false);
 
 ref.selectedPlugins = mrGetPref('selectedPlugins');
+% preferences that set mrInit's defaults (the Python test applies the same values)
+ref.prefs.magnet = mrGetPref('magnet');
+ref.prefs.coil = mrGetPref('coil');
+ref.prefs.pulseSequence = mrGetPref('pulseSequence');
 ref.verbose = mrGetPref('verbose');
 
 %% ---------------------------------------------------------------- 1) view sequence
@@ -140,7 +147,8 @@ gp.junkFrames = [0 2 1];
 gp.nFrames = gp.totalFrames - gp.junkFrames;
 ref.mrInit.usedSessionParams = stripParamInfo(sp);
 ref.mrInit.usedGroupParams = stripParamInfo(gp);
-fprintf('\n(phase1_check) running mrInit. When asked "Do you want to append any notes?" answer n\n\n');
+fprintf(['\n(phase1_check) running mrInit. Answer y to "Readme.txt already exists. Do you want to ' ...
+  'create a new file called Readme.txt?" and n to "Do you want to append any notes?"\n\n']);
 mrInit(sp, gp, 'makeReadme=1');
 l = load(fullfile(initDir, 'mrSession.mat'));
 ref.mrInit.session = l.session;

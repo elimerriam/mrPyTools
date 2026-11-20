@@ -6,6 +6,7 @@ example session; the mrInit test needs validation/out/mrinit (written by phase1_
 
 import os
 import shutil
+import warnings
 
 import numpy as np
 import pytest
@@ -81,12 +82,36 @@ def _readme_lines(text):
 def test_mrinit_matches_matlab(ref, tmp_path, quiet):
     if not os.path.isdir(INIT_DIR):
         pytest.skip("validation/out/mrinit not found (written by phase1_check.m)")
-    from mrpytools.core.mrinit import mr_init
     home = tmp_path / "mrinit"
     for sub in ("Raw", "Etc"):
         shutil.copytree(os.path.join(INIT_DIR, sub), home / sub)
     mi = ref.mrInit
     diffs = []
+    # mrInit's session defaults come from the magnet/coil/pulseSequence preferences: use the
+    # values MATLAB had (recorded by phase1_check.m), so the result does not depend on which
+    # mrDefaults file this machine has
+    from mrpytools.core import prefs
+    saved = {}
+    if "prefs" in ref and isinstance(ref.prefs, MatStruct):
+        used = {k: ref.prefs[k] for k in ref.prefs.keys()}
+    else:
+        # references from before ref.prefs was recorded: only each list's first entry matters
+        # for these defaults, and MATLAB's default session params hold exactly that
+        d = mi.defaultSessionParams
+        used = {k: [d[k]] for k in ("magnet", "coil", "pulseSequence") if k in d}
+    for k, val in used.items():
+        saved[k] = prefs.get_pref(k)
+        prefs.set_pref(k, val)
+    try:
+        _check_mrinit(mi, home, diffs)
+    finally:
+        for k, val in saved.items():
+            prefs.set_pref(k, val)
+    assert not diffs, _report(diffs)
+
+
+def _check_mrinit(mi, home, diffs):
+    from mrpytools.core.mrinit import mr_init
     sp, gp = mr_init(home_dir=str(home), just_get_params=True, default_params=True)
     sp.pop("paramInfo", None)
     gp.pop("paramInfo", None)
@@ -113,9 +138,16 @@ def test_mrinit_matches_matlab(ref, tmp_path, quiet):
             diffs.append(f"scanParams({i + 1}).niftiHdr field order differs")
     m_readme = _readme_lines(str(mi.readme))
     p_readme = _readme_lines(open(home / "Readme.txt").read())
-    if m_readme != p_readme:
+    if m_readme and m_readme[0] == "** NB!":
+        # MATLAB's mrReadme tests exist('Readme.txt','file'), which also finds readme.txt files
+        # on the MATLAB path (mrTools/readme.txt, mgl/readme.txt; case-insensitive on macOS),
+        # so it asks whether to replace a Readme that is not there; answering n only appends
+        # the NB note. Python checks the session folder only (docs/differences.md).
+        warnings.warn("MATLAB Readme.txt holds only the '** NB!' note (mrReadme's exist() found a "
+                      "readme.txt on the MATLAB path and the replace question was answered n); "
+                      "Readme comparison skipped. Re-run phase1_check answering y to it.")
+    elif m_readme != p_readme:
         for i, (a, b) in enumerate(zip(m_readme + [""] * 99, p_readme + [""] * 99)):
             if a != b:
                 diffs.append(f"Readme line {i + 1}: MATLAB {a!r} vs Python {b!r}")
                 break
-    assert not diffs, _report(diffs)

@@ -4,7 +4,7 @@ Read this first when resuming (e.g. in a new Claude session on another machine).
 PLAN.md (scope/phases), notes/05_phase1_design.md (coding conventions for view_get/view_set),
 docs/differences.md (deliberate MATLAB deviations), and notes/01–04 (specs from MATLAB source).
 
-Last updated: 2026-11-20 (second session: mlrImage + loadAnat, mrLastView restore/save, mrInit, phase1_check written).
+Last updated: 2026-11-20 (second session: Phase 1 complete and validated against MATLAB).
 
 ## Decisions already agreed with the user (don't re-ask)
 
@@ -18,7 +18,9 @@ Last updated: 2026-11-20 (second session: mlrImage + loadAnat, mrLastView restor
 - MATLAB bug policy: FIX alpha-overlay setRangeToMax crash, setRangeToMaxAcrossSlices
   indexing, corAnal merge dropping trigonometricFunction, viewGet mkdir side effects; KEEP
   first-overlay-alpha, no ROI highlight with multi-selection, current-qform transform quirk.
-- Preferences come from `~/.mrDefaults.mat` (user currently has none -> mrGetPref defaults).
+- Preferences come from `~/.mrDefaults.mat`. The user's Mac has one (magnet 'GE Discovery
+  MR750', coil 'Nova Medical 32-channel', pulseSequence 'epi'); the Claude sandbox cannot see
+  it and falls back to mrGetPref defaults.
 - Import name `mrpytools`; repo `~/proj/mrPyTools`.
 
 ## Status
@@ -66,20 +68,20 @@ Remaining Phase 1 work, in order:
 1. ~~io/mlrimage.py + loadAnat~~ (done, see above).
 2. ~~Restore a view from mrLastView and save it~~ (done, see above).
 3. ~~mrInit + makeEmptyMLRDir~~ (done, see above).
-4. **validation/phase1_check.m** -- WRITTEN, waiting for the user's MATLAB run. Design:
-   `validation/phase1_steps.txt` (viewSet/loadAnat steps + dump points) and
-   `validation/phase1_probes.txt` (~100 viewGet calls per dump) are read by both
-   phase1_check.m and tests/_phase1.py (same token grammar). MATLAB opens the session with the
-   real mrOpenWindow (window closed afterwards without mrQuit, so mrLastView.mat is not saved)
-   and writes validation/reference_phase1.mat; part 2 runs mrInit on a synthetic folder it
-   creates in validation/out/mrinit (both git-ignored). tests/test_phase1_reference.py replays
-   with `mr_open_window(figure=1.0)` (MATLAB has a window, so figure-gated viewSet branches run)
-   and reports every difference. The comparison was dry-run with a fake Python-made reference
-   (0 diffs; a single perturbed value is reported). Next: user runs it; fix the differences it
-   reports (expect some: e.g. plugins installed by mlrPlugin in MATLAB, return-type
-   conventions). Then an independent review, then commit -> Phase 1 done.
+4. ~~validation/phase1_check.m~~ -- RUN by the user in MATLAB R2022b (2026-11-20), and
+   tests/test_phase1_reference.py PASSES: the whole view sequence (13 dumps x ~100 viewGets
+   after mrOpenWindow restore, group/scan/overlay/base switches, slice/orientation/rotate/
+   clip/gamma/cortical depth, loadAnat, deleteBase, ROI display) matches MATLAB exactly, and
+   mrInit's mrSession.mat (all fields, field order, niftiHdr, stimfile auxParams) is
+   identical. Fixed on the way: mrInit numeric group-param defaults are 1xN rows. Found a
+   MATLAB bug: mrReadme's exist('Readme.txt','file') also finds mrTools/readme.txt on the
+   path, so MATLAB always asks to replace a Readme (the user's run answered n, so MATLAB's
+   Readme is only the NB note and the Readme comparison is skipped with a warning; a re-run of
+   phase1_check answering y would compare it). validation/reference_phase1.mat and
+   validation/out/mrinit live in the repo folder (git-ignored), so the sandbox runs these tests
+   too. A re-run of phase1_check also records ref.prefs (magnet/coil/pulseSequence).
 
-Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
+**Phase 1 is DONE.** Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
 
 ## Environment notes
 

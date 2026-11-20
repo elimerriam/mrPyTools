@@ -70,7 +70,9 @@ phase1_check('~/data/s001720171026')
 It opens the session with mrOpenWindow (restoring mrLastView.mat), runs the steps in
 `validation/phase1_steps.txt` and records the viewGet values in `validation/phase1_probes.txt`,
 then runs mrInit on a small synthetic session it creates in `validation/out/mrinit`
-(answer **n** when mrReadme asks "Do you want to append any notes?"). It writes
+(mrReadme asks two questions: answer **y** to "Readme.txt already exists. Do you want to
+create a new file called Readme.txt?" -- MATLAB's `exist` finds mrTools/readme.txt on the path --
+and **n** to "Do you want to append any notes?"). It writes
 `validation/reference_phase1.mat`; the session itself is not modified (the window is closed
 without mrQuit). Then run `pytest`: `tests/test_phase1_reference.py` replays the same steps in
 Python and lists every difference.

@@ -18,6 +18,7 @@ crashes and data errors; list every deviation here.
 | mrInit: a scan whose xyzt_units time code is not 8/16/24 gets no framePeriod ([] for later scans; for the first scan the next line errors) | framePeriod `[]` for every such scan | core/mrinit.py |
 | fixFramePeriods errors (undefined `timeUnit`) for NIfTI's microseconds code 24 | message says 'microsec' | core/mrinit.py |
 | mrInit/makeEmptyMLRDir error on an empty magnet/coil/pulseSequence popup list; getStimFiles errors on an unreadable stimfile or a name like `x171026_stim01.mat` (unused number parse); several stimfiles matching one `stimfileMatchList` prefix error | `''`; skipped; accepted; first match used | core/mrinit.py |
+| mrReadme tests `exist('Readme.txt','file')`, which also finds readme.txt files on the MATLAB path (mrTools/readme.txt, mgl/readme.txt; case-insensitive on macOS), so mrInit always asks to replace a Readme.txt that is not in the session | only `<session>/Readme.txt` counts | core/mrinit.py |
 | mlrImageOrient accepts an orientation with a non-axis letter (e.g. 'LPX') and then fails indexing with 0 | rejected like other invalid orientations (returns xform `None`) | io/mlrimage.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)

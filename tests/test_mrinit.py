@@ -94,15 +94,20 @@ def test_get_params_defaults(tmp_path, hooks):
     assert sp["magnet"] == "Allegra 3T" and sp["coil"] == "LifeService"
     assert sp["pulseSequence"] == "cbi_ep2d_bold" and sp["pulseSequenceText"] == ""
     assert gp["name"] == ["anat.nii", "run01.nii", "run02.hdr"]
-    assert gp["totalFrames"] == [1.0, 6.0, 7.0] and gp["nFrames"] == [1.0, 6.0, 7.0]
-    assert gp["junkFrames"] == [0.0, 0.0, 0.0] and gp["description"] == ["", "", ""]
+    # numeric grouped params are 1xN rows, as mrParamsDefault returns them
+    np.testing.assert_array_equal(gp["totalFrames"], [[1.0, 6.0, 7.0]])
+    np.testing.assert_array_equal(gp["nFrames"], [[1.0, 6.0, 7.0]])
+    np.testing.assert_array_equal(gp["junkFrames"], [[0.0, 0.0, 0.0]])
+    assert gp["description"] == ["", "", ""]
     assert gp["scanNum"] == 1 and gp["copy"] == "" and "stimFile" not in gp
     assert any("bad.name.nii" in w for w in hooks["warn"])
     assert not os.path.exists(os.path.join(root, "mrSession.mat"))
     # without a GUI the dialogs return their defaults: same as default_params
     sp2, gp2 = mr_init(home_dir=root, just_get_params=True)
-    assert {k: v for k, v in gp2.items() if k != "paramInfo"} == \
-        {k: v for k, v in gp.items() if k != "paramInfo"}
+    assert gp2.keys() == gp.keys()
+    for k in gp:
+        if k != "paramInfo":
+            np.testing.assert_equal(gp2[k], gp[k])
 
 
 def test_mr_init_writes_session(tmp_path, hooks):
