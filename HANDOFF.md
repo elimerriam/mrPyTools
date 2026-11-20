@@ -126,7 +126,12 @@ via mlr.gui_set/refresh_display hooks, mrQuit saves mrLastView unless --read-onl
 (`python -m mrpytools.gui <session> [--read-only]`, also `mrpytools gui`). tests/test_gui.py
 (pytest-qt, -m gui) for the Mac. Qt code statically reviewed against the user's installed
 PySide6/vispy sources (sub-agent found them in .venv/lib/python3.13/site-packages); fixes applied.
-Interrogators, multi-axis/3D, dialogs are 3.2-3.4. Tell the user to use --read-only on the test
+Interrogators, multi-axis/3D, dialogs are 3.2-3.4. First run on the Mac (2026-11-20): pytest -m gui 4/4
+pass; window opens with the restored state. Fixed after the screenshot: left column didn't fit
+(lists too tall), selection invisible in unfocused lists (Dark Mode). The black ROI outline is
+correct: the user's pref selectedROIColor = 'black'. The user's MATLAB selectedPlugins =
+Default, GLM_v2, mlrAnatomy, pRF, pRFNext, gru, pRFv2 (notes/03 assumed Default+GLM_v2 only;
+mlrAnatomy adds a docked panel -- consider later). Tell the user to use --read-only on the test
 session (tests rely on its mrLastView.mat). GUI code cannot run in the Claude sandbox: the user runs it.
 
 Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.

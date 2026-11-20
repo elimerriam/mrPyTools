@@ -170,7 +170,18 @@ class MultiSelectList(QtWidgets.QListWidget):
         mode = (QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection if multi
                 else QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.setSelectionMode(mode)
+        # show the selection in the active highlight colour even without keyboard focus
+        # (macOS greys it out otherwise; mrLoadRet always shows what is selected)
+        pal = self.palette()
+        for role in (pal.ColorRole.Highlight, pal.ColorRole.HighlightedText):
+            pal.setColor(pal.ColorGroup.Inactive, role, pal.color(pal.ColorGroup.Active, role))
+        self.setPalette(pal)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Expanding)
         self.itemSelectionChanged.connect(self._changed)
+
+    def sizeHint(self):  # noqa: N802
+        # small preferred height: the lists share the column's spare height (stretch factors)
+        return QtCore.QSize(super().sizeHint().width(), self.minimumHeight())
 
     def set_items(self, names, selected1=()):
         """Show ``names`` with ``selected1`` selected; keeps the items (and the selection anchor
