@@ -1,171 +1,132 @@
 # HANDOFF — status for the next working session
 
-Read this first when resuming (e.g. in a new Claude session on another machine). Then read
-PLAN.md (scope/phases), notes/05_phase1_design.md (coding conventions for view_get/view_set),
-docs/differences.md (deliberate MATLAB deviations), and notes/01–04 (specs from MATLAB source).
+Read this first when resuming (on any machine, in a new Claude session). Then, as needed:
+PLAN.md (scope and phases), notes/06_gui_plan.md (GUI decisions and Phase 3 milestones),
+notes/05_phase1_design.md (conventions for view_get/view_set code), docs/differences.md
+(deliberate deviations from MATLAB), notes/01–04 (specs extracted from the MATLAB source),
+docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-20 (second session: Phase 1 complete and validated against MATLAB).
+Last updated: 2026-11-20, end of the second working session.
 
-## Decisions already agreed with the user (don't re-ask)
+## Where things stand
 
-- Python + PySide6 desktop app; **vispy** for both 2D slices and surfaces (no PyVista).
-- Must **read and write** existing mrTools session directories so MATLAB keeps working.
-- v1 scope: session model + mrInit, volume viewer, flats (display only; flats made in MATLAB)
-  and surfaces, ROIs, **corAnal only** (no GLM / eventRelated / pRF / motionComp / mrAlign).
-- GUI mirrors mrLoadRet **as modified by the GLM_v2 plugin** (full inventory: notes/03).
-- Scripting API: `view_get(v,'curScan')` with MATLAB parameter names (1-based numbers) plus
-  snake_case aliases (`v.cur_scan`).
-- MATLAB bug policy: FIX alpha-overlay setRangeToMax crash, setRangeToMaxAcrossSlices
-  indexing, corAnal merge dropping trigonometricFunction, viewGet mkdir side effects; KEEP
-  first-overlay-alpha, no ROI highlight with multi-selection, current-qform transform quirk.
-- Preferences come from `~/.mrDefaults.mat`. The user's Mac has one (magnet 'GE Discovery
-  MR750', coil 'Nova Medical 32-channel', pulseSequence 'epi'); the Claude sandbox cannot see
-  it and falls back to mrGetPref defaults.
-- Import name `mrpytools`; repo `~/proj/mrPyTools`.
+| phase | status |
+|---|---|
+| 0 — MAT/NIfTI I/O, session files, transforms | **done**, validated against MATLAB (phase0_check) |
+| 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView restore/save, mrInit | **done**, validated against MATLAB (phase1_check: every probe matches) |
+| 2 — numpy reference renderer (refreshMLRDisplay without graphics) | **done**, validated against MATLAB (phase2_check: 14 renders, 0 pixels beyond tolerance) |
+| 3 — PySide6 + vispy GUI | **in progress**: milestone 3.1 (window shell) done and checked on the Mac; next 3.2 |
+| 4 ROIs, 5 flats/surfaces (+ Flat/Surface/3D viewers), 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
 
-## Status
+Test suite: ~300 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
+(4 GUI tests, pass). Tests needing the example session or the MATLAB reference files skip when
+those are absent.
 
-**Phase 0 — DONE and validated against MATLAB** (user ran validation/phase0_check.m; all
-MATLAB-comparison tests pass). Own MAT v5 reader/writer (`io/matfile.py`; scipy's
-`loadmat(mat_dtype=True)` drops imaginary parts), cbiReadNifti/cbiWriteNifti port
-(`io/nifti.py`, byte-identical rewrites), session/analysis/ROI/anatomy/mrLastView files
-(`io/session.py`), validators (`core/validate.py`), transforms (`core/xforms.py`), prefs.
+## Next step: milestone 3.2 (interaction)
 
-**Phase 1 — IN PROGRESS.** Done:
-- framework: `core/mlr.py` (global `mlr` = MATLAB's MLR), `core/registry.py`
-  (`@getter/@setter`, varargin helpers), `core/view.py` (View, new_view, view_get/view_set).
-- all of viewGet ported (291 names: `viewget_core/_session/_base_roi/_analysis.py`) and viewSet
-  (149 names: `viewset_session/_analysis.py`), reconcile/merge functions
-  (`analysis/reconcile.py`). 206 tests pass. Ports were written by sub-agents from the MATLAB
-  source and have only been tested in Python — NOT yet compared with MATLAB.
-- `io/mlrimage.py` (mlrImageHeaderLoad/Load/IsHeader/GetAxisLabels/Orient/GetNiftiHeader/
-  ReadNiftiHeader; `viewset_session.mlr_image_read_nifti_header` is now an alias of
-  `mlrimage.read_nifti_header`) and `io/anat.py` (`load_anat` = File/loadAnat.m). Validated on
-  the example session: loading `Averages/TSeries/tseries-180216-092303.hdr` (4-D, mean) gives
-  exactly the base MATLAB stored in mrLastView.mat (data identical, originalOrient RIA,
-  xformFromOriginal, curCoords, full hdr to 1e-10); flat data identical; surface data equal to
-  float32 precision. Reviewed by an independent sub-agent; its findings were fixed or listed in
-  docs/differences.md. 240 tests pass.
-- Note: `tseries-180216-092303.mat` in Averages/TSeries holds a `base` sidecar (rotate 0, clip),
-  not averaging params; loadAnat uses it.
+From notes/06 §6. Agreed in outline with the user; start here:
+1. **Interrogators**: with Plots ▸ Interrogate Overlay on, a click calls
+   `fn(view, overlayNum, scan, x, y, z, roi)` (mrInterrogator.m:211-266; notes/02 §5.3). Port
+   `corAnalPlot` (default for corAnal overlays) and `timecoursePlot` from the MATLAB source, plotting
+   with pyqtgraph in a graph window (Window ▸ New Graph Window). They load time series
+   (loadTSeries; notes/01 §5.1) — the example session has the Averages and Retinotopy files.
+   The status line already has the interrogator popup + function field (shown when the menu item
+   is checked) and `ImageView.clicked(row, col)`; `logic.mouse_coords` gives scan coords and the
+   ROIs must be the visible ROIs containing the voxel.
+2. **Multi/3D layout** for volumes (baseMultiAxis 1 = three orthogonal slices + 3D in 2×2;
+   2 = 3D only): refresh_display already returns the three images (`parts`); notes/02 §3 and
+   refreshMLRDisplay.m:61-147 give the geometry. Today 3.1 shows the single slice with a message.
+3. Polish: optional arrow keys (←/→ slice, ↑/↓ scan, off by default), anything the user reports.
+Then 3.3 (GPU renderer, pixel tests vs render/), 3.4 (ParamsDialog port; Edit Overlay/Base,
+Preferences, Info dialogs; Analysis ▸ View/Modify Params).
 
-- `core/lastview.py`: `mr_open_window` (non-GUI mrOpenWindow incl. the loadAnatomy fallback),
-  `restore_last_view`, `mlr_load_last_view`, `mr_save_view`; new hook
-  `mlr.refresh_display(view_num)`. On the example session, restore + save reproduces
-  MATLAB's mrLastView.mat exactly (all bases/analyses/overlays/ROIs/loadedAnalyses/
-  groupScanNum, same field order) except base.h handles, view.figure and view.curslice
-  (GUI/refreshMLRDisplay products). Reviewed by a sub-agent; fixes applied. 249 tests pass.
+## What was done in the 2026-11-20 session
 
-- `core/mrinit.py`: `mr_init` (function form incl. justGetParams/defaultParams, stimfile
-  matching, fixFramePeriods, mrReadme, existing-mrSession handling), `make_empty_mlr_dir`;
-  `mlrimage.get_all_filenames`/`is_image`. Tested on synthetic Raw/TSeries sessions only
-  (the example session's Raw files are not on disk and its Raw group came from another
-  importer) -- phase1_check.m must run mrInit in MATLAB on a synthetic directory (Python test
-  writes the NIfTIs; see tests/test_mrinit.py `_raw_session`) and compare mrSession.mat and
-  Readme.txt. Reviewed by a sub-agent; fixes applied. 263 tests pass.
+- Phase 1 finished: `io/mlrimage.py` + `io/anat.py` (loadAnat; the 4-D mean is computed slice by
+  slice to bound memory), `core/lastview.py` (mrOpenWindow restore, mlrLoadLastView, mrSaveView;
+  `mr_open_window(figure=...)`), `core/mrinit.py` (mrInit function form, makeEmptyMLRDir,
+  mrReadme, fixFramePeriods), `validation/phase1_check.m` + shared step/probe files.
+- Phase 2: `src/mrpytools/render/` (imgproc, base, overlay, display, rois) and
+  `validation/phase2_check.m`. MATLAB behaviours measured with the script's "primitives": nearest
+  ties round up; linear interpolation ignores zero-weight corners.
+- Phase 3 planned with the user (notes/06, docs/gui_mockup.html) and milestone 3.1 built:
+  `src/mrpytools/gui/` — logic.py (no Qt: widget state = mlrGuiSet, on_* = mrLoadRetGUI/GLM_v2
+  callbacks, mouse coordinates; tested in tests/test_gui_logic.py), widgets.py, imageview.py
+  (vispy), colorbar.py, dialogs.py (mlr.ask/warn → Qt), mainwindow.py, app.py.
+- Every new module was reviewed by an independent sub-agent against the MATLAB source (or, for
+  Qt, against the user's installed PySide6/vispy sources); findings fixed or documented.
 
-Remaining Phase 1 work, in order:
-1. ~~io/mlrimage.py + loadAnat~~ (done, see above).
-2. ~~Restore a view from mrLastView and save it~~ (done, see above).
-3. ~~mrInit + makeEmptyMLRDir~~ (done, see above).
-4. ~~validation/phase1_check.m~~ -- RUN by the user in MATLAB (2026-11-20), and
-   tests/test_phase1_reference.py PASSES: the whole view sequence (13 dumps x ~100 viewGets
-   after mrOpenWindow restore, group/scan/overlay/base switches, slice/orientation/rotate/
-   clip/gamma/cortical depth, loadAnat, deleteBase, ROI display) matches MATLAB exactly, and
-   mrInit's mrSession.mat (all fields, field order, niftiHdr, stimfile auxParams) is
-   identical. Fixed on the way: mrInit numeric group-param defaults are 1xN rows. Found a
-   MATLAB bug: mrReadme's exist('Readme.txt','file') also finds mrTools/readme.txt on the
-   path, so MATLAB always asks to replace a Readme (the user's run answered n, so MATLAB's
-   Readme is only the NB note and the Readme comparison is skipped with a warning; a re-run of
-   phase1_check answering y would compare it). validation/reference_phase1.mat and
-   validation/out/mrinit live in the repo folder (git-ignored), so the sandbox runs these tests
-   too. A re-run of phase1_check also records ref.prefs (magnet/coil/pulseSequence).
+## Decisions agreed with the user (don't re-ask)
 
-**Phase 1 is DONE.**
+- Python + PySide6 desktop app; vispy for 2-D slices and surfaces (no PyVista).
+- Read **and write** mrTools session directories so MATLAB keeps working on them.
+- v1 scope: session model + mrInit, volume viewer, flats (display only) and surfaces, ROIs,
+  **corAnal only** (no GLM / eventRelated / pRF / motionComp / mrAlign).
+- GUI = mrLoadRet **as modified by GLM_v2**: same controls and rows, laid out with Qt layouts (not
+  MATLAB's normalized positions); native macOS look; **coordinate readout always visible**
+  (clicks run the interrogator only when Interrogate Overlay is on); menus P0+P1 first, plus
+  Flat/Surface/3D viewers moved up to Phase 5.
+- Shortcuts: mrLoadRet's Ctrl+key as Cmd+key, except Cmd-Q = Quit (Contiguous Voxels =
+  Cmd-Option-Q; Cmd-Shift-Q is macOS Log Out) and Cmd-W = Close Window (Subtract Polygon =
+  Cmd-Shift-W); configurable later in Preferences.
+- Scripting API: `view_get(v,'curScan')` with MATLAB names and 1-based numbers, snake_case aliases.
+- MATLAB bug policy: fix crashes/data errors (alpha-overlay setRangeToMax, setRangeToMaxAcross-
+  Slices indexing, corAnal merge dropping trigonometricFunction, viewGet mkdir side effects,
+  mrReadme's exist() on the path, ...); keep visible quirks (first overlay's alpha for all, no ROI
+  highlight with several ROIs selected, current-qform transform quirk, ...). All in
+  docs/differences.md.
+- Import name `mrpytools`; repo github.com/elimerriam/mrPyTools (`~/proj/mrPyTools`).
 
-**Phase 2 -- DONE and validated against MATLAB (2026-11-20).** The user ran phase2_check (R2025b):
-all 14 renders match MATLAB's refreshMLRDisplay with 0 pixels beyond tolerance (max diff ~3e-8 =
-single-precision storage), base/overlay/alpha/coords/colour ranges and ROI outline segments
-match; flat linear masks identical; vol_linear differs on one border row (0.6%, last bit of
-base2scan, documented). MATLAB primitives measured: nearest ties round up; linear ignores
-zero-weight corners (a query on a grid node returns the node value) -- imgproc follows both.
-Not done (needed later by the GUI, not by the reference images): colorbar rendering, Contours
-line drawing, multi-axis/3D composition, surface camera, gyrus/sulcus boundary (edge()).
+## Facts about the user's setup worth knowing
 
-Original notes:
-`src/mrpytools/render/`: imgproc (mround, interp2/3, mrImRotate, conv2 'same', rescale2rgb,
-gray), base (getBaseSlice, base RGB, flat soft edge), overlay (computeOverlay, maskOverlay /
-getOverlayBox / corAnalInterp, addBaseOverlays; agreed fixes for the alpha-overlay
-setRangeToMax and setRangeToMaxAcrossSlices bugs), display (dispBase without drawing, blending,
-`refresh_display(v)` = refreshMLRDisplay's [img base roi overlays]), rois (xformROIcoords,
-getROIBaseCoords/ImageCoords, displayROIs outline segments, surface ROI vertex colours). No
-caches. Gyrus/sulcus boundary (edge()) not ported. Reviewed by two sub-agents; fixes applied.
-`validation/phase2_check.m` + `phase2_steps.txt` (16 renders/masks of the example session:
-flat with depth averaging, co/amp/ph, multi-overlay Additive, clip-across, alpha overlay,
-setRangeToMax, surface, volume orientations/rot90/rot45/clip/gamma, 0.7 mm anatomy, Retinotopy;
-linear-interpolation masks) and a "primitives" section recording MATLAB's nearest tie rule and
-linear NaN propagation at grid nodes (both currently ASSUMED in imgproc: ties up via
-floor(q+0.5); a NaN neighbour with zero weight propagates). tests/test_phase2_reference.py
-compares (tolerances: single precision; <=0.1% image pixels for rounding ties; 2% NaN-border
-pixels for linear masks) and prints a summary with -s.
+- MATLAB **R2025b**; tcsh; NIH vision lab. Prefers concise answers with exact commands to run.
+- `~/.mrDefaults.mat` on the work Mac sets e.g. magnet 'GE Discovery MR750', coil 'Nova Medical
+  32-channel', pulseSequence 'epi', **selectedROIColor 'black'** (so the selected ROI is drawn
+  black — correct). MATLAB's selectedPlugins = Default, GLM_v2, mlrAnatomy, pRF, pRFNext, gru,
+  pRFv2 (mlrAnatomy adds a docked panel; consider later).
+- GUI code cannot run in the Claude sandbox; the user runs it and sends screenshots. On the Mac
+  the vispy canvas did not deliver hover moves — the readout uses Qt hover events (imageview.py).
 
-**Next: Phase 3** (PySide6 + vispy main window and GPU 2D viewer, tested pixel-by-pixel against
-render/). GUI layout PLANNED with the user (2026-11-20): read `notes/06_gui_plan.md` (decisions:
-same rows as mrLoadRet+GLM_v2 but Qt layouts; native macOS look; coordinate readout always
-visible; Flat/Surface/3D viewers moved up to Phase 5; milestones 3.1-3.4) and look at
-`docs/gui_mockup.html` (interactive replica of the MATLAB window with real renders). Shortcut proposal
-(notes/06 section 5) agreed (Contiguous Voxels = Cmd-Option-Q: Cmd-Shift-Q is macOS Log Out).
+## Setting up another machine (e.g. home)
 
-**Milestone 3.1 (window shell) -- DONE (2026-11-20).** Checked by the user on the Mac with
-screenshots: flat, surface and volume bases display; left column fits; selection visible;
-coordinate readout works (Qt hover events; vispy alone did not deliver hover moves); clipping
-list shows all entries. Next: milestone 3.2 (interrogators corAnalPlot/timecoursePlot with
-pyqtgraph, Multi/3D layout, interaction polish). Original notes: (PySide6 6.12,
-vispy 0.17, pyqtgraph 0.14 installed in the user's .venv). `src/mrpytools/gui/`: logic.py (no
-Qt: widget_state = mlrGuiSet, on_* = mrLoadRetGUI/GLM_v2 callbacks, mouse_coords; tested in
-tests/test_gui_logic.py), widgets.py (SliderEdit, MultiSelectList), imageview.py (vispy: image
-+ ROI segments, basic surface mesh, mouse mapping), colorbar.py, dialogs.py (mlr.ask/warn ->
-Qt), mainwindow.py (left column, menus with unported items disabled, status line, sync/refresh
-via mlr.gui_set/refresh_display hooks, mrQuit saves mrLastView unless --read-only), app.py
-(`python -m mrpytools.gui <session> [--read-only]`, also `mrpytools gui`). tests/test_gui.py
-(pytest-qt, -m gui) for the Mac. Qt code statically reviewed against the user's installed
-PySide6/vispy sources (sub-agent found them in .venv/lib/python3.13/site-packages); fixes applied.
-Interrogators, multi-axis/3D, dialogs are 3.2-3.4. First run on the Mac (2026-11-20): pytest -m gui 4/4
-pass; window opens with the restored state. Fixed after the screenshot: left column didn't fit
-(lists too tall), selection invisible in unfocused lists (Dark Mode). The black ROI outline is
-correct: the user's pref selectedROIColor = 'black'. The user's MATLAB selectedPlugins =
-Default, GLM_v2, mlrAnatomy, pRF, pRFNext, gru, pRFv2 (notes/03 assumed Default+GLM_v2 only;
-mlrAnatomy adds a docked panel -- consider later). Tell the user to use --read-only on the test
-session (tests rely on its mrLastView.mat). GUI code cannot run in the Claude sandbox: the user runs it.
+1. Code: `git clone https://github.com/elimerriam/mrPyTools.git ~/proj/mrPyTools` (or `git pull`).
+2. Python env (tcsh):
+   ```
+   cd ~/proj/mrPyTools
+   python3 -m venv .venv
+   source .venv/bin/activate.csh
+   pip install -e '.[test,gui]'
+   rehash
+   python -m pytest              # session/MATLAB tests skip until step 3/4
+   ```
+3. Example session (3.7 GB, not in git): master copy in Box at
+   `~/Library/CloudStorage/Box-Box/data/otopy/s001720171026`. Make a local copy where the tests
+   look by default (or set `MRPY_TEST_SESSION`):
+   ```
+   mkdir -p ~/data
+   rsync -a --exclude MotionComp ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/ ~/data/s001720171026/
+   ```
+   Open the GUI with `python -m mrpytools.gui ~/data/s001720171026 --read-only` (without
+   --read-only, quitting saves mrLastView.mat, and the tests rely on the original file).
+4. MATLAB reference files (git-ignored: `validation/reference_phase0/1/2.mat`,
+   `validation/out/`): copy them from the work Mac's `~/proj/mrPyTools/validation/` (≈25 MB),
+   or re-run `phase0_check`, `phase1_check`, `phase2_check` in MATLAB (see README.md). Without
+   them only those comparison tests skip.
+5. mrTools source (for porting): `~/proj/mrTools` (github.com/justingardner/mrTools); the work
+   Mac's clone is at 987169c0.
 
-Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
+## Claude sandbox notes (for the assistant)
 
-## Environment notes
-
-- Second machine (2026-11-20 session): test session master copy is in Box at
-  `~/Library/CloudStorage/Box-Box/data/otopy/s001720171026` (it *does* contain MotionComp/
-  TSeries). Box folders cannot be mounted in the Claude sandbox, so a local copy (without
-  MotionComp) was made with
-  `rsync -a --exclude MotionComp ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/ ~/data/s001720171026/`
-  (`~/data` points to `~/dataLocal` there). mrTools there is at commit 987169c0 (5d61372d is not
-  in that clone's history; the ported files read identically for loadAnat/mlrImage).
-  `~/proj/claudio/wheels` does not exist there: pytest was run in the sandbox by copying the
-  pure-Python packages from `.venv/lib/python3.13/site-packages` (+ exceptiongroup, tomli from
-  `~/proj/mrtools-python/venv`) into /tmp/pp and `PYTHONPATH=/tmp/pp python3 -m pytest`.
-  The sandbox has ~3.9 GB RAM: avoid loading whole 4-D tseries as double.
-
-- Test session: `~/data/s001720171026` (3.7 GB, not in git; set `MRPY_TEST_SESSION` if
-  elsewhere). Raw/ and MotionComp/ groups are listed but their files are missing on disk;
-  the only ROI (lV1) lives in mrLastView.mat; surface/flat geometry is embedded in
-  Anatomy/*.mat.
-- mrTools source used: `~/proj/mrTools` at commit 5d61372d (mrLoadRet 4.7).
-- `validation/reference_phase0.mat` is generated by MATLAB and git-ignored; re-run
-  `phase0_check` on a new machine if you want the 5 MATLAB-comparison tests to run there.
-- Install: `python3 -m venv .venv; source .venv/bin/activate.csh` (tcsh; `rehash` after),
-  `pip install -e '.[test]'`, `python -m pytest`.
-- Claude sandbox notes: the Linux sandbox has no PyPI/GitHub access; scipy/pytest wheels were
-  provided in `~/proj/claudio/wheels` (`pip install --no-index --find-links <that dir> scipy
-  pytest --break-system-packages`). Git inside a connected folder needs file-delete permission
-  or `.git/index.lock` gets stuck. GUI code cannot run in the sandbox — the user runs it.
-- User preferences: concise answers, give exact commands to run; user works in tcsh, MATLAB
-  R2025b (the phase 2 reference says 25.2.0, R2025b Update 7), NIH vision lab (MGL/EyeLink toolchain).
+- Only the selected folder is mounted; request `~/proj` (mrTools source) and the session copy
+  (`~/data/s001720171026` resolves to `~/dataLocal/...` on the work Mac). Box folders cannot be
+  mounted in the shell — use a local copy.
+- No PyPI/GitHub from the sandbox (pushes are done by the user). pytest: copy the pure-Python
+  packages from the user's `.venv/lib/python3.13/site-packages` (_pytest, pytest, py.py, pluggy,
+  iniconfig, packaging, pygments) plus exceptiongroup and tomli (e.g. from
+  `~/proj/mrtools-python/venv/lib/python3.9/site-packages`) into /tmp/pp, then
+  `MRPY_TEST_SESSION=<session> PYTHONPATH=/tmp/pp python3 -m pytest -q -p no:cacheprovider`.
+- Git commits from the sandbox: ask for file-delete permission on the repo folder first (else
+  `.git/index.lock` sticks); commit as `merriamep <merriamep@nih.gov>`.
+- ~3.9 GB RAM: never load a whole 4-D tseries as double. Bash timeout max 600 s.
+- pytest's short summary shows only the first line of an assertion message; when the user pastes
+  a failure, run the test in the sandbox if the reference files are in the repo folder.
