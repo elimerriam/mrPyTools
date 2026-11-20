@@ -1,0 +1,116 @@
+# phase1_probes.txt -- viewGet calls dumped at every "dump" step of phase1_steps.txt.
+# Read by validation/phase1_check.m (MATLAB) and tests/test_phase1_reference.py (Python).
+# One call per line: <param> [args...]. Tokens: numbers, [] (empty), [1,2,3] (row vector),
+# "quoted text" (strings with spaces), anything else is a string. # starts a comment.
+# Avoid params whose values are large (base/overlay data, loadedAnalyses) or GUI handles, and
+# calls that make MATLAB call mrErrorDlg (it stops in the debugger instead of erroring), e.g.
+# overlayDims without a scan, roiNum without a name; and steps on groups whose directories are
+# missing (viewGet tseriesPath/datadir would mkdir them in MATLAB).
+
+# session / groups / scans
+homeDir
+numberOfGroups
+groupNames
+curGroup
+groupName
+groupName 2
+groupNum Retinotopy
+nScans
+nScans 4
+curScan
+description
+nFrames
+totalFrames
+junkFrames
+framePeriod
+scanDims
+scanVoxelSize
+tseriesFile
+tseriesPath
+scan2mag
+scan2mag 1 4
+scanXform
+scanSform
+scanQform
+sformCode
+niftiHdr
+originalFileName
+originalGroupName
+groupScanNum
+
+# bases
+numBase
+baseNames
+curBase
+baseName
+baseName 1
+baseType
+baseDims
+baseClip
+baseRange
+baseGamma
+baseAlpha
+baseCurCoords
+curSlice
+sliceOrientation
+baseSliceIndex
+rotate
+baseRotate
+surfaceRotate
+baseTilt
+corticalDepth
+corticalMinDepth
+corticalMaxDepth
+base2mag
+base2scan
+baseVoxelSize
+baseVolPermutation
+baseSform
+baseQform
+baseSformCode
+baseHdr
+baseSurfaceDims
+baseMultiAxis
+displayGyrusSulcusBoundary
+
+# analyses / overlays
+numAnalyses
+analysisNames
+curAnalysis
+analysisName
+analysisType
+analysisFunction
+analysisGuiFunction
+analysisParams
+numOverlays
+overlayNames
+curOverlay
+overlayName
+overlayRange
+overlayClip
+alpha
+overlayType
+overlayDims 1
+overlayInterpFunction
+overlayDate
+overlayParams
+clipAcrossOverlays
+
+# ROIs
+numberofROIs
+roiNames
+curROI
+showROIs
+labelROIs
+roiGroup
+roiGroupNames
+visibleROIs
+roiColor
+roiColorRGB
+roiVolume
+roiVoxelSize
+roiCreatedOnBase
+roi2mag
+base2roi
+scan2roi
+roiCoords

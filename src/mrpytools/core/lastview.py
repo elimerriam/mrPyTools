@@ -74,17 +74,22 @@ def mlr_load_last_view(filename="mrLastView.mat"):
 # ----------------------------------------------------------------------------------------------
 # mrOpenWindow
 # ----------------------------------------------------------------------------------------------
-def mr_open_window(view_type: str = "Volume", last_view="mrLastView.mat"):
+def mr_open_window(view_type: str = "Volume", last_view="mrLastView.mat", figure=None):
     """view = mrOpenWindow(viewType, mrLastView) without the figure.
 
     ``last_view``: file name (relative to the session directory) of the saved view;
     ``None``/'' starts without it (MATLAB: pass ``[]``), loading the first ``Anatomy/*.img``.
+    ``figure``: the window (or figure number) to store in ``view.figure`` before anything is
+    restored, as MATLAB creates its window first -- viewSet branches that depend on a figure
+    (e.g. sliceOrientation re-setting curSlice, viewSet callbacks) then run as in MATLAB.
     Returns the new :class:`View` (None if no session is open).
     """
     mr_globals()
     v = new_view(view_type)
     if v is None:
         return None
+    if figure is not None:
+        v.s.figure = figure      # view = viewSet(view,'figure',fig)
     # (figure, figure location, axes, multiAxis radio buttons: GUI)
     n_scans = view_get(v, "nScans")
     mlr.gui_set(v, "nScans", n_scans)

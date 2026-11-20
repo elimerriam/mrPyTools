@@ -1,0 +1,75 @@
+# phase1_steps.txt -- the scripted sequence run on the example session by
+# validation/phase1_check.m (MATLAB) and replayed by tests/test_phase1_reference.py (Python).
+#
+# The session is first opened with mrOpenWindow (MATLAB) / mr_open_window (Python), which
+# restores mrLastView.mat. Then, one step per line:
+#   dump <label>                  evaluate every call in phase1_probes.txt
+#   set <param> <val> [args...]   v = viewSet(v, param, val, args...)
+#   get <label> <param> [args...] one extra viewGet stored under <label>
+#   loadAnat <file> [<dir>]       v = loadAnat(v, file, [dir])  (3-D files only: no dialog)
+# Tokens as in phase1_probes.txt. Avoid steps that open dialogs in MATLAB (4-D loadAnat,
+# duplicate base/ROI names, deleting the last base).
+
+dump restored
+
+# switch group: analyses of Averages are stashed, Retinotopy's corAnal is restored
+set curGroup 4
+dump retinotopy
+set curScan 2
+set curOverlay 1
+set overlayMin 0.25
+set overlayMax 0.9
+set alpha 0.6
+dump retinotopy_scan2_co
+
+# group by name, back to Averages (its corAnal comes back from loadedAnalyses)
+set curGroup Averages
+dump averages_again
+
+# volume base (the 4-D mean): orientation, slice, rotation, clipping, gamma
+set curBase 5
+set sliceOrientation 2
+set curSlice 20
+set rotate 30
+set baseMin 100
+set baseMax 1500
+set baseGamma 0.5
+dump volume_base
+
+set sliceOrientation 3
+set curSlice 40
+dump volume_axial
+
+# flat base: cortical depth
+set curBase 3
+set corticalDepth [0.2,0.8]
+dump flat_depth
+
+# surface base
+set curBase 1
+dump surface
+
+# load a 3-D anatomy (LPI reorientation, sidecar)
+loadAnat anat01_mr_0050.nii
+dump anat_loaded
+set curSlice 100
+dump anat_slice
+
+# delete a base (current base number shifts)
+set deleteBase 2
+dump base_deleted
+
+# ROI display
+set showROIs "selected perimeter"
+set labelROIs 1
+set roiColor red
+dump roi_display
+
+# scan in another group, then back
+set curGroup 4
+set curScan 1
+set curGroup 3
+dump final
+get xforms_scan2scan scan2scan 1 3 2 4
+get base2scan_explicit base2scan 1 4 2
+get roiNum roiNum lV1
