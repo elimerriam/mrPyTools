@@ -1,1 +1,945 @@
-"""(placeholder — being ported)"""
+"""Session / group / scan view_get parameters (ported from viewGet.m).
+
+Covers the cases of viewGet.m from the start of the ``switch`` through the scan section
+(up to, not including, ``'numberofbasevolumes'``), plus the ``volumeGet`` subfunction
+(tseriessize, datasize/dims, slicedims, nslices, sliceorder, slicetimes, panelhandle,
+callback). Parameters already registered in :mod:`viewget_core` are not repeated here.
+
+Conventions (notes/05_phase1_design.md):
+
+* scan/group numbers are 1-based; ``None`` is MATLAB ``[]``.
+* Directory getters never create directories (agreed fix, docs/differences.md).
+* Stored structs / numeric arrays are returned as *copies* (MATLAB value semantics: changing
+  the returned value must not change the session until viewSet is called). The exception is
+  ``loadedAnalyses`` (analyses can be large; callers treat it as read-only).
+* MATLAB cells built by viewGet (e.g. auxParam over original scans) are Python lists; cells
+  stored in the session (e.g. scanParams.originalFileName) are returned as stored (object
+  ndarray).
+* Index lists MATLAB computes (scanNum, originalScanNum, scanNumFromDescription) follow the
+  convention of viewget_core's ``groupNum``: ``None`` if empty, ``int`` for one match,
+  ``(1, n)`` float array for several.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+
+import numpy as np
+
+from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
+from . import xforms
+from .mlr import mlr
+from .mlrutil import fix_bad_chars
+from .prefs import get_pref
+from .registry import getter, arg, get_scan_and_group, get_roi_num, _scalar
+from .view import view_get
+
+# ----------------------------------------------------------------------------------------------
+# helpers
+# ----------------------------------------------------------------------------------------------
+_one_time = set()
+
+
+def _one_time_warning(key, msg):
+    """oneTimeWarning: warn only once per key."""
+    if key not in _one_time:
+        _one_time.add(key)
+        mlr.warn(msg)
+
+
+def _copy(x):
+    """MATLAB value semantics for returned stored values."""
+    if isinstance(x, (MatStruct, MatStructArray)):
+        return x.copy()
+    if isinstance(x, np.ndarray):
+        return x.copy()
+    return x
+
+
+def _mlength(x) -> int:
+    """MATLAB length(): 0 if empty, else max(size)."""
+    if x is None:
+        return 0
+    if isinstance(x, str):
+        return len(x)
+    if isinstance(x, (MatStruct,)):
+        return 1
+    if isinstance(x, MatStructArray):
+        return 0 if len(x) == 0 else max(x.shape)
+    if isinstance(x, np.ndarray):
+        return 0 if x.size == 0 else max(x.shape)
+    if isinstance(x, (list, tuple)):
+        return len(x)
+    return 1
+
+
+def _iscell(x) -> bool:
+    return (isinstance(x, np.ndarray) and x.dtype == object) or isinstance(x, list)
+
+
+def _if_strcmp(a, b) -> bool:
+    """``if strcmp(a, b)`` in MATLAB: with a cell ``a`` strcmp is elementwise and ``if`` is
+    true only when the result is non-empty and all true; non-char inputs give false."""
+    if not isinstance(b, str):
+        return False
+    if isinstance(a, str):
+        return a == b
+    if _iscell(a):
+        items = as_list(a) if isinstance(a, np.ndarray) else a
+        return len(items) > 0 and all(isinstance(x, str) and x == b for x in items)
+    return False
+
+
+def _fileparts(path: str):
+    """MATLAB fileparts -> (dir, name, ext) (name may be '' for '.img')."""
+    d, base = os.path.split(path)
+    i = base.rfind(".")
+    if i >= 0:
+        return d, base[:i], base[i:]
+    return d, base, ""
+
+
+def _idxvec(lst):
+    """MATLAB index vector -> None / int / (1,n) float array (viewget_core convention)."""
+    if len(lst) == 0:
+        return None
+    if len(lst) == 1:
+        return int(lst[0])
+    return np.array([lst], dtype=float)
+
+
+def _idxlist(x) -> list:
+    """Inverse of :func:`_idxvec`: None / int / array -> list of ints."""
+    if is_empty(x):
+        return []
+    return [int(i) for i in np.asarray(x).ravel(order="F")]
+
+
+def _group_struct(g):
+    """MLR.groups(g) with MATLAB's index error for out-of-range (no negative wrap-around)."""
+    g = _scalar(g)
+    n = len(mlr.groups) if mlr.groups is not None else 0
+    if not isinstance(g, int) or g < 1 or g > n:
+        raise IndexError(f"(viewGet) Index exceeds the number of groups ({n}): {g!r}")
+    return mlr.groups[g - 1]
+
+
+def _scan_params(g, s):
+    """MLR.groups(g).scanParams(s) (MATLAB index error if out of range)."""
+    sp = _group_struct(g).get("scanParams")
+    s = _scalar(s)
+    if sp is None or not isinstance(s, int) or s < 1 or s > len(sp):
+        raise IndexError(f"(viewGet) Index exceeds the number of scans: {s!r}")
+    return sp[s - 1]
+
+
+def _scan_ok(v, s, g) -> bool:
+    """``(nscans >= s) & (s > 0)`` with nscans = viewGet(view,'nscans',g)."""
+    nscans = view_get(v, "nscans", g)
+    if nscans is None or s is None or is_empty(s):
+        return False
+    return bool(nscans >= s and s > 0)
+
+
+def _not_ported(*names):
+    """Register out-of-scope parameters so that calling them gives an explicit error."""
+    def f(v, param, args):
+        raise NotImplementedError(f"viewGet '{param}' not ported yet")
+    f.__name__ = f"_not_ported_{names[0]}"
+    f.__doc__ = f"viewGet '{names[0]}' (not ported yet)"
+    getter(*names)(f)
+
+
+def _group_num_arg(v, args):
+    """``if ieNotDefined('varargin'), groupNum = curGroup; else groupNum = varargin{1}; end;
+    if isempty(groupNum), groupNum = curGroup; end`` (shared by several dir getters)."""
+    if len(args) == 0:
+        g = view_get(v, "currentGroup")
+    else:
+        g = args[0]
+    if is_empty(g):
+        g = view_get(v, "currentGroup")
+    return g
+
+
+# ----------------------------------------------------------------------------------------------
+# session info
+# ----------------------------------------------------------------------------------------------
+@getter("subject")
+def _subject(v, param, args):
+    """subject = viewGet(view,'subject')"""
+    return mlr.session.subject
+
+
+@getter("sessiondescription")
+def _sessiondescription(v, param, args):
+    """description = viewGet(view,'sessionDescription')"""
+    return mlr.session.description
+
+
+@getter("operator")
+def _operator(v, param, args):
+    """operator = viewGet(view,'operator')"""
+    return mlr.session.operator
+
+
+@getter("magnet")
+def _magnet(v, param, args):
+    """magnet = viewGet(view,'magnet')"""
+    return mlr.session.magnet
+
+
+@getter("coil")
+def _coil(v, param, args):
+    """coil = viewGet(view,'coil')"""
+    return mlr.session.coil
+
+
+@getter("protocol")
+def _protocol(v, param, args):
+    """protocol = viewGet(view,'protocol')"""
+    return mlr.session.protocol
+
+
+# ----------------------------------------------------------------------------------------------
+# subdirectories (never created on get -- agreed deviation from MATLAB's mkdir)
+# ----------------------------------------------------------------------------------------------
+@getter("anatomydir")
+def _anatomydir(v, param, args):
+    """anatomyDir = viewGet(view,'anatomydir')  (MATLAB mkdirs it; we don't)"""
+    return os.path.join(view_get(v, "homedir"), "Anatomy")
+
+
+@getter("datadir")
+def _datadir(v, param, args):
+    """dataDir = viewGet(view,'datadir',[groupNum])  (MATLAB mkdirs it; we don't)"""
+    g = _group_num_arg(v, args)
+    if is_empty(g):
+        return None
+    view_dir = view_get(v, "homedir")
+    groupname = view_get(v, "groupname", g)
+    return os.path.join(view_dir, groupname)
+
+
+@getter("roidir")
+def _roidir(v, param, args):
+    """roiDir = viewGet(view,'roidir')  (MATLAB mkdirs it; we don't)"""
+    return os.path.join(view_get(v, "homedir"), "ROIs")
+
+
+@getter("etcdir")
+def _etcdir(v, param, args):
+    """etcDir = viewGet(view,'etcdir')  ([] if <homeDir>/Etc does not exist)"""
+    # MATLAB: fullfile(fileparts(viewGet(view,'datadir',1)),'Etc') -- the parent of group 1's
+    # directory, i.e. the home dir. (MATLAB's datadir call would also mkdir group 1's dir.)
+    etc_dir = os.path.join(os.path.dirname(view_get(v, "datadir", 1)), "Etc")
+    if os.path.isdir(etc_dir):
+        return etc_dir
+    return None
+
+
+@getter("loadedanalyses")
+def _loadedanalyses(v, param, args):
+    """loadedanalyses = viewGet(view,'loadedAnalyses',[groupNum])  (returned by reference)"""
+    g = _group_num_arg(v, args)
+    if not is_empty(g):
+        g = _scalar(g)
+        la = v.s.get("loadedAnalyses") or []
+        if 1 <= g <= len(la):
+            return la[g - 1]
+    return None
+
+
+@getter("groupscannum")
+def _groupscannum(v, param, args):
+    """groupscannum = viewGet(view,'groupscannum',[groupNum])  (defaults to 1)"""
+    g = _group_num_arg(v, args)
+    val = None
+    if not is_empty(g):
+        g = _scalar(g)
+        gsn = v.s.get("groupScanNum")
+        if gsn is not None and 1 <= g <= _mlength(gsn):
+            val = _scalar(np.asarray(gsn).ravel(order="F")[g - 1])
+    if is_empty(val):
+        val = 1
+    return val
+
+
+@getter("tseriesdir")
+def _tseriesdir(v, param, args):
+    """tseriesdir = viewGet(view,'tseriesdir',[groupNum])  (MATLAB mkdirs it; we don't)"""
+    g = _group_num_arg(v, args)
+    if is_empty(g):
+        return None
+    return os.path.join(view_get(v, "datadir", g), "TSeries")
+
+
+@getter("analysisdir")
+def _analysisdir(v, param, args):
+    """analysisdir = viewGet(view,'analysisdir',[groupNum],[analysisNum])  (no mkdir)"""
+    if len(args) == 0:
+        group_num = view_get(v, "currentGroup")
+        analysis_num = view_get(v, "currentAnalysis")
+    elif len(args) == 1:
+        group_num = args[0]
+        analysis_num = view_get(v, "currentAnalysis")
+    elif len(args) == 2:
+        group_num, analysis_num = args[0], args[1]
+    else:
+        # MATLAB quirk: with >2 arguments groupNum is never assigned -> undefined variable error
+        raise NameError("(viewGet:analysisdir) Undefined function or variable 'groupNum'.")
+    if is_empty(group_num):
+        group_num = view_get(v, "currentGroup")
+    if is_empty(analysis_num):
+        mlr.warn("(viewGet) No analysis is loaded")
+        return None
+    analysis_num = _scalar(analysis_num)
+    analyses = v.s.analyses or []
+    if not isinstance(analysis_num, int) or analysis_num < 1 or analysis_num > len(analyses):
+        raise IndexError(f"(viewGet:analysisdir) Index exceeds the number of analyses: {analysis_num!r}")
+    analysis = analyses[analysis_num - 1]
+    if not is_empty(group_num) and not is_empty(analysis):
+        data_dir = view_get(v, "datadir", group_num)
+        return os.path.join(data_dir, analysis.type)
+    return None
+
+
+@getter("overlaydir")
+def _overlaydir(v, param, args):
+    """overlaydir = viewGet(view,'overlaydir',[groupNum],[analysisNum])"""
+    return view_get(v, "analysisdir", *args)
+
+
+# ----------------------------------------------------------------------------------------------
+# groups
+# ----------------------------------------------------------------------------------------------
+@getter("group")
+def _group(v, param, args):
+    """groupStructure = viewGet(view,'group',[groupNum])"""
+    g = _group_num_arg(v, args)
+    return _copy(_group_struct(g))
+
+
+@getter("groupname")
+def _groupname(v, param, args):
+    """groupName = viewGet(view,'groupName',[groupNum])  (groupNum may be a name)"""
+    if len(args) == 0:
+        g = view_get(v, "currentGroup")
+    elif isinstance(args[0], str):
+        g = view_get(v, "groupNum", args[0])
+    else:
+        g = args[0]
+    if is_empty(g):
+        # MATLAB quirk: an unknown group *name* falls back to the current group
+        g = view_get(v, "currentGroup")
+    return _group_struct(g).name
+
+
+# ----------------------------------------------------------------------------------------------
+# scans
+# ----------------------------------------------------------------------------------------------
+@getter("scanparams")
+def _scanparams(v, param, args):
+    """scanParams = viewGet(view,'scanParams',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _copy(_scan_params(g, s))
+    return None
+
+
+@getter("auxparams")
+def _auxparams(v, param, args):
+    """auxParams = viewGet(view,'auxParams',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        ap = _group_struct(g).get("auxParams")
+        # MATLAB: MLR.groups(g).auxParams(s) -> index error if auxParams is shorter
+        if ap is None or s > len(ap):
+            raise IndexError(f"(viewGet:auxParams) Index exceeds the number of auxParams: {s}")
+        return _copy(ap[s - 1])
+    return None
+
+
+@getter("auxparam")
+def _auxparam(v, param, args):
+    """val = viewGet(view,'auxParam','paramName',[scanNum],[groupNum],[functionptr],<removeEmpties>)
+
+    ``functionptr`` is a Python callable ``f(view, value)``. If the field is absent/empty, the
+    values of the original scans are returned as a list (MATLAB cell)."""
+    if len(args) < 1:
+        mlr.disp("(viewGet) Need to specify paramName for auxParam")
+        return None
+    s, g = get_scan_and_group(v, tuple(args[1:]))
+    if is_empty(g):
+        g = view_get(v, "curGroup")
+    nscans = view_get(v, "nscans", g)
+    val = None
+    param_name = fix_bad_chars(args[0])
+    fhandle = args[3] if len(args) >= 4 else None
+    remove_empties = args[4] if len(args) >= 5 else False
+    grp = _group_struct(g)
+    ap = grp.get("auxParams") if "auxParams" in grp else None
+    if (nscans >= s) and (s > 0) and ("auxParams" in grp) and (_mlength(ap) >= s):
+        a = as_list(ap)[s - 1]
+        if param_name in a:
+            if not is_empty(a[param_name]):
+                val = _copy(a[param_name])
+                # val can still be a cell (scan copied without its original raw scan)
+                if _iscell(val) and _mlength(val) == 1:
+                    val = as_list(val)[0] if isinstance(val, np.ndarray) else val[0]
+                if not is_empty(fhandle):
+                    if _iscell(val):
+                        if isinstance(val, np.ndarray):
+                            out = np.empty(val.shape, dtype=object)
+                            for idx in np.ndindex(val.shape):
+                                out[idx] = fhandle(v, val[idx])
+                            val = out
+                        else:
+                            val = [fhandle(v, x) for x in val]
+                    else:
+                        val = fhandle(v, val)
+    # if the field does not exist, then check original
+    if is_empty(val):
+        os_, og = view_get(v, "originalScanNum", s, g)
+        os_l, og_l = _idxlist(os_), _idxlist(og)
+        if os_l:
+            val = []
+            for osn, ogn in zip(os_l, og_l):
+                x = view_get(v, "auxParam", param_name, osn, ogn, fhandle, remove_empties)
+                # don't let the cell arrays get too nested
+                if _iscell(x) and _mlength(x) == 1:
+                    x = as_list(x)[0] if isinstance(x, np.ndarray) else x[0]
+                val.append(x)
+            if remove_empties:
+                val = [x for x in val if not is_empty(x)]
+    return val
+
+
+@getter("totalframes")
+def _totalframes(v, param, args):
+    """n = viewGet(view,'totalFrames',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _scan_params(g, s).totalFrames
+    return None
+
+
+@getter("junkframestotal", "totaljunkedframes")
+def _totaljunkedframes(v, param, args):
+    """n = viewGet(view,'totalJunkedFrames',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    val = None
+    if _scan_ok(v, s, g) and "totalJunkedFrames" in _scan_params(g, s):
+        val = _copy(_scan_params(g, s).totalJunkedFrames)
+    if is_empty(val):
+        # MATLAB quirk: length() of originalFileName -- if it were stored as a char string
+        # rather than a cell this counts characters.
+        num_time_series = max(1, _mlength(view_get(v, "originalFilename", s, g)))
+        val = np.zeros((1, num_time_series))
+    return val
+
+
+@getter("junkframes")
+def _junkframes(v, param, args):
+    """n = viewGet(view,'junkFrames',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _copy(_scan_params(g, s).junkFrames)
+    return None
+
+
+@getter("nframes", "numframes", "nvolumes", "numvolumes")
+def _nframes(v, param, args):
+    """n = viewGet(view,'nFrames',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _scan_params(g, s).nFrames
+    return None
+
+
+@getter("frameperiod")
+def _frameperiod(v, param, args):
+    """framePeriod = viewGet(view,'framePeriod',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if is_empty(g):
+        g = view_get(v, "currentGroup")
+    if _scan_ok(v, s, g):
+        return _scan_params(g, s).framePeriod
+    return None
+
+
+@getter("tseriespathstr", "tseriespath")
+def _tseriespath(v, param, args):
+    """tseriesPath = viewGet(view,'tseriesPath',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    ngroups = view_get(v, "ngroups")
+    if g is not None and (g > 0) and (g <= ngroups):
+        if _scan_ok(v, s, g):
+            return os.path.join(view_get(v, "tseriesDir", g), _scan_params(g, s).fileName)
+    return None
+
+
+@getter("tseriesfile")
+def _tseriesfile(v, param, args):
+    """filename = viewGet(view,'tseriesFile',scanNum,groupNum)"""
+    s, g = get_scan_and_group(v, args, param)
+    sp = _group_struct(g).get("scanParams")
+    if s <= _mlength(sp):
+        # MATLAB has no s > 0 check here: s < 1 is an index error (enforced by _scan_params)
+        return _scan_params(g, s).fileName
+    return None
+
+
+@getter("scannum")
+def _scannum(v, param, args):
+    """[scanNum,groupNum] = viewGet(view,'scanNum',tseriesFileName,[groupNum])
+
+    Always returns the tuple ``(scanNum, groupNum)`` (MATLAB's val, val2); each is None / int /
+    (1,n) array. Matching is on the file name without directory and extension."""
+    if len(args) == 0:
+        raise ValueError("(viewGet) scanNum: Must specify tseriesFileName.")
+    _, tseries_file_name, _ = _fileparts(args[0])
+    if len(args) > 1:
+        group_nums = view_get(v, "groupNum", args[1])
+        if is_empty(group_nums):
+            mlr.disp("(viewGet) scanNum: Unknown group")
+            return None, None
+        group_nums = _idxlist(group_nums)
+    else:
+        group_nums = list(range(1, len(mlr.groups) + 1))
+    scan_match, group_match = [], []
+    for gn in group_nums:
+        for sn, sp in enumerate(as_list(_group_struct(gn).get("scanParams")), start=1):
+            _, scan_file_name, _ = _fileparts(sp.fileName)
+            if scan_file_name == tseries_file_name:
+                scan_match.append(sn)
+                group_match.append(gn)
+    val, val2 = scan_match, group_match
+    unique_groups = sorted(set(group_match))
+    if len(unique_groups) != len(group_match):
+        val, val2 = [], []
+        for ug in unique_groups:
+            which = [i for i, gm in enumerate(group_match) if gm == ug]
+            if len(which) > 1:
+                mlr.warn(
+                    "(viewGet:scanNum) !!! Scans %s in group %s have the same filename: %s. "
+                    "Returning only scan %i. !!!\nNote this should not happen because tseries "
+                    "names for scans are meant to be unique identifiers. You should probably "
+                    "delete one of the scans." % (
+                        " ".join(str(scan_match[i]) for i in which),
+                        view_get(v, "groupName", group_match[which[0]]),
+                        view_get(v, "tSeriesFile", scan_match[which[0]], group_match[which[0]]),
+                        scan_match[which[0]]))
+            val.append(scan_match[which[0]])
+            val2.append(group_match[which[0]])
+    return _idxvec(val), _idxvec(val2)
+
+
+@getter("scannumfromdescription")
+def _scannumfromdescription(v, param, args):
+    """scanNum = viewGet(view,'scanNumFromDescription',description,<groupNum>,<searchType>)"""
+    if len(args) == 0:
+        mlr.disp("(viewGet) scanNumFromDescription: Must specify description.")
+        return None
+    search = args[0]
+    if len(args) > 1:
+        # MATLAB quirk: an unknown group gives groupNum=[] -> nScans/description then use the
+        # current group
+        group_num = view_get(v, "groupNum", args[1])
+    else:
+        group_num = view_get(v, "curGroup")
+    search_type = args[2] if len(args) > 2 else "anywhere"
+    if search_type not in ("anywhere", "anywhereCaseSensitive", "exact",
+                           "exactCaseInsensitive", "regexp"):
+        mlr.disp(f"(viewGet) scanNumFromDescription: Unknwon searchType {search_type}")
+        return None
+    val = []
+    for sn in range(1, (view_get(v, "nScans", group_num) or 0) + 1):
+        d = view_get(v, "description", sn, group_num)
+        d = d if isinstance(d, str) else None
+        if search_type == "anywhere":
+            # MATLAB quirk: strfind with an empty pattern returns [] -> no match
+            if d is not None and search != "" and search.lower() in d.lower():
+                val.append(sn)
+        elif search_type == "anywhereCaseSensitive":
+            if d is not None and search != "" and search in d:
+                val.append(sn)
+        elif search_type == "exact":
+            if d is not None and d == search:
+                val.append(sn)
+        elif search_type == "exactCaseInsensitive":
+            if d is not None and d.lower() == search.lower():
+                val.append(sn)
+        elif search_type == "regexp":
+            # MATLAB regexp with an empty match list -> []; Python re syntax is close enough
+            # for the patterns used in practice (^, $, character classes, ...)
+            if d is not None and search != "" and re.search(search, d) is not None:
+                val.append(sn)
+    return _idxvec(val)
+
+
+@getter("originalscannum")
+def _originalscannum(v, param, args):
+    """[scanNum,groupNum] = viewGet(view,'originalScanNum',scanNum,[groupNum])
+
+    Always returns the tuple ``(scanNums, groupNums)`` (None / int / (1,n) array each)."""
+    s, g = get_scan_and_group(v, args, param)
+    ofn = view_get(v, "originalFileName", s, g)
+    ogn = view_get(v, "originalGroupName", s, g)
+    if isinstance(ofn, str) and ofn:
+        # MATLAB quirk: brace-indexing a char array errors
+        raise TypeError("(viewGet:originalScanNum) Brace indexing is not supported for "
+                        "variables of this type (originalFileName is not a cell).")
+    names, gnames = as_list(ofn), as_list(ogn)
+    osn, ogr = [], []
+    for i, name in enumerate(names):
+        gnum = view_get(v, "groupNum", gnames[i])
+        sn, gn = view_get(v, "scanNum", name, gnum)
+        if not is_empty(sn):
+            osn.extend(_idxlist(sn)[:1])
+            ogr.extend(_idxlist(gn)[:1])
+    return _idxvec(osn), _idxvec(ogr)
+
+
+@getter("originalfilename")
+def _originalfilename(v, param, args):
+    """originalFileName = viewGet(view,'originalFileName',scanNum,[groupNum])  ([] if same as fileName)"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        sp = _scan_params(g, s)
+        if "originalFileName" in sp:
+            val = _copy(sp.originalFileName)
+            if _if_strcmp(val, sp.fileName):
+                val = None
+            return val
+    return None
+
+
+@getter("originalgroupname")
+def _originalgroupname(v, param, args):
+    """originalGroupName = viewGet(view,'originalGroupName',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        sp = _scan_params(g, s)
+        if "originalGroupName" in sp:
+            # MATLAB quirk: tests the originalGroupName field but compares originalFileName
+            # with fileName (errors if originalFileName is missing)
+            val = sp.originalFileName
+            if _if_strcmp(val, sp.fileName):
+                return None
+            return _copy(sp.originalGroupName)
+    return None
+
+
+@getter("niftihdr")
+def _niftihdr(v, param, args):
+    """hdr = viewGet(view,'niftiHdr',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _copy(_scan_params(g, s).niftiHdr)
+    return None
+
+
+@getter("sformcode", "scansformcode")
+def _sformcode(v, param, args):
+    """sformCode = viewGet(view,'sformcode',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        h = _scan_params(g, s).niftiHdr
+        return h.sform_code if "sform_code" in h else None
+    return None
+
+
+@getter("scanqformcode")
+def _scanqformcode(v, param, args):
+    """qformCode = viewGet(view,'scanQformCode',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        h = _scan_params(g, s).niftiHdr
+        return h.qform_code if "qform_code" in h else None
+    return None
+
+
+@getter("scanvol2tal")
+def _scanvol2tal(v, param, args):
+    """xform = viewGet(view,'scanVol2tal',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _copy(_scan_params(g, s).vol2tal)
+    return None
+
+
+@getter("scanvol2mag")
+def _scanvol2mag(v, param, args):
+    """xform = viewGet(view,'scanVol2mag',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _copy(_scan_params(g, s).vol2mag)
+    return None
+
+
+@getter("scan2tal")
+def _scan2tal(v, param, args):
+    """xform = viewGet(view,'scan2tal',[scanNum],[groupNum])  (includes shiftOriginXform)"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return xforms.scan2tal(_scan_params(g, s))
+    return None
+
+
+@getter("scan2mag", "scanxform")
+def _scan2mag(v, param, args):
+    """xform = viewGet(view,'scan2mag',[scanNum],[groupNum])
+
+    'scanXform' is scan2mag without the shiftOriginXform (old convention)."""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        sp = _scan_params(g, s)
+        code = sp.niftiHdr.get("sform_code")
+        if (not is_empty(code) and float(np.asarray(code).ravel()[0]) == 0
+                and get_pref("verbose") == "Yes"):
+            _one_time_warning(f"noScanSform_{s}_{g}",
+                              "(viewGet:scanXform) sform is not set. Using qform to align to "
+                              "base anatomy. Run mrAlign then mrUpdateNiftiHdr to fix this")
+        if param == "scanxform":
+            return xforms.scan_xform(sp)
+        return xforms.scan2mag(sp)
+    return None
+
+
+@getter("scan2roi")
+def _scan2roi(v, param, args):
+    """xform = viewGet(view,'scan2roi',[roiNum],[scanNum],[groupNum])  (includes shiftOriginXform)"""
+    s, g = get_scan_and_group(v, args, param, 2)
+    nscans = view_get(v, "nscans", g)
+    r = get_roi_num(v, args)
+    n_rois = view_get(v, "numrois")
+    if (not is_empty(r) and not is_empty(s) and nscans is not None
+            and nscans >= s and s > 0 and n_rois >= r and r > 0):
+        # one-time warnings of the MATLAB case are not reproduced; the matrix is identical
+        return xforms.scan2roi(v.s.ROIs[r - 1], _scan_params(g, s))
+    return None
+
+
+@getter("scan2scan")
+def _scan2scan(v, param, args):
+    """xform = viewGet(view,'scan2scan',[fromScanNum],[fromGroupNum],[toScanNum],[toGroupNum])"""
+    s_from, g_from = get_scan_and_group(v, args, param)
+    s_to, g_to = get_scan_and_group(v, args, param, 3)
+    if _scan_ok(v, s_from, g_from) and _scan_ok(v, s_to, g_to):
+        return xforms.scan2scan(_scan_params(g_from, s_from), _scan_params(g_to, s_to))
+    return None
+
+
+@getter("scanqform")
+def _scanqform(v, param, args):
+    """qform = viewGet(view,'scanQform',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return xforms.scan_qform(_scan_params(g, s))
+    return None
+
+
+@getter("scansform")
+def _scansform(v, param, args):
+    """sform = viewGet(view,'scanSform',[scanNum],[groupNum])  (qform44 if sform_code is 0)"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        sp = _scan_params(g, s)
+        code = sp.niftiHdr.get("sform_code")
+        if ("sform_code" in sp.niftiHdr and not is_empty(code)
+                and not np.any(np.asarray(code)) and get_pref("verbose") == "Yes"):
+            _one_time_warning(f"noScanSform_{s}_{g}",
+                              "(viewGet:scanXform) sform is not set. Using qform to align to "
+                              "base anatomy. Run mrAlign then mrUpdateNiftiHdr to fix this")
+        return xforms.scan_sform(sp)
+    return None
+
+
+@getter("scanvoxelsize")
+def _scanvoxelsize(v, param, args):
+    """voxelSize = viewGet(view,'scanVoxelSize',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _copy(_scan_params(g, s).voxelSize)
+    return None
+
+
+@getter("scandims")
+def _scandims(v, param, args):
+    """dims = viewGet(view,'scanDims',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _copy(_scan_params(g, s).dataSize)
+    return None
+
+
+@getter("description")
+def _description(v, param, args):
+    """string = viewGet(view,'description',scanNum,[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _scan_params(g, s).description
+    return None
+
+
+# out of scope for Phase 1 (design note): registered so the error is explicit
+_not_ported("stimfile")
+_not_ported("stimfilename")
+_not_ported("fidinfo")
+_not_ported("fidfilename")
+_not_ported("concatinfo")
+_not_ported("stimfileold")
+_not_ported("stimfilenameold")
+_not_ported("mousedownscancoords")
+_not_ported("mousedownbasecoords")
+_not_ported("spikeinfo")
+_not_ported("eyepos")
+_not_ported("eyeposfilename")
+_not_ported("3d")
+_not_ported("tr")
+_not_ported("dicom")
+_not_ported("dicomname")
+_not_ported("transforms")
+_not_ported("params")
+
+
+# ----------------------------------------------------------------------------------------------
+# volumeGet (reached through viewGet's ``otherwise`` branch)
+# ----------------------------------------------------------------------------------------------
+def _volume_get(*names):
+    """Register a volumeGet case: viewGet's ``otherwise`` prints a message for view=[] and
+    errors for non-Volume views before dispatching to volumeGet."""
+    def deco(f):
+        def wrapper(v, param, args):
+            if v is None:
+                mlr.disp(f"(viewGet) No viewGet for {param}")
+                return None
+            if str(v.s.viewType).lower() != "volume":
+                raise ValueError("Unknown type of View.")
+            return f(v, param, args)
+        wrapper.__name__ = f.__name__
+        wrapper.__doc__ = f.__doc__
+        getter(*names)(wrapper)
+        return f
+    return deco
+
+
+@_volume_get("tseriessize")
+def _tseriessize(v, param, args):
+    """tseriessize = viewGet(view,'tseriessize',[scanNum],[groupNum])  ([datasize nframes])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        datasize = view_get(v, "datasize", s, g)
+        nframes = view_get(v, "nframes", s, g)
+        return np.hstack([np.asarray(datasize, dtype=float).reshape(1, -1),
+                          np.asarray(nframes, dtype=float).reshape(1, -1)])
+    return None
+
+
+@_volume_get("datasize", "dims")
+def _datasize(v, param, args):
+    """datasize = viewGet(view,'datasize',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        return _copy(_scan_params(g, s).dataSize)
+    return None
+
+
+@_volume_get("slicedims")
+def _slicedims(v, param, args):
+    """slicedims = viewGet(view,'slicedims',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        datasize = np.asarray(view_get(v, "datasize", s, g), dtype=float)
+        return datasize.ravel(order="F")[0:2].reshape(1, 2)
+    return None
+
+
+@_volume_get("nslices")
+def _nslices(v, param, args):
+    """nslices = viewGet(view,'nslices',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    if _scan_ok(v, s, g):
+        datasize = np.asarray(view_get(v, "datasize", s, g), dtype=float)
+        return _scalar(datasize.ravel(order="F")[2])
+    return None
+
+
+def _mround(x):
+    return int(np.sign(x) * np.floor(abs(x) + 0.5))
+
+
+@_volume_get("sliceorder")
+def _sliceorder(v, param, args):
+    """sliceOrder = viewGet(view,'sliceOrder',[scanNum],[groupNum])  (site-dependent)"""
+    s, g = get_scan_and_group(v, args, param)
+    if not _scan_ok(v, s, g):
+        return None
+    nslices = view_get(v, "nslices", s, g)
+    site = get_pref("site")
+    if site == "NYU":
+        if nslices % 2 == 1:
+            val = list(range(1, nslices + 1, 2)) + list(range(2, nslices, 2))
+        else:
+            val = list(range(2, nslices + 1, 2)) + list(range(1, nslices, 2))
+    elif str(site).lower() == "nottingham":
+        # interleave setting on a Philips scanner (7T)
+        jump = _mround(np.sqrt(nslices))
+        val = []
+        for i in range(1, jump + 1):
+            val += list(range(i, nslices + 1, jump))
+    else:
+        # MATLAB checks fidInfo = viewGet(view,'fidInfo',s,g) (Varian fid files; not ported).
+        # fidInfo is empty exactly when auxParam 'fidFilename' is empty.
+        fid = view_get(v, "auxParam", "fidFilename", s, g)
+        if is_empty(fid):
+            mlr.warn("(viewGet) Slice ordering is unknown for this site. Using default order: "
+                     "[1:nslices]. If this is incorrect, then edit viewGet sliceOrder to add "
+                     "the convention for your site.")
+            val = list(range(1, nslices + 1))
+        elif isinstance(fid, list) and all(is_empty(x) for x in fid):
+            # MATLAB quirk: for scans derived from originals without fid files, fidInfo is a
+            # cell of empties ({[]}) -> fidInfo{1}.sliceOrder errors in MATLAB
+            raise TypeError("(viewGet:sliceOrder) Dot indexing is not supported for variables "
+                            "of this type (fidInfo{1} is empty).")
+        else:
+            raise NotImplementedError("viewGet 'sliceOrder' from fidInfo not ported yet")
+    return np.array([val], dtype=float)
+
+
+@_volume_get("slicetimes")
+def _slicetimes(v, param, args):
+    """sliceTimes = viewGet(view,'sliceTimes',[scanNum],[groupNum])"""
+    s, g = get_scan_and_group(v, args, param)
+    slice_order = view_get(v, "sliceOrder", s, g)
+    nslices = view_get(v, "nslices", s, g)
+    val = np.zeros((1, nslices))
+    idx = np.asarray(slice_order).ravel(order="F").astype(int) - 1
+    val[0, idx] = np.arange(nslices) / nslices
+    return val
+
+
+@_volume_get("panelhandle")
+def _panelhandle(v, param, args):
+    """h = viewGet(view,'panelHandle','Panel name')  (from mlr.panels: [(name, handle), ...])"""
+    if len(args) < 1:
+        mlr.disp("(viewGet) Must specify panel name to get panel handle")
+        return None
+    val = None
+    for p in (mlr.panels or []):
+        # no break: the last matching panel wins, as in MATLAB
+        if p[0] == args[0]:
+            val = p[1]
+    return val
+
+
+@_volume_get("callback")
+def _callback(v, param, args):
+    """callbackFunctionHandles = viewGet(v,'callback',callbackName)  (list of callables)"""
+    if len(args) < 1:
+        mlr.disp("(viewGet) Need to specify callbackName")
+        return []
+    # MATLAB compares stored names (case-sensitive) with lower(callbackName)
+    return list(mlr.callbacks.get(str(args[0]).lower(), []))
