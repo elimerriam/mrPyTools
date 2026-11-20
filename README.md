@@ -5,12 +5,14 @@ keeps mrTools' structure and reads/writes the same session directories, so MATLA
 working on sessions touched by Python. See [PLAN.md](PLAN.md) for scope and phases and `notes/`
 for the detailed specs extracted from the MATLAB source.
 
-**Status: Phase 0 (file I/O and transforms).** No viewer yet.
+**Status: Phase 1 in progress (view model, viewGet/viewSet, loadAnat).** No viewer yet. See HANDOFF.md.
 
 | module | MATLAB counterpart |
 |---|---|
 | `mrpytools.io.matfile` | `load`/`save` for MAT v5/v7 files, lossless (classes, shapes, empties, struct arrays, cells) |
 | `mrpytools.io.nifti` | `cbiReadNiftiHeader`, `cbiReadNifti`, `cbiWriteNifti`, `cbiCreateNiftiHeader`, quaternion functions |
+| `mrpytools.io.mlrimage` | `mlrImageHeaderLoad`, `mlrImageLoad`, `mlrImageOrient`, `mlrImageGetNiftiHeader`, `mlrImageReadNiftiHeader`, ... |
+| `mrpytools.io.anat` | `loadAnat` |
 | `mrpytools.io.session` | `loadSession`/`saveSession`, analysis/ROI/anatomy-sidecar files, `mlrLoadLastView`/`mrSaveView` |
 | `mrpytools.core.validate` | `isscan`, `isanalysis`, `isoverlay`, `isroi`, `isbase`, `isview` |
 | `mrpytools.core.xforms` | `viewGet` transforms: `scan2mag`, `base2scan`, `base2roi`, `scan2roi`, ... |

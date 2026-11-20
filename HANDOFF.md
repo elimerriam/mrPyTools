@@ -4,7 +4,7 @@ Read this first when resuming (e.g. in a new Claude session on another machine).
 PLAN.md (scope/phases), notes/05_phase1_design.md (coding conventions for view_get/view_set),
 docs/differences.md (deliberate MATLAB deviations), and notes/01–04 (specs from MATLAB source).
 
-Last updated: 2026-11-20.
+Last updated: 2026-11-20 (second session: mlrImage + loadAnat done).
 
 ## Decisions already agreed with the user (don't re-ask)
 
@@ -36,19 +36,19 @@ MATLAB-comparison tests pass). Own MAT v5 reader/writer (`io/matfile.py`; scipy'
   (149 names: `viewset_session/_analysis.py`), reconcile/merge functions
   (`analysis/reconcile.py`). 206 tests pass. Ports were written by sub-agents from the MATLAB
   source and have only been tested in Python — NOT yet compared with MATLAB.
+- `io/mlrimage.py` (mlrImageHeaderLoad/Load/IsHeader/GetAxisLabels/Orient/GetNiftiHeader/
+  ReadNiftiHeader; `viewset_session.mlr_image_read_nifti_header` is now an alias of
+  `mlrimage.read_nifti_header`) and `io/anat.py` (`load_anat` = File/loadAnat.m). Validated on
+  the example session: loading `Averages/TSeries/tseries-180216-092303.hdr` (4-D, mean) gives
+  exactly the base MATLAB stored in mrLastView.mat (data identical, originalOrient RIA,
+  xformFromOriginal, curCoords, full hdr to 1e-10); flat data identical; surface data equal to
+  float32 precision. Reviewed by an independent sub-agent; its findings were fixed or listed in
+  docs/differences.md. 240 tests pass.
+- Note: `tseries-180216-092303.mat` in Averages/TSeries holds a `base` sidecar (rotate 0, clip),
+  not averaging params; loadAnat uses it.
 
 Remaining Phase 1 work, in order:
-1. **`io/mlrimage.py` + loadAnat** (was in progress): port mlrImageHeaderLoad (nifti branch,
-   setHeaderBasedOnNifti, loadAssociatedMatlabHeader), mlrImageIsHeader, mlrImageLoad (no-op
-   mlrImageXform), mlrImageGetAxisLabels, mlrImageOrient('LPI') and mlrImageGetNiftiHeader
-   (note: it copies datatype/endian/bitpix/vox_offset/xyzt_units/**pixdim** from the original
-   nifti header -> pixdim NOT permuted after reorientation, a known quirk to keep), then
-   File/loadAnat.m (4-D: frame/mean choice via mlr.ask; sidecar `<stem>.mat` base; volumes
-   reoriented to LPI with rotate=90 and curCoords=ceil(size/2) defaults; flats/surfaces use
-   getPermutationMatrix) -> view_set(v,'newBase',base). An implementation of
-   mlrImageReadNiftiHeader already exists inside `core/viewset_session.py`
-   (`mlr_image_read_nifti_header`, matches stored scanParams.niftiHdr) — move it into
-   io/mlrimage.py and share code.
+1. ~~io/mlrimage.py + loadAnat~~ (done, see above).
 2. **Restore a view from mrLastView** (non-GUI part of View/mrOpenWindow.m:104-209: isview,
    re-install bases via newBase, curGroup/curBase/curScan, analyses via newAnalysis,
    loadedAnalyses, groupScanNum, ROIs via newROI, showROIs/labelROIs/roiGroup) and saving it
@@ -62,6 +62,18 @@ Remaining Phase 1 work, in order:
 Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
 
 ## Environment notes
+
+- Second machine (2026-11-20 session): test session master copy is in Box at
+  `~/Library/CloudStorage/Box-Box/data/otopy/s001720171026` (it *does* contain MotionComp/
+  TSeries). Box folders cannot be mounted in the Claude sandbox, so a local copy (without
+  MotionComp) was made with
+  `rsync -a --exclude MotionComp ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/ ~/data/s001720171026/`
+  (`~/data` points to `~/dataLocal` there). mrTools there is at commit 987169c0 (5d61372d is not
+  in that clone's history; the ported files read identically for loadAnat/mlrImage).
+  `~/proj/claudio/wheels` does not exist there: pytest was run in the sandbox by copying the
+  pure-Python packages from `.venv/lib/python3.13/site-packages` (+ exceptiongroup, tomli from
+  `~/proj/mrtools-python/venv`) into /tmp/pp and `PYTHONPATH=/tmp/pp python3 -m pytest`.
+  The sandbox has ~3.9 GB RAM: avoid loading whole 4-D tseries as double.
 
 - Test session: `~/data/s001720171026` (3.7 GB, not in git; set `MRPY_TEST_SESSION` if
   elsewhere). Raw/ and MotionComp/ groups are listed but their files are missing on disk;

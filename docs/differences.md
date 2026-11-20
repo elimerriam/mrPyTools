@@ -11,6 +11,9 @@ crashes and data errors; list every deviation here.
 | corAnal merge drops `trigonometricFunction` from old params | (Phase 6) | — |
 | `setRangeToMax` for alpha overlays references an undefined variable | (Phase 2) | — |
 | `setRangeToMaxAcrossSlices` wrong indexing after the first overlay | (Phase 2) | — |
+| loadAnat errors (`||` on an empty operand) when a sidecar `base.type` is `[]` | treated as a volume (type 0) | io/anat.py |
+| mlrImageHeaderLoad: a NIfTI `dim(1) > 7` with no zero entry leaves `nDim = []` (typo `nDim == 7`) | nDim = 7 | io/mlrimage.py |
+| mlrImageOrient accepts an orientation with a non-axis letter (e.g. 'LPX') and then fails indexing with 0 | rejected like other invalid orientations (returns xform `None`) | io/mlrimage.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)
 
@@ -22,6 +25,9 @@ crashes and data errors; list every deviation here.
 | `cbiWriteNifti` integer conversion: slope = max/MAXINT (in the data's integer class for integer data), round half away from zero, saturate | io/nifti.py |
 | `isscan` rejects scans with any unknown field; `isroi`/`isbase`/`isview` delete unknown fields | core/validate.py |
 | unknown colour names in `color2RGB` give white | core/mlrutil.py |
+| `mlrImageGetNiftiHeader` copies `pixdim` from the original file header, so after loadAnat's LPI reorientation `base.hdr.pixdim` is *not* permuted (and keeps the TR of a 4-D file); `matlab_datatype` stays 'float32' | io/mlrimage.py |
+| `mlrImageReadNiftiHeader` names an `.img` file's header `x.nii` (only a '.hdr' name gives hdr/img names) | io/mlrimage.py |
+| `getext` searches the whole path string (an extension-less file in a dotted directory gets part of the path as "extension") | core/mlrutil.py |
 | every selected overlay uses the first overlay's alpha; no ROI highlight with several ROIs selected | (Phase 2/4) |
 
 ## Unavoidable
@@ -33,3 +39,6 @@ crashes and data errors; list every deviation here.
 | MAT v7.3 (HDF5) files cannot be read yet | needs h5py; MATLAB only uses v7.3 for variables > 2 GB |
 | `.mat` files written by Python store integer-valued doubles as doubles (MATLAB compresses them to small integer types on disk) | the MATLAB class is identical (double); files are compressed anyway |
 | NaNs are written with MATLAB's bit pattern (sign bit set) | makes re-written NIfTI files byte-identical |
+| `.nii.gz` images are decompressed into a temporary directory (MATLAB gunzips next to the file and deletes it afterwards); `header.hdr.hdr_name/img_name` of an mlrImage header then name the temporary file | never writes into the session; the names are not used downstream |
+| loadAnat's mean over the frames of a 4-D file is computed slice by slice | memory (a 4-D tseries is several GB as double); equal up to summation-order rounding (identical on the example session) |
+| mlrImage: Agilent fid/fdf and SDT/EDT images, extension-less names (mlrImageParseArgs adds `niftiFileExtension`), `struct('filename',...)` arguments and view/scanNum arguments are not supported | not needed by the v1 callers (loadAnat, tseries headers); raise or return None with a message |

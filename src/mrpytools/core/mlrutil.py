@@ -58,6 +58,28 @@ def stripext(name: str) -> str:
     return base
 
 
+def getext(filename: str, separator: str = ".") -> str:
+    """getext: text after the last ``separator`` ('' if none or if it is the last character).
+
+    MATLAB quirk kept: the search runs over the whole string, so for an extension-less file
+    in a directory whose name contains a dot the "extension" includes part of the path."""
+    k = filename.rfind(separator)
+    if k < 0 or k == len(filename) - 1:
+        return ""
+    return filename[k + 1:]
+
+
+def setext(filename: str, ext: str, override: bool = True) -> str:
+    """setext: replace (override=True) or add, if different, the extension of ``filename``."""
+    if ext and ext[0] == ".":
+        ext = ext[1:]
+    if override:
+        return f"{stripext(filename)}.{ext}"
+    if getext(filename) != ext:
+        return f"{filename}.{ext}"
+    return filename
+
+
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 

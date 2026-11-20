@@ -27,6 +27,7 @@ import shutil
 
 import numpy as np
 
+from ..io import mlrimage
 from ..io import nifti as nifti_io
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from . import xforms
@@ -245,93 +246,9 @@ def _qr_pixdim(val) -> np.ndarray:
     return np.diag(r[:3, :3]).reshape(3, 1).copy()
 
 
-# ----------------------------------------------------------------------------------------------
-# mlrImageReadNiftiHeader (header of a tseries file, as stored in scanParams.niftiHdr)
-# ----------------------------------------------------------------------------------------------
-def mlr_image_read_nifti_header(path) -> MatStruct:
-    """mlrImageReadNiftiHeader(path) for NIfTI files.
-
-    MATLAB does not return cbiReadNiftiHeader's header: it reads it (mlrImageHeaderLoad),
-    builds a fresh header with cbiCreateNiftiHeader and copies in dim, qform (cbiSetNiftiQform,
-    i.e. recomputed quaternions), sform, and datatype/endian/bitpix/vox_offset/xyzt_units/pixdim
-    from the file. Quirks reproduced (all visible in the example session's niftiHdr):
-
-    * ``matlab_datatype`` stays 'float32' (cbiCreateNiftiHeader's default) whatever the
-      file's datatype -- it is not updated when ``datatype`` is copied;
-    * ``magic`` is '' and, for anything but a '.hdr' file name, ``single_file = 1`` and
-      ``hdr_name``/``img_name`` get the extension '.nii' (even for an .img/.hdr pair);
-    * ``dim``/``pixdim`` entries after ``dim(1)+1`` are set to 1;
-    * a 2-D image becomes 3-D (mlrImageIsHeader).
-    """
-    path = os.fspath(path)
-    nifti = nifti_io.read_header(path)
-    # setHeaderBasedOnNifti
-    qcode, scode = float(nifti.qform_code), float(nifti.sform_code)
-    qform = nifti.qform44 if qcode != 0 else None
-    if qcode not in (0, 1):
-        mlr.disp(f"(mlrImageHeaderLoad) Unrecognized qform_code: {int(qcode)}")
-    sform = nifti.sform44 if scode != 0 else None
-    if scode not in (0, 1):
-        mlr.disp(f"(mlrImageHeaderLoad) Unrecognized sform_code: {int(scode)}")
-    d = np.asarray(nifti.dim, dtype=float).ravel(order="F")
-    n_dim = int(d[0])
-    if n_dim > 7:
-        zeros = np.nonzero(d == 0)[0]
-        # MATLAB quirk: 'header.nDim == 7' (a comparison) when there is no zero -> nDim = []
-        n_dim = int(zeros[0]) + 1 if zeros.size else 7
-        mlr.disp(f"(mlrImageheaderLoad) Nifti header has the first element of dim set to {int(d[0])} "
-                 f"- but the max number of dimensions possible is 7. Resetting to {n_dim}")
-    dims = list(d[1:n_dim + 1])
-    p = np.asarray(nifti.pixdim, dtype=float).ravel(order="F")
-    pix = list(p[1:n_dim + 2])
-    # mlrImageIsHeader
-    if n_dim == 2:
-        mlr.disp(f"(mlrImageIsHeader) Header shows a 2D ({int(dims[0])}x{int(dims[1])}) image, "
-                 f"converting to a 3D ({int(dims[0])}x{int(dims[1])}x1) image")
-        n_dim = 3
-        dims = dims + [1.0]
-    pix = (pix + [np.nan] * n_dim)[:n_dim]
-    # mlrImageGetNiftiHeader
-    hdr = nifti_io.create_header()       # cbiCreateNiftiHeader with no arguments
-    dim = np.zeros((8, 1))
-    vals = ([float(n_dim)] + [float(x) for x in dims] + [0.0] * 8)[:8]
-    dim[:, 0] = vals
-    hdr.dim = dim
-    pd = np.zeros((8, 1))
-    pd[:, 0] = ([float(n_dim)] + pix + [3.0] + [1.0] * 8)[:8]
-    hdr.pixdim = pd
-    if qform is not None:
-        nifti_io.set_qform(hdr, qform)
-        hdr.qform_code = 1.0
-        if qcode > 1:
-            hdr.qform_code = nifti.qform_code
-    if sform is not None:
-        nifti_io.set_sform(hdr, sform)
-        hdr.sform_code = 1.0
-        if scode > 1:
-            hdr.sform_code = nifti.sform_code
-    for f in ("datatype", "endian", "bitpix", "vox_offset", "xyzt_units", "pixdim"):
-        if f in nifti:
-            x = nifti[f]
-            hdr[f] = x.copy() if isinstance(x, np.ndarray) else x
-    # mlrImageReadNiftiHeader
-    stem, ext = os.path.splitext(path)
-    if ext.lower() == ".hdr":
-        hdr.single_file = 0.0
-        hdr.hdr_name = stem + ".hdr"
-        hdr.img_name = stem + ".img"
-    else:
-        hdr.single_file = 1.0
-        hdr.hdr_name = stem + ".nii"
-        hdr.img_name = stem + ".nii"
-    k = int(hdr.dim[0, 0]) + 1   # MATLAB dim(1)+2:end -> 0-based k:
-    pd = np.array(hdr.pixdim, dtype=float).reshape(-1, 1)
-    pd[k:, 0] = 1
-    hdr.pixdim = pd
-    dm = np.array(hdr.dim, dtype=float).reshape(-1, 1)
-    dm[k:, 0] = 1
-    hdr.dim = dm
-    return hdr
+# mlrImageReadNiftiHeader (header of a tseries file, as stored in scanParams.niftiHdr) lives in
+# io/mlrimage.py; the old name is kept for callers/tests.
+mlr_image_read_nifti_header = mlrimage.read_nifti_header
 
 
 # ----------------------------------------------------------------------------------------------
