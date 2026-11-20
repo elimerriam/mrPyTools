@@ -116,7 +116,11 @@ visible; Flat/Surface/3D viewers moved up to Phase 5; milestones 3.1-3.4) and lo
 `docs/gui_mockup.html` (interactive replica of the MATLAB window with real renders). Shortcut proposal
 (notes/06 section 5) agreed (Contiguous Voxels = Cmd-Option-Q: Cmd-Shift-Q is macOS Log Out).
 
-**Milestone 3.1 (window shell) -- CODE WRITTEN, waiting for the user's first run** (PySide6 6.12,
+**Milestone 3.1 (window shell) -- DONE (2026-11-20).** Checked by the user on the Mac with
+screenshots: flat, surface and volume bases display; left column fits; selection visible;
+coordinate readout works (Qt hover events; vispy alone did not deliver hover moves); clipping
+list shows all entries. Next: milestone 3.2 (interrogators corAnalPlot/timecoursePlot with
+pyqtgraph, Multi/3D layout, interaction polish). Original notes: (PySide6 6.12,
 vispy 0.17, pyqtgraph 0.14 installed in the user's .venv). `src/mrpytools/gui/`: logic.py (no
 Qt: widget_state = mlrGuiSet, on_* = mrLoadRetGUI/GLM_v2 callbacks, mouse_coords; tested in
 tests/test_gui_logic.py), widgets.py (SliderEdit, MultiSelectList), imageview.py (vispy: image
