@@ -66,6 +66,11 @@ class ImageView(QtWidgets.QWidget):
         self._shape = (0, 0)
         self.canvas.events.mouse_move.connect(self._on_move)
         self.canvas.events.mouse_press.connect(self._on_press)
+        # also listen to Qt's own hover events on the canvas widget (in case vispy only reports
+        # moves while a button is pressed): same logical-pixel coordinates as vispy's event.pos
+        self.canvas.native.setMouseTracking(True)
+        self.canvas.native.installEventFilter(self)
+        self._last_pixel = None
 
     # -- 2-D -------------------------------------------------------------------------------
     def show_image(self, rgb, rois=None, aspect=(1.0, 1.0), labels=False, roi_names=None, line_width=1.0):
@@ -145,8 +150,24 @@ class ImageView(QtWidgets.QWidget):
             return row, col
         return 0, 0
 
+    def _emit_pixel(self, pos):
+        rc = self._pixel(pos)
+        if rc != self._last_pixel:          # both paths may report the same move
+            self._last_pixel = rc
+            self.mouse_pixel.emit(*rc)
+
     def _on_move(self, event):
-        self.mouse_pixel.emit(*self._pixel(event.pos))
+        self._emit_pixel(event.pos)
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        t = event.type()
+        if t == QtCore.QEvent.Type.MouseMove:
+            p = event.position()
+            self._emit_pixel((p.x(), p.y()))
+        elif t == QtCore.QEvent.Type.Leave:
+            self._last_pixel = (0, 0)
+            self.mouse_pixel.emit(0, 0)
+        return False                         # never swallow the event
 
     def _on_press(self, event):
         r, c = self._pixel(event.pos)
