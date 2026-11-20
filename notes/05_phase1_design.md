@@ -1,0 +1,73 @@
+# 05 — Phase 1 design: View model, view_get / view_set
+
+Conventions every ported viewGet/viewSet case must follow. The framework is in
+`src/mrpytools/core/{mlr,registry,view,caches}.py` — read those first.
+
+## Where things live
+
+| MATLAB | Python |
+|---|---|
+| `global MLR` | `from mrpytools.core.mlr import mlr` |
+| `MLR.homeDir`, `MLR.session`, `MLR.groups` | `mlr.home_dir`, `mlr.session` (MatStruct), `mlr.groups` (MatStructArray, always) |
+| `MLR.groups(g).scanParams(s)` | `mlr.groups[g-1].scanParams[s-1]` (scanParams/auxParams are MatStructArray or `None` for an empty group) |
+| `MLR.views{n}` | `mlr.views[n-1]` (a `View`, or `None` once deleted) |
+| `view.<field>` | `v.s.<field>` (`v.s` is the MATLAB view struct) |
+| `view.analyses{a}` | `v.s.analyses[a-1]` (Python list) |
+| `view.baseVolumes(b)` / `view.ROIs(r)` | `v.s.baseVolumes[b-1]` / `v.s.ROIs[r-1]` (MatStructArray; `len()` for numel) |
+| `view.loadedAnalyses{g}` | `v.s.loadedAnalyses[g-1]` (list, may be shorter than nGroups → treat missing as empty) |
+| `view.roiGroup` | `v.s.roiGroup` (list of str) |
+| analysis `.overlays(o)` | MatStructArray (or `None`); `overlay.data` is a MATLAB cell: object ndarray (use `as_list` / `to_cell`) |
+| `mrGetPref(x)` | `mrpytools.core.prefs.get_pref(x)` |
+| `mrWarnDlg(msg)` | `mlr.warn(msg)` |
+| `disp(...)` informational | `mlr.disp(msg)` |
+| `mlrGuiSet(view, p, val)` | `mlr.gui_set(v, p, val)` (keep the call where MATLAB has it) |
+| `questdlg` / `mrParamsDialog` | `mlr.ask(question, choices, default)` returns `default` without GUI; pick the default MATLAB's dialog would preselect |
+| `saveSession` | `from mrpytools.core.mlr import save_session; save_session()` |
+| `isscan/isroi/...` | `mrpytools.core.validate` |
+| transforms | `mrpytools.core.xforms` (already validated against MATLAB — call these, don't re-derive) |
+| `fixBadChars`, `color2RGB`, colormaps, `datestr(now)` | `mrpytools.core.mlrutil` |
+| `[]` | `None` (`is_empty()` from `mrpytools.io.matfile` = MATLAB `isempty`) |
+
+## Writing a case
+
+```python
+from .registry import getter, setter, arg, get_scan_and_group, get_group, get_base_num, get_roi_num
+from .view import view_get, view_set
+
+@getter("nscans", "numberofscans", "numscans")
+def _nscans(v, param, args):
+    """n = viewGet(view,'nScans',[groupNum])"""      # first line of the MATLAB help comment
+    g = get_group(v, args)
+    ...
+```
+
+* Register **every alias** of the MATLAB `case {...}` (lower-case). Names must be unique across
+  modules (the registry raises on duplicates).
+* `args` is `varargin` (tuple); `arg(args, i)` = `varargin{i}` or None. `None` = MATLAB `[]`.
+* Port the logic **line by line**, including range checks that return `None` instead of
+  raising, and MATLAB quirks (note them in a comment `# MATLAB quirk: ...`). Do not "improve"
+  behaviour except the agreed fixes (docs/differences.md): no directory creation on *get*
+  (`anatomydir`, `datadir`, `roidir`, `tseriesdir`, `analysisdir`, `etcdir` return the path
+  without creating it).
+* Return types: stored fields as stored (float scalars, 2-D numpy arrays, str, MatStruct...).
+  Counts and indices that MATLAB computes (`nScans`, `groupNum`, `numBase`, ...) as `int`.
+  cellstr results (`groupNames`, `roiNames`, ...) as `list[str]`. Computed numeric vectors as
+  2-D row arrays `(1, n)` like MATLAB. Multiple outputs (`[val val2]`) → return a tuple
+  only for params where MATLAB callers use val2 (e.g. `scanNum` returns `(scanNum, groupNum)`
+  only when a second output exists in MATLAB — document in the docstring).
+* Setters: signature `(v, param, val, args)`; mutate `v.s` / `mlr` in place; return `None`
+  (or `False` for MATLAB's `tf = 0`).
+* Out of scope (raise `NotImplementedError("viewGet '<name>' not ported yet")` inside the
+  handler, but *register* the names so the error is explicit): stimfile*, fid*, eyepos*,
+  dicom/3d/tr, spikeinfo, concatinfo, transforms, params (TSeries .mat), mousedown*,
+  curclippingoverlay/clippingoverlaylist/colorblending/alpha&overlaymin/max GUI-slider branches
+  (use the stored-value branch), panelhandle, sliceorder/slicetimes site-specific branches
+  (implement NYU/nottingham/default-without-fid).
+* Never import Qt.
+
+## Tests
+
+Each module gets `tests/test_<module>.py` with synthetic checks plus checks on the example
+session (fixture `session_dir`; open with `open_session(session_dir)` + `new_view()`, never
+write into the session directory — copy what you need to `tmp_path`). The MATLAB comparison
+for Phase 1 is driven by `validation/phase1_check.m` (written after the ports).
