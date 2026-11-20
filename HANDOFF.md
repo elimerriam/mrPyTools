@@ -4,7 +4,7 @@ Read this first when resuming (e.g. in a new Claude session on another machine).
 PLAN.md (scope/phases), notes/05_phase1_design.md (coding conventions for view_get/view_set),
 docs/differences.md (deliberate MATLAB deviations), and notes/01–04 (specs from MATLAB source).
 
-Last updated: 2026-11-20 (second session: mlrImage + loadAnat, mrLastView restore/save done).
+Last updated: 2026-11-20 (second session: mlrImage + loadAnat, mrLastView restore/save, mrInit done).
 
 ## Decisions already agreed with the user (don't re-ask)
 
@@ -54,10 +54,18 @@ MATLAB-comparison tests pass). Own MAT v5 reader/writer (`io/matfile.py`; scipy'
   groupScanNum, same field order) except base.h handles, view.figure and view.curslice
   (GUI/refreshMLRDisplay products). Reviewed by a sub-agent; fixes applied. 249 tests pass.
 
+- `core/mrinit.py`: `mr_init` (function form incl. justGetParams/defaultParams, stimfile
+  matching, fixFramePeriods, mrReadme, existing-mrSession handling), `make_empty_mlr_dir`;
+  `mlrimage.get_all_filenames`/`is_image`. Tested on synthetic Raw/TSeries sessions only
+  (the example session's Raw files are not on disk and its Raw group came from another
+  importer) -- phase1_check.m must run mrInit in MATLAB on a synthetic directory (Python test
+  writes the NIfTIs; see tests/test_mrinit.py `_raw_session`) and compare mrSession.mat and
+  Readme.txt. Reviewed by a sub-agent; fixes applied. 263 tests pass.
+
 Remaining Phase 1 work, in order:
 1. ~~io/mlrimage.py + loadAnat~~ (done, see above).
 2. ~~Restore a view from mrLastView and save it~~ (done, see above).
-3. **mrInit** function form (Init/mrInit.m; notes/01 §5.2) + makeEmptyMLRDir.
+3. ~~mrInit + makeEmptyMLRDir~~ (done, see above).
 4. **validation/phase1_check.m**: MATLAB script that opens the test session, runs a scripted
    sequence of viewSets (switch groups, load corAnal, load bases/ROIs from mrLastView, change
    slice/rotate/depth/clip, ...) and dumps many viewGet values; a Python test replays the same

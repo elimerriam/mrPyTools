@@ -48,7 +48,7 @@ from ..core.mlrutil import getext, setext, stripext
 
 __all__ = ["header_load", "image_load", "is_header", "get_axis_labels", "image_orient",
            "get_nifti_header", "read_nifti_header", "load_associated_matlab_header",
-           "matlab_size", "loaded_header"]
+           "matlab_size", "loaded_header", "is_image", "get_all_filenames"]
 
 _HEADER_FIELDS = ("dim", "nDim", "pixdim", "qform", "sform", "vol2mag", "vol2tal", "base", "hdr",
                   "ext", "type", "filename", "talInfo")
@@ -643,6 +643,57 @@ def image_orient(orient: str, data, h: MatStruct):
         h.pixdim = _row(pix)
     h.dim = _row(matlab_size(data))
     return data, h, xform
+
+
+# ----------------------------------------------------------------------------------------------
+# mlrImageIsImage / mlrImageGetAllFilenames
+# ----------------------------------------------------------------------------------------------
+def is_image(filename) -> bool:
+    """mlrImageIsImage(filename): a loadable header whose dims are not all 0."""
+    from ..core.prefs import get_pref
+    filename = os.fspath(filename)
+    if not getext(filename):
+        filename = setext(filename, get_pref("niftiFileExtension"))
+    h = header_load(filename)
+    if h is None:
+        return False
+    return not np.all(np.asarray(h.dim) == 0)
+
+
+def get_all_filenames(dirname=None, must_not_have_dot_in_filename: bool = False) -> list[str]:
+    """mlrImageGetAllFilenames(dirname,'mustNotHaveDotInFilename=0/1'): names (not paths) of the
+    .hdr/.nii (and .nii.gz without an uncompressed twin) images in ``dirname``, in ``dir`` order.
+    """
+    from ..core.mlrutil import fix_bad_chars
+    dirname = os.getcwd() if dirname is None else os.fspath(dirname)
+    try:
+        names = sorted(os.listdir(dirname))     # MATLAB dir: sorted by name
+    except OSError:
+        names = []
+    out = []
+    for name in names:
+        ext = getext(name)
+        if ext in ("hdr", "nii"):
+            if is_image(os.path.join(dirname, name)):
+                out.append(name)
+        elif ext == "gz":
+            if getext(stripext(name)) in ("nii",):
+                path = os.path.join(dirname, name)
+                if not os.path.isfile(stripext(path)) and is_image(path):
+                    out.append(name)
+    if must_not_have_dot_in_filename:
+        keep = []
+        for name in out:
+            this = stripext(name) if getext(name) == "gz" else name
+            if "." not in stripext(this):
+                keep.append(name)
+            else:
+                new = setext(fix_bad_chars(stripext(name), [[".", "_"]]), "hdr")
+                mlr.warn(f"(mlrImageGetAllFilenames) Ignoring file {name} because it has a . in the "
+                         "filename that does not mark the file extension. If you want to use this "
+                         f"file, consider renaming to {new}")
+        out = keep
+    return out
 
 
 # ----------------------------------------------------------------------------------------------

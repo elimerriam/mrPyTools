@@ -15,6 +15,9 @@ crashes and data errors; list every deviation here.
 | mlrImageHeaderLoad: a NIfTI `dim(1) > 7` with no zero entry leaves `nDim = []` (typo `nDim == 7`) | nDim = 7 | io/mlrimage.py |
 | mlrLoadLastView refuses an mrLastView.mat without viewSettings.version >= 2 and renames it to `.mat.old` (R2014b+ cannot load old figure handles) | loaded with a warning; nothing renamed | io/session.py |
 | mrOpenWindow's fallback `dir('Anatomy/*.img')` also lists dot files (AppleDouble `._x.img` on Box/SMB volumes sort first and fail to load) and directories | skipped; case-insensitive match on macOS as MATLAB's dir | core/lastview.py |
+| mrInit: a scan whose xyzt_units time code is not 8/16/24 gets no framePeriod ([] for later scans; for the first scan the next line errors) | framePeriod `[]` for every such scan | core/mrinit.py |
+| fixFramePeriods errors (undefined `timeUnit`) for NIfTI's microseconds code 24 | message says 'microsec' | core/mrinit.py |
+| mrInit/makeEmptyMLRDir error on an empty magnet/coil/pulseSequence popup list; getStimFiles errors on an unreadable stimfile or a name like `x171026_stim01.mat` (unused number parse); several stimfiles matching one `stimfileMatchList` prefix error | `''`; skipped; accepted; first match used | core/mrinit.py |
 | mlrImageOrient accepts an orientation with a non-axis letter (e.g. 'LPX') and then fails indexing with 0 | rejected like other invalid orientations (returns xform `None`) | io/mlrimage.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)
@@ -29,6 +32,9 @@ crashes and data errors; list every deviation here.
 | unknown colour names in `color2RGB` give white | core/mlrutil.py |
 | `mlrImageGetNiftiHeader` copies `pixdim` from the original file header, so after loadAnat's LPI reorientation `base.hdr.pixdim` is *not* permuted (and keeps the TR of a 4-D file); `matlab_datatype` stays 'float32' | io/mlrimage.py |
 | `mlrImageReadNiftiHeader` names an `.img` file's header `x.nii` (only a '.hdr' name gives hdr/img names) | io/mlrimage.py |
+| mrInit's `isempty('magnet')` (a literal string, never empty): magnet/coil/pulseSequence always go through putOnTopOfList; `fixFramePeriods`'s µs divisor `10e6` (= 1e7) | core/mrinit.py |
+| mrInit stores `niftiHdr.hdr_name/img_name` relative to the session (`Raw/TSeries/x.nii`) | core/mrinit.py |
+| re-running mrInit on an existing session modifies the loaded `session`/`groups`: other groups, extra session fields and old auxParams are kept | core/mrinit.py |
 | `getext` searches the whole path string (an extension-less file in a dotted directory gets part of the path as "extension") | core/mlrutil.py |
 | every selected overlay uses the first overlay's alpha; no ROI highlight with several ROIs selected | (Phase 2/4) |
 
@@ -41,6 +47,7 @@ crashes and data errors; list every deviation here.
 | MAT v7.3 (HDF5) files cannot be read yet | needs h5py; MATLAB only uses v7.3 for variables > 2 GB |
 | `.mat` files written by Python store integer-valued doubles as doubles (MATLAB compresses them to small integer types on disk) | the MATLAB class is identical (double); files are compressed anyway |
 | NaNs are written with MATLAB's bit pattern (sign bit set) | makes re-written NIfTI files byte-identical |
+| askuser prompts (no default) in mrInit/mrReadme/fixFramePeriods/makeEmptyMLRDir | without a GUI `mlr.ask` answers **No** to destructive questions (overwrite mrSession.mat, rewrite NIfTI headers, replace Readme.txt, append notes) and **Yes** to continuing into an existing directory | core/mrinit.py |
 | mrOpenWindow's `mrSetPref('importROIPath','')` also writes ~/.mrDefaults.mat | reset in memory only (opening a session never writes the prefs file) | core/lastview.py |
 | mrSaveView writes `-v7.3` (with a warning) when the view is >= 2 GB | not possible yet (needs h5py); `mr_save_view(compress=True)` writes a compressed v7 file | core/lastview.py |
 | restore + save of a session's mrLastView.mat without a GUI leaves `view.figure` and `view.curslice.baseCoords/overlayCoords` empty | they are set by the figure and by refreshMLRDisplay (Phase 2/3) | core/lastview.py |
