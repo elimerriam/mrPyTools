@@ -81,7 +81,28 @@ Remaining Phase 1 work, in order:
    validation/out/mrinit live in the repo folder (git-ignored), so the sandbox runs these tests
    too. A re-run of phase1_check also records ref.prefs (magnet/coil/pulseSequence).
 
-**Phase 1 is DONE.** Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
+**Phase 1 is DONE.**
+
+**Phase 2 -- IN PROGRESS (code written, waiting for the user's MATLAB run).**
+`src/mrpytools/render/`: imgproc (mround, interp2/3, mrImRotate, conv2 'same', rescale2rgb,
+gray), base (getBaseSlice, base RGB, flat soft edge), overlay (computeOverlay, maskOverlay /
+getOverlayBox / corAnalInterp, addBaseOverlays; agreed fixes for the alpha-overlay
+setRangeToMax and setRangeToMaxAcrossSlices bugs), display (dispBase without drawing, blending,
+`refresh_display(v)` = refreshMLRDisplay's [img base roi overlays]), rois (xformROIcoords,
+getROIBaseCoords/ImageCoords, displayROIs outline segments, surface ROI vertex colours). No
+caches. Gyrus/sulcus boundary (edge()) not ported. Reviewed by two sub-agents; fixes applied.
+`validation/phase2_check.m` + `phase2_steps.txt` (16 renders/masks of the example session:
+flat with depth averaging, co/amp/ph, multi-overlay Additive, clip-across, alpha overlay,
+setRangeToMax, surface, volume orientations/rot90/rot45/clip/gamma, 0.7 mm anatomy, Retinotopy;
+linear-interpolation masks) and a "primitives" section recording MATLAB's nearest tie rule and
+linear NaN propagation at grid nodes (both currently ASSUMED in imgproc: ties up via
+floor(q+0.5); a NaN neighbour with zero weight propagates). tests/test_phase2_reference.py
+compares (tolerances: single precision; <=0.1% image pixels for rounding ties; 2% NaN-border
+pixels for linear masks) and prints a summary with -s. Next: user runs phase2_check; fix what it
+reports (check test_primitives_match_matlab first); then the colorbar/contours/multi-axis
+details if needed, docs, commit -> Phase 2 done. Then Phase 3 (PySide6 + vispy GUI) per PLAN.md.
+
+Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
 
 ## Environment notes
 

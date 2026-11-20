@@ -9,8 +9,9 @@ crashes and data errors; list every deviation here.
 |---|---|---|
 | `viewGet 'datadir'/'tseriesdir'/'roidir'/...` create missing directories as a side effect (recreating pruned `Raw/`) | reading never creates directories; writers create only the directory they write into | io/session.py |
 | corAnal merge drops `trigonometricFunction` from old params | (Phase 6) | — |
-| `setRangeToMax` for alpha overlays references an undefined variable | (Phase 2) | — |
-| `setRangeToMaxAcrossSlices` wrong indexing after the first overlay | (Phase 2) | — |
+| `setRangeToMax` for alpha overlays references an undefined variable `clip` (error) | uses the alpha overlay's clip | render/overlay.py |
+| `setRangeToMaxAcrossSlices[AndScans]` compare with `colorRange(1)`/`(2)` (linear indexing: overlay 1's row) | each overlay's own row | render/overlay.py |
+| an overlay with no base->scan transform makes maskOverlay return empty images (later code may error) | overlay values NaN: only the base shows | render/overlay.py |
 | loadAnat errors (`||` on an empty operand) when a sidecar `base.type` is `[]` | treated as a volume (type 0) | io/anat.py |
 | mlrImageHeaderLoad: a NIfTI `dim(1) > 7` with no zero entry leaves `nDim = []` (typo `nDim == 7`) | nDim = 7 | io/mlrimage.py |
 | mlrLoadLastView refuses an mrLastView.mat without viewSettings.version >= 2 and renames it to `.mat.old` (R2014b+ cannot load old figure handles) | loaded with a warning; nothing renamed | io/session.py |
@@ -37,7 +38,10 @@ crashes and data errors; list every deviation here.
 | mrInit stores `niftiHdr.hdr_name/img_name` relative to the session (`Raw/TSeries/x.nii`) | core/mrinit.py |
 | re-running mrInit on an existing session modifies the loaded `session`/`groups`: other groups, extra session fields and old auxParams are kept | core/mrinit.py |
 | `getext` searches the whole path string (an extension-less file in a dotted directory gets part of the path as "extension") | core/mlrutil.py |
-| every selected overlay uses the first overlay's alpha; no ROI highlight with several ROIs selected | (Phase 2/4) |
+| every selected overlay uses the first overlay's alpha; no ROI highlight with several ROIs selected | render/overlay.py, render/rois.py |
+| `setRangeToMaxAroundZero` takes the max of `overlayIm(mask)`, i.e. overlay 1's values at this overlay's mask | render/overlay.py |
+| alpha overlays: a negative base with a fractional exponent is complex (real part used); a corAnal amp/ph alpha overlay averaged over depth keeps its complex mean (real part used) | render/overlay.py |
+| mrImRotate's arithmetic (nearest ties decided by cos(pi/2) = 6e-17; odd x even 90-degree 'loose' rotations grow by a row/column) | render/imgproc.py |
 
 ## Unavoidable
 
@@ -52,6 +56,8 @@ crashes and data errors; list every deviation here.
 | mrOpenWindow's `mrSetPref('importROIPath','')` also writes ~/.mrDefaults.mat | reset in memory only (opening a session never writes the prefs file) | core/lastview.py |
 | mrSaveView writes `-v7.3` (with a warning) when the view is >= 2 GB | not possible yet (needs h5py); `mr_save_view(compress=True)` writes a compressed v7 file | core/lastview.py |
 | restore + save of a session's mrLastView.mat without a GUI leaves `view.figure` and `view.curslice.baseCoords/overlayCoords` empty | they are set by the figure and by refreshMLRDisplay (Phase 2/3) | core/lastview.py |
+| the reference renderer has no caches (MATLAB's overlay cache key ignores interpMethod and colormapType, its ROI cache key keeps the depth to 1 digit), so it never shows stale images | the GPU renderer replaces the caches |
+| flat 'gyrus/sulcus boundary' display (Image Processing Toolbox `edge`) is not ported yet: NotImplementedError when enabled | needs a port of edge(...,'sobel') |
 | `.nii.gz` images are decompressed into a temporary directory (MATLAB gunzips next to the file and deletes it afterwards); `header.hdr.hdr_name/img_name` of an mlrImage header then name the temporary file | never writes into the session; the names are not used downstream |
 | loadAnat's mean over the frames of a 4-D file is computed slice by slice | memory (a 4-D tseries is several GB as double); equal up to summation-order rounding (identical on the example session) |
 | mlrImage: Agilent fid/fdf and SDT/EDT images, extension-less names (mlrImageParseArgs adds `niftiFileExtension`), `struct('filename',...)` arguments and view/scanNum arguments are not supported | not needed by the v1 callers (loadAnat, tseries headers); raise or return None with a message |

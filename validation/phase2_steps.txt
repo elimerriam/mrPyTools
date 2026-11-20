@@ -1,0 +1,88 @@
+# phase2_steps.txt -- display states rendered by validation/phase2_check.m (MATLAB,
+# [img base roi overlays] = refreshMLRDisplay(viewNum)) and by tests/test_phase2_reference.py
+# (Python, mrpytools.render.display.refresh_display). Token grammar as in phase1_probes.txt.
+#
+# The session is opened with mrOpenWindow / mr_open_window (restoring mrLastView.mat: flat base
+# 3, group Averages, corAnal, overlay ph, ROI lV1 'all perimeter'). Steps:
+#   render <label>                    render the current state and record it
+#   masklinear <label>                maskOverlay of the current overlays on the current slice
+#                                     with interpMethod 'linear' (tests interp3 linear without
+#                                     touching the interpMethod preference)
+#   set <param> <val> [args...]       v = viewSet(v, param, val, args...)
+#   overlayField <field> <value>      set a field of the current overlay(s) directly (what the
+#                                     Edit Overlay dialog does), e.g. colormapType
+#   loadAnat <file> [<dir>]           3-D files only
+# Avoid anything that opens a dialog in MATLAB.
+
+render flat_restored
+
+# depth averaging (corAnal amp/ph averaged as complex numbers)
+set corticalDepth [0,1]
+render flat_depth_all
+set corticalDepth [0.3,0.7]
+
+# other overlays, multiple overlays (Additive blending), clip across overlays (the saved
+# session has clipAcrossOverlays on, so the renders above use it)
+set clipAcrossOverlays 0
+set curOverlay 1
+set overlayMin 0.25
+render flat_co
+set curOverlay [2,3]
+render flat_amp_ph
+set clipAcrossOverlays 1
+render flat_clipacross
+set clipAcrossOverlays 0
+
+# alpha overlay with a fractional exponent
+set curOverlay 3
+set alphaOverlay 1
+set alphaOverlayExponent 0.5
+render flat_alphaoverlay
+overlayField alphaOverlay ""
+set alphaOverlayExponent 1
+
+# data-dependent colour range
+overlayField colormapType setRangeToMax
+render flat_rangetomax
+overlayField colormapType normal
+
+# linear interpolation (flat, 5 depth bins: 0.3 to 0.7)
+masklinear flat_linear
+
+# surface
+set curBase 1
+render surface
+
+# volume base (the scan's mean): orientations, rotation (90 = transpose/flip, 45 = bilinear),
+# clip and gamma, voxel outlines
+set curBase 5
+set sliceOrientation 3
+set curSlice 30
+set rotate 0
+render vol_axial
+set sliceOrientation 2
+set curSlice 27
+set rotate 90
+set showROIs all
+render vol_coronal_rot90
+set rotate 45
+render vol_rot45
+set rotate 0
+set baseMin 200
+set baseMax 2500
+set baseGamma 0.6
+render vol_clip_gamma
+masklinear vol_linear
+
+# high-resolution anatomy (LPI-reoriented by loadAnat): scan resampled to 0.7 mm
+loadAnat anat01_mr_0050.nii
+set sliceOrientation 3
+set curSlice 150
+set showROIs "all perimeter"
+render anat_axial
+
+# another group's corAnal on the flat
+set curGroup 4
+set curScan 2
+set curBase 3
+render retinotopy_flat

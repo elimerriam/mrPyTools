@@ -1,0 +1,169 @@
+"""Unit tests for the reference renderer (mrpytools.render): MATLAB primitives, blending, ROI
+outlines, and smoke tests on the example session. The pixel comparison with MATLAB is in
+tests/test_phase2_reference.py."""
+
+import numpy as np
+import pytest
+
+from mrpytools.render.display import blend
+from mrpytools.render.imgproc import (conv2_same, gaussian_kernel_2d, interp2, interp3, matlab_gray,
+                                      mr_im_rotate, mround, rescale2rgb)
+from mrpytools.render.rois import mr_sub2ind, roi_lines, xform_roi_coords, _colon
+
+
+# ---------------------------------------------------------------------------- primitives
+def test_mround_half_away_from_zero():
+    np.testing.assert_array_equal(mround([0.5, 1.5, 2.5, -0.5, -2.5, 2.4]), [1, 2, 3, -1, -3, 2])
+    assert np.isnan(mround(np.nan))
+
+
+def test_interp2_nearest_linear_extrap():
+    A = np.array([[1.0, 2, 3], [4, 5, 6]])
+    # x = column, y = row
+    assert interp2(A, 2, 1, "nearest") == 2
+    assert interp2(A, 2.5, 1, "nearest") == 3                 # ties go up
+    assert interp2(A, 1.5, 1.5, "linear") == pytest.approx(3.0)
+    assert interp2(A, 3, 2, "linear") == 6                    # upper edge inside
+    assert np.isnan(interp2(A, 3.01, 2, "linear"))
+    assert interp2(A, 0.9, 1, "nearest", 0) == 0              # outside [1, n] -> extrap
+    B = A.copy(); B[0, 0] = np.nan
+    assert np.isnan(interp2(B, 1.5, 1.5, "linear"))           # NaN corner propagates
+
+
+def test_interp3():
+    V = np.arange(24, dtype=float).reshape((2, 3, 4), order="F")
+    # interp3(V, x=col, y=row, z=page)
+    assert interp3(V, 2, 1, 3, "nearest") == V[0, 1, 2]
+    assert interp3(V, 1.5, 1.5, 1.5, "linear") == pytest.approx(V[:, :2, :2].mean())
+    assert np.isnan(interp3(V, 4, 1, 1, "linear"))
+    C = V * np.exp(1j)
+    assert interp3(C, 2, 2, 2, "linear") == pytest.approx(V[1, 1, 1] * np.exp(1j))
+
+
+@pytest.mark.parametrize("shape", [(176, 256), (5, 7), (7, 7), (4, 6)])
+def test_rotate_90_is_rot90(shape):
+    A = np.random.default_rng(1).standard_normal(shape)
+    np.testing.assert_array_equal(mr_im_rotate(A, 90, "nearest", "loose"), np.rot90(A, 1))
+
+
+def test_rotate_crop_keeps_size_and_mask():
+    A = np.ones((9, 9))
+    B = mr_im_rotate(A, 30, "bilinear", "crop")
+    assert B.shape == (9, 9)
+    assert B[4, 4] == pytest.approx(1.0)
+    assert B[0, 0] == 0                                        # corner rotated out -> extrap 0
+
+
+def test_conv2_same_matches_full_convolution():
+    rng = np.random.default_rng(2)
+    A = rng.standard_normal((6, 5))
+    for K in (np.ones((4, 4)), rng.standard_normal((3, 2)), gaussian_kernel_2d(3)):
+        full = np.zeros((A.shape[0] + K.shape[0] - 1, A.shape[1] + K.shape[1] - 1))
+        for i in range(A.shape[0]):
+            for j in range(A.shape[1]):
+                full[i:i + K.shape[0], j:j + K.shape[1]] += A[i, j] * K
+        r0, c0 = K.shape[0] // 2, K.shape[1] // 2
+        np.testing.assert_allclose(conv2_same(A, K), full[r0:r0 + 6, c0:c0 + 5], atol=1e-12)
+
+
+def test_gaussian_kernel():
+    k = gaussian_kernel_2d(3)
+    assert k.shape == (7, 7) and k.sum() == pytest.approx(1) and np.argmax(k) == 24
+
+
+def test_rescale2rgb():
+    cmap = matlab_gray(256)
+    rgb = rescale2rgb(np.array([[0.0, 0.5, 1.0, np.nan, 2.0, -1.0]]), cmap, [0, 1])
+    np.testing.assert_allclose(rgb[0, :, 0], [0, 128 / 255, 1, 0, 1, 0])   # round(127.5)=128
+    np.testing.assert_allclose(rescale2rgb(np.array([[3.0]]), cmap, [2, 2]), 2.0)  # constant clip(2)
+    g = rescale2rgb(np.array([[0.25]]), cmap, [0, 1], gamma=0.5)
+    assert g[0, 0, 0] == pytest.approx(mround(255 * 0.5) / 255)
+
+
+# ---------------------------------------------------------------------------- blending
+def test_additive_single_overlay_equals_alpha_blend():
+    rng = np.random.default_rng(3)
+    base = rng.random((4, 5, 3))
+    rgb = rng.random((4, 5, 3, 1))
+    a = np.repeat(rng.random((4, 5, 1, 1)), 3, axis=2)
+    np.testing.assert_allclose(blend(base, rgb, a, "Additive"), blend(base, rgb, a, "Alpha blend"))
+
+
+def test_additive_closed_form_and_commutative():
+    rng = np.random.default_rng(4)
+    base = rng.random((3, 3, 3))
+    rgb = rng.random((3, 3, 3, 3))
+    a = np.repeat(rng.random((3, 3, 1, 3)), 3, axis=2)
+    out = blend(base, rgb, a, "Additive")
+    P = a * rgb
+    closed = (1 - np.prod(1 - P, axis=3)) + np.prod(1 - a, axis=3) * base
+    np.testing.assert_allclose(out, closed, atol=1e-12)
+    np.testing.assert_allclose(out, blend(base, rgb[:, :, :, ::-1], a[:, :, :, ::-1], "Additive"), atol=1e-12)
+
+
+# ---------------------------------------------------------------------------- ROIs
+def test_mr_sub2ind():
+    np.testing.assert_array_equal(mr_sub2ind([3, 4], [1, 3, 0], [1, 2, 1])[:2], [1, 6])
+    assert np.isnan(mr_sub2ind([3, 4], [0], [1])[0])
+    assert mr_sub2ind([2, 3, 4], [2], [3], [4])[0] == 24
+
+
+def test_colon_matches_matlab_length():
+    for s in (1, 3, 5, 9):
+        vals = _colon(-.5 + 1 / (2 * s), 1 / s, .5 - 1 / (2 * s))
+        assert len(vals) == s and vals[0] == pytest.approx(-.5 + 1 / (2 * s))
+        assert vals[-1] == pytest.approx(.5 - 1 / (2 * s))
+
+
+def test_roi_lines_single_pixel_and_perimeter():
+    one = roi_lines([2], [3], [5, 5], perimeter=False)
+    assert one.x.shape == (2, 4)
+    # vertical edges at columns 2.5 and 3.5 (rows 1.5..2.5), horizontal at rows 1.5 and 2.5
+    segs = {tuple(np.round(np.r_[one.x[:, k], one.y[:, k]], 2)) for k in range(4)}
+    assert (2.5, 2.5, 1.5, 2.5) in segs and (3.5, 3.5, 1.5, 2.5) in segs
+    two_all = roi_lines([2, 2], [3, 4], [5, 5], perimeter=False)
+    two_per = roi_lines([2, 2], [3, 4], [5, 5], perimeter=True)
+    # all: shared edge kept once; perimeter: shared edge dropped; collinear edges merged
+    assert two_all.x.shape[1] == 5 and two_per.x.shape[1] == 4
+    assert roi_lines([], [], [5, 5], True).x is None
+
+
+def test_xform_roi_coords_identity_and_resample():
+    c = np.array([[3.0, 3, 4], [5, 5, 5], [7, 7, 7], [1, 1, 1]])
+    out = xform_roi_coords(c, np.eye(4), [1, 1, 1], [1, 1, 1])
+    assert out.shape == (4, 2)                                 # duplicates removed
+    # 2 mm ROI voxel centred at 5 -> 1 mm base voxels around 10: volume preserved (8 voxels),
+    # the best-covered ones = centre + 6 face neighbours + 1 edge voxel (stable tie order)
+    big = xform_roi_coords(np.array([[5.0], [5], [5], [1]]), np.diag([2.0, 2, 2, 1]), [2, 2, 2], [1, 1, 1])
+    assert big.shape[1] == 8
+    vox = set(map(tuple, big[:3].T.astype(int)))
+    assert (10, 10, 10) in vox and all(9 <= c <= 11 for p in vox for c in p)
+    faces = {(10 + d * (k == 0), 10 + d * (k == 1), 10 + d * (k == 2)) for k in range(3) for d in (-1, 1)}
+    assert faces <= vox
+
+
+# ---------------------------------------------------------------------------- session smoke tests
+@pytest.mark.session
+def test_session_render_each_base_type(session_dir, monkeypatch):
+    from mrpytools.core.lastview import mr_open_window
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.core.view import view_set
+    from mrpytools.render.display import refresh_display
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    open_session(session_dir)
+    try:
+        v = mr_open_window()
+        out = refresh_display(v)                               # flat
+        assert out.img.shape == (361, 361, 3) and 0 <= out.img.min() and out.img.max() <= 1
+        assert out.base.coords.shape == (361, 361, 3, 11)
+        assert out.roi[0].lines.x.shape[0] == 2 and out.roi[0].lines.x.shape[1] > 0
+        view_set(v, "curBase", 1)                              # surface
+        out = refresh_display(v)
+        assert out.img.shape == (1, 140663, 3) and out.roi[0].overlayImage.shape == (140663, 3)
+        view_set(v, "curBase", 5)                              # volume
+        view_set(v, "sliceOrientation", 2)
+        view_set(v, "rotate", 90)
+        out = refresh_display(v)
+        assert out.img.shape == (204, 168, 3)
+    finally:
+        mlr.reset()

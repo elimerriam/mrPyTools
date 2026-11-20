@@ -77,6 +77,19 @@ and **n** to "Do you want to append any notes?"). It writes
 without mrQuit). Then run `pytest`: `tests/test_phase1_reference.py` replays the same steps in
 Python and lists every difference.
 
+## Phase 2 validation against MATLAB (reference renderer)
+
+```matlab
+addpath ~/proj/mrPyTools/validation
+phase2_check('~/data/s001720171026')
+```
+
+Renders the display states in `validation/phase2_steps.txt` with MATLAB's `refreshMLRDisplay`
+(images, overlays, masks, ROI outlines; plus a few interpolation/rotation primitives) into
+`validation/reference_phase2.mat`; `pytest tests/test_phase2_reference.py -s` compares them with
+`mrpytools.render` and prints a per-render summary. Same safety as phase1_check (window closed
+without mrQuit; no dialogs).
+
 ## Quick use
 
 ```python
