@@ -343,13 +343,22 @@ def test_session_coordmap(sview, tmp_path):
     with pytest.raises(AttributeError):
         view_get(v, "baseSurfaceCoords", 3)
     old = prefs.get_pref("volumeDirectory")
+    cm1 = v.s.baseVolumes[0].coordMap
+    old_path = cm1.path
     try:
+        # an existing stored path is returned unchanged (on some machines the stored
+        # /System/Volumes/Data/misc/... surfRelax directory really exists)
+        cm1.path = str(tmp_path)
+        assert view_get(v, "baseCoordMapPath", 1) == str(tmp_path)
+        # a missing one is searched for in volumeDirectory
+        cm1.path = str(tmp_path / "does" / "not" / "exist")
         (tmp_path / "0017b" / "surfRelax").mkdir(parents=True)
         (tmp_path / "0017b" / "surfRelax" / "0017b_left_WM.off").write_text("")
         prefs.set_pref("volumeDirectory", str(tmp_path))
         assert view_get(v, "baseCoordMapPath", 1) == str(tmp_path / "0017b" / "surfRelax")
     finally:
         prefs.set_pref("volumeDirectory", old)
+        cm1.path = old_path
 
 
 @pytest.mark.session
