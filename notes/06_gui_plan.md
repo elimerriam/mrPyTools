@@ -84,7 +84,8 @@ Reusable widgets:
   they collide with macOS conventions: proposal — Cmd-Q stays *Quit* (contiguous-ROI create moves to
   Cmd-Shift-Q), Cmd-W stays *Close window* (subtract-polygon → Cmd-Shift-W); keep Cmd-A/S/V/Z as
   mrLoadRet's ROI shortcuts because the window has no text-editing focus there (edit boxes keep the
-  standard meaning while focused). All configurable in Preferences. *To confirm with the user.*
+  standard meaning while focused). All configurable in Preferences. *Agreed with the user
+  2026-11-20.*
 * Arrow keys (mrAcceleratorKeys, inactive in MATLAB): ←/→ slice, ↑/↓ scan when the image has
   focus — opt-in preference.
 
