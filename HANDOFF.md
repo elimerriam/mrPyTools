@@ -110,7 +110,11 @@ compares (tolerances: single precision; <=0.1% image pixels for rounding ties; 2
 pixels for linear masks) and prints a summary with -s.
 
 **Next: Phase 3** (PySide6 + vispy main window and GPU 2D viewer, tested pixel-by-pixel against
-render/) per PLAN.md section 4. GUI code cannot run in the Claude sandbox: the user runs it.
+render/). GUI layout PLANNED with the user (2026-11-20): read `notes/06_gui_plan.md` (decisions:
+same rows as mrLoadRet+GLM_v2 but Qt layouts; native macOS look; coordinate readout always
+visible; Flat/Surface/3D viewers moved up to Phase 5; milestones 3.1-3.4) and look at
+`docs/gui_mockup.html` (interactive replica of the MATLAB window with real renders). Open: confirm
+the macOS shortcut-collision proposal (notes/06 section 5). GUI code cannot run in the Claude sandbox: the user runs it.
 
 Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
 

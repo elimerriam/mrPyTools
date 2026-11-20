@@ -186,4 +186,4 @@ I propose: fix 2, 3, 6 and 7 (crashes or data errors); keep 1, 4 and 5 for ident
 
 **Q6. Python environment.** What do you use on the Mac (conda/mamba, uv, system Python)? I'll target Python 3.11+ and provide an environment file.
 
-**Q7. Menu scope.** `notes/03_gui_glmv2.md` §3 tags every menu item P0/P1/P2/X. Please skim that list and flag anything your lab uses daily that I marked P2 or X.
+**Q7. Menu scope.** *(Answered 2026-11-20: P0+P1, plus Flat/Surface/3D viewers moved up; GUI plan in notes/06.)* `notes/03_gui_glmv2.md` §3 tags every menu item P0/P1/P2/X. Please skim that list and flag anything your lab uses daily that I marked P2 or X.

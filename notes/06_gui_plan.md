@@ -1,0 +1,106 @@
+# 06 — Phase 3 GUI plan: the mrLoadRet + GLM_v2 main window in PySide6 + vispy
+
+Agreed 2026-11-20 with the user, looking at `docs/gui_mockup.html` (interactive replica of the
+MATLAB window at its exact normalized positions, filled with s001720171026's restored state and
+real renders from `mrpytools.render`). Control inventory, callbacks and menu tree: `notes/03`.
+
+## 1. Decisions
+
+| question | decision |
+|---|---|
+| Geometry | **Same rows, Qt layouts.** Same controls, order, grouping and base-type row swapping as mrLoadRet+GLM_v2, laid out by Qt: fixed-width left column, image area grows with the window, fields wide enough for their text (MATLAB truncates e.g. rotate "73.2558"), HiDPI-safe. Not pixel-identical to MATLAB's normalized positions. |
+| Look | **Native macOS widgets** (window background, sliders, popups, lists); only the layout is mrLoadRet's. |
+| Coordinate readout | **Always visible** status line under the image: Scan / Base / Magnet (or Talairach) coordinates and the current overlay's raw value at the mouse. Clicking still calls the interrogator only while *Plots ▸ Interrogate Overlay* is checked (then the interrogator popup + function field appear in the same line, as in MATLAB). Deliberate deviation (docs/differences.md). |
+| Menu scope | P0 + P1 of notes/03 §3, plus **Plots ▸ Flat Viewer / Surface Viewer / 3D Viewer** moved up from P2 (scheduled with flats/surfaces, Phase 5). |
+| GLM_v2 | Its layout is the **native** layout (multi-select ROI/overlay lists, ROI display-mode popup, clip across overlays + clipping list, min/max cortical depth with Fix Depth Range, gyrus/sulcus checkbox, stacked colorbars, its menu items). The plugin API (notes/03 §5b) is for genuinely optional extras. |
+| Earlier decisions | PySide6 + vispy for 2-D and surfaces (no PyVista); scripting API unchanged; GUI never imported by core code (hooks in `mlr`). |
+
+## 2. Window structure
+
+```
+QMainWindow  (title "<session dir>: <scan description>", as mlrGuiSet 'scan')
+├─ menu bar  (macOS: the global menu bar)  File Edit Window Analysis Overlays View ROI Plots
+└─ central QSplitter (horizontal; left side fixed-width by default, user-resizable)
+   ├─ LeftColumn (QScrollArea → QWidget, QVBoxLayout of sections; ~260 px at 100 %)
+   │   ├─ GroupScanSection    Group [popup]          Scan [slider][edit] (slider hidden if ≤1 scan)
+   │   ├─ BaseSection         Base [popup]
+   │   │    ├─ QStackedWidget per swapped row (index = baseType):
+   │   │    │    row A: Slice [slider][edit]                    | Cortical Depth min [slider][edit]
+   │   │    │    row B: (o)sagittal (o)axial (o)coronal         | max [slider][edit]
+   │   │    │    row C: (o)Single (o)Multi (o)3D                | [x] Fix Depth Range
+   │   │    ├─ Gamma [slider][edit]; Rotate [slider][edit]
+   │   │    └─ row D (stacked): Tilt [slider][edit] (surface / multi-axis) | [x] Show Gyrus/Sulcus Boundaries (flat) | empty
+   │   ├─ ROISection          ROIs  [x] Display Labels;  Display mode [popup];  [multi-select list]
+   │   └─ OverlaySection      Analysis [popup];  Overlays [x] Clip across overlays;  [multi-select list]
+   │                          Clipping overlays [list];  Min [edit]  Max [edit];  [min slider];  [max slider];
+   │                          Alpha [slider][edit]
+   └─ RightPane (QVBoxLayout)
+       ├─ ImageView     vispy SceneCanvas: 2-D image (PanZoom camera locked to MATLAB's aspect rules) or
+       │                3-D surface (orthographic camera, az/el from rotate/tilt); multi-axis = 2×2 grid of views
+       ├─ ColorbarView  one row per selected overlay; 5 ticks (1 overlay) or left/right min/max labels (stacked)
+       └─ StatusLine    [Interrogator ▾][function]  Scan [x y z]  Base [x y z]  Magnet [x y z]  <overlay> [value]
+                        (the interrogator pair only while Interrogate Overlay is on)
+```
+
+Reusable widgets:
+* `SliderEdit` — slider + edit box with mrLoadRet semantics: integer vs float steps, MATLAB's
+  sliderStep, `clipToSlider` (rotate wraps modulo 360), empty entry restores the old value,
+  overlay Min/Max typed outside the range **extend** `overlay.range`, 6-decimal display (min
+  floored, max ceiled at 1e-6), cortical depth snapped to the bin grid with the Fix Depth Range
+  link.
+* `MultiSelectList` — QListWidget with extended selection that reports 1-based index vectors
+  (curROI / curOverlay / clipping overlay) and accepts the `"* "` prefixes of the clipping list.
+
+## 3. How the GUI talks to the model (no Qt in core)
+
+* **Controls → model:** each widget callback is the MATLAB callback ported 1:1 (notes/03 §1):
+  `view_set(...)`, then `refresh` (debounced: slider drags coalesce to one redraw per frame).
+* **Model → controls:** `mlr.gui_set(view, param, value)` is the mlrGuiSet port. The GUI installs a
+  `GuiController` whose `gui_set` updates widgets with signals blocked (no feedback loops), including
+  the base-type row swaps, enable/disable rules (multi-overlay selection disables Min/Max and the
+  clipping list) and menu enabling (Export surface, Calculate Distance, ROI tools on surfaces).
+* `mlr.refresh_display(view_num)` → schedule a redraw of that view's window.
+* `mlr.ask(...)` → Qt dialogs: a generic **ParamsDialog** (port of mrParamsDialog: string/number/
+  popupmenu/checkbox/array/pushbutton, groups and contingencies) used by every edit/analysis
+  dialog; QMessageBox for yes/no; QFileDialog for file choices.
+* Window lifecycle = mrOpenWindow / mrQuit: `mr_open_window(figure=<window>)` restores
+  mrLastView; closing the window calls `mr_save_view` (+ prefs/figure location), as mrQuit.
+
+## 4. Rendering
+
+1. **M1: reference renderer in the window.** `render.display.refresh_display(v)` produces the
+   exact MATLAB image; the ImageView shows it as a texture and draws ROI outline segments as line
+   visuals. Correct by construction and enough to build and test the whole GUI.
+2. **M2: GPU renderer** (PLAN §3.3): base and scan overlays as 3-D float textures; base2scan,
+   clip, range, colormap LUT, alpha and blending in a fragment shader; slider drags = uniform
+   updates. Accepted when the GPU output equals the reference renderer pixel for pixel in an
+   offscreen test (`pytest -m gui` on the Mac), for the Phase 2 states.
+3. Surfaces (Phase 5): per-vertex colours from the reference pipeline first, then a vertex-shader
+   version; unlit, orthographic, MATLAB az/el; ROI as a per-vertex attribute.
+
+## 5. Keyboard
+
+* mrLoadRet's accelerators (notes/03 §4) as Cmd+key on macOS (Qt maps Ctrl→Cmd), **except** where
+  they collide with macOS conventions: proposal — Cmd-Q stays *Quit* (contiguous-ROI create moves to
+  Cmd-Shift-Q), Cmd-W stays *Close window* (subtract-polygon → Cmd-Shift-W); keep Cmd-A/S/V/Z as
+  mrLoadRet's ROI shortcuts because the window has no text-editing focus there (edit boxes keep the
+  standard meaning while focused). All configurable in Preferences. *To confirm with the user.*
+* Arrow keys (mrAcceleratorKeys, inactive in MATLAB): ←/→ slice, ↑/↓ scan when the image has
+  focus — opt-in preference.
+
+## 6. Phase 3 milestones (what the user runs on the Mac)
+
+| milestone | content | check |
+|---|---|---|
+| 3.1 window shell | menus (P0 items wired to existing functions, others disabled), left column with all controls bound to view_get/view_set, base-type row swapping, ImageView with the reference renderer, colorbar, status line, open session → restore mrLastView, quit → save | user opens s001720171026, browses groups/scans/bases/overlays; `pytest -m gui` smoke tests (pytest-qt) |
+| 3.2 interaction | slice/scroll, rotate, gamma, clip/alpha sliders, depth controls, multi-select overlays/ROIs, ROI display modes and labels, mouse readout, Interrogate Overlay with corAnalPlot/timecoursePlot (pyqtgraph graph window) | manual checklist vs MATLAB side by side |
+| 3.3 GPU renderer | shader pipeline for volumes and flats; offscreen pixel test vs `render/` | `pytest -m gui` pixel tests; performance targets of PLAN §3.4 |
+| 3.4 dialogs | ParamsDialog; Edit Overlay, Edit Base, Preferences, Info dialogs; Analysis ▸ View/Modify Params (corAnal path) | manual |
+
+Phase 4 (ROI drawing/editing), Phase 5 (flats/surfaces + Flat/Surface/3D viewers), Phase 6
+(corAnal compute) follow PLAN §4.
+
+## 7. Dependencies
+
+`pip install -e '.[gui]'` adds PySide6, vispy, pyqtgraph (and pytest-qt for GUI tests). The
+Claude sandbox cannot run Qt/OpenGL: GUI code is written there, run and screenshotted by the user.
