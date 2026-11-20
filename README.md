@@ -5,7 +5,7 @@ keeps mrTools' structure and reads/writes the same session directories, so MATLA
 working on sessions touched by Python. See [PLAN.md](PLAN.md) for scope and phases and `notes/`
 for the detailed specs extracted from the MATLAB source.
 
-**Status: Phase 1 in progress (view model, viewGet/viewSet, loadAnat).** No viewer yet. See HANDOFF.md.
+**Status:** Phases 0–2 done and validated against MATLAB (file I/O, view model with all of viewGet/viewSet, loadAnat, mrLastView, mrInit, reference renderer). Phase 3 (the mrLoadRet window, PySide6 + vispy) in progress: `python -m mrpytools.gui <session> --read-only`. See HANDOFF.md.
 
 | module | MATLAB counterpart |
 |---|---|
