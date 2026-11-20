@@ -198,17 +198,25 @@ def save_base_sidecar(base: MatStruct, image_path) -> str:
 # ----------------------------------------------------------------------------------------------
 def load_last_view(home_dir):
     """mlrLoadLastView: returns ``(view, viewSettings)`` or ``(None, None)`` if absent."""
-    path = os.path.join(os.fspath(home_dir), "mrLastView.mat")
+    return load_last_view_file(os.path.join(os.fspath(home_dir), "mrLastView.mat"))
+
+
+def load_last_view_file(path):
+    """mlrLoadLastView(filename): ``(view, viewSettings)`` from a given file, or ``(None, None)``.
+
+    Deviation: MATLAB >= R2014b refuses a file whose viewSettings.version is < 2 (old-style
+    figure handles) and renames it to mrLastView.mat.old; we can read such files, so we load
+    them with a warning and never rename anything."""
+    path = os.fspath(path)
     if not os.path.isfile(path):
         return None, None
     d = matfile.loadmat(path)
     vs = d.get("viewSettings")
     view = d.get("view")
-    if vs is not None and isinstance(vs, MatStruct):
-        ver = vs.get("version")
-        if ver is None or float(ver) < 2.0:
-            warnings.warn("mrLastView.mat has viewSettings.version < 2; MATLAB >= R2014b would "
-                          "rename it to mrLastView.mat.old. Loading it anyway.")
+    ver = vs.get("version") if isinstance(vs, MatStruct) else None
+    if ver is None or float(ver) < 2.0:
+        warnings.warn(f"{path} has no viewSettings.version >= 2 (old-style figure handles); "
+                      "MATLAB >= R2014b would rename it to mrLastView.mat.old. Loading it anyway.")
     return view, vs
 
 

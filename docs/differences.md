@@ -13,6 +13,8 @@ crashes and data errors; list every deviation here.
 | `setRangeToMaxAcrossSlices` wrong indexing after the first overlay | (Phase 2) | — |
 | loadAnat errors (`||` on an empty operand) when a sidecar `base.type` is `[]` | treated as a volume (type 0) | io/anat.py |
 | mlrImageHeaderLoad: a NIfTI `dim(1) > 7` with no zero entry leaves `nDim = []` (typo `nDim == 7`) | nDim = 7 | io/mlrimage.py |
+| mlrLoadLastView refuses an mrLastView.mat without viewSettings.version >= 2 and renames it to `.mat.old` (R2014b+ cannot load old figure handles) | loaded with a warning; nothing renamed | io/session.py |
+| mrOpenWindow's fallback `dir('Anatomy/*.img')` also lists dot files (AppleDouble `._x.img` on Box/SMB volumes sort first and fail to load) and directories | skipped; case-insensitive match on macOS as MATLAB's dir | core/lastview.py |
 | mlrImageOrient accepts an orientation with a non-axis letter (e.g. 'LPX') and then fails indexing with 0 | rejected like other invalid orientations (returns xform `None`) | io/mlrimage.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)
@@ -39,6 +41,9 @@ crashes and data errors; list every deviation here.
 | MAT v7.3 (HDF5) files cannot be read yet | needs h5py; MATLAB only uses v7.3 for variables > 2 GB |
 | `.mat` files written by Python store integer-valued doubles as doubles (MATLAB compresses them to small integer types on disk) | the MATLAB class is identical (double); files are compressed anyway |
 | NaNs are written with MATLAB's bit pattern (sign bit set) | makes re-written NIfTI files byte-identical |
+| mrOpenWindow's `mrSetPref('importROIPath','')` also writes ~/.mrDefaults.mat | reset in memory only (opening a session never writes the prefs file) | core/lastview.py |
+| mrSaveView writes `-v7.3` (with a warning) when the view is >= 2 GB | not possible yet (needs h5py); `mr_save_view(compress=True)` writes a compressed v7 file | core/lastview.py |
+| restore + save of a session's mrLastView.mat without a GUI leaves `view.figure` and `view.curslice.baseCoords/overlayCoords` empty | they are set by the figure and by refreshMLRDisplay (Phase 2/3) | core/lastview.py |
 | `.nii.gz` images are decompressed into a temporary directory (MATLAB gunzips next to the file and deletes it afterwards); `header.hdr.hdr_name/img_name` of an mlrImage header then name the temporary file | never writes into the session; the names are not used downstream |
 | loadAnat's mean over the frames of a 4-D file is computed slice by slice | memory (a 4-D tseries is several GB as double); equal up to summation-order rounding (identical on the example session) |
 | mlrImage: Agilent fid/fdf and SDT/EDT images, extension-less names (mlrImageParseArgs adds `niftiFileExtension`), `struct('filename',...)` arguments and view/scanNum arguments are not supported | not needed by the v1 callers (loadAnat, tseries headers); raise or return None with a message |

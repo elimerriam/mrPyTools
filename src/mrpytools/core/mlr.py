@@ -14,6 +14,7 @@ non-GUI code never imports Qt:
 * ``mlr.ask(question, choices, default)`` — questdlg / mrParamsDialog; returns ``default``
   when no GUI is installed
 * ``mlr.warn(msg)``                     — mrWarnDlg (default: ``warnings.warn``)
+* ``mlr.refresh_display(view_num)``     — refreshMLRDisplay; no-op until a GUI installs itself
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ class MLRState:
         self.ask = lambda question, choices=None, default=None: default
         self.warn = lambda msg: warnings.warn(msg, stacklevel=3)
         self.disp = lambda msg: None   # MATLAB disp() messages; set to print for verbosity
+        self.refresh_display = lambda view_num: None   # refreshMLRDisplay(viewNum)
         self.reset()
 
     def reset(self):

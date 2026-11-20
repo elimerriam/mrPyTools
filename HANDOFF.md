@@ -4,7 +4,7 @@ Read this first when resuming (e.g. in a new Claude session on another machine).
 PLAN.md (scope/phases), notes/05_phase1_design.md (coding conventions for view_get/view_set),
 docs/differences.md (deliberate MATLAB deviations), and notes/01–04 (specs from MATLAB source).
 
-Last updated: 2026-11-20 (second session: mlrImage + loadAnat done).
+Last updated: 2026-11-20 (second session: mlrImage + loadAnat, mrLastView restore/save done).
 
 ## Decisions already agreed with the user (don't re-ask)
 
@@ -47,12 +47,16 @@ MATLAB-comparison tests pass). Own MAT v5 reader/writer (`io/matfile.py`; scipy'
 - Note: `tseries-180216-092303.mat` in Averages/TSeries holds a `base` sidecar (rotate 0, clip),
   not averaging params; loadAnat uses it.
 
+- `core/lastview.py`: `mr_open_window` (non-GUI mrOpenWindow incl. the loadAnatomy fallback),
+  `restore_last_view`, `mlr_load_last_view`, `mr_save_view`; new hook
+  `mlr.refresh_display(view_num)`. On the example session, restore + save reproduces
+  MATLAB's mrLastView.mat exactly (all bases/analyses/overlays/ROIs/loadedAnalyses/
+  groupScanNum, same field order) except base.h handles, view.figure and view.curslice
+  (GUI/refreshMLRDisplay products). Reviewed by a sub-agent; fixes applied. 249 tests pass.
+
 Remaining Phase 1 work, in order:
 1. ~~io/mlrimage.py + loadAnat~~ (done, see above).
-2. **Restore a view from mrLastView** (non-GUI part of View/mrOpenWindow.m:104-209: isview,
-   re-install bases via newBase, curGroup/curBase/curScan, analyses via newAnalysis,
-   loadedAnalyses, groupScanNum, ROIs via newROI, showROIs/labelROIs/roiGroup) and saving it
-   (mrSaveView: `View.to_matlab()` + io.session.save_last_view).
+2. ~~Restore a view from mrLastView and save it~~ (done, see above).
 3. **mrInit** function form (Init/mrInit.m; notes/01 §5.2) + makeEmptyMLRDir.
 4. **validation/phase1_check.m**: MATLAB script that opens the test session, runs a scripted
    sequence of viewSets (switch groups, load corAnal, load bases/ROIs from mrLastView, change
