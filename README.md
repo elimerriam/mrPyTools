@@ -1,0 +1,82 @@
+# mrPyTools
+
+A Python re-implementation of [mrTools](https://github.com/justingardner/mrTools) (mrLoadRet) that
+keeps mrTools' structure and reads/writes the same session directories, so MATLAB mrTools keeps
+working on sessions touched by Python. See [PLAN.md](PLAN.md) for scope and phases and `notes/`
+for the detailed specs extracted from the MATLAB source.
+
+**Status: Phase 0 (file I/O and transforms).** No viewer yet.
+
+| module | MATLAB counterpart |
+|---|---|
+| `mrpytools.io.matfile` | `load`/`save` for MAT v5/v7 files, lossless (classes, shapes, empties, struct arrays, cells) |
+| `mrpytools.io.nifti` | `cbiReadNiftiHeader`, `cbiReadNifti`, `cbiWriteNifti`, `cbiCreateNiftiHeader`, quaternion functions |
+| `mrpytools.io.session` | `loadSession`/`saveSession`, analysis/ROI/anatomy-sidecar files, `mlrLoadLastView`/`mrSaveView` |
+| `mrpytools.core.validate` | `isscan`, `isanalysis`, `isoverlay`, `isroi`, `isbase`, `isview` |
+| `mrpytools.core.xforms` | `viewGet` transforms: `scan2mag`, `base2scan`, `base2roi`, `scan2roi`, ... |
+| `mrpytools.core.prefs` | `mrGetPref`/`mrSetPref` (reads your `~/.mrDefaults.mat`) |
+| `mrpytools.core.mlrutil` | `fixBadChars`, `color2RGB`, exact `jet`/`hot`/`hsv`/`gray` |
+
+## Install (macOS, tcsh)
+
+```
+cd ~/proj/mrPyTools
+python3 -m venv .venv
+source .venv/bin/activate.csh        # bash/zsh: source .venv/bin/activate
+pip install -e '.[test]'
+```
+
+## Run the tests
+
+```
+pytest                                              # synthetic tests + example-session tests
+setenv MRPY_TEST_SESSION ~/data/s001720171026       # (default location; bash: export ...)
+```
+
+Tests marked `session` use the example session; tests comparing against MATLAB are skipped until
+`validation/reference_phase0.mat` exists (see below).
+
+## Phase 0 validation against MATLAB
+
+1. Write a Python copy of every session file:
+
+   ```
+   mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy
+   ```
+
+2. In MATLAB (with mrTools on the path):
+
+   ```matlab
+   addpath ~/proj/mrPyTools/validation
+   phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy')
+   ```
+
+   This writes `validation/reference_phase0.mat` (transforms etc. computed by mrTools) and checks
+   that MATLAB sees the Python-written files as identical to the originals.
+
+3. Run `pytest` again: the MATLAB comparison tests now run too.
+
+## Quick use
+
+```python
+import os
+from mrpytools.io import session, nifti
+from mrpytools.core import xforms
+from mrpytools.io.matfile import as_list
+
+home = os.path.expanduser("~/data/s001720171026")
+s, groups, problems = session.load_session(home)
+grp = as_list(groups)[3]                       # 'Retinotopy'
+sp = as_list(grp.scanParams)[0]
+ts, hdr = nifti.read_nifti(os.path.join(home, grp.name, "TSeries", sp.fileName),
+                           subset=[None, None, 27, None])          # one slice, all frames
+view, view_settings = session.load_last_view(home)
+roi = view.ROIs
+M = xforms.base2scan(sp, as_list(view.baseVolumes)[2])   # flat base -> scan voxels (1-based)
+```
+
+Values follow MATLAB conventions: arrays keep MATLAB's shape and index order (`a[i-1, j-1]` is
+MATLAB's `a(i,j)`), stored coordinates are 1-based, `[]` is `None`. See the docstring of
+`mrpytools/io/matfile.py` for the full mapping.
+
+Deliberate differences from MATLAB are listed in [docs/differences.md](docs/differences.md).

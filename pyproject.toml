@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mrpytools"
+version = "0.0.1"
+description = "A Python re-implementation of mrTools (mrLoadRet) for fMRI analysis and visualization"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "See COPYRIGHT (mrTools license)" }
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+]
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.5", "vispy>=0.14", "pyqtgraph>=0.13"]
+test = ["pytest>=7"]
+nifti = ["nibabel>=5"]
+hdf5 = ["h5py>=3"]
+
+[project.scripts]
+mrpytools = "mrpytools.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "session: needs the example session (set MRPY_TEST_SESSION)",
+    "gui: needs Qt/OpenGL (run on a desktop machine)",
+]
