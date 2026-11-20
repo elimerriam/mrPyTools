@@ -35,9 +35,10 @@ def interp2(A, xq, yq, method: str = "linear", extrapval=np.nan) -> np.ndarray:
     (also accepts 'bilinear', as mrImRotate passes it).
 
     Query points outside ``[1, n]`` on either axis get ``extrapval``. 'nearest' picks
-    ``floor(q + 0.5)`` (ties go up). 'linear' is bilinear on the enclosing cell (the last cell
-    for points on the upper edge); a NaN corner propagates (as in MATLAB's griddedInterpolant,
-    0*NaN is NaN).
+    ``floor(q + 0.5)`` (ties go up). 'linear' is bilinear on the enclosing cell; corners whose
+    weight is exactly 0 do not contribute, so a query on a grid node returns that node's value
+    and NaN propagates only from contributing neighbours. Both rules were measured in MATLAB
+    (validation/phase2_check.m primitives).
     """
     A = np.asarray(A)
     xq = np.asarray(xq, dtype=float)
@@ -77,10 +78,16 @@ def interp2(A, xq, yq, method: str = "linear", extrapval=np.nan) -> np.ndarray:
     a01 = A[r0 - 1, c1 - 1]
     a10 = A[r1 - 1, c0 - 1]
     a11 = A[r1 - 1, c1 - 1]
-    top = a00 * (1 - tx) + a01 * tx
-    bot = a10 * (1 - tx) + a11 * tx
-    out[inside] = top * (1 - ty) + bot * ty
+    top = _term(a00, 1 - tx) + _term(a01, tx)
+    bot = _term(a10, 1 - tx) + _term(a11, tx)
+    out[inside] = _term(top, 1 - ty) + _term(bot, ty)
     return out
+
+
+def _term(a, w):
+    """a*w, but 0 where the weight is exactly 0 (MATLAB: zero-weight NaN corners don't count)."""
+    with np.errstate(invalid="ignore"):
+        return np.where(w == 0, 0, a * w)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -90,7 +97,8 @@ def interp3(V, xq, yq, zq, method: str = "linear", extrapval=np.nan) -> np.ndarr
     """``interp3(V, xq, yq, zq, method, extrapval)`` on the default grid: x = column (dim 2),
     y = row (dim 1), z = page (dim 3), all 1-based. So ``interp3(V, c2, c1, c3)`` samples
     ``V(c1, c2, c3)``. Points outside ``[1, n]`` on any axis get ``extrapval``. 'nearest' picks
-    ``floor(q + 0.5)``; 'linear' is trilinear with NaN propagation; complex data allowed."""
+    ``floor(q + 0.5)``; 'linear' is trilinear, zero-weight corners ignored (as interp2);
+    complex data allowed."""
     V = np.asarray(V)
     xq = np.asarray(xq, dtype=float)
     yq = np.asarray(yq, dtype=float)
@@ -121,7 +129,7 @@ def interp3(V, xq, yq, zq, method: str = "linear", extrapval=np.nan) -> np.ndarr
     for rr, wr in ((r0, 1 - ty), (r1, ty)):
         for cc, wc in ((c0, 1 - tx), (c1, tx)):
             for pp, wp in ((p0, 1 - tz), (p1, tz)):
-                acc = acc + V[rr - 1, cc - 1, pp - 1] * (wr * wc * wp)
+                acc = acc + _term(V[rr - 1, cc - 1, pp - 1], wr * wc * wp)
     out[inside] = acc
     return out
 

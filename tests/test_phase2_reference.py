@@ -73,8 +73,11 @@ def test_renders_match_matlab(ref, session_dir, monkeypatch):
         pr = caps[label]
         report.append(f"--- {label}")
         if _get(mr, "kind") == "masklinear":
-            # linear sampling returns NaN outside [1, n]: border pixels whose scan coordinate is
-            # 1 or n up to the last bit can flip between MATLAB and numpy -> allow 2% (reported)
+            # linear sampling returns NaN outside [1, n]. When the base grid coincides with the
+            # scan grid, border pixels land exactly on 1 or n and the last bit of base2scan
+            # (MATLAB's inv vs numpy's) decides: measured on vol_linear, the first image row maps
+            # to scan row 168 = n exactly in Python and 168+ulp in MATLAB (203 px, 0.6%).
+            # 'nearest' (the default) rounds first and is immune. Allow 2%, reported.
             checks = [("values", 1e-5, 1e-5, 0.02)]
             m_masks, p_masks = np.squeeze(np.asarray(mr.masks, bool)), np.squeeze(np.asarray(pr["masks"], bool))
             if m_masks.shape != p_masks.shape:

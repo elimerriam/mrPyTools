@@ -24,10 +24,12 @@ def test_interp2_nearest_linear_extrap():
     assert interp2(A, 2.5, 1, "nearest") == 3                 # ties go up
     assert interp2(A, 1.5, 1.5, "linear") == pytest.approx(3.0)
     assert interp2(A, 3, 2, "linear") == 6                    # upper edge inside
+    C = np.array([[1.0, 2, 3], [4, 5, 6], [7, 8, np.nan]])
+    np.testing.assert_array_equal(interp2(C, [1, 2, 3, 2], [2, 2, 2, 3], "linear"), [4, 5, 6, 8])  # MATLAB
     assert np.isnan(interp2(A, 3.01, 2, "linear"))
     assert interp2(A, 0.9, 1, "nearest", 0) == 0              # outside [1, n] -> extrap
     B = A.copy(); B[0, 0] = np.nan
-    assert np.isnan(interp2(B, 1.5, 1.5, "linear"))           # NaN corner propagates
+    assert np.isnan(interp2(B, 1.5, 1.5, "linear"))           # NaN corner propagates (non-zero weight)
 
 
 def test_interp3():

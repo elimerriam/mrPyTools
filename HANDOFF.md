@@ -68,7 +68,7 @@ Remaining Phase 1 work, in order:
 1. ~~io/mlrimage.py + loadAnat~~ (done, see above).
 2. ~~Restore a view from mrLastView and save it~~ (done, see above).
 3. ~~mrInit + makeEmptyMLRDir~~ (done, see above).
-4. ~~validation/phase1_check.m~~ -- RUN by the user in MATLAB R2022b (2026-11-20), and
+4. ~~validation/phase1_check.m~~ -- RUN by the user in MATLAB (2026-11-20), and
    tests/test_phase1_reference.py PASSES: the whole view sequence (13 dumps x ~100 viewGets
    after mrOpenWindow restore, group/scan/overlay/base switches, slice/orientation/rotate/
    clip/gamma/cortical depth, loadAnat, deleteBase, ROI display) matches MATLAB exactly, and
@@ -83,7 +83,16 @@ Remaining Phase 1 work, in order:
 
 **Phase 1 is DONE.**
 
-**Phase 2 -- IN PROGRESS (code written, waiting for the user's MATLAB run).**
+**Phase 2 -- DONE and validated against MATLAB (2026-11-20).** The user ran phase2_check (R2025b):
+all 14 renders match MATLAB's refreshMLRDisplay with 0 pixels beyond tolerance (max diff ~3e-8 =
+single-precision storage), base/overlay/alpha/coords/colour ranges and ROI outline segments
+match; flat linear masks identical; vol_linear differs on one border row (0.6%, last bit of
+base2scan, documented). MATLAB primitives measured: nearest ties round up; linear ignores
+zero-weight corners (a query on a grid node returns the node value) -- imgproc follows both.
+Not done (needed later by the GUI, not by the reference images): colorbar rendering, Contours
+line drawing, multi-axis/3D composition, surface camera, gyrus/sulcus boundary (edge()).
+
+Original notes:
 `src/mrpytools/render/`: imgproc (mround, interp2/3, mrImRotate, conv2 'same', rescale2rgb,
 gray), base (getBaseSlice, base RGB, flat soft edge), overlay (computeOverlay, maskOverlay /
 getOverlayBox / corAnalInterp, addBaseOverlays; agreed fixes for the alpha-overlay
@@ -98,9 +107,10 @@ linear-interpolation masks) and a "primitives" section recording MATLAB's neares
 linear NaN propagation at grid nodes (both currently ASSUMED in imgproc: ties up via
 floor(q+0.5); a NaN neighbour with zero weight propagates). tests/test_phase2_reference.py
 compares (tolerances: single precision; <=0.1% image pixels for rounding ties; 2% NaN-border
-pixels for linear masks) and prints a summary with -s. Next: user runs phase2_check; fix what it
-reports (check test_primitives_match_matlab first); then the colorbar/contours/multi-axis
-details if needed, docs, commit -> Phase 2 done. Then Phase 3 (PySide6 + vispy GUI) per PLAN.md.
+pixels for linear masks) and prints a summary with -s.
+
+**Next: Phase 3** (PySide6 + vispy main window and GPU 2D viewer, tested pixel-by-pixel against
+render/) per PLAN.md section 4. GUI code cannot run in the Claude sandbox: the user runs it.
 
 Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
 
@@ -132,4 +142,4 @@ Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
   pytest --break-system-packages`). Git inside a connected folder needs file-delete permission
   or `.git/index.lock` gets stuck. GUI code cannot run in the sandbox — the user runs it.
 - User preferences: concise answers, give exact commands to run; user works in tcsh, MATLAB
-  R2022b, NIH vision lab (MGL/EyeLink toolchain).
+  R2025b (the phase 2 reference says 25.2.0, R2025b Update 7), NIH vision lab (MGL/EyeLink toolchain).

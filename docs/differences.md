@@ -51,6 +51,7 @@ crashes and data errors; list every deviation here.
 | function handles and sparse matrices inside session files are written back as `[]` (counted and reported) | not used by mrTools session files in practice |
 | MAT v7.3 (HDF5) files cannot be read yet | needs h5py; MATLAB only uses v7.3 for variables > 2 GB |
 | `.mat` files written by Python store integer-valued doubles as doubles (MATLAB compresses them to small integer types on disk) | the MATLAB class is identical (double); files are compressed anyway |
+| linear interpolation of a base whose grid coincides with the scan grid: pixels exactly on the scan's border (coordinate 1 or n) may be NaN in one implementation and not the other | the last bit of base2scan differs (MATLAB inv vs numpy); 'nearest' (default) is unaffected |
 | NaNs are written with MATLAB's bit pattern (sign bit set) | makes re-written NIfTI files byte-identical |
 | askuser prompts (no default) in mrInit/mrReadme/fixFramePeriods/makeEmptyMLRDir | without a GUI `mlr.ask` answers **No** to destructive questions (overwrite mrSession.mat, rewrite NIfTI headers, replace Readme.txt, append notes) and **Yes** to continuing into an existing directory | core/mrinit.py |
 | mrOpenWindow's `mrSetPref('importROIPath','')` also writes ~/.mrDefaults.mat | reset in memory only (opening a session never writes the prefs file) | core/lastview.py |
