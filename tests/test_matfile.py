@@ -157,6 +157,8 @@ def test_big_endian_and_small_elements():
     assert r["x"].dtype == np.float64 and r["x"].tolist() == [[7.0, 9.0]]
 
 
+# scipy's loadmat(mat_dtype=True) drops imaginary parts (why io/matfile.py exists); expected here
+@pytest.mark.filterwarnings("ignore::numpy.exceptions.ComplexWarning")
 def test_scipy_can_read_our_files(tmp_path):
     sio = pytest.importorskip("scipy.io")
     v = sample_vars()

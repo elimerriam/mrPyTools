@@ -111,7 +111,7 @@ def jet(m: int = 256) -> np.ndarray:
 
 def hot(m: int = 256) -> np.ndarray:
     """MATLAB ``hot(m)``."""
-    n = int(np.fix(3 / 8 * m))
+    n = int(np.trunc(3 / 8 * m))   # MATLAB fix() (np.fix is deprecated in numpy 2.5)
     r = np.concatenate([np.arange(1, n + 1) / n, np.ones(m - n)])
     g = np.concatenate([np.zeros(n), np.arange(1, n + 1) / n, np.ones(m - 2 * n)])
     b = np.concatenate([np.zeros(2 * n), np.arange(1, m - 2 * n + 1) / (m - 2 * n)])
