@@ -165,8 +165,9 @@ class MultiSelectList(QtWidgets.QListWidget):
 
     selection = QtCore.Signal(list)
 
-    def __init__(self, multi=True, parent=None):
+    def __init__(self, multi=True, fit_rows=0, parent=None):
         super().__init__(parent)
+        self._fit_rows = fit_rows       # >0: grow to show up to this many rows without scrolling
         mode = (QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection if multi
                 else QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.setSelectionMode(mode)
@@ -191,6 +192,10 @@ class MultiSelectList(QtWidgets.QListWidget):
             if [self.item(i).text() for i in range(self.count())] != names:
                 self.clear()
                 self.addItems(names)
+            if self._fit_rows and self.count():
+                rows = min(self.count(), self._fit_rows)
+                h = self.sizeHintForRow(0) * rows + 2 * self.frameWidth() + 2
+                self.setMinimumHeight(max(h, 40))
             want = {k - 1 for k in selected1 if 1 <= k <= self.count()}
             for i in range(self.count()):
                 if self.item(i).isSelected() != (i in want):

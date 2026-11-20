@@ -195,7 +195,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.overlayList.selection.connect(lambda sel: self._do(L.on_overlay_selection, sel))
         lay.addWidget(self.overlayList, 3)
         lay.addWidget(QtWidgets.QLabel("Clipping overlays"))
-        self.clipList = MultiSelectList(multi=False)
+        self.clipList = MultiSelectList(multi=False, fit_rows=4)
         self.clipList.setMinimumHeight(48)
         self.clipList.selection.connect(self._clipping_selected)
         lay.addWidget(self.clipList, 1)
