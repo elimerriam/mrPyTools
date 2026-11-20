@@ -1,0 +1,154 @@
+"""The image area: a vispy canvas showing what refresh_display() computed.
+
+2-D bases (volumes, flats): the blended RGB image as a texture with nearest sampling, image rows
+going down (MATLAB ``image``), the data aspect ratio of refreshMLRDisplay (voxel sizes, rotated),
+ROI outline segments as line visuals and optional labels. Surfaces: the mesh with the per-vertex
+colours (unlit, orthographic camera; exact MATLAB camera angles are Phase 5).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import vispy
+
+vispy.use(app="pyside6")
+from vispy import scene  # noqa: E402
+from vispy.visuals.transforms import STTransform  # noqa: E402
+
+from PySide6 import QtCore, QtWidgets  # noqa: E402
+
+__all__ = ["ImageView", "image_aspect"]
+
+
+def image_aspect(v, base_num, slice_index, rotate):
+    """refreshMLRDisplay's data aspect for volumes: returns (sx, sy) so that a pixel is drawn
+    sx wide and sy high (flats/surfaces: (1, 1))."""
+    from ..core.view import view_get
+    if int(view_get(v, "baseType", base_num)) != 0:
+        return 1.0, 1.0
+    vox = np.ravel(view_get(v, "baseVoxelSize", base_num)).astype(float)
+    vox = vox[[k for k in range(3) if k != slice_index - 1]]
+    th = np.pi * rotate / 180
+    m = np.array([[np.cos(th), np.sin(th)], [-np.sin(th), np.cos(th)]])
+    xr = m @ np.array([vox[0], 0.0])
+    yr = m @ np.array([0.0, vox[1]])
+    ar = np.maximum(np.abs(np.maximum(xr, yr)), np.abs(xr - yr))
+    # daspect([ar(1) ar(2) 1]): one x unit is ar(2)/ar(1) times as long as one y unit
+    return ar[1] / ar[0], 1.0
+
+
+class ImageView(QtWidgets.QWidget):
+    """vispy SceneCanvas embedded in Qt. ``mouse_pixel(row, col)`` (1-based, or (0, 0) when off
+    the image) and ``clicked(row, col)`` signals feed the status line / interrogator."""
+
+    mouse_pixel = QtCore.Signal(int, int)
+    clicked = QtCore.Signal(int, int)
+
+    def __init__(self, bgcolor=(0.702, 0.702, 0.702), parent=None):
+        super().__init__(parent)
+        self.canvas = scene.SceneCanvas(keys=None, show=False, bgcolor=bgcolor)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.canvas.native)
+        self.view = self.canvas.central_widget.add_view()
+        self.cam2d = scene.PanZoomCamera(aspect=1, flip=(False, True, False))
+        self.cam2d.interactive = False          # as in mrLoadRet: no pan/zoom
+        self.view.camera = self.cam2d
+        self.image = scene.visuals.Image(np.zeros((2, 2, 3), np.float32), interpolation="nearest",
+                                         clim=(0, 1), parent=self.view.scene)
+        self.image.transform = STTransform(scale=(1, 1, 1))
+        # vispy's 'translucent' preset enables depth testing: lines at the image's z would be
+        # hidden behind it, so 2-D visuals are drawn in order without depth test
+        self.image.set_gl_state("translucent", depth_test=False, cull_face=False)
+        self.mesh = None
+        self.cam3d = None
+        self._lines, self._labels = [], []
+        self._shape = (0, 0)
+        self.canvas.events.mouse_move.connect(self._on_move)
+        self.canvas.events.mouse_press.connect(self._on_press)
+
+    # -- 2-D -------------------------------------------------------------------------------
+    def show_image(self, rgb, rois=None, aspect=(1.0, 1.0), labels=False, roi_names=None, line_width=1.0):
+        if self.mesh is not None:
+            self.mesh.parent = None
+            self.mesh = None
+        self.view.camera = self.cam2d
+        self.image.visible = True
+        rgb = np.ascontiguousarray(np.clip(np.nan_to_num(np.real(rgb)), 0, 1), dtype=np.float32)
+        self.image.set_data(rgb)
+        sx, sy = aspect
+        self.image.transform.scale = (sx, sy, 1)
+        self._shape = rgb.shape[:2]
+        for ln in self._lines + self._labels:
+            ln.parent = None
+        self._lines, self._labels = [], []
+        for k, roi in enumerate(rois or []):
+            if roi is None:
+                continue
+            lines = roi.get("lines")
+            if lines is None or lines.x is None or np.size(lines.x) == 0:
+                continue
+            # MATLAB axes units: pixel centres at 1..n; vispy image pixels span [i, i+1]
+            x = (np.asarray(lines.x, float) - 0.5) * sx
+            y = (np.asarray(lines.y, float) - 0.5) * sy
+            pos = np.empty((2 * x.shape[1], 2), np.float32)
+            pos[0::2, 0], pos[1::2, 0] = x[0], x[1]
+            pos[0::2, 1], pos[1::2, 1] = y[0], y[1]
+            col = tuple(float(c) for c in np.ravel(roi.color)[:3]) + (1.0,)
+            ln = scene.visuals.Line(pos=pos, connect="segments", color=col, width=line_width,
+                                    parent=self.view.scene)
+            ln.set_gl_state("translucent", depth_test=False)
+            self._lines.append(ln)
+            if labels and roi_names is not None:
+                t = scene.visuals.Text(roi_names[k], pos=(float(np.median(x)), float(np.median(y))),
+                                       color="white", font_size=10, parent=self.view.scene)
+                self._labels.append(t)
+        h, w = self._shape
+        self.cam2d.set_range(x=(0, w * sx), y=(0, h * sy), margin=0)
+        self.canvas.update()
+
+    # -- surfaces --------------------------------------------------------------------------
+    def show_surface(self, vertices, faces, vertex_rgb, rotate=0.0, tilt=0.0):
+        self.image.visible = False
+        for ln in self._lines + self._labels:
+            ln.parent = None
+        self._lines, self._labels = [], []
+        rgba = np.ones((vertex_rgb.shape[0], 4), np.float32)
+        rgba[:, :3] = np.clip(np.nan_to_num(vertex_rgb), 0, 1)
+        # XDir 'reverse': mirror x in the vertices (camera bounds ignore visual transforms)
+        vt = np.asarray(vertices, np.float32).copy()
+        vt[:, 0] *= -1
+        if self.mesh is None:
+            self.mesh = scene.visuals.Mesh(vertices=vt, faces=np.asarray(faces, np.uint32),
+                                           vertex_colors=rgba, shading=None, parent=self.view.scene)
+        else:
+            self.mesh.set_data(vertices=vt, faces=np.asarray(faces, np.uint32), vertex_colors=rgba)
+        if self.cam3d is None:
+            self.cam3d = scene.TurntableCamera(fov=0)
+        # (exact MATLAB az/el conventions are verified in Phase 5)
+        self.cam3d.azimuth = 360 - rotate
+        self.cam3d.elevation = max(-90.0, min(90.0, -tilt))
+        self.view.camera = self.cam3d
+        lo, hi = vt.min(axis=0), vt.max(axis=0)
+        self.cam3d.set_range(x=(lo[0], hi[0]), y=(lo[1], hi[1]), z=(lo[2], hi[2]))
+        self._shape = (0, 0)
+        self.canvas.update()
+
+    # -- mouse -----------------------------------------------------------------------------
+    def _pixel(self, pos):
+        if self._shape == (0, 0) or not self.image.visible:
+            return 0, 0
+        tr = self.canvas.scene.node_transform(self.image)
+        x, y = tr.map(pos)[:2]
+        col, row = int(np.floor(x)) + 1, int(np.floor(y)) + 1
+        if 1 <= row <= self._shape[0] and 1 <= col <= self._shape[1]:
+            return row, col
+        return 0, 0
+
+    def _on_move(self, event):
+        self.mouse_pixel.emit(*self._pixel(event.pos))
+
+    def _on_press(self, event):
+        r, c = self._pixel(event.pos)
+        if r:
+            self.clicked.emit(r, c)

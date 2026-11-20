@@ -1,0 +1,383 @@
+"""GUI logic without Qt: what every control shows, and what every control does.
+
+The Qt window (gui/mainwindow.py) is a thin shell around this module:
+
+* :func:`widget_state` computes, from the view, the full state of the left column (values,
+  ranges, visibility, enabling) -- the job of MATLAB's mlrGuiSet. The window calls it after any
+  change and applies the result with widget signals blocked.
+* the ``on_*`` functions are the control callbacks of mrLoadRetGUI.m / GLM_v2Plugin.m ported
+  1:1 (view_set calls); they return True when the display must be refreshed.
+* :func:`mouse_coords` maps an image pixel to base/scan/magnet coordinates and the overlay
+  value (mlrGetMouseCoords + mrInterrogator's status text).
+
+Everything here runs without Qt, so it is unit-tested in tests/test_gui_logic.py.
+"""
+
+from __future__ import annotations
+
+import os
+
+import numpy as np
+
+from ..io.matfile import is_empty
+from ..core.mlr import mlr
+
+__all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
+           "update_gui_state"]
+
+# GLM_v2 roiDisplayModePopup entries and their showROIs values (GLM_v2Plugin.m:141-161, 408-428)
+DISPLAY_MODES = [("Selected ROIs (Voxels)", "selected"), ("Selected ROIs (Perimeter)", "selected perimeter"),
+                 ("ROIs group (Voxels)", "group"), ("ROIs group (Perimeter)", "group perimeter"),
+                 ("All ROIs (Voxels)", "all"), ("All ROIs (Perimeter)", "all perimeter"), ("Hide", "hide")]
+
+
+def _vg(v, *a):
+    from ..core.view import view_get
+    return view_get(v, *a)
+
+
+def _vs(v, *a):
+    from ..core.view import view_set
+    return view_set(v, *a)
+
+
+def _num(x, default=None):
+    if is_empty(x):
+        return default
+    return float(np.ravel(np.asarray(x, dtype=float))[0])
+
+
+def _ints(x) -> list[int]:
+    if is_empty(x):
+        return []
+    return [int(round(float(t))) for t in np.ravel(np.asarray(x, dtype=float))]
+
+
+def num2str6(value) -> str:
+    """mlrGuiSet's thisNum2str: '%.6f' for non-integers, plain integers otherwise."""
+    value = float(value)
+    if value % 1 != 0:
+        return f"{value:.6f}"
+    return str(int(value))
+
+
+def num2str(value) -> str:
+    """MATLAB num2str for a scalar (up to 4 decimals, trailing zeros dropped; e.g. 73.2558)."""
+    value = float(value)
+    if value % 1 == 0:
+        return str(int(value))
+    return f"{value:.4f}".rstrip("0").rstrip(".") if abs(value) >= 1 else f"{value:.4g}"
+
+
+# ----------------------------------------------------------------------------------------------
+# state of the left column (mlrGuiSet)
+# ----------------------------------------------------------------------------------------------
+def clipping_labels(v, overlay_list) -> list[str]:
+    """mlrGuiSet 'clippingOverlays': overlay names with '* ' if the clip cuts into the data range
+    (or min == max clip), '  ' otherwise."""
+    names = list(_vg(v, "overlayNames") or [])
+    out = []
+    for o in overlay_list:
+        clip = np.ravel(np.asarray(_vg(v, "overlayClip", o), dtype=float)) if not is_empty(_vg(v, "overlayClip", o)) else None
+        mn = _vg(v, "minOverlaydata", o)
+        mx = _vg(v, "maxOverlaydata", o)
+        star = False
+        if clip is not None:
+            star = ((not is_empty(mn) and clip[0] - _num(mn) > 1e-7)
+                    or (not is_empty(mx) and _num(mx) - clip[1] > 1e-7)
+                    or clip[0] == clip[1])
+        out.append(("* " if star else "  ") + (names[o - 1] if 0 < o <= len(names) else "?"))
+    return out
+
+
+def update_gui_state(v, clip_across: bool, clipping_value: int, alpha=None, omin=None, omax=None):
+    """Keep ``mlr.gui_state`` (read by viewGet's GUI branches: clippingOverlayList,
+    curClippingOverlay, alpha, overlayMin/Max) consistent with the widgets."""
+    gs = getattr(mlr, "gui_state", None)
+    if gs is None:
+        gs = {}
+        mlr.gui_state = gs
+    gs["clipAcrossOverlays"] = bool(clip_across)
+    lst = _ints(_vg(v, "clippingOverlayList"))
+    gs["clippingOverlaysListbox"] = clipping_labels(v, lst) if lst else []
+    gs["clippingOverlaysValue"] = max(1, min(int(clipping_value or 1), max(1, len(lst))))
+    for k, val in (("alphaSlider", alpha), ("overlayMinSlider", omin), ("overlayMaxSlider", omax)):
+        if val is None:
+            gs.pop(k, None)
+        else:
+            gs[k] = val
+    return gs
+
+
+def widget_state(v) -> dict:
+    """Everything the left column, title and colorbar need, computed from the view."""
+    from ..core.prefs import get_pref
+    s = {}
+    groups = list(_vg(v, "groupNames") or [])
+    s["groups"] = groups
+    s["group"] = int(_num(_vg(v, "curGroup"), 1))
+    n_scans = int(_vg(v, "nScans") or 0)
+    s["nScans"] = n_scans
+    s["scan"] = int(_num(_vg(v, "curScan"), 1))
+    desc = _vg(v, "description") if n_scans else ""
+    s["title"] = f"{_vg(v, 'homeDir')}: {desc or ''}"
+    bases = list(_vg(v, "baseNames") or [])
+    s["bases"] = bases
+    cur_base = _vg(v, "curBase")
+    s["base"] = int(_num(cur_base, 0)) if bases else 0
+    bt = int(_num(_vg(v, "baseType"), 0)) if bases else 0
+    s["baseType"] = bt
+    multi = int(_num(_vg(v, "baseMultiAxis"), 0)) if bases else 0
+    s["multiAxis"] = multi
+    if bases:
+        dims = [int(d) for d in np.ravel(_vg(v, "baseDims"))]
+        si = _vg(v, "baseSliceIndex")
+        s["nSlices"] = dims[int(si) - 1] if bt == 0 and si is not None else 1
+        s["slice"] = int(_num(_vg(v, "curSlice"), 1))
+        s["sliceOrientation"] = int(_num(_vg(v, "sliceOrientation"), 1))
+        s["gamma"] = _num(_vg(v, "baseGamma"), 1.0)
+        s["rotate"] = _num(_vg(v, "baseRotate"), 0.0)
+        s["tilt"] = _num(_vg(v, "baseTilt"), 0.0)
+        cd = _vg(v, "corticalDepth")
+        cd = [float(x) for x in np.ravel(cd)] if not is_empty(cd) else [0.5, 0.5]
+        s["depth"] = (min(cd), max(cd))
+        gsb = _vg(v, "displayGyrusSulcusBoundary")
+        s["gyrus"] = bool(_num(gsb, 0))
+    else:
+        s.update(nSlices=1, slice=1, sliceOrientation=1, gamma=1.0, rotate=0.0, tilt=0.0, depth=(0.5, 0.5), gyrus=False)
+    bins = int(get_pref("corticalDepthBins") or 11)
+    s["depthBins"] = bins
+    # rows that swap with the base type (mlrGuiSet 'baseType')
+    s["showSlice"] = bt == 0
+    s["showDepth"] = bt >= 1
+    s["showTilt"] = bt == 2 or (bt == 0 and multi > 0)
+    s["showGyrus"] = bt == 1
+    # ROIs
+    s["rois"] = list(_vg(v, "roiNames") or [])
+    s["curROI"] = _ints(_vg(v, "curROI"))
+    s["labelROIs"] = bool(_num(_vg(v, "labelROIs"), 0))
+    show = _vg(v, "showROIs") or "all perimeter"
+    s["showROIs"] = show
+    modes = [m for _, m in DISPLAY_MODES]
+    s["displayMode"] = modes.index(show) if show in modes else 5
+    # analyses / overlays
+    s["analyses"] = list(_vg(v, "analysisNames") or [])
+    s["analysis"] = int(_num(_vg(v, "curAnalysis"), 0)) if s["analyses"] else 0
+    s["overlays"] = list(_vg(v, "overlayNames") or []) if s["analyses"] else []
+    s["curOverlay"] = _ints(_vg(v, "curOverlay")) if s["overlays"] else []
+    s["clipAcross"] = bool(_num(_vg(v, "clipAcrossOverlays"), 0)) if s["analyses"] else False
+    s["overlayControlsEnabled"] = len(s["curOverlay"]) <= 1
+    s["alpha"] = _num(_vg(v, "alpha", s["curOverlay"][0]) if s["curOverlay"] else None, 1.0)
+    return s
+
+
+def overlay_minmax_state(v, clipping_overlay):
+    """(range, min value, max value, min text, max text) for the Min/Max controls of the given
+    clipping overlay (mlrGuiSet overlayMin/Max/MinRange/MaxRange), or None."""
+    if is_empty(clipping_overlay):
+        return None
+    o = int(_num(clipping_overlay))
+    rng = _vg(v, "overlayRange", o)
+    clip = _vg(v, "overlayClip", o)
+    if is_empty(rng) or is_empty(clip):
+        return None
+    rng = [float(x) for x in np.ravel(rng)]
+    clip = [float(x) for x in np.ravel(clip)]
+    lo = clip[0] if clip[0] % 1 == 0 else np.floor(clip[0] * 1e6) / 1e6
+    hi = clip[1] if clip[1] % 1 == 0 else np.ceil(clip[1] * 1e6) / 1e6
+    lo_s = min(max(lo, rng[0]), rng[1])           # clipToSlider
+    hi_s = min(max(hi, rng[0]), rng[1])
+    return rng, lo_s, hi_s, num2str6(lo_s), num2str6(hi_s)
+
+
+# ----------------------------------------------------------------------------------------------
+# callbacks (mrLoadRetGUI.m / GLM_v2Plugin.m); each returns True if a redraw is needed
+# ----------------------------------------------------------------------------------------------
+def on_group(v, index1):
+    _vs(v, "curGroup", int(index1)); return True
+
+
+def on_scan(v, value):
+    _vs(v, "curScan", int(round(value))); return True
+
+
+def on_base(v, index1):
+    _vs(v, "curBase", int(index1)); return True
+
+
+def on_slice(v, value):
+    _vs(v, "curSlice", int(round(value))); return True
+
+
+def on_slice_orientation(v, name):
+    _vs(v, "sliceOrientation", name); return True
+
+
+def on_multi_axis(v, k):
+    _vs(v, "baseMultiAxis", int(k)); return True
+
+
+def on_depth(v, which: str, new_value: float, linked: bool, cur_min: float, cur_max: float):
+    """corticalDepthSlider/Text (min) and corticalMaxDepthSlider/Text (max) with GLM_v2's Fix
+    Depth Range: with the link on, both ends move by the same amount; the move is rejected
+    (returns False) if the other end would leave [0, 1]."""
+    if linked:
+        if which == "min":
+            other = cur_max + new_value - cur_min
+            if not (0 <= other <= 1):
+                return False
+            _vs(v, "corticalMinDepth", new_value)
+            _vs(v, "corticalMaxDepth", other)
+        else:
+            other = cur_min + new_value - cur_max
+            if not (0 <= other <= 1):
+                return False
+            _vs(v, "corticalMinDepth", other)
+            _vs(v, "corticalMaxDepth", new_value)
+        return True
+    _vs(v, "corticalMinDepth" if which == "min" else "corticalMaxDepth", new_value)
+    return True
+
+
+def on_gamma(v, value):
+    _vs(v, "baseGamma", float(value)); return True
+
+
+def on_rotate(v, value):
+    _vs(v, "rotate", float(value)); return True
+
+
+def on_tilt(v, value):
+    _vs(v, "tilt", float(value)); return True
+
+
+def on_gyrus(v, on):
+    _vs(v, "displayGyrusSulcusBoundary", 1 if on else 0); return True
+
+
+def on_label_rois(v, on):
+    _vs(v, "labelROIs", 1 if on else 0); return True
+
+
+def on_display_mode(v, index0):
+    _vs(v, "showROIs", DISPLAY_MODES[int(index0)][1]); return True
+
+
+def on_roi_selection(v, rois1):
+    if rois1:
+        _vs(v, "curROI", np.array([rois1], dtype=float) if len(rois1) > 1 else float(rois1[0]))
+    return True
+
+
+def on_analysis(v, index1):
+    _vs(v, "curAnalysis", int(index1)); return True
+
+
+def on_clip_across(v, on):
+    _vs(v, "clipAcrossOverlays", 1 if on else 0); return True
+
+
+def on_overlay_selection(v, overlays1):
+    if overlays1:
+        _vs(v, "curOverlay", np.array([overlays1], dtype=float) if len(overlays1) > 1 else float(overlays1[0]))
+    return True
+
+
+def on_overlay_min(v, value, slider_range, from_text: bool):
+    """overlayMinSlider/Text: a typed value below the slider minimum widens overlay.range; above
+    the slider maximum it is clipped."""
+    lo, hi = slider_range
+    if from_text:
+        if value > hi:
+            value = hi
+        elif value < lo:
+            _vs(v, "overlayRange", np.array([[value, hi]]))
+    _vs(v, "overlayMin", float(value), _vg(v, "curClippingOverlay"))
+    return True
+
+
+def on_overlay_max(v, value, slider_range, from_text: bool):
+    """overlayMaxSlider/Text: a typed value above the slider maximum widens overlay.range; below
+    the slider minimum it is clipped."""
+    lo, hi = slider_range
+    if from_text:
+        if value > hi:
+            _vs(v, "overlayRange", np.array([[lo, value]]))
+        elif value < lo:
+            value = lo
+    _vs(v, "overlayMax", float(value), _vg(v, "curClippingOverlay"))
+    return True
+
+
+def on_alpha(v, value):
+    _vs(v, "alpha", float(value)); return True
+
+
+# ----------------------------------------------------------------------------------------------
+# mouse -> coordinates (mlrGetMouseCoords, mrInterrogator status text)
+# ----------------------------------------------------------------------------------------------
+def mouse_coords(v, row: int, col: int):
+    """For 1-based image pixel (row, col) of the displayed 2-D slice: dict with 'base' (not
+    rounded), 'scan' (rounded, None outside the scan), 'tal' or 'magnet', 'overlayName',
+    'overlayValue' (raw scan voxel value, as viewGet overlayDataVal); None outside the image."""
+    from ..core.xforms import shift_origin_xform
+    csb = _vg(v, "cursliceBaseCoords")
+    if is_empty(csb):
+        return None
+    csb = np.asarray(csb, dtype=float)
+    if csb.ndim == 4:
+        csb = csb[:, :, :, 0]
+    if not (1 <= row <= csb.shape[0] and 1 <= col <= csb.shape[1]):
+        return None
+    base = csb[row - 1, col - 1, :3]
+    out = {"base": base, "scan": None, "tal": None, "magnet": None, "overlayName": None, "overlayValue": None}
+    if np.all(base == 0) or np.any(np.isnan(base)):
+        return out
+    hb = np.r_[base, 1.0]
+    b2s = _vg(v, "base2scan")
+    if not is_empty(b2s):
+        sc = np.sign(np.asarray(b2s) @ hb) * np.floor(np.abs(np.asarray(b2s) @ hb) + 0.5)
+        dims = np.ravel(_vg(v, "scanDims")) if not is_empty(_vg(v, "scanDims")) else None
+        if dims is not None and np.all(sc[:3] >= 1) and np.all(sc[:3] <= dims[:3]):
+            out["scan"] = sc[:3].astype(int)
+    b2t = _vg(v, "base2tal")
+    if not is_empty(b2t):
+        t = np.asarray(b2t) @ hb
+        out["tal"] = np.sign(t[:3]) * np.floor(np.abs(t[:3]) + 0.5)
+    else:
+        q = _vg(v, "baseQform")
+        if not is_empty(q):
+            out["magnet"] = (np.asarray(q) @ shift_origin_xform() @ hb)[:3]
+    co = _vg(v, "curOverlay")
+    if out["scan"] is not None and not is_empty(co):
+        names = _vg(v, "overlayNames") or []
+        o = _ints(co)[0]
+        out["overlayName"] = names[o - 1] if 0 < o <= len(names) else None
+        try:
+            val = _vg(v, "overlayDataVal", *[float(x) for x in out["scan"]])
+            out["overlayValue"] = None if is_empty(val) else float(np.ravel(val)[0])
+        except Exception:
+            out["overlayValue"] = None
+    return out
+
+
+def format_coords(c) -> dict:
+    """Status-line strings (mrInterrogator: 'Scan [%i %i %i]', 'Base [%0.4g ...]',
+    'Talairach [%0.4g ...]' / 'Magnet [%0.1f ...]', 'Overlay [%f]')."""
+    if c is None:
+        return {"scan": "", "base": "", "third": "", "thirdLabel": "Magnet", "overlay": "", "overlayLabel": ""}
+    def g4(x):
+        return f"{x:.4g}"
+    out = {"scan": "" if c["scan"] is None else "[" + " ".join(str(int(x)) for x in c["scan"]) + "]",
+           "base": "[" + " ".join(g4(x) for x in c["base"]) + "]"}
+    if c["tal"] is not None:
+        out["thirdLabel"] = "Talairach"
+        out["third"] = "[" + " ".join(g4(x) for x in c["tal"]) + "]"
+    elif c["magnet"] is not None:
+        out["thirdLabel"] = "Magnet"
+        out["third"] = "[" + " ".join(f"{x:.1f}" for x in c["magnet"]) + "]"
+    else:
+        out["thirdLabel"], out["third"] = "Magnet", ""
+    out["overlayLabel"] = c["overlayName"] or ""
+    out["overlay"] = "" if c["overlayValue"] is None else f"[{c['overlayValue']:f}]"
+    return out

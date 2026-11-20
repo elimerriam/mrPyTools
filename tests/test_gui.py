@@ -1,0 +1,76 @@
+"""GUI smoke tests (PySide6 + vispy + pytest-qt). Marked ``gui``: run on a desktop machine:
+
+    pytest -m gui tests/test_gui.py
+"""
+
+import os
+
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.gui
+pytest.importorskip("PySide6")
+pytest.importorskip("vispy")
+pytest.importorskip("pytestqt")
+
+
+@pytest.fixture
+def win(qtbot, session_dir, monkeypatch):
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.gui.mainwindow import MainWindow
+    # snapshot the hooks the window replaces, so later test files get the defaults back
+    for name in ("gui_set", "refresh_display", "ask", "warn", "disp"):
+        monkeypatch.setattr(mlr, name, getattr(mlr, name))
+    monkeypatch.setattr(mlr, "gui_state", None, raising=False)
+    open_session(session_dir)
+    w = MainWindow(read_only=True)           # never writes mrLastView.mat
+    qtbot.addWidget(w)
+    w.show()
+    w.open_view()
+    mlr.warn = lambda m: None
+    yield w
+    w.v = None
+    mlr.reset()
+
+
+@pytest.mark.session
+def test_window_opens_with_restored_state(win, qtbot):
+    assert win.groupPopup.currentText() == "Averages"
+    assert win.basePopup.currentText().startswith("x0017b_left_WM_Flat")
+    assert win.stackA.currentIndex() == 1                       # flat: cortical depth rows
+    assert [win.overlayList.item(i).text() for i in range(win.overlayList.count())] == ["co", "amp", "ph"]
+    assert win.overlayList.selected1() == [3]
+    assert win.roiList.selected1() == [1]
+    assert win.imageView._shape == (361, 361)
+    assert win.colorbar.isVisible()
+    assert "s001720171026" in win.windowTitle()
+
+
+@pytest.mark.session
+def test_switch_base_and_slice(win, qtbot):
+    win.basePopup.setCurrentIndex(4)
+    win.basePopup.activated.emit(4)                             # tseries volume
+    qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+    qtbot.waitUntil(lambda: win.imageView._shape != (361, 361), timeout=5000)
+    win.sliceSE.edit.setText("30")
+    win.sliceSE.edit.editingFinished.emit()
+    from mrpytools.core.view import view_get
+    qtbot.waitUntil(lambda: view_get(win.v, "curSlice") == 30, timeout=5000)
+    assert win.sliceSE.edit.text() == "30"
+
+
+@pytest.mark.session
+def test_overlay_multiselect_disables_minmax(win, qtbot):
+    win.overlayList.item(0).setSelected(True)                   # co + ph
+    qtbot.waitUntil(lambda: not win.minSE.edit.isEnabled(), timeout=5000)
+    assert not win.clipList.isEnabled()
+
+
+@pytest.mark.session
+def test_mouse_readout(win, qtbot):
+    from mrpytools.render.display import refresh_display
+    out = refresh_display(win.v)
+    q = out.roi[0]
+    win._mouse_moved(int(q.x[0]), int(q.y[0]))
+    assert win._readouts["scan"][1].text().startswith("[")
+    assert win._readouts["overlay"][0].text() == "ph"

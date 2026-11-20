@@ -5,6 +5,7 @@ Commands
 info <session>               summary of a session (groups, scans, analyses, bases, ROIs)
 roundtrip <session> <out>    read every session file with mrpytools and write it to <out>
                              (for checking in MATLAB that Python-written files are identical)
+gui [session] [--read-only]  open the mrLoadRet window (needs the 'gui' extra)
 """
 
 from __future__ import annotations
@@ -96,6 +97,11 @@ def main(argv=None):
     pr.add_argument("out")
     pr.add_argument("--no-images", action="store_true", help="skip Anatomy images")
     pr.set_defaults(func=cmd_roundtrip)
+    pg = sub.add_parser("gui", help="open the mrLoadRet main window")
+    pg.add_argument("session", nargs="?", default=".")
+    pg.add_argument("--read-only", action="store_true", help="do not save mrLastView.mat on quit")
+    pg.set_defaults(func=lambda a: __import__("mrpytools.gui.app", fromlist=["main"]).main(
+        [a.session] + (["--read-only"] if a.read_only else [])))
     args = p.parse_args(argv)
     return args.func(args)
 

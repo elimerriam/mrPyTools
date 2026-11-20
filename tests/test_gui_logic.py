@@ -1,0 +1,108 @@
+"""Tests for gui/logic.py (no Qt): widget state, callbacks, mouse coordinates, formatting."""
+
+import numpy as np
+import pytest
+
+from mrpytools.gui import logic as L
+
+
+def test_num2str6_and_num2str():
+    assert L.num2str6(0.2) == "0.200000" and L.num2str6(1.0) == "1" and L.num2str6(6.2831853) == "6.283185"
+    assert L.num2str(73.2558) == "73.2558" and L.num2str(90.0) == "90" and L.num2str(0.5) == "0.5"
+
+
+def test_format_coords_empty_and_values():
+    assert L.format_coords(None)["scan"] == ""
+    f = L.format_coords({"base": np.array([86.9, 49.51, 126.6]), "scan": np.array([96, 85, 38]),
+                         "tal": None, "magnet": np.array([-2.1, -52.3, -24.8]),
+                         "overlayName": "ph", "overlayValue": 0.342954})
+    assert f == {"scan": "[96 85 38]", "base": "[86.9 49.51 126.6]", "thirdLabel": "Magnet",
+                 "third": "[-2.1 -52.3 -24.8]", "overlayLabel": "ph", "overlay": "[0.342954]"}
+
+
+@pytest.fixture
+def sview(session_dir, monkeypatch):
+    from mrpytools.core.lastview import mr_open_window
+    from mrpytools.core.mlr import mlr, open_session
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    open_session(session_dir)
+    mlr.gui_state = {}
+    v = mr_open_window(figure=1.0)
+    yield v
+    mlr.gui_state = None
+    mlr.reset()
+
+
+@pytest.mark.session
+def test_widget_state_rows_swap_with_base_type(sview):
+    from mrpytools.core.view import view_set
+    v = sview
+    L.update_gui_state(v, True, 1)
+    s = L.widget_state(v)                                        # flat (restored)
+    assert s["baseType"] == 1 and s["showDepth"] and s["showGyrus"] and not s["showSlice"]
+    assert s["groups"][s["group"] - 1] == "Averages" and s["nScans"] == 1
+    assert s["overlays"] == ["co", "amp", "ph"] and s["curOverlay"] == [3] and s["clipAcross"]
+    assert s["displayMode"] == 5 and s["rois"] == ["lV1"]
+    view_set(v, "curBase", 5)
+    s = L.widget_state(v)                                        # volume
+    assert s["showSlice"] and not s["showDepth"] and not s["showTilt"] and s["nSlices"] == 204
+    view_set(v, "curBase", 1)
+    s = L.widget_state(v)                                        # surface
+    assert s["showTilt"] and s["rotate"] == 215 and s["tilt"] == 23
+
+
+@pytest.mark.session
+def test_clipping_list_and_minmax(sview):
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    v = sview
+    gs = L.update_gui_state(v, True, 3)
+    assert gs["clippingOverlaysListbox"] == ["* co", "  amp", "  ph"]
+    assert view_get(v, "curClippingOverlay") == 3
+    rng, lo, hi, lo_s, hi_s = L.overlay_minmax_state(v, 1)
+    assert rng == [0.0, 1.0] and lo == pytest.approx(0.2) and (lo_s, hi_s) == ("0.200000", "1")
+    gs = L.update_gui_state(v, False, 1)                          # clip across off: current overlay only
+    assert gs["clippingOverlaysListbox"] == ["  ph"]
+
+
+@pytest.mark.session
+def test_callbacks(sview):
+    from mrpytools.core.view import view_get
+    v = sview
+    L.update_gui_state(v, True, 3)
+    assert L.on_depth(v, "max", 0.7, True, 0.5, 0.5)
+    np.testing.assert_allclose(view_get(v, "corticalDepth"), [[0.7, 0.7]])
+    assert L.on_depth(v, "min", 0.2, True, 0.7, 0.7)               # both move to 0.2
+    np.testing.assert_allclose(view_get(v, "corticalDepth"), [[0.2, 0.2]])
+    assert L.on_depth(v, "max", 0.9, False, 0.2, 0.2)              # unlinked: only max
+    np.testing.assert_allclose(view_get(v, "corticalDepth"), [[0.2, 0.9]])
+    assert L.on_depth(v, "max", 1.0, True, 0.2, 0.9)               # min -> 0.3: accepted
+    np.testing.assert_allclose(view_get(v, "corticalDepth"), [[0.3, 1.0]])
+    assert not L.on_depth(v, "min", 0.5, True, 0.3, 1.0)           # max would be 1.2: rejected
+    np.testing.assert_allclose(view_get(v, "corticalDepth"), [[0.3, 1.0]])
+    L.on_display_mode(v, 1)
+    assert view_get(v, "showROIs") == "selected perimeter"
+    L.on_overlay_selection(v, [1, 3])
+    assert list(np.ravel(view_get(v, "curOverlay"))) == [1, 3]
+    assert not L.widget_state(v)["overlayControlsEnabled"]
+    L.on_overlay_selection(v, [1])
+    L.update_gui_state(v, False, 1)                               # clipping overlay = co
+    L.on_overlay_max(v, 1.5, (0.0, 1.0), from_text=True)          # beyond the range: widens it
+    np.testing.assert_allclose(view_get(v, "overlayRange", 1), [[0.0, 1.5]])
+    np.testing.assert_allclose(view_get(v, "overlayClip", 1), [[0.2, 1.5]])
+    L.on_overlay_min(v, -1.0, (0.0, 1.5), from_text=False)        # slider: no widening
+    np.testing.assert_allclose(view_get(v, "overlayRange", 1), [[0.0, 1.5]])
+
+
+@pytest.mark.session
+def test_mouse_coords_on_roi_voxel(sview):
+    from mrpytools.render.display import refresh_display
+    v = sview
+    out = refresh_display(v)
+    q = out.roi[0]
+    r, c = int(q.x[len(q.x) // 2]), int(q.y[len(q.y) // 2])
+    m = L.mouse_coords(v, r, c)
+    assert m["scan"] is not None and len(m["scan"]) == 3 and m["magnet"] is not None
+    assert m["overlayName"] == "ph" and m["overlayValue"] is not None
+    assert L.mouse_coords(v, 1, 1)["scan"] is None                # outside the flat (coords 0)
+    assert L.mouse_coords(v, 0, 5) is None

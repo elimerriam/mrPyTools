@@ -1,0 +1,713 @@
+"""The main window: mrLoadRet's layout as modified by GLM_v2 (notes/06_gui_plan.md).
+
+Left column (same controls and rows as MATLAB, Qt layouts), image view + colorbar + an always
+visible coordinate status line on the right, mrLoadRet's menu tree (items not ported yet are
+shown disabled). All behaviour goes through gui/logic.py; this module only builds widgets,
+forwards user actions and applies ``logic.widget_state`` back to the widgets.
+"""
+
+from __future__ import annotations
+
+import os
+
+import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from ..io.matfile import is_empty
+from . import logic as L
+from .colorbar import ColorbarView
+from .imageview import ImageView, image_aspect
+from .widgets import MultiSelectList, SliderEdit, blocked
+
+__all__ = ["MainWindow"]
+
+LEFT_WIDTH = 270
+
+
+def _bold(text):
+    lab = QtWidgets.QLabel(text)
+    f = lab.font()
+    f.setBold(True)
+    lab.setFont(f)
+    return lab
+
+
+def _combo():
+    """A popup that doesn't widen the left column to its longest entry (base names are long)."""
+    cb = QtWidgets.QComboBox()
+    cb.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    cb.setMinimumContentsLength(8)
+    return cb
+
+
+def _hrow(*items, margins=(0, 0, 0, 0)):
+    w = QtWidgets.QWidget()
+    lay = QtWidgets.QHBoxLayout(w)
+    lay.setContentsMargins(*margins)
+    lay.setSpacing(6)
+    for it in items:
+        if it is None:
+            lay.addStretch(1)
+        elif isinstance(it, tuple):
+            lay.addWidget(it[0], it[1])
+        else:
+            lay.addWidget(it)
+    return w
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self, read_only: bool = False):
+        super().__init__()
+        self.v = None
+        self.read_only = read_only
+        self._state = {}
+        self._clip_sel = 1
+        self._interrogate = False
+        self._sync_timer = QtCore.QTimer(self)
+        self._sync_timer.setSingleShot(True)
+        self._sync_timer.setInterval(0)
+        self._sync_timer.timeout.connect(self.sync)
+        self._refresh_timer = QtCore.QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(0)
+        self._refresh_timer.timeout.connect(self.refresh)
+        self._build_left()
+        self._build_right()
+        splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        splitter.addWidget(self.left)
+        splitter.addWidget(self.right)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([LEFT_WIDTH, 900])
+        self.setCentralWidget(splitter)
+        self._build_menus()
+        self.statusBar()                      # created now, so the image area doesn't jump later
+        self.resize(1180, 820)
+
+    # ======================================================================================
+    # left column
+    # ======================================================================================
+    def _build_left(self):
+        col = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(col)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(4)
+
+        # --- group / scan
+        self.groupPopup = _combo()
+        self.groupPopup.activated.connect(lambda i: self._do(L.on_group, i + 1))
+        lay.addWidget(_hrow(_bold("Group"), (self.groupPopup, 1)))
+        self.scanSE = SliderEdit(1, 1, integer=True, edit_width=44)
+        self.scanSE.committed.connect(lambda val, t: self._do(L.on_scan, val))
+        lay.addWidget(_hrow(_bold("Scan"), (self.scanSE, 1)))
+
+        # --- base
+        self.basePopup = _combo()
+        self.basePopup.activated.connect(lambda i: self._do(L.on_base, i + 1))
+        lay.addWidget(_hrow(_bold("Base"), (self.basePopup, 1)))
+
+        # rows that swap with the base type: page 0 = volume, page 1 = flat/surface
+        self.sliceSE = SliderEdit(1, 1, integer=True, edit_width=44)
+        self.sliceSE.committed.connect(lambda val, t: self._do(L.on_slice, val))
+        self.minDepthSE = SliderEdit(0, 1, edit_width=44)
+        self.minDepthSE.committed.connect(lambda val, t: self._depth("min", val))
+        self.stackA = QtWidgets.QStackedWidget()
+        self.stackA.addWidget(_hrow(QtWidgets.QLabel("Slice"), (self.sliceSE, 1), margins=(10, 0, 0, 0)))
+        self.stackA.addWidget(_hrow(QtWidgets.QLabel("Cortical Depth"), (self.minDepthSE, 1), margins=(10, 0, 0, 0)))
+        lay.addWidget(self.stackA)
+
+        self.orientGroup = QtWidgets.QButtonGroup(self)
+        radios = []
+        for k, (label, name) in enumerate((("sagittal", "sagittal"), ("axial", "axial"), ("coronal", "coronal"))):
+            rb = QtWidgets.QRadioButton(label)
+            rb.clicked.connect(lambda checked, n=name: self._do(L.on_slice_orientation, n))
+            self.orientGroup.addButton(rb, k)
+            radios.append(rb)
+        self.radio_sag, self.radio_ax, self.radio_cor = radios
+        self.maxDepthSE = SliderEdit(0, 1, edit_width=44)
+        self.maxDepthSE.committed.connect(lambda val, t: self._depth("max", val))
+        self.stackB = QtWidgets.QStackedWidget()
+        self.stackB.addWidget(_hrow(*radios, None))
+        self.stackB.addWidget(_hrow(QtWidgets.QLabel("max"), (self.maxDepthSE, 1), margins=(10, 0, 0, 0)))
+        lay.addWidget(self.stackB)
+
+        self.axisGroup = QtWidgets.QButtonGroup(self)
+        axis_radios = []
+        for k, label in enumerate(("Single", "Multi", "3D")):
+            rb = QtWidgets.QRadioButton(label)
+            rb.clicked.connect(lambda checked, kk=k: self._do(L.on_multi_axis, kk))
+            self.axisGroup.addButton(rb, k)
+            axis_radios.append(rb)
+        self.linkDepth = QtWidgets.QCheckBox("Fix Depth Range")
+        self.linkDepth.setChecked(True)
+        self.stackC = QtWidgets.QStackedWidget()
+        self.stackC.addWidget(_hrow(*axis_radios, None))
+        self.stackC.addWidget(_hrow(self.linkDepth, None, margins=(10, 0, 0, 0)))
+        lay.addWidget(self.stackC)
+
+        self.gammaSE = SliderEdit(0, 5, edit_width=44)
+        self.gammaSE.set_range(0, 5, 0.01, 0.1)
+        self.gammaSE.committed.connect(lambda val, t: self._do(L.on_gamma, val))
+        lay.addWidget(_hrow(QtWidgets.QLabel("Gamma"), (self.gammaSE, 1), margins=(10, 0, 0, 0)))
+        self.rotateSE = SliderEdit(0, 360, edit_width=56, wrap=True)
+        self.rotateSE.set_range(0, 360, 1 / 360, 10 / 360)
+        self.rotateSE.committed.connect(lambda val, t: self._do(L.on_rotate, val))
+        lay.addWidget(_hrow(QtWidgets.QLabel("Rotate"), (self.rotateSE, 1), margins=(10, 0, 0, 0)))
+
+        self.tiltSE = SliderEdit(0, 360, edit_width=56, wrap=True)
+        self.tiltSE.committed.connect(lambda val, t: self._do(L.on_tilt, val))
+        self.gyrusCheck = QtWidgets.QCheckBox("Show Gyrus/Sulcus Boundaries")
+        self.gyrusCheck.setEnabled(False)
+        self.gyrusCheck.setToolTip("Not ported yet (needs the Image Processing Toolbox 'edge')")
+        self.gyrusCheck.clicked.connect(lambda on: self._do(L.on_gyrus, on))
+        self.stackD = QtWidgets.QStackedWidget()
+        self.stackD.addWidget(QtWidgets.QWidget())
+        self.stackD.addWidget(_hrow(QtWidgets.QLabel("Tilt"), (self.tiltSE, 1), margins=(10, 0, 0, 0)))
+        self.stackD.addWidget(_hrow(self.gyrusCheck, None, margins=(20, 0, 0, 0)))
+        lay.addWidget(self.stackD)
+        for st in (self.stackA, self.stackB, self.stackC, self.stackD):
+            st.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Fixed)
+
+        # --- ROIs (GLM_v2)
+        lay.addSpacing(6)
+        self.labelsCheck = QtWidgets.QCheckBox("Display Labels")
+        self.labelsCheck.clicked.connect(lambda on: self._do(L.on_label_rois, on))
+        lay.addWidget(_hrow(_bold("ROIs"), self.labelsCheck, None))
+        self.displayMode = _combo()
+        self.displayMode.addItems([m for m, _ in L.DISPLAY_MODES])
+        self.displayMode.activated.connect(lambda i: self._do(L.on_display_mode, i))
+        lay.addWidget(_hrow(QtWidgets.QLabel("Display mode"), (self.displayMode, 1), margins=(10, 0, 0, 0)))
+        self.roiList = MultiSelectList()
+        self.roiList.setMinimumHeight(90)
+        self.roiList.selection.connect(lambda sel: self._do(L.on_roi_selection, sel))
+        lay.addWidget(self.roiList, 2)
+
+        # --- analysis / overlays (GLM_v2)
+        lay.addSpacing(6)
+        self.analysisPopup = _combo()
+        self.analysisPopup.activated.connect(lambda i: self._do(L.on_analysis, i + 1))
+        lay.addWidget(_hrow(_bold("Analysis"), (self.analysisPopup, 1)))
+        self.clipAcross = QtWidgets.QCheckBox("Clip across overlays")
+        self.clipAcross.clicked.connect(lambda on: self._do(L.on_clip_across, on))
+        lay.addWidget(_hrow(_bold("Overlays"), self.clipAcross, None))
+        self.overlayList = MultiSelectList()
+        self.overlayList.setMinimumHeight(110)
+        self.overlayList.selection.connect(lambda sel: self._do(L.on_overlay_selection, sel))
+        lay.addWidget(self.overlayList, 3)
+        lay.addWidget(QtWidgets.QLabel("Clipping overlays"))
+        self.clipList = MultiSelectList(multi=False)
+        self.clipList.setMinimumHeight(60)
+        self.clipList.selection.connect(self._clipping_selected)
+        lay.addWidget(self.clipList, 1)
+        # Min/Max: the edits on one row, each slider on its own row (as GLM_v2 lays them out)
+        self.minSE = SliderEdit(0, 1, edit_width=90)
+        self.maxSE = SliderEdit(0, 1, edit_width=90)
+        self.minSE.formatter = self.maxSE.formatter = L.num2str6
+        self.minSE.committed.connect(lambda val, t: self._do(L.on_overlay_min, val, self.minSE.range(), t))
+        self.maxSE.committed.connect(lambda val, t: self._do(L.on_overlay_max, val, self.maxSE.range(), t))
+        lay.addWidget(_hrow(QtWidgets.QLabel("Min"), self.minSE.edit, None, QtWidgets.QLabel("Max"), self.maxSE.edit))
+        lay.addWidget(self.minSE.slider)
+        lay.addWidget(self.maxSE.slider)
+        self.alphaSE = SliderEdit(0, 1, edit_width=44)
+        self.alphaSE.set_range(0, 1, 0.1, 0.5)
+        self.alphaSE.committed.connect(lambda val, t: self._do(L.on_alpha, val))
+        lay.addWidget(_hrow(QtWidgets.QLabel("Alpha"), (self.alphaSE, 1), margins=(10, 0, 0, 0)))
+
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(col)
+        scroll.setMinimumWidth(LEFT_WIDTH)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.left = scroll
+
+    # ======================================================================================
+    # right pane: image, colorbar, status line
+    # ======================================================================================
+    def _build_right(self):
+        w = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(w)
+        lay.setContentsMargins(4, 8, 8, 4)
+        bg = self.palette().color(QtGui.QPalette.ColorRole.Window)
+        self.imageView = ImageView(bgcolor=(bg.redF(), bg.greenF(), bg.blueF()))
+        self.imageView.mouse_pixel.connect(self._mouse_moved)
+        self.imageView.clicked.connect(self._mouse_clicked)
+        lay.addWidget(self.imageView, 1)
+        self.colorbar = ColorbarView()
+        lay.addWidget(self.colorbar)
+
+        status = QtWidgets.QWidget()
+        sl = QtWidgets.QHBoxLayout(status)
+        sl.setContentsMargins(0, 2, 0, 2)
+        self.interrogatorPopup = QtWidgets.QComboBox()
+        self.interrogatorPopup.addItems(["Interrogator", "timecoursePlot", "corAnalPlot"])
+        self.interrogatorEdit = QtWidgets.QLineEdit("corAnalPlot")
+        self.interrogatorEdit.setFixedWidth(140)
+        sl.addWidget(self.interrogatorPopup)
+        sl.addWidget(self.interrogatorEdit)
+        self._readouts = {}
+        for key, title in (("scan", "Scan"), ("base", "Base"), ("third", "Magnet"), ("overlay", "")):
+            box = QtWidgets.QVBoxLayout()
+            t = QtWidgets.QLabel(title)
+            val = QtWidgets.QLabel("")
+            for lab in (t, val):
+                lab.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            box.addWidget(t)
+            box.addWidget(val)
+            sl.addLayout(box, 2 if key == "overlay" else 1)
+            self._readouts[key] = (t, val)
+        lay.addWidget(status)
+        self._set_interrogate(False)
+        self.right = w
+
+    # ======================================================================================
+    # menus (notes/03 section 3; items not ported yet are disabled)
+    # ======================================================================================
+    def _build_menus(self):
+        mb = self.menuBar()
+        self._roi_show_actions = {}
+
+        def menu(parent, title):
+            return parent.addMenu(title)
+
+        def act(m, text, slot=None, shortcut=None, checkable=False, sep=False, role=None):
+            if sep:
+                m.addSeparator()
+            a = QtGui.QAction(text, self)
+            if shortcut:
+                a.setShortcut(QtGui.QKeySequence(shortcut))
+            if checkable:
+                a.setCheckable(True)
+            if role is not None:
+                a.setMenuRole(role)
+            if slot is None:
+                a.setEnabled(False)
+            else:
+                a.triggered.connect(slot)
+            m.addAction(a)
+            return a
+
+        f = menu(mb, "File")
+        b = menu(f, "Base anatomy")
+        act(b, "Load", self._load_anat)
+        act(b, "Load from volume directory", lambda: self._load_anat(volume_dir=True))
+        act(b, "Use current scan")
+        act(b, "Export surface", sep=True)
+        act(b, "Import flat", sep=True)
+        act(b, "Import surface")
+        act(b, "Save", sep=True)
+        act(b, "Save As...")
+        a = menu(f, "Analysis")
+        act(a, "Load", self._load_analysis)
+        act(a, "Save", sep=True)
+        act(a, "Save All")
+        o = menu(f, "Overlay")
+        for t in ("Load", "Save", "Save All"):
+            act(o, t)
+        r = menu(f, "ROI")
+        act(r, "Load", self._load_roi)
+        act(r, "Load from volume directory")
+        act(r, "Import", sep=True)
+        act(r, "Save selected ROI(s)", sep=True)
+        act(r, "Save Many")
+        act(r, "Save All")
+        f.addSeparator()
+        i = menu(f, "Import")
+        for t in ("Group", "Time Series", "Overlay"):
+            act(i, t)
+        e = menu(f, "Export")
+        for t in ("Export for Analysis", "Overlay", "ROI", "Export Images"):
+            act(e, t)
+        act(f, "Write Readme.txt", sep=True)
+        act(f, "Save mrSession", self._save_session)
+        act(f, "Print...", sep=True)
+        act(f, "Quit", self.close, QtGui.QKeySequence.StandardKey.Quit, sep=True,
+            role=QtGui.QAction.MenuRole.QuitRole)
+
+        ed = menu(mb, "Edit")
+        act(ed, "Edit mrSession")
+        g = menu(ed, "Group")
+        for t in ("New Group", "Delete Group", "Edit Group", "Info"):
+            act(g, t)
+        s = menu(ed, "Scan")
+        for t in ("Add Scan", "Copy scan(s)...", "Paste Scan", "Delete Scan", "Transforms", "Link Stimfile",
+                  "Unlink Stimfile", "View in mlrVol"):
+            act(s, t)
+        act(s, "Dicom Info", shortcut="Ctrl+D", sep=True)
+        act(s, "Info", shortcut="Ctrl+I")
+        bb = menu(ed, "Base Anatomy")
+        for t in ("Copy Base Anatomy", "Paste Base Anatomy", "Edit Base Anatomy", "Transforms", "Info"):
+            act(bb, t)
+        aa = menu(ed, "Analysis")
+        for t in ("New Analysis", "Copy Analysis", "Paste Analysis", "Edit Analysis", "Info"):
+            act(aa, t)
+        oo = menu(ed, "Overlay")
+        for t in ("Copy overlay(s)...", "Paste Overlay", "Edit Overlay", "Info"):
+            act(oo, t)
+        rr = menu(ed, "ROI")
+        for t in ("Copy selected ROI(s)", "Paste ROI(s)", "Edit selected ROI(s)", "Edit Many ROIs", "Edit All ROIs", "Info"):
+            act(rr, t)
+        act(ed, "Select Plugins", sep=True)
+        act(ed, "Preferences", sep=True, role=QtGui.QAction.MenuRole.NoRole)
+
+        wm = menu(mb, "Window")
+        act(wm, "New Window")
+        act(wm, "New Graph Window")
+        act(wm, "Close Window", self.close, QtGui.QKeySequence.StandardKey.Close, sep=True)
+
+        an = menu(mb, "Analysis")
+        act(an, "Motion Compensation")
+        act(an, "Average Time Series")
+        act(an, "Concatenate Time Series")
+        act(an, "Time Series Statistics", sep=True)
+        act(an, "Correlation Analysis")
+        act(an, "Event Related Analysis")
+        act(an, "GLM analysis (v2)")
+        act(an, "View/Modify Params & Recompute", sep=True)
+        ov = menu(mb, "Overlays")
+        act(ov, "Combine/Transform Overlays")
+
+        vw = menu(mb, "View")
+        act(vw, "Remove Base Anatomy", lambda: self._remove("deleteBase", "curBase"))
+        act(vw, "Remove Many Base Anatomies")
+        act(vw, "Remove All Base Anatomies")
+        act(vw, "Remove Analysis", lambda: self._remove("deleteAnalysis", "curAnalysis"), sep=True)
+        act(vw, "Remove Many Analyses")
+        act(vw, "Remove All Analyses")
+        act(vw, "Remove Overlay", lambda: self._remove("deleteOverlay", "curOverlay"), sep=True)
+        act(vw, "Remove Many Overlays")
+        act(vw, "Remove All Overlays")
+
+        ro = menu(mb, "ROI")
+        cr = menu(ro, "Create")
+        act(cr, "New ROI (empty)")
+        act(cr, "Rectangle", shortcut="Ctrl+R")
+        act(cr, "Polygon", shortcut="Ctrl+P")
+        act(cr, "Line")
+        # Cmd-Q stays Quit; Cmd-Shift-Q is macOS Log Out, so Cmd-Option-Q (notes/06 section 5)
+        act(cr, "Contiguous Voxels", shortcut="Ctrl+Alt+Q")
+        act(cr, "Single Voxels", shortcut="Ctrl+T")
+        ad = menu(ro, "Add")
+        for t, k in (("Rectangle", "Ctrl+E"), ("Polygon", "Ctrl+O"), ("Line", None), ("Contiguous Voxels", "Ctrl+B"),
+                     ("Single Voxels", "Ctrl+N")):
+            act(ad, t, shortcut=k)
+        su = menu(ro, "Subtract")
+        for t, k in (("Rectangle", "Ctrl+V"), ("Polygon", "Ctrl+Shift+W"), ("Line", None),
+                     ("Contiguous Voxels", "Ctrl+Y"), ("Single Voxels", "Ctrl+U")):
+            act(su, t, shortcut=k)
+        act(ro, "Combine")
+        act(ro, "Transform")
+        rs = menu(ro, "Restrict")
+        act(rs, "Selected ROI(s)", shortcut="Ctrl+X")
+        act(rs, "All")
+        act(ro, "Undo")
+        rm = menu(ro, "Remove")
+        act(rm, "Selected ROI(s)", lambda: self._remove("deleteROI", "curROI"))
+        act(rm, "Many")
+        act(rm, "All")
+        cv = menu(ro, "Convert")
+        act(cv, "Convert coordinates")
+        act(cv, "Convert cortical depth")
+        ro.addSeparator()
+        sh = menu(ro, "Show")
+        grp = QtGui.QActionGroup(self)
+        for text, mode, key in (("All", "all", None), ("All Perimeter", "all perimeter", "Ctrl+A"),
+                                ("Selected", "selected", None), ("Selected Perimeter", "selected perimeter", "Ctrl+S"),
+                                ("Group", "group", None), ("Group Perimeter", "group perimeter", "Ctrl+G"),
+                                ("Hide", "hide", "Ctrl+Z")):
+            if mode in ("group", "hide"):
+                sh.addSeparator()
+            a = act(sh, text, lambda checked=False, m=mode: self._do_set("showROIs", m), shortcut=key, checkable=True)
+            grp.addAction(a)
+            self._roi_show_actions[mode] = a
+        self._labels_action = act(sh, "Labels", lambda *_: self._do(L.on_label_rois, self._labels_action.isChecked()),
+                                  shortcut="Ctrl+L", checkable=True, sep=True)
+        act(sh, "Set Group", sep=True)
+        act(sh, "Find Current ROI", sep=True)
+
+        pl = menu(mb, "Plots")
+        self._interrogate_action = act(pl, "Interrogate Overlay", self._set_interrogate, checkable=True)
+        for t in ("Mean Time Series", "Mean Fourier Amp", "Motion Correction Matrices", "Display EPI Images",
+                  "Spike detection"):
+            act(pl, t)
+        self._viewer_action = act(pl, "Flat Viewer")          # "Surface Viewer" for surfaces (Phase 5)
+        act(pl, "3D Viewer")
+        act(pl, "Calculate Distance")
+
+    # ======================================================================================
+    # session / view
+    # ======================================================================================
+    def open_view(self):
+        """mrOpenWindow: create the view with this window as its figure and restore mrLastView."""
+        from ..core.lastview import mr_open_window
+        from ..core.mlr import mlr
+        from .dialogs import install_hooks
+        mlr.gui_state = {}
+        install_hooks(self)
+        mlr.gui_set = lambda view, param=None, value=None, *a: self.schedule_sync()
+        mlr.refresh_display = lambda view_num=None: self.schedule_refresh()
+        self.v = mr_open_window(figure=self)
+        if self.v is None:
+            raise RuntimeError("could not open a view (no mrSession.mat?)")
+        self.sync()
+        self.refresh()
+        self._sync_timer.stop()               # the restore already scheduled both
+        self._refresh_timer.stop()
+
+    def closeEvent(self, event):  # noqa: N802
+        """mrQuit: save mrLastView.mat (unless --read-only), then forget the session."""
+        from ..core.lastview import mr_save_view
+        from ..core.mlr import close_session, mlr
+        self._sync_timer.stop()
+        self._refresh_timer.stop()
+        if self.v is not None and not self.read_only:
+            try:
+                mr_save_view(self.v)
+            except Exception as e:  # noqa: BLE001
+                QtWidgets.QMessageBox.warning(self, "mrQuit", f"Could not save mrLastView.mat:\n{e}")
+        self.v = None
+        close_session()
+        # give the hooks back to the non-GUI defaults (e.g. when started from IPython)
+        import warnings as _w
+        mlr.gui_set = lambda view, param=None, value=None, *a: None
+        mlr.refresh_display = lambda view_num=None: None
+        mlr.ask = lambda question, choices=None, default=None: default
+        mlr.warn = lambda msg: _w.warn(msg, stacklevel=3)
+        mlr.disp = lambda msg: None
+        mlr.gui_state = None
+        event.accept()
+
+    def show_message(self, msg, ms=8000):
+        self.statusBar().showMessage(str(msg), ms)
+
+    def schedule_sync(self):
+        self._sync_timer.start()
+
+    def schedule_refresh(self):
+        self._refresh_timer.start()
+
+    def _do(self, fn, *args):
+        """Run a logic callback on the view, then resync the controls and redraw."""
+        if self.v is None:
+            return
+        try:
+            redraw = fn(self.v, *args)
+        except Exception as e:  # noqa: BLE001
+            self.show_message(f"{type(e).__name__}: {e}")
+            redraw = True
+        self.schedule_sync()
+        if redraw:
+            self.schedule_refresh()
+
+    def _do_set(self, param, value):
+        from ..core.view import view_set
+        self._do(lambda v: (view_set(v, param, value), True)[1])
+
+    def _depth(self, which, val):
+        lo, hi = self._state.get("depth", (0.5, 0.5))
+        ok = self._do(L.on_depth, which, val, self.linkDepth.isChecked(), lo, hi)
+        return ok
+
+    def _clipping_selected(self, sel):
+        self._clip_sel = sel[0]
+        self.schedule_sync()
+
+    # ======================================================================================
+    # model -> widgets (mlrGuiSet)
+    # ======================================================================================
+    def sync(self):
+        if self.v is None:
+            return
+        try:
+            self._sync()
+        except Exception as e:  # noqa: BLE001
+            self.show_message(f"(mlrGuiSet) {type(e).__name__}: {e}")
+
+    def _sync(self):
+        from ..core.view import view_get
+        s = L.widget_state(self.v)
+        self._state = s
+        self.setWindowTitle(s["title"])
+        with blocked(self.groupPopup, self.basePopup, self.analysisPopup, self.displayMode,
+                     self.labelsCheck, self.clipAcross, self.linkDepth, self.gyrusCheck):
+            self.groupPopup.clear()
+            self.groupPopup.addItems(s["groups"])
+            self.groupPopup.setCurrentIndex(s["group"] - 1)
+            self.basePopup.clear()
+            self.basePopup.addItems(s["bases"])
+            if s["base"]:
+                self.basePopup.setCurrentIndex(s["base"] - 1)
+            self.analysisPopup.clear()
+            self.analysisPopup.addItems(s["analyses"])
+            if s["analysis"]:
+                self.analysisPopup.setCurrentIndex(s["analysis"] - 1)
+            self.displayMode.setCurrentIndex(s["displayMode"])
+            self.labelsCheck.setChecked(s["labelROIs"])
+            self.clipAcross.setChecked(s["clipAcross"])
+            self.gyrusCheck.setChecked(s["gyrus"])
+        # scan / slice / base rows
+        self.scanSE.set_range(1, max(1, s["nScans"]))
+        self.scanSE.slider.setVisible(s["nScans"] > 1)
+        self.scanSE.set_value(s["scan"])
+        page = 0 if s["showSlice"] else 1
+        for st in (self.stackA, self.stackB, self.stackC):
+            st.setCurrentIndex(page)
+        self.stackD.setCurrentIndex(1 if s["showTilt"] else (2 if s["showGyrus"] else 0))
+        self.sliceSE.set_range(1, max(1, s["nSlices"]))
+        self.sliceSE.set_value(s["slice"])
+        with blocked(*self.orientGroup.buttons(), *self.axisGroup.buttons()):
+            {1: self.radio_sag, 2: self.radio_cor, 3: self.radio_ax}.get(s["sliceOrientation"], self.radio_sag).setChecked(True)
+            self.axisGroup.button(min(2, max(0, s["multiAxis"]))).setChecked(True)
+        step = 1 / max(1, s["depthBins"] - 1)
+        for se, val in ((self.minDepthSE, s["depth"][0]), (self.maxDepthSE, s["depth"][1])):
+            se.set_range(0, 1, step, min(1, 3 * step))
+            se.set_value(val)
+        self.gammaSE.set_value(s["gamma"])
+        self.rotateSE.set_range(0, 360, (15 if s["baseType"] == 2 else 1) / 360, 45 / 360)
+        self.rotateSE.set_value(s["rotate"])
+        self.tiltSE.set_value(s["tilt"])
+        # ROIs
+        self.roiList.set_items(s["rois"], s["curROI"])
+        for mode, a in self._roi_show_actions.items():
+            a.setChecked(mode == s["showROIs"])
+        self._labels_action.setChecked(s["labelROIs"])
+        # overlays + clipping list + min/max (GLM_v2)
+        self.overlayList.set_items(s["overlays"], s["curOverlay"])
+        gs = L.update_gui_state(self.v, s["clipAcross"], self._clip_sel)
+        self._clip_sel = gs["clippingOverlaysValue"]
+        self.clipList.set_items(gs["clippingOverlaysListbox"], [self._clip_sel])
+        en = s["overlayControlsEnabled"]
+        self.clipList.setEnabled(en)
+        mm = L.overlay_minmax_state(self.v, view_get(self.v, "curClippingOverlay")) if s["overlays"] else None
+        for se, k in ((self.minSE, 1), (self.maxSE, 2)):
+            if mm is None:
+                se.setEnabled(False)
+                se.set_value(0, "")
+                continue
+            se.set_range(mm[0][0], mm[0][1])
+            se.set_value(mm[k], mm[k + 2])
+            se.setEnabled(en)
+        self.alphaSE.set_value(s["alpha"])
+        self.alphaSE.setEnabled(bool(s["overlays"]))
+        self._viewer_action.setText("Surface Viewer" if s["baseType"] == 2 else "Flat Viewer")
+
+    # ======================================================================================
+    # drawing (refreshMLRDisplay)
+    # ======================================================================================
+    def refresh(self):
+        if self.v is None:
+            return
+        from ..core.view import view_get, view_set
+        from ..render.display import disp_base, refresh_display
+        base_num = view_get(self.v, "currentBase")
+        # viewGet's GUI branches (clippingOverlayList...) must see the current checkbox state
+        L.update_gui_state(self.v, bool(self.clipAcross.isChecked()), self._clip_sel)
+        if is_empty(base_num):
+            self.imageView.show_image(np.zeros((2, 2, 3)))
+            self.colorbar.set_colorbar(None, None)
+            return
+        try:
+            if int(view_get(self.v, "baseType")) == 0 and (view_get(self.v, "baseMultiAxis") or 0) > 0:
+                self.show_message("Multi/3D display comes in milestone 3.2; showing the single slice")
+                out = disp_base(self.v, base_num)
+                view_set(self.v, "cursliceBaseCoords", out.cursliceBaseCoords)
+            else:
+                out = refresh_display(self.v)
+        except Exception as e:  # noqa: BLE001
+            self.show_message(f"(refreshMLRDisplay) {type(e).__name__}: {e}")
+            return
+        try:
+            self._draw(out, base_num)
+        except Exception as e:  # noqa: BLE001
+            self.show_message(f"(refreshMLRDisplay) {type(e).__name__}: {e}")
+
+    def _draw(self, out, base_num):
+        from ..core.view import view_get
+        if int(view_get(self.v, "baseType")) == 2:
+            surf = view_get(self.v, "baseSurface", base_num)
+            rgb = np.asarray(out.img, float).reshape(-1, 3).copy()
+            for roi in out.roi or []:
+                if roi is not None and roi.get("overlayImage") is not None:
+                    oc = np.asarray(roi.overlayImage, float)
+                    m = ~np.isnan(oc[:, 0])
+                    rgb[m] = 0.6 * rgb[m] + 0.4 * oc[m]          # ROI patch with FaceAlpha 0.4
+            self.imageView.show_surface(surf.vtcs, np.asarray(surf.tris, np.int64) - 1, rgb,
+                                        rotate=float(view_get(self.v, "baseRotate") or 0),
+                                        tilt=float(view_get(self.v, "baseTilt") or 0))
+        else:
+            aspect = image_aspect(self.v, base_num, out.sliceIndex, out.rotate)
+            from ..core.prefs import get_pref
+            self.imageView.show_image(out.img, out.roi, aspect, labels=bool(view_get(self.v, "labelROIs")),
+                                      roi_names=view_get(self.v, "roiNames"),
+                                      line_width=float(get_pref("roiContourWidth") or 1))
+        self.colorbar.set_colorbar(out.cmap, out.cbarRange)
+
+    # ======================================================================================
+    # mouse / interrogator
+    # ======================================================================================
+    def _mouse_moved(self, row, col):
+        try:
+            c = L.mouse_coords(self.v, row, col) if (self.v is not None and row) else None
+        except Exception:  # noqa: BLE001
+            c = None
+        f = L.format_coords(c)
+        self._readouts["scan"][1].setText(f["scan"])
+        self._readouts["base"][1].setText(f["base"])
+        self._readouts["third"][0].setText(f["thirdLabel"])
+        self._readouts["third"][1].setText(f["third"])
+        self._readouts["overlay"][0].setText(f["overlayLabel"])
+        self._readouts["overlay"][1].setText(f["overlay"])
+        self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor if (c and c["scan"] is not None)
+                                 else QtCore.Qt.CursorShape.ArrowCursor)
+
+    def _mouse_clicked(self, row, col):
+        if self._interrogate:
+            self.show_message("Interrogators (corAnalPlot, timecoursePlot) come in milestone 3.2")
+
+    def _set_interrogate(self, on):
+        self._interrogate = bool(on)
+        self.interrogatorPopup.setVisible(self._interrogate)
+        self.interrogatorEdit.setVisible(self._interrogate)
+
+    # ======================================================================================
+    # menu actions
+    # ======================================================================================
+    def _load_anat(self, volume_dir=False):
+        from ..core.prefs import get_pref
+        from ..core.view import view_get
+        from ..io.anat import load_anat
+        start = (get_pref("volumeDirectory") if volume_dir else None) or view_get(self.v, "anatomyDir")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose anatomy file", str(start),
+                                                        "Nifti/Analyze files (*.img *.nii *.nii.gz *.hdr)")
+        if path:
+            self._do(lambda v: (load_anat(v, os.path.basename(path), os.path.dirname(path)), True)[1])
+
+    def _load_analysis(self):
+        from ..core.view import view_get, view_set
+        from ..io.session import load_analysis_file
+        start = view_get(self.v, "dataDir")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load analysis", str(start), "MAT files (*.mat)")
+        if path:
+            self._do(lambda v: (view_set(v, "newAnalysis", load_analysis_file(path)), True)[1])
+
+    def _load_roi(self):
+        from ..core.view import view_get, view_set
+        from ..io.session import load_roi_file
+        start = view_get(self.v, "roiDir")
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Load ROI", str(start), "MAT files (*.mat)")
+        for p in paths:
+            self._do(lambda v, p=p: (view_set(v, "newROI", load_roi_file(p)), True)[1])
+
+    def _save_session(self):
+        from ..core.mlr import save_session
+        try:
+            save_session()
+            self.show_message("mrSession.mat saved")
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "Save mrSession", str(e))
+
+    def _remove(self, setter, getter):
+        from ..core.view import view_get, view_set
+        cur = view_get(self.v, getter)
+        if is_empty(cur):
+            return
+        self._do(lambda v: (view_set(v, setter, cur), True)[1])

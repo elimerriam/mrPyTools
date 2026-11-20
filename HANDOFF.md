@@ -114,7 +114,20 @@ render/). GUI layout PLANNED with the user (2026-11-20): read `notes/06_gui_plan
 same rows as mrLoadRet+GLM_v2 but Qt layouts; native macOS look; coordinate readout always
 visible; Flat/Surface/3D viewers moved up to Phase 5; milestones 3.1-3.4) and look at
 `docs/gui_mockup.html` (interactive replica of the MATLAB window with real renders). Shortcut proposal
-(notes/06 section 5) agreed. Next: milestone 3.1 (window shell). GUI code cannot run in the Claude sandbox: the user runs it.
+(notes/06 section 5) agreed (Contiguous Voxels = Cmd-Option-Q: Cmd-Shift-Q is macOS Log Out).
+
+**Milestone 3.1 (window shell) -- CODE WRITTEN, waiting for the user's first run** (PySide6 6.12,
+vispy 0.17, pyqtgraph 0.14 installed in the user's .venv). `src/mrpytools/gui/`: logic.py (no
+Qt: widget_state = mlrGuiSet, on_* = mrLoadRetGUI/GLM_v2 callbacks, mouse_coords; tested in
+tests/test_gui_logic.py), widgets.py (SliderEdit, MultiSelectList), imageview.py (vispy: image
++ ROI segments, basic surface mesh, mouse mapping), colorbar.py, dialogs.py (mlr.ask/warn ->
+Qt), mainwindow.py (left column, menus with unported items disabled, status line, sync/refresh
+via mlr.gui_set/refresh_display hooks, mrQuit saves mrLastView unless --read-only), app.py
+(`python -m mrpytools.gui <session> [--read-only]`, also `mrpytools gui`). tests/test_gui.py
+(pytest-qt, -m gui) for the Mac. Qt code statically reviewed against the user's installed
+PySide6/vispy sources (sub-agent found them in .venv/lib/python3.13/site-packages); fixes applied.
+Interrogators, multi-axis/3D, dialogs are 3.2-3.4. Tell the user to use --read-only on the test
+session (tests rely on its mrLastView.mat). GUI code cannot run in the Claude sandbox: the user runs it.
 
 Then Phase 2 (numpy reference renderer; spec notes/02) — see PLAN.md §4.
 
