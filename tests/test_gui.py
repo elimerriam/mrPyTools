@@ -128,6 +128,9 @@ def test_multi_axis_display(win, qtbot, mode):
 def test_draw_roi_rectangle_polygon_and_undo(win, qtbot, monkeypatch):
     from mrpytools.core.mlr import mlr
     from mrpytools.core.view import view_get
+    # the tools read Alt/Cmd/Shift from the keyboard: pin them so that a key held while the test runs
+    # (e.g. Cmd-Tab to another window) cannot turn a click into a "finishing" click
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
     win.basePopup.setCurrentIndex(4)
     win.basePopup.activated.emit(4)                             # tseries volume (single axis)
     qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
@@ -145,15 +148,24 @@ def test_draw_roi_rectangle_polygon_and_undo(win, qtbot, monkeypatch):
     qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
     assert not win.imageView.tool_active and int(view_get(win.v, "nROIs")) == n0 + 1
     assert view_get(win.v, "roiCoords").shape[1] == 5 * 4
-    # subtract a voxel with the single-voxel tool, finished with Enter
-    win._start_tool("single voxels", 0)
-    win._tool_pointer("press", x0, y0, 1)
+    # add a far-away single voxel (Enter finishes the selection)
+    win._start_tool("single voxels", 1)
+    win._tool_pointer("press", x0 + 10, y0 + 10, 1)
     win._tool_key("enter")
     qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
-    assert view_get(win.v, "roiCoords").shape[1] == 19
+    assert view_get(win.v, "roiCoords").shape[1] == 21
+    # Undo removes it again
     win._roi_command(__import__("mrpytools.roi.ops", fromlist=["undo_roi"]).undo_roi)
     assert view_get(win.v, "roiCoords").shape[1] == 20
+    # subtracting the same rectangle empties the ROI
+    win._start_tool("rectangle", 0)
+    win._tool_pointer("press", x0, y0, 1)
+    win._tool_pointer("press", x0 + 4, y0 + 3, 1)
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert view_get(win.v, "roiCoords") is None or view_get(win.v, "roiCoords").shape[1] == 0
     # Escape cancels without changing the ROI
+    win._roi_command(__import__("mrpytools.roi.ops", fromlist=["undo_roi"]).undo_roi)
+    assert view_get(win.v, "roiCoords").shape[1] == 20
     win._start_tool("polygon", 1)
     win._tool_pointer("press", x0, y0, 1)
     win._tool_key("escape")
@@ -164,6 +176,7 @@ def test_draw_roi_rectangle_polygon_and_undo(win, qtbot, monkeypatch):
 def test_surface_hover_picking_and_polygon_tool(win, qtbot, monkeypatch):
     from mrpytools.core.mlr import mlr
     from mrpytools.core.view import view_get
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))      # see the ROI test: pin the keyboard state
     win.basePopup.setCurrentIndex(0)
     win.basePopup.activated.emit(0)                             # the surface base of the example session
     qtbot.waitUntil(lambda: win.imageView.mesh is not None and win.imageView._surf is not None, timeout=20000)
