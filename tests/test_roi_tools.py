@@ -126,3 +126,23 @@ def test_tool_result_drives_draw_roi(rv):  # noqa: F811
     t.key("enter")
     draw.draw_roi(v, t.descriptor, t.sgn, **t.result)
     assert {(4, 4, 2), (4, 5, 2)} <= vox(v)
+
+
+def test_surface_polygon_tool():
+    t = RoiTool("surface polygon", 1)
+    assert t.draw_descriptor == "polygon" and "inside the boundary" in t.hint
+    t.press_vertex(5); t.press_vertex(9); t.press_vertex(-1); t.press_vertex(12)
+    assert t.vertices == [5, 9, 12] and not t.finished
+    t.key("backspace")
+    assert t.vertices == [5, 9]
+    t.press_vertex(12); t.press_vertex(20)
+    t.press_vertex(7, alt=True)                         # finishing click: the vertex inside
+    assert t.done and t.result == {"vertices": [5, 9, 12, 20, 7]}
+    t.press_vertex(1)
+    assert t.result["vertices"][-1] == 7
+    t = RoiTool("surface polygon", 0)
+    t.press_vertex(3, button=2)
+    assert t.done and t.result == {"vertices": [3]}
+    t = RoiTool("polygon", 1)
+    t.press_vertex(3)                                   # ignored by the image tools
+    assert not t.vertices

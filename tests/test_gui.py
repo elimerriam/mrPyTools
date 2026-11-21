@@ -158,3 +158,30 @@ def test_draw_roi_rectangle_polygon_and_undo(win, qtbot, monkeypatch):
     win._tool_pointer("press", x0, y0, 1)
     win._tool_key("escape")
     assert win._tool is None and view_get(win.v, "roiCoords").shape[1] == 20
+
+
+@pytest.mark.session
+def test_surface_hover_picking_and_polygon_tool(win, qtbot, monkeypatch):
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    win.basePopup.setCurrentIndex(0)
+    win.basePopup.activated.emit(0)                             # the surface base of the example session
+    qtbot.waitUntil(lambda: win.imageView.mesh is not None and win.imageView._surf is not None, timeout=20000)
+    assert int(view_get(win.v, "baseType")) == 2
+    # picking by screen position returns a vertex near the middle of the canvas
+    w, h = win.imageView.canvas.size
+    vertex = win.imageView.pick_surface_vertex((w / 2, h / 2))
+    assert vertex >= 0
+    win._surface_pointer("move", vertex, 1)
+    assert win._readouts["base"][1].text().startswith("[")
+    # the polygon tool on a surface collects vertices; Esc cancels
+    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: d)
+    win._start_tool("rectangle", 1)                             # not available on surfaces
+    assert win._tool is None
+    win._start_tool("polygon", 1, create=True)
+    assert win._tool is not None and win._tool.descriptor == "surface polygon"
+    for k in range(3):
+        win._surface_pointer("press", vertex + k, 1)
+    assert win._tool.vertices == [vertex, vertex + 1, vertex + 2]
+    win._tool_key("escape")
+    assert win._tool is None

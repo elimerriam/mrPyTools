@@ -17,7 +17,11 @@ from vispy.visuals.transforms import STTransform  # noqa: E402
 
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
-__all__ = ["ImageView", "image_aspect"]
+__all__ = ["ImageView", "image_aspect", "SURFACE_FRONT_IS_MIN"]
+
+# vispy canvas-transform depth of the surface vertices: is the front-most face the one with the smallest
+# depth? (If clicks pick the far side of the brain, flip this.)
+SURFACE_FRONT_IS_MIN = True
 
 
 def image_aspect(v, base_num, slice_index, rotate):
@@ -45,6 +49,8 @@ class ImageView(QtWidgets.QWidget):
     clicked = QtCore.Signal(int, int)
     pointer = QtCore.Signal(str, float, float, int)  # ROI tools: kind ('press'|'move'|'release'|'double'),
     #                                                 x = column, y = row (MATLAB axes units), button (1 left, 2 right)
+    surface_pointer = QtCore.Signal(str, int, int)   # surfaces: kind ('move'|'press'), picked vertex (0-based, -1 =
+    #                                                  none), button -- always emitted while a surface is shown
     multi_pixel = QtCore.Signal(int, int, int)      # multi-axis display: (slice_index, row, col)
     multi_clicked = QtCore.Signal(int, int, int)
 
@@ -81,6 +87,9 @@ class ImageView(QtWidgets.QWidget):
         self._last_pixel = None
         self.tool_active = False                # an ROI tool wants pointer events
         self._preview = []
+        self._surf = None                       # (mirrored vertices, faces) of the displayed surface
+        self._surf_preview = []
+        self._last_surf_pick = 0.0
         self.canvas.events.mouse_release.connect(lambda e: self._pointer("release", e.pos, e.button))
         self.canvas.events.mouse_double_click.connect(lambda e: self._pointer("double", e.pos, e.button))
 
@@ -120,6 +129,57 @@ class ImageView(QtWidgets.QWidget):
             self._preview.append(ln)
         self.canvas.update()
 
+    # -- surface picking (mlrGetMouseCoords: select3d) ----------------------------------------
+    def pick_surface_vertex(self, pos) -> int:
+        """Vertex under canvas position ``pos`` (the closest vertex of the front-most face), or -1."""
+        if self.mesh is None or self._surf is None or not self.mesh.visible:
+            return -1
+        from .surfpick import pick_vertex
+        vt, faces = self._surf
+        tr = self.mesh.get_transform("visual", "canvas")
+        p = np.asarray(tr.map(vt), dtype=float)
+        if p.shape[1] >= 4:
+            w = p[:, 3:4]
+            w = np.where(w == 0, 1.0, w)
+            xy, depth = p[:, :2] / w, p[:, 2] / w[:, 0]
+        else:
+            xy, depth = p[:, :2], p[:, 2]
+        k = pick_vertex(xy, faces, (float(pos[0]), float(pos[1])), depth, front_is_min=SURFACE_FRONT_IS_MIN)
+        return -1 if k is None else int(k)
+
+    def _surface_event(self, kind, pos, button=1):
+        if self.mesh is None or self._surf is None or not self.mesh.visible:
+            return
+        if kind == "move":                       # picking is O(faces): at most every 60 ms
+            import time
+            now = time.monotonic()
+            if now - self._last_surf_pick < 0.06:
+                return
+            self._last_surf_pick = now
+        self.surface_pointer.emit(kind, self.pick_surface_vertex(pos), int(button or 1))
+
+    def set_surface_preview(self, paths, marks=()):
+        """ROI-tool feedback on the surface: ``paths`` = [vertex index lists] drawn as lines, ``marks`` =
+        vertices drawn as dots (white)."""
+        for vis in self._surf_preview:
+            vis.parent = None
+        self._surf_preview = []
+        if self._surf is None:
+            return
+        vt = self._surf[0]
+        for path in paths:
+            if len(path) >= 2:
+                ln = scene.visuals.Line(pos=vt[np.asarray(path)], connect="strip", color=(1, 1, 1, 1), width=2,
+                                        parent=self.view.scene)
+                ln.set_gl_state("translucent", depth_test=False)
+                self._surf_preview.append(ln)
+        if len(marks):
+            mk = scene.visuals.Markers(parent=self.view.scene)
+            mk.set_data(vt[np.asarray(list(marks))], face_color=(1, 1, 1, 1), size=8)
+            mk.set_gl_state("translucent", depth_test=False)
+            self._surf_preview.append(mk)
+        self.canvas.update()
+
     # -- 2-D -------------------------------------------------------------------------------
     def _single(self):
         self.stack.setCurrentIndex(0)
@@ -138,6 +198,9 @@ class ImageView(QtWidgets.QWidget):
 
     def show_image(self, rgb, rois=None, aspect=(1.0, 1.0), labels=False, roi_names=None, line_width=1.0):
         self._single()
+        if self._surf is not None:
+            self.set_surface_preview([])
+        self._surf = None
         if self.mesh is not None:
             self.mesh.parent = None
             self.mesh = None
@@ -188,6 +251,8 @@ class ImageView(QtWidgets.QWidget):
         # XDir 'reverse': mirror x in the vertices (camera bounds ignore visual transforms)
         vt = np.asarray(vertices, np.float32).copy()
         vt[:, 0] *= -1
+        self._surf = (vt, np.asarray(faces, np.int64))
+        self.set_surface_preview([])
         if self.mesh is None:
             self.mesh = scene.visuals.Mesh(vertices=vt, faces=np.asarray(faces, np.uint32),
                                            vertex_colors=rgba, shading=None, parent=self.view.scene)
@@ -224,6 +289,7 @@ class ImageView(QtWidgets.QWidget):
     def _on_move(self, event):
         self._emit_pixel(event.pos)
         self._pointer("move", event.pos)
+        self._surface_event("move", event.pos)
 
     def eventFilter(self, obj, event):  # noqa: N802
         t = event.type()
@@ -231,12 +297,16 @@ class ImageView(QtWidgets.QWidget):
             p = event.position()
             self._emit_pixel((p.x(), p.y()))
             self._pointer("move", (p.x(), p.y()))
+            self._surface_event("move", (p.x(), p.y()))
         elif t == QtCore.QEvent.Type.Leave:
             self._last_pixel = (0, 0)
             self.mouse_pixel.emit(0, 0)
         return False                         # never swallow the event
 
     def _on_press(self, event):
+        if self._surf is not None and self.mesh is not None and self.mesh.visible:
+            self._surface_event("press", event.pos, event.button)
+            return
         if self.tool_active:
             self._pointer("press", event.pos, event.button)
             return

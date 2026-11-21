@@ -24,7 +24,7 @@ from ..core.mlr import mlr
 
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
            "update_gui_state", "interrogator_choices", "interrogate_click", "interrogate_coords", "check_interrogator", "coords_from_base",
-           "multi_axis_mode", "multi_mouse_coords", "on_multi_click"]
+           "multi_axis_mode", "multi_mouse_coords", "on_multi_click", "surface_mouse_coords"]
 
 # GLM_v2 roiDisplayModePopup entries and their showROIs values (GLM_v2Plugin.m:141-161, 408-428)
 DISPLAY_MODES = [("Selected ROIs (Voxels)", "selected"), ("Selected ROIs (Perimeter)", "selected perimeter"),
@@ -456,3 +456,24 @@ def on_multi_click(v, slice_index: int, shape, row: int, col: int):
     view_set(v, "curCoords", cur)
     view_set(v, "curSlice", cur[int(_vg(v, "baseSliceIndex")) - 1])
     return True
+
+
+# ----------------------------------------------------------------------------------------------
+# surfaces (mlrGetMouseCoords, baseType 2)
+# ----------------------------------------------------------------------------------------------
+def surface_mouse_coords(v, vertex: int):
+    """mlrGetMouseCoords for a picked surface vertex (0-based): its base coordinates are the coordMap
+    coordinates at the middle of the selected cortical depth range (rounded)."""
+    from ..render.imgproc import mround
+    cm = _vg(v, "baseCoordMap")
+    if is_empty(cm):
+        return None
+    coords = np.asarray(cm.coords, dtype=float)
+    coords = coords.reshape(coords.shape + (1,) * (5 - coords.ndim), order="F")     # (1, V, 1, 3, nDepths)
+    if not (0 <= vertex < coords.shape[1]):
+        return None
+    cd = np.ravel(np.asarray(_vg(v, "corticalDepth"), dtype=float))
+    k = max(1, int(np.ceil(np.mean(cd) * coords.shape[4])))
+    c = coords_from_base(v, mround(coords[0, vertex, 0, :, k - 1]))
+    c["vertex"] = int(vertex)
+    return c

@@ -268,11 +268,12 @@ def contiguous_coords(v, base_coords, seed, across_volume=False):
 # drawROI
 # ----------------------------------------------------------------------------------------------
 def draw_roi(v, descriptor="rectangle", sgn=1, *, region=None, points=None, selected=None,
-             seed=None, across_volume=False) -> bool:
+             seed=None, across_volume=False, vertices=None) -> bool:
     """``drawROI(view, descriptor, sgn)`` with the mouse input given: add (``sgn`` != 0) or remove
     (``sgn`` == 0) voxels to/from the current ROI. Inputs: ``region`` (rectangle: two corners),
     ``points`` (polygon / line vertices), ``selected`` (single voxels), ``seed`` (contiguous:
-    (row, col)), all x = column, y = row in axes units. Returns True if the ROI was modified."""
+    (row, col)), all x = column, y = row in axes units; surfaces: ``vertices`` (0-based; the
+    boundary vertices in click order, then one inside vertex). Returns True if the ROI was modified."""
     cur = view_get(v, "currentROI")
     if is_empty(cur):
         mlr.warn("(drawROI) No ROI currently selected.")
@@ -282,6 +283,17 @@ def draw_roi(v, descriptor="rectangle", sgn=1, *, region=None, points=None, sele
         return False
     if descriptor not in DESCRIPTORS:
         raise ValueError(f"Invalid descriptor: {descriptor}")
+    base_num = view_get(v, "currentBase")
+    if int(view_get(v, "baseType")) == 2:
+        if descriptor != "polygon":
+            mlr.warn("(drawROI) This ROI drawing function is not implemented for surfaces")
+            return False
+        from .surface import surface_polygon_coords
+        coords = surface_polygon_coords(v, vertices if vertices is not None else [])
+        if coords is None:
+            return False
+        modify_roi(v, coords, view_get(v, "base2roi", None, base_num), view_get(v, "baseVoxelSize", base_num), sgn)
+        return True
     base_coords = view_get(v, "cursliceBaseCoords")
     if is_empty(base_coords):
         mlr.warn("Load base anatomy before drawing an ROI")
@@ -289,10 +301,6 @@ def draw_roi(v, descriptor="rectangle", sgn=1, *, region=None, points=None, sele
     base_coords = np.asarray(base_coords, dtype=float)
     if base_coords.ndim == 4:
         base_coords = base_coords.mean(axis=3)
-    base_num = view_get(v, "currentBase")
-    if int(view_get(v, "baseType")) == 2:
-        mlr.warn("(drawROI) This ROI drawing function is not implemented for surfaces yet")
-        return False
 
     if descriptor == "rectangle":
         coords = rectangle_coords(base_coords, region)

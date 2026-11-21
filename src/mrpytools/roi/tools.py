@@ -17,6 +17,9 @@ integers). Tools (drawROI.m):
 * ``single voxels``  left click toggles the voxel under the pointer; finish with Alt/Command-click,
   right-click or Enter (the finishing click itself is not used); Escape cancels.
 * ``contiguous``  one click; with Alt/Command held all connected regions are taken.
+* ``surface polygon``  (surfaces) click the boundary vertices; finish with a Control/Alt/Command- or
+  right-click on a vertex *inside* the region (drawSurfaceROI); Backspace removes the last vertex,
+  Escape cancels. Events are vertex numbers (``press_vertex``), not image positions.
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ HINTS = {
     "single voxels": "Click to add/remove a voxel. End the selection with Alt/Command-click, right-click or Enter "
                      "(Esc cancels)",
     "contiguous": "Click a voxel (hold Alt/Command to select all connected regions; Esc cancels)",
+    "surface polygon": "Click each boundary vertex of the ROI. To finish, Alt/Command-click (or right-click) a "
+                       "vertex inside the boundary (Backspace removes the last point, Esc cancels)",
 }
 
 _DRAG_MIN = 0.3        # axes units: a press-move-release longer than this is a drag
@@ -54,6 +59,17 @@ class RoiTool:
         self._sel: list = []              # single voxels: toggled (x, y)
         self._cursor = None
         self._press_pos = None
+        self._verts: list = []            # surface polygon: clicked vertices
+
+    @property
+    def draw_descriptor(self) -> str:
+        """The ``draw_roi`` descriptor this tool's result is for."""
+        return "polygon" if self.descriptor == "surface polygon" else self.descriptor
+
+    @property
+    def vertices(self) -> list:
+        """Surface polygon: the vertices clicked so far (0-based)."""
+        return list(self._verts)
 
     @property
     def hint(self) -> str:
@@ -101,6 +117,15 @@ class RoiTool:
                 return
             self._finish(seed=(int(mround(y)), int(mround(x))), across_volume=bool(alt))
 
+    def press_vertex(self, vertex: int, button: int = 1, alt: bool = False, shift: bool = False):
+        """Surface polygon: a click on ``vertex`` (negative: not on the surface). Alt/Command/shift or a
+        non-left button ends the selection, taking this vertex as the one inside the ROI."""
+        if self.finished or self.descriptor != "surface polygon" or vertex < 0:
+            return
+        self._verts.append(int(vertex))
+        if alt or shift or button != 1:
+            self._finish(vertices=list(self._verts))
+
     def release(self, x, y):
         """Press-drag-release completes a rectangle."""
         if self.finished or self.descriptor != "rectangle" or not self._pts or self._press_pos is None:
@@ -132,6 +157,8 @@ class RoiTool:
         elif n in ("backspace", "delete"):
             if self.descriptor in ("polygon", "line") and self._pts:
                 self._pts.pop()
+            elif self.descriptor == "surface polygon" and self._verts:
+                self._verts.pop()
 
     def _finish(self, **result):
         self.result = result

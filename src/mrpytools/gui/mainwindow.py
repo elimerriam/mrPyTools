@@ -240,6 +240,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.imageView.mouse_pixel.connect(self._mouse_moved)
         self.imageView.clicked.connect(self._mouse_clicked)
         self.imageView.pointer.connect(self._tool_pointer)
+        self.imageView.surface_pointer.connect(self._surface_pointer)
         self.imageView.multi_pixel.connect(self._multi_moved)
         self.imageView.multi_clicked.connect(self._multi_clicked)
         self._multi_shapes = {}
@@ -708,6 +709,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor if (c and c["scan"] is not None)
                                  else QtCore.Qt.CursorShape.ArrowCursor)
 
+    def _surface_pointer(self, kind, vertex, button):
+        """Pointer over a displayed surface: readout, interrogator click or the surface-polygon ROI tool."""
+        if self.v is None:
+            return
+        t = self._tool
+        if t is not None and t.descriptor == "surface polygon":
+            if kind == "press" and vertex >= 0:
+                alt, shift = self._tool_modifiers()
+                t.press_vertex(vertex, button, alt, shift)
+                self._tool_update()
+            return
+        try:
+            c = L.surface_mouse_coords(self.v, vertex) if vertex >= 0 else None
+        except Exception:  # noqa: BLE001
+            c = None
+        if kind == "move":
+            self._show_coords(c)
+        elif kind == "press" and self._interrogate and c is not None:
+            self._interrogate_coords(c)
+
     def _multi_coords(self, axis, row, col):
         try:
             if self.v is None or not axis:
@@ -922,8 +943,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if L.multi_axis_mode(self.v):
             self.show_message("Draw ROIs in single-axis display (base row: Single)")
             return
-        if int(view_get(self.v, "baseType")) == 2:
-            self.show_message("ROI drawing on surfaces is not implemented yet")
+        on_surface = int(view_get(self.v, "baseType")) == 2
+        if on_surface and descriptor != "polygon":
+            self.show_message("On surfaces ROIs can only be drawn with the Polygon tool")
             return
         if create:
             try:
@@ -942,7 +964,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.warning(self, "ROI",
                                               "(drawROI) This function cannot be used when several ROIs are selected")
                 return
-        self._tool = RoiTool(descriptor, sgn)
+        self._tool = RoiTool("surface polygon" if on_surface else descriptor, sgn)
+        if on_surface:
+            from ..roi.surface import MeshGraph
+            surf = view_get(self.v, "baseSurface")
+            self._surf_graph = MeshGraph(surf.vtcs, np.asarray(surf.tris, np.int64) - 1)
         self.imageView.set_tool_active(True)
         for sc in self._tool_shortcuts:
             sc.setEnabled(True)
@@ -984,12 +1010,18 @@ class MainWindow(QtWidgets.QMainWindow):
         elif t.cancelled:
             self._cancel_tool()
             self.show_message("ROI drawing cancelled")
+        elif t.descriptor == "surface polygon":
+            from ..roi.surface import shortest_path
+            v = t.vertices
+            paths = [shortest_path(self._surf_graph, a, b) for a, b in zip(v[:-1], v[1:])]
+            self.imageView.set_surface_preview(paths, v)
         else:
             self.imageView.set_preview(t.preview())
 
     def _end_tool(self):
         self._tool = None
         self.imageView.set_tool_active(False)
+        self.imageView.set_surface_preview([])
         for sc in getattr(self, "_tool_shortcuts", []):
             sc.setEnabled(False)
 
@@ -1003,7 +1035,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._end_tool()
         self.statusBar().clearMessage()
         try:
-            draw_roi(self.v, t.descriptor, t.sgn, **t.result)
+            draw_roi(self.v, t.draw_descriptor, t.sgn, **t.result)
         except Exception as e:  # noqa: BLE001
             QtWidgets.QMessageBox.warning(self, "ROI", f"{e}")
         self.schedule_sync()
