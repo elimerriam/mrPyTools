@@ -140,7 +140,7 @@ phase5_check('~/data/s001720171026')
 ```
 
 records `edge()` on binary patterns and on the restored flat map's curvature image (the gyrus/sulcus
-boundary) and, if `dijkstrap` is compiled (mrTools/mrLoadRet/ROI), drawSurfaceROI's vertex/coordinate
-logic for a set of key vertices, into `validation/reference_phase5.mat`. Then
+boundary) and drawSurfaceROI's vertex/coordinate logic for a set of key vertices (shortest paths with
+MATLAB's `shortestpath` on mrTools' mesh distance matrix, since `dijkstrap` needs compiling), into `validation/reference_phase5.mat`. Then
 `pytest tests/test_phase5_reference.py -s` lists every difference.
 

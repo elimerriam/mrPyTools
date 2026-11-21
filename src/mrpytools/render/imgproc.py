@@ -234,13 +234,15 @@ def rescale2rgb(image, cmap, clip, gamma: float = 1.0) -> np.ndarray:
 def edge_sobel(bw) -> np.ndarray:
     """``edge(BW)``: Sobel edge detector with automatic threshold and thinning.
 
-    As in edge.m: gradients with the Sobel masks /8 (``imfilter(...,'replicate')``),
-    ``b = bx^2 + by^2``, ``cutoff = 4 * mean(b)``; a pixel is an edge if ``b > cutoff`` and it is a
-    local maximum of ``b`` along the dominant gradient direction (``>=`` its two neighbours). The
-    outermost pixel ring is never an edge. Returns a bool array."""
+    As measured against MATLAB R2023b (validation/phase5_check.m): gradients with the Sobel masks /8
+    (``imfilter(...,'replicate')``), ``b = bx^2 + by^2``, ``cutoff = 4 * mean(b)``; a pixel is an edge
+    if ``b > cutoff`` and ``b`` is a local maximum along the dominant gradient direction, where plateaus
+    (the two equal pixels either side of a step) are resolved towards the *later* pixel
+    (``b >= previous`` and ``b > next``), giving 1-pixel-wide edges. ``b`` is 0 outside the image, so
+    the border pixels can be edges. Returns a bool array."""
     a = np.asarray(bw, dtype=float)
     m, n = a.shape
-    if m < 3 or n < 3:
+    if m < 2 or n < 2:
         return np.zeros(a.shape, dtype=bool)
     p = np.pad(a, 1, mode="edge")                                   # 'replicate'
 
@@ -252,10 +254,8 @@ def edge_sobel(bw) -> np.ndarray:
     b = bx * bx + by * by
     cutoff = 4 * b.sum() / b.size
     bx, by = np.abs(bx), np.abs(by)
-    e = np.zeros(a.shape, dtype=bool)
-    c = b[1:-1, 1:-1]
+    pb = np.pad(b, 1, mode="constant")                              # outside the image: 0
     tol = np.finfo(float).eps * 100
-    horiz = (bx[1:-1, 1:-1] >= by[1:-1, 1:-1] - tol) & (c >= b[1:-1, :-2]) & (c >= b[1:-1, 2:])
-    vert = (by[1:-1, 1:-1] >= bx[1:-1, 1:-1] - tol) & (c >= b[:-2, 1:-1]) & (c >= b[2:, 1:-1])
-    e[1:-1, 1:-1] = (c > cutoff) & (horiz | vert)
-    return e
+    horiz = (bx >= by - tol) & (b >= pb[1:-1, :-2]) & (b > pb[1:-1, 2:])
+    vert = (by >= bx - tol) & (b >= pb[:-2, 1:-1]) & (b > pb[2:, 1:-1])
+    return (b > cutoff) & (horiz | vert)

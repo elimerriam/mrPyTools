@@ -92,10 +92,16 @@ if ~isempty(surfBase)
   key(5) = v0;
   ref.surfKey = key;
   try
-    ref.surfPath = mlrGetPathBetween(baseSurface, key(1), key(2));
-    ref.surfCoords = surfaceRoiCoords(v, key);
+    % mlrGetPathBetween needs the compiled dijkstrap mex: use the same mesh graph with MATLAB's shortestpath
+    mesh.uniqueVertices = baseSurface.vtcs;
+    mesh.uniqueFaceIndexList = baseSurface.tris;
+    mesh.connectionMatrix = findConnectionMatrix(mesh);
+    D = find3DNeighbourDists(mesh);
+    G = graph(max(D, D'));
+    ref.surfPath = shortestpath(G, key(1), key(2));
+    ref.surfCoords = surfaceRoiCoords(v, key, G);
   catch err
-    ref.surfError = err.message;     % e.g. dijkstrap not compiled
+    ref.surfError = err.message;
   end
 end
 
@@ -103,14 +109,14 @@ save(fullfile(thisDir, 'reference_phase5.mat'), 'ref', '-v7');
 fprintf('(phase5_check) wrote %s\n', fullfile(thisDir, 'reference_phase5.mat'));
 end
 
-function coords = surfaceRoiCoords(v, roiKeyVertices)
+function coords = surfaceRoiCoords(v, roiKeyVertices, G)
 % drawSurfaceROI.m lines 52-110 (without the plotting), for given key vertices
 cmap = viewGet(v, 'baseCoordMap');
 baseSurface = viewGet(v, 'baseSurface');
 drawVertices = [roiKeyVertices(1:end-1) roiKeyVertices(1)];
 edgeVertices = [];
 for vertexIndex = 2:length(drawVertices)
-  pathVertices = mlrGetPathBetween(baseSurface, drawVertices(vertexIndex-1), drawVertices(vertexIndex));
+  pathVertices = shortestpath(G, drawVertices(vertexIndex-1), drawVertices(vertexIndex));
   edgeVertices = [edgeVertices pathVertices];
 end
 vList = roiKeyVertices(end);
