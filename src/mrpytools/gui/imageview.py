@@ -88,6 +88,7 @@ class ImageView(QtWidgets.QWidget):
         self.tool_active = False                # an ROI tool wants pointer events
         self._preview = []
         self._surf = None                       # (mirrored vertices, faces) of the displayed surface
+        self._surf_key = None                   # identity of the uploaded geometry (colours-only updates)
         self._surf_preview = []
         self._last_surf_pick = 0.0
         self.canvas.events.mouse_release.connect(lambda e: self._pointer("release", e.pos, e.button))
@@ -201,6 +202,7 @@ class ImageView(QtWidgets.QWidget):
         if self._surf is not None:
             self.set_surface_preview([])
         self._surf = None
+        self._surf_key = None
         if self.mesh is not None:
             self.mesh.parent = None
             self.mesh = None
@@ -265,26 +267,54 @@ class ImageView(QtWidgets.QWidget):
         self._lines, self._labels = [], []
         rgba = np.ones((vertex_rgb.shape[0], 4), np.float32)
         rgba[:, :3] = np.clip(np.nan_to_num(vertex_rgb), 0, 1)
+        # The geometry only changes when the base or the cortical depth does, but the colours
+        # change on every overlay edit; converting and re-uploading 140k vertices and 280k
+        # triangles each time is the bulk of a surface redraw. viewGet baseSurface memoises its
+        # vertex array, so identity is enough to tell that nothing moved.
+        key = (id(vertices), id(faces), np.shape(vertices), np.shape(faces))
+        if self.mesh is not None and key == self._surf_key:
+            self.set_surface_preview([])
+            if self._set_vertex_colors(rgba):
+                self._position_camera(rotate, tilt, recentre=False)
+                self.canvas.update()
+                return
         # XDir 'reverse': mirror x in the vertices (camera bounds ignore visual transforms)
         vt = np.asarray(vertices, np.float32).copy()
         vt[:, 0] *= -1
+        fc = np.asarray(faces, np.uint32)
         self._surf = (vt, np.asarray(faces, np.int64))
+        self._surf_key = key
         self.set_surface_preview([])
         if self.mesh is None:
-            self.mesh = scene.visuals.Mesh(vertices=vt, faces=np.asarray(faces, np.uint32),
-                                           vertex_colors=rgba, shading=None, parent=self.view.scene)
+            self.mesh = scene.visuals.Mesh(vertices=vt, faces=fc, vertex_colors=rgba,
+                                           shading=None, parent=self.view.scene)
         else:
-            self.mesh.set_data(vertices=vt, faces=np.asarray(faces, np.uint32), vertex_colors=rgba)
+            self.mesh.set_data(vertices=vt, faces=fc, vertex_colors=rgba)
+        self._position_camera(rotate, tilt, recentre=True)
+        self._shape = (0, 0)
+        self.canvas.update()
+
+    def _set_vertex_colors(self, rgba):
+        """Replace only the per-vertex colours of the existing mesh. Returns False if this
+        vispy version does not support it, so the caller re-uploads the whole mesh."""
+        try:
+            self.mesh.mesh_data.set_vertex_colors(rgba)
+            self.mesh.mesh_data_changed()
+            return True
+        except Exception:  # noqa: BLE001  (older/newer vispy: fall back to a full set_data)
+            return False
+
+    def _position_camera(self, rotate, tilt, recentre):
         if self.cam3d is None:
             self.cam3d = scene.TurntableCamera(fov=0)
         # (exact MATLAB az/el conventions are verified in Phase 5)
         self.cam3d.azimuth = 360 - rotate
         self.cam3d.elevation = max(-90.0, min(90.0, -tilt))
         self.view.camera = self.cam3d
-        lo, hi = vt.min(axis=0), vt.max(axis=0)
-        self.cam3d.set_range(x=(lo[0], hi[0]), y=(lo[1], hi[1]), z=(lo[2], hi[2]))
-        self._shape = (0, 0)
-        self.canvas.update()
+        if recentre and self._surf is not None:
+            vt = self._surf[0]
+            lo, hi = vt.min(axis=0), vt.max(axis=0)
+            self.cam3d.set_range(x=(lo[0], hi[0]), y=(lo[1], hi[1]), z=(lo[2], hi[2]))
 
     # -- mouse -----------------------------------------------------------------------------
     def _pixel(self, pos):

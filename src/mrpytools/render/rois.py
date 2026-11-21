@@ -173,16 +173,36 @@ def xform_roi_coords(coords, xform, input_vox, output_vox, samp_rate=None):
 # ----------------------------------------------------------------------------------------------
 # getROIBaseCoords / getROIImageCoords
 # ----------------------------------------------------------------------------------------------
+_ROI_BASE_COORDS_CACHE: dict = {}
+
+
 def get_roi_base_coords(v, base_num, roi_num):
-    """getROIBaseCoords: ROI coords in base voxels (rounded, 4 x M), or None."""
+    """getROIBaseCoords: ROI coords in base voxels (rounded, 4 x M), or None.
+
+    Memoised. The result depends on the ROI's coordinates and the base<->ROI transform but not
+    on the displayed slice, yet refreshMLRDisplay recomputes it on every redraw; when the ROI
+    and base voxels differ, ``xformROIcoords`` supersamples every ROI voxel, which cost ~200 ms
+    per slice change on the example session. ``viewGet roiCoords`` returns the stored array
+    itself and ROI edits replace that array rather than mutating it, so its identity is a sound
+    cache key; the transform and the two voxel sizes are part of the key as well.
+    """
     base_vox = _vg(v, "baseVoxelSize", base_num)
     roi_coords = _vg(v, "roiCoords", roi_num)
     roi_vox = _vg(v, "roiVoxelSize", roi_num)
     base2roi = _vg(v, "base2roi", roi_num, base_num)
     if is_empty(roi_coords) or is_empty(base2roi):
         return None
+    key = (id(roi_coords), np.asarray(base2roi, dtype=float).tobytes(),
+           np.asarray(roi_vox, dtype=float).tobytes(), np.asarray(base_vox, dtype=float).tobytes())
+    hit = _ROI_BASE_COORDS_CACHE.get(key)
+    if hit is not None and hit[0] is roi_coords:
+        return hit[1]
     c = xform_roi_coords(roi_coords, np.linalg.inv(np.asarray(base2roi, dtype=float)), roi_vox, base_vox)
-    return None if c is None else mround(c)
+    out = None if c is None else mround(c)
+    if len(_ROI_BASE_COORDS_CACHE) >= 16:
+        _ROI_BASE_COORDS_CACHE.pop(next(iter(_ROI_BASE_COORDS_CACHE)))
+    _ROI_BASE_COORDS_CACHE[key] = (roi_coords, out)
+    return out
 
 
 def get_roi_image_coords(v, roi_base_coords, slice_index, base_num, coords_h, image_dims):

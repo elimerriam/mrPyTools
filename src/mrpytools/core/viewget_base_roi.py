@@ -518,6 +518,26 @@ def _swap_xy(vtcs):
     return np.column_stack([a[:, 1], a[:, 0], a[:, 2]])
 
 
+_SURFACE_VTCS_CACHE: dict = {}
+
+
+def _surface_vtcs(inner, outer, depth):
+    """``swapXY(inner + depth*(outer-inner))``, memoised (see :func:`_depth_coords`).
+
+    Besides saving the work, this gives the returned vertex array a stable identity, which lets
+    the GUI notice that a surface's geometry has not changed and skip re-uploading it.
+    """
+    key = (id(inner), id(outer), float(depth))
+    hit = _SURFACE_VTCS_CACHE.get(key)
+    if hit is not None and hit[0] is inner and hit[1] is outer:
+        return hit[2]
+    vtcs = _swap_xy(inner + depth * (outer - inner))
+    if len(_SURFACE_VTCS_CACHE) >= 4:
+        _SURFACE_VTCS_CACHE.pop(next(iter(_SURFACE_VTCS_CACHE)))
+    _SURFACE_VTCS_CACHE[key] = (inner, outer, vtcs)
+    return vtcs
+
+
 @getter("basesurface")
 def _basesurface(v, param, args):
     """surf = viewGet(view,'baseSurface',[baseNum],[corticalDepth])
@@ -532,16 +552,16 @@ def _basesurface(v, param, args):
         if not is_empty(cm):
             val = MatStruct()
             if "innerVtcs" in cm and "outerVtcs" in cm:
-                inner = np.asarray(cm.innerVtcs)
-                vtcs = inner + _mean(cortical_depth) * (np.asarray(cm.outerVtcs) - inner)
                 val.tris = cm.tris
+                val.vtcs = _surface_vtcs(np.asarray(cm.innerVtcs), np.asarray(cm.outerVtcs),
+                                         _mean(cortical_depth))
             elif "innerVtcs" in cm:
-                vtcs = cm.innerVtcs
                 val.tris = cm.tris
+                vtcs = cm.innerVtcs
+                val.vtcs = _swap_xy(vtcs) if not is_empty(vtcs) else None
             else:
-                vtcs = None
                 val.tris = None
-            val.vtcs = _swap_xy(vtcs) if not is_empty(vtcs) else None
+                val.vtcs = None
     return val
 
 

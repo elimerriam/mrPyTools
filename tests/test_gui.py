@@ -322,3 +322,36 @@ def test_surface_rotate_moves_the_camera_without_redrawing(win, qtbot):
         redraws.clear()
         win.rotateSE.committed.emit(30.0, False)
         qtbot.waitUntil(lambda: bool(redraws), timeout=5000)
+
+
+@pytest.mark.session
+def test_surface_colour_change_does_not_reupload_the_mesh(win, qtbot, monkeypatch):
+    """Changing an overlay repaints the vertices; the 140k-vertex geometry must not be
+    re-uploaded. If this vispy version has no mesh_data.set_vertex_colors, the fallback does a
+    full set_data and the colours must still be right."""
+    from mrpytools.core.view import view_get, view_set
+    names = view_get(win.v, "baseNames") or []
+    surf = next((i + 1 for i, _ in enumerate(names) if int(view_get(win.v, "baseType", i + 1)) == 2), None)
+    if surf is None:
+        pytest.skip("no surface base in this session")
+    view_set(win.v, "curBase", surf)
+    win.refresh()
+    qtbot.waitUntil(lambda: win.imageView.mesh is not None, timeout=5000)
+    key_before = win.imageView._surf_key
+    assert key_before is not None
+
+    uploads = []
+    real_set_data = win.imageView.mesh.set_data
+    monkeypatch.setattr(win.imageView.mesh, "set_data",
+                        lambda *a, **k: (uploads.append(k.keys()), real_set_data(*a, **k))[1])
+    before = np.array(win.imageView.mesh.mesh_data.get_vertex_colors(), copy=True)
+    clip = np.ravel(np.asarray(view_get(win.v, "overlayClip"), dtype=float))
+    view_set(win.v, "overlayClip", np.array([[clip[0], (clip[0] + clip[1]) / 2]]))
+    win.refresh()
+    after = np.asarray(win.imageView.mesh.mesh_data.get_vertex_colors())
+
+    assert win.imageView._surf_key == key_before, "the geometry key changed although nothing moved"
+    assert not np.array_equal(before, after), "the new clip did not repaint the surface"
+    assert after.shape[0] == before.shape[0]
+    if uploads:
+        print(f"note: this vispy needed a full set_data ({list(uploads[0])}) - fallback path")

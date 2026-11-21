@@ -382,3 +382,31 @@ def test_coranal_complex_field_cache_follows_the_data(rv):  # noqa: F811
     assert not np.array_equal(cold, changed), "stale cache: the new amplitude was ignored"
     OV._COMPLEX_FIELD_CACHE.clear()
     np.testing.assert_array_equal(changed, np.asarray(refresh_display(v).img, dtype=float))
+
+
+def test_roi_base_coords_cache_follows_edits(rv):  # noqa: F811
+    """getROIBaseCoords is memoised (it does not depend on the slice). Editing the ROI, or
+    moving the base, must still be reflected."""
+    import mrpytools.render.rois as R
+    v = rv
+    ops.new_roi(v, name="c1")
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])
+    R._ROI_BASE_COORDS_CACHE.clear()
+    first = R.get_roi_base_coords(v, 1, 1)
+    assert R._ROI_BASE_COORDS_CACHE
+    np.testing.assert_array_equal(first, R.get_roi_base_coords(v, 1, 1))     # warm hit
+    n_before = np.shape(first)[1]
+
+    draw.draw_roi(v, "rectangle", 1, region=[(3, 3), (4, 4)])                # ROI grew
+    grown = R.get_roi_base_coords(v, 1, 1)
+    assert np.shape(grown)[1] > n_before, "stale cache: the edit was ignored"
+    R._ROI_BASE_COORDS_CACHE.clear()
+    np.testing.assert_array_equal(grown, R.get_roi_base_coords(v, 1, 1))
+
+    # a different base->roi transform must not reuse the entry
+    warm = R.get_roi_base_coords(v, 1, 1)
+    view_set(v, "baseSform", np.diag([2.0, 2.0, 6.0, 1.0]))
+    moved = R.get_roi_base_coords(v, 1, 1)
+    R._ROI_BASE_COORDS_CACHE.clear()
+    np.testing.assert_array_equal(moved, R.get_roi_base_coords(v, 1, 1))
+    assert not np.array_equal(warm, moved), "the base transform is not part of the key"
