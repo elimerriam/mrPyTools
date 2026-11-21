@@ -262,7 +262,7 @@ def test_panel_and_callback(syn):
 
 
 @pytest.mark.parametrize("name", ["stimfile", "stimfilename", "fidinfo", "fidfilename",
-                                  "concatinfo", "stimfileold", "stimfilenameold",
+                                  "stimfileold", "stimfilenameold",
                                   "mousedownscancoords", "mousedownbasecoords", "spikeinfo",
                                   "eyepos", "eyeposfilename", "3d", "tr", "dicom", "dicomname",
                                   "transforms", "params"])

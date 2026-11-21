@@ -789,7 +789,22 @@ _not_ported("stimfile")
 _not_ported("stimfilename")
 _not_ported("fidinfo")
 _not_ported("fidfilename")
-_not_ported("concatinfo")
+@getter("concatinfo")
+def _concatinfo(v, param, args):
+    """concatInfo = viewGet(view,'concatInfo',[scanNum],[groupNum]): the ``concatInfo`` variable of
+    ``<tseriesPath>/<tseriesFile>.mat`` if that file exists (else None)."""
+    s, g = get_scan_and_group(v, args, param)
+    path = view_get(v, "tseriesPath", s, g)
+    if is_empty(path):
+        return None
+    mat = os.path.splitext(path)[0] + ".mat"
+    if os.path.isfile(mat):
+        from ..io.matfile import loadmat
+        d = loadmat(mat, variable_names=["concatInfo"])
+        return d.get("concatInfo")
+    return None
+
+
 _not_ported("stimfileold")
 _not_ported("stimfilenameold")
 _not_ported("mousedownscancoords")

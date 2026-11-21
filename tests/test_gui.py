@@ -74,3 +74,30 @@ def test_mouse_readout(win, qtbot):
     win._mouse_moved(int(q.x[0]), int(q.y[0]))
     assert win._readouts["scan"][1].text().startswith("[")
     assert win._readouts["overlay"][0].text() == "ph"
+
+
+@pytest.mark.session
+def test_interrogate_click_opens_graph_window(win, qtbot):
+    pytest.importorskip("pyqtgraph")
+    from mrpytools.render.display import refresh_display
+    out = refresh_display(win.v)
+    q = out.roi[0]
+    row, col = int(q.x[0]), int(q.y[0])            # a pixel inside ROI lV1
+    win._interrogate_action.trigger()               # Plots > Interrogate Overlay on
+    assert win._interrogate and win.interrogatorEdit.isVisible()
+    win.interrogatorEdit.setText("timecoursePlot")
+    win.interrogatorEdit.editingFinished.emit()
+    assert win._interrogator == "timecoursePlot"
+    win._mouse_clicked(row, col)
+    qtbot.waitUntil(lambda: win._graph_win is not None and win._graph_win.isVisible(), timeout=10000)
+    assert win._graph_win.windowTitle() == "timecoursePlot"
+    # corAnalPlot via the popup; 'Replace' reuses the same window
+    first = win._graph_win
+    win.interrogatorPopup.activated.emit(2)
+    assert win._interrogator == "corAnalPlot"
+    win._mouse_clicked(row, col)
+    assert win._graph_win is first and first.windowTitle() == "corAnalPlot"
+    # a name that is not a function goes back to the old one
+    win.interrogatorEdit.setText("nope")
+    win.interrogatorEdit.editingFinished.emit()
+    assert win._interrogator == "corAnalPlot" and win.interrogatorEdit.text() == "corAnalPlot"

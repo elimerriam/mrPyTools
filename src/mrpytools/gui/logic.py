@@ -23,7 +23,7 @@ from ..io.matfile import is_empty
 from ..core.mlr import mlr
 
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
-           "update_gui_state"]
+           "update_gui_state", "interrogator_choices", "interrogate_click", "check_interrogator"]
 
 # GLM_v2 roiDisplayModePopup entries and their showROIs values (GLM_v2Plugin.m:141-161, 408-428)
 DISPLAY_MODES = [("Selected ROIs (Voxels)", "selected"), ("Selected ROIs (Perimeter)", "selected perimeter"),
@@ -381,3 +381,30 @@ def format_coords(c) -> dict:
     out["overlayLabel"] = c["overlayName"] or ""
     out["overlay"] = "" if c["overlayValue"] is None else f"[{c['overlayValue']:f}]"
     return out
+
+
+# ----------------------------------------------------------------------------------------------
+# interrogator (mrInterrogator.m: mouseDownHandler, interrogatorHandler, defaultInterrogatorsHandler)
+# ----------------------------------------------------------------------------------------------
+def interrogator_choices() -> list:
+    """Entries of the interrogator popup after its title ("Interrogator"): the interrogators this
+    program can run."""
+    from ..plot.interrogators import INTERROGATORS
+    return list(INTERROGATORS)
+
+
+def interrogate_click(v, row: int, col: int, name: str, shift: bool = False):
+    """Mouse click on image pixel (row, col) with the interrogator ``name``: returns the
+    interrogator's FigureSpec, or None (click outside the scan, unknown interrogator, or the
+    interrogator declined). Errors raised by the interrogator propagate (mrErrorDlg)."""
+    c = mouse_coords(v, row, col)
+    if c is None or c["scan"] is None:
+        return None
+    from ..plot.interrogators import run_interrogator
+    return run_interrogator(v, name, c["scan"], c["base"], shift_down=shift)
+
+
+def check_interrogator(name: str, previous: str) -> str:
+    """interrogatorHandler: a name that is not a known function goes back to the old one."""
+    from ..plot.interrogators import find_interrogator
+    return name.strip() if find_interrogator(name) is not None else previous

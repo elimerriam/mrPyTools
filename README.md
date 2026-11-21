@@ -5,7 +5,7 @@ keeps mrTools' structure and reads/writes the same session directories, so MATLA
 working on sessions touched by Python. See [PLAN.md](PLAN.md) for scope and phases and `notes/`
 for the detailed specs extracted from the MATLAB source.
 
-**Status:** Phases 0–2 done and validated against MATLAB (file I/O, view model with all of viewGet/viewSet, loadAnat, mrLastView, mrInit, reference renderer). Phase 3 (the mrLoadRet window, PySide6 + vispy) in progress: `python -m mrpytools.gui <session> --read-only`. See HANDOFF.md.
+**Status:** Phases 0–2 done and validated against MATLAB (file I/O, view model with all of viewGet/viewSet, loadAnat, mrLastView, mrInit, reference renderer). Phase 3 (the mrLoadRet window, PySide6 + vispy; interrogators corAnalPlot/timecoursePlot in graph windows) in progress: `python -m mrpytools.gui <session> --read-only`. See HANDOFF.md.
 
 | module | MATLAB counterpart |
 |---|---|
@@ -17,6 +17,7 @@ for the detailed specs extracted from the MATLAB source.
 | `mrpytools.core.validate` | `isscan`, `isanalysis`, `isoverlay`, `isroi`, `isbase`, `isview` |
 | `mrpytools.core.xforms` | `viewGet` transforms: `scan2mag`, `base2scan`, `base2roi`, `scan2roi`, ... |
 | `mrpytools.core.prefs` | `mrGetPref`/`mrSetPref` (reads your `~/.mrDefaults.mat`) |
+| `mrpytools.analysis.signalproc`, `mrpytools.io.tseries`, `mrpytools.plot.interrogators` | `percentTSeries`/`computeCoranal`, `loadTSeries`/`loadROITSeries`, `corAnalPlot`/`timecoursePlot` |
 | `mrpytools.core.mlrutil` | `fixBadChars`, `color2RGB`, exact `jet`/`hot`/`hsv`/`gray` |
 
 ## Install (macOS, tcsh)

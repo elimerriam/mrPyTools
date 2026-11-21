@@ -6,7 +6,7 @@ notes/05_phase1_design.md (conventions for view_get/view_set code), docs/differe
 (deliberate deviations from MATLAB), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-20, end of the second working session.
+Last updated: 2026-11-20 (evening), third working session.
 
 ## Where things stand
 
@@ -15,30 +15,50 @@ Last updated: 2026-11-20, end of the second working session.
 | 0 — MAT/NIfTI I/O, session files, transforms | **done**, validated against MATLAB (phase0_check) |
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView restore/save, mrInit | **done**, validated against MATLAB (phase1_check: every probe matches) |
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | **done**, validated against MATLAB (phase2_check: 14 renders, 0 pixels beyond tolerance) |
-| 3 — PySide6 + vispy GUI | **in progress**: milestone 3.1 (window shell) done and checked on the Mac; next 3.2 |
+| 3 — PySide6 + vispy GUI | **in progress**: 3.1 (window shell) done and checked on the Mac; 3.2: interrogators written (untested on the Mac), multi/3D layout still to do |
 | 4 ROIs, 5 flats/surfaces (+ Flat/Surface/3D viewers), 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
 
 Test suite: ~300 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing the example session or the MATLAB reference files skip when
 those are absent.
 
-## Next step: milestone 3.2 (interaction)
+## Next step: rest of milestone 3.2 (interaction)
 
-From notes/06 §6. Agreed in outline with the user; start here:
-1. **Interrogators**: with Plots ▸ Interrogate Overlay on, a click calls
-   `fn(view, overlayNum, scan, x, y, z, roi)` (mrInterrogator.m:211-266; notes/02 §5.3). Port
-   `corAnalPlot` (default for corAnal overlays) and `timecoursePlot` from the MATLAB source, plotting
-   with pyqtgraph in a graph window (Window ▸ New Graph Window). They load time series
-   (loadTSeries; notes/01 §5.1) — the example session has the Averages and Retinotopy files.
-   The status line already has the interrogator popup + function field (shown when the menu item
-   is checked) and `ImageView.clicked(row, col)`; `logic.mouse_coords` gives scan coords and the
-   ROIs must be the visible ROIs containing the voxel.
-2. **Multi/3D layout** for volumes (baseMultiAxis 1 = three orthogonal slices + 3D in 2×2;
+Interrogators were done in the 2026-11-20 evening session (see below; **GUI part not yet run
+on the Mac** -- `pyqtgraph` is not in the sandbox). First thing next time: on the Mac run
+`pytest -m gui tests/test_gui.py` (new `test_interrogate_click_opens_graph_window`), then open the GUI,
+turn on Plots > Interrogate Overlay, click voxels (plain click, shift-click = no ROI) and compare the
+corAnalPlot / timecoursePlot windows with MATLAB side by side; report layout problems.
+
+Remaining in 3.2 (from notes/06 §6):
+1. **Multi/3D layout** for volumes (baseMultiAxis 1 = three orthogonal slices + 3D in 2x2;
    2 = 3D only): refresh_display already returns the three images (`parts`); notes/02 §3 and
    refreshMLRDisplay.m:61-147 give the geometry. Today 3.1 shows the single slice with a message.
-3. Polish: optional arrow keys (←/→ slice, ↑/↓ scan, off by default), anything the user reports.
+2. Polish: optional arrow keys (left/right slice, up/down scan, off by default), anything the user reports.
 Then 3.3 (GPU renderer, pixel tests vs render/), 3.4 (ParamsDialog port; Edit Overlay/Base,
-Preferences, Info dialogs; Analysis ▸ View/Modify Params).
+Preferences, Info dialogs; Analysis > View/Modify Params).
+
+## What was done in the 2026-11-20 evening session (interrogators)
+
+- Qt-free core (all tested in tests/test_interrogators.py, synthetic session; independent review
+  against the MATLAB source found only an x-tick endpoint issue, fixed):
+  `analysis/signalproc.py` (removeBaseline, percentTSeries, computeCoranal), `io/tseries.py`
+  (loadTSeries, loadROITSeries for one ROI + scan), `core/roi_coords.py` (getROICoordinates),
+  viewGet `concatInfo` (was a "not ported" stub), `plot/interrogators.py`: `cor_anal_plot` and
+  `time_course_plot` return a `FigureSpec` (panels, traces, titles, ticks) instead of drawing;
+  `run_interrogator` = mrInterrogator mouseDownHandler (finds the visible ROIs under the click).
+- GUI: `gui/graphwindow.py` draws a FigureSpec with pyqtgraph; `gui/mainwindow.py`: click ->
+  `logic.interrogate_click` -> graph window (Shift = ignore ROIs); interrogator popup/field wired as
+  in mrInterrogator (unknown names revert; `view_set 'interrogator'`; follows overlay changes through
+  `mlr.update_interrogator`); Window > New Graph Window; 'graphWindow' preference Replace/Make new.
+- MATLAB behaviours kept: ROI plot's error bars are the across-voxel std of the percent series;
+  nFrames not divisible by ncycles -> no plot; ncycles 0 -> warning only. Deliberate differences:
+  corAnalPlot with 1 cycle gives zero single-cycle error bars (MATLAB's errorbar would fail);
+  ROI is found by its number in the view, not re-added to a copy of the view.
+- Sandbox test recipe (no scipy/pytest there): copy `_pytest pytest pluggy iniconfig packaging pygments py.py`
+  from the Mac venv's site-packages into /tmp/pp, add tiny `tomli.py` / `exceptiongroup.py` shims
+  (Python 3.10), write /tmp/pytest.ini with the two markers, then
+  `PYTHONPATH=/tmp/pp:src python3 -m pytest -c /tmp/pytest.ini --rootdir=. -q -p no:cacheprovider tests`.
 
 ## What was done in the 2026-11-20 session
 

@@ -63,6 +63,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._state = {}
         self._clip_sel = 1
         self._interrogate = False
+        self._interrogator = "corAnalPlot"        # MLR.interrogator{viewNum}.interrogator
+        self._graph_windows = []
+        self._graph_win = None                    # MLR.graphFigure
         self._sync_timer = QtCore.QTimer(self)
         self._sync_timer.setSingleShot(True)
         self._sync_timer.setInterval(0)
@@ -239,9 +242,11 @@ class MainWindow(QtWidgets.QMainWindow):
         sl = QtWidgets.QHBoxLayout(status)
         sl.setContentsMargins(0, 2, 0, 2)
         self.interrogatorPopup = QtWidgets.QComboBox()
-        self.interrogatorPopup.addItems(["Interrogator", "timecoursePlot", "corAnalPlot"])
-        self.interrogatorEdit = QtWidgets.QLineEdit("corAnalPlot")
+        self.interrogatorPopup.addItems(["Interrogator"] + L.interrogator_choices())
+        self.interrogatorPopup.activated.connect(self._interrogator_chosen)
+        self.interrogatorEdit = QtWidgets.QLineEdit(self._interrogator)
         self.interrogatorEdit.setFixedWidth(140)
+        self.interrogatorEdit.editingFinished.connect(self._interrogator_edited)
         sl.addWidget(self.interrogatorPopup)
         sl.addWidget(self.interrogatorEdit)
         self._readouts = {}
@@ -351,7 +356,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         wm = menu(mb, "Window")
         act(wm, "New Window")
-        act(wm, "New Graph Window")
+        act(wm, "New Graph Window", self._new_graph_window)
         act(wm, "Close Window", self.close, QtGui.QKeySequence.StandardKey.Close, sep=True)
 
         an = menu(mb, "Analysis")
@@ -459,6 +464,8 @@ class MainWindow(QtWidgets.QMainWindow):
         from ..core.mlr import close_session, mlr
         self._sync_timer.stop()
         self._refresh_timer.stop()
+        for w in list(self._graph_windows):
+            w.close()
         if self.v is not None and not self.read_only:
             try:
                 mr_save_view(self.v)
@@ -474,6 +481,7 @@ class MainWindow(QtWidgets.QMainWindow):
         mlr.warn = lambda msg: _w.warn(msg, stacklevel=3)
         mlr.disp = lambda msg: None
         mlr.gui_state = None
+        mlr.update_interrogator = None
         event.accept()
 
     def show_message(self, msg, ms=8000):
@@ -660,13 +668,102 @@ class MainWindow(QtWidgets.QMainWindow):
                                  else QtCore.Qt.CursorShape.ArrowCursor)
 
     def _mouse_clicked(self, row, col):
-        if self._interrogate:
-            self.show_message("Interrogators (corAnalPlot, timecoursePlot) come in milestone 3.2")
+        """mrInterrogator mouseDownHandler: with Interrogate Overlay on, call the interrogator;
+        shift-click ignores ROIs (SelectionType 'extend')."""
+        if not self._interrogate or self.v is None:
+            return
+        shift = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
+        try:
+            spec = L.interrogate_click(self.v, row, col, self._interrogator, shift)
+        except Exception as e:  # noqa: BLE001   (mrErrorDlg)
+            QtWidgets.QMessageBox.warning(self, self._interrogator, f"{e}")
+            return
+        if spec is not None:
+            self._select_graph_window().show_figure(spec)
+
+    def _interrogator_chosen(self, index):
+        """defaultInterrogatorsHandler: picking an entry sets the function field; the popup goes
+        back to its title."""
+        if index > 0:
+            self._set_interrogator_name(self.interrogatorPopup.itemText(index), store=True)
+        self.interrogatorPopup.setCurrentIndex(0)
+
+    def _interrogator_edited(self):
+        """interrogatorHandler: unknown names revert; valid ones become the overlay's interrogator."""
+        self._set_interrogator_name(self.interrogatorEdit.text(), store=True)
+
+    def _set_interrogator_name(self, name, store=False):
+        from ..core.view import view_set
+        new = L.check_interrogator(name, self._interrogator)
+        self._interrogator = new
+        self.interrogatorEdit.setText(new)
+        if store and self.v is not None and new == name.strip():
+            try:
+                view_set(self.v, "interrogator", new)
+            except Exception as e:  # noqa: BLE001
+                self.show_message(f"{type(e).__name__}: {e}")
+
+    def _update_interrogator(self, view_num, name):
+        """mrInterrogator('updateInterrogator'): the overlay/analysis changed; follow its
+        interrogator when it is one we can run."""
+        if self._interrogate and L.check_interrogator(name or "", "") != "":
+            self._set_interrogator_name(name)
 
     def _set_interrogate(self, on):
+        """Plots > Interrogate Overlay (mrInterrogator 'init' / 'end')."""
+        from ..core.mlr import mlr
+        from ..core.view import view_get
         self._interrogate = bool(on)
+        act = getattr(self, "_interrogate_action", None)      # not built yet during __init__
+        if act is not None and act.isChecked() != self._interrogate:
+            act.setChecked(self._interrogate)
         self.interrogatorPopup.setVisible(self._interrogate)
         self.interrogatorEdit.setVisible(self._interrogate)
+        if self.v is None:
+            return
+        vn = view_get(self.v, "viewNum")
+        if self._interrogate:
+            mlr.interrogator[vn] = {"interrogator": self._interrogator}
+            mlr.update_interrogator = self._update_interrogator
+            name = view_get(self.v, "interrogator")        # the current overlay's interrogator
+            if not is_empty(name):
+                self._set_interrogator_name(str(name))
+        else:
+            mlr.interrogator.pop(vn, None)
+
+    # -- graph windows (selectGraphWin / newGraphWin) -------------------------------------------
+    def _make_graph_window(self):
+        try:
+            from .graphwindow import GraphWindow
+        except ImportError as e:      # pyqtgraph missing
+            raise RuntimeError("Graph windows need pyqtgraph: pip install -e '.[gui]'") from e
+        w = GraphWindow()
+        w.closed.connect(self._graph_closed)
+        self._graph_windows.append(w)
+        self._graph_win = w
+        return w
+
+    def _graph_closed(self, w):
+        if w in self._graph_windows:
+            self._graph_windows.remove(w)
+        if self._graph_win is w:
+            self._graph_win = self._graph_windows[-1] if self._graph_windows else None
+
+    def _new_graph_window(self):
+        w = self._make_graph_window()
+        w.show()
+
+    def _select_graph_window(self):
+        """selectGraphWin: reuse the current graph window if the 'graphWindow' preference is
+        'Replace' (clearing it), otherwise open a new one."""
+        from ..core.prefs import get_pref
+        pref = get_pref("graphWindow")
+        if isinstance(pref, (list, tuple)):
+            pref = pref[0] if pref else "Replace"
+        if str(pref).lower() == "replace" and self._graph_win is not None:
+            self._graph_win.clear()
+            return self._graph_win
+        return self._make_graph_window()
 
     # ======================================================================================
     # menu actions
