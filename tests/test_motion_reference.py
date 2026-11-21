@@ -45,7 +45,7 @@ def test_warps(ref):
 
 
 def test_derivatives_and_single_step(ref):
-    v1, v2 = _vol(), _vol(*ref.shift)
+    v1, v2 = _vol(), _vol(*np.ravel(ref.shift))
     fx, fy, fz, ft = R.compute_derivatives3(v1, v2)
     for n, g, w in (("fx", fx, ref.fx), ("fy", fy, ref.fy), ("fz", fz, ref.fz), ("ft", ft, ref.ft)):
         _cmp(n, g, w, 1e-7, 1e-7)
@@ -54,7 +54,7 @@ def test_derivatives_and_single_step(ref):
 
 
 def test_iterations(ref):
-    v1, v2 = _vol(), _vol(*ref.shift)
+    v1, v2 = _vol(), _vol(*np.ravel(ref.shift))
     _cmp("estMotionIter3", R.est_motion_iter3(v1, v2, 5, np.eye(4), True, False, False, CROP), ref.Miter, 1e-6, 1e-8)
     _cmp("estMotionIter3 robust", R.est_motion_iter3(v1, v2, 5, np.eye(4), True, True, False, CROP), ref.MiterRobust,
          1e-5, 1e-7)
@@ -97,7 +97,7 @@ def test_preprocessing(ref):
     _cmp("drift+smooth", c, ref.pre2, 1e-8, 1e-7); _cmp("crop 2", crop, ref.preCrop2)
     _cmp("base mean", bv, ref.preBase2, 1e-8, 1e-7); _cmp("slice times", st, np.ravel(ref.preSt2))
     assert bf == ref.preF2
-    p2.baseFrame, p2.crop = "first", None
+    p2.baseFrame, p2.crop, p2.tSmooth = "first", None, 0.0
     _, _, _, bv, bf = mc.motion_comp_preprocessing(ts2, p2, 1, 4, 5, st_in)
     _cmp("base first", bv, ref.preBase3, 1e-8, 1e-7)
     assert bf == ref.preF3
