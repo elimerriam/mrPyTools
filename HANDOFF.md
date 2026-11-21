@@ -46,6 +46,18 @@ Not done: the other Analysis menu items (motion compensation, average/concatenat
 Mean Time Series / Mean Fourier Amp (ROI means), File > Import/Export, Edit > Scan items, Select Plugins, Combine/Transform Overlays,
 Flat/Surface/3D viewer windows. 3.3 (GPU renderer) only if browsing feels slow; Phase 7 polish.
 
+## What was done: Average / Concatenate / Time Series Statistics / Motion Compensation (fourth session)
+Qt-free cores with tests (synthetic multi-scan sessions via tests/_session_factory.py): `analysis/average.py`,
+`concat.py`, `tsstats.py` (+ interrogator `timeSeriesStatsPlot`), `analysis/registration.py` (warpAffine3,
+estMotion3/Iter3/Interp3, warpAffineInterp3, estFilIntGrad, robustMest, sqrtm), `analysis/motioncomp.py`
+(motionComp, within scan, between scans, sliceTimeCorrect, params + dialog), `io/tseries.py`
+(`save_new_tseries`, `append_tseries`). Analysis menu wired (`MainWindow._analysis_command`; motion compensation is
+a submenu). Differences are listed at the end of docs/differences.md.
+To validate: run `motion_check` in MATLAB (validation/motion_check.m; mrTools on the path), then
+`pytest tests/test_motion_reference.py -s`; GUI: `pytest -m gui tests/test_gui.py -k analysis_menu`; try the
+analyses on ~/data/s001720171026 (needs the other tSeries files copied off Box). Not ported: cubic/spline warps,
+projectOutMeanVector, crop-region picking with the mouse.
+
 ## What was done: corAnal (Phase 6, third session)
 
 - `analysis/coranal.py` as above; `core/mlr.py` hooks `mlr.coranal_dialog` and `mlr.progress` (Qt versions in `gui/dialogs.py`).

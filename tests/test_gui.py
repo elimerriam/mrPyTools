@@ -251,3 +251,36 @@ def test_correlation_analysis_menu_and_dialog(win, qtbot, monkeypatch):
     assert list(np.ravel(out.recompute)) == [1.0] * len(dlg._widgets) and list(np.ravel(out.ncycles)) == [10.0] * len(dlg._widgets)
     assert str(np.ravel(out.trigonometricFunction)[0]) == "Cosine"
     dlg.close()
+
+
+@pytest.mark.session
+def test_analysis_menu_items_run_the_analyses(win, qtbot, monkeypatch):
+    """Analysis > Motion Compensation (submenu), Average, Concatenate, Time Series Statistics call the
+    Qt-free analyses with the window's view (their dialogs are tested separately)."""
+    from PySide6 import QtGui
+    calls = []
+    import mrpytools.analysis.average as A, mrpytools.analysis.concat as C, mrpytools.analysis.motioncomp as M
+    import mrpytools.analysis.tsstats as S
+    for mod, fn in ((M, "motion_comp"), (M, "motion_comp_within_scan"), (M, "motion_comp_between_scans"),
+                    (M, "slice_time_correct"), (A, "average_tseries"), (C, "concat_tseries"),
+                    (S, "time_series_stats")):
+        monkeypatch.setattr(mod, fn, lambda v, _n=fn, **k: calls.append((_n, v)) or True)
+    labels = {"Within Scan": "motion_comp_within_scan", "Between Scans": "motion_comp_between_scans",
+              "Slice Time Correction Only": "slice_time_correct", "Average Time Series": "average_tseries",
+              "Concatenate Time Series": "concat_tseries", "Time Series Statistics": "time_series_stats"}
+    seen = {}
+
+    def walk(menu):
+        for a in menu.actions():
+            if a.menu() is not None:
+                walk(a.menu())
+            elif a.text() in labels or a.text() == "Motion Compensation":
+                seen.setdefault(a.text(), a)
+    walk(win.menuBar())
+    for text in list(labels) + ["Motion Compensation"]:
+        assert seen[text].isEnabled(), text
+    for text, fn in labels.items():
+        seen[text].trigger()
+        assert calls[-1] == (fn, win.v)
+    seen["Motion Compensation"].trigger()
+    assert calls[-1] == ("motion_comp", win.v)

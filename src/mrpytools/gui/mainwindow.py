@@ -400,10 +400,14 @@ class MainWindow(QtWidgets.QMainWindow):
         act(wm, "Close Window", self.close, QtGui.QKeySequence.StandardKey.Close, sep=True)
 
         an = menu(mb, "Analysis")
-        act(an, "Motion Compensation")
-        act(an, "Average Time Series")
-        act(an, "Concatenate Time Series")
-        act(an, "Time Series Statistics", sep=True)
+        mcm = an.addMenu("Motion Compensation")
+        act(mcm, "Motion Compensation", lambda: self._analysis_command("motion_comp"))
+        act(mcm, "Within Scan", lambda: self._analysis_command("motion_comp_within_scan"))
+        act(mcm, "Between Scans", lambda: self._analysis_command("motion_comp_between_scans"))
+        act(mcm, "Slice Time Correction Only", lambda: self._analysis_command("slice_time_correct"), sep=True)
+        act(an, "Average Time Series", lambda: self._analysis_command("average_tseries"))
+        act(an, "Concatenate Time Series", lambda: self._analysis_command("concat_tseries"))
+        act(an, "Time Series Statistics", lambda: self._analysis_command("time_series_stats"), sep=True)
         act(an, "Correlation Analysis", lambda: self._roi_command(self._cor_anal))
         act(an, "Event Related Analysis")
         act(an, "GLM analysis (v2)")
@@ -961,6 +965,36 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if files:
             self.show_message("Saved " + ", ".join(os.path.basename(f) for f in files))
+
+    _ANALYSES = {"motion_comp": ("motioncomp", "Motion compensation"),
+                 "motion_comp_within_scan": ("motioncomp", "Within-scan motion compensation"),
+                 "motion_comp_between_scans": ("motioncomp", "Between-scan motion compensation"),
+                 "slice_time_correct": ("motioncomp", "Slice time correction"),
+                 "average_tseries": ("average", "Average time series"),
+                 "concat_tseries": ("concat", "Concatenate time series"),
+                 "time_series_stats": ("tsstats", "Time series statistics")}
+
+    def _analysis_command(self, name):
+        """Analysis > Motion Compensation / Average / Concatenate / Time Series Statistics: run the Qt-free
+        analysis (its parameter dialog comes from ``mlr.params_dialog``), then refresh the group/scan lists."""
+        import importlib
+        module, label = self._ANALYSES[name]
+        fn = getattr(importlib.import_module(f"..analysis.{module}", __package__), name)
+        if self.v is None:
+            return
+        self._cancel_tool()
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            out = fn(self.v)
+        except Exception as e:  # noqa: BLE001   (mrErrorDlg)
+            QtWidgets.QApplication.restoreOverrideCursor()
+            QtWidgets.QMessageBox.warning(self, label, f"{e}")
+            return
+        QtWidgets.QApplication.restoreOverrideCursor()
+        if out is not None:
+            self.show_message(f"{label} done")
+        self.schedule_sync()
+        self.schedule_refresh()
 
     def _cor_anal(self, v):
         """Analysis > Correlation Analysis (corAnal's dialog, compute, install, save)."""
