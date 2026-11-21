@@ -53,7 +53,7 @@ estMotion3/Iter3/Interp3, warpAffineInterp3, estFilIntGrad, robustMest, sqrtm), 
 (motionComp, within scan, between scans, sliceTimeCorrect, params + dialog), `io/tseries.py`
 (`save_new_tseries`, `append_tseries`). Analysis menu wired (`MainWindow._analysis_command`; motion compensation is
 a submenu). Differences are listed at the end of docs/differences.md.
-To validate: run `motion_check` in MATLAB (validation/motion_check.m; mrTools on the path), then
+Validated 2026-11-21 (estimators + preprocessing match MATLAB to ~1e-13). To re-validate: run `motion_check` in MATLAB (validation/motion_check.m; mrTools on the path), then
 `pytest tests/test_motion_reference.py -s`; GUI: `pytest -m gui tests/test_gui.py -k analysis_menu`; try the
 analyses on ~/data/s001720171026 (needs the other tSeries files copied off Box). Not ported: cubic/spline warps,
 projectOutMeanVector, crop-region picking with the mouse.
