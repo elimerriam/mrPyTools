@@ -46,6 +46,21 @@ Not done: the other Analysis menu items (motion compensation, average/concatenat
 Mean Time Series / Mean Fourier Amp (ROI means), File > Import/Export, Edit > Scan items, Select Plugins, Combine/Transform Overlays,
 Flat/Surface/3D viewer windows. 3.3 (GPU renderer) only if browsing feels slow; Phase 7 polish.
 
+## What was done: display performance (fifth session)
+The display felt laggy for surface rotate/tilt and clip dragging. `validation/perf_check.py <session> --gui`
+times refreshMLRDisplay per stage (run it before and after any change here). Measuring first was essential --
+the first two things I assumed were slow (overlay resampling, GPU upload) were 2% and ~0% of the time.
+Fixed, all by removing repeated work, with the render pipeline left bit-exact (see the table at the end of
+docs/differences.md): vectorised `_ismember_loc`; memoised cortical-depth coords, surface vertices,
+corAnalInterp's amp*exp(i*phase) field, mrImRotate's sample grid, `get_roi_base_coords` and `compute_base`;
+surface rotate/tilt are camera-only; surface repaints no longer re-upload the mesh.
+refreshMLRDisplay: flat 845->276 ms, surface 542->168 ms, volume 361->29 ms; rotate 34 ms.
+STILL TO CHECK ON THE MAC: `pytest -m gui tests/test_gui.py` (three new tests: the analysis menu, camera-only
+rotate, and surface repaint without re-upload -- the last prints a note if this vispy fell back to a full
+set_data) and `pytest tests/test_phase2_reference.py` (the MATLAB pixel comparison, which must still pass).
+OPEN: `win.refresh()` is ~105 ms more than refresh_display on a surface and barely moved when the mesh
+re-upload was skipped, so that gap is still unexplained -- the gui test says whether the fallback was taken.
+
 ## What was done: Average / Concatenate / Time Series Statistics / Motion Compensation (fourth session)
 Qt-free cores with tests (synthetic multi-scan sessions via tests/_session_factory.py): `analysis/average.py`,
 `concat.py`, `tsstats.py` (+ interrogator `timeSeriesStatsPlot`), `analysis/registration.py` (warpAffine3,

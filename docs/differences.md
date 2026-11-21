@@ -91,3 +91,28 @@ crashes and data errors; list every deviation here.
 | saveNewTSeries names files `tseries-yymmdd-HHMMSS`; two scans saved in the same second overwrite each other | a taken name moves on one second | io/tseries.py |
 | `sqrtm` (estMotionIter3) | real part of the Denman-Beavers iteration (also valid for pure translations, which are defective matrices) | analysis/registration.py |
 | motion comp, within scan / between scans / full: results computed by mrTools | validated on synthetic motion (tests/test_motion_estimation.py, test_motioncomp.py); MATLAB comparison of the estimators with validation/motion_check.m + tests/test_motion_reference.py (run 2026-11-21: all quantities agree to <1e-12) | analysis/registration.py |
+
+### Display performance (2026-11-21)
+
+mrLoadRet caches whole rendered images and invalidates them by hand (`viewSet overlayCache 'init'`
+and friends). The port keeps the render pipeline itself exact and uncached -- `render/display.py`
+is the oracle the Phase 2 pixel tests compare against MATLAB -- and instead memoises a handful of
+*pure* intermediate results on the identity of the arrays they are computed from. A cache entry is
+therefore impossible to serve for different inputs, and no manual invalidation is needed: when a
+base, ROI, analysis or overlay is replaced, the stored array is a new object and the key changes.
+Each memo is covered by a test that edits the underlying data and checks the result follows.
+
+| cached | why | invalidated by |
+|---|---|---|
+| `_depth_coords` (viewGet baseCoordMap): `inner + d*(outer-inner)` per cortical depth | MATLAB recomputes it on every viewGet because the result goes into a *copy* of the coordMap; ~50 ms a call on a 140k-vertex surface, twice per redraw | new inner/outer coords arrays |
+| `_surface_vtcs` (viewGet baseSurface) | same, plus it gives the vertex array a stable identity so the GUI can tell the geometry has not moved | new inner/outer vertex arrays, cortical depth |
+| `_complex_field` (corAnalInterp): `amp*exp(i*phase)` | formed over every voxel of the scan before sampling, so it cost 60-115 ms per redraw regardless of how much was on screen | `viewSet overlayDataReplace` (builds a new data cell) |
+| `_rotate_plan` (mrImRotate): sample grid + nearest-neighbour gather indices | a rotated flat rotates x, y and z at 11 depths -- 33 calls with an identical grid (8.8x) | shape, angle, bbox are the key |
+| `get_roi_base_coords` | does not depend on the displayed slice, but `xformROIcoords` supersamples every ROI voxel when the ROI and base grids differ (~200 ms per slice change) | ROI edits replace the coords array; transform and voxel sizes are in the key |
+| `compute_base` (last base only) | overlay edits (clip drags, colormaps) do not change the base, but it was recomputed every time (~175 ms for a rotated flat) | slice, orientation, rotation, base data, clip, gamma, NaN colour |
+
+Measured on the example session (`validation/perf_check.py`), `refreshMLRDisplay` went from 845 to
+276 ms for the flat, 542 to 168 ms for the surface and 361 to 29 ms for the volume.
+
+| rotating or tilting a surface redraws everything | it moves the camera only -- `dispBase` forces `rotate = 0` for surfaces, so the rendered colours are identical -- and follows the slider live instead of waiting for the release (34 ms, was a full redraw). Flats and volumes still redraw, where rotation does change the image | gui/mainwindow.py, gui/imageview.py |
+| surfaces are redrawn by re-uploading the whole mesh | when only the colours changed, just the vertex colours are replaced (the geometry is re-uploaded only when the base or cortical depth changes); falls back to a full upload if the vispy build has no `mesh_data.set_vertex_colors` | gui/imageview.py |
