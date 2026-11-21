@@ -72,8 +72,67 @@ if ~isempty(flatBase)
   ref.flatBoundary = ref.flatEdgeGt & ref.flatEdgeLt;
 end
 
+%%%%%%%%%%%%%%%%%%%%%%% polygon ROI on a surface (drawSurfaceROI's algorithm for given vertices)
+surfBase = [];
+for b = 1:viewGet(v, 'numBase')
+  if viewGet(v, 'baseType', b) == 2, surfBase = b; break; end
+end
+if ~isempty(surfBase)
+  v = viewSet(v, 'curBase', surfBase);
+  ref.surfBase = surfBase;
+  baseSurface = viewGet(v, 'baseSurface');
+  ref.surfCorticalDepth = viewGet(v, 'corticalDepth');
+  [~, v0] = min(sum((baseSurface.vtcs - repmat(mean(baseSurface.vtcs), size(baseSurface.vtcs, 1), 1)).^2, 2));
+  offs = [8 0 0; 0 8 0; -8 0 0; 0 -8 0];
+  key = zeros(1, 5);
+  for k = 1:4
+    target = baseSurface.vtcs(v0, :) + offs(k, :);
+    [~, key(k)] = min(sum((baseSurface.vtcs - repmat(target, size(baseSurface.vtcs, 1), 1)).^2, 2));
+  end
+  key(5) = v0;
+  ref.surfKey = key;
+  try
+    ref.surfPath = mlrGetPathBetween(baseSurface, key(1), key(2));
+    ref.surfCoords = surfaceRoiCoords(v, key);
+  catch err
+    ref.surfError = err.message;     % e.g. dijkstrap not compiled
+  end
+end
+
 save(fullfile(thisDir, 'reference_phase5.mat'), 'ref', '-v7');
 fprintf('(phase5_check) wrote %s\n', fullfile(thisDir, 'reference_phase5.mat'));
+end
+
+function coords = surfaceRoiCoords(v, roiKeyVertices)
+% drawSurfaceROI.m lines 52-110 (without the plotting), for given key vertices
+cmap = viewGet(v, 'baseCoordMap');
+baseSurface = viewGet(v, 'baseSurface');
+drawVertices = [roiKeyVertices(1:end-1) roiKeyVertices(1)];
+edgeVertices = [];
+for vertexIndex = 2:length(drawVertices)
+  pathVertices = mlrGetPathBetween(baseSurface, drawVertices(vertexIndex-1), drawVertices(vertexIndex));
+  edgeVertices = [edgeVertices pathVertices];
+end
+vList = roiKeyVertices(end);
+tris = baseSurface.tris(:);
+trisSize = size(baseSurface.tris);
+lastLen = -inf;
+while(length(vList) > lastLen)
+  lastLen = length(vList);
+  intersectTris = find(ismember(tris, vList));
+  [intersectTris, dummy] = ind2sub(trisSize, intersectTris);
+  intersectTris = unique(intersectTris);
+  vList = unique(tris(sub2ind(trisSize, repmat(intersectTris, 1, 3), repmat([1 2 3], length(intersectTris), 1))));
+  vList = setdiff(vList, edgeVertices);
+end
+vList = union(vList, edgeVertices);
+coords = [];
+corticalDepths = viewGet(v, 'corticalDepth');
+for corticalDepth = cmap.corticalDepths(cmap.corticalDepths >= corticalDepths(1) & cmap.corticalDepths <= corticalDepths(end))
+  coords = [coords; squeeze(cmap.coords(1, vList, 1, :, cmap.corticalDepths == corticalDepth))];
+end
+coords = unique(coords, 'rows');
+coords = [coords ones(size(coords, 1), 1)]';
 end
 
 function p = expandHome(p)

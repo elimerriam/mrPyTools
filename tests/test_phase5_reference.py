@@ -50,3 +50,36 @@ def test_flat_gyrus_sulcus_boundary(ref):
     n = _report("flat edge(im>0.5)", gt, ref.flatEdgeGt) + _report("flat edge(im<0.5)", lt, ref.flatEdgeLt)
     n += _report("flat boundary", gt & lt, ref.flatBoundary)
     assert n == 0
+
+
+def test_surface_polygon_roi(ref, session_dir, monkeypatch):
+    """drawSurfaceROI's vertex/coordinate logic for the key vertices MATLAB recorded."""
+    if "surfKey" not in ref:
+        pytest.skip("no surface base in the reference")
+    if "surfError" in ref:
+        pytest.skip("MATLAB could not compute the surface ROI: " + str(ref.surfError))
+    from mrpytools.core.lastview import mr_open_window
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.roi.surface import MeshGraph, shortest_path, surface_polygon_coords
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    open_session(session_dir)
+    try:
+        v = mr_open_window(figure=1.0)
+        view_set(v, "curBase", int(ref.surfBase))
+        np.testing.assert_allclose(np.ravel(view_get(v, "corticalDepth")), np.ravel(ref.surfCorticalDepth))
+        key = [int(k) - 1 for k in np.ravel(ref.surfKey)]
+        surf = view_get(v, "baseSurface")
+        g = MeshGraph(surf.vtcs, np.asarray(surf.tris, np.int64) - 1)
+        mine = shortest_path(g, key[0], key[1])
+        want = [int(k) - 1 for k in np.ravel(ref.surfPath)]
+        d = lambda p: sum(np.linalg.norm(surf.vtcs[a] - surf.vtcs[b]) for a, b in zip(p[:-1], p[1:]))
+        assert mine[0] == want[0] and mine[-1] == want[-1]
+        assert d(mine) == pytest.approx(d(want), rel=1e-9), "shortest path lengths differ"
+        coords = surface_polygon_coords(v, key)
+    finally:
+        mlr.reset()
+    rows = lambda c: {tuple(np.round(r, 6)) for r in np.asarray(c, float).T}
+    a, b = rows(coords), rows(ref.surfCoords)
+    print("surface ROI voxels: MATLAB", len(b), "Python", len(a), "differ", len(a ^ b))
+    assert a == b

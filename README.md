@@ -132,3 +132,15 @@ replays the same inputs in Python and lists every difference. That test also wri
 `validation/out/phase4/py_*.mat`; run `phase4_check` once more so that MATLAB loads them (isroi + viewSet
 newROI), then pytest again: `test_matlab_reads_python_rois` shows whether MATLAB accepts Python-written ROIs.
 
+## Phase 5 validation against MATLAB (flat maps and surfaces)
+
+```matlab
+addpath ~/proj/mrPyTools/validation
+phase5_check('~/data/s001720171026')
+```
+
+records `edge()` on binary patterns and on the restored flat map's curvature image (the gyrus/sulcus
+boundary) and, if `dijkstrap` is compiled (mrTools/mrLoadRet/ROI), drawSurfaceROI's vertex/coordinate
+logic for a set of key vertices, into `validation/reference_phase5.mat`. Then
+`pytest tests/test_phase5_reference.py -s` lists every difference.
+

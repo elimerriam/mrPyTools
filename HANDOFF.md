@@ -17,47 +17,36 @@ Last updated: 2026-11-20 (evening), third working session (interrogators, multi-
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | **done**, validated against MATLAB (phase2_check: 14 renders, 0 pixels beyond tolerance) |
 | 3 — PySide6 + vispy GUI | **in progress**: 3.1 (window shell) done and checked on the Mac; 3.2: interrogators done and checked on the Mac; multi/3D layout written, not yet run |
 | 4 — ROIs (create/draw/edit/combine/restrict/undo/save/load) | **written**, Qt-free parts tested; GUI + MATLAB comparison (phase4_check) still to run |
-| 5 flats/surfaces (+ viewers, surface ROIs), 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
+| 5 — flats/surfaces | display done earlier; interaction (flat contiguous ROIs, gyrus/sulcus boundary, surface picking/readout/interrogators, surface polygon ROIs) **written**, GUI + MATLAB comparison still to run; viewer windows not started |
+| 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
 
 Test suite: ~300 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing the example session or the MATLAB reference files skip when
 those are absent.
 
-## Next step: try Phase 4 (ROI drawing/editing) on the Mac, validate against MATLAB
+## Next step: try Phase 5 (flat/surface interaction) on the Mac, validate against MATLAB
 
-Phase 4 was written in the session after the multi-axis display (the user decided the 4th multi-axis panel
-is fine as is: it shows MATLAB's three planes, which look like one slice at rotate = tilt = 0 -- same as MATLAB;
-no real volume rendering wanted). **The ROI GUI has NOT been run yet** (Qt/vispy are not in the sandbox).
-Qt-free parts are tested (tests/test_roi*.py, 45 tests). On the Mac:
+Phase 4 (ROIs) is done and validated by the user (GUI + `phase4_check`). Phase 5 interaction was written next;
+Qt-free parts are tested in the sandbox, **the GUI parts and the MATLAB comparison have not been run**:
 
-1. `pytest -m gui tests/test_gui.py` (new `test_draw_roi_rectangle_polygon_and_undo`).
-2. Open the GUI, single-axis volume (or a flat): ROI > Create > Rectangle/Polygon/Line/Single Voxels/Contiguous,
-   Add / Subtract, Undo, Combine, Restrict, Remove, Find Current ROI, Edit > ROI (copy/paste/edit/info),
-   File > ROI (load/save/save many/all). Keys while a tool is active: Enter finishes polygon/line/single voxels,
-   Esc cancels, Backspace removes the last point. Hint text is in the status bar. Report anything odd
-   (preview line position/scale, cursor, double-click handling, modifier keys Alt/Cmd).
-3. MATLAB validation: `phase4_check('~/data/s001720171026')` (README), then `pytest tests/test_phase4_reference.py -s`;
-   run `phase4_check` a second time after pytest so that MATLAB reads the Python-written `py_*.mat` ROIs.
-   `phase4_check.m` was not run (no MATLAB here), so expect to fix small script errors.
+1. `pytest -m gui tests/test_gui.py` (new `test_surface_hover_picking_and_polygon_tool`).
+2. GUI checks: (a) flat map: ROI > Create/Add/Subtract > Contiguous Voxels (Alt/Cmd = all connected regions) -- uses the
+   current overlay clip as the mask; "Show Gyrus/Sulcus Boundaries" checkbox (flat only) draws black boundary pixels.
+   (b) surface: move the mouse over the brain -> Scan/Base/Magnet readout and overlay value; Plots > Interrogate
+   Overlay and click -> corAnalPlot/timecoursePlot at that vertex; ROI > Create > Polygon: click the boundary vertices,
+   finish with Alt/Cmd-click (or right-click) on a vertex *inside*; Esc cancels, Backspace removes the last vertex.
+   If clicks pick the far side of the brain, flip `SURFACE_FRONT_IS_MIN` in `gui/imageview.py` (the depth direction of
+   vispy's canvas transform was not verified); if nothing is picked, `ImageView.pick_surface_vertex` is where to look.
+3. MATLAB: `phase5_check('~/data/s001720171026')` then `pytest tests/test_phase5_reference.py -s` (edge() on patterns and
+   the flat curvature image; surface polygon ROI for recorded key vertices -- needs dijkstrap compiled, else skipped).
+   `edge_sobel` is written from memory of edge.m's Sobel + thinning, so expect to adjust it if the comparison shows pixels
+   differing. `phase5_check.m` has not been run.
 
-Not done in Phase 4: drawing on surfaces (drawSurfaceROI) and 'contiguous' on flat maps (Phase 5),
-Transform ROIs, Convert coordinates / cortical depth, Import ROI, "Set Group".
+Not done in Phase 5: Flat/Surface/3D viewer windows, surfaces with multiDisplay drawn into the 3-D panel, surface/slice
+contours, surface ROI tools other than Polygon (MATLAB has none), "line" etc. on flats works as for volumes.
 
-Remaining from 3.2: optional arrow keys (left/right slice, up/down scan, off by default). Then 3.3 (GPU renderer,
-only if browsing feels slow), 3.4 (ParamsDialog port; Edit Overlay/Base, Preferences, Info dialogs;
-Analysis > View/Modify Params), Phase 5 (flats/surfaces viewers + surface ROI drawing), Phase 6 (corAnal compute).
-
-## What was done: Phase 4 ROI code (third session)
-
-- `roi/ops.py`: newROI (no dialog), modifyROI (add/remove/replace; keeps prevROIcoords for Undo), combineROIs,
-  restrictROI, undo, copy/paste (`mlr.clipboard`), findROI, saveROI/loadROI. `roi/draw.py`: drawROI geometry with
-  explicit inputs (rectangle, polygon via a roipoly-like mask, line via findLinePoints, single voxels, contiguous via
-  maskOverlay clip + 6-connected flood fill). `roi/tools.py`: Qt-free event state machine replacing ginput/getpts.
-  `roi/commands.py`: menu commands with their dialogs through `mlr.ask` (generic ParamsDialog; new 'selectInList' dialog in gui/dialogs.py).
-- GUI: all ROI menu items enabled (Create/Add/Subtract/Combine/Restrict/Undo/Remove/Find, Edit > ROI, File > ROI);
-  `ImageView.pointer` signal + `set_preview` (rubber band) feed `mainwindow._tool_*`; key shortcuts active only while a tool is on.
-- Deviations (docs/differences.md): findLinePoints direction bug fixed, polygon boundary rule, abs() in the contiguous
-  scan-space test, saveROI path argument honoured.
+Remaining: optional arrow keys; 3.3 GPU renderer (only if browsing feels slow); 3.4 dialogs (ParamsDialog port; Edit
+Overlay/Base/Analysis, Preferences, Info dialogs; Analysis > View/Modify Params); Phase 6 corAnal compute; Phase 7 polish.
 
 ## What was done: multi-axis display (third session, after the interrogators)
 
