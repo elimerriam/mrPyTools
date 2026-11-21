@@ -314,7 +314,7 @@ def test_surface_rotate_moves_the_camera_without_redrawing(win, qtbot):
     qtbot.wait(150)
     assert cam.elevation != before[1] and not redraws
     win.rotateSE.moved.emit(90.0)                        # live drag follows the cursor
-    assert cam.azimuth == 360 - 90 and not redraws
+    assert cam.azimuth % 360 == (360 - 90) % 360 and not redraws   # vispy normalises to [-180, 180]
 
     if flat is not None:                                 # a flat rotate really does change pixels
         view_set(win.v, "curBase", flat)

@@ -72,6 +72,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.read_only = read_only
         self._state = {}
         self._clip_sel = 1
+        self._surf_tris_src = None      # stored triangles, and their 0-based copy:
+        self._surf_tris0 = None         # converting 280k triangles per redraw is wasteful
         self._interrogate = False
         self._arrow_keys = False                  # View > Arrow Keys (opt-in; mrAcceleratorKeys is off in MATLAB)
         self._interrogator = "corAnalPlot"        # MLR.interrogator{viewNum}.interrogator
@@ -762,7 +764,12 @@ class MainWindow(QtWidgets.QMainWindow):
                     oc = np.asarray(roi.overlayImage, float)
                     m = ~np.isnan(oc[:, 0])
                     rgb[m] = 0.6 * rgb[m] + 0.4 * oc[m]          # ROI patch with FaceAlpha 0.4
-            self.imageView.show_surface(surf.vtcs, np.asarray(surf.tris, np.int64) - 1, rgb,
+            # convert the triangles once: viewGet returns the stored array, so identity tells us
+            # the mesh has not changed, which lets ImageView repaint without re-uploading it
+            if surf.tris is not self._surf_tris_src:
+                self._surf_tris_src = surf.tris
+                self._surf_tris0 = np.asarray(surf.tris, np.int64) - 1
+            self.imageView.show_surface(surf.vtcs, self._surf_tris0, rgb,
                                         rotate=float(view_get(self.v, "baseRotate") or 0),
                                         tilt=float(view_get(self.v, "baseTilt") or 0))
         else:
