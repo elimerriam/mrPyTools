@@ -51,9 +51,9 @@ ref.warpInterpFirst = warpAffineInterp3(ts, 1, A, 0*sliceTimes + 0.25, NaN, 'lin
 ref.MinterpA = estMotionInterp3(ts, ts, 2, 4, 4, eye(4), sliceTimes, 1, 0, 0, [2 2 2; 28 30 10]);
 ref.MinterpB = estMotionInterp3(v1, ts, 1, 4, 4, eye(4), sliceTimes, 1, 0, 0, [2 2 2; 28 30 10]);
 
-[inten, noise] = estFilIntGrad(v2 + 30*sin(X*Y/50), 0);
+[inten, noise] = estFilIntGrad(v2 + 30*sin(X.*Y/50), 0);
 ref.int = inten; ref.noise = noise;
-[inten, noise] = estFilIntGrad(v2 + 30*sin(X*Y/50), 1);
+[inten, noise] = estFilIntGrad(v2 + 30*sin(X.*Y/50), 1);
 ref.intPbyP = inten; ref.noisePbyP = noise;
 
 % robustMest
