@@ -187,3 +187,45 @@ def test_edge_sobel_properties():
     eb = edge_sobel(b)
     assert eb[3:7].any() and not eb[0].any() and not eb[-1].any()   # border ring is never an edge
     assert not edge_sobel(np.zeros((2, 5), bool)).any()
+
+
+def test_mr_im_rotate_matches_the_unplanned_reference():
+    """mrImRotate caches its sample grid and gather indices per (shape, angle, bbox). The result
+    must stay bit-identical to computing them on every call, including NaN handling and .5 ties."""
+    from mrpytools.render.imgproc import interp2, mr_im_rotate
+
+    def reference(A, rotate, interp_method="nearest", bbox="loose", extrapval=0.0):
+        A = np.asarray(A, dtype=float)
+        if A.ndim == 1:
+            A = A.reshape(1, -1)
+        orig = np.array(A.shape[:2])
+        margin = None
+        if bbox == "loose":
+            margin = np.ceil((max(orig) * np.sqrt(2) - orig) / 2).astype(np.int64)
+            padded = extrapval * np.ones(tuple(margin * 2 + orig))
+            padded[margin[0]:margin[0] + orig[0], margin[1]:margin[1] + orig[1]] = A
+            A = padded
+        nr, nc = A.shape
+        x1, y1 = np.meshgrid(np.arange(1, nc + 1, dtype=float), np.arange(1, nr + 1, dtype=float))
+        x0, y0, th = (nc + 1) / 2, (nr + 1) / 2, rotate / 180 * np.pi
+        x2 = np.cos(th) * (x1 - x0) - np.sin(th) * (y1 - y0) + x0
+        y2 = np.sin(th) * (x1 - x0) + np.cos(th) * (y1 - y0) + y0
+        if bbox == "loose":
+            ox, oy = x2 - margin[1], y2 - margin[0]
+            outside = (ox < 0.5) | (ox > orig[1] + 0.5) | (oy < 0.5) | (oy > orig[0] + 0.5)
+            x2 = x2[np.ix_(np.any(~outside, axis=1), np.any(~outside, axis=0))]
+            y2 = y2[np.ix_(np.any(~outside, axis=1), np.any(~outside, axis=0))]
+        return interp2(A, x2, y2, interp_method, extrapval)
+
+    rng = np.random.default_rng(0)
+    for shape in [(7, 9), (20, 20), (13, 31), (1, 5), (64, 48)]:
+        A = rng.random(shape)
+        A[rng.random(shape) < 0.1] = np.nan                   # NaNs must propagate identically
+        for rot in (0, 45, 90, 13.7, 180, 270, -30, 360):
+            for bbox in ("loose", "crop"):
+                for method, extrap in (("nearest", 0.0), ("nearest", np.nan),
+                                       ("bilinear", 0.0), ("bilinear", np.nan)):
+                    got = mr_im_rotate(A, rot, method, bbox, extrap)
+                    want = reference(A, rot, method, bbox, extrap)
+                    assert got.shape == want.shape, (shape, rot, bbox, method)
+                    np.testing.assert_array_equal(got, want, err_msg=f"{shape} {rot} {bbox} {method}")

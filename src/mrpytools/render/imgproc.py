@@ -137,24 +137,29 @@ def interp3(V, xq, yq, zq, method: str = "linear", extrapval=np.nan) -> np.ndarr
 # ----------------------------------------------------------------------------------------------
 # mrImRotate
 # ----------------------------------------------------------------------------------------------
-def mr_im_rotate(A, rotate: float, interp_method: str = "nearest", bbox: str = "loose",
-                 extrapval: float = 0.0) -> np.ndarray:
-    """``mrImRotate(A, rotate, interpMethod, bbox, extrapVal)``: rotate a 2-D array by ``rotate``
-    degrees about its centre. ``bbox`` 'loose' (output grows to the rotated bounding box) or
-    'crop' (same size). The arithmetic follows the MATLAB code operation by operation, so that
-    nearest-neighbour ties at exactly .5 are decided by the same rounding errors (e.g. the
-    6e-17 of cos(pi/2))."""
-    A = np.asarray(A, dtype=float)
-    if A.ndim == 1:
-        A = A.reshape(1, -1)
-    orig = np.array(A.shape[:2])
+_ROTATE_PLAN_CACHE: dict = {}
+
+
+def _rotate_plan(shape, rotate: float, bbox: str):
+    """Everything in ``mrImRotate`` that depends only on the geometry, computed once.
+
+    A rotated flat map rotates x, y and z at every cortical depth -- 33 calls with an identical
+    sample grid -- so the meshgrid, the trigonometry, the loose-bbox crop and (for 'nearest')
+    the gather indices are cached on (shape, angle, bbox). Only the gather itself is per array.
+    The arithmetic is exactly the arithmetic below, so results are unchanged.
+    """
+    key = (tuple(int(s) for s in shape), float(rotate), bbox)
+    plan = _ROTATE_PLAN_CACHE.get(key)
+    if plan is not None:
+        return plan
+    orig = np.array(shape[:2])
     margin = None
     if bbox == "loose":
         margin = np.ceil((max(orig) * np.sqrt(2) - orig) / 2).astype(np.int64)
-        padded = extrapval * np.ones(tuple(margin * 2 + orig))
-        padded[margin[0]:margin[0] + orig[0], margin[1]:margin[1] + orig[1]] = A
-        A = padded
-    nr, nc = A.shape
+        padded_shape = tuple(margin * 2 + orig)
+    else:
+        padded_shape = tuple(int(s) for s in orig)
+    nr, nc = padded_shape
     x1, y1 = np.meshgrid(np.arange(1, nc + 1, dtype=float), np.arange(1, nr + 1, dtype=float))
     x0 = (nc + 1) / 2
     y0 = (nr + 1) / 2
@@ -169,7 +174,44 @@ def mr_im_rotate(A, rotate: float, interp_method: str = "nearest", bbox: str = "
         rows = np.any(~outside, axis=1)
         x2 = x2[np.ix_(rows, cols)]
         y2 = y2[np.ix_(rows, cols)]
-    return interp2(A, x2, y2, interp_method, extrapval)
+    # the 'nearest' branch of interp2, minus the gather
+    inside = (x2 >= 1) & (x2 <= nc) & (y2 >= 1) & (y2 <= nr)
+    flat = None
+    if np.any(inside):
+        c = np.clip(np.floor(x2[inside] + 0.5).astype(np.int64), 1, nc)
+        r = np.clip(np.floor(y2[inside] + 0.5).astype(np.int64), 1, nr)
+        flat = (r - 1) * nc + (c - 1)
+    plan = {"margin": margin, "padded_shape": padded_shape, "x2": x2, "y2": y2,
+            "inside": inside, "flat": flat}
+    if len(_ROTATE_PLAN_CACHE) >= 4:
+        _ROTATE_PLAN_CACHE.pop(next(iter(_ROTATE_PLAN_CACHE)))
+    _ROTATE_PLAN_CACHE[key] = plan
+    return plan
+
+
+def mr_im_rotate(A, rotate: float, interp_method: str = "nearest", bbox: str = "loose",
+                 extrapval: float = 0.0) -> np.ndarray:
+    """``mrImRotate(A, rotate, interpMethod, bbox, extrapVal)``: rotate a 2-D array by ``rotate``
+    degrees about its centre. ``bbox`` 'loose' (output grows to the rotated bounding box) or
+    'crop' (same size). The arithmetic follows the MATLAB code operation by operation, so that
+    nearest-neighbour ties at exactly .5 are decided by the same rounding errors (e.g. the
+    6e-17 of cos(pi/2)). The geometry is cached by :func:`_rotate_plan`."""
+    A = np.asarray(A, dtype=float)
+    if A.ndim == 1:
+        A = A.reshape(1, -1)
+    plan = _rotate_plan(A.shape[:2], rotate, bbox)
+    margin = plan["margin"]
+    if margin is not None:
+        orig = A.shape[:2]
+        padded = extrapval * np.ones(plan["padded_shape"])
+        padded[margin[0]:margin[0] + orig[0], margin[1]:margin[1] + orig[1]] = A
+        A = padded
+    if interp_method.lower().lstrip("*") == "nearest":
+        out = np.full(plan["x2"].shape, extrapval, dtype=np.result_type(A.dtype, np.float64))
+        if plan["flat"] is not None:
+            out[plan["inside"]] = A.reshape(-1)[plan["flat"]]
+        return out
+    return interp2(A, plan["x2"], plan["y2"], interp_method, extrapval)
 
 
 # ----------------------------------------------------------------------------------------------

@@ -92,23 +92,33 @@ def time_base(v, base_num, repeats):
         print(f"  refresh_display failed: {type(e).__name__}: {e}")
         return
     timer = Timer()
-    totals = []
+    totals, per_stage, points, calls = [], {}, {}, {}
     with timer.patch(TARGETS):
         for _ in range(repeats):
             timer.reset()
             t0 = time.perf_counter()
             refresh_display(v)
             totals.append(time.perf_counter() - t0)
+            # every stage is timed per iteration and reported as its own median, so the parts
+            # stay comparable with the whole (one slow run used to make a stage exceed the total)
+            for label, t in timer.total.items():
+                per_stage.setdefault(label, []).append(t)
+            resample = sum(t for lab, t in timer.total.items() if "resample" in lab)
+            per_stage.setdefault("  colour/alpha (rest)", []).append(
+                timer.total.get("overlay (all)", 0) - resample)
+            points, calls = dict(points, **{"n": timer.points}), dict(timer.calls)
+    med = {k: statistics.median(ts) for k, ts in per_stage.items()}
     print(f"  refresh_display        {_ms(statistics.median(totals))}   (median of {repeats})")
     for label, _, _, _ in TARGETS:
-        if label in timer.total:
+        if label in med:
             extra = ""
-            if "resample" in label and timer.points:
-                extra = f"   {timer.points:,} points, {timer.calls[label]} calls"
-            print(f"  {label:22s} {_ms(timer.total[label])}{extra}")
-    resample = sum(t for lab, t in timer.total.items() if "resample" in lab)
-    rest = timer.total.get("overlay (all)", 0) - resample
-    print(f"  {'  colour/alpha (rest)':22s} {_ms(rest)}   <- the only part a clip change needs")
+            if "resample" in label and points.get("n"):
+                extra = f"   {points['n']:,} points, {calls.get(label, 0)} calls"
+            print(f"  {label:22s} {_ms(med[label])}{extra}")
+    print(f"  {'  colour/alpha (rest)':22s} {_ms(med['  colour/alpha (rest)'])}"
+          "   <- the only part a clip change needs")
+    accounted = sum(med[k] for k in ("base", "overlay (all)", "rois") if k in med)
+    print(f"  {'(stages add up to)':22s} {_ms(accounted)}")
     if btype == 2:
         _time_surface_getter(v, base_num)
 
