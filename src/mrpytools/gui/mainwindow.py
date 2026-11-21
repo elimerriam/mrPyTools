@@ -168,11 +168,13 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(_hrow(QtWidgets.QLabel("Gamma"), (self.gammaSE, 1), margins=(10, 0, 0, 0)))
         self.rotateSE = SliderEdit(0, 360, edit_width=56, wrap=True)
         self.rotateSE.set_range(0, 360, 1 / 360, 10 / 360)
-        self.rotateSE.committed.connect(lambda val, t: self._do(L.on_rotate, val))
+        self.rotateSE.committed.connect(lambda val, t: self._set_angle("rotate", val))
+        self.rotateSE.moved.connect(lambda val: self._live_angle("rotate", val))
         lay.addWidget(_hrow(QtWidgets.QLabel("Rotate"), (self.rotateSE, 1), margins=(10, 0, 0, 0)))
 
         self.tiltSE = SliderEdit(0, 360, edit_width=56, wrap=True)
-        self.tiltSE.committed.connect(lambda val, t: self._do(L.on_tilt, val))
+        self.tiltSE.committed.connect(lambda val, t: self._set_angle("tilt", val))
+        self.tiltSE.moved.connect(lambda val: self._live_angle("tilt", val))
         self.gyrusCheck = QtWidgets.QCheckBox("Show Gyrus/Sulcus Boundaries")
         self.gyrusCheck.clicked.connect(lambda on: self._do(L.on_gyrus, on))
         self.stackD = QtWidgets.QStackedWidget()
@@ -575,6 +577,39 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_sync()
         if redraw:
             self.schedule_refresh()
+
+    def _surface_camera(self, rotate=None, tilt=None):
+        """Move the 3-D camera for a surface base instead of redrawing.
+
+        Rotate and tilt do not change a surface's rendered colours (``disp_base`` forces
+        ``rotate = 0`` for surfaces), so a full ``refreshMLRDisplay`` would recompute the whole
+        image to produce exactly what is already on screen. Returns False when the display is
+        not a plain surface, so the caller falls back to a normal redraw.
+        """
+        from ..core.view import view_get
+        if self.v is None or int(view_get(self.v, "baseType") or 0) != 2 or L.multi_axis_mode(self.v):
+            return False
+        return self.imageView.set_camera(rotate, tilt)
+
+    def _set_angle(self, which, value):
+        """Rotate/Tilt slider released or typed: store the angle, then move the camera (surfaces)
+        or redraw (flats and volumes, where rotate really does change the image)."""
+        if self.v is None:
+            return
+        self._cancel_tool()
+        try:
+            (L.on_rotate if which == "rotate" else L.on_tilt)(self.v, value)
+        except Exception as e:  # noqa: BLE001
+            self.show_message(f"{type(e).__name__}: {e}")
+            return
+        self.schedule_sync()
+        if not self._surface_camera(**{which: value}):
+            self.schedule_refresh()
+
+    def _live_angle(self, which, value):
+        """While the Rotate/Tilt thumb is dragged: surfaces follow the cursor (the camera alone
+        is free to move); other base types wait for the release, as in MATLAB."""
+        self._surface_camera(**{which: value})
 
     def _do_set(self, param, value):
         from ..core.view import view_set

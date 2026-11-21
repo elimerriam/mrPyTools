@@ -140,6 +140,10 @@ def time_gui(repeats):
     win.open_view()
     app.processEvents()
     v = win.v
+    names = view_get(v, "baseNames") or []
+    surf = next((i + 1 for i, _ in enumerate(names) if int(view_get(v, "baseType", i + 1)) == 2), None)
+    if surf is not None:                       # rotate/tilt only matter for a surface
+        view_set(v, "curBase", surf)
     btype = int(view_get(v, "baseType"))
     print(f"\n=== window refresh ({BASE_TYPES.get(btype, btype)} base) ===")
     win.refresh()
@@ -154,11 +158,10 @@ def time_gui(repeats):
         t = []
         for i in range(repeats):
             t0 = time.perf_counter()
-            view_set(v, "baseRotate", (i * 15) % 360)
-            win.refresh()
+            win.rotateSE.committed.emit(float((i * 15) % 360), False)
             app.processEvents()
             t.append(time.perf_counter() - t0)
-        print(f"  rotate step + refresh  {_ms(statistics.median(t))}   <- produces an identical image")
+        print(f"  rotate (camera only)   {_ms(statistics.median(t))}   <- was a full redraw before")
     win.close()
 
 

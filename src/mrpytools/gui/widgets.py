@@ -44,6 +44,7 @@ class SliderEdit(QtWidgets.QWidget):
     """
 
     committed = QtCore.Signal(float, bool)
+    moved = QtCore.Signal(float)              # live value while the thumb is dragged
     STEPS = 10000
 
     def __init__(self, lo=0.0, hi=1.0, integer=False, edit_width=64, wrap=False, parent=None):
@@ -125,8 +126,10 @@ class SliderEdit(QtWidgets.QWidget):
 
     # -- user interaction ------------------------------------------------------------------
     def _slider_moved(self, pos):
+        value = self._from_pos(pos)
         with blocked(self.edit):
-            self.edit.setText(self._fmt(self._from_pos(pos)))
+            self.edit.setText(self._fmt(value))
+        self.moved.emit(value)
 
     def _slider_changed(self, pos):
         if not self.slider.isSliderDown():          # keys / clicks on the track

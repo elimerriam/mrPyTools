@@ -284,3 +284,41 @@ def test_analysis_menu_items_run_the_analyses(win, qtbot, monkeypatch):
         assert calls[-1] == (fn, win.v)
     seen["Motion Compensation"].trigger()
     assert calls[-1] == ("motion_comp", win.v)
+
+
+@pytest.mark.session
+def test_surface_rotate_moves_the_camera_without_redrawing(win, qtbot):
+    """Rotate/Tilt change no pixel of a surface (disp_base forces rotate = 0 for baseType 2),
+    so they must move the camera only. On a flat or a volume they must still redraw."""
+    from mrpytools.core.view import view_get, view_set
+    names = view_get(win.v, "baseNames") or []
+    surf = next((i + 1 for i, _ in enumerate(names) if int(view_get(win.v, "baseType", i + 1)) == 2), None)
+    flat = next((i + 1 for i, _ in enumerate(names) if int(view_get(win.v, "baseType", i + 1)) == 1), None)
+    if surf is None:
+        pytest.skip("no surface base in this session")
+    view_set(win.v, "curBase", surf)
+    win.refresh()
+    qtbot.waitUntil(lambda: win.imageView._surf is not None, timeout=5000)
+
+    redraws = []
+    win._refresh_timer.timeout.connect(lambda: redraws.append(1))
+    cam = win.imageView.cam3d
+    before = (cam.azimuth, cam.elevation)
+    win.rotateSE.committed.emit(45.0, False)
+    qtbot.wait(150)
+    assert cam.azimuth != before[0]                      # the camera moved
+    assert view_get(win.v, "baseRotate") == 45           # and the view remembers the angle
+    assert not redraws, "a surface rotate must not trigger refreshMLRDisplay"
+
+    win.tiltSE.committed.emit(20.0, False)
+    qtbot.wait(150)
+    assert cam.elevation != before[1] and not redraws
+    win.rotateSE.moved.emit(90.0)                        # live drag follows the cursor
+    assert cam.azimuth == 360 - 90 and not redraws
+
+    if flat is not None:                                 # a flat rotate really does change pixels
+        view_set(win.v, "curBase", flat)
+        win.refresh()
+        redraws.clear()
+        win.rotateSE.committed.emit(30.0, False)
+        qtbot.waitUntil(lambda: bool(redraws), timeout=5000)

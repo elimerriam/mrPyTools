@@ -240,6 +240,23 @@ class ImageView(QtWidgets.QWidget):
         self.canvas.update()
 
     # -- surfaces --------------------------------------------------------------------------
+    def set_camera(self, rotate=None, tilt=None):
+        """Move the 3-D camera without recomputing anything.
+
+        Rotating or tilting a surface changes no pixel of the rendered image (``disp_base``
+        forces ``rotate = 0`` for surfaces, and the colours are per vertex), so the whole
+        display pipeline can be skipped. Returns False if there is no surface on screen, in
+        which case the caller must do a full redraw.
+        """
+        if self._surf is None or self.mesh is None or self.cam3d is None:
+            return False
+        if rotate is not None:
+            self.cam3d.azimuth = 360 - float(rotate)
+        if tilt is not None:
+            self.cam3d.elevation = max(-90.0, min(90.0, -float(tilt)))
+        self.canvas.update()
+        return True
+
     def show_surface(self, vertices, faces, vertex_rgb, rotate=0.0, tilt=0.0):
         self._single()
         self.image.visible = False
