@@ -72,7 +72,7 @@ ref.preBase4 = bv4; ref.preF4 = bf4;
 
 % robustMest
 [a, b] = meshgrid(1:20, 1:3);
-AA = [a(:).^0, sin(a(:)*b(:)), cos(a(:)+b(:))];
+AA = [a(:).^0, sin(a(:).*b(:)), cos(a(:)+b(:))];
 bb = AA * [1; -2; 0.5] + 0.01*cos(7*(1:60)'); bb(1:5) = bb(1:5) + 40;
 ref.robustA = AA; ref.robustB = bb;
 [p, w] = robustMest(AA, bb);
