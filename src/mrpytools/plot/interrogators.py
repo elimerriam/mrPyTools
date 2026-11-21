@@ -249,7 +249,55 @@ def cor_anal_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False):
 # ----------------------------------------------------------------------------------------------
 # registry / dispatch
 # ----------------------------------------------------------------------------------------------
-INTERROGATORS = {"timecoursePlot": time_course_plot, "corAnalPlot": cor_anal_plot}
+def time_series_stats_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False):
+    """timeSeriesStatsPlot: the voxel's time series and FFT (as timecoursePlot, with the overlay values in
+    the title) and, if the click is inside a displayed ROI, the ROI's mean time series and FFT in a second
+    column."""
+    junk = int(view_get(v, "junkFrames", scan))
+    nframes = int(view_get(v, "nFrames", scan))
+    ts = _single_voxel_tseries(v, scan, x, y, s)[junk:junk + nframes].astype(float)
+    title = "Voxel: [%i, %i, %i]" % (x, y, s)
+    n_ov = int(view_get(v, "nOverlays") or 0)
+    for i in range(1, n_ov + 1):
+        data = view_get(v, "overlayData", scan, i)
+        val = float(np.asarray(data)[x - 1, y - 1, s - 1]) if not is_empty(data) else float("nan")
+        title += " %s=%f" % (view_get(v, "overlayName", i), val)
+        if i == 3:
+            title += "\n"
+    ncols = 2 if roi else 1
+    panels = []
+    t = np.arange(1, nframes + 1, dtype=float)
+    p1 = Panel(0, 0, title=title, xlabel="Volumes", ylabel="fMRI Signal", traces=[Trace(t, ts, "linepoints", BLACK)])
+    ci = view_get(v, "concatInfo", scan)
+    if not is_empty(ci):
+        rt = np.atleast_2d(np.asarray(ci.runTransition, dtype=float))
+        p1.vlines = [(float(r), RED) for r in rt[1:, 0] - 1]
+    ft = np.fft.fft(ts)
+    ft[0] = 0
+    half = len(ft) // 2
+    p2 = Panel(1, 0, title="Voxel: [%i %i %i]" % (x, y, s), xlabel="FFT components", ylabel="FFT of fMRI Signal",
+               traces=[Trace(np.arange(1, half + 1, dtype=float), np.abs(ft[:half]), "linepoints", BLACK)])
+    panels = [p1, p2]
+    if roi:
+        names = view_get(v, "roiNames") or []
+        hits = [i + 1 for i, nm in enumerate(names) if nm == roi[0].name]
+        rd = load_roi_tseries(v, hits[-1], view_get(v, "curScan"), view_get(v, "curGroup"))
+        mean = np.asarray(rd.tSeries, dtype=float).mean(axis=0)
+        m = float(np.mean(mean))
+        sd = float(np.std(mean, ddof=1)) if mean.size > 1 else 0.0
+        ttl = ("Mean tSeries of %s (n=%i)\nMean: %f Median: %f STD: %f mean/std: %f"
+               % (rd.name, rd.n, m, float(np.median(mean)), sd, m / sd if sd else float("inf")))
+        panels.append(Panel(0, 1, title=ttl, traces=[Trace(np.arange(1, mean.size + 1, dtype=float), mean, "linepoints", BLACK)]))
+        f2 = np.fft.fft(mean)
+        f2[0] = 0
+        h2 = len(f2) // 2
+        panels.append(Panel(1, 1, title="Mean FFT of %s" % rd.name,
+                            traces=[Trace(np.arange(1, h2 + 1, dtype=float), np.abs(f2[:h2]), "linepoints", BLACK)]))
+    return FigureSpec("timecoursePlot", 2, ncols, panels)
+
+
+INTERROGATORS = {"timecoursePlot": time_course_plot, "corAnalPlot": cor_anal_plot,
+                 "timeSeriesStatsPlot": time_series_stats_plot}
 
 
 def find_interrogator(name):
