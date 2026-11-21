@@ -91,6 +91,43 @@ def install_hooks(window):
         dlg.show()
         return dlg
 
+    def coranal_dialog(group_name, params):
+        """corAnalGUI: the per-scan table; returns the reconciled params or None."""
+        from ..core.view import view_get
+        from .coranaldialog import CorAnalDialog
+        v = getattr(window, "v", None)
+        n = int(__import__("numpy").size(params.recompute))
+        try:
+            g = view_get(v, "groupNum", group_name)
+            descs = [str(view_get(v, "description", i, g)) for i in range(1, n + 1)]
+        except Exception:  # noqa: BLE001
+            descs = []
+        dlg = CorAnalDialog(group_name, params, descs, window)
+        return dlg.params() if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted else None
+
+    _bar = {"dlg": None}
+
+    def progress(text, fraction=None):
+        """mrWaitBar: a progress dialog that is closed when the fraction reaches 1."""
+        from PySide6 import QtCore
+        d = _bar["dlg"]
+        if d is None:
+            d = QtWidgets.QProgressDialog(str(text), None, 0, 100, window)
+            d.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+            d.setMinimumDuration(0)
+            d.setAutoClose(False)
+            d.setAutoReset(False)
+            _bar["dlg"] = d
+        d.setLabelText(str(text))
+        if fraction is not None:
+            d.setValue(int(round(100 * float(fraction))))
+        QtWidgets.QApplication.processEvents()
+        if fraction is not None and fraction >= 1:
+            d.close()
+            _bar["dlg"] = None
+
+    mlr.coranal_dialog = coranal_dialog
+    mlr.progress = progress
     mlr.ask = ask
     mlr.params_dialog = params_dialog
     mlr.warn = warn

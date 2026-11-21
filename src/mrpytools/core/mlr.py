@@ -15,6 +15,8 @@ non-GUI code never imports Qt:
   when no GUI is installed
 * ``mlr.params_dialog(title, paramsInfo, defaults, callback=...)`` — mrParamsDialog (modeless with live callbacks)
 * ``mlr.warn(msg)``                     — mrWarnDlg (default: ``warnings.warn``)
+* ``mlr.progress(text, fraction)``      — progress bar (mrWaitBar); no-op until a GUI installs itself
+* ``mlr.coranal_dialog(group, params)``  — corAnalGUI; None -> the (reconciled) params are used as they are
 * ``mlr.refresh_display(view_num)``     — refreshMLRDisplay; no-op until a GUI installs itself
 """
 
@@ -66,6 +68,8 @@ class MLRState:
         self.warn = lambda msg: warnings.warn(msg, stacklevel=3)
         self.disp = lambda msg: None   # MATLAB disp() messages; set to print for verbosity
         self.refresh_display = lambda view_num: None   # refreshMLRDisplay(viewNum)
+        self.progress = lambda text, fraction=None: None   # mrWaitBar: text, fraction 0..1 (>= 1 closes it)
+        self.coranal_dialog = None                      # corAnalGUI: fn(groupName, params) -> params | None
         self.reset()
 
     def reset(self):

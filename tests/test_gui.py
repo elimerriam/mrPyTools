@@ -226,3 +226,28 @@ def test_edit_menus_and_dialogs(win, qtbot, monkeypatch):
     # arrow keys are opt-in
     win._arrow_action.trigger()
     assert win._arrow_keys
+
+
+@pytest.mark.session
+def test_correlation_analysis_menu_and_dialog(win, qtbot, monkeypatch):
+    """Analysis > Correlation Analysis with the dialog answered by the test (the first scan only)."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.gui.coranaldialog import CorAnalDialog
+    names = [g.name for g in __import__("mrpytools.io.matfile", fromlist=["as_list"]).as_list(mlr.groups)]
+    if "Retinotopy" not in names:
+        pytest.skip("no Retinotopy group")
+    view_set(win.v, "curGroup", names.index("Retinotopy") + 1)
+    saved = []
+    monkeypatch.setattr("mrpytools.edit.filesave.save_analysis", lambda *a, **k: saved.append(1))
+    # the dialog itself: build, edit the table, read the params back
+    from mrpytools.analysis.coranal import default_coranal_params
+    p = default_coranal_params("Retinotopy")
+    dlg = CorAnalDialog("Retinotopy", p, ["a", "b"], win)
+    rc, nc, combos = dlg._widgets[0]
+    rc.setChecked(True); nc.setValue(10); combos[2].setCurrentText("Cosine")
+    dlg.table.selectRow(0); dlg._copy()
+    out = dlg.params()
+    assert list(np.ravel(out.recompute)) == [1.0] * len(dlg._widgets) and list(np.ravel(out.ncycles)) == [10.0] * len(dlg._widgets)
+    assert str(np.ravel(out.trigonometricFunction)[0]) == "Cosine"
+    dlg.close()

@@ -18,32 +18,39 @@ Last updated: 2026-11-20 (evening), third working session (interrogators, multi-
 | 3 — PySide6 + vispy GUI | **in progress**: 3.1 (window shell) done and checked on the Mac; 3.2: interrogators done and checked on the Mac; multi/3D layout written, not yet run |
 | 4 — ROIs (create/draw/edit/combine/restrict/undo/save/load) | **written**, Qt-free parts tested; GUI + MATLAB comparison (phase4_check) still to run |
 | 5 — flats/surfaces | display, interaction (flat contiguous ROIs, gyrus/sulcus boundary, surface picking/readout/interrogators, surface polygon ROIs) done and validated; viewer windows not started |
-| 3.4 dialogs and menus | written (Edit/File/View menus, Preferences, Info, ParamsDialog); GUI not yet run |
-| 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
+| 3.4 dialogs and menus | done and validated (Edit/File/View menus, Preferences, Info, ParamsDialog) |
+| 6 — corAnal compute | **written** (driver, dialog, menus); acceptance test vs the stored corAnal.mat still to run |
+| 7 polish | not started (PLAN.md §4) |
 
 Test suite: ~300 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing the example session or the MATLAB reference files skip when
 those are absent.
 
-## Next step: try the dialogs and menus (3.4) on the Mac
+## Next step: try corAnal (Phase 6) on the Mac and run the acceptance test
 
-Phase 5 interaction was validated by the user (edge/boundary comparison passes; GUI checks done). The dialogs and
-menus (milestone 3.4) were written next. Qt-free parts tested in the sandbox (357 tests); **the Qt dialog and the menu wiring
-have not been run**. On the Mac:
+The dialogs and menus (3.4) and their GUI tests were validated by the user. Phase 6 was written next: `analysis/coranal.py`
+(`cor_anal`: dialog -> reconcile -> compute slice by slice -> merge with the old analysis -> install analysis + co/amp/ph overlays ->
+save `<group>/corAnal/corAnal.mat`), `gui/coranaldialog.py` (per-scan table), Analysis > Correlation Analysis and
+Analysis > View/Modify Params & Recompute (corAnal only). Qt-free parts tested on synthetic data (360 tests).
+On the Mac:
 
-1. `pytest -m gui tests/test_gui.py` (new `test_edit_menus_and_dialogs`).
-2. Try: Edit > Overlay > Edit Overlay (live apply; Cancel restores; colormap list, flip/shift, ranges, alpha overlay, "Set
-   many overlays"), Edit > Base Anatomy > Edit Base Anatomy (live; "Set defaults"), Edit > Analysis (New/Copy/Paste/Edit),
-   Edit > Group (New/Delete/Edit), Edit mrSession, the Info items (scan/base/overlay/analysis/group/ROI), Edit > Preferences
-   (writes ~/.mrDefaults.mat -- try with MRPY_MRDEFAULTS set to a scratch file first), File > Analysis/Overlay/Base Save,
-   Save All, Overlay Load, Write Readme.txt, View > Remove Many/All, Edit > Overlay/Analysis/Base copy/paste, View > Arrow Keys.
-   `gui/paramsdialog.py` is the new generic dialog (incdec arrows, minmax, contingent, pushbutton, live callbacks).
+1. **Acceptance test:** `pytest tests/test_coranal.py -s` -- `test_recompute_reproduces_the_stored_coranal` recomputes each
+   Retinotopy scan with the stored parameters and compares with the stored co/amp/ph (tolerances 1e-6 / 1e-9; prints the max
+   differences). It needs `Retinotopy/TSeries` in your session copy (skips otherwise) and takes a while.
+2. `pytest -m gui tests/test_gui.py` (new `test_correlation_analysis_menu_and_dialog`).
+3. GUI: Analysis > Correlation Analysis on a COPY of the session (it saves corAnal.mat; set the overwrite preference or answer the
+   Merge/Rename/Overwrite question). Check the maps against the MATLAB ones (File > Analysis > Load the stored corAnal first).
+4. MATLAB: load a Python-written `corAnal.mat` in mrLoadRet (File > Analysis > Load) -- not tested yet.
 
-Not done: Analysis menu (needs the analysis code: Phase 6 starts with corAnal compute + View/Modify Params), File > Import/Export
-(group, tseries, overlay, ROI, images), Export surface, Import flat/surface, Edit > Scan (add/copy/paste/delete, stimfile, dicom
-info), Select Plugins, Combine/Transform Overlays, Plots (mean time series etc.), Flat/Surface/3D viewer windows, New Window, Print.
+Not done: the other Analysis menu items (motion compensation, average/concatenate, time series statistics, event related, GLM), Plots >
+Mean Time Series / Mean Fourier Amp (ROI means), File > Import/Export, Edit > Scan items, Select Plugins, Combine/Transform Overlays,
+Flat/Surface/3D viewer windows. 3.3 (GPU renderer) only if browsing feels slow; Phase 7 polish.
 
-Remaining plan: Phase 6 corAnal compute; remaining menu items by priority; 3.3 GPU renderer only if browsing feels slow; Phase 7 polish.
+## What was done: corAnal (Phase 6, third session)
+
+- `analysis/coranal.py` as above; `core/mlr.py` hooks `mlr.coranal_dialog` and `mlr.progress` (Qt versions in `gui/dialogs.py`).
+- The voxel maths (`compute_coranal`, `percent_tseries`, `remove_baseline`) and reconcile/merge (with the trigonometricFunction merge fix) were
+  already in place from Phases 0-4; `io/tseries.load_tseries` reads one slice at a time.
 
 ## What was done: dialogs and menus (3.4, third session)
 

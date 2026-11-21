@@ -404,10 +404,10 @@ class MainWindow(QtWidgets.QMainWindow):
         act(an, "Average Time Series")
         act(an, "Concatenate Time Series")
         act(an, "Time Series Statistics", sep=True)
-        act(an, "Correlation Analysis")
+        act(an, "Correlation Analysis", lambda: self._roi_command(self._cor_anal))
         act(an, "Event Related Analysis")
         act(an, "GLM analysis (v2)")
-        act(an, "View/Modify Params & Recompute", sep=True)
+        act(an, "View/Modify Params & Recompute", lambda: self._roi_command(self._recompute_analysis), sep=True)
         ov = menu(mb, "Overlays")
         act(ov, "Combine/Transform Overlays")
 
@@ -526,6 +526,8 @@ class MainWindow(QtWidgets.QMainWindow):
         mlr.ask = lambda question, choices=None, default=None: default
         from ..core.mlr import _default_params_dialog
         mlr.params_dialog = _default_params_dialog
+        mlr.coranal_dialog = None
+        mlr.progress = lambda text, fraction=None: None
         mlr.warn = lambda msg: _w.warn(msg, stacklevel=3)
         mlr.disp = lambda msg: None
         mlr.gui_state = None
@@ -959,6 +961,21 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if files:
             self.show_message("Saved " + ", ".join(os.path.basename(f) for f in files))
+
+    def _cor_anal(self, v):
+        """Analysis > Correlation Analysis (corAnal's dialog, compute, install, save)."""
+        from ..analysis.coranal import cor_anal
+        if cor_anal(v) is not None:
+            self.show_message("Correlation analysis done")
+
+    def _recompute_analysis(self, v):
+        """Analysis > View/Modify Params & Recompute: the current analysis' parameter dialog (corAnal only)."""
+        a = view_get(v, "analysis")
+        if a is None:
+            raise RuntimeError("No current analysis")
+        if a.type != "corAnal":
+            raise RuntimeError(f"Recomputing '{a.type}' analyses is not available (only corAnal is ported)")
+        self._cor_anal(v)
 
     def _file_command(self, fn, done_message=None):
         """File-menu save commands: run, report the written file(s) in the status bar."""
