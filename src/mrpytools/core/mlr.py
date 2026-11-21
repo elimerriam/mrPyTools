@@ -63,6 +63,7 @@ class MLRState:
         self.callbacks: dict = {}      # name -> list of callables (MLR.callbacks)
         self.interrogator: dict = {}   # viewNum -> dict (MLR.interrogator{viewNum})
         self.default_interrogators: list = []
+        self.clipboard: list = []      # MLR.clipboard: copied ROIs
         self.colormaps: list = []
         self.panels = None
         self.load_problems: list = []

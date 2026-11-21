@@ -1,0 +1,271 @@
+"""Tests for roi/ops.py and roi/draw.py (ROI creation, drawing geometry, combine, restrict, undo,
+copy/paste, save/load) on the synthetic session of test_interrogators."""
+
+import os
+
+import numpy as np
+import pytest
+
+from mrpytools.core.mlr import mlr
+from mrpytools.core.validate import isbase
+from mrpytools.core.view import new_view, view_get, view_set
+from mrpytools.io.matfile import MatStruct, MatStructArray, loadmat
+from mrpytools.roi import draw, ops
+
+from test_interrogators import DIMS, sess  # noqa: F401  (fixture)
+
+Q = np.diag([2.0, 2.0, 3.0, 1.0])
+
+
+@pytest.fixture
+def rv(sess):  # noqa: F811
+    """The synthetic session plus a base volume on the scan's grid (base voxel == scan voxel)."""
+    v, data = sess
+    hdr = MatStruct(sform44=Q, qform44=Q.copy(), sform_code=1.0,
+                    pixdim=np.array([[1.0], [2.0], [2.0], [3.0], [1], [0], [0], [0]]))
+    base = isbase(MatStruct(data=np.zeros(DIMS), hdr=hdr, name="b", permutationMatrix=np.eye(3),
+                            curCoords=np.array([[2.0, 3.0, 2.0]]), sliceOrientation=3.0,
+                            curCorticalDepth=np.array([[0.5, 0.5]])))[1]
+    v.s.baseVolumes = MatStructArray([base])
+    v.s.curBase = 1.0
+    set_slice(v, 2)
+    return v
+
+
+def set_slice(v, z):
+    """cursliceBaseCoords of an axial slice z: pixel (row r, col c) -> base voxel (r, c, z)."""
+    nr, nc = DIMS[0], DIMS[1]
+    rr, cc = np.meshgrid(np.arange(1, nr + 1.0), np.arange(1, nc + 1.0), indexing="ij")
+    view_set(v, "cursliceBaseCoords", np.stack([rr, cc, np.full_like(rr, z)], axis=2))
+
+
+def vox(v, roi=None):
+    c = view_get(v, "roiCoords", roi) if roi else view_get(v, "roiCoords")
+    return set() if c is None else {tuple(int(x) for x in col[:3]) for col in np.asarray(c).T}
+
+
+def test_new_roi_defaults_and_numbering(rv):
+    v = rv
+    n = ops.new_roi(v)
+    assert n == 1 and view_get(v, "roiName") == "ROI1" and view_get(v, "currentROI") == 1
+    roi = view_get(v, "roi", 1)
+    np.testing.assert_array_equal(roi.xform, Q)
+    np.testing.assert_array_equal(roi.voxelSize, [[2.0, 2.0, 3.0]])
+    assert roi.coords is None and roi.createdOnBase == "b" and roi.viewType == "Volume"
+    assert ops.new_roi(v, color="red") == 2 and view_get(v, "roiName") == "ROI2"
+    assert view_get(v, "roiColor") == "red"
+    assert ops.new_roi(v, name="V1", notes="x") == 3
+    assert ops.new_roi(v) == 4 and view_get(v, "roiName") == "ROI3"     # numbering skips non-ROI<n> names
+
+
+def test_new_roi_needs_base(sess):  # noqa: F811
+    v, _ = sess
+    with pytest.raises(RuntimeError, match="base anatomy"):
+        ops.new_roi(v)
+
+
+def test_rectangle_add_subtract_undo(rv):
+    v = rv
+    ops.new_roi(v)
+    assert draw.draw_roi(v, "rectangle", 1, region=[(2.2, 1.0), (3.0, 2.4)])      # cols 2-3, rows 1-2
+    assert vox(v) == {(r, c, 2) for r in (1, 2) for c in (2, 3)}
+    assert draw.draw_roi(v, "rectangle", 1, region=[(3, 2), (4, 3)])             # overlaps at (2,3)
+    assert len(vox(v)) == 4 + 4 - 1
+    assert draw.draw_roi(v, "rectangle", 0, region=[(2, 1), (3, 1)])             # remove row 1, cols 2-3
+    assert vox(v) == {(2, 2, 2), (2, 3, 2), (3, 3, 2), (2, 4, 2), (3, 4, 2)}
+    assert ops.undo_roi(v)                                                       # back to before the subtraction
+    assert len(vox(v)) == 7
+    assert ops.undo_roi(v) and len(vox(v)) == 5                                  # undo toggles (redo)
+    assert view_get(v, "roiCoords").shape[0] == 4
+
+
+def test_rectangle_outside_image_is_refused(rv, monkeypatch):
+    v = rv
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    ops.new_roi(v)
+    assert not draw.draw_roi(v, "rectangle", 1, region=[(0, 1), (3, 2)])
+    assert not draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (3, DIMS[0] + 1)])
+    assert warned and "within image boundaries" in warned[0] and not vox(v)
+
+
+def test_draw_requires_single_current_roi(rv, monkeypatch):
+    v = rv
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    assert not draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])
+    assert "No ROI currently selected" in warned[-1]
+    ops.new_roi(v); ops.new_roi(v)
+    view_set(v, "currentROI", np.array([[1.0, 2.0]]))
+    assert not draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])
+    assert "several ROIs" in warned[-1]
+
+
+def test_poly_mask_and_polygon(rv):
+    m = draw.poly_mask((4, 5), [1.5, 3.5, 3.5, 1.5], [1.5, 1.5, 3.5, 3.5])      # x = col, y = row
+    assert np.array_equal(np.argwhere(m) + 1, [[2, 2], [2, 3], [3, 2], [3, 3]])
+    m = draw.poly_mask((4, 5), [2, 3, 3, 2], [2, 2, 3, 3])                       # centres on the boundary
+    assert m.sum() == 4
+    tri = draw.poly_mask((6, 6), [1, 6, 1], [1, 1, 6])
+    assert tri[0, 0] and tri[0, 4] and not tri[4, 4] and tri.sum() >= 15
+    assert draw.poly_mask((4, 5), [1, 2], [1, 2]).sum() == 0                     # < 3 vertices
+    v = rv
+    ops.new_roi(v)
+    draw.draw_roi(v, "polygon", 1, points=[(1.5, 1.5), (3.5, 1.5), (3.5, 3.5), (1.5, 3.5)])
+    assert vox(v) == {(2, 2, 2), (2, 3, 2), (3, 2, 2), (3, 3, 2)}
+
+
+def test_find_line_points_matches_matlab():
+    x, y = draw.find_line_points((1, 1), (4, 1))
+    np.testing.assert_array_equal(x, [1, 2, 3, 4]); np.testing.assert_array_equal(y, [1, 1, 1, 1])
+    x, y = draw.find_line_points((4, 1), (1, 1))                  # MATLAB returns nothing here (bug); fixed
+    np.testing.assert_array_equal(x, [1, 2, 3, 4])
+    x, y = draw.find_line_points((2, 5), (2, 2))
+    np.testing.assert_array_equal(y, [2, 3, 4, 5]); np.testing.assert_array_equal(x, [2, 2, 2, 2])
+    x, y = draw.find_line_points((1, 1), (5, 3))                  # shallow: step in x, y = round(slope x + b)
+    np.testing.assert_array_equal(x, [1, 2, 3, 4, 5]); np.testing.assert_array_equal(y, [1, 2, 2, 3, 3])
+    x, y = draw.find_line_points((1, 1), (2, 5))                  # steep: step in y
+    np.testing.assert_array_equal(y, [1, 2, 3, 4, 5]); np.testing.assert_array_equal(x, [1, 1, 2, 2, 2])
+    with pytest.raises(ValueError):
+        draw.find_line_points((1, 1), (1, 1))
+
+
+def test_line_and_single_voxels(rv):
+    v = rv
+    ops.new_roi(v)
+    draw.draw_roi(v, "line", 1, points=[(1, 1), (3, 1), (3, 3)])
+    assert vox(v) == {(1, 1, 2), (1, 2, 2), (1, 3, 2), (2, 3, 2), (3, 3, 2)}
+    draw.draw_roi(v, "single voxels", 0, selected=[(3, 1), (3, 2)])          # (x=col, y=row)
+    assert vox(v) == {(1, 1, 2), (1, 2, 2), (3, 3, 2)}
+    draw.draw_roi(v, "single voxels", 1, selected=[(5, 4), (99, 99)])         # outside the image: ignored
+    assert (4, 5, 2) in vox(v)
+
+
+def _set_overlay(v, arr):
+    an = v.s.analyses[0]
+    an.overlays[2].data[0, 0][...] = arr
+    an.overlays[2].clip = np.array([[0.0, 1.0]])
+
+
+def test_contiguous_follows_clip_and_connectivity(rv):
+    v = rv
+    d = np.full(DIMS, 5.0)                    # outside the clip [0, 1]
+    d[1:3, 1:3, 0] = 0.5                      # blob A: x 2-3, y 2-3, z 1
+    d[1:3, 1:3, 1] = 0.5                      # ... and z 2 (connected through z)
+    d[3, 4, 2] = 0.5                          # blob B: far away, z 3
+    _set_overlay(v, d)
+    ops.new_roi(v)
+    set_slice(v, 1)
+    assert draw.draw_roi(v, "contiguous", 1, seed=(2, 2))
+    assert vox(v) == {(x, y, z) for x in (2, 3) for y in (2, 3) for z in (1, 2)}
+    set_slice(v, 3)
+    ops.new_roi(v)
+    assert draw.draw_roi(v, "contiguous", 1, seed=(4, 5), across_volume=False)
+    assert vox(v) == {(4, 5, 3)}
+    ops.new_roi(v)
+    assert draw.draw_roi(v, "contiguous", 1, seed=(4, 5), across_volume=True)
+    assert len(vox(v)) == 8 + 1
+    assert vox(v) >= {(2, 2, 1), (4, 5, 3)}
+
+
+def test_contiguous_on_clipped_voxel_warns(rv, monkeypatch):
+    v = rv
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    _set_overlay(v, np.full(DIMS, 5.0))
+    ops.new_roi(v)
+    set_slice(v, 1)
+    assert not draw.draw_roi(v, "contiguous", 1, seed=(2, 2))
+    assert "non-zero voxel" in warned[-1]
+
+
+def _two_rois(v):
+    ops.new_roi(v, name="A")
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (3, 2)])                  # rows 1-2, cols 1-3
+    ops.new_roi(v, name="B")
+    draw.draw_roi(v, "rectangle", 1, region=[(3, 2), (4, 3)])                  # rows 2-3, cols 3-4
+
+
+@pytest.mark.parametrize("action,expect", [
+    ("Union", 6 + 4 - 1), ("Intersection", 1), ("XOR", 6 + 4 - 2), ("A not B", 5)])
+def test_combine(rv, action, expect):
+    v = rv
+    _two_rois(v)
+    ops.combine_rois(v, "A", "B", action)
+    assert len(vox(v, 1)) == expect and view_get(v, "currentROI") == 1
+    assert ops.undo_roi(v) and len(vox(v, 1)) == 6                              # combine is undoable
+    ops.combine_rois(v, 1, 2, action, new_name="C")
+    assert view_get(v, "nROIs") == 3 and view_get(v, "roiName") == "C" and len(vox(v)) == expect
+    assert len(vox(v, 1)) == 6                                                  # A untouched
+
+
+def test_combine_with_empty_and_invalid(rv):
+    v = rv
+    ops.new_roi(v, name="A"); ops.new_roi(v, name="E")
+    view_set(v, "currentROI", 1)
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])
+    ops.combine_rois(v, "A", "E", "Union")
+    assert len(vox(v, 1)) == 4
+    ops.combine_rois(v, "A", "E", "Intersection")                               # roi2 empty -> empty
+    assert not vox(v, 1)
+    with pytest.raises(RuntimeError):
+        ops.combine_rois(v, "A", "nope", "Union")
+    with pytest.raises(ValueError):
+        ops.combine_rois(v, "A", "E", "bogus")
+
+
+def test_restrict_keeps_unclipped_voxels(rv):
+    v = rv
+    d = np.full(DIMS, 5.0)
+    d[0, :, 1] = 0.5                          # only row x=1 (z=2) passes the clip
+    _set_overlay(v, d)
+    ops.new_roi(v)
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (3, 2)])                  # z=2, rows 1-2, cols 1-3
+    assert len(vox(v)) == 6
+    ops.restrict_roi(v)
+    assert vox(v) == {(1, 1, 2), (1, 2, 2), (1, 3, 2)}
+    assert ops.undo_roi(v) and len(vox(v)) == 6
+
+
+def test_copy_paste_and_clipboard(rv, monkeypatch):
+    v = rv
+    ops.new_roi(v, name="A")
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])
+    ops.copy_rois(v)
+    assert len(mlr.clipboard) == 1
+    monkeypatch.setattr(mlr, "ask", lambda q, choices=None, default=None: default)
+    assert ops.paste_rois(v) == 0                    # same name: viewSet newROI cancels without a GUI
+    mlr.clipboard[0].name = "A2"
+    assert ops.paste_rois(v) == 1
+    mlr.clipboard[0].name = "A3"
+    assert ops.paste_rois(v) == 1 and view_get(v, "roiNames") == ["A", "A2", "A3"]   # clipboard is reusable
+    view_set(v, "deleteROI", 3)
+    assert view_get(v, "roiNames") == ["A", "A2"]
+    assert vox(v, 2) == vox(v, 1) and len(vox(v, 2)) == 4                      # pasted copy has the voxels
+
+
+def test_save_and_load_roundtrip(rv, tmp_path, monkeypatch):
+    v = rv
+    ops.new_roi(v, name="my roi")
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])
+    saved = ops.save_roi(v)
+    assert saved == os.path.join(view_get(v, "roiDir"), "my_roi.mat") and os.path.isfile(saved)
+    assert list(loadmat(saved)) == ["my_roi"]
+    asked = []
+    monkeypatch.setattr(mlr, "ask", lambda q, choices=None, default=None: asked.append(q) or "No")
+    assert ops.save_roi(v) is None and "Overwrite" in asked[0]             # confirm before overwriting
+    assert ops.save_roi(v, confirm=False) == saved
+    view_set(v, "deleteROI", 1)
+    assert view_get(v, "nROIs") == 0
+    assert ops.load_roi(v, ["my_roi", "missing"]) == 1
+    assert view_get(v, "roiName") == "my_roi" and len(vox(v)) == 4
+
+
+def test_find_roi_moves_to_nearest_slice(rv):
+    v = rv
+    ops.new_roi(v)
+    set_slice(v, 3)
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])                  # ROI only on z = 3
+    view_set(v, "curCoords", [2.0, 3.0, 1.0])
+    view_set(v, "curSlice", 1)
+    assert ops.find_roi(v) == 3.0 and view_get(v, "curSlice") == 3
