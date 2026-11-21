@@ -104,10 +104,12 @@ def test_draw_requires_single_current_roi(rv, monkeypatch):
 def test_poly_mask_and_polygon(rv):
     m = draw.poly_mask((4, 5), [1.5, 3.5, 3.5, 1.5], [1.5, 1.5, 3.5, 3.5])      # x = col, y = row
     assert np.array_equal(np.argwhere(m) + 1, [[2, 2], [2, 3], [3, 2], [3, 3]])
-    m = draw.poly_mask((4, 5), [2, 3, 3, 2], [2, 2, 3, 3])                       # centres on the boundary
-    assert m.sum() == 4
-    tri = draw.poly_mask((6, 6), [1, 6, 1], [1, 1, 6])
-    assert tri[0, 0] and tri[0, 4] and not tri[4, 4] and tri.sum() >= 15
+    m = draw.poly_mask((4, 5), [2, 3, 3, 2], [2, 2, 3, 3])                       # centres on the boundary:
+    assert np.argwhere(m).tolist() == [[2, 2]]                                    # bottom/right in, top/left out (poly2mask)
+    m = draw.poly_mask((12, 12), [2, 12, 12, 2], [3, 3, 12, 12])                  # MATLAB: 10 x 10 of the 11 x 10... square
+    assert m.sum() == 9 * 10 and not m[2, 5] and m[3, 5]
+    tri = draw.poly_mask((6, 6), [0.5, 6.5, 0.5], [0.5, 0.5, 6.5])
+    assert tri[0, 0] and tri[0, 5] and not tri[4, 4] and tri.sum() == 21
     assert draw.poly_mask((4, 5), [1, 2], [1, 2]).sum() == 0                     # < 3 vertices
     v = rv
     ops.new_roi(v)

@@ -14,7 +14,6 @@ from ..core.mlr import mlr
 from ..core.view import view_get
 from ..io.matfile import is_empty
 from ..render.imgproc import mround
-from ..render.rois import _colon
 from .ops import modify_roi, roi_overlay_mask
 
 __all__ = ["DESCRIPTORS", "find_line_points", "poly_mask", "rectangle_coords", "polygon_coords",
@@ -26,6 +25,12 @@ DESCRIPTORS = ("rectangle", "polygon", "line", "contiguous", "single voxels")
 # ----------------------------------------------------------------------------------------------
 # primitives
 # ----------------------------------------------------------------------------------------------
+def _colon1(a, b):
+    """MATLAB ``a:b`` (step 1): a, a+1, ... up to b (counted from ``a``, whatever its fraction)."""
+    n = int(np.floor(b - a + 1e-10)) + 1
+    return a + np.arange(max(n, 0), dtype=float)
+
+
 def find_line_points(p1, p2):
     """``[x, y] = findLinePoints(p1,p2)``: x,y values along the line between two points.
     Deviation: MATLAB returns nothing for a horizontal/vertical line drawn right-to-left/upwards
@@ -35,47 +40,53 @@ def find_line_points(p1, p2):
     if y2 == y1:
         if x1 == x2:
             raise ValueError("findLinePoints: identical points")
-        x = _colon(min(x1, x2), 1.0, max(x1, x2))
+        x = _colon1(min(x1, x2), max(x1, x2))
         y = y1 * np.ones(len(x))
     elif x1 == x2:
-        y = _colon(min(y1, y2), 1.0, max(y1, y2))
+        y = _colon1(min(y1, y2), max(y1, y2))
         x = x1 * np.ones(len(y))
     else:
         slope = (y2 - y1) / (x2 - x1)
         b = y1 - slope * x1
         if abs(y2 - y1) > abs(x2 - x1):
-            y = _colon(y1, 1.0, y2) if y1 < y2 else _colon(y2, 1.0, y1)
+            y = _colon1(y1, y2) if y1 < y2 else _colon1(y2, y1)
             x = mround((y - b) / slope)
         else:
-            x = _colon(x1, 1.0, x2) if x1 < x2 else _colon(x2, 1.0, x1)
+            x = _colon1(x1, x2) if x1 < x2 else _colon1(x2, x1)
             y = mround(slope * x + b)
     return x, y
 
 
 def poly_mask(shape, xi, yi):
-    """``roipoly``-style mask (rows x cols bool): pixel centres inside the polygon (vertices
-    ``x`` = column, ``y`` = row, axes units) or on its boundary. (MATLAB's poly2mask uses its own
-    rasterisation rule for boundary pixels; centres strictly inside are identical.)"""
+    """``roipoly``/``poly2mask``-style mask (rows x cols bool) of the polygon with vertices
+    ``x`` = column, ``y`` = row (axes units, pixel centres at integers).
+
+    Scan conversion with the half-open convention measured on MATLAB's poly2mask (phase4_check):
+    a pixel centre on the polygon boundary is inside on the bottom/right edges and outside on the
+    top/left ones (rows ``ymin < r <= ymax``, columns ``xl < c <= xr``). For vertices that are not
+    on pixel centres MATLAB's result differs from this at a few pixels along the edge (centres
+    within ~0.06 pixel of an edge, always on its inner side): poly2mask quantises internally.
+    """
     xi, yi = np.asarray(xi, float).ravel(), np.asarray(yi, float).ravel()
     nr, nc = shape
     mask = np.zeros(shape, dtype=bool)
-    if xi.size < 3:
-        return mask
-    cc, rr = np.meshgrid(np.arange(1, nc + 1, dtype=float), np.arange(1, nr + 1, dtype=float))
-    inside = np.zeros(shape, dtype=bool)
-    on_edge = np.zeros(shape, dtype=bool)
     n = xi.size
-    eps = 1e-9
-    for k in range(n):
-        x1, y1, x2, y2 = xi[k], yi[k], xi[(k + 1) % n], yi[(k + 1) % n]
-        cross = (cc - x1) * (y2 - y1) - (rr - y1) * (x2 - x1)
-        within = ((cc >= min(x1, x2) - eps) & (cc <= max(x1, x2) + eps) &
-                  (rr >= min(y1, y2) - eps) & (rr <= max(y1, y2) + eps))
-        on_edge |= (np.abs(cross) <= eps * max(1.0, abs(x2 - x1) + abs(y2 - y1))) & within
-        if y1 != y2:                                   # even-odd ray casting (ray towards +x)
-            crosses = ((y1 > rr) != (y2 > rr)) & (cc < (x2 - x1) * (rr - y1) / (y2 - y1) + x1)
-            inside ^= crosses
-    return inside | on_edge
+    if n < 3:
+        return mask
+    cols = np.arange(1, nc + 1, dtype=float)
+    x1, y1 = xi, yi
+    x2, y2 = np.roll(xi, -1), np.roll(yi, -1)
+    keep = y1 != y2
+    x1, y1, x2, y2 = x1[keep], y1[keep], x2[keep], y2[keep]
+    lo, hi = np.minimum(y1, y2), np.maximum(y1, y2)
+    for r in range(max(1, int(np.floor(yi.min()))), min(nr, int(np.ceil(yi.max()))) + 1):
+        sel = (lo < r) & (r <= hi)
+        if not sel.any():
+            continue
+        xs = np.sort(x1[sel] + (r - y1[sel]) * (x2[sel] - x1[sel]) / (y2[sel] - y1[sel]))
+        for i in range(0, len(xs) - 1, 2):                      # even-odd fill between crossing pairs
+            mask[r - 1, (cols > xs[i]) & (cols <= xs[i + 1])] = True
+    return mask
 
 
 def _homog(base_coords, rows, cols):
