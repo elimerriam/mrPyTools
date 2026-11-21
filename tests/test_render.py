@@ -169,3 +169,21 @@ def test_session_render_each_base_type(session_dir, monkeypatch):
         assert out.img.shape == (204, 168, 3)
     finally:
         mlr.reset()
+
+
+# ---------------------------------------------------------------------------- edge (gyrus/sulcus boundary)
+def test_edge_sobel_properties():
+    from mrpytools.render.imgproc import edge_sobel
+    a = np.zeros((20, 20), bool)
+    a[7:14, 7:14] = True
+    e = edge_sobel(a)
+    assert e.any() and not e[9:12, 9:12].any() and not e[:5].any() and not e[:, :5].any()   # thin ring at the boundary
+    ys, xs = np.nonzero(e)
+    assert ys.min() >= 6 and ys.max() <= 14 and xs.min() >= 6 and xs.max() <= 14
+    assert np.array_equal(edge_sobel(~a), e)                    # same band for the complement
+    assert not edge_sobel(np.ones((10, 10), bool)).any() and not edge_sobel(np.zeros((10, 10), bool)).any()
+    b = np.zeros((15, 15), bool)
+    b[:5] = True
+    eb = edge_sobel(b)
+    assert eb[3:7].any() and not eb[0].any() and not eb[-1].any()   # border ring is never an edge
+    assert not edge_sobel(np.zeros((2, 5), bool)).any()

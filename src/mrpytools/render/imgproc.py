@@ -226,3 +226,36 @@ def rescale2rgb(image, cmap, clip, gamma: float = 1.0) -> np.ndarray:
     idx = np.where(np.isnan(idx), 1, idx)
     idx = np.minimum(cmap.shape[0], np.maximum(idx, 1)).astype(np.int64)
     return cmap[idx - 1]
+
+
+# ----------------------------------------------------------------------------------------------
+# edge (Image Processing Toolbox), default method for binary images used by refreshMLRDisplay
+# ----------------------------------------------------------------------------------------------
+def edge_sobel(bw) -> np.ndarray:
+    """``edge(BW)``: Sobel edge detector with automatic threshold and thinning.
+
+    As in edge.m: gradients with the Sobel masks /8 (``imfilter(...,'replicate')``),
+    ``b = bx^2 + by^2``, ``cutoff = 4 * mean(b)``; a pixel is an edge if ``b > cutoff`` and it is a
+    local maximum of ``b`` along the dominant gradient direction (``>=`` its two neighbours). The
+    outermost pixel ring is never an edge. Returns a bool array."""
+    a = np.asarray(bw, dtype=float)
+    m, n = a.shape
+    if m < 3 or n < 3:
+        return np.zeros(a.shape, dtype=bool)
+    p = np.pad(a, 1, mode="edge")                                   # 'replicate'
+
+    def sh(di, dj):                                                  # p shifted: a[i+di, j+dj]
+        return p[1 + di:1 + di + m, 1 + dj:1 + dj + n]
+    # correlation with x_mask = [-1 0 1; -2 0 2; -1 0 1]/8 and y_mask = x_mask'
+    bx = ((sh(-1, 1) - sh(-1, -1)) + 2 * (sh(0, 1) - sh(0, -1)) + (sh(1, 1) - sh(1, -1))) / 8
+    by = ((sh(1, -1) - sh(-1, -1)) + 2 * (sh(1, 0) - sh(-1, 0)) + (sh(1, 1) - sh(-1, 1))) / 8
+    b = bx * bx + by * by
+    cutoff = 4 * b.sum() / b.size
+    bx, by = np.abs(bx), np.abs(by)
+    e = np.zeros(a.shape, dtype=bool)
+    c = b[1:-1, 1:-1]
+    tol = np.finfo(float).eps * 100
+    horiz = (bx[1:-1, 1:-1] >= by[1:-1, 1:-1] - tol) & (c >= b[1:-1, :-2]) & (c >= b[1:-1, 2:])
+    vert = (by[1:-1, 1:-1] >= bx[1:-1, 1:-1] - tol) & (c >= b[:-2, 1:-1]) & (c >= b[2:, 1:-1])
+    e[1:-1, 1:-1] = (c > cutoff) & (horiz | vert)
+    return e

@@ -179,34 +179,75 @@ def _flood(mask, seed):
     return out
 
 
+def _flat_mask_space(v, mask, scan, base_num):
+    """getBaseSpaceOverlay for a flat map: the scan-space ``mask`` resampled (nearest) onto the flat
+    grid at every cortical depth bin. Returns (mask (rows, cols, bins) with NaN -> 0,
+    coords (rows, cols, bins, 3) = the base coordinates of each flat voxel)."""
+    from ..core.prefs import get_pref
+    from ..render.imgproc import interp3, mr_im_rotate
+    bins = int(get_pref("corticalDepthBins"))
+    rotate = float(view_get(v, "rotate") or 0)
+    cm = view_get(v, "baseCoordMap", base_num, np.arange(bins) / (bins - 1) if bins > 1 else np.zeros(1))
+    if is_empty(cm):
+        raise RuntimeError("(drawROI) no coordMap for this flat map")
+    c = np.asarray(cm.coords, dtype=float)
+    c = c.reshape(c.shape + (1,) * (5 - c.ndim), order="F")
+    x0, y0, z0 = (c[:, :, 0, k, :] for k in range(3))                  # permute(...,[1 2 5 3 4])
+    if rotate:
+        x, y, z = (np.stack([mr_im_rotate(a[:, :, d], rotate, "bilinear", "crop") for d in range(a.shape[2])],
+                            axis=2) for a in (x0, y0, z0))
+    else:
+        x, y, z = x0, y0, z0
+    xform = np.round(np.asarray(view_get(v, "base2scan", scan, None, base_num), dtype=float) / 1e-7) * 1e-7
+    out = np.full(x.shape, np.nan)
+    m = np.asarray(mask, dtype=float)
+    for d in range(x.shape[2]):
+        h = np.vstack([x[:, :, d].ravel(order="F"), y[:, :, d].ravel(order="F"),
+                       z[:, :, d].ravel(order="F"), np.ones(x[:, :, d].size)])
+        oc = xform @ h
+        vals = interp3(m, oc[1], oc[0], oc[2], "nearest", np.nan)      # interp3(V, c(:,:,2), c(:,:,1), c(:,:,3))
+        out[:, :, d] = vals.reshape(x.shape[:2], order="F")
+    out[np.isnan(out)] = 0
+    return out, np.stack([x, y, z], axis=3)
+
+
 def contiguous_coords(v, base_coords, seed, across_volume=False):
     """'contiguous': voxels connected (6-neighbourhood) to the clicked voxel through voxels that
     pass the current overlay clip; ``across_volume`` (Alt/Cmd held) takes all of them. ``seed`` =
-    (row, col) of the clicked pixel. Volumes only (flat maps: Phase 5)."""
+    (row, col) of the clicked pixel. Volumes, and flat maps (the mask is resampled onto the flat
+    grid at every cortical depth and connectivity is evaluated there)."""
     base_num = view_get(v, "currentBase")
     base_type = int(view_get(v, "baseType"))
-    if base_type != 0:
-        raise NotImplementedError("(drawROI) contiguous voxels on flat maps/surfaces is not ported yet")
+    if base_type > 1:
+        raise NotImplementedError("(drawROI) contiguous voxels on surfaces is not implemented")
     nr, nc = base_coords.shape[:2]
     row, col = int(seed[0]), int(seed[1])
     if not (1 <= row <= nr and 1 <= col <= nc):
         return None
-    bx, by, bs = (int(x) for x in mround(base_coords[row - 1, col - 1, :3]))
     scan = view_get(v, "currentScan")
     mask = _scan_mask(v, scan)
-    b2s = np.asarray(view_get(v, "base2scan", scan, None, base_num), dtype=float)
-    if np.any(np.abs(b2s - np.eye(4)) > 1e-6):
-        # not in scan space: resample the mask at the base voxels (nearest; outside = 0)
-        mlr.warn("This would be faster and more accurate if the base space was identical to the scan space")
-        bd = [int(d) for d in np.ravel(view_get(v, "baseDims", base_num))[:3]]
-        i, j, k = np.meshgrid(*[np.arange(1, d + 1, dtype=float) for d in bd], indexing="ij")
-        bc = np.vstack([i.ravel(order="F"), j.ravel(order="F"), k.ravel(order="F"), np.ones(i.size)])
-        sc = mround(b2s @ bc)[:3].astype(np.int64)
-        sd = np.array(mask.shape)[:, None]
-        ok = np.all((sc >= 1) & (sc <= sd), axis=0)
-        flat = np.zeros(bc.shape[1], dtype=bool)
-        flat[ok] = mask[sc[0, ok] - 1, sc[1, ok] - 1, sc[2, ok] - 1]
-        mask = flat.reshape(bd, order="F")
+    if base_type == 1:
+        mask, mask_coords = _flat_mask_space(v, mask, scan, base_num)
+        mask = mask != 0
+        depth = np.ravel(np.asarray(view_get(v, "corticalDepth"), dtype=float))
+        bx, by = row, col
+        bs = max(1, int(mround(np.mean(np.ceil(depth * mask.shape[2])))))
+    else:
+        bx, by, bs = (int(x) for x in mround(base_coords[row - 1, col - 1, :3]))
+        mask_coords = None
+        b2s = np.asarray(view_get(v, "base2scan", scan, None, base_num), dtype=float)
+        if np.any(np.abs(b2s - np.eye(4)) > 1e-6):
+            # not in scan space: resample the mask at the base voxels (nearest; outside = 0)
+            mlr.warn("This would be faster and more accurate if the base space was identical to the scan space")
+            bd = [int(d) for d in np.ravel(view_get(v, "baseDims", base_num))[:3]]
+            i, j, k = np.meshgrid(*[np.arange(1, d + 1, dtype=float) for d in bd], indexing="ij")
+            bc = np.vstack([i.ravel(order="F"), j.ravel(order="F"), k.ravel(order="F"), np.ones(i.size)])
+            sc = mround(b2s @ bc)[:3].astype(np.int64)
+            sd = np.array(mask.shape)[:, None]
+            ok = np.all((sc >= 1) & (sc <= sd), axis=0)
+            flat = np.zeros(bc.shape[1], dtype=bool)
+            flat[ok] = mask[sc[0, ok] - 1, sc[1, ok] - 1, sc[2, ok] - 1]
+            mask = flat.reshape(bd, order="F")
     if across_volume:
         sel = mask
     else:
@@ -217,6 +258,9 @@ def contiguous_coords(v, base_coords, seed, across_volume=False):
         sel = _flood(mask, (bx - 1, by - 1, bs - 1))
     idx = np.flatnonzero(sel.ravel(order="F"))
     x, y, z = np.unravel_index(idx, sel.shape, order="F")
+    if mask_coords is not None:                        # flat map: the voxel coordinates of the grid points
+        xyz = mask_coords[x, y, z, :]
+        return np.vstack([xyz.T, np.ones(idx.size)])
     return np.vstack([x + 1, y + 1, z + 1, np.ones(idx.size)]).astype(float)
 
 

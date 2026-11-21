@@ -14,6 +14,7 @@ import numpy as np
 
 from ..io.matfile import MatStruct, is_empty
 from .base import compute_base
+from .imgproc import edge_sobel
 from .overlay import add_base_overlays, compute_overlay
 
 __all__ = ["refresh_display", "disp_base", "blend"]
@@ -99,7 +100,11 @@ def disp_base(v, base_num: int, slice_index=None, slice_num=None, fig_color=None
             img = blend(base.RGB, overlays.RGB, overlays.alphaMaps, method)
         gs = _vg(v, "displayGyrusSulcusBoundary")
         if base_type == 1 and not is_empty(gs) and gs:
-            raise NotImplementedError("(refreshMLRDisplay) gyrus/sulcus boundary (edge()) not ported yet")
+            # base.gyrusSulcusBoundary = edge(im>0.5)&edge(im<0.5): black pixels on the curvature boundary
+            with np.errstate(invalid="ignore"):
+                boundary = edge_sobel(base.im > 0.5) & edge_sobel(base.im < 0.5)
+            img = np.array(img, dtype=float)
+            img[boundary] = 0.0
         cmap = overlays.get("cmap")
         cbar = overlays.get("colorRange")
     elif base.RGB is not None:

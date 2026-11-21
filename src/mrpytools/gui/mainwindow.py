@@ -167,8 +167,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tiltSE = SliderEdit(0, 360, edit_width=56, wrap=True)
         self.tiltSE.committed.connect(lambda val, t: self._do(L.on_tilt, val))
         self.gyrusCheck = QtWidgets.QCheckBox("Show Gyrus/Sulcus Boundaries")
-        self.gyrusCheck.setEnabled(False)
-        self.gyrusCheck.setToolTip("Not ported yet (needs the Image Processing Toolbox 'edge')")
         self.gyrusCheck.clicked.connect(lambda on: self._do(L.on_gyrus, on))
         self.stackD = QtWidgets.QStackedWidget()
         self.stackD.addWidget(QtWidgets.QWidget())

@@ -271,3 +271,44 @@ def test_find_roi_moves_to_nearest_slice(rv):
     view_set(v, "curCoords", [2.0, 3.0, 1.0])
     view_set(v, "curSlice", 1)
     assert ops.find_roi(v) == 3.0 and view_get(v, "curSlice") == 3
+
+
+def _flat_base_on_scan_grid():
+    """A 4 x 5 flat map whose pixel (r, c) is the voxel (r, c, 2) of the scan grid at every depth."""
+    nr, nc = DIMS[0], DIMS[1]
+    inner = np.zeros((nr, nc, 1, 3))
+    for r in range(nr):
+        for c in range(nc):
+            inner[r, c, 0] = [r + 1, c + 1, 2]
+    hdr = MatStruct(sform44=Q, qform44=Q.copy(), sform_code=1.0,
+                    pixdim=np.array([[1.0], [2.0], [2.0], [3.0], [1], [0], [0], [0]]))
+    cm = MatStruct(path="/nonexistent", flatFileName="f.off", innerCoordsFileName="i.off",
+                   outerCoordsFileName="o.off", curvFileName="c.vff", anatFileName="a.hdr",
+                   innerCoords=inner, outerCoords=inner.copy(), coords=inner,
+                   dims=np.array([[float(DIMS[0]), float(DIMS[1]), float(DIMS[2])]]))
+    b = MatStruct(data=np.ones((nr, nc)), hdr=hdr, name="flat", permutationMatrix=np.eye(3), coordMap=cm,
+                  type=1.0, rotate=0.0, curCorticalDepth=np.array([[0.5, 0.5]]))
+    return isbase(b)[1], inner
+
+
+def test_contiguous_on_flat_map(rv, monkeypatch):  # noqa: F811
+    v = rv
+    flat, inner = _flat_base_on_scan_grid()
+    v.s.baseVolumes = MatStructArray([flat])
+    v.s.curBase = 1.0
+    d = np.full(DIMS, 5.0)                    # outside the clip [0, 1]
+    d[1:3, 1:3, 1] = 0.5                      # blob on the plane z = 2 that the flat map shows: x 2-3, y 2-3
+    d[3, 4, 1] = 0.5                          # a second, separate blob
+    _set_overlay(v, d)
+    view_set(v, "cursliceBaseCoords", inner[:, :, 0, :])
+    ops.new_roi(v)
+    assert draw.draw_roi(v, "contiguous", 1, seed=(2, 2))
+    assert vox(v) == {(2, 2, 2), (2, 3, 2), (3, 2, 2), (3, 3, 2)}
+    ops.new_roi(v)
+    assert draw.draw_roi(v, "contiguous", 1, seed=(4, 5), across_volume=True)
+    assert vox(v) == {(2, 2, 2), (2, 3, 2), (3, 2, 2), (3, 3, 2), (4, 5, 2)}
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    ops.new_roi(v)
+    assert not draw.draw_roi(v, "contiguous", 1, seed=(1, 1))               # clipped voxel
+    assert "non-zero voxel" in warned[-1]
