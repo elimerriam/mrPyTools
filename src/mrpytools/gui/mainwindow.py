@@ -13,10 +13,15 @@ import os
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core.view import view_get
 from ..io.matfile import is_empty
 from . import logic as L
 from .colorbar import ColorbarView
 from .imageview import ImageView, image_aspect
+from ..roi import commands as RC
+from ..roi import ops as ROPS
+from ..roi.draw import draw_roi
+from ..roi.tools import RoiTool
 from .widgets import MultiSelectList, SliderEdit, blocked
 
 __all__ = ["MainWindow"]
@@ -65,6 +70,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._interrogate = False
         self._interrogator = "corAnalPlot"        # MLR.interrogator{viewNum}.interrogator
         self._graph_windows = []
+        self._tool = None                         # active ROI drawing tool (roi/tools.py)
         self._graph_win = None                    # MLR.graphFigure
         self._sync_timer = QtCore.QTimer(self)
         self._sync_timer.setSingleShot(True)
@@ -84,6 +90,7 @@ class MainWindow(QtWidgets.QMainWindow):
         splitter.setSizes([LEFT_WIDTH, 900])
         self.setCentralWidget(splitter)
         self._build_menus()
+        self._build_tool_shortcuts()
         self.statusBar()                      # created now, so the image area doesn't jump later
         self.resize(1180, 820)
 
@@ -234,6 +241,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.imageView = ImageView(bgcolor=(bg.redF(), bg.greenF(), bg.blueF()))
         self.imageView.mouse_pixel.connect(self._mouse_moved)
         self.imageView.clicked.connect(self._mouse_clicked)
+        self.imageView.pointer.connect(self._tool_pointer)
         self.imageView.multi_pixel.connect(self._multi_moved)
         self.imageView.multi_clicked.connect(self._multi_clicked)
         self._multi_shapes = {}
@@ -315,9 +323,9 @@ class MainWindow(QtWidgets.QMainWindow):
         act(r, "Load", self._load_roi)
         act(r, "Load from volume directory")
         act(r, "Import", sep=True)
-        act(r, "Save selected ROI(s)", sep=True)
-        act(r, "Save Many")
-        act(r, "Save All")
+        act(r, "Save selected ROI(s)", lambda: self._save_rois("selected"), sep=True)
+        act(r, "Save Many", lambda: self._save_rois("many"))
+        act(r, "Save All", lambda: self._save_rois("all"))
         f.addSeparator()
         i = menu(f, "Import")
         for t in ("Group", "Time Series", "Overlay"):
@@ -352,8 +360,14 @@ class MainWindow(QtWidgets.QMainWindow):
         for t in ("Copy overlay(s)...", "Paste Overlay", "Edit Overlay", "Info"):
             act(oo, t)
         rr = menu(ed, "ROI")
-        for t in ("Copy selected ROI(s)", "Paste ROI(s)", "Edit selected ROI(s)", "Edit Many ROIs", "Edit All ROIs", "Info"):
-            act(rr, t)
+        act(rr, "Copy selected ROI(s)", lambda: self._roi_command(ROPS.copy_rois))
+        act(rr, "Paste ROI(s)", lambda: self._roi_command(ROPS.paste_rois))
+        act(rr, "Edit selected ROI(s)", lambda: self._roi_command(
+            lambda v: RC.cmd_edit_rois(v, [] if is_empty(view_get(v, "currentROI")) else np.ravel(view_get(v, "currentROI")))))
+        act(rr, "Edit Many ROIs", lambda: self._roi_command(
+            lambda v: RC.cmd_edit_rois(v, range(1, int(view_get(v, "numROIs") or 0) + 1))))
+        act(rr, "Edit All ROIs", lambda: self._roi_command(RC.cmd_edit_all_rois))
+        act(rr, "Info", self._roi_info)
         act(ed, "Select Plugins", sep=True)
         act(ed, "Preferences", sep=True, role=QtGui.QAction.MenuRole.NoRole)
 
@@ -387,31 +401,33 @@ class MainWindow(QtWidgets.QMainWindow):
 
         ro = menu(mb, "ROI")
         cr = menu(ro, "Create")
-        act(cr, "New ROI (empty)")
-        act(cr, "Rectangle", shortcut="Ctrl+R")
-        act(cr, "Polygon", shortcut="Ctrl+P")
-        act(cr, "Line")
-        # Cmd-Q stays Quit; Cmd-Shift-Q is macOS Log Out, so Cmd-Option-Q (notes/06 section 5)
-        act(cr, "Contiguous Voxels", shortcut="Ctrl+Alt+Q")
-        act(cr, "Single Voxels", shortcut="Ctrl+T")
+        act(cr, "New ROI (empty)", lambda: self._roi_command(RC.cmd_new_roi))
+        for text, d, key in (("Rectangle", "rectangle", "Ctrl+R"), ("Polygon", "polygon", "Ctrl+P"),
+                             ("Line", "line", None),
+                             # Cmd-Q stays Quit; Cmd-Shift-Q is macOS Log Out, so Cmd-Option-Q (notes/06 section 5)
+                             ("Contiguous Voxels", "contiguous", "Ctrl+Alt+Q"),
+                             ("Single Voxels", "single voxels", "Ctrl+T")):
+            act(cr, text, lambda checked=False, d=d: self._start_tool(d, 1, create=True), shortcut=key)
         ad = menu(ro, "Add")
-        for t, k in (("Rectangle", "Ctrl+E"), ("Polygon", "Ctrl+O"), ("Line", None), ("Contiguous Voxels", "Ctrl+B"),
-                     ("Single Voxels", "Ctrl+N")):
-            act(ad, t, shortcut=k)
+        for text, d, key in (("Rectangle", "rectangle", "Ctrl+E"), ("Polygon", "polygon", "Ctrl+O"),
+                             ("Line", "line", None), ("Contiguous Voxels", "contiguous", "Ctrl+B"),
+                             ("Single Voxels", "single voxels", "Ctrl+N")):
+            act(ad, text, lambda checked=False, d=d: self._start_tool(d, 1), shortcut=key)
         su = menu(ro, "Subtract")
-        for t, k in (("Rectangle", "Ctrl+V"), ("Polygon", "Ctrl+Shift+W"), ("Line", None),
-                     ("Contiguous Voxels", "Ctrl+Y"), ("Single Voxels", "Ctrl+U")):
-            act(su, t, shortcut=k)
-        act(ro, "Combine")
+        for text, d, key in (("Rectangle", "rectangle", "Ctrl+V"), ("Polygon", "polygon", "Ctrl+Shift+W"),
+                             ("Line", "line", None), ("Contiguous Voxels", "contiguous", "Ctrl+Y"),
+                             ("Single Voxels", "single voxels", "Ctrl+U")):
+            act(su, text, lambda checked=False, d=d: self._start_tool(d, 0), shortcut=key)
+        act(ro, "Combine", lambda: self._roi_command(RC.cmd_combine))
         act(ro, "Transform")
         rs = menu(ro, "Restrict")
-        act(rs, "Selected ROI(s)", shortcut="Ctrl+X")
-        act(rs, "All")
-        act(ro, "Undo")
+        act(rs, "Selected ROI(s)", lambda: self._roi_command(self._restrict, False), shortcut="Ctrl+X")
+        act(rs, "All", lambda: self._roi_command(self._restrict, True))
+        self._undo_action = act(ro, "Undo", lambda: self._roi_command(ROPS.undo_roi))
         rm = menu(ro, "Remove")
-        act(rm, "Selected ROI(s)", lambda: self._remove("deleteROI", "curROI"))
-        act(rm, "Many")
-        act(rm, "All")
+        act(rm, "Selected ROI(s)", lambda: self._roi_command(RC.cmd_remove_rois, "selected"))
+        act(rm, "Many", lambda: self._roi_command(RC.cmd_remove_rois, "many"))
+        act(rm, "All", lambda: self._roi_command(RC.cmd_remove_rois, "all"))
         cv = menu(ro, "Convert")
         act(cv, "Convert coordinates")
         act(cv, "Convert cortical depth")
@@ -430,7 +446,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._labels_action = act(sh, "Labels", lambda *_: self._do(L.on_label_rois, self._labels_action.isChecked()),
                                   shortcut="Ctrl+L", checkable=True, sep=True)
         act(sh, "Set Group", sep=True)
-        act(sh, "Find Current ROI", sep=True)
+        act(sh, "Find Current ROI", lambda: self._roi_command(ROPS.find_roi), sep=True)
 
         pl = menu(mb, "Plots")
         self._interrogate_action = act(pl, "Interrogate Overlay", self._set_interrogate, checkable=True)
@@ -467,6 +483,7 @@ class MainWindow(QtWidgets.QMainWindow):
         from ..core.mlr import close_session, mlr
         self._sync_timer.stop()
         self._refresh_timer.stop()
+        self._cancel_tool()
         for w in list(self._graph_windows):
             w.close()
         if self.v is not None and not self.read_only:
@@ -500,6 +517,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """Run a logic callback on the view, then resync the controls and redraw."""
         if self.v is None:
             return
+        self._cancel_tool()
         try:
             redraw = fn(self.v, *args)
         except Exception as e:  # noqa: BLE001
@@ -841,6 +859,157 @@ class MainWindow(QtWidgets.QMainWindow):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load analysis", str(start), "MAT files (*.mat)")
         if path:
             self._do(lambda v: (view_set(v, "newAnalysis", load_analysis_file(path)), True)[1])
+
+    # ======================================================================================
+    # ROI commands and drawing tools (Phase 4; roi/commands.py, roi/tools.py)
+    # ======================================================================================
+    def _roi_command(self, fn, *args):
+        """Run a Qt-free ROI command on the view, then resync the controls and redraw."""
+        if self.v is None:
+            return
+        self._cancel_tool()
+        try:
+            fn(self.v, *args)
+        except Exception as e:  # noqa: BLE001   (mrErrorDlg)
+            QtWidgets.QMessageBox.warning(self, "ROI", f"{e}")
+        self.schedule_sync()
+        self.schedule_refresh()
+
+    def _restrict(self, v, all_rois):
+        from ..core.view import view_get
+        scan = view_get(v, "curScan")
+        if all_rois:
+            nums = range(1, int(view_get(v, "numberofROIs") or 0) + 1)
+        else:
+            cur = view_get(v, "currentROI")
+            nums = [] if is_empty(cur) else [int(x) for x in np.ravel(cur)]
+        for r in nums:
+            ROPS.restrict_roi(v, r, scan)
+
+    def _save_rois(self, which):
+        if self.v is None:
+            return
+        try:
+            files = RC.cmd_save_rois(self.v, which)
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "Save ROI", f"{e}")
+            return
+        if files:
+            self.show_message("Saved " + ", ".join(os.path.basename(f) for f in files))
+
+    def _roi_info(self):
+        if self.v is not None:
+            QtWidgets.QMessageBox.information(self, "ROI Info", RC.roi_info_text(self.v))
+
+    def _build_tool_shortcuts(self):
+        """Keys the tools use (Enter finishes, Esc cancels, Backspace removes the last point); only
+        enabled while a tool is active so they don't steal keys from the text fields."""
+        self._tool_shortcuts = []
+        for seq, name in (("Return", "enter"), ("Enter", "enter"), ("Escape", "escape"),
+                          ("Backspace", "backspace"), ("Delete", "delete")):
+            sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self)
+            sc.setEnabled(False)
+            sc.activated.connect(lambda n=name: self._tool_key(n))
+            self._tool_shortcuts.append(sc)
+
+    def _start_tool(self, descriptor, sgn, create=False):
+        """ROI > Create/Add/Subtract > <tool>: (create: new ROI first), then wait for the mouse."""
+        from ..core.view import view_get
+        if self.v is None:
+            return
+        self._cancel_tool()
+        if is_empty(view_get(self.v, "curBase")):
+            QtWidgets.QMessageBox.warning(self, "ROI", "Load base anatomy before drawing an ROI")
+            return
+        if L.multi_axis_mode(self.v):
+            self.show_message("Draw ROIs in single-axis display (base row: Single)")
+            return
+        if int(view_get(self.v, "baseType")) == 2:
+            self.show_message("ROI drawing on surfaces is not implemented yet")
+            return
+        if create:
+            try:
+                if RC.cmd_new_roi(self.v) is None:
+                    return
+            except Exception as e:  # noqa: BLE001
+                QtWidgets.QMessageBox.warning(self, "ROI", f"{e}")
+                return
+            self.sync()
+        else:
+            cur = view_get(self.v, "currentROI")
+            if is_empty(cur):
+                QtWidgets.QMessageBox.warning(self, "ROI", "(drawROI) No ROI currently selected.")
+                return
+            if len(np.ravel(cur)) > 1:
+                QtWidgets.QMessageBox.warning(self, "ROI",
+                                              "(drawROI) This function cannot be used when several ROIs are selected")
+                return
+        self._tool = RoiTool(descriptor, sgn)
+        self.imageView.set_tool_active(True)
+        for sc in self._tool_shortcuts:
+            sc.setEnabled(True)
+        self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)
+        self.statusBar().showMessage(("Add: " if sgn else "Subtract: ") + self._tool.hint if not create
+                                     else "New ROI: " + self._tool.hint)
+
+    def _tool_modifiers(self):
+        m = QtWidgets.QApplication.keyboardModifiers()
+        mod = QtCore.Qt.KeyboardModifier
+        return bool(m & (mod.AltModifier | mod.ControlModifier)), bool(m & mod.ShiftModifier)   # Alt / Command
+
+    def _tool_pointer(self, kind, x, y, button):
+        t = self._tool
+        if t is None:
+            return
+        alt, shift = self._tool_modifiers()
+        if kind == "press":
+            t.press(x, y, button, alt, shift)
+        elif kind == "move":
+            t.move(x, y)
+        elif kind == "release":
+            t.release(x, y)
+        elif kind == "double":
+            t.double_click(x, y)
+        self._tool_update()
+
+    def _tool_key(self, name):
+        if self._tool is not None:
+            self._tool.key(name)
+            self._tool_update()
+
+    def _tool_update(self):
+        t = self._tool
+        if t is None:
+            return
+        if t.done:
+            self._finish_tool()
+        elif t.cancelled:
+            self._cancel_tool()
+            self.show_message("ROI drawing cancelled")
+        else:
+            self.imageView.set_preview(t.preview())
+
+    def _end_tool(self):
+        self._tool = None
+        self.imageView.set_tool_active(False)
+        for sc in getattr(self, "_tool_shortcuts", []):
+            sc.setEnabled(False)
+
+    def _cancel_tool(self):
+        if self._tool is not None:
+            self._end_tool()
+            self.statusBar().clearMessage()
+
+    def _finish_tool(self):
+        t = self._tool
+        self._end_tool()
+        self.statusBar().clearMessage()
+        try:
+            draw_roi(self.v, t.descriptor, t.sgn, **t.result)
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "ROI", f"{e}")
+        self.schedule_sync()
+        self.schedule_refresh()
 
     def _load_roi(self):
         from ..core.view import view_get, view_set

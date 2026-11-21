@@ -43,6 +43,8 @@ class ImageView(QtWidgets.QWidget):
 
     mouse_pixel = QtCore.Signal(int, int)
     clicked = QtCore.Signal(int, int)
+    pointer = QtCore.Signal(str, float, float, int)  # ROI tools: kind ('press'|'move'|'release'|'double'),
+    #                                                 x = column, y = row (MATLAB axes units), button (1 left, 2 right)
     multi_pixel = QtCore.Signal(int, int, int)      # multi-axis display: (slice_index, row, col)
     multi_clicked = QtCore.Signal(int, int, int)
 
@@ -77,6 +79,46 @@ class ImageView(QtWidgets.QWidget):
         self.canvas.native.setMouseTracking(True)
         self.canvas.native.installEventFilter(self)
         self._last_pixel = None
+        self.tool_active = False                # an ROI tool wants pointer events
+        self._preview = []
+        self.canvas.events.mouse_release.connect(lambda e: self._pointer("release", e.pos, e.button))
+        self.canvas.events.mouse_double_click.connect(lambda e: self._pointer("double", e.pos, e.button))
+
+    # -- ROI tools ---------------------------------------------------------------------------
+    def _axes_xy(self, pos):
+        """Canvas position -> MATLAB axes units of the image (pixel centres at integers)."""
+        x, y = self.canvas.scene.node_transform(self.image).map(pos)[:2]
+        return float(x) + 0.5, float(y) + 0.5
+
+    def _pointer(self, kind, pos, button=1):
+        if not self.tool_active or self._shape == (0, 0) or not self.image.visible:
+            return
+        x, y = self._axes_xy(pos)
+        self.pointer.emit(kind, x, y, int(button or 1))
+
+    def set_tool_active(self, on: bool):
+        self.tool_active = bool(on)
+        if not on:
+            self.set_preview([])
+
+    def set_preview(self, shapes, color=(1.0, 1.0, 1.0)):
+        """Draw ROI-tool feedback: ``shapes`` = [(points Nx2 as (x = column, y = row), closed)]."""
+        for ln in self._preview:
+            ln.parent = None
+        self._preview = []
+        sx, sy = self.image.transform.scale[:2]
+        for pts, closed in shapes:
+            pts = np.asarray(pts, float)
+            if len(pts) < 2:
+                continue
+            if closed:
+                pts = np.vstack([pts, pts[:1]])
+            pos = np.column_stack([(pts[:, 0] - 0.5) * sx, (pts[:, 1] - 0.5) * sy]).astype(np.float32)
+            ln = scene.visuals.Line(pos=pos, connect="strip", color=tuple(color) + (1.0,), width=1.5,
+                                    parent=self.view.scene)
+            ln.set_gl_state("translucent", depth_test=False)
+            self._preview.append(ln)
+        self.canvas.update()
 
     # -- 2-D -------------------------------------------------------------------------------
     def _single(self):
@@ -181,18 +223,23 @@ class ImageView(QtWidgets.QWidget):
 
     def _on_move(self, event):
         self._emit_pixel(event.pos)
+        self._pointer("move", event.pos)
 
     def eventFilter(self, obj, event):  # noqa: N802
         t = event.type()
         if t == QtCore.QEvent.Type.MouseMove:
             p = event.position()
             self._emit_pixel((p.x(), p.y()))
+            self._pointer("move", (p.x(), p.y()))
         elif t == QtCore.QEvent.Type.Leave:
             self._last_pixel = (0, 0)
             self.mouse_pixel.emit(0, 0)
         return False                         # never swallow the event
 
     def _on_press(self, event):
+        if self.tool_active:
+            self._pointer("press", event.pos, event.button)
+            return
         r, c = self._pixel(event.pos)
         if r:
             self.clicked.emit(r, c)

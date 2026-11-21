@@ -75,6 +75,26 @@ def install_hooks(window):
                     box.setDefaultButton(b)
             box.exec()
             return buttons.get(box.clickedButton(), default)
+        # selectInList ({'dialog': 'selectInList', 'items': [...], 'preselected': [1-based]}) -> [1-based] or None
+        if isinstance(choices, dict) and choices.get("dialog") == "selectInList":
+            dlg = QtWidgets.QDialog(window)
+            dlg.setWindowTitle(str(question))
+            lay = QtWidgets.QVBoxLayout(dlg)
+            lst = QtWidgets.QListWidget()
+            lst.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+            lst.addItems([str(x) for x in choices.get("items", [])])
+            for i in choices.get("preselected") or []:
+                if 1 <= i <= lst.count():
+                    lst.item(i - 1).setSelected(True)
+            lay.addWidget(lst)
+            bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
+                                            | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+            bb.accepted.connect(dlg.accept)
+            bb.rejected.connect(dlg.reject)
+            lay.addWidget(bb)
+            if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+                return None
+            return sorted(lst.row(it) + 1 for it in lst.selectedItems()) or None
         # file chooser ({'dialog': 'getfile', 'startPath', 'filterspec', 'multiSelect'})
         if isinstance(choices, dict) and choices.get("dialog") == "getfile":
             start = str(choices.get("startPath") or "")

@@ -122,3 +122,39 @@ def test_multi_axis_display(win, qtbot, mode):
         assert np.ravel(view_get(win.v, "curCoords"))[2] == cur[2]   # axial click keeps the slice
     win._do_set("baseMultiAxis", 0)
     qtbot.waitUntil(lambda: win.imageView.stack.currentIndex() == 0, timeout=10000)
+
+
+@pytest.mark.session
+def test_draw_roi_rectangle_polygon_and_undo(win, qtbot, monkeypatch):
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    win.basePopup.setCurrentIndex(4)
+    win.basePopup.activated.emit(4)                             # tseries volume (single axis)
+    qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+    qtbot.waitUntil(lambda: win.imageView._shape != (361, 361), timeout=5000)
+    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: d)       # New ROI dialog: defaults
+    n0 = int(view_get(win.v, "nROIs"))
+    win._start_tool("rectangle", 1, create=True)
+    assert win._tool is not None and win.imageView.tool_active
+    h, w = win.imageView._shape
+    x0, y0 = w // 2, h // 2
+    win._tool_pointer("press", x0, y0, 1)
+    win._tool_pointer("move", x0 + 2, y0 + 2, 1)
+    assert win.imageView._preview                                # rubber band drawn
+    win._tool_pointer("press", x0 + 4, y0 + 3, 1)                # second corner
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert not win.imageView.tool_active and int(view_get(win.v, "nROIs")) == n0 + 1
+    assert view_get(win.v, "roiCoords").shape[1] == 5 * 4
+    # subtract a voxel with the single-voxel tool, finished with Enter
+    win._start_tool("single voxels", 0)
+    win._tool_pointer("press", x0, y0, 1)
+    win._tool_key("enter")
+    qtbot.waitUntil(lambda: win._tool is None, timeout=5000)
+    assert view_get(win.v, "roiCoords").shape[1] == 19
+    win._roi_command(__import__("mrpytools.roi.ops", fromlist=["undo_roi"]).undo_roi)
+    assert view_get(win.v, "roiCoords").shape[1] == 20
+    # Escape cancels without changing the ROI
+    win._start_tool("polygon", 1)
+    win._tool_pointer("press", x0, y0, 1)
+    win._tool_key("escape")
+    assert win._tool is None and view_get(win.v, "roiCoords").shape[1] == 20

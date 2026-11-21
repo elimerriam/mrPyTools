@@ -115,3 +115,20 @@ MATLAB's `a(i,j)`), stored coordinates are 1-based, `[]` is `None`. See the docs
 `mrpytools/io/matfile.py` for the full mapping.
 
 Deliberate differences from MATLAB are listed in [docs/differences.md](docs/differences.md).
+
+## Phase 4 validation against MATLAB (ROIs)
+
+In MATLAB (mrTools on the path, mrLoadRet not running; needs the Image Processing Toolbox):
+
+```matlab
+addpath ~/proj/mrPyTools/validation
+phase4_check('~/data/s001720171026')
+```
+
+It selects the first volume base, replays ROI creation, rectangle/polygon/line/single-voxel/contiguous
+drawing (with recorded mouse input), undo, combineROIs and restrictROI with MATLAB's own functions and
+writes `validation/reference_phase4.mat` (the session is not modified). Then `pytest tests/test_phase4_reference.py -s`
+replays the same inputs in Python and lists every difference. That test also writes ROI files
+`validation/out/phase4/py_*.mat`; run `phase4_check` once more so that MATLAB loads them (isroi + viewSet
+newROI), then pytest again: `test_matlab_reads_python_rois` shows whether MATLAB accepts Python-written ROIs.
+

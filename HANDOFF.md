@@ -6,7 +6,7 @@ notes/05_phase1_design.md (conventions for view_get/view_set code), docs/differe
 (deliberate deviations from MATLAB), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-20 (evening), third working session.
+Last updated: 2026-11-20 (evening), third working session (interrogators, multi-axis, Phase 4).
 
 ## Where things stand
 
@@ -16,26 +16,48 @@ Last updated: 2026-11-20 (evening), third working session.
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView restore/save, mrInit | **done**, validated against MATLAB (phase1_check: every probe matches) |
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | **done**, validated against MATLAB (phase2_check: 14 renders, 0 pixels beyond tolerance) |
 | 3 — PySide6 + vispy GUI | **in progress**: 3.1 (window shell) done and checked on the Mac; 3.2: interrogators done and checked on the Mac; multi/3D layout written, not yet run |
-| 4 ROIs, 5 flats/surfaces (+ Flat/Surface/3D viewers), 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
+| 4 — ROIs (create/draw/edit/combine/restrict/undo/save/load) | **written**, Qt-free parts tested; GUI + MATLAB comparison (phase4_check) still to run |
+| 5 flats/surfaces (+ viewers, surface ROIs), 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
 
 Test suite: ~300 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing the example session or the MATLAB reference files skip when
 those are absent.
 
-## Next step: check the multi-axis display on the Mac, then finish 3.2
+## Next step: try Phase 4 (ROI drawing/editing) on the Mac, validate against MATLAB
 
-Interrogators are confirmed working on the Mac. The **multi-axis / 3-D display was written in a
-later session and has NOT been run yet** (vispy/Qt are not in the sandbox). On the Mac:
-`pytest -m gui tests/test_gui.py` (new `test_multi_axis_display`, both modes), then open the GUI, pick the
-tseries volume, choose Multi / 3D in the base-type row and compare with MATLAB: panel positions
-(coronal TL, sagittal TR, axial BL, 3-D BR), orientation of each slice, aspect ratio, ROI outlines,
-click-to-move-cursor, the 3-D planes (position, XDir reverse, rotate/tilt sliders, drag-rotate in
-3D-only mode), status-line coordinates while hovering. The risky vispy bits are in `gui/multiview.py`:
-`MatrixTransform` row-vector convention for the 3-D planes, `TurntableCamera.up`, and plane depth sorting.
+Phase 4 was written in the session after the multi-axis display (the user decided the 4th multi-axis panel
+is fine as is: it shows MATLAB's three planes, which look like one slice at rotate = tilt = 0 -- same as MATLAB;
+no real volume rendering wanted). **The ROI GUI has NOT been run yet** (Qt/vispy are not in the sandbox).
+Qt-free parts are tested (tests/test_roi*.py, 45 tests). On the Mac:
 
-Remaining in 3.2 after that: optional arrow keys (left/right slice, up/down scan, off by default), and anything
-you report. Then 3.3 (GPU renderer, pixel tests vs render/), 3.4 (ParamsDialog port; Edit Overlay/Base,
-Preferences, Info dialogs; Analysis > View/Modify Params).
+1. `pytest -m gui tests/test_gui.py` (new `test_draw_roi_rectangle_polygon_and_undo`).
+2. Open the GUI, single-axis volume (or a flat): ROI > Create > Rectangle/Polygon/Line/Single Voxels/Contiguous,
+   Add / Subtract, Undo, Combine, Restrict, Remove, Find Current ROI, Edit > ROI (copy/paste/edit/info),
+   File > ROI (load/save/save many/all). Keys while a tool is active: Enter finishes polygon/line/single voxels,
+   Esc cancels, Backspace removes the last point. Hint text is in the status bar. Report anything odd
+   (preview line position/scale, cursor, double-click handling, modifier keys Alt/Cmd).
+3. MATLAB validation: `phase4_check('~/data/s001720171026')` (README), then `pytest tests/test_phase4_reference.py -s`;
+   run `phase4_check` a second time after pytest so that MATLAB reads the Python-written `py_*.mat` ROIs.
+   `phase4_check.m` was not run (no MATLAB here), so expect to fix small script errors.
+
+Not done in Phase 4: drawing on surfaces (drawSurfaceROI) and 'contiguous' on flat maps (Phase 5),
+Transform ROIs, Convert coordinates / cortical depth, Import ROI, "Set Group".
+
+Remaining from 3.2: optional arrow keys (left/right slice, up/down scan, off by default). Then 3.3 (GPU renderer,
+only if browsing feels slow), 3.4 (ParamsDialog port; Edit Overlay/Base, Preferences, Info dialogs;
+Analysis > View/Modify Params), Phase 5 (flats/surfaces viewers + surface ROI drawing), Phase 6 (corAnal compute).
+
+## What was done: Phase 4 ROI code (third session)
+
+- `roi/ops.py`: newROI (no dialog), modifyROI (add/remove/replace; keeps prevROIcoords for Undo), combineROIs,
+  restrictROI, undo, copy/paste (`mlr.clipboard`), findROI, saveROI/loadROI. `roi/draw.py`: drawROI geometry with
+  explicit inputs (rectangle, polygon via a roipoly-like mask, line via findLinePoints, single voxels, contiguous via
+  maskOverlay clip + 6-connected flood fill). `roi/tools.py`: Qt-free event state machine replacing ginput/getpts.
+  `roi/commands.py`: menu commands with their dialogs through `mlr.ask` (generic ParamsDialog; new 'selectInList' dialog in gui/dialogs.py).
+- GUI: all ROI menu items enabled (Create/Add/Subtract/Combine/Restrict/Undo/Remove/Find, Edit > ROI, File > ROI);
+  `ImageView.pointer` signal + `set_preview` (rubber band) feed `mainwindow._tool_*`; key shortcuts active only while a tool is on.
+- Deviations (docs/differences.md): findLinePoints direction bug fixed, polygon boundary rule, abs() in the contiguous
+  scan-space test, saveROI path argument honoured.
 
 ## What was done: multi-axis display (third session, after the interrogators)
 
