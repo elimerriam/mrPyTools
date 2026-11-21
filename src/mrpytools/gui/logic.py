@@ -24,7 +24,7 @@ from ..core.mlr import mlr
 
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
            "update_gui_state", "interrogator_choices", "interrogate_click", "interrogate_coords", "check_interrogator", "coords_from_base",
-           "multi_axis_mode", "multi_mouse_coords", "on_multi_click", "surface_mouse_coords"]
+           "multi_axis_mode", "multi_mouse_coords", "on_multi_click", "surface_mouse_coords", "on_arrow_key"]
 
 # GLM_v2 roiDisplayModePopup entries and their showROIs values (GLM_v2Plugin.m:141-161, 408-428)
 DISPLAY_MODES = [("Selected ROIs (Voxels)", "selected"), ("Selected ROIs (Perimeter)", "selected perimeter"),
@@ -477,3 +477,23 @@ def surface_mouse_coords(v, vertex: int):
     c = coords_from_base(v, mround(coords[0, vertex, 0, :, k - 1]))
     c["vertex"] = int(vertex)
     return c
+
+
+# ----------------------------------------------------------------------------------------------
+# arrow keys (mrAcceleratorKeys, inactive in MATLAB; an opt-in View option here)
+# ----------------------------------------------------------------------------------------------
+def on_arrow_key(v, key: str) -> bool:
+    """Left/Right: previous/next slice; Up/Down: previous/next scan (clipped to the available range).
+    Returns True when the display must be refreshed."""
+    s = widget_state(v)
+    if key in ("left", "right"):
+        n = int(s.get("nSlices") or 1)
+        cur = int(s.get("slice") or 1)
+        new = min(max(cur + (1 if key == "right" else -1), 1), n)
+        return new != cur and on_slice(v, new)
+    if key in ("up", "down"):
+        n = int(s.get("nScans") or 1)
+        cur = int(_vg(v, "curScan") or 1)
+        new = min(max(cur + (1 if key == "down" else -1), 1), n)
+        return new != cur and on_scan(v, new)
+    return False

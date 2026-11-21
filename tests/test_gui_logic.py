@@ -131,3 +131,21 @@ def test_multi_axis_click_moves_cur_coords(sview):
     view_set(v, "baseMultiAxis", 2)
     assert L.multi_axis_mode(v) == 2
     view_set(v, "baseMultiAxis", 0)
+
+
+@pytest.mark.session
+def test_arrow_keys_change_slice_and_scan(sview):
+    from mrpytools.core.view import view_get, view_set
+    v = sview
+    view_set(v, "curBase", 5)                                    # tseries volume
+    L.update_gui_state(v, True, 1)
+    n = L.widget_state(v)["nSlices"]
+    view_set(v, "curSlice", 10)
+    assert L.on_arrow_key(v, "right") and view_get(v, "curSlice") == 11
+    assert L.on_arrow_key(v, "left") and L.on_arrow_key(v, "left") and view_get(v, "curSlice") == 9
+    view_set(v, "curSlice", 1)
+    assert not L.on_arrow_key(v, "left") and view_get(v, "curSlice") == 1          # clipped
+    view_set(v, "curSlice", n)
+    assert not L.on_arrow_key(v, "right")
+    assert not L.on_arrow_key(v, "up") and not L.on_arrow_key(v, "down")            # one scan only
+    assert not L.on_arrow_key(v, "other")

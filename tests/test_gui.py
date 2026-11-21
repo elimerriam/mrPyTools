@@ -185,3 +185,31 @@ def test_surface_hover_picking_and_polygon_tool(win, qtbot, monkeypatch):
     assert win._tool.vertices == [vertex, vertex + 1, vertex + 2]
     win._tool_key("escape")
     assert win._tool is None
+
+
+@pytest.mark.session
+def test_edit_menus_and_dialogs(win, qtbot, monkeypatch):
+    from PySide6 import QtWidgets
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    from mrpytools.edit import overlay as EOV
+    # Edit overlay: a modeless dialog that applies edits at once; Cancel restores the overlay
+    before = np.array(view_get(win.v, "overlay").clip).copy()
+    win._roi_command(EOV.edit_overlay)
+    dlg = [w for w in QtWidgets.QApplication.topLevelWidgets() if w.windowTitle() == "Edit overlay parameters"]
+    assert dlg, "Edit overlay dialog did not open"
+    d = dlg[0]
+    d.set_values({"flipColormap": 0})
+    d._set("flipColormap", 1)                                   # an edit: applied immediately
+    qtbot.waitUntil(lambda: not np.array_equal(np.array(view_get(win.v, "overlay").colormap)[0],
+                                               np.array(view_get(win.v, "overlay").colormap)[-1]), timeout=5000)
+    d.reject()                                                  # Cancel: the original overlay returns
+    np.testing.assert_allclose(view_get(win.v, "overlay").clip, before)
+    # Info dialogs (modal) are answered by the hook so that the test does not block
+    seen = []
+    monkeypatch.setattr(mlr, "params_dialog", lambda title, info, defaults=None, **k: seen.append(title))
+    win._roi_command(__import__("mrpytools.edit.info", fromlist=["scan_info"]).scan_info)
+    assert seen == ["Scan info"]
+    # arrow keys are opt-in
+    win._arrow_action.trigger()
+    assert win._arrow_keys

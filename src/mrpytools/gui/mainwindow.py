@@ -22,6 +22,11 @@ from ..roi import commands as RC
 from ..roi import ops as ROPS
 from ..roi.draw import draw_roi
 from ..roi.tools import RoiTool
+from ..edit import filesave as FS
+from ..edit import info as INFO
+from ..edit import objects as EO
+from ..edit import overlay as EOV
+from ..edit import prefs as EPREFS
 from .widgets import MultiSelectList, SliderEdit, blocked
 
 __all__ = ["MainWindow"]
@@ -68,6 +73,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._state = {}
         self._clip_sel = 1
         self._interrogate = False
+        self._arrow_keys = False                  # View > Arrow Keys (opt-in; mrAcceleratorKeys is off in MATLAB)
         self._interrogator = "corAnalPlot"        # MLR.interrogator{viewNum}.interrogator
         self._graph_windows = []
         self._tool = None                         # active ROI drawing tool (roi/tools.py)
@@ -91,6 +97,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(splitter)
         self._build_menus()
         self._build_tool_shortcuts()
+        QtWidgets.QApplication.instance().installEventFilter(self)
         self.statusBar()                      # created now, so the image area doesn't jump later
         self.resize(1180, 820)
 
@@ -309,15 +316,16 @@ class MainWindow(QtWidgets.QMainWindow):
         act(b, "Export surface", sep=True)
         act(b, "Import flat", sep=True)
         act(b, "Import surface")
-        act(b, "Save", sep=True)
-        act(b, "Save As...")
+        act(b, "Save", lambda: self._file_command(FS.save_base, "Saved base anatomy"), sep=True)
+        act(b, "Save As...", self._save_base_as)
         a = menu(f, "Analysis")
         act(a, "Load", self._load_analysis)
-        act(a, "Save", sep=True)
-        act(a, "Save All")
+        act(a, "Save", lambda: self._file_command(lambda v: FS.save_analysis(v, confirm=True), "Saved analysis"), sep=True)
+        act(a, "Save All", lambda: self._file_command(lambda v: FS.save_all_analyses(v, confirm=True), "Saved all analyses"))
         o = menu(f, "Overlay")
-        for t in ("Load", "Save", "Save All"):
-            act(o, t)
+        act(o, "Load", self._load_overlay)
+        act(o, "Save", lambda: self._file_command(lambda v: FS.save_overlay(v, confirm=True), "Saved overlay"))
+        act(o, "Save All", lambda: self._file_command(lambda v: FS.save_all_overlays(v, confirm=True), "Saved all overlays"))
         r = menu(f, "ROI")
         act(r, "Load", self._load_roi)
         act(r, "Load from volume directory")
@@ -332,32 +340,48 @@ class MainWindow(QtWidgets.QMainWindow):
         e = menu(f, "Export")
         for t in ("Export for Analysis", "Overlay", "ROI", "Export Images"):
             act(e, t)
-        act(f, "Write Readme.txt", sep=True)
+        act(f, "Write Readme.txt", lambda: self._file_command(self._write_readme, "Wrote Readme.txt"), sep=True)
         act(f, "Save mrSession", self._save_session)
         act(f, "Print...", sep=True)
         act(f, "Quit", self.close, QtGui.QKeySequence.StandardKey.Quit, sep=True,
             role=QtGui.QAction.MenuRole.QuitRole)
 
         ed = menu(mb, "Edit")
-        act(ed, "Edit mrSession")
+        act(ed, "Edit mrSession", lambda: self._roi_command(EO.edit_session))
         g = menu(ed, "Group")
-        for t in ("New Group", "Delete Group", "Edit Group", "Info"):
-            act(g, t)
+        act(g, "New Group", lambda: self._roi_command(EO.new_group))
+        act(g, "Delete Group", lambda: self._roi_command(EO.delete_group))
+        act(g, "Edit Group", lambda: self._roi_command(EO.edit_group))
+        act(g, "Info", lambda: self._roi_command(INFO.group_info), sep=True)
         s = menu(ed, "Scan")
-        for t in ("Add Scan", "Copy scan(s)...", "Paste Scan", "Delete Scan", "Transforms", "Link Stimfile",
-                  "Unlink Stimfile", "View in mlrVol"):
+        for t in ("Add Scan", "Copy scan(s)...", "Paste Scan", "Delete Scan"):
+            act(s, t)
+        st = menu(s, "Transforms")
+        act(st, "sform", lambda: self._roi_command(INFO.show_transform, "scan sform"))
+        act(st, "scan2base", lambda: self._roi_command(INFO.show_transform, "scan2base"))
+        for t in ("Link Stimfile", "Unlink Stimfile", "View in mlrVol"):
             act(s, t)
         act(s, "Dicom Info", shortcut="Ctrl+D", sep=True)
-        act(s, "Info", shortcut="Ctrl+I")
+        act(s, "Info", lambda: self._roi_command(INFO.scan_info), shortcut="Ctrl+I")
         bb = menu(ed, "Base Anatomy")
-        for t in ("Copy Base Anatomy", "Paste Base Anatomy", "Edit Base Anatomy", "Transforms", "Info"):
-            act(bb, t)
+        act(bb, "Copy Base Anatomy", lambda: self._roi_command(EO.copy_base))
+        act(bb, "Paste Base Anatomy", lambda: self._roi_command(EO.paste_base))
+        act(bb, "Edit Base Anatomy", lambda: self._roi_command(EO.edit_base))
+        bt = menu(bb, "Transforms")
+        act(bt, "sform", lambda: self._roi_command(INFO.show_transform, "base sform"))
+        act(bt, "base2scan", lambda: self._roi_command(INFO.show_transform, "base2scan"))
+        act(bb, "Info", lambda: self._roi_command(INFO.base_info), sep=True)
         aa = menu(ed, "Analysis")
-        for t in ("New Analysis", "Copy Analysis", "Paste Analysis", "Edit Analysis", "Info"):
-            act(aa, t)
+        act(aa, "New Analysis", lambda: self._roi_command(EO.new_analysis))
+        act(aa, "Copy Analysis", lambda: self._roi_command(EO.copy_analysis))
+        act(aa, "Paste Analysis", lambda: self._roi_command(EO.paste_analysis))
+        act(aa, "Edit Analysis", lambda: self._roi_command(EO.edit_analysis))
+        act(aa, "Info", lambda: self._roi_command(INFO.analysis_info), sep=True)
         oo = menu(ed, "Overlay")
-        for t in ("Copy overlay(s)...", "Paste Overlay", "Edit Overlay", "Info"):
-            act(oo, t)
+        act(oo, "Copy overlay(s)...", lambda: self._roi_command(EO.copy_overlays))
+        act(oo, "Paste Overlay", lambda: self._roi_command(EO.paste_overlays))
+        act(oo, "Edit Overlay", lambda: self._roi_command(EOV.edit_overlay))
+        act(oo, "Info", lambda: self._roi_command(INFO.overlay_info), sep=True)
         rr = menu(ed, "ROI")
         act(rr, "Copy selected ROI(s)", lambda: self._roi_command(ROPS.copy_rois))
         act(rr, "Paste ROI(s)", lambda: self._roi_command(ROPS.paste_rois))
@@ -366,9 +390,9 @@ class MainWindow(QtWidgets.QMainWindow):
         act(rr, "Edit Many ROIs", lambda: self._roi_command(
             lambda v: RC.cmd_edit_rois(v, range(1, int(view_get(v, "numROIs") or 0) + 1))))
         act(rr, "Edit All ROIs", lambda: self._roi_command(RC.cmd_edit_all_rois))
-        act(rr, "Info", self._roi_info)
+        act(rr, "Info", lambda: self._roi_command(INFO.roi_info), sep=False)
         act(ed, "Select Plugins", sep=True)
-        act(ed, "Preferences", sep=True, role=QtGui.QAction.MenuRole.NoRole)
+        act(ed, "Preferences", self._edit_prefs, sep=True, role=QtGui.QAction.MenuRole.NoRole)
 
         wm = menu(mb, "Window")
         act(wm, "New Window")
@@ -388,15 +412,17 @@ class MainWindow(QtWidgets.QMainWindow):
         act(ov, "Combine/Transform Overlays")
 
         vw = menu(mb, "View")
+        self._arrow_action = act(vw, "Arrow Keys: Left/Right = slice, Up/Down = scan",
+                                 lambda on: setattr(self, "_arrow_keys", bool(on)), checkable=True)
         act(vw, "Remove Base Anatomy", lambda: self._remove("deleteBase", "curBase"))
-        act(vw, "Remove Many Base Anatomies")
-        act(vw, "Remove All Base Anatomies")
+        act(vw, "Remove Many Base Anatomies", lambda: self._roi_command(EO.remove_many, "base", "many"))
+        act(vw, "Remove All Base Anatomies", lambda: self._roi_command(EO.remove_many, "base", "all"))
         act(vw, "Remove Analysis", lambda: self._remove("deleteAnalysis", "curAnalysis"), sep=True)
-        act(vw, "Remove Many Analyses")
-        act(vw, "Remove All Analyses")
+        act(vw, "Remove Many Analyses", lambda: self._roi_command(EO.remove_many, "analysis", "many"))
+        act(vw, "Remove All Analyses", lambda: self._roi_command(EO.remove_many, "analysis", "all"))
         act(vw, "Remove Overlay", lambda: self._remove("deleteOverlay", "curOverlay"), sep=True)
-        act(vw, "Remove Many Overlays")
-        act(vw, "Remove All Overlays")
+        act(vw, "Remove Many Overlays", lambda: self._roi_command(EO.remove_many, "overlay", "many"))
+        act(vw, "Remove All Overlays", lambda: self._roi_command(EO.remove_many, "overlay", "all"))
 
         ro = menu(mb, "ROI")
         cr = menu(ro, "Create")
@@ -483,6 +509,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._sync_timer.stop()
         self._refresh_timer.stop()
         self._cancel_tool()
+        QtWidgets.QApplication.instance().removeEventFilter(self)
         for w in list(self._graph_windows):
             w.close()
         if self.v is not None and not self.read_only:
@@ -497,11 +524,28 @@ class MainWindow(QtWidgets.QMainWindow):
         mlr.gui_set = lambda view, param=None, value=None, *a: None
         mlr.refresh_display = lambda view_num=None: None
         mlr.ask = lambda question, choices=None, default=None: default
+        from ..core.mlr import _default_params_dialog
+        mlr.params_dialog = _default_params_dialog
         mlr.warn = lambda msg: _w.warn(msg, stacklevel=3)
         mlr.disp = lambda msg: None
         mlr.gui_state = None
         mlr.update_interrogator = None
         event.accept()
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        """Arrow-key navigation (when enabled): left/right slice, up/down scan -- not while a text field,
+        list, popup or slider has the keyboard focus."""
+        if self._arrow_keys and event.type() == QtCore.QEvent.Type.KeyPress and self.isActiveWindow() \
+                and self.v is not None and not (event.modifiers() & ~QtCore.Qt.KeyboardModifier.KeypadModifier):
+            key = {QtCore.Qt.Key.Key_Left: "left", QtCore.Qt.Key.Key_Right: "right", QtCore.Qt.Key.Key_Up: "up",
+                   QtCore.Qt.Key.Key_Down: "down"}.get(event.key())
+            fw = QtWidgets.QApplication.focusWidget()
+            typing = isinstance(fw, (QtWidgets.QLineEdit, QtWidgets.QAbstractItemView, QtWidgets.QComboBox,
+                                     QtWidgets.QAbstractSlider, QtWidgets.QAbstractSpinBox))
+            if key and not typing:
+                self._do(L.on_arrow_key, key)
+                return True
+        return super().eventFilter(obj, event)
 
     def show_message(self, msg, ms=8000):
         self.statusBar().showMessage(str(msg), ms)
@@ -916,9 +960,54 @@ class MainWindow(QtWidgets.QMainWindow):
         if files:
             self.show_message("Saved " + ", ".join(os.path.basename(f) for f in files))
 
-    def _roi_info(self):
-        if self.v is not None:
-            QtWidgets.QMessageBox.information(self, "ROI Info", RC.roi_info_text(self.v))
+    def _file_command(self, fn, done_message=None):
+        """File-menu save commands: run, report the written file(s) in the status bar."""
+        if self.v is None:
+            return
+        try:
+            out = fn(self.v)
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "File", f"{e}")
+            return
+        files = [out] if isinstance(out, str) else list(out or [])
+        if files:
+            self.show_message((done_message or "Saved") + ": " + ", ".join(os.path.basename(f) for f in files))
+
+    def _save_base_as(self):
+        from ..core.prefs import get_pref
+        if self.v is None:
+            return
+        start = os.path.join(get_pref("volumeDirectory") or "", (view_get(self.v, "baseName") or "base") +
+                             (get_pref("niftiFileExtension") or ".img"))
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save base anatomy as...", start, "Nifti files (*.img *.nii)")
+        if path:
+            self._file_command(lambda v: FS.save_base(v, confirm=False, save_as=path), "Saved base anatomy")
+
+    def _load_overlay(self):
+        if self.v is None:
+            return
+        start = view_get(self.v, "overlaydir")
+        if is_empty(start):
+            QtWidgets.QMessageBox.warning(self, "Load overlay", "Cannot load an overlay without an analysis")
+            return
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Choose one or more overlays", str(start), "MAT files (*.mat)")
+        if paths:
+            self._roi_command(lambda v: FS.load_overlays(v, paths))
+
+    def _write_readme(self, v):
+        from ..core.mlr import mlr
+        from ..core.mrinit import mr_readme
+        return mr_readme(mlr.session, mlr.groups, mlr.home_dir)
+
+    def _edit_prefs(self):
+        try:
+            changed = EPREFS.edit_prefs()
+        except Exception as e:  # noqa: BLE001
+            QtWidgets.QMessageBox.warning(self, "Preferences", f"{e}")
+            return
+        if changed:
+            self.show_message("Saved preferences: " + ", ".join(changed))
+            self.schedule_refresh()
 
     def _build_tool_shortcuts(self):
         """Keys the tools use (Enter finishes, Esc cancels, Backspace removes the last point); only

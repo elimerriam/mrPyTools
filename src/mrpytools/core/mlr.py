@@ -13,6 +13,7 @@ non-GUI code never imports Qt:
 * ``mlr.gui_set(view, param, value)``   — mlrGuiSet; no-op until a GUI installs itself
 * ``mlr.ask(question, choices, default)`` — questdlg / mrParamsDialog; returns ``default``
   when no GUI is installed
+* ``mlr.params_dialog(title, paramsInfo, defaults, callback=...)`` — mrParamsDialog (modeless with live callbacks)
 * ``mlr.warn(msg)``                     — mrWarnDlg (default: ``warnings.warn``)
 * ``mlr.refresh_display(view_num)``     — refreshMLRDisplay; no-op until a GUI installs itself
 """
@@ -27,6 +28,19 @@ from ..io.matfile import MatStruct, MatStructArray, as_list
 
 __all__ = ["MLRState", "mlr", "mr_globals", "open_session", "save_session", "close_session",
            "as_struct_array"]
+
+
+def _default_params_dialog(title, params_info, defaults=None, *, callback=None, callback_arg=None,
+                           ok_callback=None, cancel_callback=None, modal=None):
+    """No GUI: a modal dialog answers with its defaults; a modeless one (live callbacks) does nothing."""
+    from .paramsinfo import defaults_of, parse_params_info
+    if modal is None:
+        modal = callback is None
+    if not modal:
+        return None
+    vals = defaults_of(parse_params_info(params_info))
+    vals.update(defaults or {})
+    return vals
 
 
 def as_struct_array(x) -> MatStructArray | None:
@@ -47,6 +61,8 @@ class MLRState:
         # interactive hooks (kept across sessions)
         self.gui_set = lambda view, param, value=None, *a: None
         self.ask = lambda question, choices=None, default=None: default
+        # mrParamsDialog: modal -> the values (defaults without a GUI) / modeless with callbacks -> None
+        self.params_dialog = _default_params_dialog
         self.warn = lambda msg: warnings.warn(msg, stacklevel=3)
         self.disp = lambda msg: None   # MATLAB disp() messages; set to print for verbosity
         self.refresh_display = lambda view_num: None   # refreshMLRDisplay(viewNum)
