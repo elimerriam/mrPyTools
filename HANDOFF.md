@@ -17,36 +17,42 @@ Last updated: 2026-11-20 (evening), third working session (interrogators, multi-
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | **done**, validated against MATLAB (phase2_check: 14 renders, 0 pixels beyond tolerance) |
 | 3 — PySide6 + vispy GUI | **in progress**: 3.1 (window shell) done and checked on the Mac; 3.2: interrogators done and checked on the Mac; multi/3D layout written, not yet run |
 | 4 — ROIs (create/draw/edit/combine/restrict/undo/save/load) | **written**, Qt-free parts tested; GUI + MATLAB comparison (phase4_check) still to run |
-| 5 — flats/surfaces | display done earlier; interaction (flat contiguous ROIs, gyrus/sulcus boundary, surface picking/readout/interrogators, surface polygon ROIs) **written**, GUI + MATLAB comparison still to run; viewer windows not started |
+| 5 — flats/surfaces | display, interaction (flat contiguous ROIs, gyrus/sulcus boundary, surface picking/readout/interrogators, surface polygon ROIs) done and validated; viewer windows not started |
+| 3.4 dialogs and menus | written (Edit/File/View menus, Preferences, Info, ParamsDialog); GUI not yet run |
 | 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
 
 Test suite: ~300 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing the example session or the MATLAB reference files skip when
 those are absent.
 
-## Next step: try Phase 5 (flat/surface interaction) on the Mac, validate against MATLAB
+## Next step: try the dialogs and menus (3.4) on the Mac
 
-Phase 4 (ROIs) is done and validated by the user (GUI + `phase4_check`). Phase 5 interaction was written next;
-Qt-free parts are tested in the sandbox, **the GUI parts and the MATLAB comparison have not been run**:
+Phase 5 interaction was validated by the user (edge/boundary comparison passes; GUI checks done). The dialogs and
+menus (milestone 3.4) were written next. Qt-free parts tested in the sandbox (357 tests); **the Qt dialog and the menu wiring
+have not been run**. On the Mac:
 
-1. `pytest -m gui tests/test_gui.py` (new `test_surface_hover_picking_and_polygon_tool`).
-2. GUI checks: (a) flat map: ROI > Create/Add/Subtract > Contiguous Voxels (Alt/Cmd = all connected regions) -- uses the
-   current overlay clip as the mask; "Show Gyrus/Sulcus Boundaries" checkbox (flat only) draws black boundary pixels.
-   (b) surface: move the mouse over the brain -> Scan/Base/Magnet readout and overlay value; Plots > Interrogate
-   Overlay and click -> corAnalPlot/timecoursePlot at that vertex; ROI > Create > Polygon: click the boundary vertices,
-   finish with Alt/Cmd-click (or right-click) on a vertex *inside*; Esc cancels, Backspace removes the last vertex.
-   If clicks pick the far side of the brain, flip `SURFACE_FRONT_IS_MIN` in `gui/imageview.py` (the depth direction of
-   vispy's canvas transform was not verified); if nothing is picked, `ImageView.pick_surface_vertex` is where to look.
-3. MATLAB: `phase5_check('~/data/s001720171026')` then `pytest tests/test_phase5_reference.py -s` (edge() on patterns and
-   the flat curvature image; surface polygon ROI for recorded key vertices -- needs dijkstrap compiled, else skipped).
-   `edge_sobel` is written from memory of edge.m's Sobel + thinning, so expect to adjust it if the comparison shows pixels
-   differing. `phase5_check.m` has not been run.
+1. `pytest -m gui tests/test_gui.py` (new `test_edit_menus_and_dialogs`).
+2. Try: Edit > Overlay > Edit Overlay (live apply; Cancel restores; colormap list, flip/shift, ranges, alpha overlay, "Set
+   many overlays"), Edit > Base Anatomy > Edit Base Anatomy (live; "Set defaults"), Edit > Analysis (New/Copy/Paste/Edit),
+   Edit > Group (New/Delete/Edit), Edit mrSession, the Info items (scan/base/overlay/analysis/group/ROI), Edit > Preferences
+   (writes ~/.mrDefaults.mat -- try with MRPY_MRDEFAULTS set to a scratch file first), File > Analysis/Overlay/Base Save,
+   Save All, Overlay Load, Write Readme.txt, View > Remove Many/All, Edit > Overlay/Analysis/Base copy/paste, View > Arrow Keys.
+   `gui/paramsdialog.py` is the new generic dialog (incdec arrows, minmax, contingent, pushbutton, live callbacks).
 
-Not done in Phase 5: Flat/Surface/3D viewer windows, surfaces with multiDisplay drawn into the 3-D panel, surface/slice
-contours, surface ROI tools other than Polygon (MATLAB has none), "line" etc. on flats works as for volumes.
+Not done: Analysis menu (needs the analysis code: Phase 6 starts with corAnal compute + View/Modify Params), File > Import/Export
+(group, tseries, overlay, ROI, images), Export surface, Import flat/surface, Edit > Scan (add/copy/paste/delete, stimfile, dicom
+info), Select Plugins, Combine/Transform Overlays, Plots (mean time series etc.), Flat/Surface/3D viewer windows, New Window, Print.
 
-Remaining: optional arrow keys; 3.3 GPU renderer (only if browsing feels slow); 3.4 dialogs (ParamsDialog port; Edit
-Overlay/Base/Analysis, Preferences, Info dialogs; Analysis > View/Modify Params); Phase 6 corAnal compute; Phase 7 polish.
+Remaining plan: Phase 6 corAnal compute; remaining menu items by priority; 3.3 GPU renderer only if browsing feels slow; Phase 7 polish.
+
+## What was done: dialogs and menus (3.4, third session)
+
+- `core/paramsinfo.py` (parser for mrTools paramsInfo lists) + `gui/paramsdialog.py` (Qt) + `mlr.params_dialog` hook
+  (modal -> values; with callbacks -> modeless live dialog). `mlr.ask` parameter dialogs use the same class.
+- `edit/`: `overlay.py` (Edit Overlay), `objects.py` (Edit Base/Analysis/Group/Session, New Analysis/Group, copy/paste, remove many/all),
+  `info.py` (Info dialogs, transforms), `prefs.py` (mrEditPrefs), `filesave.py` (save analysis incl. Merge/Rename/Overwrite,
+  overlay, base; load overlays). `core/colormaps.py`: MATLAB + mrTools colormaps.
+- Menu wiring in `gui/mainwindow.py`; View > Arrow Keys (opt-in). Deviations in docs/differences.md.
 
 ## What was done: multi-axis display (third session, after the interrogators)
 
