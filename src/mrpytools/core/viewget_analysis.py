@@ -617,6 +617,30 @@ def _overlaydataval(v, param, args):
     return None
 
 
+def overlay_data_cell(v, o, a=None):
+    """The stored data cell of one overlay, **without copying it** (internal fast path).
+
+    ``viewGet overlayData`` returns a fresh copy every call (MATLAB value semantics). This
+    returns the stored cell itself, whose identity is stable while the analysis is loaded and
+    changes whenever the data is replaced (``viewSet overlayDataReplace`` builds a new cell via
+    ``_cell_set``). Callers can therefore memoise arrays derived from the data on ``id()`` of
+    the cell, as long as they keep a reference to it. Returns None if there is no such overlay.
+    """
+    if is_empty(a):
+        a = _cur_analysis(v)
+    an = _get_analysis(v, a)
+    if is_empty(an) or is_empty(an.overlays):
+        return None
+    try:
+        o = int(np.ravel(o)[0])
+    except (TypeError, ValueError, IndexError):
+        return None
+    n = _noverlays(v, "numberofoverlays", (a,))
+    if not n or o < 1 or o > n:
+        return None
+    return _elem(an.overlays, o).data
+
+
 @getter("overlaydata")
 def _overlaydata(v, param, args):
     """overlaydata = viewGet(view,'overlaydata',scanNum,[overlayNum],[analysisNum])

@@ -80,6 +80,37 @@ def _interp_overlay(data, coords, method, extrap):
     return interp3(data, coords[:, 1], coords[:, 0], coords[:, 2], method, extrap)
 
 
+_COMPLEX_FIELD_CACHE: dict = {}
+
+
+def _complex_field(v, scan, analysis_num, amp_o, ph_o):
+    """``amp * exp(1j*phase)`` over the whole overlay volume, memoised.
+
+    corAnalInterp interpolates the *complex* field, so the product has to be formed before
+    sampling -- over every voxel of the scan, not just the displayed pixels. That costs tens to
+    hundreds of ms per redraw on a real scan, independently of how much is on screen, and it
+    depends only on the stored overlay data. Keyed on the identity of the two stored data cells
+    (replacing overlay data builds a new cell, so the key changes); the cache holds references
+    to them to keep the ids valid. The amp and ph overlays of a pair share one entry.
+    """
+    from ..core.viewget_analysis import overlay_data_cell
+    cells = (overlay_data_cell(v, amp_o, analysis_num), overlay_data_cell(v, ph_o, analysis_num))
+    key = (id(cells[0]), id(cells[1]), int(scan))
+    hit = _COMPLEX_FIELD_CACHE.get(key)
+    if hit is not None and hit[0] is cells[0] and hit[1] is cells[1]:
+        return hit[2]
+    amp = _vg(v, "overlayData", scan, amp_o, analysis_num)
+    phase = _vg(v, "overlayData", scan, ph_o, analysis_num)
+    if is_empty(amp) or is_empty(phase):
+        return None
+    out = np.asarray(amp) * np.exp(1j * np.asarray(phase))
+    if cells[0] is not None and cells[1] is not None:
+        if len(_COMPLEX_FIELD_CACHE) >= 4:
+            _COMPLEX_FIELD_CACHE.pop(next(iter(_COMPLEX_FIELD_CACHE)))
+        _COMPLEX_FIELD_CACHE[key] = (cells[0], cells[1], out)
+    return out
+
+
 def _cor_anal_interp(v, scan, analysis_num, coords, method, extrap, overlay_list):
     """corAnalInterp: amp/ph overlays are interpolated as amp*exp(i*ph); amp -> abs, ph ->
     angle in [0, 2pi)."""
@@ -89,24 +120,24 @@ def _cor_anal_interp(v, scan, analysis_num, coords, method, extrap, overlay_list
         if not o:
             out[:, k] = np.nan
             continue
-        data = _vg(v, "overlayData", scan, o, analysis_num)
         otype = _vg(v, "overlayType", o, analysis_num)
         if otype == "amp":
             if _vg(v, "overlayType", o + 1, analysis_num) != "ph":
                 mlr.warn("(corAnalInterp) Could not find phase associated to overlay"
                          f"{_vg(v, 'overlayName', o, analysis_num)}, using non-complex interpolation")
+                data = _vg(v, "overlayData", scan, o, analysis_num)
             else:
-                phase = _vg(v, "overlayData", scan, o + 1, analysis_num)
-                data = np.asarray(data) * np.exp(1j * np.asarray(phase))
+                data = _complex_field(v, scan, analysis_num, o, o + 1)
         elif otype == "ph":
-            phase = np.asarray(data)
             if _vg(v, "overlayType", o - 1, analysis_num) != "amp":
                 mlr.warn("(corAnalInterp) Could not find amplitude associated to overlay "
                          f"{_vg(v, 'overlayName', o, analysis_num)}, using non-weighted phase interpolation")
+                phase = np.asarray(_vg(v, "overlayData", scan, o, analysis_num))
                 data = np.exp(1j * phase)
             else:
-                amp = _vg(v, "overlayData", scan, o - 1, analysis_num)
-                data = np.asarray(amp) * np.exp(1j * phase)
+                data = _complex_field(v, scan, analysis_num, o - 1, o)
+        else:
+            data = _vg(v, "overlayData", scan, o, analysis_num)
         if not is_empty(data) and coords.shape[0]:
             vals = _interp_overlay(data, coords, method, extrap)
             if otype == "amp":

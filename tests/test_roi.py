@@ -346,3 +346,39 @@ def test_ismember_loc_matches_the_reference_loop():
         rtf, rloc = reference(a, b)
         np.testing.assert_array_equal(loc, rloc, err_msg=f"a={a}, b={b}")
         np.testing.assert_array_equal(tf, rtf)
+
+
+def test_coranal_complex_field_cache_follows_the_data(rv):  # noqa: F811
+    """The amp*exp(i*phase) field of corAnalInterp is memoised on the stored overlay data cells.
+    It must give the same values as computing it every time, and must notice replaced data."""
+    import mrpytools.render.overlay as OV
+    from mrpytools.core.view import view_set
+    from mrpytools.render.display import refresh_display
+    v = rv
+    rng = np.random.default_rng(0)
+    amp = rng.random(DIMS) * 3
+    ph = rng.random(DIMS) * 2 * np.pi
+    for name, data in (("amp", amp), ("ph", ph)):
+        view_set(v, "curOverlay", view_get(v, "overlayNum", name))
+        view_set(v, "overlayDataReplace", data)
+    for name in ("co", "amp", "ph"):                          # corAnalInterp keys off the type
+        view_set(v, "overlayType", name, view_get(v, "overlayNum", name))
+    v.s.analyses[0].overlayInterpFunction = "corAnalInterp"
+    view_set(v, "curOverlay", view_get(v, "overlayNum", "ph"))
+    view_set(v, "overlayClip", np.array([[0.0, 2 * np.pi]]))
+
+    OV._COMPLEX_FIELD_CACHE.clear()
+    cold = np.asarray(refresh_display(v).img, dtype=float).copy()
+    assert OV._COMPLEX_FIELD_CACHE, "the complex field should have been cached"
+    warm = np.asarray(refresh_display(v).img, dtype=float)
+    np.testing.assert_array_equal(cold, warm)                 # a cache hit changes nothing
+    OV._COMPLEX_FIELD_CACHE.clear()
+    np.testing.assert_array_equal(cold, np.asarray(refresh_display(v).img, dtype=float))
+
+    # replacing the amplitude must be picked up even though the cache is warm
+    view_set(v, "curOverlay", view_get(v, "overlayNum", "amp"))
+    view_set(v, "overlayDataReplace", amp * 0 + 0.5)
+    changed = np.asarray(refresh_display(v).img, dtype=float)
+    assert not np.array_equal(cold, changed), "stale cache: the new amplitude was ignored"
+    OV._COMPLEX_FIELD_CACHE.clear()
+    np.testing.assert_array_equal(changed, np.asarray(refresh_display(v).img, dtype=float))
