@@ -2,6 +2,8 @@
 outlines, and smoke tests on the example session. The pixel comparison with MATLAB is in
 tests/test_phase2_reference.py."""
 
+from test_interrogators import sess  # noqa: F401
+from test_roi import rv  # noqa: F401
 import numpy as np
 import pytest
 
@@ -229,3 +231,40 @@ def test_mr_im_rotate_matches_the_unplanned_reference():
                     want = reference(A, rot, method, bbox, extrap)
                     assert got.shape == want.shape, (shape, rot, bbox, method)
                     np.testing.assert_array_equal(got, want, err_msg=f"{shape} {rot} {bbox} {method}")
+
+
+def test_compute_base_cache_follows_its_inputs(rv):  # noqa: F811
+    """compute_base is memoised so that overlay edits don't redo it. Anything it actually reads
+    -- the slice, the rotation, the base clip/gamma and the base data -- must still get through."""
+    import mrpytools.render.base as B
+    from mrpytools.core.view import view_get
+    v = rv
+    shape = np.shape(v.s.baseVolumes[0].data)                      # the fixture's base is all zeros
+    v.s.baseVolumes[0].data = np.arange(np.prod(shape), dtype=float).reshape(shape)
+    v.s.baseVolumes[0].clip = np.array([[0.0, float(np.prod(shape) - 1)]])
+    B._BASE_CACHE.clear()
+    first = B.compute_base(v, 1, 2, 3, 0.0)
+    assert B._BASE_CACHE
+    assert B.compute_base(v, 1, 2, 3, 0.0) is first                 # warm hit
+
+    def fresh(*a):
+        B._BASE_CACHE.clear()
+        return B.compute_base(v, *a)
+
+    for args in ((1, 3, 3, 0.0), (1, 2, 1, 0.0), (1, 2, 3, 30.0)):   # slice, orientation, rotation
+        cached, uncached = B.compute_base(v, *args), fresh(*args)
+        np.testing.assert_array_equal(np.asarray(cached.RGB, float), np.asarray(uncached.RGB, float))
+        assert not np.array_equal(np.asarray(cached.RGB, float), np.asarray(first.RGB, float))
+
+    clip = np.ravel(np.asarray(view_get(v, "baseClip", 1), dtype=float))
+    v.s.baseVolumes[0].clip = np.array([[clip[0], (clip[0] + clip[1]) / 2]])
+    clipped = B.compute_base(v, 1, 2, 3, 0.0)
+    assert not np.array_equal(np.asarray(clipped.RGB, float), np.asarray(first.RGB, float)), \
+        "stale cache: the new base clip was ignored"
+    np.testing.assert_array_equal(np.asarray(clipped.RGB, float),
+                                  np.asarray(fresh(1, 2, 3, 0.0).RGB, float))
+
+    v.s.baseVolumes[0].gamma = 0.4
+    gamma = B.compute_base(v, 1, 2, 3, 0.0)
+    assert not np.array_equal(np.asarray(gamma.RGB, float), np.asarray(clipped.RGB, float)), \
+        "stale cache: the new gamma was ignored"

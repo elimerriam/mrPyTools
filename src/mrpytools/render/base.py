@@ -111,20 +111,53 @@ def base_nans_color(fig_color=None) -> np.ndarray:
     return np.array([0.0, 0.0, 0.0])
 
 
+_BASE_CACHE: dict = {}
+
+
 def compute_base(v, base_num: int, slice_num, slice_index: int, rotate: float,
                  fig_color=None) -> MatStruct:
     """The cache-miss branch of dispBase (``refreshMLRDisplay.m:250-290``): base slice, coords
-    and RGB (gray(256), base clip, gamma; NaN colour; soft edge for flats)."""
+    and RGB (gray(256), base clip, gamma; NaN colour; soft edge for flats).
+
+    Memoised on everything it reads, so that changing an *overlay* -- dragging a clip slider,
+    switching overlays, editing the colormap -- does not redo the base. That matters for flats
+    and surfaces, where the coordinates of every cortical depth are rotated and reassembled
+    (~175 ms on the example session); a volume slice is ~1 ms, and changing slices misses the
+    cache anyway. Only the last base is kept, because these arrays are large (~80 MB for a
+    flat). Callers must treat the result as read-only, which ``disp_base`` does.
+    """
+    from ..core.prefs import get_pref
     from ..core.view import view_get
     base_type = int(view_get(v, "baseType", base_num))
     gamma = float(np.ravel(view_get(v, "baseGamma", base_num))[0])
+    base_data = view_get(v, "baseData", base_num)
+    clip = view_get(v, "baseClip", base_num)
+    cm = view_get(v, "baseCoordMap", base_num)
+    key = (int(base_num), base_type, float(slice_num), int(slice_index), float(rotate), gamma,
+           id(base_data), np.shape(base_data),
+           id(cm.coords) if (not is_empty(cm) and "coords" in cm) else None,
+           np.asarray(clip, dtype=float).tobytes() if not is_empty(clip) else b"",
+           str(get_pref("baseNaNsColor")),
+           None if fig_color is None else np.asarray(fig_color, dtype=float).tobytes())
+    hit = _BASE_CACHE.get(key)
+    if hit is not None and hit[0] is base_data:
+        return hit[1]
+    base = _compute_base_uncached(v, base_num, slice_num, slice_index, rotate, fig_color,
+                                  base_type, gamma, clip)
+    _BASE_CACHE.clear()                       # one entry: the arrays are large
+    _BASE_CACHE[key] = (base_data, base)
+    return base
+
+
+def _compute_base_uncached(v, base_num, slice_num, slice_index, rotate, fig_color,
+                           base_type, gamma, clip) -> MatStruct:
     base = MatStruct()
     base.im, base.coords, base.coordsHomogeneous = get_base_slice(
         v, slice_num, slice_index, rotate, base_num, base_type)
     base.dims = np.array([[base.im.shape[0], base.im.shape[1]]], dtype=float) if base.im is not None else None
     if base.im is not None:
         base.cmap = matlab_gray(256)
-        base.clip = np.asarray(view_get(v, "baseClip", base_num), dtype=float)
+        base.clip = np.asarray(clip, dtype=float)
         rgb = rescale2rgb(base.im, base.cmap, base.clip, gamma)
         bg = base_nans_color(fig_color)
         if base_type == 1:
