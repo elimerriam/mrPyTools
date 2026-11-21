@@ -423,6 +423,37 @@ def _mdir(path):
     return []
 
 
+def _depth_coords(inner, outer, depths):
+    """``inner + d*(outer-inner)`` for each cortical depth, memoised.
+
+    MATLAB recomputes this on every viewGet because the result goes into a *copy* of the
+    coordMap (value semantics), which on a 140k-vertex surface costs ~50 ms a call and happens
+    twice per redraw. The result is a pure function of the two coordinate arrays and the depths,
+    so it is cached on their identity (the cache holds references, so the ids stay valid).
+    Bases are replaced wholesale when loaded, never mutated in place.
+    """
+    key = (id(inner), id(outer), tuple(depths))
+    hit = _DEPTH_COORDS_CACHE.get(key)
+    if hit is not None and hit[0] is inner and hit[1] is outer:
+        return hit[2]
+    coords = np.full(inner.shape + (len(depths),), np.nan)
+    diff = outer - inner
+    for c, d in enumerate(depths):
+        # float(d): a Python scalar keeps single-precision coords single (as MATLAB)
+        coords[..., c] = inner + float(d) * diff
+    shp = list(coords.shape)
+    while len(shp) > 2 and shp[-1] == 1:
+        shp.pop()
+    coords = coords.reshape(shp)
+    if len(_DEPTH_COORDS_CACHE) >= 4:                 # keep at most a few bases alive
+        _DEPTH_COORDS_CACHE.pop(next(iter(_DEPTH_COORDS_CACHE)))
+    _DEPTH_COORDS_CACHE[key] = (inner, outer, coords)
+    return coords
+
+
+_DEPTH_COORDS_CACHE: dict = {}
+
+
 @getter("basecoordmap")
 def _basecoordmap(v, param, args):
     """coordMap = viewGet(view,'baseCoordMap',[baseNum],[corticalDepths])
@@ -445,18 +476,8 @@ def _basecoordmap(v, param, args):
                                   or not _isequal(val.corticalDepths, cortical_depths)):
             if "innerCoords" in val and "outerCoords" in val:
                 val = val.copy(deep=False)  # MATLAB value semantics
-                inner = np.asarray(val.innerCoords)
-                outer = np.asarray(val.outerCoords)
-                depths = _mcolumns(cortical_depths)
-                coords = np.full(inner.shape + (len(depths),), np.nan)
-                diff = outer - inner
-                for c, d in enumerate(depths):
-                    # float(d): Python scalar keeps single-precision coords single (as MATLAB)
-                    coords[..., c] = inner + float(d) * diff
-                shp = list(coords.shape)
-                while len(shp) > 2 and shp[-1] == 1:
-                    shp.pop()
-                val.coords = coords.reshape(shp)
+                val.coords = _depth_coords(np.asarray(val.innerCoords), np.asarray(val.outerCoords),
+                                           _mcolumns(cortical_depths))
                 val.corticalDepths = cortical_depths
     return val
 

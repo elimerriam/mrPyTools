@@ -312,3 +312,37 @@ def test_contiguous_on_flat_map(rv, monkeypatch):  # noqa: F811
     ops.new_roi(v)
     assert not draw.draw_roi(v, "contiguous", 1, seed=(1, 1))               # clipped voxel
     assert "non-zero voxel" in warned[-1]
+
+
+def test_ismember_loc_matches_the_reference_loop():
+    """_ismember_loc is vectorised for speed; it must still be MATLAB's [tf,loc] = ismember(a,b):
+    loc = the LOWEST 1-based index in b, 0 when absent, NaN never a member."""
+    from mrpytools.render.rois import _ismember_loc
+
+    def reference(a, b):                      # the original straightforward implementation
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        first = {}
+        for i, x in enumerate(b):
+            if not np.isnan(x) and x not in first:
+                first[x] = i + 1
+        loc = np.array([first.get(x, 0) if not np.isnan(x) else 0 for x in a], dtype=np.int64)
+        return loc > 0, loc
+
+    rng = np.random.default_rng(0)
+    cases = [([], []), ([1.0], []), ([], [1.0]), ([np.nan], [np.nan]), ([1, 2, 3], [3, 2, 1]),
+             ([2, 2, 5], [2, 2, 2, 5]),                       # duplicates: lowest index wins
+             ([np.nan, 4, np.nan], [4, np.nan, 4]),
+             ([-1.5, 0.0, 1e9], [1e9, 0.0, -1.5])]
+    for _ in range(20):                                        # random, with ties and NaNs
+        b = rng.integers(0, 8, rng.integers(0, 30)).astype(float)
+        a = rng.integers(0, 10, rng.integers(0, 30)).astype(float)
+        if b.size:
+            b[rng.random(b.size) < 0.2] = np.nan
+        if a.size:
+            a[rng.random(a.size) < 0.2] = np.nan
+        cases.append((a, b))
+    for a, b in cases:
+        tf, loc = _ismember_loc(a, b)
+        rtf, rloc = reference(a, b)
+        np.testing.assert_array_equal(loc, rloc, err_msg=f"a={a}, b={b}")
+        np.testing.assert_array_equal(tf, rtf)

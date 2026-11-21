@@ -49,14 +49,32 @@ def mr_sub2ind(dims, *subs) -> np.ndarray:
 
 def _ismember_loc(a, b):
     """[tf loc] = ismember(a, b) for numeric vectors: loc = lowest index (1-based) in b, 0 if
-    absent; NaN is never a member."""
-    a = np.asarray(a, dtype=float)
-    b = np.asarray(b, dtype=float)
-    first = {}
-    for i, x in enumerate(b):
-        if not np.isnan(x) and x not in first:
-            first[x] = i + 1
-    loc = np.array([first.get(x, 0) if not np.isnan(x) else 0 for x in a], dtype=np.int64)
+    absent; NaN is never a member.
+
+    Vectorised (sort + searchsorted): the obvious Python loop costs ~0.7 s per refresh on a
+    140k-vertex surface, which dominated the whole display pipeline."""
+    a = np.asarray(a, dtype=float).ravel()
+    b = np.asarray(b, dtype=float).ravel()
+    loc = np.zeros(a.shape, dtype=np.int64)
+    if a.size == 0 or b.size == 0:
+        return loc > 0, loc
+    b_idx = np.flatnonzero(~np.isnan(b))                  # NaN is never a member
+    if b_idx.size == 0:
+        return loc > 0, loc
+    order = b_idx[np.argsort(b[b_idx], kind="stable")]    # stable: equal values keep their order
+    values = b[order]
+    keep = np.empty(values.shape, dtype=bool)             # first occurrence of each value
+    keep[0] = True
+    np.not_equal(values[1:], values[:-1], out=keep[1:])
+    uniq = values[keep]
+    starts = np.flatnonzero(keep)
+    first_idx = np.minimum.reduceat(order, starts)        # lowest original index per value
+    good = np.flatnonzero(~np.isnan(a))
+    if good.size:
+        pos = np.searchsorted(uniq, a[good])
+        pos_c = np.clip(pos, 0, uniq.size - 1)
+        hit = uniq[pos_c] == a[good]
+        loc[good[hit]] = first_idx[pos_c[hit]] + 1        # 1-based
     return loc > 0, loc
 
 
