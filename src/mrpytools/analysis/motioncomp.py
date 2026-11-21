@@ -1,0 +1,653 @@
+"""Motion compensation (``Analysis/motionComp``): ``motionComp`` (within + between scans),
+``motionCompWithinScan``, ``motionCompBetweenScans`` and ``sliceTimeCorrect``, plus the parameter
+reconciliation, preprocessing, mask and dialog helpers.
+
+Differences from MATLAB (see docs/differences.md): the warp interpolation methods are 'nearest' and
+'linear' only ('cubic'/'spline' raise ``NotImplementedError``); the crop region is typed, not drawn."""
+
+from __future__ import annotations
+
+import os
+
+import numpy as np
+
+from ..core.mlr import mlr
+from ..core.prefs import get_pref, set_pref
+from ..core.view import delete_view, new_view, view_get, view_set
+from ..io import matfile
+from ..io import nifti
+from ..io.matfile import MatStruct, is_empty
+from ..io.tseries import load_tseries, save_new_tseries
+from .average import num2str_row
+from .registration import (est_fil_int_grad, est_motion_interp3, est_motion_iter3, interpn_linear,
+                           warp_affine3, warp_affine_interp3)
+
+__all__ = ["motion_comp", "motion_comp_within_scan", "motion_comp_between_scans", "slice_time_correct",
+           "motion_comp_reconcile_params", "motion_comp_preprocessing", "motion_comp_get_mask",
+           "BASE_FRAMES", "SLICE_TIME_STRINGS", "INTERP_METHODS"]
+
+BASE_FRAMES = ["first", "last", "mean"]
+SLICE_TIME_STRINGS = ["beginning of TR", "middle of TR", "end of TR"]
+INTERP_METHODS = ["nearest", "linear", "cubic", "spline"]       # only the first two are implemented
+SWAP_XY = np.array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]])
+
+
+def _cellrow(items):
+    c = np.empty((1, len(items)), dtype=object)
+    for i, s in enumerate(items):
+        c[0, i] = s
+    return c
+
+
+def _strs(x):
+    return [str(s) for s in np.ravel(x, order="F")] if not isinstance(x, str) else [x]
+
+
+# ----------------------------------------------------------------------------------------------
+# parameters
+# ----------------------------------------------------------------------------------------------
+_DEFAULTS = [("baseFrame", "first"), ("sliceTimeCorrection", 1.0), ("sliceTimeString", "middle of TR"),
+             ("robust", 0.0), ("gradIntensityCorrection", 0.0), ("driftCorrection", 1.0), ("niters", 10.0),
+             ("interpMethod", "linear"), ("tSmooth", 0.0)]
+
+
+def motion_comp_reconcile_params(group_name, params=None):
+    """``newparams = motionCompReconcileParams(groupName, params)``."""
+    group_num = view_get(None, "groupNum", group_name)
+    n = int(view_get(None, "nscans", group_num))
+    files = [view_get(None, "tseriesFile", s, group_num) for s in range(1, n + 1)]
+    descs = [f"motion comp of {group_name} scan {s}: {view_get(None, 'description', s, group_num)}"
+             for s in range(1, n + 1)]
+    p = MatStruct()
+    if params is None:
+        saved = get_pref("motionCompDefaultParams")
+        for name, default in _DEFAULTS:
+            val = saved.get(name) if isinstance(saved, MatStruct) else None
+            p[name] = default if is_empty(val) else val
+        p.groupName = group_name
+        p.baseScan = 1.0
+        p.crop = None
+        p.motionCompGroupName = "MotionComp"
+        p.targetScans = np.arange(1, n + 1, dtype=float).reshape(1, -1)
+        p.tseriesfiles = _cellrow(files)
+        p.descriptions = _cellrow(descs)
+    else:
+        for name in ("groupName", "baseScan", "baseFrame", "sliceTimeCorrection", "sliceTimeString", "robust",
+                     "gradIntensityCorrection", "driftCorrection", "crop", "niters", "motionCompGroupName",
+                     "interpMethod"):
+            p[name] = params.get(name)
+        p.tSmooth = params.tSmooth if "tSmooth" in params else 0.0
+        for opt in ("useMask", "maskROI"):
+            if opt in params:
+                p[opt] = params[opt]
+        tsf = params.tseriesfiles
+        if isinstance(tsf, str) and tsf == "any":
+            tsf, pdesc = files, descs
+        else:
+            tsf, pdesc = _strs(tsf), _strs(params.descriptions)
+        targets, match = [], []
+        for s in np.ravel(params.targetScans).astype(int):
+            if 1 <= s <= n and files[s - 1] in tsf:
+                targets.append(float(s))
+                match.append(tsf.index(files[s - 1]))
+        p.targetScans = np.array(targets).reshape(1, -1)
+        p.tseriesfiles = _cellrow([tsf[m] for m in match])
+        p.descriptions = _cellrow([pdesc[m] for m in match])
+    return _ordered(p)
+
+
+def _ordered(p):
+    out = MatStruct()
+    for k in sorted(p.fieldnames, key=str.lower):
+        out[k] = p[k]
+    return out
+
+
+def _top(item, options):
+    return [item] + [o for o in options if o != item]
+
+
+def _parse_nums(text, what):
+    try:
+        return [float(t) for t in str(text).replace(",", " ").replace("[", " ").replace("]", " ")
+                .replace(";", " ").split()]
+    except ValueError:
+        raise ValueError(f"{what}: numbers expected")
+
+
+def motion_comp_dialog(v, group_name, params, *, title="Set motionComp parameters", default_params=False,
+                       scan_list=None):
+    """``motionCompGUImrParams``: returns reconciled params, or None if cancelled."""
+    group_num = view_get(None, "groupNum", group_name)
+    if is_empty(group_num):
+        raise ValueError(f"group {group_name} not found.")
+    n = int(view_get(None, "nscans", group_num))
+    params = motion_comp_reconcile_params(group_name, params)
+    include = np.zeros(n)
+    include[(np.ravel(params.targetScans).astype(int) - 1)] = 1
+    if scan_list is not None:
+        include[:] = 0
+        include[np.asarray(scan_list, dtype=int) - 1] = 1
+    names = list(view_get(None, "groupNames") or [])
+    if "MotionComp" not in names:
+        names.append("MotionComp")
+    make_new = "Make a new group"
+    names = [make_new] + names
+    mc_name = params.motionCompGroupName
+    if mc_name not in names:
+        names.append(mc_name)
+    crop = params.crop
+    info = [["motionCompGroupName", _top(mc_name, names), "type=popupmenu",
+             "Group name to put the motion compensated scans into"],
+            ["interpMethod", _top(params.interpMethod, INTERP_METHODS), "type=popupmenu",
+             "Interpolation method used to warp the images ('nearest' and 'linear' are implemented)"],
+            ["baseScan", float(np.ravel(params.baseScan)[0]), "incdec=[-1 1]", f"minmax=[1 {n}]", "round=1",
+             "Specifies the scan that everything else will be aligned to"],
+            ["baseFrame", _top(params.baseFrame, BASE_FRAMES), "type=popupmenu",
+             "Specifies which frame (or mean) to align to. First frame can be a bad choice because of "
+             "different T2 contrast"],
+            ["niters", float(params.niters), "incdec=[-1 1]", "minmax=[0 inf]", "round=1",
+             "How many iterations to estimate the optimal transform (use more for high-res images)"],
+            ["sliceTimeCorrection", bool(params.sliceTimeCorrection), "type=checkbox",
+             "Apply slice time correction along with motion compensation. Not appropriate for 3D scans."],
+            ["sliceTimeString", _top(params.sliceTimeString, SLICE_TIME_STRINGS), "type=popupmenu",
+             "Which point in time the slices should be aligned to. May lose first and last frames"],
+            ["driftCorrection", bool(params.driftCorrection), "type=checkbox",
+             "Correct for fluctuations in mean intensity over time before estimating motion (only used to "
+             "estimate, the final time series is made from the original)"],
+            ["tSmooth", float(params.tSmooth), "incdec=[-1 1]", "minmax=[0 10]", "round=1",
+             "Half width of a boxcar window for temporal smoothing before estimating motion"],
+            ["gradIntensityCorrection", bool(params.gradIntensityCorrection), "type=checkbox",
+             "Compensate for the intensity gradient before motion estimation (uses the crop region)"],
+            ["crop", "" if is_empty(crop) else num2str_row(np.ravel(crop)), "type=string",
+             "Crop region as 6 numbers: y0 x0 z0 y1 x1 z1 (blank: whole volume)"],
+            ["robust", bool(params.robust), "type=checkbox", "Robust contrast estimator (noisy images)"],
+            ["include", num2str_row(np.flatnonzero(include) + 1), "type=string",
+             "Scans to include: " + "; ".join(f"{s}: {view_get(None, 'tseriesFile', s, group_num)}"
+                                              for s in range(1, n + 1))]]
+    roi_names = list(view_get(v, "roiNames") or []) if v is not None else []
+    if roi_names:
+        info.append(["useMask", bool(params.get("useMask", 0)), "type=checkbox",
+                     "Only use the part of the image inside an ROI for motion estimation"])
+        info.append(["maskROI", _top(params.get("maskROI", roi_names[0]), roi_names), "type=popupmenu",
+                     "The ROI used as the mask", "contingent=useMask"])
+    defaults = {e[0]: (e[1][0] if isinstance(e[1], list) else e[1]) for e in info}
+    if default_params:
+        out = defaults
+    else:
+        out = mlr.params_dialog(title, info, defaults, modal=True)
+    if out is None:
+        return None
+    q = MatStruct()
+    q.groupName = group_name
+    mc = out["motionCompGroupName"]
+    if mc == make_new:
+        nm = mlr.params_dialog("Name for new group", [["groupName", "", "type=string", "Name for new group"]],
+                               {"groupName": ""}, modal=True)
+        if nm is None or not str(nm["groupName"]).strip():
+            mlr.disp("(motionComp) Invalid groupName")
+            return None
+        mc = "".join(c if c.isalnum() or c in "_-" else "_" for c in str(nm["groupName"]).strip())
+    q.motionCompGroupName = mc
+    q.interpMethod = out["interpMethod"]
+    q.baseScan = float(out["baseScan"])
+    q.baseFrame = out["baseFrame"]
+    q.niters = float(out["niters"])
+    q.sliceTimeCorrection = float(bool(out["sliceTimeCorrection"]))
+    q.sliceTimeString = out["sliceTimeString"]
+    q.driftCorrection = float(bool(out["driftCorrection"]))
+    q.tSmooth = float(out["tSmooth"])
+    q.gradIntensityCorrection = float(bool(out["gradIntensityCorrection"]))
+    c = _parse_nums(out["crop"], "crop") if str(out["crop"]).strip() else []
+    if c and len(c) != 6:
+        mlr.warn("(motionComp) crop must have 6 numbers")
+        return None
+    q.crop = np.array(c).reshape(2, 3) if c else None
+    q.robust = float(bool(out["robust"]))
+    if "useMask" in out:
+        q.useMask = float(bool(out["useMask"]))
+        q.maskROI = out.get("maskROI")
+    inc = [int(x) for x in _parse_nums(out["include"], "include") if 1 <= x <= n]
+    q.targetScans = np.array(sorted(set(inc)), dtype=float).reshape(1, -1)
+    files = [view_get(None, "tseriesFile", s, group_num) for s in range(1, n + 1)]
+    q.tseriesfiles = _cellrow([files[int(s) - 1] for s in np.ravel(q.targetScans)])
+    q.descriptions = _cellrow([f"motion comp of {group_name} scan {int(s)}: "
+                               f"{view_get(None, 'description', int(s), group_num)}"
+                               for s in np.ravel(q.targetScans)])
+    set_pref("motionCompDefaultParams", q)
+    return _ordered(q)
+
+
+# ----------------------------------------------------------------------------------------------
+# helpers
+# ----------------------------------------------------------------------------------------------
+def motion_comp_get_mask(v, params, scan_num, group_num):
+    """``mask = motionCompGetMask(view, params, scanNum, groupNum)``: ones, or 1 inside the mask ROI."""
+    from ..core.roi_coords import get_roi_coordinates
+    from ..roi.ops import load_roi
+    scan_dims = [int(x) for x in np.ravel(view_get(v, "scanDims", scan_num, group_num))[:3]]
+    roi_num = None
+    if params.get("useMask") and not is_empty(params.get("maskROI")):
+        roi_num = view_get(v, "roiNum", params.maskROI)
+        if is_empty(roi_num):
+            load_roi(v, params.maskROI)
+            roi_num = view_get(v, "roiNum", params.maskROI)
+        if is_empty(roi_num):
+            mlr.disp(f"(motionComp) Could not load mask {params.maskROI}")
+    if is_empty(roi_num):
+        return np.ones(scan_dims)
+    coords, _ = get_roi_coordinates(v, roi_num, scan_num, group_num)
+    mask = np.zeros(scan_dims)
+    if coords is not None and np.size(coords):
+        c = np.asarray(coords)[:3].astype(int) - 1
+        ok = np.all((c >= 0) & (c < np.array(scan_dims)[:, None]), axis=0)
+        mask[c[0, ok], c[1, ok], c[2, ok]] = 1
+    return mask
+
+
+def motion_comp_preprocessing(tseries, params, junk_frames, n_frames, total_frames, slice_times, mask=None):
+    """``[correctedTseries, crop, sliceTimes, baseVol, baseF] = motionCompPreprocessing(...)``.
+    ``tseries`` is (d1, d2, d3, t) (a 3-D array is one frame). ``baseF`` is 1-based (0 for 'mean')."""
+    ts = np.array(tseries, dtype=float)
+    if ts.ndim == 3:
+        ts = ts[..., None]
+    junk_frames, n_frames, total_frames = int(junk_frames), int(n_frames), int(total_frames)
+    base_frame = params.baseFrame
+    stc = bool(params.sliceTimeCorrection)
+    shape = ts.shape[:3]
+    crop = params.crop
+    if is_empty(crop):
+        crop = np.array([[2, 2, 2], np.array(shape) - 2], dtype=float)
+    else:
+        crop = np.array(crop, dtype=float).reshape(2, 3)
+        crop[0] = np.maximum(crop[0], 2)
+        crop[1] = np.minimum(crop[1], np.array(shape) - 2)
+    c0, c1 = crop[0].astype(int) - 1, crop[1].astype(int)
+    csl = (slice(c0[0], c1[0]), slice(c0[1], c1[1]), slice(c0[2], c1[2]))
+    if stc:
+        st = np.ravel(np.asarray(slice_times, dtype=float))
+        s = params.sliceTimeString
+        if s == "end of TR":
+            st = st - 1
+        elif s == "middle of TR":
+            st = st - 0.5
+        elif s != "beginning of TR":
+            raise ValueError("Invalid slice times")
+    else:
+        st = None
+    if params.driftCorrection:
+        for f in range(total_frames):
+            m = ts[csl + (f,)].mean()
+            ts[..., f] = ts[..., f] / m
+    if params.gradIntensityCorrection:
+        mean_vol = ts[..., junk_frames:junk_frames + n_frames].mean(axis=3)
+        inten, noise = est_fil_int_grad(mean_vol, False)
+        noise_crop = noise[csl]
+        sigma2 = noise_crop[~np.isnan(noise_crop)].mean()
+        denom = inten ** 2 + sigma2
+        for f in range(total_frames):
+            ts[..., f] = ts[..., f] * inten / denom
+    t_smooth = int(params.get("tSmooth", 0) or 0)
+    if t_smooth:
+        tmp = ts.copy()
+        for f in range(total_frames):
+            lo, hi = max(f - t_smooth, 0), min(f + t_smooth, total_frames - 1)
+            ts[..., f] = np.nanmean(tmp[..., lo:hi + 1], axis=3)
+    if base_frame == "first":
+        base_f = junk_frames + 1
+        if stc and params.sliceTimeString != "end of TR":
+            base_f = max(2, base_f)
+        base_vol = ts[..., base_f - 1]
+    elif base_frame == "last":
+        if stc and params.sliceTimeString != "beginning of TR":
+            base_f = ts.shape[3] - 1
+        else:
+            base_f = ts.shape[3]
+        base_vol = ts[..., base_f - 1]
+    elif base_frame == "mean":
+        base_f = 0
+        base_vol = np.nanmean(ts[..., junk_frames:junk_frames + n_frames], axis=3)
+    else:
+        raise ValueError("Invalid base frame")
+    if mask is not None and np.any(np.asarray(mask) != 1):
+        mlr.disp("(motionCompPreprocessing) Applying mask")
+        if np.shape(mask) == shape:
+            base_vol = mask * base_vol
+            ts = ts * np.asarray(mask)[..., None]
+        else:
+            mlr.disp(f"(motionCompPreprocessing) Mask size {np.shape(mask)} does not match tSeries size {shape}")
+    return ts, crop, st, base_vol, base_f
+
+
+def _volume_params(params):
+    """Params for preprocessing a single mean volume (between scans). MATLAB passes the params through with
+    slice-time correction still on, which makes ``baseF = max(2, 1)`` index past the single frame (an error);
+    a mean volume has no slice timing to correct, so it is switched off here."""
+    q = params.copy()
+    q.sliceTimeCorrection = 0.0
+    return q
+
+
+def _check_interp(params):
+    if params.interpMethod not in ("nearest", "linear"):
+        raise NotImplementedError(f"(motionComp) interpMethod {params.interpMethod!r} is not ported: use "
+                                  "'nearest' or 'linear'")
+
+
+def _load4(view, scan):
+    dims = [int(x) for x in np.ravel(view_get(view, "scanDims", scan))[:3]]
+    return np.asarray(load_tseries(view, scan), dtype=float).reshape(*dims, -1)
+
+
+def _get_params(v, params, fn_label, just_get_params, default_params, scan_list):
+    group_name = view_get(v, "groupName")
+    if default_params:
+        params = motion_comp_dialog(v, group_name, params, default_params=True, scan_list=scan_list)
+    elif params is None:
+        params = motion_comp_dialog(v, group_name, None, scan_list=scan_list)
+    else:
+        params = motion_comp_reconcile_params(params.groupName, params)
+    if params is None:
+        mlr.disp(f"{fn_label}: motion compensation cancelled")
+    return params
+
+
+class _Setup:
+    """The two views and group bookkeeping shared by the four drivers."""
+
+    def __init__(self, v, params):
+        self.v, self.params = v, params
+        self.group_name = params.groupName
+        self.view_base = new_view(view_get(v, "viewType"))
+        self.group_num = view_get(self.view_base, "groupNum", self.group_name)
+        if not self.group_num:
+            delete_view(self.view_base)
+            raise RuntimeError(f"motionComp: {self.group_name} does not exist.")
+        view_set(self.view_base, "currentGroup", self.group_num)
+        self.view_mc = new_view(view_get(v, "viewType"))
+        mc_name = params.motionCompGroupName
+        mc_num = view_get(self.view_mc, "groupNum", mc_name)
+        if is_empty(mc_num) or mc_num == 0:
+            view_set(v, "newGroup", mc_name)
+            mc_num = view_get(self.view_mc, "groupNum", mc_name)
+        view_set(self.view_mc, "currentGroup", mc_num)
+        self.targets = [int(s) for s in np.ravel(params.targetScans)]
+        self.descs = _strs(params.descriptions)
+
+    def close(self):
+        delete_view(self.view_base)
+        delete_view(self.view_mc)
+
+    def save(self, warped, scan, prefix, evalfn, extra, hdr_from_base=None, junk_zero=False, n_frames=None, desc=None):
+        vb = self.view_base
+        sp = view_get(vb, "scanParams", scan)
+        sp.description = f"{prefix} {desc}"
+        sp.fileName = None
+        sp.originalFileName = _cellrow([view_get(vb, "tseriesfile", scan)])
+        sp.originalGroupName = _cellrow([self.group_name])
+        if junk_zero:
+            sp.junkFrames = 0.0
+            sp.nFrames = float(n_frames)
+        if hdr_from_base is not None:
+            bscan = hdr_from_base
+            nifti.set_qform(sp.niftiHdr, view_get(vb, "scanqform", bscan, self.group_name))
+            nifti.set_sform(sp.niftiHdr, view_get(vb, "scansform", bscan, self.group_name))
+        _, name = save_new_tseries(self.view_mc, warped, sp, sp.niftiHdr)
+        tdir = view_get(self.view_mc, "tseriesdir")
+        data = {"evalstr": f"view = newView('Volume'); view = {evalfn}(view,params);",
+                "params": self.params, "tseriesFileName": name}
+        data.update(extra)
+        matfile.savemat(os.path.join(tdir, os.path.splitext(name)[0] + ".mat"), data)
+        return name
+
+
+def _transforms_cell(ts):
+    return _cellrow(list(ts))
+
+
+def _estimate_within(tseries_tmp, base_vol, base_f, junk, total, params, st, crop, robust, niters,
+                     progress, label, warp_source, interp, record):
+    """The frame loop of motionCompWithinScan / the base scan of motionComp. Returns (warped, transforms)."""
+    stc = bool(params.sliceTimeCorrection)
+    warped = np.zeros(warp_source.shape)
+    transforms = []
+    M = np.eye(4)
+    for frame in range(1, total + 1):
+        progress(label, frame / total)
+        if frame == base_f:
+            M = np.eye(4)
+        else:
+            Minit = np.eye(4) if frame <= junk else M
+            if stc:
+                if params.baseFrame == "mean":
+                    M = est_motion_interp3(base_vol, tseries_tmp, 1, frame, niters, Minit, st, True, robust, False, crop)
+                else:
+                    M = est_motion_interp3(tseries_tmp, tseries_tmp, base_f, frame, niters, Minit, st, True, robust,
+                                           False, crop)
+            else:
+                M = est_motion_iter3(base_vol, tseries_tmp[..., frame - 1], niters, Minit, True, robust, False, crop)
+        transforms.append(M)
+        if stc:
+            warped[..., frame - 1] = warp_affine_interp3(warp_source, frame, M, st, np.nan, interp)
+        else:
+            warped[..., frame - 1] = warp_affine3(warp_source[..., frame - 1], M, np.nan, 0, interp)
+    return warped, transforms
+
+
+# ----------------------------------------------------------------------------------------------
+# drivers
+# ----------------------------------------------------------------------------------------------
+def motion_comp_within_scan(v, params=None, *, just_get_params=False, default_params=False, scan_list=None,
+                            progress=None):
+    """``[view params] = motionCompWithinScan(view, params, ...)``: returns the params (None if cancelled)."""
+    progress = progress or mlr.progress
+    if int(view_get(v, "nScans")) == 0:
+        mlr.warn("(motionCompWithinScans) No scans in group")
+        return None
+    params = _get_params(v, params, "motionCompWithinScan", just_get_params, default_params, scan_list)
+    if params is None or just_get_params:
+        return params
+    _check_interp(params)
+    S = _Setup(v, params)
+    try:
+        stc = bool(params.sliceTimeCorrection)
+        targets = [s for s in S.targets if int(np.ravel(view_get(S.view_base, "datasize", s))[2]) >= 8]
+        for s in set(S.targets) - set(targets):
+            mlr.warn(f"Ignoring scan {s}. Motion compensation requires at least 8 slices")
+        if not targets:
+            raise RuntimeError("(motionComWithinScan) No target scans with 8 or more slices")
+        for i, scan in enumerate(targets):
+            tseries = _load4(S.view_base, scan)
+            junk = int(view_get(S.view_base, "junkframes", scan))
+            nfr = int(view_get(S.view_base, "nFrames", scan))
+            total = int(view_get(S.view_base, "totalFrames", scan))
+            mask = motion_comp_get_mask(v, params, scan, S.group_num)
+            st = view_get(S.view_base, "sliceTimes", scan) if stc else None
+            tmp, crop, st, base_vol, base_f = motion_comp_preprocessing(tseries, params, junk, nfr, total, st, mask)
+            warped, transforms = _estimate_within(
+                tmp, base_vol, base_f, junk, total, params, st, crop, bool(params.robust), int(params.niters),
+                progress, f"(motionComp) Computing motion compensation for scan {scan}", tseries,
+                params.interpMethod, None)
+            desc = S.descs[S.targets.index(scan)]
+            S.save(warped, scan, "Within", "motionCompWithinScan", {"transforms": _transforms_cell(transforms)},
+                   desc=desc)
+        return params
+    finally:
+        S.close()
+
+
+def motion_comp_between_scans(v, params=None, *, just_get_params=False, default_params=False, scan_list=None,
+                              progress=None):
+    """``[view params] = motionCompBetweenScans(view, params, ...)``."""
+    progress = progress or mlr.progress
+    if int(view_get(v, "nScans")) == 0:
+        mlr.warn("(motionCompBetweenScans) No scans in group")
+        return None
+    params = _get_params(v, params, "motionCompBetweenScans", just_get_params, default_params, scan_list)
+    if params is None or just_get_params:
+        return params
+    _check_interp(params)
+    S = _Setup(v, params)
+    try:
+        base_scan = int(np.ravel(params.baseScan)[0])
+        base_size = [int(x) for x in np.ravel(view_get(S.view_base, "datasize", base_scan))[:3]]
+        if base_size[2] < 8:
+            raise RuntimeError("Motion compensation requires at least 8 slices")
+        targets = []
+        for s in S.targets:
+            if [int(x) for x in np.ravel(view_get(S.view_base, "datasize", s))[:3]] != base_size:
+                mlr.warn(f"Ignoring scan {s}. Motion compensation requires the datasize to match the base scan")
+            else:
+                targets.append(s)
+        robust, niters = bool(params.robust), int(params.niters)
+        interp = params.interpMethod
+        ts = _load4(S.view_base, base_scan)
+        junk = int(view_get(S.view_base, "junkframes", base_scan))
+        nfr = int(view_get(S.view_base, "nFrames", base_scan))
+        base_mean = np.nanmean(ts[..., junk:junk + nfr], axis=3)
+        mask = motion_comp_get_mask(v, params, base_scan, S.group_num)
+        base_mean, crop, *_ = motion_comp_preprocessing(base_mean, _volume_params(params), 0, 1, 1, None, mask)
+        base_mean = base_mean[..., 0]
+        for i, scan in enumerate(targets):
+            progress("Computing between scan motion compensation", (i + 1) / len(targets))
+            tseries = _load4(S.view_base, scan)
+            scan2scan = np.asarray(view_get(S.view_base, "scan2scan", base_scan, S.group_num, scan, S.group_num),
+                                   dtype=float)
+            Minit = SWAP_XY @ scan2scan @ SWAP_XY
+            junk = int(view_get(S.view_base, "junkframes", scan))
+            nfr = int(view_get(S.view_base, "nFrames", scan))
+            total = int(view_get(S.view_base, "totalFrames", scan))
+            if scan == base_scan:
+                transform, warped = np.eye(4), tseries
+            else:
+                warped = np.zeros(tseries.shape)
+                mask = motion_comp_get_mask(v, params, scan, S.group_num)
+                tmean = np.nanmean(tseries[..., junk:junk + nfr], axis=3)
+                tmean = motion_comp_preprocessing(tmean, _volume_params(params), 0, 1, 1, None, mask)[0][..., 0]
+                mlr.disp(f"Computing motion estimates for scan {scan} ...")
+                transform = est_motion_iter3(base_mean, tmean, niters, Minit, True, robust, False, crop)
+                for f in range(total):
+                    warped[..., f] = warp_affine3(tseries[..., f], transform, np.nan, 0, interp)
+            S.save(warped, scan, "Between", "motionCompBetweenScans", {"transform": transform},
+                   hdr_from_base=base_scan, junk_zero=True, n_frames=nfr, desc=S.descs[S.targets.index(scan)])
+        return params
+    finally:
+        S.close()
+
+
+def motion_comp(v, params=None, *, just_get_params=False, default_params=False, scan_list=None, progress=None):
+    """``[view params] = motionComp(view, params, ...)``: within-scan compensation of the base scan, then every
+    target scan is registered frame by frame to the base scan's mean image."""
+    progress = progress or mlr.progress
+    if int(view_get(v, "nScans")) == 0:
+        mlr.warn("(motionComp) No scans in group")
+        return None
+    params = _get_params(v, params, "motionComp", just_get_params, default_params, scan_list)
+    if params is None or just_get_params:
+        return params
+    _check_interp(params)
+    S = _Setup(v, params)
+    try:
+        stc = bool(params.sliceTimeCorrection)
+        base_scan = int(np.ravel(params.baseScan)[0])
+        robust, niters, interp = bool(params.robust), int(params.niters), params.interpMethod
+        base_size = [int(x) for x in np.ravel(view_get(S.view_base, "datasize", base_scan))[:3]]
+        if base_size[2] < 8:
+            raise RuntimeError("Motion compensation requires at least 8 slices")
+        targets = []
+        for s in S.targets:
+            if [int(x) for x in np.ravel(view_get(S.view_base, "datasize", s))[:3]] != base_size:
+                mlr.warn(f"(motionComp) Ignoring scan {s}. Motion compensation requires the datasize to match "
+                         "the base scan")
+            else:
+                targets.append(s)
+        # within-scan compensation of the base scan -> its mean
+        tseries = _load4(S.view_base, base_scan)
+        junk = int(view_get(S.view_base, "junkframes", base_scan))
+        nfr = int(view_get(S.view_base, "nFrames", base_scan))
+        total = int(view_get(S.view_base, "totalFrames", base_scan))
+        st = view_get(S.view_base, "sliceTimes", base_scan) if stc else None
+        mask = motion_comp_get_mask(v, params, base_scan, S.group_num)
+        tmp, crop, new_st, base_vol, base_f = motion_comp_preprocessing(tseries, params, junk, nfr, total, st, mask)
+        warped, _ = _estimate_within(
+            tmp, base_vol, base_f, junk, total, params, new_st, crop, robust, niters,
+            progress, f"(motionComp) Computing within scan motion compensation for base scan {base_scan}",
+            tmp, interp, None)
+        base_mean = np.nanmean(warped[..., junk:junk + nfr], axis=3)
+        del tseries, tmp, warped
+        for i, scan in enumerate(targets):
+            tseries = _load4(S.view_base, scan)
+            junk = int(view_get(S.view_base, "junkframes", scan))
+            nfr = int(view_get(S.view_base, "nFrames", scan))
+            total = int(view_get(S.view_base, "totalFrames", scan))
+            scan2scan = np.asarray(view_get(S.view_base, "scan2scan", base_scan, S.group_num, scan, S.group_num),
+                                   dtype=float)
+            mask = motion_comp_get_mask(v, params, scan, S.group_num)
+            st = view_get(S.view_base, "sliceTimes", scan) if stc else None
+            tmp, crop, new_st, *_ = motion_comp_preprocessing(tseries, params, junk, nfr, total, st, mask)
+            M = scan2scan
+            transforms = []
+            for frame in range(1, total + 1):
+                progress(f"(motionComp) Computing motion estimates for scan {scan}", frame / total)
+                Minit = scan2scan if frame <= junk else M
+                if stc:
+                    M = est_motion_interp3(base_mean, tmp, 1, frame, niters, Minit, new_st, True, robust, False, crop)
+                else:
+                    M = est_motion_iter3(base_mean, tmp[..., frame - 1], niters, Minit, True, robust, False, crop)
+                transforms.append(M)
+            del tmp
+            out = np.zeros(tseries.shape)
+            for frame in range(1, total + 1):
+                progress(f"(motionComp) Warping image volumes for scan {scan}", frame / total)
+                if stc:
+                    out[..., frame - 1] = warp_affine_interp3(tseries, frame, transforms[frame - 1], new_st,
+                                                              np.nan, interp)
+                else:
+                    out[..., frame - 1] = warp_affine3(tseries[..., frame - 1], transforms[frame - 1], np.nan, 0, interp)
+            S.save(out, scan, "Full", "motionComp", {"transforms": _transforms_cell(transforms)},
+                   hdr_from_base=base_scan, desc=S.descs[S.targets.index(scan)])
+        return params
+    finally:
+        S.close()
+
+
+def slice_time_correct(v, params=None, *, default_params=False, scan_list=None, progress=None):
+    """``view = sliceTimeCorrect(view, params)``: only the slice-time interpolation, no motion estimate."""
+    progress = progress or mlr.progress
+    if int(view_get(v, "nScans")) == 0:
+        mlr.warn("(sliceTimeCorrect) No scans in group")
+        return None
+    params = _get_params(v, params, "sliceTimeCorrect", False, default_params, scan_list)
+    if params is None:
+        return None
+    if not params.sliceTimeCorrection:
+        mlr.disp("Slice time correction cancelled")
+        return None
+    if params.interpMethod not in ("nearest", "linear"):
+        raise NotImplementedError("sliceTimeCorrect: only 'nearest' and 'linear' are ported")
+    S = _Setup(v, params)
+    try:
+        for scan in S.targets:
+            tseries = _load4(S.view_base, scan)
+            total = int(view_get(S.view_base, "totalFrames", scan))
+            ts = np.concatenate([tseries, tseries[..., -1:]], axis=3)
+            st = np.ravel(np.asarray(view_get(S.view_base, "sliceTimes", scan), dtype=float))
+            sts = params.sliceTimeString
+            st = st if sts == "end of TR" else (st - 0.5 if sts == "middle of TR" else st - 1)
+            if sts not in SLICE_TIME_STRINGS:
+                raise ValueError("Invalid slice times")
+            ny, nx, nz, _ = ts.shape
+            yg, xg, zg = np.meshgrid(np.arange(1.0, ny + 1), np.arange(1.0, nx + 1), np.arange(1.0, nz + 1),
+                                     indexing="ij")
+            warped = np.zeros(tseries.shape)
+            for f in range(total):
+                progress(f"Computing slice time correction for scan {scan}", (f + 1) / total)
+                tgrid = (f + 1) - st[None, None, :] + 0 * yg
+                if params.interpMethod == "nearest":
+                    tgrid = np.floor(tgrid + 0.5)
+                warped[..., f] = interpn_linear(ts, [yg.ravel(order="F"), xg.ravel(order="F"), zg.ravel(order="F"),
+                                                    tgrid.ravel(order="F")], np.nan).reshape((ny, nx, nz), order="F")
+            S.save(warped, scan, "Within", "sliceTimeCorrect", {}, desc=S.descs[S.targets.index(scan)])
+        return params
+    finally:
+        S.close()

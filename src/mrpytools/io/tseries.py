@@ -124,7 +124,11 @@ def save_new_tseries(v, tseries, scan_params=None, hdr=None, make_link=False):
             ext = os.path.splitext(tseries)[1]
         else:
             ext = get_pref("niftiFileExtension") or ".img"
+        from datetime import timedelta
         now = datetime.now()
+        d0 = view_get(v, "tseriesdir")
+        while os.path.exists(os.path.join(d0, f"tseries-{now:%y%m%d}-{now:%H%M%S}{ext}")):
+            now += timedelta(seconds=1)                       # two scans saved within one second must not collide
         sp.fileName = f"tseries-{now:%y%m%d}-{now:%H%M%S}{ext}"
     name = sp.fileName
     directory = view_get(v, "tseriesdir")
