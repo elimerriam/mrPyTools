@@ -13,7 +13,8 @@ import numpy as np
 from ..core.mlr import mlr
 from ..render.imgproc import mround
 
-__all__ = ["remove_baseline", "percent_tseries", "compute_coranal"]
+__all__ = ["remove_baseline", "percent_tseries", "compute_coranal", "event_related_detrend",
+           "hipass_filter", "apply_hipass"]
 
 
 def _as2d(a):
@@ -137,3 +138,53 @@ def compute_coranal(tseries, ncycles, detrend, spatial_normalization, trigonomet
     if vec:
         return co[0], amp[0], ph[0], pt[:, 0]
     return co, amp, ph, pt
+
+
+def event_related_detrend(data, demean=False):
+    """``eventRelatedDetrend(data, demean)``: time is the first axis of ``data`` (T x N or T). Removes the
+    linear trend (regression on [t 1], t = 0..1); the mean is kept unless ``demean``."""
+    a = np.asarray(data, dtype=float)
+    vec = a.ndim == 1
+    if vec:
+        a = a[:, None]
+    n = a.shape[0]
+    A = np.column_stack([np.arange(n) / (n - 1) if n > 1 else np.zeros(n), np.ones(n)])
+    coef = np.linalg.solve(A.T @ A, A.T @ a)
+    out = a - A @ coef if demean else a - np.outer(A[:, 0], coef[0])
+    return out[:, 0] if vec else out
+
+
+def hipass_filter(n, tr, cutoff, notch=0):
+    """The frequency-domain filter of ``eventRelatedHighpass(d, cutoff, 'init')``: 0 below the cutoff, a
+    Gaussian edge above it, mirrored for the negative frequencies; the DC component is kept.
+    ``notch`` (tSense acceleration 2 or 4) additionally zeroes the highest frequencies."""
+    n = int(n)
+    freqdelta = 1.0 / (n * tr)
+    freqs = np.arange(n) * freqdelta
+    f = np.ones(n)
+    f[freqs < cutoff] = 0
+    smooth = 1 - np.exp(-((freqs - cutoff) ** 2) / (2 * (cutoff / 2) ** 2))
+    above = freqs > cutoff
+    f[above] = smooth[above]
+    if n % 2:                                           # isodd: f(n:-1:round(n/2)+1) = f(2:round(n/2))
+        half = int(np.floor(n / 2 + 0.5))
+        f[n - 1:half - 1 + 0:-1] = f[1:half]
+    else:                                               # f(n:-1:n/2+2) = f(2:n/2)
+        f[n - 1:n // 2:-1] = f[1:n // 2]
+    if notch:
+        if n % 2 == 0:
+            if notch == 2:
+                f[n // 2] = 0
+            elif notch == 4:
+                f[n // 2] = f[n // 4] = f[3 * n // 4] = 0
+        else:
+            f[(n + 1) // 2 - 1:(n + 1) // 2 + 1] = 0
+    f[0] = 1
+    return f
+
+
+def apply_hipass(data, filt):
+    """The 'filter' step of eventRelatedHighpass for ``data`` (N voxels x T): linear detrend (slope only),
+    then multiply the spectrum by ``filt`` and keep the real part."""
+    a = event_related_detrend(np.asarray(data, dtype=float).T).T
+    return np.real(np.fft.ifft(np.fft.fft(a, axis=1) * np.asarray(filt)[None, :], axis=1))

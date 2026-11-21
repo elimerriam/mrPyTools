@@ -1,0 +1,241 @@
+"""Average Time Series (``Analysis/AverageTSeries/averageTSeries.m`` + reconcile + dialog).
+
+Averages the selected scans of a group (after dropping junk frames, optionally circularly shifting
+and/or reversing each scan in time, and warping scans to the base scan's space when their
+transforms differ) into a new scan of the 'Averages' group."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ..core.mlr import mlr
+from ..core.view import delete_view, new_view, to_cell, view_get, view_set
+from ..io import matfile
+from ..io.matfile import MatStruct, is_empty
+from ..io.mlrimage import read_nifti_header
+from ..io.tseries import load_tseries, save_new_tseries
+from .registration import warp_affine3
+
+__all__ = ["average_tseries", "average_reconcile_params", "num2str_row", "INTERP_METHODS"]
+
+INTERP_METHODS = ["nearest", "linear"]
+
+
+def num2str_row(values) -> str:
+    """MATLAB ``num2str`` of an integer row: columns separated by two spaces ("1  2  10")."""
+    vals = [int(x) for x in np.ravel(values)]
+    if not vals:
+        return ""
+    w = max(len(str(abs(x))) + (1 if x < 0 else 0) for x in vals) + 2
+    return "".join(f"{x:{w}d}" for x in vals).strip()
+
+
+def _row(x):
+    return np.asarray(x, dtype=float).reshape(1, -1)
+
+
+def _cellrow(items):
+    c = np.empty((1, len(items)), dtype=object)
+    for i, s in enumerate(items):
+        c[0, i] = s
+    return c
+
+
+def _tseries_files(group_num):
+    n = int(view_get(None, "nscans", group_num))
+    return [view_get(None, "tseriesFile", s, group_num) for s in range(1, n + 1)], n
+
+
+def average_reconcile_params(group_name, params=None, scan_list=None):
+    """``newparams = averageTSeriesReconcileParams(groupName, params, 'scanList', ...)``."""
+    group_num = view_get(None, "groupNum", group_name)
+    files, n = _tseries_files(group_num)
+    p = MatStruct()
+    if params is None:
+        scans = list(range(1, n + 1)) if scan_list is None else [int(s) for s in scan_list]
+        p.scanList = _row(scans)
+        p.shiftList = np.zeros((1, len(scans)))
+        p.reverseList = np.zeros((1, len(scans)))
+        p.tseriesfiles = _cellrow([files[s - 1] for s in scans])
+        p.baseScan = 1.0
+        p.groupName = group_name
+        p.aveGroupName = "Averages"
+        p.interpMethod = "nearest"
+        p.description = f"Average from {group_name} of scans: {num2str_row(scans)}"
+        p.fileName = None
+        return p
+    tsf = params.tseriesfiles
+    tsf = files if (isinstance(tsf, str) and tsf == "any") else [str(x) for x in np.ravel(tsf, order="F")]
+    scans, match = [], []
+    for s in np.ravel(params.scanList).astype(int):
+        if 1 <= s <= n and files[s - 1] in tsf:
+            scans.append(int(s))
+            match.append(tsf.index(files[s - 1]))
+    shift, rev = np.ravel(params.shiftList), np.ravel(params.reverseList)
+    p.scanList = _row(scans)
+    p.shiftList = _row([shift[m] for m in match])
+    p.reverseList = _row([rev[m] for m in match])
+    p.tseriesfiles = _cellrow([tsf[m] for m in match])
+    p.baseScan = float(np.ravel(params.baseScan)[0])
+    p.groupName = group_name
+    p.aveGroupName = params.aveGroupName
+    p.interpMethod = params.interpMethod
+    desc = params.get("description")
+    if is_empty(desc) or desc == f"Average from {group_name} of scans: {num2str_row(range(1, n + 1))}":
+        p.description = f"Average from {group_name} of scans: {num2str_row(scans)}"
+    else:
+        p.description = desc
+    p.fileName = None
+    return p
+
+
+def _parse_ints(text, what):
+    try:
+        return [float(t) for t in str(text).replace(",", " ").replace("[", " ").replace("]", " ").split()]
+    except ValueError:
+        raise ValueError(f"{what}: numbers expected")
+
+
+def average_dialog(group_name, params):
+    """The parameter dialog (``averageTSeriesGUI``): returns reconciled params or None."""
+    group_num = view_get(None, "groupNum", group_name)
+    n = int(view_get(None, "nscans", group_num))
+    names = list(view_get(None, "groupNames") or [])
+    descs = "; ".join(f"{s}: {view_get(None, 'description', s, group_num)}" for s in range(1, n + 1))
+    info = [["scanList", num2str_row(params.scanList), "type=string", f"Scans to average. {descs}"],
+            ["shiftList", num2str_row(params.shiftList), "type=string",
+             "Circular shift (in volumes) of each scan, one number per scan of the list"],
+            ["reverseList", num2str_row(params.reverseList), "type=string",
+             "1 to reverse a scan in time, 0 not to, one number per scan of the list"],
+            ["baseScan", float(np.ravel(params.baseScan)[0]), "round=1", f"minmax=[1 {n}]",
+             "Scan that the others are warped to"],
+            ["aveGroupName", params.aveGroupName, "type=string",
+             "Group the average is put into (created if needed). Existing groups: " + ", ".join(names)],
+            ["interpMethod", [params.interpMethod] + [m for m in INTERP_METHODS if m != params.interpMethod],
+             "type=popupmenu", "Interpolation used when scans are warped to the base scan"],
+            ["description", params.description, "type=string", "Description of the new scan"]]
+    defaults = {k: e[1] if not isinstance(e[1], list) else e[1][0] for k, e in ((e[0], e) for e in info)}
+    out = mlr.params_dialog("Average time series", info, defaults, modal=True)
+    if out is None:
+        return None
+    scans = _parse_ints(out["scanList"], "scanList")
+    shift = _parse_ints(out["shiftList"], "shiftList")
+    rev = _parse_ints(out["reverseList"], "reverseList")
+    if not (len(scans) == len(shift) == len(rev)):
+        mlr.warn("(averageTSeries) scanList, shiftList and reverseList must have the same number of entries")
+        return None
+    q = MatStruct()
+    q.scanList, q.shiftList, q.reverseList = _row(scans), _row(shift), _row(rev)
+    q.tseriesfiles = "any"
+    q.baseScan = float(out["baseScan"])
+    q.groupName = group_name
+    q.aveGroupName = out["aveGroupName"].strip() or "Averages"
+    q.interpMethod = out["interpMethod"]
+    q.description = out["description"]
+    q.fileName = None
+    return average_reconcile_params(group_name, q)
+
+
+def average_tseries(v, params=None, *, just_get_params=False, default_params=False, scan_list=None, progress=None):
+    """``[view params] = averageTSeries(view, params, ...)``. Returns the params (None if cancelled)."""
+    progress = progress or mlr.progress
+    group_name = view_get(v, "groupName")
+    if default_params:
+        params = average_reconcile_params(group_name, None, scan_list)
+    if params is None:
+        params = average_dialog(group_name, average_reconcile_params(group_name, None, scan_list))
+    else:
+        params = average_reconcile_params(params.groupName, params)
+    if params is None:
+        mlr.disp("averageTSeries cancelled")
+        return None
+    if just_get_params:
+        return params
+    scan_list = [int(s) for s in np.ravel(params.scanList)]
+    shift_list, reverse_list = np.ravel(params.shiftList), np.ravel(params.reverseList)
+    base_scan = int(np.ravel(params.baseScan)[0])
+    group_name, ave_group_name = params.groupName, params.aveGroupName
+    interp = params.interpMethod
+
+    view_base = new_view(view_get(v, "viewType"))
+    try:
+        group_num = view_get(view_base, "groupNum", group_name)
+        if not group_num:
+            raise RuntimeError(f"averageTSeries: {group_name} does not exist.")
+        view_set(view_base, "currentGroup", group_num)
+        view_ave = new_view(view_get(v, "viewType"))
+        try:
+            ave_group_num = view_get(view_ave, "groupNum", ave_group_name)
+            if is_empty(ave_group_num):
+                view_set(v, "newGroup", ave_group_name)
+                ave_group_num = view_get(view_ave, "groupNum", ave_group_name)
+            view_set(view_ave, "currentGroup", ave_group_num)
+            return _average(v, view_base, view_ave, params, scan_list, shift_list, reverse_list, base_scan,
+                            group_num, group_name, interp, progress)
+        finally:
+            delete_view(view_ave)
+    finally:
+        delete_view(view_base)
+
+
+def _average(v, view_base, view_ave, params, scan_list, shift_list, reverse_list, base_scan, group_num, group_name,
+             interp, progress):
+    n_frames = int(view_get(view_base, "nFrames", scan_list[0]))
+    frame_period = view_get(view_base, "framePeriod", scan_list[0])
+    voxel_size = view_get(view_base, "scanvoxelsize", base_scan)
+    scan_dims = [int(x) for x in np.ravel(view_get(view_base, "scandims", base_scan))[:3]]
+    vol2mag = view_get(view_base, "scanVol2mag", base_scan)
+    vol2tal = view_get(view_base, "scanVol2tal", base_scan)
+    for s in scan_list:
+        if int(view_get(view_base, "nFrames", s)) != n_frames:
+            raise RuntimeError("(averageTSeries) Can not average these scans because they have different numFrames.")
+        if view_get(view_base, "framePeriod", s) != frame_period:
+            mlr.warn("These scans  have different frame periods.")
+        if [int(x) for x in np.ravel(view_get(view_base, "scandims", s))[:3]] != scan_dims:
+            mlr.disp(f"(averageTSeries) Scan {s} has a different size from the base scan")
+    ave = np.zeros(scan_dims + [n_frames])
+    swap_xy = np.array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]])
+    orig_files, orig_groups = [], []
+    junk = 0
+    for i, scan in enumerate(scan_list):
+        ts = np.asarray(load_tseries(view_base, scan)).reshape(*[int(x) for x in np.ravel(view_get(view_base, "scandims", scan))[:3]], -1)
+        junk = int(view_get(view_base, "junkframes", scan))
+        ts = ts[:, :, :, junk:junk + n_frames]
+        ts = np.roll(ts, int(shift_list[i]), axis=3)                       # circshift(tseries,[0 0 0 shift])
+        if reverse_list[i]:
+            ts = ts[:, :, :, ::-1]
+        scan2scan = np.asarray(view_get(v, "scan2scan", base_scan, group_num, scan, group_num), dtype=float)
+        if not np.array_equal(scan2scan, np.eye(4)):
+            M = swap_xy @ scan2scan @ swap_xy
+            mlr.disp(f"Transforming {group_name}:{scan} to match {group_name}:{base_scan} with transformation: "
+                     + str(np.round(M, 2).tolist()))
+            warped = np.empty(scan_dims + [n_frames])
+            for f in range(n_frames):
+                warped[:, :, :, f] = warp_affine3(ts[:, :, :, f], M, np.nan, 0, interp, scan_dims)
+                progress(f"Warping image volumes for scan {scan}", (f + 1) / n_frames)
+            ts = warped
+        ave += np.nan_to_num(ts, nan=0.0)                                   # nansum
+        progress("Computing average tSeries", (i + 1) / len(scan_list))
+        orig_files.append(view_get(view_base, "tSeriesFile", scan))
+        orig_groups.append(view_get(view_base, "groupName", view_get(view_base, "curGroup")))
+    ave /= len(scan_list)
+
+    sp = MatStruct()
+    sp.originalFileName = _cellrow(orig_files)
+    sp.originalGroupName = _cellrow(orig_groups)
+    sp.fileName = None
+    sp.junkFrames = 0.0
+    sp.totalJunkedFrames = float(junk)
+    sp.nFrames = float(n_frames)
+    sp.description = params.description
+    sp.vol2mag = vol2mag
+    sp.vol2tal = vol2tal
+    hdr = read_nifti_header(view_get(v, "tseriesPath", base_scan))
+    _, filename = save_new_tseries(view_ave, ave, sp, hdr)
+    import os
+    tdir = view_get(view_ave, "tseriesdir")
+    matfile.savemat(os.path.join(tdir, os.path.splitext(filename)[0] + ".mat"),
+                    {"evalstr": "view = newView('Volume'); view = averageTSeries(view,params);",
+                     "params": params, "tseriesFileName": filename})
+    progress("Computing average tSeries", 1.0)
+    return params
