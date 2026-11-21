@@ -234,6 +234,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.imageView = ImageView(bgcolor=(bg.redF(), bg.greenF(), bg.blueF()))
         self.imageView.mouse_pixel.connect(self._mouse_moved)
         self.imageView.clicked.connect(self._mouse_clicked)
+        self.imageView.multi_pixel.connect(self._multi_moved)
+        self.imageView.multi_clicked.connect(self._multi_clicked)
+        self._multi_shapes = {}
         lay.addWidget(self.imageView, 1)
         self.colorbar = ColorbarView()
         lay.addWidget(self.colorbar)
@@ -604,8 +607,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def refresh(self):
         if self.v is None:
             return
-        from ..core.view import view_get, view_set
-        from ..render.display import disp_base, refresh_display
+        from ..core.view import view_get
+        from ..render.display import refresh_display
         base_num = view_get(self.v, "currentBase")
         # viewGet's GUI branches (clippingOverlayList...) must see the current checkbox state
         L.update_gui_state(self.v, bool(self.clipAcross.isChecked()), self._clip_sel)
@@ -614,12 +617,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.colorbar.set_colorbar(None, None)
             return
         try:
-            if int(view_get(self.v, "baseType")) == 0 and (view_get(self.v, "baseMultiAxis") or 0) > 0:
-                self.show_message("Multi/3D display comes in milestone 3.2; showing the single slice")
-                out = disp_base(self.v, base_num)
-                view_set(self.v, "cursliceBaseCoords", out.cursliceBaseCoords)
-            else:
-                out = refresh_display(self.v)
+            out = refresh_display(self.v)             # multi-axis volumes: out.parts = 3 slice orientations
         except Exception as e:  # noqa: BLE001
             self.show_message(f"(refreshMLRDisplay) {type(e).__name__}: {e}")
             return
@@ -628,8 +626,32 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception as e:  # noqa: BLE001
             self.show_message(f"(refreshMLRDisplay) {type(e).__name__}: {e}")
 
+    def _draw_multi(self, out, base_num, mode):
+        """baseMultiAxis 1: coronal / sagittal / axial panels + 3-D; 2: the 3-D panel only."""
+        from ..core.prefs import get_pref
+        from ..core.view import view_get
+        from . import multiaxis as M
+        parts = out.parts
+        vox = np.ravel(view_get(self.v, "baseVoxelSize", base_num)).astype(float)
+        dims = np.ravel(view_get(self.v, "baseDims", base_num)).astype(float)
+        cur = np.ravel(view_get(self.v, "curCoords"))
+        panels = {k: M.panel_2d(parts[k - 1], k, vox) for k in (1, 2, 3)} if mode == 1 else {}
+        planes = [M.plane_3d(parts[k - 1], k, cur, vox) for k in (1, 2, 3)]
+        self._multi_shapes = {k: tuple(np.asarray(parts[k - 1].img).shape[:2]) for k in (1, 2, 3)}
+        # world frame X = -vox2*dim2, Y = vox1*dim1, Z = vox3*dim3; voxel i spans [i - 0.5, i + 0.5]
+        bounds = ((-vox[1] * (dims[1] + 0.5), -vox[1] * 0.5), (vox[0] * 0.5, vox[0] * (dims[0] + 0.5)),
+                  (vox[2] * 0.5, vox[2] * (dims[2] + 0.5)))
+        angles = M.view_angles(view_get(self.v, "rotateSurface") or 0, view_get(self.v, "baseTilt") or 0)
+        self.imageView.show_multi(mode, panels, planes, bounds, angles,
+                                  line_width=float(get_pref("roiContourWidth") or 1))
+        last = parts[2]                                   # dispColorbar only for the axial image
+        self.colorbar.set_colorbar(last.cmap, last.cbarRange)
+
     def _draw(self, out, base_num):
         from ..core.view import view_get
+        mode = L.multi_axis_mode(self.v)
+        if mode:
+            return self._draw_multi(out, base_num, mode)
         if int(view_get(self.v, "baseType")) == 2:
             surf = view_get(self.v, "baseSurface", base_num)
             rgb = np.asarray(out.img, float).reshape(-1, 3).copy()
@@ -657,6 +679,9 @@ class MainWindow(QtWidgets.QMainWindow):
             c = L.mouse_coords(self.v, row, col) if (self.v is not None and row) else None
         except Exception:  # noqa: BLE001
             c = None
+        self._show_coords(c)
+
+    def _show_coords(self, c):
         f = L.format_coords(c)
         self._readouts["scan"][1].setText(f["scan"])
         self._readouts["base"][1].setText(f["base"])
@@ -667,14 +692,45 @@ class MainWindow(QtWidgets.QMainWindow):
         self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor if (c and c["scan"] is not None)
                                  else QtCore.Qt.CursorShape.ArrowCursor)
 
+    def _multi_coords(self, axis, row, col):
+        try:
+            if self.v is None or not axis:
+                return None
+            return L.multi_mouse_coords(self.v, axis, self._multi_shapes[axis], row, col)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _multi_moved(self, axis, row, col):
+        self._show_coords(self._multi_coords(axis, row, col))
+
+    def _multi_clicked(self, axis, row, col):
+        """mrLoadRetGUI WindowButtonDown (multi-axis 1 only: move curCoords to the clicked voxel),
+        then the interrogator as in mrInterrogator's mouse-down handler."""
+        if self.v is None:
+            return
+        c = self._multi_coords(axis, row, col)
+        if c is None:
+            return
+        if self._interrogate:
+            self._interrogate_coords(c)
+        if L.multi_axis_mode(self.v) == 1:
+            self._do(L.on_multi_click, axis, self._multi_shapes[axis], row, col)
+
     def _mouse_clicked(self, row, col):
         """mrInterrogator mouseDownHandler: with Interrogate Overlay on, call the interrogator;
         shift-click ignores ROIs (SelectionType 'extend')."""
         if not self._interrogate or self.v is None:
             return
+        try:
+            c = L.mouse_coords(self.v, row, col)
+        except Exception:  # noqa: BLE001
+            c = None
+        self._interrogate_coords(c)
+
+    def _interrogate_coords(self, c):
         shift = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
         try:
-            spec = L.interrogate_click(self.v, row, col, self._interrogator, shift)
+            spec = L.interrogate_coords(self.v, c, self._interrogator, shift)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
             QtWidgets.QMessageBox.warning(self, self._interrogator, f"{e}")
             return

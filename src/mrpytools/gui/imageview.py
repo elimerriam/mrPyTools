@@ -43,13 +43,19 @@ class ImageView(QtWidgets.QWidget):
 
     mouse_pixel = QtCore.Signal(int, int)
     clicked = QtCore.Signal(int, int)
+    multi_pixel = QtCore.Signal(int, int, int)      # multi-axis display: (slice_index, row, col)
+    multi_clicked = QtCore.Signal(int, int, int)
 
     def __init__(self, bgcolor=(0.702, 0.702, 0.702), parent=None):
         super().__init__(parent)
         self.canvas = scene.SceneCanvas(keys=None, show=False, bgcolor=bgcolor)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.canvas.native)
+        self._bgcolor = bgcolor
+        self.multi = None                       # MultiView, created on first use
+        self.stack = QtWidgets.QStackedLayout()
+        lay.addLayout(self.stack)
+        self.stack.addWidget(self.canvas.native)
         self.view = self.canvas.central_widget.add_view()
         self.cam2d = scene.PanZoomCamera(aspect=1, flip=(False, True, False))
         self.cam2d.interactive = False          # as in mrLoadRet: no pan/zoom
@@ -73,7 +79,23 @@ class ImageView(QtWidgets.QWidget):
         self._last_pixel = None
 
     # -- 2-D -------------------------------------------------------------------------------
+    def _single(self):
+        self.stack.setCurrentIndex(0)
+
+    def show_multi(self, mode, panels, planes, bounds, angles, line_width=1.0):
+        """Multi-axis volume display (see gui/multiview.py)."""
+        if self.multi is None:
+            from .multiview import MultiView
+            self.multi = MultiView(self._bgcolor)
+            self.multi.mouse_pixel.connect(self.multi_pixel)
+            self.multi.clicked.connect(self.multi_clicked)
+            self.stack.addWidget(self.multi)
+        self.stack.setCurrentWidget(self.multi)
+        self._shape = (0, 0)
+        self.multi.show_multi(mode, panels, planes, bounds, angles, line_width)
+
     def show_image(self, rgb, rois=None, aspect=(1.0, 1.0), labels=False, roi_names=None, line_width=1.0):
+        self._single()
         if self.mesh is not None:
             self.mesh.parent = None
             self.mesh = None
@@ -114,6 +136,7 @@ class ImageView(QtWidgets.QWidget):
 
     # -- surfaces --------------------------------------------------------------------------
     def show_surface(self, vertices, faces, vertex_rgb, rotate=0.0, tilt=0.0):
+        self._single()
         self.image.visible = False
         for ln in self._lines + self._labels:
             ln.parent = None

@@ -101,3 +101,24 @@ def test_interrogate_click_opens_graph_window(win, qtbot):
     win.interrogatorEdit.setText("nope")
     win.interrogatorEdit.editingFinished.emit()
     assert win._interrogator == "corAnalPlot" and win.interrogatorEdit.text() == "corAnalPlot"
+
+
+@pytest.mark.session
+@pytest.mark.parametrize("mode", [1, 2])
+def test_multi_axis_display(win, qtbot, mode):
+    from mrpytools.core.view import view_get, view_set
+    win.basePopup.setCurrentIndex(4)
+    win.basePopup.activated.emit(4)                             # tseries volume
+    qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+    win._do_set("baseMultiAxis", mode)
+    qtbot.waitUntil(lambda: win.imageView.multi is not None and win.imageView.stack.currentWidget() is win.imageView.multi,
+                    timeout=20000)
+    assert set(win._multi_shapes) == {1, 2, 3}
+    if mode == 1:
+        cur = np.ravel(view_get(win.v, "curCoords")).copy()
+        shape = win._multi_shapes[3]
+        win._multi_clicked(3, 5, 7)                              # a click in the axial panel
+        qtbot.waitUntil(lambda: not np.array_equal(np.ravel(view_get(win.v, "curCoords")), cur), timeout=10000)
+        assert np.ravel(view_get(win.v, "curCoords"))[2] == cur[2]   # axial click keeps the slice
+    win._do_set("baseMultiAxis", 0)
+    qtbot.waitUntil(lambda: win.imageView.stack.currentIndex() == 0, timeout=10000)

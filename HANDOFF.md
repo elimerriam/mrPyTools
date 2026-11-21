@@ -15,28 +15,42 @@ Last updated: 2026-11-20 (evening), third working session.
 | 0 — MAT/NIfTI I/O, session files, transforms | **done**, validated against MATLAB (phase0_check) |
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView restore/save, mrInit | **done**, validated against MATLAB (phase1_check: every probe matches) |
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | **done**, validated against MATLAB (phase2_check: 14 renders, 0 pixels beyond tolerance) |
-| 3 — PySide6 + vispy GUI | **in progress**: 3.1 (window shell) done and checked on the Mac; 3.2: interrogators written (untested on the Mac), multi/3D layout still to do |
+| 3 — PySide6 + vispy GUI | **in progress**: 3.1 (window shell) done and checked on the Mac; 3.2: interrogators done and checked on the Mac; multi/3D layout written, not yet run |
 | 4 ROIs, 5 flats/surfaces (+ Flat/Surface/3D viewers), 6 corAnal compute, 7 polish | not started (PLAN.md §4) |
 
 Test suite: ~300 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing the example session or the MATLAB reference files skip when
 those are absent.
 
-## Next step: rest of milestone 3.2 (interaction)
+## Next step: check the multi-axis display on the Mac, then finish 3.2
 
-Interrogators were done in the 2026-11-20 evening session (see below; **GUI part not yet run
-on the Mac** -- `pyqtgraph` is not in the sandbox). First thing next time: on the Mac run
-`pytest -m gui tests/test_gui.py` (new `test_interrogate_click_opens_graph_window`), then open the GUI,
-turn on Plots > Interrogate Overlay, click voxels (plain click, shift-click = no ROI) and compare the
-corAnalPlot / timecoursePlot windows with MATLAB side by side; report layout problems.
+Interrogators are confirmed working on the Mac. The **multi-axis / 3-D display was written in a
+later session and has NOT been run yet** (vispy/Qt are not in the sandbox). On the Mac:
+`pytest -m gui tests/test_gui.py` (new `test_multi_axis_display`, both modes), then open the GUI, pick the
+tseries volume, choose Multi / 3D in the base-type row and compare with MATLAB: panel positions
+(coronal TL, sagittal TR, axial BL, 3-D BR), orientation of each slice, aspect ratio, ROI outlines,
+click-to-move-cursor, the 3-D planes (position, XDir reverse, rotate/tilt sliders, drag-rotate in
+3D-only mode), status-line coordinates while hovering. The risky vispy bits are in `gui/multiview.py`:
+`MatrixTransform` row-vector convention for the 3-D planes, `TurntableCamera.up`, and plane depth sorting.
 
-Remaining in 3.2 (from notes/06 §6):
-1. **Multi/3D layout** for volumes (baseMultiAxis 1 = three orthogonal slices + 3D in 2x2;
-   2 = 3D only): refresh_display already returns the three images (`parts`); notes/02 §3 and
-   refreshMLRDisplay.m:61-147 give the geometry. Today 3.1 shows the single slice with a message.
-2. Polish: optional arrow keys (left/right slice, up/down scan, off by default), anything the user reports.
-Then 3.3 (GPU renderer, pixel tests vs render/), 3.4 (ParamsDialog port; Edit Overlay/Base,
+Remaining in 3.2 after that: optional arrow keys (left/right slice, up/down scan, off by default), and anything
+you report. Then 3.3 (GPU renderer, pixel tests vs render/), 3.4 (ParamsDialog port; Edit Overlay/Base,
 Preferences, Info dialogs; Analysis > View/Modify Params).
+
+## What was done: multi-axis display (third session, after the interrogators)
+
+- `gui/multiaxis.py` (Qt-free, 12 tests in tests/test_multiaxis.py): 2-D panels are `rot90(img, 1)`
+  (screen right = image row, up = column; same as single axis at rotate 90) with aspect from the in-plane voxel
+  sizes; ROI segments mapped to the rotated pixel frame; mouse -> base voxel exactly as mlrGetMouseCoords
+  (axis 1: y=row, z=col; axis 2: x=row, z=col; axis 3: x=row, y=col; third coordinate = curCoords);
+  3-D planes as 4x4 matrices into the world frame X=-vox2*dim2 (XDir reverse), Y=vox1*dim1, Z=vox3*dim3;
+  `view_angles` = setMLRViewAngle.
+- `gui/logic.py`: `multi_axis_mode`, `multi_mouse_coords`, `on_multi_click` (sets curCoords + curSlice, only in
+  mode 1 as MATLAB), `coords_from_base` (shared with the single-axis readout), `interrogate_coords`.
+- `gui/multiview.py` (vispy 2x2 grid / 3-D only) embedded in `ImageView` through a stacked layout;
+  `mainwindow._draw_multi`, hover readout and click handling for the panels (the interrogator also fires).
+- Not done: surfaces with multiDisplay drawn into the 3-D panel (Phase 5), surface/slice contours,
+  colorbar is the axial part's (as MATLAB).
 
 ## What was done in the 2026-11-20 evening session (interrogators)
 

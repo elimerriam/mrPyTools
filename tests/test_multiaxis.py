@@ -1,0 +1,113 @@
+"""Tests for gui/multiaxis.py: the geometry of the multi-axis / 3-D display (no Qt)."""
+
+import numpy as np
+import pytest
+
+from mrpytools.gui import multiaxis as M
+from mrpytools.io.matfile import MatStruct
+
+NR, NC = 5, 7
+VOX = (1.5, 2.0, 3.0)
+CUR = (4, 6, 8)
+
+
+def test_display_image_mapping_matches_rot90():
+    A = np.arange(NR * NC).reshape(NR, NC)
+    D = np.rot90(A, 1)
+    assert D.shape == (NC, NR)
+    for row in range(1, NC + 1):
+        for col in range(1, NR + 1):
+            r, c = M.display_to_image((NR, NC), row, col)
+            assert D[row - 1, col - 1] == A[r - 1, c - 1]
+            back_row, back_col = M.image_to_display((NR, NC), r, c)
+            assert (back_row, back_col) == (row, col)
+
+
+def test_mouse_base_coords_follow_mlrgetmousecoords():
+    # MATLAB: axis 1: z = mouseX (column), y = mouseY (row); axis 2: z = column, x = row;
+    # axis 3: y = column, x = row; the third coordinate is curCoords
+    for k, expect in ((1, lambda r, c: [4, r, c]), (2, lambda r, c: [r, 6, c]), (3, lambda r, c: [r, c, 8])):
+        for row, col in ((1, 1), (3, 2), (NC, NR)):
+            b = M.mouse_base_coords(k, (NR, NC), row, col, CUR)
+            r, c = M.display_to_image((NR, NC), row, col)
+            np.testing.assert_array_equal(b, expect(r, c))
+    assert M.mouse_base_coords(1, (NR, NC), 0, 1, CUR) is None
+    assert M.mouse_base_coords(1, (NR, NC), NC + 1, 1, CUR) is None
+    assert M.mouse_base_coords(1, (NR, NC), 1, NR + 1, CUR) is None
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_plane_matrix_places_pixels_at_their_base_voxel(k):
+    """Pixel (r, c) (1-based) has centre (u, v) = (c - 0.5, r - 0.5) in the Image visual; it must land
+    on the base voxel mlrGetMouseCoords reports for that pixel, in the world frame
+    X = -vox2*dim2, Y = vox1*dim1, Z = vox3*dim3."""
+    W = M.world_matrix(VOX)
+    for r, c in ((1, 1), (3, 5), (NR, NC)):
+        p = M.plane_matrix(k, CUR, VOX) @ [c - 0.5, r - 0.5, 0, 1]
+        dims = np.linalg.solve(W, p)[:3]                         # (dim1, dim2, dim3)
+        expect = {1: [4, r, c], 2: [r, 6, c], 3: [r, c, 8]}[k]
+        np.testing.assert_allclose(dims, expect)
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_roi_line_points_agree_with_plane(k):
+    # a line point at (row r, column c) in axis units is the centre of pixel (r, c)
+    r, c = 3.0, 5.0
+    pt = M.world_points(k, CUR, VOX, [r], [c])[:, 0]
+    pix = M.plane_matrix(k, CUR, VOX) @ [c - 0.5, r - 0.5, 0, 1]
+    np.testing.assert_allclose(pt, pix[:3])
+
+
+def _part(roi_lines=None):
+    img = np.arange(NR * NC * 3, dtype=float).reshape(NR, NC, 3)
+    rois = None
+    if roi_lines is not None:
+        x, y = roi_lines
+        rois = [MatStruct(lines=MatStruct(x=np.array(x, float).reshape(2, -1), y=np.array(y, float).reshape(2, -1)), color=np.array([[1.0, 0, 0]]))]
+    return MatStruct(img=img, roi=rois)
+
+
+def test_panel_2d_rotates_image_aspect_and_rois():
+    # ROI segment between the centres of pixel (row 2, col 3) and (row 2, col 4): x = column, y = row
+    part = _part(([3.0, 4.0], [2.0, 2.0]))
+    p = M.panel_2d(part, 3, VOX)                  # axial: rows = dim1 (1.5), columns = dim2 (2.0)
+    np.testing.assert_array_equal(p.img, np.rot90(part.img, 1))
+    assert p.aspect == (1.0, pytest.approx(2.0 / 1.5))
+    (x, y, color), = p.rois
+    # displayed pixel of (r=2, c=3): row = NC - c + 1, col = r
+    np.testing.assert_allclose(x.ravel(), [2, 2])                 # displayed columns (= image row)
+    np.testing.assert_allclose(y.ravel(), [NC - 3 + 1, NC - 4 + 1])
+    assert color == (1.0, 0.0, 0.0)
+    # the displayed pixel at (y, x) is the unrotated pixel (2, 3)
+    np.testing.assert_array_equal(p.img[int(y.ravel()[0]) - 1, int(x.ravel()[0]) - 1], part.img[1, 2])
+    # sagittal / coronal use their own in-plane voxel sizes
+    assert M.panel_2d(part, 1, VOX).aspect == (1.0, pytest.approx(3.0 / 2.0))   # rows dim2, cols dim3
+    assert M.panel_2d(part, 2, VOX).aspect == (1.0, pytest.approx(3.0 / 1.5))   # rows dim1, cols dim3
+    assert M.panel_2d(_part(), 3, VOX).rois == []
+
+
+def test_view_angles_matches_setmlrviewangle():
+    assert M.view_angles(215, 23) == (145.0, -23.0, 1)
+    az, el, up = M.view_angles(0, 90)
+    assert (az, el) == (360.0, pytest.approx(-89.9)) and up == 1
+    assert M.view_angles(0, 120)[2] == -1                 # cos(120 deg) < 0: camup [0 0 -1]
+
+
+def test_layout_positions():
+    assert M.PANEL_LAYOUT == {2: (0, 0), 1: (0, 1), 3: (1, 0), "3d": (1, 1)}
+
+
+def test_plane_3d_segments_are_paired():
+    part = _part(([3.0, 4.0], [2.0, 2.0]))
+    # two segments; lines.x/y are 2 x n: row 0 = first end points, row 1 = second end points
+    part.roi[0].lines.x = np.array([[3.0, 1.0], [4.0, 1.0]])          # columns
+    part.roi[0].lines.y = np.array([[2.0, 5.0], [2.0, 6.0]])          # rows
+    pl = M.plane_3d(part, 3, CUR, VOX)
+    (pos, color), = pl.lines
+    assert pos.shape == (4, 3) and color == (1.0, 0.0, 0.0)
+    W = M.world_matrix(VOX)
+    # segment 1 runs from (row 2, col 3) to (row 2, col 4); axial: dims (row, col, curCoords(3))
+    np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[0], 1])[:3], [2, 3, 8])
+    np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[1], 1])[:3], [2, 4, 8])
+    np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[2], 1])[:3], [5, 1, 8])
+    np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[3], 1])[:3], [6, 1, 8])

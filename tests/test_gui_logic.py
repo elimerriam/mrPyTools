@@ -106,3 +106,28 @@ def test_mouse_coords_on_roi_voxel(sview):
     assert m["overlayName"] == "ph" and m["overlayValue"] is not None
     assert L.mouse_coords(v, 1, 1)["scan"] is None                # outside the flat (coords 0)
     assert L.mouse_coords(v, 0, 5) is None
+
+
+@pytest.mark.session
+def test_multi_axis_click_moves_cur_coords(sview):
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.render.display import refresh_display
+    v = sview
+    view_set(v, "curBase", 5)                                    # tseries volume
+    assert L.multi_axis_mode(v) == 0
+    view_set(v, "baseMultiAxis", 1)
+    assert L.multi_axis_mode(v) == 1
+    out = refresh_display(v)
+    assert len(out.parts) == 3 and [p.sliceIndex for p in out.parts] == [1, 2, 3]
+    cur = np.ravel(view_get(v, "curCoords")).copy()
+    shape = np.asarray(out.parts[2].img).shape[:2]               # axial: rows = dim 1, columns = dim 2
+    row, col = 10, 20                                            # displayed (rotated) pixel
+    c = L.multi_mouse_coords(v, 3, shape, row, col)
+    np.testing.assert_array_equal(c["base"], [col, shape[1] - row + 1, cur[2]])
+    assert L.on_multi_click(v, 3, shape, row, col)
+    np.testing.assert_array_equal(np.ravel(view_get(v, "curCoords")), [col, shape[1] - row + 1, cur[2]])
+    assert view_get(v, "curSlice") == np.ravel(view_get(v, "curCoords"))[int(view_get(v, "baseSliceIndex")) - 1]
+    assert not L.on_multi_click(v, 3, shape, 0, 5)               # outside the image
+    view_set(v, "baseMultiAxis", 2)
+    assert L.multi_axis_mode(v) == 2
+    view_set(v, "baseMultiAxis", 0)

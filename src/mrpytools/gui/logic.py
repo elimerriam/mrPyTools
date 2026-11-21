@@ -23,7 +23,8 @@ from ..io.matfile import is_empty
 from ..core.mlr import mlr
 
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
-           "update_gui_state", "interrogator_choices", "interrogate_click", "check_interrogator"]
+           "update_gui_state", "interrogator_choices", "interrogate_click", "interrogate_coords", "check_interrogator", "coords_from_base",
+           "multi_axis_mode", "multi_mouse_coords", "on_multi_click"]
 
 # GLM_v2 roiDisplayModePopup entries and their showROIs values (GLM_v2Plugin.m:141-161, 408-428)
 DISPLAY_MODES = [("Selected ROIs (Voxels)", "selected"), ("Selected ROIs (Perimeter)", "selected perimeter"),
@@ -320,7 +321,6 @@ def mouse_coords(v, row: int, col: int):
     """For 1-based image pixel (row, col) of the displayed 2-D slice: dict with 'base' (not
     rounded), 'scan' (rounded, None outside the scan), 'tal' or 'magnet', 'overlayName',
     'overlayValue' (raw scan voxel value, as viewGet overlayDataVal); None outside the image."""
-    from ..core.xforms import shift_origin_xform
     csb = _vg(v, "cursliceBaseCoords")
     if is_empty(csb):
         return None
@@ -329,7 +329,14 @@ def mouse_coords(v, row: int, col: int):
         csb = csb[:, :, :, 0]
     if not (1 <= row <= csb.shape[0] and 1 <= col <= csb.shape[1]):
         return None
-    base = csb[row - 1, col - 1, :3]
+    return coords_from_base(v, csb[row - 1, col - 1, :3])
+
+
+def coords_from_base(v, base):
+    """The rest of mlrGetMouseCoords for a base-voxel position: scan (rounded; None outside the
+    scan), Talairach or magnet coordinates and the current overlay's raw value."""
+    from ..core.xforms import shift_origin_xform
+    base = np.asarray(base, dtype=float)
     out = {"base": base, "scan": None, "tal": None, "magnet": None, "overlayName": None, "overlayValue": None}
     if np.all(base == 0) or np.any(np.isnan(base)):
         return out
@@ -397,7 +404,11 @@ def interrogate_click(v, row: int, col: int, name: str, shift: bool = False):
     """Mouse click on image pixel (row, col) with the interrogator ``name``: returns the
     interrogator's FigureSpec, or None (click outside the scan, unknown interrogator, or the
     interrogator declined). Errors raised by the interrogator propagate (mrErrorDlg)."""
-    c = mouse_coords(v, row, col)
+    return interrogate_coords(v, mouse_coords(v, row, col), name, shift)
+
+
+def interrogate_coords(v, c, name: str, shift: bool = False):
+    """mrInterrogator mouseDownHandler for mouse coordinates ``c`` (as ``mouse_coords``)."""
     if c is None or c["scan"] is None:
         return None
     from ..plot.interrogators import run_interrogator
@@ -408,3 +419,40 @@ def check_interrogator(name: str, previous: str) -> str:
     """interrogatorHandler: a name that is not a known function goes back to the old one."""
     from ..plot.interrogators import find_interrogator
     return name.strip() if find_interrogator(name) is not None else previous
+
+
+# ----------------------------------------------------------------------------------------------
+# multi-axis display (baseMultiAxis 1 / 2): mrLoadRetGUI WindowButtonDown / MotionFcn
+# ----------------------------------------------------------------------------------------------
+def multi_axis_mode(v) -> int:
+    """0 single, 1 three slices + 3-D, 2 3-D only; only volumes (baseType 0) can be multi-axis."""
+    bn = _vg(v, "currentBase")
+    if is_empty(bn) or int(_vg(v, "baseType")) != 0:
+        return 0
+    m = _vg(v, "baseMultiAxis")
+    return 0 if is_empty(m) else int(m)
+
+
+def multi_mouse_coords(v, slice_index: int, shape, row: int, col: int):
+    """mlrGetMouseCoords in multi-axis mode: ``shape`` = (rows, cols) of the unrotated image of
+    slice orientation ``slice_index``; (row, col) = displayed (rotated) pixel, 1-based."""
+    from .multiaxis import mouse_base_coords
+    base = mouse_base_coords(slice_index, shape, row, col, _vg(v, "curCoords"))
+    if base is None:
+        return None
+    c = coords_from_base(v, base)
+    c["inAxis"] = slice_index
+    return c
+
+
+def on_multi_click(v, slice_index: int, shape, row: int, col: int):
+    """Click in a slice axis: curCoords = the clicked base voxel, curSlice follows
+    (mrLoadRetGUI figure_WindowButtonDownFcn). Returns True when the display must be refreshed."""
+    from ..core.view import view_set
+    c = multi_mouse_coords(v, slice_index, shape, row, col)
+    if c is None:
+        return False
+    cur = [float(x) for x in c["base"]]
+    view_set(v, "curCoords", cur)
+    view_set(v, "curSlice", cur[int(_vg(v, "baseSliceIndex")) - 1])
+    return True
