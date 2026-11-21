@@ -78,12 +78,35 @@ def test_slice_time_interpolation(ref):
          ref.MinterpB, 1e-5, 1e-7)
 
 
-def test_intensity_gradient_and_robust(ref):
+def test_preprocessing(ref):
+    from mrpytools.analysis import motioncomp as mc
+    from mrpytools.io.matfile import MatStruct
     Y, X, Z = np.meshgrid(np.arange(1, 31.0), np.arange(1, 33.0), np.arange(1, 13.0), indexing="ij")
-    v = _vol(*ref.shift) + 30 * np.sin(X * Y / 50)
-    i, n = R.est_fil_int_grad(v, False)
-    _cmp("estFilIntGrad int", i, ref.int, 1e-8, 1e-7); _cmp("estFilIntGrad noise", n, ref.noise, 1e-7, 1e-6)
-    i, n = R.est_fil_int_grad(v, True)
-    _cmp("estFilIntGrad PbyP int", i, ref.intPbyP, 1e-8, 1e-7); _cmp("estFilIntGrad PbyP noise", n, ref.noisePbyP, 1e-7, 1e-6)
+    ts2 = _series() + 30 * np.sin(X * Y / 50)[..., None]
+    p = MatStruct(baseFrame="first", driftCorrection=0.0, gradIntensityCorrection=1.0, tSmooth=0.0, crop=None,
+                  sliceTimeCorrection=0.0, sliceTimeString="middle of TR")
+    c, crop, st, bv, bf = mc.motion_comp_preprocessing(ts2, p, 1, 4, 5, None)
+    _cmp("gradIntensity corrected", c, ref.pre1, 1e-7, 1e-6)
+    _cmp("crop 1", crop, ref.preCrop1); _cmp("base vol 1", bv, ref.preBase1, 1e-7, 1e-6)
+    assert bf == ref.preF1
+    p2 = MatStruct(baseFrame="mean", driftCorrection=1.0, gradIntensityCorrection=0.0, tSmooth=1.0,
+                   crop=np.array([[3, 3, 3], [40, 40, 11]], float), sliceTimeCorrection=1.0,
+                   sliceTimeString="middle of TR")
+    st_in = np.ravel(ref.sliceTimes) + 0.5
+    c, crop, st, bv, bf = mc.motion_comp_preprocessing(ts2, p2, 1, 4, 5, st_in)
+    _cmp("drift+smooth", c, ref.pre2, 1e-8, 1e-7); _cmp("crop 2", crop, ref.preCrop2)
+    _cmp("base mean", bv, ref.preBase2, 1e-8, 1e-7); _cmp("slice times", st, np.ravel(ref.preSt2))
+    assert bf == ref.preF2
+    p2.baseFrame, p2.crop = "first", None
+    _, _, _, bv, bf = mc.motion_comp_preprocessing(ts2, p2, 1, 4, 5, st_in)
+    _cmp("base first", bv, ref.preBase3, 1e-8, 1e-7)
+    assert bf == ref.preF3
+    p2.baseFrame = "last"
+    _, _, _, bv, bf = mc.motion_comp_preprocessing(ts2, p2, 1, 4, 5, st_in)
+    _cmp("base last", bv, ref.preBase4, 1e-8, 1e-7)
+    assert bf == ref.preF4
+
+
+def test_robust(ref):
     p, w = R.robust_mest(np.asarray(ref.robustA), np.ravel(ref.robustB))
     _cmp("robustMest p", p, np.ravel(ref.robustP), 1e-6, 1e-8); _cmp("robustMest w", w, np.ravel(ref.robustW), 1e-6, 1e-8)

@@ -5,7 +5,7 @@ function motion_check
 %  purpose: MATLAB side of the mrpytools motion-compensation validation. Builds deterministic synthetic
 %           volumes from closed-form functions (so Python can rebuild identical inputs), runs mrTools'
 %           warpAffine3, computeDerivatives3, estMotion3, estMotionIter3, estMotionInterp3,
-%           warpAffineInterp3, estFilIntGrad and robustMest on them and writes
+%           warpAffineInterp3, motionCompPreprocessing and robustMest on them and writes
 %           <this folder>/reference_motion.mat for tests/test_motion_reference.py.
 %           Needs mrTools on the path (mlrPath / addpath(genpath('~/proj/mrTools'))).
 %
@@ -51,10 +51,24 @@ ref.warpInterpFirst = warpAffineInterp3(ts, 1, A, 0*sliceTimes + 0.25, NaN, 'lin
 ref.MinterpA = estMotionInterp3(ts, ts, 2, 4, 4, eye(4), sliceTimes, 1, 0, 0, [2 2 2; 28 30 10]);
 ref.MinterpB = estMotionInterp3(v1, ts, 1, 4, 4, eye(4), sliceTimes, 1, 0, 0, [2 2 2; 28 30 10]);
 
-[inten, noise] = estFilIntGrad(v2 + 30*sin(X.*Y/50), 0);
-ref.int = inten; ref.noise = noise;
-[inten, noise] = estFilIntGrad(v2 + 30*sin(X.*Y/50), 1);
-ref.intPbyP = inten; ref.noisePbyP = noise;
+% motionCompPreprocessing (estFilIntGrad is a local function of it): gradient-intensity correction
+pp = struct('baseFrame','first','driftCorrection',0,'gradIntensityCorrection',1,'tSmooth',0,'crop',[], ...
+            'sliceTimeCorrection',0,'sliceTimeString','middle of TR');
+ts2 = ts + 30*sin(X.*Y/50);
+[c1, crop1, st1, bv1, bf1] = motionCompPreprocessing(ts2, pp, 1, 4, 5, [], []);
+ref.pre1 = c1; ref.preCrop1 = crop1; ref.preBase1 = bv1; ref.preF1 = bf1;
+% drift correction + temporal smoothing + mean base + slice times + explicit crop
+pp2 = struct('baseFrame','mean','driftCorrection',1,'gradIntensityCorrection',0,'tSmooth',1,'crop',[3 3 3; 40 40 11], ...
+            'sliceTimeCorrection',1,'sliceTimeString','middle of TR');
+[c2, crop2, st2, bv2, bf2] = motionCompPreprocessing(ts2, pp2, 1, 4, 5, sliceTimes + 0.5, []);
+ref.pre2 = c2; ref.preCrop2 = crop2; ref.preBase2 = bv2; ref.preF2 = bf2; ref.preSt2 = st2;
+% 'first' base frame with slice time correction, and 'last'
+pp3 = pp2; pp3.baseFrame = 'first'; pp3.crop = []; pp3.tSmooth = 0;
+[~, ~, ~, bv3, bf3] = motionCompPreprocessing(ts2, pp3, 1, 4, 5, sliceTimes + 0.5, []);
+ref.preBase3 = bv3; ref.preF3 = bf3;
+pp3.baseFrame = 'last';
+[~, ~, ~, bv4, bf4] = motionCompPreprocessing(ts2, pp3, 1, 4, 5, sliceTimes + 0.5, []);
+ref.preBase4 = bv4; ref.preF4 = bf4;
 
 % robustMest
 [a, b] = meshgrid(1:20, 1:3);
