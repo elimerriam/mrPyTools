@@ -14,7 +14,6 @@ never has to fit in memory as doubles.
 
 from __future__ import annotations
 
-import copy
 import os
 
 import numpy as np
@@ -314,7 +313,8 @@ def _scan_param(params, scan):
 
 
 # ------------------------------------------- eventRelatedGUI.m / getEventRelatedVarname.m
-def event_related_scan_params(v, group_num, scan_nums, use_default=False, hdrlen=25.0):
+def event_related_scan_params(v, group_num, scan_nums, use_default=False, hdrlen=25.0,
+                              segment_range=False):
     """``scanParams = getEventRelatedVarname(view,groupNum,scanNums,useDefault)``.
 
     One dialog per scan asking for the response length and which stimulus variable to analyse
@@ -322,6 +322,10 @@ def event_related_scan_params(v, group_num, scan_nums, use_default=False, hdrlen
     group, with a :class:`MatStruct` for each analysed scan and None elsewhere, or None if
     cancelled. The per-scan ``taskNum``/``phaseNum``/``segmentNum``/``varname`` answers are
     collected into ``stimvolVarInfo``, which is what getStimvol wants.
+
+    ``segment_range`` picks eventRelatedGlmGUI's variant, which always asks for a
+    ``segmentBegin``/``segmentEnd`` pair (the stimulus then lasts from one segment to the other)
+    instead of eventRelatedGUI's single ``segmentNum``.
     """
     from .stimvol import get_task_varnames
     group_name = view_get(v, "groupName", group_num)
@@ -358,7 +362,12 @@ def event_related_scan_params(v, group_num, scan_nums, use_default=False, hdrlen
             if max_phase > 1:
                 info.append(["phaseNum", list(range(1, max_phase + 1)), "type=popupmenu",
                              "The phase of the task you want to use"])
-            if max_seg > 1:
+            if segment_range:
+                info.append(["segmentBegin", 1.0, "incdec=[-1 1]", f"minmax=[0 {max_seg}]",
+                             "The segment of the trial from which your stimulus started"])
+                info.append(["segmentEnd", float(max_seg), "incdec=[-1 1]", f"minmax=[0 {max_seg}]",
+                             "The segment of the trial at which your stimulus ended"])
+            elif max_seg > 1:
                 info.append(["segmentNum", 1.0, "incdec=[-1 1]",
                              "The segment of the task you want to use"])
             info.append(["varname", varnames[0],
@@ -378,8 +387,8 @@ def event_related_scan_params(v, group_num, scan_nums, use_default=False, hdrlen
         sp.scan = info[0][1]
         for k, val in dict(answer).items():
             sp[k] = val
-        for k in ("taskNum", "phaseNum", "segmentNum", "hdrlen"):          # popupmenus give strings
-            if k in sp and not isinstance(sp[k], float):
+        for k in ("taskNum", "phaseNum", "segmentNum", "segmentBegin", "segmentEnd", "hdrlen"):
+            if k in sp and not isinstance(sp[k], float):      # popupmenus give strings
                 sp[k] = float(np.ravel(np.asarray(sp[k], dtype=float))[0])
         sp.scanNum = float(scan)
         same_for_all = bool(sp.get("sameForAll")) if "sameForAll" in sp else False
@@ -399,7 +408,8 @@ def event_related_scan_params(v, group_num, scan_nums, use_default=False, hdrlen
 def _with_stimvol_var_info(sp):
     """checkEventRelatedParams: move the stimulus-selection fields into ``stimvolVarInfo``."""
     info = MatStruct()
-    for f in ("phaseNum", "taskNum", "segmentNum", "varname", "stimtrace"):
+    for f in ("phaseNum", "taskNum", "segmentNum", "segmentBegin", "segmentEnd", "varname",
+              "stimtrace"):
         if f in sp:
             info[f] = sp[f]
             delattr(sp, f)
@@ -611,8 +621,11 @@ def event_related(v, params=None, *, just_get_params=False, default_params=False
         from ..edit.filesave import save_analysis
         save_analysis(v, analysis.name, confirm=False)
 
-    out = copy.copy(er_d[int(np.ravel(params.scanNum)[-1]) - 1])
+    # a copy: copy.copy on a __slots__ class would share the field dict, so attaching r2 would
+    # mutate the analysis that was just installed and saved
+    out = er_d[int(np.ravel(params.scanNum)[-1]) - 1]
     if out is not None:
+        out = out.copy(deep=False)
         out.r2 = d.r2
     return out
 

@@ -160,3 +160,25 @@ because in each case MATLAB's behaviour is a bug or an accident of MATLAB semant
 | `getr2` always computes in double | MATLAB inherits single precision from the data when getNumSlicesAtATime drops to it (a ~1e-7 difference); only reachable with a maxBlocksize too small for one slice | analysis/eventrelated.py |
 | the per-scan dialog's phaseNum list is not contingent on taskNum | MATLAB's `contingent=taskNum` needs a live dialog dependency; the port offers 1..max phases | analysis/eventrelated.py |
 | `sameForAll` descriptions read `Event related analysis of <group>: <n>` | MATLAB's `description(1:groupNameLoc(1))` keeps one extra character, producing `...of CConcatenation: 2` | analysis/eventrelated.py |
+
+### eventRelatedPlot and the canonical-HRF GLM (2026-11-22, later)
+
+`plot/interrogators.py: event_related_plot` (eventRelatedPlot.m) and `analysis/glm.py`
+(hrfDiffGamma, makeglm, getGlmContrast, eventRelatedGlm, eventRelatedGlmGUI). The GLM's
+agreement with MATLAB is checked by tests/test_glm_reference.py against
+`validation/reference_glm.mat`, which `validation/glm_check.m` writes by running mrTools' own
+functions on the 7T session.
+
+| difference | why | where |
+|---|---|---|
+| the voxel time series is always drawn; MATLAB hides it behind a "Plot the time series" button when nFrames > 500 | an interrogator returns a FigureSpec rather than a live figure, and one voxel of a 1680-frame concatenation loads in 0.26 s | plot/interrogators.py |
+| no "Compute error bars" or "Save data to workspace" buttons, and no `gEventRelatedPlot` global | they are MATLAB figure callbacks; the error-bar version (getr2timecourse on the ROI mean) is not ported | plot/interrogators.py |
+| `d.peak` (peak amplitude fits in the legend and the fitted curves) is ignored | no ported analysis produces a `peak` field | plot/interrogators.py |
+| an ROI that is in the click list but not loaded in the view is skipped | MATLAB passes the ROI struct straight to getROICoordinates; the port looks the view's copy up by name, and treating a missing one as empty would make it win the "smallest overlapping ROI" test | plot/interrogators.py |
+| the ROI panel averages over voxels even when only one voxel passes the r2 cutoff | MATLAB's `mean(ehdr)` then collapses over *conditions* instead (`mean` takes the first non-singleton dimension), plotting one meaningless trace | plot/interrogators.py |
+| an empty `overlayMin` means "no cutoff" | MATLAB's `r2 >= []` is `[]`, so an empty cutoff silently excludes every voxel | plot/interrogators.py |
+| the beta overlays' `data` keeps its third dimension for a single-slice scan | MATLAB's `squeeze` drops it, which would make `amp.data{scan}` 2-D while `r2.data{scan}` stays 3-D | analysis/glm.py |
+| `analysis.d` is a cell as long as the group | MATLAB grows it only to `max(params.scanNum)` | analysis/glm.py |
+| the returned `d` is a copy with `r2` attached, and is always the last analysed scan | MATLAB returns the whole `erAnal.d` cell when it has more than one slot, and only ever attaches `r2` to element 1; its value semantics also mean the returned struct cannot reach back into the installed analysis, which here needs an explicit copy | analysis/glm.py, analysis/eventrelated.py |
+| cancelling the HRF-parameter dialog cancels the analysis | MATLAB's `while askForParams` loop re-opens the top-level dialog instead | analysis/glm.py |
+| hrf models other than `hrfDiffGamma` raise | the others (hrfBoxcar, hrfDeconvolution, hrfFslFlobs, hrfDoubleGamma) belong to the GLM_v2 plugin, which is not ported | analysis/glm.py |

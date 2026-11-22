@@ -24,8 +24,12 @@ HDRLEN_SECONDS = 25.0          # params.scanParams{1}.hdrlen of the stored analy
 VARNAME = MatStruct(taskNum=1.0, segmentNum=1.0, varname="location_x_orientation")
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def er_view(er_session_dir):
+    """A view on the event-related session.
+
+    Function scoped on purpose: the synthetic-session tests in this file call close_session()
+    when they finish, so a module-scoped view would go stale halfway through the run."""
     open_session(er_session_dir)
     v = new_view()
     view_set(v, "curGroup", view_get(v, "groupNum", "Concatenation"))
@@ -307,3 +311,64 @@ def test_parse_cond_handles_matlab_ranges():
     assert np.array_equal(_parse_cond("1"), [1])
     assert np.array_equal(_parse_cond("[1:3]"), [1, 2, 3])
     assert np.array_equal(_parse_cond("[0:2:6]"), [0, 2, 4, 6])
+
+
+# ------------------------------------------------------------------- eventRelatedPlot
+def test_getcolor_and_getsymbol_match_matlab():
+    """getcolor(i) = 'gkrbcm'(mod(i,6)+1), getsymbol(i) = 'xov^sd<>ph'(mod(i,10)+1)."""
+    from mrpytools.plot.interrogators import getcolor, getsymbol
+    assert [getsymbol(i) for i in range(1, 11)] == list("ov^sd<>phx")
+    assert getcolor(1) == (0, 0, 0) and getcolor(2) == (1, 0, 0) and getcolor(3) == (0, 0, 1)
+    assert getcolor(6) == (0, 1, 0)            # wraps back to 'g'
+
+
+def test_event_related_plot_on_a_synthetic_analysis(syn_view):
+    """The interrogator reads the installed analysis and lays out MATLAB's three subplots."""
+    from mrpytools.analysis.eventrelated import event_related
+    from mrpytools.plot.interrogators import event_related_plot
+    event_related(syn_view, _driver_params(syn_view), stimvol=STIMVOL, save=False, verbose=False)
+    spec = event_related_plot(syn_view, 1, 1, 2, 1, 1)
+    assert spec.name == "eventRelatedPlot" and (spec.nrows, spec.ncols) == (2, 2)
+    by_pos = {(p.row, p.col): p for p in spec.panels}
+    assert set(by_pos) == {(0, 0), (1, 0)}                 # no ROI was clicked
+    ts, hdr = by_pos[(0, 0)], by_pos[(1, 0)]
+    assert ts.colspan == 2 and ts.xlabel == "Volume number"
+    assert np.size(ts.traces[0].y) == NT - JUNK
+    assert len(ts.vlines) == sum(len(s) for s in STIMVOL)  # a line per stimulus onset
+    assert [t.label for t in ts.traces[1:]] == ["1 (n=4)", "2 (n=4)"]
+    assert hdr.title.startswith("Voxel (2,1,1): r2=") and hdr.ylabel == "% Signal change"
+    assert len(hdr.traces) == 2 and hdr.xlim == (0.0, 1.5 * (HDRLEN - 1) + 0.75)
+    assert all(t.err is not None for t in hdr.traces)      # errorbar(), not plot()
+    assert [t.symbol for t in hdr.traces] == ["o", "v"]
+
+
+def test_event_related_plot_needs_an_analysis_for_the_scan(syn_view, monkeypatch):
+    from mrpytools.plot.interrogators import event_related_plot
+    msgs = []
+    monkeypatch.setattr(mlr, "disp", msgs.append)
+    assert event_related_plot(syn_view, 1, 1, 1, 1, 1) is None
+    assert any("Event related not for scan" in m for m in msgs)
+
+
+@pytest.mark.session
+def test_event_related_plot_reads_the_matlab_analysis(er_view, er_session_dir, monkeypatch):
+    """Loading MATLAB's erAnal.mat into the view and interrogating a voxel."""
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    from mrpytools.plot.interrogators import event_related_plot
+    a = matfile.loadmat(os.path.join(er_session_dir, "Concatenation", "erAnal",
+                                     "erAnal.mat"))["erAnal"]
+    view_set(er_view, "newAnalysis", a)
+    assert view_get(er_view, "overlay").interrogator == "eventRelatedPlot"
+    spec = event_related_plot(er_view, 1, 1, 60, 60, 26)
+    by_pos = {(p.row, p.col): p for p in spec.panels}
+    ts, hdr = by_pos[(0, 0)], by_pos[(1, 0)]
+    assert np.size(ts.traces[0].y) == 1680 and len(ts.vlines) == 277
+    assert [t.label for t in ts.traces[1:]] == [
+        "location=-9 and orientation=45 (n=68)", "location=-9 and orientation=135 (n=70)",
+        "location=9 and orientation=45 (n=69)", "location=9 and orientation=135 (n=70)"]
+    assert len(hdr.traces) == 4 and np.size(hdr.traces[0].y) == 17
+    assert hdr.xlim == (0.0, 24.75)                        # tr*(hdrlen-1) + tr/2
+    # the plotted response is exactly what is stored in the analysis
+    stored_ehdr = np.asarray(a.get("d").flat[0].get("ehdr"))[59, 59, 25]
+    for i, t in enumerate(hdr.traces):
+        assert np.allclose(t.y, stored_ehdr[i], rtol=0, atol=0)

@@ -21,11 +21,59 @@ Last updated: 2026-11-22, sixth working session (Phase 2 pixel check re-run; eve
 | 3.4 dialogs and menus | done and validated (Edit/File/View menus, Preferences, Info, ParamsDialog) |
 | 6 — corAnal compute | **written** (driver, dialog, menus); acceptance test vs the stored corAnal.mat still to run |
 | 6b — event related (deconvolution) | **done and validated against MATLAB** (2026-11-22, see below) |
+| 6c — eventRelatedPlot interrogator, canonical-HRF GLM (eventRelatedGlm) | **written and tested**; the GLM's MATLAB comparison needs `validation/glm_check.m` run once (see below) |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 451 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
+Test suite: 479 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing an example session or the MATLAB reference files skip when
 those are absent.
+
+## Next step: run validation/glm_check.m, then try both analyses in the GUI
+
+1. **MATLAB** (the only thing blocking the GLM's validation):
+   ```
+   addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl'));
+   addpath ~/proj/mrPyTools/validation
+   glm_check    % defaults to the 7T session; takes a minute or two
+   ```
+   It runs mrTools' own hrfDiffGamma / getStimvol / makeglm / getr2 / getGlmContrast on three
+   slices and writes `validation/reference_glm.mat`. It deliberately does **not** call
+   `eventRelatedGlm`, because that would save a glmAnal.mat into your session directory.
+   Then `pytest tests/test_glm_reference.py` (5 tests, currently skipping).
+2. **GUI**, on a **copy** of the 7T session (both analyses write into it):
+   Analysis > Event Related Analysis, then Analysis > GLM Analysis. For the event-related one
+   type `location_x_orientation` as the variable; for the GLM the same, and note its scan dialog
+   asks for a segment *range* (segmentBegin/segmentEnd, defaulting to 1 and 13 for this task) —
+   set segmentEnd to 1 for an impulse design.
+   With an event-related analysis loaded, turn on Plots > Interrogate Overlay and click a voxel:
+   the eventRelatedPlot window should show the time series with the stimulus times, the estimated
+   responses with error bars, and the ROI mean if you click inside an ROI.
+3. Still not ported: `glmContrastPlot` (the GLM's interrogator — the r2 overlay names it, so
+   interrogating a GLM analysis will fail until it exists), GLM_v2's `newGlmAnalysis` with its
+   resampling/FWE/TFCE machinery, and `getr2timecourse` (the "Compute error bars" button).
+
+## What was done: eventRelatedPlot and the GLM (sixth session, later)
+
+- `plot/interrogators.py`: `event_related_plot` (eventRelatedPlot.m) returning a FigureSpec with
+  MATLAB's three subplots — the voxel time series with a coloured line per stimulus onset, the
+  estimated responses with standard errors, and the ROI mean over voxels passing the r2 cutoff.
+  `Trace` gained `symbol` and `label`, `Panel` gained `legend`, and `gui/graphwindow.py` draws
+  both (MATLAB marker characters map to pyqtgraph symbols). `getcolor`/`getsymbol` ported from
+  jgMatlab so condition 1 is black with a circle, as in MATLAB.
+- `analysis/glm.py`: `gampdf` (so no scipy is needed), `hrf_diff_gamma`, `make_glm`,
+  `get_glm_contrast`, `null_space`, the `event_related_glm` driver and `event_related_glm_gui`.
+  Contrasts produce a `glmcAnal` with one beta-weight overlay each; `'All'` gives the identity,
+  a useful self-check since it makes getGlmContrast reduce to getr2 exactly.
+- Checked on the 7T session: 56 s for the whole volume, sensible r2 (max 0.36 against the
+  deconvolution's 0.45 — expected with 4 parameters instead of 68), and the segment-range design
+  path exercised on real data.
+- Reviewed against the MATLAB source by an independent sub-agent; the real findings are fixed
+  (the beta overlays were inheriting r2's `colormapType`; the GLM's scan dialog asked for
+  `segmentNum` where MATLAB asks for `segmentBegin`/`segmentEnd`, which changes the design matrix;
+  the returned `d` was mutating the already-saved analysis; `downsample(s,1)` shortcut MATLAB's
+  cumsum/diff round trip, which costs bit-exactness; `num2str` of a contrast row needs MATLAB's
+  fixed-width padding because the result becomes an overlay name). The divergences kept on
+  purpose are in the last table of docs/differences.md.
 
 ## What was done: event related analysis (sixth session)
 
@@ -56,9 +104,8 @@ reference (stimvols, design matrix *and* per-voxel estimates), so no new MATLAB 
 1. On the Mac: open that session and run Analysis > Event Related Analysis on a **copy**
    (it writes `Concatenation/erAnal/erAnal.mat`). Variable to type in the per-scan dialog:
    `location_x_orientation`, hdrlen 25, applyFiltering on — that reproduces the stored analysis.
-2. Not ported yet: `eventRelatedPlot` (the interrogator that plots the estimated responses — the
-   r2 overlay already names it, so clicking a voxel with Interrogate Overlay on will fail until
-   it exists), `eventRelatedGlm` / GLM_v2's `newGlmAnalysis`, contrasts and F-tests.
+2. Not ported yet: `eventRelatedGlm` contrasts beyond what analysis/glm.py covers,
+   GLM_v2's `newGlmAnalysis`, and `glmContrastPlot`.
 3. MATLAB check still worth doing: load a **Python-written** erAnal.mat in mrLoadRet
    (File > Analysis > Load) and confirm it displays and interrogates.
 4. The port was reviewed module-by-module against the MATLAB source by an independent sub-agent

@@ -18,6 +18,7 @@ non-GUI code never imports Qt:
 * ``mlr.progress(text, fraction)``      — progress bar (mrWaitBar); no-op until a GUI installs itself
 * ``mlr.coranal_dialog(group, params)``  — corAnalGUI; None -> the (reconciled) params are used as they are
 * ``mlr.eventrelated_dialog(group, scanList, useDefault)`` — eventRelatedGUI; None -> analysis/eventrelated.py's own dialog
+* ``mlr.glm_dialog(group, scanList, useDefault)`` — eventRelatedGlmGUI; None -> analysis/glm.py's own dialog
 * ``mlr.refresh_display(view_num)``     — refreshMLRDisplay; no-op until a GUI installs itself
 """
 
@@ -72,6 +73,7 @@ class MLRState:
         self.progress = lambda text, fraction=None: None   # mrWaitBar: text, fraction 0..1 (>= 1 closes it)
         self.coranal_dialog = None                      # corAnalGUI: fn(groupName, params) -> params | None
         self.eventrelated_dialog = None                 # eventRelatedGUI: fn(groupName, scanList, useDefault) -> params | None
+        self.glm_dialog = None                          # eventRelatedGlmGUI: fn(groupName, scanList, useDefault) -> params | None
         self.reset()
 
     def reset(self):

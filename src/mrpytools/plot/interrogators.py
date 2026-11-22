@@ -18,12 +18,13 @@ import numpy as np
 from ..analysis.signalproc import compute_coranal
 from ..core.mlr import mlr
 from ..core.view import view_get
-from ..io.matfile import is_empty
+from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_roi_tseries, load_tseries
 from ..render.imgproc import mround
 from ..render.rois import _colon
 
-__all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot", "INTERROGATORS",
+__all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot",
+           "event_related_plot", "getcolor", "getsymbol", "INTERROGATORS",
            "find_interrogator", "run_interrogator", "roi_hits"]
 
 
@@ -33,13 +34,16 @@ __all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot", 
 @dataclass
 class Trace:
     """One plotted series. ``style``: 'line' | 'points' | 'linepoints' ('k.-') | 'circles'
-    ('ro', 'go'); ``color`` an RGB tuple 0-1; ``err`` optional symmetric error-bar half height."""
+    ('ro', 'go'); ``color`` an RGB tuple 0-1; ``err`` optional symmetric error-bar half height;
+    ``symbol`` a MATLAB marker character ('o', 'v', '^', 's', ...); ``label`` its legend entry."""
     x: np.ndarray
     y: np.ndarray
     style: str = "line"
     color: tuple = (0.0, 0.0, 0.0)
     width: float = 1.0
     err: np.ndarray | None = None
+    symbol: str | None = None
+    label: str = ""
 
 
 @dataclass
@@ -54,9 +58,10 @@ class Panel:
     xlim: tuple | None = None          # None: tight to the data
     xticks: list | None = None
     xgrid: bool = False
-    vlines: list = field(default_factory=list)   # [(x, color)]
+    vlines: list = field(default_factory=list)   # [(x, color)] or [(x, color, label)]
     rowspan: int = 1
     colspan: int = 1
+    legend: bool = False
 
 
 @dataclass
@@ -69,6 +74,24 @@ class FigureSpec:
 
 
 BLACK, RED, GREEN, GRAY = (0, 0, 0), (1, 0, 0), (0, 0.5, 0), (.5, .5, .5)
+
+# getedgecolor's 'gkrbcm' and getsymbol's 'xov^sd<>ph' (jgMatlab): getcolor(i) is
+# colors(mod(i,6)+1) and getsymbol(i) is symbols(mod(i,10)+1), both 1-based, so condition 1
+# comes out black with a circle, condition 2 red with a down triangle, and so on.
+_PLOT_COLORS = {"g": (0, 1, 0), "k": (0, 0, 0), "r": (1, 0, 0),
+                "b": (0, 0, 1), "c": (0, 1, 1), "m": (1, 0, 1)}
+_COLOR_ORDER = "gkrbcm"
+_SYMBOL_ORDER = "xov^sd<>ph"
+
+
+def getcolor(colornum):
+    """``getcolor(colornum)`` as an RGB tuple."""
+    return _PLOT_COLORS[_COLOR_ORDER[int(colornum) % len(_COLOR_ORDER)]]
+
+
+def getsymbol(symbolnum):
+    """``getsymbol(symbolnum)``: the MATLAB marker character."""
+    return _SYMBOL_ORDER[int(symbolnum) % len(_SYMBOL_ORDER)]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -247,6 +270,159 @@ def cor_anal_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False):
 
 
 # ----------------------------------------------------------------------------------------------
+# eventRelatedPlot
+# ----------------------------------------------------------------------------------------------
+def _plot_ehdr(time, ehdr, ehdrste=None, names=None, line=True):
+    """plotEhdr: one trace per hemodynamic response, in getcolor/getsymbol order."""
+    ehdr = np.atleast_2d(np.asarray(ehdr, dtype=float))
+    ste = None if ehdrste is None else np.atleast_2d(np.asarray(ehdrste, dtype=float))
+    traces = []
+    for i in range(ehdr.shape[0]):
+        label = ""
+        if names is not None and i < len(names):          # MATLAB's legend() just warns if short
+            label = str(names[i])
+        traces.append(Trace(np.asarray(time, dtype=float), ehdr[i],
+                            "linepoints" if line else "points", getcolor(i + 1),
+                            err=None if ste is None else ste[i], symbol=getsymbol(i + 1),
+                            label=label))
+    return traces
+
+
+def _roi_num_by_name(v, name):
+    """The view's ROI number for a name (viewGet roiNum takes the last match), or None."""
+    names = view_get(v, "roiNames") or []
+    hits = [i + 1 for i, nm in enumerate(names) if nm == name]
+    return hits[-1] if hits else None
+
+
+def _cells(x) -> list:
+    """A MATLAB cell array -- or the plain Python list the driver builds -- as a list.
+
+    ``np.asarray`` on a list of equal-length vectors would silently make a 2-D array and lose
+    the per-condition grouping, so lists are passed through untouched."""
+    if is_empty(x):
+        return []
+    if isinstance(x, (list, tuple)):
+        return list(x)
+    if isinstance(x, np.ndarray) and x.dtype == object:
+        return list(x.ravel(order="F"))
+    return [x]
+
+
+def event_related_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False):
+    """eventRelatedPlot: the voxel's time series with the stimulus times, its estimated
+    hemodynamic responses with standard errors, and (when the click is in an ROI) the mean
+    response over the ROI voxels that beat the overlay's r2 cutoff.
+
+    Returns None where MATLAB just returns (no analysis, or none for this scan)."""
+    from ..analysis.eventrelated import gethdr
+    analysis = view_get(v, "analysis")
+    d_cell = None if is_empty(analysis) else analysis.get("d") if "d" in analysis else None
+    d = None
+    items = _cells(d_cell)
+    if len(items) >= scan:
+        d = items[scan - 1]
+    else:
+        mlr.disp(f"(eventRelatedPlot) Event related not for scan {scan}")
+        return None
+    if is_empty(d):
+        mlr.warn(f"(eventRelatedPlot) Could not find d structure for scan {scan}. Has eventRelated "
+                 "been run for this scan?")
+        return None
+    r2_data = np.asarray(_overlay_data(analysis, scan))
+
+    if shift_down:
+        roi = []
+    elif roi:
+        mlr.disp("(eventRelatedPlot) To avoid showing ROI plots, hold shift down when clicking")
+
+    # of several overlapping ROIs show only the smallest (usually the one inside the other)
+    roi, roi_coords = list(roi or []), []
+    kept = []
+    for r in roi:
+        num = _roi_num_by_name(v, r.name)
+        if num is None:
+            # MATLAB hands the ROI struct straight to getROICoordinates; here the view's copy is
+            # looked up by name, so an ROI that is not loaded is skipped rather than counted as
+            # an empty one (which would otherwise always win the "smallest" test below)
+            mlr.disp(f"(eventRelatedPlot) ROI {r.name} is not loaded in the view; skipping it")
+            continue
+        kept.append(r)
+        roi_coords.append(get_roi_coordinates_for(v, num, scan))
+    roi = kept
+    if len(roi) > 1:
+        sizes = [0 if c is None else c.shape[1] for c in roi_coords]
+        k = int(np.argmin(sizes))
+        mlr.disp("(eventRelatedPlot) Showing the ROI average for the smallest of overlapping ROIs. "
+                 "If you want a different ROI then Select it and show only that ROI")
+        roi, roi_coords = [roi[k]], [roi_coords[k]]
+
+    cutoffr2 = _num(view_get(v, "overlayMin"))
+    cutoffr2 = -np.inf if cutoffr2 is None else cutoffr2
+
+    stim_names = [str(n) for n in _cells(d.get("stimNames"))] \
+        if "stimNames" in d and not is_empty(d.get("stimNames")) else None
+    n_hdr = int(_num(d.nhdr))
+
+    # --- the voxel's estimated responses (MATLAB subplot(2,2,3))
+    ehdr, time, ehdrste = gethdr(d, x, y, s)
+    r2 = float(r2_data[x - 1, y - 1, s - 1])
+    p_hdr = Panel(1, 0, title="Voxel (%i,%i,%i): r2=%0.3f" % (x, y, s, r2),
+                  xlabel="Time (sec)", ylabel="% Signal change",
+                  xlim=(0.0, float(np.max(time))), legend=stim_names is not None,
+                  traces=_plot_ehdr(time, ehdr, ehdrste, stim_names))
+
+    # --- the time series with the stimulus times (MATLAB subplot(2,2,1:2))
+    junk = int(view_get(v, "junkFrames", scan))
+    nframes = int(view_get(v, "nFrames", scan))
+    ts = _single_voxel_tseries(v, scan, x, y, s)[junk:junk + nframes].astype(float)
+    p_ts = Panel(0, 0, colspan=2, xlabel="Volume number", ylabel="MRI signal", legend=True,
+                 traces=[Trace(np.arange(1, ts.size + 1, dtype=float), ts, "linepoints", BLACK,
+                               label="TSeries")])
+    stimvol = [np.asarray(c, dtype=float).ravel()
+               for c in (_cells(d.get("stimvol")) if "stimvol" in d else [])]
+    for i, vols in enumerate(stimvol[:n_hdr]):
+        col = getcolor(i + 1)
+        name = stim_names[i] if stim_names and i < len(stim_names) else str(i + 1)
+        p_ts.vlines += [(float(t), col) for t in vols]
+        # a zero-length trace carries the legend entry for the vlines
+        p_ts.traces.append(Trace(np.zeros(0), np.zeros(0), "line", col,
+                                 label="%s (n=%i)" % (name, vols.size)))
+
+    panels = [p_ts, p_hdr]
+
+    # --- the ROI mean (MATLAB subplot(2,2,4))
+    for r, coords in zip(roi, roi_coords):
+        n_total = 0 if coords is None else coords.shape[1]
+        ehdrs = []
+        for vox in range(n_total):
+            xi, yi, si = (int(c) for c in coords[:3, vox])
+            if r2_data[xi - 1, yi - 1, si - 1] >= cutoffr2:
+                ehdrs.append(np.asarray(gethdr(d, xi, yi, si)[0], dtype=float))
+        p_roi = Panel(1, 1, title="%s (n=%i/%i)" % (r.name, len(ehdrs), n_total),
+                      xlabel="Time (sec)", ylabel="% Signal change",
+                      traces=_plot_ehdr(time, np.mean(ehdrs, axis=0), None, stim_names)
+                      if ehdrs else [])
+        panels.append(p_roi)
+
+    return FigureSpec("eventRelatedPlot", 2, 2, panels)
+
+
+def _overlay_data(analysis, scan):
+    """``analysis.overlays(1).data{scan}``."""
+    overlays = analysis.overlays
+    first = overlays if isinstance(overlays, MatStruct) else list(overlays)[0]
+    return _cells(first.data)[scan - 1]
+
+
+def get_roi_coordinates_for(v, roi_num, scan):
+    """getROICoordinates(view, roi, scan): the ROI's voxels in the scan's frame (3 x n)."""
+    from ..core.roi_coords import get_roi_coordinates
+    coords, _ = get_roi_coordinates(v, int(roi_num), scan)
+    return coords
+
+
+# ----------------------------------------------------------------------------------------------
 # registry / dispatch
 # ----------------------------------------------------------------------------------------------
 def time_series_stats_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False):
@@ -297,7 +473,8 @@ def time_series_stats_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=F
 
 
 INTERROGATORS = {"timecoursePlot": time_course_plot, "corAnalPlot": cor_anal_plot,
-                 "timeSeriesStatsPlot": time_series_stats_plot}
+                 "timeSeriesStatsPlot": time_series_stats_plot,
+                 "eventRelatedPlot": event_related_plot}
 
 
 def find_interrogator(name):

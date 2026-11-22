@@ -21,31 +21,42 @@ def _rgb(c):
     return tuple(int(round(255 * float(x))) for x in c[:3])
 
 
+# MATLAB marker characters (getsymbol's 'xov^sd<>ph') -> pyqtgraph symbols
+_SYMBOLS = {"x": "x", "o": "o", "v": "t", "^": "t1", "s": "s", "d": "d",
+            "<": "t3", ">": "t2", "p": "p", "h": "h", ".": "o"}
+
+
 def _draw_trace(plot: pg.PlotItem, t: Trace):
     x, y = np.asarray(t.x, float), np.asarray(t.y, float)
     col = _rgb(t.color)
+    name = t.label or None
     if t.err is not None:
         e = np.asarray(t.err, float)
         plot.addItem(pg.ErrorBarItem(x=x, y=y, top=e, bottom=e, beam=0, pen=pg.mkPen(col, width=t.width)))
+    sym = _SYMBOLS.get(t.symbol or "", "o")
     if t.style == "line":
-        plot.plot(x, y, pen=pg.mkPen(col, width=t.width))
+        plot.plot(x, y, pen=pg.mkPen(col, width=t.width), name=name)
     elif t.style == "linepoints":                      # MATLAB 'k.-'
-        plot.plot(x, y, pen=pg.mkPen(col, width=t.width), symbol="o", symbolSize=4,
-                  symbolBrush=col, symbolPen=col)
+        plot.plot(x, y, pen=pg.mkPen(col, width=t.width), symbol=sym,
+                  symbolSize=8 if t.symbol else 4, symbolBrush=col, symbolPen=col, name=name)
     elif t.style == "points":
-        plot.plot(x, y, pen=None, symbol="o", symbolSize=4, symbolBrush=col, symbolPen=col)
+        plot.plot(x, y, pen=None, symbol=sym, symbolSize=8 if t.symbol else 4,
+                  symbolBrush=col, symbolPen=col, name=name)
     elif t.style == "circles":                         # MATLAB 'ro' / 'go': open circles
         plot.plot(x, y, pen=None, symbol="o", symbolSize=9, symbolBrush=None,
-                  symbolPen=pg.mkPen(col, width=1.5))
+                  symbolPen=pg.mkPen(col, width=1.5), name=name)
     else:
         raise ValueError(f"unknown trace style {t.style!r}")
 
 
 def _draw_panel(layout: pg.GraphicsLayoutWidget, p: Panel, font_pt):
     plot = layout.addPlot(row=p.row, col=p.col, rowspan=p.rowspan, colspan=p.colspan)
+    if p.legend:
+        plot.addLegend(offset=(-10, 10), labelTextColor="k")
     for t in p.traces:
         _draw_trace(plot, t)
-    for x, col in p.vlines:
+    for line in p.vlines:
+        x, col = line[0], line[1]
         plot.addItem(pg.InfiniteLine(pos=x, angle=90, pen=pg.mkPen(_rgb(col), width=1)))
     if p.title:
         txt = "<br>".join(html.escape(line) for line in p.title.split("\n"))
