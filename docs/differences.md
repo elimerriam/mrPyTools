@@ -119,3 +119,25 @@ overlays); the first draw of a new base or slice still pays the full cost.
 
 | rotating or tilting a surface redraws everything | it moves the camera only -- `dispBase` forces `rotate = 0` for surfaces, so the rendered colours are identical -- and follows the slider live instead of waiting for the release (34 ms, was a full redraw). Flats and volumes still redraw, where rotation does change the image | gui/mainwindow.py, gui/imageview.py |
 | surfaces are redrawn by re-uploading the whole mesh | when only the colours changed, just the vertex colours are replaced (the geometry is re-uploaded only when the base or cortical depth changes); falls back to a full upload if the vispy build has no `mesh_data.set_vertex_colors` | gui/imageview.py |
+
+### Event-related analysis (2026-11-22)
+
+`analysis/eventrelated.py` (stimconv, makescm, getr2, loadScan, getNumSlicesAtATime,
+eventRelated, eventRelatedGUI/getEventRelatedVarname) and `analysis/stimvol.py` (getStimvol plus
+the mgl functions getTaskParameters, getStimvolFromVarname, getVarFromParameters,
+getTaskVarnames). Validated against the MATLAB analysis stored in the second example session
+(`Concatenation/erAnal/erAnal.mat`, 10 runs concatenated, 4 conditions, hdrlen 17 volumes): the
+stimulus volumes, the condition names and the design matrix are reproduced exactly, r2 is
+bit-identical over all 686,974 non-NaN voxels, and ehdr/ehdrste differ by at most one ulp of the
+single precision MATLAB stores them in (3e-8). See tests/test_eventrelated.py.
+
+| difference | why | where |
+|---|---|---|
+| getStimvol is called once per scan, not once per block of slices | the stim volumes do not depend on which slices are loaded, and MATLAB recomputes an identical answer for every block | analysis/eventrelated.py |
+| getr2 works on a chunk of voxels at a time instead of MATLAB's loop over (column, slice) | the voxels are independent, so only the BLAS summation order changes; the chunk is sized from a byte budget rather than the image shape | analysis/eventrelated.py |
+| the row-by-row path of eventRelated (when `maxBlocksize` is too small for a single slice) is not ported | it only existed for 2 GB machines; the port raises and asks for a larger maxBlocksize | analysis/eventrelated.py |
+| `eventRelatedPreProcess`, `eventRelatedMultiple` (`inplaceConcat`) and `getStimvolFromTraces` (old mgl stimfiles with a stimtrace) raise instead of running | superseded by the standard concatenation and by named task variables; `inplaceConcat` is hard-set to false by eventRelatedGUI itself | analysis/eventrelated.py |
+| 'eventtimes' and 'afni' stimfiles, TR supersampling and stimulus durations raise | only mgl and pre-computed 'stimvol' stimfiles are ported; durations are only used by the GLM, which is not ported | analysis/stimvol.py |
+| MATLAB's `keyboard` stops in getStimvolFromVarname (segment/phase/task out of range, no trials) | the port raises or returns empty, as elsewhere | analysis/stimvol.py |
+| `num2str` for a stimulus value is reimplemented (integers exact, otherwise 5 significant digits) | condition names like `location=-9 and orientation=45` have to match MATLAB's strings character for character, because getStimvol matches conditions across runs by name | analysis/stimvol.py |
+| viewGet 'stimfile'/'stimfilename' were "not ported" stubs and now work | needed by getStimvol; they reuse the already-ported `auxParam` recursion, which walks a concatenation back to its original scans | core/viewget_session.py |

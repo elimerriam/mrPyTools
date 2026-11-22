@@ -6,7 +6,7 @@ notes/05_phase1_design.md (conventions for view_get/view_set code), docs/differe
 (deliberate deviations from MATLAB), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-20 (evening), third working session (interrogators, multi-axis, Phase 4).
+Last updated: 2026-11-22, sixth working session (Phase 2 pixel check re-run; event-related analysis).
 
 ## Where things stand
 
@@ -14,17 +14,53 @@ Last updated: 2026-11-20 (evening), third working session (interrogators, multi-
 |---|---|
 | 0 — MAT/NIfTI I/O, session files, transforms | **done**, validated against MATLAB (phase0_check) |
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView restore/save, mrInit | **done**, validated against MATLAB (phase1_check: every probe matches) |
-| 2 — numpy reference renderer (refreshMLRDisplay without graphics) | **done**, validated against MATLAB (phase2_check: 14 renders, 0 pixels beyond tolerance) |
+| 2 — numpy reference renderer (refreshMLRDisplay without graphics) | **done**, validated against MATLAB (phase2_check: 14 renders, 0 pixels beyond tolerance) — **re-run 2026-11-22 after the display caching: still 0 pixels** |
 | 3 — PySide6 + vispy GUI | **in progress**: 3.1 (window shell) done and checked on the Mac; 3.2: interrogators done and checked on the Mac; multi/3D layout written, not yet run |
 | 4 — ROIs (create/draw/edit/combine/restrict/undo/save/load) | **written**, Qt-free parts tested; GUI + MATLAB comparison (phase4_check) still to run |
 | 5 — flats/surfaces | display, interaction (flat contiguous ROIs, gyrus/sulcus boundary, surface picking/readout/interrogators, surface polygon ROIs) done and validated; viewer windows not started |
 | 3.4 dialogs and menus | done and validated (Edit/File/View menus, Preferences, Info, ParamsDialog) |
 | 6 — corAnal compute | **written** (driver, dialog, menus); acceptance test vs the stored corAnal.mat still to run |
+| 6b — event related (deconvolution) | **done and validated against MATLAB** (2026-11-22, see below) |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: ~300 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
-(4 GUI tests, pass). Tests needing the example session or the MATLAB reference files skip when
+Test suite: 449 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
+(4 GUI tests, pass). Tests needing an example session or the MATLAB reference files skip when
 those are absent.
+
+## What was done: event related analysis (sixth session)
+
+Validated end to end against a **second example session** — a 7T orientation experiment,
+10 runs of 168 frames concatenated to 1680 (120x120x52, TR 1.5), living at
+`~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3`. It already carries
+a MATLAB `eventRelated` analysis in `Concatenation/erAnal/erAnal.mat`, which makes it a complete
+reference (stimvols, design matrix *and* per-voxel estimates), so no new MATLAB script was needed.
+
+- `analysis/eventrelated.py`: `stimconv`, `make_scm`, `get_r2`, `load_scan`,
+  `get_num_slices_at_a_time`, `gethdr`, the `event_related` driver (slice-blocked, installs the
+  analysis + the r2 overlay and saves `<group>/erAnal/<name>.mat`), and the parameter dialogs
+  `event_related_gui` / `event_related_scan_params` (eventRelatedGUI + getEventRelatedVarname).
+- `analysis/stimvol.py`: `get_stimvol` plus the mgl functions it needs —
+  `get_task_parameters`, `get_stimvol_from_varname`, `get_var_from_parameters`,
+  `get_task_varnames`. Handles `_x_` crosses, comma lists, `_all_`, `var=[...]` conditions,
+  junk frames and run offsets.
+- viewGet `stimfile` / `stimfilename` implemented (they were "not ported" stubs).
+- `mlr.eventrelated_dialog` hook; Analysis > Event Related Analysis wired in `gui/mainwindow.py`,
+  and View/Modify Params & Recompute now accepts erAnal as well as corAnal.
+- **Agreement with MATLAB** (tests/test_eventrelated.py, and a full end-to-end run of the driver):
+  stim volumes and condition names identical; design matrix (with the concatenation hipass
+  filter applied) to 7e-16; **r2 bit-identical over all 686,974 non-NaN voxels**; ehdr/ehdrste
+  within one ulp of float32 (3e-8). 80 s and 2 GB for the whole 52-slice volume.
+
+### Next steps for the event-related work
+
+1. On the Mac: open that session and run Analysis > Event Related Analysis on a **copy**
+   (it writes `Concatenation/erAnal/erAnal.mat`). Variable to type in the per-scan dialog:
+   `location_x_orientation`, hdrlen 25, applyFiltering on — that reproduces the stored analysis.
+2. Not ported yet: `eventRelatedPlot` (the interrogator that plots the estimated responses — the
+   r2 overlay already names it, so clicking a voxel with Interrogate Overlay on will fail until
+   it exists), `eventRelatedGlm` / GLM_v2's `newGlmAnalysis`, contrasts and F-tests.
+3. MATLAB check still worth doing: load a **Python-written** erAnal.mat in mrLoadRet
+   (File > Analysis > Load) and confirm it displays and interrogates.
 
 ## Next step: try corAnal (Phase 6) on the Mac and run the acceptance test
 
@@ -42,9 +78,10 @@ On the Mac:
    Merge/Rename/Overwrite question). Check the maps against the MATLAB ones (File > Analysis > Load the stored corAnal first).
 4. MATLAB: load a Python-written `corAnal.mat` in mrLoadRet (File > Analysis > Load) -- not tested yet.
 
-Not done: the other Analysis menu items (motion compensation, average/concatenate, time series statistics, event related, GLM), Plots >
-Mean Time Series / Mean Fourier Amp (ROI means), File > Import/Export, Edit > Scan items, Select Plugins, Combine/Transform Overlays,
-Flat/Surface/3D viewer windows. 3.3 (GPU renderer) only if browsing feels slow; Phase 7 polish.
+Not done: Plots > Mean Time Series / Mean Fourier Amp (ROI means), File > Import/Export, Edit > Scan items,
+Select Plugins, Combine/Transform Overlays, Flat/Surface/3D viewer windows, the `eventRelatedPlot`
+interrogator, GLM (eventRelatedGlm / GLM_v2's newGlmAnalysis) and contrasts.
+3.3 (GPU renderer) only if browsing feels slow; Phase 7 polish.
 
 ## What was done: display performance (fifth session)
 The display felt laggy for surface rotate/tilt and clip dragging. `validation/perf_check.py <session> --gui`
@@ -56,11 +93,10 @@ corAnalInterp's amp*exp(i*phase) field, mrImRotate's sample grid, `get_roi_base_
 surface rotate/tilt are camera-only; surface repaints no longer re-upload the mesh.
 refreshMLRDisplay (warm caches, i.e. the repeated-redraw case): flat 845->94 ms, surface 542->96 ms,
 volume 361->15 ms; win.refresh() of a surface ~656->168 ms; rotate 37 ms. A first draw still pays full price.
-!! STILL UNVERIFIED AGAINST MATLAB: tests/test_phase2_reference.py SKIPS on this machine because
-validation/reference_phase2.mat is absent. Run `phase2_check('~/data/s001720171026')` in MATLAB, then
-`pytest tests/test_phase2_reference.py`. That is the pixel-for-pixel proof that the caching changed
-nothing; until it runs, the caching is backed only by the Python tests. Also run `pytest -m gui
-tests/test_gui.py` (analysis menu, camera-only rotate, surface repaint without re-upload).
+**VERIFIED 2026-11-22**: `tests/test_phase2_reference.py::test_renders_match_matlab` was run on the work Mac
+(where validation/reference_phase2.mat exists) and passes — the caching is pixel-for-pixel identical to MATLAB.
+Still to run on the Mac: `pytest -m gui tests/test_gui.py` (analysis menu, camera-only rotate, surface repaint
+without re-upload).
 
 ## What was done: Average / Concatenate / Time Series Statistics / Motion Compensation (fourth session)
 Qt-free cores with tests (synthetic multi-scan sessions via tests/_session_factory.py): `analysis/average.py`,
@@ -194,6 +230,13 @@ projectOutMeanVector, crop-region picking with the mouse.
    ```
    Open the GUI with `python -m mrpytools.gui ~/data/s001720171026 --read-only` (without
    --read-only, quitting saves mrLastView.mat, and the tests rely on the original file).
+3b. Second example session (event-related, used by tests/test_eventrelated.py): the 7T
+   orientation experiment at
+   `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3`
+   (also looked for under `~/data/...`; set `MRPY_TEST_ER_SESSION` to point elsewhere).
+   Its `Concatenation/erAnal/erAnal.mat` is the MATLAB reference for the event-related port;
+   those tests skip when the session is absent. `MRPY_TEST_ER_FULL=1` compares every slice
+   instead of three.
 4. MATLAB reference files (git-ignored: `validation/reference_phase0/1/2.mat`,
    `validation/out/`): copy them from the work Mac's `~/proj/mrPyTools/validation/` (≈25 MB),
    or re-run `phase0_check`, `phase1_check`, `phase2_check` in MATLAB (see README.md). Without

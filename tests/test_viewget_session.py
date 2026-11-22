@@ -261,7 +261,7 @@ def test_panel_and_callback(syn):
     assert view_get(v, "callback") == []
 
 
-@pytest.mark.parametrize("name", ["stimfile", "stimfilename", "fidinfo", "fidfilename",
+@pytest.mark.parametrize("name", ["fidinfo", "fidfilename",
                                   "stimfileold", "stimfilenameold",
                                   "mousedownscancoords", "mousedownbasecoords", "spikeinfo",
                                   "eyepos", "eyeposfilename", "3d", "tr", "dicom", "dicomname",
@@ -269,6 +269,17 @@ def test_panel_and_callback(syn):
 def test_not_ported(syn, name):
     with pytest.raises(NotImplementedError):
         view_get(syn, name, 1, 1)
+
+
+def test_stimfilename_and_stimfile(syn):
+    """stimFile/stimFileName are ported now (they were 'not ported' stubs).
+
+    The synthetic session has stimFileName auxParams but no Etc directory, so the names come
+    back unprefixed and loading them fails the way MATLAB's mrErrorDlg does."""
+    assert view_get(syn, "stimFileName", 1, 1) == ["stim1.mat"]
+    assert view_get(syn, "stimFileName", 1, 2) == ["stim1.mat", "stim2.mat"]   # average -> originals
+    with pytest.raises(FileNotFoundError):
+        view_get(syn, "stimFile", 1, 1)
 
 
 # ----------------------------------------------------------------------------------------------

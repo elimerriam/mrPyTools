@@ -785,8 +785,80 @@ def _description(v, param, args):
 
 
 # out of scope for Phase 1 (design note): registered so the error is explicit
-_not_ported("stimfile")
-_not_ported("stimfilename")
+def _prepend_etc(v, filename):
+    """viewGetPrependEtc: the stimfile name inside the session's Etc directory.
+
+    ``etcDir`` is None when <homeDir>/Etc does not exist; MATLAB's fullfile([],name) is name."""
+    return os.path.join(view_get(v, "etcDir") or "", str(filename))
+
+
+def _load_stimfile(v, filename):
+    """viewGetLoadStimFile: load one stimfile out of Etc and tag it with its ``filetype``."""
+    from ..io.matfile import loadmat
+    path = _prepend_etc(v, filename)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"(viewGet:viewGetLoadStimfile): Could not find stimfile {path}")
+    d = loadmat(path)
+    sf = MatStruct()
+    for k, val in d.items():
+        if not k.startswith("__"):
+            sf[k] = val
+    if "mylog" in sf:
+        sf.filetype = "eventtimes"
+        mylog = sf.mylog
+        for name in ("stimtimes_s", "stimdurations_s"):
+            if name in mylog and not is_empty(mylog[name]):
+                c = mylog[name]
+                flat = c.ravel(order="F") if isinstance(c, np.ndarray) and c.dtype == object else None
+                if flat is not None:
+                    for i, e in enumerate(flat):
+                        a = np.asarray(e)
+                        if a.ndim == 2 and a.shape[0] > 1:
+                            flat[i] = a.T
+        if "stimNames" in mylog:
+            sf.stimNames = mylog.stimNames
+            del mylog.stimNames
+    elif "stimts" in sf:
+        sf.filetype = "afni"
+    elif "myscreen" in sf:
+        sf.filetype = "mgl"
+    elif "stimvol" in sf:
+        sf.filetype = "stimvol"
+    else:
+        sf.filetype = "unknown"
+    sf.filename = path
+    return sf
+
+
+@getter("stimfile")
+def _stimfile(v, param, args):
+    """stimfile = viewGet(view,'stimfile',[scanNum],[groupNum],[removeEmpties]).
+
+    A list of the loaded stimfiles of the scan; for a concatenation or an average these come from
+    the original scans (``auxParam`` walks back through ``originalScanNum``)."""
+    s, g = get_scan_and_group(v, args, param)
+    remove_empties = args[2] if len(args) >= 3 else True
+    val = view_get(v, "auxParam", "stimFileName", s, g, _load_stimfile, remove_empties)
+    return None if is_empty(val) else _cell_array(val)
+
+
+@getter("stimfilename")
+def _stimfilename(v, param, args):
+    """stimFileName = viewGet(view,'stimFileName',[scanNum],[groupNum]): full paths inside Etc."""
+    s, g = get_scan_and_group(v, args, param)
+    val = view_get(v, "auxParam", "stimFileName", s, g, _prepend_etc, 1)
+    return [] if is_empty(val) else _cell_array(val)
+
+
+def _cell_array(val):
+    """cellArray(val): wrap a lone value in a list, leave lists/cells alone."""
+    if isinstance(val, list):
+        return val
+    if isinstance(val, np.ndarray) and val.dtype == object:
+        return list(val.ravel(order="F"))
+    return [val]
+
+
 _not_ported("fidinfo")
 _not_ported("fidfilename")
 @getter("concatinfo")

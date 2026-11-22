@@ -1,0 +1,280 @@
+"""The event-related port against the MATLAB analysis stored in the 7T example session.
+
+``Concatenation/erAnal/erAnal.mat`` of that session was written by MATLAB's ``eventRelated`` and
+holds the stimulus volumes, the design matrix and the per-voxel estimates, so it is a complete
+reference: these tests recompute all of it from the stimfiles and the time series and compare.
+They skip when the session is not on this machine (see ``conftest.DEFAULT_ER_SESSION``).
+
+Set ``MRPY_TEST_ER_FULL=1`` to compare every slice instead of a sample (slower).
+"""
+
+import os
+
+import numpy as np
+import pytest
+
+from mrpytools.analysis.eventrelated import get_r2, load_scan, make_scm, stimconv
+from mrpytools.analysis.stimvol import get_stimvol, num2str
+from mrpytools.core.mlr import close_session, mlr, open_session
+from mrpytools.core.view import new_view, view_get, view_set
+from mrpytools.io import matfile
+from mrpytools.io.matfile import MatStruct
+
+HDRLEN_SECONDS = 25.0          # params.scanParams{1}.hdrlen of the stored analysis
+VARNAME = MatStruct(taskNum=1.0, segmentNum=1.0, varname="location_x_orientation")
+
+
+@pytest.fixture(scope="module")
+def er_view(er_session_dir):
+    open_session(er_session_dir)
+    v = new_view()
+    view_set(v, "curGroup", view_get(v, "groupNum", "Concatenation"))
+    yield v
+    close_session()
+
+
+@pytest.fixture(scope="module")
+def stored(er_session_dir):
+    """The stored MATLAB analysis (about 1.5 GB of doubles while it is loaded)."""
+    path = os.path.join(er_session_dir, "Concatenation", "erAnal", "erAnal.mat")
+    if not os.path.isfile(path):
+        pytest.skip("Concatenation/erAnal/erAnal.mat not found in the event-related session")
+    a = matfile.loadmat(path)["erAnal"]
+    d = a.get("d").flat[0]
+    return MatStruct(
+        stimvol=[np.asarray(c).ravel() for c in d.get("stimvol").flat],
+        stimNames=[str(x) for x in d.get("stimNames").flat],
+        scm=np.asarray(d.get("scm")),
+        ehdr=np.asarray(d.get("ehdr")), ehdrste=np.asarray(d.get("ehdrste")),
+        r2=np.asarray(a.get("overlays").get("data").flat[0]),
+        nhdr=float(d.get("nhdr")), hdrlen=float(d.get("hdrlen")), tr=float(d.get("tr")),
+        interrogator=str(a.get("overlays").get("interrogator")),
+    )
+
+
+def _d_without_data(v):
+    d = load_scan(v, 1, None, 0)
+    d.stimfile = view_get(v, "stimFile", 1)
+    return d
+
+
+# --------------------------------------------------------------------------------- stimconv
+def test_stimconv_is_a_lagged_stimulus_matrix():
+    m = stimconv([1, 0, 0, 1, 0], 3)
+    assert m.shape == (5, 3)
+    assert np.array_equal(m[:, 0], [1, 0, 0, 1, 0])
+    assert np.array_equal(m[:, 1], [0, 1, 0, 0, 1])
+    assert np.array_equal(m[:, 2], [0, 0, 1, 0, 0])
+
+
+def test_num2str_matches_matlab():
+    assert num2str(-9.0) == "-9" and num2str(45) == "45" and num2str(0.5) == "0.5"
+    assert num2str(np.pi) == "3.1416"
+
+
+# ------------------------------------------------------------------------- getStimvol (mgl)
+@pytest.mark.session
+def test_stimvol_from_stimfiles_matches_matlab(er_view, stored, monkeypatch):
+    """getStimvol over the 10 mgl stimfiles reproduces the stored stimvol exactly."""
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    d = get_stimvol(_d_without_data(er_view), VARNAME)
+    names = [str(x) for x in np.asarray(d.stimNames).ravel()]
+    assert names == stored.stimNames
+    assert len(d.stimvol) == len(stored.stimvol)
+    for i, (got, want) in enumerate(zip(d.stimvol, stored.stimvol)):
+        got, want = np.asarray(got, dtype=float), np.asarray(want, dtype=float)
+        assert got.size == want.size, f"condition {i}: {got.size} trials, MATLAB had {want.size}"
+        assert np.array_equal(got, want), f"condition {i} stim volumes differ"
+
+
+@pytest.mark.session
+def test_stimvols_stay_inside_their_runs(er_view, monkeypatch):
+    """Every stim volume of run i falls inside that run's stretch of the concatenation."""
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    d = get_stimvol(_d_without_data(er_view), VARNAME)
+    transitions = np.atleast_2d(np.asarray(d.concatInfo.runTransition, dtype=float))
+    allvols = np.concatenate([np.asarray(s) for s in d.stimvol])
+    assert allvols.min() >= transitions[0, 0]
+    assert allvols.max() <= transitions[-1, 1]
+    assert allvols.size == np.unique(allvols).size, "a trial ended up in two conditions"
+
+
+# --------------------------------------------------------------------------------- makescm
+@pytest.mark.session
+def test_design_matrix_matches_matlab(er_view, stored, monkeypatch):
+    """makescm with applyFiltering reproduces the stored (hipass filtered) design matrix."""
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    d = get_stimvol(_d_without_data(er_view), VARNAME)
+    d = make_scm(d, int(np.ceil(HDRLEN_SECONDS / d.tr)), True)
+    assert d.nhdr == stored.nhdr and d.hdrlen == stored.hdrlen
+    assert np.asarray(d.scm).shape == stored.scm.shape
+    assert np.abs(np.asarray(d.scm) - stored.scm).max() < 1e-12
+
+
+@pytest.mark.session
+def test_hdrlen_is_rounded_up_in_volumes(er_view, stored):
+    """eventRelated passes ceil(hdrlen_seconds / tr) to makescm: ceil(25/1.5) = 17."""
+    assert int(np.ceil(HDRLEN_SECONDS / stored.tr)) == int(stored.hdrlen) == 17
+
+
+# ----------------------------------------------------------------------------------- getr2
+@pytest.mark.session
+def test_estimates_match_matlab(er_view, stored, monkeypatch):
+    """ehdr, ehdrste and r2 recomputed from the time series match the stored analysis.
+
+    MATLAB stores them as single precision, so the two can differ by one ulp of float32 where
+    the double-precision sums happened to land on either side of a rounding boundary.
+    """
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    d0 = get_stimvol(_d_without_data(er_view), VARNAME)
+    n_slices = int(view_get(er_view, "nSlices", 1))
+    slices = (range(1, n_slices + 1) if os.environ.get("MRPY_TEST_ER_FULL")
+              else [n_slices // 4, n_slices // 2, (3 * n_slices) // 4])
+    compared = 0
+    for s in slices:
+        d = load_scan(er_view, 1, None, [s, s])
+        d.stimvol = d0.stimvol
+        d = make_scm(d, int(np.ceil(HDRLEN_SECONDS / d.tr)), True)
+        d = get_r2(d, verbose=False)
+        for name, got, want in (("ehdr", d.ehdr[:, :, 0], stored.ehdr[:, :, s - 1]),
+                                ("ehdrste", d.ehdrste[:, :, 0], stored.ehdrste[:, :, s - 1]),
+                                ("r2", d.r2[:, :, 0], stored.r2[:, :, s - 1])):
+            got = np.asarray(got, dtype=np.float32)
+            want = np.asarray(want, dtype=np.float32)
+            assert np.array_equal(np.isfinite(got), np.isfinite(want)), \
+                f"slice {s} {name}: NaN/Inf voxels differ from MATLAB"
+            fin = np.isfinite(got) & np.isfinite(want)
+            if not fin.any():
+                continue
+            diff = np.abs(got[fin].astype(float) - want[fin].astype(float))
+            scale = np.maximum(np.abs(want[fin].astype(float)), 1e-9)
+            assert (diff / scale).max() < 1e-5, \
+                f"slice {s} {name}: max relative difference {(diff / scale).max():.3e}"
+            compared += int(fin.sum())
+    assert compared > 0, "no finite voxels were compared"
+
+
+@pytest.mark.session
+def test_r2_is_the_variance_explained(er_view, monkeypatch):
+    """r2 = 1 - SSresidual/SStotal, recomputed the long way for a handful of voxels."""
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    d0 = get_stimvol(_d_without_data(er_view), VARNAME)
+    s = int(view_get(er_view, "nSlices", 1)) // 2
+    d = load_scan(er_view, 1, None, [s, s])
+    d.stimvol = d0.stimvol
+    d = make_scm(d, int(np.ceil(HDRLEN_SECONDS / d.tr)), True)
+    d = get_r2(d, verbose=False)
+    scm = np.asarray(d.scm)
+    for x, y in ((60, 60), (55, 70), (70, 45)):
+        ts = np.asarray(d.data[x, y, 0], dtype=float)
+        if not np.isfinite(ts).all():
+            continue
+        pct = 100.0 * (ts - ts.mean()) / ts.mean()
+        beta = np.linalg.pinv(scm) @ pct
+        expected = 1.0 - ((pct - scm @ beta) ** 2).sum() / (pct ** 2).sum()
+        assert abs(float(d.r2[x, y, 0]) - expected) < 1e-9
+
+
+# ----------------------------------------------------------------- the overlay MATLAB stored
+@pytest.mark.session
+def test_stored_analysis_uses_the_eventrelated_interrogator(stored):
+    assert stored.interrogator == "eventRelatedPlot"
+
+
+# ------------------------------------------------------- the driver, on a synthetic session
+NX, NY, NZ, NT, JUNK = 4, 3, 2, 61, 1
+STIMVOL = [np.array([3.0, 18.0, 33.0, 48.0]), np.array([9.0, 24.0, 39.0, 54.0])]
+HDRLEN = 6
+
+
+@pytest.fixture
+def syn_view(tmp_path, monkeypatch):
+    """One scan whose voxels respond to condition 1 with a known, delayed response."""
+    from _session_factory import make_session
+    rng = np.random.default_rng(0)
+    response = np.array([0.0, 1.0, 3.0, 2.0, 0.5, 0.0])       # percent signal change, peak at lag 2
+    signal = np.zeros(NT - JUNK)
+    for onset in STIMVOL[0]:
+        for lag, amp in enumerate(response):
+            if int(onset) - 1 + lag < signal.size:
+                signal[int(onset) - 1 + lag] += amp
+    base = 1000.0
+    data = np.empty((NX, NY, NZ, NT), dtype=np.float32)
+    data[:, :, :, :JUNK] = base
+    data[:, :, :, JUNK:] = (base * (1.0 + signal / 100.0))[None, None, None, :]
+    data[:, :, :, JUNK:] += rng.normal(0.0, 0.5, size=(NX, NY, NZ, NT - JUNK))
+    v = make_session(str(tmp_path), [data], junk=JUNK, monkeypatch=monkeypatch)
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    yield v
+    close_session()
+
+
+def _driver_params(v):
+    from mrpytools.analysis.eventrelated import default_eventrelated_params
+    p = default_eventrelated_params(v, "Raw", hdrlen=HDRLEN * float(view_get(v, "framePeriod", 1)),
+                                    apply_filtering=False, save_name="erAnal")
+    return p
+
+
+def test_event_related_installs_the_analysis_and_overlay(syn_view):
+    from mrpytools.analysis.eventrelated import event_related
+    d = event_related(syn_view, _driver_params(syn_view), stimvol=STIMVOL, save=False, verbose=False)
+    a = view_get(syn_view, "analysis")
+    assert a.name == "erAnal" and a.type == "erAnal" and a.function == "eventRelated"
+    assert a.guiFunction == "eventRelatedGUI" and a.reconcileFunction == "defaultReconcileParams"
+    assert view_get(syn_view, "overlayNames") == ["r2"]
+    o = view_get(syn_view, "overlay")
+    assert o.interrogator == "eventRelatedPlot" and o.colormapType == "setRangeToMax"
+    assert np.asarray(o.colormap).shape == (256, 3)
+    assert np.array_equal(np.ravel(o.range), [0.0, 1.0])
+    assert d.ehdr.shape == (NX, NY, NZ, 2, HDRLEN) and d.ehdr.dtype == np.float32
+    assert d.ehdrste.shape == d.ehdr.shape and d.r2.shape == (NX, NY, NZ)
+    assert int(d.nhdr) == 2 and int(d.hdrlen) == HDRLEN
+    assert np.asarray(d.scm).shape == (NT - JUNK, 2 * HDRLEN)
+
+
+def test_event_related_recovers_the_response(syn_view):
+    from mrpytools.analysis.eventrelated import event_related
+    d = event_related(syn_view, _driver_params(syn_view), stimvol=STIMVOL, save=False, verbose=False)
+    hdr1 = np.asarray(d.ehdr)[:, :, :, 0, :].reshape(-1, HDRLEN).mean(axis=0)
+    hdr2 = np.asarray(d.ehdr)[:, :, :, 1, :].reshape(-1, HDRLEN).mean(axis=0)
+    assert int(np.argmax(hdr1)) == 2, f"peak at lag {np.argmax(hdr1)}, expected 2"
+    assert hdr1.max() > 2.0 and np.abs(hdr2).max() < hdr1.max() / 3
+    assert np.nanmean(d.r2) > 0.8
+
+
+def test_event_related_matches_a_plain_least_squares_fit(syn_view):
+    """The blocked, vectorised getr2 gives the same answer as a per-voxel lstsq."""
+    from mrpytools.analysis.eventrelated import event_related
+    d = event_related(syn_view, _driver_params(syn_view), stimvol=STIMVOL, save=False, verbose=False)
+    scm = np.asarray(d.scm)
+    raw = load_scan(syn_view, 1, None, None)
+    for x, y, z in ((0, 0, 0), (2, 1, 1), (3, 2, 0)):
+        ts = np.asarray(raw.data[x, y, z], dtype=float)
+        pct = 100.0 * (ts - ts.mean()) / ts.mean()
+        beta = np.linalg.inv(scm.T @ scm) @ scm.T @ pct
+        got = np.asarray(d.ehdr)[x, y, z].reshape(-1)
+        assert np.abs(got - beta).max() < 1e-4
+
+
+def test_event_related_saves_a_loadable_analysis(syn_view, tmp_path):
+    from mrpytools.analysis.eventrelated import event_related
+    event_related(syn_view, _driver_params(syn_view), stimvol=STIMVOL, save=True, verbose=False)
+    path = os.path.join(str(tmp_path), "Raw", "erAnal", "erAnal.mat")
+    assert os.path.isfile(path)
+    saved = matfile.loadmat(path)["erAnal"]
+    assert str(saved.get("type")) == "erAnal" and str(saved.get("function")) == "eventRelated"
+    sd = saved.get("d").flat[0]
+    assert np.asarray(sd.get("ehdr")).shape == (NX, NY, NZ, 2, HDRLEN)
+    assert [str(x) for x in sd.get("stimNames").flat] == ["1", "2"]
+
+
+def test_get_num_slices_at_a_time_follows_maxblocksize(monkeypatch):
+    from mrpytools.analysis import eventrelated as er
+    monkeypatch.setattr(er, "get_pref", lambda name: 250000000 if name == "maxBlocksize" else None)
+    # 250 MB / (8 bytes * 100 volumes * 64*64) = 76.3 slices
+    n_slices, raw, n_rows, precision = er.get_num_slices_at_a_time(100, [64, 64, 20])
+    assert n_slices == 76 and abs(raw - 76.293) < 0.01 and n_rows == 64 and precision == "double"
+    # a long concatenation of big slices: less than one slice fits, so rows are split
+    n_slices, raw, n_rows, precision = er.get_num_slices_at_a_time(1680, [120, 120, 52])
+    assert n_slices == 1 and raw < 2 and n_rows == 120
