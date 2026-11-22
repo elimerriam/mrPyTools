@@ -54,12 +54,34 @@ def _fields(s) -> list[str]:
     return list(f() if callable(f) else f)
 
 
+def _as_rows(x):
+    """A task parameter as a 2-D numeric array (rows = split-screen settings), or None.
+
+    MATLAB only asks ``size(param,1)``, so a non-numeric parameter passes straight through
+    there; here it is kept verbatim instead of raising."""
+    try:
+        return np.atleast_2d(np.asarray(x, dtype=float))
+    except (TypeError, ValueError):
+        return None
+
+
 def num2str(x) -> str:
-    """MATLAB ``num2str`` for a real scalar: integers print exactly, others to 5 significant digits."""
+    """MATLAB ``num2str`` for a real scalar.
+
+    Integers print exactly; other values get ``max(floor(log10(|x|)) + 5, 5)`` significant digits,
+    which is what MATLAB's ``%11.*g`` default works out to (num2str(pi) = '3.1416',
+    num2str(123.456) = '123.456'). These strings become condition names, and getStimvol matches
+    conditions across runs *by name*, so they have to agree with MATLAB character for character.
+    """
     x = float(x)
+    if np.isnan(x):
+        return "NaN"
+    if np.isinf(x):
+        return "Inf" if x > 0 else "-Inf"
     if x == int(x) and abs(x) < 1e15:
         return str(int(x))
-    return f"{x:.5g}"
+    digits = max(int(np.floor(np.log10(abs(x)))) + 5, 5) if x != 0 else 5
+    return f"{x:.{digits}g}"
 
 
 # ------------------------------------------------------------------------ getTaskParameters.m
@@ -161,8 +183,10 @@ def get_task_parameters(myscreen, task=None):
                             e.parameterCode = phase.parameterCode
                         bp = blocks[block_num - 1].parameter
                         for name in _fields(bp):
-                            this_param = np.atleast_2d(np.asarray(bp[name], dtype=float))
-                            if this_param.shape[0] == 1:
+                            this_param = _as_rows(bp[name])
+                            if this_param is None:              # non-numeric: keep verbatim
+                                e.parameter[name] = bp[name]
+                            elif this_param.shape[0] == 1:
                                 e.parameter[name] = _append(e.parameter.get(name),
                                                             this_param[0, block_trial_num - 1])
                             else:
@@ -305,8 +329,8 @@ def _init_phase(experiment, phase_num, num_traces, task_phase):
     for name in _fields(p):
         if name.endswith("_"):
             continue
-        val = np.atleast_2d(np.asarray(p[name], dtype=float))
-        if val.shape[0] > 1:
+        val = _as_rows(p[name])
+        if val is not None and val.shape[0] > 1:
             for row in range(val.shape[0]):
                 orig[f"{name}{row + 1}"] = val[row, :]
         else:
@@ -419,11 +443,11 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
     """
     num_sig_digits = 7
     if isinstance(varname_in, MatStruct):
-        if "segmentNum" in varname_in:
+        if "segmentNum" in varname_in and not is_empty(varname_in.segmentNum):
             segment_num = _vec(varname_in.segmentNum)
         if "segmentBegin" in varname_in and "segmentEnd" in varname_in:
             segment_num = np.array([_scalar(varname_in.segmentBegin), _scalar(varname_in.segmentEnd)])
-        if "taskNum" in varname_in:
+        if "taskNum" in varname_in and not is_empty(varname_in.taskNum):
             task_num = _vec(varname_in.taskNum)
         if "phaseNum" in varname_in and not is_empty(varname_in.phaseNum):
             phase_num = _vec(varname_in.phaseNum)
@@ -462,13 +486,13 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
         return stimvol_out, names_out, trial_out
 
     if isinstance(varname_in, str) and "_x_" in varname_in:
-        cross_sv, cross_nm, cross_tn = None, None, None
+        cross_sv, cross_nm, cross_tn = [], [], []
         rest = varname_in
         while rest:
             tok, rest = _mystrtok(rest, "_x_")
             sv, nm, tn = get_stimvol_from_varname(tok, myscreen, task, task_num, phase_num,
                                                   segment_num, verbose)
-            if cross_sv is None:
+            if not cross_sv:                       # MATLAB re-tests isempty every time round
                 cross_sv, cross_nm, cross_tn = sv, nm, tn
             else:
                 new_sv, new_nm, new_tn = [], [], []
@@ -506,6 +530,10 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
     if not (isinstance(e, list) and e and isinstance(e[0], list)):
         e = [e]
 
+    if len(varname) == 1 and len(varname[0]) == 1 and varname[0][0] == "_every_":
+        raise NotImplementedError("(getStimvolFromVarname) '_every_' (makeEveryCombination) is not "
+                                  "ported; name the variables explicitly, e.g. 'a_x_b'")
+
     stimvol_out: list = []
     names_out: list = []
     trial_out: list = []
@@ -541,7 +569,8 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
                         if is_empty(varval):
                             mlr.disp(f"(getStimvolFromVarname) Could not find variable {base} in "
                                      f"task {tnum} phase {pnum}")
-                            return [], [], []
+                            # MATLAB returns here with whatever earlier phases already produced
+                            return stimvol_out, names_out, trial_out
                         if "=" not in name:
                             vartypes = get_var_from_parameters(name, phase, True)[0]
                             for val in np.ravel(vartypes):
@@ -575,7 +604,8 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
                             trial_volume[t_i - 1] = np.nan
                             for d1 in range(len(stimvol)):
                                 for d2 in range(len(stimvol[d1])):
-                                    stimvol[d1][d2][t_i - 1] = False
+                                    if t_i <= np.size(stimvol[d1][d2]):
+                                        stimvol[d1][d2][t_i - 1] = False
                         else:
                             mlr.disp(f"(getStimvolFromVarname) Asked for segment {seg} but trials "
                                      f"only have {vn.size} segments")
@@ -637,12 +667,28 @@ def _mystrtok(s: str, delim: str) -> tuple[str, str]:
 
 
 def _parse_cond(text: str) -> np.ndarray:
-    """``var=[1 2 3]`` / ``var=1``: the MATLAB literal on the right of '=' as an array."""
+    """``var=[1 2 3]`` / ``var=1`` / ``var=[1:3]``: the MATLAB literal right of '=' as an array.
+
+    MATLAB evals the string, so arbitrary expressions work there; here only number lists and
+    ``first:last`` / ``first:step:last`` ranges are accepted (anything else raises).
+    """
     t = text.strip()
     if t.startswith("[") and t.endswith("]"):
         t = t[1:-1]
-    parts = [p for p in re.split(r"[,\s]+", t.strip()) if p]
-    return np.asarray([float(p) for p in parts], dtype=float)
+    out: list[float] = []
+    for part in (p for p in re.split(r"[,\s]+", t.strip()) if p):
+        if ":" in part:
+            bits = [float(b) for b in part.split(":")]
+            if len(bits) == 2:
+                first, step, last = bits[0], 1.0, bits[1]
+            elif len(bits) == 3:
+                first, step, last = bits
+            else:
+                raise ValueError(f"(getStimvolFromVarname) cannot parse condition '{text}'")
+            out += list(np.arange(first, last + step / 2.0, step))
+        else:
+            out.append(float(part))
+    return np.asarray(out, dtype=float)
 
 
 # ----------------------------------------------------------------------------- getStimvol.m
@@ -735,8 +781,11 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
             if np.any(over):
                 mlr.disp(f"(getStimvol) Removing {int(over.sum())} event(s) from scan {i + 1} since "
                          f"they happen after the last volume ({runlen}) of the scan")
-                if d.trialNum[i] is not None:
-                    d.trialNum[i][k] = np.asarray(d.trialNum[i][k])[~over]
+                if d.trialNum[i] is not None and k < len(d.trialNum[i]):
+                    # MATLAB indexes trialNum with a mask that the '>0' step above already made
+                    # shorter, which silently keeps a prefix; do the same instead of raising
+                    tn = np.asarray(d.trialNum[i][k])
+                    d.trialNum[i][k] = tn[~over[:tn.size]] if tn.size else tn
                 durations[k], stimvol[k] = durations[k][~over], stimvol[k][~over]
 
         if i == 0:
@@ -745,7 +794,10 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
             if is_empty(concat):
                 raise ValueError("(getStimvol) No concatInfo found for multiple stimfiles")
             old_names, old_vol, old_dur = d.stimNames, d.stimvol, d.stimDurations
-            new_names = list(old_names) + [n for n in stim_names if n not in old_names]
+            new_names = list(old_names)
+            for n in stim_names:                        # MATLAB's union() also de-duplicates
+                if n not in new_names:
+                    new_names.append(n)
             d.stimNames = new_names
             d.stimvol = [np.zeros(0)] * len(new_names)
             d.stimDurations = [np.zeros(0)] * len(new_names)

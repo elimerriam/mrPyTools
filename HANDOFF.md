@@ -23,7 +23,7 @@ Last updated: 2026-11-22, sixth working session (Phase 2 pixel check re-run; eve
 | 6b — event related (deconvolution) | **done and validated against MATLAB** (2026-11-22, see below) |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 449 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
+Test suite: 451 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing an example session or the MATLAB reference files skip when
 those are absent.
 
@@ -61,6 +61,11 @@ reference (stimvols, design matrix *and* per-voxel estimates), so no new MATLAB 
    it exists), `eventRelatedGlm` / GLM_v2's `newGlmAnalysis`, contrasts and F-tests.
 3. MATLAB check still worth doing: load a **Python-written** erAnal.mat in mrLoadRet
    (File > Analysis > Load) and confirm it displays and interrogates.
+4. The port was reviewed module-by-module against the MATLAB source by an independent sub-agent
+   (2026-11-22). Real bugs it found are fixed (checkEventRelatedParams was missing, so recomputing
+   from a saved analysis' params would have crashed; num2str precision for non-integers >= 100,
+   which matters because conditions are matched across runs by name; several IndexErrors where
+   MATLAB limps on). The divergences deliberately kept are in the last table of docs/differences.md.
 
 ## Next step: try corAnal (Phase 6) on the Mac and run the acceptance test
 

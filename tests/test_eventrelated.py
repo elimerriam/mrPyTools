@@ -278,3 +278,32 @@ def test_get_num_slices_at_a_time_follows_maxblocksize(monkeypatch):
     # a long concatenation of big slices: less than one slice fits, so rows are split
     n_slices, raw, n_rows, precision = er.get_num_slices_at_a_time(1680, [120, 120, 52])
     assert n_slices == 1 and raw < 2 and n_rows == 120
+
+
+def test_check_eventrelated_params_migrates_old_scan_params():
+    """checkEventRelatedParams moves pre-stimvolVarInfo fields where getStimvol expects them.
+
+    This is the path taken when a params structure is read back out of a saved analysis
+    (Analysis > View/Modify Params & Recompute)."""
+    from mrpytools.analysis.eventrelated import check_eventrelated_params
+    from mrpytools.core.view import to_cell
+    old = MatStruct(scan="1: a scan", description="d", hdrlen=25.0, preprocess="",
+                    taskNum=2.0, phaseNum=1.0, segmentNum=3.0, varname="orientation")
+    params = MatStruct(groupName="Raw", saveName="erAnal", scanNum=np.array([[1.0]]),
+                       scanParams=to_cell([old]))
+    out = check_eventrelated_params(params)
+    sp = out.scanParams.ravel(order="F")[0]
+    assert "varname" not in sp and "taskNum" not in sp and "segmentNum" not in sp
+    info = sp.stimvolVarInfo
+    assert info.varname == "orientation" and info.taskNum == 2.0 and info.segmentNum == 3.0
+    assert sp.hdrlen == 25.0 and sp.description == "d"      # untouched
+    # already-migrated params are left alone
+    assert check_eventrelated_params(out).scanParams.ravel(order="F")[0].stimvolVarInfo is info
+
+
+def test_parse_cond_handles_matlab_ranges():
+    from mrpytools.analysis.stimvol import _parse_cond
+    assert np.array_equal(_parse_cond("[1 2 3]"), [1, 2, 3])
+    assert np.array_equal(_parse_cond("1"), [1])
+    assert np.array_equal(_parse_cond("[1:3]"), [1, 2, 3])
+    assert np.array_equal(_parse_cond("[0:2:6]"), [0, 2, 4, 6])

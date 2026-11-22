@@ -27,8 +27,8 @@ from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_tseries
 
 __all__ = ["stimconv", "make_scm", "get_r2", "load_scan", "event_related", "event_related_gui",
-           "event_related_scan_params", "get_num_slices_at_a_time", "default_eventrelated_params",
-           "gethdr"]
+           "event_related_scan_params", "check_eventrelated_params", "get_num_slices_at_a_time",
+           "default_eventrelated_params", "gethdr"]
 
 
 # ----------------------------------------------------------------------------- stimconv.m
@@ -249,6 +249,11 @@ def load_scan(v, scan=None, group=None, slice_num=None, precision="double", x=No
         tj = np.asarray(total_junk, dtype=float).copy().reshape(1, -1)
         tj[0, 0] += junk
         d.junkFrames = tj
+    d.stimfile = view_get(v, "stimFile", scan, group)
+    n_stimfiles = 0 if is_empty(d.stimfile) else len(d.stimfile)
+    if np.size(d.junkFrames) != n_stimfiles and np.all(np.ravel(np.asarray(d.junkFrames)) == 0):
+        mlr.disp("(loadScan) Setting total junk frames for all scans to 0")
+        d.junkFrames = np.zeros((1, n_stimfiles))
     d.concatInfo = view_get(v, "concatInfo", scan, group)
     return d
 
@@ -402,6 +407,29 @@ def _with_stimvol_var_info(sp):
     return sp
 
 
+def check_eventrelated_params(params):
+    """``params = checkEventRelatedParams(params)`` (eventRelated.m): bring old params up to date.
+
+    Old scanParams kept ``varname``/``taskNum``/``phaseNum``/``segmentNum``/``stimtrace`` as
+    top-level fields; the current form collects them in ``stimvolVarInfo``. Called on every
+    ``event_related`` run, so a params structure read back out of a saved analysis works.
+    """
+    if params is None or is_empty(params):
+        mlr.disp("(eventRelated:checkEventRelatedParams) Empty params")
+        return params
+    for scan in [int(s) for s in np.ravel(np.asarray(params.scanNum, dtype=float))]:
+        sp = _scan_param(params, scan)
+        if sp is None or is_empty(sp):
+            continue
+        if "stimvolVarInfo" not in sp:
+            _with_stimvol_var_info(sp)
+            if is_empty(sp.stimvolVarInfo):
+                # none of the usual fields were set - this should not happen
+                mlr.disp("(eventRelated:checkEventRelatedParams) No mgl stimfile information "
+                         "available.")
+    return params
+
+
 def _task_phases(task) -> list[list]:
     """``cellArray(task,2)``: the task as a list (tasks) of lists (phases)."""
     from .stimvol import _cell, _iscell
@@ -455,11 +483,6 @@ def event_related_gui(v, group_name=None, scan_list=None, use_default=False):
         return None
     params.scanParams = to_cell(scan_params)
     return params
-    if isinstance(sp, np.ndarray) and sp.dtype == object:
-        return sp.ravel(order="F")[scan - 1]
-    if isinstance(sp, (list, tuple)):
-        return sp[scan - 1]
-    return sp
 
 
 def event_related(v, params=None, *, just_get_params=False, default_params=False, scan_list=None,
@@ -481,6 +504,7 @@ def event_related(v, params=None, *, just_get_params=False, default_params=False
         if params is None:
             mlr.disp("eventRelated cancelled")
             return None
+    params = check_eventrelated_params(params)
     if just_get_params:
         return params
     if "applyFiltering" not in params:
@@ -524,23 +548,27 @@ def event_related(v, params=None, *, just_get_params=False, default_params=False
                                       "preference.")
         ehdr = ehdrste = thisr2 = None
         this_stimvol = stimvol[scan] if isinstance(stimvol, dict) else stimvol
+        if not is_empty(sp.get("preprocess")):
+            raise NotImplementedError("(eventRelated) eventRelatedPreProcess is not ported; "
+                                      "leave the preprocess field empty")
+        # the stim volumes do not depend on which slices are loaded, so unlike MATLAB (which
+        # recomputes an identical answer for every block) work them out once for the scan
+        if this_stimvol is None:
+            from .stimvol import get_stimvol
+            sv = get_stimvol(load_scan(v, scan, None, 0), sp.stimvolVarInfo, v=v, scan=scan)
+            this_stimvol, stim_names = sv.stimvol, sv.stimNames
+        else:
+            stim_names = to_cell([f"{i + 1}"
+                                  for i in range(len(_as_stimvol_list(this_stimvol)))])
+        if is_empty(this_stimvol):
+            mlr.warn("No stim volumes found")
+            return None
         first = 1
         while first <= n_slices:
             last = min(n_slices, first + n_at_a_time - 1)
             d = load_scan(v, scan, None, [first, last], precision)
-            if this_stimvol is None:
-                from .stimvol import get_stimvol
-                d = get_stimvol(d, sp.stimvolVarInfo, v=v, scan=scan)
-            else:
-                d.stimvol = this_stimvol
-                if "stimNames" not in d:
-                    d.stimNames = to_cell([f"{i + 1}" for i in range(len(_as_stimvol_list(this_stimvol)))])
-            if is_empty(d.stimvol):
-                mlr.warn("No stim volumes found")
-                return None
-            if not is_empty(sp.get("preprocess")):
-                raise NotImplementedError("(eventRelated) eventRelatedPreProcess is not ported; "
-                                          "leave the preprocess field empty")
+            d.stimvol = this_stimvol
+            d.stimNames = stim_names
             d = make_scm(d, int(np.ceil(float(sp.hdrlen) / d.tr)), bool(np.ravel(params.applyFiltering)[0]))
             d = get_r2(d, verbose=verbose)
             ehdr = d.ehdr if ehdr is None else np.concatenate((ehdr, d.ehdr), axis=2)

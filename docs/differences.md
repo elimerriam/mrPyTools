@@ -141,3 +141,22 @@ single precision MATLAB stores them in (3e-8). See tests/test_eventrelated.py.
 | MATLAB's `keyboard` stops in getStimvolFromVarname (segment/phase/task out of range, no trials) | the port raises or returns empty, as elsewhere | analysis/stimvol.py |
 | `num2str` for a stimulus value is reimplemented (integers exact, otherwise 5 significant digits) | condition names like `location=-9 and orientation=45` have to match MATLAB's strings character for character, because getStimvol matches conditions across runs by name | analysis/stimvol.py |
 | viewGet 'stimfile'/'stimfilename' were "not ported" stubs and now work | needed by getStimvol; they reuse the already-ported `auxParam` recursion, which walks a concatenation back to its original scans | core/viewget_session.py |
+
+An independent review of the port against the MATLAB sources (2026-11-22) found the items above
+plus these, in paths the validation data does not reach. They are recorded rather than fixed
+because in each case MATLAB's behaviour is a bug or an accident of MATLAB semantics:
+
+| difference | why | where |
+|---|---|---|
+| `getTaskParameters` on a multi-task stimfile with events past the last trial returns all tasks (padded) | MATLAB's bare `return` skips `experiment = retval`, so it returns *only the offending task* and callers then index the wrong task | analysis/stimvol.py |
+| `segmentTrace == 0` enters the event loop | MATLAB tests `if (task{phaseNum}.segmentTrace)`, i.e. truthiness, and skips the loop; the port tests for the field being present. Only reachable for stimfiles with no segment trace, which have no trials either way | analysis/stimvol.py |
+| `trialVolume` for `segmentNum > 1` is pre-filled with NaN (so short trials are dropped) | MATLAB never initialises or clears it, so a trial that lacks the segment keeps a *stale volume number from the previous phase* | analysis/stimvol.py |
+| the `{...}` cell-array form of a variable name builds `var1=[1] var2=[2 3]` names, and keeps every condition | MATLAB's live branch for cell varnames (getStimvolFromVarname lines 141-198) returns before the code that would make `(a & b)` names, and collapses N conditions into 1 | analysis/stimvol.py |
+| a condition name repeated inside one run does not create an empty extra condition | MATLAB's `union` de-duplicates across runs but the port also has to de-duplicate within a run, or the design matrix gains an all-zero column | analysis/stimvol.py |
+| `_every_` (makeEveryCombination) raises | it builds variable names by `eval`; use an explicit `a_x_b` cross instead | analysis/stimvol.py |
+| `var=[...]` conditions accept number lists and `first:step:last` ranges only | MATLAB `eval`s the string, so any expression works there | analysis/stimvol.py |
+| a non-numeric task parameter is kept verbatim instead of raising | MATLAB only needs `size(param,1)` | analysis/stimvol.py |
+| `eventRelated` returns the last analysed scan's `d` | MATLAB returns the whole `erAnal.d` cell whenever it has more than one slot, and only ever attaches `r2` to element 1 | analysis/eventrelated.py |
+| `getr2` always computes in double | MATLAB inherits single precision from the data when getNumSlicesAtATime drops to it (a ~1e-7 difference); only reachable with a maxBlocksize too small for one slice | analysis/eventrelated.py |
+| the per-scan dialog's phaseNum list is not contingent on taskNum | MATLAB's `contingent=taskNum` needs a live dialog dependency; the port offers 1..max phases | analysis/eventrelated.py |
+| `sameForAll` descriptions read `Event related analysis of <group>: <n>` | MATLAB's `description(1:groupNameLoc(1))` keeps one extra character, producing `...of CConcatenation: 2` | analysis/eventrelated.py |
