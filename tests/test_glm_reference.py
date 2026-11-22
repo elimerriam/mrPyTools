@@ -54,14 +54,15 @@ def test_hrf_matches_matlab(reference_glm):
     tr = float(np.ravel(reference_glm.tr)[0])
     got = hrf_diff_gamma(tr, _hrf_params(reference_glm))
     want = np.asarray(reference_glm.hrf, dtype=float).reshape(got.shape)
-    assert np.abs(got - want).max() < 1e-12, f"max difference {np.abs(got - want).max():.3e}"
+    assert np.abs(got - want).max() < 1e-14, f"max difference {np.abs(got - want).max():.3e}"
 
 
 def test_hrf_with_derivative_matches_matlab(reference_glm):
     tr = float(np.ravel(reference_glm.tr)[0])
     got = hrf_diff_gamma(tr, _hrf_params(reference_glm, inc_deriv=1))
     want = np.asarray(reference_glm.hrfWithDeriv, dtype=float).reshape(got.shape)
-    assert np.abs(got - want).max() < 1e-12
+    # the Gram-Schmidt step amplifies rounding a little more than the hrf itself
+    assert np.abs(got - want).max() < 1e-11
 
 
 @pytest.mark.session
@@ -79,7 +80,7 @@ def test_stimvol_and_design_matrix_match_matlab(reference_glm, glm_view, monkeyp
     d = make_glm(d, hrf_diff_gamma(tr, _hrf_params(reference_glm)))
     want_scm = np.asarray(reference_glm.scm, dtype=float)
     assert np.asarray(d.scm).shape == want_scm.shape
-    assert np.abs(np.asarray(d.scm) - want_scm).max() < 1e-10
+    assert np.abs(np.asarray(d.scm) - want_scm).max() < 1e-14
     assert int(np.ravel(d.nhdr)[0]) == int(np.ravel(reference_glm.nhdr)[0])
     assert int(np.ravel(d.hdrlen)[0]) == int(np.ravel(reference_glm.hdrlen)[0])
 
@@ -95,17 +96,24 @@ def _fit_slice(reference_glm, v, s):
     return make_glm(d, hrf_diff_gamma(tr, _hrf_params(reference_glm)))
 
 
-def _compare(name, got, want, atol_rel=1e-6):
+def _compare(name, got, want, tol=1e-10):
+    """Agreement relative to the *scale* of the quantity, not per element.
+
+    A per-element relative tolerance is meaningless where the true value is near zero (plenty of
+    voxels have r2 ~ 1e-6), so compare the largest absolute difference against the largest value
+    in the reference. Measured on 2026-11-22 against MATLAB R2025b: hrf 4.7e-16, design matrix
+    9.4e-16, ehdr 2.8e-14, ehdrste 5.8e-15, r2 1.7e-14 absolute -- i.e. double-precision
+    accumulation order, nothing more. The 1e-10 here leaves ~4 orders of headroom.
+    """
     got = np.asarray(got, dtype=float)
     want = np.asarray(want, dtype=float).reshape(got.shape)
     assert np.array_equal(np.isfinite(got), np.isfinite(want)), f"{name}: NaN pattern differs"
     fin = np.isfinite(got) & np.isfinite(want)
     if not fin.any():
         return
-    diff = np.abs(got[fin] - want[fin])
-    scale = np.maximum(np.abs(want[fin]), 1e-9)
-    assert (diff / scale).max() < atol_rel, \
-        f"{name}: max relative difference {(diff / scale).max():.3e}"
+    diff = np.abs(got[fin] - want[fin]).max()
+    scale = max(float(np.abs(want[fin]).max()), 1.0)
+    assert diff <= tol * scale, f"{name}: max difference {diff:.3e} (scale {scale:.3e})"
 
 
 @pytest.mark.session

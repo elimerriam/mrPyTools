@@ -164,10 +164,13 @@ because in each case MATLAB's behaviour is a bug or an accident of MATLAB semant
 ### eventRelatedPlot and the canonical-HRF GLM (2026-11-22, later)
 
 `plot/interrogators.py: event_related_plot` (eventRelatedPlot.m) and `analysis/glm.py`
-(hrfDiffGamma, makeglm, getGlmContrast, eventRelatedGlm, eventRelatedGlmGUI). The GLM's
-agreement with MATLAB is checked by tests/test_glm_reference.py against
-`validation/reference_glm.mat`, which `validation/glm_check.m` writes by running mrTools' own
-functions on the 7T session.
+(hrfDiffGamma, makeglm, getGlmContrast, eventRelatedGlm, eventRelatedGlmGUI). Validated by
+tests/test_glm_reference.py against `validation/reference_glm.mat`, written by
+`validation/glm_check.m` running mrTools' own functions on the 7T session (MATLAB R2025b,
+2026-11-22). Agreement, all in double precision and all absolute: hrf 4.7e-16, hrf with
+derivative 2.4e-13, design matrix 9.4e-16, ehdr 2.8e-14, ehdrste 5.8e-15, r2 1.7e-14, and the
+same for the contrast quantities; stimvol and the condition names are identical. That is
+floating-point accumulation order and nothing else.
 
 | difference | why | where |
 |---|---|---|

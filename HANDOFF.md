@@ -21,26 +21,24 @@ Last updated: 2026-11-22, sixth working session (Phase 2 pixel check re-run; eve
 | 3.4 dialogs and menus | done and validated (Edit/File/View menus, Preferences, Info, ParamsDialog) |
 | 6 — corAnal compute | **written** (driver, dialog, menus); acceptance test vs the stored corAnal.mat still to run |
 | 6b — event related (deconvolution) | **done and validated against MATLAB** (2026-11-22, see below) |
-| 6c — eventRelatedPlot interrogator, canonical-HRF GLM (eventRelatedGlm) | **written and tested**; the GLM's MATLAB comparison needs `validation/glm_check.m` run once (see below) |
+| 6c — eventRelatedPlot interrogator, canonical-HRF GLM (eventRelatedGlm) | **done and validated against MATLAB** (2026-11-22, glm_check run on R2025b) |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 479 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
+Test suite: 484 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
 (4 GUI tests, pass). Tests needing an example session or the MATLAB reference files skip when
 those are absent.
 
-## Next step: run validation/glm_check.m, then try both analyses in the GUI
+## Next step: try both analyses in the GUI
 
-1. **MATLAB** (the only thing blocking the GLM's validation):
-   ```
-   addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl'));
-   addpath ~/proj/mrPyTools/validation
-   glm_check    % defaults to the 7T session; takes a minute or two
-   ```
-   It runs mrTools' own hrfDiffGamma / getStimvol / makeglm / getr2 / getGlmContrast on three
-   slices and writes `validation/reference_glm.mat`. It deliberately does **not** call
-   `eventRelatedGlm`, because that would save a glmAnal.mat into your session directory.
-   Then `pytest tests/test_glm_reference.py` (5 tests, currently skipping).
-2. **GUI**, on a **copy** of the 7T session (both analyses write into it):
+The GLM is validated — `validation/reference_glm.mat` was produced on R2025b (2026-11-22) and
+`pytest tests/test_glm_reference.py` passes (5 tests). Measured agreement with MATLAB, in
+double precision throughout: hrf 4.7e-16, hrf with derivative 2.4e-13, design matrix 9.4e-16,
+ehdr 2.8e-14, ehdrste 5.8e-15, r2 1.7e-14, and the same for the contrast quantities — all
+absolute, i.e. accumulation order and nothing else. stimvol and the condition names are
+identical. (The deconvolution comparison is bit-identical rather than merely this close only
+because MATLAB stores *its* result as single precision, which hides the last bits.)
+
+1. **GUI**, on a **copy** of the 7T session (both analyses write into it):
    Analysis > Event Related Analysis, then Analysis > GLM Analysis. For the event-related one
    type `location_x_orientation` as the variable; for the GLM the same, and note its scan dialog
    asks for a segment *range* (segmentBegin/segmentEnd, defaulting to 1 and 13 for this task) —
@@ -48,9 +46,11 @@ those are absent.
    With an event-related analysis loaded, turn on Plots > Interrogate Overlay and click a voxel:
    the eventRelatedPlot window should show the time series with the stimulus times, the estimated
    responses with error bars, and the ROI mean if you click inside an ROI.
-3. Still not ported: `glmContrastPlot` (the GLM's interrogator — the r2 overlay names it, so
+2. Still not ported: `glmContrastPlot` (the GLM's interrogator — the r2 overlay names it, so
    interrogating a GLM analysis will fail until it exists), GLM_v2's `newGlmAnalysis` with its
    resampling/FWE/TFCE machinery, and `getr2timecourse` (the "Compute error bars" button).
+3. MATLAB check still worth doing: load a **Python-written** erAnal.mat or glmAnal.mat in
+   mrLoadRet (File > Analysis > Load) and confirm it displays.
 
 ## What was done: eventRelatedPlot and the GLM (sixth session, later)
 
@@ -308,6 +308,11 @@ projectOutMeanVector, crop-region picking with the mouse.
   `MRPY_TEST_SESSION=<session> PYTHONPATH=/tmp/pp python3 -m pytest -q -p no:cacheprovider`.
 - Git commits from the sandbox: ask for file-delete permission on the repo folder first (else
   `.git/index.lock` sticks); commit as `merriamep <merriamep@nih.gov>`.
+- A full test run leaves ~1.5 GB of `tmp_path` directories (test_session_copy_scan_and_group_ops
+  copies a 1.2 GB time series, test_example_restore_then_save a 209 MB mrLastView) and pytest
+  keeps the last three runs, so the sandbox disk fills after a handful of runs and the suite
+  then fails with OSErrors that look like code bugs. `rm -rf /tmp/pytest-of-* <sandbox
+  tmp>/pytest-of-*` between runs.
 - ~3.9 GB RAM: never load a whole 4-D tseries as double. Bash timeout max 600 s.
 - pytest's short summary shows only the first line of an assertion message; when the user pastes
   a failure, run the test in the sandbox if the reference files are in the repo folder.
