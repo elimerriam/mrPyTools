@@ -256,3 +256,155 @@ def test_the_returned_d_does_not_mutate_the_installed_analysis(syn_view):  # noq
                           verbose=False)
     installed = view_get(syn_view, "analysis").d.ravel(order="F")[0]
     assert "r2" in d and "r2" not in installed
+
+
+# ------------------------------------------------------------------ glmContrastPlot
+def test_glm_contrast_plot_lays_out_matlabs_panels(syn_view):  # noqa: F811
+    """subplot(3,2,1) betas as bars, subplot(3,2,3) the response; no ROI, no deconvolution.
+
+    Without a segmentBegin in the scan params there is nothing to deconvolve, so MATLAB plots
+    the scaled HRF -- which is also the only branch a session without stimfiles can reach,
+    since the other one re-derives the stimvols from them."""
+    from mrpytools.plot.interrogators import glm_contrast_plot
+    event_related_glm(syn_view, _glm_params(syn_view), stimvol=STIMVOL, save=False, verbose=False)
+    spec = glm_contrast_plot(syn_view, 1, 1, 2, 1, 1)
+    assert spec.name == "glmContrastPlot" and (spec.nrows, spec.ncols) == (3, 2)
+    by_pos = {(p.row, p.col): p for p in spec.panels}
+    assert set(by_pos) == {(0, 0), (1, 0)}
+    bars = by_pos[(0, 0)]
+    assert bars.ylabel == "beta" and bars.xlabel == "contrast"   # one hrf component
+    assert len(bars.traces) == 1 and bars.traces[0].style == "bars"
+    assert np.size(bars.traces[0].y) == 2 and bars.xlim == (0.5, 2.5)
+    assert bars.traces[0].err is not None
+    hdr = by_pos[(1, 0)]
+    assert hdr.title.startswith("Scaled HRF: (2,1,1): r2=")
+    assert hdr.ylabel == "% Signal change" and len(hdr.traces) == 2
+
+
+def test_glm_contrast_plot_adds_the_deconvolution_panel(syn_view):  # noqa: F811
+    """With an erAnal of the same conditions loaded, MATLAB adds subplot(3,2,5)."""
+    from mrpytools.analysis.eventrelated import event_related
+    from mrpytools.plot.interrogators import glm_contrast_plot
+    from test_eventrelated import _driver_params
+    event_related(syn_view, _driver_params(syn_view), stimvol=STIMVOL, save=False, verbose=False)
+    event_related_glm(syn_view, _glm_params(syn_view), stimvol=STIMVOL, save=False, verbose=False)
+    spec = glm_contrast_plot(syn_view, 1, 1, 2, 1, 1)
+    by_pos = {(p.row, p.col): p for p in spec.panels}
+    assert (2, 0) in by_pos and by_pos[(2, 0)].title == "Deconvolution"
+    assert len(by_pos[(2, 0)].traces) == 2
+    # the glm response is chopped to the deconvolution's length
+    assert np.size(by_pos[(1, 0)].traces[0].y) <= np.size(by_pos[(2, 0)].traces[0].y)
+
+
+def test_glm_contrast_plot_bars_group_by_hrf_component_with_a_derivative():
+    """With two hrf components MATLAB's bar(econt') makes one group per component."""
+    from mrpytools.plot.interrogators import _plot_econtrast
+    traces, xlabel, xlim = _plot_econtrast(np.arange(6.0).reshape(3, 2))
+    assert xlabel == "hrf component" and len(traces) == 3    # one trace per condition
+    assert xlim == (0.5, 3.5)
+    traces, xlabel, xlim = _plot_econtrast(np.arange(3.0).reshape(3, 1))
+    assert xlabel == "contrast" and len(traces) == 1 and np.size(traces[0].y) == 3
+
+
+@pytest.fixture
+def er_view_glm(er_session_dir):
+    """A view on the event-related session, on the Concatenation group."""
+    from mrpytools.core.mlr import open_session
+    from mrpytools.core.view import new_view
+    open_session(er_session_dir)
+    v = new_view()
+    view_set(v, "curGroup", view_get(v, "groupNum", "Concatenation"))
+    yield v
+    close_session()
+
+
+def _fake_glm_analysis(v, segment_range=True):
+    """A glmAnal over the real session's dimensions with made-up betas.
+
+    Running the real driver takes a minute; what these tests exercise is glmContrastPlot's
+    reconstruction logic, which only needs a design matrix built from the real stimfiles."""
+    from mrpytools.analysis.eventrelated import load_scan
+    from mrpytools.analysis.glm import hrf_diff_gamma, make_glm
+    from mrpytools.analysis.stimvol import get_stimvol
+    from mrpytools.core.mlrutil import hot
+    from mrpytools.core.view import to_cell
+    var = MatStruct(taskNum=1.0, segmentNum=1.0, varname="location_x_orientation")
+    base = get_stimvol(load_scan(v, 1, None, 0), var)
+    base.supersampling = 1
+    d = make_glm(base, hrf_diff_gamma(float(base.tr), HRF_PARAMS))
+    dims = [int(x) for x in np.ravel(view_get(v, "dims", 1))[:3]]
+    n_hdr, hdrlen = int(d.nhdr), int(d.hdrlen)
+    rng = np.random.default_rng(0)
+    keep = MatStruct(scm=np.asarray(d.scm), nhdr=float(n_hdr), hdrlen=float(hdrlen),
+                     tr=float(base.tr), stimNames=base.stimNames, stimvol=base.stimvol,
+                     simulatedhrf=np.asarray(d.simulatedhrf),
+                     ehdr=rng.normal(0, 1, size=(*dims, n_hdr, hdrlen)).astype(np.float32),
+                     ehdrste=np.abs(rng.normal(0, .1, size=(*dims, n_hdr, hdrlen))).astype(np.float32))
+    sv = MatStruct(taskNum=1.0, varname="location_x_orientation")
+    if segment_range:
+        sv.segmentBegin, sv.segmentEnd = 1.0, 1.0
+    else:
+        sv.segmentNum = 1.0
+    sp = MatStruct(scan="1", description="glm", hdrlen=25.0, preprocess="", scanNum=1.0,
+                   stimvolVarInfo=sv)
+    overlay = MatStruct(name="r2", groupName="Concatenation", function="eventRelatedGlm",
+                        reconcileFunction="defaultReconcileParams",
+                        mergeFunction="defaultMergeParams", interrogator="glmContrastPlot",
+                        colormap=hot(312)[-256:, :], range=np.array([[0.0, 1.0]]),
+                        clip=np.array([[0.0, 1.0]]), alpha=1.0,
+                        data=to_cell([rng.random(dims).astype(np.float32)]),
+                        params=to_cell([sp]))
+    a = MatStruct(name="glmAnal", type="glmAnal", groupName="Concatenation",
+                  function="eventRelatedGlm", reconcileFunction="defaultReconcileParams",
+                  mergeFunction="defaultMergeParams", guiFunction="eventRelatedGlmGUI",
+                  params=MatStruct(groupName="Concatenation", saveName="glmAnal",
+                                   scanNum=np.array([[1.0]]), scanParams=to_cell([sp])),
+                  d=to_cell([keep]))
+    view_set(v, "newAnalysis", a)
+    view_set(v, "newOverlay", overlay)
+    return a
+
+
+@pytest.mark.session
+def test_glm_contrast_plot_deconvolves_the_modelled_timecourse(er_view_glm, monkeypatch):
+    """With segmentBegin set, MATLAB rebuilds a deconvolution design from the real stimfiles
+    and projects the GLM's fitted time course onto it."""
+    from mrpytools.plot.interrogators import glm_contrast_plot
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    _fake_glm_analysis(er_view_glm, segment_range=True)
+    spec = glm_contrast_plot(er_view_glm, 1, 1, 60, 60, 26)
+    hdr = {(p.row, p.col): p for p in spec.panels}[(1, 0)]
+    assert hdr.title.startswith("GLM modeled response: (60,60,26): r2=")
+    # makescm defaults to hdrlen = 25 *volumes* when d.hdrlen is unset, tr = 1.5
+    assert len(hdr.traces) == 4 and np.size(hdr.traces[0].y) == 25
+    assert hdr.xlim == (0.0, 25 * 1.5 - 0.75)
+    bars = {(p.row, p.col): p for p in spec.panels}[(0, 0)]
+    assert bars.xlabel == "contrast" and np.size(bars.traces[0].y) == 4
+
+
+@pytest.mark.session
+def test_glm_contrast_plot_without_a_segment_range_uses_the_scaled_hrf(er_view_glm, monkeypatch):
+    from mrpytools.plot.interrogators import glm_contrast_plot
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    _fake_glm_analysis(er_view_glm, segment_range=False)
+    spec = glm_contrast_plot(er_view_glm, 1, 1, 60, 60, 26)
+    hdr = {(p.row, p.col): p for p in spec.panels}[(1, 0)]
+    assert hdr.title.startswith("Scaled HRF: (60,60,26): r2=")
+
+
+@pytest.mark.session
+def test_glm_contrast_plot_roi_panels(er_view_glm, er_session_dir, monkeypatch):
+    """Clicking inside an ROI adds the mean beta bars and the mean response."""
+    from mrpytools.plot.interrogators import glm_contrast_plot
+    from mrpytools.roi.ops import load_roi
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    _fake_glm_analysis(er_view_glm, segment_range=False)
+    load_roi(er_view_glm, [os.path.join(er_session_dir, "ROIs", "lV1_oriActivation.mat")])
+    view_set(er_view_glm, "overlayMin", 0.0)
+    roi = [view_get(er_view_glm, "roi", 1)]
+    spec = glm_contrast_plot(er_view_glm, 1, 1, 60, 60, 26, roi=roi)
+    by_pos = {(p.row, p.col): p for p in spec.panels}
+    assert (0, 1) in by_pos and (1, 1) in by_pos
+    assert by_pos[(1, 1)].title.startswith("lV1_oriActivation (n=")
+    assert by_pos[(0, 1)].ylabel == "beta"
+    assert all(t.err is not None for t in by_pos[(1, 1)].traces)   # ste across voxels

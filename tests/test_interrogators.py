@@ -311,7 +311,7 @@ def roi_hits_for(v, mode, base_coords):
 def test_gui_logic_interrogator_helpers(sess):
     from mrpytools.gui import logic as L
     assert L.interrogator_choices() == ["timecoursePlot", "corAnalPlot", "timeSeriesStatsPlot",
-                                        "eventRelatedPlot"]
+                                        "eventRelatedPlot", "glmContrastPlot"]
     assert L.check_interrogator(" timecoursePlot ", "corAnalPlot") == "timecoursePlot"
     assert L.check_interrogator("nonexistent", "corAnalPlot") == "corAnalPlot"   # reverts
     v, _ = sess

@@ -24,7 +24,7 @@ from ..render.imgproc import mround
 from ..render.rois import _colon
 
 __all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot",
-           "event_related_plot", "getcolor", "getsymbol", "INTERROGATORS",
+           "event_related_plot", "glm_contrast_plot", "getcolor", "getsymbol", "INTERROGATORS",
            "find_interrogator", "run_interrogator", "roi_hits"]
 
 
@@ -34,8 +34,9 @@ __all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot",
 @dataclass
 class Trace:
     """One plotted series. ``style``: 'line' | 'points' | 'linepoints' ('k.-') | 'circles'
-    ('ro', 'go'); ``color`` an RGB tuple 0-1; ``err`` optional symmetric error-bar half height;
-    ``symbol`` a MATLAB marker character ('o', 'v', '^', 's', ...); ``label`` its legend entry."""
+    ('ro', 'go') | 'bars'; ``color`` an RGB tuple 0-1; ``err`` optional symmetric error-bar half
+    height; ``symbol`` a MATLAB marker character ('o', 'v', '^', 's', ...); ``label`` its legend
+    entry. For 'bars', ``width`` is the bar width in x units."""
     x: np.ndarray
     y: np.ndarray
     style: str = "line"
@@ -423,6 +424,179 @@ def get_roi_coordinates_for(v, roi_num, scan):
 
 
 # ----------------------------------------------------------------------------------------------
+# glmContrastPlot
+# ----------------------------------------------------------------------------------------------
+def _plot_econtrast(econt, econtste=None):
+    """plotEcontrast: grouped bars of the beta weights, one group per HRF component.
+
+    MATLAB draws ``bar(econt')`` with ``econt`` nhdr x hdrlen, so the groups run over HRF
+    components and the bars within a group over conditions. With a single component (the usual
+    canonical-HRF case) that is one bar per condition and the x axis is labelled 'contrast'.
+    """
+    econt = np.atleast_2d(np.asarray(econt, dtype=float))
+    ste = None if econtste is None else np.atleast_2d(np.asarray(econtste, dtype=float))
+    n_hdr, hdrlen = econt.shape
+    label = "contrast" if hdrlen == 1 else "hrf component"
+    traces = []
+    if hdrlen == 1:                                   # MATLAB transposes, one bar per condition
+        x = np.arange(1, n_hdr + 1, dtype=float)
+        traces.append(Trace(x, econt[:, 0], "bars", getcolor(1), width=0.8,
+                            err=None if ste is None else ste[:, 0]))
+    else:
+        w = 0.8 / n_hdr
+        for i in range(n_hdr):
+            offset = (i - (n_hdr - 1) / 2.0) * w
+            x = np.arange(1, hdrlen + 1, dtype=float) + offset
+            traces.append(Trace(x, econt[i], "bars", getcolor(i + 1), width=w,
+                                err=None if ste is None else ste[i]))
+    n = max(econt.shape)
+    return traces, label, (0.5, n + 0.5)
+
+
+def _deconv_params(sp):
+    """glmContrastPlot's reconstruction: the same stimulus variable, but triggered on the
+    *start* segment only (segmentNum = segmentBegin, segmentEnd dropped), so the GLM's modelled
+    time course can be deconvolved into stimulus-triggered averages."""
+    var = sp.stimvolVarInfo if "stimvolVarInfo" in sp and not is_empty(sp.stimvolVarInfo) else sp
+    if "segmentBegin" not in var:
+        return None
+    out = var.copy(deep=False)
+    out.segmentNum = var.segmentBegin
+    for f in ("segmentBegin", "segmentEnd"):
+        if f in out:
+            delattr(out, f)
+    return out
+
+
+def glm_contrast_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False):
+    """glmContrastPlot: the GLM's beta weights as bars, the modelled response, and -- when a
+    deconvolution (erAnal) of the same conditions is also loaded -- its estimated responses
+    underneath, plus the ROI means of both.
+
+    Returns None where MATLAB just returns (no analysis for this scan)."""
+    from ..analysis.eventrelated import gethdr, load_scan, make_scm
+    from ..analysis.stimvol import get_stimvol
+    analysis = view_get(v, "analysis")
+    items = _cells(None if is_empty(analysis) else analysis.get("d") if "d" in analysis else None)
+    d = items[scan - 1] if len(items) >= scan else None
+    if is_empty(d):
+        mlr.disp(f"(glmContrastPlot) Event related not for scan {scan}")
+        return None
+    r2_data = np.asarray(_overlay_data(analysis, scan))
+
+    # a deconvolution analysis of the same scan, if one is loaded, for the bottom panel
+    der = None
+    for anum in range(1, int(view_get(v, "nAnalyses") or 0) + 1):
+        if view_get(v, "analysisType", anum) == "erAnal":
+            er = view_get(v, "analysis", anum)
+            er_items = _cells(er.get("d") if "d" in er else None)
+            der = er_items[scan - 1] if len(er_items) >= scan else None
+
+    roi, roi_coords = list(roi or []), []
+    kept = []
+    for r in roi:
+        num = _roi_num_by_name(v, r.name)
+        if num is None:
+            mlr.disp(f"(glmContrastPlot) ROI {r.name} is not loaded in the view; skipping it")
+            continue
+        kept.append(r)
+        roi_coords.append(get_roi_coordinates_for(v, num, scan))
+    roi = kept
+    cutoffr2 = _num(view_get(v, "overlayMin"))
+    cutoffr2 = -np.inf if cutoffr2 is None else cutoffr2
+
+    stim_names = [str(n) for n in _cells(d.get("stimNames"))] \
+        if "stimNames" in d and not is_empty(d.get("stimNames")) else None
+
+    # the modelled response: deconvolve the GLM's fitted time course when the design allows it
+    sp = _cells(analysis.params.scanParams)[scan - 1] if "params" in analysis else None
+    ehdr = time = ehdrste = None
+    ehdr_title = "Scaled HRF"
+    deconv_var = None if is_empty(sp) else _deconv_params(sp)
+    if deconv_var is not None:
+        scm = np.asarray(d.scm, dtype=float)
+        if scm.shape[1] == np.asarray(d.ehdr).shape[3]:
+            dglm = get_stimvol(load_scan(v, scan, view_get(v, "curGroup"), 0), deconv_var)
+            dglm = make_scm(dglm)
+            betas = np.asarray(d.ehdr, dtype=float)[x - 1, y - 1, s - 1].reshape(-1)
+            est_timecourse = scm @ betas
+            est_responses = np.linalg.pinv(np.asarray(dglm.scm, dtype=float)) @ \
+                (est_timecourse - est_timecourse.mean())
+            n_hdr, hdrlen = int(dglm.nhdr), int(dglm.hdrlen)
+            ehdr = est_responses.reshape(n_hdr, hdrlen)
+            tr = float(dglm.tr)
+            time = np.arange(tr / 2.0, hdrlen * tr + tr / 4.0, tr)[:hdrlen]
+            ehdr_title = "GLM modeled response"
+    if ehdr is None:
+        ehdr, time, ehdrste = gethdr(d, x, y, s)
+
+    panels = []
+    # --- the voxel's beta weights (MATLAB subplot(3,2,1))
+    econt = np.asarray(d.ehdr, dtype=float)[x - 1, y - 1, s - 1]
+    econtste = np.asarray(d.ehdrste, dtype=float)[x - 1, y - 1, s - 1] \
+        if "ehdrste" in d and not is_empty(d.get("ehdrste")) else None
+    traces, xlabel, xlim = _plot_econtrast(econt, econtste)
+    panels.append(Panel(0, 0, xlabel=xlabel, ylabel="beta", xlim=xlim, traces=traces))
+
+    # --- the modelled response (MATLAB subplot(3,2,3))
+    r2 = float(r2_data[x - 1, y - 1, s - 1])
+    p_hdr = Panel(1, 0, title="%s: (%i,%i,%i): r2=%0.3f" % (ehdr_title, x, y, s, r2),
+                  xlabel="Time (sec)", ylabel="% Signal change",
+                  xlim=(0.0, float(np.max(time))), legend=stim_names is not None)
+
+    # --- the deconvolution underneath (MATLAB subplot(3,2,5))
+    if der is not None and not is_empty(der) and \
+            len(_cells(der.get("stimvol"))) == len(_cells(d.get("stimvol"))):
+        deconv_ehdr, deconv_time, deconv_ste = gethdr(der, x, y, s)
+        deconv_ehdr = np.atleast_2d(np.asarray(deconv_ehdr, dtype=float))
+        e2 = np.atleast_2d(np.asarray(ehdr, dtype=float))
+        # the glm estimates the response *before* mean subtraction (its columns are demeaned),
+        # so shift the deconvolution to match
+        if e2.shape[0] == deconv_ehdr.shape[0]:
+            deconv_ehdr = deconv_ehdr - e2.mean(axis=1, keepdims=True)
+        else:
+            deconv_ehdr = deconv_ehdr - e2.mean()
+        display_len = min(deconv_ehdr.shape[1], e2.shape[1])
+        ehdr = e2[:, :display_len]
+        time = np.asarray(time)[:display_len]
+        p_hdr.xlim = (0.0, float(np.max(time)))
+        names = [str(n) for n in _cells(der.get("stimNames"))] \
+            if "stimNames" in der and not is_empty(der.get("stimNames")) else None
+        panels.append(Panel(2, 0, title="Deconvolution", xlabel="Time (sec)",
+                            ylabel="% Signal change", legend=names is not None,
+                            traces=_plot_ehdr(deconv_time, deconv_ehdr, deconv_ste, names)))
+    p_hdr.traces = _plot_ehdr(time, ehdr, ehdrste, stim_names)
+    panels.append(p_hdr)
+
+    # --- the ROI means (MATLAB subplot(3,2,2) and (3,2,4))
+    for r, coords in zip(roi, roi_coords):
+        n_total = 0 if coords is None else coords.shape[1]
+        hdrs, conts = [], []
+        for vox in range(n_total):
+            xi, yi, si = (int(c) for c in coords[:3, vox])
+            if r2_data[xi - 1, yi - 1, si - 1] >= cutoffr2:
+                hdrs.append(np.asarray(gethdr(d, xi, yi, si)[0], dtype=float))
+                conts.append(np.asarray(d.ehdr, dtype=float)[xi - 1, yi - 1, si - 1])
+        title = "%s (n=%i/%i)" % (r.name, len(hdrs), n_total)
+        if hdrs:
+            # MATLAB divides by sqrt of *all* the ROI's voxels, not just those over the cutoff,
+            # and its std() normalises by N-1 (returning 0, not NaN, for a single observation)
+            denom = np.sqrt(n_total)
+            ddof = 1 if len(hdrs) > 1 else 0
+            cont_ste = np.std(conts, axis=0, ddof=ddof) / denom
+            hdr_ste = np.std(hdrs, axis=0, ddof=ddof) / denom
+            bars, xlabel, xlim = _plot_econtrast(np.mean(conts, axis=0), cont_ste)
+            panels.append(Panel(0, 1, xlabel=xlabel, ylabel="beta", xlim=xlim, traces=bars))
+            panels.append(Panel(1, 1, title=title, xlabel="Time (sec)", ylabel="% Signal change",
+                                traces=_plot_ehdr(np.asarray(gethdr(d, *coords[:3, 0])[1]),
+                                                  np.mean(hdrs, axis=0), hdr_ste, stim_names)))
+        else:
+            panels.append(Panel(1, 1, title=title, xlabel="Time (sec)", ylabel="% Signal change"))
+
+    return FigureSpec("glmContrastPlot", 3, 2, panels)
+
+
+# ----------------------------------------------------------------------------------------------
 # registry / dispatch
 # ----------------------------------------------------------------------------------------------
 def time_series_stats_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False):
@@ -474,7 +648,8 @@ def time_series_stats_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=F
 
 INTERROGATORS = {"timecoursePlot": time_course_plot, "corAnalPlot": cor_anal_plot,
                  "timeSeriesStatsPlot": time_series_stats_plot,
-                 "eventRelatedPlot": event_related_plot}
+                 "eventRelatedPlot": event_related_plot,
+                 "glmContrastPlot": glm_contrast_plot}
 
 
 def find_interrogator(name):

@@ -34,7 +34,10 @@ def _draw_trace(plot: pg.PlotItem, t: Trace):
         e = np.asarray(t.err, float)
         plot.addItem(pg.ErrorBarItem(x=x, y=y, top=e, bottom=e, beam=0, pen=pg.mkPen(col, width=t.width)))
     sym = _SYMBOLS.get(t.symbol or "", "o")
-    if t.style == "line":
+    if t.style == "bars":                              # MATLAB bar()
+        plot.addItem(pg.BarGraphItem(x=x, height=y, width=t.width, brush=col,
+                                     pen=pg.mkPen((0, 0, 0), width=1)))
+    elif t.style == "line":
         plot.plot(x, y, pen=pg.mkPen(col, width=t.width), name=name)
     elif t.style == "linepoints":                      # MATLAB 'k.-'
         plot.plot(x, y, pen=pg.mkPen(col, width=t.width), symbol=sym,
