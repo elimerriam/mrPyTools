@@ -112,7 +112,10 @@ Each memo is covered by a test that edits the underlying data and checks the res
 | `compute_base` (last base only) | overlay edits (clip drags, colormaps) do not change the base, but it was recomputed every time (~175 ms for a rotated flat) | slice, orientation, rotation, base data, clip, gamma, NaN colour |
 
 Measured on the example session (`validation/perf_check.py`), `refreshMLRDisplay` went from 845 to
-276 ms for the flat, 542 to 168 ms for the surface and 361 to 29 ms for the volume.
+94 ms for the flat, 542 to 96 ms for the surface and 361 to 15 ms for the volume; the window's own
+refresh of a surface went from ~656 to 168 ms and rotating one from a full redraw to 37 ms. Those are
+*steady-state* figures (the caches are warm, as they are while dragging a clip slider or switching
+overlays); the first draw of a new base or slice still pays the full cost.
 
 | rotating or tilting a surface redraws everything | it moves the camera only -- `dispBase` forces `rotate = 0` for surfaces, so the rendered colours are identical -- and follows the slider live instead of waiting for the release (34 ms, was a full redraw). Flats and volumes still redraw, where rotation does change the image | gui/mainwindow.py, gui/imageview.py |
 | surfaces are redrawn by re-uploading the whole mesh | when only the colours changed, just the vertex colours are replaced (the geometry is re-uploaded only when the base or cortical depth changes); falls back to a full upload if the vispy build has no `mesh_data.set_vertex_colors` | gui/imageview.py |

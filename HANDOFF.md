@@ -54,12 +54,13 @@ Fixed, all by removing repeated work, with the render pipeline left bit-exact (s
 docs/differences.md): vectorised `_ismember_loc`; memoised cortical-depth coords, surface vertices,
 corAnalInterp's amp*exp(i*phase) field, mrImRotate's sample grid, `get_roi_base_coords` and `compute_base`;
 surface rotate/tilt are camera-only; surface repaints no longer re-upload the mesh.
-refreshMLRDisplay: flat 845->276 ms, surface 542->168 ms, volume 361->29 ms; rotate 34 ms.
-STILL TO CHECK ON THE MAC: `pytest -m gui tests/test_gui.py` (three new tests: the analysis menu, camera-only
-rotate, and surface repaint without re-upload -- the last prints a note if this vispy fell back to a full
-set_data) and `pytest tests/test_phase2_reference.py` (the MATLAB pixel comparison, which must still pass).
-OPEN: `win.refresh()` is ~105 ms more than refresh_display on a surface and barely moved when the mesh
-re-upload was skipped, so that gap is still unexplained -- the gui test says whether the fallback was taken.
+refreshMLRDisplay (warm caches, i.e. the repeated-redraw case): flat 845->94 ms, surface 542->96 ms,
+volume 361->15 ms; win.refresh() of a surface ~656->168 ms; rotate 37 ms. A first draw still pays full price.
+!! STILL UNVERIFIED AGAINST MATLAB: tests/test_phase2_reference.py SKIPS on this machine because
+validation/reference_phase2.mat is absent. Run `phase2_check('~/data/s001720171026')` in MATLAB, then
+`pytest tests/test_phase2_reference.py`. That is the pixel-for-pixel proof that the caching changed
+nothing; until it runs, the caching is backed only by the Python tests. Also run `pytest -m gui
+tests/test_gui.py` (analysis menu, camera-only rotate, surface repaint without re-upload).
 
 ## What was done: Average / Concatenate / Time Series Statistics / Motion Compensation (fourth session)
 Qt-free cores with tests (synthetic multi-scan sessions via tests/_session_factory.py): `analysis/average.py`,
