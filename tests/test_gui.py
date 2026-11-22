@@ -345,8 +345,14 @@ def test_surface_colour_change_does_not_reupload_the_mesh(win, qtbot, monkeypatc
     monkeypatch.setattr(win.imageView.mesh, "set_data",
                         lambda *a, **k: (uploads.append(k.keys()), real_set_data(*a, **k))[1])
     before = np.array(win.imageView.mesh.mesh_data.get_vertex_colors(), copy=True)
+    # 'overlayMax' is what the Max slider sets; there is no 'overlayClip' setter (a typo there
+    # is silently ignored, and the fixture mutes mlr.warn, so check the image really changed)
     clip = np.ravel(np.asarray(view_get(win.v, "overlayClip"), dtype=float))
-    view_set(win.v, "overlayClip", np.array([[clip[0], (clip[0] + clip[1]) / 2]]))
+    from mrpytools.render.display import refresh_display
+    img_before = np.asarray(refresh_display(win.v).img, dtype=float).copy()
+    view_set(win.v, "overlayMax", (clip[0] + clip[1]) / 2)
+    assert not np.array_equal(img_before, np.asarray(refresh_display(win.v).img, dtype=float)), \
+        "the stimulus did not change the rendered image, so this test proves nothing"
     win.refresh()
     after = np.asarray(win.imageView.mesh.mesh_data.get_vertex_colors())
 
