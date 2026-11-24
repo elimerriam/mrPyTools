@@ -5,7 +5,8 @@ Anatomy/0017b_left_WM.mat was written by MATLAB's importSurfaceOFF from the .off
 s0017b/surfRelax, so re-importing those files must reproduce its coordMap exactly. It skips
 unless both the session and that surfRelax directory are reachable (set MRPY_TEST_SURFRELAX).
 
-!! NONE OF THIS HAS BEEN RUN YET -- the sandbox's file share wedged before it could be. !!
+Run against the real files on 2026-11-24 (MRPY_TEST_SURFRELAX pointing at a local copy of
+s0017b/surfRelax): everything passes, including the stored-base comparison.
 """
 
 import os

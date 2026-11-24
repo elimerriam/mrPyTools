@@ -263,16 +263,16 @@ now use `mlab.mround`.
 
 `io/freesurfer.py` ports freesurfer_fread3/read_surf/read_curv, freeSurfer2off, saveVFF, writeOFF
 and mlrImportFreeSurfer, and replaces the `mri_convert` call with Python (load_mgh, reslice to RAS,
-crop, NIfTI writer). **Verified only on synthetic data and against the MATLAB source**; the
-real-data comparisons with CBPatient4_7T/surfRelax in tests/test_freesurfer_import.py skip until a
-local copy of the subject exists. The .off/.vff files are expected to be byte-identical to
-MATLAB's; the volume rests on FreeSurfer conventions that could not be checked (the UNVERIFIED notes
-in the module).
+crop, NIfTI writer). **Checked against MATLAB's output on 2026-11-24** for CBPatient4_7T (0.7 mm,
+cropped to 256^3): the .off and curvature files match MATLAB's vertex for vertex, and the volume's
+voxel data, qform and sform are identical (tests/test_freesurfer_import.py, real-data tests run
+with a local copy of the subject). One subject only, so other crop sizes rest on the same rules
+checked synthetically.
 
 | difference | why | where |
 |---|---|---|
-| the anatomy is converted in Python, not by FreeSurfer's `mri_convert --out_orientation RAS --cropsize ... --crop ...` | no FreeSurfer installation needed (the owner's request). Only volumes that are a voxel permutation of an RAS volume are handled -- every conformed FreeSurfer volume (T1.mgz, orig.mgz, ...); others raise `NotImplementedError` where mri_convert would interpolate trilinearly. Assumed, unverified: the RAS template keeps the input's dims, voxel sizes and `c_ras` with the centre at voxel `dims/2`, so each flipped axis (x and z for LIA) loses input slice 0 and gets an empty slice 0; values copied exactly; a crop window past the edge is clipped, not padded | io/freesurfer.py |
-| the NIfTI's `descrip` is "mrpytools mri_convert" | mri_convert writes "FreeSurfer <build date>". The other header fields follow mri_convert as far as known (some seen in a stored mri_convert header, the rest marked UNVERIFIED) | io/freesurfer.py |
+| the anatomy is converted in Python, not by FreeSurfer's `mri_convert --out_orientation RAS --cropsize ... --crop ...` | no FreeSurfer installation needed (the owner's request). Only volumes that are a voxel permutation of an RAS volume are handled -- every conformed FreeSurfer volume (T1.mgz, orig.mgz, ...); others raise `NotImplementedError` where mri_convert would interpolate trilinearly. The RAS template keeps the input's dims, voxel sizes and `c_ras` with the centre at voxel `dims/2`, so each flipped axis (x and z for LIA) loses input slice 0 and gets an empty slice 0; values are copied exactly (both confirmed by the identical CBPatient4_7T volume); a crop window past the edge is clipped, not padded (unconfirmed) | io/freesurfer.py |
+| the NIfTI's `descrip` is "mrpytools mri_convert"; dim_info, dim(5:8) and scl_slope are MATLAB's cbiCreateNiftiHeader values (' ', 0, 1) | mri_convert writes "FreeSurfer <build date>". The only real volume available had its header last written by MATLAB, so mri_convert's own values for those three fields are unknown; they do not change how the file is read | io/freesurfer.py |
 | mlrImportFreeSurfer creates `outDir` | MATLAB creates the *default* `<pwd>/surfRelax` even when another outDir was chosen in the dialog, and then writes into the chosen one | io/freesurfer.py |
 | a missing anatomy gives 1 mm voxels for the surfaces, with MATLAB's message; an existing converted file's voxel size is read from it | MATLAB means this but fails on a misspelt variable (`defautPixelSize`), and with a converted file left from an earlier run it reads `hdr` before it is defined | io/freesurfer.py |
 | freeSurfer2off on a quadrangle surface raises; surfaces with one or two triangles work (also in writeOFF) | MATLAB writes faces of four indices under a vertex count of 3, a file loadSurfOFF misreads; `repmat(3,1,length(triangles))` fails for fewer than three faces | io/freesurfer.py |
@@ -284,14 +284,22 @@ scale with `%f` (six decimals, so the scale is off by up to 5e-7: up to 0.5% of 
 few percent when the largest |curvature| is below 1) and loadVFF decodes one quantum below the value
 saved (`65535 - offset` against saveVFF's `+ 32767`).
 
-**Found, not changed -- needs verifying on the real data, then a decision.** If mri_convert works as
-assumed, MATLAB's chain places FreeSurfer surfaces (1/d - 1) voxels beyond where they belong, along
-+x, +y and +z, for voxel size d: nothing at 1 mm, 0.43 voxel (0.3 mm) for the 0.7 mm CBPatient4_7T.
-freeSurfer2off subtracts 1 *mm*; importSurfaceOFF's world2array (xformSurfaceWorld2Array, with the
-header from mlrImageReadNiftiHeader, which sets pixdim(6:8) = 1) adds 2 *mm* back for "origin + 1";
-only one of those should be in mm, the other is the 1-based offset of one *voxel*.
-tests/test_freesurfer_import.py reproduces it synthetically (`test_where_surfaces_land_in_the_volume`)
-and measures it on MATLAB's own files (`test_real_surface_offset_in_the_volume`). By the policy
-above this is a data error (it moves surfaces against the anatomy, which matters for laminar work
-at 7T), but the .off files must stay MATLAB's; a fix would go into import_surface_off or a direct
-FreeSurfer-to-base import, and would make re-imported bases differ from the ones MATLAB stored.
+**Confirmed on real data (2026-11-24), not changed yet -- needs the owner's decision.** MATLAB's
+chain places FreeSurfer surfaces (1/d - 1) voxels beyond where they belong, along +x, +y and +z of
+the RAS anatomy, for voxel size d: nothing at 1 mm, 0.43 voxel for the 0.7 mm CBPatient4_7T (0.3
+mm per axis, 0.52 mm in all). freeSurfer2off subtracts 1 *mm*; importSurfaceOFF's world2array
+(xformSurfaceWorld2Array; array2world's origin is `-pixdim(6:8) - 1` and mlrImageReadNiftiHeader
+sets pixdim(6:8) = 1) adds 2 *mm* back, so a vertex at tkregister RAS v lands at 1-based
+`v/d + 1/d + N/2` instead of `v/d + 1 + N/2`: only one of the two offsets should be in mm, the
+other is the 1-based offset of one *voxel*. Evidence:
+- MATLAB's own .off files and volume header give a constant offset of 0.4286 voxel on every axis
+  (`test_real_surface_offset_in_the_volume`);
+- the image agrees: along lh/rh.white the white/grey boundary is sharpest (mean -dI/dn) at
+  FreeSurfer's own vertex positions and 10-12% less sharp at MATLAB's (17.4 vs 15.6 and 16.8 vs
+  14.8 per mm); the 1 mm s0017b, as a control, shows no offset and the same peak
+  (validation/surface_offset_check.py).
+It moves every vertex -- and so every cortical depth -- 0.5 mm toward right/anterior/superior
+against the anatomy and the functional data aligned to it, which matters for laminar work at 7T.
+The .off files must stay MATLAB's; a fix would go into import_surface_off (or a direct
+FreeSurfer-to-base import) and would make re-imported bases differ from the ones MATLAB stored.
+mrTools upstream may want to know.

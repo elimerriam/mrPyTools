@@ -410,7 +410,8 @@ def test_mri_write_nifti(tmp_path, ext):
         assert os.path.isfile(str(tmp_path / "v.hdr"))
     h = nifti_io.read_header(out)
     assert h.endian == "l" and h.datatype == 2 and h.bitpix == 8
-    assert np.array_equal(np.ravel(h.dim), [3, 8, 8, 8, 1, 1, 1, 1])
+    assert np.array_equal(np.ravel(h.dim), [3, 8, 8, 8, 0, 0, 0, 0])    # as MATLAB's file
+    assert h.dim_info == 32 and h.scl_slope == 1
     assert np.array_equal(np.ravel(h.pixdim), _f32([1.0, delta[0], delta[0], delta[0],
                                                     2.3, 1.0, 1.0, 1.0]))     # TR 2300 ms
     assert h.qform_code == 1 and h.sform_code == 1 and h.xyzt_units == 10

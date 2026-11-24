@@ -13,33 +13,27 @@ Here that step is done in Python -- :func:`load_mgh`, :func:`mri_reorient_ras`,
 FreeSurfer installation is needed. mrTools has no MGH reader (FreeSurfer's own load_mgh.m and
 MRIread.m are not in the tree), so :func:`load_mgh` follows the format as load_mgh.m reads it.
 
-Verification status (2026-11-24) -- read this before relying on the module
----------------------------------------------------------------------------
-**Everything here has been checked only against synthetic data and the MATLAB source.** The
-FreeSurfer subject that MATLAB's import was run on (CBPatient4_7T: surf/, mri/T1.mgz and the
-surfRelax/ it produced) was not reachable when this was written. tests/test_freesurfer_import.py
-compares against it file by file; those tests skip until ``MRPY_TEST_FREESURFER`` (or
-``~/dataLocal/freesurfer/CBPatient4_7T``) holds a local copy.
+Verification status
+-------------------
+**Checked against MATLAB's output on 2026-11-24** (tests/test_freesurfer_import.py, with
+``MRPY_TEST_FREESURFER`` or ``~/dataLocal/freesurfer/CBPatient4_7T`` holding the subject): for
+CBPatient4_7T (0.7 mm, cropped to 256^3), the direct reader plus freeSurfer2off reproduces the
+.off files MATLAB wrote, vertex for vertex and triangle for triangle, and the curvature file; the
+Python mri_convert reproduces the voxel data, qform and sform of the volume MATLAB's import
+produced exactly, and every other header field once dim_info, dim(5:8) and scl_slope take MATLAB's
+cbiCreateNiftiHeader values (that file's header was last written by MATLAB, so mri_convert's own
+choice there is unknown; see :func:`mri_write_nifti`). Only one subject has been compared, so the
+conventions in :func:`mri_reorient_ras` and :func:`mri_extract` are confirmed for a conformed
+256^3 volume cropped to its full size; other crop sizes rest on the same rules, checked
+synthetically. The readers were also checked against nibabel 5.3's independent readers.
 
-* Surfaces, curvature and their conversion follow freesurfer_read_surf/curv.m, freeSurfer2off.m,
-  saveVFF.m and writeOFF.m line by line, with MATLAB's double-precision arithmetic before the
-  float32/uint16 write, so the .off and .vff files should be byte-identical to MATLAB's. The
-  readers were also checked, outside the test suite, against nibabel 5.3's independent FreeSurfer
-  and MGH readers on files written by nibabel's writers.
-* The volume reproduces mri_convert from what is known of FreeSurfer's conventions, *not* from
-  its source or its output (neither is available here). The points marked ``UNVERIFIED`` in
-  :func:`mri_reorient_ras`, :func:`mri_extract` and :func:`mri_write_nifti` are the ones to check
-  against the file MATLAB wrote. In short: the RAS volume is a template with the input's
-  dimensions, voxel sizes and centre ``c_ras``, whose centre is voxel ``dims/2`` (0-based), so an
-  axis that is flipped (L->R and I->S for FreeSurfer's LIA volumes) is shifted by one voxel
-  against the data: its slice 0 lies outside the input (zero) and the input's slice 0 is lost.
-  The header fields marked "seen" agree with the header of the ``CBPatient4_7T_mprage_pp`` base
-  stored in the 7T example session's mrLastView.mat, the one piece of mri_convert output that was
-  available.
-* Found while porting and reproduced, not fixed, because the files must be MATLAB's: if
-  mri_convert works as assumed, MATLAB's chain (this import, then importSurfaceOFF) puts the
-  surfaces (1/d - 1) voxels off the anatomy along +x, +y, +z for voxel size d -- 0.3 mm for the
-  0.7 mm CBPatient4_7T, nothing at 1 mm (docs/differences.md, "FreeSurfer import").
+**MATLAB's chain displaces the surfaces** (confirmed 2026-11-24, kept here because the files must
+be MATLAB's): freeSurfer2off subtracts 1 mm and importSurfaceOFF's world2array adds 2 mm back
+where the 1-based offset should be one *voxel*, so surfaces land (1/d - 1) voxels off the anatomy
+along +x, +y, +z for voxel size d -- 0.43 voxel (0.3 mm per axis) for the 0.7 mm CBPatient4_7T,
+nothing at 1 mm. validation/surface_offset_check.py shows it in the image: the white/grey
+boundary is sharpest at FreeSurfer's own vertex positions, not at MATLAB's (docs/differences.md,
+"FreeSurfer import").
 """
 
 from __future__ import annotations
@@ -516,17 +510,18 @@ def mri_write_nifti(mri, fname):
     ``--out_type nifti1`` (``.img``/``.hdr``: a pair). Returns the header written.
 
     Native (little-endian) byte order, the data type of the MGH file, column-major data. Header:
-    dim ``[3 w h d 1 1 1 1]`` (4 with frames); pixdim ``[qfac xsize ysize zsize TR/1000 1 1 1]``
-    (TR from the MGH file's optional block, 0 without one); xyzt_units 10 (mm, s); qform_code and
-    sform_code 1 (scanner anat), both the vox2ras (quaternion via the NIfTI algorithm,
-    cbiHomogeneousToQuaternion); vox_offset 352 with 4 zero extension bytes for ``.nii``, 0 for a
-    pair; magic ``n+1``/``ni1``.
+    dim ``[3 w h d 0 0 0 0]`` (4 and the frame count with frames); pixdim ``[qfac xsize ysize
+    zsize TR/1000 1 1 1]`` (TR from the MGH file's optional block, 0 without one); xyzt_units 10
+    (mm, s); qform_code and sform_code 1 (scanner anat), both the vox2ras (quaternion via the
+    NIfTI algorithm, cbiHomogeneousToQuaternion); vox_offset 352 with 4 zero extension bytes for
+    ``.nii``, 0 for a pair; magic ``n+1``/``ni1``.
 
-    "Seen" in mri_convert's output (the 7T session's stored base header): datatype, vox_offset
-    352, xyzt_units 10, pixdim(5) = TR/1000 (4.3 for TR 4300 ms), pixdim(6:8) = 1, both codes 1,
-    an identity rotation. UNVERIFIED: dim(5:8) (1 here; 0 would be equally plausible),
-    scl_slope 0 (no scaling either way), the zeroed cal/slice/intent fields. ``descrip`` cannot
-    match: mri_convert writes "FreeSurfer <build date>", this writes "mrpytools mri_convert".
+    Checked on 2026-11-24 against CBPatient4_7T_mprage_pp.nii, the volume MATLAB's import wrote:
+    voxel data, qform and sform identical, and every other header field equal once dim_info,
+    dim(5:8) and scl_slope take MATLAB's cbiCreateNiftiHeader values (that file's header was
+    last written by MATLAB, so what mri_convert itself puts in those three is still unknown;
+    they do not affect reading). ``descrip`` cannot match mri_convert's "FreeSurfer <build
+    date>"; this writes "mrpytools mri_convert".
     """
     single, hdr_name, img_name = nifti_io.nifti_paths(os.fspath(fname))
     vol = np.asarray(mri.vol)
@@ -540,9 +535,13 @@ def mri_write_nifti(mri, fname):
 
     h = MatStruct()
     h.endian = "l"
-    h.dim_info = 0.0
+    # dim_info, dim(5:8) and scl_slope as MATLAB's cbiCreateNiftiHeader makes them (' ' = 32,
+    # zeros, 1): the one real volume available (CBPatient4_7T_mprage_pp.nii) has exactly these,
+    # because its header was last written by MATLAB (mlrImportFreeSurfer itself does not rewrite
+    # it). What mri_convert writes there is unknown; none of the three changes how it is read.
+    h.dim_info = 32.0
     h.dim = np.array([3.0 if nframes == 1 else 4.0, vol.shape[0], vol.shape[1], vol.shape[2],
-                      nframes, 1, 1, 1]).reshape(8, 1)
+                      nframes if nframes > 1 else 0, 0, 0, 0]).reshape(8, 1)
     h.intent_ps = np.zeros((3, 1))
     h.intent_code = 0.0
     h.datatype = float(datatype)
@@ -550,7 +549,7 @@ def mri_write_nifti(mri, fname):
     h.slice_start = 0.0
     h.pixdim = np.array([qfac, delta[0], delta[1], delta[2], tr / 1000.0, 1, 1, 1]).reshape(8, 1)
     h.vox_offset = 352.0 if single else 0.0
-    h.scl_slope = 0.0
+    h.scl_slope = 1.0
     h.scl_inter = 0.0
     h.slice_end = 0.0
     h.slice_code = 0.0
