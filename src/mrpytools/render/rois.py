@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..io.matfile import MatStruct, is_empty
-from .imgproc import mround
+from ..mlab import mround
 
 __all__ = ["xform_roi_coords", "get_roi_base_coords", "get_roi_image_coords", "roi_display",
            "roi_lines", "mr_sub2ind"]

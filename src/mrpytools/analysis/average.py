@@ -14,6 +14,7 @@ from ..io import matfile
 from ..io.matfile import MatStruct, is_empty
 from ..io.mlrimage import read_nifti_header
 from ..io.tseries import load_tseries, save_new_tseries
+from ..mlab import as_row, cell_row
 from .registration import warp_affine3
 
 __all__ = ["average_tseries", "average_reconcile_params", "num2str_row", "INTERP_METHODS"]
@@ -30,17 +31,6 @@ def num2str_row(values) -> str:
     return "".join(f"{x:{w}d}" for x in vals).strip()
 
 
-def _row(x):
-    return np.asarray(x, dtype=float).reshape(1, -1)
-
-
-def _cellrow(items):
-    c = np.empty((1, len(items)), dtype=object)
-    for i, s in enumerate(items):
-        c[0, i] = s
-    return c
-
-
 def _tseries_files(group_num):
     n = int(view_get(None, "nscans", group_num))
     return [view_get(None, "tseriesFile", s, group_num) for s in range(1, n + 1)], n
@@ -53,10 +43,10 @@ def average_reconcile_params(group_name, params=None, scan_list=None):
     p = MatStruct()
     if params is None:
         scans = list(range(1, n + 1)) if scan_list is None else [int(s) for s in scan_list]
-        p.scanList = _row(scans)
+        p.scanList = as_row(scans)
         p.shiftList = np.zeros((1, len(scans)))
         p.reverseList = np.zeros((1, len(scans)))
-        p.tseriesfiles = _cellrow([files[s - 1] for s in scans])
+        p.tseriesfiles = cell_row([files[s - 1] for s in scans])
         p.baseScan = 1.0
         p.groupName = group_name
         p.aveGroupName = "Averages"
@@ -72,10 +62,10 @@ def average_reconcile_params(group_name, params=None, scan_list=None):
             scans.append(int(s))
             match.append(tsf.index(files[s - 1]))
     shift, rev = np.ravel(params.shiftList), np.ravel(params.reverseList)
-    p.scanList = _row(scans)
-    p.shiftList = _row([shift[m] for m in match])
-    p.reverseList = _row([rev[m] for m in match])
-    p.tseriesfiles = _cellrow([tsf[m] for m in match])
+    p.scanList = as_row(scans)
+    p.shiftList = as_row([shift[m] for m in match])
+    p.reverseList = as_row([rev[m] for m in match])
+    p.tseriesfiles = cell_row([tsf[m] for m in match])
     p.baseScan = float(np.ravel(params.baseScan)[0])
     p.groupName = group_name
     p.aveGroupName = params.aveGroupName
@@ -125,7 +115,7 @@ def average_dialog(group_name, params):
         mlr.warn("(averageTSeries) scanList, shiftList and reverseList must have the same number of entries")
         return None
     q = MatStruct()
-    q.scanList, q.shiftList, q.reverseList = _row(scans), _row(shift), _row(rev)
+    q.scanList, q.shiftList, q.reverseList = as_row(scans), as_row(shift), as_row(rev)
     q.tseriesfiles = "any"
     q.baseScan = float(out["baseScan"])
     q.groupName = group_name
@@ -240,8 +230,8 @@ def _average(v, view_base, view_ave, params, scan_list, shift_list, reverse_list
             ave /= count
 
     sp = MatStruct()
-    sp.originalFileName = _cellrow(orig_files)
-    sp.originalGroupName = _cellrow(orig_groups)
+    sp.originalFileName = cell_row(orig_files)
+    sp.originalGroupName = cell_row(orig_groups)
     sp.fileName = None
     sp.junkFrames = 0.0
     sp.totalJunkedFrames = float(junk)

@@ -17,6 +17,7 @@ from ..core.mrinit import put_on_top_of_list
 from ..core.prefs import get_pref
 from ..core.view import view_get, view_set
 from ..io.matfile import is_empty
+from ..mlab import as_row
 from ..roi.commands import select_in_list
 
 __all__ = ["edit_overlay", "apply_overlay_params", "check_cmap_params", "set_many_overlays", "COLORMAP_TYPES"]
@@ -25,10 +26,6 @@ COLORMAP_TYPES = ["normal", "setRangeToMax", "setRangeToMaxAroundZero", "setRang
                   "setRangeToMaxAcrossSlicesAndScans"]
 COPIED_FIELDS = ("alpha", "alphaOverlayExponent", "interrogator", "clip", "colormap", "colormapType", "range",
                  "colorRange")
-
-
-def _row(x):
-    return np.asarray(x, dtype=float).reshape(1, -1)
 
 
 def check_cmap_params(params) -> bool:
@@ -64,13 +61,13 @@ def apply_overlay_params(v, params, original_colormap):
     new.interrogator = params["interrogator"]
     new.type = params["overlayType"]
     if get_pref("overlayRangeBehaviour") == "Classic":
-        new.range = _row(params["overlayRange"])
-        new.colorRange = _row(params["overlayRange"])
-        new.clip = _row(params["overlayClip"])
+        new.range = as_row(params["overlayRange"])
+        new.colorRange = as_row(params["overlayRange"])
+        new.clip = as_row(params["overlayClip"])
     else:
-        new.range = _row(params["overlaySlidersRange"])
-        new.colorRange = _row(params["overlayColorRange"])
-        new.clip = _row(params["overlayClipRange"])
+        new.range = as_row(params["overlaySlidersRange"])
+        new.colorRange = as_row(params["overlayColorRange"])
+        new.clip = as_row(params["overlayClipRange"])
     name = params["overlayCmap"]
     if name != "default":
         cm = make_colormap(name, params["numColors"], params["numGrays"])
@@ -153,22 +150,22 @@ def edit_overlay(v):
     defaults = {"overlayCmap": "default", "userDefinedCmap": "", "numColors": float(n_colors), "numGrays": 0.0,
                 "flipColormap": 0, "shiftColormap": 0.0, "overlayColormapType": ctype_menu[0]}
     if not new_behaviour:
-        info += [["overlayRange", _row(rng),
+        info += [["overlayRange", as_row(rng),
                   "The lower and upper bounds on the clip slider, and of the colormap when overlayColormapType='normal'."],
-                 ["overlayClip", _row(clip),
+                 ["overlayClip", as_row(clip),
                   "The lower and upper bounds beyond which the overlay is masked. If clip(1)>clip(2), then values "
                   "inside the clip range are masked."]]
-        defaults.update(overlayRange=_row(rng), overlayClip=_row(clip))
+        defaults.update(overlayRange=as_row(rng), overlayClip=as_row(clip))
     else:
         crng = view_get(v, "overlayColorRange", overlay_num, analysis)
-        info += [["overlayColorRange", _row(crng), "The lower and upper bounds of the colormap when overlayColormapType='normal'"],
-                 ["overlayClipRange", _row(clip), "The lower and upper bounds beyond which the overlay is masked. "
+        info += [["overlayColorRange", as_row(crng), "The lower and upper bounds of the colormap when overlayColormapType='normal'"],
+                 ["overlayClipRange", as_row(clip), "The lower and upper bounds beyond which the overlay is masked. "
                                                    "These should be inside the sliders range."],
-                 ["overlaySlidersRange", _row(rng), "The lower and upper bounds on the clip sliders."],
+                 ["overlaySlidersRange", as_row(rng), "The lower and upper bounds on the clip sliders."],
                  ["setOverlaySlidersRange", 0, "type=pushbutton", "callback", _sliders_range_button(v, original_colormap),
                   "passParams=1", "buttonString=Set sliders range to overlay min/max",
                   "Sets the sliders range to the min/max values of this overlay across scans"]]
-        defaults.update(overlayColorRange=_row(crng), overlayClipRange=_row(clip), overlaySlidersRange=_row(rng))
+        defaults.update(overlayColorRange=as_row(crng), overlayClipRange=as_row(clip), overlaySlidersRange=as_row(rng))
     info += [["overlayType", view_get(v, "overlayType", overlay_num, analysis), "The type of overlay (ph, amp, co ..."],
              ["interrogator", view_get(v, "interrogator", overlay_num, analysis) or "",
               "Sets the overlay default interrogator function"],
@@ -203,6 +200,6 @@ def _sliders_range_button(v, original_colormap):
             return
         clip = np.ravel(params["overlayClipRange"]).copy()
         clip[0], clip[1] = max(clip[0], lo), min(clip[1], hi)
-        new = dict(params, overlaySlidersRange=_row([lo, hi]), overlayClipRange=_row(clip))
+        new = dict(params, overlaySlidersRange=as_row([lo, hi]), overlayClipRange=as_row(clip))
         apply_overlay_params(v, new, original_colormap)
     return fn

@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..core.mlr import mlr
-from ..render.imgproc import mround
+from ..mlab import mround
 
 __all__ = ["remove_baseline", "percent_tseries", "compute_coranal", "event_related_detrend",
            "hipass_filter", "apply_hipass"]

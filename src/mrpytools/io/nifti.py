@@ -26,6 +26,7 @@ import warnings
 import numpy as np
 
 from .matfile import MatStruct
+from ..mlab import drop_trailing_singletons, mround
 
 __all__ = [
     "read_header",
@@ -428,15 +429,8 @@ def read_nifti(fname, subset=None, prec: str = "double", short_nan: bool = True,
             raise ValueError(f"{fname} is an old style surface curvature file. You need to "
                              "re-import the surface")
     # MATLAB drops trailing singleton dimensions (beyond 2)
-    data = _matlab_squeeze_trailing(data)
+    data = drop_trailing_singletons(data)
     return data, hdr
-
-
-def _matlab_squeeze_trailing(a: np.ndarray) -> np.ndarray:
-    shape = list(a.shape)
-    while len(shape) > 2 and shape[-1] == 1:
-        shape.pop()
-    return a.reshape(shape, order="F") if tuple(shape) != a.shape else a
 
 
 # ----------------------------------------------------------------------------------------------
@@ -602,18 +596,13 @@ _MAXINT = {"uint8": 2**8 - 1, "uint16": 2**16 - 1, "uint32": 2**32 - 1, "uint64"
 _MATLAB_NAN = np.array([0xFFF8000000000000], dtype=np.uint64).view(np.float64)[0]
 
 
-def _mround(x):
-    """MATLAB round: half away from zero."""
-    return np.sign(x) * np.floor(np.abs(x) + 0.5)
-
-
 def _to_int(x, dtype):
     """MATLAB conversion of doubles to an integer class: round half away from zero,
     saturate at the type limits, NaN -> 0 (also what fwrite does for integer precisions)."""
     dtype = np.dtype(dtype)
     info = np.iinfo(dtype)
     x = np.asarray(x, dtype=np.float64)
-    r = _mround(np.nan_to_num(x, nan=0.0))
+    r = mround(np.nan_to_num(x, nan=0.0))
     r = np.clip(r, float(info.min), float(info.max))
     # float(info.max) may round up (int64/uint64): clamp again in the integer domain
     out = np.where(r >= float(info.max), info.max, np.where(r <= float(info.min), info.min, 0))
@@ -682,7 +671,7 @@ def write_nifti(fname, data, hdr: MatStruct | None = None, prec: str | None = No
         if slope_is_int:
             out = _to_int(out, data.dtype).astype(np.float64)  # double ./ intN -> intN
         elif md in _MAXINT:
-            out = _mround(out)
+            out = mround(out)
     if md in _MAXINT:
         if md == "int16":
             out[np.isnan(out)] = -32768 if short_nan else 0

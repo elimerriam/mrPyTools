@@ -28,6 +28,7 @@ crashes and data errors; list every deviation here.
 | averageTSeries.m:219,232 adds the scans with `nansum` but divides by `length(scanList)`, so where k of N scans are NaN (outside a warped or motion-compensated scan's field of view) the average is (N-k)/N of the true mean, and 0 where every scan is NaN | divides by the number of scans with data at that voxel and frame (NaN where none); without NaNs the arithmetic is exactly MATLAB's | analysis/average.py |
 | timeSeriesStatsPlot.m:39-43 averages, plots and Fourier-transforms the ROI over *every* frame, so its title's Mean/Median/STD/mean-std include the junk frames that the voxel panel and the timeSeriesStats overlays drop (a few bright pre-steady-state frames inflate the STD several-fold); for a one-voxel ROI its `mean(roi.tSeries)` averages over time instead of voxels | junk frames dropped, as for the voxel; the ROI mean is always over voxels | plot/interrogators.py |
 | getGlmContrast.m:115 takes the residual degrees of freedom as `length(d.volumes)-size(scm2,2)`, counting only the contrast columns although the null-space columns were fitted too, so every contrast standard error is too small by sqrt((n-nEV)/(n-nC)): 0.9991 for the 7T concatenation (1680 frames), about 0.96 for one 168-frame run with 16 regressors | dof = n - nC - nNull; tests/test_glm_reference.py checks the port equals MATLAB times exactly that factor | analysis/glm.py |
+| overlapCmap with numColors not divisible by 3 (Edit Overlay's default of 256 colours, for example): the subscripts `numGrays+numColors/3+1 : numGrays+2*numColors/3` are not integers, so MATLAB errors | the bounds are truncated: 256 colours give red rows 1-85, green 86-170 and blue 170-256 (blue overlapping green by one row, as MATLAB's does when numColors is divisible by 3). viewSet 'overlayCmap' always uses 96 colours, where nothing changes | core/colormaps.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)
 
@@ -80,7 +81,7 @@ crashes and data errors; list every deviation here.
 | ROI dialogs (new ROI, edit, combine) are mrParamsDialog windows; Combine has an extra "Do combination" button | the same fields in the generic parameter dialog; OK does the combination | roi/commands.py |
 | saveROI's `pathStr` argument is ignored (reset to [] at the top of the function) | `save_roi(path=...)` honours it | roi/ops.py |
 
-| Edit Overlay: 'userDefinedCmap' calls a MATLAB function; colormap functions come from MATLAB/mrTools | the standard MATLAB maps (hot, hsv, pink, cool, bone, copper, flag, gray, jet) and mrTools' colormapFunctions (hsvDoubleCmap, cmapExtendedHSV, cmapHSV, overlapCmap, redGreenCmap, rygbCmap, bicolorCmap, coolCmap) are ported in core/colormaps.py; a user-defined function name only produces a warning (cmapExtendedHSV uses its default compression 1.2 instead of asking) | edit/overlay.py |
+| Edit Overlay: 'userDefinedCmap' calls a MATLAB function; colormap functions come from MATLAB/mrTools | MATLAB's maps (hot, hsv, pink, cool, bone, copper, flag, gray, jet; mlab.py) and all of mrTools' colormapFunctions (core/colormaps.py) are ported once and used by both Edit Overlay and viewSet 'overlayCmap'; a user-defined function name only produces a warning; cmapExtendedHSV uses its default compression 1.2 instead of asking; Edit Overlay calls cmapHSV with numColors only (MATLAB's list passes it numGrays and numColors, which errors) | edit/overlay.py, core/colormaps.py |
 | mrParamsDialog (figure with its own layout engine, groups, scan sliders, array tables, plugins' dialogs) | `gui/paramsdialog.py`: one row per parameter (string, numeric with incdec/minmax/round, array as text `[a b]` or `[a b; c d]`, popup, checkbox, pushbutton, statictext, contingent, live callbacks, modeless); `group=` per-scan parameter tables are not supported (mrInit's per-scan parameters are given as one entry per scan) | gui/paramsdialog.py, core/paramsinfo.py |
 | Info dialogs print/pop up lots of fields; scanInfo shows stimfile names and the mat file's params | the same read-only parameter lists without stimfile names and extra mat-file params (those viewGet parameters are not ported) | edit/info.py |
 | Edit > Preferences writes ~/.mrDefaults.mat (as mrSetPref does) | same: changed preferences are saved to the MATLAB file (set `MRPY_MRDEFAULTS` to use another file) | edit/prefs.py |
@@ -222,3 +223,29 @@ roisConfidenceInterval.m:103,354; makeCorrelationMap.m:16 (a syntax error, which
 erCorrelationPlot unreachable); glmAnalysis's permutation tests (`computeRandP` is undefined);
 eventRelatedMultiple (eventRelatedGUI.m:63 forces inplaceConcat off); roiBaseOverlayPlot.m:129
 (`meanAndRange` is undefined); projectOutMeanVectorPlot.m:114.
+
+## MATLAB helpers in one module (2026-11-23)
+
+`src/mrpytools/mlab.py` holds the one implementation of each MATLAB-behaviour helper that several
+modules had copied (round, colon, length, size, row-vector and cell conversions, MATLAB's
+colormaps), and core/colormaps.py the one implementation of mrTools' colormaps. Every result that
+the old copies computed is unchanged except these:
+
+| before | now | where |
+|---|---|---|
+| six of the seven copies of MATLAB's `round`, and two inline formulas, were `sign(x)*floor(abs(x)+0.5)`. The addition rounds, so 0.49999999999999994 gave 1 and the odd integers between 2^52 and 2^53 the next even one (MATLAB: 0 and the integer itself); io/nifti's copy also rounded the modulus of a complex value | `mlab.mround`: MATLAB's result for those inputs, and real and imaginary parts rounded separately as MATLAB does. Nothing in the validation data reaches these inputs | core/viewget_base_roi.py, viewget_session.py, viewset_session.py, validate.py, colormaps.py (from viewset_analysis.py), io/nifti.py, gui/logic.py |
+| Edit Overlay knew MATLAB's ten maps and the eight two-argument mrTools maps; any other name in its popup (one added with viewSet 'colormaps', e.g. hotColdCmap) silently left the colormap unchanged. viewSet 'overlayCmap' (and viewSet 'colormaps') did not know pink, bone, copper, flag, rygbCmap, bicolorCmap or cmapExtendedHSV | both paths know every ported colormap, called as MATLAB calls it (rygbCmap and bicolorCmap still raise through 'overlayCmap', where MATLAB errors too: their numColors has no default). Maps both paths already made are identical, bit for bit | core/colormaps.py |
+| two helpers raised where MATLAB gives a value or where the other copy did: `length` of a 0-d array (ValueError) and viewSet's cell helper given `''` (TypeError) | 1 (MATLAB's length of a scalar), and an empty cell (as analysis/reconcile.py's copy already did) | mlab.py |
+
+Left as they were because they are not MATLAB's exact colon and the validated results were computed
+with them (each could differ from MATLAB in the last bit): `_colon` in analysis/glm.py (hrf sample
+times, `first + k*step`), `_colon` in render/rois.py (ROI supersampling offsets: counted back from
+`b`, and the middle element is `a + m*d` where MATLAB's colon takes `(a+b)/2`) and the colon in
+twoCondCmap. `mlab.mcolon` is MATLAB's algorithm.
+
+Also not changed, because they would change results, but not MATLAB's `round` either (found while
+merging): core/paramsinfo.py rounds a dialog field with `round=1` as `floor(x+0.5)` (-2.5 gives -2;
+mrParamsDialog's `round` gives -3); analysis/stimvol.py uses `np.round` (halves to even) for
+getStimvolFromVarname's `round(varval*10^7)/10^7` and Python's `round` for getStimvol's
+`round(stimDuration/tr)`, so a stimulus duration of exactly 2.5 TRs counts as 2 where MATLAB makes
+it 3; and analysis/eventrelated.py's getNumSlicesAtATime uses Python's `round` for its row count.

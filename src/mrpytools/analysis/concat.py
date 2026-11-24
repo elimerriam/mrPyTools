@@ -22,6 +22,7 @@ from ..io import matfile
 from ..io.matfile import MatStruct, MatStructArray, is_empty
 from ..io.mlrimage import read_nifti_header
 from ..io.tseries import append_tseries, load_tseries, save_new_tseries
+from ..mlab import cell_row
 from ..roi.commands import select_in_list
 from .reconcile import default_reconcile_params
 from .registration import warp_affine3
@@ -239,8 +240,8 @@ def _concat(v, view_base, view_concat, params, group_num, progress):
             sp.junkFrames = 0.0
             sp.nFrames = float(nfr)
             sp.description = params.description
-            sp.originalFileName = _cell([filename])
-            sp.originalGroupName = _cell([base_group])
+            sp.originalFileName = cell_row([filename])
+            sp.originalGroupName = cell_row([base_group])
             sp.totalJunkedFrames = np.array([total_junked], dtype=float)
             sp.vol2mag = vol2mag
             sp.vol2tal = vol2tal
@@ -253,8 +254,8 @@ def _concat(v, view_base, view_concat, params, group_num, progress):
             save_scan = int(view_get(view_concat, "nScans"))
         else:
             old = copy.deepcopy(view_get(view_concat, "scanParams", save_scan))
-            old.originalFileName = _cell(list(np.ravel(old.originalFileName)) + [filename])
-            old.originalGroupName = _cell(list(np.ravel(old.originalGroupName)) + [base_group])
+            old.originalFileName = cell_row(list(np.ravel(old.originalFileName)) + [filename])
+            old.originalGroupName = cell_row(list(np.ravel(old.originalGroupName)) + [base_group])
             old.totalJunkedFrames = np.array([total_junked], dtype=float)
             append_tseries(view_concat, data, save_scan, old)
         filenames.append(filename)
@@ -272,21 +273,14 @@ def _concat(v, view_base, view_concat, params, group_num, progress):
     info.whichScan = np.array([which_scan], dtype=float)
     info.whichVolume = np.array([which_volume], dtype=float)
     info.nifti = MatStructArray([hdr0.copy() for _ in range(n)], hdr0.fieldnames, (1, n))
-    info.filename = _cell(filenames)
-    info.path = _cell(paths)
+    info.filename = cell_row(filenames)
+    info.path = cell_row(paths)
     info.junkFrames = np.array([junks])
     if hipass:
-        info.hipassfilter = _cell(hipass)
+        info.hipassfilter = cell_row(hipass)
     info.filterType = params.filterType
     info.runTransition = np.array(run_trans, dtype=float)
     tdir = view_get(view_concat, "tseriesdir")
     matfile.savemat(os.path.join(tdir, os.path.splitext(tname)[0] + ".mat"),
                     {"evalstr": "view = newView; view = concatTSeries(view,params);", "params": params,
                      "concatInfo": info})
-
-
-def _cell(items):
-    c = np.empty((1, len(items)), dtype=object)
-    for i, s in enumerate(items):
-        c[0, i] = s
-    return c

@@ -23,6 +23,7 @@ import warnings
 import numpy as np
 
 from ..io.matfile import MatOpaque, MatStruct, MatStructArray, as_list, is_empty
+from ..mlab import as_row, mcolon, mround   # (mcolon re-exported: tests import it from here)
 from . import xforms
 from .mlr import mlr
 from .mlrutil import color2rgb, fix_bad_chars
@@ -30,8 +31,6 @@ from .prefs import get_pref
 from .registry import getter, arg, get_base_num, get_roi_num, get_scan_and_group, _scalar
 from .validate import isbase
 from .view import view_get
-
-_EPS = np.finfo(float).eps
 
 
 # ----------------------------------------------------------------------------------------------
@@ -101,47 +100,6 @@ def _live_handle(h):
     if h is None or isinstance(h, (MatOpaque, float, int, np.ndarray, np.number)):
         return None
     return h
-
-
-def _row(vals) -> np.ndarray:
-    return np.array([list(vals)], dtype=float)
-
-
-def _mround(x):
-    """MATLAB round (half away from zero)."""
-    return float(np.sign(x) * np.floor(np.abs(x) + 0.5))
-
-
-def mcolon(a: float, d: float, b: float) -> np.ndarray:
-    """MATLAB ``a:d:b`` for doubles, bit-identical (Moler's colonop algorithm). Returns (1, n)."""
-    a, d, b = float(a), float(d), float(b)
-    if np.isnan(a) or np.isnan(d) or np.isnan(b) or d == 0 or (d > 0 and a > b) or (d < 0 and a < b):
-        return np.zeros((1, 0))
-    if np.isinf(d):
-        return np.array([[a]])  # e.g. 0:1/0:1 -> 0
-    tol = 2.0 * _EPS * max(abs(a), abs(b))
-    sig = np.sign(d)
-    if a == np.floor(a) and d == 1:
-        n = np.floor(b) - a
-    elif a == np.floor(a) and d == np.floor(d):
-        q = np.floor(a / d)
-        r = a - q * d
-        n = np.floor((b - r) / d) - q
-    else:
-        n = _mround((b - a) / d)
-        if sig * (a + n * d - b) > tol:
-            n = n - 1
-    n = int(n)
-    c = a + n * d
-    if sig * (c - b) > -tol:
-        c = b
-    out = np.zeros(n + 1)
-    k = np.arange(0, n // 2 + 1)
-    out[k] = a + k * d
-    out[n - k] = c - k * d
-    if n % 2 == 0:
-        out[n // 2] = (a + c) / 2
-    return out.reshape(1, -1)
 
 
 def _first_nonsingleton(x: np.ndarray) -> int:
@@ -261,7 +219,7 @@ def _basenum(v, param, args):
     hits = [i + 1 for i, n in enumerate(names) if n == base_name]
     if not hits:
         return None
-    return hits[0] if len(hits) == 1 else _row(hits)
+    return hits[0] if len(hits) == 1 else as_row(hits)
 
 
 @getter("basevolume", "baseanatomy")
@@ -793,7 +751,7 @@ def _basesurfacedims(v, param, args):
     base_type = view_get(v, "baseType", b)
     if base_type is not None and base_type == 2:
         d = np.asarray(_base(v, b).coordMap.dims, dtype=float).ravel(order="F")
-        return _row([d[1], d[0], d[2]])
+        return as_row([d[1], d[0], d[2]])
     return None
 
 
@@ -809,7 +767,7 @@ def _basedims(v, param, args):
             shp.append(1)
         if len(shp) == 2:
             shp.append(1)
-        return _row(shp)
+        return as_row(shp)
     return None
 
 
@@ -998,8 +956,8 @@ def _visiblerois(v, param, args):
         if sel is not None and np.all(sel != 0):
             s0 = int(sel[0])  # MATLAB colon uses the first element of a vector
             vals = list(range(1, s0)) + list(range(s0 + 1, n + 1)) + list(sel)
-            return _row(vals)
-        return _row(range(1, n + 1))
+            return as_row(vals)
+        return as_row(range(1, n + 1))
     if option in ("selected", "selected perimeter"):
         return selected
     if option in ("group", "group perimeter"):
@@ -1033,7 +991,7 @@ def _roigroup(v, param, args):
     for i in range(1, _nrois(v) + 1):
         if view_get(v, "roiName", i) in names:
             val.append(i)
-    return _row(val) if val else None
+    return as_row(val) if val else None
 
 
 @getter("roigroupnames", "currentroigroupnames")
@@ -1067,11 +1025,11 @@ def _roinum(v, param, args):
     # isscalar: numbers, and (MATLAB quirk) one-character strings, compared by char code
     if isinstance(roi_name, str) and len(roi_name) == 1:
         x = float(ord(roi_name))
-        return int(_mround(x)) if 1 <= x <= n else None
+        return int(mround(x)) if 1 <= x <= n else None
     if not isinstance(roi_name, str):
         if roi_name is not None and np.size(roi_name) == 1:
             x = float(np.asarray(roi_name).ravel()[0])
-            return int(_mround(x)) if 1 <= x <= n else None
+            return int(mround(x)) if 1 <= x <= n else None
         if is_empty(roi_name):
             return None  # strcmp([], names) -> no match
         return None
@@ -1165,7 +1123,7 @@ def _roicolorrgb(v, param, args):
     # color2RGB: a numeric colour is returned unchanged; empty/unknown names -> white
     if not isinstance(color, str) and not is_empty(color):
         return color
-    return _row(color2rgb(color, _pref_color_names()))
+    return as_row(color2rgb(color, _pref_color_names()))
 
 
 @getter("roivol2mag")

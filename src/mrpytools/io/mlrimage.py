@@ -43,6 +43,7 @@ import numpy as np
 from . import matfile
 from . import nifti as nifti_io
 from .matfile import MatStruct, is_empty
+from ..mlab import as_floats, as_row, drop_trailing_singletons
 from ..core.mlr import mlr
 from ..core.mlrutil import getext, setext, stripext
 
@@ -75,17 +76,6 @@ def matlab_size(a) -> list[int]:
     return [int(x) for x in s]
 
 
-def _row(values) -> np.ndarray:
-    return np.asarray(values, dtype=float).reshape(1, -1)
-
-
-def _vec(x) -> list[float]:
-    """Numeric value -> list of floats in MATLAB linear order."""
-    if x is None:
-        return []
-    return [float(v) for v in np.ravel(np.asarray(x, dtype=float), order="F")]
-
-
 def _massign(lst: list, idx0: int, value, fill=0.0) -> list:
     """MATLAB ``x(idx0+1) = value`` on a vector: grows (zero-filled) if needed."""
     while len(lst) <= idx0:
@@ -109,7 +99,7 @@ def _permute(data: np.ndarray, order) -> np.ndarray:
     a = data.reshape(data.shape + (1,) * (n - data.ndim), order="F") if n > data.ndim else data
     full = order + [k for k in range(1, n + 1) if k not in order]
     out = np.transpose(a, [k - 1 for k in full])
-    return nifti_io._matlab_squeeze_trailing(np.asfortranarray(out))
+    return drop_trailing_singletons(np.asfortranarray(out))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -131,15 +121,15 @@ def is_header(h, fill: bool = True):
     if not isinstance(h, MatStruct):
         return (False, h) if fill else False
     if _is_nifti_header(h):
-        n = int(_vec(h.dim)[0])
-        d = _vec(h.dim)
-        p = _vec(h.pixdim)
+        n = int(as_floats(h.dim)[0])
+        d = as_floats(h.dim)
+        p = as_floats(h.pixdim)
         hdr = MatStruct()
         hdr.nDim = float(n)
-        hdr.dim = _row(d[1:n + 1])
+        hdr.dim = as_row(d[1:n + 1])
         hdr.qform = h.qform44
         # MATLAB: pixdim(2:dim(1)+1)
-        hdr.pixdim = _row(p[1:n + 1])
+        hdr.pixdim = as_row(p[1:n + 1])
         hdr.sform = h.sform44
         hdr.hdr = h
         tf, out = is_header(hdr, fill=True)
@@ -153,10 +143,10 @@ def is_header(h, fill: bool = True):
         return True
 
     h = h.copy(deep=False)
-    dim = _vec(h.dim)
+    dim = as_floats(h.dim)
     if "nDim" not in h:
         h.nDim = float(len(dim))
-    n_dim = int(_vec(h.nDim)[0]) if not is_empty(h.nDim) else 0
+    n_dim = int(as_floats(h.nDim)[0]) if not is_empty(h.nDim) else 0
     if n_dim == 2:
         mlr.disp(f"(mlrImageIsHeader) Header shows a 2D ({int(dim[0])}x{int(dim[1])}) image, "
                  f"converting to a 3D ({int(dim[0])}x{int(dim[1])}x1) image")
@@ -166,13 +156,13 @@ def is_header(h, fill: bool = True):
     if "pixdim" not in h:
         pix = [np.nan] * len(dim)
     else:
-        pix = _vec(h.pixdim)
+        pix = as_floats(h.pixdim)
     pix = (pix + [np.nan] * max(0, n_dim - len(pix)))[:n_dim]
     for name, default in _OPTIONAL_DEFAULTS:
         if name not in h:
             h[name] = default
-    h.dim = _row(dim)
-    h.pixdim = _row(pix)
+    h.dim = as_row(dim)
+    h.pixdim = as_row(pix)
     h.orderfields()
     return True, h
 
@@ -194,7 +184,7 @@ def _set_header_based_on_nifti(header: MatStruct, hdr: MatStruct) -> MatStruct:
     elif scode != 0:
         header.sform = hdr.sform44
         mlr.disp(f"(mlrImageHeaderLoad) Unrecognized sform_code: {int(scode)}")
-    d = _vec(hdr.dim)
+    d = as_floats(hdr.dim)
     n_dim = int(d[0])
     if n_dim > 7:
         zeros = [i for i, x in enumerate(d) if x == 0]
@@ -204,9 +194,9 @@ def _set_header_based_on_nifti(header: MatStruct, hdr: MatStruct) -> MatStruct:
         mlr.disp(f"(mlrImageheaderLoad) Nifti header has the first element of dim set to {int(d[0])} "
                  f"- but the max number of dimensions possible is 7. Resetting to {n_dim}")
     header.nDim = float(n_dim)
-    header.dim = _row(d[1:n_dim + 1])
-    p = _vec(hdr.pixdim)
-    header.pixdim = _row(p[1:n_dim + 2])   # MATLAB: pixdim(2:nDim+2) (one extra; trimmed later)
+    header.dim = as_row(d[1:n_dim + 1])
+    p = as_floats(hdr.pixdim)
+    header.pixdim = as_row(p[1:n_dim + 2])   # MATLAB: pixdim(2:nDim+2) (one extra; trimmed later)
     return header
 
 
@@ -268,7 +258,7 @@ def _header_load_mat(filename: str, header: MatStruct):
         mlr.disp(f"(mlrImageHeaderLoad:mlrImageHeaderLoadMAT) File {filename} has {len(names)} "
                  "variables in it. Should have one variable that contains the image array")
         return None
-    header.dim = _row(matlab_size(d[names[0]]))
+    header.dim = as_row(matlab_size(d[names[0]]))
     return header
 
 
@@ -368,7 +358,7 @@ def _header_from_struct(s: MatStruct):
         rest = s.copy(deep=False)
         rest.rmfield("data")
         header.hdr = rest
-        header.dim = _row(matlab_size(s.data))
+        header.dim = as_row(matlab_size(s.data))
         _, header = is_header(header)
     if header is None:
         return None
@@ -394,17 +384,17 @@ def _xform_noop(data, h: MatStruct):
 def _xform_noop_header(h: MatStruct, size: list[int]) -> MatStruct:
     """Header part of :func:`_xform_noop` for data of MATLAB size ``size``."""
     h = h.copy(deep=False)
-    h.dim = _row(size)
+    h.dim = as_row(size)
     h.nDim = float(len(size))
     _, h = is_header(h)
-    n_dim = int(_vec(h.nDim)[0])
+    n_dim = int(as_floats(h.nDim)[0])
     dim = list(size) + [1] * max(0, n_dim - len(size))
-    h.dim = _row(dim)
-    pix = _vec(h.pixdim)
+    h.dim = as_row(dim)
+    pix = as_floats(h.pixdim)
     if len(pix) >= 3:
         # abs((eye(3)*pixdim(1:3)')') -- a matrix product, so one NaN makes all three NaN
         pix[:3] = list(np.abs(np.eye(3) @ np.array(pix[:3])))
-        h.pixdim = _row(pix)
+        h.pixdim = as_row(pix)
     return h
 
 
@@ -413,7 +403,7 @@ def loaded_header(header: MatStruct, size: list[int]) -> MatStruct:
     ``size``, given ``header = mlrImageHeaderLoad(filename)`` -- without loading the data
     (used by loadAnat to average 4-D files slice by slice)."""
     h = header.copy(deep=False)
-    h.dim = _row(size)
+    h.dim = as_row(size)
     h.nDim = float(len(size))
     _, h = is_header(h)
     return _xform_noop_header(h, size)
@@ -422,9 +412,9 @@ def loaded_header(header: MatStruct, size: list[int]) -> MatStruct:
 def _clamp_vol_num(vol_num, header):
     if vol_num is None or header is None:
         return None
-    if int(_vec(header.nDim)[0]) < 4:
+    if int(as_floats(header.nDim)[0]) < 4:
         return None
-    nt = _vec(header.dim)[3]
+    nt = as_floats(header.dim)[3]
     return [int(min(max(x, 1), nt)) for x in vol_num]
 
 
@@ -500,7 +490,7 @@ def image_load(filename, vol_num=None, orient: str | None = None, h=None, return
     # now make sure dimensions match in header
     header = header.copy(deep=False)
     size = matlab_size(data) if data is not None else [0, 0]
-    header.dim = _row(size)
+    header.dim = as_row(size)
     header.nDim = float(len(size))
     _, header = is_header(header)
 
@@ -509,18 +499,18 @@ def image_load(filename, vol_num=None, orient: str | None = None, h=None, return
             data, header, _ = image_orient(orient, data, header)
         data, header = _xform_noop(data, header)
 
-    if vol_num is not None and int(_vec(header.nDim)[0]) >= 4:
-        nt = _vec(header.dim)[3]
+    if vol_num is not None and int(as_floats(header.nDim)[0]) >= 4:
+        nt = as_floats(header.dim)[3]
         vol_num = [int(min(max(x, 1), nt)) for x in vol_num]
         a = np.asarray(data)
         if len(vol_num) == 1:
             data = a[:, :, :, vol_num[0] - 1:vol_num[0], ...]
         else:
             data = a[:, :, :, vol_num[0] - 1:vol_num[1], ...]
-        data = nifti_io._matlab_squeeze_trailing(data)
-        dim = _vec(header.dim)
+        data = drop_trailing_singletons(data)
+        dim = as_floats(header.dim)
         dim[3] = float(data.shape[3]) if data.ndim > 3 else 1.0
-        header.dim = _row(dim)
+        header.dim = as_row(dim)
     return data, header
 
 
@@ -620,12 +610,12 @@ def image_orient(orient: str, data, h: MatStruct):
     for i in range(3):
         if axis_dir[i] * desired_dir[i] == -1 and i < data.ndim:
             data = np.flip(data, axis=i)
-    n_dim = int(_vec(h.nDim)[0])
+    n_dim = int(as_floats(h.nDim)[0])
     order = list(range(1, n_dim + 1))
     order[:3] = [int(a) for a in axis_reverse_mapping]
     data = _permute(np.ascontiguousarray(data) if data.ndim < 3 else data, order)
 
-    dim0 = _vec(h.dim)
+    dim0 = as_floats(h.dim)
     xform = np.zeros((4, 4))
     for i in range(3):
         xform[i, axis_mapping[i] - 1] = axis_dir[i] * desired_dir[i]
@@ -637,11 +627,11 @@ def image_orient(orient: str, data, h: MatStruct):
     h.qform = np.asarray(h.qform, dtype=float) @ xform
     if not is_empty(h.sform):
         h.sform = np.asarray(h.sform, dtype=float) @ xform
-    pix = _vec(h.pixdim)
+    pix = as_floats(h.pixdim)
     if len(pix) >= 3:
         pix[:3] = list(np.abs(xform[:3, :3] @ np.array(pix[:3])))
-        h.pixdim = _row(pix)
-    h.dim = _row(matlab_size(data))
+        h.pixdim = as_row(pix)
+    h.dim = as_row(matlab_size(data))
     return data, h, xform
 
 
@@ -712,11 +702,11 @@ def get_nifti_header(h):
     if not tf:
         mlr.disp("(mlrImageGetNiftiHeader) Passed in header is not an mlrImage header")
         return None
-    n_dim = _vec(h.nDim)[0]
+    n_dim = as_floats(h.nDim)[0]
     hdr = nifti_io.create_header()
-    dim = ([n_dim] + _vec(h.dim) + [0.0] * 8)[:8]
+    dim = ([n_dim] + as_floats(h.dim) + [0.0] * 8)[:8]
     hdr.dim = np.array(dim, dtype=float).reshape(8, 1)
-    pix = [n_dim] + _vec(h.pixdim)
+    pix = [n_dim] + as_floats(h.pixdim)
     pix.append(3.0)                       # "specify ndims of origin"
     pix += [1.0] * max(0, 8 - len(pix))   # "nifti headers seem to default to [1 1 1]"
     hdr.pixdim = np.array(pix[:8], dtype=float).reshape(8, 1)
@@ -759,7 +749,7 @@ def read_nifti_header(fname):
         hdr.single_file = 1.0
         hdr.hdr_name = setext(mlr_hdr.filename, "nii")
         hdr.img_name = setext(mlr_hdr.filename, "nii")
-    k = int(_vec(hdr.dim)[0]) + 1   # MATLAB dim(1)+2:end -> 0-based k:
+    k = int(as_floats(hdr.dim)[0]) + 1   # MATLAB dim(1)+2:end -> 0-based k:
     pd = np.array(hdr.pixdim, dtype=float).reshape(-1, 1)
     pd[k:, 0] = 1
     hdr.pixdim = pd

@@ -28,6 +28,7 @@ import re
 import numpy as np
 
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
+from ..mlab import mlength, mround
 from . import xforms
 from .mlr import mlr
 from .mlrutil import fix_bad_chars
@@ -55,23 +56,6 @@ def _copy(x):
     if isinstance(x, np.ndarray):
         return x.copy()
     return x
-
-
-def _mlength(x) -> int:
-    """MATLAB length(): 0 if empty, else max(size)."""
-    if x is None:
-        return 0
-    if isinstance(x, str):
-        return len(x)
-    if isinstance(x, (MatStruct,)):
-        return 1
-    if isinstance(x, MatStructArray):
-        return 0 if len(x) == 0 else max(x.shape)
-    if isinstance(x, np.ndarray):
-        return 0 if x.size == 0 else max(x.shape)
-    if isinstance(x, (list, tuple)):
-        return len(x)
-    return 1
 
 
 def _iscell(x) -> bool:
@@ -259,7 +243,7 @@ def _groupscannum(v, param, args):
     if not is_empty(g):
         g = _scalar(g)
         gsn = v.s.get("groupScanNum")
-        if gsn is not None and 1 <= g <= _mlength(gsn):
+        if gsn is not None and 1 <= g <= mlength(gsn):
             val = _scalar(np.asarray(gsn).ravel(order="F")[g - 1])
     if is_empty(val):
         val = 1
@@ -380,13 +364,13 @@ def _auxparam(v, param, args):
     remove_empties = args[4] if len(args) >= 5 else False
     grp = _group_struct(g)
     ap = grp.get("auxParams") if "auxParams" in grp else None
-    if (nscans >= s) and (s > 0) and ("auxParams" in grp) and (_mlength(ap) >= s):
+    if (nscans >= s) and (s > 0) and ("auxParams" in grp) and (mlength(ap) >= s):
         a = as_list(ap)[s - 1]
         if param_name in a:
             if not is_empty(a[param_name]):
                 val = _copy(a[param_name])
                 # val can still be a cell (scan copied without its original raw scan)
-                if _iscell(val) and _mlength(val) == 1:
+                if _iscell(val) and mlength(val) == 1:
                     val = as_list(val)[0] if isinstance(val, np.ndarray) else val[0]
                 if not is_empty(fhandle):
                     if _iscell(val):
@@ -408,7 +392,7 @@ def _auxparam(v, param, args):
             for osn, ogn in zip(os_l, og_l):
                 x = view_get(v, "auxParam", param_name, osn, ogn, fhandle, remove_empties)
                 # don't let the cell arrays get too nested
-                if _iscell(x) and _mlength(x) == 1:
+                if _iscell(x) and mlength(x) == 1:
                     x = as_list(x)[0] if isinstance(x, np.ndarray) else x[0]
                 val.append(x)
             if remove_empties:
@@ -435,7 +419,7 @@ def _totaljunkedframes(v, param, args):
     if is_empty(val):
         # MATLAB quirk: length() of originalFileName -- if it were stored as a char string
         # rather than a cell this counts characters.
-        num_time_series = max(1, _mlength(view_get(v, "originalFilename", s, g)))
+        num_time_series = max(1, mlength(view_get(v, "originalFilename", s, g)))
         val = np.zeros((1, num_time_series))
     return val
 
@@ -485,7 +469,7 @@ def _tseriesfile(v, param, args):
     """filename = viewGet(view,'tseriesFile',scanNum,groupNum)"""
     s, g = get_scan_and_group(v, args, param)
     sp = _group_struct(g).get("scanParams")
-    if s <= _mlength(sp):
+    if s <= mlength(sp):
         # MATLAB has no s > 0 check here: s < 1 is an index error (enforced by _scan_params)
         return _scan_params(g, s).fileName
     return None
@@ -954,10 +938,6 @@ def _nslices(v, param, args):
     return None
 
 
-def _mround(x):
-    return int(np.sign(x) * np.floor(abs(x) + 0.5))
-
-
 @_volume_get("sliceorder")
 def _sliceorder(v, param, args):
     """sliceOrder = viewGet(view,'sliceOrder',[scanNum],[groupNum])  (site-dependent)"""
@@ -973,7 +953,7 @@ def _sliceorder(v, param, args):
             val = list(range(2, nslices + 1, 2)) + list(range(1, nslices, 2))
     elif str(site).lower() == "nottingham":
         # interleave setting on a Philips scanner (7T)
-        jump = _mround(np.sqrt(nslices))
+        jump = int(mround(np.sqrt(nslices)))
         val = []
         for i in range(1, jump + 1):
             val += list(range(i, nslices + 1, jump))

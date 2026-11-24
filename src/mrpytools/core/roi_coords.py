@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..io.matfile import is_empty
-from ..render.imgproc import mround
+from ..mlab import mround
 from ..render.rois import xform_roi_coords
 from .view import view_get
 

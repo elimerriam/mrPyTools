@@ -32,6 +32,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
+from ..mlab import drop_trailing_singletons, mlength
 from .mlr import mlr
 from .registry import getter, arg, _scalar
 from .viewget_core import _idx
@@ -99,17 +100,6 @@ def _cell(c) -> list:
     return as_list(c)
 
 
-def _mlength(x) -> int:
-    """MATLAB ``length`` (max dimension; 0 if empty)."""
-    if x is None:
-        return 0
-    if isinstance(x, (MatStruct, MatStructArray, np.ndarray)):
-        return 0 if x.size == 0 else int(max(x.shape))
-    if isinstance(x, (list, tuple, str)):
-        return len(x)
-    return 1
-
-
 def _elem(sa, k: int):
     """struct-array / cell element k (1-based); MATLAB errors when out of range."""
     lst = as_list(sa)
@@ -125,14 +115,6 @@ def _gui_state():
 
 def _has_fig(v) -> bool:
     return not is_empty(v.s.get("figure"))
-
-
-def _matlab_squeeze_trailing(a: np.ndarray) -> np.ndarray:
-    """Drop trailing singleton dimensions beyond the second (MATLAB size semantics)."""
-    shape = list(a.shape)
-    while len(shape) > 2 and shape[-1] == 1:
-        shape.pop()
-    return a.reshape(shape, order="F")
 
 
 def _assign_4d(A, k: int, B):
@@ -247,7 +229,7 @@ def _nanalyses(v, param, args):
         la = v.s.get("loadedAnalyses") or []
         # missing/short loadedAnalyses = empty (MATLAB would index past the end)
         x = la[int(gs) - 1] if int(gs) - 1 < len(la) else None
-        return _mlength(x) if not isinstance(x, list) else len(x)
+        return mlength(x) if not isinstance(x, list) else len(x)
     return None
 
 
@@ -300,7 +282,7 @@ def _d(v, param, args):
         an = v.s.analyses[_first(a) - 1]
         if "d" in an:
             d = an.d
-            if not is_empty(s) and _vec(s).size == 1 and _scalar(s) > 0 and _scalar(s) <= _mlength(d):
+            if not is_empty(s) and _vec(s).size == 1 and _scalar(s) > 0 and _scalar(s) <= mlength(d):
                 return _cell(d)[_scalar(s) - 1]
     return None
 
@@ -385,7 +367,7 @@ def _noverlays(v, param, args):
     a = _analysis_num_arg(v, args)
     an = _get_analysis(v, a)
     if not is_empty(an):
-        return _mlength(an.overlays)
+        return mlength(an.overlays)
     return None
 
 
@@ -613,7 +595,7 @@ def _overlaydataval(v, param, args):
                 out = d[np.ix_(*ix)]
                 if out.size == 1:
                     return out.reshape(()).item()
-                return _matlab_squeeze_trailing(out)
+                return drop_trailing_singletons(out)
     return None
 
 
@@ -681,7 +663,7 @@ def _overlaydata(v, param, args):
         raise MatlabError("viewGet overlayData: no overlay selected.")
     if is_empty(scan):
         # we assume that the number of scans is identical for all overlays
-        scan_list = list(range(1, _mlength(_elem(an.overlays, ov_list[-1]).data) + 1))
+        scan_list = list(range(1, mlength(_elem(an.overlays, ov_list[-1]).data) + 1))
     else:
         scan_list = [int(x) for x in _vec(scan)]
     val = []
@@ -691,7 +673,7 @@ def _overlaydata(v, param, args):
         for c, iov in enumerate(ov_list, start=1):
             data = _elem(an.overlays, iov).data
             cells = _cell(data)
-            if _mlength(data) >= iscan and not is_empty(cells[iscan - 1]):
+            if mlength(data) >= iscan and not is_empty(cells[iscan - 1]):
                 cur = _assign_4d(cur, c, cells[iscan - 1])
             else:
                 # no overlay found, filling with NaNs; if no scan dims return empty data
@@ -700,7 +682,7 @@ def _overlaydata(v, param, args):
                 else:
                     shp = tuple(int(x) for x in _vec(dims))
                     cur = _assign_4d(cur, c, np.full(shp, np.nan))
-        val.append(None if cur is None else _matlab_squeeze_trailing(cur))
+        val.append(None if cur is None else drop_trailing_singletons(cur))
     if not is_empty(scan):
         return val[0] if val else None
     return val if val else None
@@ -723,7 +705,7 @@ def _minmax_overlaydata(v, args, use_max):
     if isinstance(ov, MatStructArray):
         ov = ov[0]  # MATLAB would error on a cs-list here
     data = ov.data
-    ln = _mlength(data)
+    ln = mlength(data)
     if n == 3:
         sl = [int(x) for x in _vec(args[2]) if x <= ln]
     else:

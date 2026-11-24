@@ -30,6 +30,7 @@ import numpy as np
 from ..io import mlrimage
 from ..io import nifti as nifti_io
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
+from ..mlab import cell_row, mlength, mround
 from . import xforms
 from .mlr import mlr, save_session
 from .mlrutil import fix_bad_chars
@@ -50,19 +51,6 @@ def _num(x):
     return _scalar(x)
 
 
-def _mlength(x) -> int:
-    """MATLAB length()."""
-    if x is None:
-        return 0
-    if isinstance(x, (str, list, tuple)):
-        return len(x)
-    if isinstance(x, MatStruct):
-        return 1
-    if isinstance(x, (MatStructArray, np.ndarray)):
-        return 0 if x.size == 0 else max(x.shape)
-    return 1
-
-
 def _if(x) -> bool:
     """MATLAB ``if x``: false for empty, else true iff all elements are nonzero."""
     if is_empty(x):
@@ -71,13 +59,6 @@ def _if(x) -> bool:
         return bool(np.all(np.asarray(x) != 0))
     except Exception:
         return bool(x)
-
-
-def _mround(x):
-    """MATLAB round (half away from zero), elementwise."""
-    a = np.asarray(x, dtype=float)
-    r = np.sign(a) * np.floor(np.abs(a) + 0.5)
-    return float(r) if r.ndim == 0 else r
 
 
 def _valid_index(i, n) -> bool:
@@ -333,7 +314,7 @@ def _set_curgroup(v, param, val, args):
             view_set(v, "newAnalysis", a)
         # set the analysis number back to the last setting if we have one
         gs = v.s.get("groupSettings")
-        if (gs is not None and not isinstance(gs, np.ndarray) and _mlength(gs) >= val
+        if (gs is not None and not isinstance(gs, np.ndarray) and mlength(gs) >= val
                 and "curAnalysis" in gs.fieldnames
                 and not is_empty(as_list(gs)[val - 1].curAnalysis)):
             view_set(v, "curAnalysis", as_list(gs)[val - 1].curAnalysis)
@@ -691,12 +672,6 @@ def _set_scanvoxelsize(v, param, val, args):
         sp.niftiHdr.pixdim = _massign(sp.niftiHdr.get("pixdim"), [2, 3, 4], val)
 
 
-def _cell1(x):
-    c = np.empty((1, 1), dtype=object)
-    c[0, 0] = x
-    return c
-
-
 @setter("newscan", "updatescan")
 def _set_newscan(v, param, val, args):
     """view = viewSet(view,'newScan',scanParams);  view = viewSet(view,'updateScan',scanParams,scanNum);
@@ -742,8 +717,8 @@ def _set_newscan(v, param, val, args):
         mlr.disp(f"(viewSet) Timing. Pixdim(5) units: {nifti_time_unit}. Scaling by 10e{exp:g}")
     # original filename / group: default to the current name and group
     if "originalFileName" not in scan_params:
-        scan_params.originalFileName = _cell1(scan_params.fileName)
-        scan_params.originalGroupName = _cell1(view_get(v, "groupName"))
+        scan_params.originalFileName = cell_row([scan_params.fileName])
+        scan_params.originalGroupName = cell_row([view_get(v, "groupName")])
     elif isinstance(scan_params.originalFileName, str):
         # MATLAB quirk: builds an unused local cell and leaves the field a char array
         pass
@@ -765,7 +740,7 @@ def _set_newscan(v, param, val, args):
             grp.scanParams = _sa_assign(grp.scanParams, nscans + 1, scan_params)
             # get an empty auxParams
             ap = grp.get("auxParams")
-            if "auxParams" in grp and _mlength(ap) >= nscans:
+            if "auxParams" in grp and mlength(ap) >= nscans:
                 aux = MatStruct({f: None for f in as_list(ap)[nscans - 1].fieldnames})
                 grp.auxParams = _sa_assign(_sa_grow(ap, 0), nscans + 1, aux)
         # Reconcile analysis params and overlay data/params with tseries files
@@ -928,7 +903,7 @@ def _set_curbase(v, param, val, args):
             if is_empty(base_cortical_depth):
                 # centre of the cortical ribbon
                 bins = float(get_pref("corticalDepthBins"))
-                base_cortical_depth = _mround((bins - 1) / 2) / (bins - 1)
+                base_cortical_depth = float(mround((bins - 1) / 2)) / (bins - 1)
             view_set(v, "corticalDepth", base_cortical_depth)
         if not is_empty(base_rotate):
             mlr.gui_set(v, "rotate", base_rotate)
@@ -1057,7 +1032,8 @@ def _set_cortical_bound(v, val, args, k, gui_param):
     # MATLAB: if (baseNum > 0) -- no upper bound check (an index past the end grows the array)
     if base_num is not None and base_num > 0:
         bins = float(get_pref("corticalDepthBins"))
-        val = _mround(np.asarray(val, dtype=float) * (bins - 1)) / (bins - 1)
+        r = mround(np.asarray(val, dtype=float) * (bins - 1))
+        val = (float(r) if np.ndim(r) == 0 else r) / (bins - 1)
         b = _base_elem(v, base_num)
         b.curCorticalDepth = _massign(b.get("curCorticalDepth"), k, val)
         if base_num == view_get(v, "curBase"):

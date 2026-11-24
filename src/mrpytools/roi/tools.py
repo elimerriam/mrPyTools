@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..render.imgproc import mround
+from ..mlab import mround
 
 __all__ = ["RoiTool", "HINTS"]
 

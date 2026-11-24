@@ -21,6 +21,7 @@ import numpy as np
 
 from ..io.matfile import is_empty
 from ..core.mlr import mlr
+from ..mlab import mround
 
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
            "update_gui_state", "interrogator_choices", "interrogate_click", "interrogate_coords", "check_interrogator", "coords_from_base",
@@ -343,14 +344,14 @@ def coords_from_base(v, base):
     hb = np.r_[base, 1.0]
     b2s = _vg(v, "base2scan")
     if not is_empty(b2s):
-        sc = np.sign(np.asarray(b2s) @ hb) * np.floor(np.abs(np.asarray(b2s) @ hb) + 0.5)
+        sc = mround(np.asarray(b2s) @ hb)
         dims = np.ravel(_vg(v, "scanDims")) if not is_empty(_vg(v, "scanDims")) else None
         if dims is not None and np.all(sc[:3] >= 1) and np.all(sc[:3] <= dims[:3]):
             out["scan"] = sc[:3].astype(int)
     b2t = _vg(v, "base2tal")
     if not is_empty(b2t):
         t = np.asarray(b2t) @ hb
-        out["tal"] = np.sign(t[:3]) * np.floor(np.abs(t[:3]) + 0.5)
+        out["tal"] = mround(t[:3])
     else:
         q = _vg(v, "baseQform")
         if not is_empty(q):
@@ -464,7 +465,6 @@ def on_multi_click(v, slice_index: int, shape, row: int, col: int):
 def surface_mouse_coords(v, vertex: int):
     """mlrGetMouseCoords for a picked surface vertex (0-based): its base coordinates are the coordMap
     coordinates at the middle of the selected cortical depth range (rounded)."""
-    from ..render.imgproc import mround
     cm = _vg(v, "baseCoordMap")
     if is_empty(cm):
         return None

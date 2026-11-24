@@ -16,6 +16,7 @@ import warnings
 import numpy as np
 
 from ..io.matfile import MatStruct, is_empty
+from ..mlab import mround
 from .mlrutil import datestr_now, get_last_dir, jet
 from .prefs import get_pref
 
@@ -178,14 +179,9 @@ def default_clip(image) -> np.ndarray:
     clip_max = val[good.max()]
     if clip_min == clip_max:
         s = np.sort(vals)
-        clip_min = s[int(_mround(0.05 * len(s))) - 1]
-        clip_max = s[int(_mround(0.95 * len(s))) - 1]
+        clip_min = s[int(mround(0.05 * len(s))) - 1]
+        clip_max = s[int(mround(0.95 * len(s))) - 1]
     return np.array([[clip_min, clip_max]])
-
-
-def _mround(x):
-    """MATLAB round (half away from zero)."""
-    return np.sign(x) * np.floor(np.abs(x) + 0.5)
 
 
 def _validate_coord_map(cm: MatStruct, base_type: int):

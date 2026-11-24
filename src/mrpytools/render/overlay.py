@@ -24,7 +24,8 @@ import warnings
 import numpy as np
 
 from ..io.matfile import MatStruct, is_empty
-from .imgproc import interp2, interp3, mround, rescale2rgb
+from ..mlab import mround
+from .imgproc import interp2, interp3, rescale2rgb
 
 __all__ = ["compute_overlay", "mask_overlay", "get_overlay_box", "add_base_overlays"]
 

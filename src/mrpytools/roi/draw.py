@@ -13,7 +13,7 @@ import numpy as np
 from ..core.mlr import mlr
 from ..core.view import view_get
 from ..io.matfile import is_empty
-from ..render.imgproc import mround
+from ..mlab import mround
 from .ops import modify_roi, roi_overlay_mask
 
 __all__ = ["DESCRIPTORS", "find_line_points", "poly_mask", "rectangle_coords", "polygon_coords",

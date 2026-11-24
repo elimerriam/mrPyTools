@@ -36,6 +36,7 @@ import re
 import numpy as np
 
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
+from ..mlab import as_row, cell_items, cell_row, iscell, mlength
 from ..core.mlr import mlr
 from ..core.prefs import get_pref
 
@@ -47,36 +48,6 @@ __all__ = ["default_reconcile_params", "default_merge_params", "coranal_reconcil
 # ----------------------------------------------------------------------------------------------
 # MATLAB helpers
 # ----------------------------------------------------------------------------------------------
-def _iscell(x) -> bool:
-    return isinstance(x, (list, tuple)) or (isinstance(x, np.ndarray) and x.dtype == object)
-
-
-def _clist(c) -> list:
-    """MATLAB cell (object ndarray / list) -> Python list in linear order; [] -> []."""
-    if c is None:
-        return []
-    if isinstance(c, (list, tuple)):
-        return list(c)
-    if isinstance(c, np.ndarray):
-        if c.dtype == object:
-            return list(c.ravel(order="F"))
-        if c.size == 0:
-            return []
-    if isinstance(c, str) and c == "":
-        return []
-    raise TypeError("Cell contents reference from a non-cell array object.")
-
-
-def _crow(lst, empty=(1, 0)) -> np.ndarray:
-    """Python list -> MATLAB 1xN cell (object ndarray). ``empty`` = shape when N == 0."""
-    if len(lst) == 0:
-        return np.empty(empty, dtype=object)
-    c = np.empty((1, len(lst)), dtype=object)
-    for i, x in enumerate(lst):
-        c[0, i] = x
-    return c
-
-
 def _cell_empty_like() -> np.ndarray:
     """MATLAB ``{}``."""
     return np.empty((0, 0), dtype=object)
@@ -91,23 +62,10 @@ def _cset(lst: list, k: int, value):
 
 def _cget(c, k: int):
     """MATLAB ``c{k}`` (index error if out of range)."""
-    lst = _clist(c)
+    lst = cell_items(c)
     if k < 1 or k > len(lst):
         raise IndexError(f"Index exceeds the number of array elements ({len(lst)}).")
     return lst[k - 1]
-
-
-def _mlength(x) -> int:
-    """MATLAB ``length``."""
-    if x is None:
-        return 0
-    if isinstance(x, (MatStruct, MatStructArray)):
-        return 0 if x.size == 0 else int(max(x.shape))
-    if isinstance(x, np.ndarray):
-        return 0 if x.size == 0 else int(max(x.shape))
-    if isinstance(x, (list, tuple, str)):
-        return len(x)
-    return 1
 
 
 def _nums(x) -> list:
@@ -124,11 +82,6 @@ def _nums(x) -> list:
 
 def _int(x) -> int:
     return int(round(float(x)))
-
-
-def _row(lst):
-    """list of numbers -> (1, n) float row (MATLAB double row vector)."""
-    return np.array([list(lst)], dtype=float).reshape(1, len(lst))
 
 
 def _isfield(s, name) -> bool:
@@ -198,12 +151,12 @@ def isequal(a, b, _nan: bool = False) -> bool:
         if _mshape(a) != _mshape(b) or set(a.fieldnames) != set(b.fieldnames):
             return False
         return all(isequal(x, y, _nan) for x, y in zip(a, b))
-    if _iscell(a) or _iscell(b):
-        if not (_iscell(a) and _iscell(b)):
+    if iscell(a) or iscell(b):
+        if not (iscell(a) and iscell(b)):
             return False
         if _mshape(a) != _mshape(b):
             return False
-        return all(isequal(x, y, _nan) for x, y in zip(_clist(a), _clist(b)))
+        return all(isequal(x, y, _nan) for x, y in zip(cell_items(a), cell_items(b)))
     if isinstance(a, str) and isinstance(b, str):
         return a == b
     # numeric / logical / char compared by value
@@ -247,7 +200,7 @@ def mr_str2num(s):
                 vals.append(float(tok))
         except ValueError:
             return None
-    return vals[0] if len(vals) == 1 else _row(vals)
+    return vals[0] if len(vals) == 1 else as_row(vals)
 
 
 def _view_get(param, *args):
@@ -320,15 +273,15 @@ def _params_parse(param_info) -> list:
     """The subset of mrParamsParse used by checkParams: name, value, type, minmax,
     contingent / contingentOn (incl. the value adjustments made for contingent variables)."""
     from ..core.mlrutil import fix_bad_chars
-    entries = _clist(param_info)
+    entries = cell_items(param_info)
     info = []
     for e in entries:
         d = {}
-        if not _iscell(e):
+        if not iscell(e):
             e = [e, "0"]
             d["type"] = "numeric"
         else:
-            e = _clist(e)
+            e = cell_items(e)
             if len(e) == 1:
                 e = e + ["0"]
                 d["type"] = "numeric"
@@ -340,7 +293,7 @@ def _params_parse(param_info) -> list:
                     e[1] = np.asarray(e[1], dtype=float) if isinstance(e[1], np.ndarray) else float(e[1])
                 if _isnumeric(e[1]):
                     d["type"] = "numeric" if np.size(e[1]) == 1 else "array"
-                elif _iscell(e[1]):
+                elif iscell(e[1]):
                     d["type"] = "popupmenu"
                 else:
                     d["type"] = "string"
@@ -381,11 +334,11 @@ def _params_parse(param_info) -> list:
             if found:
                 val = d["value"]
                 if d["type"] == "popupmenu":
-                    vl = _clist(val)
-                    if vl and _iscell(vl[0]):
+                    vl = cell_items(val)
+                    if vl and iscell(vl[0]):
                         d["value"] = vl[0]
-                elif _iscell(val):
-                    vl = _clist(val)
+                elif iscell(val):
+                    vl = cell_items(val)
                     d["value"] = vl[0] if vl else None
                 if _isnumeric(d["value"]) and d["type"] not in ("checkbox", "array"):
                     d["value"] = _num2str(d["value"])
@@ -435,15 +388,15 @@ def _check_params(params):
                     cv = params[ctrl["name"]]
                 else:
                     cv = ctrl["value"]
-                    if _iscell(cv):
-                        cv = _clist(cv)[0]
+                    if iscell(cv):
+                        cv = cell_items(cv)[0]
                 if isinstance(cv, str):
                     cv = mr_str2num(cv)
                 if cv is not None and np.size(cv) == 1 and float(np.asarray(cv, dtype=float).ravel()[0]) == 0:
                     params[name] = None
                     continue
             val = d["value"]
-            params[name] = _clist(val)[0] if _iscell(val) else val
+            params[name] = cell_items(val)[0] if iscell(val) else val
             if _isnumeric(params[name]):
                 mlr.disp("(defaultReconcileParams) Using default value for %s (%s)" % (name, _num2str(params[name])))
             else:
@@ -475,9 +428,9 @@ def default_reconcile_params(group_name, params, data=None):
         group_num = _group_num(group_name)
 
     # cell array of params: reconcile each one
-    if _iscell(params):
-        params_l = _clist(params)
-        data_len = _mlength(data)
+    if iscell(params):
+        params_l = cell_items(params)
+        data_len = mlength(data)
         n = _num_scans(group_num)
         new_data = [None] * n
         new_params = [None] * n
@@ -498,7 +451,7 @@ def default_reconcile_params(group_name, params, data=None):
                     # MATLAB quirk: the reconciled params are stored in params{i}, which is
                     # then discarded (params = newParams below), so this entry ends up empty
                     params_l[i - 1] = default_reconcile_params(group_name, params_l[i - 1])[0]
-        return _crow(new_params), _crow(new_data)
+        return cell_row(new_params), cell_row(new_data)
 
     # params generated by mrParamsDialog: check consistency against paramInfo
     if str(get_pref("checkParamsConsistency")).lower() == "yes":
@@ -518,7 +471,7 @@ def default_reconcile_params(group_name, params, data=None):
         scan_list_name = "scanNum"
     elif "tseriesFile" in params:
         scan_list_name = "scanList"
-        params.scanList = _row(range(1, _mlength(params.tseriesFile) + 1))
+        params.scanList = as_row(range(1, mlength(params.tseriesFile) + 1))
     else:
         scan_list_name = ""
 
@@ -530,14 +483,14 @@ def default_reconcile_params(group_name, params, data=None):
         scan_list = [_int(x) for x in _nums(params[scan_list_name])]
         if "tseriesFile" not in params:
             # first time: generate tseriesFile from the scan numbers
-            params.tseriesFile = _crow([_tseries_file(s, group_num) for s in scan_list])
+            params.tseriesFile = cell_row([_tseries_file(s, group_num) for s in scan_list])
         else:
             n = _num_scans(group_num)
             new_scan_nums = []
             new_tseries_file = []
             new_data = [None] * n
             new_scan_fields = {f: [None] * n for f in scan_fields}
-            tseries = _clist(params.tseriesFile)
+            tseries = cell_items(params.tseriesFile)
             for tnum in range(1, len(tseries) + 1):
                 this_scan_num = _view_get("scanNum", tseries[tnum - 1], group_num)[0]
                 if is_empty(this_scan_num):
@@ -559,22 +512,22 @@ def default_reconcile_params(group_name, params, data=None):
                             d.filename = tseries[tnum - 1]
                             d.filepath = os.path.join(os.path.dirname(str(d.filepath)), tseries[tnum - 1])
                         _cset(new_data, this_scan_num, d)
-            params[scan_list_name] = _row(new_scan_nums) if new_scan_nums else None
-            params.tseriesFile = _crow(new_tseries_file, empty=(0, 0))
+            params[scan_list_name] = as_row(new_scan_nums) if new_scan_nums else None
+            params.tseriesFile = cell_row(new_tseries_file, empty=(0, 0))
             if not new_scan_nums:
                 mlr.disp("(defaultReconcileParams) All the previous scans that had been analyzed in this analysis no longer exist.")
                 data = _cell_empty_like()
             else:
                 if data is not None:
-                    data = _crow(new_data)
+                    data = cell_row(new_data)
             for f in scan_fields:
                 if not new_scan_nums:
                     params[f] = _cell_empty_like()
                 else:
-                    params[f] = _crow(new_scan_fields[f])
+                    params[f] = cell_row(new_scan_fields[f])
 
     # MATLAB quirk: scanParams are reconciled but the result is discarded
-    if "scanParams" in params and _iscell(params.scanParams) and not is_empty(params.scanParams):
+    if "scanParams" in params and iscell(params.scanParams) and not is_empty(params.scanParams):
         default_reconcile_params(group_name, params.scanParams)
 
     return params, data
@@ -587,8 +540,8 @@ def _copy_cellish(x):
     """Copy a cell container (elements shared) so assignments don't touch the input."""
     if x is None:
         return None
-    if _iscell(x):
-        return _clist(x)
+    if iscell(x):
+        return cell_items(x)
     return x
 
 
@@ -600,19 +553,19 @@ def default_merge_params(group_name, old_params, new_params, old_data=None, new_
         new_data = None
 
     # cell array of parameters
-    if _iscell(new_params):
-        merged = _clist(new_params)
+    if iscell(new_params):
+        merged = cell_items(new_params)
         merged_data = _copy_cellish(new_data)
-        old_l = _clist(old_params)
+        old_l = cell_items(old_params)
         for i in range(1, len(old_l) + 1):
             if is_empty(_cget(new_params, i)) and not is_empty(old_l[i - 1]):
                 _cset(merged, i, old_l[i - 1])
-                if _mlength(old_data) >= i:
+                if mlength(old_data) >= i:
                     if merged_data is None or not isinstance(merged_data, list):
-                        merged_data = [] if merged_data is None else _clist(merged_data)
+                        merged_data = [] if merged_data is None else cell_items(merged_data)
                     _cset(merged_data, i, _cget(old_data, i))
-        md = _crow(merged_data) if isinstance(merged_data, list) else merged_data
-        return _crow(merged), md
+        md = cell_row(merged_data) if isinstance(merged_data, list) else merged_data
+        return cell_row(merged), md
 
     merged = new_params.copy(deep=False) if isinstance(new_params, MatStruct) else new_params
     merged_data = new_data
@@ -630,9 +583,9 @@ def default_merge_params(group_name, old_params, new_params, old_data=None, new_
 
     if scan_list_name:
         merged_list = _nums(merged[scan_list_name])
-        merged_tseries = _clist(merged.get("tseriesFile"))
-        merged_fields = {f: _clist(merged[f]) for f in scan_fields}
-        md = None if merged_data is None else _clist(merged_data)
+        merged_tseries = cell_items(merged.get("tseriesFile"))
+        merged_fields = {f: cell_items(merged[f]) for f in scan_fields}
+        md = None if merged_data is None else cell_items(merged_data)
         changed = False
         old_list = _nums(old_params[scan_list_name])
         for i in range(1, len(old_list) + 1):
@@ -645,17 +598,17 @@ def default_merge_params(group_name, old_params, new_params, old_data=None, new_
                     # mergedParams.(f)(thisScanNum) = oldParams.(f)(thisScanNum)
                     _cset(merged_fields[f], _int(this_scan_num), _cget(old_params[f], _int(this_scan_num)))
                 if new_data is not None:
-                    if _mlength(old_data) >= this_scan_num:
+                    if mlength(old_data) >= this_scan_num:
                         _cset(md, _int(this_scan_num), _cget(old_data, _int(this_scan_num)))
                     else:
                         _cset(md, _int(this_scan_num), None)
         if changed:
-            merged[scan_list_name] = _row(merged_list)
-            merged.tseriesFile = _crow(merged_tseries)
+            merged[scan_list_name] = as_row(merged_list)
+            merged.tseriesFile = cell_row(merged_tseries)
             for f in scan_fields:
-                merged[f] = _crow(merged_fields[f])
+                merged[f] = cell_row(merged_fields[f])
             if md is not None:
-                merged_data = _crow(md)
+                merged_data = cell_row(md)
     return merged, merged_data
 
 
@@ -666,8 +619,8 @@ def _strcmp_any(tseriesfile) -> bool:
     """``if strcmp(params.tseriesfile,'any')`` (a cell gives an array: true only if all match)."""
     if isinstance(tseriesfile, str):
         return tseriesfile == "any"
-    if _iscell(tseriesfile):
-        lst = _clist(tseriesfile)
+    if iscell(tseriesfile):
+        lst = cell_items(tseriesfile)
         return bool(lst) and all(isinstance(x, str) and x == "any" for x in lst)
     return False
 
@@ -694,7 +647,7 @@ def coranal_reconcile_params(group_name, params=None, data=None):
         p_trig = params.trigonometricFunction if "trigonometricFunction" in params else None
         if "trigonometricFunction" not in params:
             # parameter introduced later: default value
-            p_trig = _crow(["Sine"] * _mlength(params.spatialnorm))
+            p_trig = cell_row(["Sine"] * mlength(params.spatialnorm))
         recompute = np.asarray(params.recompute, dtype=float).ravel(order="F")
         ncycles = np.asarray(params.ncycles, dtype=float).ravel(order="F")
         any_match = _strcmp_any(params.tseriesfile)
@@ -703,7 +656,7 @@ def coranal_reconcile_params(group_name, params=None, data=None):
             if any_match:
                 match = [scan]
             else:
-                match = [i + 1 for i, x in enumerate(_clist(params.tseriesfile))
+                match = [i + 1 for i, x in enumerate(cell_items(params.tseriesfile))
                          if isinstance(x, str) and isinstance(tsf, str) and x == tsf]
             if match:
                 if len(match) > 1:
@@ -716,13 +669,13 @@ def coranal_reconcile_params(group_name, params=None, data=None):
                 spatialnorm[scan - 1] = _cget(params.spatialnorm, m)
                 trig[scan - 1] = _cget(p_trig, m)
                 tseriesfile[scan - 1] = tsf
-                if _mlength(data) >= m:
+                if mlength(data) >= m:
                     newdata[scan - 1] = _cget(data, m)
-    newp.detrend = _crow(detrend)
-    newp.trigonometricFunction = _crow(trig)
-    newp.spatialnorm = _crow(spatialnorm)
-    newp.tseriesfile = _crow(tseriesfile)
-    return newp, _crow(newdata)
+    newp.detrend = cell_row(detrend)
+    newp.trigonometricFunction = cell_row(trig)
+    newp.spatialnorm = cell_row(spatialnorm)
+    newp.tseriesfile = cell_row(tseriesfile)
+    return newp, cell_row(newdata)
 
 
 def coranal_merge_params(group_name, old_params, new_params, old_data=None, new_data=None):
@@ -741,7 +694,7 @@ def coranal_merge_params(group_name, old_params, new_params, old_data=None, new_
 
     num_fields = {f: np.array(merged[f], dtype=float).reshape(1, -1) for f in ("recompute", "ncycles")}
     cell_fields = ["detrend", "spatialnorm", "tseriesfile", "trigonometricFunction"]
-    cells = {f: _clist(merged[f]) for f in cell_fields if f in merged}
+    cells = {f: cell_items(merged[f]) for f in cell_fields if f in merged}
     md = None
     new_recompute = np.asarray(new_params.recompute, dtype=float).ravel(order="F")
     for scan in range(1, n + 1):
@@ -754,16 +707,16 @@ def coranal_merge_params(group_name, old_params, new_params, old_data=None, new_
             # FIX (docs/differences.md): MATLAB does not carry over trigonometricFunction
             if "trigonometricFunction" in cells and "trigonometricFunction" in old_params:
                 _cset(cells["trigonometricFunction"], scan, _cget(old_params.trigonometricFunction, scan))
-            if _iscell(old_data):
+            if iscell(old_data):
                 if md is None:
-                    md = _clist(merged_data) if merged_data is not None else []
+                    md = cell_items(merged_data) if merged_data is not None else []
                 _cset(md, scan, _cget(old_data, scan))
     for f in ("recompute", "ncycles"):
         merged[f] = num_fields[f]
     for f, lst in cells.items():
-        merged[f] = _crow(lst)
+        merged[f] = cell_row(lst)
     if md is not None:
-        merged_data = _crow(md)
+        merged_data = cell_row(md)
     return merged, merged_data
 
 

@@ -25,7 +25,9 @@ Conventions every ported viewGet/viewSet case must follow. The framework is in
 | `saveSession` | `from mrpytools.core.mlr import save_session; save_session()` |
 | `isscan/isroi/...` | `mrpytools.core.validate` |
 | transforms | `mrpytools.core.xforms` (already validated against MATLAB — call these, don't re-derive) |
-| `fixBadChars`, `color2RGB`, colormaps, `datestr(now)` | `mrpytools.core.mlrutil` |
+| MATLAB built-ins: `round`, `a:d:b`, `length`, cell and row-vector conversions, `gray`/`hot`/`jet`/... | `mrpytools.mlab` (imports only numpy; add new MATLAB-behaviour helpers there instead of a private copy) |
+| `color2RGB`, mrTools' colormapFunctions, colormaps by name | `mrpytools.core.colormaps` |
+| `fixBadChars`, `datestr(now)` | `mrpytools.core.mlrutil` |
 | `[]` | `None` (`is_empty()` from `mrpytools.io.matfile` = MATLAB `isempty`) |
 
 ## Writing a case

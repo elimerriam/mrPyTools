@@ -25,6 +25,7 @@ from . import matfile
 from . import mlrimage
 from . import nifti as nifti_io
 from .matfile import MatStruct, is_empty
+from ..mlab import as_floats, drop_trailing_singletons
 from ..core.mlr import mlr
 from ..core.mlrutil import getext, setext, stripext
 from ..core.prefs import get_pref
@@ -38,10 +39,6 @@ def _fullfile(a: str, b: str) -> str:
     if not a:
         return b
     return a.rstrip("/") + "/" + b.lstrip("/")
-
-
-def _vec(x) -> list[float]:
-    return [float(v) for v in np.ravel(np.asarray(x, dtype=float), order="F")]
 
 
 def _load_nanmean_frames(p):
@@ -58,9 +55,9 @@ def _load_nanmean_frames(p):
             return None, None
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)   # all-NaN voxels -> NaN
-            return nifti_io._matlab_squeeze_trailing(np.nanmean(vol, axis=3)), hdr
+            return drop_trailing_singletons(np.nanmean(vol, axis=3)), hdr
     nh = header.hdr
-    d = [int(x) for x in _vec(nh.dim)]
+    d = [int(x) for x in as_floats(nh.dim)]
     full = [x if x != 0 else 1 for x in d[1:5]]
     if d[5] > 1:
         full[3] = d[5]
@@ -76,7 +73,7 @@ def _load_nanmean_frames(p):
     size = list(full)
     while len(size) > 2 and size[-1] == 1:   # MATLAB size(): no trailing singletons
         size.pop()
-    return nifti_io._matlab_squeeze_trailing(vol), mlrimage.loaded_header(header, size)
+    return drop_trailing_singletons(vol), mlrimage.loaded_header(header, size)
 
 
 def load_anat(v, anat_file_name=None, anat_file_path=None):
@@ -132,7 +129,7 @@ def load_anat(v, anat_file_name=None, anat_file_path=None):
         if hdr is None:
             return v, anat_file_path
         hdr = mlrimage.get_nifti_header(hdr)
-        dim = _vec(hdr.dim)
+        dim = as_floats(hdr.dim)
 
         # hdr.dim(1) should be the number of dimensions, but some files don't set it properly
         volume_dimension = sum(1 for d in dim[1:] if d != 1 and d != 0)
@@ -170,7 +167,7 @@ def load_anat(v, anat_file_name=None, anat_file_path=None):
         # add a missing qform based on voxel dimensions (wrong, but lets the rest run)
         if is_empty(hdr.qform):
             mlr.warn("(loadAnat) !!!! Missing qform, making one based only on voxel dimensiosn !!!!")
-            pix = _vec(hdr.pixdim)
+            pix = as_floats(hdr.pixdim)
             n = max(len(pix), 4)
             q = np.zeros((n, n))
             q[:len(pix), :len(pix)] = np.diag(pix)

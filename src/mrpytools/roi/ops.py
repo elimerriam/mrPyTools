@@ -20,7 +20,7 @@ from ..core.validate import isroi
 from ..core.view import view_get, view_set, view_set_tf
 from ..io import session as session_io
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
-from ..render.imgproc import mround
+from ..mlab import mround
 from ..render.rois import xform_roi_coords
 
 __all__ = ["new_roi", "modify_roi", "combine_rois", "restrict_roi", "undo_roi", "copy_rois",

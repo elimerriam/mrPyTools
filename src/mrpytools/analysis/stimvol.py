@@ -20,27 +20,13 @@ import numpy as np
 
 from ..core.mlr import mlr
 from ..io.matfile import MatStruct, is_empty
+from ..mlab import as_cell_items, iscell
 
 __all__ = ["get_stimvol", "get_stimvol_from_varname", "get_task_parameters",
            "get_var_from_parameters", "get_task_varnames", "num2str"]
 
 
 # ------------------------------------------------------------------------------- helpers
-def _cell(x) -> list:
-    """A MATLAB cell array (or a lone value) as a Python list."""
-    if x is None:
-        return []
-    if isinstance(x, (list, tuple)):
-        return list(x)
-    if isinstance(x, np.ndarray) and x.dtype == object:
-        return list(x.ravel(order="F"))
-    return [x]
-
-
-def _iscell(x) -> bool:
-    return isinstance(x, (list, tuple)) or (isinstance(x, np.ndarray) and x.dtype == object)
-
-
 def _scalar(x) -> float:
     return float(np.ravel(np.asarray(x, dtype=float))[0])
 
@@ -101,12 +87,12 @@ def get_task_parameters(myscreen, task=None):
     if task is None or is_empty(task):
         raise ValueError("(getTaskParameters) No task variable")
 
-    if not _iscell(task):
+    if not iscell(task):
         all_tasks, multi_task = [[task]], False
-    elif not _iscell(_cell(task)[0]):
-        all_tasks, multi_task = [_cell(task)], False
+    elif not iscell(as_cell_items(task)[0]):
+        all_tasks, multi_task = [as_cell_items(task)], False
     else:
-        all_tasks, multi_task = [_cell(t) for t in _cell(task)], True
+        all_tasks, multi_task = [as_cell_items(t) for t in as_cell_items(task)], True
 
     events = myscreen.events
     n_events = int(_scalar(events.n))
@@ -174,7 +160,7 @@ def get_task_parameters(myscreen, task=None):
                         e.responseTimeRaw = _append(e.responseTimeRaw, np.nan)
                         rv = phase.randVars
                         for rnum in range(int(_scalar(rv.n_))):
-                            name = str(_cell(rv.names_)[rnum])
+                            name = str(as_cell_items(rv.names_)[rnum])
                             varlen = int(_vec(rv.varlen_)[rnum])
                             vals = _vec(rv[name])
                             e.randVars[name] = _append(e.randVars.get(name),
@@ -360,8 +346,8 @@ def get_task_varnames(task) -> tuple[list[str], str]:
     Every parameter and randVar name of every task/phase, minus the bookkeeping names ending in
     ``_`` and the placeholder ``default``; sorted and de-duplicated as MATLAB's ``unique``.
     """
-    tasks = [_cell(t) for t in _cell(task)] if _iscell(task) and _iscell(_cell(task)[0]) \
-        else [_cell(task)]
+    tasks = [as_cell_items(t) for t in as_cell_items(task)] \
+        if iscell(task) and iscell(as_cell_items(task)[0]) else [as_cell_items(task)]
     names: list[str] = []
     for phases in tasks:
         for phase in phases:
@@ -455,7 +441,7 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
             raise ValueError("Passed in structure must have field varname")
         varname_in = varname_in.varname
 
-    tasks = _cell(task)
+    tasks = as_cell_items(task)
     if task_num is None or np.size(task_num) == 0 or np.array_equal(np.ravel(task_num), [1]):
         if len(tasks) <= 1:                                  # one task with several phases
             task_num = np.array([1.0])
@@ -469,7 +455,7 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
     if phase_num is None:
         n = 1
         for t in tasks:
-            n = max(n, len(_cell(t)))
+            n = max(n, len(as_cell_items(t)))
         phase_num = np.arange(1, n + 1, dtype=float)
     task_num, phase_num, segment_num = _vec(task_num), _vec(phase_num), _vec(segment_num)
 
@@ -652,10 +638,10 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
 
 
 def _nested_varname(varname_in) -> list[list[str]]:
-    items = _cell(varname_in)
+    items = as_cell_items(varname_in)
     if all(isinstance(x, str) for x in items):
         return [list(items)]
-    return [[x] if isinstance(x, str) else [str(y) for y in _cell(x)] for x in items]
+    return [[x] if isinstance(x, str) else [str(y) for y in as_cell_items(x)] for x in items]
 
 
 def _mystrtok(s: str, delim: str) -> tuple[str, str]:
@@ -703,7 +689,7 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
     """
     from ..core.view import to_cell, view_get
 
-    if _iscell(stim_variable) and not isinstance(stim_variable, MatStruct):
+    if iscell(stim_variable) and not isinstance(stim_variable, MatStruct):
         raise NotImplementedError("(getStimvol) a cell array of stimVariables is not ported")
 
     if d is None or not isinstance(d, MatStruct) or "stimfile" not in d:
@@ -729,7 +715,7 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
     if return_only_stimvol is None:
         return_only_stimvol = False
 
-    stimfiles = _cell(d.stimfile)
+    stimfiles = as_cell_items(d.stimfile)
     if not stimfiles:
         raise ValueError("(getStimvol) No stimfiles found")
 
@@ -743,7 +729,7 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
     junk = d.get("junkFrames") if "junkFrames" in d else None
     junk = np.zeros(len(stimfiles)) if is_empty(junk) else _vec(junk)
     concat = d.get("concatInfo") if "concatInfo" in d else None
-    vol_trig_ratio = _cell(d.get("volTrigRatio")) if "volTrigRatio" in d else []
+    vol_trig_ratio = as_cell_items(d.get("volTrigRatio")) if "volTrigRatio" in d else []
 
     d.trialNum = [None] * len(stimfiles)
     for i, sf in enumerate(stimfiles):
@@ -753,8 +739,8 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
                 raise NotImplementedError("(getStimvol) getStimvolFromTraces is not ported")
             stimvol, stim_names, d.trialNum[i] = get_stimvol_from_varname(var, sf.myscreen, sf.task)
         elif filetype == "stimvol":
-            stimvol = [_vec(s) for s in _cell(sf.stimvol)]
-            stim_names = [str(s) for s in _cell(sf.get("stimNames"))]
+            stimvol = [_vec(s) for s in as_cell_items(sf.stimvol)]
+            stim_names = [str(s) for s in as_cell_items(sf.get("stimNames"))]
         else:
             raise NotImplementedError(f"(getStimvol) stimfile type '{filetype}' is not ported")
         stim_names = list(stim_names) + [str(k + 1) for k in range(len(stim_names), len(stimvol))]

@@ -20,7 +20,7 @@ from ..core.mlr import mlr
 from ..core.view import view_get
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_roi_tseries, load_tseries
-from ..render.imgproc import mround
+from ..mlab import mround
 from ..render.rois import _colon
 
 __all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot",

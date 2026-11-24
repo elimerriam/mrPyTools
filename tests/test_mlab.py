@@ -1,0 +1,301 @@
+"""Tests for mrpytools.mlab (MATLAB behaviour in one module) and for the colormap module both
+colormap call paths share (core/colormaps.py)."""
+
+import ast
+import os
+import subprocess
+import sys
+import warnings
+
+import numpy as np
+import pytest
+
+from mrpytools import mlab
+from mrpytools.core import colormaps as cm
+from mrpytools.core import viewset_analysis as vsa
+from mrpytools.io import nifti
+from mrpytools.io.matfile import MatOpaque, MatStruct, MatStructArray
+from mrpytools.mlab import (as_cell_items, as_floats, as_row, cell_items, cell_row,
+                            drop_trailing_singletons, iscell, mcolon, mlength, mround)
+
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(mlab.__file__)))
+
+
+def _naive_round(x):
+    """The formula six modules used to have."""
+    return np.sign(x) * np.floor(np.abs(x) + 0.5)
+
+
+# ------------------------------------------------------------------------------- layering
+def _imports(path):
+    """(level, module) of every import in a source file."""
+    out = []
+    for node in ast.walk(ast.parse(open(path).read())):
+        if isinstance(node, ast.Import):
+            out += [(0, a.name) for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            out.append((node.level, node.module or ""))
+    return out
+
+
+def test_mlab_imports_only_the_standard_library_and_numpy():
+    for level, mod in _imports(mlab.__file__):
+        top = mod.split(".")[0]
+        assert level == 0 and (top == "numpy" or top in sys.stdlib_module_names), mod
+
+
+def test_colormaps_import_only_mlab():
+    for level, mod in _imports(cm.__file__):
+        top = mod.split(".")[0]
+        ok = (level == 0 and (top == "numpy" or top in sys.stdlib_module_names)) or \
+             (level == 2 and mod == "mlab")
+        assert ok, (level, mod)
+
+
+def test_importing_colormaps_loads_no_other_mrpytools_module():
+    code = ("import sys, mrpytools.core.colormaps; "
+            "print(sorted(m for m in sys.modules if m.startswith('mrpytools')))")
+    env = dict(os.environ, PYTHONPATH=SRC + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
+                         check=True).stdout
+    assert out.strip() == str(["mrpytools", "mrpytools.core", "mrpytools.core.colormaps",
+                               "mrpytools.mlab"])
+
+
+# ------------------------------------------------------------------------------- round
+EDGE = [0.49999999999999994, -0.49999999999999994, 2.0**52 + 1, -(2.0**52 + 1)]
+
+
+def test_mround_edge_cases_where_floor_abs_plus_half_is_wrong():
+    # MATLAB: round(0.49999999999999994) = 0, round(2^52+1) = 2^52+1
+    expected = [0.0, -0.0, 2.0**52 + 1, -(2.0**52 + 1)]
+    for x, e in zip(EDGE, expected):
+        assert mround(x) == e, x
+        assert _naive_round(x) != e, x          # the old copies' answer
+    np.testing.assert_array_equal(mround(np.array(EDGE)), expected)
+
+
+def test_mround_halves_away_from_zero_nan_and_inf():
+    x = np.array([2.5, -2.5, 0.5, -0.5, 1.5, -1.5, 2.4, -2.6, 0.0, np.nan, np.inf, -np.inf])
+    np.testing.assert_array_equal(mround(x),
+                                  [3, -3, 1, -1, 2, -2, 2, -3, 0, np.nan, np.inf, -np.inf])
+    for v, e in [(2.5, 3), (-2.5, -3), (0.5, 1), (-0.5, -1)]:
+        assert mround(v) == e
+    assert np.isnan(mround(np.nan))
+    assert mround(np.inf) == np.inf and mround(-np.inf) == -np.inf
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")           # Inf - floor(Inf) must not warn
+        mround(np.array([np.inf, -np.inf, np.nan]))
+        mround(np.inf)
+
+
+def test_mround_return_types():
+    # scalars (Python, numpy, 0-d arrays) -> numpy float64 scalar, which is a float
+    for x, e in ((2.5, 3), (np.float64(2.5), 3), (np.asarray(2.5), 3), (2, 2),
+                 (np.float32(-2.5), -3)):
+        r = mround(x)
+        assert type(r) is np.float64 and isinstance(r, float) and np.ndim(r) == 0, type(x)
+        assert type(int(r)) is int and int(r) == e
+        assert type(float(r)) is float
+    # arrays and lists -> float64 array of the same shape
+    for x in ([0.5, 1.5], np.arange(6.0).reshape(2, 3) + 0.5, np.zeros((0, 3)),
+              np.array([1, 2], dtype=np.int16), np.array([0.5], dtype=np.float32)):
+        r = mround(x)
+        assert isinstance(r, np.ndarray) and r.dtype == np.float64 and r.shape == np.shape(x)
+    # complex: real and imaginary parts separately, as MATLAB
+    assert mround(2.5 - 1.5j) == 3 - 2j and type(mround(2.5 - 1.5j)) is np.complex128
+    z = np.array([complex(0.5, 0.5), complex(-2.5, np.inf), complex(0.49999999999999994, -1.5)])
+    np.testing.assert_array_equal(mround(z), [complex(1, 1), complex(-3, np.inf), complex(0, -2)])
+
+
+def test_mround_reexported_from_imgproc():
+    from mrpytools.render import imgproc
+    assert imgproc.mround is mround and imgproc.matlab_gray is mlab.gray
+
+
+def test_nifti_integer_conversion_uses_matlab_round():
+    out = nifti._to_int(np.array([0.49999999999999994, 2.5, -2.5, np.nan, 1e9]), np.int16)
+    assert out.dtype == np.int16 and out.tolist() == [0, 3, -3, 0, 32767]
+
+
+# ------------------------------------------------------------------------------- colon
+@pytest.mark.parametrize("a, d, b, n", [
+    (0, 0.1, 1, 11), (0, 0.1, 0.3, 4), (1, 0.2, 2, 6), (0, 1 / 3, 1, 4), (0, 0.7, 2.1, 4),
+    (0, 0.05, 1, 21), (0.1, 0.1, 0.5, 5), (0, 1e-3, 1, 1001), (-1, 0.25, 1, 9), (1, -0.1, 0, 11),
+    (0.5, 0.5, 10.25, 20), (0, 0.3, 1, 4), (0, 1, 10, 11), (0, 3, 10, 4), (10, -1, 1, 10),
+])
+def test_mcolon_lengths_for_floating_point_steps(a, d, b, n):
+    c = mcolon(a, d, b)
+    assert c.shape == (1, n) and c.dtype == np.float64
+    assert c[0, 0] == a
+
+
+def test_mcolon_count_is_not_floor_of_the_quotient():
+    assert int(np.floor((0.3 - 0) / 0.1)) + 1 == 3        # (0.3-0)/0.1 = 2.9999999999999996
+    assert mcolon(0, 0.1, 0.3).shape == (1, 4)             # MATLAB: 4 elements
+
+
+def test_mcolon_end_point_and_symmetry():
+    c = mcolon(0, 0.1, 0.3)
+    assert c[0, -1] == 0.3                         # snapped to b, not 3*0.1 = 0.30000000000000004
+    assert c[0, 2] == 0.3 - 0.1                    # second half counted back from the end
+    c = mcolon(0, 0.1, 1)
+    assert c[0, 5] == 0.5 and c[0, 3] == 3 * 0.1   # middle is (a+c)/2; first half a + k*d
+    for bins in range(2, 40):                      # cortical depths (viewGet corticalDepths)
+        c = mcolon(0, 1 / (bins - 1), 1)
+        assert c.shape == (1, bins) and c[0, 0] == 0 and c[0, -1] == 1
+    assert mcolon(1, 1, 0).shape == (1, 0) and mcolon(0, 0, 1).shape == (1, 0)
+    assert mcolon(0, np.inf, 1).tolist() == [[0.0]]
+    from mrpytools.core.viewget_base_roi import mcolon as old_name
+    assert old_name is mcolon
+
+
+# ------------------------------------------------------------------------------- length, rows
+def test_mlength():
+    sa0 = MatStructArray([], fieldnames=["a"], shape=(0, 0))
+    sa = MatStructArray([MatStruct(a=1), MatStruct(a=2), MatStruct(a=3)], shape=(3, 1))
+    cases = [(None, 0), ("", 0), ("abc", 3), ([], 0), ([1, 2], 2), ((1,), 1),
+             (np.zeros((0, 3)), 0), (np.zeros((2, 5)), 5), (np.zeros(7), 7),
+             (np.zeros((2, 3, 4)), 4),
+             (np.array(5.0), 1), (5.0, 1), (3, 1), (True, 1), (np.float64(2), 1),
+             (MatStruct(a=1), 1), (sa0, 0), (sa, 3), (MatOpaque("function_handle"), 1)]
+    for x, n in cases:
+        assert mlength(x) == n and type(mlength(x)) is int, x
+
+
+def test_as_row_and_as_floats():
+    for x in ([1, 2, 3], (1.0, 2.0, 3.0), range(1, 4), np.array([1, 2, 3]),
+              np.array([[1.0], [2], [3]])):
+        r = as_row(x)
+        assert r.dtype == np.float64 and r.shape == (1, 3) and r.tolist() == [[1, 2, 3]]
+    assert as_row([]).shape == (1, 0) and as_row(range(1, 1)).shape == (1, 0)
+    assert as_row(5).shape == (1, 1)
+    a = np.array([[1.0, 2.0]])
+    assert np.shares_memory(as_row(a), a)          # like np.asarray: no copy
+    assert as_floats(None) == [] and as_floats(np.zeros((0, 3))) == []
+    assert as_floats(np.array([[1, 2], [3, 4]])) == [1.0, 3.0, 2.0, 4.0]   # column-major
+    assert all(type(v) is float for v in as_floats(np.array([1, 2], dtype=np.int32)))
+
+
+def test_drop_trailing_singletons():
+    for shape, expected in [((2, 3, 1), (2, 3)), ((2, 1, 1, 1), (2, 1)), ((1, 1, 1), (1, 1)),
+                            ((2, 3, 4, 1), (2, 3, 4)), ((2, 3), (2, 3)), ((3,), (3,)),
+                            ((0, 3, 1), (0, 3))]:
+        a = np.arange(int(np.prod(shape)), dtype=float).reshape(shape, order="F")
+        r = drop_trailing_singletons(a)
+        assert r.shape == expected and np.array_equal(r.ravel(order="F"), a.ravel(order="F"))
+        assert (r is a) == (shape == expected)       # unchanged arrays are returned as they are
+
+
+# ------------------------------------------------------------------------------- cells
+def test_cells():
+    c = np.empty((2, 2), dtype=object)
+    c[0, 0], c[1, 0], c[0, 1], c[1, 1] = "a", "b", "c", "d"
+    assert iscell(c) and iscell([]) and iscell(()) and not iscell(np.zeros(2)) and not iscell("a")
+    assert not iscell(None) and not iscell(MatStruct(a=1))
+    assert cell_items(c) == ["a", "b", "c", "d"]   # linear (column-major) order
+    assert cell_items(None) == [] and cell_items("") == [] and cell_items(np.zeros((0, 0))) == []
+    assert cell_items((1, 2)) == [1, 2]
+    for bad in ("abc", 5.0, np.zeros(3), MatStruct(a=1)):
+        with pytest.raises(TypeError):
+            cell_items(bad)
+    assert as_cell_items(c) == ["a", "b", "c", "d"] and as_cell_items(None) == []
+    arr = np.zeros(3)
+    assert as_cell_items("abc") == ["abc"] and as_cell_items((1,)) == [1]
+    assert as_cell_items(arr)[0] is arr
+    r = cell_row(["x", [1, 2], None])
+    assert r.shape == (1, 3) and r.dtype == object and r[0, 1] == [1, 2] and r[0, 2] is None
+    assert cell_row([]).shape == (1, 0) and cell_row([], empty=(0, 0)).shape == (0, 0)
+    assert cell_row(["only"]).shape == (1, 1)
+
+
+# ------------------------------------------------------------------------------- MATLAB colormaps
+def test_matlab_colormaps():
+    np.testing.assert_array_equal(mlab.gray(3), [[0, 0, 0], [0.5, 0.5, 0.5], [1, 1, 1]])
+    np.testing.assert_array_equal(mlab.cool(3), [[0, 1, 1], [0.5, 0.5, 1], [1, 0, 1]])
+    np.testing.assert_allclose(mlab.jet(4), [[0, 0, 1], [0, 1, 1], [1, 1, 0], [1, 0, 0]])
+    np.testing.assert_allclose(mlab.rgb2hsv(np.array([[1.0, 0.5, 0.0]])), [[30 / 360, 1.0, 1.0]])
+    h = np.linspace(0, 1, 13)[:-1]
+    np.testing.assert_allclose(mlab.rgb2hsv(mlab.hsv2rgb(h, np.ones(12), np.ones(12)))[:, 0], h)
+    for f in (mlab.gray, mlab.hot, mlab.hsv, mlab.jet, mlab.cool, mlab.pink, mlab.bone, mlab.copper,
+              mlab.flag):
+        assert f().shape == (256, 3) and f(5).shape == (5, 3)
+    from mrpytools.core import mlrutil
+    assert mlrutil.jet is mlab.jet and mlrutil.color2rgb is cm.color2rgb
+
+
+# ------------------------------------------------------------------------- colormap call paths
+TWO_ARG = [n for n in cm.EDIT_OVERLAY_TWO_ARG if n != "cmapHSV"]   # get (numGrays, numColors)
+NO_DEFAULT = ("rygbCmap", "bicolorCmap")                              # numColors has no default
+
+
+@pytest.mark.parametrize("name", sorted(cm.COLORMAP_FUNCTIONS))
+def test_both_colormap_call_paths_give_the_same_maps(name):
+    """Edit Overlay (make_colormap: numGrays/numColors from the dialog) and viewSet 'overlayCmap'
+    (eval_colormap: one argument, numGrays for a two-argument map) call the same function."""
+    f = cm.COLORMAP_FUNCTIONS[name]
+    for ng, nc in [(0, 256), (128, 96)]:
+        edit = cm.make_colormap(name, nc, ng)
+        if name in TWO_ARG:
+            np.testing.assert_array_equal(edit, f(ng, nc))
+            assert edit.shape == (ng + nc, 3)
+            if nc == 96 and name not in NO_DEFAULT:          # f(ng) uses the default 96 colours
+                np.testing.assert_array_equal(edit, cm.eval_colormap(name, ng))
+        else:
+            np.testing.assert_array_equal(edit, f(nc))
+            np.testing.assert_array_equal(edit, cm.eval_colormap(name, nc))
+    if name in NO_DEFAULT:
+        with pytest.raises(NotImplementedError):
+            cm.eval_colormap(name, 256)
+    else:
+        one = cm.eval_colormap(name, 256)
+        np.testing.assert_array_equal(one, f(256))
+        assert one.dtype == np.float64 and one.shape[1] == 3
+        if name in TWO_ARG:
+            assert one.shape == (256 + 96, 3)
+            np.testing.assert_array_equal(one, cm.make_colormap(name, 96, 256))
+    assert vsa.eval_colormap is cm.eval_colormap and vsa.COLORMAP_FUNCTIONS is cm.COLORMAP_FUNCTIONS
+
+
+def test_matlab_defaults_of_two_argument_colormaps():
+    for name in ("coolCmap", "hsvDoubleCmap", "overlapCmap", "redGreenCmap", "cmapExtendedHSV"):
+        assert cm.COLORMAP_FUNCTIONS[name]().shape == (128 + 96, 3), name
+    with pytest.raises(TypeError):
+        cm.rygb_cmap(128)
+    with pytest.raises(ValueError):
+        cm.extended_hsv_cmap(0, 96, 2.5)
+
+
+def test_overlap_cmap_truncates_where_matlab_errors():
+    """numColors not divisible by 3: MATLAB's subscripts are not integers (it errors); the
+    bounds are truncated (docs/differences.md)."""
+    c = cm.overlap_cmap(0, 256)
+    red, green, blue = (np.flatnonzero(c[:, k] == 0.7) + 1 for k in range(3))   # 1-based rows
+    assert red.tolist() == list(range(1, 86))
+    assert green.tolist() == list(range(86, 171))
+    assert blue.tolist() == list(range(170, 257))
+    c = cm.overlap_cmap(0, 96)                     # divisible: MATLAB's own rows
+    red, green, blue = (np.flatnonzero(c[:, k] == 0.7) + 1 for k in range(3))
+    assert (red.tolist(), green.tolist(), blue.tolist()) == \
+        (list(range(1, 33)), list(range(33, 65)), list(range(64, 97)))
+
+
+def test_value_ramp_colormaps_end_on_their_colour():
+    for name in ("red", "blue", "green", "magenta", "orange", "purple"):
+        c = cm.eval_colormap(name, 256)
+        rgb = np.array(cm.color2rgb(name))
+        np.testing.assert_allclose(c[-1], rgb / rgb.max(), atol=1e-12)    # its hue at value 1
+        assert c.shape == (256, 3)
+    np.testing.assert_allclose(cm.eval_colormap("crimson", 4)[-1], [1, 0, 0.3])
+
+
+def test_make_colormap_unknown_and_registered():
+    assert cm.make_colormap("default") is None and cm.make_colormap("nope", 8) is None
+    with pytest.raises(NotImplementedError):
+        cm.eval_colormap("nope")
+    try:
+        cm.register_colormap("myCmap", lambda n: np.ones((n, 3)))
+        assert cm.make_colormap("myCmap", 5, 3).shape == (5, 3)      # one argument: numColors
+        assert cm.eval_colormap("myCmap", 7).shape == (7, 3)
+    finally:
+        del cm.COLORMAP_FUNCTIONS["myCmap"]

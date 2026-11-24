@@ -23,6 +23,7 @@ from ..core.mlrutil import datestr_now, hot
 from ..core.prefs import get_pref
 from ..core.view import to_cell, view_get, view_set
 from ..io.matfile import MatStruct, is_empty
+from ..mlab import as_cell_items, iscell
 from ..io.tseries import load_tseries
 
 __all__ = ["stimconv", "make_scm", "get_r2", "load_scan", "event_related", "event_related_gui",
@@ -452,10 +453,9 @@ def check_eventrelated_params(params):
 
 def _task_phases(task) -> list[list]:
     """``cellArray(task,2)``: the task as a list (tasks) of lists (phases)."""
-    from .stimvol import _cell, _iscell
-    items = _cell(task)
-    if items and _iscell(items[0]):
-        return [_cell(t) for t in items]
+    items = as_cell_items(task)
+    if items and iscell(items[0]):
+        return [as_cell_items(t) for t in items]
     return [items]
 
 

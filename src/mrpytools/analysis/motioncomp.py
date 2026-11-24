@@ -18,6 +18,7 @@ from ..io import matfile
 from ..io import nifti
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_tseries, save_new_tseries
+from ..mlab import cell_row
 from .average import num2str_row
 from .registration import (est_fil_int_grad, est_motion_interp3, est_motion_iter3, interpn_linear,
                            warp_affine3, warp_affine_interp3)
@@ -30,13 +31,6 @@ BASE_FRAMES = ["first", "last", "mean"]
 SLICE_TIME_STRINGS = ["beginning of TR", "middle of TR", "end of TR"]
 INTERP_METHODS = ["nearest", "linear", "cubic", "spline"]       # only the first two are implemented
 SWAP_XY = np.array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]])
-
-
-def _cellrow(items):
-    c = np.empty((1, len(items)), dtype=object)
-    for i, s in enumerate(items):
-        c[0, i] = s
-    return c
 
 
 def _strs(x):
@@ -69,8 +63,8 @@ def motion_comp_reconcile_params(group_name, params=None):
         p.crop = None
         p.motionCompGroupName = "MotionComp"
         p.targetScans = np.arange(1, n + 1, dtype=float).reshape(1, -1)
-        p.tseriesfiles = _cellrow(files)
-        p.descriptions = _cellrow(descs)
+        p.tseriesfiles = cell_row(files)
+        p.descriptions = cell_row(descs)
     else:
         for name in ("groupName", "baseScan", "baseFrame", "sliceTimeCorrection", "sliceTimeString", "robust",
                      "gradIntensityCorrection", "driftCorrection", "crop", "niters", "motionCompGroupName",
@@ -91,8 +85,8 @@ def motion_comp_reconcile_params(group_name, params=None):
                 targets.append(float(s))
                 match.append(tsf.index(files[s - 1]))
         p.targetScans = np.array(targets).reshape(1, -1)
-        p.tseriesfiles = _cellrow([tsf[m] for m in match])
-        p.descriptions = _cellrow([pdesc[m] for m in match])
+        p.tseriesfiles = cell_row([tsf[m] for m in match])
+        p.descriptions = cell_row([pdesc[m] for m in match])
     return _ordered(p)
 
 
@@ -210,8 +204,8 @@ def motion_comp_dialog(v, group_name, params, *, title="Set motionComp parameter
     inc = [int(x) for x in _parse_nums(out["include"], "include") if 1 <= x <= n]
     q.targetScans = np.array(sorted(set(inc)), dtype=float).reshape(1, -1)
     files = [view_get(None, "tseriesFile", s, group_num) for s in range(1, n + 1)]
-    q.tseriesfiles = _cellrow([files[int(s) - 1] for s in np.ravel(q.targetScans)])
-    q.descriptions = _cellrow([f"motion comp of {group_name} scan {int(s)}: "
+    q.tseriesfiles = cell_row([files[int(s) - 1] for s in np.ravel(q.targetScans)])
+    q.descriptions = cell_row([f"motion comp of {group_name} scan {int(s)}: "
                                f"{view_get(None, 'description', int(s), group_num)}"
                                for s in np.ravel(q.targetScans)])
     set_pref("motionCompDefaultParams", q)
@@ -383,8 +377,8 @@ class _Setup:
         sp = view_get(vb, "scanParams", scan)
         sp.description = f"{prefix} {desc}"
         sp.fileName = None
-        sp.originalFileName = _cellrow([view_get(vb, "tseriesfile", scan)])
-        sp.originalGroupName = _cellrow([self.group_name])
+        sp.originalFileName = cell_row([view_get(vb, "tseriesfile", scan)])
+        sp.originalGroupName = cell_row([self.group_name])
         if junk_zero:
             sp.junkFrames = 0.0
             sp.nFrames = float(n_frames)
@@ -402,7 +396,7 @@ class _Setup:
 
 
 def _transforms_cell(ts):
-    return _cellrow(list(ts))
+    return cell_row(list(ts))
 
 
 def _estimate_within(tseries_tmp, base_vol, base_f, junk, total, params, st, crop, robust, niters,

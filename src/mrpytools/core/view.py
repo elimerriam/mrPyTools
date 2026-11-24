@@ -37,6 +37,7 @@ import importlib
 import numpy as np
 
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
+from ..mlab import cell_row
 from .mlr import mlr, mr_globals, close_session
 from .registry import GETTERS, SETTERS, GETTER_DOCS, SETTER_DOCS
 from .validate import isview
@@ -81,10 +82,7 @@ def to_cell(lst, empty_shape=(0, 0)) -> np.ndarray:
     """Python list -> MATLAB 1xN cell (object ndarray); empty -> 0x0 cell ``{}``."""
     if not lst:
         return np.empty(empty_shape, dtype=object)
-    c = np.empty((1, len(lst)), dtype=object)
-    for i, x in enumerate(lst):
-        c[0, i] = x
-    return c
+    return cell_row(lst)
 
 
 def from_cell(c) -> list:

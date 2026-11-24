@@ -27,8 +27,11 @@ import numpy as np
 
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..analysis.reconcile import feval, isequal
+from ..mlab import cell_items
+from ..mlab import rgb2hsv as _rgb2hsv                     # noqa: F401  (old name; tests use it)
+from .colormaps import COLORMAP_FUNCTIONS, eval_colormap, register_colormap   # (re-exported)
 from .mlr import mlr, as_struct_array
-from .mlrutil import datestr_now, jet, hot, hsv, gray, color2rgb, _hsv2rgb
+from .mlrutil import datestr_now
 from .prefs import get_pref
 from .registry import setter, _scalar
 from .validate import isanalysis, isoverlay, isroi, isview
@@ -118,22 +121,9 @@ def _mshape(x) -> tuple:
     return tuple(int(s) for s in shp)
 
 
-def _clist(c) -> list:
-    if c is None:
-        return []
-    if isinstance(c, (list, tuple)):
-        return list(c)
-    if isinstance(c, np.ndarray):
-        if c.dtype == object:
-            return list(c.ravel(order="F"))
-        if c.size == 0:
-            return []
-    raise TypeError("Cell contents reference from a non-cell array object.")
-
-
 def _cell_set(c, k: int, value) -> np.ndarray:
     """MATLAB ``c{k} = value`` returning a new 1xN cell (grows with [])."""
-    lst = _clist(c)
+    lst = cell_items(c)
     while len(lst) < k:
         lst.append(None)
     lst[k - 1] = value
@@ -512,7 +502,7 @@ def _set_newoverlay(v, param, val, args):
         overlay.params = params
         single = get_pref("defaultPrecision") == "single"
         lst = []
-        for d in _clist(data):
+        for d in cell_items(data):
             # to save memory, overlays are kept as single precision if so preferred
             if single and d is not None:
                 d = np.asarray(d, dtype=np.float32)
@@ -547,7 +537,7 @@ def _set_newoverlay(v, param, val, args):
             # same name: merge data if params are identical
             old = view_get(v, "overlay", new_overlay_num, analysis_num)
             if isequal(overlay.params, old.params):
-                old_data = _clist(old.data)
+                old_data = cell_items(old.data)
                 for i, d in enumerate(lst):
                     if is_empty(d):
                         lst[i] = old_data[i]  # MATLAB errors if the old overlay has fewer scans
@@ -1103,183 +1093,3 @@ def _set_callback(v, param, val, args):
         return
     key = val.lower()
     mlr.callbacks.setdefault(key, []).append(args[0])
-
-
-# ----------------------------------------------------------------------------------------------
-# colormaps: eval([cmapName '(256)'])
-# ----------------------------------------------------------------------------------------------
-def _mround(x):
-    return float(np.sign(x) * np.floor(abs(x) + 0.5))
-
-
-def cool(m: int = 256) -> np.ndarray:
-    """MATLAB ``cool(m)``."""
-    r = np.arange(m) / max(m - 1, 1)
-    return np.column_stack([r, 1 - r, np.ones(m)])
-
-
-def _rgb2hsv(rgb) -> np.ndarray:
-    """MATLAB rgb2hsv for an n x 3 (or 1 x 3) array."""
-    c = np.atleast_2d(np.asarray(rgb, dtype=float))
-    r, g, b = c[:, 0], c[:, 1], c[:, 2]
-    v = np.max(c, axis=1)
-    s = v - np.min(c, axis=1)
-    z = s == 0
-    s = s + z
-    h = np.zeros_like(v)
-    k = r == v
-    h[k] = (g[k] - b[k]) / s[k]
-    k = g == v
-    h[k] = 2 + (b[k] - r[k]) / s[k]
-    k = b == v
-    h[k] = 4 + (r[k] - g[k]) / s[k]
-    h = h / 6
-    h[h < 0] += 1
-    h = (~z) * h
-    k = v != 0
-    s[k] = (~z[k]) * s[k] / v[k]
-    s[~k] = 0
-    return np.column_stack([h, s, v])
-
-
-def _mono(rgb):
-    """The red/blue/green/... colormapFunctions: value ramp from 0.2 to 1 of one hue."""
-    def f(n):
-        min_value = 0.2
-        hsv_c = _rgb2hsv(np.asarray(rgb, dtype=float).reshape(1, 3))
-        cm = np.repeat(hsv_c, n, axis=0)
-        cm[:, 2] = np.arange(1, n + 1) / n * (1 - min_value) + min_value
-        return _hsv2rgb(cm[:, 0], cm[:, 1], cm[:, 2])
-    return f
-
-
-def _hot_cold_cmap(n):
-    h = hot(int(np.floor(n / 2)))
-    c = np.column_stack([h[:, 2], h[:, 1], h[:, 0]])
-    # MATLAB quirk: iseven(h) on the whole matrix (true only if every entry is even)
-    if np.all(np.floor(h / 2) * 2 == h):
-        return np.vstack([np.flipud(c), h])
-    return np.vstack([np.flipud(c), [[0.0, 0.0, 0.0]], h])
-
-
-def _red_green_cmap(num_grays=128, num_colors=96):
-    cm = np.zeros((num_grays + num_colors, 3))
-    cm[:num_grays] = gray(num_grays)
-    for i in range(num_grays + 1, num_grays + num_colors + 1):
-        x = (i - num_grays) / num_colors
-        cm[i - 1] = [x ** 0.5, (1 - x) ** 0.5, 0]
-    return cm
-
-
-def _cmap_hsv(n):
-    magenta = np.array([0.1, 0.0, 1.0])
-    mp = hsv(n)
-    idx = int(np.argmin(np.sum(np.abs(mp - magenta), axis=1))) + 1
-    shift = -_mround(idx - n / 2)
-    return np.roll(mp, int(shift), axis=0)
-
-
-def _gray_circ(n):
-    if not (np.floor(n / 2) * 2 == n):
-        n = n + 1
-    a = gray(int(n / 2 + 1))
-    b = np.flipud(a)
-    return np.vstack([a[:n // 2], b[:n // 2]])
-
-
-def _modified_hot(n):
-    cm = hot(int(_mround(n * 312 / 256)))
-    return cm[-n:]
-
-
-def _stats_color_map(n):
-    threshold = 0.05
-    below = int(np.floor(n * threshold))
-    hot_range = int(np.ceil(n * threshold))
-    reduced = np.flipud(hot(hot_range))
-    cm = np.repeat(reduced[below:below + 1], n, axis=0)
-    cm[:below] = reduced[:below]
-    return cm
-
-
-def _cool_cmap(num_grays=128, num_colors=96):
-    return np.vstack([gray(num_grays), cool(num_colors)])
-
-
-def _hsv_double_cmap(num_grays=128, num_colors=96, symmetric=1):
-    if symmetric:
-        return np.vstack([gray(num_grays), hsv(int(np.floor(num_colors / 2))),
-                          np.flipud(hsv(int(np.ceil(num_colors / 2))))])
-    return np.vstack([gray(num_grays), hsv(int(np.floor(num_colors / 2))), hsv(int(np.ceil(num_colors / 2)))])
-
-
-def _overlap_cmap(num_grays=128, num_colors=96):
-    cm = np.vstack([gray(num_grays), np.zeros((num_colors, 3))])
-    g, c = num_grays, num_colors
-    # MATLAB ranges (1-based, inclusive; non-integer bounds truncate like the colon operator)
-    def rng(a, b):
-        return np.arange(int(np.ceil(a)), int(np.floor(b)) + 1) - 1
-    cm[rng(g + 1, g + c / 3), 0] = 0.7
-    cm[rng(g + c / 3 + 1, g + 2 * c / 3), 1] = 0.7
-    cm[rng(g + 2 * c / 3, g + c), 2] = 0.7  # MATLAB quirk: overlaps the previous block by one row
-    return cm
-
-
-def _two_cond_cmap(n):
-    minx, maxx = 0.0, 0.5
-    step = (maxx - minx) / (n / 2)
-    m = int(np.floor((maxx - minx) / step + 1e-10)) + 1
-    x = minx + np.arange(m) * step
-    y = np.exp(-((x - 0) ** 2) / (2 * 0.25 ** 2)) + 0
-    red = np.column_stack([np.zeros(len(y)), y, y])
-    y = y[::-1]
-    blue = np.column_stack([y, y, np.zeros(len(y))])
-    return 1 - np.vstack([red, blue])
-
-
-def _two_cond_circ_cmap(n):
-    if not (np.floor(n / 2) * 2 == n):
-        n = n + 1
-    a = _two_cond_cmap(n / 2)
-    return np.vstack([a, np.flipud(a)])
-
-
-COLORMAP_FUNCTIONS = {
-    # MATLAB built-ins
-    "jet": jet, "hot": hot, "hsv": hsv, "gray": gray, "cool": cool,
-    # mrLoadRet/colormapFunctions
-    "hotColdCmap": _hot_cold_cmap,
-    "redGreenCmap": _red_green_cmap,
-    "cmapHSV": _cmap_hsv,
-    "grayCirc": _gray_circ,
-    "red": _mono(color2rgb("red")),
-    "blue": _mono(color2rgb("blue")),
-    "green": _mono(color2rgb("green")),
-    "magenta": _mono(color2rgb("magenta")),
-    "orange": _mono(color2rgb("orange")),
-    "purple": _mono(color2rgb("purple")),
-    "crimson": _mono([1, 0, 0.3]),
-    "blue2": _mono([0, 0.33, 1]),
-    "modifiedHot": _modified_hot,
-    "statsColorMap": _stats_color_map,
-    "coolCmap": _cool_cmap,
-    "hsvDoubleCmap": _hsv_double_cmap,
-    "overlapCmap": _overlap_cmap,
-    "twoCondCmap": _two_cond_cmap,
-    "twoCondCircCmap": _two_cond_circ_cmap,
-    # not ported: bicolorCmap / rygbCmap (error in MATLAB when called with one argument),
-    # cmapExtendedHSV (asks for a range in a dialog)
-}
-
-
-def register_colormap(name: str, func):
-    """Make ``func(n) -> n x 3 array`` available as colormap ``name``."""
-    COLORMAP_FUNCTIONS[name] = func
-
-
-def eval_colormap(name, n: int = 256) -> np.ndarray:
-    """``eval([name '(' n ')'])`` for a colormap function name."""
-    f = COLORMAP_FUNCTIONS.get(name) if isinstance(name, str) else None
-    if f is None:
-        raise NotImplementedError(f"colormap function '{name}' not ported")
-    return np.asarray(f(n), dtype=float)

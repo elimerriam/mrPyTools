@@ -8,23 +8,12 @@ from __future__ import annotations
 
 import numpy as np
 
+# MATLAB round and gray(m) live in mlab; re-exported because many modules import them from here.
+from ..mlab import gray as matlab_gray
+from ..mlab import mround
+
 __all__ = ["mround", "interp2", "interp3", "mr_im_rotate", "conv2_same", "gaussian_kernel_2d",
            "rescale2rgb", "matlab_gray"]
-
-
-def mround(x):
-    """MATLAB ``round``: half away from zero (NaN stays NaN)."""
-    x = np.asarray(x, dtype=float)
-    a = np.abs(x)
-    r = np.floor(a)
-    # (not floor(a + 0.5): that rounds 0.49999999999999994 up, as MATLAB does not)
-    return np.sign(x) * (r + ((a - r) >= 0.5))
-
-
-def matlab_gray(m: int = 256) -> np.ndarray:
-    """MATLAB ``gray(m)``."""
-    g = (np.arange(m, dtype=float) / max(m - 1, 1)).reshape(-1, 1)   # (0:m-1)'/max(m-1,1)
-    return np.repeat(g, 3, axis=1)
 
 
 # ----------------------------------------------------------------------------------------------

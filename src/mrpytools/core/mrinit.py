@@ -42,6 +42,7 @@ from ..io import matfile
 from ..io import mlrimage
 from ..io import nifti as nifti_io
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
+from ..mlab import as_cell_items, as_row, cell_row
 from .mlr import mlr
 from .mlrutil import datestr_now
 from .prefs import get_pref
@@ -93,7 +94,7 @@ def _askuser(question, default: str) -> bool:
 def _popup_default(value):
     """What mrParamsDefault returns for a popupmenu/string parameter given its value."""
     if isinstance(value, (list, tuple)) or (isinstance(value, np.ndarray) and value.dtype == object):
-        lst = _cell(value)
+        lst = as_cell_items(value)
         if len(lst) == 0:
             return ""      # Deviation: MATLAB errors indexing an empty popup list
         return lst[0]
@@ -103,16 +104,6 @@ def _popup_default(value):
 def _string_default(value):
     """mrParamsParse: an empty default becomes ''."""
     return "" if is_empty(value) else value
-
-
-def _cell(x) -> list:
-    if x is None:
-        return []
-    if isinstance(x, (list, tuple)):
-        return list(x)
-    if isinstance(x, np.ndarray) and x.dtype == object:
-        return list(x.ravel(order="F"))
-    return [x]
 
 
 def _nums(x) -> list[float]:
@@ -277,16 +268,16 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
         ]
         defaults = {"scanNum": 1.0, "name": list(scan_names),
                     # mrParamsDefault: grouped numeric params become numeric row vectors
-                    "totalFrames": _row([float(x) for x in total_frames]),
+                    "totalFrames": as_row([float(x) for x in total_frames]),
                     "description": list(descriptions),
-                    "nFrames": _row([float(x) for x in n_frames]),
-                    "junkFrames": _row([float(x) for x in junk_frames])}
+                    "nFrames": as_row([float(x) for x in n_frames]),
+                    "junkFrames": as_row([float(x) for x in junk_frames])}
         stim_names, stim_vols = _get_stim_files(os.path.join(home, "Etc"))
         if stim_names:
             if is_empty(stimfile_match_list):
                 stim_match = _match_stim_files(stim_names, stim_vols, total_frames)
             else:
-                stimfile_match_list = _cell(stimfile_match_list)
+                stimfile_match_list = as_cell_items(stimfile_match_list)
                 stim_match = []
                 for i in range(len(total_frames)):
                     match = []
@@ -321,8 +312,8 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
     session = _make_session(session_params,
                             loaded["session"] if loaded is not None and "session" in loaded else None)
     total = _nums(group_params["totalFrames"])
-    names = _cell(group_params["name"])
-    descs = _cell(group_params["description"])
+    names = as_cell_items(group_params["name"])
+    descs = as_cell_items(group_params["description"])
     junk = _nums(group_params["junkFrames"])
     nfr = _nums(group_params["nFrames"])
     tseries_rel = os.path.join("Raw", "TSeries")
@@ -341,8 +332,8 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
         sp.dataSize = np.asarray(hdr.dim, dtype=float).ravel()[[1, 2, 3]].reshape(1, 3)
         sp.description = descs[i]
         sp.fileName = names[i]
-        sp.originalFileName = _cell1(names[i])
-        sp.originalGroupName = _cell1("Raw")
+        sp.originalFileName = cell_row([names[i]])
+        sp.originalGroupName = cell_row(["Raw"])
         sp.fileType = "Nifti"
         unit = int(float(hdr.xyzt_units)) & 0x38
         pix5 = float(np.ravel(hdr.pixdim)[4])
@@ -373,7 +364,7 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
                                         tseries_rel, home_dir=home)
 
     validated, aux = [], []
-    stim = _cell(group_params.get("stimFile")) if "stimFile" in group_params else None
+    stim = as_cell_items(group_params.get("stimFile")) if "stimFile" in group_params else None
     for i, sp in enumerate(scan_params):
         tf, v = isscan(sp)
         if not tf:
@@ -459,16 +450,6 @@ def _build_groups(loaded, validated, aux):
     for g in glist:
         out.append(MatStruct({f: g[f] if f in g else None for f in fields}))
     return MatStructArray(out, fields, (1, len(out)))
-
-
-def _row(values) -> np.ndarray:
-    return np.asarray(values, dtype=float).reshape(1, -1)
-
-
-def _cell1(x):
-    c = np.empty((1, 1), dtype=object)
-    c[0, 0] = x
-    return c
 
 
 def _get_stim_files(stimfile_dir):
