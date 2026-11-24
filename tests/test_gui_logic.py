@@ -26,10 +26,9 @@ def sview(session_dir, monkeypatch):
     from mrpytools.core.mlr import mlr, open_session
     monkeypatch.setattr(mlr, "warn", lambda m: None)
     open_session(session_dir)
-    mlr.gui_state = {}
+    mlr.gui_state = {}                    # (this test's HeadlessUI: conftest headless_ui)
     v = mr_open_window(figure=1.0)
     yield v
-    mlr.gui_state = None
     mlr.reset()
 
 

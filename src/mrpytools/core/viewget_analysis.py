@@ -12,9 +12,10 @@ Conventions (see notes/05_phase1_design.md):
 * Where MATLAB assigns a comma-separated list to a single output
   (``val = analysis.overlays([1 2]).clip``) only the *first* element is assigned; the same is
   done here (``# MATLAB quirk: cs-list``).
-* GUI branches: there is no GUI yet. ``alpha``, ``overlaymin``, ``overlaymax``, ``colorblending``,
-  ``curclippingoverlay`` and ``clippingoverlaylist`` read the optional hook
-  ``mlr.gui_state`` (a dict, or absent/None). Keys used (all optional):
+* GUI branches: ``alpha``, ``overlaymin``, ``overlaymax``, ``colorblending``,
+  ``curclippingoverlay`` and ``clippingoverlaylist`` read the widget values the installed user
+  interface holds, ``mlr.ui.gui_state`` (a dict, or None without a GUI; the main window keeps
+  it current). Keys used (all optional):
 
   ``'alphaSlider'``            value of the alpha slider (only used when ``view.figure`` is set)
   ``'overlayMinSlider'``       value of the overlay-min slider (ditto)
@@ -24,7 +25,7 @@ Conventions (see notes/05_phase1_design.md):
   ``'clippingOverlaysValue'``  1-based selected entry of that listbox (default 1)
   ``'clipAcrossOverlays'``     value of the clip-across-overlays checkbox
 
-  Without the hook (or a key) the no-GUI branch of MATLAB is used.
+  Without the dict (or a key) the no-GUI branch of MATLAB is used.
 """
 
 from __future__ import annotations
@@ -109,7 +110,7 @@ def _elem(sa, k: int):
 
 
 def _gui_state():
-    gs = getattr(mlr, "gui_state", None)
+    gs = mlr.ui.gui_state
     return gs if isinstance(gs, dict) else None
 
 
@@ -385,7 +386,7 @@ def _curoverlay(v, param, args):
 def _curclippingoverlay(v, param, args):
     """curclippingoverlay = viewGet(view,'curclippingoverlay')
 
-    No GUI (or no ``'clippingOverlaysListbox'`` in ``mlr.gui_state``): the current overlay."""
+    No GUI (or no ``'clippingOverlaysListbox'`` in ``mlr.ui.gui_state``): the current overlay."""
     gs = _gui_state()
     if gs is None or "clippingOverlaysListbox" not in gs:
         return _curoverlay(v, "currentoverlay", ())
@@ -405,7 +406,7 @@ def _curclippingoverlay(v, param, args):
 def _clippingoverlaylist(v, param, args):
     """clippingOverlayList = viewGet(view,'clippingOverlayList')  -> (1,n) row array or None
 
-    Without GUI (``mlr.gui_state['clipAcrossOverlays']`` absent/false): the current overlay(s)
+    Without GUI (``mlr.ui.gui_state['clipAcrossOverlays']`` absent/false): the current overlay(s)
     followed by their alpha overlays, unique in first-occurrence order."""
     gs = _gui_state()
     if gs is not None and "clipAcrossOverlays" in gs and gs["clipAcrossOverlays"]:
@@ -962,7 +963,7 @@ def _stored_overlay(v, o):
 def _alpha(v, param, args):
     """alpha = viewGet(view,'alpha',[overlaynum])
 
-    GUI branch (figure set, no overlaynum): ``mlr.gui_state['alphaSlider']`` if present;
+    GUI branch (figure set, no overlaynum): ``mlr.ui.gui_state['alphaSlider']`` if present;
     otherwise the stored overlay alpha (1 if there is no overlay)."""
     if len(args) == 0 or is_empty(args[0]):
         fig = _has_fig(v)

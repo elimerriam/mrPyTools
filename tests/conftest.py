@@ -8,6 +8,9 @@ import pytest
 # import, since the flag is read when core/memo.py is imported; MRPY_STRICT_ARRAYS=0 turns it off.
 os.environ.setdefault("MRPY_STRICT_ARRAYS", "1")
 
+# Nothing in the suite may write the user's log file (core/ui.py configure_logging; '' = no file).
+os.environ.setdefault("MRPY_LOG_FILE", "")
+
 DEFAULT_SESSION = os.path.expanduser("~/data/s001720171026")
 
 # A second example session: a 7T event-related experiment (10 runs concatenated) that carries a
@@ -36,6 +39,29 @@ def _isolated_prefs(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("MRPY_MRDEFAULTS", str(path))
     prefs.reload_prefs()
     yield
+
+
+@pytest.fixture(autouse=True)
+def headless_ui():
+    """Every test runs with a fresh recording HeadlessUI as ``mlr.ui`` (core/ui.py), and the old
+    hooks follow it: whatever a test assigned to them (``mlr.warn = ...``, ``mlr.ask = ...``)
+    ends with the test, so no test needs to save and restore them. Ask for this fixture to look
+    at the calls (``headless_ui.calls``, ``.warnings``, ``.messages``).
+
+    Strict about errors: a test fails if something reported an error through the interface
+    (``mlr.ui.error`` / ``report_error``) and the test did not clear ``headless_ui.errors``."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.ui import HeadlessUI
+    mlr.reset_hooks()
+    ui = HeadlessUI()
+    previous = mlr.install_ui(ui)
+    yield ui
+    mlr.install_ui(previous)
+    mlr.reset_hooks()
+    if ui.errors:
+        pytest.fail("errors were reported through mlr.ui during the test (clear headless_ui.errors "
+                    "if they were expected):\n\n" + "\n\n".join(f"{e.text}\n{e.details}"
+                                                              for e in ui.errors), pytrace=False)
 
 
 def _er_session_dir():

@@ -13,6 +13,7 @@ import os
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core.ui import report_error
 from ..core.view import view_get
 from ..io.matfile import is_empty
 from . import logic as L
@@ -70,6 +71,8 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.v = None
         self.read_only = read_only
+        self._ui = None                           # our QtUI while installed as mlr.ui (open_view)
+        self._previous_ui = None                  # the interface it replaced (back on close)
         self._state = {}
         self._clip_sel = 1
         self._surf_tris_src = None      # stored triangles, and their 0-based copy:
@@ -495,14 +498,14 @@ class MainWindow(QtWidgets.QMainWindow):
     # session / view
     # ======================================================================================
     def open_view(self):
-        """mrOpenWindow: create the view with this window as its figure and restore mrLastView."""
+        """mrOpenWindow: install this window's user interface (gui/dialogs.py QtUI) as ``mlr.ui``,
+        create the view with this window as its figure and restore mrLastView."""
         from ..core.lastview import mr_open_window
         from ..core.mlr import mlr
-        from .dialogs import install_hooks
-        mlr.gui_state = {}
-        install_hooks(self)
-        mlr.gui_set = lambda view, param=None, value=None, *a: self.schedule_sync()
-        mlr.refresh_display = lambda view_num=None: self.schedule_refresh()
+        from .dialogs import QtUI
+        if self._ui is None:
+            self._ui = QtUI(self)
+            self._previous_ui = mlr.install_ui(self._ui)
         self.v = mr_open_window(figure=self)
         if self.v is None:
             raise RuntimeError("could not open a view (no mrSession.mat?)")
@@ -512,7 +515,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_timer.stop()
 
     def closeEvent(self, event):  # noqa: N802
-        """mrQuit: save mrLastView.mat (unless --read-only), then forget the session."""
+        """mrQuit: save mrLastView.mat (unless --read-only), forget the session, and put back the
+        user interface that was installed before the window opened (e.g. when started from
+        IPython: the no-GUI behaviour)."""
         from ..core.lastview import mr_save_view
         from ..core.mlr import close_session, mlr
         self._sync_timer.stop()
@@ -525,22 +530,13 @@ class MainWindow(QtWidgets.QMainWindow):
             try:
                 mr_save_view(self.v)
             except Exception as e:  # noqa: BLE001
-                QtWidgets.QMessageBox.warning(self, "mrQuit", f"Could not save mrLastView.mat:\n{e}")
+                report_error(e, "Could not save mrLastView.mat:", title="mrQuit")
         self.v = None
         close_session()
-        # give the hooks back to the non-GUI defaults (e.g. when started from IPython)
-        import warnings as _w
-        mlr.gui_set = lambda view, param=None, value=None, *a: None
-        mlr.refresh_display = lambda view_num=None: None
-        mlr.ask = lambda question, choices=None, default=None: default
-        from ..core.mlr import _default_params_dialog
-        mlr.params_dialog = _default_params_dialog
-        mlr.coranal_dialog = None
-        mlr.progress = lambda text, fraction=None: None
-        mlr.warn = lambda msg: _w.warn(msg, stacklevel=3)
-        mlr.disp = lambda msg: None
-        mlr.gui_state = None
-        mlr.update_interrogator = None
+        if self._ui is not None:
+            if mlr.ui is self._ui:            # (unless something installed another one since)
+                mlr.install_ui(self._previous_ui)
+            self._ui = self._previous_ui = None
         event.accept()
 
     def eventFilter(self, obj, event):  # noqa: N802
@@ -575,7 +571,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             redraw = fn(self.v, *args)
         except Exception as e:  # noqa: BLE001
-            self.show_message(f"{type(e).__name__}: {e}")
+            report_error(e)
             redraw = True
         self.schedule_sync()
         if redraw:
@@ -603,7 +599,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             (L.on_rotate if which == "rotate" else L.on_tilt)(self.v, value)
         except Exception as e:  # noqa: BLE001
-            self.show_message(f"{type(e).__name__}: {e}")
+            report_error(e)
             return
         self.schedule_sync()
         if not self._surface_camera(**{which: value}):
@@ -636,7 +632,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             self._sync()
         except Exception as e:  # noqa: BLE001
-            self.show_message(f"(mlrGuiSet) {type(e).__name__}: {e}")
+            report_error(e, "(mlrGuiSet)")
 
     def _sync(self):
         from ..core.view import view_get
@@ -724,12 +720,12 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             out = refresh_display(self.v)             # multi-axis volumes: out.parts = 3 slice orientations
         except Exception as e:  # noqa: BLE001
-            self.show_message(f"(refreshMLRDisplay) {type(e).__name__}: {e}")
+            report_error(e, "(refreshMLRDisplay)")
             return
         try:
             self._draw(out, base_num)
         except Exception as e:  # noqa: BLE001
-            self.show_message(f"(refreshMLRDisplay) {type(e).__name__}: {e}")
+            report_error(e, "(refreshMLRDisplay)")
 
     def _draw_multi(self, out, base_num, mode):
         """baseMultiAxis 1: coronal / sagittal / axial panels + 3-D; 2: the 3-D panel only."""
@@ -787,7 +783,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _mouse_moved(self, row, col):
         try:
             c = L.mouse_coords(self.v, row, col) if (self.v is not None and row) else None
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001   (every mouse move: logged once, no dialog)
+            report_error(e, "(mouse coordinates)", quiet=True)
             c = None
         self._show_coords(c)
 
@@ -815,7 +812,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             c = L.surface_mouse_coords(self.v, vertex) if vertex >= 0 else None
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001   (every mouse move: logged once, no dialog)
+            report_error(e, "(surface coordinates)", quiet=True)
             c = None
         if kind == "move":
             self._show_coords(c)
@@ -827,7 +825,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.v is None or not axis:
                 return None
             return L.multi_mouse_coords(self.v, axis, self._multi_shapes[axis], row, col)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001   (every mouse move: logged once, no dialog)
+            report_error(e, "(multi-axis coordinates)", quiet=True)
             return None
 
     def _multi_moved(self, axis, row, col):
@@ -853,7 +852,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         try:
             c = L.mouse_coords(self.v, row, col)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001   (the hover readout's computation: logged once)
+            report_error(e, "(mouse coordinates)", quiet=True)
             c = None
         self._interrogate_coords(c)
 
@@ -862,7 +862,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             spec = L.interrogate_coords(self.v, c, self._interrogator, shift)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
-            QtWidgets.QMessageBox.warning(self, self._interrogator, f"{e}")
+            report_error(e, title=self._interrogator)
             return
         if spec is not None:
             self._select_graph_window().show_figure(spec)
@@ -887,11 +887,12 @@ class MainWindow(QtWidgets.QMainWindow):
             try:
                 view_set(self.v, "interrogator", new)
             except Exception as e:  # noqa: BLE001
-                self.show_message(f"{type(e).__name__}: {e}")
+                report_error(e)
 
     def _update_interrogator(self, view_num, name):
         """mrInterrogator('updateInterrogator'): the overlay/analysis changed; follow its
-        interrogator when it is one we can run."""
+        interrogator when it is one we can run. (Called through mlr.ui.update_interrogator,
+        which core/viewset_analysis.py calls only while Interrogate Overlay is on.)"""
         if self._interrogate and L.check_interrogator(name or "", "") != "":
             self._set_interrogator_name(name)
 
@@ -910,7 +911,6 @@ class MainWindow(QtWidgets.QMainWindow):
         vn = view_get(self.v, "viewNum")
         if self._interrogate:
             mlr.interrogator[vn] = {"interrogator": self._interrogator}
-            mlr.update_interrogator = self._update_interrogator
             name = view_get(self.v, "interrogator")        # the current overlay's interrogator
             if not is_empty(name):
                 self._set_interrogator_name(str(name))
@@ -983,7 +983,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             fn(self.v, *args)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
-            QtWidgets.QMessageBox.warning(self, "ROI", f"{e}")
+            report_error(e, title="ROI")
         self.schedule_sync()
         self.schedule_refresh()
 
@@ -1004,7 +1004,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             files = RC.cmd_save_rois(self.v, which)
         except Exception as e:  # noqa: BLE001
-            QtWidgets.QMessageBox.warning(self, "Save ROI", f"{e}")
+            report_error(e, title="Save ROI")
             return
         if files:
             self.show_message("Saved " + ", ".join(os.path.basename(f) for f in files))
@@ -1031,7 +1031,7 @@ class MainWindow(QtWidgets.QMainWindow):
             out = fn(self.v)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
             QtWidgets.QApplication.restoreOverrideCursor()
-            QtWidgets.QMessageBox.warning(self, label, f"{e}")
+            report_error(e, title=label)
             return
         QtWidgets.QApplication.restoreOverrideCursor()
         if out is not None:
@@ -1079,7 +1079,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             out = fn(self.v)
         except Exception as e:  # noqa: BLE001
-            QtWidgets.QMessageBox.warning(self, "File", f"{e}")
+            report_error(e, title="File")
             return
         files = [out] if isinstance(out, str) else list(out or [])
         if files:
@@ -1115,7 +1115,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             changed = EPREFS.edit_prefs()
         except Exception as e:  # noqa: BLE001
-            QtWidgets.QMessageBox.warning(self, "Preferences", f"{e}")
+            report_error(e, title="Preferences")
             return
         if changed:
             self.show_message("Saved preferences: " + ", ".join(changed))
@@ -1153,7 +1153,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 if RC.cmd_new_roi(self.v) is None:
                     return
             except Exception as e:  # noqa: BLE001
-                QtWidgets.QMessageBox.warning(self, "ROI", f"{e}")
+                report_error(e, title="ROI")
                 return
             self.sync()
         else:
@@ -1238,7 +1238,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             draw_roi(self.v, t.draw_descriptor, t.sgn, **t.result)
         except Exception as e:  # noqa: BLE001
-            QtWidgets.QMessageBox.warning(self, "ROI", f"{e}")
+            report_error(e, title="ROI")
         self.schedule_sync()
         self.schedule_refresh()
 
@@ -1256,7 +1256,7 @@ class MainWindow(QtWidgets.QMainWindow):
             save_session()
             self.show_message("mrSession.mat saved")
         except Exception as e:  # noqa: BLE001
-            QtWidgets.QMessageBox.warning(self, "Save mrSession", str(e))
+            report_error(e, title="Save mrSession")
 
     def _remove(self, setter, getter):
         from ..core.view import view_get, view_set

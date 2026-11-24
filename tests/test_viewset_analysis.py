@@ -1,7 +1,6 @@
 """Tests for core/viewset_analysis.py (analysis / overlay / ROI / misc view_set params)."""
 
 import os
-import warnings
 
 import numpy as np
 import pytest
@@ -46,10 +45,7 @@ def env(tmp_path):
     v = new_view()
     yield v, warned, gui
     set_pref("defaultPrecision", old_prec)
-    mlr.warn = lambda msg: warnings.warn(msg)
-    mlr.gui_set = lambda view, param, value=None, *a: None
-    mlr.ask = lambda question, choices=None, default=None: default
-    close_session()
+    close_session()           # (the hooks assigned above end with the test: conftest headless_ui)
 
 
 def _rand(seed, shape=DIMS):

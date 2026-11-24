@@ -3,10 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 
 __all__ = ["main"]
+
+_qt_log = logging.getLogger("mrpytools.qt")
+
+
+def _qt_message_handler(mode, context, message):
+    """Qt's own messages (qWarning, qCritical, ...) into the log instead of bare stderr lines, so
+    the log file has them next to our errors. Warnings and worse still reach stderr through the
+    console handler."""
+    try:
+        from PySide6 import QtCore
+        level = {QtCore.QtMsgType.QtDebugMsg: logging.DEBUG,
+                 QtCore.QtMsgType.QtInfoMsg: logging.INFO,
+                 QtCore.QtMsgType.QtWarningMsg: logging.WARNING,
+                 QtCore.QtMsgType.QtCriticalMsg: logging.ERROR,
+                 QtCore.QtMsgType.QtFatalMsg: logging.CRITICAL}.get(mode, logging.WARNING)
+        _qt_log.log(level, "Qt: %s", message)
+    except Exception:  # noqa: BLE001  (never raise into Qt, e.g. during interpreter shutdown)
+        pass
 
 
 def main(argv=None) -> int:
@@ -21,9 +40,19 @@ def main(argv=None) -> int:
         print(f"No mrSession.mat in {home}", file=sys.stderr)
         return 1
 
-    from PySide6 import QtWidgets
+    # the log (stderr + ~/Library/Logs/mrpytools/mrpytools.log) and the exception hooks first, so
+    # that whatever fails from here on is reported with its traceback
+    from .. import __version__
+    from ..core.ui import configure_logging, install_excepthook, log
+    log_file = configure_logging()
+    restore_hooks = install_excepthook()
+
+    from PySide6 import QtCore, QtWidgets
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("mrLoadRet")
+    QtCore.qInstallMessageHandler(_qt_message_handler)
+    log.debug("mrpytools %s GUI on %s (Python %s, Qt %s); log file %s", __version__, home,
+              sys.version.split()[0], QtCore.qVersion(), log_file)
 
     from ..core.mlr import open_session
     from .mainwindow import MainWindow
@@ -32,7 +61,11 @@ def main(argv=None) -> int:
     win = MainWindow(read_only=args.read_only)
     win.show()
     win.open_view()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        QtCore.qInstallMessageHandler(None)
+        restore_hooks()
 
 
 if __name__ == "__main__":

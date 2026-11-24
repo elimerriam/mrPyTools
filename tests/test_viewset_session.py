@@ -22,10 +22,8 @@ from mrpytools.io.session import load_last_view
 # ---------------------------------------------------------------------------- fixtures
 @pytest.fixture(autouse=True)
 def _clean_state():
-    close_session()
-    saved = (mlr.ask, mlr.gui_set, mlr.warn, mlr.disp)
+    close_session()               # (the hooks tests assign end with the test: conftest headless_ui)
     yield
-    mlr.ask, mlr.gui_set, mlr.warn, mlr.disp = saved
     close_session()
 
 

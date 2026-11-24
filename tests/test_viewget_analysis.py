@@ -220,21 +220,20 @@ def test_overlay_misc(synth):
 
 def test_gui_state_hook(synth):
     v, _ = synth
+    # (mlr.gui_state is mlr.ui.gui_state: the fresh HeadlessUI of this test, so no reset needed)
     mlr.gui_state = {"clippingOverlaysListbox": ["  a", "* c"], "clippingOverlaysValue": 2,
                      "clipAcrossOverlays": 1, "colorBlendingPopup": "Additive",
                      "alphaSlider": 0.3}
-    try:
-        assert view_get(v, "curClippingOverlay") == 3
-        assert np.array_equal(view_get(v, "clippingOverlayList"), [[1, 2, 3]])
-        assert view_get(v, "colorBlending") == "Additive"
-        assert view_get(v, "alpha") == 1.0          # no figure -> stored value
-        v.s.figure = 1.0
-        assert view_get(v, "alpha") == 0.3
-        assert view_get(v, "alpha", 2) == 0.5       # explicit overlay -> stored value
-        mlr.gui_state["clippingOverlaysListbox"] = []
-        assert view_get(v, "curClippingOverlay") is None
-    finally:
-        mlr.gui_state = None
+    assert mlr.ui.gui_state is mlr.gui_state
+    assert view_get(v, "curClippingOverlay") == 3
+    assert np.array_equal(view_get(v, "clippingOverlayList"), [[1, 2, 3]])
+    assert view_get(v, "colorBlending") == "Additive"
+    assert view_get(v, "alpha") == 1.0          # no figure -> stored value
+    v.s.figure = 1.0
+    assert view_get(v, "alpha") == 0.3
+    assert view_get(v, "alpha", 2) == 0.5       # explicit overlay -> stored value
+    mlr.gui_state["clippingOverlaysListbox"] = []
+    assert view_get(v, "curClippingOverlay") is None
 
 
 def test_coranal_synthetic(synth):

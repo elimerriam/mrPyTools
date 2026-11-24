@@ -21,6 +21,7 @@ import numpy as np
 
 from ..io.matfile import is_empty
 from ..core.mlr import mlr
+from ..core.ui import report_error
 from ..mlab import mround
 
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
@@ -93,12 +94,12 @@ def clipping_labels(v, overlay_list) -> list[str]:
 
 
 def update_gui_state(v, clip_across: bool, clipping_value: int, alpha=None, omin=None, omax=None):
-    """Keep ``mlr.gui_state`` (read by viewGet's GUI branches: clippingOverlayList,
+    """Keep ``mlr.ui.gui_state`` (read by viewGet's GUI branches: clippingOverlayList,
     curClippingOverlay, alpha, overlayMin/Max) consistent with the widgets."""
-    gs = getattr(mlr, "gui_state", None)
+    gs = mlr.ui.gui_state
     if gs is None:
         gs = {}
-        mlr.gui_state = gs
+        mlr.ui.gui_state = gs
     gs["clipAcrossOverlays"] = bool(clip_across)
     lst = _ints(_vg(v, "clippingOverlayList"))
     gs["clippingOverlaysListbox"] = clipping_labels(v, lst) if lst else []
@@ -364,7 +365,8 @@ def coords_from_base(v, base):
         try:
             val = _vg(v, "overlayDataVal", *[float(x) for x in out["scan"]])
             out["overlayValue"] = None if is_empty(val) else float(np.ravel(val)[0])
-        except Exception:
+        except Exception as e:  # noqa: BLE001   (every mouse move: logged once, no dialog)
+            report_error(e, "(overlay value under the mouse)", quiet=True)
             out["overlayValue"] = None
     return out
 

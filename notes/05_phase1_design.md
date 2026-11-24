@@ -1,7 +1,7 @@
 # 05 — Phase 1 design: View model, view_get / view_set
 
 Conventions every ported viewGet/viewSet case must follow. The framework is in
-`src/mrpytools/core/{mlr,registry,view,caches,memo}.py` — read those first.
+`src/mrpytools/core/{mlr,registry,view,caches,memo,ui}.py` — read those first.
 
 ## Where things live
 
@@ -18,10 +18,12 @@ Conventions every ported viewGet/viewSet case must follow. The framework is in
 | `view.roiGroup` | `v.s.roiGroup` (list of str) |
 | analysis `.overlays(o)` | MatStructArray (or `None`); `overlay.data` is a MATLAB cell: object ndarray (use `as_list` / `to_cell`) |
 | `mrGetPref(x)` | `mrpytools.core.prefs.get_pref(x)` |
-| `mrWarnDlg(msg)` | `mlr.warn(msg)` |
-| `disp(...)` informational | `mlr.disp(msg)` |
+| `mrWarnDlg(msg)` | `mlr.warn(msg)` (forwards to `mlr.ui.warn`; core/ui.py) |
+| `disp(...)` informational | `mlr.disp(msg)` (`mlr.ui.disp`: logged at INFO) |
+| `mrErrorDlg` | raise (`MatlabError` in viewGet/viewSet); a GUI handler that catches it calls `core.ui.report_error(e)` |
 | `mlrGuiSet(view, p, val)` | `mlr.gui_set(v, p, val)` (keep the call where MATLAB has it) |
-| `questdlg` / `mrParamsDialog` | `mlr.ask(question, choices, default)` returns `default` without GUI; pick the default MATLAB's dialog would preselect |
+| `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)`, `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`) |
+| `mrWaitBar` | `with mlr.ui.progress(text) as p: p.update(fraction)` (old style: `mlr.progress(text, fraction)`) |
 | `saveSession` | `from mrpytools.core.mlr import save_session; save_session()` |
 | `isscan/isroi/...` | `mrpytools.core.validate` |
 | transforms | `mrpytools.core.xforms` (already validated against MATLAB — call these, don't re-derive) |
@@ -76,5 +78,9 @@ def _nscans(v, param, args):
 
 Each module gets `tests/test_<module>.py` with synthetic checks plus checks on the example
 session (fixture `session_dir`; open with `open_session(session_dir)` + `new_view()`, never
-write into the session directory — copy what you need to `tmp_path`). The MATLAB comparison
+write into the session directory — copy what you need to `tmp_path`). Every test runs with a
+fresh recording `HeadlessUI` as `mlr.ui` (autouse fixture `headless_ui` in tests/conftest.py):
+ask for it to assert on `headless_ui.calls` / `.warnings` / `.messages`, or assign
+`mlr.warn = ...` / monkeypatch the hooks -- nothing needs restoring by hand. A test fails if an
+error was reported through `mlr.ui` and it did not clear `headless_ui.errors`. The MATLAB comparison
 for Phase 1 is driven by `validation/phase1_check.m` (written after the ports).

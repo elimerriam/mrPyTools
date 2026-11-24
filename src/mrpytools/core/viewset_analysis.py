@@ -19,9 +19,11 @@ Conventions (notes/05_phase1_design.md):
 * MATLAB ``s(k).field = x`` on a struct array grows the array when ``k > numel(s)``; this is
   reproduced (:func:`_sa_set_field`, which viewset_session uses too).
 * mrErrorDlg -> :class:`MatlabError`; mrWarnDlg -> ``mlr.warn``; disp -> ``mlr.disp``;
-  mrParamsDialog -> ``mlr.ask(title, paramsInfo, default_dict)``.
+  mrParamsDialog -> ``mlr.ask(title, paramsInfo, default_dict)`` (all forward to ``mlr.ui``,
+  core/ui.py).
 * ``mrInterrogator('updateInterrogator', ...)`` is GUI-only: when ``mlr.interrogator`` has an
-  entry for the view, the optional hook ``mlr.update_interrogator(viewNum, name)`` is called.
+  entry for the view, ``mlr.update_interrogator(viewNum, name)`` (``mlr.ui.update_interrogator``)
+  is called.
 """
 
 from __future__ import annotations
@@ -234,7 +236,7 @@ def _update_interrogator(v):
     ``mrInterrogator('updateInterrogator', viewNum, viewGet(view,'interrogator'))``"""
     vn = v.view_num
     if isinstance(mlr.interrogator, dict) and vn in mlr.interrogator:
-        hook = getattr(mlr, "update_interrogator", None)
+        hook = mlr.update_interrogator          # mlr.ui's, unless a script assigned its own (or None)
         if callable(hook):
             hook(vn, view_get(v, "interrogator"))
 
@@ -602,7 +604,6 @@ def _set_deleteoverlay(v, param, val, args):
 @setter("currentoverlay", "curoverlay")
 def _set_curoverlay(v, param, val, args):
     """view = viewSet(view,'currentOverlay',overlayNum);  (number(s) or name(s))"""
-    cur_overlay = view_get(v, "curOverlay")
     overlay_num = view_get(v, "overlayNum", val)
     analysis_num = _cur_analysis(v)
     num_analyses = view_get(v, "numberofAnalyses") or 0
@@ -614,7 +615,7 @@ def _set_curoverlay(v, param, val, args):
                 and bool(np.any((on > 0) & (on <= num_overlays)))):
             _set_analysis_field(v, analysis_num, "curOverlay", _store_idx(overlay_num))
             mlr.gui_set(v, "overlay", overlay_num)
-            gs = getattr(mlr, "gui_state", None)
+            gs = mlr.ui.gui_state
             has_list = (not is_empty(view_get(v, "fignum")) and isinstance(gs, dict)
                         and "clippingOverlaysListbox" in gs)
             if not has_list:
@@ -635,11 +636,8 @@ def _set_curoverlay(v, param, val, args):
             if is_empty(alpha):
                 alpha = 1.0
             mlr.gui_set(v, "overlayAlpha", alpha)
-            # (MATLAB relaunches an open 'Edit overlay parameters' dialog here: GUI only)
-            if not isequal(cur_overlay, overlay_num):
-                hook = getattr(mlr, "on_current_overlay_changed", None)
-                if callable(hook):
-                    hook(v)
+            # (MATLAB relaunches an open 'Edit overlay parameters' dialog here when the overlay
+            # changed: GUI only, not ported -- the never-installed hook that stood here is gone)
         else:
             _set_analysis_field(v, analysis_num, "curOverlay", None)
             mlr.gui_set(v, "overlay", 1)
@@ -1051,16 +1049,10 @@ def _cell_array(val) -> list:
 def _set_defaultinterrogators(v, param, val, args):
     """view = viewSet(view,'defaultInterrogators',defaultInterrogators,<replaceCurrentDefaultInterrogators>)
 
-    MATLAB keeps only names that are m-files on the path; here a name is kept unless the
-    optional hook ``mlr.function_exists(name)`` says it does not exist."""
-    exists = getattr(mlr, "function_exists", None)
-    default_interrogators = []
-    for name in _cell_array(val):
-        if callable(exists) and not exists(name):
-            mlr.disp("(viewSet:defaultInterrogators) %s is not an m-file on the path. Not adding to "
-                     "default interrogators list." % name)
-        else:
-            default_interrogators.append(name)
+    MATLAB keeps only names that are m-files on the path (and disp's the others); there are no
+    m-files to look for here, so every name is kept. (An optional ``mlr.function_exists`` hook
+    for that check was read here but never installed by anything; it is gone.)"""
+    default_interrogators = list(_cell_array(val))
     if (len(args) > 0 and _mif(_nums(args[0]) if not isinstance(args[0], bool) else [args[0]])) \
             or not mlr.default_interrogators:
         mlr.default_interrogators = default_interrogators

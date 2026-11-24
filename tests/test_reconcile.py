@@ -269,7 +269,7 @@ def test_feval_registry(synth):
     p, d = rc.feval("corAnalReconcileParams", "G1", None, None)
     assert p.groupName == "G1"
     warned = []
-    mlr.warn = warned.append
+    mlr.warn = warned.append                  # (ends with the test: conftest headless_ui)
     try:
         assert rc.feval("noSuchFunction", "G1", "P", "D") == ("P", "D")
         assert rc.feval("noSuchFunction", "G1", "P") == ("P", None)
@@ -279,8 +279,6 @@ def test_feval_registry(synth):
         assert rc.feval("myRec", "G1", 1.0)[0] == ("X", 1.0)
     finally:
         rc.RECONCILE_FUNCTIONS.pop("myRec", None)
-        import warnings
-        mlr.warn = lambda msg: warnings.warn(msg)
 
 
 # ------------------------------------------------------------------------------- example session

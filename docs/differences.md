@@ -320,3 +320,29 @@ corrects at import, in `io.surface.import_surface_off`:
   checked on a real sub-millimetre flat base.
 Bases re-imported or corrected this way differ from MATLAB-made ones by exactly that offset.
 mrTools upstream may want to know.
+
+## User-interface services, logging and error reports (2026-11-24)
+
+Restructuring step 2 (notes/07): everything the core asks of a user -- MATLAB's disp, mrWarnDlg,
+mrErrorDlg, questdlg/askuser, selectInList, uigetfile/uiputfile, mrParamsDialog, mrWaitBar,
+mlrGuiSet, refreshMLRDisplay and mrInterrogator's updateInterrogator -- is one interface,
+`core/ui.py` `UserInterface`, installed as `mlr.ui` (the main window installs its Qt version
+while it is open). Without a GUI every answer is what it was before (the dialogs' defaults), so
+no computed result changes. What users see differently:
+
+| MATLAB / before | mrPyTools now | where |
+|---|---|---|
+| mrErrorDlg opens an errordlg with the message (MATLAB prints the stack in the command window). The port's GUI showed an exception from a widget callback, a redraw or a resync as one 8-second status-bar line "TypeName: message" (menu commands: a warning box with the message only), with no traceback anywhere | the status-bar line as before, plus an error dialog (title as before: ROI, File, Preferences, the analysis or interrogator name; "mrLoadRet" for widget callbacks) whose **Show Details...** holds the full traceback, chained exceptions included; the traceback also goes to stderr and to the log file. One dialog at a time: an error while one is open (a redraw failing behind it) goes to the status bar and the log only | gui/mainwindow.py, gui/dialogs.py, core/ui.py |
+| -- | errors while the coordinates under the mouse are computed (hover readout, surface and multi-axis picking) open no dialog, as before (they would fire on every mouse move): their traceback goes to the log file at DEBUG level, once per code location | gui/mainwindow.py |
+| an exception nobody catches is printed in the command window | `python -m mrpytools.gui` / `mrpytools gui` install `sys.excepthook`, so uncaught exceptions (including those PySide6 reports from Qt callbacks) get the same dialog and log entry; exceptions in other threads are logged with their traceback; Qt's own warnings go to the log | gui/app.py, core/ui.py |
+| -- | the GUI writes a log: `~/Library/Logs/mrpytools/mrpytools.log` on macOS (shown by Console.app; `~/.mrpytools/mrpytools.log` if that folder cannot be written, and on other systems), DEBUG and up, timestamped, rotated at 2 MB with three old files kept; `MRPY_LOG_FILE` chooses another file, `MRPY_LOG_FILE=` (empty) none. The error dialog names the file | core/ui.py configure_logging |
+| mrWarnDlg prints "Warning: ..." in the command window (and a warndlg if verbose) | unchanged in the GUI (stderr and the status bar) and in scripts (`warnings.warn`, attributed to the same line as before); now also in the log | core/ui.py |
+| disp prints in the command window; the port's GUI printed disp messages on stdout, scripts nowhere | logged at INFO: the GUI shows them on **stderr** (and in the log file); scripts still print nothing unless they configure logging (`logging.basicConfig(level=logging.INFO)` or `mrpytools.core.ui.configure_logging()`) | core/ui.py |
+
+The old hooks (`mlr.warn`, `mlr.disp`, `mlr.ask`, `mlr.params_dialog`, `mlr.progress`,
+`mlr.gui_set`, `mlr.refresh_display`, `mlr.update_interrogator`, `mlr.gui_state`, the analysis
+dialog hooks) keep their signatures and forward to `mlr.ui`; assigning one still replaces it.
+Two hooks that were read but never installed by anything are gone, with their (dead) code paths:
+`on_current_overlay_changed` (MATLAB relaunches an open Edit Overlay dialog when the current
+overlay changes -- still not ported) and `function_exists` (viewSet 'defaultInterrogators' keeps
+every name, as it always did here; MATLAB keeps only m-files on its path).

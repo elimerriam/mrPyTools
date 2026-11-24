@@ -345,7 +345,18 @@ def test_view_set_interrogator_hook(sess):
     view_set(v, "curOverlay", 2)                          # changing the overlay tells the interrogator
     view_set(v, "curOverlay", 3)
     assert calls and calls[-1][0] == view_get(v, "viewNum")
-    mlr.update_interrogator = None
+
+
+def test_view_set_interrogator_reaches_the_ui(sess, headless_ui):
+    """Without an assigned hook the call goes to mlr.ui.update_interrogator (the window's)."""
+    v, _ = sess
+    vn = view_get(v, "viewNum")
+    view_set(v, "curOverlay", 2)                          # not interrogating: nothing is called
+    assert headless_ui.calls_to("update_interrogator") == []
+    mlr.interrogator[vn] = {"interrogator": "corAnalPlot"}
+    view_set(v, "curOverlay", 3)
+    (call,) = headless_ui.calls_to("update_interrogator")
+    assert call.args == (vn, view_get(v, "interrogator"))
 
 
 def test_xticks_use_matlab_colon_endpoint(sess):

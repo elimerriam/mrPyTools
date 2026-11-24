@@ -13,24 +13,36 @@ pytest.importorskip("PySide6")
 pytest.importorskip("vispy")
 pytest.importorskip("pytestqt")
 
+from mrpytools.gui.dialogs import QtUI  # noqa: E402
+
+_REAL_EXEC_ERROR_DIALOG = QtUI._exec_error_dialog          # (win replaces it with a recorder)
+
 
 @pytest.fixture
 def win(qtbot, session_dir, monkeypatch):
+    """An open main window on the example session. mlr's hooks and mlr.ui need no saving: the
+    window puts back the interface it replaced when it closes (pytest-qt closes it), and conftest
+    gives every test a fresh one. Error dialogs must not block: they are recorded in
+    ``win.error_dialogs``, and a test that leaves any there fails (a callback raised -- before
+    restructuring step 2 that was a silent status-bar line)."""
     from mrpytools.core.mlr import mlr, open_session
     from mrpytools.gui.mainwindow import MainWindow
-    # snapshot the hooks the window replaces, so later test files get the defaults back
-    for name in ("gui_set", "refresh_display", "ask", "warn", "disp"):
-        monkeypatch.setattr(mlr, name, getattr(mlr, name))
-    monkeypatch.setattr(mlr, "gui_state", None, raising=False)
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(), box.detailedText())))
     open_session(session_dir)
     w = MainWindow(read_only=True)           # never writes mrLastView.mat
     qtbot.addWidget(w)
     w.show()
     w.open_view()
-    mlr.warn = lambda m: None
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    w.error_dialogs = dialogs
     yield w
     w.v = None
     mlr.reset()
+    if dialogs:
+        pytest.fail("error dialog(s) shown during the test:\n\n"
+                    + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
 
 
 @pytest.mark.session
@@ -361,3 +373,77 @@ def test_surface_colour_change_does_not_reupload_the_mesh(win, qtbot, monkeypatc
     assert after.shape[0] == before.shape[0]
     if uploads:
         print(f"note: this vispy needed a full set_data ({list(uploads[0])}) - fallback path")
+
+
+# ------------------------------------------------------------------ user interface (step 2)
+def _failing_callback(v):
+    raise ValueError("a handler failed")
+
+
+def _second_failure(v):
+    raise RuntimeError("second failure")
+
+
+@pytest.mark.session
+def test_window_installs_and_restores_its_ui(qtbot, session_dir, headless_ui):
+    """open_view installs the window's QtUI as mlr.ui (the old hooks reach the window through
+    it); closing the window puts back the interface that was there before."""
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.gui.mainwindow import MainWindow
+    open_session(session_dir)
+    w = MainWindow(read_only=True)
+    qtbot.addWidget(w)
+    w.show()
+    assert mlr.ui is headless_ui                          # nothing installed before open_view
+    w.open_view()
+    ui = mlr.ui
+    assert isinstance(ui, QtUI) and ui.window is w
+    assert isinstance(mlr.gui_state, dict) and mlr.gui_state is ui.gui_state
+    assert mlr.coranal_dialog == ui.coranal_dialog        # the window's corAnal table
+    w._sync_timer.stop()
+    w._refresh_timer.stop()
+    mlr.gui_set(w.v, "nScans", 1)                         # mlrGuiSet -> the window's resync
+    mlr.refresh_display(1)                                # refreshMLRDisplay -> its redraw
+    assert w._sync_timer.isActive() and w._refresh_timer.isActive()
+    w.close()
+    assert mlr.ui is headless_ui
+    assert mlr.gui_state is None and mlr.coranal_dialog is None
+    assert headless_ui.calls_to("gui_set") == []          # the window got them all
+
+
+@pytest.mark.session
+def test_handler_exception_shows_an_error_dialog_with_the_traceback(win, qtbot, monkeypatch, caplog):
+    """An exception in a GUI callback opens an error dialog (its exec is replaced so that it does
+    not block) whose Details hold the traceback; the one-line text goes to the status bar and the
+    whole report to the log. A second error while the dialog is open opens no second dialog."""
+    import logging
+    from PySide6 import QtWidgets
+    caplog.set_level(logging.ERROR, logger="mrpytools")
+    shown, nested = [], []
+
+    def fake_exec(box):
+        shown.append({"icon": box.icon(), "title": box.windowTitle(), "text": box.text(),
+                      "details": box.detailedText()})
+        if not nested:
+            nested.append(1)
+            win._do(_second_failure)                      # fails while the dialog is "open"
+        return 0
+
+    monkeypatch.setattr(QtUI, "_exec_error_dialog", _REAL_EXEC_ERROR_DIALOG)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", fake_exec)
+    win._do(_failing_callback)
+    assert len(shown) == 1, "the second error must not open a second dialog"
+    d = shown[0]
+    assert d["icon"] == QtWidgets.QMessageBox.Icon.Critical and d["title"] == "mrLoadRet"
+    assert d["text"] == "ValueError: a handler failed"
+    assert "Traceback (most recent call last)" in d["details"]
+    assert "_failing_callback" in d["details"] and "ValueError: a handler failed" in d["details"]
+    assert win.statusBar().currentMessage() == "RuntimeError: second failure"
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [r.getMessage() for r in errors] == ["ValueError: a handler failed",
+                                                "RuntimeError: second failure"]
+    assert all(r.exc_info for r in errors)                # logged with the traceback
+    # a menu command reports with mrErrorDlg's title
+    shown.clear()
+    win._roi_command(_failing_callback)
+    assert [s["title"] for s in shown] == ["ROI"] and "_failing_callback" in shown[0]["details"]
