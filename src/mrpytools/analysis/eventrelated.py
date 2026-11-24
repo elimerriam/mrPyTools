@@ -263,6 +263,8 @@ def gethdr(d, x, y=None, s=None):
 
     ``x`` may be a 3-element coordinate. Returns ``(hdr, time, hdrste)`` with ``hdr`` nhdr x hdrlen
     and ``time`` the mid-bin times in seconds (MATLAB's ``time = tr*(0:hdrlen-1) + tr/2``).
+    For a GLM (``d.hrf`` present) the betas are turned into response curves, ``hdr*d.hrf'``,
+    with ``hdrste = sqrt(hdrste.^2*(d.hrf.^2)')``, and hdrlen is the HRF's length.
     """
     if y is None and s is None:
         x, y, s = (int(c) for c in np.ravel(x)[:3])
@@ -270,6 +272,14 @@ def gethdr(d, x, y=None, s=None):
     ste = None
     if "ehdrste" in d and not is_empty(d.get("ehdrste")):
         ste = np.asarray(d.ehdrste)[int(x) - 1, int(y) - 1, int(s) - 1]
+    hrf = d.get("hrf") if "hrf" in d else None
+    if hrf is not None and not is_empty(hrf):
+        h = np.asarray(hrf, dtype=float)
+        h = h.reshape(-1, 1) if h.ndim == 1 else h                     # hrflen x ncomponents
+        # nhdr x ncomponents (a saved file drops a trailing singleton component dimension)
+        ehdr = np.asarray(ehdr, dtype=float).reshape(-1, h.shape[1]) @ h.T
+        if ste is not None:
+            ste = np.sqrt((np.asarray(ste, dtype=float).reshape(-1, h.shape[1]) ** 2) @ (h ** 2).T)
     tr = float(d.tr)
     time = tr * np.arange(np.asarray(ehdr).shape[-1]) + tr / 2.0
     return ehdr, time, ste

@@ -11,6 +11,7 @@ crashes and data errors; list every deviation here.
 | corAnal merge drops `trigonometricFunction` from old params | (Phase 6) | — |
 | `setRangeToMax` for alpha overlays references an undefined variable `clip` (error) | uses the alpha overlay's clip | render/overlay.py |
 | `setRangeToMaxAcrossSlices[AndScans]` compare with `colorRange(1)`/`(2)` (linear indexing: overlay 1's row) | each overlay's own row | render/overlay.py |
+| `setRangeToMaxAroundZero` (computeOverlay.m) takes `max(abs(overlayIm(mask)))`, which indexes overlay 1's slab, so a second displayed overlay gets overlay 1's colour range (the setRangeToMax branch uses `overlayIm(:,:,iOverlay)`). Previously listed under "Kept on purpose"; moved 2026-11-23 because it changes the colour scale. | each overlay's own values | render/overlay.py |
 | an overlay with no base->scan transform makes maskOverlay return empty images (later code may error) | overlay values NaN: only the base shows | render/overlay.py |
 | loadAnat errors (`||` on an empty operand) when a sidecar `base.type` is `[]` | treated as a volume (type 0) | io/anat.py |
 | mlrImageHeaderLoad: a NIfTI `dim(1) > 7` with no zero entry leaves `nDim = []` (typo `nDim == 7`) | nDim = 7 | io/mlrimage.py |
@@ -23,6 +24,10 @@ crashes and data errors; list every deviation here.
 | mrReadme tests `exist('Readme.txt','file')`, which also finds readme.txt files on the MATLAB path (mrTools/readme.txt, mgl/readme.txt; case-insensitive on macOS), so mrInit always asks to replace a Readme.txt that is not in the session | only `<session>/Readme.txt` counts | core/mrinit.py |
 | mlrImageOrient accepts an orientation with a non-axis letter (e.g. 'LPX') and then fails indexing with 0 | rejected like other invalid orientations (returns xform `None`) | io/mlrimage.py |
 | glmContrastPlot's ROI panel divides the std across the `roin` voxels that pass the r2 cutoff by `sqrt(size(roi.scanCoords,2))`, i.e. by *every* voxel in the ROI (glmContrastPlot.m:188,190), so its error bars are too small by sqrt(roin/nTotal): 3x when 11 of 100 voxels pass. Invisible when nothing is cut off. | divides by sqrt(roin), the n the std was taken over. (Commit 0967456's message wrongly described the MATLAB version as a deliberate quirk.) | plot/interrogators.py |
+| corAnalPlot's ROI error bars (corAnalPlot.m:49) are `std(100*roi.tSeries/mean(tseries),1,1)/sqrt(n)`: the spread of the voxels' *raw* intensities scaled by the ROI's grand mean, drawn on the detrended percent series of the ROI mean. Voxel baselines differ by tens of percent, so the bars mostly measure that: about 4x too large on the example session's retinotopy (median 2.9% against 0.74% for its 200 most coherent voxels, voxel-mean CV 41%). | each voxel goes through the same percent conversion as the plotted line (computeCoranal's percentTSeries); the bars are the standard error across voxels (std normalised by N as in MATLAB), n = voxels whose conversion is finite | plot/interrogators.py |
+| averageTSeries.m:219,232 adds the scans with `nansum` but divides by `length(scanList)`, so where k of N scans are NaN (outside a warped or motion-compensated scan's field of view) the average is (N-k)/N of the true mean, and 0 where every scan is NaN | divides by the number of scans with data at that voxel and frame (NaN where none); without NaNs the arithmetic is exactly MATLAB's | analysis/average.py |
+| timeSeriesStatsPlot.m:39-43 averages, plots and Fourier-transforms the ROI over *every* frame, so its title's Mean/Median/STD/mean-std include the junk frames that the voxel panel and the timeSeriesStats overlays drop (a few bright pre-steady-state frames inflate the STD several-fold); for a one-voxel ROI its `mean(roi.tSeries)` averages over time instead of voxels | junk frames dropped, as for the voxel; the ROI mean is always over voxels | plot/interrogators.py |
+| getGlmContrast.m:115 takes the residual degrees of freedom as `length(d.volumes)-size(scm2,2)`, counting only the contrast columns although the null-space columns were fitted too, so every contrast standard error is too small by sqrt((n-nEV)/(n-nC)): 0.9991 for the 7T concatenation (1680 frames), about 0.96 for one 168-frame run with 16 regressors | dof = n - nC - nNull; tests/test_glm_reference.py checks the port equals MATLAB times exactly that factor | analysis/glm.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)
 
@@ -41,7 +46,6 @@ crashes and data errors; list every deviation here.
 | re-running mrInit on an existing session modifies the loaded `session`/`groups`: other groups, extra session fields and old auxParams are kept | core/mrinit.py |
 | `getext` searches the whole path string (an extension-less file in a dotted directory gets part of the path as "extension") | core/mlrutil.py |
 | every selected overlay uses the first overlay's alpha; no ROI highlight with several ROIs selected | render/overlay.py, render/rois.py |
-| `setRangeToMaxAroundZero` takes the max of `overlayIm(mask)`, i.e. overlay 1's values at this overlay's mask | render/overlay.py |
 | alpha overlays: a negative base with a fractional exponent is complex (real part used); a corAnal amp/ph alpha overlay averaged over depth keeps its complex mean (real part used) | render/overlay.py |
 | mrImRotate's arithmetic (nearest ties decided by cos(pi/2) = 6e-17; odd x even 90-degree 'loose' rotations grow by a row/column) | render/imgproc.py |
 
@@ -191,3 +195,30 @@ floating-point accumulation order and nothing else.
 | the returned `d` is a copy with `r2` attached, and is always the last analysed scan | MATLAB returns the whole `erAnal.d` cell when it has more than one slot, and only ever attaches `r2` to element 1; its value semantics also mean the returned struct cannot reach back into the installed analysis, which here needs an explicit copy | analysis/glm.py, analysis/eventrelated.py |
 | cancelling the HRF-parameter dialog cancels the analysis | MATLAB's `while askForParams` loop re-opens the top-level dialog instead | analysis/glm.py |
 | hrf models other than `hrfDiffGamma` raise | the others (hrfBoxcar, hrfDeconvolution, hrfFslFlobs, hrfDoubleGamma) belong to the GLM_v2 plugin, which is not ported | analysis/glm.py |
+
+## Statistics audit of mrTools (2026-11-23)
+
+A sweep of mrLoadRet/Analysis, Plot, Plugin/GLM_v2 and the interrogators for summary statistics
+whose n does not match the data they summarise (the glmContrastPlot class of mistake), done by an
+independent sub-agent and checked against the source. Everything it found in *ported* code is in
+"Fixed on purpose" above (glmContrastPlot, corAnalPlot, averageTSeries, timeSeriesStatsPlot,
+getGlmContrast), as is setRangeToMaxAroundZero from the same day's re-check of "Kept on purpose".
+It also found a port bug that was not MATLAB's: gethdr ignored `d.hrf`, so for a GLM the "Scaled
+HRF" panel and the ROI mean showed raw betas instead of beta*hrf curves (fixed).
+
+Found in code that is **not ported yet** -- fix these when porting:
+
+| MATLAB | what is wrong | effect | reached |
+|---|---|---|---|
+| GLM_v2/newGlmAnalysis/glmPlot.m:207-210, `sqrt(mean(f.betaSte.^2,3))` | the "ROI estimate standard error (assuming no spatial correlation)" option leaves out the 1/n: the SE of a mean of n independent estimates is sqrt(mean(se^2)/n) | too large by sqrt(nVoxels), 10x at 100 voxels | ROI error-bar menu, option 3 (option 1 is the default) |
+| glmPlot.m:241,247 with getGlmStatistics.m:890,893 | the bootstrap confidence interval is stored as its full width and drawn as +- that width | interval drawn twice as wide | only with the "(EXPERIMENTAL)" bootstrapIntervals option |
+| GLM_v2/combineTransformOverlayFunctions/coherenceToP.m:19 | applies the one-regressor correlation t-test to a coherence fitted with two regressors (cos and sin) after detrending; the null is F(2, n-3) on C^2 | p about 10x too small near usual thresholds (n=160, C=0.25: 7e-4 instead of 6e-3) | Combine/Transform Overlays |
+| combineTransformOverlayFunctions/rmHotellingT2.m:67 vs 70, 77-79 | mean vector from nanmean per variable, but N and the covariance from complete samples only | only when the variables' NaN masks differ | rarely |
+| Plot/mlrSpikeDetector.m:121-126,147,156 | with useMedian, the interquartile range is used as if it were the SD | reported z is 0.74x a Gaussian z; the threshold is 1.35x stricter than stated | non-default useMedian box |
+| getGlmStatistics.m:962 | in 'Or' mode the "T" overlay is sqrt(F) with more than one numerator degree of freedom, so it is not t-distributed (its p-values are right) | mislabelled statistic | 'Or' contrasts |
+
+Not reachable in MATLAB (they error first or are switched off), so nothing to port as-is:
+roisConfidenceInterval.m:103,354; makeCorrelationMap.m:16 (a syntax error, which also makes
+erCorrelationPlot unreachable); glmAnalysis's permutation tests (`computeRandP` is undefined);
+eventRelatedMultiple (eventRelatedGUI.m:63 forces inplaceConcat off); roiBaseOverlayPlot.m:129
+(`meanAndRange` is undefined); projectOutMeanVectorPlot.m:114.

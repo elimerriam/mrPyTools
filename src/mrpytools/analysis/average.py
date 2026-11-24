@@ -194,6 +194,7 @@ def _average(v, view_base, view_ave, params, scan_list, shift_list, reverse_list
         if [int(x) for x in np.ravel(view_get(view_base, "scandims", s))[:3]] != scan_dims:
             mlr.disp(f"(averageTSeries) Scan {s} has a different size from the base scan")
     ave = np.zeros(scan_dims + [n_frames])
+    count = None                       # scans with data per voxel/frame, once a NaN turns up
     swap_xy = np.array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]])
     orig_files, orig_groups = [], []
     junk = 0
@@ -214,11 +215,29 @@ def _average(v, view_base, view_ave, params, scan_list, shift_list, reverse_list
                 warped[:, :, :, f] = warp_affine3(ts[:, :, :, f], M, np.nan, 0, interp, scan_dims)
                 progress(f"Warping image volumes for scan {scan}", (f + 1) / n_frames)
             ts = warped
-        ave += np.nan_to_num(ts, nan=0.0)                                   # nansum
+        # Deviation (docs/differences.md, "Fixed on purpose"): averageTSeries.m adds the scans with
+        # nansum but divides by length(scanList), so where k of N scans are NaN (outside a warped
+        # or motion-compensated scan's field of view) the average is (N-k)/N of the true mean,
+        # and 0 where all are. Divide by the number of scans with data instead (NaN where none);
+        # without NaNs this is exactly MATLAB's arithmetic.
+        nan = np.isnan(ts)
+        if nan.any():
+            if count is None:                                  # every earlier scan had data
+                count = np.full(ave.shape, i, dtype=np.uint16)
+            ave += np.where(nan, 0.0, ts)
+            count += ~nan
+        else:
+            ave += ts
+            if count is not None:
+                count += 1
         progress("Computing average tSeries", (i + 1) / len(scan_list))
         orig_files.append(view_get(view_base, "tSeriesFile", scan))
         orig_groups.append(view_get(view_base, "groupName", view_get(view_base, "curGroup")))
-    ave /= len(scan_list)
+    if count is None:
+        ave /= len(scan_list)
+    else:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ave /= count
 
     sp = MatStruct()
     sp.originalFileName = _cellrow(orig_files)

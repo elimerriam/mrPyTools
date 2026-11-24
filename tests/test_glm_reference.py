@@ -142,5 +142,13 @@ def test_glm_contrast_matches_matlab(reference_glm, glm_view, monkeypatch):
             c[h::nhr, h::nhr] = contrast
         d = get_glm_contrast(d, c)
         _compare(f"slice {s} contrast ehdr", d.ehdr, _cells(reference_glm.cEhdr)[i])
-        _compare(f"slice {s} contrast ehdrste", d.ehdrste, _cells(reference_glm.cEhdrste)[i])
+        # getGlmContrast.m counts only the contrast columns in the residual degrees of freedom;
+        # the port also counts the fitted null-space columns (docs/differences.md), so its
+        # standard errors are MATLAB's times sqrt((n - nC) / (n - nC - nNull)).
+        n = np.asarray(d.scm).shape[0]
+        n_null = c.shape[1] - np.linalg.matrix_rank(c)
+        factor = np.sqrt((n - c.shape[0]) / (n - c.shape[0] - n_null))
+        assert 1.0 < factor < 1.01
+        _compare(f"slice {s} contrast ehdrste", d.ehdrste,
+                 np.asarray(_cells(reference_glm.cEhdrste)[i], dtype=float) * factor)
         _compare(f"slice {s} contrast r2", d.r2, _cells(reference_glm.cR2)[i])

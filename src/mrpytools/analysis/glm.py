@@ -211,6 +211,12 @@ def get_glm_contrast(d, contrasts, max_bytes: int = 400_000_000):
     nx, ny, nz = (int(x) for x in data.shape[:3])
     volumes = np.asarray(d.volumes, dtype=int) - 1 if "volumes" in d else np.arange(data.shape[3])
     n_vol, n_cols2 = scm2.shape
+    # Deviation (docs/differences.md, "Fixed on purpose"): getGlmContrast.m:115 takes the residual
+    # degrees of freedom as n - size(scm2,2), but the null-space columns (scm1) were fitted too,
+    # so its S2 -- and every contrast standard error -- comes out too small by
+    # sqrt((n-nEV)/(n-nC)) (0.9991 for the 7T concatenation, ~0.96 for one short run).
+    n_cols1 = 0 if scm1 is None else scm1.shape[1]
+    dof = n_vol - n_cols2 - n_cols1
     n_vox = nx * ny * nz
     ehdr = np.empty((n_cols2, n_vox))
     ehdrste = np.empty((n_cols2, n_vox))
@@ -230,7 +236,7 @@ def get_glm_contrast(d, contrasts, max_bytes: int = 400_000_000):
             e = precalc2 @ resid1
             resid = resid1 - scm2 @ e
             ssr = np.einsum("ij,ij->j", resid, resid)
-            s2 = ssr / (n_vol - n_cols2)
+            s2 = ssr / dof
             ehdr[:, start:stop] = e
             ehdrste[:, start:stop] = np.sqrt(diag_inv[:, None] * s2[None, :])
             r2[start:stop] = 1.0 - ssr / sst

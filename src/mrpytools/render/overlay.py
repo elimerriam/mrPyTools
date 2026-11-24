@@ -441,9 +441,11 @@ def compute_overlay(v, base2overlay, base_coords_homogeneous, base_dims, alpha=N
         elif ctype == "setRangeToMaxAroundZero":
             overlays.colorRange[i, :] = np.ravel(np.asarray(_vg(v, "overlayClip", cur[i]), dtype=float))
             if np.any(mask_i):
-                # MATLAB quirk kept: overlayIm(mask) indexes the first r*c elements, i.e. the
-                # first overlay's values at this overlay's mask
-                maxval = np.nanmax(np.abs(_re(overlays.overlayIm[:, :, 0][mask_i])))
+                # Deviation (docs/differences.md, "Fixed on purpose"): computeOverlay.m takes
+                # max(abs(overlayIm(mask))), which indexes the first r*c elements -- overlay 1's
+                # values, whichever overlay is being scaled (its setRangeToMax branch uses the
+                # overlay's own slab). Use this overlay's values.
+                maxval = np.nanmax(np.abs(_re(overlays.overlayIm[:, :, i][mask_i])))
                 overlays.colorRange[i, :] = [-maxval, maxval]
         elif ctype in ("setRangeToMaxAcrossSlices", "setRangeToMaxAcrossSlicesAndScans"):
             overlays.colorRange[i, :] = np.ravel(np.asarray(_vg(v, "overlayClip", cur[i]), dtype=float))

@@ -268,3 +268,28 @@ def test_compute_base_cache_follows_its_inputs(rv):  # noqa: F811
     gamma = B.compute_base(v, 1, 2, 3, 0.0)
     assert not np.array_equal(np.asarray(gamma.RGB, float), np.asarray(clipped.RGB, float)), \
         "stale cache: the new gamma was ignored"
+
+
+def test_set_range_to_max_around_zero_scales_each_overlay_by_its_own_values(rv):  # noqa: F811
+    """computeOverlay.m's setRangeToMaxAroundZero takes max(abs(overlayIm(mask))), which reads
+    overlay 1's image whichever overlay it scales; the port uses each overlay's own values
+    (docs/differences.md, "Fixed on purpose")."""
+    from mrpytools.core.view import view_set
+    from mrpytools.io.matfile import as_list
+    from mrpytools.render.display import refresh_display
+    v = rv
+    ovs = as_list(v.s.analyses[0].overlays)
+    shape = np.shape(np.asarray(ovs[0].data[0, 0]))
+    rng = np.random.default_rng(3)
+    co, amp = rng.uniform(0.0, 0.5, shape), rng.uniform(-3.0, 3.0, shape)
+    for o, d, clip in ((ovs[0], co, [0.0, 1.0]), (ovs[1], amp, [-10.0, 10.0])):
+        cell = np.empty((1, 1), dtype=object)
+        cell[0, 0] = d
+        o.data, o.clip, o.range = cell, np.array([clip]), np.array([clip])
+    ovs[1].colormapType = "setRangeToMaxAroundZero"
+    view_set(v, "curOverlay", [1, 2])
+    out = refresh_display(v)
+    cr = np.asarray(out.overlays.colorRange, dtype=float)
+    m = np.abs(amp[:, :, 1]).max()                     # the displayed slice is z = 2
+    np.testing.assert_allclose(cr[1], [-m, m])
+    assert m > 1.0                                     # overlay 1's values (<= 0.5) would not do

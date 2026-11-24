@@ -212,10 +212,26 @@ def test_cor_anal_plot_roi_and_shift(sess):
     assert p1.title.startswith("Times series from roi r (n=2) ")
     blk = np.stack([data[1, 2, 1], data[2, 2, 1]]).astype(float)         # (2, T)
     m = blk.mean(0)
-    ste = (np.std(100 * blk / m.mean(), axis=0) / np.sqrt(2))[JUNK:JUNK + NFR]
+    # the standard error across voxels of each voxel's own percent series (corAnalPlot.m uses
+    # the raw intensities scaled by the ROI's grand mean instead -- fixed on purpose)
+    _, _, _, pt_vox = compute_coranal(blk[:, JUNK:JUNK + NFR].T, NCYC, "Linear", "Divide by mean",
+                                      "Cosine")
+    ste = np.std(pt_vox, axis=1) / np.sqrt(2)
     np.testing.assert_allclose(p1.traces[0].err, ste)
     _, _, _, pt = compute_coranal(m[JUNK:JUNK + NFR], NCYC, "Linear", "Divide by mean", "Cosine")
     np.testing.assert_allclose(p1.traces[0].y, pt)
+    # a voxel twice as bright with the same percent response adds nothing to the error bars,
+    # whereas MATLAB's raw-intensity spread would make them as large as the baseline gap
+    import mrpytools.plot.interrogators as itg
+    two = np.stack([blk[0], 2 * blk[0]])
+    real_load = itg.load_roi_tseries
+    try:
+        itg.load_roi_tseries = lambda *a, **k: MatStruct(name="r", n=2.0, tSeries=two)
+        err = cor_anal_plot(v, 3, 1, 2, 3, 2, [roi]).panels[0].traces[0].err
+    finally:
+        itg.load_roi_tseries = real_load
+    np.testing.assert_allclose(err, 0.0, atol=1e-9)
+    assert np.median(np.std(100 * two / two.mean(0).mean(), axis=0) / np.sqrt(2)) > 10
     # shift held: ROI ignored, single voxel plotted
     fig = cor_anal_plot(v, 3, 1, 2, 3, 2, [roi], shift_down=True)
     assert fig.panels[0].title.startswith("Times series from voxel [2 3 2]")

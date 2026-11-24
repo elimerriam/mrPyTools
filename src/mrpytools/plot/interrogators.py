@@ -214,9 +214,19 @@ def cor_anal_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False):
         if rd.n == 0 or is_empty(rd.tSeries):
             raise RuntimeError(f"(corAnalPlot) ROI {rd.name} has no voxels in this scan")
         tseries = rd.tSeries.mean(axis=0)
+        # Deviation (docs/differences.md, "Fixed on purpose"): corAnalPlot.m:49 takes
+        # std(100*roi.tSeries/mean(tseries),1,1)/sqrt(n) -- the spread of the voxels' *raw*
+        # intensities, scaled by the ROI's grand mean -- and draws it on the detrended percent
+        # series of the ROI mean. Voxel baselines differ by tens of percent, so the bars mostly
+        # measure that: ~4x too large on the example session's retinotopy (2.9% against 0.74%
+        # for 200 voxels). Put each voxel through the same percent conversion as the plotted
+        # line and take the standard error across voxels (std normalised by N, as MATLAB's),
+        # with n the voxels whose conversion is finite.
+        vox = np.asarray(rd.tSeries, dtype=float)[:, junk:junk + nframes].T     # frames x voxels
         with np.errstate(divide="ignore", invalid="ignore"):
-            ptseries_ste = np.std(100 * rd.tSeries / tseries.mean(), axis=0) / np.sqrt(rd.n)
-        ptseries_ste = ptseries_ste[junk:junk + nframes]
+            pt_vox = compute_coranal(vox, ncycles, detrend, spatialnorm, trig)[3]
+        ok = np.isfinite(pt_vox).all(axis=0)
+        ptseries_ste = np.std(pt_vox[:, ok], axis=1) / np.sqrt(ok.sum()) if ok.any() else None
         header = "Times series from roi %s (n=%i)" % (rd.name, rd.n)
     else:
         tseries = _single_voxel_tseries(v, scan, x, y, z)
@@ -638,7 +648,13 @@ def time_series_stats_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=F
         names = view_get(v, "roiNames") or []
         hits = [i + 1 for i, nm in enumerate(names) if nm == roi[0].name]
         rd = load_roi_tseries(v, hits[-1], view_get(v, "curScan"), view_get(v, "curGroup"))
-        mean = np.asarray(rd.tSeries, dtype=float).mean(axis=0)
+        # Deviation (docs/differences.md, "Fixed on purpose"): timeSeriesStatsPlot.m averages,
+        # plots and FFTs the ROI over *every* frame, junk frames included, while the voxel panel
+        # and the timeSeriesStats overlays drop them; a few bright pre-steady-state frames then
+        # inflate the STD several-fold. Use the same frames as the voxel. (MATLAB's
+        # mean(roi.tSeries) of a one-voxel ROI also averages over time; here it is over voxels.)
+        rts = np.atleast_2d(np.asarray(rd.tSeries, dtype=float))[:, junk:junk + nframes]
+        mean = rts.mean(axis=0)
         m = float(np.mean(mean))
         sd = float(np.std(mean, ddof=1)) if mean.size > 1 else 0.0
         ttl = ("Mean tSeries of %s (n=%i)\nMean: %f Median: %f STD: %f mean/std: %f"

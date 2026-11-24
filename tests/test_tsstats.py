@@ -85,3 +85,28 @@ def test_interrogator_plot(sess):
     assert p1.title.count("=") == 6
     np.testing.assert_allclose(p1.traces[0].y, d[2, 3, 1, JUNK:JUNK + (T - JUNK)])
     assert p2.title == "Voxel: [3 4 2]" and len(p2.traces[0].x) == (T - JUNK) // 2
+
+
+def test_interrogator_roi_panel_drops_the_junk_frames(sess, monkeypatch):
+    """timeSeriesStatsPlot.m computes the ROI's Mean/Median/STD -- and plots it and its FFT --
+    over every frame, junk frames included, while the voxel panel and the overlays drop them.
+    The port drops them for the ROI too (docs/differences.md, "Fixed on purpose")."""
+    from mrpytools.core.validate import isroi
+    from mrpytools.core.view import view_set
+    from mrpytools.io.matfile import MatStruct
+    from mrpytools.plot import interrogators as itg
+    v, d = sess
+    time_series_stats(v, default_params=True)
+    view_set(v, "newROI", isroi(MatStruct(name="r", coords=np.ones((4, 1)), xform=np.eye(4),
+                                          voxelSize=np.ones((1, 3)), color="red"))[1])
+    ts = d.reshape(-1, T)[2:7].astype(float)            # 5 voxels without NaNs, every frame
+    ts[:, :JUNK] += 1000.0                              # pre-steady-state frames, far brighter
+    monkeypatch.setattr(itg, "load_roi_tseries",
+                        lambda v, n, scan, group: MatStruct(name="r", n=5.0, tSeries=ts))
+    fig = time_series_stats_plot(v, 1, 1, 3, 4, 2, [MatStruct(name="r")])
+    by_pos = {(p.row, p.col): p for p in fig.panels}
+    mean = ts[:, JUNK:].mean(axis=0)
+    assert ("STD: %f mean/std: %f" % (np.std(mean, ddof=1), mean.mean() / np.std(mean, ddof=1))
+            in by_pos[(0, 1)].title)
+    np.testing.assert_allclose(by_pos[(0, 1)].traces[0].y, mean)
+    assert len(by_pos[(1, 1)].traces[0].x) == (T - JUNK) // 2

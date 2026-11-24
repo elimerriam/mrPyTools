@@ -279,6 +279,10 @@ def test_glm_contrast_plot_lays_out_matlabs_panels(syn_view):  # noqa: F811
     hdr = by_pos[(1, 0)]
     assert hdr.title.startswith("Scaled HRF: (2,1,1): r2=")
     assert hdr.ylabel == "% Signal change" and len(hdr.traces) == 2
+    # one curve per condition, as long as the stored hrf (gethdr scales the betas by it)
+    from mrpytools.plot.interrogators import _cells
+    hrflen = np.asarray(_cells(view_get(syn_view, "analysis").get("d"))[0].hrf).shape[0]
+    assert hrflen > 1 and all(np.size(t.y) == hrflen for t in hdr.traces)
 
 
 def test_glm_contrast_plot_adds_the_deconvolution_panel(syn_view):  # noqa: F811
@@ -446,4 +450,40 @@ def test_glm_contrast_plot_roi_standard_error_uses_the_voxels_over_the_cutoff(sy
     assert not np.allclose(bars_err, expected[:, 0] * np.sqrt(n / n_total)), \
         "MATLAB's denominator (every ROI voxel) would give the same bars -- the test is too weak"
     hdr_err = np.concatenate([np.ravel(t.err) for t in by_pos[(1, 1)].traces])
-    np.testing.assert_allclose(hdr_err, expected.ravel(), rtol=1e-12)
+    # the response panel averages gethdr's curves, beta * hrf' (gethdr.m), per voxel
+    hrf = np.asarray(d.hrf, dtype=float)                                       # hrflen x 1
+    curves = np.einsum("nhc,lc->nhl", conts, hrf)                              # n x nhdr x hrflen
+    curves_ste = curves.std(axis=0, ddof=1) / np.sqrt(n)
+    np.testing.assert_allclose(hdr_err, curves_ste.ravel(), rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(np.concatenate([t.y for t in by_pos[(1, 1)].traces]),
+                               curves.mean(axis=0).ravel(), rtol=1e-12, atol=1e-15)
+
+
+def test_gethdr_scales_glm_betas_by_the_hrf():
+    """gethdr.m: with d.hrf, hdr = ehdr*hrf' and hdrste = sqrt(ehdrste.^2*(hrf.^2)'); the time
+    axis follows the HRF's length. Without d.hrf (a deconvolution) the estimates pass through."""
+    from mrpytools.analysis.eventrelated import gethdr
+    hrf = np.array([[0.0], [1.0], [0.5]])
+    d = MatStruct(tr=2.0, hdrlen=1.0, hrf=hrf,
+                  ehdr=np.array([2.0, 3.0]).reshape(1, 1, 1, 2, 1),
+                  ehdrste=np.array([0.5, 1.0]).reshape(1, 1, 1, 2, 1))
+    hdr, time, ste = gethdr(d, 1, 1, 1)
+    np.testing.assert_allclose(hdr, [[0, 2, 1], [0, 3, 1.5]])
+    np.testing.assert_allclose(time, [1, 3, 5])
+    np.testing.assert_allclose(ste, [[0, 0.5, 0.25], [0, 1, 0.5]])
+    # as loaded from a MATLAB file: the trailing singleton component dimension is gone
+    d.ehdr, d.ehdrste = d.ehdr.reshape(1, 1, 1, 2), d.ehdrste.reshape(1, 1, 1, 2)
+    np.testing.assert_allclose(gethdr(d, [1, 1, 1])[0], [[0, 2, 1], [0, 3, 1.5]])
+    # two components (hrf with its derivative): the components are summed through the hrf
+    d2 = MatStruct(tr=1.0, hrf=np.array([[1.0, 0.0], [0.0, 1.0]]),
+                   ehdr=np.array([[1.0, 2.0]]).reshape(1, 1, 1, 1, 2),
+                   ehdrste=np.array([[3.0, 4.0]]).reshape(1, 1, 1, 1, 2))
+    hdr2, _, ste2 = gethdr(d2, 1, 1, 1)
+    np.testing.assert_allclose(hdr2, [[1.0, 2.0]])
+    np.testing.assert_allclose(ste2, [[3.0, 4.0]])
+    # a deconvolution has no hrf: nhdr x hdrlen straight out of ehdr
+    d3 = MatStruct(tr=1.5, ehdr=np.arange(6.0).reshape(1, 1, 1, 2, 3))
+    hdr3, time3, ste3 = gethdr(d3, 1, 1, 1)
+    np.testing.assert_array_equal(hdr3, np.arange(6.0).reshape(2, 3))
+    np.testing.assert_allclose(time3, [0.75, 2.25, 3.75])
+    assert ste3 is None

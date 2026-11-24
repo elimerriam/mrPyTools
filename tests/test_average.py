@@ -107,7 +107,29 @@ def test_scans_with_different_transforms_are_warped(tmp_path, monkeypatch):
         g = view_get(v, "groupNum", "Averages")
         ave = load_tseries(v, 1, None, None, None, None, "double", g)
         np.testing.assert_allclose(ave[1:], base[1:], rtol=1e-4, atol=1e-4)      # warped scan 2 lines up with scan 1
-        np.testing.assert_allclose(ave[0], base[0] / 2, rtol=1e-4, atol=1e-4)    # outside scan 2: NaN counts as 0 (nansum)
+        # outside scan 2's field of view (NaN after warping) only scan 1 has data, so the
+        # average is scan 1's value -- averageTSeries.m divides by both scans and gives half
+        np.testing.assert_allclose(ave[0], base[0], rtol=1e-4, atol=1e-4)
+    finally:
+        mlr.reset()
+
+
+def test_nan_frames_are_left_out_of_the_average(tmp_path, monkeypatch):
+    """averageTSeries.m divides its nansum by every scan; the port divides by the scans that
+    have data at that voxel and frame, and gives NaN where none has (docs/differences.md)."""
+    rng = np.random.default_rng(2)
+    a = rng.standard_normal((3, 3, 2, T)).astype(np.float32) + 5
+    b = rng.standard_normal((3, 3, 2, T)).astype(np.float32) + 5
+    a[0, 0, 0, :] = np.nan                              # missing from one scan
+    a[1, 1, 1, 3] = b[1, 1, 1, 3] = np.nan              # missing from both, in one frame
+    v = make_session(str(tmp_path / "s"), [a, b], junk=0, monkeypatch=monkeypatch)
+    try:
+        average_tseries(v, default_params=True)
+        ave = load_tseries(v, 1, None, None, None, None, "double", view_get(v, "groupNum", "Averages"))
+        np.testing.assert_allclose(ave[0, 0, 0], b[0, 0, 0], rtol=1e-6)
+        assert np.isnan(ave[1, 1, 1, 3]) and np.isfinite(np.delete(ave[1, 1, 1], 3)).all()
+        np.testing.assert_allclose(ave[2, 2, 1], (a[2, 2, 1].astype(float) + b[2, 2, 1]) / 2,
+                                   rtol=1e-6)
     finally:
         mlr.reset()
 
