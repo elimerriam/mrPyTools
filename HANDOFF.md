@@ -32,12 +32,12 @@ analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and the .off 
 | 6d — glmContrastPlot interrogator | **done and tested**; ROI standard error fixed 2026-11-23 |
 | audit — statistics across mrTools (2026-11-23) | **done**: fixes in docs/differences.md "Fixed on purpose"; unported findings in its last section |
 | design review (2026-11-23) | **done**: notes/07_design_review.md |
-| restructuring (notes/07, end) | steps 1 (mlab, b04babf), 5 (caches, 3e3c074), 2 (UI interface, logging, tracebacks, fc095a2; GUI-tested and pushed) 3 (analysis registry, 7bf60e1; GUI-tested) and 4 (background compute with Cancel, d9467a1 -- **GUI run pending**) done: the restructuring is complete once step 4 passes on the Mac |
-| 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. MATLAB's FreeSurfer surface offset ((1/d − 1) voxels; 0.3 mm per axis at 0.7 mm) is **corrected by default** at import, with a MATLAB switch and a fix-surface-offset tool (b3f30b3). No GUI menu entry for the imports yet |
+| restructuring (notes/07, end) | steps 1 (mlab, b04babf), 5 (caches, 3e3c074), 2 (UI interface, logging, tracebacks, fc095a2; GUI-tested and pushed) 3 (analysis registry, 7bf60e1) and 4 (background compute with Cancel, d9467a1) done and GUI-tested: **the restructuring is complete** |
+| 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. MATLAB's FreeSurfer surface offset ((1/d − 1) voxels; 0.3 mm per axis at 0.7 mm) is **corrected by default** at import, with a MATLAB switch and a fix-surface-offset tool (b3f30b3). In the GUI since ee0cb38: File > Base anatomy > Import surface (mrSurfViewer's choices, no 3-D preview) and Import FreeSurfer subject... -- **GUI run pending**; Import flat not ported |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 733 tests (`python -m pytest`): 706 pass and 27 skip in the sandbox as of commit
-d9467a1 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
+Test suite: 743 tests (`python -m pytest`): 716 pass and 27 skip in the sandbox as of commit
+ee0cb38 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
 copies connected (the skips are the phase0/4/5/motion references and Qt). On the Mac also
 `pytest -m gui tests/test_gui.py` -- **not run since 81e589f**, which touched gui/imageview.py,
 and steps 1/5 changed core code the GUI uses. Tests run with MATLAB's default preferences (autouse
@@ -50,7 +50,7 @@ run (e.g. by file) if it grows.
 
 ### Working tree state at the end of the 2026-11-24 session
 
-Clean: everything is committed and tested (last commit d9467a1, or the HANDOFF commit after it).
+Clean: everything is committed and tested (last commit ee0cb38, or the HANDOFF commit after it).
 The user pushes from the Mac (`git push`). Local FreeSurfer copies are in ~/dataLocal/freesurfer
 (s0017b, CBPatient4_7T; s0108cm/surfRelax is a symlink into Box -- leave it alone); connect that
 folder for the real-data tests, with MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax and
@@ -69,19 +69,16 @@ MATLAB-made base. Not yet checked on a real sub-millimetre *flat* base. Every MA
 base of a sub-millimetre FreeSurfer subject (and analyses that sampled depths through it) still
 carries the offset; worth telling the mrTools maintainers.
 
-### First: the GUI check of restructuring step 4 (d9467a1)
+### First: the GUI check of the surface import menus (ee0cb38)
 
-Step 4 runs corAnal, Event Related, GLM and Time Series Statistics in a background thread with a
-modeless progress dialog and a working Cancel. Threading + Qt mistakes only show on the Mac. In the
-venv: `python -m pytest -m gui tests/test_gui.py -rs` (5 new tests), then in the window (on a
-session copy, since these analyses save): each of the four shows a progress dialog with Cancel
-while the window stays usable, and ends with "<title> done"; Cancel says "Cancelling ..." then
-"<title> cancelled", and no analysis appears and no file is written; during a job every
-Analysis-menu item is disabled, re-enabled at the end; View/Modify Params & Recompute also runs in
-the background; switching groups during a job, the view returns to the analysis' group at the end;
-with a modal dialog (e.g. Preferences) open when a job ends, install waits until it closes; Cmd-Q
-during the 7T event-related run closes within ~2 s without a crash; Motion Compensation, Average
-and Concatenate behave as before. Steps 2 and 3 were GUI-tested and pushed.
+File > Base anatomy > Import surface and Import FreeSurfer subject... were placeholders until
+ee0cb38 (the owner could not import a surface). In the venv: `python -m pytest -m gui
+tests/test_gui.py -rs` (new: test_import_surface_menu_items), then in the window: Import surface
+-> pick ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_left_WM.off -> the dialog's popups show the
+WM/GM pair, "Same as surface", the curvature and 0017b_mprage_pp.hdr -> OK -> the surface base
+appears and is current; Import FreeSurfer subject... -> pick ~/dataLocal/freesurfer/CBPatient4_7T
+-> "Import existing" -> the same dialog for CBPatient4_7T_left_WM.off -> OK. Save a new base with
+File > Base anatomy > Save. Restructuring step 4 (d9467a1) was GUI-tested and pushed.
 
 ### Earlier on 2026-11-24: the GUI tests had been skipped
 
