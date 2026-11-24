@@ -33,11 +33,11 @@ analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and the .off 
 | audit — statistics across mrTools (2026-11-23) | **done**: fixes in docs/differences.md "Fixed on purpose"; unported findings in its last section |
 | design review (2026-11-23) | **done**: notes/07_design_review.md |
 | restructuring (notes/07, end) | steps 1 (mlab, b04babf) and 5 (cache registry, strict arrays, shallow validators, 3e3c074) **done**; steps 2-4 (UI services, analysis registry, background compute) **not started** -- they touch gui/, so they need the user's GUI runs in between |
-| 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. Found and confirmed: MATLAB's chain displaces FreeSurfer surfaces by (1/d − 1) voxels (0.3 mm per axis at 0.7 mm) — **decision pending**, see "First" below. No GUI menu entry for the imports yet |
+| 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. MATLAB's FreeSurfer surface offset ((1/d − 1) voxels; 0.3 mm per axis at 0.7 mm) is **corrected by default** at import, with a MATLAB switch and a fix-surface-offset tool (b3f30b3). No GUI menu entry for the imports yet |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 657 tests (`python -m pytest`): 630 pass and 27 skip in the sandbox as of commit
-f342677 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
+Test suite: 663 tests (`python -m pytest`): 636 pass and 27 skip in the sandbox as of commit
+b3f30b3 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
 copies connected (the skips are the phase0/4/5/motion references and Qt). On the Mac also
 `pytest -m gui tests/test_gui.py` -- **not run since 81e589f**, which touched gui/imageview.py,
 and steps 1/5 changed core code the GUI uses. Tests run with MATLAB's default preferences (autouse
@@ -50,25 +50,33 @@ run (e.g. by file) if it grows.
 
 ### Working tree state at the end of the 2026-11-24 session
 
-Clean: everything is committed and tested (last commit f342677, or the HANDOFF commit after it).
+Clean: everything is committed and tested (last commit b3f30b3, or the HANDOFF commit after it).
 The user pushes from the Mac (`git push`). Local FreeSurfer copies are in ~/dataLocal/freesurfer
 (s0017b, CBPatient4_7T; s0108cm/surfRelax is a symlink into Box -- leave it alone); connect that
 folder for the real-data tests, with MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax and
 MRPY_TEST_FREESURFER=<mnt>/freesurfer/CBPatient4_7T (on the Mac the defaults find them).
 
-### First: decide what to do about MATLAB's FreeSurfer surface offset (confirmed 2026-11-24)
+### Done: MATLAB's FreeSurfer surface offset (confirmed and fixed 2026-11-24, b3f30b3)
 
 MATLAB's chain (mlrImportFreeSurfer's freeSurfer2off, then importSurfaceOFF's world2array) puts
 FreeSurfer surfaces (1/d − 1) voxels off the anatomy along +x, +y, +z: 0.43 voxel = 0.3 mm per
 axis (0.52 mm in all) for the 0.7 mm CBPatient4_7T, nothing at 1 mm. Confirmed by the arithmetic
-in the MATLAB source, by MATLAB's own files, and in the image (validation/surface_offset_check.py:
-the white/grey boundary is sharpest at FreeSurfer's vertex positions, 10-12% less sharp at
-MATLAB's; the 1 mm s0017b is a clean control). Every MATLAB-made surface base of a sub-millimetre
-FreeSurfer subject carries it, and with it every depth assignment. mrPyTools currently reproduces
-it. Options to put to the user: keep MATLAB's behaviour (document, warn on import when d != 1);
-correct it in import_surface_off by default (re-imported bases then differ from MATLAB's stored
-ones) with a utility to correct existing bases; or both behind an option. Also worth telling the
-mrTools maintainers.
+in the MATLAB source, by MATLAB's own files, and in the image (validation/surface_offset_check.py).
+The user chose: correct by default, keep a switch, provide a tool. So import_surface_off corrects
+surfaces found in a FreeSurfer subject's surfRelax (`fix_freesurfer_offset=False` reproduces
+MATLAB), and `mrpytools fix-surface-offset Anatomy/<name>.mat` writes a corrected copy of a
+MATLAB-made base. Not yet checked on a real sub-millimetre *flat* base. Every MATLAB-made surface
+base of a sub-millimetre FreeSurfer subject (and analyses that sampled depths through it) still
+carries the offset; worth telling the mrTools maintainers.
+
+### First: re-run the GUI tests in the venv
+
+On 2026-11-24 `pytest -m gui tests/test_gui.py` on the Mac printed "1 skipped, 20 warnings": the
+module skipped (no PySide6/vispy/pytest-qt in that Python -- the venv was not active), so the GUI
+has **not** been tested since 81e589f. Run `source .venv/bin/activate.csh; rehash;
+python -m pytest -m gui tests/test_gui.py -rs` (install `pip install -e '.[test,gui]'` if a
+module is missing). The GUI tests now run in strict mode, so a "read-only" error points at GUI
+code that modifies a stored array in place.
 
 ### Then: restructuring steps 2-4 (notes/07)
 
