@@ -372,3 +372,25 @@ def test_event_related_plot_reads_the_matlab_analysis(er_view, er_session_dir, m
     stored_ehdr = np.asarray(a.get("d").flat[0].get("ehdr"))[59, 59, 25]
     for i, t in enumerate(hdr.traces):
         assert np.allclose(t.y, stored_ehdr[i], rtol=0, atol=0)
+
+
+# ------------------------------------------------------- MATLAB's round where the port had Python's
+def test_stim_duration_in_trs_rounds_halves_away_from_zero():
+    """getStimvol.m:337: stimDurations = max(1, round(stimDuration/tr)) with MATLAB's round, so a
+    duration of 2.5 or 4.5 TRs is 3 or 5 (Python's round gave 2 and 4)."""
+    for dur_s, trs in ((5.0, 3), (9.0, 5), (3.0, 2), (0.5, 1)):
+        d = MatStruct(stimfile=[MatStruct(filetype="stimvol", stimvol=[np.array([2.0, 10.0])])],
+                      tr=2.0, dim=np.array([[2.0, 2.0, 1.0, 20.0]]))
+        out = get_stimvol(d, MatStruct(varname="x", stimDuration=dur_s))
+        assert np.asarray(out.stimDurations[0]).tolist() == [trs, trs], dur_s
+
+
+def test_params_dialog_round_matches_matlab():
+    """mrParamsDialog's round=1 is MATLAB's round (-2.5 -> -3; the port had floor(x+0.5) -> -2),
+    and an integer round=N > 1 keeps N-1 decimal digits."""
+    from mrpytools.core.paramsinfo import parse_params_info, parse_value
+    one = parse_params_info([["n", 0.0, "round=1"]])[0]
+    assert parse_value(one, "-2.5", 0.0) == -3.0 and parse_value(one, "2.5", 0.0) == 3.0
+    assert parse_value(one, "0.49999999999999994", 1.0) == 0.0
+    three = parse_params_info([["n", 0.0, "round=3"]])[0]
+    assert parse_value(three, "1.23456", 0.0) == pytest.approx(1.23)

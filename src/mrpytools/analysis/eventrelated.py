@@ -23,7 +23,7 @@ from ..core.mlrutil import datestr_now, hot
 from ..core.prefs import get_pref
 from ..core.view import to_cell, view_get, view_set
 from ..io.matfile import MatStruct, is_empty
-from ..mlab import as_cell_items, iscell
+from ..mlab import as_cell_items, iscell, mround
 from ..io.tseries import load_tseries
 
 __all__ = ["stimconv", "make_scm", "get_r2", "load_scan", "event_related", "event_related_gui",
@@ -137,7 +137,7 @@ def get_num_slices_at_a_time(num_volumes, dims, precision="double"):
     max_blocksize = 250000000 if is_empty(max_blocksize) else float(np.ravel(max_blocksize)[0])
     raw = max_blocksize / (bytes_per_num * num_volumes * dims[0] * dims[1])
     n_slices = max(1, int(np.floor(raw)))
-    n_rows = max(int(round(dims[0] * raw)), 2) if raw < 1 else dims[0]
+    n_rows = max(int(mround(dims[0] * raw)), 2) if raw < 1 else dims[0]      # MATLAB round
     if n_rows == 2 and precision == "double":
         n_slices, raw, n_rows, _ = get_num_slices_at_a_time(num_volumes, dims, "single")
         mlr.disp(f"(getNumSlicesAtATime) Maximum blocksize of {int(max_blocksize)} for dimensions: "

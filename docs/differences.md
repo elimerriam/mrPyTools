@@ -243,9 +243,11 @@ times, `first + k*step`), `_colon` in render/rois.py (ROI supersampling offsets:
 `b`, and the middle element is `a + m*d` where MATLAB's colon takes `(a+b)/2`) and the colon in
 twoCondCmap. `mlab.mcolon` is MATLAB's algorithm.
 
-Also not changed, because they would change results, but not MATLAB's `round` either (found while
-merging): core/paramsinfo.py rounds a dialog field with `round=1` as `floor(x+0.5)` (-2.5 gives -2;
-mrParamsDialog's `round` gives -3); analysis/stimvol.py uses `np.round` (halves to even) for
-getStimvolFromVarname's `round(varval*10^7)/10^7` and Python's `round` for getStimvol's
-`round(stimDuration/tr)`, so a stimulus duration of exactly 2.5 TRs counts as 2 where MATLAB makes
-it 3; and analysis/eventrelated.py's getNumSlicesAtATime uses Python's `round` for its row count.
+Port bugs found while merging and fixed the same day (MATLAB's `round` was not used, so results
+differed from MATLAB at exact halves): core/paramsinfo.py rounded a dialog field with `round=1` as
+`floor(x+0.5)` (-2.5 gave -2; mrParamsDialog's `round` gives -3), and ignored `round=N` for N > 1
+(N-1 decimal digits in MATLAB, now supported); analysis/stimvol.py used `np.round` (halves to even)
+for getStimvolFromVarname's `round(varval*10^7)/10^7` and Python's `round` for getStimvol's
+`round(stimDuration/tr)`, so a stimulus duration of exactly 2.5 TRs counted as 2 where MATLAB makes
+it 3; analysis/eventrelated.py's getNumSlicesAtATime used Python's `round` for its row count. All
+now use `mlab.mround`.

@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..mlab import mround
+
 __all__ = ["Param", "parse_params_info", "defaults_of", "format_value", "parse_value", "parse_numbers"]
 
 _KEY_VALUE = {"callback", "callbackarg", "cancelcallback", "okcallback"}
@@ -35,7 +37,7 @@ class Param:
     options: list = field(default_factory=list)       # popupmenu entries
     incdec: tuple | None = None
     minmax: tuple | None = None
-    round: bool = False
+    round: float = 0.0
     contingent: str | None = None
     visible: bool = True
     editable: bool = True
@@ -117,7 +119,9 @@ def parse_params_info(info) -> list:
                     nums = parse_numbers(v) if isinstance(v, str) else list(np.ravel(v))
                     p.minmax = (float(nums[0]), float(nums[1])) if len(nums) >= 2 else None
                 elif k == "round":
-                    p.round = bool(float(v)) if isinstance(v, str) else bool(v)
+                    # mrParamsDialog: round=1 rounds to an integer, an integer round=N > 1 to N-1
+                    # decimal digits (stored as the number; still truthy when set)
+                    p.round = float(v) if isinstance(v, str) else float(np.ravel(v)[0])
                 elif k == "contingent":
                     p.contingent = str(v)
                 elif k in ("visible", "editable"):
@@ -180,7 +184,13 @@ def parse_value(p: Param, text, previous):
             return previous
         x = nums[0]
         if p.round:
-            x = float(np.floor(x + 0.5))
+            # mrParamsDialog.m:565-573, with MATLAB's round (halves away from zero: -2.5 -> -3;
+            # the port used floor(x+0.5), which gave -2)
+            r = float(p.round)
+            if r == int(r) and r > 1:
+                x = float(mround(x * 10 ** (r - 1)) / 10 ** (r - 1))
+            else:
+                x = float(mround(x))
         if p.minmax is not None:
             x = min(max(x, p.minmax[0]), p.minmax[1])
         return x

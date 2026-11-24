@@ -20,7 +20,7 @@ import numpy as np
 
 from ..core.mlr import mlr
 from ..io.matfile import MatStruct, is_empty
-from ..mlab import as_cell_items, iscell
+from ..mlab import as_cell_items, iscell, mround
 
 __all__ = ["get_stimvol", "get_stimvol_from_varname", "get_task_parameters",
            "get_var_from_parameters", "get_task_varnames", "num2str"]
@@ -565,7 +565,8 @@ def get_stimvol_from_varname(varname_in, myscreen, task, task_num=None, phase_nu
                     for name in group:
                         base = _mystrtok(name, "=")[0]
                         varval = get_var_from_parameters(base, phase)[0]
-                        varval = np.round(_vec(varval) * 10 ** num_sig_digits) / 10 ** num_sig_digits
+                        # MATLAB's round (np.round sends halves to the even neighbour)
+                        varval = mround(_vec(varval) * 10 ** num_sig_digits) / 10 ** num_sig_digits
                         if "=" in name:
                             _, rest = _mystrtok(name, "=")
                             cond = _parse_cond(_mystrtok(rest, "=")[0])
@@ -750,7 +751,9 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
             stimvol = [s * ratio - (ratio - 1) for s in stimvol]
 
         if stim_duration is not None and not is_empty(stim_duration):
-            durations = [np.full(np.size(s), max(1, round(_scalar(stim_duration) / d.tr)))
+            # getStimvol.m:337 max(1,round(stimDuration/tr*designSupersampling)) with MATLAB's
+            # round: Python's round sends halves to the even neighbour (2.5 TRs -> 2, MATLAB 3)
+            durations = [np.full(np.size(s), max(1, int(mround(_scalar(stim_duration) / d.tr))))
                          for s in stimvol]
         else:
             durations = [np.ones(np.size(s)) for s in stimvol]
