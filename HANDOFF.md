@@ -33,48 +33,42 @@ analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and the .off 
 | audit — statistics across mrTools (2026-11-23) | **done**: fixes in docs/differences.md "Fixed on purpose"; unported findings in its last section |
 | design review (2026-11-23) | **done**: notes/07_design_review.md |
 | restructuring (notes/07, end) | steps 1 (mlab, b04babf) and 5 (cache registry, strict arrays, shallow validators, 3e3c074) **done**; steps 2-4 (UI services, analysis registry, background compute) **not started** -- they touch gui/, so they need the user's GUI runs in between |
-| 8 — surface import (.off, then FreeSurfer direct) | **.off import: synthetic tests pass** (652a9cd); **FreeSurfer direct import: written, synthetic tests pass** (23ee7ab); the real-data tests of both skip until local copies are connected -- see "First" below |
+| 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. Found and confirmed: MATLAB's chain displaces FreeSurfer surfaces by (1/d − 1) voxels (0.3 mm per axis at 0.7 mm) — **decision pending**, see "First" below. No GUI menu entry for the imports yet |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 657 tests (`python -m pytest`): 615 pass and 42 skip in the sandbox as of commit
-23ee7ab (both example sessions and the phase1/phase2/GLM reference files present; the skips are the
-FreeSurfer/surfRelax real-data tests, phase0/4/5/motion references and Qt). On the Mac also
+Test suite: 657 tests (`python -m pytest`): 630 pass and 27 skip in the sandbox as of commit
+f342677 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
+copies connected (the skips are the phase0/4/5/motion references and Qt). On the Mac also
 `pytest -m gui tests/test_gui.py` -- **not run since 81e589f**, which touched gui/imageview.py,
 and steps 1/5 changed core code the GUI uses. Tests run with MATLAB's default preferences (autouse
 fixture, not your ~/.mrDefaults.mat) and in strict mode (MRPY_STRICT_ARRAYS=1, set by
 tests/conftest.py: arrays stored in the view are read-only, so in-place edits raise; off in the
-app). The full suite takes ~145 s; sub-agents' shell commands are cut off at ~180 s, so split the
+app). The full suite takes ~150 s; sub-agents' shell commands are cut off at ~180 s, so split the
 run (e.g. by file) if it grows.
 
 ## Next steps, in order
 
 ### Working tree state at the end of the 2026-11-24 session
 
-Clean: everything is committed and tested (last commit 23ee7ab, or the HANDOFF commit after it).
-The user pushes from the Mac (`git push`).
+Clean: everything is committed and tested (last commit f342677, or the HANDOFF commit after it).
+The user pushes from the Mac (`git push`). Local FreeSurfer copies are in ~/dataLocal/freesurfer
+(s0017b, CBPatient4_7T; s0108cm/surfRelax is a symlink into Box -- leave it alone); connect that
+folder for the real-data tests, with MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax and
+MRPY_TEST_FREESURFER=<mnt>/freesurfer/CBPatient4_7T (on the Mac the defaults find them).
 
-### First: the real-data tests of the surface imports (needs the local copies)
+### First: decide what to do about MATLAB's FreeSurfer surface offset (confirmed 2026-11-24)
 
-The rsync commands are further down ("The surface import itself"). Then, in a Claude session,
-connect `~/dataLocal/freesurfer` (local disk -- **never** the /misc NFS path) and run, with the
-connected folder's sandbox path:
-
-```
-MRPY_TEST_SESSION=<mnt>/s001720171026 MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax \
-MRPY_TEST_FREESURFER=<mnt>/freesurfer/CBPatient4_7T PYTHONPATH=/tmp/pp:src python3 -m pytest \
-  -c /tmp/pytest.ini --rootdir=. -q -p no:cacheprovider -rs tests/test_surface_import.py \
-  tests/test_freesurfer_import.py
-```
-
-or on the Mac simply `python -m pytest tests/test_surface_import.py tests/test_freesurfer_import.py -rs`
-(the defaults point at ~/dataLocal/freesurfer). Expect the mri_convert part to need adjusting: it
-was written from FreeSurfer's conventions without its source or output (UNVERIFIED notes in
-io/freesurfer.py). **Open scientific question to settle with these tests**: if mri_convert works
-as assumed, MATLAB's chain places FreeSurfer surfaces (1/d - 1) voxels off the anatomy along
-+x, +y, +z for voxel size d -- 0.3 mm for the 0.7 mm CBPatient4_7T, which matters for laminar
-work; `test_real_surface_offset_in_the_volume` measures it on MATLAB's own files (details in
-docs/differences.md, "FreeSurfer import"). If confirmed, decide with the user how to fix it in
-import_surface_off without breaking compatibility with MATLAB-made bases.
+MATLAB's chain (mlrImportFreeSurfer's freeSurfer2off, then importSurfaceOFF's world2array) puts
+FreeSurfer surfaces (1/d − 1) voxels off the anatomy along +x, +y, +z: 0.43 voxel = 0.3 mm per
+axis (0.52 mm in all) for the 0.7 mm CBPatient4_7T, nothing at 1 mm. Confirmed by the arithmetic
+in the MATLAB source, by MATLAB's own files, and in the image (validation/surface_offset_check.py:
+the white/grey boundary is sharpest at FreeSurfer's vertex positions, 10-12% less sharp at
+MATLAB's; the 1 mm s0017b is a clean control). Every MATLAB-made surface base of a sub-millimetre
+FreeSurfer subject carries it, and with it every depth assignment. mrPyTools currently reproduces
+it. Options to put to the user: keep MATLAB's behaviour (document, warn on import when d != 1);
+correct it in import_surface_off by default (re-imported bases then differ from MATLAB's stored
+ones) with a utility to correct existing bases; or both behind an option. Also worth telling the
+mrTools maintainers.
 
 ### Then: restructuring steps 2-4 (notes/07)
 
