@@ -99,7 +99,11 @@ Each step is its own commit and must keep every MATLAB reference test green:
    the colormaps). The import-direction test and the wider layering (moving load_tseries/load_anat
    out of io, reconcile into the model layer, the analysis<->edit cycle) are not done yet; they fit
    naturally with step 3.
-2. UI-services interface, `report_error()` with tracebacks, logging; strict headless UI in tests.
+2. **Done (fc095a2), GUI run pending**: core/ui.py's UserInterface/HeadlessUI behind `mlr.ui`
+   (the old `mlr.warn/ask/...` names forward to it, so call sites and test patches are
+   unchanged); logging and a log file; every caught GUI error opens a dialog with the traceback;
+   an autouse fixture gives each test a fresh headless UI. Not done: migrating call sites to the
+   explicit methods, and moving viewGet's reads of GUI widget state (`gui_state`) onto the view.
 3. `AnalysisType` registry; corAnal, eventRelated, GLM, tsstats, average, concat and motionComp
    moved onto it; menu, Recompute and feval built from it; unknown merge functions raise.
 4. prepare/compute/install and a background job runner with Cancel.
