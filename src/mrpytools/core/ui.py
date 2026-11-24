@@ -90,20 +90,41 @@ class ProgressHandle:
     """A progress bar (the handle mrWaitBar returns), from :meth:`UserInterface.progress`.
 
     ``update(fraction, text)`` moves it (fraction 0..1; either may be None), ``close()`` removes
-    it, and a long computation should stop when ``cancelled`` becomes true -- always False until a
-    UI offers a Cancel button (restructuring step 4). Also a context manager that closes the bar.
-    Without a GUI nothing is drawn (MATLAB's no-GUI branch prints disppercent lines; the port
-    never did)."""
+    it. A ``cancellable`` bar has a Cancel button in a GUI: pressing it -- or calling
+    :meth:`cancel` -- makes ``cancelled`` true and calls the functions given to
+    :meth:`on_cancel` (the job runner, core/jobs.py, cancels its job). ``background``: the
+    computation runs in another thread, so a GUI shows the bar without blocking its window. Also a
+    context manager that closes the bar. Without a GUI nothing is drawn (MATLAB's no-GUI branch
+    prints disppercent lines; the port never did)."""
 
-    def __init__(self, ui, text):
+    def __init__(self, ui, text, *, cancellable=False, background=False):
         self.ui = ui
         self.text = str(text)
         self.fraction = None
         self.closed = False
+        self.cancellable = bool(cancellable)
+        self.background = bool(background)
+        self._cancelled = False
+        self._cancel_callbacks: list = []
 
     @property
     def cancelled(self) -> bool:
-        return False
+        """True once Cancel was pressed (:meth:`cancel`)."""
+        return self._cancelled
+
+    def cancel(self):
+        """What the Cancel button does: ``cancelled`` becomes true and the :meth:`on_cancel`
+        functions are called -- once, and not after the bar was closed."""
+        if self._cancelled or self.closed:
+            return
+        self._cancelled = True
+        self.ui._record("progress_cancel", self.text)
+        for fn in list(self._cancel_callbacks):
+            fn()
+
+    def on_cancel(self, fn):
+        """Call ``fn()`` when the bar is cancelled."""
+        self._cancel_callbacks.append(fn)
 
     def update(self, fraction=None, text=None):
         if self.closed:
@@ -269,10 +290,13 @@ class UserInterface:
         return default
 
     # ------------------------------------------------------------------------------ progress
-    def progress(self, text) -> ProgressHandle:
-        """mrWaitBar: a new progress bar titled ``text`` (see :class:`ProgressHandle`)."""
-        self._record("progress", text)
-        return ProgressHandle(self, text)
+    def progress(self, text, *, cancellable=False, background=False) -> ProgressHandle:
+        """mrWaitBar: a new progress bar titled ``text`` (see :class:`ProgressHandle`): with a
+        Cancel button if ``cancellable``; ``background`` when the computation runs in another
+        thread (core/jobs.py), so that a GUI leaves its window usable."""
+        self._record("progress", text, **{k: True for k, on in (("cancellable", cancellable),
+                                                                ("background", background)) if on})
+        return ProgressHandle(self, text, cancellable=cancellable, background=background)
 
     # ----------------------------------------------------------------------- the main window
     def gui_set(self, view, param=None, value=None, *args):

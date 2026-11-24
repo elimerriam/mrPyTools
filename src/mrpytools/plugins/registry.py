@@ -186,6 +186,11 @@ class MenuEntry:
     * ``wait_cursor``: the GUI shows the wait cursor while it runs, dialogs included (as it did
       for the time-series commands).
     * ``done``: ``done(result) -> str | None``, the status-bar message instead of '<title> done'.
+    * ``background``: ``run`` accepts a ``runner=`` keyword (core/jobs.py): the GUI passes its job
+      runner, and when ``run`` hands its computation over it returns the started
+      :class:`~mrpytools.core.jobs.BackgroundJob` at once; the runner then reports the job's end
+      itself (status line, error dialog). The analyses split into prepare/compute/install set it,
+      and View/Modify Params & Recompute, which hands the runner on.
     """
     name: str
     label: str
@@ -198,6 +203,7 @@ class MenuEntry:
     enable_if: Optional[FunctionRef] = None
     wait_cursor: bool = False
     done: Optional[Callable[[Any], Optional[str]]] = None
+    background: bool = False
 
     def __post_init__(self):
         cls = self.__class__.__name__
@@ -218,6 +224,8 @@ class MenuEntry:
             raise TypeError(f"{what}: shortcut must be a string such as 'Ctrl+R'")
         if self.done is not None and not callable(self.done):
             raise TypeError(f"{what}: done must be callable")
+        if not isinstance(self.background, bool):
+            raise TypeError(f"{what}: background must be True or False")
         if self.title is None:
             object.__setattr__(self, "title", self.label)
 
@@ -233,7 +241,11 @@ class MenuEntry:
         return resolve(self.run)(*args, **kwargs)
 
     def done_text(self, result) -> Optional[str]:
-        """The status-bar message after ``run`` returned ``result`` (None: no message)."""
+        """The status-bar message after ``run`` returned ``result`` (None: no message -- also for a
+        job still computing in the background, which reports its own end)."""
+        from ..core.jobs import is_background_job
+        if is_background_job(result):
+            return None
         if self.done is not None:
             return self.done(result)
         return None if result is None else f"{self.title} done"
@@ -270,9 +282,13 @@ class AnalysisType(MenuEntry):
       the analysis' own parameter dialog, e.g. 'coranal_dialog'; the driver reads it.
     * ``recompute``: View/Modify Params & Recompute -- True: ``run(view)`` (the driver asks with
       its dialog); False: not available; a function: called as ``recompute(view, analysis)``.
-    * ``prepare`` / ``compute`` / ``install``: reserved for restructuring step 4 (notes/07): the
-      dialog-and-reconcile part, the computation on plain data off the GUI thread, installing
-      and saving the result. Not used yet: leave them None.
+    * ``prepare`` / ``compute`` / ``install``: the analysis' three stages (core/jobs.py; notes/05
+      "An analysis runs in three stages"), which ``run`` calls after its dialog:
+      ``prepare(view, params, **options) -> job`` reads what the computation needs from the view
+      (GUI thread; None: nothing to do), ``compute(job, progress, cancelled) -> result`` computes
+      without touching ``mlr``, a view or Qt (in a worker thread in the GUI), and
+      ``install(view, result)`` installs, redraws and saves (GUI thread) and returns what ``run``
+      returns. :meth:`run_stages` runs them with given params, without the dialog.
     """
     type: str
     other_types: tuple = ()
@@ -321,6 +337,21 @@ class AnalysisType(MenuEntry):
     def types(self) -> tuple:
         """``(type, *other_types)``."""
         return (self.type,) + self.other_types
+
+    def run_stages(self, view, params, *, runner=None, progress=None, **options):
+        """Run the analysis' three stages with ``params`` -- as its dialog and reconciliation
+        leave them; no dialog is shown --: ``prepare(view, params, **options)``, then compute and
+        install in this thread (``progress(fraction, text)`` gets compute's reports), or by a job
+        ``runner`` (core/jobs.py run_task). Returns install's value or the runner's
+        BackgroundJob; None when prepare found nothing to do."""
+        if self.prepare is None or self.compute is None or self.install is None:
+            raise RuntimeError(f"{self.title} is not split into prepare/compute/install")
+        from ..core.jobs import Task, run_task
+        job = resolve(self.prepare)(view, params, **options)
+        if job is None:
+            return None
+        return run_task(Task(self.name, view, job, resolve(self.compute), resolve(self.install)),
+                        runner, progress)
 
 
 # ==============================================================================================
@@ -719,14 +750,15 @@ def _not_recomputable(analysis) -> str:
     return f"Recomputing '{t}' analyses is not available ({only})"
 
 
-def recompute_analysis(v) -> Recomputed:
+def recompute_analysis(v, runner=None) -> Recomputed:
     """Analysis > View/Modify Params & Recompute (mrLoadRetGUI's
     recomputeAnalysisMenuItem_Callback): run the current analysis again through its own
     parameter dialog. MATLAB evals the analysis' guiFunction with its params, then its function
     with the result; here the registration is found by the guiFunction (by the type for an
     analysis without one) and its ``recompute`` runs: by default the driver, which asks with its
-    dialog. Raises RuntimeError when there is no analysis or nothing registered can recompute
-    it."""
+    dialog -- and gets ``runner`` (a job runner, core/jobs.py; the GUI passes its own) when it can
+    compute in the background (``background``). Raises RuntimeError when there is no analysis or
+    nothing registered can recompute it."""
     from ..core.view import view_get
     a = view_get(v, "analysis")
     if a is None:
@@ -735,13 +767,17 @@ def recompute_analysis(v) -> Recomputed:
     if at is None or at.recompute is False:
         raise RuntimeError(_not_recomputable(a))
     if at.recompute is True:
+        if runner is not None and at.background:
+            return Recomputed(at, at.call(v, runner=runner))
         return Recomputed(at, at.call(v))
     return Recomputed(at, resolve(at.recompute)(v, a))
 
 
 def recompute_done(result) -> Optional[str]:
-    """The status-bar message after View/Modify Params & Recompute: '<analysis title> done'."""
-    if result is None or result.result is None:
+    """The status-bar message after View/Modify Params & Recompute: '<analysis title> done' (None
+    while the analysis computes in the background: the job runner says it when it ends)."""
+    from ..core.jobs import is_background_job
+    if result is None or result.result is None or is_background_job(result.result):
         return None
     return f"{result.analysis_type.title} done"
 
@@ -776,6 +812,10 @@ def check_registry() -> list:
             if ref is not None and not isinstance(ref, bool):
                 check(f"{e.name} {f}", ref)
         if isinstance(e, AnalysisType):
+            stages = [f for f in ("prepare", "compute", "install") if getattr(e, f) is not None]
+            if stages and len(stages) != 3:
+                problems.append(f"{e.name}: has {' and '.join(stages)} but not all three of "
+                                "prepare, compute and install")
             for name in (e.reconcile_function, e.merge_function, *e.functions):
                 if name is not None and name not in FUNCTIONS:
                     problems.append(f"{e.name}: function {name!r} is not registered")

@@ -1,7 +1,7 @@
 # 05 — Phase 1 design: View model, view_get / view_set
 
 Conventions every ported viewGet/viewSet case must follow. The framework is in
-`src/mrpytools/core/{mlr,registry,view,caches,memo,ui}.py` -- read those first. (Not to be
+`src/mrpytools/core/{mlr,registry,view,caches,memo,ui,jobs}.py` -- read those first. (Not to be
 confused with core/registry.py, the viewGet/viewSet handler registry: the *analysis* registry is
 `plugins/registry.py`, last section.)
 
@@ -25,7 +25,7 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `mrErrorDlg` | raise (`MatlabError` in viewGet/viewSet); a GUI handler that catches it calls `core.ui.report_error(e)` |
 | `mlrGuiSet(view, p, val)` | `mlr.gui_set(v, p, val)` (keep the call where MATLAB has it) |
 | `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)`, `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`) |
-| `mrWaitBar` | `with mlr.ui.progress(text) as p: p.update(fraction)` (old style: `mlr.progress(text, fraction)`) |
+| `mrWaitBar` | `with mlr.ui.progress(text) as p: p.update(fraction)` (old style: `mlr.progress(text, fraction)`); an analysis' compute stage reports through its `progress(fraction, text)` argument instead (next-to-last section) |
 | `saveSession` | `from mrpytools.core.mlr import save_session; save_session()` |
 | `isscan/isroi/...` | `mrpytools.core.validate` |
 | transforms | `mrpytools.core.xforms` (already validated against MATLAB — call these, don't re-derive) |
@@ -111,8 +111,55 @@ register_analysis(AnalysisType(
   registration; `check_registry()` must stay empty.
 * A plugin is a module `mrpytools.plugins.<name>` that makes these calls when
   `load_plugins([...])` imports it (before the main window is created). Only `/Analysis` items
-  can be registered so far. `prepare`/`compute`/`install` are reserved for restructuring step 4.
+  can be registered so far. An analysis that runs in three stages (next section) names them with
+  `prepare=`/`compute=`/`install=` and sets `background=True`.
 * Tests: tests/conftest.py undoes each test's registrations (`snapshot`/`restore`).
+
+## An analysis runs in three stages
+
+Restructuring step 4 (notes/07). The framework is `core/jobs.py` (stages, `Job`, `Task`,
+`run_task`, the threaded `BackgroundJob` and the Qt-free `JobRunner`) and `gui/jobs.py` (Qt
+delivery); corAnal, eventRelated, eventRelatedGlm and timeSeriesStats follow it -- copy one of
+them (tsstats.py is the shortest) for pRF or GLM_v2.
+
+```python
+def my_analysis(v, params=None, *, save=True, progress=None, runner=None):   # the driver
+    progress = old_style_progress(progress)       # the caller's (text, fraction), mlr.progress
+    if params is None:
+        params = <dialog>                         # dialogs and reconciliation: before prepare
+        if params is None:
+            return None
+    job = prepare_my_analysis(v, params, save=save)
+    if job is None:                               # nothing to do (after mlr.warn)
+        return None
+    return run_task(Task("myAnalysis", v, job, compute_my_analysis, install_my_analysis),
+                    runner, progress)
+```
+
+* `prepare(view, params, **options) -> job` (GUI thread): reads from the view everything compute
+  needs into a `Job` subclass of plain data (paths, dims, junk frames, slice blocks, stimvols,
+  scan params, copies of what install will merge) and **changes nothing** -- no viewSet, no group
+  switch: a cancelled or failed job must leave view and session as they were. Pass the group
+  number explicitly to every viewGet (`job_group_num(v, params.groupName)`); a function that
+  reads the current group (loadScan, getStimvol, loadTSeries) gets the group argument too.
+  Messages that depend only on the params are said here.
+* `compute(job, progress, cancelled) -> result` (a worker thread in the GUI): **never** `mlr`,
+  `view_get`/`view_set`, `get_pref` or Qt. Read time series with `io.tseries.read_tseries` /
+  `analysis.eventrelated.load_scan_block` (loadTSeries/loadScan without the view); pass
+  `disp=job.messages.disp` / `warn=job.messages.warn` to helpers that would talk to mlr (get_r2,
+  get_glm_contrast, compute_coranal). Call `check_cancelled(cancelled)` before each slice block
+  and report with `progress(fraction, text)`. Keep MATLAB's blocking and arithmetic: compute calls
+  the same functions on the same arrays, so results stay bit-identical. Return a result object
+  holding the job.
+* `install(view, result) -> value` (GUI thread): put the view on the job's group (as the driver
+  did before computing), build and install the analysis and overlays, `mlr.refresh_display`, save
+  if `job.save`; return what the driver returns.
+* Register with `prepare=`/`compute=`/`install=` and `background=True` (the GUI then passes its
+  runner: compute in a worker thread, a progress dialog with Cancel, one job at a time).
+  `AnalysisType.run_stages(view, params)` runs the stages without the dialog.
+* Tests: compare with the single-call version bit for bit (tests/test_jobs.py `_compare_runs`,
+  `_same`), run compute with mlr swapped out (`_mlr_swapped_out`, in a thread), cancel after the
+  first block.
 
 ## Tests
 

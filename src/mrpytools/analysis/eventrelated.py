@@ -10,23 +10,35 @@ errors) and ``r2`` (variance accounted for), which becomes the analysis' single 
 
 Like MATLAB the time series is read a block of slices at a time so that a long concatenation
 never has to fit in memory as doubles.
+
+After its dialog the driver runs in three stages (core/jobs.py, notes/05 "An analysis runs in
+three stages"): :func:`prepare_event_related` works out the slice blocks, loadScan's metadata and
+the stim volumes in the GUI thread, :func:`compute_event_related` fits block by block on that
+plain data (in a worker thread when the GUI runs it), :func:`install_event_related` installs the
+analysis and its r2 overlay, redraws and saves.
 """
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
+from ..core.jobs import Job, Task, check_cancelled, job_group_num, old_style_progress, \
+    run_task, slice_blocks
 from ..core.mlr import mlr
 from ..core.mlrutil import datestr_now, hot
 from ..core.prefs import get_pref
 from ..core.view import to_cell, view_get, view_set
 from ..io.matfile import MatStruct, is_empty
 from ..mlab import as_cell_items, iscell, mround
-from ..io.tseries import load_tseries
+from ..io.tseries import load_tseries, read_tseries
 
-__all__ = ["stimconv", "make_scm", "get_r2", "load_scan", "event_related", "event_related_gui",
+__all__ = ["stimconv", "make_scm", "get_r2", "load_scan", "load_scan_block", "event_related",
+           "prepare_event_related", "compute_event_related", "install_event_related",
+           "EventRelatedJob", "EventRelatedScan", "EventRelatedResult", "event_related_gui",
            "event_related_scan_params", "check_eventrelated_params", "get_num_slices_at_a_time",
            "default_eventrelated_params", "gethdr"]
 
@@ -147,12 +159,15 @@ def get_num_slices_at_a_time(num_volumes, dims, precision="double"):
 
 
 # -------------------------------------------------------------------------------- getr2.m
-def get_r2(d, verbose: bool = True, max_bytes: int = 400_000_000):
+def get_r2(d, verbose: bool = True, max_bytes: int = 400_000_000, *, disp=None, progress=None):
     """``d = getr2(d)``: least-squares hemodynamic response estimates for every voxel.
 
     Fits ``d.scm`` to each voxel's percent-signal-change time series and sets ``ehdr``
     (nx, ny, nz, nhdr, hdrlen), ``ehdrste`` (the same, scaled standard errors) and ``r2``.
     Voxels are done in chunks so the residual never exceeds roughly ``max_bytes``.
+    With ``verbose`` it reports through ``disp`` and ``progress(text, fraction)`` -- ``mlr.disp``
+    and ``mlr.progress`` by default; an analysis' compute stage, which must not touch mlr
+    (core/jobs.py), passes its own.
     """
     scm = np.asarray(d.scm, dtype=float)
     n_vol, n_cols = scm.shape
@@ -163,8 +178,8 @@ def get_r2(d, verbose: bool = True, max_bytes: int = 400_000_000):
         diag_inv_cov = np.diag(inv_cov).copy()
     else:
         if verbose:
-            mlr.disp(f"(getr2) Design covariance matrix ({cov.shape[0]}x{cov.shape[1]}) is rank "
-                     f"{np.linalg.matrix_rank(cov)}. Using pseudo-inverse to invert.")
+            (disp or mlr.disp)(f"(getr2) Design covariance matrix ({cov.shape[0]}x{cov.shape[1]}) is rank "
+                               f"{np.linalg.matrix_rank(cov)}. Using pseudo-inverse to invert.")
         precalc = np.linalg.pinv(scm)
         diag_inv_cov = np.diag(np.linalg.pinv(cov)).copy()
 
@@ -196,7 +211,7 @@ def get_r2(d, verbose: bool = True, max_bytes: int = 400_000_000):
             ehdrste[:, start:stop] = np.sqrt(diag_inv_cov[:, None] * s2[None, :])
             r2[start:stop] = 1.0 - ssr / sst
             if verbose:
-                mlr.progress("(getr2) Calculating r2", stop / n_vox)
+                (progress or mlr.progress)("(getr2) Calculating r2", stop / n_vox)
 
     d.ehdr = np.moveaxis(ehdr.reshape(n_hdr, hdrlen, n_vox), 2, 0).reshape(nx, ny, nz, n_hdr, hdrlen)
     d.ehdrste = np.moveaxis(ehdrste.reshape(n_hdr, hdrlen, n_vox), 2, 0).reshape(nx, ny, nz, n_hdr, hdrlen)
@@ -234,11 +249,8 @@ def load_scan(v, scan=None, group=None, slice_num=None, precision="double", x=No
 
     junk = int(view_get(v, "junkframes", scan, group))
     if not (np.size(slice_num) == 1 and np.ravel(slice_num)[0] == 0):
-        data = np.asarray(load_tseries(v, scan, slice_num, None, x, y, precision, group))
-        d.dim = np.asarray(data.shape, dtype=float).reshape(1, -1)
-        data = data[:, :, :, junk:junk + int(d.nFrames)]
-        d.data = data
-        d.dim[0, 3] = data.shape[3]
+        _put_scan_data(d, np.asarray(load_tseries(v, scan, slice_num, None, x, y, precision, group)),
+                       junk)
     else:
         d.data = None
 
@@ -255,6 +267,27 @@ def load_scan(v, scan=None, group=None, slice_num=None, precision="double", x=No
         mlr.disp("(loadScan) Setting total junk frames for all scans to 0")
         d.junkFrames = np.zeros((1, n_stimfiles))
     d.concatInfo = view_get(v, "concatInfo", scan, group)
+    return d
+
+
+def _put_scan_data(d, data, junk):
+    """loadScan's data branch: the time series without its junk frames, and ``d.dim`` to match."""
+    d.dim = np.asarray(data.shape, dtype=float).reshape(1, -1)
+    data = data[:, :, :, junk:junk + int(d.nFrames)]
+    d.data = data
+    d.dim[0, 3] = data.shape[3]
+
+
+def load_scan_block(template, path, slices, precision, junk, nslices):
+    """``d = loadScan(view,scan,groupNum,[first last],precision)`` without the view, for an
+    analysis' compute stage (core/jobs.py): ``template`` is ``loadScan(view,scan,groupNum,0)``
+    -- every field but the data, read in the GUI thread -- and ``path``, ``junk`` and ``nslices``
+    are what loadScan and loadTSeries read with viewGet (tseriesPathStr, junkFrames, nSlices).
+    Returns a new ``d`` (a shallow copy of the template) with the block's data, as loadScan
+    builds it."""
+    d = template.copy(deep=False)
+    _put_scan_data(d, np.asarray(read_tseries(path, list(slices), None, None, None, precision,
+                                              nslices=nslices)), junk)
     return d
 
 
@@ -505,16 +538,213 @@ def event_related_gui(v, group_name=None, scan_list=None, use_default=False):
     return params
 
 
+# ---------------------------------------------------------- the three stages of eventRelated.m
+def _no_progress(text=None, fraction=None):
+    """getr2's progress inside a compute stage: the driver reports per slice block instead."""
+
+
+@dataclass(eq=False)
+class EventRelatedScan:
+    """One scan of an event-related job: what eventRelated's scan loop reads through viewGet and
+    loadScan, worked out in the GUI thread."""
+    scan: int
+    sp: Any                  # params.scanParams{scan}: its hdrlen, and r2.params{scan}
+    template: Any            # loadScan(view,scan,groupNum,0): a block's d, all but its data
+    path: Any                # the time series (viewGet tseriesPathStr)
+    nslices: Any             # viewGet nSlices (loadTSeries checks a block's slices against it)
+    n_slices: int            # (the same, as the progress fraction's denominator)
+    junk: int                # viewGet junkFrames: loadScan removes them from every block
+    precision: str           # getNumSlicesAtATime's
+    blocks: list             # [(first, last)]: getNumSlicesAtATime slices at a time
+    stimvol: Any
+    stim_names: Any
+
+
+@dataclass(eq=False, kw_only=True)
+class EventRelatedJob(Job):
+    """eventRelated's job (core/jobs.py Job): ``params`` as checkEventRelatedParams left them,
+    the group's ``n_scans``, the analysis' ``date`` (eventRelated takes it before computing),
+    an :class:`EventRelatedScan` per analysed scan, and makescm's ``apply_filtering``."""
+    params: Any
+    n_scans: int
+    date: str
+    scans: list
+    apply_filtering: bool
+    verbose: bool = True
+    save: bool = True
+
+
+@dataclass(eq=False)
+class EventRelatedResult:
+    """What :func:`compute_event_related` returns: ``er_d``, the analysis' ``d`` (one struct per
+    scan of the group, None where not analysed), and ``r2[scan]``, the r2 overlay's data, in
+    scan order."""
+    job: EventRelatedJob
+    er_d: list
+    r2: dict
+
+
+def prepare_event_related(v, params, *, stimvol=None, verbose=True, save=True):
+    """eventRelated's prepare stage (GUI thread; ``params`` checked by checkEventRelatedParams):
+    for each scan the slice blocks getNumSlicesAtATime allows, loadScan's metadata, the time
+    series' file and junk frames, and the stim volumes -- getStimvol's, or ``stimvol`` (a list,
+    or a dict keyed by scan). Changes nothing in the view. Returns an :class:`EventRelatedJob`, or
+    None after "No stim volumes found" (the driver then returns None)."""
+    group_name = params.groupName
+    group_num = job_group_num(v, group_name)
+    n_scans = int(view_get(v, "nScans", group_num))
+    date_string = datestr_now()
+    scans = []
+    for scan in [int(s) for s in np.ravel(np.asarray(params.scanNum, dtype=float))]:
+        sp = _scan_param(params, scan)
+        n_slices = int(view_get(v, "nSlices", scan, group_num))
+        n_volumes = int(view_get(v, "nFrames", scan, group_num))
+        dims = [int(x) for x in np.ravel(view_get(v, "dims", scan, group_num))[:3]]
+        n_at_a_time, _, n_rows, precision = get_num_slices_at_a_time(n_volumes, dims)
+        if n_rows != dims[0]:
+            raise NotImplementedError("(eventRelated) maxBlocksize is too small to hold one slice; "
+                                      "the row-by-row path is not ported. Raise the maxBlocksize "
+                                      "preference.")
+        this_stimvol = stimvol[scan] if isinstance(stimvol, dict) else stimvol
+        if not is_empty(sp.get("preprocess")):
+            raise NotImplementedError("(eventRelated) eventRelatedPreProcess is not ported; "
+                                      "leave the preprocess field empty")
+        template = load_scan(v, scan, group_num, 0)
+        # the stim volumes do not depend on which slices are loaded, so unlike MATLAB (which
+        # recomputes an identical answer for every block) work them out once for the scan
+        if this_stimvol is None:
+            from .stimvol import get_stimvol
+            sv = get_stimvol(template.copy(deep=False), sp.stimvolVarInfo, v=v, scan=scan,
+                             group=group_num)
+            this_stimvol, stim_names = sv.stimvol, sv.stimNames
+        else:
+            stim_names = to_cell([f"{i + 1}"
+                                  for i in range(len(_as_stimvol_list(this_stimvol)))])
+        if is_empty(this_stimvol):
+            mlr.warn("No stim volumes found")
+            return None
+        scans.append(EventRelatedScan(
+            scan=scan, sp=sp, template=template,
+            path=view_get(v, "tseriesPathStr", scan, group_num),
+            nslices=view_get(v, "nslices", scan, group_num), n_slices=n_slices,
+            junk=int(view_get(v, "junkframes", scan, group_num)), precision=precision,
+            blocks=slice_blocks(n_slices, n_at_a_time), stimvol=this_stimvol,
+            stim_names=stim_names))
+    return EventRelatedJob(group_name=group_name, params=params, n_scans=n_scans,
+                           date=date_string, scans=scans,
+                           apply_filtering=bool(np.ravel(params.applyFiltering)[0]),
+                           verbose=verbose, save=save)
+
+
+def compute_event_related(job, progress, cancelled):
+    """eventRelated's compute stage: for each scan and block of slices, loadScan, makescm and
+    getr2 on the job's plain data (it reads the time series itself and touches neither the view
+    nor ``mlr``, core/jobs.py); the estimates stored as single precision, as MATLAB does. Polls
+    ``cancelled()`` before each block. Returns an :class:`EventRelatedResult`."""
+    er_d = [None] * job.n_scans
+    r2 = {}
+    d = None
+    for s in job.scans:
+        ehdr = ehdrste = thisr2 = None
+        for first, last in s.blocks:
+            check_cancelled(cancelled)
+            d = load_scan_block(s.template, s.path, (first, last), s.precision, s.junk, s.nslices)
+            d.stimvol = s.stimvol
+            d.stimNames = s.stim_names
+            d = make_scm(d, int(np.ceil(float(s.sp.hdrlen) / d.tr)), job.apply_filtering)
+            d = get_r2(d, verbose=job.verbose, disp=job.messages.disp, progress=_no_progress)
+            ehdr = d.ehdr if ehdr is None else np.concatenate((ehdr, d.ehdr), axis=2)
+            ehdrste = d.ehdrste if ehdrste is None else np.concatenate((ehdrste, d.ehdrste), axis=2)
+            thisr2 = d.r2 if thisr2 is None else np.concatenate((thisr2, d.r2), axis=2)
+            progress(last / s.n_slices, f"Event related analysis of scan {s.scan}")
+
+        d.ehdr = np.asarray(ehdr, dtype=np.float32)
+        d.ehdrste = np.asarray(ehdrste, dtype=np.float32)
+        d.r2 = np.asarray(thisr2, dtype=np.float32)
+        dim = np.asarray(d.dim, dtype=float).reshape(1, -1)
+        dim[0, :3] = d.r2.shape
+        d.dim = dim
+
+        keep = MatStruct()
+        for f in ("ver", "filename", "filepath", "dim", "ehdr", "ehdrste", "nhdr", "hdrlen", "tr",
+                  "stimvol", "stimNames", "scm", "expname", "fullpath"):
+            keep[f] = d.get(f)
+        er_d[s.scan - 1] = keep
+        r2[s.scan] = d.r2
+    return EventRelatedResult(job, er_d, r2)
+
+
+def install_event_related(v, result):
+    """eventRelated's install stage (GUI thread): puts the view on the job's group, installs the
+    analysis with its r2 overlay, redraws and saves ``<group>/erAnal/<saveName>.mat``. Returns
+    the last scan's ``d`` with its r2 (a copy, so that attaching r2 does not change the analysis
+    that was just installed)."""
+    job = result.job
+    params, group_name = job.params, job.group_name
+    view_set(v, "groupName", group_name)
+    n_scans = job.n_scans
+
+    r2 = MatStruct()
+    r2.name = "r2"
+    r2.groupName = group_name
+    r2.function = "eventRelated"
+    r2.reconcileFunction = "defaultReconcileParams"
+    r2.data = to_cell([None] * n_scans)
+    r2.date = job.date
+    r2.params = to_cell([None] * n_scans)
+    r2.range = np.array([[0.0, 1.0]])
+    r2.clip = np.array([[0.0, 1.0]])
+    r2.colormap = hot(312)[-256:, :]
+    r2.alpha = 1.0
+    r2.colormapType = "setRangeToMax"
+    r2.interrogator = "eventRelatedPlot"
+    r2.mergeFunction = "defaultMergeParams"
+    for s in job.scans:
+        _set_cell(r2, "data", s.scan, result.r2[s.scan])
+        _set_cell(r2, "params", s.scan, s.sp)
+
+    analysis = MatStruct()
+    analysis.name = params.saveName
+    analysis.type = "erAnal"
+    analysis.groupName = group_name
+    analysis.function = "eventRelated"
+    analysis.reconcileFunction = "defaultReconcileParams"
+    analysis.mergeFunction = "defaultMergeParams"
+    analysis.guiFunction = "eventRelatedGUI"
+    analysis.params = params
+    analysis.overlays = r2
+    analysis.curOverlay = 1.0
+    analysis.date = job.date
+    analysis.d = to_cell(result.er_d)
+    view_set(v, "newAnalysis", analysis)
+    mlr.refresh_display(view_get(v, "viewNum"))
+    if job.save:
+        from ..edit.filesave import save_analysis
+        save_analysis(v, analysis.name, confirm=False)
+
+    # a copy: copy.copy on a __slots__ class would share the field dict, so attaching r2 would
+    # mutate the analysis that was just installed and saved
+    out = result.er_d[int(np.ravel(params.scanNum)[-1]) - 1]
+    if out is not None:
+        out = out.copy(deep=False)
+        out.r2 = result.r2[job.scans[-1].scan]
+    return out
+
+
 def event_related(v, params=None, *, just_get_params=False, default_params=False, scan_list=None,
-                  save=True, progress=None, stimvol=None, verbose=True):
+                  save=True, progress=None, stimvol=None, verbose=True, runner=None):
     """``[view d] = eventRelated(view,params)``: run the event-related analysis and install it.
 
     ``stimvol`` lets a caller supply the stim volumes (a list of per-condition volume vectors, or
     a dict mapping scan number to one) instead of deriving them from the stimfiles; otherwise
     :func:`mrpytools.analysis.stimvol.get_stimvol` reads them from ``Etc``.
-    Returns the ``d`` structure of the last scan (``None`` if cancelled).
+    Returns the ``d`` structure of the last scan (``None`` if cancelled). After the dialog,
+    prepare -> compute -> install in this thread (``progress(text, fraction)`` per slice block,
+    mlr.progress by default) -- or, given a job ``runner`` (core/jobs.py; the GUI passes its own),
+    compute in the background: the started job is returned at once and the runner installs the
+    result when it ends.
     """
-    progress = progress or mlr.progress
+    progress = old_style_progress(progress)
     if params is None:
         group_name = view_get(v, "groupName")
         if mlr.eventrelated_dialog is not None:
@@ -532,112 +762,11 @@ def event_related(v, params=None, *, just_get_params=False, default_params=False
     if not is_empty(params.get("inplaceConcat")) and bool(np.ravel(params.inplaceConcat)[0]):
         raise NotImplementedError("(eventRelated) inplaceConcat is handled by eventRelatedMultiple, "
                                   "which is not ported")
-
-    group_name = params.groupName
-    view_set(v, "groupName", group_name)
-    n_scans = int(view_get(v, "nScans"))
-
-    date_string = datestr_now()
-    r2 = MatStruct()
-    r2.name = "r2"
-    r2.groupName = group_name
-    r2.function = "eventRelated"
-    r2.reconcileFunction = "defaultReconcileParams"
-    r2.data = to_cell([None] * n_scans)
-    r2.date = date_string
-    r2.params = to_cell([None] * n_scans)
-    r2.range = np.array([[0.0, 1.0]])
-    r2.clip = np.array([[0.0, 1.0]])
-    r2.colormap = hot(312)[-256:, :]
-    r2.alpha = 1.0
-    r2.colormapType = "setRangeToMax"
-    r2.interrogator = "eventRelatedPlot"
-    r2.mergeFunction = "defaultMergeParams"
-
-    er_d = [None] * n_scans
-    d = None
-    for scan in [int(s) for s in np.ravel(np.asarray(params.scanNum, dtype=float))]:
-        sp = _scan_param(params, scan)
-        n_slices = int(view_get(v, "nSlices", scan))
-        n_volumes = int(view_get(v, "nFrames", scan))
-        dims = [int(x) for x in np.ravel(view_get(v, "dims", scan))[:3]]
-        n_at_a_time, _, n_rows, precision = get_num_slices_at_a_time(n_volumes, dims)
-        if n_rows != dims[0]:
-            raise NotImplementedError("(eventRelated) maxBlocksize is too small to hold one slice; "
-                                      "the row-by-row path is not ported. Raise the maxBlocksize "
-                                      "preference.")
-        ehdr = ehdrste = thisr2 = None
-        this_stimvol = stimvol[scan] if isinstance(stimvol, dict) else stimvol
-        if not is_empty(sp.get("preprocess")):
-            raise NotImplementedError("(eventRelated) eventRelatedPreProcess is not ported; "
-                                      "leave the preprocess field empty")
-        # the stim volumes do not depend on which slices are loaded, so unlike MATLAB (which
-        # recomputes an identical answer for every block) work them out once for the scan
-        if this_stimvol is None:
-            from .stimvol import get_stimvol
-            sv = get_stimvol(load_scan(v, scan, None, 0), sp.stimvolVarInfo, v=v, scan=scan)
-            this_stimvol, stim_names = sv.stimvol, sv.stimNames
-        else:
-            stim_names = to_cell([f"{i + 1}"
-                                  for i in range(len(_as_stimvol_list(this_stimvol)))])
-        if is_empty(this_stimvol):
-            mlr.warn("No stim volumes found")
-            return None
-        first = 1
-        while first <= n_slices:
-            last = min(n_slices, first + n_at_a_time - 1)
-            d = load_scan(v, scan, None, [first, last], precision)
-            d.stimvol = this_stimvol
-            d.stimNames = stim_names
-            d = make_scm(d, int(np.ceil(float(sp.hdrlen) / d.tr)), bool(np.ravel(params.applyFiltering)[0]))
-            d = get_r2(d, verbose=verbose)
-            ehdr = d.ehdr if ehdr is None else np.concatenate((ehdr, d.ehdr), axis=2)
-            ehdrste = d.ehdrste if ehdrste is None else np.concatenate((ehdrste, d.ehdrste), axis=2)
-            thisr2 = d.r2 if thisr2 is None else np.concatenate((thisr2, d.r2), axis=2)
-            progress(f"Event related analysis of scan {scan}", last / n_slices)
-            first = last + 1
-
-        d.ehdr = np.asarray(ehdr, dtype=np.float32)
-        d.ehdrste = np.asarray(ehdrste, dtype=np.float32)
-        d.r2 = np.asarray(thisr2, dtype=np.float32)
-        dim = np.asarray(d.dim, dtype=float).reshape(1, -1)
-        dim[0, :3] = d.r2.shape
-        d.dim = dim
-
-        _set_cell(r2, "data", scan, d.r2)
-        _set_cell(r2, "params", scan, sp)
-        keep = MatStruct()
-        for f in ("ver", "filename", "filepath", "dim", "ehdr", "ehdrste", "nhdr", "hdrlen", "tr",
-                  "stimvol", "stimNames", "scm", "expname", "fullpath"):
-            keep[f] = d.get(f)
-        er_d[scan - 1] = keep
-
-    analysis = MatStruct()
-    analysis.name = params.saveName
-    analysis.type = "erAnal"
-    analysis.groupName = group_name
-    analysis.function = "eventRelated"
-    analysis.reconcileFunction = "defaultReconcileParams"
-    analysis.mergeFunction = "defaultMergeParams"
-    analysis.guiFunction = "eventRelatedGUI"
-    analysis.params = params
-    analysis.overlays = r2
-    analysis.curOverlay = 1.0
-    analysis.date = date_string
-    analysis.d = to_cell(er_d)
-    view_set(v, "newAnalysis", analysis)
-    mlr.refresh_display(view_get(v, "viewNum"))
-    if save:
-        from ..edit.filesave import save_analysis
-        save_analysis(v, analysis.name, confirm=False)
-
-    # a copy: copy.copy on a __slots__ class would share the field dict, so attaching r2 would
-    # mutate the analysis that was just installed and saved
-    out = er_d[int(np.ravel(params.scanNum)[-1]) - 1]
-    if out is not None:
-        out = out.copy(deep=False)
-        out.r2 = d.r2
-    return out
+    job = prepare_event_related(v, params, stimvol=stimvol, verbose=verbose, save=save)
+    if job is None:
+        return None
+    return run_task(Task("eventRelated", v, job, compute_event_related, install_event_related),
+                    runner, progress)
 
 
 def _set_cell(overlay, field, scan, value):

@@ -13,7 +13,8 @@ from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, is_empty
 from ..io.nifti import read_nifti
 
-__all__ = ["load_tseries", "load_roi_tseries", "save_new_tseries", "append_tseries"]
+__all__ = ["load_tseries", "read_tseries", "load_roi_tseries", "save_new_tseries",
+           "append_tseries"]
 
 
 def load_tseries(v, scan=None, slice_="all", frame=None, x=None, y=None, precision=None,
@@ -23,7 +24,7 @@ def load_tseries(v, scan=None, slice_="all", frame=None, x=None, y=None, precisi
     ``slice_``/``frame``/``x``/``y``: None (all), a 1-based scalar or a 1-based ``[first, last]``
     pair. Returns the 4-D array ``[x y z t]`` read by ``read_nifti`` (junk frames are *not*
     removed -- callers do that). Raises ``FileNotFoundError`` / ``ValueError`` where MATLAB
-    calls mrErrorDlg."""
+    calls mrErrorDlg. The reading itself is :func:`read_tseries`."""
     if scan is None:
         scan = view_get(v, "curScan")
     if isinstance(slice_, str) and slice_ == "all":
@@ -34,16 +35,31 @@ def load_tseries(v, scan=None, slice_="all", frame=None, x=None, y=None, precisi
         group = view_get(v, "curGroup")
 
     path = view_get(v, "tseriesPathStr", scan, group)
+    _check_file(path)
+    nslices = None if is_empty(slice_) else view_get(v, "nslices", scan, group)
+    nframes = None if is_empty(frame) else view_get(v, "nframes", scan, group)
+    return read_tseries(path, slice_, frame, x, y, precision, nslices=nslices, nframes=nframes)
+
+
+def _check_file(path):
     if is_empty(path) or not os.path.isfile(path):
         raise FileNotFoundError(f"File {path} not found")
 
+
+def read_tseries(path, slice_=None, frame=None, x=None, y=None, precision="double", *,
+                 nslices=None, nframes=None):
+    """loadTSeries' checks and reading without the view: ``path``, ``nslices`` and ``nframes``
+    are what loadTSeries looks up with viewGet (tseriesPathStr, nSlices, nFrames). The analyses'
+    compute stages read their time series with this (they may run off the GUI thread and must
+    not touch the view, core/jobs.py); :func:`load_tseries` reads through it too."""
+    _check_file(path)
     if not is_empty(slice_):
         sl = np.ravel(np.asarray(slice_, dtype=float))
-        if sl.min() < 1 or sl.max() > view_get(v, "nslices", scan, group):
+        if sl.min() < 1 or sl.max() > nslices:
             raise ValueError(f"Invalid slice number: {slice_}")
     if not is_empty(frame):
         fr = np.ravel(np.asarray(frame, dtype=float))
-        if np.any(fr < 1) or np.any(fr > view_get(v, "nframes", scan, group)):
+        if np.any(fr < 1) or np.any(fr > nframes):
             raise ValueError(f"Invalid frame number: {frame}")
     data, _ = read_nifti(path, [x, y, slice_, frame], precision)
     return data

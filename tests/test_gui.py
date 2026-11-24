@@ -500,3 +500,153 @@ def test_handler_exception_shows_an_error_dialog_with_the_traceback(win, qtbot, 
     assert len(shown) == 1 and "_failing_callback" in shown[0]["details"]
     if sys.platform != "darwin":
         assert shown[0]["title"] == "ROI"
+
+
+# ------------------------------------------------------- analyses in the background (step 4)
+def _background_tsstats(win, monkeypatch, compute=None, slices=2):
+    """Analysis > Time Series Statistics on scan 1 of the window's group (its scan dialog
+    answered), on its first ``slices`` slices only, saving nothing into the example session.
+    ``compute`` replaces the compute stage. Returns (saved, jobs, compute threads)."""
+    import threading
+    import mrpytools.analysis.tsstats as S
+    from mrpytools.core.mlr import mlr
+    saved, jobs, threads = [], [], []
+    monkeypatch.setattr("mrpytools.edit.filesave.save_analysis", lambda *a, **k: saved.append(1))
+    monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1])       # the scan dialog
+    real_prepare, real_compute = S.prepare_time_series_stats, S.compute_time_series_stats
+
+    def prepare(v, params, **kw):
+        job = real_prepare(v, params, **kw)
+        for s in job.scans:
+            s.blocks = s.blocks[:slices]
+        jobs.append(job)
+        return job
+
+    def recording_compute(job, progress, cancelled):
+        threads.append(threading.current_thread())
+        return (compute or real_compute)(job, progress, cancelled)
+    monkeypatch.setattr(S, "prepare_time_series_stats", prepare)
+    monkeypatch.setattr(S, "compute_time_series_stats", recording_compute)
+    return saved, jobs, threads
+
+
+def _polling_compute(started):
+    """A compute stage that runs until it is cancelled, reporting progress."""
+    import time
+    from mrpytools.core.jobs import check_cancelled
+
+    def compute(job, progress, cancelled):
+        started.set()
+        for i in range(6000):
+            check_cancelled(cancelled)
+            progress(i / 6000, f"step {i}")
+            time.sleep(0.005)
+        raise AssertionError("never cancelled")
+    return compute
+
+
+@pytest.mark.session
+def test_an_analysis_runs_in_the_background(win, qtbot, monkeypatch):
+    """The menu item returns at once with the computation in a worker thread; the Analysis menu
+    is disabled until the job ends; the result installed in the GUI thread is, bit for bit, what
+    the same job computed synchronously gives."""
+    import threading
+    import mrpytools.analysis.tsstats as S
+    from mrpytools.core.jobs import never_cancelled
+    from mrpytools.core.view import view_get
+    saved, jobs, threads = _background_tsstats(win, monkeypatch)
+    action = win._registered_actions["timeSeriesStats"]
+    action.trigger()
+    assert win._jobs.busy and not action.isEnabled()
+    assert not win._registered_actions["corAnal"].isEnabled()
+    qtbot.waitUntil(lambda: not win._jobs.busy, timeout=60000)
+    assert threads and threads[0] is not threading.main_thread()
+    assert action.isEnabled() and saved == [1]
+    assert win.statusBar().currentMessage() == "Time series statistics done"
+    assert view_get(win.v, "analysisName") == "timeSeriesStats"
+    want = S.compute_time_series_stats(jobs[0], lambda f, t: None, never_cancelled).stats[1]
+    for i, name in enumerate(S.OVERLAY_NAMES, 1):
+        got = np.asarray(view_get(win.v, "overlay", i).data[0, 0])
+        assert got.dtype == want[name].dtype and got.tobytes() == want[name].tobytes(), name
+
+
+@pytest.mark.session
+def test_cancel_stops_a_background_analysis_and_installs_nothing(win, qtbot, monkeypatch):
+    import threading
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core.view import view_get
+    started = threading.Event()
+    saved, _, _ = _background_tsstats(win, monkeypatch, compute=_polling_compute(started))
+    names, group = view_get(win.v, "analysisNames"), view_get(win.v, "curGroup")
+    win._registered_actions["timeSeriesStats"].trigger()
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    bar = win._jobs._bar
+    assert bar.background and bar.cancellable
+    assert bar._dlg.windowModality() == QtCore.Qt.WindowModality.NonModal
+    qtbot.waitUntil(bar._dlg.isVisible, timeout=5000)
+    button = bar._dlg.findChild(QtWidgets.QPushButton)
+    assert button is not None
+    button.click()                                       # the progress dialog's Cancel
+    assert bar.cancelled
+    qtbot.waitUntil(lambda: not win._jobs.busy, timeout=10000)
+    assert saved == [] and view_get(win.v, "analysisNames") == names
+    assert view_get(win.v, "curGroup") == group
+    assert win.statusBar().currentMessage() == "Time series statistics cancelled"
+    assert win._registered_actions["timeSeriesStats"].isEnabled()
+
+
+@pytest.mark.session
+def test_a_second_analysis_is_refused_while_one_runs(win, qtbot, monkeypatch):
+    import threading
+    import mrpytools.analysis.coranal as CA
+    started = threading.Event()
+    _background_tsstats(win, monkeypatch, compute=_polling_compute(started))
+    calls = []
+    monkeypatch.setattr(CA, "cor_anal", lambda v, **k: calls.append(1) or True)
+    win._registered_actions["timeSeriesStats"].trigger()
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    assert not any(a.isEnabled() for a in win._registered_actions.values())
+    win._run_registered("corAnal")                       # (a shortcut, a script, ...)
+    assert calls == [] and "is still running" in win.statusBar().currentMessage()
+    win._jobs.cancel()
+    qtbot.waitUntil(lambda: not win._jobs.busy, timeout=10000)
+    enabled = {n: a.isEnabled() for n, a in win._registered_actions.items()}
+    assert enabled["corAnal"] and enabled["motionComp"] and not enabled["glmAnalysis"]
+    win._run_registered("corAnal")
+    assert calls == [1]
+
+
+@pytest.mark.session
+def test_closing_the_window_cancels_a_background_analysis(win, qtbot, monkeypatch):
+    """Closing waits for the cancelled worker thread (it stops at its next block); nothing is
+    installed or saved, and no signal reaches the closed window."""
+    import threading
+    started = threading.Event()
+    saved, _, threads = _background_tsstats(win, monkeypatch, compute=_polling_compute(started))
+    win._registered_actions["timeSeriesStats"].trigger()
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    job = win._jobs.job
+    win.close()
+    assert job.cancel_requested and not job.running and job.outcome == "cancelled"
+    assert not win._jobs.busy and saved == []
+    qtbot.wait(100)                                      # what the worker posted is ignored
+
+
+@pytest.mark.session
+def test_background_progress_dialog(win, qtbot):
+    """mrWaitBar for a job: modeless, with a Cancel button that sets ``cancelled`` and calls the
+    on_cancel functions; closing it after the job ended cancels nothing."""
+    from PySide6 import QtWidgets
+    got = []
+    bar = win._ui.progress("Testing", cancellable=True, background=True)
+    bar.on_cancel(lambda: got.append(1))
+    assert bar._dlg.isVisible() and not bar._dlg.isModal()
+    bar.update(0.25, "a quarter")
+    assert bar._dlg.value() == 25 and bar._dlg.labelText() == "a quarter"
+    bar._dlg.findChild(QtWidgets.QPushButton).click()
+    assert bar.cancelled and got == [1]
+    bar.close()
+    other = win._ui.progress("Closing", cancellable=True, background=True)
+    other.on_cancel(lambda: got.append(2))
+    other.close()                                        # QProgressDialog emits canceled: ignored
+    assert not other.cancelled and got == [1]

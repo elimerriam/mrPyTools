@@ -9,22 +9,34 @@ derivative) instead of one per time point. Ports ``hrfDiffGamma.m``, ``makeglm.m
 With ``params.contrast`` set, the design is rotated so that the contrasts of interest are
 estimated with the variance explained by everything else projected out, and one beta-weight
 overlay is added per contrast.
+
+After its dialog the driver runs in three stages (core/jobs.py, notes/05 "An analysis runs in
+three stages"), like eventrelated.py's: :func:`prepare_event_related_glm`,
+:func:`compute_event_related_glm` (in a worker thread when the GUI runs it) and
+:func:`install_event_related_glm`.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
+from ..core.jobs import Job, Task, check_cancelled, job_group_num, old_style_progress, \
+    run_task, slice_blocks
 from ..core.mlr import mlr
 from ..core.mlrutil import datestr_now, hot
 from ..core.view import to_cell, view_get, view_set
 from ..io.matfile import MatStruct, is_empty
-from .eventrelated import (_scan_param, _set_cell, get_num_slices_at_a_time, get_r2, load_scan)
+from .eventrelated import (_scan_param, _set_cell, get_num_slices_at_a_time, get_r2, load_scan,
+                           load_scan_block)
 
 __all__ = ["hrf_diff_gamma", "hrf_diff_gamma_params", "make_glm", "get_glm_contrast",
-           "event_related_glm", "event_related_glm_gui", "gampdf", "null_space"]
+           "event_related_glm", "prepare_event_related_glm", "compute_event_related_glm",
+           "install_event_related_glm", "GlmJob", "GlmScan", "GlmResult", "GlmScanResult",
+           "event_related_glm_gui", "gampdf", "null_space"]
 
 
 # ------------------------------------------------------------------------- hrfDiffGamma.m
@@ -180,12 +192,14 @@ def null_space(a):
     return vh[rank:].T.conj()
 
 
-def get_glm_contrast(d, contrasts, max_bytes: int = 400_000_000):
+def get_glm_contrast(d, contrasts, max_bytes: int = 400_000_000, *, disp=None):
     """``d = getGlmContrast(d, contrasts)``: betas for each contrast, other effects projected out.
 
     The design is split into the contrasts of interest (``scm*contrasts'``) and everything else
     (``scm*null(cmat)``); the latter is regressed out of both the data and the contrast columns
     before fitting, so each contrast's beta is uncontaminated by the rest of the model.
+    ``disp`` replaces ``mlr.disp`` for its message (an analysis' compute stage passes its own,
+    core/jobs.py).
     """
     contrasts = np.atleast_2d(np.asarray(contrasts, dtype=float))
     scm = np.asarray(d.scm, dtype=float)
@@ -203,8 +217,8 @@ def get_glm_contrast(d, contrasts, max_bytes: int = 400_000_000):
     d.nhdr = float(scm2.shape[1] / hdrlen)
     n_hdr = int(d.nhdr)
 
-    precalc1 = None if scm1 is None else _normal_equations(scm1, "getGlmContrast")
-    precalc2 = _normal_equations(scm2, "getGlmContrast")
+    precalc1 = None if scm1 is None else _normal_equations(scm1, "getGlmContrast", disp)
+    precalc2 = _normal_equations(scm2, "getGlmContrast", disp)
     diag_inv = np.diag(np.linalg.pinv(scm2.T @ scm2)).copy()
 
     data = np.asarray(d.data)
@@ -247,14 +261,14 @@ def get_glm_contrast(d, contrasts, max_bytes: int = 400_000_000):
     return d
 
 
-def _normal_equations(m, who):
+def _normal_equations(m, who, disp=None):
     """``(m'*m)^-1 * m'``, falling back to pinv when the inverse comes out all NaN (as MATLAB does)."""
     try:
         out = np.linalg.inv(m.T @ m) @ m.T
     except np.linalg.LinAlgError:
         out = np.full((m.shape[1], m.shape[0]), np.nan)
     if np.isnan(out).all():
-        mlr.disp(f"({who}) Using pseudo inverse to invert convolution matrix")
+        (disp or mlr.disp)(f"({who}) Using pseudo inverse to invert convolution matrix")
         out = np.linalg.pinv(m)
     return out
 
@@ -271,8 +285,9 @@ def _stim_var(sp):
     return sp.stimvolVarInfo if "stimvolVarInfo" in sp and not is_empty(sp.stimvolVarInfo) else sp
 
 
-def _parse_contrast(params, v, scan, stimvol=None):
-    """params.contrast: 'None' -> None, 'All' -> the identity, otherwise a numeric matrix."""
+def _parse_contrast(params, v, scan, stimvol=None, group=None):
+    """params.contrast: 'None' -> None, 'All' -> the identity, otherwise a numeric matrix. 'All'
+    counts the conditions of ``scan`` in ``group`` (None: the view's current group)."""
     c = params.get("contrast") if "contrast" in params else None
     if is_empty(c):
         return None
@@ -283,7 +298,7 @@ def _parse_contrast(params, v, scan, stimvol=None):
             if stimvol is None:
                 from .stimvol import get_stimvol
                 mlr.disp(f"Getting number of conditions from scan {scan}")
-                stimvol = get_stimvol(load_scan(v, scan, None, 0),
+                stimvol = get_stimvol(load_scan(v, scan, group, 0),
                                       _stim_var(_scan_param(params, scan))).stimvol
             n = len(stimvol)
             mlr.disp(f"{n} conditions found")
@@ -293,43 +308,211 @@ def _parse_contrast(params, v, scan, stimvol=None):
     return np.atleast_2d(np.asarray(c, dtype=float))
 
 
-def event_related_glm(v, params=None, *, just_get_params=False, default_params=False,
-                      scan_list=None, save=True, progress=None, verbose=True, stimvol=None):
-    """``[view d] = eventRelatedGlm(view,params)``: fit the canonical HRF model and install it.
+# ------------------------------------------------------- the three stages of eventRelatedGlm.m
+def _no_progress(text=None, fraction=None):
+    """getr2's progress inside a compute stage: the driver reports per slice block instead."""
 
-    Installs an analysis of type ``glmAnal`` (``glmcAnal`` with contrasts) with an ``r2``/``r2c``
-    overlay and, for each contrast, a beta-weight overlay. ``stimvol`` supplies the stim volumes
-    (a list, or a dict keyed by scan) instead of reading them from the stimfiles. Returns the
-    last scan's ``d``.
-    """
-    progress = progress or mlr.progress
-    if params is None:
-        group_name = view_get(v, "groupName")
-        if mlr.glm_dialog is not None:
-            params = mlr.glm_dialog(group_name, scan_list, default_params)
-        else:
-            params = event_related_glm_gui(v, group_name, scan_list, use_default=default_params)
-        if params is None:
-            mlr.disp("eventRelatedGlm cancelled")
-            return None
-    if just_get_params:
-        return params
 
+@dataclass(eq=False)
+class GlmScan:
+    """One scan of a GLM job: what eventRelatedGlm's scan loop reads through viewGet and
+    loadScan, worked out in the GUI thread (fields as :class:`~.eventrelated.EventRelatedScan`)."""
+    scan: int
+    sp: Any                  # params.scanParams{scan}: its hdrlen, and the overlays' params{scan}
+    template: Any            # loadScan(view,scan,groupNum,0): a block's d, all but its data
+    path: Any
+    nslices: Any
+    n_slices: int
+    junk: int
+    precision: str
+    blocks: list
+    supersampling: float     # params.trSupersampling
+    stimvol: Any             # getStimvol's (on loadScan(...,0)), or the caller's
+    stim_names: Any
+    hrf: Any                 # hrfDiffGamma(tr/supersampling, params.hrfParams)
+
+
+@dataclass(eq=False, kw_only=True)
+class GlmJob(Job):
+    """eventRelatedGlm's job (core/jobs.py Job): ``params``, the group's ``n_scans``, the
+    analysis' ``date``, the parsed ``contrast`` (None without contrasts) and a
+    :class:`GlmScan` per analysed scan."""
+    params: Any
+    n_scans: int
+    date: str
+    contrast: Any
+    scans: list
+    verbose: bool = True
+    save: bool = True
+
+
+@dataclass(eq=False)
+class GlmScanResult:
+    """One scan's results: the r2 (r2c) overlay's data, each contrast's beta map (``amp_data``,
+    scaled by the HRF's range) and the beta overlays' names."""
+    scan: int
+    r2: Any
+    amp_data: list
+    names: list
+
+
+@dataclass(eq=False)
+class GlmResult:
+    """What :func:`compute_event_related_glm` returns: ``er_d``, the analysis' ``d`` (one struct
+    per scan of the group, None where not analysed), and a :class:`GlmScanResult` per scan, in
+    order."""
+    job: GlmJob
+    er_d: list
+    scans: list
+
+
+def prepare_event_related_glm(v, params, *, stimvol=None, verbose=True, save=True):
+    """eventRelatedGlm's prepare stage (GUI thread): the contrast (for 'All', the number of
+    conditions of the first scan), and for each scan the slice blocks getNumSlicesAtATime
+    allows, loadScan's metadata, the time series' file and junk frames, the stim volumes
+    (getStimvol's, or ``stimvol``: a list, or a dict keyed by scan) and the HRF. Changes nothing
+    in the view. Returns a :class:`GlmJob`, or None after "No stim volumes found"."""
     group_name = params.groupName
-    view_set(v, "groupName", group_name)
-    n_scans = int(view_get(v, "nScans"))
+    group_num = job_group_num(v, group_name)
+    n_scans = int(view_get(v, "nScans", group_num))
     scans = [int(s) for s in np.ravel(np.asarray(params.scanNum, dtype=float))]
     contrast = _parse_contrast(params, v, scans[0],
-                               stimvol[scans[0]] if isinstance(stimvol, dict) else stimvol)
-
+                               stimvol[scans[0]] if isinstance(stimvol, dict) else stimvol,
+                               group=group_num)
     date_string = datestr_now()
+    plans = []
+    for scan in scans:
+        sp = _scan_param(params, scan)
+        n_slices = int(view_get(v, "nSlices", scan, group_num))
+        n_volumes = int(view_get(v, "nFrames", scan, group_num))
+        dims = [int(x) for x in np.ravel(view_get(v, "dims", scan, group_num))[:3]]
+        n_at_a_time, _, n_rows, precision = get_num_slices_at_a_time(n_volumes, dims)
+        if n_rows != dims[0]:
+            raise NotImplementedError("(eventRelatedGlm) maxBlocksize is too small to hold one "
+                                      "slice; the row-by-row path is not ported.")
+        if not is_empty(sp.get("preprocess")):
+            raise NotImplementedError("(eventRelatedGlm) eventRelatedPreProcess is not ported; "
+                                      "leave the preprocess field empty")
+        supersampling = float(np.ravel(params.trSupersampling)[0]) \
+            if "trSupersampling" in params else 1.0
+
+        from .stimvol import get_stimvol
+        template = load_scan(v, scan, group_num, 0)
+        base = template.copy(deep=False)          # getStimvol adds its fields to base only
+        base.supersampling = supersampling
+        this_stimvol = stimvol[scan] if isinstance(stimvol, dict) else stimvol
+        if this_stimvol is None:
+            base = get_stimvol(base, _stim_var(sp))
+        else:
+            base.stimvol = this_stimvol
+            base.stimNames = to_cell([str(i + 1) for i in range(len(this_stimvol))])
+        if is_empty(base.stimvol):
+            mlr.warn("No stim volumes found")
+            return None
+        plans.append(GlmScan(
+            scan=scan, sp=sp, template=template,
+            path=view_get(v, "tseriesPathStr", scan, group_num),
+            nslices=view_get(v, "nslices", scan, group_num), n_slices=n_slices,
+            junk=int(view_get(v, "junkframes", scan, group_num)), precision=precision,
+            blocks=slice_blocks(n_slices, n_at_a_time), supersampling=supersampling,
+            stimvol=base.stimvol, stim_names=base.stimNames,
+            hrf=hrf_diff_gamma(base.tr / supersampling, params.hrfParams)))
+    return GlmJob(group_name=group_name, params=params, n_scans=n_scans, date=date_string,
+                  contrast=contrast, scans=plans, verbose=verbose, save=save)
+
+
+def compute_event_related_glm(job, progress, cancelled):
+    """eventRelatedGlm's compute stage: for each scan and block of slices, loadScan, makeglm and
+    getr2 (or getGlmContrast) on the job's plain data -- it reads the time series itself and
+    touches neither the view nor ``mlr`` (core/jobs.py) --; the estimates stored as single
+    precision, the contrasts' beta maps and names. Polls ``cancelled()`` before each block.
+    Returns a :class:`GlmResult`."""
+    contrast = job.contrast
+    er_d = [None] * job.n_scans
+    outs = []
+    d = None
+    for s in job.scans:
+        hrf = s.hrf
+        ehdr = ehdrste = thisr2 = None
+        for first, last in s.blocks:
+            check_cancelled(cancelled)
+            d = load_scan_block(s.template, s.path, (first, last), s.precision, s.junk, s.nslices)
+            d.supersampling = s.supersampling
+            d.impulse = 0.0
+            d.stimvol, d.stimNames = s.stimvol, s.stim_names
+            d = make_glm(d, hrf)
+            if contrast is None:
+                d = get_r2(d, verbose=job.verbose, disp=job.messages.disp, progress=_no_progress)
+            else:
+                if d.scm.shape[1] != contrast.shape[1] * hrf.shape[1]:
+                    raise ValueError(f"contrast incompatible with scan {s.scan}")
+                nhr = hrf.shape[1]
+                c = np.zeros((contrast.shape[0] * nhr, contrast.shape[1] * nhr))
+                for h in range(nhr):
+                    c[h::nhr, h::nhr] = contrast
+                d = get_glm_contrast(d, c, disp=job.messages.disp)
+            ehdr = d.ehdr if ehdr is None else np.concatenate((ehdr, d.ehdr), axis=2)
+            ehdrste = d.ehdrste if ehdrste is None else np.concatenate((ehdrste, d.ehdrste), axis=2)
+            thisr2 = d.r2 if thisr2 is None else np.concatenate((thisr2, d.r2), axis=2)
+            progress(last / s.n_slices, f"GLM analysis of scan {s.scan}")
+
+        d.ehdr = np.asarray(ehdr, dtype=np.float32)
+        d.ehdrste = np.asarray(ehdrste, dtype=np.float32)
+        d.r2 = np.asarray(thisr2, dtype=np.float32)
+        dim = np.asarray(d.dim, dtype=float).reshape(1, -1)
+        dim[0, :3] = d.r2.shape
+        d.dim = dim
+
+        stim_names = list(s.stim_names.ravel(order="F")) if hasattr(s.stim_names, "ravel") \
+            else list(s.stim_names)
+        amp_data, names = [], []
+        if contrast is not None:
+            temp = np.asarray(d.simulatedhrf)[:, 0]
+            sc = float(temp.max() - temp.min())
+            for j in range(contrast.shape[0]):
+                amp_data.append(np.asarray(d.ehdr)[:, :, :, j, 0] * sc)
+                nz = np.flatnonzero(contrast[j])
+                if nz.size == 1:
+                    names.append(str(stim_names[nz[0]]) if len(stim_names) > nz[0]
+                                 else f"C_{nz[0] + 1}")
+                else:
+                    names.append("c " + num2str_row(contrast[j]))
+            stim_names = names
+
+        keep = MatStruct()
+        t = float(d.tr) * (0.5 + np.arange(np.asarray(d.simulatedhrf).shape[0]))
+        keep.hrf = np.asarray(d.simulatedhrf)[t <= float(np.ravel(s.sp.hdrlen)[0]), :]
+        keep.actualhrf = hrf
+        keep.trsupersampling = s.supersampling
+        for f in ("ver", "filename", "filepath", "dim", "ehdr", "ehdrste", "nhdr", "hdrlen",
+                  "tr", "scm", "expname", "fullpath"):
+            keep[f] = d.get(f)
+        keep.stimNames = to_cell([str(n) for n in stim_names])
+        keep.stimvol = to_cell([np.unique(np.ceil(np.asarray(sv, dtype=float) / s.supersampling))
+                                for sv in s.stimvol])
+        er_d[s.scan - 1] = keep
+        outs.append(GlmScanResult(scan=s.scan, r2=d.r2, amp_data=amp_data, names=names))
+    return GlmResult(job, er_d, outs)
+
+
+def install_event_related_glm(v, result):
+    """eventRelatedGlm's install stage (GUI thread): puts the view on the job's group, builds the
+    r2 (r2c) overlay and one beta overlay per contrast (their clip ranges widened to the data, as
+    MATLAB does scan by scan), installs the analysis (glmAnal, glmcAnal with contrasts) and its
+    overlays, redraws and saves ``<group>/<type>/<saveName>.mat``. Returns the last scan's ``d``
+    with its r2 (a copy)."""
+    job = result.job
+    params, group_name, contrast = job.params, job.group_name, job.contrast
+    view_set(v, "groupName", group_name)
+    n_scans = job.n_scans
+
     r2 = MatStruct()
     r2.name = "r2" if contrast is None else "r2c"
     r2.groupName = group_name
     r2.function = "eventRelatedGlm"
     r2.reconcileFunction = "defaultReconcileParams"
     r2.data = to_cell([None] * n_scans)
-    r2.date = date_string
+    r2.date = job.date
     r2.params = to_cell([None] * n_scans)
     r2.range = np.array([[0.0, 1.0]])
     r2.clip = np.array([[0.0, 1.0]])
@@ -355,107 +538,20 @@ def event_related_glm(v, params=None, *, just_get_params=False, default_params=F
     # MATLAB sets this *after* copying r2 into the amps, so the beta overlays do not inherit it
     r2.colormapType = "setRangeToMax"
 
-    er_d = [None] * n_scans
-    d = None
-    for scan in scans:
-        sp = _scan_param(params, scan)
-        n_slices = int(view_get(v, "nSlices", scan))
-        n_volumes = int(view_get(v, "nFrames", scan))
-        dims = [int(x) for x in np.ravel(view_get(v, "dims", scan))[:3]]
-        n_at_a_time, _, n_rows, precision = get_num_slices_at_a_time(n_volumes, dims)
-        if n_rows != dims[0]:
-            raise NotImplementedError("(eventRelatedGlm) maxBlocksize is too small to hold one "
-                                      "slice; the row-by-row path is not ported.")
-        if not is_empty(sp.get("preprocess")):
-            raise NotImplementedError("(eventRelatedGlm) eventRelatedPreProcess is not ported; "
-                                      "leave the preprocess field empty")
-        supersampling = float(np.ravel(params.trSupersampling)[0]) \
-            if "trSupersampling" in params else 1.0
-
-        from .stimvol import get_stimvol
-        base = load_scan(v, scan, None, 0)
-        base.supersampling = supersampling
-        this_stimvol = stimvol[scan] if isinstance(stimvol, dict) else stimvol
-        if this_stimvol is None:
-            base = get_stimvol(base, _stim_var(sp))
-        else:
-            base.stimvol = this_stimvol
-            base.stimNames = to_cell([str(i + 1) for i in range(len(this_stimvol))])
-        if is_empty(base.stimvol):
-            mlr.warn("No stim volumes found")
-            return None
-        hrf = hrf_diff_gamma(base.tr / supersampling, params.hrfParams)
-
-        ehdr = ehdrste = thisr2 = None
-        first = 1
-        while first <= n_slices:
-            last = min(n_slices, first + n_at_a_time - 1)
-            d = load_scan(v, scan, None, [first, last], precision)
-            d.supersampling = supersampling
-            d.impulse = 0.0
-            d.stimvol, d.stimNames = base.stimvol, base.stimNames
-            d = make_glm(d, hrf)
-            if contrast is None:
-                d = get_r2(d, verbose=verbose)
-            else:
-                if d.scm.shape[1] != contrast.shape[1] * hrf.shape[1]:
-                    raise ValueError(f"contrast incompatible with scan {scan}")
-                nhr = hrf.shape[1]
-                c = np.zeros((contrast.shape[0] * nhr, contrast.shape[1] * nhr))
-                for h in range(nhr):
-                    c[h::nhr, h::nhr] = contrast
-                d = get_glm_contrast(d, c)
-            ehdr = d.ehdr if ehdr is None else np.concatenate((ehdr, d.ehdr), axis=2)
-            ehdrste = d.ehdrste if ehdrste is None else np.concatenate((ehdrste, d.ehdrste), axis=2)
-            thisr2 = d.r2 if thisr2 is None else np.concatenate((thisr2, d.r2), axis=2)
-            progress(f"GLM analysis of scan {scan}", last / n_slices)
-            first = last + 1
-
-        d.ehdr = np.asarray(ehdr, dtype=np.float32)
-        d.ehdrste = np.asarray(ehdrste, dtype=np.float32)
-        d.r2 = np.asarray(thisr2, dtype=np.float32)
-        dim = np.asarray(d.dim, dtype=float).reshape(1, -1)
-        dim[0, :3] = d.r2.shape
-        d.dim = dim
-
-        _set_cell(r2, "data", scan, d.r2)
-        _set_cell(r2, "params", scan, sp)
-
-        stim_names = list(base.stimNames.ravel(order="F")) if hasattr(base.stimNames, "ravel") \
-            else list(base.stimNames)
+    for s, out in zip(job.scans, result.scans):
+        sp = s.sp
+        _set_cell(r2, "data", out.scan, out.r2)
+        _set_cell(r2, "params", out.scan, sp)
         if contrast is not None:
-            temp = np.asarray(d.simulatedhrf)[:, 0]
-            sc = float(temp.max() - temp.min())
-            names = []
             for j in range(contrast.shape[0]):
-                amp_data = np.asarray(d.ehdr)[:, :, :, j, 0] * sc
-                _set_cell(amps[j], "data", scan, amp_data)
+                amp_data = out.amp_data[j]
+                _set_cell(amps[j], "data", out.scan, amp_data)
                 clip = np.ravel(amps[j].clip).astype(float)
                 if np.isfinite(amp_data).any():          # MATLAB's min([], c) just keeps c
                     amps[j].clip = np.array([[min(float(np.nanmin(amp_data)), clip[0]),
                                               max(clip[1], float(np.nanmax(amp_data)))]])
-                _set_cell(amps[j], "params", scan, sp)
-                nz = np.flatnonzero(contrast[j])
-                if nz.size == 1:
-                    names.append(str(stim_names[nz[0]]) if len(stim_names) > nz[0]
-                                 else f"C_{nz[0] + 1}")
-                else:
-                    names.append("c " + num2str_row(contrast[j]))
-                amps[j].name = names[j]
-            stim_names = names
-
-        keep = MatStruct()
-        t = float(d.tr) * (0.5 + np.arange(np.asarray(d.simulatedhrf).shape[0]))
-        keep.hrf = np.asarray(d.simulatedhrf)[t <= float(np.ravel(sp.hdrlen)[0]), :]
-        keep.actualhrf = hrf
-        keep.trsupersampling = supersampling
-        for f in ("ver", "filename", "filepath", "dim", "ehdr", "ehdrste", "nhdr", "hdrlen",
-                  "tr", "scm", "expname", "fullpath"):
-            keep[f] = d.get(f)
-        keep.stimNames = to_cell([str(n) for n in stim_names])
-        keep.stimvol = to_cell([np.unique(np.ceil(np.asarray(s, dtype=float) / supersampling))
-                                for s in base.stimvol])
-        er_d[scan - 1] = keep
+                _set_cell(amps[j], "params", out.scan, sp)
+                amps[j].name = out.names[j]
 
     analysis = MatStruct()
     analysis.name = params.saveName
@@ -466,23 +562,55 @@ def event_related_glm(v, params=None, *, just_get_params=False, default_params=F
     analysis.mergeFunction = "defaultMergeParams"
     analysis.guiFunction = "eventRelatedGlmGUI"
     analysis.params = params
-    analysis.date = date_string
-    analysis.d = to_cell(er_d)
+    analysis.date = job.date
+    analysis.d = to_cell(result.er_d)
     view_set(v, "newAnalysis", analysis)
     view_set(v, "newOverlay", r2)
     for amp in amps:
         view_set(v, "newOverlay", amp)
     mlr.refresh_display(view_get(v, "viewNum"))
-    if save:
+    if job.save:
         from ..edit.filesave import save_analysis
         save_analysis(v, analysis.name, confirm=False)
     # a copy, so attaching r2 does not mutate the analysis that was just installed and saved
     # (MATLAB's value semantics give the caller its own struct)
-    out = er_d[scans[-1] - 1]
+    out = result.er_d[job.scans[-1].scan - 1]
     if out is not None:
         out = out.copy(deep=False)
-        out.r2 = d.r2
+        out.r2 = result.scans[-1].r2
     return out
+
+
+def event_related_glm(v, params=None, *, just_get_params=False, default_params=False,
+                      scan_list=None, save=True, progress=None, verbose=True, stimvol=None,
+                      runner=None):
+    """``[view d] = eventRelatedGlm(view,params)``: fit the canonical HRF model and install it.
+
+    Installs an analysis of type ``glmAnal`` (``glmcAnal`` with contrasts) with an ``r2``/``r2c``
+    overlay and, for each contrast, a beta-weight overlay. ``stimvol`` supplies the stim volumes
+    (a list, or a dict keyed by scan) instead of reading them from the stimfiles. Returns the
+    last scan's ``d``. After the dialog, prepare -> compute -> install in this thread
+    (``progress(text, fraction)`` per slice block, mlr.progress by default) -- or, given a job
+    ``runner`` (core/jobs.py; the GUI passes its own), compute in the background: the started job
+    is returned at once and the runner installs the result when it ends.
+    """
+    progress = old_style_progress(progress)
+    if params is None:
+        group_name = view_get(v, "groupName")
+        if mlr.glm_dialog is not None:
+            params = mlr.glm_dialog(group_name, scan_list, default_params)
+        else:
+            params = event_related_glm_gui(v, group_name, scan_list, use_default=default_params)
+        if params is None:
+            mlr.disp("eventRelatedGlm cancelled")
+            return None
+    if just_get_params:
+        return params
+    job = prepare_event_related_glm(v, params, stimvol=stimvol, verbose=verbose, save=save)
+    if job is None:
+        return None
+    return run_task(Task("eventRelatedGlm", v, job, compute_event_related_glm,
+                         install_event_related_glm), runner, progress)
 
 
 def num2str_row(row) -> str:

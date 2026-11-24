@@ -33,6 +33,7 @@ from .widgets import MultiSelectList, SliderEdit, blocked
 __all__ = ["MainWindow"]
 
 LEFT_WIDTH = 270
+JOB_SHUTDOWN_SECONDS = 60       # closing waits this long for a cancelled analysis' worker thread
 
 
 def _bold(text):
@@ -91,6 +92,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(0)
         self._refresh_timer.timeout.connect(self.refresh)
+        # analyses compute in a worker thread (core/jobs.py, gui/jobs.py), one at a time
+        from .jobs import QtJobRunner
+        self._jobs = QtJobRunner(on_state=self._job_state)
+        self._commands_running = 0                # Analysis-menu commands half-way (no redraws)
         self._build_left()
         self._build_right()
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
@@ -103,6 +108,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_menus()
         self._build_tool_shortcuts()
         QtWidgets.QApplication.instance().installEventFilter(self)
+        # quitting without closing the window (closeEvent stops a running job too)
+        QtWidgets.QApplication.instance().aboutToQuit.connect(self._stop_jobs)
         self.statusBar()                      # created now, so the image area doesn't jump later
         self.resize(1180, 820)
 
@@ -522,13 +529,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_timer.stop()
 
     def closeEvent(self, event):  # noqa: N802
-        """mrQuit: save mrLastView.mat (unless --read-only), forget the session, and put back the
-        user interface that was installed before the window opened (e.g. when started from
-        IPython: the no-GUI behaviour)."""
+        """mrQuit: stop an analysis computing in the background (nothing of it is installed), save
+        mrLastView.mat (unless --read-only), forget the session, and put back the user interface
+        that was installed before the window opened (e.g. when started from IPython: the no-GUI
+        behaviour)."""
         from ..core.lastview import mr_save_view
         from ..core.mlr import close_session, mlr
         self._sync_timer.stop()
         self._refresh_timer.stop()
+        self._stop_jobs()
         self._cancel_tool()
         QtWidgets.QApplication.instance().removeEventFilter(self)
         for w in list(self._graph_windows):
@@ -569,6 +578,33 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def schedule_refresh(self):
         self._refresh_timer.start()
+
+    # -- analyses in the background (core/jobs.py, gui/jobs.py) --------------------------------
+    def _job_state(self, task, state, message):
+        """The job runner's news, in the GUI thread: a job 'started' (the Analysis menu's items
+        are disabled until it ends: one analysis at a time), is 'cancelling', or ended --
+        'finished' (installed), 'failed' (the error dialog is up) or 'cancelled' (nothing
+        installed) -- after which the window resyncs and redraws as after any menu command."""
+        self._update_registered_actions()
+        if message:
+            self.show_message(message)
+        if state in ("finished", "failed", "cancelled"):
+            self.schedule_sync()
+            self.schedule_refresh()
+
+    def _stop_jobs(self):
+        """The window closes (or the application quits) while an analysis computes: cancel it
+        and wait for its worker thread, which stops before its next slice block (a few seconds
+        at most for the 7T data); nothing is installed. A worker still running after
+        JOB_SHUTDOWN_SECONDS is left to finish on its own and its result is discarded."""
+        if not self._jobs.busy:
+            self._jobs.shutdown(0)
+            return
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            self._jobs.shutdown(JOB_SHUTDOWN_SECONDS)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
 
     def _do(self, fn, *args):
         """Run a logic callback on the view, then resync the controls and redraw."""
@@ -636,6 +672,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def sync(self):
         if self.v is None:
             return
+        if self._commands_running:      # an Analysis-menu command is half-way (its progress bar
+            return                      # processes events): _run_registered resyncs after it
         try:
             self._sync()
         except Exception as e:  # noqa: BLE001
@@ -714,6 +752,8 @@ class MainWindow(QtWidgets.QMainWindow):
     # ======================================================================================
     def refresh(self):
         if self.v is None:
+            return
+        if self._commands_running:      # a command is half-way: the view may be too (see sync)
             return
         from ..core.view import view_get
         from ..render.display import refresh_display
@@ -1021,39 +1061,56 @@ class MainWindow(QtWidgets.QMainWindow):
         on the view -- the analysis or command asks with its own dialogs -- then resync the
         controls and redraw. The status bar says '<title> done' unless it was cancelled; an
         exception opens the error dialog titled with the entry's title (mrErrorDlg). Entries
-        marked ``wait_cursor`` show the wait cursor while they run."""
+        marked ``wait_cursor`` show the wait cursor while they run.
+
+        Entries marked ``background`` (the analyses, and Recompute) get the window's job runner:
+        after their dialog the computation runs in a worker thread and this returns at once; the
+        runner reports the end (gui/jobs.py, _job_state). One analysis at a time: while a job
+        runs the menu's items are disabled, and this refuses with a status-bar message. While an
+        entry runs here the window does not resync or redraw -- a synchronous command's progress
+        bar processes events, and the zero-delay timers would read a half-updated view."""
         from ..plugins.registry import menu_entry
         entry = menu_entry(name)
         if self.v is None or entry is None or entry.run is None:
+            return
+        if self._jobs.busy:
+            self.show_message(f"{self._jobs.job.task.title} is still running: wait for it to "
+                              "finish, or cancel it, before starting another analysis")
             return
         self._cancel_tool()
         if entry.wait_cursor:
             QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
         out = error = None
+        self._commands_running += 1
         try:
-            out = entry.call(self.v)
+            out = entry.call(self.v, runner=self._jobs) if entry.background else entry.call(self.v)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
             error = e
         finally:
+            self._commands_running -= 1
             if entry.wait_cursor:
                 QtWidgets.QApplication.restoreOverrideCursor()
         if error is not None:
             report_error(error, title=entry.title)
         else:
-            message = entry.done_text(out)
+            message = entry.done_text(out)        # None while a job computes in the background
             if message:
                 self.show_message(message)
         self.schedule_sync()
         self.schedule_refresh()
 
     def _update_registered_actions(self):
-        """The Analysis menu is about to open: apply the registry's enabling rules
-        (``enable_if``) to the items that have one."""
+        """The Analysis menu is about to open, or a background job started or ended: apply the
+        registry's enabling rules (``enable_if``) to its items, and disable all of them while a
+        job runs (one analysis at a time). Placeholders stay disabled."""
         from ..plugins.registry import entry_enabled, menu_entry
+        busy = self._jobs.busy
         for name, action in self._registered_actions.items():
             entry = menu_entry(name)
-            if entry is not None and entry.run is not None and entry.enable_if is not None:
-                action.setEnabled(entry_enabled(entry, self.v))
+            if entry is None or entry.run is None:
+                continue
+            action.setEnabled(not busy and (entry.enable_if is None
+                                            or entry_enabled(entry, self.v)))
 
     def _file_command(self, fn, done_message=None):
         """File-menu save commands: run, report the written file(s) in the status bar."""

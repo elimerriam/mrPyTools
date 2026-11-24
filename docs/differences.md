@@ -361,3 +361,27 @@ has the same items, order, separators and submenu. What users can see differentl
 | View/Modify Params & Recompute evals the analysis' `guiFunction`, then its `function`. The port chose by `analysis.type`, so a GLM_v2 analysis (type 'glmAnal', guiFunction glmAnalysisGUI) loaded from a MATLAB session would have been rerun through eventRelatedGlm's dialog | chosen by `guiFunction` as in MATLAB (by type only for an analysis without one): a GLM_v2 'glmAnal' analysis says "Recomputing 'glmAnal' analyses made by glmAnalysisGUI is not available"; corAnal, erAnal, glmAnal/glmcAnal from eventRelatedGlm and their messages are unchanged. MATLAB itself fails on timeSeriesStats (its timeSeriesStatsGUI does not exist): still "not available" | plugins/registry.py recompute_analysis |
 | -- | an error in Correlation / Event Related / GLM Analysis or in View/Modify Params & Recompute opens the error dialog titled with that command (it said "ROI"); macOS does not show message-box titles | gui/mainwindow.py `_run_registered` |
 | -- | after Motion Compensation, Average, Concatenate or Time Series Statistics fails, the window resyncs and redraws as after the other menu commands (it did not), so whatever the command changed before failing (e.g. a new group) shows | gui/mainwindow.py `_run_registered` |
+
+## Analyses in the background, with Cancel (2026-11-24)
+
+Restructuring step 4 (notes/07): Correlation Analysis, Event Related Analysis, GLM Analysis and
+Time Series Statistics run in three stages (core/jobs.py; the convention is in notes/05): after
+the dialogs, *prepare* reads what the computation needs from the view and changes nothing,
+*compute* works on that plain data without touching the view, *install* installs the result,
+redraws and saves. A script's call (`cor_anal(v, params)`, ...) runs the three in a row and gets
+the result, return value and side effects it always got -- bit for bit: tests/test_jobs.py
+compares the split drivers with frozen copies of the old ones (tests/_legacy_drivers.py),
+including saved files, warnings and progress calls. In the GUI, compute runs in a worker thread.
+What users see differently:
+
+| MATLAB / before | mrPyTools now | where |
+|---|---|---|
+| an analysis runs in MATLAB's only thread behind mrWaitBar and the window is frozen until it ends (the port: a window-modal progress dialog; eventRelated takes 80 s on the 7T data) | after its dialogs the analysis computes in a worker thread: the window stays usable for viewing (slices, bases, overlays, ROIs, interrogators, other groups) while a modeless progress dialog shows how far it got | gui/mainwindow.py, gui/jobs.py |
+| no Cancel (mrWaitBar has none; Ctrl-C in the command window) | the progress dialog's **Cancel** (or closing that dialog) stops the computation before its next slice block (about a second on the 7T data): nothing is installed or saved, view and session stay as they were, and the status bar says "<analysis> cancelled" | core/jobs.py |
+| -- | **one analysis at a time**: while one computes, every Analysis-menu item is disabled (the time-series commands and View/Modify Params & Recompute too); everything else in the window works | gui/mainwindow.py |
+| the analysis switches the view to its group before computing | the view goes to the analysis' group when the result is installed -- back to it if the user moved to another group meanwhile -- so a script ends in the same state as before. An analysis that gives up before computing ("No stim volumes found", an unported option), fails or is cancelled now leaves the view on the group it was on (MATLAB and the old port had already switched) | the analysis drivers |
+| a warning or error appears when it happens | an error in the computation opens the error dialog (with its traceback) when the job ends. Messages that come out of the computation (percentTSeries' negative-mean warning, getr2's and getGlmContrast's pseudo-inverse notes) are said right after it, in their order; corAnal's "ncycles set to 0" warning is said before computing; "Changing view to group" when installing | core/jobs.py |
+| -- | closing the window (or quitting) while an analysis computes cancels it and waits for it to stop (at most 60 s); nothing is installed | gui/mainwindow.py `_stop_jobs` |
+| getr2 opens and closes a progress bar of its own for every slice block (the port's mlr.progress did too) | one progress bar per analysis, advanced per slice block | analysis/eventrelated.py, glm.py |
+| eventRelated / eventRelatedGlm run loadScan, stimfiles included, again for every slice block (MATLAB too) | loadScan's metadata is read once per scan (the same values; the 7T eventRelated got about 20 % faster), so "(loadScan) Setting total junk frames for all scans to 0" is said once per scan | analysis/eventrelated.py `load_scan_block` |
+| -- | Motion Compensation, Average and Concatenate still run in the GUI thread behind a window-modal progress dialog, as before, but the window no longer resyncs or redraws half-way through them (it read half-updated views when the progress dialog let Qt process events) | gui/mainwindow.py `_run_registered` |

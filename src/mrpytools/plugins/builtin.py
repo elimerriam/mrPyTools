@@ -8,7 +8,9 @@ or in a plugin module ``mrpytools.plugins.<name>`` -- and nothing in the GUI.
 Functions are named as 'module:attribute' strings, so no analysis module is imported until it is
 used. Each analysis driver still writes its MATLAB names (type, function, guiFunction,
 reconcileFunction, mergeFunction, the overlays' interrogator) into the analysis struct itself;
-the tests check that they match the registrations here.
+the tests check that they match the registrations here. The four analyses run in three stages
+(core/jobs.py), named by their ``prepare``/``compute``/``install``; ``background=True`` lets the
+GUI compute them in a worker thread with a Cancel button.
 """
 
 from .registry import (AnalysisType, MenuCommand, recompute_analysis, recompute_done,
@@ -18,6 +20,13 @@ from .registry import (AnalysisType, MenuCommand, recompute_analysis, recompute_
 _A = "mrpytools.analysis."
 _I = "mrpytools.plot.interrogators:"
 _R = "mrpytools.analysis.reconcile:"
+
+
+def _stages(module, name):
+    """The three stages of an analysis driver ``<module>:<name>``: ``prepare_<name>``,
+    ``compute_<name>``, ``install_<name>``."""
+    return {stage: f"{_A}{module}:{stage}_{name}" for stage in ("prepare", "compute", "install")}
+
 
 # -- reconcile / merge functions (feval): isanalysis' and isoverlay's defaults. corAnal's own two
 #    come with its registration below.
@@ -61,23 +70,27 @@ register_analysis(AnalysisType(
     title="Time series statistics", separator=True, run=_A + "tsstats:time_series_stats",
     wait_cursor=True, gui_function="timeSeriesStatsGUI",
     recompute=False,                    # MATLAB names a timeSeriesStatsGUI that does not exist
-    interrogators=("timeSeriesStatsPlot",)))
+    interrogators=("timeSeriesStatsPlot",),
+    background=True, **_stages("tsstats", "time_series_stats")))
 register_analysis(AnalysisType(
     name="corAnal", type="corAnal", label="Correlation Analysis", title="Correlation analysis",
     run=_A + "coranal:cor_anal", gui_function="corAnalGUI",
     reconcile_function="corAnalReconcileParams", merge_function="corAnalMergeParams",
     functions={"corAnalReconcileParams": _R + "coranal_reconcile_params",
                "corAnalMergeParams": _R + "coranal_merge_params"},
-    interrogators=("corAnalPlot",), ui_dialog="coranal_dialog"))
+    interrogators=("corAnalPlot",), ui_dialog="coranal_dialog",
+    background=True, **_stages("coranal", "cor_anal")))
 register_analysis(AnalysisType(
     name="eventRelated", type="erAnal", label="Event Related Analysis",
     title="Event related analysis", run=_A + "eventrelated:event_related",
     gui_function="eventRelatedGUI", interrogators=("eventRelatedPlot",),
-    ui_dialog="eventrelated_dialog"))
+    ui_dialog="eventrelated_dialog",
+    background=True, **_stages("eventrelated", "event_related")))
 register_analysis(AnalysisType(
     name="eventRelatedGlm", type="glmAnal", other_types=("glmcAnal",), label="GLM Analysis",
     title="GLM analysis", run=_A + "glm:event_related_glm", gui_function="eventRelatedGlmGUI",
-    interrogators=("glmContrastPlot",), ui_dialog="glm_dialog"))
+    interrogators=("glmContrastPlot",), ui_dialog="glm_dialog",
+    background=True, **_stages("glm", "event_related_glm")))
 
 # GLM_v2's glmAnalysis is not ported: a disabled placeholder, which a plugin registering the name
 # 'glmAnalysis' or this menu item replaces in place
@@ -85,4 +98,4 @@ register_command(MenuCommand(name="glmAnalysis", label="GLM analysis (v2)"))
 
 register_command(MenuCommand(
     name="recomputeAnalysis", label="View/Modify Params & Recompute", separator=True,
-    run=recompute_analysis, done=recompute_done))
+    run=recompute_analysis, done=recompute_done, background=True))

@@ -49,9 +49,13 @@ def remove_baseline(tseries, period: int):
 
 def percent_tseries(tseries, *, detrend: str = "Highpass", highpass_period=None,
                     spatial_normalization: str = "Divide by mean", spatial_norm=None,
-                    subtract_mean: str = "Yes", temporal_normalization: str = "No"):
+                    subtract_mean: str = "Yes", temporal_normalization: str = "No",
+                    warn=None, disp=None):
     """percentTSeries(tSeries, 'detrend', ..., 'highpassPeriod', ..., 'spatialNormalization', ...,
-    'spatialNorm', ..., 'subtractMean', ..., 'temporalNormalization', ...)"""
+    'spatialNorm', ..., 'subtractMean', ..., 'temporalNormalization', ...)
+
+    ``warn`` / ``disp`` replace ``mlr.warn`` / ``mlr.disp`` for its messages: an analysis'
+    compute stage, which must not touch mlr (core/jobs.py), passes its own."""
     ts, vec = _as2d(tseries)
     n, nvox = ts.shape
     if detrend == "Highpass" and highpass_period is None:
@@ -62,7 +66,7 @@ def percent_tseries(tseries, *, detrend: str = "Highpass", highpass_period=None,
     if temporal_normalization == "No":
         pass
     elif temporal_normalization == "Yes":
-        mlr.disp("Temporal normalization to first frame")
+        (disp or mlr.disp)("Temporal normalization to first frame")
         mean_frames = ts.mean(axis=1, keepdims=True)
         ts = ts / mean_frames * mean_frames[0]
     else:
@@ -73,8 +77,8 @@ def percent_tseries(tseries, *, detrend: str = "Highpass", highpass_period=None,
     elif spatial_normalization == "Divide by mean":
         dc = ts.mean(axis=0)
         if np.any(dc < 0):
-            mlr.warn("(percentTSeries) Dividing some time-series by a negative value during spatial "
-                     "normalization. Is that really what you want ?")
+            (warn or mlr.warn)("(percentTSeries) Dividing some time-series by a negative value "
+                               "during spatial normalization. Is that really what you want ?")
         with np.errstate(divide="ignore", invalid="ignore"):   # MATLAB: Inf/NaN, no error
             pt = ts / dc[None, :]
     elif spatial_normalization == "Arbitrary":
@@ -110,16 +114,18 @@ def percent_tseries(tseries, *, detrend: str = "Highpass", highpass_period=None,
     return pt[:, 0] if vec else pt
 
 
-def compute_coranal(tseries, ncycles, detrend, spatial_normalization, trigonometric_function):
+def compute_coranal(tseries, ncycles, detrend, spatial_normalization, trigonometric_function, *,
+                    warn=None):
     """``[co, amp, ph, ptSeries] = computeCoranal(tSeries,nCycles,detrend,spatialNormalization,
-    trigonometricFunction)``. ``co`` is single precision (as in MATLAB)."""
+    trigonometricFunction)``. ``co`` is single precision (as in MATLAB). ``warn``: see
+    :func:`percent_tseries`."""
     ts, vec = _as2d(tseries)
     n = ts.shape[0]
     ncycles = int(ncycles)
     highpass_period = int(mround(n / ncycles))
     pt = percent_tseries(ts, detrend=detrend, highpass_period=highpass_period,
                          spatial_normalization=spatial_normalization, subtract_mean="Yes",
-                         temporal_normalization="No")
+                         temporal_normalization="No", warn=warn)
     ft = np.fft.fft(pt, axis=0)
     ft = ft[:1 + n // 2]                                        # 1:1+fix(n/2)
     amp_ft = 2 * np.abs(ft) / n

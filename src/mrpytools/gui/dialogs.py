@@ -1,7 +1,8 @@
 """The main window's user interface: core/ui.py's :class:`UserInterface` for Qt.
 
 questdlg, selectInList, uigetfile/uiputfile, mrParamsDialog (gui/paramsdialog.py), corAnalGUI
-(gui/coranaldialog.py) and mrWaitBar are Qt dialogs parented to the window; mlrGuiSet and
+(gui/coranaldialog.py) and mrWaitBar are Qt dialogs parented to the window (mrWaitBar with a
+Cancel button for an analysis computing in the background, gui/jobs.py); mlrGuiSet and
 refreshMLRDisplay schedule the window's (debounced) resync and redraw; warnings go to the status
 bar; errors open a dialog with the full traceback under Details, and their one-line text goes to
 the status bar. ``MainWindow.open_view`` installs a :class:`QtUI` as ``mlr.ui`` and
@@ -25,25 +26,45 @@ _MAX_TEXT = 1000          # characters of the one-line text shown in an error di
 
 
 class QtProgress(ProgressHandle):
-    """mrWaitBar: a window-modal progress dialog (no Cancel button yet: restructuring step 4)."""
+    """mrWaitBar as a Qt progress dialog.
 
-    def __init__(self, ui, text):
-        super().__init__(ui, text)
-        d = QtWidgets.QProgressDialog(self.text, None, 0, 100, ui.window)
-        d.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+    For a computation in the GUI thread (the time-series commands) it is window-modal and every
+    update lets Qt process events so that it repaints -- the window meanwhile ignores its
+    resync/redraw timers (MainWindow._run_registered). For a computation in a worker thread
+    (``background``: an analysis' compute stage, core/jobs.py) it is modeless, so the window stays
+    usable, and processes no events itself. ``cancellable``: a Cancel button; pressing it, or
+    closing the dialog (QProgressDialog emits ``canceled`` for both), calls :meth:`cancel`, which
+    sets ``cancelled`` and calls the on_cancel functions (the job runner cancels its job)."""
+
+    def __init__(self, ui, text, *, cancellable=False, background=False):
+        super().__init__(ui, text, cancellable=cancellable, background=background)
+        d = QtWidgets.QProgressDialog(self.text, "Cancel" if cancellable else None, 0, 100,
+                                      ui.window)
+        d.setWindowModality(QtCore.Qt.WindowModality.NonModal if background
+                            else QtCore.Qt.WindowModality.WindowModal)
         d.setMinimumDuration(0)
         d.setAutoClose(False)
         d.setAutoReset(False)
+        if cancellable:
+            # (emitted in the GUI thread; once the bar is closed cancel() does nothing, so the
+            # 'canceled' that QProgressDialog emits when _close closes it changes nothing)
+            d.canceled.connect(self.cancel)
         self._dlg = d
+        if background:
+            d.show()
 
     def _show(self):
+        if self.cancelled:          # (Qt has hidden and reset the dialog)
+            return
         self._dlg.setLabelText(self.text)
         if self.fraction is not None:
             self._dlg.setValue(int(round(100 * self.fraction)))
-        QtWidgets.QApplication.processEvents()
+        if not self.background:
+            QtWidgets.QApplication.processEvents()
 
     def _close(self):
         self._dlg.close()
+        self._dlg.deleteLater()
 
 
 class QtUI(UserInterface):
@@ -196,8 +217,8 @@ class QtUI(UserInterface):
         return dlg.params() if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted else None
 
     # -- progress and the window ---------------------------------------------------------------
-    def progress(self, text):
-        return QtProgress(self, text)
+    def progress(self, text, *, cancellable=False, background=False):
+        return QtProgress(self, text, cancellable=cancellable, background=background)
 
     def gui_set(self, view, param=None, value=None, *args):
         """mlrGuiSet: the window re-reads the whole view (debounced)."""
