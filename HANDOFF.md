@@ -32,12 +32,12 @@ analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and the .off 
 | 6d — glmContrastPlot interrogator | **done and tested**; ROI standard error fixed 2026-11-23 |
 | audit — statistics across mrTools (2026-11-23) | **done**: fixes in docs/differences.md "Fixed on purpose"; unported findings in its last section |
 | design review (2026-11-23) | **done**: notes/07_design_review.md |
-| restructuring (notes/07, end) | steps 1 (mlab, b04babf), 5 (caches, 3e3c074), 2 (UI interface, logging, tracebacks, fc095a2; GUI-tested and pushed) and 3 (analysis registry, 7bf60e1 -- **GUI run pending**) done; step 4 (background compute with Cancel) next |
+| restructuring (notes/07, end) | steps 1 (mlab, b04babf), 5 (caches, 3e3c074), 2 (UI interface, logging, tracebacks, fc095a2; GUI-tested and pushed) 3 (analysis registry, 7bf60e1; GUI-tested) and 4 (background compute with Cancel, d9467a1 -- **GUI run pending**) done: the restructuring is complete once step 4 passes on the Mac |
 | 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. MATLAB's FreeSurfer surface offset ((1/d − 1) voxels; 0.3 mm per axis at 0.7 mm) is **corrected by default** at import, with a MATLAB switch and a fix-surface-offset tool (b3f30b3). No GUI menu entry for the imports yet |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 701 tests (`python -m pytest`): 674 pass and 27 skip in the sandbox as of commit
-7bf60e1 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
+Test suite: 733 tests (`python -m pytest`): 706 pass and 27 skip in the sandbox as of commit
+d9467a1 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
 copies connected (the skips are the phase0/4/5/motion references and Qt). On the Mac also
 `pytest -m gui tests/test_gui.py` -- **not run since 81e589f**, which touched gui/imageview.py,
 and steps 1/5 changed core code the GUI uses. Tests run with MATLAB's default preferences (autouse
@@ -50,7 +50,7 @@ run (e.g. by file) if it grows.
 
 ### Working tree state at the end of the 2026-11-24 session
 
-Clean: everything is committed and tested (last commit 7bf60e1, or the HANDOFF commit after it).
+Clean: everything is committed and tested (last commit d9467a1, or the HANDOFF commit after it).
 The user pushes from the Mac (`git push`). Local FreeSurfer copies are in ~/dataLocal/freesurfer
 (s0017b, CBPatient4_7T; s0108cm/surfRelax is a symlink into Box -- leave it alone); connect that
 folder for the real-data tests, with MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax and
@@ -69,18 +69,19 @@ MATLAB-made base. Not yet checked on a real sub-millimetre *flat* base. Every MA
 base of a sub-millimetre FreeSurfer subject (and analyses that sampled depths through it) still
 carries the offset; worth telling the mrTools maintainers.
 
-### First: the GUI check of restructuring step 3 (7bf60e1)
+### First: the GUI check of restructuring step 4 (d9467a1)
 
-Step 3 builds the Analysis menu, Recompute and the interrogator lookup from the new registry
-(src/mrpytools/plugins/). On the Mac, in the venv: `python -m pytest -m gui tests/test_gui.py -rs`
-(new: test_analysis_menu_matches_the_registry), then in the window: the Analysis menu has the same
-items, order, separators and submenu, "GLM analysis (v2)" disabled; Motion Compensation items,
-Average, Concatenate and Time Series Statistics run with a wait cursor and say "... done";
-Correlation / Event Related / GLM run as before; View/Modify Params & Recompute on a corAnal ends
-with "Correlation analysis done", on a timeSeriesStats analysis gives the "not available" dialog,
-and after View > Remove All Analyses says "No current analysis"; opening the Analysis menu raises
-nothing; the interrogator popup lists the same five; File > Analysis > Save with Merge still works
-for corAnal. Step 2 (fc095a2, plus c5e51f3 for the 3-D panel) was GUI-tested and pushed.
+Step 4 runs corAnal, Event Related, GLM and Time Series Statistics in a background thread with a
+modeless progress dialog and a working Cancel. Threading + Qt mistakes only show on the Mac. In the
+venv: `python -m pytest -m gui tests/test_gui.py -rs` (5 new tests), then in the window (on a
+session copy, since these analyses save): each of the four shows a progress dialog with Cancel
+while the window stays usable, and ends with "<title> done"; Cancel says "Cancelling ..." then
+"<title> cancelled", and no analysis appears and no file is written; during a job every
+Analysis-menu item is disabled, re-enabled at the end; View/Modify Params & Recompute also runs in
+the background; switching groups during a job, the view returns to the analysis' group at the end;
+with a modal dialog (e.g. Preferences) open when a job ends, install waits until it closes; Cmd-Q
+during the 7T event-related run closes within ~2 s without a crash; Motion Compensation, Average
+and Concatenate behave as before. Steps 2 and 3 were GUI-tested and pushed.
 
 ### Earlier on 2026-11-24: the GUI tests had been skipped
 

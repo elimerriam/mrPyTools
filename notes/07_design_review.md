@@ -108,7 +108,12 @@ Each step is its own commit and must keep every MATLAB reference test green:
    records, builtin.py registering everything, load_plugins); the Analysis menu, Recompute
    (keyed on guiFunction), interrogator lookup and feval are built from it. Not done: the
    'selectedPlugins' preference, colormaps in the registry, overlay-level merge guard.
-4. prepare/compute/install and a background job runner with Cancel.
+4. **Done (d9467a1), GUI run pending**: core/jobs.py (prepare/compute/install, Qt-free
+   JobRunner) and gui/jobs.py (compute in a thread, results delivered by a queued signal); corAnal,
+   eventRelated, eventRelatedGlm and timeSeriesStats run in the background with a working Cancel;
+   one job at a time. Motion compensation, Average and Concatenate stay synchronous.
+   tests/_legacy_drivers.py keeps the old drivers to prove the split bit-identical -- update or
+   drop it when a driver's numbers are changed on purpose.
 5. **Done (3e3c074)**: cache registry (core/memo.py) cleared on close; strict read-only stored
    arrays in the test suite (found no in-place edits, but found and fixed a latent compute_base
    stale-entry bug and several structs edited in place); shallow-copying validators (installing
