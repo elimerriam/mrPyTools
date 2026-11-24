@@ -385,3 +385,11 @@ What users see differently:
 | getr2 opens and closes a progress bar of its own for every slice block (the port's mlr.progress did too) | one progress bar per analysis, advanced per slice block | analysis/eventrelated.py, glm.py |
 | eventRelated / eventRelatedGlm run loadScan, stimfiles included, again for every slice block (MATLAB too) | loadScan's metadata is read once per scan (the same values; the 7T eventRelated got about 20 % faster), so "(loadScan) Setting total junk frames for all scans to 0" is said once per scan | analysis/eventrelated.py `load_scan_block` |
 | -- | Motion Compensation, Average and Concatenate still run in the GUI thread behind a window-modal progress dialog, as before, but the window no longer resyncs or redraws half-way through them (it read half-updated views when the progress dialog let Qt process events) | gui/mainwindow.py `_run_registered` |
+
+## Surface import in the menus (2026-11-24)
+
+| MATLAB | mrPyTools | where |
+|---|---|---|
+| File > Base anatomy > Import surface: importSurfaceOFF asks for an .off file, then mrSurfViewer shows the surfaces in 3-D with popups for outer/inner display and coordinate surfaces, curvature and anatomy | the same file choice and the same popups (each with "Find file") in a parameter dialog, without the 3-D preview; plus a "fixFreeSurferOffset" checkbox, ticked for surfaces inside a FreeSurfer subject (see "FreeSurfer import"); surfaces and curvature with different vertex counts are refused with a warning before importing | edit/surfaces.py |
+| mlrImportFreeSurfer is run from the command line; its surfaces are then imported with Import surface | File > Base anatomy > Import FreeSurfer subject...: choose the subject directory; an existing `<subject>/surfRelax` is imported as is (or converted again, on request), otherwise it is written first (io/freesurfer.py, no FreeSurfer installation needed); then the Import surface dialog opens on the left white matter surface | edit/surfaces.py |
+| Import flat (importFlatOFF) | not ported yet: the item stays disabled | gui/mainwindow.py |

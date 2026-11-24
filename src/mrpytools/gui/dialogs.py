@@ -176,6 +176,12 @@ class QtUI(UserInterface):
                                                         str(filterspec or ""))
         return path or None
 
+    def get_directory(self, title, start_path=None, *, default=None):
+        """uigetdir."""
+        path = QtWidgets.QFileDialog.getExistingDirectory(self.window, str(title),
+                                                          str(start_path or ""))
+        return path or None
+
     def params_dialog(self, title, params_info, defaults=None, *, callback=None, callback_arg=None,
                       ok_callback=None, cancel_callback=None, modal=None):
         """mrParamsDialog: modal (the values, or None) unless a callback is given; then modeless,

@@ -261,6 +261,11 @@ class UserInterface:
                      default=default)
         return default
 
+    def get_directory(self, title, start_path=None, *, default=None):
+        """uigetdir: the chosen directory, or None. Without a GUI ``default``."""
+        self._record("get_directory", title, start_path=start_path, default=default)
+        return default
+
     def params_dialog(self, title, params_info, defaults=None, *, callback=None, callback_arg=None,
                       ok_callback=None, cancel_callback=None, modal=None):
         """mrParamsDialog for a paramsInfo list (core/paramsinfo.py).

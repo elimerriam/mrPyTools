@@ -650,3 +650,21 @@ def test_background_progress_dialog(win, qtbot):
     other.on_cancel(lambda: got.append(2))
     other.close()                                        # QProgressDialog emits canceled: ignored
     assert not other.cancelled and got == [1]
+
+
+@pytest.mark.session
+def test_import_surface_menu_items(win, monkeypatch):
+    """File > Base anatomy > Import surface (importSurfaceMenuItem_Callback) and Import FreeSurfer
+    subject (mrPyTools' own) are enabled and run edit/surfaces.py's commands with the view."""
+    from mrpytools.edit import surfaces as SURF
+    calls = []
+    monkeypatch.setattr(SURF, "import_surface", lambda v, *a: calls.append(("surface", v)))
+    monkeypatch.setattr(SURF, "import_freesurfer", lambda v, *a: calls.append(("freesurfer", v)))
+    file_menu = next(a.menu() for a in win.menuBar().actions() if a.text() == "File")
+    base_menu = next(a.menu() for a in file_menu.actions() if a.text() == "Base anatomy")
+    acts = {a.text(): a for a in base_menu.actions() if a.text()}
+    for label in ("Import surface", "Import FreeSurfer subject..."):
+        assert acts[label].isEnabled(), label
+        acts[label].trigger()
+    assert [c[0] for c in calls] == ["surface", "freesurfer"]
+    assert all(c[1] is win.v for c in calls)

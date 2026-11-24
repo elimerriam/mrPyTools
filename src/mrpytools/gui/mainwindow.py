@@ -28,6 +28,7 @@ from ..edit import info as INFO
 from ..edit import objects as EO
 from ..edit import overlay as EOV
 from ..edit import prefs as EPREFS
+from ..edit import surfaces as SURF
 from .widgets import MultiSelectList, SliderEdit, blocked
 
 __all__ = ["MainWindow"]
@@ -329,7 +330,8 @@ class MainWindow(QtWidgets.QMainWindow):
         act(b, "Use current scan")
         act(b, "Export surface", sep=True)
         act(b, "Import flat", sep=True)
-        act(b, "Import surface")
+        act(b, "Import surface", lambda: self._import_command(SURF.import_surface))
+        act(b, "Import FreeSurfer subject...", lambda: self._import_command(SURF.import_freesurfer))
         act(b, "Save", lambda: self._file_command(FS.save_base, "Saved base anatomy"), sep=True)
         act(b, "Save As...", self._save_base_as)
         a = menu(f, "Analysis")
@@ -1111,6 +1113,22 @@ class MainWindow(QtWidgets.QMainWindow):
                 continue
             action.setEnabled(not busy and (entry.enable_if is None
                                             or entry_enabled(entry, self.v)))
+
+    def _import_command(self, fn):
+        """File > Base anatomy imports (edit/surfaces.py): run with the view, then resync and
+        redraw -- the new base is the current one -- and name it in the status bar."""
+        if self.v is None:
+            return
+        self._cancel_tool()
+        try:
+            base = fn(self.v)
+        except Exception as e:  # noqa: BLE001   (mrErrorDlg)
+            report_error(e, title="Import surface")
+            base = None
+        self.schedule_sync()
+        self.schedule_refresh()
+        if base is not None:
+            self.show_message(f"Imported surface: {base.name}")
 
     def _file_command(self, fn, done_message=None):
         """File-menu save commands: run, report the written file(s) in the status bar."""
