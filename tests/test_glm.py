@@ -408,3 +408,42 @@ def test_glm_contrast_plot_roi_panels(er_view_glm, er_session_dir, monkeypatch):
     assert by_pos[(1, 1)].title.startswith("lV1_oriActivation (n=")
     assert by_pos[(0, 1)].ylabel == "beta"
     assert all(t.err is not None for t in by_pos[(1, 1)].traces)   # ste across voxels
+
+
+def test_glm_contrast_plot_roi_standard_error_uses_the_voxels_over_the_cutoff(syn_view,  # noqa: F811
+                                                                              monkeypatch):
+    """The ROI error bars are std / sqrt(n) with n the voxels that pass the r2 cutoff.
+
+    glmContrastPlot.m divides by sqrt of every voxel in the ROI instead, which makes the bars
+    too small by sqrt(roin/nTotal); fixed on purpose (docs/differences.md)."""
+    from mrpytools.plot import interrogators as itg
+    event_related_glm(syn_view, _glm_params(syn_view), stimvol=STIMVOL, save=False, verbose=False)
+    analysis = view_get(syn_view, "analysis")
+    d = itg._cells(analysis.get("d"))[0]
+    r2 = np.asarray(itg._overlay_data(analysis, 1), dtype=float)
+    # an ROI covering the whole synthetic scan, with a cutoff that keeps about half of it
+    xs, ys, zs = np.meshgrid(np.arange(1, NX + 1), np.arange(1, NY + 1), np.arange(1, NZ + 1),
+                             indexing="ij")
+    coords = np.vstack([xs.ravel(), ys.ravel(), zs.ravel(), np.ones(xs.size)])
+    n_total = coords.shape[1]
+    cutoff = float(np.median(r2))
+    view_set(syn_view, "overlayMin", cutoff)
+    monkeypatch.setattr(itg, "_roi_num_by_name", lambda v, name: 1)
+    monkeypatch.setattr(itg, "get_roi_coordinates_for", lambda v, num, scan: coords)
+
+    spec = itg.glm_contrast_plot(syn_view, 1, 1, 2, 1, 1, roi=[MatStruct(name="synROI")])
+
+    passing = [tuple(int(c) - 1 for c in coords[:3, i]) for i in range(n_total)
+               if r2[tuple(int(c) - 1 for c in coords[:3, i])] >= cutoff]
+    n = len(passing)
+    assert 1 < n < n_total, "the cutoff should exclude part of the ROI"
+    by_pos = {(p.row, p.col): p for p in spec.panels}
+    assert by_pos[(1, 1)].title == "synROI (n=%i/%i)" % (n, n_total)
+    conts = np.array([np.asarray(d.ehdr)[i].astype(float) for i in passing])   # n x nhdr x 1
+    expected = conts.std(axis=0, ddof=1) / np.sqrt(n)
+    bars_err = np.asarray(by_pos[(0, 1)].traces[0].err, dtype=float)
+    np.testing.assert_allclose(bars_err, expected[:, 0], rtol=1e-12)
+    assert not np.allclose(bars_err, expected[:, 0] * np.sqrt(n / n_total)), \
+        "MATLAB's denominator (every ROI voxel) would give the same bars -- the test is too weak"
+    hdr_err = np.concatenate([np.ravel(t.err) for t in by_pos[(1, 1)].traces])
+    np.testing.assert_allclose(hdr_err, expected.ravel(), rtol=1e-12)

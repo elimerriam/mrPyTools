@@ -13,7 +13,7 @@ import os
 
 import numpy as np
 
-from ..analysis.reconcile import feval
+from ..analysis.reconcile import feval, has_function
 from ..core.mlr import mlr
 from ..core.mlrutil import fix_bad_chars, stripext
 from ..core.prefs import get_pref
@@ -60,6 +60,13 @@ def _merge_analyses(v, analysis_num, old):
     new = copy.deepcopy(view_get(v, "analysis", analysis_num))
     if old.type != new.type or old.groupName != new.groupName:
         mlr.warn("(saveAnalysis) Merge failed. Save analysis aborted.")
+        return None
+    if not has_function(new.get("mergeFunction")):
+        # Deviation: MATLAB's feval errors on a missing function; ours passes unknown names
+        # through, which here would keep only the new scans and silently drop the file's others
+        # (e.g. pRFMergeParams, not ported). Refuse instead, like a failed merge.
+        mlr.warn(f"(saveAnalysis) Merge function {new.get('mergeFunction')} is not available, so "
+                 "the old and new analyses cannot be merged. Save analysis aborted.")
         return None
     old_p, old_d = feval(old.reconcileFunction, old.groupName, old.params, old.get("d"))
     new_p, new_d = feval(new.reconcileFunction, new.groupName, new.params, new.get("d"))

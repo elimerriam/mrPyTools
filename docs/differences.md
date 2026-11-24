@@ -18,9 +18,11 @@ crashes and data errors; list every deviation here.
 | mrOpenWindow's fallback `dir('Anatomy/*.img')` also lists dot files (AppleDouble `._x.img` on Box/SMB volumes sort first and fail to load) and directories | skipped; case-insensitive match on macOS as MATLAB's dir | core/lastview.py |
 | mrInit: a scan whose xyzt_units time code is not 8/16/24 gets no framePeriod ([] for later scans; for the first scan the next line errors) | framePeriod `[]` for every such scan | core/mrinit.py |
 | fixFramePeriods errors (undefined `timeUnit`) for NIfTI's microseconds code 24 | message says 'microsec' | core/mrinit.py |
+| mrInit.m:220 converts a NIfTI time unit of microseconds (code 24) with `pixdim(5)./10e6`, i.e. 1e7, so a 2 s TR is stored as 0.2 s -- inside the 0.01-100 s range fixFramePeriods accepts, so nothing warns. (Previously listed under "Kept on purpose"; moved 2026-11-23 because it changes the TR.) | divides by 1e6 | core/mrinit.py |
 | mrInit/makeEmptyMLRDir error on an empty magnet/coil/pulseSequence popup list; getStimFiles errors on an unreadable stimfile or a name like `x171026_stim01.mat` (unused number parse); several stimfiles matching one `stimfileMatchList` prefix error | `''`; skipped; accepted; first match used | core/mrinit.py |
 | mrReadme tests `exist('Readme.txt','file')`, which also finds readme.txt files on the MATLAB path (mrTools/readme.txt, mgl/readme.txt; case-insensitive on macOS), so mrInit always asks to replace a Readme.txt that is not in the session | only `<session>/Readme.txt` counts | core/mrinit.py |
 | mlrImageOrient accepts an orientation with a non-axis letter (e.g. 'LPX') and then fails indexing with 0 | rejected like other invalid orientations (returns xform `None`) | io/mlrimage.py |
+| glmContrastPlot's ROI panel divides the std across the `roin` voxels that pass the r2 cutoff by `sqrt(size(roi.scanCoords,2))`, i.e. by *every* voxel in the ROI (glmContrastPlot.m:188,190), so its error bars are too small by sqrt(roin/nTotal): 3x when 11 of 100 voxels pass. Invisible when nothing is cut off. | divides by sqrt(roin), the n the std was taken over. (Commit 0967456's message wrongly described the MATLAB version as a deliberate quirk.) | plot/interrogators.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)
 
@@ -34,7 +36,7 @@ crashes and data errors; list every deviation here.
 | unknown colour names in `color2RGB` give white | core/mlrutil.py |
 | `mlrImageGetNiftiHeader` copies `pixdim` from the original file header, so after loadAnat's LPI reorientation `base.hdr.pixdim` is *not* permuted (and keeps the TR of a 4-D file); `matlab_datatype` stays 'float32' | io/mlrimage.py |
 | `mlrImageReadNiftiHeader` names an `.img` file's header `x.nii` (only a '.hdr' name gives hdr/img names) | io/mlrimage.py |
-| mrInit's `isempty('magnet')` (a literal string, never empty): magnet/coil/pulseSequence always go through putOnTopOfList; `fixFramePeriods`'s µs divisor `10e6` (= 1e7) | core/mrinit.py |
+| mrInit's `isempty('magnet')` (a literal string, never empty): magnet/coil/pulseSequence always go through putOnTopOfList | core/mrinit.py |
 | mrInit stores `niftiHdr.hdr_name/img_name` relative to the session (`Raw/TSeries/x.nii`) | core/mrinit.py |
 | re-running mrInit on an existing session modifies the loaded `session`/`groups`: other groups, extra session fields and old auxParams are kept | core/mrinit.py |
 | `getext` searches the whole path string (an extension-less file in a dotted directory gets part of the path as "extension") | core/mlrutil.py |
@@ -97,9 +99,13 @@ crashes and data errors; list every deviation here.
 mrLoadRet caches whole rendered images and invalidates them by hand (`viewSet overlayCache 'init'`
 and friends). The port keeps the render pipeline itself exact and uncached -- `render/display.py`
 is the oracle the Phase 2 pixel tests compare against MATLAB -- and instead memoises a handful of
-*pure* intermediate results on the identity of the arrays they are computed from. A cache entry is
+*pure* intermediate results on the identity of the arrays they are computed from. Each entry holds
+references to its inputs, so their ids cannot be reused while it exists (the GUI's surface-geometry
+key does the same since 2026-11-23; before that it kept only the ids). A cache entry is
 therefore impossible to serve for different inputs, and no manual invalidation is needed: when a
 base, ROI, analysis or overlay is replaced, the stored array is a new object and the key changes.
+This relies on stored arrays being replaced, never modified in place -- a convention, not yet
+enforced.
 Each memo is covered by a test that edits the underlying data and checks the result follows.
 
 | cached | why | invalidated by |
@@ -178,7 +184,7 @@ floating-point accumulation order and nothing else.
 | no "Compute error bars" or "Save data to workspace" buttons, and no `gEventRelatedPlot` global | they are MATLAB figure callbacks; the error-bar version (getr2timecourse on the ROI mean) is not ported | plot/interrogators.py |
 | `d.peak` (peak amplitude fits in the legend and the fitted curves) is ignored | no ported analysis produces a `peak` field | plot/interrogators.py |
 | an ROI that is in the click list but not loaded in the view is skipped | MATLAB passes the ROI struct straight to getROICoordinates; the port looks the view's copy up by name, and treating a missing one as empty would make it win the "smallest overlapping ROI" test | plot/interrogators.py |
-| the ROI panel averages over voxels even when only one voxel passes the r2 cutoff | MATLAB's `mean(ehdr)` then collapses over *conditions* instead (`mean` takes the first non-singleton dimension), plotting one meaningless trace | plot/interrogators.py |
+| the ROI panel averages over voxels even when only one voxel passes the r2 cutoff (eventRelatedPlot and glmContrastPlot) | MATLAB's `mean(ehdr)` then collapses over *conditions* instead (`mean` takes the first non-singleton dimension), plotting one meaningless trace; glmContrastPlot's bars likewise become the std across conditions | plot/interrogators.py |
 | an empty `overlayMin` means "no cutoff" | MATLAB's `r2 >= []` is `[]`, so an empty cutoff silently excludes every voxel | plot/interrogators.py |
 | the beta overlays' `data` keeps its third dimension for a single-slice scan | MATLAB's `squeeze` drops it, which would make `amp.data{scan}` 2-D while `r2.data{scan}` stays 3-D | analysis/glm.py |
 | `analysis.d` is a cell as long as the group | MATLAB grows it only to `max(params.scanNum)` | analysis/glm.py |

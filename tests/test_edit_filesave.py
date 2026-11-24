@@ -59,6 +59,21 @@ def test_save_analysis_merge_with_old_file(sess, monkeypatch):  # noqa: F811
     assert FS.save_analysis(v, method="Merge") is None and "Merge failed" in warned[-1]
 
 
+def test_merge_with_an_unported_merge_function_is_refused(sess, monkeypatch):  # noqa: F811
+    """feval passes unknown names through, which for a merge would silently keep only the new
+    scans; saving must refuse instead (and leave the file alone)."""
+    v, _ = sess
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    path = FS.save_analysis(v)
+    before = open(path, "rb").read()
+    view_set(v, "analysisMergeFunction", "pRFMergeParams")
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    assert FS.save_analysis(v, method="Merge") is None
+    assert "pRFMergeParams is not available" in warned[-1]
+    assert open(path, "rb").read() == before
+
+
 def test_save_and_load_overlays(sess, monkeypatch, tmp_path):  # noqa: F811
     v, _ = sess
     p = FS.save_overlay(v)                                               # current overlay 'ph'

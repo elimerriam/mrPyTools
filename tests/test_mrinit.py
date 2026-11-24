@@ -181,6 +181,19 @@ def test_existing_session_defaults_and_overwrite(tmp_path, hooks, monkeypatch):
     assert "may be out of sync" in open(os.path.join(root, "Readme.txt")).read()
 
 
+def test_microsecond_time_units_give_seconds(tmp_path, hooks):
+    """NIfTI time code 24 is microseconds: divide by 1e6. mrInit.m divides by 10e6 (= 1e7),
+    turning a 2 s TR into 0.2 s without a warning -- fixed on purpose (docs/differences.md)."""
+    root = str(tmp_path / "s")
+    ts = os.path.join(root, "Raw", "TSeries")
+    os.makedirs(ts)
+    _write(os.path.join(ts, "r.nii"), (3, 3, 2, 4), tr=2.0e6, xyzt=26.0)          # mm + us
+    sp, gp = mr_init(home_dir=root, just_get_params=True, default_params=True)
+    mr_init(sp, gp, home_dir=root, make_readme=False)
+    a = as_list(matfile.loadmat(os.path.join(root, "mrSession.mat"))["groups"].scanParams)[0]
+    assert a.framePeriod == pytest.approx(2.0)
+
+
 def test_weird_frame_period(tmp_path, hooks, monkeypatch):
     root = str(tmp_path / "s")
     ts = os.path.join(root, "Raw", "TSeries")

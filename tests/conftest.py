@@ -18,6 +18,20 @@ def _session_dir():
     return p if os.path.isfile(os.path.join(p, "mrSession.mat")) else None
 
 
+@pytest.fixture(autouse=True)
+def _isolated_prefs(tmp_path_factory, monkeypatch):
+    """Every test starts from MATLAB's default preferences, not from the ~/.mrDefaults.mat of
+    whoever runs the suite (the work Mac's sets selectedROIColor 'black', for example, and the
+    sandbox has none). Tests that need a prefs file point MRPY_MRDEFAULTS at their own."""
+    from mrpytools.core import prefs
+    path = tmp_path_factory.getbasetemp() / "isolated_mrDefaults.mat"
+    if path.exists():                      # a test saved prefs here: start the next one clean
+        path.unlink()
+    monkeypatch.setenv("MRPY_MRDEFAULTS", str(path))
+    prefs.reload_prefs()
+    yield
+
+
 def _er_session_dir():
     env = os.environ.get("MRPY_TEST_ER_SESSION")
     for p in ([env] if env else DEFAULT_ER_SESSION):

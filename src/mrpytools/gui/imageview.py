@@ -89,6 +89,7 @@ class ImageView(QtWidgets.QWidget):
         self._preview = []
         self._surf = None                       # (mirrored vertices, faces) of the displayed surface
         self._surf_key = None                   # identity of the uploaded geometry (colours-only updates)
+        self._surf_src = None                   # the arrays in _surf_key, held so their ids stay unique
         self._surf_preview = []
         self._last_surf_pick = 0.0
         self.canvas.events.mouse_release.connect(lambda e: self._pointer("release", e.pos, e.button))
@@ -203,6 +204,7 @@ class ImageView(QtWidgets.QWidget):
             self.set_surface_preview([])
         self._surf = None
         self._surf_key = None
+        self._surf_src = None
         if self.mesh is not None:
             self.mesh.parent = None
             self.mesh = None
@@ -270,7 +272,9 @@ class ImageView(QtWidgets.QWidget):
         # The geometry only changes when the base or the cortical depth does, but the colours
         # change on every overlay edit; converting and re-uploading 140k vertices and 280k
         # triangles each time is the bulk of a surface redraw. viewGet baseSurface memoises its
-        # vertex array, so identity is enough to tell that nothing moved.
+        # vertex array, so identity is enough to tell that nothing moved -- provided the arrays
+        # in the key stay alive: _surf_src holds them, because once the memo cache dropped one, a
+        # new array could be allocated at the same address (same id) and show a stale mesh.
         key = (id(vertices), id(faces), np.shape(vertices), np.shape(faces))
         if self.mesh is not None and key == self._surf_key:
             self.set_surface_preview([])
@@ -284,6 +288,7 @@ class ImageView(QtWidgets.QWidget):
         fc = np.asarray(faces, np.uint32)
         self._surf = (vt, np.asarray(faces, np.int64))
         self._surf_key = key
+        self._surf_src = (vertices, faces)      # keeps the key's ids from being reused
         self.set_surface_preview([])
         if self.mesh is None:
             self.mesh = scene.visuals.Mesh(vertices=vt, faces=fc, vertex_colors=rgba,

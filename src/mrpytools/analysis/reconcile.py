@@ -792,6 +792,12 @@ def register_function(name: str, func):
     RECONCILE_FUNCTIONS[name] = func
 
 
+def has_function(name) -> bool:
+    """True when ``feval(name, ...)`` runs a real function rather than the pass-through it uses
+    for unknown names (which, for a merge, would keep only the new params and data)."""
+    return callable(name) or (isinstance(name, str) and name in RECONCILE_FUNCTIONS)
+
+
 def feval(name, *args):
     """MATLAB ``feval(name, args...)`` for reconcile/merge functions.
 

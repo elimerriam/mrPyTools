@@ -518,7 +518,7 @@ def glm_contrast_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False)
         if scm.shape[1] == np.asarray(d.ehdr).shape[3]:
             dglm = get_stimvol(load_scan(v, scan, view_get(v, "curGroup"), 0), deconv_var)
             dglm = make_scm(dglm)
-            betas = np.asarray(d.ehdr, dtype=float)[x - 1, y - 1, s - 1].reshape(-1)
+            betas = np.asarray(d.ehdr)[x - 1, y - 1, s - 1].astype(float).reshape(-1)
             est_timecourse = scm @ betas
             est_responses = np.linalg.pinv(np.asarray(dglm.scm, dtype=float)) @ \
                 (est_timecourse - est_timecourse.mean())
@@ -532,8 +532,9 @@ def glm_contrast_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False)
 
     panels = []
     # --- the voxel's beta weights (MATLAB subplot(3,2,1))
-    econt = np.asarray(d.ehdr, dtype=float)[x - 1, y - 1, s - 1]
-    econtste = np.asarray(d.ehdrste, dtype=float)[x - 1, y - 1, s - 1] \
+    # index, then convert: converting a whole float32 ehdr first costs a full float64 copy
+    econt = np.asarray(d.ehdr)[x - 1, y - 1, s - 1].astype(float)
+    econtste = np.asarray(d.ehdrste)[x - 1, y - 1, s - 1].astype(float) \
         if "ehdrste" in d and not is_empty(d.get("ehdrste")) else None
     traces, xlabel, xlim = _plot_econtrast(econt, econtste)
     panels.append(Panel(0, 0, xlabel=xlabel, ylabel="beta", xlim=xlim, traces=traces))
@@ -576,12 +577,17 @@ def glm_contrast_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False)
             xi, yi, si = (int(c) for c in coords[:3, vox])
             if r2_data[xi - 1, yi - 1, si - 1] >= cutoffr2:
                 hdrs.append(np.asarray(gethdr(d, xi, yi, si)[0], dtype=float))
-                conts.append(np.asarray(d.ehdr, dtype=float)[xi - 1, yi - 1, si - 1])
-        title = "%s (n=%i/%i)" % (r.name, len(hdrs), n_total)
+                conts.append(np.asarray(d.ehdr)[xi - 1, yi - 1, si - 1].astype(float))
+        roin = len(hdrs)
+        title = "%s (n=%i/%i)" % (r.name, roin, n_total)
         if hdrs:
-            # MATLAB divides by sqrt of *all* the ROI's voxels, not just those over the cutoff,
-            # and its std() normalises by N-1 (returning 0, not NaN, for a single observation)
-            denom = np.sqrt(n_total)
+            # Deviation (docs/differences.md, "Fixed on purpose"): glmContrastPlot.m divides the
+            # std over the roin voxels that pass the r2 cutoff by sqrt(n_total), *every* voxel in
+            # the ROI, which shrinks the error bars by sqrt(roin/n_total). Divide by sqrt(roin),
+            # the n the std was taken over. std normalises by N-1 as MATLAB's; with a single
+            # voxel MATLAB's mean/std run over *conditions* instead (the first non-singleton
+            # dimension), whereas here the mean stays that voxel's values with zero-width bars.
+            denom = np.sqrt(roin)
             ddof = 1 if len(hdrs) > 1 else 0
             cont_ste = np.std(conts, axis=0, ddof=ddof) / denom
             hdr_ste = np.std(hdrs, axis=0, ddof=ddof) / denom

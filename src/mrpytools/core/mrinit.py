@@ -350,8 +350,10 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
             sp.framePeriod = pix5 / 1
         elif unit == 16:         # milliseconds
             sp.framePeriod = pix5 / 1000
-        elif unit == 24:         # microseconds -- MATLAB quirk kept: 10e6 (= 1e7), not 1e6
-            sp.framePeriod = pix5 / 10e6
+        elif unit == 24:         # microseconds
+            # Deviation: mrInit.m:220 divides by 10e6, which is 1e7, so a 2 s TR would become
+            # 0.2 s -- inside [MIN_FRAME_PERIOD, MAX_FRAME_PERIOD], so nothing warns.
+            sp.framePeriod = pix5 / 1e6
         else:
             # Deviation: MATLAB leaves framePeriod unset ([] for later scans; for the first
             # scan the next line errors). We store [] for every such scan.
