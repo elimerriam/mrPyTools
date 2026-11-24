@@ -29,6 +29,7 @@ import warnings
 
 from ..io import session as session_io
 from ..io.matfile import MatStruct, MatStructArray, as_list
+from . import memo
 
 __all__ = ["MLRState", "mlr", "mr_globals", "open_session", "save_session", "close_session",
            "as_struct_array"]
@@ -149,5 +150,7 @@ def save_session(backup: bool = True):
 
 
 def close_session():
-    """mrQuit without saving / ``clear global MLR``."""
+    """mrQuit without saving / ``clear global MLR``. Also empties the memo caches
+    (core/memo.py), which would otherwise keep the closed session's arrays alive."""
     mlr.reset()
+    memo.clear_all()

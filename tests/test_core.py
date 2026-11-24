@@ -1,5 +1,7 @@
 """Tests for mlrutil, prefs, validate and xforms (synthetic data)."""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -130,6 +132,53 @@ def test_isview_strips_unknown():
     assert tf and unk == ["bogus"] and "bogus" not in v2 and v2.labelROIs == 0
 
 
+def _cell1(x):
+    c = np.empty((1, 1), dtype=object)
+    c[0, 0] = x
+    return c
+
+
+def test_validators_share_big_arrays_instead_of_copying_them():
+    """isanalysis/isoverlay/isroi/isbase return a new struct holding the input's own arrays (they
+    used to deep-copy: ~400 MB per install or group switch for the 7T erAnal). The input struct
+    itself is never changed."""
+    ehdr = np.zeros((8, 8, 8, 5, 25), np.float32)
+    d = _cell1(MatStruct(ehdr=ehdr))
+    a = MatStruct(name="erAnal", groupName="g", d=d, params=MatStruct(scanNum=1.0), overlays=None)
+    tf, a2 = validate.isanalysis(a)
+    assert tf and a2 is not a and a2.d is d and a2.d[0, 0].ehdr is ehdr and a2.params is a.params
+    assert "reconcileFunction" in a2 and "reconcileFunction" not in a
+
+    data = _cell1(np.zeros((4, 5, 6)))
+    o = MatStruct(groupName="g", name="r2", params=MatStruct(), range=np.array([[0.0, 1.0]]),
+                  data=data)
+    tf, o2 = validate.isoverlay(o)
+    assert tf and o2.data is data and o2.params is o.params
+    assert "colormap" in o2 and "colormap" not in o and o2.clip is not o.range
+
+    coords = np.ones((4, 100))
+    roi = MatStruct(name="r", voxelSize=np.array([[1.0, 1, 1]]), xform=np.eye(4), coords=coords,
+                    bogus=1)
+    tf, r2 = validate.isroi(roi)
+    assert tf and r2.coords is coords and "bogus" not in r2 and "bogus" in roi
+    tf, r3 = validate.isroi(MatStruct(name="r", voxelSize=1.0, xform=np.eye(4), coords=coords[:3]))
+    assert r3.coords.shape == (4, 100) and coords.shape == (4, 100)      # 3 rows -> a new array
+
+    inner = np.zeros((1, 7, 1, 3))
+    vtcs = np.zeros((7, 3))
+    cm = MatStruct(path="p", innerSurfaceFileName="i.off", innerCoordsFileName="Same as surface",
+                   outerSurfaceFileName="o.off", outerCoordsFileName="o.off", curvFileName="c.vff",
+                   anatFileName="a.hdr", innerCoords=inner, outerCoords=inner + 1, innerVtcs=vtcs,
+                   outerVtcs=vtcs + 1, tris=np.array([[1.0, 2, 3]]), dims=np.array([[1.0, 7, 1]]))
+    b = MatStruct(data=np.zeros((1, 7)), hdr=MatStruct(), name="s", permutationMatrix=np.eye(3),
+                  coordMap=cm, type=2.0)
+    tf, b2 = validate.isbase(b)
+    assert tf and b2.data is b.data and b2.coordMap is not cm
+    assert b2.coordMap.innerCoords is inner and b2.coordMap.innerVtcs is vtcs
+    assert b2.coordMap.innerCoordsFileName == "i.off"
+    assert cm.innerCoordsFileName == "Same as surface"
+
+
 # ---------------------------------------------------------------------------- xforms
 def _scan(sform, code=1.0, qform=None, v2m=None, v2t=None):
     h = MatStruct(sform_code=code, sform44=sform, qform44=sform if qform is None else qform)
@@ -162,6 +211,29 @@ def test_base2scan_talairach_case():
     base = _base(np.eye(4), code=3.0, v2m=v2m, v2t=v2t)
     assert np.allclose(xforms.base2scan(scan, base), np.eye(4))
     assert xforms.scan2mag(scan) is not None and xforms.scan2tal(scan) is not None
+
+
+def test_base2scan_one_time_warnings_are_keyed_on_scan_group_and_base_numbers(monkeypatch):
+    """oneTimeWarning is keyed like MATLAB's 'scanBaseMismatch_s_g_b'. The key used to be the
+    id() of the scan and base structs, which are not kept alive: a new struct at a reused
+    address could silence the warning about a different pair."""
+    monkeypatch.setattr(xforms, "_warned", set())
+
+    def warns(sp, b, key):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            xforms.base2scan(sp, b, warn_key=key)
+        return [str(x.message) for x in w]
+
+    def pair():          # the scan has a talairach transform, the base only a magnet one: CASE 2
+        return _scan(np.eye(4), code=3.0, v2m=np.eye(4), v2t=np.eye(4)), _base(np.eye(4), code=1.0)
+
+    assert len(warns(*pair(), (1, 1, 1))) == 1
+    assert warns(*pair(), (1, 1, 1)) == []           # same numbers, new structs: already warned
+    assert len(warns(*pair(), (2, 1, 1))) == 1       # another scan: warned, whatever the ids
+    assert len(warns(*pair(), None)) == 1            # no stable key: always warns
+    assert len(warns(*pair(), None)) == 1
+    assert xforms._warned == {("scanBaseMismatch", 1, 1, 1), ("scanBaseMismatch", 2, 1, 1)}
 
 
 def test_sform_code_zero_uses_qform():

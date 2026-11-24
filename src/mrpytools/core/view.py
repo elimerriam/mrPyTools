@@ -38,6 +38,7 @@ import numpy as np
 
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..mlab import cell_row
+from . import memo
 from .mlr import mlr, mr_globals, close_session
 from .registry import GETTERS, SETTERS, GETTER_DOCS, SETTER_DOCS
 from .validate import isview
@@ -217,13 +218,15 @@ def new_view(view_type: str = "Volume", home_dir=None) -> View | None:
 
 
 def delete_view(v):
-    """deleteView: remove the view; closing the last view clears the global state."""
+    """deleteView: remove the view; closing the last view clears the global state. The memo
+    caches are emptied as well (they may hold the deleted view's arrays)."""
     n = v if isinstance(v, (int, np.integer)) else (v.view_num if isinstance(v, View) else None)
     if n is None or n < 1 or n > len(mlr.views) or mlr.views[n - 1] is None:
         mlr.warn(f"(deleteView) View number {n} does not exist.")
         return
     mlr.views[n - 1] = None
     mlr.caches[n - 1] = None
+    memo.clear_all()
     if not mlr.live_views():
         close_session()
 

@@ -1,7 +1,7 @@
 # 05 — Phase 1 design: View model, view_get / view_set
 
 Conventions every ported viewGet/viewSet case must follow. The framework is in
-`src/mrpytools/core/{mlr,registry,view,caches}.py` — read those first.
+`src/mrpytools/core/{mlr,registry,view,caches,memo}.py` — read those first.
 
 ## Where things live
 
@@ -59,6 +59,11 @@ def _nscans(v, param, args):
   only when a second output exists in MATLAB — document in the docstring).
 * Setters: signature `(v, param, val, args)`; mutate `v.s` / `mlr` in place; return `None`
   (or `False` for MATLAB's `tf = 0`).
+* Never modify a stored array -- or an array view_get returned -- in place: build a new one and
+  store that (`viewset_analysis._sa_set_field` does MATLAB's `s(k).field = x` with copy before
+  change). The display memo caches key on array identity (core/memo.py); with
+  `MRPY_STRICT_ARRAYS=1`, which the test suite sets, stored arrays are read-only and an in-place
+  edit raises.
 * Out of scope (raise `NotImplementedError("viewGet '<name>' not ported yet")` inside the
   handler, but *register* the names so the error is explicit): stimfile*, fid*, eyepos*,
   dicom/3d/tr, spikeinfo, concatinfo, transforms, params (TSeries .mat), mousedown*,

@@ -270,6 +270,25 @@ def test_compute_base_cache_follows_its_inputs(rv):  # noqa: F811
         "stale cache: the new gamma was ignored"
 
 
+def test_compute_base_entry_holds_every_array_whose_id_is_in_its_key(rv):  # noqa: F811
+    """An id() in a memo key is only safe while the entry holds the object: once it is freed, a
+    new array at the same address would hit the stale entry. compute_base keys on the cortical
+    depth coords as well as the base data, but held only the data until 2026-11-24."""
+    import mrpytools.render.base as B
+    from mrpytools.core.view import view_get
+    from mrpytools.io.matfile import MatStructArray
+    from test_roi import _flat_base_on_scan_grid
+    v = rv
+    flat, _ = _flat_base_on_scan_grid()
+    v.s.baseVolumes = MatStructArray([flat])
+    v.s.curBase = 1.0
+    B._BASE_CACHE.clear()
+    B.compute_base(v, 1, 1, 3, 0.0)
+    (entry,) = B._BASE_CACHE.values()
+    coords = view_get(v, "baseCoordMap", 1).coords        # the depth-coords memo's array
+    assert any(x is coords for x in entry) and any(x is view_get(v, "baseData", 1) for x in entry)
+
+
 def test_set_range_to_max_around_zero_scales_each_overlay_by_its_own_values(rv):  # noqa: F811
     """computeOverlay.m's setRangeToMaxAroundZero takes max(abs(overlayIm(mask))), which reads
     overlay 1's image whichever overlay it scales; the port uses each overlay's own values

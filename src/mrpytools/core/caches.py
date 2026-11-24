@@ -1,8 +1,9 @@
 """roiCache / baseCache / overlayCache viewSet/viewGet params.
 
 MATLAB keeps LRU caches of rendered slices keyed by strings (mrCache.m). The Python renderer
-manages its own caches, so these exist only so that code ported from MATLAB that calls
-``viewSet(v,'baseCache','init')`` etc. keeps working. Values are kept in a small dict.
+manages its own caches (memoised intermediate results, registered in core/memo.py), so these
+exist only so that code ported from MATLAB that calls ``viewSet(v,'baseCache','init')`` etc.
+keeps working. Values are kept in a small dict.
 """
 
 from __future__ import annotations

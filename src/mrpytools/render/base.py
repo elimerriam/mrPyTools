@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import memo
 from ..io.matfile import MatStruct, is_empty
 from .imgproc import conv2_same, gaussian_kernel_2d, matlab_gray, mr_im_rotate, rescale2rgb
 
@@ -111,7 +112,7 @@ def base_nans_color(fig_color=None) -> np.ndarray:
     return np.array([0.0, 0.0, 0.0])
 
 
-_BASE_CACHE: dict = {}
+_BASE_CACHE = memo.register("render.base.compute_base", limit=1)   # the arrays are large
 
 
 def compute_base(v, base_num: int, slice_num, slice_index: int, rotate: float,
@@ -125,6 +126,10 @@ def compute_base(v, base_num: int, slice_num, slice_index: int, rotate: float,
     (~175 ms on the example session); a volume slice is ~1 ms, and changing slices misses the
     cache anyway. Only the last base is kept, because these arrays are large (~80 MB for a
     flat). Callers must treat the result as read-only, which ``disp_base`` does.
+
+    The entry holds the base data *and* the coordinate array whose ids are in the key: before
+    2026-11-24 it held only the data, so once the depth-coords memo had dropped an old coords
+    array, a new one allocated at the same address could have matched a stale entry.
     """
     from ..core.prefs import get_pref
     from ..core.view import view_get
@@ -133,19 +138,18 @@ def compute_base(v, base_num: int, slice_num, slice_index: int, rotate: float,
     base_data = view_get(v, "baseData", base_num)
     clip = view_get(v, "baseClip", base_num)
     cm = view_get(v, "baseCoordMap", base_num)
+    coords = cm.coords if (not is_empty(cm) and "coords" in cm) else None
     key = (int(base_num), base_type, float(slice_num), int(slice_index), float(rotate), gamma,
-           id(base_data), np.shape(base_data),
-           id(cm.coords) if (not is_empty(cm) and "coords" in cm) else None,
+           id(base_data), np.shape(base_data), id(coords),
            np.asarray(clip, dtype=float).tobytes() if not is_empty(clip) else b"",
            str(get_pref("baseNaNsColor")),
            None if fig_color is None else np.asarray(fig_color, dtype=float).tobytes())
     hit = _BASE_CACHE.get(key)
-    if hit is not None and hit[0] is base_data:
-        return hit[1]
+    if hit is not None and hit[0] is base_data and hit[1] is coords:
+        return hit[2]
     base = _compute_base_uncached(v, base_num, slice_num, slice_index, rotate, fig_color,
                                   base_type, gamma, clip)
-    _BASE_CACHE.clear()                       # one entry: the arrays are large
-    _BASE_CACHE[key] = (base_data, base)
+    _BASE_CACHE.put(key, (base_data, coords, base))
     return base
 
 

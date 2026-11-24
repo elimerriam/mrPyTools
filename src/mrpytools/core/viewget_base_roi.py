@@ -24,7 +24,7 @@ import numpy as np
 
 from ..io.matfile import MatOpaque, MatStruct, MatStructArray, as_list, is_empty
 from ..mlab import as_row, mcolon, mround   # (mcolon re-exported: tests import it from here)
-from . import xforms
+from . import memo, xforms
 from .mlr import mlr
 from .mlrutil import color2rgb, fix_bad_chars
 from .prefs import get_pref
@@ -403,13 +403,11 @@ def _depth_coords(inner, outer, depths):
     while len(shp) > 2 and shp[-1] == 1:
         shp.pop()
     coords = coords.reshape(shp)
-    if len(_DEPTH_COORDS_CACHE) >= 4:                 # keep at most a few bases alive
-        _DEPTH_COORDS_CACHE.pop(next(iter(_DEPTH_COORDS_CACHE)))
-    _DEPTH_COORDS_CACHE[key] = (inner, outer, coords)
+    _DEPTH_COORDS_CACHE.put(key, (inner, outer, coords))   # keep at most a few bases alive
     return coords
 
 
-_DEPTH_COORDS_CACHE: dict = {}
+_DEPTH_COORDS_CACHE = memo.register("core.viewget_base_roi.depth_coords", limit=4)
 
 
 @getter("basecoordmap")
@@ -476,7 +474,7 @@ def _swap_xy(vtcs):
     return np.column_stack([a[:, 1], a[:, 0], a[:, 2]])
 
 
-_SURFACE_VTCS_CACHE: dict = {}
+_SURFACE_VTCS_CACHE = memo.register("core.viewget_base_roi.surface_vtcs", limit=4)
 
 
 def _surface_vtcs(inner, outer, depth):
@@ -490,9 +488,7 @@ def _surface_vtcs(inner, outer, depth):
     if hit is not None and hit[0] is inner and hit[1] is outer:
         return hit[2]
     vtcs = _swap_xy(inner + depth * (outer - inner))
-    if len(_SURFACE_VTCS_CACHE) >= 4:
-        _SURFACE_VTCS_CACHE.pop(next(iter(_SURFACE_VTCS_CACHE)))
-    _SURFACE_VTCS_CACHE[key] = (inner, outer, vtcs)
+    _SURFACE_VTCS_CACHE.put(key, (inner, outer, vtcs))
     return vtcs
 
 
@@ -848,7 +844,7 @@ def _base2scan(v, param, args):
     if b is not None and _valid(b, n) and nscans >= s and s > 0:
         sp = mlr.groups[g - 1].scanParams[s - 1]
         return xforms.base2scan(sp, _base(v, b), cur_scan_qform=_cur_scan_qform(v),
-                                cur_base_qform=_cur_base_qform(v))
+                                cur_base_qform=_cur_base_qform(v), warn_key=(s, g, b))
     return None
 
 

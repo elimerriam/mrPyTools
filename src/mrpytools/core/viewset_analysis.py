@@ -11,10 +11,13 @@ Conventions (notes/05_phase1_design.md):
 * Copy-on-write: a struct that is changed (analysis, overlay, ROI, curslice) is replaced by a
   shallow copy carrying the change, so values previously returned by view_get are not
   modified behind the caller's back (MATLAB value semantics).
+* Stored arrays are replaced, never modified in place: the memo caches key on their identity
+  (core/memo.py). In strict mode (MRPY_STRICT_ARRAYS=1, on in the tests) whatever is stored is
+  made read-only, so an in-place edit raises.
 * Stored indices (curAnalysis, curOverlay, curROI) are stored as MATLAB doubles: ``float`` for
   a scalar, ``(1, n)`` float array for a multiple selection, ``None`` for ``[]``.
 * MATLAB ``s(k).field = x`` on a struct array grows the array when ``k > numel(s)``; this is
-  reproduced (:func:`_sa_set_field`).
+  reproduced (:func:`_sa_set_field`, which viewset_session uses too).
 * mrErrorDlg -> :class:`MatlabError`; mrWarnDlg -> ``mlr.warn``; disp -> ``mlr.disp``;
   mrParamsDialog -> ``mlr.ask(title, paramsInfo, default_dict)``.
 * ``mrInterrogator('updateInterrogator', ...)`` is GUI-only: when ``mlr.interrogator`` has an
@@ -29,6 +32,7 @@ from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..analysis.reconcile import feval, isequal
 from ..mlab import cell_items
 from ..mlab import rgb2hsv as _rgb2hsv                     # noqa: F401  (old name; tests use it)
+from . import memo
 from .colormaps import COLORMAP_FUNCTIONS, eval_colormap, register_colormap   # (re-exported)
 from .mlr import mlr, as_struct_array
 from .mlrutil import datestr_now
@@ -136,7 +140,9 @@ def _cell_set(c, k: int, value) -> np.ndarray:
 
 
 def _sa_copy(sa) -> MatStructArray:
-    if sa is None:
+    """A shallow copy of a struct array (new elements sharing their field values); a struct
+    becomes a 1x1 struct array and [] (None or an empty array) an empty one."""
+    if sa is None or (isinstance(sa, np.ndarray) and sa.size == 0):
         return MatStructArray([], [], (0, 0))
     if isinstance(sa, MatStruct):
         sa = as_struct_array(sa)
@@ -149,11 +155,18 @@ def _sa_grow(sa: MatStructArray, k: int):
 
 
 def _sa_set_field(sa, k: int, field: str, value) -> MatStructArray:
-    """MATLAB ``sa(k).field = value``: returns a new struct array (elements shallow-copied)."""
+    """MATLAB ``sa(k).field = value`` with MATLAB's value semantics, for every viewSet module
+    (viewset_session imports it): returns a new struct array whose elements are shallow copies,
+    so neither ``sa`` nor its elements -- which callers may hold, e.g. from view_get -- change.
+    Grows the array with []-filled elements when ``k > numel(sa)``; a new field is added to
+    every element. In strict mode the stored value is frozen (core/memo.py)."""
+    k = int(k)
+    if k < 1:
+        raise MatlabError("Index in position 1 is invalid. Array indices must be positive integers.")
     new = _sa_copy(sa)
     _sa_grow(new, k)
     new.add_field(field)
-    new[k - 1][field] = value
+    new[k - 1][field] = memo.freeze(value)
     return new
 
 
@@ -189,10 +202,10 @@ def _analysis(v, a: int) -> MatStruct:
 
 
 def _set_analysis_field(v, a, field, value):
-    """view.analyses{a}.(field) = value (copy-on-write)."""
+    """view.analyses{a}.(field) = value (copy-on-write; the value is frozen in strict mode)."""
     a = _first(a)
     an = _analysis(v, a).copy(deep=False)
-    an[field] = value
+    an[field] = memo.freeze(value)
     v.s.analyses[a - 1] = an
 
 
@@ -334,6 +347,7 @@ def _set_newanalysis(v, param, val, args):
     # grab overlays to reinstall later
     overlays = analysis.overlays
     analysis.overlays = None
+    memo.freeze(analysis)
     if v.s.analyses is None:
         v.s.analyses = []
     if new_num == len(v.s.analyses) + 1:
@@ -859,6 +873,7 @@ def _set_newroi(v, param, val, args):
                 pos = name_match
             name_match = []
     # Add it to view.ROIs
+    memo.freeze(roi)
     if pos == [1] and len(v.s.ROIs) in (0, 1):
         v.s.ROIs = MatStructArray([roi], roi.fieldnames, (1, 1))
     else:
@@ -932,7 +947,7 @@ def _set_roicoords(v, param, val, args):
 @setter("prevroicoords")
 def _set_prevroicoords(v, param, val, args):
     """view = viewSet(view,'prevROICoords',array);"""
-    v.s.prevROIcoords = val
+    v.s.prevROIcoords = memo.freeze(val)
 
 
 def _roi_field_setter(field, doc):
@@ -1003,7 +1018,7 @@ def _set_figure(v, param, val, args):
 def _set_curslice(v, field, val):
     cs = v.s.get("curslice")
     cs = cs.copy(deep=False) if isinstance(cs, MatStruct) else MatStruct()
-    cs[field] = val
+    cs[field] = memo.freeze(val)
     v.s.curslice = cs
 
 

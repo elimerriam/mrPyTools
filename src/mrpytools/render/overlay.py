@@ -23,6 +23,7 @@ import warnings
 
 import numpy as np
 
+from ..core import memo
 from ..io.matfile import MatStruct, is_empty
 from ..mlab import mround
 from .imgproc import interp2, interp3, rescale2rgb
@@ -81,7 +82,7 @@ def _interp_overlay(data, coords, method, extrap):
     return interp3(data, coords[:, 1], coords[:, 0], coords[:, 2], method, extrap)
 
 
-_COMPLEX_FIELD_CACHE: dict = {}
+_COMPLEX_FIELD_CACHE = memo.register("render.overlay.complex_field", limit=4)
 
 
 def _complex_field(v, scan, analysis_num, amp_o, ph_o):
@@ -106,9 +107,7 @@ def _complex_field(v, scan, analysis_num, amp_o, ph_o):
         return None
     out = np.asarray(amp) * np.exp(1j * np.asarray(phase))
     if cells[0] is not None and cells[1] is not None:
-        if len(_COMPLEX_FIELD_CACHE) >= 4:
-            _COMPLEX_FIELD_CACHE.pop(next(iter(_COMPLEX_FIELD_CACHE)))
-        _COMPLEX_FIELD_CACHE[key] = (cells[0], cells[1], out)
+        _COMPLEX_FIELD_CACHE.put(key, (cells[0], cells[1], out))
     return out
 
 

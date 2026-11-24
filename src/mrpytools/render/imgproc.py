@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import memo
 # MATLAB round and gray(m) live in mlab; re-exported because many modules import them from here.
 from ..mlab import gray as matlab_gray
 from ..mlab import mround
@@ -126,7 +127,7 @@ def interp3(V, xq, yq, zq, method: str = "linear", extrapval=np.nan) -> np.ndarr
 # ----------------------------------------------------------------------------------------------
 # mrImRotate
 # ----------------------------------------------------------------------------------------------
-_ROTATE_PLAN_CACHE: dict = {}
+_ROTATE_PLAN_CACHE = memo.register("render.imgproc.rotate_plan", limit=4)
 
 
 def _rotate_plan(shape, rotate: float, bbox: str):
@@ -172,10 +173,7 @@ def _rotate_plan(shape, rotate: float, bbox: str):
         flat = (r - 1) * nc + (c - 1)
     plan = {"margin": margin, "padded_shape": padded_shape, "x2": x2, "y2": y2,
             "inside": inside, "flat": flat}
-    if len(_ROTATE_PLAN_CACHE) >= 4:
-        _ROTATE_PLAN_CACHE.pop(next(iter(_ROTATE_PLAN_CACHE)))
-    _ROTATE_PLAN_CACHE[key] = plan
-    return plan
+    return _ROTATE_PLAN_CACHE.put(key, plan)
 
 
 def mr_im_rotate(A, rotate: float, interp_method: str = "nearest", bbox: str = "loose",

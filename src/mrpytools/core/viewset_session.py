@@ -17,7 +17,9 @@ Conventions (notes/05_phase1_design.md):
 * GUI-only calls without an mlrGuiSet equivalent (``drawnow``, ``mrInterrogator``,
   ``mlrAdjustGUI``, ``mlrSetRotate3d``) are omitted (marked ``# GUI only``);
 * MATLAB's automatic growth of struct arrays / numeric vectors on indexed assignment is
-  reproduced (:func:`_sa_set_field`, :func:`_massign`).
+  reproduced (:func:`_sa_set_field`, shared with viewset_analysis, and :func:`_massign`).
+  A stored array is never modified in place -- a changed value is a new array -- and in strict
+  mode (core/memo.py) whatever the base setters store is made read-only.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from ..io import mlrimage
 from ..io import nifti as nifti_io
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..mlab import cell_row, mlength, mround
-from . import xforms
+from . import memo, xforms
 from .mlr import mlr, save_session
 from .mlrutil import fix_bad_chars
 from .prefs import get_pref
@@ -39,6 +41,8 @@ from .registry import setter, arg, set_get_scan_and_group, set_get_base_num, _sc
 from .validate import isbase, isscan
 from .view import view_get, view_set, from_cell
 from .viewget_analysis import MatlabError
+# MATLAB sa(k).field = x with value semantics: one implementation for both viewSet modules
+from .viewset_analysis import _sa_set_field
 
 
 # ----------------------------------------------------------------------------------------------
@@ -95,25 +99,14 @@ def _sa_grow(arr, n: int, fields=()):
     return arr
 
 
-def _sa_set_field(arr, idx1: int, field: str, value):
-    """MATLAB ``arr(idx1).field = value`` (grows the array, adds the field to all elements)."""
-    idx1 = int(idx1)
-    if idx1 < 1:
-        raise MatlabError("Index in position 1 is invalid. Array indices must be positive integers.")
-    arr = _sa_grow(arr, idx1, [field])
-    if field not in arr.fieldnames:
-        arr.add_field(field)
-    arr[idx1 - 1][field] = value
-    return arr
-
-
 def _sa_assign(arr, idx1: int, elem: MatStruct):
-    """MATLAB ``arr(idx1) = elem`` for struct arrays (dissimilar structures are an error)."""
+    """MATLAB ``arr(idx1) = elem`` for struct arrays (dissimilar structures are an error).
+    Returns a new struct array and leaves ``arr`` alone (value semantics, as _sa_set_field)."""
     idx1 = int(idx1)
     if arr is None or len(arr) == 0:
         arr = MatStructArray([], elem.fieldnames, (0, 0))
     else:
-        arr = _sa_grow(arr, 0)
+        arr = _sa_grow(arr, 0).copy(deep=False)
         if set(arr.fieldnames) != set(elem.fieldnames):
             raise MatlabError("Subscripted assignment between dissimilar structures.")
     while len(arr) < idx1 - 1:
@@ -343,7 +336,7 @@ def _set_loadedanalyses(v, param, val, args):
             val = list(val)      # value semantics (view.analyses is rebound afterwards)
         elif isinstance(val, np.ndarray) and val.dtype == object:
             val = from_cell(val)
-        la[group_num - 1] = val
+        la[group_num - 1] = memo.freeze(val)
         v.s.loadedAnalyses = la
 
 
@@ -828,6 +821,7 @@ def _set_newbase(v, param, val, args):
             # MATLAB compares against the names read before any deletion
             name_match = [i for i, n in enumerate(base_names) if n == base_anatomy.name]
     new_base_num = view_get(v, "numberofBaseVolumes") + 1
+    memo.freeze(base_anatomy)
     if new_base_num == 1:
         v.s.baseVolumes = MatStructArray([base_anatomy], base_anatomy.fieldnames, (1, 1))
     else:
@@ -943,7 +937,7 @@ def _set_curslice(v, param, val, args):
             num_bases = view_get(v, "numberofBaseVolumes")
             if _valid_index(base_num, num_bases):
                 b = _base_elem(v, base_num)
-                b.curCoords = _massign(b.curCoords, slice_index, float(val))
+                b.curCoords = memo.freeze(_massign(b.curCoords, slice_index, float(val)))
     else:
         mlr.disp(f"(viewSet) Slice {val} out of range: [1 {n_slices}]")
 
@@ -1035,7 +1029,7 @@ def _set_cortical_bound(v, val, args, k, gui_param):
         r = mround(np.asarray(val, dtype=float) * (bins - 1))
         val = (float(r) if np.ndim(r) == 0 else r) / (bins - 1)
         b = _base_elem(v, base_num)
-        b.curCorticalDepth = _massign(b.get("curCorticalDepth"), k, val)
+        b.curCorticalDepth = memo.freeze(_massign(b.get("curCorticalDepth"), k, val))
         if base_num == view_get(v, "curBase"):
             mlr.gui_set(v, gui_param, val)
 
@@ -1070,9 +1064,10 @@ def _set_basecoordmappath(v, param, val, args):
     if not is_empty(base_num):
         b = v.s.baseVolumes[int(base_num) - 1]   # MATLAB: index error if out of range
         if "coordMap" in b:
-            if not isinstance(b.coordMap, MatStruct):
-                b.coordMap = MatStruct()          # MATLAB: field assignment on [] -> struct
-            b.coordMap.path = val
+            # MATLAB: field assignment on [] makes a struct; copy before change otherwise
+            cm = b.coordMap.copy(deep=False) if isinstance(b.coordMap, MatStruct) else MatStruct()
+            cm.path = val
+            b.coordMap = cm
 
 
 @setter("basecoordmap")
@@ -1082,7 +1077,7 @@ def _set_basecoordmap(v, param, val, args):
     if not is_empty(base_num):
         b = v.s.baseVolumes[int(base_num) - 1]
         if "coordMap" in b:
-            b.coordMap = val
+            b.coordMap = memo.freeze(val)
 
 
 @setter("basemin")
@@ -1091,7 +1086,7 @@ def _set_basemin(v, param, val, args):
     base_num = set_get_base_num(v, args)
     if not is_empty(base_num):
         b = _base_elem(v, base_num)
-        b.clip = _massign(b.get("clip"), 1, val)
+        b.clip = memo.freeze(_massign(b.get("clip"), 1, val))
 
 
 @setter("basemax")
@@ -1100,7 +1095,7 @@ def _set_basemax(v, param, val, args):
     base_num = set_get_base_num(v, args)
     if not is_empty(base_num):
         b = _base_elem(v, base_num)
-        b.clip = _massign(b.get("clip"), 2, val)
+        b.clip = memo.freeze(_massign(b.get("clip"), 2, val))
 
 
 def _simple_base_setter(field, doc):
@@ -1147,7 +1142,7 @@ def _set_base(v, param, val, args):
     """view = viewSet(view,'base',base,[baseNum]);"""
     base_num = set_get_base_num(v, args)
     if not is_empty(base_num) and not is_empty(v.s.baseVolumes):
-        v.s.baseVolumes = _sa_assign(v.s.baseVolumes, base_num, val)
+        v.s.baseVolumes = _sa_assign(v.s.baseVolumes, base_num, memo.freeze(val))
 
 
 @setter("basegamma")
@@ -1181,7 +1176,7 @@ def _set_basexform(v, param, val, args):
         hdr = b.hdr.copy()
         hdr = nifti_io.set_sform(hdr, val)
         hdr.sform_code = 1.0
-        b.hdr = hdr
+        b.hdr = memo.freeze(hdr)
 
 
 @setter("basesform")
@@ -1194,11 +1189,11 @@ def _set_basesform(v, param, val, args):
         sform_code = hdr.sform_code
         hdr = nifti_io.set_sform(hdr, val)
         hdr.sform_code = sform_code
-        b.hdr = hdr
         pixdim = _qr_pixdim(val)
         mlr.disp("(viewSet:baseSform) The implied pixel dims are being reset to "
                  f"[{pixdim[0, 0]:0.2f} {pixdim[1, 0]:0.2f} {pixdim[2, 0]:0.2f}]")
-        b.hdr.pixdim = _massign(b.hdr.get("pixdim"), [2, 3, 4], pixdim)
+        hdr.pixdim = _massign(hdr.get("pixdim"), [2, 3, 4], pixdim)
+        b.hdr = memo.freeze(hdr)
 
 
 @setter("basesformcode")
@@ -1207,9 +1202,10 @@ def _set_basesformcode(v, param, val, args):
     base_num = set_get_base_num(v, args)
     if not is_empty(base_num) and not is_empty(v.s.baseVolumes):
         b = _base_elem(v, base_num)
-        if b.get("hdr") is None:
-            b.hdr = MatStruct()
-        b.hdr.sform_code = val
+        # copy before change: the header may be shared with the struct the base came from
+        hdr = b.hdr.copy(deep=False) if isinstance(b.get("hdr"), MatStruct) else MatStruct()
+        hdr.sform_code = val
+        b.hdr = hdr
 
 
 @setter("basename")

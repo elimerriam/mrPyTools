@@ -269,6 +269,9 @@ def test_aux_setters(tmp_path, monkeypatch):
     assert ap[1].my_param == 7.0 and ap[0].my_param is None
     assert not saves
     view_set(v, "stimFilename", "stim.mat", 1)
+    # value semantics (as MATLAB): the auxParams fetched before the viewSet are not changed
+    assert "stimFileName" not in ap[0]
+    ap = mlr.groups[0].auxParams
     assert ap[0].stimFileName == "stim.mat" and saves == [1]
     view_set(v, "stimFilename", "", 1)
     assert mlr.groups[0].auxParams[0].stimFileName is None
@@ -554,6 +557,22 @@ def test_base_sform_setters(tmp_path):
     view_set(v, "baseXform", 2 * M)
     h = v.s.baseVolumes[0].hdr
     assert h.sform_code == 1.0 and np.array_equal(h.sform44, 2 * M)
+
+
+def test_base_setters_copy_before_they_change(tmp_path):
+    """MATLAB value semantics: viewSet replaces what it changes, so structs fetched earlier -- and
+    the struct a base was installed from -- keep their values (the memo caches and the shallow
+    validators rely on nothing being edited in place)."""
+    v = _make_session(tmp_path)
+    src = _vol_base("a")
+    view_set(v, "newBase", src)
+    bases, elem = v.s.baseVolumes, v.s.baseVolumes[0]
+    view_set(v, "baseGamma", 0.5)                             # _sa_set_field
+    view_set(v, "baseSformCode", 3.0)                         # header shared with src
+    view_set(v, "newBase", _vol_base("b"))                    # _sa_assign appends
+    assert len(bases) == 1 and elem.gamma == 1.0 and len(v.s.baseVolumes) == 2
+    assert src.hdr.sform_code == 1.0 and v.s.baseVolumes[0].hdr.sform_code == 3.0
+    assert v.s.baseVolumes[0].gamma == 0.5 and v.s.baseVolumes[0].data is src.data
 
 
 # ---------------------------------------------------------------------------- example session

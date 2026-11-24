@@ -106,11 +106,18 @@ and friends). The port keeps the render pipeline itself exact and uncached -- `r
 is the oracle the Phase 2 pixel tests compare against MATLAB -- and instead memoises a handful of
 *pure* intermediate results on the identity of the arrays they are computed from. Each entry holds
 references to its inputs, so their ids cannot be reused while it exists (the GUI's surface-geometry
-key does the same since 2026-11-23; before that it kept only the ids). A cache entry is
+key does the same since 2026-11-23; before that it kept only the ids, and `compute_base` held the
+base data but not the coordinate array in its key until 2026-11-24). A cache entry is
 therefore impossible to serve for different inputs, and no manual invalidation is needed: when a
 base, ROI, analysis or overlay is replaced, the stored array is a new object and the key changes.
-This relies on stored arrays being replaced, never modified in place -- a convention, not yet
-enforced.
+This relies on stored arrays being replaced, never modified in place. Since 2026-11-24 the rule
+is checked: with `MRPY_STRICT_ARRAYS=1` (set for the whole test suite by tests/conftest.py, off
+by default so the GUI never raises) every array viewSet stores -- bases, analyses, overlays, ROIs
+and their fields, hence also loadAnat, mrLastView and analysis/ROI loads -- and every array a
+memo entry holds is made read-only, so an in-place edit raises where it happens (core/memo.py).
+The caches are registered in one place (`core/memo.py`) with their own size limits, and
+`close_session` / `delete_view` empty them all, so they no longer keep a closed session's arrays
+alive.
 Each memo is covered by a test that edits the underlying data and checks the result follows.
 
 | cached | why | invalidated by |
@@ -120,7 +127,7 @@ Each memo is covered by a test that edits the underlying data and checks the res
 | `_complex_field` (corAnalInterp): `amp*exp(i*phase)` | formed over every voxel of the scan before sampling, so it cost 60-115 ms per redraw regardless of how much was on screen | `viewSet overlayDataReplace` (builds a new data cell) |
 | `_rotate_plan` (mrImRotate): sample grid + nearest-neighbour gather indices | a rotated flat rotates x, y and z at 11 depths -- 33 calls with an identical grid (8.8x) | shape, angle, bbox are the key |
 | `get_roi_base_coords` | does not depend on the displayed slice, but `xformROIcoords` supersamples every ROI voxel when the ROI and base grids differ (~200 ms per slice change) | ROI edits replace the coords array; transform and voxel sizes are in the key |
-| `compute_base` (last base only) | overlay edits (clip drags, colormaps) do not change the base, but it was recomputed every time (~175 ms for a rotated flat) | slice, orientation, rotation, base data, clip, gamma, NaN colour |
+| `compute_base` (last base only) | overlay edits (clip drags, colormaps) do not change the base, but it was recomputed every time (~175 ms for a rotated flat) | slice, orientation, rotation, base data, cortical-depth coords, clip, gamma, NaN colour |
 
 Measured on the example session (`validation/perf_check.py`), `refreshMLRDisplay` went from 845 to
 94 ms for the flat, 542 to 96 ms for the surface and 361 to 15 ms for the volume; the window's own

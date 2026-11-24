@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import memo
 from ..io.matfile import MatStruct, is_empty
 from ..mlab import mround
 
@@ -173,7 +174,7 @@ def xform_roi_coords(coords, xform, input_vox, output_vox, samp_rate=None):
 # ----------------------------------------------------------------------------------------------
 # getROIBaseCoords / getROIImageCoords
 # ----------------------------------------------------------------------------------------------
-_ROI_BASE_COORDS_CACHE: dict = {}
+_ROI_BASE_COORDS_CACHE = memo.register("render.rois.get_roi_base_coords", limit=16)
 
 
 def get_roi_base_coords(v, base_num, roi_num):
@@ -199,9 +200,7 @@ def get_roi_base_coords(v, base_num, roi_num):
         return hit[1]
     c = xform_roi_coords(roi_coords, np.linalg.inv(np.asarray(base2roi, dtype=float)), roi_vox, base_vox)
     out = None if c is None else mround(c)
-    if len(_ROI_BASE_COORDS_CACHE) >= 16:
-        _ROI_BASE_COORDS_CACHE.pop(next(iter(_ROI_BASE_COORDS_CACHE)))
-    _ROI_BASE_COORDS_CACHE[key] = (roi_coords, out)
+    _ROI_BASE_COORDS_CACHE.put(key, (roi_coords, out))
     return out
 
 

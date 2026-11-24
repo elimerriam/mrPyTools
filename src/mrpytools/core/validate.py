@@ -7,6 +7,13 @@ Each returns ``(tf, struct)`` where ``struct`` is a validated copy with MATLAB's
 fields filled in, unknown fields removed where MATLAB removes them, and fields sorted
 (``orderfields``). Use these whenever MATLAB would call them so that Python code sees exactly
 the structures MATLAB code sees.
+
+The copies are shallow except isscan's: a new struct whose field values -- arrays, cells,
+sub-structs -- are shared with the input. A validator never modifies a value in place (a
+field it changes gets a new value), so the input is untouched, and big data (an analysis'
+``d``, overlay and base data, ROI coordinates) is not copied on every install and group switch.
+The viewSet code that stores the result never modifies stored arrays in place either
+(core/memo.py's strict mode checks it).
 """
 
 from __future__ import annotations
@@ -58,10 +65,13 @@ def isscan(scan: MatStruct):
 
 # ----------------------------------------------------------------------------------------------
 def isanalysis(analysis: MatStruct):
-    """isanalysis.m (2 outputs). Returns (tf, analysis)."""
+    """isanalysis.m (2 outputs). Returns (tf, analysis).
+
+    Only top-level fields are added, so a shallow copy is enough: ``d``, ``params`` and
+    ``overlays`` are the input's own objects (the 7T erAnal's ``d`` is ~400 MB)."""
     if not isinstance(analysis, MatStruct):
         return False, analysis
-    a = analysis.copy()
+    a = analysis.copy(deep=False)
     tf = all(f in a for f in ("groupName", "name"))
     if "clipAcrossOverlays" not in a:
         a.clipAcrossOverlays = 0.0 if a.get("type") in ("glmAnal", "glmAnalStats") else 1.0
@@ -83,10 +93,13 @@ def _is_1x2(v):
 
 
 def isoverlay(overlay: MatStruct):
-    """isoverlay.m (2 outputs). Returns (tf, overlay)."""
+    """isoverlay.m (2 outputs). Returns (tf, overlay).
+
+    A shallow copy: ``range``/``clip``/``colorRange`` are replaced by new arrays when they are
+    changed, ``data`` and ``params`` are the input's own objects."""
     if not isinstance(overlay, MatStruct):
         return False, overlay
-    o = overlay.copy()
+    o = overlay.copy(deep=False)
     if not all(f in o for f in ("groupName", "name", "params", "range")):
         return False, o
     if is_empty(o.range) or not _is_1x2(o.range):
@@ -121,10 +134,13 @@ _ROI_OPTIONAL = ["viewType", "coords", "date", "color", "notes", "sformCode", "v
 
 
 def isroi(roi: MatStruct):
-    """isroi.m (2 outputs). Returns (tf, roi). Unknown fields are removed."""
+    """isroi.m (2 outputs). Returns (tf, roi). Unknown fields are removed.
+
+    A shallow copy: 3-row coords become a new 4-row array, otherwise the coordinates are the
+    input's own array."""
     if not isinstance(roi, MatStruct):
         return False, roi
-    r = roi.copy()
+    r = roi.copy(deep=False)
     required = ["name", "voxelSize", "xform"]
     tf = all(f in r for f in required)
     defaults = {"viewType": None, "coords": None, "date": datestr_now(), "color": "blue",
@@ -185,7 +201,7 @@ def default_clip(image) -> np.ndarray:
 
 
 def _validate_coord_map(cm: MatStruct, base_type: int):
-    cm = cm.copy()
+    cm = cm.copy(deep=False)      # fields are renamed or added, never modified in place
     if "flatDir" in cm:
         new = MatStruct(path=cm.flatDir, dims=cm.dims, flatFileName=cm.flatFileName,
                         innerCoordsFileName=cm.innerFileName, outerCoordsFileName=cm.outerFileName,

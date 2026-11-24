@@ -30,12 +30,19 @@ __all__ = [
     "get_permutation_matrix", "slice_index", "inv",
 ]
 
+# oneTimeWarning: the keys already warned about. MATLAB names a warning after the scan, group
+# and base numbers (e.g. 'scanBaseMismatch_s_g_b'), so keys are such stable values, never id()s:
+# an id is reused once its object is freed, which would silence a warning about a new object.
+# Like MATLAB's global gMLRWarning, the set lives as long as the process.
 _warned = set()
 
 
 def _one_time_warning(key, msg):
-    if key not in _warned:
-        _warned.add(key)
+    """oneTimeWarning(name, text): warn once per ``key``; ``key`` None (no stable identity
+    given) warns every time (Python's warning filter still shows a repeat once per place)."""
+    if key is None or key not in _warned:
+        if key is not None:
+            _warned.add(key)
         warnings.warn(msg, stacklevel=3)
 
 
@@ -190,8 +197,16 @@ def base2base(b_to: MatStruct, b_from: MatStruct):
     return inv(t) @ f
 
 
-def base2scan(sp: MatStruct, b: MatStruct, cur_scan_qform=None, cur_base_qform=None):
-    """viewGet 'base2scan': base 1-based coords -> scan 1-based coords."""
+def base2scan(sp: MatStruct, b: MatStruct, cur_scan_qform=None, cur_base_qform=None,
+              warn_key=None):
+    """viewGet 'base2scan': base 1-based coords -> scan 1-based coords.
+
+    ``warn_key`` names the (scan, base) pair for the one-time warnings, as the numbers in
+    MATLAB's warning names do: viewGet passes ``(scanNum, groupNum, baseNum)``. Without it a
+    warning is not de-duplicated here."""
+    def key(name):
+        return None if warn_key is None else (name, *warn_key)
+
     s2t = scan2tal(sp)
     if s2t is not None:
         b2t = base2tal(b)
@@ -201,14 +216,14 @@ def base2scan(sp: MatStruct, b: MatStruct, cur_scan_qform=None, cur_base_qform=N
         if s2m is not None:
             b2m = base2mag(b, cur_base_qform)
             if b2m is not None:
-                _one_time_warning(("scanBaseMismatch", id(sp), id(b)),
+                _one_time_warning(key("scanBaseMismatch"),
                                   "Ignoring the scan talairach transformation because the base "
                                   "has none; converting through magnet coordinates")
                 return inv(s2m) @ b2m                                # CASE 2
-            _one_time_warning(("noBaseXform", id(b)), "Base has no magnet/talairach transform; "
+            _one_time_warning(key("noBaseXform"), "Base has no magnet/talairach transform; "
                               "using identity")
             return np.eye(4)
-        _one_time_warning(("incompatibleBaseScan", id(sp), id(b)),
+        _one_time_warning(key("incompatibleBaseScan"),
                           "Scan and base are not compatible; using identity")
         return np.eye(4)
     s2m = scan2mag(sp)
@@ -216,7 +231,7 @@ def base2scan(sp: MatStruct, b: MatStruct, cur_scan_qform=None, cur_base_qform=N
         b2m = base2mag(b, cur_base_qform)
         if b2m is not None:
             if base2tal(b) is not None:
-                _one_time_warning(("baseTalIgnored", id(sp), id(b)),
+                _one_time_warning(key("baseTalIgnored"),
                                   "Ignoring the base talairach transformation because the scan "
                                   "has none; converting through magnet coordinates")
             return inv(s2m) @ b2m                                    # CASE 3
@@ -226,7 +241,7 @@ def base2scan(sp: MatStruct, b: MatStruct, cur_scan_qform=None, cur_base_qform=N
         if sq is not None and bq is not None:
             return inv(sq @ S) @ bq @ S
         return np.eye(4)
-    _one_time_warning(("unknownSformCode", id(sp)), "Scan is neither in magnet nor talairach "
+    _one_time_warning(key("unknownSformCode"), "Scan is neither in magnet nor talairach "
                       "space; using identity")
     return np.eye(4)
 

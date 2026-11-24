@@ -2,6 +2,12 @@ import os
 
 import pytest
 
+# Strict arrays for the whole suite (core/memo.py): arrays installed in the view model or held by
+# a memo cache are made read-only, so code that modifies one in place -- which would leave the
+# id()-keyed display caches serving stale results -- raises instead. Set before any mrpytools
+# import, since the flag is read when core/memo.py is imported; MRPY_STRICT_ARRAYS=0 turns it off.
+os.environ.setdefault("MRPY_STRICT_ARRAYS", "1")
+
 DEFAULT_SESSION = os.path.expanduser("~/data/s001720171026")
 
 # A second example session: a 7T event-related experiment (10 runs concatenated) that carries a
