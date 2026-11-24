@@ -407,19 +407,26 @@ class MainWindow(QtWidgets.QMainWindow):
         act(wm, "Close Window", self.close, QtGui.QKeySequence.StandardKey.Close, sep=True)
 
         an = menu(mb, "Analysis")
-        mcm = an.addMenu("Motion Compensation")
-        act(mcm, "Motion Compensation", lambda: self._analysis_command("motion_comp"))
-        act(mcm, "Within Scan", lambda: self._analysis_command("motion_comp_within_scan"))
-        act(mcm, "Between Scans", lambda: self._analysis_command("motion_comp_between_scans"))
-        act(mcm, "Slice Time Correction Only", lambda: self._analysis_command("slice_time_correct"), sep=True)
-        act(an, "Average Time Series", lambda: self._analysis_command("average_tseries"))
-        act(an, "Concatenate Time Series", lambda: self._analysis_command("concat_tseries"))
-        act(an, "Time Series Statistics", lambda: self._analysis_command("time_series_stats"), sep=True)
-        act(an, "Correlation Analysis", lambda: self._roi_command(self._cor_anal))
-        act(an, "Event Related Analysis", lambda: self._roi_command(self._event_related))
-        act(an, "GLM Analysis", lambda: self._roi_command(self._event_related_glm))
-        act(an, "GLM analysis (v2)")
-        act(an, "View/Modify Params & Recompute", lambda: self._roi_command(self._recompute_analysis), sep=True)
+        # the analysis registry's Analysis menu (plugins/registry.py; the built-in entries are in
+        # plugins/builtin.py): its items, order, separators, submenus and shortcuts; an item with
+        # nothing to run is disabled. Each item runs its registry entry (_run_registered).
+        from ..plugins.registry import ANALYSIS_MENU, menu_description
+        self._registered_actions = {}
+
+        def add_registered(parent, nodes):
+            for node in nodes:
+                if node.is_menu:
+                    if node.separator:
+                        parent.addSeparator()
+                    add_registered(menu(parent, node.label), node.children)
+                else:
+                    slot = ((lambda checked=False, n=node.name: self._run_registered(n))
+                            if node.enabled else None)
+                    self._registered_actions[node.name] = act(parent, node.label, slot,
+                                                              shortcut=node.shortcut,
+                                                              sep=node.separator)
+        add_registered(an, menu_description(ANALYSIS_MENU))
+        an.aboutToShow.connect(self._update_registered_actions)
         ov = menu(mb, "Overlays")
         act(ov, "Combine/Transform Overlays")
 
@@ -1009,68 +1016,44 @@ class MainWindow(QtWidgets.QMainWindow):
         if files:
             self.show_message("Saved " + ", ".join(os.path.basename(f) for f in files))
 
-    _ANALYSES = {"motion_comp": ("motioncomp", "Motion compensation"),
-                 "motion_comp_within_scan": ("motioncomp", "Within-scan motion compensation"),
-                 "motion_comp_between_scans": ("motioncomp", "Between-scan motion compensation"),
-                 "slice_time_correct": ("motioncomp", "Slice time correction"),
-                 "average_tseries": ("average", "Average time series"),
-                 "concat_tseries": ("concat", "Concatenate time series"),
-                 "time_series_stats": ("tsstats", "Time series statistics")}
-
-    def _analysis_command(self, name):
-        """Analysis > Motion Compensation / Average / Concatenate / Time Series Statistics: run the Qt-free
-        analysis (its parameter dialog comes from ``mlr.params_dialog``), then refresh the group/scan lists."""
-        import importlib
-        module, label = self._ANALYSES[name]
-        fn = getattr(importlib.import_module(f"..analysis.{module}", __package__), name)
-        if self.v is None:
+    def _run_registered(self, name):
+        """An Analysis-menu item: run the analysis registry's entry ``name`` (plugins/registry.py)
+        on the view -- the analysis or command asks with its own dialogs -- then resync the
+        controls and redraw. The status bar says '<title> done' unless it was cancelled; an
+        exception opens the error dialog titled with the entry's title (mrErrorDlg). Entries
+        marked ``wait_cursor`` show the wait cursor while they run."""
+        from ..plugins.registry import menu_entry
+        entry = menu_entry(name)
+        if self.v is None or entry is None or entry.run is None:
             return
         self._cancel_tool()
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        if entry.wait_cursor:
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        out = error = None
         try:
-            out = fn(self.v)
+            out = entry.call(self.v)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
-            QtWidgets.QApplication.restoreOverrideCursor()
-            report_error(e, title=label)
-            return
-        QtWidgets.QApplication.restoreOverrideCursor()
-        if out is not None:
-            self.show_message(f"{label} done")
+            error = e
+        finally:
+            if entry.wait_cursor:
+                QtWidgets.QApplication.restoreOverrideCursor()
+        if error is not None:
+            report_error(error, title=entry.title)
+        else:
+            message = entry.done_text(out)
+            if message:
+                self.show_message(message)
         self.schedule_sync()
         self.schedule_refresh()
 
-    def _cor_anal(self, v):
-        """Analysis > Correlation Analysis (corAnal's dialog, compute, install, save)."""
-        from ..analysis.coranal import cor_anal
-        if cor_anal(v) is not None:
-            self.show_message("Correlation analysis done")
-
-    def _event_related(self, v):
-        """Analysis > Event Related (eventRelatedGUI's dialogs, compute, install, save)."""
-        from ..analysis.eventrelated import event_related
-        if event_related(v) is not None:
-            self.show_message("Event related analysis done")
-
-    def _event_related_glm(self, v):
-        """Analysis > GLM Analysis (eventRelatedGlm: canonical HRF, optional contrasts)."""
-        from ..analysis.glm import event_related_glm
-        if event_related_glm(v) is not None:
-            self.show_message("GLM analysis done")
-
-    def _recompute_analysis(self, v):
-        """Analysis > View/Modify Params & Recompute: the current analysis' parameter dialog."""
-        a = view_get(v, "analysis")
-        if a is None:
-            raise RuntimeError("No current analysis")
-        if a.type == "corAnal":
-            self._cor_anal(v)
-        elif a.type == "erAnal":
-            self._event_related(v)
-        elif a.type in ("glmAnal", "glmcAnal"):
-            self._event_related_glm(v)
-        else:
-            raise RuntimeError(f"Recomputing '{a.type}' analyses is not available "
-                               "(only corAnal, erAnal and glmAnal are ported)")
+    def _update_registered_actions(self):
+        """The Analysis menu is about to open: apply the registry's enabling rules
+        (``enable_if``) to the items that have one."""
+        from ..plugins.registry import entry_enabled, menu_entry
+        for name, action in self._registered_actions.items():
+            entry = menu_entry(name)
+            if entry is not None and entry.run is not None and entry.enable_if is not None:
+                action.setEnabled(entry_enabled(entry, self.v))
 
     def _file_command(self, fn, done_message=None):
         """File-menu save commands: run, report the written file(s) in the status bar."""

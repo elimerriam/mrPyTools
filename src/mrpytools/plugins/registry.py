@@ -1,0 +1,872 @@
+"""The analysis registry: each analysis type and Analysis-menu command, defined in one place.
+
+In mrLoadRet an analysis is spread over the Analysis menu of mrLoadRetGUI.fig and its callbacks,
+the names its analysis struct stores (``type``, ``function``, ``guiFunction``,
+``reconcileFunction``, ``mergeFunction``, resolved with feval/eval on the MATLAB path) and the
+``interrogator`` its overlays name (mrInterrogator: ``which``). Plugins
+(mrLoadRet/Plugin/<Name>/<Name>Plugin.m, installed by mlrPlugin when a view opens) add menu
+items, interrogators and colormaps with mlrAdjustGUI. Here one registration holds all of that:
+
+* :class:`AnalysisType` -- an analysis that installs an analysis struct (corAnal, erAnal,
+  glmAnal, timeSeriesStats): its MATLAB names, its menu item, the driver that runs it, and the
+  reconcile/merge functions and interrogators it brings;
+* :class:`MenuCommand` -- an Analysis-menu item that is not an analysis type (motion
+  compensation, averaging, concatenation, View/Modify Params & Recompute, placeholders);
+* :func:`register_interrogator` / :func:`register_function` -- functions found by name: the
+  interrogators, and the reconcile/merge functions MATLAB calls with feval. An AnalysisType can
+  bring its own.
+
+Built from the registry: the Analysis menu (:func:`menu_description`, a Qt-free tree that
+gui/mainwindow.py turns into QMenus and QActions); View/Modify Params & Recompute
+(:func:`recompute_analysis`); and plot/interrogators.py's ``INTERROGATORS`` /
+``find_interrogator`` and analysis/reconcile.py's ``RECONCILE_FUNCTIONS`` /
+``register_function`` / ``feval``, which are views onto the two function tables here.
+
+Functions are given as callables or as ``'package.module:attribute'`` strings. A string is
+imported when the function is first needed and looked up again at every call: analysis modules
+load only when used, this module imports none of them (no import cycles), and a monkeypatched
+module attribute is the one that runs. The built-in registrations are in plugins/builtin.py,
+imported at the end of this module; a plugin is a module ``mrpytools.plugins.<name>`` that makes
+the same calls when :func:`load_plugins` imports it.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+from collections.abc import Mapping, MutableMapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Callable, NamedTuple, Optional, Union
+
+__all__ = ["ANALYSIS_MENU", "REGISTRY_MENUS", "AnalysisType", "MenuCommand", "MenuEntry",
+           "MenuNode", "FunctionTable", "Recomputed", "INTERROGATORS", "FUNCTIONS",
+           "register_analysis", "register_command", "register_interrogator",
+           "register_function", "menu_entry", "analysis_type", "analysis_types", "commands",
+           "analysis_by_type", "analysis_by_gui_function", "analysis_type_of", "entry_by_label",
+           "entry_by_path", "find_interrogator", "interrogator_names", "get_function",
+           "has_function", "menu_description", "menu_outline", "entry_enabled",
+           "recompute_analysis", "recompute_done", "check_registry", "check_analysis_struct",
+           "resolve", "snapshot", "restore", "load_plugins"]
+
+log = logging.getLogger("mrpytools.plugins")
+
+#: The Analysis menu's path.
+ANALYSIS_MENU = "/Analysis"
+#: The menus the main window builds from the registry; items elsewhere are refused (no window
+#: would show them yet).
+REGISTRY_MENUS = (ANALYSIS_MENU,)
+
+FunctionRef = Union[Callable[..., Any], str]
+
+
+# ==============================================================================================
+# function references
+# ==============================================================================================
+def _is_ref_string(ref) -> bool:
+    if not isinstance(ref, str):
+        return False
+    module, sep, attr = ref.partition(":")
+    return (bool(sep and module and attr) and all(p.isidentifier() for p in module.split("."))
+            and all(p.isidentifier() for p in attr.split(".")))
+
+
+def _check_ref(ref, what):
+    """``ref`` if it is a callable or a 'package.module:attribute' string; TypeError otherwise."""
+    if callable(ref) or _is_ref_string(ref):
+        return ref
+    raise TypeError(f"{what}: expected a function or a 'package.module:attribute' string, "
+                    f"got {ref!r}")
+
+
+def resolve(ref):
+    """The function a reference names: a callable as it is; for 'package.module:attribute' the
+    module is imported (once: later calls find it in sys.modules) and the attribute looked up --
+    at every call, so a reloaded or monkeypatched attribute is the one returned."""
+    if isinstance(ref, str):
+        module, _, attr = ref.partition(":")
+        obj = importlib.import_module(module)
+        for part in attr.split("."):
+            obj = getattr(obj, part)
+        return obj
+    return ref
+
+
+def _same_ref(a, b) -> bool:
+    return a is b or (isinstance(a, str) and a == b)
+
+
+class FunctionTable(MutableMapping):
+    """Functions by name, in registration order (the interrogator popup lists them in this order).
+
+    Reading an entry returns the function (a 'module:attribute' entry is imported then); ``name
+    in table`` and iterating over the names import nothing. Assigning and deleting entries
+    (``table[name] = f``, ``table.pop(name)``) work as on the plain dicts these tables replace;
+    the register functions also refuse a name that is taken by another function."""
+
+    def __init__(self, kind: str):
+        self.kind = kind
+        self._refs: dict = {}
+
+    def __getitem__(self, name):
+        return resolve(self._refs[name])
+
+    def __setitem__(self, name, fn):
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{self.kind} name: expected a non-empty string, got {name!r}")
+        self._refs[name] = _check_ref(fn, f"{self.kind} {name!r}")
+
+    def __delitem__(self, name):
+        del self._refs[name]
+
+    def __iter__(self):
+        return iter(self._refs)
+
+    def __len__(self):
+        return len(self._refs)
+
+    def __contains__(self, name):
+        return name in self._refs
+
+    def ref(self, name):
+        """The registered reference (a callable or a 'module:attribute' string), not imported."""
+        return self._refs[name]
+
+    def __repr__(self):
+        return f"<{type(self).__name__} of {self.kind}s: {', '.join(self._refs)}>"
+
+
+# ==============================================================================================
+# the records
+# ==============================================================================================
+def _check_menu_path(path, what):
+    if path is None:
+        return None
+    if (not isinstance(path, str) or not path.startswith("/") or path.endswith("/")
+            or "" in path[1:].split("/")):
+        raise ValueError(f"{what}: a menu path is '/Menu' or '/Menu/Submenu', got {path!r}")
+    return path
+
+
+def _named_functions(items, what):
+    """``functions`` / ``interrogators`` of an AnalysisType: a mapping {name: function or
+    reference}, or names alone (registered separately: the value is None)."""
+    if isinstance(items, str):
+        items = (items,)
+    pairs = items.items() if isinstance(items, Mapping) else ((n, None) for n in items)
+    out = {}
+    for name, fn in pairs:
+        if not isinstance(name, str) or not name.isidentifier():
+            raise ValueError(f"{what}: {name!r} is not a function name")
+        out[name] = None if fn is None else _check_ref(fn, f"{what} {name!r}")
+    return MappingProxyType(out)
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class MenuEntry:
+    """What :class:`AnalysisType` and :class:`MenuCommand` share: a name and a menu item.
+
+    * ``name``: the registry key, unique among analyses and commands -- the MATLAB function's
+      name (for an analysis, the ``function`` its struct stores).
+    * ``label``: the menu item's text (it may contain '/').
+    * ``run``: what the item does, called as ``run(view)``; returns None when cancelled. A
+      function or a 'module:attribute' string; None makes a disabled placeholder.
+    * ``menu``: the menu it is in, '/Analysis' or a submenu such as '/Analysis/Motion
+      Compensation' (a submenu is created by its first item); None: no menu item.
+    * ``title``: its name in messages and error dialogs (default: ``label``); the status bar says
+      '<title> done' when ``run`` returns something other than None.
+    * ``after``: put the item after this one -- its full path, e.g. '/Analysis/Correlation
+      Analysis' -- or first in its menu ('/Analysis/'), like mlrAdjustGUI's location argument;
+      default: after the items registered before it. Several items after the same one keep
+      their registration order.
+    * ``separator``: a separator line above the item.
+    * ``shortcut``: a key sequence in Qt's portable text ('Ctrl+R'), or None.
+    * ``enable_if``: a rule ``enable_if(view) -> bool`` the GUI applies when the menu opens;
+      None: enabled whenever there is something to run.
+    * ``wait_cursor``: the GUI shows the wait cursor while it runs, dialogs included (as it did
+      for the time-series commands).
+    * ``done``: ``done(result) -> str | None``, the status-bar message instead of '<title> done'.
+    """
+    name: str
+    label: str
+    run: Optional[FunctionRef] = None
+    menu: Optional[str] = ANALYSIS_MENU
+    title: Optional[str] = None
+    after: Optional[str] = None
+    separator: bool = False
+    shortcut: Optional[str] = None
+    enable_if: Optional[FunctionRef] = None
+    wait_cursor: bool = False
+    done: Optional[Callable[[Any], Optional[str]]] = None
+
+    def __post_init__(self):
+        cls = self.__class__.__name__
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError(f"{cls}: name must be a non-empty string, got {self.name!r}")
+        what = f"{cls} {self.name!r}"
+        if not isinstance(self.label, str) or not self.label:
+            raise ValueError(f"{what}: label must be a non-empty string")
+        if self.run is not None:
+            _check_ref(self.run, f"{what} run")
+        _check_menu_path(self.menu, f"{what} menu")
+        if self.after is not None and (not isinstance(self.after, str)
+                                       or not self.after.startswith("/")):
+            raise ValueError(f"{what}: after must be a menu path, got {self.after!r}")
+        if self.enable_if is not None:
+            _check_ref(self.enable_if, f"{what} enable_if")
+        if self.shortcut is not None and not isinstance(self.shortcut, str):
+            raise TypeError(f"{what}: shortcut must be a string such as 'Ctrl+R'")
+        if self.done is not None and not callable(self.done):
+            raise TypeError(f"{what}: done must be callable")
+        if self.title is None:
+            object.__setattr__(self, "title", self.label)
+
+    @property
+    def path(self) -> Optional[str]:
+        """The item's full menu path ('/Analysis/Correlation Analysis'); None without a menu."""
+        return None if self.menu is None else f"{self.menu}/{self.label}"
+
+    def call(self, *args, **kwargs):
+        """``run(*args, **kwargs)``, the function looked up now."""
+        if self.run is None:
+            raise RuntimeError(f"{self.title} is not available")
+        return resolve(self.run)(*args, **kwargs)
+
+    def done_text(self, result) -> Optional[str]:
+        """The status-bar message after ``run`` returned ``result`` (None: no message)."""
+        if self.done is not None:
+            return self.done(result)
+        return None if result is None else f"{self.title} done"
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class MenuCommand(MenuEntry):
+    """An Analysis-menu item that is not an analysis type: motion compensation, averaging,
+    concatenation, View/Modify Params & Recompute, or a disabled placeholder (``run=None``)
+    that an entry registered later under the same name or menu path replaces in place. The
+    fields are :class:`MenuEntry`'s."""
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class AnalysisType(MenuEntry):
+    """An analysis that installs an analysis struct. Besides :class:`MenuEntry`'s fields:
+
+    * ``run``: the driver, ``run(view, params=None, **options)``: with no params it asks with
+      its parameter dialog; it returns None when cancelled (today's analysis functions).
+    * ``type``: MATLAB's ``analysis.type`` ('corAnal', 'erAnal', ...), also the directory it is
+      saved in (<group>/<type>/<name>.mat); ``other_types``: further types the same function
+      installs ('glmcAnal').
+    * ``gui_function``: MATLAB's ``analysis.guiFunction``. View/Modify Params & Recompute finds
+      the registration of the current analysis by it, as MATLAB evals it.
+    * ``reconcile_function`` / ``merge_function``: the names the analysis stores in
+      ``reconcileFunction`` / ``mergeFunction`` (feval); defaults as isanalysis.
+    * ``functions``: the reconcile/merge functions it brings, {MATLAB name: function}, or only
+      names for functions registered with :func:`register_function`.
+    * ``interrogators``: the interrogators it brings, {name: function} (added to the
+      interrogator popup in that order), or names of ones registered with
+      :func:`register_interrogator`; ``default_interrogator``: the one its overlays name
+      (default: the first).
+    * ``ui_dialog``: the ``mlr.ui`` hook (core/ui.py) through which a user interface may replace
+      the analysis' own parameter dialog, e.g. 'coranal_dialog'; the driver reads it.
+    * ``recompute``: View/Modify Params & Recompute -- True: ``run(view)`` (the driver asks with
+      its dialog); False: not available; a function: called as ``recompute(view, analysis)``.
+    * ``prepare`` / ``compute`` / ``install``: reserved for restructuring step 4 (notes/07): the
+      dialog-and-reconcile part, the computation on plain data off the GUI thread, installing
+      and saving the result. Not used yet: leave them None.
+    """
+    type: str
+    other_types: tuple = ()
+    gui_function: Optional[str] = None
+    reconcile_function: Optional[str] = "defaultReconcileParams"
+    merge_function: Optional[str] = "defaultMergeParams"
+    functions: Any = ()
+    interrogators: Any = ()
+    default_interrogator: Optional[str] = None
+    ui_dialog: Optional[str] = None
+    recompute: Any = True
+    prepare: Optional[FunctionRef] = None
+    compute: Optional[FunctionRef] = None
+    install: Optional[FunctionRef] = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        what = f"AnalysisType {self.name!r}"
+        if self.run is None:
+            raise ValueError(f"{what}: an analysis needs run (its driver)")
+        if not isinstance(self.type, str) or not self.type:
+            raise ValueError(f"{what}: type must be a non-empty string")
+        others = (self.other_types,) if isinstance(self.other_types, str) else self.other_types
+        others = tuple(others)
+        if not all(isinstance(t, str) and t for t in others):
+            raise ValueError(f"{what}: other_types must be strings")
+        object.__setattr__(self, "other_types", others)
+        for f in ("gui_function", "reconcile_function", "merge_function",
+                  "default_interrogator", "ui_dialog"):
+            val = getattr(self, f)
+            if val is not None and (not isinstance(val, str) or not val):
+                raise ValueError(f"{what}: {f} must be a non-empty string or None")
+        object.__setattr__(self, "functions", _named_functions(self.functions,
+                                                               f"{what} functions"))
+        object.__setattr__(self, "interrogators", _named_functions(self.interrogators,
+                                                                   f"{what} interrogators"))
+        if self.default_interrogator is None and self.interrogators:
+            object.__setattr__(self, "default_interrogator", next(iter(self.interrogators)))
+        if not isinstance(self.recompute, bool):
+            _check_ref(self.recompute, f"{what} recompute")
+        for f in ("prepare", "compute", "install"):
+            if getattr(self, f) is not None:
+                _check_ref(getattr(self, f), f"{what} {f}")
+
+    @property
+    def types(self) -> tuple:
+        """``(type, *other_types)``."""
+        return (self.type,) + self.other_types
+
+
+# ==============================================================================================
+# the registry
+# ==============================================================================================
+class _Registry:
+    """The registry's contents (one per process, like MATLAB's path)."""
+
+    def __init__(self):
+        self.entries: dict = {}            # name -> AnalysisType | MenuCommand, in menu order
+        self.interrogators = FunctionTable("interrogator")
+        self.functions = FunctionTable("reconcile/merge function")
+
+
+_registry = _Registry()
+
+#: Interrogator functions by name -- plot/interrogators.py's ``INTERROGATORS`` is this object.
+INTERROGATORS = _registry.interrogators
+#: Reconcile/merge functions by MATLAB name -- analysis/reconcile.py's ``RECONCILE_FUNCTIONS``.
+FUNCTIONS = _registry.functions
+
+
+def _is_placeholder(entry) -> bool:
+    return isinstance(entry, MenuCommand) and entry.run is None
+
+
+def _register_into(table, name, fn, replace):
+    if not isinstance(name, str) or not name.isidentifier():
+        raise ValueError(f"(register) {table.kind} name: {name!r} is not a function name")
+    fn = _check_ref(fn, f"{table.kind} {name!r}")
+    if name in table and not replace and not _same_ref(table.ref(name), fn):
+        raise ValueError(f"(register) {table.kind} {name!r} is already registered "
+                         f"({table.ref(name)!r}); pass replace=True to replace it")
+    table._refs[name] = fn              # an existing name keeps its place
+
+
+def register_interrogator(name: str, fn, *, replace: bool = False):
+    """Make ``fn`` the interrogator called ``name`` (mlrAdjustGUI 'add','interrogator'; a click
+    with Plots > Interrogate Overlay on calls ``fn(view, overlayNum, scan, x, y, z, rois,
+    shift_down=...)``, see plot/interrogators.py). New names are added at the end of the
+    interrogator popup. A name registered to another function raises unless ``replace``."""
+    _register_into(INTERROGATORS, name, fn, replace)
+
+
+def register_function(name: str, fn, *, replace: bool = False):
+    """Make ``fn`` the reconcile or merge function MATLAB code names ``name`` (what
+    ``feval(analysis.reconcileFunction, ...)`` calls; analysis/reconcile.py). A name registered
+    to another function raises unless ``replace``."""
+    _register_into(FUNCTIONS, name, fn, replace)
+
+
+def _menu_chain(menu) -> list:
+    """'/Analysis/Motion Compensation' -> ['/Analysis', '/Analysis/Motion Compensation']."""
+    parts = menu[1:].split("/")
+    return ["/" + "/".join(parts[:k]) for k in range(1, len(parts) + 1)]
+
+
+def _check_menu(entry, others):
+    if entry.menu is None:
+        return
+    if not any(entry.menu == m or entry.menu.startswith(m + "/") for m in REGISTRY_MENUS):
+        raise ValueError(f"(register) {entry.name!r}: only items of {', '.join(REGISTRY_MENUS)} "
+                         "can be registered (no other menu is built from the registry yet), "
+                         f"got menu {entry.menu!r}")
+    chain = _menu_chain(entry.menu)
+    for e in others:
+        if e.path is None:
+            continue
+        if e.path in chain:
+            raise ValueError(f"(register) {entry.name!r}: {e.path!r} is the menu item "
+                             f"{e.name!r}, not a submenu")
+        if e.menu == entry.path or e.menu.startswith(entry.path + "/"):
+            raise ValueError(f"(register) {entry.name!r}: {entry.path!r} is a submenu (of "
+                             f"{e.name!r}), not an item")
+
+
+def _check_analysis(entry, others, replace):
+    # Types may be shared (GLM_v2's glmAnalysis also installs 'glmAnal' analyses, like
+    # eventRelatedGlm): View/Modify Params & Recompute tells them apart by their guiFunction,
+    # which must therefore be unique.
+    for e in others:
+        if (isinstance(e, AnalysisType) and entry.gui_function is not None
+                and entry.gui_function == e.gui_function):
+            raise ValueError(f"(register) {entry.name!r}: guiFunction {entry.gui_function!r} "
+                             f"is already registered by {e.name!r}")
+    for table, items in ((FUNCTIONS, entry.functions), (INTERROGATORS, entry.interrogators)):
+        for name, fn in items.items():
+            if (fn is not None and name in table and not replace
+                    and not _same_ref(table.ref(name), fn)):
+                raise ValueError(f"(register) {entry.name!r}: {table.kind} {name!r} is already "
+                                 f"registered ({table.ref(name)!r}); pass replace=True")
+
+
+def _register_entry(entry, replace):
+    """Add ``entry`` after checking everything, so a refused registration changes nothing. It
+    takes the place of what it replaces: an entry of the same name (allowed with ``replace``,
+    or if that one is a placeholder), and the entry at its menu path (likewise)."""
+    entries = _registry.entries
+    replaced = []
+    old = entries.get(entry.name)
+    if old is not None:
+        if not (replace or _is_placeholder(old)):
+            raise ValueError(f"(register) {entry.name!r} is already registered ({old.label!r}); "
+                             "pass replace=True to replace it")
+        replaced.append(old)
+    if entry.path is not None:
+        for e in entries.values():
+            if e is not old and e.path == entry.path:
+                if not (replace or _is_placeholder(e)):
+                    raise ValueError(f"(register) the menu item {entry.path!r} is already "
+                                     f"registered as {e.name!r}; pass replace=True to replace it")
+                replaced.append(e)
+    others = [e for e in entries.values() if not any(e is r for r in replaced)]
+    _check_menu(entry, others)
+    if isinstance(entry, AnalysisType):
+        _check_analysis(entry, others, replace)
+    new, placed = {}, False
+    for name, e in entries.items():
+        if any(e is r for r in replaced):
+            if not placed:
+                new[entry.name], placed = entry, True
+        else:
+            new[name] = e
+    if not placed:
+        new[entry.name] = entry
+    entries.clear()
+    entries.update(new)
+    if isinstance(entry, AnalysisType):
+        for table, items in ((FUNCTIONS, entry.functions), (INTERROGATORS, entry.interrogators)):
+            for name, fn in items.items():
+                if fn is not None:
+                    table._refs[name] = fn
+
+
+def register_analysis(analysis: AnalysisType, *, replace: bool = False) -> AnalysisType:
+    """Register an analysis type: its menu item, its MATLAB names, the functions and
+    interrogators it brings. Raises ValueError, changing nothing, when its name, menu path,
+    guiFunction or a function name is taken -- unless ``replace`` (name and menu path only) or
+    what it would replace is a placeholder. Types may be shared. Returns ``analysis``."""
+    if not isinstance(analysis, AnalysisType):
+        raise TypeError(f"expected an AnalysisType, got {type(analysis).__name__}")
+    _register_entry(analysis, replace)
+    return analysis
+
+
+def register_command(command: MenuCommand, *, replace: bool = False) -> MenuCommand:
+    """Register an Analysis-menu command (same rules as :func:`register_analysis`)."""
+    if not isinstance(command, MenuCommand):
+        raise TypeError(f"expected a MenuCommand, got {type(command).__name__}")
+    _register_entry(command, replace)
+    return command
+
+
+# ----------------------------------------------------------------------------------------------
+# lookups
+# ----------------------------------------------------------------------------------------------
+def menu_entry(name: str):
+    """The analysis type or command registered as ``name``, or None."""
+    return _registry.entries.get(name)
+
+
+def analysis_type(name: str) -> Optional[AnalysisType]:
+    """The analysis type registered as ``name`` (its MATLAB function: 'corAnal'), or None."""
+    e = _registry.entries.get(name)
+    return e if isinstance(e, AnalysisType) else None
+
+
+def analysis_types() -> list:
+    """The registered analysis types, in registration (menu) order."""
+    return [e for e in _registry.entries.values() if isinstance(e, AnalysisType)]
+
+
+def commands() -> list:
+    """The registered menu commands, in registration (menu) order."""
+    return [e for e in _registry.entries.values() if isinstance(e, MenuCommand)]
+
+
+def analysis_by_type(type_name) -> Optional[AnalysisType]:
+    """The first registered analysis type that installs analyses of MATLAB type ``type_name``,
+    or None."""
+    return next((a for a in analysis_types() if type_name in a.types), None)
+
+
+def analysis_by_gui_function(gui_function) -> Optional[AnalysisType]:
+    """The analysis type whose MATLAB guiFunction is ``gui_function``, or None."""
+    return next((a for a in analysis_types()
+                 if a.gui_function is not None and a.gui_function == gui_function), None)
+
+
+def entry_by_label(label):
+    """The first registered entry whose menu item reads ``label``, or None."""
+    return next((e for e in _registry.entries.values() if e.label == label), None)
+
+
+def entry_by_path(path):
+    """The entry whose menu item is at ``path`` ('/Analysis/GLM Analysis'), or None."""
+    return next((e for e in _registry.entries.values() if e.path == path), None)
+
+
+def _str_field(s, name):
+    get = getattr(s, "get", None)
+    val = get(name) if callable(get) else getattr(s, name, None)
+    return val if isinstance(val, str) and val else None
+
+
+def analysis_type_of(analysis) -> Optional[AnalysisType]:
+    """The registration of an installed analysis struct: found by its ``guiFunction`` -- the
+    function MATLAB's View/Modify Params & Recompute evals -- or, for an analysis without one,
+    by its ``type``. None if nothing registered matches (e.g. a GLM_v2 analysis: type 'glmAnal',
+    guiFunction 'glmAnalysisGUI', not ported)."""
+    gui = _str_field(analysis, "guiFunction")
+    if gui is not None:
+        return analysis_by_gui_function(gui)
+    t = _str_field(analysis, "type")
+    return None if t is None else analysis_by_type(t)
+
+
+def find_interrogator(name):
+    """The function of an interrogator name (mrInterrogator's ``which(interrogator)``), or None."""
+    return INTERROGATORS.get(str(name).strip())
+
+
+def interrogator_names() -> list:
+    """The interrogator names, in registration order (the interrogator popup's entries)."""
+    return list(INTERROGATORS)
+
+
+def get_function(name):
+    """The reconcile/merge function MATLAB code names ``name``, or None."""
+    return FUNCTIONS.get(name) if isinstance(name, str) else None
+
+
+def has_function(name) -> bool:
+    """True when a reconcile/merge function of that name is registered."""
+    return isinstance(name, str) and name in FUNCTIONS
+
+
+# ----------------------------------------------------------------------------------------------
+# the menu
+# ----------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class MenuNode:
+    """An element of :func:`menu_description`: a submenu (``kind`` 'menu'; ``children`` are its
+    elements) or an item (``kind`` 'analysis' or 'command'; ``name`` is the registry entry it
+    runs). ``separator``: a separator line above it. ``enabled`` is False for an item with
+    nothing to run (a placeholder)."""
+    label: str
+    path: str
+    kind: str
+    name: Optional[str] = None
+    children: tuple = ()
+    separator: bool = False
+    shortcut: Optional[str] = None
+    enabled: bool = True
+
+    @property
+    def is_menu(self) -> bool:
+        return self.kind == "menu"
+
+
+class _Building:
+    __slots__ = ("label", "path", "entry", "children")
+
+    def __init__(self, label, path, entry=None, children=None):
+        self.label, self.path, self.entry, self.children = label, path, entry, children
+
+
+def _freeze(b) -> MenuNode:
+    if b.entry is None:
+        return MenuNode(b.label, b.path, "menu", children=tuple(_freeze(c) for c in b.children))
+    e = b.entry
+    return MenuNode(e.label, e.path, "analysis" if isinstance(e, AnalysisType) else "command",
+                    name=e.name, separator=e.separator, shortcut=e.shortcut,
+                    enabled=e.run is not None)
+
+
+def menu_description(menu: str = ANALYSIS_MENU) -> tuple:
+    """The elements of ``menu`` as the registry describes them, as :class:`MenuNode` s (Qt-free;
+    the main window builds its Analysis menu from this). mrLoadRetGUI.fig's Analysis menu plus
+    what plugins add with mlrAdjustGUI 'add','menu': items in registration order, except those
+    placed with ``after``; an item whose ``after`` names no item of its menu goes at the end
+    (with a logged warning). ``enable_if`` rules are for the GUI to apply when the menu opens."""
+    _check_menu_path(menu, "menu_description")
+    top = _Building(menu.rsplit("/", 1)[-1], menu, children=[])
+    nodes = {menu: top}
+
+    def submenu(path):
+        node = nodes.get(path)
+        if node is None:
+            parent, _, label = path.rpartition("/")
+            node = _Building(label, path, children=[])
+            submenu(parent).children.append(node)
+            nodes[path] = node
+        return node
+
+    def place(entry, parent, pos=None):
+        node = _Building(entry.label, entry.path, entry)
+        if pos is None:
+            parent.children.append(node)
+        else:
+            parent.children.insert(pos, node)
+        nodes[entry.path] = node
+        return node
+
+    entries = [e for e in _registry.entries.values()
+               if e.menu is not None and (e.menu == menu or e.menu.startswith(menu + "/"))]
+    for e in entries:
+        if e.after is None:
+            place(e, submenu(e.menu))
+    pending = [e for e in entries if e.after is not None]
+    last_after = {}                     # anchor -> the item put after it most recently
+    progress = True
+    while pending and progress:
+        progress = False
+        for e in list(pending):
+            parent = submenu(e.menu)
+            first = e.after == e.menu + "/"
+            anchor = None if first else nodes.get(e.after)
+            if not first and (anchor is None or not any(c is anchor for c in parent.children)):
+                continue                # not placed yet, or not in this menu
+            prev = last_after.get(e.after, anchor)
+            pos = 0 if prev is None else next(i for i, c in enumerate(parent.children)
+                                              if c is prev) + 1
+            last_after[e.after] = place(e, parent, pos)
+            pending.remove(e)
+            progress = True
+    for e in pending:
+        log.warning("(menu_description) %s: no item %s in %s to put it after; it goes at the "
+                    "end", e.path, e.after, e.menu)
+        place(e, submenu(e.menu))
+    return _freeze(top).children
+
+
+def menu_outline(nodes, depth: int = 0) -> list:
+    """``(depth, kind, label, enabled, shortcut)`` rows of a menu description, one per line of
+    the menu: 'separator' rows for separator lines, 'menu' rows for submenus (their items follow
+    one level deeper), 'item' rows for items. tests/test_gui.py reads the same rows off the
+    window's QMenu."""
+    rows = []
+    for n in nodes:
+        if n.separator:
+            rows.append((depth, "separator", "", True, ""))
+        if n.is_menu:
+            rows.append((depth, "menu", n.label, True, ""))
+            rows.extend(menu_outline(n.children, depth + 1))
+        else:
+            rows.append((depth, "item", n.label, n.enabled, n.shortcut or ""))
+    return rows
+
+
+def entry_enabled(entry, view=None) -> bool:
+    """Whether a menu entry's item is enabled: it has something to run and its ``enable_if``
+    rule, if any, holds for ``view``. A rule that raises counts as true (its traceback goes to
+    the log), so that choosing the item shows the error."""
+    if isinstance(entry, str):
+        entry = menu_entry(entry)
+    if entry is None or entry.run is None:
+        return False
+    if entry.enable_if is None:
+        return True
+    try:
+        return bool(resolve(entry.enable_if)(view))
+    except Exception as e:  # noqa: BLE001
+        from ..core.ui import report_error
+        report_error(e, f"({entry.name} enable_if)", quiet=True)
+        return True
+
+
+# ----------------------------------------------------------------------------------------------
+# View/Modify Params & Recompute
+# ----------------------------------------------------------------------------------------------
+class Recomputed(NamedTuple):
+    """What :func:`recompute_analysis` returns: the registration it ran, and what that returned
+    (None if its dialog was cancelled)."""
+    analysis_type: AnalysisType
+    result: Any
+
+
+def _join(words) -> str:
+    words = list(words)
+    if len(words) <= 1:
+        return "".join(words)
+    return ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _not_recomputable(analysis) -> str:
+    t = analysis.get("type") if callable(getattr(analysis, "get", None)) else None
+    gui = _str_field(analysis, "guiFunction")
+    ported = [a.type for a in analysis_types() if a.recompute is not False]
+    only = f"only {_join(ported)} {'is' if len(ported) == 1 else 'are'} ported" if ported \
+        else "none is ported"
+    if gui is not None and analysis_by_gui_function(gui) is None and \
+            analysis_by_type(t) is not None:
+        return (f"Recomputing '{t}' analyses made by {gui} is not available ({gui} is not "
+                f"ported; {only})")
+    return f"Recomputing '{t}' analyses is not available ({only})"
+
+
+def recompute_analysis(v) -> Recomputed:
+    """Analysis > View/Modify Params & Recompute (mrLoadRetGUI's
+    recomputeAnalysisMenuItem_Callback): run the current analysis again through its own
+    parameter dialog. MATLAB evals the analysis' guiFunction with its params, then its function
+    with the result; here the registration is found by the guiFunction (by the type for an
+    analysis without one) and its ``recompute`` runs: by default the driver, which asks with its
+    dialog. Raises RuntimeError when there is no analysis or nothing registered can recompute
+    it."""
+    from ..core.view import view_get
+    a = view_get(v, "analysis")
+    if a is None:
+        raise RuntimeError("No current analysis")
+    at = analysis_type_of(a)
+    if at is None or at.recompute is False:
+        raise RuntimeError(_not_recomputable(a))
+    if at.recompute is True:
+        return Recomputed(at, at.call(v))
+    return Recomputed(at, resolve(at.recompute)(v, a))
+
+
+def recompute_done(result) -> Optional[str]:
+    """The status-bar message after View/Modify Params & Recompute: '<analysis title> done'."""
+    if result is None or result.result is None:
+        return None
+    return f"{result.analysis_type.title} done"
+
+
+# ----------------------------------------------------------------------------------------------
+# checks, tests, plugins
+# ----------------------------------------------------------------------------------------------
+def check_registry() -> list:
+    """Problems with the registrations, as messages (empty: none): references that do not import
+    or are not callable, and names an analysis uses (its reconcile/merge functions and
+    interrogators) that nothing registered. tests/test_plugins.py runs it on the built-ins."""
+    problems = []
+
+    def check(what, ref):
+        try:
+            fn = resolve(ref)
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"{what}: {ref!r} does not import ({type(e).__name__}: {e})")
+            return
+        if not callable(fn):
+            problems.append(f"{what}: {ref!r} is not callable")
+
+    for table in (INTERROGATORS, FUNCTIONS):
+        for name in table:
+            check(f"{table.kind} {name!r}", table.ref(name))
+    for e in _registry.entries.values():
+        fields = ["run", "enable_if"]
+        if isinstance(e, AnalysisType):
+            fields += ["recompute", "prepare", "compute", "install"]
+        for f in fields:
+            ref = getattr(e, f)
+            if ref is not None and not isinstance(ref, bool):
+                check(f"{e.name} {f}", ref)
+        if isinstance(e, AnalysisType):
+            for name in (e.reconcile_function, e.merge_function, *e.functions):
+                if name is not None and name not in FUNCTIONS:
+                    problems.append(f"{e.name}: function {name!r} is not registered")
+            for name in (*e.interrogators, e.default_interrogator):
+                if name is not None and name not in INTERROGATORS:
+                    problems.append(f"{e.name}: interrogator {name!r} is not registered")
+    return problems
+
+
+def check_analysis_struct(analysis) -> list:
+    """How an installed analysis struct disagrees with its registration, as messages (empty: it
+    agrees): the registration :func:`analysis_type_of` finds, then the analysis' type, function,
+    guiFunction, reconcileFunction and mergeFunction, and its overlays' function, interrogator
+    and reconcile/merge functions. The tests run it on what each built-in driver installs, so the
+    names a driver writes cannot drift from its registration."""
+    from ..io.matfile import as_list, is_empty
+    at = analysis_type_of(analysis)
+    if at is None:
+        return [f"no registration for type {_str_field(analysis, 'type')!r}, guiFunction "
+                f"{_str_field(analysis, 'guiFunction')!r}"]
+    problems = []
+    t = _str_field(analysis, "type")
+    if t not in at.types:
+        problems.append(f"type {t!r} is not one of {at.name}'s {at.types}")
+    for field, want in (("function", at.name), ("guiFunction", at.gui_function),
+                        ("reconcileFunction", at.reconcile_function),
+                        ("mergeFunction", at.merge_function)):
+        have = _str_field(analysis, field)
+        if have != want:
+            problems.append(f"{field} {have!r}, registered {want!r}")
+    overlays = analysis.get("overlays")
+    for o in ([] if is_empty(overlays) else as_list(overlays)):
+        name = _str_field(o, "name")
+        if _str_field(o, "function") != at.name:
+            problems.append(f"overlay {name}: function {_str_field(o, 'function')!r}, "
+                            f"registered {at.name!r}")
+        interrogator = _str_field(o, "interrogator")
+        if at.interrogators and interrogator not in at.interrogators:
+            problems.append(f"overlay {name}: interrogator {interrogator!r} is not one of "
+                            f"{at.name}'s {tuple(at.interrogators)}")
+        for field in ("reconcileFunction", "mergeFunction"):
+            fname = _str_field(o, field)
+            if fname is not None and fname not in FUNCTIONS:
+                problems.append(f"overlay {name}: {field} {fname!r} is not registered")
+    return problems
+
+
+def snapshot():
+    """The registry's contents, for :func:`restore` (tests/conftest.py undoes each test's
+    registrations with the two)."""
+    return dict(_registry.entries), dict(INTERROGATORS._refs), dict(FUNCTIONS._refs)
+
+
+def restore(state):
+    """Put back what :func:`snapshot` returned. The two function tables stay the same objects
+    (INTERROGATORS and RECONCILE_FUNCTIONS elsewhere refer to them)."""
+    entries, interrogators, functions = state
+    _registry.entries.clear()
+    _registry.entries.update(entries)
+    INTERROGATORS._refs.clear()
+    INTERROGATORS._refs.update(interrogators)
+    FUNCTIONS._refs.clear()
+    FUNCTIONS._refs.update(functions)
+
+
+def load_plugins(names) -> list:
+    """Import the plugin modules ``mrpytools.plugins.<name>``; each registers its analyses,
+    commands, interrogators and functions with the calls above when imported (MATLAB:
+    mlrPlugin(v) evals ``<Name>Plugin('install',v)`` for each selected plugin). ``names`` is a
+    list or a comma-separated string. A plugin already imported is not imported again. Load
+    plugins before the main window is created: it builds its Analysis menu once (MATLAB also
+    needs a restart after a change of plugins). Returns the modules, in order; raises
+    ImportError naming the plugin if there is no such module."""
+    if isinstance(names, str):
+        names = [n.strip() for n in names.split(",") if n.strip()]
+    modules = []
+    for name in names:
+        if not isinstance(name, str) or not name.isidentifier():
+            raise ValueError(f"(load_plugins) {name!r} is not a plugin name")
+        module_name = f"{__package__}.{name}"
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as e:
+            if e.name != module_name:
+                raise
+            raise ImportError(f"(load_plugins) there is no plugin {name!r} (no module "
+                              f"{module_name})", name=module_name) from e
+        modules.append(module)
+    return modules
+
+
+# The built-in analyses, commands, interrogators and functions -- everything the port has, in one
+# place. Keep this import last: builtin.py uses the definitions above.
+from . import builtin  # noqa: E402,F401

@@ -73,7 +73,7 @@ crashes and data errors; list every deviation here.
 | mlrImage: Agilent fid/fdf and SDT/EDT images, extension-less names (mlrImageParseArgs adds `niftiFileExtension`), `struct('filename',...)` arguments and view/scanNum arguments are not supported | not needed by the v1 callers (loadAnat, tseries headers); raise or return None with a message |
 | corAnalPlot with `ncycles == 1`: MATLAB's `mean/std(reshape(...)')` reduce along the wrong dimension and errorbar fails | per-time mean, zero error bars | plot/interrogators.py |
 | loadROITSeries / corAnalPlot re-add the clicked ROI struct to a copy of the view (getROICoordinates) just to find its number | the ROI is looked up by name in the view (its last match, as viewGet roiNum) and used by number | io/tseries.py, plot/interrogators.py |
-| interrogators draw into MATLAB figures | they return a `FigureSpec` (panels/traces/titles); the GUI draws it with pyqtgraph in a graph window (same layout: 2x3 grid for corAnalPlot, 2x1 for timecoursePlot); only corAnalPlot and timecoursePlot are available (user-written MATLAB interrogators cannot run) | plot/interrogators.py, gui/graphwindow.py |
+| interrogators draw into MATLAB figures | they return a `FigureSpec` (panels/traces/titles); the GUI draws it with pyqtgraph in a graph window (same layout: 2x3 grid for corAnalPlot, 2x1 for timecoursePlot); only the registered interrogators are available -- timecoursePlot, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot (plugins/builtin.py), plus what Python plugins register; user-written MATLAB interrogators cannot run | plot/interrogators.py, gui/graphwindow.py |
 | drawROI 'line': a horizontal line drawn right-to-left or a vertical line drawn upwards gives no voxels (`x1:x2` is empty when x1 > x2) | the points are ordered like the sloped case | roi/draw.py |
 | drawROI 'polygon' uses `roipoly`/poly2mask | scan conversion with poly2mask's boundary convention (centres on the bottom/right edge are in, top/left out: exact for vertices on pixel centres, measured). For other vertices a few pixels along the edges (centres within ~0.06 px of an edge, on its inner side) are in Python but not in MATLAB (5 of 143 and 2 of 142 pixels in phase4_check) | roi/draw.py |
 | drawROI 'contiguous' tests `base2scan - eye(4) > 1e-6` without `abs` (negative deviations, e.g. flips, are missed, so the scan mask is used unresampled) | uses `abs`: the mask is resampled whenever the base is not in scan space | roi/draw.py |
@@ -90,7 +90,7 @@ crashes and data errors; list every deviation here.
 | Edit Group lets you edit descriptions, junk frames and number of frames in a small window | the same fields in a parameter dialog (changing junk frames resets nFrames = totalFrames - junk, as the MATLAB window does) | edit/objects.py |
 | corAnalGUI: stepper dialog with per-scan widgets and a Copy button | one table (row per scan: (Re-)compute, # cycles, detrend, spatialnorm, trigonometricFunction) with "Copy selected row to all scans"; fresh params still default to recompute = 0 and ncycles = 0 (nothing is computed until you tick and enter cycles) | gui/coranaldialog.py |
 | corAnal computes slice by slice with a MATLAB waitbar | slice by slice with a progress dialog (`mlr.progress`); the vestigial 'Surface'/'Flat' viewType branches are not ported (volume views only) | analysis/coranal.py |
-| Analysis > View/Modify Params & Recompute calls the analysis' GUI function | corAnal only (same dialog as Correlation Analysis, seeded with the current params); other analysis types say they are not available | gui/mainwindow.py |
+| Analysis > View/Modify Params & Recompute calls the analysis' GUI function | the analysis registry finds the current analysis by its guiFunction (by its type if it has none) and reruns it through its own dialog (seeded as the Analysis-menu item seeds it): corAnal, erAnal, glmAnal/glmcAnal; other analyses say they are not available (see "Analysis registry" below) | plugins/registry.py |
 
 | Average / Concatenate / Time Series Statistics / Motion Compensation use dedicated figure GUIs (averageTSeriesGUI, concatTSeriesGUI, motionCompGUI with a per-scan table and a crop-region picker) | one generic parameter dialog each (`mlr.params_dialog`): scan lists, shifts and the motion-comp "include" list are typed as numbers (`1 2 3`), the crop region as six numbers `y0 x0 z0 y1 x1 z1` instead of being drawn | analysis/{average,concat,motioncomp}.py |
 | Warps accept interpMethod 'nearest', 'linear', 'cubic', 'spline' (interpn) | only 'nearest' and 'linear' (own trilinear/4-D linear in render/imgproc + analysis/registration); 'cubic'/'spline' raise `NotImplementedError` in motion compensation; slice-time interpolation is linear | analysis/registration.py, analysis/motioncomp.py |
@@ -346,3 +346,18 @@ Two hooks that were read but never installed by anything are gone, with their (d
 `on_current_overlay_changed` (MATLAB relaunches an open Edit Overlay dialog when the current
 overlay changes -- still not ported) and `function_exists` (viewSet 'defaultInterrogators' keeps
 every name, as it always did here; MATLAB keeps only m-files on its path).
+
+## Analysis registry (2026-11-24)
+
+Restructuring step 3 (notes/07): each analysis type and Analysis-menu command is one
+registration in `plugins/registry.py` (the built-in ones in `plugins/builtin.py`); the Analysis
+menu, View/Modify Params & Recompute, the interrogator table and feval's reconcile/merge table
+are built from it, and `load_plugins` imports plugin modules that register more (MATLAB:
+mlrPlugin, mlrAdjustGUI 'add','menu'/'interrogator'). No computed result changes, and the menu
+has the same items, order, separators and submenu. What users can see differently:
+
+| MATLAB / before | mrPyTools now | where |
+|---|---|---|
+| View/Modify Params & Recompute evals the analysis' `guiFunction`, then its `function`. The port chose by `analysis.type`, so a GLM_v2 analysis (type 'glmAnal', guiFunction glmAnalysisGUI) loaded from a MATLAB session would have been rerun through eventRelatedGlm's dialog | chosen by `guiFunction` as in MATLAB (by type only for an analysis without one): a GLM_v2 'glmAnal' analysis says "Recomputing 'glmAnal' analyses made by glmAnalysisGUI is not available"; corAnal, erAnal, glmAnal/glmcAnal from eventRelatedGlm and their messages are unchanged. MATLAB itself fails on timeSeriesStats (its timeSeriesStatsGUI does not exist): still "not available" | plugins/registry.py recompute_analysis |
+| -- | an error in Correlation / Event Related / GLM Analysis or in View/Modify Params & Recompute opens the error dialog titled with that command (it said "ROI"); macOS does not show message-box titles | gui/mainwindow.py `_run_registered` |
+| -- | after Motion Compensation, Average, Concatenate or Time Series Statistics fails, the window resyncs and redraws as after the other menu commands (it did not), so whatever the command changed before failing (e.g. a new group) shows | gui/mainwindow.py `_run_registered` |

@@ -227,6 +227,8 @@ def test_event_related_installs_the_analysis_and_overlay(syn_view):
     assert a.name == "erAnal" and a.type == "erAnal" and a.function == "eventRelated"
     assert a.guiFunction == "eventRelatedGUI" and a.reconcileFunction == "defaultReconcileParams"
     assert view_get(syn_view, "overlayNames") == ["r2"]
+    from mrpytools.plugins.registry import analysis_type_of, check_analysis_struct
+    assert analysis_type_of(a).name == "eventRelated" and check_analysis_struct(a) == []
     o = view_get(syn_view, "overlay")
     assert o.interrogator == "eventRelatedPlot" and o.colormapType == "setRangeToMax"
     assert np.asarray(o.colormap).shape == (256, 3)

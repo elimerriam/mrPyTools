@@ -64,6 +64,16 @@ def headless_ui():
                                                               for e in ui.errors), pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_registry():
+    """Whatever a test registers in the analysis registry (plugins/registry.py: analyses, menu
+    commands, interrogators, reconcile/merge functions) ends with the test."""
+    from mrpytools.plugins import registry
+    state = registry.snapshot()
+    yield
+    registry.restore(state)
+
+
 def _er_session_dir():
     env = os.environ.get("MRPY_TEST_ER_SESSION")
     for p in ([env] if env else DEFAULT_ER_SESSION):

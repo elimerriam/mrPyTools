@@ -43,6 +43,8 @@ def test_cor_anal_computes_installs_and_saves(fresh):
     assert view_get(v, "analysisName") == "corAnal" and view_get(v, "overlayNames") == ["co", "amp", "ph"]
     a = view_get(v, "analysis")
     assert a.type == "corAnal" and a.overlayInterpFunction == "corAnalInterp" and a.guiFunction == "corAnalGUI"
+    from mrpytools.plugins.registry import analysis_type_of, check_analysis_struct
+    assert analysis_type_of(a).name == "corAnal" and check_analysis_struct(a) == []
     co, amp, ph = (view_get(v, "overlay", i) for i in (1, 2, 3))
     assert co.interrogator == "corAnalPlot" and co.groupName == "Raw"
     np.testing.assert_allclose(co.range, [[0, 1]]); np.testing.assert_allclose(ph.range, [[0, 2 * np.pi]])

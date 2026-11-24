@@ -21,6 +21,7 @@ from ..core.view import view_get
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_roi_tseries, load_tseries
 from ..mlab import mround
+from ..plugins import registry as _registry
 from ..render.rois import _colon
 
 __all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot",
@@ -668,15 +669,16 @@ def time_series_stats_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=F
     return FigureSpec("timecoursePlot", 2, ncols, panels)
 
 
-INTERROGATORS = {"timecoursePlot": time_course_plot, "corAnalPlot": cor_anal_plot,
-                 "timeSeriesStatsPlot": time_series_stats_plot,
-                 "eventRelatedPlot": event_related_plot,
-                 "glmContrastPlot": glm_contrast_plot}
+# Interrogator functions by name: the analysis registry's table (plugins/registry.py), not a copy.
+# The built-in ones are registered in plugins/builtin.py, in the order of the interrogator popup;
+# analyses and plugins add theirs with register_interrogator or their AnalysisType.
+INTERROGATORS = _registry.INTERROGATORS
 
 
 def find_interrogator(name):
-    """The function for an interrogator name (``which(interrogator)`` in mrInterrogator), or None."""
-    return INTERROGATORS.get(str(name).strip())
+    """The function for an interrogator name (``which(interrogator)`` in mrInterrogator), or
+    None: a lookup in the analysis registry."""
+    return _registry.find_interrogator(name)
 
 
 def run_interrogator(v, name, scan_coords, base_coords=None, shift_down=False):

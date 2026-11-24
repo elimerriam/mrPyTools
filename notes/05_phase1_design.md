@@ -1,7 +1,9 @@
 # 05 — Phase 1 design: View model, view_get / view_set
 
 Conventions every ported viewGet/viewSet case must follow. The framework is in
-`src/mrpytools/core/{mlr,registry,view,caches,memo,ui}.py` — read those first.
+`src/mrpytools/core/{mlr,registry,view,caches,memo,ui}.py` -- read those first. (Not to be
+confused with core/registry.py, the viewGet/viewSet handler registry: the *analysis* registry is
+`plugins/registry.py`, last section.)
 
 ## Where things live
 
@@ -30,6 +32,8 @@ Conventions every ported viewGet/viewSet case must follow. The framework is in
 | MATLAB built-ins: `round`, `a:d:b`, `length`, cell and row-vector conversions, `gray`/`hot`/`jet`/... | `mrpytools.mlab` (imports only numpy; add new MATLAB-behaviour helpers there instead of a private copy) |
 | `color2RGB`, mrTools' colormapFunctions, colormaps by name | `mrpytools.core.colormaps` |
 | `fixBadChars`, `datestr(now)` | `mrpytools.core.mlrutil` |
+| `feval(analysis.reconcileFunction/mergeFunction, ...)`, `which(interrogator)` | `analysis.reconcile.feval`, `plot.interrogators.find_interrogator` (tables in `plugins/registry.py`) |
+| Analysis menu items, `mlrAdjustGUI` 'add','menu'/'interrogator', `<Name>Plugin('install')` | `plugins.register_analysis` / `register_command` / `register_interrogator`, `plugins.load_plugins` (see below) |
 | `[]` | `None` (`is_empty()` from `mrpytools.io.matfile` = MATLAB `isempty`) |
 
 ## Writing a case
@@ -73,6 +77,42 @@ def _nscans(v, param, args):
   (use the stored-value branch), panelhandle, sliceorder/slicetimes site-specific branches
   (implement NYU/nottingham/default-without-fid).
 * Never import Qt.
+
+## An analysis is one registration
+
+Every analysis type and Analysis-menu command is registered once with the analysis registry
+(`src/mrpytools/plugins/registry.py`); the built-in ones are all in `plugins/builtin.py`, in
+menu order. Nothing else needs editing: the Analysis menu (`menu_description`, built into Qt by
+gui/mainwindow.py), View/Modify Params & Recompute (`recompute_analysis`), the interrogator
+table (`plot/interrogators.py` `INTERROGATORS` / `find_interrogator`) and the feval table
+(`analysis/reconcile.py` `RECONCILE_FUNCTIONS` / `feval`) all read the registry.
+
+```python
+register_analysis(AnalysisType(
+    name="corAnal",                 # the MATLAB function, stored in analysis.function
+    type="corAnal",                 # analysis.type (other_types=... for more)
+    label="Correlation Analysis",   # menu item; menu="/Analysis" by default, after=... to place it
+    title="Correlation analysis",   # status bar '<title> done', error-dialog title
+    run="mrpytools.analysis.coranal:cor_anal",   # the driver: run(view, params=None, ...)
+    gui_function="corAnalGUI",      # analysis.guiFunction: Recompute finds the analysis by it
+    reconcile_function="corAnalReconcileParams", merge_function="corAnalMergeParams",
+    functions={"corAnalReconcileParams": "...:coranal_reconcile_params", ...},  # or just names
+    interrogators=("corAnalPlot",),  # or {name: function}; default_interrogator = the first
+    ui_dialog="coranal_dialog"))    # the mlr.ui hook that may replace its dialog (optional)
+```
+
+* Name functions as `'package.module:attribute'` strings: they are imported when first used and
+  looked up at every call (no import cycles; monkeypatching a module attribute works).
+* Commands that install no analysis struct (motion compensation, averaging, ...) are
+  `MenuCommand`s with the same menu fields; `run=None` makes a disabled placeholder that a later
+  registration of the same name or menu path replaces in place ("GLM analysis (v2)").
+* The driver still writes its MATLAB names into the analysis and overlay structs. Add
+  `assert check_analysis_struct(a) == []` to the driver's test so they cannot drift from the
+  registration; `check_registry()` must stay empty.
+* A plugin is a module `mrpytools.plugins.<name>` that makes these calls when
+  `load_plugins([...])` imports it (before the main window is created). Only `/Analysis` items
+  can be registered so far. `prepare`/`compute`/`install` are reserved for restructuring step 4.
+* Tests: tests/conftest.py undoes each test's registrations (`snapshot`/`restore`).
 
 ## Tests
 

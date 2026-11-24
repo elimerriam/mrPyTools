@@ -267,27 +267,68 @@ def test_correlation_analysis_menu_and_dialog(win, qtbot, monkeypatch):
 
 
 @pytest.mark.session
+def test_analysis_menu_matches_the_registry(win):
+    """The Analysis menu is built from the analysis registry's description (plugins/registry.py
+    menu_description): the same items, order, separators, submenus, shortcuts and disabled
+    placeholders, read off the QMenu as menu_outline rows. The registry's own test
+    (tests/test_plugins.py) checks that description against the menu as it was hand-built."""
+    from mrpytools.plugins.registry import menu_description, menu_outline
+
+    def outline(menu, depth=0):
+        rows = []
+        for a in menu.actions():
+            if a.isSeparator():
+                rows.append((depth, "separator", "", True, ""))
+            elif a.menu() is not None:
+                rows.append((depth, "menu", a.text(), True, ""))
+                rows.extend(outline(a.menu(), depth + 1))
+            else:
+                rows.append((depth, "item", a.text(), a.isEnabled(), a.shortcut().toString()))
+        return rows
+
+    analysis = [a.menu() for a in win.menuBar().actions() if a.text() == "Analysis"]
+    assert len(analysis) == 1
+    assert outline(analysis[0]) == menu_outline(menu_description("/Analysis"))
+    assert set(win._registered_actions) == {r for r in _registered_names(menu_description())}
+
+
+def _registered_names(nodes):
+    for n in nodes:
+        if n.is_menu:
+            yield from _registered_names(n.children)
+        else:
+            yield n.name
+
+
+@pytest.mark.session
 def test_analysis_menu_items_run_the_analyses(win, qtbot, monkeypatch):
-    """Analysis > Motion Compensation (submenu), Average, Concatenate, Time Series Statistics call the
-    Qt-free analyses with the window's view (their dialogs are tested separately)."""
-    from PySide6 import QtGui
+    """Analysis > Motion Compensation (submenu), Average, Concatenate, Time Series Statistics,
+    Correlation Analysis, Event Related Analysis and GLM Analysis call the Qt-free analyses with
+    the window's view (their dialogs are tested separately), and View/Modify Params & Recompute
+    reruns the current analysis (the example session's corAnal) through the registry."""
     calls = []
     import mrpytools.analysis.average as A, mrpytools.analysis.concat as C, mrpytools.analysis.motioncomp as M
     import mrpytools.analysis.tsstats as S
+    import mrpytools.analysis.coranal as CA, mrpytools.analysis.eventrelated as ER
+    import mrpytools.analysis.glm as G
     for mod, fn in ((M, "motion_comp"), (M, "motion_comp_within_scan"), (M, "motion_comp_between_scans"),
                     (M, "slice_time_correct"), (A, "average_tseries"), (C, "concat_tseries"),
-                    (S, "time_series_stats")):
+                    (S, "time_series_stats"), (CA, "cor_anal"), (ER, "event_related"),
+                    (G, "event_related_glm")):
         monkeypatch.setattr(mod, fn, lambda v, _n=fn, **k: calls.append((_n, v)) or True)
     labels = {"Within Scan": "motion_comp_within_scan", "Between Scans": "motion_comp_between_scans",
               "Slice Time Correction Only": "slice_time_correct", "Average Time Series": "average_tseries",
-              "Concatenate Time Series": "concat_tseries", "Time Series Statistics": "time_series_stats"}
+              "Concatenate Time Series": "concat_tseries", "Time Series Statistics": "time_series_stats",
+              "Correlation Analysis": "cor_anal", "Event Related Analysis": "event_related",
+              "GLM Analysis": "event_related_glm"}
     seen = {}
+    others = ("Motion Compensation", "View/Modify Params & Recompute")
 
     def walk(menu):
         for a in menu.actions():
             if a.menu() is not None:
                 walk(a.menu())
-            elif a.text() in labels or a.text() == "Motion Compensation":
+            elif a.text() in labels or a.text() in others:
                 seen.setdefault(a.text(), a)
     walk(win.menuBar())
     for text in list(labels) + ["Motion Compensation"]:
@@ -295,8 +336,15 @@ def test_analysis_menu_items_run_the_analyses(win, qtbot, monkeypatch):
     for text, fn in labels.items():
         seen[text].trigger()
         assert calls[-1] == (fn, win.v)
+    assert win.statusBar().currentMessage() == "GLM analysis done"
     seen["Motion Compensation"].trigger()
     assert calls[-1] == ("motion_comp", win.v)
+    assert win.statusBar().currentMessage() == "Motion compensation done"
+    from mrpytools.core.view import view_get
+    assert view_get(win.v, "analysisType") == "corAnal"
+    seen["View/Modify Params & Recompute"].trigger()
+    assert calls[-1] == ("cor_anal", win.v)
+    assert win.statusBar().currentMessage() == "Correlation analysis done"
 
 
 @pytest.mark.session

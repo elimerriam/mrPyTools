@@ -145,8 +145,8 @@ class UserInterface:
 
     #: Analysis parameter dialogs a GUI may provide (QtUI has corAnal's per-scan table). None:
     #: the analysis asks through params_dialog / ask / select_in_list itself, and corAnal without
-    #: a dialog uses its reconciled parameters as they are. Restructuring step 3 replaces these
-    #: by the analysis registry.
+    #: a dialog uses its reconciled parameters as they are. Each analysis' registration names
+    #: its hook (plugins/registry.py AnalysisType.ui_dialog); the drivers read them.
     coranal_dialog = None        # fn(groupName, params) -> params | None            (corAnalGUI)
     eventrelated_dialog = None   # fn(groupName, scanList, useDefault) -> params | None
     glm_dialog = None            # fn(groupName, scanList, useDefault) -> params | None

@@ -25,7 +25,8 @@ Calling conventions (Python):
 * inputs are never modified (MATLAB value semantics): structs are copied before fields are
   changed.
 
-Register additional (plugin) functions with :func:`register_function`.
+Register additional (plugin) functions with :func:`register_function` or with the AnalysisType
+that brings them: the name -> function table is the analysis registry's (plugins/registry.py).
 """
 
 from __future__ import annotations
@@ -39,10 +40,11 @@ from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..mlab import as_row, cell_items, cell_row, iscell, mlength
 from ..core.mlr import mlr
 from ..core.prefs import get_pref
+from ..plugins import registry as _registry
 
 __all__ = ["default_reconcile_params", "default_merge_params", "coranal_reconcile_params",
            "coranal_merge_params", "mlr_fix_description_in_params", "RECONCILE_FUNCTIONS",
-           "register_function", "feval", "isequal", "isequaln", "mr_str2num"]
+           "register_function", "has_function", "feval", "isequal", "isequaln", "mr_str2num"]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -732,23 +734,23 @@ def _num_set(row, k, value):
 # ----------------------------------------------------------------------------------------------
 # registry / feval
 # ----------------------------------------------------------------------------------------------
-RECONCILE_FUNCTIONS = {
-    "defaultReconcileParams": default_reconcile_params,
-    "defaultMergeParams": default_merge_params,
-    "corAnalReconcileParams": coranal_reconcile_params,
-    "corAnalMergeParams": coranal_merge_params,
-}
+# Reconcile/merge functions by MATLAB name: the analysis registry's table (plugins/registry.py),
+# not a copy. The functions above are registered in plugins/builtin.py ('defaultReconcileParams',
+# 'defaultMergeParams', and corAnal's two with its AnalysisType); plugins add theirs.
+RECONCILE_FUNCTIONS = _registry.FUNCTIONS
 
 
 def register_function(name: str, func):
-    """Make ``func`` callable as ``feval(name, ...)`` (plugins' reconcile/merge functions)."""
-    RECONCILE_FUNCTIONS[name] = func
+    """Make ``func`` callable as ``feval(name, ...)`` (plugins' reconcile/merge functions): the
+    analysis registry's register_function, replacing an earlier function of that name as this
+    always did."""
+    _registry.register_function(name, func, replace=True)
 
 
 def has_function(name) -> bool:
     """True when ``feval(name, ...)`` runs a real function rather than the pass-through it uses
     for unknown names (which, for a merge, would keep only the new params and data)."""
-    return callable(name) or (isinstance(name, str) and name in RECONCILE_FUNCTIONS)
+    return callable(name) or _registry.has_function(name)
 
 
 def feval(name, *args):

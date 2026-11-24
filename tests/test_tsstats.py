@@ -45,6 +45,8 @@ def test_time_series_stats_overlays(sess):
     assert view_get(v, "analysisName") == "timeSeriesStats" and view_get(v, "overlayNames") == OVERLAY_NAMES
     a = view_get(v, "analysis")
     assert a.type == "timeSeriesStats" and a.guiFunction == "timeSeriesStatsGUI"
+    from mrpytools.plugins.registry import analysis_type_of, check_analysis_struct
+    assert analysis_type_of(a).name == "timeSeriesStats" and check_analysis_struct(a) == []
     ov = {n: np.asarray(view_get(v, "overlay", i).data[0, 0]) for i, n in enumerate(OVERLAY_NAMES, 1)}
     x = d[2, 3, 1, JUNK:].astype(float)
     assert ov["mean"][2, 3, 1] == pytest.approx(x.mean()) and ov["std"][2, 3, 1] == pytest.approx(x.std(ddof=1))

@@ -180,6 +180,8 @@ def test_glm_installs_an_analysis_and_an_r2_overlay(syn_view):  # noqa: F811
     assert a.type == "glmAnal" and a.function == "eventRelatedGlm"
     assert a.guiFunction == "eventRelatedGlmGUI"
     assert view_get(syn_view, "overlayNames") == ["r2"]
+    from mrpytools.plugins.registry import analysis_type_of, check_analysis_struct
+    assert analysis_type_of(a).name == "eventRelatedGlm" and check_analysis_struct(a) == []
     assert view_get(syn_view, "overlay").interrogator == "glmContrastPlot"
     assert np.asarray(d.ehdr).shape == (NX, NY, NZ, 2, 1)     # one beta per condition
     assert int(d.nhdr) == 2 and int(d.hdrlen) == 1
@@ -193,6 +195,8 @@ def test_glm_with_contrasts_adds_a_beta_overlay_each(syn_view):  # noqa: F811
     a = view_get(syn_view, "analysis")
     assert a.type == "glmcAnal"
     assert view_get(syn_view, "overlayNames") == ["r2c", "1", "2"]
+    from mrpytools.plugins.registry import analysis_type_of, check_analysis_struct
+    assert analysis_type_of(a).name == "eventRelatedGlm" and check_analysis_struct(a) == []
 
 
 def test_glm_recovers_a_canonical_response(syn_view):  # noqa: F811
