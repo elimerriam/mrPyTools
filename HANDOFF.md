@@ -6,11 +6,14 @@ notes/05_phase1_design.md (conventions for view_get/view_set code), docs/differe
 (deliberate deviations from MATLAB), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-23, seventh working session (glmContrastPlot ROI standard error fixed;
-independent design reviews by Fable and Opus -> notes/07_design_review.md; statistics audit of
-mrTools with five MATLAB data errors and one port bug fixed). The sixth session (2026-11-22) did the
-event-related analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and a first unrun
-draft of the .off surface import.
+Last updated: 2026-11-24, end of the seventh working session, which ran overnight while the user
+slept: restructuring steps 1 (mlab) and 5 (caches) done; MATLAB rounding where the port used
+Python's; the .off surface import run and committed; a direct FreeSurfer import written. All of it
+was implemented by Fable sub-agents and reviewed, tested and committed by the main (Opus) session.
+Earlier that session (2026-11-23): glmContrastPlot ROI standard error fixed; independent design
+reviews by Fable and Opus -> notes/07_design_review.md; statistics audit of mrTools with five
+MATLAB data errors and one port bug fixed. The sixth session (2026-11-22) did the event-related
+analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and the .off import draft.
 
 ## Where things stand
 
@@ -28,38 +31,56 @@ draft of the .off surface import.
 | 6c — eventRelatedPlot interrogator, canonical-HRF GLM (eventRelatedGlm) | **done and validated against MATLAB** (2026-11-22, glm_check run on R2025b) |
 | 6d — glmContrastPlot interrogator | **done and tested**; ROI standard error fixed 2026-11-23 |
 | audit — statistics across mrTools (2026-11-23) | **done**: fixes in docs/differences.md "Fixed on purpose"; unported findings in its last section |
-| design review (2026-11-23) | **done**: notes/07_design_review.md; the proposed restructuring is **not started** |
-| 8 — surface import (.off, then FreeSurfer direct) | **.off import WRITTEN BUT NEVER RUN** — see the warning below |
+| design review (2026-11-23) | **done**: notes/07_design_review.md |
+| restructuring (notes/07, end) | steps 1 (mlab, b04babf) and 5 (cache registry, strict arrays, shallow validators, 3e3c074) **done**; steps 2-4 (UI services, analysis registry, background compute) **not started** -- they touch gui/, so they need the user's GUI runs in between |
+| 8 — surface import (.off, then FreeSurfer direct) | **.off import: synthetic tests pass** (652a9cd); **FreeSurfer direct import: written, synthetic tests pass** (23ee7ab); the real-data tests of both skip until local copies are connected -- see "First" below |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 497 tests (`python -m pytest`), all passing as of commit f58b4ea (both example
-sessions and the reference files present); on the Mac also `pytest -m gui tests/test_gui.py`
-(4 GUI tests; **re-run after 81e589f**, which touched gui/imageview.py). Tests needing an example
-session or the MATLAB reference files skip when those are absent. Since 81e589f an autouse fixture
-gives every test MATLAB's default preferences instead of your ~/.mrDefaults.mat.
+Test suite: 657 tests (`python -m pytest`): 615 pass and 42 skip in the sandbox as of commit
+23ee7ab (both example sessions and the phase1/phase2/GLM reference files present; the skips are the
+FreeSurfer/surfRelax real-data tests, phase0/4/5/motion references and Qt). On the Mac also
+`pytest -m gui tests/test_gui.py` -- **not run since 81e589f**, which touched gui/imageview.py,
+and steps 1/5 changed core code the GUI uses. Tests run with MATLAB's default preferences (autouse
+fixture, not your ~/.mrDefaults.mat) and in strict mode (MRPY_STRICT_ARRAYS=1, set by
+tests/conftest.py: arrays stored in the view are read-only, so in-place edits raise; off in the
+app). The full suite takes ~145 s; sub-agents' shell commands are cut off at ~180 s, so split the
+run (e.g. by file) if it grows.
 
 ## Next steps, in order
 
-### Working tree state at the end of the 2026-11-23 session
+### Working tree state at the end of the 2026-11-24 session
 
-Last commits: `81e589f` (glmContrastPlot ROI standard error; fixes from the design reviews),
-`f58b4ea` (statistics audit), then this file and notes/07. Everything committed is tested.
-**Still uncommitted and never run** (the 2026-11-22 draft):
+Clean: everything is committed and tested (last commit 23ee7ab, or the HANDOFF commit after it).
+The user pushes from the Mac (`git push`).
 
-- `src/mrpytools/io/surface.py` — new
-- `tests/test_surface_import.py` — new (its default path now points at a local copy, not NFS)
+### First: the real-data tests of the surface imports (needs the local copies)
 
-Commit them only once the tests actually pass. The user pushes from the Mac (`git push`).
+The rsync commands are further down ("The surface import itself"). Then, in a Claude session,
+connect `~/dataLocal/freesurfer` (local disk -- **never** the /misc NFS path) and run, with the
+connected folder's sandbox path:
 
-### First: decide on the restructuring (notes/07_design_review.md)
+```
+MRPY_TEST_SESSION=<mnt>/s001720171026 MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax \
+MRPY_TEST_FREESURFER=<mnt>/freesurfer/CBPatient4_7T PYTHONPATH=/tmp/pp:src python3 -m pytest \
+  -c /tmp/pytest.ini --rootdir=. -q -p no:cacheprovider -rs tests/test_surface_import.py \
+  tests/test_freesurfer_import.py
+```
 
-Two independent reviews (Fable 5.2 and Opus 5.5, same brief) agree on five structural changes
-and on doing them **before** GLM_v2/pRF: an analysis registry, prepare/compute/install with
-background compute and Cancel, a UI-services interface with logging and tracebacks, layering with
-one `mlab` module for MATLAB-behaviour helpers, and enforced cache rules. The proposed order is at
-the end of notes/07. Not started; waiting for the user's go-ahead (and choice of model for it).
+or on the Mac simply `python -m pytest tests/test_surface_import.py tests/test_freesurfer_import.py -rs`
+(the defaults point at ~/dataLocal/freesurfer). Expect the mri_convert part to need adjusting: it
+was written from FreeSurfer's conventions without its source or output (UNVERIFIED notes in
+io/freesurfer.py). **Open scientific question to settle with these tests**: if mri_convert works
+as assumed, MATLAB's chain places FreeSurfer surfaces (1/d - 1) voxels off the anatomy along
++x, +y, +z for voxel size d -- 0.3 mm for the 0.7 mm CBPatient4_7T, which matters for laminar
+work; `test_real_surface_offset_in_the_volume` measures it on MATLAB's own files (details in
+docs/differences.md, "FreeSurfer import"). If confirmed, decide with the user how to fix it in
+import_surface_off without breaking compatibility with MATLAB-made bases.
 
-### Then: the surface import (needs local copies -- see below)
+### Then: restructuring steps 2-4 (notes/07)
+
+UI-services interface + logging/tracebacks, then the AnalysisType registry, then background compute
+with Cancel. All touch gui/, which cannot run in the sandbox: do them one at a time (or on a branch)
+with `pytest -m gui tests/test_gui.py` and a manual GUI check on the Mac after each.
 
 ### Done on 2026-11-23 (was "first job" and "second job")
 
@@ -81,13 +102,12 @@ the end of notes/07. Not started; waiting for the user's go-ahead (and choice of
 
 ### The surface import itself
 
-!! `src/mrpytools/io/surface.py` and `tests/test_surface_import.py` were written at the end of
-the 2026-11-22 session and **have never been run, not even imported once**. The sandbox's
-host file share wedged (see below) before anything could be executed, so treat both files as a
-first draft: expect import errors and off-by-one mistakes until the tests pass. Everything
-above them in this file *is* tested.
+`src/mrpytools/io/surface.py` (importSurfaceOFF, loadSurfOFF, loadVFF; the 2026-11-22 draft) was
+run for the first time on 2026-11-24 and its synthetic tests pass (the only failure was the test's
+own VFF writer). `src/mrpytools/io/freesurfer.py` (mlrImportFreeSurfer with mri_convert replaced
+by Python) is new and also tested only synthetically. Neither has met real data yet.
 
-What wedged it: the FreeSurfer surfaces live on an NFS mount
+Why the real data have to be local copies: the FreeSurfer surfaces live on an NFS mount
 (`/System/Volumes/Data/misc/data58/merriamep/data/freesurfer/...`). Connecting that directory
 to the sandbox and then listing it hung the virtiofs share permanently — every later shell
 command failed with "the VM's host file share is not responding", and only a session/VM restart

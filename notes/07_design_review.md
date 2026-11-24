@@ -91,16 +91,22 @@ default 96 colours). One run each, at default settings, so weak evidence. The sa
 sub-agent also did the statistics audit (docs/differences.md, last section); its findings checked
 out.
 
-## Proposed sequence (not started -- needs the owner's go-ahead)
+## Proposed sequence (status as of 2026-11-24)
 
 Each step is its own commit and must keep every MATLAB reference test green:
 
-1. `mlab` module, one copy of each helper (fixes the round edge cases, unifies the colormaps) and
-   the import-direction test.
+1. **Done (b04babf)**: `mlab` module, one copy of each helper (fixes the round edge cases, unifies
+   the colormaps). The import-direction test and the wider layering (moving load_tseries/load_anat
+   out of io, reconcile into the model layer, the analysis<->edit cycle) are not done yet; they fit
+   naturally with step 3.
 2. UI-services interface, `report_error()` with tracebacks, logging; strict headless UI in tests.
 3. `AnalysisType` registry; corAnal, eventRelated, GLM, tsstats, average, concat and motionComp
    moved onto it; menu, Recompute and feval built from it; unknown merge functions raise.
 4. prepare/compute/install and a background job runner with Cancel.
-5. Read-only stored arrays, a cache registry cleared on close, shallow-copying validators.
+5. **Done (3e3c074)**: cache registry (core/memo.py) cleared on close; strict read-only stored
+   arrays in the test suite (found no in-place edits, but found and fixed a latent compute_base
+   stale-entry bug and several structs edited in place); shallow-copying validators (installing
+   the 7T erAnal: 833 ms / 414 MB -> under 1 ms / 0 MB).
 
+Steps 2-4 touch gui/, which cannot run in the sandbox, so each needs a GUI test run on the Mac.
 Then GLM_v2 and pRF on top.
