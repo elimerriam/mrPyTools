@@ -6,7 +6,11 @@ notes/05_phase1_design.md (conventions for view_get/view_set code), docs/differe
 (deliberate deviations from MATLAB), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-22, sixth working session (Phase 2 pixel check re-run; event-related analysis).
+Last updated: 2026-11-23, seventh working session (glmContrastPlot ROI standard error fixed;
+independent design reviews by Fable and Opus -> notes/07_design_review.md; statistics audit of
+mrTools with five MATLAB data errors and one port bug fixed). The sixth session (2026-11-22) did the
+event-related analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and a first unrun
+draft of the .off surface import.
 
 ## Where things stand
 
@@ -22,13 +26,104 @@ Last updated: 2026-11-22, sixth working session (Phase 2 pixel check re-run; eve
 | 6 — corAnal compute | **written** (driver, dialog, menus); acceptance test vs the stored corAnal.mat still to run |
 | 6b — event related (deconvolution) | **done and validated against MATLAB** (2026-11-22, see below) |
 | 6c — eventRelatedPlot interrogator, canonical-HRF GLM (eventRelatedGlm) | **done and validated against MATLAB** (2026-11-22, glm_check run on R2025b) |
+| 6d — glmContrastPlot interrogator | **done and tested**; ROI standard error fixed 2026-11-23 |
+| audit — statistics across mrTools (2026-11-23) | **done**: fixes in docs/differences.md "Fixed on purpose"; unported findings in its last section |
+| design review (2026-11-23) | **done**: notes/07_design_review.md; the proposed restructuring is **not started** |
+| 8 — surface import (.off, then FreeSurfer direct) | **.off import WRITTEN BUT NEVER RUN** — see the warning below |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 484 tests (`python -m pytest`); on the Mac also `pytest -m gui tests/test_gui.py`
-(4 GUI tests, pass). Tests needing an example session or the MATLAB reference files skip when
-those are absent.
+Test suite: 497 tests (`python -m pytest`), all passing as of commit f58b4ea (both example
+sessions and the reference files present); on the Mac also `pytest -m gui tests/test_gui.py`
+(4 GUI tests; **re-run after 81e589f**, which touched gui/imageview.py). Tests needing an example
+session or the MATLAB reference files skip when those are absent. Since 81e589f an autouse fixture
+gives every test MATLAB's default preferences instead of your ~/.mrDefaults.mat.
 
-## Next step: try both analyses in the GUI
+## Next steps, in order
+
+### Working tree state at the end of the 2026-11-23 session
+
+Last commits: `81e589f` (glmContrastPlot ROI standard error; fixes from the design reviews),
+`f58b4ea` (statistics audit), then this file and notes/07. Everything committed is tested.
+**Still uncommitted and never run** (the 2026-11-22 draft):
+
+- `src/mrpytools/io/surface.py` — new
+- `tests/test_surface_import.py` — new (its default path now points at a local copy, not NFS)
+
+Commit them only once the tests actually pass. The user pushes from the Mac (`git push`).
+
+### First: decide on the restructuring (notes/07_design_review.md)
+
+Two independent reviews (Fable 5.2 and Opus 5.5, same brief) agree on five structural changes
+and on doing them **before** GLM_v2/pRF: an analysis registry, prepare/compute/install with
+background compute and Cancel, a UI-services interface with logging and tracebacks, layering with
+one `mlab` module for MATLAB-behaviour helpers, and enforced cache rules. The proposed order is at
+the end of notes/07. Not started; waiting for the user's go-ahead (and choice of model for it).
+
+### Then: the surface import (needs local copies -- see below)
+
+### Done on 2026-11-23 (was "first job" and "second job")
+
+- glmContrastPlot's ROI error bars now divide by sqrt(roin), not sqrt(every ROI voxel); "Fixed on
+  purpose" in docs/differences.md, which also notes that 0967456's message was wrong.
+- The audit (a Fable sub-agent, every finding checked against the source): corAnalPlot's ROI
+  error bars were ~4x too large on real data (raw-intensity spread); averageTSeries counted NaN
+  scans in n; timeSeriesStatsPlot's ROI stats included junk frames; getGlmContrast's dof ignored the
+  null-space columns; setRangeToMaxAroundZero used overlay 1's values; and the mrInit microsecond
+  divisor (10e6). All fixed on purpose. Port bug found on the way: gethdr ignored d.hrf, so GLM
+  "Scaled HRF" and ROI panels showed raw betas -- fixed. Unported findings (GLM_v2 glmPlot,
+  coherenceToP, ...) are listed at the end of docs/differences.md for whoever ports them.
+- From the design reviews: Merge refuses an unported merge function (it silently dropped scans);
+  the GUI's surface-geometry key holds its arrays (stale-mesh risk); tests isolated from
+  ~/.mrDefaults.mat.
+- Correction to the 2026-11-20 notes below: corAnalPlot's MATLAB error bars are *not* "the
+  across-voxel std of the percent series" -- they are the std of the raw intensities over the
+  ROI's grand mean, which is why they were wrong.
+
+### The surface import itself
+
+!! `src/mrpytools/io/surface.py` and `tests/test_surface_import.py` were written at the end of
+the 2026-11-22 session and **have never been run, not even imported once**. The sandbox's
+host file share wedged (see below) before anything could be executed, so treat both files as a
+first draft: expect import errors and off-by-one mistakes until the tests pass. Everything
+above them in this file *is* tested.
+
+What wedged it: the FreeSurfer surfaces live on an NFS mount
+(`/System/Volumes/Data/misc/data58/merriamep/data/freesurfer/...`). Connecting that directory
+to the sandbox and then listing it hung the virtiofs share permanently — every later shell
+command failed with "the VM's host file share is not responding", and only a session/VM restart
+clears it. **Copy the surfRelax directory to local disk first** (the user was doing this when the
+session ended) and connect *that*, rather than mounting the NFS path. `~/dataLocal` is already a
+local copy of the session data for the same reason. On the Mac (tcsh), copying only what the
+tests and the direct import need:
+
+```
+mkdir -p ~/dataLocal/freesurfer/s0017b ~/dataLocal/freesurfer/CBPatient4_7T/mri
+set FS = /System/Volumes/Data/misc/data58/merriamep/data/freesurfer
+rsync -a $FS/s0017b/surfRelax ~/dataLocal/freesurfer/s0017b/
+rsync -a $FS/CBPatient4_7T/surf $FS/CBPatient4_7T/surfRelax ~/dataLocal/freesurfer/CBPatient4_7T/
+rsync -a $FS/CBPatient4_7T/mri/T1.mgz ~/dataLocal/freesurfer/CBPatient4_7T/mri/
+```
+
+tests/test_surface_import.py now looks in `~/dataLocal/freesurfer/s0017b/surfRelax` by default
+(the NFS candidate was removed so a test run never touches the mount).
+
+1. `pytest tests/test_surface_import.py` with `MRPY_TEST_SURFRELAX` pointing at a **local** copy
+   of s0017b/surfRelax. The test that matters is `test_import_matches_the_stored_base`: the
+   session's `Anatomy/0017b_left_WM.mat` was written by MATLAB's importSurfaceOFF from exactly
+   those .off files (it even records the non-default choice of the inflated surface as
+   outerSurface and the pial as outerCoords), so re-importing must reproduce its coordMap. That
+   is the same trick that validated the event-related port against a stored erAnal.
+2. Then the direct FreeSurfer import (task not started): read `surf/lh.{smoothwm,pial,inflated}`
+   and `surf/lh.curv` with freesurfer_read_surf / freesurfer_read_curv / freesurfer_fread3, apply
+   freeSurfer2off's shift (`vtcs - 1 + pixelSize.*volumeSize/2`, volumeSize default
+   [176 256 256]), and read `mri/T1.mgz` (gzipped MGH) reproducing mri_convert's
+   `--out_orientation RAS --cropsize 176 256 256`. The user asked for the mgz conversion to be
+   done in Python so no FreeSurfer binaries are needed. A complete subject with *both* the
+   FreeSurfer originals and the .off files mlrImportFreeSurfer produced from them is at
+   `.../freesurfer/CBPatient4_7T` (surf/, mri/, surfRelax/) — so the direct reader can be checked
+   against the .off files MATLAB actually wrote, vertex for vertex.
+
+## Previously the next step: try both analyses in the GUI
 
 The GLM is validated — `validation/reference_glm.mat` was produced on R2025b (2026-11-22) and
 `pytest tests/test_glm_reference.py` passes (5 tests). Measured agreement with MATLAB, in
