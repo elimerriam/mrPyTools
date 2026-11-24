@@ -11,6 +11,7 @@ crashes and data errors; list every deviation here.
 | corAnal merge drops `trigonometricFunction` from old params | (Phase 6) | — |
 | `setRangeToMax` for alpha overlays references an undefined variable `clip` (error) | uses the alpha overlay's clip | render/overlay.py |
 | `setRangeToMaxAcrossSlices[AndScans]` compare with `colorRange(1)`/`(2)` (linear indexing: overlay 1's row) | each overlay's own row | render/overlay.py |
+| surfaces imported from FreeSurfer (mlrImportFreeSurfer's freeSurfer2off, then importSurfaceOFF) land (1/d - 1) voxels off the anatomy on each axis for voxel size d: 0.3 mm per axis at 0.7 mm, nothing at 1 mm (details and evidence: "FreeSurfer import" below) | import_surface_off corrects it by default for surfaces in a FreeSurfer subject's surfRelax (`fix_freesurfer_offset=False` reproduces MATLAB); `mrpytools fix-surface-offset` corrects existing MATLAB-made bases | io/surface.py, cli.py |
 | `setRangeToMaxAroundZero` (computeOverlay.m) takes `max(abs(overlayIm(mask)))`, which indexes overlay 1's slab, so a second displayed overlay gets overlay 1's colour range (the setRangeToMax branch uses `overlayIm(:,:,iOverlay)`). Previously listed under "Kept on purpose"; moved 2026-11-23 because it changes the colour scale. | each overlay's own values | render/overlay.py |
 | an overlay with no base->scan transform makes maskOverlay return empty images (later code may error) | overlay values NaN: only the base shows | render/overlay.py |
 | loadAnat errors (`||` on an empty operand) when a sidecar `base.type` is `[]` | treated as a volume (type 0) | io/anat.py |
@@ -284,7 +285,8 @@ scale with `%f` (six decimals, so the scale is off by up to 5e-7: up to 0.5% of 
 few percent when the largest |curvature| is below 1) and loadVFF decodes one quantum below the value
 saved (`65535 - offset` against saveVFF's `+ 32767`).
 
-**Confirmed on real data (2026-11-24), not changed yet -- needs the owner's decision.** MATLAB's
+**Confirmed on real data and fixed (2026-11-24; the owner chose: correct by default, with a switch
+to reproduce MATLAB, and a tool for existing bases).** MATLAB's
 chain places FreeSurfer surfaces (1/d - 1) voxels beyond where they belong, along +x, +y and +z of
 the RAS anatomy, for voxel size d: nothing at 1 mm, 0.43 voxel for the 0.7 mm CBPatient4_7T (0.3
 mm per axis, 0.52 mm in all). freeSurfer2off subtracts 1 *mm*; importSurfaceOFF's world2array
@@ -300,6 +302,21 @@ other is the 1-based offset of one *voxel*. Evidence:
   (validation/surface_offset_check.py).
 It moves every vertex -- and so every cortical depth -- 0.5 mm toward right/anterior/superior
 against the anatomy and the functional data aligned to it, which matters for laminar work at 7T.
-The .off files must stay MATLAB's; a fix would go into import_surface_off (or a direct
-FreeSurfer-to-base import) and would make re-imported bases differ from the ones MATLAB stored.
+The fix leaves the .off files MATLAB's (io/freesurfer.py still writes them byte for byte) and
+corrects at import, in `io.surface.import_surface_off`:
+- `fix_freesurfer_offset=None` (default) removes the offset when the .off files sit in a
+  FreeSurfer subject's surfRelax directory (`<subject>/surf` exists beside it), i.e. when they
+  came from freeSurfer2off; SurfRelax's own surfaces, which importSurfaceOFF maps correctly, are
+  left alone. `True` corrects regardless, `False` reproduces MATLAB. A corrected base records the
+  voxels subtracted in `coordMap.offsetCorrection` (MATLAB's isbase keeps the field);
+  `test_real_import_puts_surfaces_where_freesurfer_has_them` checks the result against
+  FreeSurfer's own vertex positions to 1e-3 voxel.
+- existing MATLAB-made bases: `io.surface.correct_surface_offset(base)` or
+  `mrpytools fix-surface-offset Anatomy/<name>.mat [--voxel-size D]`, which writes
+  `<name>_offsetFixed.mat` (base renamed to match; never overwrites) and refuses a base that is
+  already corrected. Flat bases made from these surfaces should carry the same offset (their
+  coordinates come from the same .off files through the same world2array) and can be corrected
+  the same way, with --voxel-size when their coordMap does not name the anatomy -- not yet
+  checked on a real sub-millimetre flat base.
+Bases re-imported or corrected this way differ from MATLAB-made ones by exactly that offset.
 mrTools upstream may want to know.

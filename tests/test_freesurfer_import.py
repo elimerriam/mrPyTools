@@ -773,3 +773,29 @@ def test_real_surface_offset_in_the_volume(fs_subject, matlab):
     predicted = 1 / np.array(matlab.pixel_size) - 1
     assert np.allclose(offset.mean(axis=0), predicted, atol=1e-3), \
         f"measured offset {offset.mean(axis=0)} voxels, predicted {predicted}"
+
+
+@pytest.mark.session
+def test_real_import_puts_surfaces_where_freesurfer_has_them(fs_subject, matlab):
+    """mrPyTools' import removes MATLAB's offset: the white-matter coordinates it stores are the
+    voxels FreeSurfer's vertices really occupy (surface RAS + c_ras -> the volume's sform), and
+    fix_freesurfer_offset=False gives MATLAB's, (1/d - 1) voxels further on each axis."""
+    from mrpytools.io.surface import import_surface_off, surf_viewer_params
+    _need_volume(matlab)
+    wm = os.path.join(matlab.dir, f"{matlab.base}_left_WM.off")
+    src = os.path.join(fs_subject, "surf", "lh.smoothwm")
+    t1 = os.path.join(fs_subject, "mri", "T1.mgz")
+    if not all(os.path.isfile(p) for p in (wm, src, t1)):
+        pytest.skip("lh.smoothwm, T1.mgz or the MATLAB .off missing")
+    params = surf_viewer_params(wm)
+    mgh = fs.load_mgh(t1, header_only=True)
+    v = np.asarray(fs.freesurfer_read_surf(src)[0], dtype=float)
+    scanner = np.c_[v + np.ravel(mgh.Pxyz_c), np.ones(len(v))]
+    true = np.linalg.solve(np.asarray(matlab.hdr.sform44, dtype=float), scanner.T)[:3].T + 1
+    base = import_surface_off(None, params=params)
+    got = np.asarray(base.coordMap.innerCoords, dtype=float).reshape(-1, 3)
+    assert got.shape == true.shape
+    assert np.abs(got - true).max() < 1e-3, f"max {np.abs(got - true).max():.2e} voxel"
+    old = import_surface_off(None, params=params, fix_freesurfer_offset=False)
+    diff = (np.asarray(old.coordMap.innerCoords, dtype=float).reshape(-1, 3) - true).mean(axis=0)
+    np.testing.assert_allclose(diff, 1 / np.asarray(matlab.pixel_size, dtype=float) - 1, atol=1e-3)

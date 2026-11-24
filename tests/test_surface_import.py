@@ -174,3 +174,109 @@ def test_both_hemispheres_concatenate(surfrelax):
     n1 = np.asarray(one.coordMap.innerVtcs).shape[0]
     assert np.asarray(both.coordMap.innerVtcs).shape[0] > n1
     assert np.asarray(both.data).shape[1] == np.asarray(both.coordMap.innerVtcs).shape[0]
+
+
+# ---------------------------------------------- MATLAB's FreeSurfer surface offset (fixed)
+def _fs_layout(tmp_path, inside_subject=True, d=0.5, n=8):
+    """The files mlrImportFreeSurfer makes, for a d mm anatomy of n^3 voxels: .off surfaces
+    holding what freeSurfer2off writes for tkregister RAS vertices v (``v - 1 + d*n/2``), a
+    curvature file and the anatomy -- in ``<subject>/surfRelax`` beside ``<subject>/surf``, or
+    in a plain directory. Returns (params for import_surface_off, v)."""
+    from mrpytools.io import freesurfer as fs
+    from mrpytools.io import nifti
+    subj = tmp_path / "subj"
+    sr = subj / "surfRelax" if inside_subject else tmp_path / "plain"
+    sr.mkdir(parents=True)
+    if inside_subject:
+        (subj / "surf").mkdir()
+    v = np.array([[0.0, 0, 0], [1, 0.5, -0.5], [-1, 1, 0.25], [0.5, -1, 1]])
+    w = v - 1 + d * n / 2
+    tris = np.array([[0, 1, 2], [0, 2, 3]])
+    _write_off(str(sr / "s_left_WM.off"), w, tris)
+    _write_off(str(sr / "s_left_GM.off"), w + 0.25, tris)
+    fs.save_vff(str(sr / "s_left_Curv.vff"), np.zeros(len(v)))
+    pd = np.ones((8, 1))
+    pd[1:4, 0] = d
+    q = np.diag([d, d, d, 1.0])
+    h = MatStruct(pixdim=pd, xyzt_units=10.0, qform44=q, qform_code=1.0, sform44=q.copy(),
+                  sform_code=1.0)
+    nifti.write_nifti(str(sr / "s_mprage_pp.nii"), np.zeros((n, n, n), np.uint8), h, "uint8")
+    params = MatStruct(path=str(sr), innerSurface="s_left_WM.off", innerCoords="Same as surface",
+                       outerSurface="s_left_GM.off", outerCoords="Same as surface",
+                       curv="s_left_Curv.vff", anatomy="s_mprage_pp.nii")
+    return params, v
+
+
+def _coords(base, field="innerCoords"):
+    return np.asarray(base.coordMap[field], dtype=float).reshape(-1, 3)
+
+
+def test_freesurfer_offset_is_one_over_voxel_size_minus_one():
+    from mrpytools.io.surface import freesurfer_offset
+    h = MatStruct(pixdim=np.array([1.0, 0.7, 0.7, 0.5, 1, 1, 1, 1]))
+    np.testing.assert_allclose(freesurfer_offset(h), [1 / 0.7 - 1, 1 / 0.7 - 1, 1.0])
+    assert not np.any(freesurfer_offset(MatStruct(pixdim=np.ones(8))))
+
+
+def test_import_corrects_matlabs_freesurfer_offset(tmp_path):
+    """In a FreeSurfer subject's surfRelax, a vertex at tkregister RAS v goes to the voxel that
+    holds it, v/d + n/2 + 1 (1-based); MATLAB puts it 1/d - 1 voxels further on each axis, which
+    fix_freesurfer_offset=False reproduces."""
+    params, v = _fs_layout(tmp_path)                    # d = 0.5: MATLAB is 1 voxel off
+    true = v / 0.5 + 8 / 2 + 1
+    base = import_surface_off(None, params=params)
+    np.testing.assert_allclose(_coords(base), true, atol=1e-5)
+    np.testing.assert_allclose(np.ravel(base.coordMap.offsetCorrection), [1, 1, 1])
+    matlab = import_surface_off(None, params=params, fix_freesurfer_offset=False)
+    np.testing.assert_allclose(_coords(matlab), true + 1, atol=1e-5)
+    assert "offsetCorrection" not in matlab.coordMap
+    for field in ("outerCoords", "coords"):
+        np.testing.assert_allclose(_coords(base, field), _coords(matlab, field) - 1, atol=1e-5)
+    np.testing.assert_allclose(np.asarray(base.coordMap.innerVtcs),
+                               np.asarray(matlab.coordMap.innerVtcs) - 1, atol=1e-5)
+
+
+def test_import_outside_a_freesurfer_subject_keeps_matlabs_coordinates(tmp_path):
+    """Without a FreeSurfer subject around them the surfaces may be SurfRelax's own, whose world
+    coordinates importSurfaceOFF maps correctly: no correction unless asked for."""
+    params, v = _fs_layout(tmp_path, inside_subject=False)
+    np.testing.assert_allclose(_coords(import_surface_off(None, params=params)),
+                               v / 0.5 + 8 / 2 + 2, atol=1e-5)
+    np.testing.assert_allclose(
+        _coords(import_surface_off(None, params=params, fix_freesurfer_offset=True)),
+        v / 0.5 + 8 / 2 + 1, atol=1e-5)
+
+
+def test_correct_surface_offset_on_a_matlab_made_base(tmp_path):
+    from mrpytools.io.surface import correct_surface_offset
+    params, v = _fs_layout(tmp_path)
+    matlab = import_surface_off(None, params=params, fix_freesurfer_offset=False)
+    fixed, offset = correct_surface_offset(matlab)
+    np.testing.assert_allclose(offset, [1, 1, 1])
+    want = import_surface_off(None, params=params)
+    for field in ("innerCoords", "outerCoords", "coords", "innerVtcs", "outerVtcs"):
+        np.testing.assert_allclose(np.asarray(fixed.coordMap[field], dtype=float),
+                                   np.asarray(want.coordMap[field], dtype=float), atol=1e-5)
+    assert "offsetCorrection" not in matlab.coordMap                 # the input is untouched
+    np.testing.assert_allclose(_coords(matlab), v / 0.5 + 6, atol=1e-5)
+    for already in (fixed, want):
+        with pytest.raises(ValueError, match="already corrected"):
+            correct_surface_offset(already)
+    np.testing.assert_allclose(correct_surface_offset(matlab, voxel_size=0.25)[1], [3, 3, 3])
+
+
+def test_cli_fix_surface_offset(tmp_path, capsys):
+    from mrpytools.cli import main
+    params, v = _fs_layout(tmp_path)
+    matlab = import_surface_off(None, params=params, fix_freesurfer_offset=False)
+    matlab.name = "s_left_WM"
+    path = tmp_path / "s_left_WM.mat"
+    matfile.savemat(str(path), {"base": matlab})
+    assert main(["fix-surface-offset", str(path)]) == 0
+    out_path = tmp_path / "s_left_WM_offsetFixed.mat"
+    out = matfile.loadmat(str(out_path))["base"]
+    assert str(out.name) == "s_left_WM_offsetFixed"
+    np.testing.assert_allclose(_coords(out), v / 0.5 + 5, atol=1e-5)
+    assert main(["fix-surface-offset", str(out_path)]) == 1          # already corrected
+    assert main(["fix-surface-offset", str(path)]) == 1              # would overwrite
+    assert "already corrected" in capsys.readouterr().out

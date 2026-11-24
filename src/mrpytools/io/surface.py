@@ -22,7 +22,8 @@ from ..io.matfile import MatStruct, is_empty
 
 __all__ = ["load_surf_off", "load_vff", "array2world", "world2array",
            "xform_surface_world2array", "combine_surfaces", "surf_viewer_params",
-           "import_surface_off"]
+           "import_surface_off", "freesurfer_offset", "is_freesurfer_surfrelax",
+           "correct_surface_offset"]
 
 
 def _with_ext(path, ext):
@@ -192,12 +193,13 @@ def world2array(hdr):
     return np.linalg.inv(array2world(hdr))
 
 
-def xform_surface_world2array(surf, hdr):
+def xform_surface_world2array(surf, hdr, xform=None):
     """``surf = xformSurfaceWorld2Array(surf,hdr)``: world coordinates -> 1-based voxel indices.
 
     Keeps the untouched coordinates in ``originalVtcs``, so calling it twice is harmless (as in
-    MATLAB)."""
-    xform = world2array(hdr)
+    MATLAB). ``xform`` replaces ``world2array(hdr)`` (import_surface_off's offset correction)."""
+    if xform is None:
+        xform = world2array(hdr)
     mlr.disp("(xformSurfaceWorld2Array) Shifting surface %s coordinates by [%0.1f %0.1f %0.1f]"
              % (surf.get("filename"), xform[0, 3], xform[1, 3], xform[2, 3]))
     if "originalVtcs" in surf and not is_empty(surf.originalVtcs):
@@ -286,7 +288,30 @@ def _find_anatomy(path):
 
 
 # -------------------------------------------------------------------------- importSurfaceOFF.m
-def import_surface_off(path_str, both_hemi: bool = False, params=None):
+def freesurfer_offset(hdr) -> np.ndarray:
+    """The displacement, in voxels along x, y and z, that MATLAB's FreeSurfer chain gives surfaces
+    in the anatomy with header ``hdr``: ``1/d - 1`` for voxel size d (pixdim(2:4)); zero at 1 mm.
+
+    freeSurfer2off (mlrImportFreeSurfer) writes ``v - 1 + d*N/2`` for a FreeSurfer vertex at
+    tkregister RAS v (mm), and importSurfaceOFF's world2array maps a world coordinate w to
+    ``(w + pixdim(6:8) + 1)/d`` with pixdim(6:8) = 1 (mlrImageReadNiftiHeader): two 1 *mm*
+    offsets where the 1-based index needs one *voxel*. So a vertex lands at ``v/d + 1/d + N/2``
+    instead of ``v/d + 1 + N/2``. Confirmed on CBPatient4_7T (0.7 mm: 0.4286 voxel) against
+    MATLAB's own files and the image (validation/surface_offset_check.py).
+    """
+    d = np.ravel(np.asarray(hdr.pixdim, dtype=float))[1:4]
+    return 1.0 / d - 1.0
+
+
+def is_freesurfer_surfrelax(path) -> bool:
+    """True when the directory ``path`` holding the .off files is a surfRelax directory inside a
+    FreeSurfer subject -- mlrImportFreeSurfer's layout, ``<subject>/surfRelax`` beside
+    ``<subject>/surf`` -- so its surfaces were made by freeSurfer2off."""
+    return bool(path) and os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(path)), "surf"))
+
+
+def import_surface_off(path_str, both_hemi: bool = False, params=None,
+                       fix_freesurfer_offset=None):
     """``base = importSurfaceOFF(pathStr, bothHemiFlag)``: a surface base from .off files.
 
     ``path_str`` is a surface file (its partner, curvature and anatomy are found the way
@@ -297,6 +322,13 @@ def import_surface_off(path_str, both_hemi: bool = False, params=None):
     Returns the base: ``hdr``, ``name``, ``permutationMatrix``, ``range``/``clip`` [-1.5 1.5],
     ``vol2mag``/``vol2tal`` from the anatomy's .mat, ``data`` (1 x nVertices x 1 curvature),
     ``type`` 2 and the ``coordMap`` that the renderer and ROI code use.
+
+    Deviation (docs/differences.md, "Fixed on purpose"): surfaces made from FreeSurfer by
+    freeSurfer2off land :func:`freesurfer_offset` voxels off the anatomy in MATLAB (0.3 mm per
+    axis at 0.7 mm; nothing at 1 mm). ``fix_freesurfer_offset`` None (default) corrects that when
+    the .off files sit in a FreeSurfer subject's surfRelax directory
+    (:func:`is_freesurfer_surfrelax`), True corrects it regardless, False reproduces MATLAB. A
+    corrected base records the voxels subtracted in ``coordMap.offsetCorrection``.
     """
     from ..core.xforms import get_permutation_matrix
     from ..io.mlrimage import read_nifti_header
@@ -352,8 +384,17 @@ def import_surface_off(path_str, both_hemi: bool = False, params=None):
             _load(params.outerCoords)
     base.data = np.asarray(curv, dtype=float).reshape(1, -1, 1)
 
+    fix = is_freesurfer_surfrelax(filepath) if fix_freesurfer_offset is None \
+        else bool(fix_freesurfer_offset)
+    offset = freesurfer_offset(base.hdr) if fix else np.zeros(3)
+    xform = world2array(base.hdr)
+    if np.any(np.abs(offset) > 1e-9):
+        xform[:3, 3] -= offset
+        mlr.disp("(importSurfaceOFF) FreeSurfer surfaces in a [%g %g %g] mm anatomy: removing "
+                 "MATLAB's offset of [%0.4f %0.4f %0.4f] voxels (fix_freesurfer_offset=False "
+                 "reproduces MATLAB)" % (*np.ravel(base.hdr.pixdim)[1:4], *offset))
     for surf in (inner_surface, outer_surface, inner, outer):
-        xform_surface_world2array(surf, base.hdr)
+        xform_surface_world2array(surf, base.hdr, xform)
 
     cm = MatStruct()
     cm.path = filepath
@@ -372,9 +413,62 @@ def import_surface_off(path_str, both_hemi: bool = False, params=None):
     cm.coords = cm.innerCoords
     dim = np.ravel(np.asarray(base.hdr.dim, dtype=float))
     cm.dims = np.asarray([dim[2], dim[1], dim[3]]).reshape(1, 3)   # hdr.dim([3 2 4])
+    if np.any(np.abs(offset) > 1e-9):
+        cm.offsetCorrection = np.asarray(offset, dtype=float).reshape(1, 3)
     base.coordMap = cm
     base.type = 2.0
     return base
+
+
+# coordMap fields holding 1-based coordinates in the volume anatomy (last dimension x, y, z)
+_COORDMAP_ANATOMY_FIELDS = ("innerCoords", "outerCoords", "coords", "innerVtcs", "outerVtcs")
+
+
+def correct_surface_offset(base, voxel_size=None, force: bool = False):
+    """A copy of a MATLAB-made surface or flat base with MATLAB's FreeSurfer offset
+    (:func:`freesurfer_offset`) removed from its coordMap: the coordinates in
+    ``innerCoords``/``outerCoords``/``coords`` (and the surface vertices ``innerVtcs``/
+    ``outerVtcs``) move by ``-(1/d - 1)`` voxels on each axis. Use it only for bases whose
+    surfaces came from FreeSurfer through mlrImportFreeSurfer.
+
+    ``voxel_size`` (one number or three) is the volume anatomy's voxel size; by default it is
+    read from a surface base's ``hdr`` (the anatomy's header) or, for a flat base, from the
+    anatomy named in its coordMap. Returns ``(corrected_base, offset)``; the offset is stored
+    in ``coordMap.offsetCorrection``, and a base that already has one is refused unless
+    ``force``. The input is not modified.
+    """
+    from ..io.mlrimage import read_nifti_header
+
+    cm = base.get("coordMap") if "coordMap" in base else None
+    if cm is None or is_empty(cm):
+        raise ValueError("(correct_surface_offset) not a surface or flat base: no coordMap")
+    if "offsetCorrection" in cm and not is_empty(cm.offsetCorrection) and not force:
+        raise ValueError("(correct_surface_offset) this base is already corrected "
+                         f"(coordMap.offsetCorrection = {np.ravel(cm.offsetCorrection)})")
+    if voxel_size is None:
+        btype = float(np.ravel(base.get("type"))[0]) if not is_empty(base.get("type")) else 0
+        hdr = base.get("hdr") if btype == 2 else None
+        if hdr is None and "anatFileName" in cm and "path" in cm:
+            hdr = read_nifti_header(os.path.join(str(cm.path), str(cm.anatFileName)))
+        if hdr is None:
+            raise ValueError("(correct_surface_offset) cannot find the anatomy's voxel size; "
+                             "pass voxel_size")
+        d = np.ravel(np.asarray(hdr.pixdim, dtype=float))[1:4]
+    else:
+        d = np.broadcast_to(np.asarray(voxel_size, dtype=float).ravel(), (3,)).copy()
+    offset = 1.0 / d - 1.0
+    out = base.copy(deep=False)
+    new_cm = cm.copy(deep=False)
+    for field in _COORDMAP_ANATOMY_FIELDS:
+        if field in new_cm and not is_empty(new_cm[field]):
+            a = np.asarray(new_cm[field], dtype=float)
+            if a.shape[-1] == 3:
+                new_cm[field] = a - offset              # a new array: the input stays as it was
+    prev = np.ravel(cm.offsetCorrection) if "offsetCorrection" in cm and \
+        not is_empty(cm.offsetCorrection) else np.zeros(3)
+    new_cm.offsetCorrection = (prev + offset).reshape(1, 3)
+    out.coordMap = new_cm
+    return out, offset
 
 
 def _base_field(mat_filename, fieldname):

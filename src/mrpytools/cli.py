@@ -5,6 +5,8 @@ Commands
 info <session>               summary of a session (groups, scans, analyses, bases, ROIs)
 roundtrip <session> <out>    read every session file with mrpytools and write it to <out>
                              (for checking in MATLAB that Python-written files are identical)
+fix-surface-offset <base>    copy a MATLAB-made FreeSurfer surface/flat base with MATLAB's
+                             (1/voxel - 1)-voxel surface offset removed (sub-mm anatomies)
 gui [session] [--read-only]  open the mrLoadRet window (needs the 'gui' extra)
 """
 
@@ -86,6 +88,32 @@ def cmd_roundtrip(args):
     return 0
 
 
+def cmd_fix_surface_offset(args):
+    """Write a copy of a MATLAB-made surface/flat base file with MATLAB's FreeSurfer surface
+    offset removed (io.surface.correct_surface_offset). The original is never overwritten."""
+    from .io.surface import correct_surface_offset
+    d = matfile.loadmat(args.base)
+    if "base" not in d:
+        print(f"{args.base}: no 'base' variable -- not a base anatomy file")
+        return 1
+    try:
+        fixed, offset = correct_surface_offset(d["base"], voxel_size=args.voxel_size,
+                                               force=args.force)
+    except ValueError as e:
+        print(e)
+        return 1
+    stem = os.path.splitext(os.path.basename(args.base))[0]
+    out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.base)),
+                                   stem + "_offsetFixed.mat")
+    if os.path.abspath(out) == os.path.abspath(args.base) or os.path.exists(out):
+        print(f"{out} exists (or is the input); choose another name with --out")
+        return 1
+    fixed.name = os.path.splitext(os.path.basename(out))[0]     # the base name mrLoadRet shows
+    matfile.savemat(out, {"base": fixed})
+    print(f"{args.base}: coordinates moved by {-offset} voxels -> {out} (base '{fixed.name}')")
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="mrpytools")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -97,6 +125,15 @@ def main(argv=None):
     pr.add_argument("out")
     pr.add_argument("--no-images", action="store_true", help="skip Anatomy images")
     pr.set_defaults(func=cmd_roundtrip)
+    pf = sub.add_parser("fix-surface-offset",
+                        help="copy a MATLAB-made FreeSurfer surface/flat base without MATLAB's "
+                             "(1/voxel - 1)-voxel surface offset")
+    pf.add_argument("base", help="Anatomy/<name>.mat of a surface or flat base")
+    pf.add_argument("--voxel-size", type=float, default=None,
+                    help="the volume anatomy's voxel size in mm (default: from the base)")
+    pf.add_argument("--out", default=None, help="output file (default <name>_offsetFixed.mat)")
+    pf.add_argument("--force", action="store_true", help="correct a base marked as corrected")
+    pf.set_defaults(func=cmd_fix_surface_offset)
     pg = sub.add_parser("gui", help="open the mrLoadRet main window")
     pg.add_argument("session", nargs="?", default=".")
     pg.add_argument("--read-only", action="store_true", help="do not save mrLastView.mat on quit")

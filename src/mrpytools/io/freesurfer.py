@@ -27,13 +27,13 @@ conventions in :func:`mri_reorient_ras` and :func:`mri_extract` are confirmed fo
 256^3 volume cropped to its full size; other crop sizes rest on the same rules, checked
 synthetically. The readers were also checked against nibabel 5.3's independent readers.
 
-**MATLAB's chain displaces the surfaces** (confirmed 2026-11-24, kept here because the files must
-be MATLAB's): freeSurfer2off subtracts 1 mm and importSurfaceOFF's world2array adds 2 mm back
-where the 1-based offset should be one *voxel*, so surfaces land (1/d - 1) voxels off the anatomy
-along +x, +y, +z for voxel size d -- 0.43 voxel (0.3 mm per axis) for the 0.7 mm CBPatient4_7T,
-nothing at 1 mm. validation/surface_offset_check.py shows it in the image: the white/grey
-boundary is sharpest at FreeSurfer's own vertex positions, not at MATLAB's (docs/differences.md,
-"FreeSurfer import").
+**MATLAB's chain displaces the surfaces** (confirmed 2026-11-24; the .off files written here stay
+MATLAB's, and io.surface.import_surface_off corrects it at import by default): freeSurfer2off
+subtracts 1 mm and importSurfaceOFF's world2array adds 2 mm back where the 1-based offset should
+be one *voxel*, so surfaces land (1/d - 1) voxels off the anatomy along +x, +y, +z for voxel size
+d -- 0.43 voxel (0.3 mm per axis) for the 0.7 mm CBPatient4_7T, nothing at 1 mm.
+validation/surface_offset_check.py shows it in the image: the white/grey boundary is sharpest at
+FreeSurfer's own vertex positions, not at MATLAB's (docs/differences.md, "FreeSurfer import").
 """
 
 from __future__ import annotations
