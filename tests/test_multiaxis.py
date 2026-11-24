@@ -50,6 +50,16 @@ def test_plane_matrix_places_pixels_at_their_base_voxel(k):
 
 
 @pytest.mark.parametrize("k", [1, 2, 3])
+def test_plane_matrix_is_invertible(k):
+    """vispy's MatrixTransform inverts the matrix as soon as it is set, so a singular one raised
+    LinAlgError in the 3-D panel (the GUI tests caught it on 2026-11-24). The image's local z
+    (always 0) maps onto the plane's normal, which keeps every pixel where it was."""
+    m = M.plane_matrix(k, CUR, VOX)
+    assert abs(np.linalg.det(m)) > 1e-9
+    np.testing.assert_allclose(np.linalg.inv(m) @ m, np.eye(4), atol=1e-12)
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
 def test_roi_line_points_agree_with_plane(k):
     # a line point at (row r, column c) in axis units is the centre of pixel (r, c)
     r, c = 3.0, 5.0

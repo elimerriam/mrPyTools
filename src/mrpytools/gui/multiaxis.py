@@ -132,6 +132,10 @@ def plane_matrix(slice_index, cur_coords, base_vox):
     a[c_dim, 3] = 0.5
     fixed = slice_index - 1
     a[fixed, 3] = c[fixed]               # the plane sits at curCoords(slice_index)
+    # The image's local z (always 0, so this moves nothing) along the plane's normal: without it
+    # the matrix is singular, and vispy's MatrixTransform inverts it when it is set
+    # (LinAlgError in the 3-D panel, found by the GUI tests on 2026-11-24).
+    a[fixed, 2] = 1
     return world_matrix(base_vox) @ a
 
 

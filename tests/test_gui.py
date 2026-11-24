@@ -4,6 +4,7 @@
 """
 
 import os
+import sys
 
 import numpy as np
 import pytest
@@ -434,7 +435,9 @@ def test_handler_exception_shows_an_error_dialog_with_the_traceback(win, qtbot, 
     win._do(_failing_callback)
     assert len(shown) == 1, "the second error must not open a second dialog"
     d = shown[0]
-    assert d["icon"] == QtWidgets.QMessageBox.Icon.Critical and d["title"] == "mrLoadRet"
+    assert d["icon"] == QtWidgets.QMessageBox.Icon.Critical
+    if sys.platform != "darwin":         # macOS ignores message-box titles (Apple's guidelines)
+        assert d["title"] == "mrLoadRet"
     assert d["text"] == "ValueError: a handler failed"
     assert "Traceback (most recent call last)" in d["details"]
     assert "_failing_callback" in d["details"] and "ValueError: a handler failed" in d["details"]
@@ -446,4 +449,6 @@ def test_handler_exception_shows_an_error_dialog_with_the_traceback(win, qtbot, 
     # a menu command reports with mrErrorDlg's title
     shown.clear()
     win._roi_command(_failing_callback)
-    assert [s["title"] for s in shown] == ["ROI"] and "_failing_callback" in shown[0]["details"]
+    assert len(shown) == 1 and "_failing_callback" in shown[0]["details"]
+    if sys.platform != "darwin":
+        assert shown[0]["title"] == "ROI"
