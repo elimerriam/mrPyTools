@@ -32,12 +32,12 @@ analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and the .off 
 | 6d — glmContrastPlot interrogator | **done and tested**; ROI standard error fixed 2026-11-23 |
 | audit — statistics across mrTools (2026-11-23) | **done**: fixes in docs/differences.md "Fixed on purpose"; unported findings in its last section |
 | design review (2026-11-23) | **done**: notes/07_design_review.md |
-| restructuring (notes/07, end) | steps 1 (mlab, b04babf), 5 (caches, 3e3c074) and 2 (UI interface, logging, tracebacks, fc095a2 -- **GUI run pending**) done; steps 3-4 (analysis registry, background compute) not started |
+| restructuring (notes/07, end) | steps 1 (mlab, b04babf), 5 (caches, 3e3c074), 2 (UI interface, logging, tracebacks, fc095a2; GUI-tested and pushed) and 3 (analysis registry, 7bf60e1 -- **GUI run pending**) done; step 4 (background compute with Cancel) next |
 | 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. MATLAB's FreeSurfer surface offset ((1/d − 1) voxels; 0.3 mm per axis at 0.7 mm) is **corrected by default** at import, with a MATLAB switch and a fix-surface-offset tool (b3f30b3). No GUI menu entry for the imports yet |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 685 tests (`python -m pytest`): 658 pass and 27 skip in the sandbox as of commit
-fc095a2 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
+Test suite: 701 tests (`python -m pytest`): 674 pass and 27 skip in the sandbox as of commit
+7bf60e1 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
 copies connected (the skips are the phase0/4/5/motion references and Qt). On the Mac also
 `pytest -m gui tests/test_gui.py` -- **not run since 81e589f**, which touched gui/imageview.py,
 and steps 1/5 changed core code the GUI uses. Tests run with MATLAB's default preferences (autouse
@@ -50,7 +50,7 @@ run (e.g. by file) if it grows.
 
 ### Working tree state at the end of the 2026-11-24 session
 
-Clean: everything is committed and tested (last commit fc095a2, or the HANDOFF commit after it).
+Clean: everything is committed and tested (last commit 7bf60e1, or the HANDOFF commit after it).
 The user pushes from the Mac (`git push`). Local FreeSurfer copies are in ~/dataLocal/freesurfer
 (s0017b, CBPatient4_7T; s0108cm/surfRelax is a symlink into Box -- leave it alone); connect that
 folder for the real-data tests, with MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax and
@@ -69,20 +69,18 @@ MATLAB-made base. Not yet checked on a real sub-millimetre *flat* base. Every MA
 base of a sub-millimetre FreeSurfer subject (and analyses that sampled depths through it) still
 carries the offset; worth telling the mrTools maintainers.
 
-### First: the GUI check of restructuring step 2 (fc095a2)
+### First: the GUI check of restructuring step 3 (7bf60e1)
 
-Step 2 (one UI interface behind `mlr.ui`, logging, error dialogs with tracebacks) changed GUI
-code that has not run on real Qt. On the Mac, in the venv:
-`python -m pytest -m gui tests/test_gui.py -rs` (the GUI fixture now *fails* a test if an error
-dialog appeared, so a test that used to pass while a callback silently failed into the status bar
-will now show that hidden failure, with its traceback), then open a session copy with
-`python -m mrpytools.gui <session> --read-only` and check: the log file
-~/Library/Logs/mrpytools/mrpytools.log appears; an error (e.g. View > Remove All Analyses, then
-Analysis > View/Modify Params & Recompute) opens a dialog with the traceback under "Show
-Details..."; dialogs that moved into QtUI still work (New/Edit/Combine ROI, Copy overlays, Remove
-Many, Save ROI selection, Save analysis over an existing file -> Merge/Rename/Overwrite, Edit
-Overlay, Preferences, Info, Correlation Analysis and its progress bar, Yes/No questions);
-warnings still reach the status bar; Cmd-W closes cleanly. Don't push until this passes.
+Step 3 builds the Analysis menu, Recompute and the interrogator lookup from the new registry
+(src/mrpytools/plugins/). On the Mac, in the venv: `python -m pytest -m gui tests/test_gui.py -rs`
+(new: test_analysis_menu_matches_the_registry), then in the window: the Analysis menu has the same
+items, order, separators and submenu, "GLM analysis (v2)" disabled; Motion Compensation items,
+Average, Concatenate and Time Series Statistics run with a wait cursor and say "... done";
+Correlation / Event Related / GLM run as before; View/Modify Params & Recompute on a corAnal ends
+with "Correlation analysis done", on a timeSeriesStats analysis gives the "not available" dialog,
+and after View > Remove All Analyses says "No current analysis"; opening the Analysis menu raises
+nothing; the interrogator popup lists the same five; File > Analysis > Save with Merge still works
+for corAnal. Step 2 (fc095a2, plus c5e51f3 for the 3-D panel) was GUI-tested and pushed.
 
 ### Earlier on 2026-11-24: the GUI tests had been skipped
 

@@ -104,8 +104,10 @@ Each step is its own commit and must keep every MATLAB reference test green:
    unchanged); logging and a log file; every caught GUI error opens a dialog with the traceback;
    an autouse fixture gives each test a fresh headless UI. Not done: migrating call sites to the
    explicit methods, and moving viewGet's reads of GUI widget state (`gui_state`) onto the view.
-3. `AnalysisType` registry; corAnal, eventRelated, GLM, tsstats, average, concat and motionComp
-   moved onto it; menu, Recompute and feval built from it; unknown merge functions raise.
+3. **Done (7bf60e1), GUI run pending**: src/mrpytools/plugins/ (AnalysisType and MenuCommand
+   records, builtin.py registering everything, load_plugins); the Analysis menu, Recompute
+   (keyed on guiFunction), interrogator lookup and feval are built from it. Not done: the
+   'selectedPlugins' preference, colormaps in the registry, overlay-level merge guard.
 4. prepare/compute/install and a background job runner with Cancel.
 5. **Done (3e3c074)**: cache registry (core/memo.py) cleared on close; strict read-only stored
    arrays in the test suite (found no in-place edits, but found and fixed a latent compute_base
