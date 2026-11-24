@@ -258,3 +258,40 @@ for getStimvolFromVarname's `round(varval*10^7)/10^7` and Python's `round` for g
 `round(stimDuration/tr)`, so a stimulus duration of exactly 2.5 TRs counted as 2 where MATLAB makes
 it 3; analysis/eventrelated.py's getNumSlicesAtATime used Python's `round` for its row count. All
 now use `mlab.mround`.
+
+## FreeSurfer import (2026-11-24)
+
+`io/freesurfer.py` ports freesurfer_fread3/read_surf/read_curv, freeSurfer2off, saveVFF, writeOFF
+and mlrImportFreeSurfer, and replaces the `mri_convert` call with Python (load_mgh, reslice to RAS,
+crop, NIfTI writer). **Verified only on synthetic data and against the MATLAB source**; the
+real-data comparisons with CBPatient4_7T/surfRelax in tests/test_freesurfer_import.py skip until a
+local copy of the subject exists. The .off/.vff files are expected to be byte-identical to
+MATLAB's; the volume rests on FreeSurfer conventions that could not be checked (the UNVERIFIED notes
+in the module).
+
+| difference | why | where |
+|---|---|---|
+| the anatomy is converted in Python, not by FreeSurfer's `mri_convert --out_orientation RAS --cropsize ... --crop ...` | no FreeSurfer installation needed (the owner's request). Only volumes that are a voxel permutation of an RAS volume are handled -- every conformed FreeSurfer volume (T1.mgz, orig.mgz, ...); others raise `NotImplementedError` where mri_convert would interpolate trilinearly. Assumed, unverified: the RAS template keeps the input's dims, voxel sizes and `c_ras` with the centre at voxel `dims/2`, so each flipped axis (x and z for LIA) loses input slice 0 and gets an empty slice 0; values copied exactly; a crop window past the edge is clipped, not padded | io/freesurfer.py |
+| the NIfTI's `descrip` is "mrpytools mri_convert" | mri_convert writes "FreeSurfer <build date>". The other header fields follow mri_convert as far as known (some seen in a stored mri_convert header, the rest marked UNVERIFIED) | io/freesurfer.py |
+| mlrImportFreeSurfer creates `outDir` | MATLAB creates the *default* `<pwd>/surfRelax` even when another outDir was chosen in the dialog, and then writes into the chosen one | io/freesurfer.py |
+| a missing anatomy gives 1 mm voxels for the surfaces, with MATLAB's message; an existing converted file's voxel size is read from it | MATLAB means this but fails on a misspelt variable (`defautPixelSize`), and with a converted file left from an earlier run it reads `hdr` before it is defined | io/freesurfer.py |
+| freeSurfer2off on a quadrangle surface raises; surfaces with one or two triangles work (also in writeOFF) | MATLAB writes faces of four indices under a vertex count of 3, a file loadSurfOFF misreads; `repmat(3,1,length(triangles))` fails for fewer than three faces | io/freesurfer.py |
+| freesurfer_read_surf always reads a quadrangle file's faces | MATLAB reads them only with two outputs and then fails on `faces = faces + 1` | io/freesurfer.py |
+| load_mgh without RAS information (`goodRASflag` 0) returns FreeSurfer's default coronal (LIA, 1 mm, centre 0) vox2ras; the data keep the file's type; `vol` is not permuted | load_mgh.m returns an empty `M` (mri_convert, which this replaces, uses the default); double would quadruple a uint8 T1; MRIread's row/column swap is not load_mgh's | io/freesurfer.py |
+
+Kept although they change numbers, because the files must be MATLAB's: saveVFF prints the curvature
+scale with `%f` (six decimals, so the scale is off by up to 5e-7: up to 0.5% of a typical 1e-4, a
+few percent when the largest |curvature| is below 1) and loadVFF decodes one quantum below the value
+saved (`65535 - offset` against saveVFF's `+ 32767`).
+
+**Found, not changed -- needs verifying on the real data, then a decision.** If mri_convert works as
+assumed, MATLAB's chain places FreeSurfer surfaces (1/d - 1) voxels beyond where they belong, along
++x, +y and +z, for voxel size d: nothing at 1 mm, 0.43 voxel (0.3 mm) for the 0.7 mm CBPatient4_7T.
+freeSurfer2off subtracts 1 *mm*; importSurfaceOFF's world2array (xformSurfaceWorld2Array, with the
+header from mlrImageReadNiftiHeader, which sets pixdim(6:8) = 1) adds 2 *mm* back for "origin + 1";
+only one of those should be in mm, the other is the 1-based offset of one *voxel*.
+tests/test_freesurfer_import.py reproduces it synthetically (`test_where_surfaces_land_in_the_volume`)
+and measures it on MATLAB's own files (`test_real_surface_offset_in_the_volume`). By the policy
+above this is a data error (it moves surfaces against the anatomy, which matters for laminar work
+at 7T), but the .off files must stay MATLAB's; a fix would go into import_surface_off or a direct
+FreeSurfer-to-base import, and would make re-imported bases differ from the ones MATLAB stored.
