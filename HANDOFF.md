@@ -82,9 +82,10 @@ makeFlat, click a point of a surface (or volume) base -> two dialogs (start poin
 current, its .off written next to the surfaces as MATLAB does; Cancel installs nothing; a second
 click while it runs says "still running"; (3) on a 3-D surface base, check the surface does not
 start rotating with the mouse after the dialogs (if it does, trigger acting interrogators on
-mouse release in imageview.py). Decision pending with the user: the flat background shading --
-default is mrTools' blur.m; the owner's MATLAB runs matlabPyrTools' blur.m (4x darker
-background), reproducible with blur_toolbox="matlabPyrTools".
+mouse release in imageview.py). Flat background: the owner chose to match his MATLAB, so
+import_flat_off defaults to matlabPyrTools' blur.m (1514ed8; blur_toolbox="mrTools" gives mrTools'
+own, 4x brighter); a makeFlat click where MATLAB's user clicked now reproduces the stored flat base
+exactly, image included.
 
 The surface import menus (ee0cb38) were GUI-tested: importing surfRelax files works.
 
