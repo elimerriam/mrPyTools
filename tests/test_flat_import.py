@@ -6,8 +6,8 @@ thresholded) from the flat patches of the same names in s0017b/surfRelax, so re-
 must reproduce them. Measured on 2026-11-24 with blur_toolbox="matlabPyrTools" (the blur.m the
 MATLAB that made them used): the files saveAnat writes (.hdr and .img) are byte-identical, i.e.
 data and NaN mask bit-identical, and the interpolated coordMap.innerCoords/outerCoords agree to
-8.6e-14 voxels (28% of their entries differ at all), with identical zero masks. With mrTools' own
-blur.m (the default) the data are exactly 4x larger (1.1e-16). Those tests skip unless the session
+8.6e-14 voxels (28% of their entries differ at all), with identical zero masks. That blur.m is
+the default (the owner's choice); with mrTools' own blur.m the data are exactly 4x larger. Those tests skip unless the session
 (MRPY_TEST_SESSION) and a local copy of s0017b/surfRelax (MRPY_TEST_SURFRELAX) are there;
 MRPY_TEST_FREESURFER (CBPatient4_7T) adds a sub-millimetre smoke test of the offset correction.
 
@@ -350,7 +350,7 @@ def _import(params, **kw):
 def test_import_synthetic_flat(tmp_path):
     params, info = _flat_layout(tmp_path)
     params.threshold, params.flatRes = 1.0, 2.0
-    base, _ = _import(params)
+    base, _ = _import(params, blur_toolbox="mrTools")
     x, y, xi, yi, pfx, pfy = _grid(info)
     assert list(base.keys()) == ["hdr", "name", "vol2mag", "vol2tal", "permutationMatrix",
                                  "coordMap", "data", "range", "clip", "type"]
@@ -383,6 +383,7 @@ def test_import_synthetic_flat(tmp_path):
     # matlabPyrTools' blur: a quarter of the level (its last rows/columns are treated
     # differently: it upsamples to the image's size instead of cropping)
     pyr, _ = _import(params, blur_toolbox="matlabPyrTools")
+    assert np.array_equal(_import(params)[0].data, pyr.data, equal_nan=True)   # the default
     core = inside.copy()
     core[-3:, :] = False
     core[:, -3:] = False
@@ -660,12 +661,14 @@ def test_reimport_reproduces_the_stored_flat_bases(surfrelax, session_dir, name,
         assert a.shape == b.shape
         assert np.array_equal(a == 0, b == 0), f
         assert np.abs(a - b).max() < 1e-9, f"{f}: {np.abs(a - b).max():.3g} voxels"
-    default, _ = _import(_params_of(stored, surfrelax))   # mrTools' blur.m: 4x the level
     data, _ = nifti.read_nifti(os.path.join(an, name + ".img"))
     sd = np.squeeze(np.asarray(data, dtype=float))
     inside = ~np.isnan(sd)
+    default, _ = _import(_params_of(stored, surfrelax))   # matlabPyrTools: as dark as MATLAB's
     assert np.array_equal(np.isnan(default.data), ~inside)
-    assert np.abs(default.data[inside] / 4 - sd[inside]).max() < 1e-12
+    assert np.abs(default.data[inside] - sd[inside]).max() < 1e-12
+    bright, _ = _import(_params_of(stored, surfrelax), blur_toolbox="mrTools")   # 4x the level
+    assert np.abs(bright.data[inside] / 4 - sd[inside]).max() < 1e-12
 
 
 @pytest.mark.session

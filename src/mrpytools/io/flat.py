@@ -20,8 +20,9 @@ MATLAB supplies to it:
   corrDn/upConv MEX files compute it with 'reflect1' edges, operation for operation, so that it
   is bit-identical to MATLAB's; and :func:`blur_pyrtools`, matlabPyrTools' blur.m, which MATLAB
   runs instead when that toolbox is ahead of mrTools on the path (it normalises the filter, so
-  the two-tone flat comes out at a quarter of the level). The example session's flats were made
-  that way; ``import_flat_off(..., blur_toolbox="matlabPyrTools")`` reproduces them bit for bit.
+  the two-tone flat comes out at a quarter of the level). The owner's MATLAB runs that one, and
+  the example session's flats were made with it, so it is the default (the owner's choice,
+  2026-11-24) and reproduces them bit for bit; ``blur_toolbox="mrTools"`` selects mrTools' own.
 
 MATLAB's triangulation library is not this one, so interpolated values agree with MATLAB to
 rounding (and could differ more where four vertices are exactly cocircular, which makes the
@@ -865,7 +866,7 @@ def _anat_path(path, anat_file_name):
     return a if os.path.isabs(a) else os.path.join(str(path), a)
 
 
-def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox="mrTools",
+def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox="matlabPyrTools",
                     disp=None, warn=None):
     """``base = importFlatOFF(flatFile)``: a flat base anatomy from a flat .off patch.
 
@@ -897,11 +898,12 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
     reproduces MATLAB; a corrected base records the voxels subtracted in
     ``coordMap.offsetCorrection``.
 
-    ``blur_toolbox``: which MATLAB ``blur`` makes the two-tone image. "mrTools" (default) is
-    mrTools' own blur.m, giving values around 0.25 and 0.75 in the [0 1] range;
-    "matlabPyrTools" is matlabPyrTools' blur.m (:func:`blur_pyrtools`), which MATLAB runs
-    instead when that toolbox comes first on the path, as on the machine that made the example
-    session's flats: a quarter of those values (0.0625 to 0.1875), bit-identical to them.
+    ``blur_toolbox``: which MATLAB ``blur`` makes the two-tone image. "matlabPyrTools"
+    (default) is matlabPyrTools' blur.m (:func:`blur_pyrtools`), which MATLAB runs when that
+    toolbox comes first on the path, as on the owner's machine: values 0.0625 to 0.1875, so new
+    flats are as dark as the ones MATLAB made there (bit-identical to the example session's).
+    "mrTools" is mrTools' own blur.m, the one importFlatOFF ships with: four times brighter
+    (about 0.25 and 0.75 in the [0 1] range). Chosen by the owner, 2026-11-24.
     """
     from ..core.xforms import get_permutation_matrix
     from .mlrimage import read_nifti_header

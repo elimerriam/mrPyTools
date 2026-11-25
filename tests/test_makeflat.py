@@ -457,6 +457,11 @@ def test_a_click_on_the_example_flat_base_makes_matlabs_patch(session_dir, tmp_p
             a = np.asarray(out.coordMap[field], dtype=float)
             b = np.asarray(stored.coordMap[field], dtype=float)
             assert a.shape == b.shape and np.allclose(a, b, rtol=0, atol=1e-9)
+        # with matlabPyrTools' blur (the default, the owner's choice) the image is MATLAB's too
+        mine_img = np.squeeze(np.asarray(out.data, dtype=np.float32))
+        stored_img = np.squeeze(np.asarray(stored.data, dtype=np.float32))
+        assert mine_img.shape == stored_img.shape
+        np.testing.assert_array_equal(mine_img, stored_img)
         # MATLAB's own conversion: the same patch from a click at the name's coordinates
         os.remove(os.path.join(work, name + ".off"))
         view_set(v, "curBase", 1)
