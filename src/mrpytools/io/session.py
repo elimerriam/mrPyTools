@@ -16,13 +16,25 @@ reconcile, merge, etc.) is done by the view layer, as in MATLAB's viewSet.
 
 Nothing here creates directories as a side effect of *reading* (MATLAB's viewGet does, which
 recreates pruned Raw/ folders); writers create the directory they write into.
+
+A second writer (not in MATLAB): the same session may be open in MATLAB's mrLoadRet and here, and
+whoever saves mrSession.mat last silently discards what the other added. So the file is stamped
+when it is read (:func:`load_session` with ``return_stamp``) and written (:func:`session_stamp`):
+its size, mtime and the SHA-256 of its bytes (:class:`SessionStamp`); :func:`session_change` tells
+whether the file on disk is still the one stamped, :func:`session_differences` what overwriting it
+would discard. core/mlr.py's ``save_session`` asks before overwriting a changed file and raises
+:class:`SessionChangedError` when it may not.
 """
 
 from __future__ import annotations
 
+import datetime
+import hashlib
 import os
 import shutil
+import time
 import warnings
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -34,7 +46,9 @@ from ..core.validate import isscan
 __all__ = [
     "load_session", "save_session", "load_analysis_file", "save_analysis_file", "analysis_path",
     "load_roi_file", "save_roi_file", "load_base_sidecar", "save_base_sidecar",
-    "load_last_view", "save_last_view", "SessionFileError",
+    "load_last_view", "save_last_view", "SessionFileError", "SessionChangedError",
+    "SessionStamp", "SessionChange", "session_stamp", "session_change", "session_differences",
+    "keep_overwritten_copy",
 ]
 
 
@@ -42,21 +56,187 @@ class SessionFileError(Exception):
     pass
 
 
+class SessionChangedError(SessionFileError):
+    """mrSession.mat was **not** written: another program (MATLAB's mrLoadRet, another
+    mrPyTools) changed it since this one read or last wrote it, and overwriting it was declined
+    -- or there was nobody to ask (no GUI). ``change`` is the :class:`SessionChange`. What the
+    command changed is in memory only; ``core.mlr.save_session(force=True)`` overwrites.
+
+    ``declined``: core/ui.py ``report_error`` shows ``summary`` as a warning (log and status
+    bar) instead of an error dialog with a traceback -- in the GUI the user has just answered
+    Cancel to the question that explained it all."""
+
+    declined = True
+    summary = ("mrSession.mat was not saved (another program changed it, and overwriting it was "
+               "cancelled): this command's change is in memory only")
+
+    def __init__(self, message, change=None):
+        super().__init__(message)
+        self.change = change
+
+
 # ----------------------------------------------------------------------------------------------
 # mrSession.mat
 # ----------------------------------------------------------------------------------------------
-def load_session(home_dir, validate: bool = True):
-    """loadSession: returns ``(session, groups, problems)``.
+#: a MAT file's header: 116 bytes of text (which hold the time it was written), subsystem
+#: offset, version, endian indicator; the variables follow
+MAT_HEADER_BYTES = 128
+
+
+def _session_file(home_dir) -> str:
+    return os.path.join(os.fspath(home_dir), "mrSession.mat")
+
+
+@dataclass(frozen=True)
+class SessionStamp:
+    """mrSession.mat as this program last read or wrote it: the file's real path, size,
+    modification time (ns) and the SHA-256 of its bytes -- and of its bytes after the 128-byte
+    MAT header, whose text holds the time the file was written, so that a save of the same
+    session counts as no change. ``taken``: when the stamp was taken (seconds since the
+    epoch)."""
+    path: str
+    size: int
+    mtime_ns: int
+    sha256: str
+    content_sha256: str
+    taken: float = field(default=0.0, compare=False)
+
+    @classmethod
+    def of_bytes(cls, path, data: bytes, st=None) -> "SessionStamp":
+        """The stamp of ``data``, the bytes of ``path`` (``st``: their os.stat result)."""
+        st = st if st is not None else os.stat(path)
+        return cls(path=os.path.realpath(os.fspath(path)), size=len(data), mtime_ns=st.st_mtime_ns,
+                   sha256=hashlib.sha256(data).hexdigest(),
+                   content_sha256=hashlib.sha256(data[MAT_HEADER_BYTES:]).hexdigest(),
+                   taken=time.time())
+
+    def same_content(self, other) -> bool:
+        """True if ``other`` is the same file, or the same session saved again."""
+        return other is not None and (self.sha256 == other.sha256
+                                      or self.content_sha256 == other.content_sha256)
+
+
+def _read_stamped(path):
+    """The bytes of ``path`` and their :class:`SessionStamp` (stat of the file read, so that a
+    file replaced meanwhile cannot mix two versions)."""
+    with open(path, "rb") as f:
+        data = f.read()
+        st = os.fstat(f.fileno())
+    return data, SessionStamp.of_bytes(path, data, st)
+
+
+def session_stamp(home_dir) -> SessionStamp | None:
+    """The stamp of ``<home_dir>/mrSession.mat`` as it is now, or None if there is none."""
+    try:
+        return _read_stamped(_session_file(home_dir))[1]
+    except FileNotFoundError:
+        return None
+
+
+@dataclass(frozen=True)
+class SessionChange:
+    """mrSession.mat is not the file this program last read or wrote: ``recorded`` is the stamp
+    then, ``current`` the stamp now (None: the file is gone)."""
+    path: str
+    recorded: SessionStamp
+    current: SessionStamp | None
+
+    def describe(self) -> str:
+        """'at 10:32:05; modified 10:41:17, now 391 kB, was 383 kB' -- when this program read or
+        last wrote the file, when it was modified since and how its size changed ('...; the file
+        is gone now' if it is); dates are added for another day."""
+        text = f"at {_when(self.recorded.taken)}"
+        if self.current is None:
+            return text + "; the file is gone now"
+        return (text + f"; modified {_when(self.current.mtime_ns / 1e9)}, now "
+                f"{_kb(self.current.size)}, was {_kb(self.recorded.size)}")
+
+
+def _when(seconds) -> str:
+    t = datetime.datetime.fromtimestamp(seconds)
+    return t.strftime("%H:%M:%S" if t.date() == datetime.date.today() else "%Y-%m-%d %H:%M:%S")
+
+
+def _kb(n) -> str:
+    return f"{n / 1000:.0f} kB" if n >= 10_000 else f"{n} bytes"
+
+
+def session_change(home_dir, recorded: SessionStamp | None) -> SessionChange | None:
+    """How ``<home_dir>/mrSession.mat`` differs from ``recorded`` -- the stamp of what this
+    program read or last wrote -- or None: the same file (or the same session saved again), or
+    nothing to compare with (no stamp: a session made in memory; a stamp of another file: the
+    home directory changed)."""
+    if recorded is None:
+        return None
+    path = _session_file(home_dir)
+    if os.path.realpath(path) != recorded.path:
+        return None
+    current = session_stamp(home_dir)
+    if current is not None and current.same_content(recorded):
+        return None
+    return SessionChange(path=path, recorded=recorded, current=current)
+
+
+def session_differences(disk_groups, memory_groups, limit: int = 6) -> list:
+    """What overwriting a changed mrSession.mat with ``memory_groups`` would discard, as far as
+    its groups and scans tell (scans are known by their file names): groups, and scans of a
+    group, that are in the file (``disk_groups``) and not in memory. Lines of text, at most
+    ``limit`` (then '... and n more'); empty if no group or scan would go -- other fields
+    (descriptions, frame counts, stimulus files, ...) may still differ."""
+    def scans(groups):
+        out = {}
+        for g in as_list(groups):
+            out.setdefault(str(g.get("name")), []).extend(
+                str(sp.get("fileName")) for sp in as_list(g.get("scanParams")))
+        return out
+    disk, mem = scans(disk_groups), scans(memory_groups)
+    lines = []
+    for name, files in disk.items():
+        if name not in mem:
+            lines.append(f"group {name} ({len(files)} scan{'s' if len(files) != 1 else ''})")
+            continue
+        only = [f for f in files if f not in mem[name]]
+        if only:
+            shown = ", ".join(only[:3]) + (", ..." if len(only) > 3 else "")
+            lines.append(f"{len(only)} scan{'s' if len(only) != 1 else ''} of group {name} "
+                         f"({shown})")
+    if len(lines) > limit:
+        lines = lines[:limit - 1] + [f"... and {len(lines) - limit + 1} more"]
+    return lines
+
+
+def keep_overwritten_copy(home_dir) -> str | None:
+    """Copy ``<home_dir>/mrSession.mat`` to ``mrSession.overwritten-<yyyymmdd-HHMMSS>.mat``
+    (another name if that exists) before it is overwritten although another program changed it:
+    that program's version stays recoverable (mrSession.mat.bak is replaced at every save).
+    Returns the copy's path, or None if there is no file."""
+    path = _session_file(home_dir)
+    if not os.path.isfile(path):
+        return None
+    stem = os.path.join(os.path.dirname(path),
+                        "mrSession.overwritten-" + time.strftime("%Y%m%d-%H%M%S"))
+    out, k = stem + ".mat", 1
+    while os.path.exists(out):
+        k += 1
+        out = f"{stem}-{k}.mat"
+    shutil.copy2(path, out)
+    return out
+
+
+def load_session(home_dir, validate: bool = True, return_stamp: bool = False):
+    """loadSession: returns ``(session, groups, problems)`` -- and, with ``return_stamp``, the
+    :class:`SessionStamp` of the bytes read as a fourth value.
 
     ``groups`` is kept exactly as stored (a :class:`MatStructArray` for several groups, a
     :class:`MatStruct` for one). With ``validate`` every scanParams goes through
     :func:`isscan` (defaults filled, fields sorted), as MATLAB does on load; ``problems``
     lists scans MATLAB would report as invalid.
     """
-    path = os.path.join(os.fspath(home_dir), "mrSession.mat")
+    path = _session_file(home_dir)
     if not os.path.isfile(path):
         raise SessionFileError(f"No mrSession.mat in {home_dir}")
-    d = matfile.loadmat(path)
+    data, stamp = _read_stamped(path)
+    d = matfile.loadmat(data)
     if "session" not in d:
         raise SessionFileError("No session variable in mrSession.mat (probably wrong version file)")
     session = d["session"]
@@ -78,15 +258,18 @@ def load_session(home_dir, validate: bool = True):
                 g.scanParams = new[0]
             else:
                 g.scanParams = MatStructArray(new, None, sp.shape)
+    if return_stamp:
+        return session, groups, problems, stamp
     return session, groups, problems
 
 
 def save_session(home_dir, session, groups, backup: bool = True) -> str:
-    """saveSession: write mrSession.mat (MATLAB default v7 format).
+    """saveSession's file part: write mrSession.mat (MATLAB default v7 format).
 
-    With ``backup`` an existing file is first copied to ``mrSession.mat.bak``.
+    With ``backup`` an existing file is first copied to ``mrSession.mat.bak``. Writes whatever
+    is on disk: the check against a second writer is core/mlr.py's ``save_session``.
     """
-    path = os.path.join(os.fspath(home_dir), "mrSession.mat")
+    path = _session_file(home_dir)
     if backup and os.path.isfile(path):
         shutil.copy2(path, path + ".bak")
     matfile.savemat(path, {"session": session, "groups": groups})

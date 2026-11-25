@@ -21,12 +21,15 @@ function phase4_check(sessionDir)
 %           The window is closed WITHOUT mrQuit, so mrLastView.mat is not saved and the
 %           session is not modified. Do not use the window while this runs.
 %           Needs the Image Processing Toolbox (roipoly, bwconncomp).
+%           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the
+%           date and the arguments for validation/reference_manifest.json.
 %
 %   example:
 %     addpath ~/proj/mrPyTools/validation
 %     phase4_check('~/data/s001720171026')
 
 if nargin < 1, help phase4_check; return; end
+metaArgs = {sessionDir};                      % the argument as given, for ref.meta
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
 outDir = fullfile(thisDir, 'out', 'phase4');
@@ -35,6 +38,7 @@ origDir = pwd;
 cleanupDir = onCleanup(@() cd(origDir));
 
 ref = struct;
+ref.meta = referenceMeta(mfilename, metaArgs);
 ref.matlabVersion = version;
 ref.mrLoadRetVersion = mrLoadRetVersion;
 ref.date = datestr(now);

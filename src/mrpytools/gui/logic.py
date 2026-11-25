@@ -27,7 +27,7 @@ from ..mlab import mround
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
            "update_gui_state", "interrogator_choices", "interrogate_click", "interrogate_coords", "check_interrogator", "coords_from_base",
            "interrogator_acts", "multi_axis_mode", "multi_mouse_coords", "on_multi_click", "surface_mouse_coords",
-           "on_arrow_key"]
+           "on_arrow_key", "registry_actions_state"]
 
 # GLM_v2 roiDisplayModePopup entries and their showROIs values (GLM_v2Plugin.m:141-161, 408-428)
 DISPLAY_MODES = [("Selected ROIs (Voxels)", "selected"), ("Selected ROIs (Perimeter)", "selected perimeter"),
@@ -512,3 +512,25 @@ def on_arrow_key(v, key: str) -> bool:
         new = min(max(cur + (1 if key == "down" else -1), 1), n)
         return new != cur and on_scan(v, new)
     return False
+
+
+# ----------------------------------------------------------------------------------------------
+# the registry's menu items (plugins/registry.py): what the window shows when a menu opens
+# ----------------------------------------------------------------------------------------------
+def registry_actions_state(v, names, busy: bool = False) -> dict:
+    """For the registry menu items ``names``: ``name -> (enabled, text)`` as the window shows
+    them when their menu opens -- placeholders disabled; while a background job runs (``busy``)
+    only the ``concurrent`` items enabled (one analysis at a time); otherwise the ``enable_if``
+    rule (mlrGuiSet's enabling: Calculate Distance only on a flat base); the text from the
+    ``label_for`` rule (the Flat Viewer item reads 'Surface Viewer' for a surface). Unknown names
+    are left out."""
+    from ..plugins.registry import entry_enabled, entry_label, menu_entry
+    out = {}
+    for name in names:
+        entry = menu_entry(name)
+        if entry is None:
+            continue
+        enabled = entry.run is not None and (entry.concurrent or not busy) \
+            and entry_enabled(entry, v)
+        out[name] = (bool(enabled), entry_label(entry, v))
+    return out

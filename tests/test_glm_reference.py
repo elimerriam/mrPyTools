@@ -1,31 +1,27 @@
 """The GLM against MATLAB, using validation/reference_glm.mat.
 
 Run ``glm_check`` in MATLAB first (see validation/glm_check.m); every test here skips while the
-reference file is absent. The reference is produced by mrTools' own hrfDiffGamma, makeglm, getr2
-and getGlmContrast on the 7T event-related session.
+reference file is absent (suite 'glm' of tests/_reference.py). The reference is produced by
+mrTools' own hrfDiffGamma, makeglm, getr2 and getGlmContrast on the 7T event-related session.
 """
-
-import os
 
 import numpy as np
 import pytest
 
+from _reference import reference
 from mrpytools.analysis.eventrelated import get_r2, load_scan
 from mrpytools.analysis.glm import get_glm_contrast, hrf_diff_gamma, make_glm
 from mrpytools.analysis.stimvol import get_stimvol
 from mrpytools.core.mlr import close_session, mlr, open_session
 from mrpytools.core.view import new_view, view_get, view_set
-from mrpytools.io import matfile
 from mrpytools.io.matfile import MatStruct, is_empty
 
-REFERENCE = os.path.join(os.path.dirname(__file__), "..", "validation", "reference_glm.mat")
+pytestmark = pytest.mark.matlab_reference("glm")
 
 
 @pytest.fixture(scope="module")
 def reference_glm():
-    if not os.path.isfile(REFERENCE):
-        pytest.skip("validation/reference_glm.mat not found (run validation/glm_check.m in MATLAB)")
-    return matfile.loadmat(REFERENCE)["ref"]
+    return reference("glm")
 
 
 @pytest.fixture

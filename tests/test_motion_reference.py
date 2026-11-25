@@ -1,23 +1,19 @@
-"""Compare the motion-estimation pieces with MATLAB (validation/motion_check.m). Skipped until
-validation/reference_motion.mat exists. The inputs are closed-form volumes rebuilt here."""
-
-import os
+"""Compare the motion-estimation pieces with MATLAB (validation/motion_check.m). Needs
+validation/reference_motion.mat (suite 'motion' of tests/_reference.py; its tests skip while the
+file is missing). The inputs are closed-form volumes rebuilt here."""
 
 import numpy as np
 import pytest
 
-from _phase1 import VALIDATION_DIR
+from _reference import reference
 from mrpytools.analysis import registration as R
-from mrpytools.io import matfile
 
-REF = os.path.join(VALIDATION_DIR, "reference_motion.mat")
+pytestmark = pytest.mark.matlab_reference("motion")
 
 
 @pytest.fixture(scope="module")
 def ref():
-    if not os.path.isfile(REF):
-        pytest.skip("validation/reference_motion.mat not found (run validation/motion_check.m in MATLAB)")
-    return matfile.loadmat(REF)["ref"]
+    return reference("motion")
 
 
 def _vol(dx=0.0, dy=0.0, dz=0.0):

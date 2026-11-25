@@ -379,3 +379,105 @@ def test_excepthook_reports_uncaught_exceptions(headless_ui, monkeypatch, caplog
         restore()
     assert sys.excepthook is not None and threading.excepthook is not None
     headless_ui.errors.clear()
+
+
+# ------------------------------------------------------------------------------ figures
+def _spec(name="fig", **kw):
+    from mrpytools.plot.figure import FigureSpec, Panel
+    return FigureSpec(name, 1, 1, [Panel(0, 0)], **kw)
+
+
+def test_show_figure_replaces_the_graph_window(headless_ui):
+    """selectGraphWin with 'Replace' (the default): the current graph window is reused -- its
+    previous figure goes (closed, on_close called) and a new handle shows the new spec."""
+    gone = []
+    h1 = mlr.ui.show_figure(_spec("a"))
+    h1.on_close(lambda: gone.append("a"))
+    assert isinstance(h1, U.FigureHandle) and h1.spec.name == "a" and not h1.closed
+    assert mlr.ui.current_figure() is h1
+    h2 = mlr.ui.show_figure(_spec("b"))
+    assert h1.closed and gone == ["a"] and not h2.closed and mlr.ui.current_figure() is h2
+    assert headless_ui.figures == [h1, h2]
+    assert headless_ui.calls_to("show_figure")[-1].kwargs == {"window": None, "new": False}
+    # 'make new': both stay open; the newest is the current one
+    h3 = mlr.ui.show_figure(_spec("c"), new=True)
+    assert not h2.closed and mlr.ui.current_figure() is h3
+    h3.close()
+    assert h3.closed and mlr.ui.current_figure() is h2              # back to the older one
+    h3.close()                                                      # (twice: nothing)
+    assert len(headless_ui.calls_to("figure_close")) == 1
+
+
+def test_show_figure_with_the_make_new_preference(headless_ui, monkeypatch):
+    from mrpytools.core import prefs
+    monkeypatch.setattr(prefs, "get_pref", lambda name: "Make new" if name == "graphWindow" else None)
+    h1 = mlr.ui.show_figure(_spec("a"))
+    h2 = mlr.ui.show_figure(_spec("b"))
+    assert not h1.closed and not h2.closed
+
+
+def test_named_windows_persist(headless_ui):
+    """name=: a window of its own (mlrSmartfig): reused for the same name, never taken by a graph
+    figure, and its on_close called when it goes (mlrDisplayEPIClose)."""
+    closed = []
+    epi = mlr.ui.show_figure(_spec("epi"), name="mlrDisplayEPI")
+    epi.on_close(lambda: closed.append(1))
+    graph = mlr.ui.show_figure(_spec("graph"))
+    assert not epi.closed and mlr.ui.current_figure() is graph
+    assert mlr.ui.current_figure("mlrDisplayEPI") is epi
+    assert epi.update(_spec("epi 2"), drawnow=True) and epi.spec.name == "epi 2"
+    assert headless_ui.calls_to("figure_update")[-1].kwargs == {"window": "mlrDisplayEPI",
+                                                                 "drawnow": True}
+    epi2 = mlr.ui.show_figure(_spec("epi 3"), name="mlrDisplayEPI")
+    assert epi.closed and closed == [1] and mlr.ui.current_figure("mlrDisplayEPI") is epi2
+    assert not graph.closed
+    epi2.window_closed()                                            # the user closed it
+    assert epi2.closed and mlr.ui.current_figure("mlrDisplayEPI") is None
+    assert not epi2.update(_spec("late"))                           # a closed figure: nothing
+
+
+def test_figure_handle_runs_the_handlers(headless_ui):
+    from mrpytools.plot.figure import FigureSpec, Panel
+    clicks = []
+
+    def on_click(i, x, y, mods):
+        clicks.append((i, x, y, mods))
+        return FigureSpec("clicked", 1, 1, [Panel(0, 0, title="%g,%g" % (x, y))],
+                          on_click=on_click, on_key=on_key)
+
+    def on_key(key):
+        return None if key != "right" else FigureSpec("keyed", 1, 1, [Panel(0, 0)])
+    h = mlr.ui.show_figure(_spec(on_click=on_click, on_key=on_key))
+    new = h.click(0, 2.0, 3.0, ("shift",))
+    assert h.spec is new and new.panels[0].title == "2,3"
+    assert clicks == [(0, 2.0, 3.0, frozenset({"shift"}))]
+    assert h.key("left") is None and h.spec is new                  # unchanged
+    assert h.key("right").name == "keyed" and h.spec.name == "keyed"
+    assert h.click(0, 1, 1) is None                                 # keyed has no click handler
+    h.close()
+    assert h.click(0, 1, 1) is None and h.key("right") is None
+
+
+def test_on_close_errors_are_reported(headless_ui):
+    h = mlr.ui.show_figure(_spec())
+    h.on_close(lambda: 1 / 0)
+    later = []
+    h.on_close(lambda: later.append(1))
+    h.close()
+    assert later == [1] and len(headless_ui.errors) == 1             # reported, the rest ran
+    assert "ZeroDivisionError" in headless_ui.errors[0].text
+    headless_ui.errors.clear()
+
+
+def test_get_points_and_info_dialog(headless_ui, caplog):
+    import numpy as np
+    assert mlr.ui.get_points("view", "Click") is None                # no GUI: cancelled
+    pts = mlr.ui.get_points("view", "Click", default=[[1, 2], [3, 4]])
+    assert pts.shape == (2, 2) and pts.tolist() == [[1.0, 2.0], [3.0, 4.0]]
+    assert headless_ui.calls_to("get_points")[0].args == ("Click",)
+    with caplog.at_level(logging.INFO, logger="mrpytools"):
+        mlr.ui.info_dialog("10.0 mm", title="Calculate Distance")
+    assert headless_ui.calls_to("info_dialog") == [U.UICall("info_dialog", ("10.0 mm",),
+                                                            {"title": "Calculate Distance"})]
+    assert "10.0 mm" in caplog.text
+    assert isinstance(np.asarray(pts), np.ndarray)

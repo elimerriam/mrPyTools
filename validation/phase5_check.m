@@ -9,18 +9,22 @@ function phase5_check(sessionDir)
 %           and writes <this folder>/reference_phase5.mat for tests/test_phase5_reference.py.
 %           The session is opened with mrOpenWindow and the window is closed WITHOUT mrQuit;
 %           the session is not modified. Needs the Image Processing Toolbox.
+%           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the
+%           date and the arguments for validation/reference_manifest.json.
 %
 %   example:
 %     addpath ~/proj/mrPyTools/validation
 %     phase5_check('~/data/s001720171026')
 
 if nargin < 1, help phase5_check; return; end
+metaArgs = {sessionDir};                      % the argument as given, for ref.meta
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
 origDir = pwd;
 cleanupDir = onCleanup(@() cd(origDir));
 
 ref = struct;
+ref.meta = referenceMeta(mfilename, metaArgs);
 ref.matlabVersion = version;
 ref.date = datestr(now);
 

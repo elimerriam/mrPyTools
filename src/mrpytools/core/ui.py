@@ -3,16 +3,18 @@
 mrLoadRet talks to its user through a handful of MATLAB functions -- ``disp``, ``mrWarnDlg``,
 ``mrErrorDlg``, ``questdlg``/``askuser``, ``selectInList``, ``uigetfile``/``uiputfile``,
 ``mrParamsDialog``, ``mrWaitBar``, ``mlrGuiSet``, ``refreshMLRDisplay``,
-``mrInterrogator('updateInterrogator')`` and the analysis GUIs -- each of which does something
-else when no GUI is up. Here they are the methods of one :class:`UserInterface`, and the one in
-use is ``mlr.ui`` (core/mlr.py):
+``mrInterrogator('updateInterrogator')``, the analysis GUIs, and the figures plots draw into
+(``selectGraphWin``, ``mlrSmartfig``, ``getpts`` on the main image) -- each of which does
+something else when no GUI is up. Here they are the methods of one :class:`UserInterface`, and
+the one in use is ``mlr.ui`` (core/mlr.py):
 
 * :class:`UserInterface` itself is the behaviour without a GUI: MATLAB's no-GUI branches, i.e.
   what the port did before this module existed (dialogs answer with their defaults, warnings are
-  ``warnings.warn``, disp messages go nowhere but the log);
+  ``warnings.warn``, disp messages go nowhere but the log, figures are kept but not drawn);
 * :class:`HeadlessUI` is the same and records every call, for tests (tests/conftest.py gives
   every test a fresh one);
-* ``gui.dialogs.QtUI`` is the main window's: Qt dialogs, the window's sync/redraw, error dialogs.
+* ``gui.dialogs.QtUI`` is the main window's: Qt dialogs, the window's sync/redraw, error dialogs,
+  graph windows.
 
 Install one with ``mlr.install_ui(ui)`` (which returns the previous one) or ``with use_ui(ui):``.
 The old hooks ``mlr.warn``, ``mlr.disp``, ``mlr.ask``, ``mlr.params_dialog``, ``mlr.progress``,
@@ -20,6 +22,13 @@ The old hooks ``mlr.warn``, ``mlr.disp``, ``mlr.ask``, ``mlr.params_dialog``, ``
 analysis-dialog hooks keep their call signatures and forward to ``mlr.ui``. New code should call
 the explicit methods (``mlr.ui.select_from_list(...)`` rather than ``mlr.ask(title, {'dialog':
 'selectInList', ...})``).
+
+Figures: a plot builds a :class:`~mrpytools.plot.figure.FigureSpec` and shows it with
+``handle = mlr.ui.show_figure(spec)`` -- the graph window as selectGraphWin picks it, or a named
+window that persists (``name='mlrDisplayEPI'``, as mlrSmartfig). The :class:`FigureHandle` shows
+another spec in the same window (``update``), closes it (``close``) and calls back when the
+figure goes (``on_close``); the spec's click and key handlers run when the user clicks or types
+in the window (``click`` / ``key``, which tests call directly).
 
 Logging: every message also goes to the ``"mrpytools"`` logger -- disp at INFO, warnings at
 WARNING, errors at ERROR with the full traceback. :func:`configure_logging` (the GUI calls it at
@@ -40,9 +49,9 @@ import threading
 import traceback
 import warnings
 
-__all__ = ["UserInterface", "HeadlessUI", "ProgressHandle", "UICall", "ReportedError", "use_ui",
-           "report_error", "format_error", "configure_logging", "reset_logging",
-           "default_log_file", "log_file_path", "install_excepthook", "log"]
+__all__ = ["UserInterface", "HeadlessUI", "ProgressHandle", "FigureHandle", "UICall",
+           "ReportedError", "use_ui", "report_error", "format_error", "configure_logging",
+           "reset_logging", "default_log_file", "log_file_path", "install_excepthook", "log"]
 
 log = logging.getLogger("mrpytools")
 
@@ -156,6 +165,115 @@ class ProgressHandle:
         return False
 
 
+class FigureHandle:
+    """A figure on the screen: what :meth:`UserInterface.show_figure` returns (MATLAB's figure
+    handle; mlrSmartfig's for a named window).
+
+    ``spec`` is the :class:`~mrpytools.plot.figure.FigureSpec` shown and ``name`` the window's
+    name (None for a graph window). :meth:`update` shows another spec in the same window,
+    :meth:`close` closes it (closeGraphWin), :meth:`on_close` registers ``fn()`` to be called
+    once when the figure goes -- closed by the user or by code, or replaced in its window by
+    another figure (a later show_figure that reuses the window returns a new handle). ``closed``
+    tells whether it went. :meth:`click`, :meth:`key` and :meth:`move` run the spec's handlers
+    (plot/figure.py) and show the spec they return; the window calls them on mouse and key
+    events, and scripts and tests can too. Without a GUI nothing is drawn: the handle keeps the
+    spec."""
+
+    def __init__(self, ui, spec, name=None):
+        self.ui = ui
+        self.spec = spec
+        self.name = name
+        self.closed = False
+        self._close_callbacks: list = []
+
+    def __repr__(self):
+        title = getattr(self.spec, "name", None)
+        state = "closed" if self.closed else "open"
+        return f"<{type(self).__name__} {title!r}{f' ({self.name})' if self.name else ''} {state}>"
+
+    def update(self, spec, *, drawnow=False) -> bool:
+        """Show ``spec`` in this figure's window. ``drawnow``: a GUI repaints at once and handles
+        pending events (MATLAB's ``drawnow``), so that a loop can animate and still see a click
+        that stops it. Does nothing, returning False, once the figure is closed."""
+        if self.closed:
+            return False
+        self.ui._record("figure_update", spec, window=self.name, drawnow=drawnow)
+        self.spec = spec
+        self._draw(drawnow)
+        return True
+
+    def close(self):
+        """Close the figure (its window goes); the on_close functions are called."""
+        if self.closed:
+            return
+        self.ui._record("figure_close", self.name)
+        self._finish()
+        self._close_window()
+
+    def on_close(self, fn):
+        """Call ``fn()`` when the figure goes (once)."""
+        self._close_callbacks.append(fn)
+
+    def click(self, panel_index, x, y, modifiers=()):
+        """A click at data coordinates (x, y) of panel ``panel_index`` (an index into
+        ``spec.panels``) with ``modifiers`` (plot/figure.py MODIFIERS): the spec's ``on_click``
+        runs and the spec it returns is shown. Returns that spec, or None."""
+        from ..plot.figure import dispatch_click
+        if self.closed:
+            return None
+        new = dispatch_click(self.spec, panel_index, x, y, modifiers)
+        if new is not None:
+            self.update(new)
+        return new
+
+    def key(self, key):
+        """A key typed in the window ('left', 'escape', 'a', ...): ``on_key`` runs and its spec is
+        shown. Returns that spec, or None."""
+        from ..plot.figure import dispatch_key
+        if self.closed:
+            return None
+        new = dispatch_key(self.spec, key)
+        if new is not None:
+            self.update(new)
+        return new
+
+    def move(self, panel_index, x, y):
+        """The mouse moved to (x, y) of panel ``panel_index``: ``on_move`` runs and its spec is
+        shown. Returns that spec, or None."""
+        from ..plot.figure import dispatch_move
+        if self.closed:
+            return None
+        new = dispatch_move(self.spec, panel_index, x, y)
+        if new is not None:
+            self.update(new)
+        return new
+
+    # -- for a GUI ---------------------------------------------------------------------------
+    def _finish(self):
+        """The figure is gone (closed, or replaced in its window): forget it, call back, once."""
+        if self.closed:
+            return
+        self.closed = True
+        self.ui._forget_figure(self)
+        for fn in list(self._close_callbacks):
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001  (one failing callback must not stop the rest)
+                report_error(e, f"(close of figure {getattr(self.spec, 'name', '')})")
+
+    def window_closed(self):
+        """The user closed the figure's window (a GUI calls this)."""
+        if not self.closed:
+            self.ui._record("figure_closed_by_user", self.name)
+            self._finish()
+
+    def _draw(self, drawnow):        # a GUI draws self.spec here
+        pass
+
+    def _close_window(self):         # a GUI closes the window here
+        pass
+
+
 class UserInterface:
     """What the core asks of a user interface. This class is the behaviour without a GUI.
 
@@ -179,6 +297,8 @@ class UserInterface:
         #: 'colorBlendingPopup' (core/viewget_analysis.py). None = no GUI: MATLAB's no-GUI
         #: branches. The main window keeps it current (gui/logic.py update_gui_state).
         self.gui_state = None
+        self._graph_figures: list = []        # open graph-window figures (MLR.graphFigure)
+        self._named_figures: dict = {}        # name -> the open figure of a named window
 
     def __repr__(self):
         return f"<{type(self).__name__}>"
@@ -303,6 +423,96 @@ class UserInterface:
                                                                 ("background", background)) if on})
         return ProgressHandle(self, text, cancellable=cancellable, background=background)
 
+    # ------------------------------------------------------------------------------- figures
+    def show_figure(self, spec, *, name=None, new=False) -> FigureHandle:
+        """Show the :class:`~mrpytools.plot.figure.FigureSpec` ``spec`` and return its
+        :class:`FigureHandle`.
+
+        Without ``name``, MATLAB's ``selectGraphWin``: with the 'graphWindow' preference
+        'Replace' (the default) the current graph window -- the most recent one still open -- is
+        cleared and reused, otherwise (or with ``new=True``, selectGraphWin's 'make new') a new
+        graph window opens. With ``name``, a named window that persists, like
+        ``mlrSmartfig(name)``: shown again under the same name, the same window is reused (it is
+        not one of the graph windows). A reused window's previous figure goes (its handle is
+        closed and its on_close functions run). Without a GUI nothing is drawn; the handle keeps
+        the spec."""
+        self._record("show_figure", spec, window=name, new=new)
+        old = None if new else self._figure_to_replace(name)
+        handle = self._new_figure(spec, name, old)
+        if old is not None:
+            old._finish()
+        if name is None:
+            if old is not None and old in self._graph_figures:
+                self._graph_figures.remove(old)
+            self._graph_figures.append(handle)
+        else:
+            self._named_figures[name] = handle
+        handle._draw(False)
+        return handle
+
+    def _figure_to_replace(self, name):
+        """The open figure whose window show_figure reuses, or None."""
+        if name is not None:
+            old = self._named_figures.get(name)
+            return old if old is not None and not old.closed else None
+        if not self._replace_graph_window():
+            return None
+        open_ = [h for h in self._graph_figures if not h.closed]
+        return open_[-1] if open_ else None
+
+    @staticmethod
+    def _replace_graph_window() -> bool:
+        """mrGetPref('graphWindow') is 'Replace' (selectGraphWin's test)."""
+        from .prefs import get_pref
+        pref = get_pref("graphWindow")
+        if isinstance(pref, (list, tuple)):
+            pref = pref[0] if pref else "Replace"
+        return str(pref or "Replace").lower() == "replace"
+
+    def _new_figure(self, spec, name, reuse):
+        """A new handle for ``spec``, in the window of the figure ``reuse`` (or a new window).
+        A GUI makes and binds the window here."""
+        return FigureHandle(self, spec, name)
+
+    def _forget_figure(self, handle):
+        """``handle``'s figure went: it is no longer a graph window or a named window."""
+        if handle in self._graph_figures:
+            self._graph_figures.remove(handle)
+        if handle.name is not None and self._named_figures.get(handle.name) is handle:
+            del self._named_figures[handle.name]
+
+    def current_figure(self, name=None):
+        """The open figure of the named window ``name``, or (no name) the current graph window's
+        -- the figure show_figure would replace with 'Replace' -- or None."""
+        if name is not None:
+            h = self._named_figures.get(name)
+        else:
+            open_ = [h for h in self._graph_figures if not h.closed]
+            h = open_[-1] if open_ else None
+        return h if h is not None and not h.closed else None
+
+    def get_points(self, view, prompt="", *, default=None):
+        """MATLAB's ``getpts`` on the view's main image: the points the user clicks -- a click adds
+        a point, a double click ends (adding no further point), Backspace removes the last one,
+        Esc cancels -- as an n x 2 array of axes coordinates (x = column, y = row of the
+        displayed image, pixel centres at integers), or None if cancelled. Without a GUI
+        ``default``."""
+        self._record("get_points", prompt, default=default)
+        if default is None:
+            return None
+        import numpy as np
+        return np.asarray(default, dtype=float).reshape(-1, 2)
+
+    def info_dialog(self, text, *, title=None):
+        """An information dialog (MATLAB's msgbox): ``text``, logged at INFO. Without a GUI only
+        logged."""
+        self._record("info_dialog", text, title=title)
+        log.info("%s", text)
+        self._show_info_dialog(title, str(text))
+
+    def _show_info_dialog(self, title, text):
+        pass
+
     # ----------------------------------------------------------------------- the main window
     def gui_set(self, view, param=None, value=None, *args):
         """mlrGuiSet(view, param, value): show a changed value in the window's controls. Nothing
@@ -323,14 +533,17 @@ class HeadlessUI(UserInterface):
     """The no-GUI behaviour of :class:`UserInterface`, recording every call (for tests).
 
     ``calls`` lists :class:`UICall` (name, args, kwargs) in order -- ``gui_set`` records
-    (param, value), ``progress`` also 'progress_update' / 'progress_close'; ``calls_to(name)``
-    filters it. ``warnings`` and ``messages`` are the warn / disp texts. ``errors`` lists the
+    (param, value), ``progress`` also 'progress_update' / 'progress_close', ``show_figure``
+    also 'figure_update' / 'figure_close'; ``calls_to(name)`` filters it. ``warnings`` and
+    ``messages`` are the warn / disp texts. ``figures`` lists every :class:`FigureHandle`
+    show_figure returned (``figures[-1].spec`` is the last figure shown). ``errors`` lists the
     :class:`ReportedError` s shown; tests/conftest.py fails a test that leaves any there."""
 
     def __init__(self):
         super().__init__()
         self.calls: list[UICall] = []
         self.errors: list[ReportedError] = []
+        self.figures: list[FigureHandle] = []
 
     def _record(self, name, *args, **kwargs):
         self.calls.append(UICall(name, args, kwargs))
@@ -345,6 +558,11 @@ class HeadlessUI(UserInterface):
     @property
     def messages(self) -> list:
         return [c.args[0] for c in self.calls if c.name == "disp"]
+
+    def _new_figure(self, spec, name, reuse):
+        handle = super()._new_figure(spec, name, reuse)
+        self.figures.append(handle)
+        return handle
 
     def _show_error(self, title, text, details):
         self.errors.append(ReportedError(text, details, title))
@@ -411,11 +629,20 @@ def report_error(exc_or_msg, context=None, *, title=None, quiet=False):
 
     ``quiet=True`` is for callbacks that run on every mouse move (the coordinate readout), where
     a dialog per event would be unusable: the traceback is logged at DEBUG level -- the log file
-    only -- once per code location, and nothing is shown."""
+    only -- once per code location, and nothing is shown.
+
+    An exception whose class sets ``declined = True`` reports something the user chose not to do
+    (io/session.py ``SessionChangedError``: Cancel to overwriting a changed mrSession.mat): its
+    ``summary`` (or its text) goes to :meth:`UserInterface.warn` -- the log and the status bar --
+    with no error dialog."""
     if quiet:
         _log_quietly(exc_or_msg, context)
         return None
     from .mlr import mlr
+    if isinstance(exc_or_msg, BaseException) and getattr(exc_or_msg, "declined", False):
+        text = str(getattr(exc_or_msg, "summary", None) or exc_or_msg)
+        mlr.ui.warn(text if context is None else f"{context} {text}")
+        return text
     return mlr.ui.error(exc_or_msg, title=title, context=context)
 
 

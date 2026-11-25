@@ -1,0 +1,752 @@
+"""The MATLAB reference suites: one place that knows every comparison with MATLAB -- the file its
+tests need (validation/reference_<name>.mat, git-ignored and made by a check script in MATLAB),
+the MATLAB command that makes it -- and whether the files present are the ones recorded in the
+committed manifest, validation/reference_manifest.json.
+
+A test module that compares with MATLAB marks itself and gets its file through :func:`reference`
+(or :func:`reference_path`)::
+
+    from _reference import reference
+
+    pytestmark = pytest.mark.matlab_reference("phase4")
+
+    @pytest.fixture(scope="module")
+    def ref():
+        return reference("phase4")
+
+A missing file skips the test with one uniform reason -- "MATLAB reference 'phase4' missing:
+validation/reference_phase4.mat -- run phase4_check('~/data/s001720171026') in MATLAB" -- or, with
+``pytest --require-reference`` (or ``MRPY_REQUIRE_REFERENCE=1``), fails it. At the end of every
+run tests/conftest.py prints a "MATLAB references" section (:class:`Tracker`): each suite compared
+(its tests ran) or missing (how many tests skipped, and the command that makes the file), the
+file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
+whether it is the file the manifest records. tools/reference_manifest.py prints the same status
+and updates the manifest (:func:`main`).
+
+To add a suite (e.g. 'plots', validation/plots_check.m -> reference_plots.mat): one
+:class:`Suite` in :data:`SUITES`, the two declarations above in its test module (in place of its
+own skip), then -- once MATLAB has made the file -- ``python tools/reference_manifest.py --update
+plots`` and commit the manifest. tests/test_reference_status.py fails while a test module reads a
+reference_*.mat without going through this module.
+
+The manifest
+------------
+The reference files are machine-made and not in git; the manifest is. Per file it records the
+SHA-256 and size, when and on which platform MATLAB wrote it (the MAT header), the MATLAB
+version, the mrTools commit and whether that checkout had local changes, the mrPyTools commit of
+the check script, the script and its arguments -- from the file's ``ref.meta``
+(validation/referenceMeta.m, written by every check script since 2026-11-25) or, for older files,
+from what they hold (``ref.matlabVersion``; the session as ``ref.homeDir``/``ref.sessionPath``);
+unknown fields are null. It is the record of which reference files the validation was last
+proven against. MATLAB stores the time in every file it saves, so a file made again -- even on the
+same machine, with the same MATLAB and mrTools -- has another hash. The states:
+
+* ``recorded``: the file is the one in the manifest;
+* ``differs`` / ``unrecorded``: the file is not the one the manifest records (or has no entry).
+  The comparisons run against it all the same and the summary says so; with
+  ``--require-reference`` the run then fails (exit status 1) after the tests, because the
+  manifest would no longer describe what was compared: if the new file is intended, run
+  ``python tools/reference_manifest.py --update <name>`` and commit the manifest;
+* ``missing``: the comparisons skip (fail with --require-reference). An entry for a file that is
+  not on this machine is kept (another machine has the file), and shown.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass
+
+__all__ = ["Suite", "SUITES", "CONFIG", "MARKER", "REQUIRE_OPTION", "REQUIRE_ENV", "reference",
+           "reference_path", "missing_reason", "file_record", "ref_provenance", "read_manifest",
+           "write_manifest", "manifest_entry", "suite_status", "Status", "Tracker", "TRACKER",
+           "main"]
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.dirname(TESTS_DIR)
+
+MARKER = "matlab_reference"
+REQUIRE_OPTION = "--require-reference"
+REQUIRE_ENV = "MRPY_REQUIRE_REFERENCE"
+TOOL = "python tools/reference_manifest.py"
+MATLAB_PATH = "addpath ~/proj/mrPyTools/validation, with mrTools on the MATLAB path"
+MANIFEST_FORMAT = 1
+ENTRY_FIELDS = ("file", "sha256", "size", "created", "platform", "matlab_version",
+                "mrtools_commit", "mrtools_modified", "mrpytools_commit", "script", "arguments",
+                "recorded")
+
+
+@dataclass(frozen=True)
+class Suite:
+    """One comparison with MATLAB: the reference file (in validation/) its tests need, the check
+    script that writes it, the MATLAB command (after ``addpath ~/proj/mrPyTools/validation``),
+    the test files, what has to be done first outside MATLAB, and conditions worth knowing."""
+    name: str
+    file: str
+    script: str
+    command: str
+    tests: tuple = ()
+    first: str = ""
+    notes: str = ""
+
+    def how_to_make(self) -> str:
+        text = f"run {self.command} in MATLAB"
+        return text + f", after {self.first}" if self.first else text
+
+
+#: every reference suite, in the order of HANDOFF.md's validation record (README.md has the
+#: procedures in full)
+SUITES: dict = {s.name: s for s in (
+    Suite("phase0", "reference_phase0.mat", "phase0_check.m",
+          "phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy')",
+          ("tests/test_session_reference.py",),
+          first="mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy in the venv",
+          notes="it also checks that MATLAB reads the Python-written copy"),
+    Suite("phase1", "reference_phase1.mat", "phase1_check.m",
+          "phase1_check('~/data/s001720171026')", ("tests/test_phase1_reference.py",),
+          notes="mrLoadRet not running; answer y, then n, to mrReadme's two questions"),
+    Suite("phase2", "reference_phase2.mat", "phase2_check.m",
+          "phase2_check('~/data/s001720171026')", ("tests/test_phase2_reference.py",),
+          notes="mrLoadRet not running"),
+    Suite("phase4", "reference_phase4.mat", "phase4_check.m",
+          "phase4_check('~/data/s001720171026')", ("tests/test_phase4_reference.py",),
+          notes="mrLoadRet not running, Image Processing Toolbox; run it a second time after "
+                "pytest has written validation/out/phase4/py_*.mat"),
+    Suite("phase5", "reference_phase5.mat", "phase5_check.m",
+          "phase5_check('~/data/s001720171026')", ("tests/test_phase5_reference.py",),
+          notes="mrLoadRet not running, Image Processing Toolbox"),
+    Suite("motion", "reference_motion.mat", "motion_check.m", "motion_check",
+          ("tests/test_motion_reference.py",),
+          notes="addpath(genpath('~/proj/mrTools')) first"),
+    Suite("glm", "reference_glm.mat", "glm_check.m",
+          "glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')",
+          ("tests/test_glm_reference.py",), notes="mrTools and mgl on the MATLAB path"),
+    Suite("plots", "reference_plots.mat", "plots_check.m",
+          "plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
+          "CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')",
+          ("tests/test_plots_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first"),
+)}
+
+#: where the files are, and which suites are active: tests point these elsewhere (``suites``
+#: None = :data:`SUITES`, ``manifest`` None = reference_manifest.json in ``validation_dir``)
+CONFIG = {"validation_dir": os.path.join(REPO_DIR, "validation"), "manifest": None,
+          "suites": None}
+
+
+def active_suites() -> dict:
+    return CONFIG["suites"] if CONFIG["suites"] is not None else SUITES
+
+
+def validation_dir() -> str:
+    return CONFIG["validation_dir"]
+
+
+def manifest_path() -> str:
+    return CONFIG["manifest"] or os.path.join(validation_dir(), "reference_manifest.json")
+
+
+def _suite(name) -> Suite:
+    try:
+        return active_suites()[name]
+    except KeyError:
+        raise KeyError(f"no MATLAB reference suite {name!r} in tests/_reference.py SUITES "
+                       f"(known: {', '.join(active_suites())})") from None
+
+
+def _shown(path) -> str:
+    """A path as the messages show it: relative to the repository when inside it."""
+    path = os.path.abspath(path)
+    try:
+        rel = os.path.relpath(path, REPO_DIR)
+    except ValueError:                      # (another drive)
+        return path
+    return path if rel.startswith("..") else rel
+
+
+def env_requires() -> bool:
+    """MRPY_REQUIRE_REFERENCE set to 1/true/yes/on."""
+    return os.environ.get(REQUIRE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# ==============================================================================================
+# what the tests call
+# ==============================================================================================
+def missing_reason(name_or_suite) -> str:
+    """The one reason every test of a suite gives when its file is missing."""
+    s = name_or_suite if isinstance(name_or_suite, Suite) else _suite(name_or_suite)
+    return (f"MATLAB reference '{s.name}' missing: "
+            f"{_shown(os.path.join(validation_dir(), s.file))} -- {s.how_to_make()}")
+
+
+_MISSING = re.compile(r"MATLAB reference '([^']+)' missing:")
+
+
+def reference_path(name) -> str:
+    """The path of suite ``name``'s reference file. If it is missing, the calling test is
+    skipped with :func:`missing_reason` -- failed instead with --require-reference."""
+    s = _suite(name)
+    path = os.path.join(validation_dir(), s.file)
+    if not os.path.isfile(path):
+        import pytest
+        if TRACKER.required or env_requires():
+            pytest.fail(f"{missing_reason(s)} [{REQUIRE_OPTION}]", pytrace=False)
+        pytest.skip(missing_reason(s))
+    return path
+
+
+def reference(name):
+    """Suite ``name``'s reference: the ``ref`` struct its check script saved (skip/fail as
+    :func:`reference_path` when the file is missing). The SHA-256 of the bytes loaded and the
+    provenance the file holds are kept for the end-of-run summary."""
+    path = reference_path(name)
+    with open(path, "rb") as f:
+        data = f.read()
+    from mrpytools.io import matfile
+    ref = matfile.loadmat(data)["ref"]
+    TRACKER.loaded[name] = file_record(path, data, ref)
+    return ref
+
+
+# ==============================================================================================
+# what a file holds
+# ==============================================================================================
+_HEADER = re.compile(r"Platform:\s*(?P<platform>[^,]+),\s*Created on:\s*(?P<created>.+)$")
+
+
+def mat_header_info(data) -> dict:
+    """``created`` (ISO, local time of the machine that wrote it) and ``platform`` from a MAT
+    file's 116-byte header text ('MATLAB 5.0 MAT-file, Platform: MACA64, Created on: Sun Nov 22
+    17:18:29 2026'); None when the header does not say."""
+    text = bytes(data[:116]).decode("latin-1", "replace").rstrip(" \x00")
+    m = _HEADER.search(text)
+    if m is None:
+        return {"created": None, "platform": None}
+    created = m.group("created").strip()
+    try:
+        created = datetime.datetime.strptime(created, "%a %b %d %H:%M:%S %Y").isoformat(sep=" ")
+    except ValueError:
+        pass
+    return {"created": created, "platform": m.group("platform").strip()}
+
+
+def _tilde(path: str) -> str:
+    """/Users/<name>/... and /home/<name>/... as ~/... (machine-independent in the manifest)."""
+    return re.sub(r"^/(?:Users|home)/[^/]+(?=/|$)", "~", str(path))
+
+
+def _text_or_none(x):
+    if x is None:
+        return None
+    s = str(x).strip()
+    return s or None
+
+
+def _flag_or_none(x):
+    import numpy as np
+    if x is None or (isinstance(x, np.ndarray) and x.size == 0):
+        return None
+    return bool(np.ravel(np.asarray(x))[0])
+
+
+def ref_provenance(ref) -> dict:
+    """The provenance a reference holds: ``ref.meta`` (validation/referenceMeta.m: matlabVersion,
+    mrToolsCommit, mrToolsModified, mrPyToolsCommit, script, arguments) or, in a file made
+    before ref.meta existed, ``ref.matlabVersion`` and the session the script was given, which
+    it kept as ``ref.sessionPath`` / ``ref.homeDir``. Fields not known are None."""
+    from mrpytools.io.matfile import MatStruct, as_list
+    out = {"matlab_version": None, "mrtools_commit": None, "mrtools_modified": None,
+           "mrpytools_commit": None, "script": None, "arguments": None}
+    if not isinstance(ref, MatStruct):
+        return out
+    meta = ref.get("meta")
+    if isinstance(meta, MatStruct):
+        out["matlab_version"] = _text_or_none(meta.get("matlabVersion"))
+        out["mrtools_commit"] = _text_or_none(meta.get("mrToolsCommit"))
+        out["mrtools_modified"] = _flag_or_none(meta.get("mrToolsModified"))
+        out["mrpytools_commit"] = _text_or_none(meta.get("mrPyToolsCommit"))
+        script = _text_or_none(meta.get("script"))
+        out["script"] = script if script is None or script.endswith(".m") else script + ".m"
+        if "arguments" in meta:
+            out["arguments"] = [_tilde(a) for a in as_list(meta.get("arguments"))]
+    else:
+        out["matlab_version"] = _text_or_none(ref.get("matlabVersion"))
+        where = _text_or_none(ref.get("sessionPath")) or _text_or_none(ref.get("homeDir"))
+        if where:
+            out["arguments"] = [_tilde(where)]
+    return out
+
+
+def file_record(path, data=None, ref=None) -> dict:
+    """What is known about a reference file: ``file``, ``sha256``, ``size``, ``created`` and
+    ``platform`` (MAT header) and, given the loaded ``ref``, its provenance
+    (:func:`ref_provenance`)."""
+    if data is None:
+        with open(path, "rb") as f:
+            data = f.read()
+    rec = {"file": os.path.basename(path), "sha256": hashlib.sha256(data).hexdigest(),
+           "size": len(data)}
+    rec.update(mat_header_info(data))
+    if ref is not None:
+        rec.update(ref_provenance(ref))
+    return rec
+
+
+# ==============================================================================================
+# the manifest
+# ==============================================================================================
+def read_manifest(path=None):
+    """``(entries, problem)``: the manifest's ``{suite name: entry}`` and None -- or ``{}`` and
+    a message when the file is missing or unreadable."""
+    path = path or manifest_path()
+    if not os.path.isfile(path):
+        return {}, f"{_shown(path)} does not exist"
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        entries = doc["references"]
+        if not isinstance(entries, dict) or not all(isinstance(e, dict) for e in entries.values()):
+            raise ValueError("'references' must map suite names to objects")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return {}, f"{_shown(path)} is unreadable ({type(e).__name__}: {e})"
+    return entries, None
+
+
+_ABOUT = ("The MATLAB reference files (validation/reference_<name>.mat; git-ignored, made by the "
+          "check scripts in MATLAB) the MATLAB-comparison tests were last proven against: per "
+          "file its SHA-256, size, when and where MATLAB wrote it, the MATLAB version, the "
+          "mrTools commit (mrtools_modified: local changes), the mrPyTools commit of the check "
+          "script, the script and its arguments (null: not known). Made with " + TOOL +
+          " --update [NAME ...]; the suites are in tests/_reference.py, the procedures in "
+          "README.md.")
+
+
+def write_manifest(entries, path=None) -> str:
+    """Write the manifest: the registered suites' entries in :data:`SUITES` order, then any
+    others; each entry's fields in :data:`ENTRY_FIELDS` order. Atomic (temp file + rename)."""
+    path = path or manifest_path()
+    order = [n for n in active_suites() if n in entries] + sorted(n for n in entries
+                                                                  if n not in active_suites())
+    refs = {}
+    for n in order:
+        e = entries[n]
+        refs[n] = {k: e.get(k) for k in ENTRY_FIELDS}
+        refs[n].update({k: v for k, v in e.items() if k not in ENTRY_FIELDS})
+    doc = {"about": _ABOUT, "format": MANIFEST_FORMAT, "references": refs}
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+    return path
+
+
+def _now() -> str:
+    """Now, with the UTC offset (the manifest may be updated on machines in other zones)."""
+    return datetime.datetime.now().astimezone().isoformat(sep=" ", timespec="seconds")
+
+
+def manifest_entry(suite, path=None) -> dict:
+    """The manifest entry for ``suite``'s file on disk. The file is loaded for the provenance it
+    holds; one mrpytools cannot read (a -v7.3 file) is recorded with what its header says, and
+    ``unreadable`` set."""
+    path = path or os.path.join(validation_dir(), suite.file)
+    with open(path, "rb") as f:
+        data = f.read()
+    ref, problem = None, None
+    try:
+        from mrpytools.io import matfile
+        ref = matfile.loadmat(data).get("ref")
+    except Exception as e:  # noqa: BLE001  (record the file anyway; the tests will fail on it)
+        problem = f"{type(e).__name__}: {e}"
+    rec = file_record(path, data, ref if ref is not None else None)
+    if rec.get("script") is None:
+        rec["script"] = suite.script
+    rec["recorded"] = _now()
+    entry = {k: rec.get(k) for k in ENTRY_FIELDS}
+    if problem is not None:
+        entry["unreadable"] = problem
+    return entry
+
+
+@dataclass
+class Status:
+    """A suite's file and what the manifest says about it: ``state`` is 'missing', 'recorded'
+    (the manifest's file), 'differs' (another file) or 'unrecorded' (no entry). ``record``: the
+    file's :func:`file_record` (None if missing); ``entry``: the manifest's (or None)."""
+    suite: Suite
+    path: str
+    state: str
+    record: dict | None = None
+    entry: dict | None = None
+
+    @property
+    def present(self) -> bool:
+        return self.state != "missing"
+
+    def known(self, key):
+        """A provenance field: from the file if it was loaded, else from the manifest when the
+        manifest's entry is for this very file."""
+        if self.record is not None and self.record.get(key) is not None:
+            return self.record[key]
+        if self.entry is not None and self.state in ("recorded", "missing"):
+            return self.entry.get(key)
+        return None
+
+
+def suite_status(suite, entries, record=None) -> Status:
+    """``suite``'s :class:`Status` against the manifest ``entries``; ``record`` is the
+    :func:`file_record` of the bytes its tests loaded, if they did (else the file is hashed)."""
+    path = os.path.join(validation_dir(), suite.file)
+    entry = entries.get(suite.name)
+    if not os.path.isfile(path):
+        return Status(suite, path, "missing", None, entry)
+    record = record if record is not None else file_record(path)
+    if entry is None:
+        state = "unrecorded"
+    else:
+        state = "recorded" if entry.get("sha256") == record["sha256"] else "differs"
+    return Status(suite, path, state, record, entry)
+
+
+# ==============================================================================================
+# describing it
+# ==============================================================================================
+def _size(n) -> str:
+    if n is None:
+        return "?"
+    for unit, scale in (("MB", 1e6), ("kB", 1e3)):
+        if n >= scale:
+            return f"{n / scale:.{1 if n < 10 * scale else 0}f} {unit}"
+    return f"{n} bytes"
+
+
+def _matlab(version):
+    """'25.2.0.3360999 (R2025b) Update 7' -> 'MATLAB R2025b Update 7'."""
+    if not version:
+        return "MATLAB version not recorded"
+    m = re.search(r"\((R\d{4}[ab])\)\s*(.*)$", str(version))
+    return "MATLAB " + (f"{m.group(1)} {m.group(2)}".strip() if m else str(version))
+
+
+def _commit(commit, modified, what="mrTools"):
+    if not commit:
+        return f"{what} commit not recorded"
+    return f"{what} {str(commit)[:10]}" + (" + local changes" if modified else "")
+
+
+def _made(created) -> str:
+    return f"made {str(created)[:16]}" if created else "date unknown"
+
+
+def describe_file(st: Status) -> str:
+    """'sha256 d5b077c6e9b9, 77 kB, made 2026-11-20 14:51, MATLAB R2025b Update 7, mrTools commit
+    not recorded'."""
+    rec = st.record or {}
+    return ", ".join([f"sha256 {str(rec.get('sha256'))[:12]}", _size(rec.get("size")),
+                      _made(st.known("created")), _matlab(st.known("matlab_version")),
+                      _commit(st.known("mrtools_commit"), st.known("mrtools_modified"))])
+
+
+def describe_manifest(st: Status) -> str:
+    """What the manifest says about the file: '= manifest', 'not in the manifest', 'DIFFERS from
+    the manifest (it records sha256 ..., made ...)'."""
+    if st.state == "recorded":
+        return "= manifest"
+    if st.state == "unrecorded":
+        return "not in the manifest"
+    if st.state == "differs":
+        e = st.entry or {}
+        return (f"DIFFERS from the manifest (it records sha256 {str(e.get('sha256'))[:12]}, "
+                f"{_made(e.get('created'))}, {_matlab(e.get('matlab_version'))})")
+    e = st.entry
+    if e is None:
+        return "no manifest entry"
+    return (f"the manifest records sha256 {str(e.get('sha256'))[:12]}, {_made(e.get('created'))},"
+            f" {_matlab(e.get('matlab_version'))}")
+
+
+def _fix_hint(name) -> str:
+    return (f"if this file is the reference you mean: {TOOL} --update {name}, then commit "
+            f"validation/reference_manifest.json")
+
+
+# ==============================================================================================
+# the pytest side (tests/conftest.py)
+# ==============================================================================================
+def _longrepr_text(longrepr) -> str:
+    if longrepr is None:
+        return ""
+    if isinstance(longrepr, tuple) and len(longrepr) == 3:
+        return str(longrepr[2])
+    return str(longrepr)
+
+
+class Tracker:
+    """What tests/conftest.py's hooks feed: the suite of each collected test (its
+    ``matlab_reference`` marker), their outcomes, the files they loaded (:func:`reference`).
+    :meth:`finish` checks --require-reference after the tests; :meth:`summary` prints the
+    section."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.required = False
+        self.suite_of: dict = {}                     # nodeid -> suite name
+        self.counts = collections.defaultdict(collections.Counter)
+        self.loaded: dict = {}                       # suite name -> file_record of what was loaded
+        self.statuses: list | None = None
+        self.manifest_problem = None
+        self.problems: list = []                     # statuses that fail a required run
+
+    def configure(self, required=False):
+        """--require-reference (or MRPY_REQUIRE_REFERENCE=1)."""
+        self.required = bool(required) or env_requires()
+
+    def collected(self, items):
+        for item in items:
+            mark = item.get_closest_marker(MARKER)
+            if mark is not None and mark.args:
+                self.suite_of[item.nodeid] = str(mark.args[0])
+
+    def report(self, rep):
+        """One test report (setup, call or teardown) of a marked test."""
+        name = self.suite_of.get(rep.nodeid)
+        if name is None:
+            return
+        c = self.counts[name]
+        if getattr(rep, "wasxfail", None) is not None:
+            if rep.when == "call" or rep.outcome == "skipped":
+                c["xfail"] += 1
+            return
+        m = _MISSING.search(_longrepr_text(rep.longrepr))
+        missing = m is not None and m.group(1) == name
+        if rep.when in ("setup", "call") and missing:
+            # the reference was missing: skipped, or failed with --require-reference (in the
+            # fixture that loads it, or in the test itself)
+            c["missing" if rep.outcome == "skipped" else "missing, failed"] += 1
+        elif rep.when == "call":
+            if rep.outcome in ("passed", "failed"):
+                c[rep.outcome] += 1
+            elif rep.outcome == "skipped":
+                c["skipped"] += 1
+        elif rep.when == "setup":
+            if rep.outcome == "skipped":
+                c["skipped"] += 1
+            elif rep.outcome == "failed":
+                c["error"] += 1
+        elif rep.outcome == "failed":
+            c["error"] += 1
+
+    def compared(self, name) -> bool:
+        """True if at least one test of the suite ran its comparison (passed or failed)."""
+        c = self.counts.get(name, {})
+        return c.get("passed", 0) + c.get("failed", 0) > 0
+
+    def _statuses(self):
+        entries, self.manifest_problem = read_manifest()
+        self.statuses = [suite_status(s, entries, self.loaded.get(n))
+                         for n, s in active_suites().items()]
+        return self.statuses
+
+    def finish(self, session=None):
+        """After the tests. With --require-reference a suite whose tests ran against a file that
+        is not the manifest's makes the run fail (``session.testsfailed``: exit status 1)."""
+        self.problems = []
+        for st in self._statuses():
+            if self.required and self.compared(st.suite.name) and \
+                    st.state in ("differs", "unrecorded"):
+                self.problems.append(st)
+        if self.problems and session is not None:
+            session.testsfailed += 1
+        return self.problems
+
+    # ------------------------------------------------------------------------------ summary
+    def summary_lines(self) -> list:
+        """The section's lines: ``(text, markup)`` with markup a dict for TerminalReporter
+        (red/yellow/green/bold)."""
+        statuses = self.statuses if self.statuses is not None else self._statuses()
+        run = set(self.suite_of.values())
+        lines = []
+        if not run:
+            present = [st.suite.name for st in statuses if st.present]
+            absent = [st.suite.name for st in statuses if not st.present]
+            lines.append((f"no comparison with MATLAB in this run (files present: "
+                          f"{', '.join(present) or 'none'}; missing: {', '.join(absent) or 'none'})"
+                          f" -- {TOOL} shows their status", {}))
+            return lines
+        width = max(len(n) for n in active_suites())
+        n_compared = n_missing = n_skipped = n_failed = 0
+        for st in statuses:
+            name = st.suite.name
+            c = self.counts.get(name, collections.Counter())
+            head = f"{name:<{width}}  "
+            if name not in run:
+                state = "file missing" if not st.present else f"file present, {describe_manifest(st)}"
+                lines.append((f"{head}not run     ({state})", {}))
+                continue
+            if not st.present:
+                n_missing += 1
+                n = c["missing"] + c["missing, failed"]
+                n_skipped += c["missing"]
+                n_failed += c["missing, failed"]
+                verb = "failed" if c["missing, failed"] else "skipped"
+                text = (f"{head}MISSING     {n} test{'s' if n != 1 else ''} {verb}: "
+                        f"{missing_reason(st.suite).split(' -- ', 1)[1]}"
+                        + (f" ({st.suite.notes})" if st.suite.notes else ""))
+                if st.entry is not None:
+                    text += f"; {describe_manifest(st)}"
+                lines.append((text, {"red": True} if self.required else {"yellow": True}))
+                continue
+            counts = ", ".join(f"{c[k]} {k}" for k in ("passed", "failed", "error", "skipped",
+                                                        "xfail") if c[k])
+            details = f"{describe_file(st)}; {describe_manifest(st)}"
+            if self.compared(name):
+                n_compared += 1
+                bad = c["failed"] or c["error"] or st in self.problems
+                markup = {"red": True} if bad else ({"green": True} if st.state == "recorded"
+                                                    else {"yellow": True})
+                lines.append((f"{head}compared    {counts}: {details}", markup))
+            else:
+                lines.append((f"{head}not compared  {counts or 'no test ran'}: {details}",
+                              {"yellow": True}))
+        total = len(statuses)
+        affected = ", ".join(f"{n} test{'s' if n != 1 else ''} {verb}"
+                             for n, verb in ((n_skipped, "skipped"), (n_failed, "failed")) if n)
+        lines.append((f"{n_compared} of {total} MATLAB reference suites compared"
+                      + (f", {n_missing} missing ({affected or 'no test'})" if n_missing else "")
+                      + f". Status and manifest: {TOOL}; README.md, 'Validation status'."
+                      + ("" if self.required else
+                         f" {REQUIRE_OPTION} makes a missing or unrecorded reference fail."),
+                      {"bold": True}))
+        if self.manifest_problem:
+            lines.append((f"manifest: {self.manifest_problem}",
+                          {"red": True} if self.required else {"yellow": True}))
+        for st in self.problems:
+            what = "differs from" if st.state == "differs" else "is not in"
+            lines.append((f"FAILED ({REQUIRE_OPTION}): reference '{st.suite.name}' {what} "
+                          f"validation/reference_manifest.json -- {_fix_hint(st.suite.name)}",
+                          {"red": True, "bold": True}))
+        if self.required and n_missing:
+            lines.append((f"FAILED ({REQUIRE_OPTION}): {n_missing} reference file"
+                          f"{'s' if n_missing != 1 else ''} missing (their tests failed above)",
+                          {"red": True, "bold": True}))
+        return lines
+
+    def summary(self, terminalreporter):
+        if getattr(terminalreporter.config.option, "collectonly", False):
+            return
+        terminalreporter.write_sep("=", "MATLAB references")
+        for text, markup in self.summary_lines():
+            terminalreporter.write_line(text, **markup)
+
+
+#: the one tracker of this pytest process (tests/conftest.py)
+TRACKER = Tracker()
+
+
+# ==============================================================================================
+# tools/reference_manifest.py
+# ==============================================================================================
+def _status_lines(statuses, problem, load_unrecorded=True) -> list:
+    width = max([len(n) for n in active_suites()] + [6])
+    out = []
+    for st in statuses:
+        head = f"{st.suite.name:<{width}}  {st.state:<10}  "
+        if not st.present:
+            out.append(head + f"{_shown(st.path)} -- {st.suite.how_to_make()}"
+                       + (f" ({st.suite.notes})" if st.suite.notes else ""))
+            if st.entry is not None:
+                out.append(" " * len(head) + describe_manifest(st) + " (kept: another machine "
+                           "has the file)")
+            continue
+        if load_unrecorded and st.state != "recorded":
+            try:                            # the file's own provenance, to compare
+                st.record = manifest_entry(st.suite, st.path)
+            except Exception as e:  # noqa: BLE001
+                out.append(" " * len(head) + f"(could not read it: {e})")
+        out.append(head + describe_file(st))
+        args = st.known("arguments")
+        script = st.known("script") or st.suite.script
+        call = script[:-2] if script.endswith(".m") else script
+        out.append(" " * len(head) + (f"{call}({', '.join(repr(a) for a in args)})"
+                                      if args is not None else f"{call} (arguments not recorded)"))
+        if st.state != "recorded":
+            out.append(" " * len(head) + describe_manifest(st) + " -- " + _fix_hint(st.suite.name))
+    if problem:
+        out.append(f"manifest: {problem}")
+    return out
+
+
+def main(argv=None, out=None) -> int:
+    """``python tools/reference_manifest.py [--update [NAME ...]]``: the status of every
+    reference file; with --update, record the files present (all, or the suites named) in the
+    manifest -- entries of files not on this machine are kept."""
+    out = out or sys.stdout
+    p = argparse.ArgumentParser(
+        prog="python tools/reference_manifest.py",
+        description="Status of the MATLAB reference files (validation/reference_*.mat) and of "
+                    "validation/reference_manifest.json, which records them. --update records "
+                    "the files present.")
+    p.add_argument("--update", nargs="*", metavar="NAME", default=None,
+                   help="record the files present (all, or only the suites NAME) in the manifest")
+    p.add_argument("--validation-dir", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--manifest", default=None, help=argparse.SUPPRESS)
+    args = p.parse_args(argv)
+    if args.validation_dir:
+        CONFIG["validation_dir"] = os.path.abspath(args.validation_dir)
+    if args.manifest:
+        CONFIG["manifest"] = os.path.abspath(args.manifest)
+    suites = active_suites()
+    entries, problem = read_manifest()
+    if args.update is not None:
+        names = args.update or list(suites)
+        unknown = [n for n in names if n not in suites]
+        if unknown:
+            print(f"unknown suite(s): {', '.join(unknown)} (known: {', '.join(suites)})", file=out)
+            return 2
+        if problem and os.path.isfile(manifest_path()):
+            print(f"refusing to replace {problem}: fix or delete it first", file=out)
+            return 1
+        for n in names:
+            s = suites[n]
+            path = os.path.join(validation_dir(), s.file)
+            old = entries.get(n)
+            if not os.path.isfile(path):
+                print(f"{n}: {s.file} is not on this machine -- "
+                      + ("its entry is kept" if old else "no entry"), file=out)
+                continue
+            new = manifest_entry(s, path)
+            if old is not None and old.get("sha256") == new["sha256"]:
+                print(f"{n}: unchanged (sha256 {new['sha256'][:12]})", file=out)
+                continue
+            entries[n] = new
+            print(f"{n}: {'updated' if old else 'recorded'}: sha256 {new['sha256'][:12]}"
+                  + (f" (was {str(old.get('sha256'))[:12]})" if old else ""), file=out)
+            if "unreadable" in new:
+                print(f"{n}: WARNING: mrpytools cannot read {s.file} ({new['unreadable']}); the "
+                      "check scripts must save(f, 'ref', '-v7')", file=out)
+        print(f"wrote {_shown(write_manifest(entries))}", file=out)
+        entries, problem = read_manifest()
+        print("", file=out)
+    statuses = [suite_status(s, entries) for s in suites.values()]
+    print(f"MATLAB reference files in {_shown(validation_dir())}/ (manifest: "
+          f"{_shown(manifest_path())})", file=out)
+    for line in _status_lines(statuses, problem):
+        print(line, file=out)
+    unknown = sorted(n for n in entries if n not in suites)
+    if unknown:
+        print(f"manifest entries without a suite in tests/_reference.py: {', '.join(unknown)}",
+              file=out)
+    n_present = sum(st.present for st in statuses)
+    n_rec = sum(st.state == "recorded" for st in statuses)
+    print(f"{n_present} of {len(statuses)} present ({n_rec} as the manifest records them), "
+          f"{len(statuses) - n_present} missing. In MATLAB first: {MATLAB_PATH}.", file=out)
+    return 0

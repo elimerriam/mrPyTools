@@ -472,7 +472,8 @@ takes in the whole closed surface fails, as in MATLAB (findBadPerimNodes on no p
 
 Not in MATLAB (the owner's request). makeFlat's flattenMethod popup offers, besides mrFlatMesh
 (the default, unchanged: the files are still MATLAB's byte for byte), **conformal** and
-**distance-preserving**; every flat's distortion is measured and reported; the flat base's
+**distance-preserving**; a flat's distortion can be measured and reported (a checkbox, off by
+default); the flat base's
 background can be its areal or angular distortion. All three flatten the same patch -- mrFlatMesh's
 circular cut, now its own function (flatmesh/flatten.py `cut_patch_mfm`, then `solve_patch_mfm`
 for mrFlatMesh) -- through a registry, flatmesh/methods.py `FLATTEN_METHODS` (name -> function of
@@ -488,7 +489,7 @@ nested-dissection ordering (a 41k-vertex patch factors in 0.2 s, solves in 25 ms
 | geodesic distances | the fast iterative method with Novotni & Klein's point-source update: exact on a plane (1e-13 when converged; to 1e-9 of the radius as run), 0.4% on a rolled sheet's chordal mesh, 3% at most against great circles on a 1.5 mm icosphere. Dijkstra's edge paths (mrFlatMesh's cut) are up to ~15% long. A pair whose geodesic passes through a boundary vertex bends round a notch of the patch's jagged edge; it counts only when the flat distance is *longer* (an isometric map makes it shorter), so that a developable patch has zero energy and zero metric distortion | flatmesh/geodesic.py |
 | orientation | each new flat gets mrFlatMesh's handedness (makeFlat's winding check, X-Y flip) and the proper rotation (Procrustes, no scaling or reflection, vertices weighted by area) that best matches mrFlatMesh's flat of the same patch, which is always computed | analysis/makeflat.py `run_flatten` |
 | file names | `<name>_conformal.off` / `<name>_distance.off` (any method suffix is added to a typed name too): MATLAB's patches are never overwritten. writePatchOFF's format with the same header and patch2parent as mrFlatMesh's (checked against MATLAB's file of the same patch), so MATLAB's importFlatOFF loads them | analysis/makeflat.py |
-| distortion readout | per vertex: areal = log2 of flat/3-D area (a third of each triangle's), normalised so the patch's ratio is 1; angular = log2(s1/s2) of each triangle's 3-D -> 2-D Jacobian, area-weighted to the vertices; metric = mean relative error of its neighbour distances (the same pairs for every method). One line per flat -- median/95th percentile of |areal|, angular and metric, folds, flat/3-D area if not 1, method run time -- through mlr.disp (the log) and the status bar; the numbers in the base: `coordMap.flattenMethod`, `coordMap.distortion` (struct: method, summary, seconds, arealMedian, areal95, angularMedian, angular95, metricMedian, metric95, metricMean, folds, areaRatio, nPairs, neighbourRadius; isbase keeps unknown coordMap fields). Measured for mrFlatMesh flats too, which makes makeFlat's default slower: +1.4 s for an 8k-vertex patch, +5 s for 16k, +11 s for 41k (the geodesic neighbours) | flatmesh/distortion.py, analysis/makeflat.py |
+| distortion readout | per vertex: areal = log2 of flat/3-D area (a third of each triangle's), normalised so the patch's ratio is 1; angular = log2(s1/s2) of each triangle's 3-D -> 2-D Jacobian, area-weighted to the vertices; metric = mean relative error of its neighbour distances (the same pairs for every method). One line per flat -- median/95th percentile of |areal|, angular and metric, folds, flat/3-D area if not 1, method run time -- through mlr.disp (the log) and the status bar; the numbers in the base: `coordMap.flattenMethod`, `coordMap.distortion` (struct: method, summary, seconds, arealMedian, areal95, angularMedian, angular95, metricMedian, metric95, metricMean, folds, areaRatio, nPairs, neighbourRadius; isbase keeps unknown coordMap fields). Optional since 2026-11-25 (the owner's choice): makeFlat's dialog has a checkbox measureDistortion, off by default, since the geodesic neighbours cost +1.4 s for an 8k-vertex patch, +5 s for 16k, +11 s for 41k. Off, nothing only the readout needs is computed (for mrFlatMesh not even the Patch; no neighbour pairs unless the method needs them, as distance-preserving does), no line is said and coordMap.distortion is not stored (coordMap.flattenMethod always is); a distortion map chosen as baseValues measures it regardless. The checkbox is stored nowhere MATLAB reads | flatmesh/distortion.py, analysis/makeflat.py |
 | base image | makeFlat's dialog has a baseValues popup, and importFlatOFF's (Import flat) offers 'areal distortion' and 'angular distortion' besides curvature and thickness, for any flat patch -- MATLAB-made ones too (computed from the patch against the mid-depth surface, interpolated as the curvature is). Never thresholded; clip fixed at [-1 1] (half to double the area) and [0 1] (up to a 2:1 stretch) so flats compare, range widened to include it | io/flat.py |
 
 Validation (2026-11-25; tests/test_flatten_methods.py, tests/test_makeflat.py). A plane sheet rolled
@@ -530,3 +531,69 @@ The barrier's setting matters on large patches: with weight 1 and threshold 0.1 
 squeezed some triangles of the 41k-vertex patch to 1e-11 of their area, every later step was
 limited by them, and after 600 iterations the energy was 6 times what the setting above reaches in
 375 (metric 28% against 10.7%).
+
+## Plots menu, registry menus and figures (2026-11-25)
+
+Step 1A of session 8: the Plots menu, the Overlays menu, File > Import / Export, Edit > Scan and
+Edit > Select Plugins are built from the registry (plugins/registry.py; one registration per
+item, the not-yet-ported ones as disabled placeholders); plots are FigureSpecs shown with
+`mlr.ui.show_figure` (graph windows, named windows, click and key handlers); Plots > Mean Time
+Series, Mean Fourier Amp, Motion Correction Matrices and Calculate Distance (segments) are
+ported. tests/test_plots_reference.py compares them with MATLAB (validation/plots_check.m).
+
+Fixed on purpose (switches reproduce MATLAB):
+
+| MATLAB behaviour | mrPyTools | where |
+|---|---|---|
+| plotMeanFourierAmp.m takes `nframes` and `framePeriod` from the *first* scan of the list for every scan: the spectrum of a longer scan is cut at the first scan's half length and every frequency of a scan of another length is mislabelled (`meanfft/(nframes/2)` scales it wrongly too); a shorter scan errors. Equal-length scans (the usual case, and every 'Current Scan' item) are unaffected | each scan's own frame count and period (`per_scan_frames=False` reproduces MATLAB, including its error for a shorter scan) | plot/plots.py `plot_mean_fourier_amp` |
+| dispmotioncorrect.m's angle `2*acosd(0.5*sqrt(trace(R)+1))` is complex where rounding puts the argument above 1 (a trace a hair above 3: a near-identity transform with a scale above 1), and `plot(theta,'ko')` then draws the imaginary parts against the real parts -- a different plot for the whole scan | the real part is plotted against the image number (0 for those frames); `matlab_complex_angles=True` reproduces MATLAB. The 7T session's 168 transforms have traces below 3, so nothing changes there | plot/plots.py `dispmotioncorrect` |
+| calcDist.m 'roi': the euclidean distances from the first point ignore the voxel size (`% JB (06/06/2017): NEED TO ADD SCALING FACTOR SOMEWHERE HERE`), unlike 'segments' and 'pairs' -- voxels, not mm, on a non-1 mm base | scaled to mm (`matlab_roi_euclidean=True` reproduces MATLAB). Not reachable from the menu (only 'segments' is) | plot/calcdist.py |
+| calcDist.m's warning about a point far from the surface tests `if (distances>1)` -- the whole vector, so it is said only when *every* point is more than 1 voxel from its nearest vertex -- and prints assignToNearest's *squared* distance as the distance | each point more than 1 voxel from its vertex is reported, with its distance in voxels (`matlab_far_points=True` reproduces MATLAB's test and number) | plot/calcdist.py |
+| calcDist.m with a getpts point outside the image: sub2ind errors; a point on the flat image outside the patch (base coordinates 0): measured from the surface vertex nearest the volume's corner, a meaningless distance | a warning naming the point; nothing is computed | plot/calcdist.py `points_to_base_coords` |
+| crashes: calcDist(v,'roi') without coordinates (`coords` undefined after "ROI method not implemented"); calcDist 'pairs' with an odd number of coordinates (index beyond the list); tseriesROI of an ROI without coordinates; plotMeanFourierAmp for an ROI with no voxel in a scan (`meanfft(1:floor(nframes/2))` of an empty spectrum) or an ncycles beyond the spectrum | None (after MATLAB's message); the last point ignored, as the getpts branch already does; no voxels (no panel in plotMeanTSeries); an empty panel; no signal marker | plot/calcdist.py, analysis/signalproc.py, plot/plots.py |
+
+What users see differently:
+
+| MATLAB | mrPyTools | where |
+|---|---|---|
+| Plots > Mean Fourier Amp > '... Select Scans': the callbacks (mrLoadRetGUI.m:2560, 2590) do not check the selection, so a cancelled selectInList falls through plotMeanFourierAmp's `ieNotDefined('scanList')` and plots *every* scan (the Mean Time Series callbacks check it) | a cancelled selection plots nothing, as for Mean Time Series | plot/plots.py `mean_fourier_amp_command` |
+| Calculate Distance: getpts on the main axes, blocking; the segments drawn with `line(...,'linewidth',3)` until the redraw; the distances printed in the command window | a point-picking mode on the main image (click adds a point -- the line follows the pointer --, double-click or Enter finishes, Backspace removes the last point, Esc or any other command cancels); the line stays until the redraw; the distances (MATLAB's lines) go to the log and to an information dialog, with any far-point warning; fewer than two points: a warning | plot/calcdist.py, gui/mainwindow.py `pick_points` |
+| Calculate Distance with the base's surface folder missing (the session moved to another computer): "Could not find surface file", nothing else | asks for the folder (as mrLoadRetGUI's Flat Viewer item does: "Find anatomy folder from which this flat was created") and remembers it as the base's baseCoordMapPath; cancelled: MATLAB's warning | plot/calcdist.py |
+| Motion Correction Matrices on a scan without transforms: "No associated motion correction transforms" in the command window | the same text in the status bar (and the log) | plugins/builtin.py |
+| the plots run in MATLAB's only thread (nothing else runs meanwhile) | the plots (Mean Time Series, Mean Fourier Amp, Motion Correction Matrices, Calculate Distance) and Edit > Scan's information items may run while an analysis computes in the background, as the interrogators could; the other registry items wait for it | plugins/registry.py `concurrent` |
+| File > Import / File > Export: enabled submenus (Export > Anatomy and Time Series only say "not yet implemented") | a submenu none of whose items is enabled is disabled itself -- File > Import and Export until they are ported; all of MATLAB's items are there (Export > Anatomy and Time Series are disabled placeholders); Edit > Scan has MATLAB's Edit Stimfile placeholder and GLM_v2's separators. Calculate Distance's submenu is disabled except on a flat, as mlrGuiSet 'baseType' disables it | gui/mainwindow.py, plugins/builtin.py |
+| -- | Window > New Graph Window opens an empty graph window that becomes the current one (the next plot goes into it, with 'Replace'); a plot window that a later plot replaces keeps its place on the screen | core/ui.py `show_figure` |
+
+Kept on purpose:
+
+| quirk | where |
+|---|---|
+| Plots > Mean Time Series > 'Current ROI, ...' with no ROI selected plots *every* ROI (plotMeanTSeries' `ieNotDefined('roiList')` default); Mean Fourier Amp > 'Current ROI, ...' shows an empty window (its default is the current ROI) | plot/plots.py |
+| mrLoadRetGUI.m:2755 `if ~exist('dijkstra') == 3` (meant to warn when the mrGray MEX is missing) is always false -- `~exist(...)` is 0 or 1 -- so MATLAB never warns; dijkstra is part of the port, so there is nothing to warn about | plot/calcdist.py |
+| calcDist maps the picked points through the first cortical depth's base coordinates (`baseCoords(:,:,1)` of a 4-D cursliceBaseCoords) but builds the surface at the mean depth; the nearest vertex absorbs the difference | plot/calcdist.py |
+| tseriesROI keeps voxels with NaNs (meanTSeries' nanmean and the Fourier mean skip them frame by frame), unlike loadROITSeries, which drops them; each slice is converted by percentTSeries on its own, the voxels in tseriesROI's order | analysis/signalproc.py |
+| dispmotioncorrect's `hline(0)` is visible only when 0 lies within the automatic y range (MATLAB's xaxis freezes the y limits before hline draws): reference lines do not widen the range | gui/graphwindow.py |
+| calcDist's messages keep MATLAB's spelling ("betwen", "Euclidian") | plot/calcdist.py |
+
+Unavoidable: pyqtgraph picks its own automatic axis ranges and ticks where MATLAB rounds its
+limits to "nice" tick values (the numbers plotted are the same); dispmotioncorrect's `newView`
+(a view MATLAB never deletes) has no counterpart -- the transforms come from the same file.
+
+## Guard against a second writer of mrSession.mat (2026-11-25)
+
+Not in MATLAB. mrLoadRet keeps the session in memory and saveSession overwrites mrSession.mat
+without looking, so with the same session open in MATLAB and in mrPyTools whoever saves last
+silently discards what the other added (scans made by averaging, concatenation or motion
+compensation, groups, edits). mrPyTools stamps the file when it reads it (open_session) and after
+every write (size, mtime and SHA-256; io/session.py `SessionStamp`), and before overwriting it
+(core/mlr.py `save_session`) checks that it is still that file.
+
+| what | how | where |
+|---|---|---|
+| a change | the SHA-256 of the file differs, and so does that of its bytes after the 128-byte MAT header (whose text holds the time of writing: the same session saved again is no change); a file only touched is no change | io/session.py `session_change` |
+| the question | `mlr.ui.ask_question`: when mrPyTools read or last wrote the file, when it was modified, its sizes, the groups and scans (by file name) in the file that mrPyTools lacks; Overwrite or Cancel (the default). A deleted file: Save or Cancel | core/mlr.py `save_session` |
+| Cancel | raises `SessionChangedError` and writes nothing: the command that saved (viewSet newScan/deleteScan/newGroup/deleteGroup/stimFilename, Edit session/group, Average, Concatenate, Motion compensation, File > Save mrSession) stops; its change stays in memory only. In the window this is a warning in the status bar and the log, not an error dialog (core/ui.py `report_error`: the exception is `declined`). A later save asks again; closing and reopening the session loads the other program's version | core/mlr.py, core/ui.py |
+| no GUI | the default, Cancel: scripts get `SessionChangedError`; `save_session(force=True)` overwrites without asking | core/mlr.py |
+| Overwrite | the file on disk is first copied to `mrSession.overwritten-<yyyymmdd-HHMMSS>.mat` (mrSession.mat.bak is replaced at every save), then written | io/session.py `keep_overwritten_copy` |
+| not compared | a session never read from that file: built in memory by a script, or after viewSet homeDir; mrInit writes its file itself and opening the session stamps it | |
+| limits | not a lock (a write in the milliseconds between check and write goes unnoticed); MATLAB has no guard, so saving in MATLAB after mrPyTools still discards mrPyTools' changes. Not done: noticing a change before saving (reload offers, file watching); mrLastView.mat | |

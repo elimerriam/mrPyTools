@@ -274,22 +274,36 @@ def test_analysis_menu_matches_the_registry(win):
     (tests/test_plugins.py) checks that description against the menu as it was hand-built."""
     from mrpytools.plugins.registry import menu_description, menu_outline
 
-    def outline(menu, depth=0):
-        rows = []
-        for a in menu.actions():
-            if a.isSeparator():
-                rows.append((depth, "separator", "", True, ""))
-            elif a.menu() is not None:
-                rows.append((depth, "menu", a.text(), True, ""))
-                rows.extend(outline(a.menu(), depth + 1))
-            else:
-                rows.append((depth, "item", a.text(), a.isEnabled(), a.shortcut().toString()))
-        return rows
-
     analysis = [a.menu() for a in win.menuBar().actions() if a.text() == "Analysis"]
     assert len(analysis) == 1
-    assert outline(analysis[0]) == menu_outline(menu_description("/Analysis"))
-    assert set(win._registered_actions) == {r for r in _registered_names(menu_description())}
+    assert _outline(analysis[0].actions()) == menu_outline(menu_description("/Analysis"))
+    names = set()
+    for m in ("/Analysis", "/Plots", "/Overlays", "/File/Import", "/File/Export", "/Edit/Scan",
+              "/Edit"):
+        names |= set(_registered_names(menu_description(m)))
+    assert set(win._registered_actions) == names
+
+
+def _outline(actions, depth=0):
+    """menu_outline's rows read off a list of QActions (a submenu's enabled state included)."""
+    rows = []
+    for a in actions:
+        if a.isSeparator():
+            rows.append((depth, "separator", "", True, ""))
+        elif a.menu() is not None:
+            rows.append((depth, "menu", a.text(), a.isEnabled(), ""))
+            rows.extend(_outline(a.menu().actions(), depth + 1))
+        else:
+            rows.append((depth, "item", a.text(), a.isEnabled(), a.shortcut().toString()))
+    return rows
+
+
+def _top_menu(win, title):
+    return next(a.menu() for a in win.menuBar().actions() if a.text() == title)
+
+
+def _submenu(menu, title):
+    return next(a.menu() for a in menu.actions() if a.menu() is not None and a.text() == title)
 
 
 def _registered_names(nodes):
@@ -605,7 +619,11 @@ def test_a_second_analysis_is_refused_while_one_runs(win, qtbot, monkeypatch):
     monkeypatch.setattr(CA, "cor_anal", lambda v, **k: calls.append(1) or True)
     win._registered_actions["timeSeriesStats"].trigger()
     qtbot.waitUntil(started.is_set, timeout=10000)
-    assert not any(a.isEnabled() for a in win._registered_actions.values())
+    from mrpytools.plugins.registry import menu_entry
+    # one analysis at a time: every item waits, except the plots (they only read)
+    assert not any(a.isEnabled() for n, a in win._registered_actions.items()
+                   if not menu_entry(n).concurrent)
+    assert win._registered_actions["plotMeanTseriesCurrentCurrent"].isEnabled()
     win._run_registered("corAnal")                       # (a shortcut, a script, ...)
     assert calls == [] and "is still running" in win.statusBar().currentMessage()
     win._jobs.cancel()
@@ -769,3 +787,193 @@ def test_make_flat_is_refused_while_a_job_runs_and_can_be_cancelled(win, qtbot, 
     qtbot.waitUntil(lambda: not win._jobs.busy, timeout=10000)
     assert view_get(win.v, "baseNames") == names
     assert win.statusBar().currentMessage() == "Make flat cancelled"
+
+
+# --------------------------------------------- registry menus, figures, Plots items (step 1A)
+@pytest.mark.session
+def test_registry_menus_match_the_registry(win):
+    """Plots (after the window's Interrogate Overlay), Overlays, File > Import / Export, Edit >
+    Scan and Edit's Select Plugins section are built from the registry: the same rows as
+    menu_outline, in MATLAB's order, with the placeholders disabled; a submenu of placeholders
+    only (File > Import, File > Export) is disabled itself."""
+    from mrpytools.plugins.registry import menu_description, menu_outline
+    plots = _top_menu(win, "Plots").actions()
+    assert plots[0].text() == "Interrogate Overlay" and plots[0].isCheckable()
+    assert _outline(plots[1:]) == menu_outline(menu_description("/Plots"))
+    assert _outline(_top_menu(win, "Overlays").actions()) == \
+        menu_outline(menu_description("/Overlays"))
+    file_menu = _top_menu(win, "File")
+    for title, path in (("Import", "/File/Import"), ("Export", "/File/Export")):
+        sub = _submenu(file_menu, title)
+        assert _outline(sub.actions()) == menu_outline(menu_description(path)), path
+        assert not sub.menuAction().isEnabled()             # nothing ported in them yet
+    edit = _top_menu(win, "Edit")
+    assert _outline(_submenu(edit, "Scan").actions()) == menu_outline(menu_description("/Edit/Scan"))
+    acts = edit.actions()
+    i = next(k for k, a in enumerate(acts) if a.menu() is not None and a.text() == "ROI")
+    j = next(k for k, a in enumerate(acts) if a.text() == "Preferences")
+    assert _outline(acts[i + 1:j - 1]) == menu_outline(menu_description("/Edit"))
+    assert acts[j - 1].isSeparator()
+
+
+@pytest.mark.session
+def test_menu_rules_follow_the_base_type(win):
+    """When a menu opens: Calculate Distance (and its submenu) enabled on a flat only, the Flat
+    Viewer item called Surface Viewer on a surface (mlrGuiSet 'baseType')."""
+    from mrpytools.core.view import view_set
+    calc = win._registered_actions["calcDistMenuItemSeg"]
+    calc_menu = win._registry_menus["/Plots/Calculate Distance"]
+    viewer = win._registered_actions["flatViewerMenuItem"]
+    win._update_registered_actions()                     # (what aboutToShow does)
+    assert calc.isEnabled() and calc_menu.menuAction().isEnabled()
+    view_set(win.v, "curBase", 1)                        # the surface
+    win._update_registered_actions()
+    assert not calc.isEnabled() and not calc_menu.menuAction().isEnabled()
+    assert viewer.text() == "Surface Viewer" and not viewer.isEnabled()
+    view_set(win.v, "curBase", 3)
+    win._update_registered_actions()
+    assert viewer.text() == "Flat Viewer" and calc.isEnabled()
+
+
+@pytest.mark.session
+def test_plots_menu_mean_time_series_and_fourier(win, qtbot, monkeypatch):
+    """Plots > Mean Time Series / Mean Fourier Amp on the restored lV1 and Averages scan: graph
+    windows ('Replace' reuses one); a cancelled scan selection plots nothing."""
+    pytest.importorskip("pyqtgraph")
+    win._registered_actions["plotMeanTseriesCurrentCurrent"].trigger()
+    qtbot.waitUntil(lambda: win._graph_win is not None and win._graph_win.isVisible(), timeout=20000)
+    first = win._graph_win
+    assert first.windowTitle() == "Mean timeseries, group Averages" and len(first.plots) == 1
+    win._registered_actions["plotMeanFourierAmpCurrentCurrent"].trigger()
+    assert win._graph_win is first and first.windowTitle() == "Mean Fourier amplitude, group Averages"
+    assert "Signal (" in first.plots[0].titleLabel.text
+    monkeypatch.setattr(win._ui, "select_from_list", lambda *a, **k: None)
+    win._registered_actions["plotMeanFourierAmpAllSelect"].trigger()   # cancelled
+    assert first.windowTitle() == "Mean Fourier amplitude, group Averages"
+    monkeypatch.setattr(win._ui, "select_from_list", lambda *a, **k: [1])
+    win._registered_actions["plotMeanTseriesAllSelect"].trigger()
+    assert first.windowTitle() == "Mean timeseries, group Averages"
+
+
+@pytest.mark.session
+def test_plots_menu_motion_correction_matrices(win):
+    """The example session's Averages scan has no motion-compensation transforms:
+    dispmotioncorrect's message, in the status bar."""
+    win._registered_actions["plotMotionCorrectionMatrices"].trigger()
+    assert win.statusBar().currentMessage() == "No associated motion correction transforms"
+
+
+def _local_surfrelax():
+    p = os.environ.get("MRPY_TEST_SURFRELAX",
+                       os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
+    return p if os.path.isfile(os.path.join(p, "0017b_left_WM.off")) else None
+
+
+@pytest.mark.session
+def test_calculate_distance_picks_points_on_the_flat(win, qtbot, monkeypatch):
+    """Plots > Calculate Distance > Calculate Distance (segments): getpts as a point-picking mode
+    on the main image (clicks injected while the item waits in its local event loop), then the
+    distances in an information dialog; Esc cancels."""
+    from PySide6 import QtCore
+    from mrpytools.core.view import view_set
+    surf = _local_surfrelax()
+    if surf is None:
+        pytest.skip("s0017b/surfRelax not available locally (set MRPY_TEST_SURFRELAX)")
+    view_set(win.v, "baseCoordMapPath", surf)            # (in memory; the window is read-only)
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
+    shown = []
+    monkeypatch.setattr(QtUI, "_exec_info_dialog",
+                        lambda self, box: shown.append(box.informativeText()))
+    win.refresh()
+
+    def clicks():
+        assert win._picking is not None and win.imageView.tool_active
+        win._tool_pointer("press", 150.0, 180.0, 1)
+        win._tool_pointer("move", 170.0, 180.0, 1)
+        assert win.imageView._preview                        # the line follows the pointer
+        win._tool_pointer("press", 180.0, 180.0, 1)
+        win._tool_pointer("double", 180.0, 180.0, 1)
+    QtCore.QTimer.singleShot(0, clicks)
+    win._registered_actions["calcDistMenuItemSeg"].trigger()
+    assert win._picking is None and win._tool is None
+    assert len(shown) == 1 and shown[0].startswith("Dijkstra Distance betwen pts A and B on surface:")
+    assert win.imageView._preview                            # calcDist's line, until the redraw
+    # Esc cancels: nothing computed, no dialog
+    QtCore.QTimer.singleShot(0, lambda: (win._tool_pointer("press", 150.0, 180.0, 1),
+                                         win._tool_key("escape")))
+    win._registered_actions["calcDistMenuItemSeg"].trigger()
+    assert len(shown) == 1 and win._tool is None and win._picking is None
+
+
+@pytest.mark.session
+def test_graph_window_images_handlers_and_named_windows(win, qtbot):
+    """A FigureSpec with an image panel (gray, row 1 at the top, equal aspect, axis off), a line
+    and a text on it, and a plot panel with hline and ylim; the click handler gets data
+    coordinates, a key reaches on_key, closing a named window calls its on_close."""
+    pytest.importorskip("pyqtgraph")
+    from PySide6 import QtCore
+    from pyqtgraph import ImageItem
+    from mrpytools.plot.figure import FigureSpec, Image, Panel, Text, Trace
+    state = {"clicks": [], "keys": []}
+
+    def build():
+        return FigureSpec("interactive", 1, 2, [
+            Panel(0, 0, title="clicks %d" % len(state["clicks"]), equal=True, axis_off=True,
+                  image=Image(np.arange(12, dtype=float).reshape(3, 4), cmap="gray"),
+                  traces=[Trace(np.array([1.0, 4.0]), np.array([1.0, 3.0]), "line", (1, 0, 1), 3.0)],
+                  texts=[Text(1.0, 1.0, "a")]),
+            Panel(0, 1, ylim=(-1.0, 1.0), hlines=[(0.0, (0, 0, 0), ":")],
+                  traces=[Trace(np.arange(5.0), np.zeros(5), "linepoints")])],
+            on_click=on_click, on_key=on_key)
+
+    def on_click(i, x, y, mods):
+        state["clicks"].append((i, round(x, 3), round(y, 3)))
+        return build()
+
+    def on_key(key):
+        state["keys"].append(key)
+        return build()
+    h = win._ui.show_figure(build(), name="testWindow")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    qtbot.wait(200)                                       # (the layout settles)
+    images = [it for it in w.plots[0].items if isinstance(it, ImageItem)]
+    assert len(images) == 1 and images[0].image.shape == (3, 4, 3)
+    assert w.plots[0].getViewBox().yInverted() and not w.plots[1].getViewBox().yInverted()
+    vb = w.plots[0].getViewBox()
+    hit = w.panel_at(vb.mapViewToScene(QtCore.QPointF(2.0, 1.0)))
+    assert hit is not None and hit[0] == 0 and abs(hit[1] - 2.0) < 0.05 and abs(hit[2] - 1.0) < 0.05
+    h.click(*hit, frozenset())
+    assert state["clicks"][0][0] == 0 and "clicks 1" in w.plots[0].titleLabel.text
+    qtbot.keyClick(w.layout_widget, QtCore.Qt.Key.Key_Right)
+    assert state["keys"] == ["right"]
+    assert win._graph_win is not w                        # a named window is not a graph window
+    closed = []
+    h.on_close(lambda: closed.append(1))
+    w.close()
+    assert h.closed and closed == [1]
+
+
+@pytest.mark.session
+def test_new_graph_window_becomes_the_current_one(win, qtbot):
+    pytest.importorskip("pyqtgraph")
+    from mrpytools.plot.figure import FigureSpec, Panel
+    window_menu = _top_menu(win, "Window")
+    next(a for a in window_menu.actions() if a.text() == "New Graph Window").trigger()
+    w = win._graph_win
+    assert w is not None and w.windowTitle() == "Graph"
+    win._ui.show_figure(FigureSpec("reused", 1, 1, [Panel(0, 0)]))
+    assert win._graph_win is w and w.windowTitle() == "reused"
+    assert w in win._graph_windows
+
+
+@pytest.mark.session
+def test_edit_scan_items_from_the_registry(win, monkeypatch):
+    """Edit > Scan > Info and Transforms > sform (ported before) now run as registry items."""
+    from mrpytools.core.mlr import mlr
+    seen = []
+    monkeypatch.setattr(mlr, "params_dialog", lambda title, info, defaults=None, **k: seen.append(title))
+    win._registered_actions["infoScanMenuItem"].trigger()
+    win._registered_actions["sformScanMenuItem"].trigger()
+    assert seen == ["Scan info", "Transform: scan sform"]
+    assert win._registered_actions["infoScanMenuItem"].shortcut().toString() == "Ctrl+I"

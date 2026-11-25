@@ -2,6 +2,8 @@ import os
 
 import pytest
 
+import _reference          # (the MATLAB reference suites; imports no mrpytools module itself)
+
 # Strict arrays for the whole suite (core/memo.py): arrays installed in the view model or held by
 # a memo cache are made read-only, so code that modifies one in place -- which would leave the
 # id()-keyed display caches serving stale results -- raises instead. Set before any mrpytools
@@ -25,6 +27,48 @@ DEFAULT_ER_SESSION = [
 def _session_dir():
     p = os.environ.get("MRPY_TEST_SESSION", DEFAULT_SESSION)
     return p if os.path.isfile(os.path.join(p, "mrSession.mat")) else None
+
+
+# --- MATLAB reference status (tests/_reference.py) ---------------------------------------------
+# Every comparison with MATLAB is marked pytest.mark.matlab_reference(<suite>) and gets its file
+# through _reference.reference(<suite>). These hooks count what happened to each suite's tests and
+# print the "MATLAB references" section at the end of the run; --require-reference (or
+# MRPY_REQUIRE_REFERENCE=1) turns a missing reference into failed tests, and a file that is not
+# the one validation/reference_manifest.json records into a failed run (after the tests ran).
+# (tests/test_reference_status.py runs this block in a pytest of its own.)
+def pytest_addoption(parser):
+    parser.addoption(_reference.REQUIRE_OPTION, action="store_true", default=False,
+                     help="fail the tests whose MATLAB reference file (validation/reference_*.mat) "
+                          "is missing, and the run if a file compared is not the one "
+                          "validation/reference_manifest.json records (also: "
+                          f"{_reference.REQUIRE_ENV}=1)")
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", f"{_reference.MARKER}(name): compares with MATLAB's "
+                                       "validation/reference_<name>.mat (tests/_reference.py)")
+    _reference.TRACKER.reset()
+    _reference.TRACKER.configure(config.getoption(_reference.REQUIRE_OPTION))
+
+
+def pytest_collection_modifyitems(config, items):
+    _reference.TRACKER.collected(items)
+
+
+def pytest_runtest_logreport(report):
+    _reference.TRACKER.report(report)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtestloop(session):
+    outcome = yield
+    if outcome.excinfo is None:
+        _reference.TRACKER.finish(session)
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    _reference.TRACKER.summary(terminalreporter)
+# --- end of the MATLAB reference status ---------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
@@ -100,9 +144,6 @@ def er_session_dir():
 
 @pytest.fixture(scope="session")
 def reference_phase0():
-    """MATLAB reference values written by validation/phase0_check.m (skip if absent)."""
-    from mrpytools.io import matfile
-    path = os.path.join(os.path.dirname(__file__), "..", "validation", "reference_phase0.mat")
-    if not os.path.isfile(path):
-        pytest.skip("validation/reference_phase0.mat not found (run validation/phase0_check.m in MATLAB)")
-    return matfile.loadmat(path)["ref"]
+    """MATLAB reference values written by validation/phase0_check.m (suite 'phase0' of
+    tests/_reference.py: skipped -- failed with --require-reference -- if absent)."""
+    return _reference.reference("phase0")

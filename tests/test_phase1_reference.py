@@ -1,7 +1,8 @@
 """Compare mrpytools with MATLAB mrTools for Phase 1 (validation/phase1_check.m).
 
-Skipped until validation/reference_phase1.mat exists. The view-sequence test also needs the
-example session; the mrInit test needs validation/out/mrinit (written by phase1_check.m).
+Needs validation/reference_phase1.mat (suite 'phase1' of tests/_reference.py; its tests skip
+while the file is missing). The view-sequence test also needs the example session; the mrInit
+test needs validation/out/mrinit (written by phase1_check.m).
 """
 
 import os
@@ -12,21 +13,21 @@ import numpy as np
 import pytest
 
 import _phase1 as P
+from _reference import reference
 from mrpytools.core.lastview import mr_open_window
 from mrpytools.core.mlr import mlr, open_session
 from mrpytools.io import matfile
 from mrpytools.io.matfile import MatStruct, as_list
 
-REF = os.path.join(P.VALIDATION_DIR, "reference_phase1.mat")
+pytestmark = pytest.mark.matlab_reference("phase1")
+
 INIT_DIR = os.path.join(P.VALIDATION_DIR, "out", "mrinit")
 MAX_REPORT = 80
 
 
 @pytest.fixture(scope="module")
 def ref():
-    if not os.path.isfile(REF):
-        pytest.skip("validation/reference_phase1.mat not found (run validation/phase1_check.m in MATLAB)")
-    return matfile.loadmat(REF)["ref"]
+    return reference("phase1")
 
 
 @pytest.fixture

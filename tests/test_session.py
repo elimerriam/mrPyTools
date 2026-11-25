@@ -82,6 +82,42 @@ def test_session_save_load(session_dir, tmp_path):
     assert matfile.matequal(s, s2) and matfile.matequal(g, g2)
 
 
+def test_second_writer_guard_on_a_copy(session_dir, tmp_path, monkeypatch):
+    """core/mlr.py save_session's guard (not in MATLAB) on a copy of the example mrSession.mat:
+    after mrPyTools read it, 'MATLAB' saved it with a group added (simulated: rewritten with a
+    MATLAB header). Without a GUI mrPyTools' save is refused and the file left as it is; with
+    Overwrite chosen it is written and the other version kept as mrSession.overwritten-*.mat."""
+    import shutil
+    from mrpytools.core.mlr import (OVERWRITE, SessionChangedError, as_struct_array, mlr,
+                                    open_session, save_session)
+    from mrpytools.io.matfile import MatStructArray
+    path = tmp_path / "mrSession.mat"
+    shutil.copy(os.path.join(session_dir, "mrSession.mat"), path)
+    open_session(tmp_path)
+    try:
+        d = matfile.loadmat(str(path))
+        groups = as_struct_array(d["groups"])
+        extra = groups[0].copy(deep=False)
+        extra.name = "MadeInMATLAB"
+        matfile.savemat(str(path), {"session": d["session"], "groups": MatStructArray(
+            list(groups) + [extra], groups.fieldnames, (1, len(groups) + 1))},
+            header_text="MATLAB 5.0 MAT-file, Platform: MACA64, Created on: Wed Nov 25 10:41:17 2026")
+        theirs = path.read_bytes()
+        mlr.session.description = "edited in mrPyTools"
+        with pytest.raises(SessionChangedError, match="group MadeInMATLAB"):
+            save_session()
+        assert path.read_bytes() == theirs
+        monkeypatch.setattr(mlr.ui, "ask_question", lambda q, choices, default=None: OVERWRITE)
+        save_session()
+        kept = list(tmp_path.glob("mrSession.overwritten-*.mat"))
+        assert len(kept) == 1 and kept[0].read_bytes() == theirs
+        s2, g2, _ = ses.load_session(tmp_path)
+        assert s2.description == "edited in mrPyTools"
+        assert [g.name for g in as_list(g2)] == [g.name for g in as_list(groups)]
+    finally:
+        mlr.reset()
+
+
 def test_analysis_and_roi_files(session_dir, tmp_path):
     for p in glob.glob(os.path.join(session_dir, "*", "corAnal", "corAnal.mat")):
         a = ses.load_analysis_file(p)

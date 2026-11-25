@@ -1,9 +1,19 @@
-"""The built-in analyses, Analysis-menu commands, interrogators and reconcile/merge functions.
+"""The built-in analyses, menu commands, interrogators and reconcile/merge functions.
 
 Everything the port has, registered once with the analysis registry (plugins/registry.py), which
-imports this module. The order of the registrations below is the order of the Analysis menu and
-of the interrogator popup. Adding an analysis means adding one ``register_analysis`` call -- here,
-or in a plugin module ``mrpytools.plugins.<name>`` -- and nothing in the GUI.
+imports this module. The order of the registrations below is the order of each menu and of the
+interrogator popup. Adding an analysis or a menu command means adding one ``register_*`` call --
+here, or in a plugin module ``mrpytools.plugins.<name>`` -- and nothing in the GUI.
+
+The menus built from the registry (registry.REGISTRY_MENUS) are the Analysis menu, the Plots
+menu (after the window's own Interrogate Overlay), the Overlays menu, File > Import and Export,
+Edit > Scan and the Edit section (Select Plugins). Items not ported yet are disabled placeholders
+(``run=None``) with MATLAB's labels, order, separators and shortcuts: a later port enables one by
+giving its placeholder a ``run`` here, or a plugin by registering the same name or menu path,
+which replaces the placeholder in place. Outside the Analysis menu an entry's name is the Tag of
+MATLAB's menu item (mrLoadRetGUI.fig, or the tag the plugin that adds it gives it; mrOpenWindow's
+Export for Analysis has none and is named by its function), so ``<name>_Callback`` in
+mrLoadRetGUI.m is what it ports.
 
 Functions are named as 'module:attribute' strings, so no analysis module is imported until it is
 used. Each analysis driver still writes its MATLAB names (type, function, guiFunction,
@@ -20,12 +30,53 @@ from .registry import (AnalysisType, MenuCommand, recompute_analysis, recompute_
 _A = "mrpytools.analysis."
 _I = "mrpytools.plot.interrogators:"
 _R = "mrpytools.analysis.reconcile:"
+_P = "mrpytools.plot.plots:"
+_E = "mrpytools.edit."
 
 
 def _stages(module, name):
     """The three stages of an analysis driver ``<module>:<name>``: ``prepare_<name>``,
     ``compute_<name>``, ``install_<name>``."""
     return {stage: f"{_A}{module}:{stage}_{name}" for stage in ("prepare", "compute", "install")}
+
+
+def _no_message(result):
+    """``done`` of commands that show their result in a window or dialog: no status-bar line."""
+    return None
+
+
+# -- enabling rules and labels that follow the base type (mlrGuiSet 'baseType': Calculate
+#    Distance only for flats; the Flat Viewer item disabled for volumes and called Surface Viewer
+#    for surfaces)
+def _base_type(v):
+    from ..core.view import view_get
+    from ..io.matfile import is_empty
+    if v is None or is_empty(view_get(v, "currentBase")):
+        return None
+    bt = view_get(v, "baseType")
+    return None if is_empty(bt) else int(bt)
+
+
+def flat_base(v) -> bool:
+    """mlrGuiSet 'baseType': Calculate Distance is enabled for flat bases only."""
+    return _base_type(v) == 1
+
+
+def flat_or_surface_base(v) -> bool:
+    """mlrGuiSet 'baseType': the Flat Viewer item is enabled for flats and surfaces."""
+    bt = _base_type(v)
+    return bt is not None and bt >= 1
+
+
+def flat_viewer_label(v) -> str:
+    """mlrGuiSet 'baseType': the Flat Viewer item reads 'Surface Viewer' for a surface base."""
+    return "Surface Viewer" if _base_type(v) == 2 else "Flat Viewer"
+
+
+def _no_transforms(result):
+    """dispmotioncorrect's disp when a scan has no transforms, in the status bar (a window
+    shows the plot otherwise)."""
+    return "No associated motion correction transforms" if result is None else None
 
 
 # -- reconcile / merge functions (feval): isanalysis' and isoverlay's defaults. corAnal's own two
@@ -36,16 +87,19 @@ register_function("defaultMergeParams", _R + "default_merge_params")
 # -- interrogators, in the order of the interrogator popup: mrLoadRet's default interrogators
 #    (mrGetPref('defaultInterrogators'): timecoursePlot, makeFlat; searchForVoxel is not ported),
 #    then the analyses' (each analysis below names its own). makeFlat acts rather than plots: it
-#    makes a flat base in the background (analysis/makeflat.py; its ``background`` attribute)
+#    makes a flat base in the background (analysis/makeflat.py), so it is given the GUI's job
+#    runner and no graph window opens for it
 register_interrogator("timecoursePlot", _I + "time_course_plot")
-register_interrogator("makeFlat", _A + "makeflat:make_flat")
+register_interrogator("makeFlat", _A + "makeflat:make_flat", background=True)
 register_interrogator("corAnalPlot", _I + "cor_anal_plot")
 register_interrogator("timeSeriesStatsPlot", _I + "time_series_stats_plot")
 register_interrogator("eventRelatedPlot", _I + "event_related_plot")
 register_interrogator("glmContrastPlot", _I + "glm_contrast_plot")
 
-# -- the Analysis menu, top to bottom. ``title`` is the name in the status bar ('<title> done')
-#    and in error dialogs; the time-series commands show the wait cursor while they run.
+# ==============================================================================================
+# the Analysis menu, top to bottom. ``title`` is the name in the status bar ('<title> done') and
+# in error dialogs; the time-series commands show the wait cursor while they run.
+# ==============================================================================================
 _MC = "/Analysis/Motion Compensation"
 register_command(MenuCommand(
     name="motionComp", label="Motion Compensation", menu=_MC, title="Motion compensation",
@@ -102,3 +156,116 @@ register_command(MenuCommand(name="glmAnalysis", label="GLM analysis (v2)"))
 register_command(MenuCommand(
     name="recomputeAnalysis", label="View/Modify Params & Recompute", separator=True,
     run=recompute_analysis, done=recompute_done, background=True))
+
+# ==============================================================================================
+# the Plots menu (mrLoadRetGUI.fig; GLM_v2Plugin.m:271 adds 3D Viewer after Flat Viewer). The
+# window's own Plots > Interrogate Overlay comes first, then these. The plots only read, so
+# they may run while an analysis computes in the background (``concurrent``).
+# ==============================================================================================
+_MTS = "/Plots/Mean Time Series"           # mrLoadRetGUI.m:2481-2546 -> plotMeanTSeries
+for _tag, _label, _rois, _scans in (
+        ("plotMeanTseriesCurrentCurrent", "Current ROI, Current Scan", "current", "current"),
+        ("plotMeanTseriesCurrentSelect", "Current ROI, Select Scan", "current", "select"),
+        ("plotMeanTseriesCurrentAll", "Current ROI, All Scans", "current", "all"),
+        ("plotMeanTseriesAllCurrent", "All ROIs, Current Scan", "all", "current"),
+        ("plotMeanTseriesAllSelect", "All ROIs, Select Scan", "all", "select"),
+        ("plotMeanTseriesAllAll", "All ROIs, All Scans", "all", "all")):
+    register_command(MenuCommand(
+        name=_tag, label=_label, menu=_MTS, title="Mean time series",
+        run=_P + "mean_tseries_command", args=(_rois, _scans), done=_no_message,
+        concurrent=True))
+_MFA = "/Plots/Mean Fourier Amp"           # mrLoadRetGUI.m:2549-2609 -> plotMeanFourierAmp
+for _tag, _label, _rois, _scans in (
+        ("plotMeanFourierAmpCurrentCurrent", "Current ROI, Current Scan", "current", "current"),
+        ("plotMeanFourierAmpCurrentSelect", "Current ROIs, Select Scans", "current", "select"),
+        ("plotMeanFourierAmpCurrentAll", "Current ROI, All Scans", "current", "all"),
+        ("plotMeanFourierAmpAllCurrent", "All ROIs, Current Scan", "all", "current"),
+        ("plotMeanFourierAmpAllSelect", "All ROIs, Select Scans", "all", "select"),
+        ("plotMeanFourierAmpAllAll", "All ROIs, All Scans", "all", "all")):
+    register_command(MenuCommand(
+        name=_tag, label=_label, menu=_MFA, title="Mean Fourier amplitude",
+        run=_P + "mean_fourier_amp_command", args=(_rois, _scans), done=_no_message,
+        concurrent=True))
+del _tag, _label, _rois, _scans
+register_command(MenuCommand(               # mrLoadRetGUI.m:2612 -> dispmotioncorrect
+    name="plotMotionCorrectionMatrices", label="Motion Correction Matrices", menu="/Plots",
+    title="Motion correction matrices", run=_P + "motion_correction_command",
+    done=_no_transforms, concurrent=True))
+register_command(MenuCommand(               # mrLoadRetGUI.m:2624 -> mlrDisplayEPI
+    name="plotsDisplayEPIImages", label="Display EPI Images", menu="/Plots"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:2633 -> mlrSpikeDetector
+    name="plotSpikeDetection", label="Spike detection", menu="/Plots"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:2642 -> mrFlatViewer / mrSurfViewer
+    name="flatViewerMenuItem", label="Flat Viewer", menu="/Plots",
+    enable_if=flat_or_surface_base, label_for=flat_viewer_label))
+register_command(MenuCommand(               # GLM_v2Plugin.m:271 -> renderIn3D
+    name="viewIn3DMenuItem", label="3D Viewer", menu="/Plots"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:2749 -> calcDist(v,'segments')
+    name="calcDistMenuItemSeg", label="Calculate Distance (segments)",
+    menu="/Plots/Calculate Distance", title="Calculate distance",
+    run="mrpytools.plot.calcdist:calc_dist_command", enable_if=flat_base, done=_no_message,
+    concurrent=True))
+
+# ==============================================================================================
+# the Overlays menu (GLM_v2Plugin.m:242-244)
+# ==============================================================================================
+register_command(MenuCommand(               # -> combineTransformOverlays
+    name="transformOverlaysMenuItem", label="Combine/Transform Overlays", menu="/Overlays"))
+
+# ==============================================================================================
+# File > Import and File > Export (mrLoadRetGUI.fig; mrOpenWindow.m:93 adds Export for Analysis
+# first, GLM_v2Plugin.m:219-220 relabels Image as Export Images). MATLAB's Export > Anatomy and
+# Time Series callbacks only say "not yet implemented".
+# ==============================================================================================
+register_command(MenuCommand(               # mrLoadRetGUI.m:912 -> importGroupScans
+    name="importGroupMenuItem", label="Group", menu="/File/Import"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:921 -> importTSeries
+    name="importTSeriesMenuItem", label="Time Series", menu="/File/Import"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:927 -> importOverlay
+    name="importOverlayMenuItem", label="Overlay", menu="/File/Import"))
+register_command(MenuCommand(               # mrOpenWindow.m:93
+    name="mlrExportForAnalysis", label="Export for Analysis", menu="/File/Export"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:936 (not implemented in MATLAB)
+    name="exportAnatomyMenuItem", label="Anatomy", menu="/File/Export"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:940 (not implemented in MATLAB)
+    name="exportTSeriesMenuItem", label="Time Series", menu="/File/Export"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:944 -> mrExport2SR
+    name="exportOverlayMenuItem", label="Overlay", menu="/File/Export"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:954 -> mlrExportROI
+    name="exportROIMenuItem", label="ROI", menu="/File/Export"))
+register_command(MenuCommand(               # GLM_v2Plugin.m:441 exportImage_Callback
+    name="exportImageMenuItem", label="Export Images", menu="/File/Export"))
+
+# ==============================================================================================
+# Edit > Scan (mrLoadRetGUI.fig, as GLM_v2Plugin.m:222-231 changes it: Copy scan(s)..., Unlink
+# Stimfile after Link Stimfile, which gets a separator). The information items only read, so
+# they stay usable while an analysis computes (as they were before the registry built them).
+# ==============================================================================================
+_ES = "/Edit/Scan"
+register_command(MenuCommand(name="addScanMenuItem", label="Add Scan", menu=_ES))
+register_command(MenuCommand(name="copyScanMenuItem", label="Copy scan(s)...", menu=_ES))
+register_command(MenuCommand(name="pasteScanMenuItem", label="Paste Scan", menu=_ES))
+register_command(MenuCommand(name="deleteScanMenuItem", label="Delete Scan", menu=_ES))
+register_command(MenuCommand(
+    name="sformScanMenuItem", label="sform", menu=_ES + "/Transforms", title="Scan sform",
+    run=_E + "info:show_transform", args=("scan sform",), done=_no_message, concurrent=True))
+register_command(MenuCommand(
+    name="scan2BaseMenuItem", label="scan2base", menu=_ES + "/Transforms", title="scan2base",
+    run=_E + "info:show_transform", args=("scan2base",), done=_no_message, concurrent=True))
+register_command(MenuCommand(name="linkStimfileMenuItem", label="Link Stimfile", menu=_ES,
+                             separator=True))
+register_command(MenuCommand(name="unlinkStimfileMenuItem", label="Unlink Stimfile", menu=_ES))
+register_command(MenuCommand(name="editStimfileMenuItem", label="Edit Stimfile", menu=_ES))
+register_command(MenuCommand(name="scanViewInMlrVolMenuItem", label="View in mlrVol", menu=_ES,
+                             separator=True))
+register_command(MenuCommand(name="dicomInfoMenuItem", label="Dicom Info", menu=_ES,
+                             separator=True, shortcut="Ctrl+D"))
+register_command(MenuCommand(
+    name="infoScanMenuItem", label="Info", menu=_ES, title="Scan info", shortcut="Ctrl+I",
+    run=_E + "info:scan_info", done=_no_message, concurrent=True))
+
+# ==============================================================================================
+# the Edit section, after the window's Edit > ROI submenu (DefaultPlugin.m:39)
+# ==============================================================================================
+register_command(MenuCommand(               # -> mlrPlugin (the selectedPlugins preference)
+    name="selectPluginMenuItem", label="Select Plugins", menu="/Edit", separator=True))

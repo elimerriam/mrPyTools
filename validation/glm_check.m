@@ -14,7 +14,9 @@ function glm_check(sessionPath)
 %           Only a few slices are analysed (SLICES below), which keeps it to a minute or two;
 %           that is plenty to catch any discrepancy, since every voxel is independent.
 %
-%           Needs mrTools and mgl on the path.
+%           Needs mrTools and mgl on the path. ref.meta (referenceMeta.m) records the MATLAB
+%           version, the mrTools commit, the date and the arguments for
+%           validation/reference_manifest.json.
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl'));
@@ -36,6 +38,7 @@ startDir = pwd;
 cd(sessionPath);
 
 ref = struct;
+ref.meta = referenceMeta(mfilename, {sessionPath});
 ref.matlabVersion = version;
 ref.date = datestr(now);
 ref.sessionPath = sessionPath;
@@ -116,5 +119,5 @@ end
 cd(startDir);
 outName = fullfile(thisDir, 'reference_glm.mat');
 % plain save (v7): mrpytools cannot read HDF5/-v7.3 files, and this one is only a few MB
-save(outName, 'ref');
+save(outName, 'ref', '-v7');
 disp(sprintf('(glm_check) wrote %s', outName));

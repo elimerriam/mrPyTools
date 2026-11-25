@@ -39,7 +39,7 @@ import numpy as np
 from .sparse import CSRMatrix, gather_rows
 
 __all__ = ["NeighbourPairs", "triangle_incidence", "geodesic_neighbourhoods", "neighbour_pairs",
-           "mesh_adjacency", "mesh_edges", "pick_sources", "boundary_vertices"]
+           "mesh_adjacency", "mesh_edges", "pick_sources", "boundary_vertices", "dijkstra_to"]
 
 
 @dataclass
@@ -384,3 +384,38 @@ def neighbour_pairs(vertices, faces, *, radius=7.0, n_bands=7, per_band=12,
     return NeighbourPairs(i=uniq // n, j=uniq % n, d=sums / counts, bent=bent,
                           radius=float(radius), n_bands=int(n_bands), per_band=int(per_band),
                           source_fraction=float(source_fraction))
+
+
+def dijkstra_to(g, start, targets):
+    """dijkstra.cpp's distances from node ``start`` (:func:`mrpytools.flatmesh.mesh.dijkstra`:
+    the start node gets ``mxGetEps()``, every distance is the sum along the edges of the sparse
+    matrix ``g``), computed only until every node of ``targets`` is settled. The targets'
+    distances are exactly those of the full run (a node's distance is final once it leaves the
+    heap); the other entries are upper bounds, or Inf. calcDist asks for a few points on a whole
+    hemisphere, where the full run would settle 100k+ nodes per point."""
+    import heapq
+    import math
+    from .mesh import DBL_EPS
+    n = g.shape[0]
+    want = {int(t) for t in np.ravel(np.asarray(targets, dtype=np.int64))}
+    indptr = g.indptr.tolist()
+    idx = g.indices.tolist()
+    w = g.data.astype(float).tolist()
+    dist = [math.inf] * n
+    dist[int(start)] = DBL_EPS
+    heap = [(DBL_EPS, int(start))]
+    done = bytearray(n)
+    pop, push = heapq.heappop, heapq.heappush
+    while heap and want:
+        d, u = pop(heap)
+        if done[u]:
+            continue
+        done[u] = 1
+        want.discard(u)
+        for k in range(indptr[u], indptr[u + 1]):
+            nd = d + w[k]
+            v = idx[k]
+            if nd < dist[v]:
+                dist[v] = nd
+                push(heap, (nd, v))
+    return np.array(dist)

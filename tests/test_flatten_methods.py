@@ -17,9 +17,11 @@ asked for:
   (measured on a 25 mm cap of a 30 mm sphere: areal 0.10 -> 0.02, metric 3.5% -> 1.6%).
 
 The real-data test (s0017b's left Rad45 patch; MRPY_TEST_SURFRELAX) runs all three methods
-through makeFlat's run_flatten: no folds, and the distance-preserving flat's metric distortion
-well below the other two (measured: median 7.2% against 22.3% for mrFlatMesh and 26.3% for
-conformal).
+through makeFlat's run_flatten with the distortion readout on (makeFlat's measureDistortion box,
+off by default): no folds, and the distance-preserving flat's metric distortion well below the
+other two (measured: median 7.2% against 22.3% for mrFlatMesh and 26.3% for conformal); and
+mrFlatMesh's flat with the readout off -- no Patch, no neighbour pairs -- is byte for byte the
+same file.
 """
 
 import os
@@ -424,13 +426,20 @@ def test_real_patch_all_methods_fold_free(tmp_path):
     matlab = os.path.join(path, "x0017b_left_WM_Flat_77_44_114_Rad45.off")
     for name in ME.FLATTEN_METHODS:
         p.flatFileName = MF.method_file_name("x0017b_left_WM_Flat_77_44_114_Rad45.off", name)
-        o = MF.run_flatten(p, surf, name)
+        o = MF.run_flatten(p, surf, name, distortion=True)
         assert fold_count(o.summary.locs2d, o.patch.faces) == 0 and o.distortion.folds == 0
         out[name] = o.distortion.summary()
         mine = os.path.join(str(tmp_path), p.flatFileName)
         # writePatchOFF's header, as MATLAB's patch of the same cut has it (but for the path)
         head = [open(f, "rb").read().split(b"OFF BINARY")[0].split(b"\n") for f in (mine, matlab)]
         assert head[0][0] == head[1][0] and head[0][2:] == head[1][2:]
+    # the readout off (makeFlat's default): nothing measured, the same file
+    p.flatFileName = "plain.off"
+    o = MF.run_flatten(p, surf, "mrFlatMesh")
+    assert o.distortion is None and o.patch is None and o.line is None
+    assert open(os.path.join(str(tmp_path), "plain.off"), "rb").read() == \
+        open(os.path.join(str(tmp_path), MF.method_file_name(
+            "x0017b_left_WM_Flat_77_44_114_Rad45.off", "mrFlatMesh")), "rb").read()
     m = {k: s["metricMedian"] for k, s in out.items()}
     assert m["distance-preserving"] < 0.5 * min(m["mrFlatMesh"], m["conformal"])
     assert out["conformal"]["angularMedian"] < 0.5 * out["mrFlatMesh"]["angularMedian"]

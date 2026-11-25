@@ -1,5 +1,6 @@
 """Compare the reference renderer (mrpytools.render) with MATLAB's refreshMLRDisplay
-(validation/phase2_check.m). Skipped until validation/reference_phase2.mat exists.
+(validation/phase2_check.m). Needs validation/reference_phase2.mat (suite 'phase2' of
+tests/_reference.py; its tests skip while the file is missing).
 
 Tolerances: arrays were saved in single precision by MATLAB (~1e-7 relative). Colormap
 lookups can flip one index at exact rounding ties (e.g. nearest-neighbour coordinates landing
@@ -7,26 +8,21 @@ on .5 through a different floating-point summation order), so a tiny fraction of
 (<= 0.1%) may differ; each render's summary is printed (pytest -s) either way.
 """
 
-import os
-
 import numpy as np
 import pytest
 
 import _phase2 as P2
-from _phase1 import VALIDATION_DIR
+from _reference import reference
 from mrpytools.core.lastview import mr_open_window
 from mrpytools.core.mlr import mlr, open_session
-from mrpytools.io import matfile
 from mrpytools.io.matfile import MatStruct, as_list
 
-REF = os.path.join(VALIDATION_DIR, "reference_phase2.mat")
+pytestmark = pytest.mark.matlab_reference("phase2")
 
 
 @pytest.fixture(scope="module")
 def ref():
-    if not os.path.isfile(REF):
-        pytest.skip("validation/reference_phase2.mat not found (run validation/phase2_check.m in MATLAB)")
-    return matfile.loadmat(REF)["ref"]
+    return reference("phase2")
 
 
 def _get(s, k):

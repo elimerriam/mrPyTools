@@ -21,7 +21,8 @@ For a flat layout ``xy`` of a patch (3-D ``vertices`` in mm, consistently orient
 
 :meth:`Distortion.summary` gives the median and 95th percentile of |areal|, angular and metric
 over the vertices -- the numbers makeFlat reports and stores in the flat base
-(``coordMap.distortion``).
+(``coordMap.distortion``) when its measureDistortion box is ticked or baseValues is a distortion
+map. (The distortion *maps* as a flat's background image are io/flat.py's, without the metric.)
 """
 
 from __future__ import annotations

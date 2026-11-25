@@ -1,25 +1,21 @@
 """Compare the Phase 5 pieces with MATLAB (validation/phase5_check.m): ``edge`` on binary images and
-the flat map's gyrus/sulcus boundary. Skipped until validation/reference_phase5.mat exists. The
-patterns and the flat curvature image are stored in the reference, so no session is needed."""
-
-import os
+the flat map's gyrus/sulcus boundary. Needs validation/reference_phase5.mat (suite 'phase5' of
+tests/_reference.py; its tests skip while the file is missing). The patterns and the flat
+curvature image are stored in the reference, so no session is needed."""
 
 import numpy as np
 import pytest
 
-from _phase1 import VALIDATION_DIR
-from mrpytools.io import matfile
+from _reference import reference
 from mrpytools.io.matfile import as_list
 from mrpytools.render.imgproc import edge_sobel
 
-REF = os.path.join(VALIDATION_DIR, "reference_phase5.mat")
+pytestmark = pytest.mark.matlab_reference("phase5")
 
 
 @pytest.fixture(scope="module")
 def ref():
-    if not os.path.isfile(REF):
-        pytest.skip("validation/reference_phase5.mat not found (run validation/phase5_check.m in MATLAB)")
-    return matfile.loadmat(REF)["ref"]
+    return reference("phase5")
 
 
 def _report(name, got, want):

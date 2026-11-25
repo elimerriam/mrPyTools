@@ -6,16 +6,17 @@ list of the visible ROIs (as ROI structs) that contain the clicked voxel.
 
 MATLAB draws into a figure; here an interrogator returns a :class:`FigureSpec` -- a description of
 the panels, traces, titles and labels that any plotting back end (the GUI uses pyqtgraph) can
-draw. All numbers are computed here, so they can be tested without Qt.
+draw. All numbers are computed here, so they can be tested without Qt. The figure model lives in
+plot/figure.py (re-exported here: ``Trace``, ``Panel``, ``FigureSpec``).
 
 An interrogator may act instead of plotting (makeFlat, analysis/makeflat.py, makes a flat base):
-it carries the attribute ``background = True``, gets the GUI's job runner as ``runner=`` and
-never returns a FigureSpec, so no graph window opens for it (:func:`run_interrogator`).
+it is registered with ``background=True`` (plugins/registry.py ``register_interrogator``; a
+function attribute ``background = True`` is still honoured), gets the GUI's job runner as
+``runner=`` and never returns a FigureSpec, so no graph window opens for it
+(:func:`run_interrogator`).
 """
 
 from __future__ import annotations
-
-from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -27,60 +28,12 @@ from ..io.tseries import load_roi_tseries, load_tseries
 from ..mlab import mround
 from ..plugins import registry as _registry
 from ..render.rois import _colon
+from .figure import BLACK, GRAY, GREEN, RED, FigureSpec, Image, Panel, Text, Trace  # noqa: F401
 
-__all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot",
+__all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "time_course_plot", "cor_anal_plot",
            "event_related_plot", "glm_contrast_plot", "getcolor", "getsymbol", "INTERROGATORS",
            "find_interrogator", "run_interrogator", "acts_in_background",
            "set_mouse_down_coords", "roi_hits"]
-
-
-# ----------------------------------------------------------------------------------------------
-# plot description
-# ----------------------------------------------------------------------------------------------
-@dataclass
-class Trace:
-    """One plotted series. ``style``: 'line' | 'points' | 'linepoints' ('k.-') | 'circles'
-    ('ro', 'go') | 'bars'; ``color`` an RGB tuple 0-1; ``err`` optional symmetric error-bar half
-    height; ``symbol`` a MATLAB marker character ('o', 'v', '^', 's', ...); ``label`` its legend
-    entry. For 'bars', ``width`` is the bar width in x units."""
-    x: np.ndarray
-    y: np.ndarray
-    style: str = "line"
-    color: tuple = (0.0, 0.0, 0.0)
-    width: float = 1.0
-    err: np.ndarray | None = None
-    symbol: str | None = None
-    label: str = ""
-
-
-@dataclass
-class Panel:
-    """A subplot at ``(row, col)`` spanning ``rowspan`` x ``colspan`` cells of the figure grid."""
-    row: int
-    col: int
-    title: str = ""
-    xlabel: str = ""
-    ylabel: str = ""
-    traces: list = field(default_factory=list)
-    xlim: tuple | None = None          # None: tight to the data
-    xticks: list | None = None
-    xgrid: bool = False
-    vlines: list = field(default_factory=list)   # [(x, color)] or [(x, color, label)]
-    rowspan: int = 1
-    colspan: int = 1
-    legend: bool = False
-
-
-@dataclass
-class FigureSpec:
-    name: str
-    nrows: int
-    ncols: int
-    panels: list = field(default_factory=list)
-    font_size: int | None = None
-
-
-BLACK, RED, GREEN, GRAY = (0, 0, 0), (1, 0, 0), (0, 0.5, 0), (.5, .5, .5)
 
 # getedgecolor's 'gkrbcm' and getsymbol's 'xov^sd<>ph' (jgMatlab): getcolor(i) is
 # colors(mod(i,6)+1) and getsymbol(i) is symbols(mod(i,10)+1), both 1-based, so condition 1
@@ -709,9 +662,9 @@ def run_interrogator(v, name, scan_coords, base_coords=None, shift_down=False, r
     with the current overlay/scan. Returns what it returns: a :class:`FigureSpec` (or None) for
     an interrogator that plots.
 
-    An interrogator that acts instead (makeFlat) has the attribute ``background = True``: it is
-    also given ``runner=`` (the GUI's job runner, core/jobs.py; None without a GUI) and returns
-    None, the started BackgroundJob or what it installed -- never a figure."""
+    An interrogator that acts instead (makeFlat: registered with ``background=True``) is also
+    given ``runner=`` (the GUI's job runner, core/jobs.py; None without a GUI) and returns None,
+    the started BackgroundJob or what it installed -- never a figure."""
     set_mouse_down_coords(v, scan_coords, base_coords)
     fn = find_interrogator(name)
     if fn is None:
@@ -721,13 +674,14 @@ def run_interrogator(v, name, scan_coords, base_coords=None, shift_down=False, r
     overlay = view_get(v, "currentOverlay")
     scan = view_get(v, "currentScan")
     x, y, z = (int(c) for c in np.ravel(scan_coords)[:3])
-    if getattr(fn, "background", False):
+    if acts_in_background(name):
         return fn(v, overlay, scan, x, y, z, roi, shift_down=shift_down, runner=runner)
     return fn(v, overlay, scan, x, y, z, roi, shift_down=shift_down)
 
 
 def acts_in_background(name) -> bool:
-    """True for an interrogator that acts rather than plots (``background`` attribute: makeFlat):
-    the GUI gives it its job runner and opens no graph window for it."""
-    fn = find_interrogator(name)
-    return fn is not None and bool(getattr(fn, "background", False))
+    """True for an interrogator that acts rather than plots (makeFlat): registered with
+    ``background=True`` (plugins/registry.py), or -- the older convention, still honoured -- a
+    function with the attribute ``background = True``. The GUI gives it its job runner and opens
+    no graph window for it."""
+    return _registry.interrogator_acts(name)

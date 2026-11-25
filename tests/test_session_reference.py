@@ -1,6 +1,7 @@
 """Compare mrpytools with values computed by MATLAB mrTools (validation/phase0_check.m).
 
-Skipped until validation/reference_phase0.mat exists.
+Needs validation/reference_phase0.mat (suite 'phase0' of tests/_reference.py; its tests skip
+while the file is missing). The fixture ``reference_phase0`` is in tests/conftest.py.
 """
 
 import os
@@ -12,7 +13,7 @@ from mrpytools.core import mlrutil, validate, xforms
 from mrpytools.io import matfile, nifti, session as ses
 from mrpytools.io.matfile import as_list
 
-pytestmark = pytest.mark.session
+pytestmark = [pytest.mark.session, pytest.mark.matlab_reference("phase0")]
 TOL = 1e-9
 
 

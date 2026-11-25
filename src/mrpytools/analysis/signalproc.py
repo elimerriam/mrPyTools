@@ -1,9 +1,10 @@
-"""Time-series signal processing used by corAnal and its interrogator:
-``SignalProc/removeBaseline.m``, ``SignalProc/percentTSeries.m`` and
-``CorAnal/computeCoranal.m``.
+"""Time-series signal processing used by corAnal, its interrogator and the Plots menu:
+``SignalProc/removeBaseline.m``, ``SignalProc/percentTSeries.m``, ``CorAnal/computeCoranal.m``,
+and ``SignalProc/tseriesROI.m`` / ``SignalProc/meanTSeries.m`` (which read an ROI's voxels from
+the view's scans).
 
-All functions take a ``(nFrames, nVoxels)`` array (time is the first axis, as in MATLAB); a 1-D
-array is treated as one voxel and the result has the same rank as the input.
+The array functions take a ``(nFrames, nVoxels)`` array (time is the first axis, as in MATLAB); a
+1-D array is treated as one voxel and the result has the same rank as the input.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from ..core.mlr import mlr
 from ..mlab import mround
 
 __all__ = ["remove_baseline", "percent_tseries", "compute_coranal", "event_related_detrend",
-           "hipass_filter", "apply_hipass"]
+           "hipass_filter", "apply_hipass", "tseries_roi", "mean_tseries"]
 
 
 def _as2d(a):
@@ -194,3 +195,110 @@ def apply_hipass(data, filt):
     then multiply the spectrum by ``filt`` and keep the real part."""
     a = event_related_detrend(np.asarray(data, dtype=float).T).T
     return np.real(np.fft.ifft(np.fft.fft(a, axis=1) * np.asarray(filt)[None, :], axis=1))
+
+
+# ----------------------------------------------------------------------------------------------
+# an ROI's time series from the view's scans (tseriesROI, meanTSeries)
+# ----------------------------------------------------------------------------------------------
+def _index_list(x) -> list:
+    """A MATLAB index vector (None / [] / scalar / array / list) as a list of ints."""
+    from ..io.matfile import is_empty
+    if x is None or is_empty(x):
+        return []
+    return [int(round(float(i))) for i in np.ravel(np.asarray(x, dtype=float))]
+
+
+def _set_group(v, group_num):
+    """``if ieNotDefined('groupNum'), groupNum = curGroup; end; view = viewSet(view,
+    'currentGroup',groupNum)`` -- the group number; the view changes only for another group."""
+    from ..core.view import view_get, view_set
+    from ..io.matfile import is_empty
+    if group_num is None or is_empty(group_num):
+        group_num = view_get(v, "currentGroup")
+    if isinstance(group_num, str):
+        group_num = view_get(v, "groupNum", group_num)
+    group_num = int(np.ravel(group_num)[0])
+    if int(view_get(v, "currentGroup")) != group_num:
+        view_set(v, "currentGroup", group_num)
+    return group_num
+
+
+def tseries_roi(v, group_num=None, roi_list=None, scan_list=None, **options):
+    """``tseries = tseriesROI(view, groupNum, roiList, scanList, [param, value...])``: the time
+    series of every voxel of each ROI in each scan, junk frames excluded, each voxel converted by
+    percentTSeries with ``options`` (:func:`percent_tseries`'s keywords: ``detrend='Linear'``,
+    ...). Returns a list (ROIs) of lists (scans) of ``nFrames x nVoxels`` arrays, None where the
+    ROI has no voxel in the scan (MATLAB's ``[]``).
+
+    As MATLAB: the default group is the current one (the view moves to ``group_num``), the
+    default ROI and scan lists are all of them (also for an empty list, ``ieNotDefined``); the ROI
+    goes to the scan with ``round(xformROIcoords(roiCoords, inv(scan2roi), ...))``, voxels outside
+    the scan's slices or field of view are dropped, and each slice's voxels are taken once, in the
+    order of their linear index (``unique(sub2ind(sliceDims, x, y))``), slice by slice -- each
+    slice read whole with loadTSeries and converted on its own. Voxels with NaNs are kept (their
+    columns are NaN; meanTSeries' nanmean skips them). An ROI without coordinates gives None
+    (MATLAB errors)."""
+    from ..core.view import view_get
+    from ..io.matfile import is_empty
+    from ..io.tseries import load_tseries
+    from ..render.rois import xform_roi_coords
+    group_num = _set_group(v, group_num)
+    rois = _index_list(roi_list) or list(range(1, int(view_get(v, "numberofROIs") or 0) + 1))
+    scans = _index_list(scan_list) or list(range(1, int(view_get(v, "nScans", group_num) or 0) + 1))
+    out = [[None] * len(scans) for _ in rois]
+    for i, roi in enumerate(rois):
+        roi_coords = view_get(v, "roiCoords", roi)
+        roi_vox = view_get(v, "roiVoxelSize", roi)
+        if not is_empty(roi_coords):
+            roi_coords = np.asarray(roi_coords, dtype=float)
+            if roi_coords.shape[0] == 3:
+                roi_coords = np.vstack([roi_coords, np.ones(roi_coords.shape[1])])
+        for j, scan in enumerate(scans):
+            scan_vox = view_get(v, "scanVoxelSize", scan, group_num)
+            dims = [int(d) for d in np.ravel(view_get(v, "scanDims", scan, group_num))]
+            slice_dims = dims[:2]
+            junk = int(view_get(v, "junkFrames", scan, group_num))
+            nframes = int(view_get(v, "nFrames", scan, group_num))
+            scan2roi = view_get(v, "scan2roi", roi, scan, group_num)
+            mlr.disp(f"Loading tseries from scan {scan}")
+            if is_empty(roi_coords) or is_empty(scan2roi):
+                continue
+            coords = xform_roi_coords(roi_coords, np.linalg.inv(np.asarray(scan2roi, dtype=float)),
+                                      roi_vox, scan_vox)
+            if coords is None or np.size(coords) == 0:
+                continue
+            coords = mround(np.asarray(coords, dtype=float))
+            coords = coords[:, ~((coords[2] < 1) | (coords[2] > dims[2]))]
+            blocks = []
+            for s in np.unique(coords[2]):
+                sc = coords[:2, coords[2] == s]
+                for k in (0, 1):                        # within the field of view
+                    sc = sc[:, (sc[k] > 0) & (sc[k] <= slice_dims[k])]
+                if sc.shape[1] == 0:
+                    continue
+                lin = np.unique((sc[0] - 1) + (sc[1] - 1) * slice_dims[0]).astype(np.int64)
+                ts = np.asarray(load_tseries(v, scan, int(s), group=group_num))
+                ts = ts.reshape(slice_dims[0] * slice_dims[1], -1, order="F")    # reshapeTSeries
+                sub = ts[lin][:, junk:junk + nframes].T.astype(float)
+                del ts
+                blocks.append(percent_tseries(sub, **options))
+            if blocks:
+                out[i][j] = np.concatenate(blocks, axis=1)
+    return out
+
+
+def mean_tseries(v, group_num=None, roi_list=None, scan_list=None, **options):
+    """``tseries = meanTSeries(view, groupNum, roiList, scanList, [param, value...])``: for each
+    ROI and scan the mean over the ROI's voxels (``nanmean(...,2)``: voxels with NaN skipped
+    frame by frame; NaN where all are) of :func:`tseries_roi`'s percent time series. Returns a
+    list (ROIs) of lists (scans) of nFrames vectors, None where the ROI has no voxel in the
+    scan."""
+    import warnings
+    out = tseries_roi(v, group_num, roi_list, scan_list, **options)
+    for row in out:
+        for j, ts in enumerate(row):
+            if ts is not None:
+                with warnings.catch_warnings():         # 'Mean of empty slice': NaN, as MATLAB
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    row[j] = np.nanmean(ts, axis=1)
+    return out

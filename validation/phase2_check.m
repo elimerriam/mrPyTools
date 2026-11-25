@@ -13,12 +13,15 @@ function phase2_check(sessionDir)
 %           The window is closed WITHOUT mrQuit, so mrLastView.mat is not saved and the
 %           session is not modified. (As at every mrLoadRet start, mrOpenWindow resets the
 %           importROIPath preference.) Do not use the window while this runs.
+%           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the
+%           date and the arguments for validation/reference_manifest.json.
 %
 %   example:
 %     addpath ~/proj/mrPyTools/validation
 %     phase2_check('~/data/s001720171026')
 
 if nargin < 1, help phase2_check; return; end
+metaArgs = {sessionDir};                      % the argument as given, for ref.meta
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
 origDir = pwd;
@@ -26,6 +29,7 @@ cleanupDir = onCleanup(@() cd(origDir));
 steps = readSpec(fullfile(thisDir, 'phase2_steps.txt'));
 
 ref = struct;
+ref.meta = referenceMeta(mfilename, metaArgs);
 ref.matlabVersion = version;
 ref.mrLoadRetVersion = mrLoadRetVersion;
 ref.date = datestr(now);

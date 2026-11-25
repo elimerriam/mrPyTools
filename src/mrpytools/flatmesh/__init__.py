@@ -9,8 +9,9 @@ place of MATLAB's sparse backslash (:mod:`.sparse`; scipy is not used). analysis
 Beyond MATLAB, makeFlat can flatten the same cut patch (:mod:`.patch`) by any method of the
 registry in :mod:`.methods` -- mrFlatMesh, a conformal map (:mod:`.conformal`, least-squares
 conformal maps) or a distance-preserving map (:mod:`.distance`, mris_flatten's objective with
-geodesic neighbour distances from :mod:`.geodesic`) -- and measures the distortion of each flat
-(:mod:`.distortion`). The sparse systems those need are factored by :mod:`.cholesky`.
+geodesic neighbour distances from :mod:`.geodesic`) -- and, when asked to, measures the
+distortion of the flat (:mod:`.distortion`). The sparse systems those need are factored by
+:mod:`.cholesky`.
 """
 
 from .flatten import (CutPatch, FlatMeshSummary, cut_patch_mfm, flatten_surface_mfm,

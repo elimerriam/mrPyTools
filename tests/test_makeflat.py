@@ -173,6 +173,7 @@ def test_start_point_and_dialog_seeds(view, tmp_path, headless_ui, origin):
             p.anatFileName) == (sr, "s_left_WM.off", "s_left_GM.off", "s_left_Curv.vff",
                                 "s_mprage_pp.nii")
     assert (p.radius, p.flatRes, p.threshold, p.flattenMethod) == (75.0, 2.0, 1.0, "mrFlatMesh")
+    assert p.measureDistortion == 0.0                      # the readout: off by default
     titles = [c.args[0] for c in headless_ui.calls_to("ask_params")]
     assert titles == ["Set parameters for flat patch", "makeFlat"]
     seed = headless_ui.calls_to("ask_params")[0].args[1]
@@ -344,6 +345,11 @@ def test_make_flat_installs_the_flat_base(view, tmp_path, headless_ui):
     assert headless_ui.calls_to("refresh_display")
     assert f"(makeFlat) installing new flat base anatomy: {name}.off" in headless_ui.messages
     assert out.coordMap.flatFileName == name + ".off"
+    # the distortion readout is off by default: no summary, nothing stored but the method
+    assert out.coordMap.flattenMethod == "mrFlatMesh" and "distortion" not in out.coordMap
+    assert not [m for m in headless_ui.messages if "|areal|" in m]
+    assert MF.MakeFlatTask("makeFlat", view, None, None, None).done_text(out) == \
+        f"Installed flat base {name}"
 
 
 def test_compute_runs_without_mlr_and_matches_a_script_run(view, tmp_path, monkeypatch):
@@ -412,6 +418,7 @@ def test_background_job_through_a_runner(view, tmp_path):
         posted.get(timeout=120)()
     assert states[0][0] == "started" and states[-1][0] == "finished"
     assert states[-1][1].startswith("Installed flat base s_left_WM_Flat_")
+    assert " -- " not in states[-1][1]                    # (no distortion summary by default)
     assert view_get(view, "baseType") == 1
 
 
@@ -425,10 +432,15 @@ def _header(path):
 def test_dialog_offers_the_methods_and_base_images(view, tmp_path, headless_ui):
     from mrpytools.flatmesh import methods as ME
     info = {row[0]: row for row in MF.extra_params_info()}
+    assert list(info) == ["flatRes", "threshold", "flattenMethod", "baseValues",
+                          "measureDistortion"]
     assert info["flattenMethod"][1] == ["mrFlatMesh", "conformal", "distance-preserving"]
     assert "mris_flatten" in info["flattenMethod"][-1] and "_conformal" in info["flattenMethod"][-1]
     assert info["baseValues"][1] == ["curvature", "thickness", "areal distortion",
                                      "angular distortion"]
+    # the distortion readout: a checkbox, off (the owner's choice, 2026-11-25)
+    assert info["measureDistortion"][1:3] == [0, "type=checkbox"]
+    assert "baseValues is a distortion map" in info["measureDistortion"][-1]
     try:                                 # a method registered later is offered too
         ME.register_flatten_method("later", lambda patch, **kw: None, suffix="_later")
         assert "later" in {row[0]: row for row in MF.extra_params_info()}["flattenMethod"][1]
@@ -440,13 +452,69 @@ def test_dialog_offers_the_methods_and_base_images(view, tmp_path, headless_ui):
     job = MF.prepare_make_flat(view, {"radius": 12}, base_coords=_vertex_base_coords(base, 9))
     seed = headless_ui.calls_to("ask_params")[1].args[1]
     assert seed["flattenMethod"] == "mrFlatMesh" and seed["baseValues"] == "curvature"
+    assert seed["measureDistortion"] == 0.0 and job.params.measureDistortion == 0.0
+    assert not MF.measures_distortion(job.params)
     assert not job.params.flatFileName.endswith(("_conformal.off", "_distance.off"))
-    job = MF.prepare_make_flat(view, {"radius": 12, "flattenMethod": "distance-preserving"},
+    job = MF.prepare_make_flat(view, {"radius": 12, "flattenMethod": "distance-preserving",
+                                      "measureDistortion": True},
                                base_coords=_vertex_base_coords(base, 9))
     assert job.params.flatFileName.endswith("_Rad12_distance.off")
+    assert job.params.measureDistortion == 1.0 and MF.measures_distortion(job.params)
+    for values, on in (("curvature", False), ("thickness", False), ("areal distortion", True),
+                       ("angular distortion", True)):
+        assert MF.measures_distortion({"baseValues": values, "measureDistortion": 0}) is on
     assert MF.make_flat(view, params={"baseValues": "sulcal depth"},
                         base_coords=_vertex_base_coords(base, 9)) is None
     assert any("baseValues sulcal depth is not available" in w for w in headless_ui.warnings)
+
+
+def test_distortion_readout_is_off_by_default_and_costs_nothing(view, tmp_path, headless_ui,
+                                                                monkeypatch):
+    """With the measureDistortion box off nothing only the readout needs is computed: no
+    geodesic neighbour pairs (unless the method needs them itself: distance-preserving), no
+    distortion measure, for mrFlatMesh not even the Patch -- and the patch written is the same
+    either way. A distortion map as baseValues measures it regardless."""
+    _need_import()
+    from mrpytools.flatmesh import distortion as D
+    from mrpytools.flatmesh import geodesic as G
+    calls = {"pairs": 0, "distortion": 0, "patch": 0}
+
+    def counted(key, fn):
+        def wrapper(*args, **kwargs):
+            calls[key] += 1
+            return fn(*args, **kwargs)
+        return wrapper
+    monkeypatch.setattr(G, "neighbour_pairs", counted("pairs", G.neighbour_pairs))
+    monkeypatch.setattr(D, "compute_distortion", counted("distortion", D.compute_distortion))
+    monkeypatch.setattr(MF, "patch_from_cut", counted("patch", MF.patch_from_cut))
+    sr = _subject(tmp_path)
+    base = _surface_base(view, sr)
+    click = _vertex_base_coords(base, 9)
+
+    def run(**params):
+        for k in calls:
+            calls[k] = 0
+        out = MF.make_flat(view, params={"radius": 12, **params}, base_coords=click)
+        view_set(view, "deleteBase", view_get(view, "curBase"))
+        data = open(os.path.join(sr, out.coordMap.flatFileName), "rb").read()
+        return out, dict(calls), data
+
+    off, n, plain = run()
+    assert n == {"pairs": 0, "distortion": 0, "patch": 0} and "distortion" not in off.coordMap
+    on, n, measured = run(measureDistortion=1)
+    assert n == {"pairs": 1, "distortion": 1, "patch": 1} and "distortion" in on.coordMap
+    assert on.coordMap.distortion.summary.startswith("mrFlatMesh: |areal|")
+    assert measured == plain                               # the readout leaves the flat alone
+    off, n, plain = run(flattenMethod="conformal")
+    assert n == {"pairs": 0, "distortion": 0, "patch": 1} and "distortion" not in off.coordMap
+    on, n, measured = run(flattenMethod="conformal", measureDistortion=1)
+    assert n == {"pairs": 1, "distortion": 1, "patch": 1} and measured == plain
+    off, n, _ = run(flattenMethod="distance-preserving")  # the method's own pairs, no measure
+    assert n["pairs"] == 1 and n["distortion"] == 0 and "distortion" not in off.coordMap
+    # a distortion map as the background: measured although the box is off (the map itself is
+    # importFlatOFF's -- a second compute_distortion, without pairs)
+    mapped, n, _ = run(baseValues="areal distortion")
+    assert n == {"pairs": 1, "distortion": 2, "patch": 1} and "distortion" in mapped.coordMap
 
 
 @pytest.mark.parametrize("method,suffix", [("conformal", "_conformal"),
@@ -454,14 +522,16 @@ def test_dialog_offers_the_methods_and_base_images(view, tmp_path, headless_ui):
 def test_other_methods_write_beside_and_install(view, tmp_path, headless_ui, method, suffix):
     """A conformal / distance-preserving flat of the patch mrFlatMesh would cut: its own file,
     in writePatchOFF's format with mrFlatMesh's header (same vertices, same triangles), oriented
-    as mrFlatMesh's flat, installed with coordMap.flattenMethod and coordMap.distortion."""
+    as mrFlatMesh's flat, installed with coordMap.flattenMethod and -- the measureDistortion box
+    ticked -- coordMap.distortion."""
     _need_import()
     sr = _subject(tmp_path)
     base = _surface_base(view, sr)
     click = _vertex_base_coords(base, 9)
     n_bases = int(view_get(view, "numBase"))
-    mfm = MF.make_flat(view, params={"radius": 12}, base_coords=click)
-    out = MF.make_flat(view, params={"radius": 12, "flattenMethod": method}, base_coords=click)
+    mfm = MF.make_flat(view, params={"radius": 12, "measureDistortion": 1}, base_coords=click)
+    out = MF.make_flat(view, params={"radius": 12, "flattenMethod": method,
+                                     "measureDistortion": 1}, base_coords=click)
     assert out is not None and out.name == mfm.name + suffix
     assert view_get(view, "baseName") == out.name
     assert int(view_get(view, "numBase")) == n_bases + 2
@@ -512,6 +582,8 @@ def test_distortion_maps_as_the_flat_background(view, tmp_path, which, clip):
     data = np.asarray(out.data, dtype=float)
     inside = np.isfinite(data)
     assert inside.mean() > 0.3 and np.asarray(out.clip).tolist() == [clip]
+    # a distortion map as the background measures the readout too, the box being off
+    assert "distortion" in out.coordMap and out.coordMap.distortion.method == "mrFlatMesh"
     rng = np.asarray(out.range, dtype=float).ravel()
     assert rng[0] <= min(clip[0], np.nanmin(data)) and rng[1] >= max(clip[1], np.nanmax(data))
     assert len(np.unique(data[inside])) > 50              # a map, not a two-tone image

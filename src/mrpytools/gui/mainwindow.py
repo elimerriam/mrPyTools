@@ -1,9 +1,13 @@
 """The main window: mrLoadRet's layout as modified by GLM_v2 (notes/06_gui_plan.md).
 
 Left column (same controls and rows as MATLAB, Qt layouts), image view + colorbar + an always
-visible coordinate status line on the right, mrLoadRet's menu tree (items not ported yet are
-shown disabled). All behaviour goes through gui/logic.py; this module only builds widgets,
-forwards user actions and applies ``logic.widget_state`` back to the widgets.
+visible coordinate status line on the right, mrLoadRet's menu tree. The menus that hold
+view-level commands -- Analysis, Plots, Overlays, File > Import / Export, Edit > Scan and Edit's
+Select Plugins section -- are built from the analysis registry (plugins/registry.py
+REGISTRY_MENUS; items not ported yet are its disabled placeholders); the items that need the
+window itself (file dialogs, Interrogate Overlay, the ROI tools, Quit, ...) are built here. All
+behaviour goes through gui/logic.py and the registry's Qt-free commands; this module only builds
+widgets, forwards user actions and applies ``logic.widget_state`` back to the widgets.
 """
 
 from __future__ import annotations
@@ -82,9 +86,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._interrogate = False
         self._arrow_keys = False                  # View > Arrow Keys (opt-in; mrAcceleratorKeys is off in MATLAB)
         self._interrogator = "corAnalPlot"        # MLR.interrogator{viewNum}.interrogator
-        self._graph_windows = []
         self._tool = None                         # active ROI drawing tool (roi/tools.py)
-        self._graph_win = None                    # MLR.graphFigure
+        self._picking = None                      # getpts in progress (pick_points): tool, loop, points
+        self._registered_actions = {}             # registry entry name -> QAction
+        self._registry_menus = {}                 # registry submenu path -> QMenu
         self._sync_timer = QtCore.QTimer(self)
         self._sync_timer.setSingleShot(True)
         self._sync_timer.setInterval(0)
@@ -297,7 +302,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.right = w
 
     # ======================================================================================
-    # menus (notes/03 section 3; items not ported yet are disabled)
+    # menus (notes/03 section 3). The registry's menus (plugins/registry.py REGISTRY_MENUS) are
+    # filled from its description, each in one place below; the rest is the window's own.
     # ======================================================================================
     def _build_menus(self):
         mb = self.menuBar()
@@ -306,22 +312,7 @@ class MainWindow(QtWidgets.QMainWindow):
         def menu(parent, title):
             return parent.addMenu(title)
 
-        def act(m, text, slot=None, shortcut=None, checkable=False, sep=False, role=None):
-            if sep:
-                m.addSeparator()
-            a = QtGui.QAction(text, self)
-            if shortcut:
-                a.setShortcut(QtGui.QKeySequence(shortcut))
-            if checkable:
-                a.setCheckable(True)
-            if role is not None:
-                a.setMenuRole(role)
-            if slot is None:
-                a.setEnabled(False)
-            else:
-                a.triggered.connect(slot)
-            m.addAction(a)
-            return a
+        act = self._act
 
         f = menu(mb, "File")
         b = menu(f, "Base anatomy")
@@ -350,17 +341,14 @@ class MainWindow(QtWidgets.QMainWindow):
         act(r, "Save Many", lambda: self._save_rois("many"))
         act(r, "Save All", lambda: self._save_rois("all"))
         f.addSeparator()
-        i = menu(f, "Import")
-        for t in ("Group", "Time Series", "Overlay"):
-            act(i, t)
-        e = menu(f, "Export")
-        for t in ("Export for Analysis", "Overlay", "ROI", "Export Images"):
-            act(e, t)
+        self._add_registry_submenu(f, "Import", "/File/Import")
+        self._add_registry_submenu(f, "Export", "/File/Export")
         act(f, "Write Readme.txt", lambda: self._file_command(self._write_readme, "Wrote Readme.txt"), sep=True)
         act(f, "Save mrSession", self._save_session)
         act(f, "Print...", sep=True)
         act(f, "Quit", self.close, QtGui.QKeySequence.StandardKey.Quit, sep=True,
             role=QtGui.QAction.MenuRole.QuitRole)
+        f.aboutToShow.connect(self._update_registered_actions)
 
         ed = menu(mb, "Edit")
         act(ed, "Edit mrSession", lambda: self._roi_command(EO.edit_session))
@@ -369,16 +357,7 @@ class MainWindow(QtWidgets.QMainWindow):
         act(g, "Delete Group", lambda: self._roi_command(EO.delete_group))
         act(g, "Edit Group", lambda: self._roi_command(EO.edit_group))
         act(g, "Info", lambda: self._roi_command(INFO.group_info), sep=True)
-        s = menu(ed, "Scan")
-        for t in ("Add Scan", "Copy scan(s)...", "Paste Scan", "Delete Scan"):
-            act(s, t)
-        st = menu(s, "Transforms")
-        act(st, "sform", lambda: self._roi_command(INFO.show_transform, "scan sform"))
-        act(st, "scan2base", lambda: self._roi_command(INFO.show_transform, "scan2base"))
-        for t in ("Link Stimfile", "Unlink Stimfile", "View in mlrVol"):
-            act(s, t)
-        act(s, "Dicom Info", shortcut="Ctrl+D", sep=True)
-        act(s, "Info", lambda: self._roi_command(INFO.scan_info), shortcut="Ctrl+I")
+        self._add_registry_submenu(ed, "Scan", "/Edit/Scan")
         bb = menu(ed, "Base Anatomy")
         act(bb, "Copy Base Anatomy", lambda: self._roi_command(EO.copy_base))
         act(bb, "Paste Base Anatomy", lambda: self._roi_command(EO.paste_base))
@@ -407,8 +386,9 @@ class MainWindow(QtWidgets.QMainWindow):
             lambda v: RC.cmd_edit_rois(v, range(1, int(view_get(v, "numROIs") or 0) + 1))))
         act(rr, "Edit All ROIs", lambda: self._roi_command(RC.cmd_edit_all_rois))
         act(rr, "Info", lambda: self._roi_command(INFO.roi_info), sep=False)
-        act(ed, "Select Plugins", sep=True)
+        self._add_registry_items(ed, "/Edit")                 # Select Plugins (DefaultPlugin.m:39)
         act(ed, "Preferences", self._edit_prefs, sep=True, role=QtGui.QAction.MenuRole.NoRole)
+        ed.aboutToShow.connect(self._update_registered_actions)
 
         wm = menu(mb, "Window")
         act(wm, "New Window")
@@ -419,25 +399,11 @@ class MainWindow(QtWidgets.QMainWindow):
         # the analysis registry's Analysis menu (plugins/registry.py; the built-in entries are in
         # plugins/builtin.py): its items, order, separators, submenus and shortcuts; an item with
         # nothing to run is disabled. Each item runs its registry entry (_run_registered).
-        from ..plugins.registry import ANALYSIS_MENU, menu_description
-        self._registered_actions = {}
-
-        def add_registered(parent, nodes):
-            for node in nodes:
-                if node.is_menu:
-                    if node.separator:
-                        parent.addSeparator()
-                    add_registered(menu(parent, node.label), node.children)
-                else:
-                    slot = ((lambda checked=False, n=node.name: self._run_registered(n))
-                            if node.enabled else None)
-                    self._registered_actions[node.name] = act(parent, node.label, slot,
-                                                              shortcut=node.shortcut,
-                                                              sep=node.separator)
-        add_registered(an, menu_description(ANALYSIS_MENU))
+        self._add_registry_items(an, "/Analysis")
         an.aboutToShow.connect(self._update_registered_actions)
         ov = menu(mb, "Overlays")
-        act(ov, "Combine/Transform Overlays")
+        self._add_registry_items(ov, "/Overlays")
+        ov.aboutToShow.connect(self._update_registered_actions)
 
         vw = menu(mb, "View")
         self._arrow_action = act(vw, "Arrow Keys: Left/Right = slice, Up/Down = scan",
@@ -502,13 +468,64 @@ class MainWindow(QtWidgets.QMainWindow):
         act(sh, "Find Current ROI", lambda: self._roi_command(ROPS.find_roi), sep=True)
 
         pl = menu(mb, "Plots")
+        # Interrogate Overlay is the window's (its check state); the rest of the Plots menu is
+        # the registry's: Mean Time Series, Mean Fourier Amp, Motion Correction Matrices, ...
         self._interrogate_action = act(pl, "Interrogate Overlay", self._set_interrogate, checkable=True)
-        for t in ("Mean Time Series", "Mean Fourier Amp", "Motion Correction Matrices", "Display EPI Images",
-                  "Spike detection"):
-            act(pl, t)
-        self._viewer_action = act(pl, "Flat Viewer")          # "Surface Viewer" for surfaces (Phase 5)
-        act(pl, "3D Viewer")
-        act(pl, "Calculate Distance")
+        self._add_registry_items(pl, "/Plots")
+        pl.aboutToShow.connect(self._update_registered_actions)
+
+    def _act(self, m, text, slot=None, shortcut=None, checkable=False, sep=False, role=None):
+        """Add a QAction to menu ``m`` (disabled when there is no ``slot``)."""
+        if sep:
+            m.addSeparator()
+        a = QtGui.QAction(text, self)
+        if shortcut:
+            a.setShortcut(QtGui.QKeySequence(shortcut))
+        if checkable:
+            a.setCheckable(True)
+        if role is not None:
+            a.setMenuRole(role)
+        if slot is None:
+            a.setEnabled(False)
+        else:
+            a.triggered.connect(slot)
+        m.addAction(a)
+        return a
+
+    def _add_registry_items(self, qmenu, path):
+        """Fill ``qmenu`` with the registry's description of the menu ``path``
+        (plugins/registry.py menu_description): its items, order, separators, submenus and
+        shortcuts; an item with nothing to run is disabled. Each item runs its registry entry
+        (_run_registered); its enabling and label rules are applied when the menu opens."""
+        from ..plugins.registry import menu_description
+
+        def add(parent, nodes):
+            for node in nodes:
+                if node.is_menu:
+                    if node.separator:
+                        parent.addSeparator()
+                    sub = parent.addMenu(node.label)
+                    self._registry_menus[node.path] = sub
+                    add(sub, node.children)
+                    sub.menuAction().setEnabled(node.enabled)
+                else:
+                    slot = ((lambda checked=False, n=node.name: self._run_registered(n))
+                            if node.enabled else None)
+                    self._registered_actions[node.name] = self._act(
+                        parent, node.label, slot, shortcut=node.shortcut, sep=node.separator)
+        nodes = menu_description(path)
+        add(qmenu, nodes)
+        return nodes
+
+    def _add_registry_submenu(self, parent, label, path):
+        """A submenu of a window menu that the registry fills entirely (File > Import, File >
+        Export, Edit > Scan); disabled when none of its items is enabled, as the registry's own
+        submenus."""
+        sub = parent.addMenu(label)
+        self._registry_menus[path] = sub
+        nodes = self._add_registry_items(sub, path)
+        sub.menuAction().setEnabled(any(n.enabled for n in nodes))
+        return sub
 
     # ======================================================================================
     # session / view
@@ -542,8 +559,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._stop_jobs()
         self._cancel_tool()
         QtWidgets.QApplication.instance().removeEventFilter(self)
-        for w in list(self._graph_windows):
-            w.close()
+        if self._ui is not None:
+            self._ui.close_figures()
         if self.v is not None and not self.read_only:
             try:
                 mr_save_view(self.v)
@@ -747,7 +764,6 @@ class MainWindow(QtWidgets.QMainWindow):
             se.setEnabled(en)
         self.alphaSE.set_value(s["alpha"])
         self.alphaSE.setEnabled(bool(s["overlays"]))
-        self._viewer_action.setText("Surface Viewer" if s["baseType"] == 2 else "Flat Viewer")
 
     # ======================================================================================
     # drawing (refreshMLRDisplay)
@@ -799,6 +815,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _draw(self, out, base_num):
         from ..core.view import view_get
+        if self._tool is None:              # (Calculate Distance's line stays until the redraw)
+            self.imageView.set_preview([])
         mode = L.multi_axis_mode(self.v)
         if mode:
             return self._draw_multi(out, base_num, mode)
@@ -907,13 +925,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self._interrogate_coords(c)
 
     def _interrogate_coords(self, c):
-        """Call the interrogator for the clicked coordinates. One that plots gets a graph window
-        for its figure. One that acts (makeFlat: plot/interrogators.py ``background``) gets the
-        window's job runner -- refused while another job runs, as Analysis-menu items are -- and
-        no graph window; if it changed the view without a job (synchronously) the window resyncs
-        and redraws, otherwise the job runner does when the job ends (_job_state)."""
+        """Call the interrogator for the clicked coordinates. One that plots gets its figure
+        shown in a graph window (mlr.ui.show_figure: selectGraphWin). One that acts (makeFlat,
+        registered with ``background=True``) gets the window's job runner -- refused while
+        another job runs, as Analysis-menu items are -- and no graph window; if it changed the
+        view without a job (synchronously) the window resyncs and redraws, otherwise the job
+        runner does when the job ends (_job_state)."""
         from ..core.jobs import is_background_job
-        from ..plot.interrogators import FigureSpec
+        from ..plot.figure import FigureSpec
         shift = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
         acts = L.interrogator_acts(self._interrogator)
         if acts and self._jobs.busy:
@@ -923,12 +942,12 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             spec = L.interrogate_coords(self.v, c, self._interrogator, shift,
                                         runner=self._jobs if acts else None)
+            if isinstance(spec, FigureSpec):
+                self._ui.show_figure(spec)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
             report_error(e, title=self._interrogator)
             return
-        if isinstance(spec, FigureSpec):
-            self._select_graph_window().show_figure(spec)
-        elif spec is not None and not is_background_job(spec):
+        if spec is not None and not isinstance(spec, FigureSpec) and not is_background_job(spec):
             self.schedule_sync()
             self.schedule_refresh()
 
@@ -982,39 +1001,29 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             mlr.interrogator.pop(vn, None)
 
-    # -- graph windows (selectGraphWin / newGraphWin) -------------------------------------------
-    def _make_graph_window(self):
-        try:
-            from .graphwindow import GraphWindow
-        except ImportError as e:      # pyqtgraph missing
-            raise RuntimeError("Graph windows need pyqtgraph: pip install -e '.[gui]'") from e
-        w = GraphWindow()
-        w.closed.connect(self._graph_closed)
-        self._graph_windows.append(w)
-        self._graph_win = w
-        return w
+    # -- graph windows (selectGraphWin / newGraphWin): kept by the window's QtUI -------------
+    @property
+    def _graph_win(self):
+        """The current graph window (MLR.graphFigure's first): the one a figure shown with
+        'Replace' goes into; None when there is none."""
+        h = self._ui.current_figure() if self._ui is not None else None
+        return getattr(h, "window", None) if h is not None else None
 
-    def _graph_closed(self, w):
-        if w in self._graph_windows:
-            self._graph_windows.remove(w)
-        if self._graph_win is w:
-            self._graph_win = self._graph_windows[-1] if self._graph_windows else None
+    @property
+    def _graph_windows(self) -> list:
+        """The open figure windows (graph windows, then named ones)."""
+        return self._ui.figure_windows() if self._ui is not None else []
 
     def _new_graph_window(self):
-        w = self._make_graph_window()
-        w.show()
-
-    def _select_graph_window(self):
-        """selectGraphWin: reuse the current graph window if the 'graphWindow' preference is
-        'Replace' (clearing it), otherwise open a new one."""
-        from ..core.prefs import get_pref
-        pref = get_pref("graphWindow")
-        if isinstance(pref, (list, tuple)):
-            pref = pref[0] if pref else "Replace"
-        if str(pref).lower() == "replace" and self._graph_win is not None:
-            self._graph_win.clear()
-            return self._graph_win
-        return self._make_graph_window()
+        """Window > New Graph Window (newGraphWin): an empty graph window, which becomes the
+        current one."""
+        from ..plot.figure import FigureSpec
+        if self._ui is None:
+            return
+        try:
+            self._ui.show_figure(FigureSpec("Graph", 1, 1), new=True)
+        except Exception as e:  # noqa: BLE001   (pyqtgraph missing)
+            report_error(e, title="New Graph Window")
 
     # ======================================================================================
     # menu actions
@@ -1075,25 +1084,32 @@ class MainWindow(QtWidgets.QMainWindow):
             self.show_message("Saved " + ", ".join(os.path.basename(f) for f in files))
 
     def _run_registered(self, name):
-        """An Analysis-menu item: run the analysis registry's entry ``name`` (plugins/registry.py)
-        on the view -- the analysis or command asks with its own dialogs -- then resync the
-        controls and redraw. The status bar says '<title> done' unless it was cancelled; an
-        exception opens the error dialog titled with the entry's title (mrErrorDlg). Entries
-        marked ``wait_cursor`` show the wait cursor while they run.
+        """A registry menu item (plugins/registry.py; the Analysis, Plots and Overlays menus,
+        File > Import / Export, Edit > Scan, Select Plugins): run the registry's entry ``name``
+        on the view -- the command asks with its own dialogs -- then resync the controls and
+        redraw. The status bar says '<title> done' unless it was cancelled (or the entry's
+        ``done`` says otherwise); an exception opens the error dialog titled with the entry's
+        title (mrErrorDlg). Entries marked ``wait_cursor`` show the wait cursor while they run.
+        An item whose ``enable_if`` rule fails for the view (reached by its shortcut) does not
+        run.
 
         Entries marked ``background`` (the analyses, and Recompute) get the window's job runner:
         after their dialog the computation runs in a worker thread and this returns at once; the
         runner reports the end (gui/jobs.py, _job_state). One analysis at a time: while a job
-        runs the menu's items are disabled, and this refuses with a status-bar message. While an
-        entry runs here the window does not resync or redraw -- a synchronous command's progress
-        bar processes events, and the zero-delay timers would read a half-updated view."""
-        from ..plugins.registry import menu_entry
+        runs the menus' items are disabled -- except those marked ``concurrent`` (the plots) --
+        and this refuses with a status-bar message. While an entry runs here the window does
+        not resync or redraw -- a synchronous command's progress bar processes events, and the
+        zero-delay timers would read a half-updated view."""
+        from ..plugins.registry import entry_enabled, entry_label, menu_entry
         entry = menu_entry(name)
         if self.v is None or entry is None or entry.run is None:
             return
-        if self._jobs.busy:
+        if self._jobs.busy and not entry.concurrent:
             self.show_message(f"{self._jobs.job.task.title} is still running: wait for it to "
-                              "finish, or cancel it, before starting another analysis")
+                              f"finish, or cancel it, before starting {entry_label(entry, self.v)}")
+            return
+        if entry.enable_if is not None and not entry_enabled(entry, self.v):
+            self.show_message(f"{entry_label(entry, self.v)} is not available here")
             return
         self._cancel_tool()
         if entry.wait_cursor:
@@ -1118,17 +1134,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_refresh()
 
     def _update_registered_actions(self):
-        """The Analysis menu is about to open, or a background job started or ended: apply the
-        registry's enabling rules (``enable_if``) to its items, and disable all of them while a
-        job runs (one analysis at a time). Placeholders stay disabled."""
-        from ..plugins.registry import entry_enabled, menu_entry
-        busy = self._jobs.busy
-        for name, action in self._registered_actions.items():
-            entry = menu_entry(name)
-            if entry is None or entry.run is None:
-                continue
-            action.setEnabled(not busy and (entry.enable_if is None
-                                            or entry_enabled(entry, self.v)))
+        """A menu with registry items is about to open, or a background job started or ended:
+        apply the registry's rules to its items -- ``enable_if`` (enabling) and ``label_for``
+        (the text, e.g. Flat Viewer / Surface Viewer) -- disable all but the ``concurrent`` ones
+        while a job runs (one analysis at a time), and disable a registry submenu none of whose
+        items is enabled (MATLAB disables Calculate Distance for a volume or surface base).
+        Placeholders stay disabled. (The rules: gui/logic.py registry_actions_state.)"""
+        state = L.registry_actions_state(self.v, list(self._registered_actions), self._jobs.busy)
+        for name, (enabled, text) in state.items():
+            action = self._registered_actions[name]
+            action.setEnabled(enabled)
+            if action.text() != text:
+                action.setText(text)
+        for path, sub in sorted(self._registry_menus.items(), key=lambda kv: -len(kv[0])):
+            sub.menuAction().setEnabled(any(a.isEnabled() for a in sub.actions()
+                                            if not a.isSeparator()))
 
     def _import_command(self, fn):
         """File > Base anatomy imports (edit/surfaces.py): run with the view, then resync and
@@ -1280,6 +1300,15 @@ class MainWindow(QtWidgets.QMainWindow):
         t = self._tool
         if t is None:
             return
+        if self._picking is not None and t is self._picking["tool"]:
+            if t.done:
+                self._finish_picking(t.result.get("points") or [])
+            elif t.cancelled:
+                self._cancel_tool()
+                self.show_message("Point picking cancelled")
+            else:
+                self.imageView.set_preview(t.preview(), width=3.0)
+            return
         if t.done:
             self._finish_tool()
         elif t.cancelled:
@@ -1299,6 +1328,52 @@ class MainWindow(QtWidgets.QMainWindow):
         self.imageView.set_surface_preview([])
         for sc in getattr(self, "_tool_shortcuts", []):
             sc.setEnabled(False)
+        picking = self._picking
+        if picking is not None and picking.get("loop") is not None:
+            picking["loop"].quit()                # pick_points returns (None unless finished)
+
+    # -- getpts (mlr.ui.get_points: Calculate Distance) ------------------------------------------
+    def pick_points(self, prompt=""):
+        """MATLAB's getpts on the main image, for ``mlr.ui.get_points``: a point-picking mode --
+        a click adds a point (the line so far follows the pointer), a double click or Enter
+        finishes, a right/shift click adds a last point and finishes, Backspace removes the last
+        point, Esc (or any other command) cancels. Waits in a local event loop, as getpts does,
+        and returns the points as [(x, y)] in axes units of the displayed image (x = column,
+        y = row), or None if cancelled. The final line stays drawn until the next redraw
+        (calcDist draws it with ``line(xi, yi, 'linewidth', 3)``)."""
+        if self.v is None or not self.imageView.image.visible or self.imageView._shape == (0, 0) \
+                or L.multi_axis_mode(self.v):
+            self.show_message("Points can only be picked on a single 2-D image")
+            return None
+        self._cancel_tool()
+        tool = RoiTool("line", 1)                 # getpts' clicks, as ROI > Create > Line uses
+        self._tool = tool
+        self._picking = {"tool": tool, "loop": None, "points": None}
+        self.imageView.set_tool_active(True)
+        for sc in self._tool_shortcuts:
+            sc.setEnabled(True)
+        self.imageView.setCursor(QtCore.Qt.CursorShape.CrossCursor)
+        self.statusBar().showMessage(prompt or "Click to add a point, double-click to finish "
+                                     "(Backspace removes the last point, Esc cancels)")
+        loop = QtCore.QEventLoop()
+        self._picking["loop"] = loop
+        try:
+            if self._tool is tool:                # (not already ended)
+                loop.exec()
+        finally:
+            picking, self._picking = self._picking, None
+            if self._tool is tool:
+                self._end_tool()
+        return picking["points"] if picking is not None else None
+
+    def _finish_picking(self, points):
+        picking = self._picking
+        pts = np.asarray(points, dtype=float).reshape(-1, 2)
+        picking["points"] = pts
+        self._end_tool()
+        self.statusBar().clearMessage()
+        if len(pts) >= 2:
+            self.imageView.set_preview([(pts, False)], width=3.0)
 
     def _cancel_tool(self):
         if self._tool is not None:

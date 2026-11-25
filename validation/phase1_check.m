@@ -24,11 +24,15 @@ function phase1_check(sessionDir)
 %      The Python test re-runs mrInit on a copy of the same files and compares mrSession.mat
 %      and Readme.txt.
 %
+%   ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the date and the
+%   arguments for validation/reference_manifest.json.
+%
 %   example:
 %     addpath ~/proj/mrPyTools/validation
 %     phase1_check('~/data/s001720171026')
 
 if nargin < 1, help phase1_check; return; end
+metaArgs = {sessionDir};                      % the argument as given, for ref.meta
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
 origDir = pwd;
@@ -38,6 +42,7 @@ probes = readSpec(fullfile(thisDir, 'phase1_probes.txt'));
 steps = readSpec(fullfile(thisDir, 'phase1_steps.txt'));
 
 ref = struct;
+ref.meta = referenceMeta(mfilename, metaArgs);
 ref.matlabVersion = version;
 ref.mrLoadRetVersion = mrLoadRetVersion;
 ref.date = datestr(now);

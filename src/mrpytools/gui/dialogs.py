@@ -1,11 +1,13 @@
 """The main window's user interface: core/ui.py's :class:`UserInterface` for Qt.
 
 questdlg, selectInList, uigetfile/uiputfile, mrParamsDialog (gui/paramsdialog.py), corAnalGUI
-(gui/coranaldialog.py) and mrWaitBar are Qt dialogs parented to the window (mrWaitBar with a
-Cancel button for an analysis computing in the background, gui/jobs.py); mlrGuiSet and
+(gui/coranaldialog.py), msgbox and mrWaitBar are Qt dialogs parented to the window (mrWaitBar
+with a Cancel button for an analysis computing in the background, gui/jobs.py); mlrGuiSet and
 refreshMLRDisplay schedule the window's (debounced) resync and redraw; warnings go to the status
 bar; errors open a dialog with the full traceback under Details, and their one-line text goes to
-the status bar. ``MainWindow.open_view`` installs a :class:`QtUI` as ``mlr.ui`` and
+the status bar. Figures (``show_figure``) are drawn in graph windows (gui/graphwindow.py), each
+bound to a :class:`QtFigureHandle`; ``get_points`` (getpts) is a point-picking mode on the main
+image. ``MainWindow.open_view`` installs a :class:`QtUI` as ``mlr.ui`` and
 ``MainWindow.closeEvent`` puts back the interface that was there before.
 """
 
@@ -16,10 +18,11 @@ import logging
 import numpy as np
 from PySide6 import QtCore, QtWidgets
 
-from ..core.ui import ProgressHandle, UserInterface, _echo, log_file_path, report_error
+from ..core.ui import (FigureHandle, ProgressHandle, UserInterface, _echo, log_file_path,
+                       report_error)
 from .paramsdialog import ParamsDialog
 
-__all__ = ["QtUI", "QtProgress", "ParamsDialog"]
+__all__ = ["QtUI", "QtProgress", "QtFigureHandle", "ParamsDialog"]
 
 _log = logging.getLogger("mrpytools.gui")
 _MAX_TEXT = 1000          # characters of the one-line text shown in an error dialog (all in Details)
@@ -65,6 +68,30 @@ class QtProgress(ProgressHandle):
     def _close(self):
         self._dlg.close()
         self._dlg.deleteLater()
+
+
+class QtFigureHandle(FigureHandle):
+    """A figure in a :class:`~mrpytools.gui.graphwindow.GraphWindow` (``window``): drawing
+    redraws the window, closing closes it; the window reports clicks, keys and its closing back
+    to the handle."""
+
+    def __init__(self, ui, spec, name, window):
+        super().__init__(ui, spec, name)
+        self.window = window
+        window.handle = self
+
+    def _draw(self, drawnow):
+        if self.window is None:
+            return
+        self.window.show_figure(self.spec)
+        if drawnow:
+            QtWidgets.QApplication.processEvents()
+
+    def _close_window(self):
+        w, self.window = self.window, None
+        if w is not None and w.handle in (self, None):
+            w.handle = None
+            w.close()
 
 
 class QtUI(UserInterface):
@@ -235,3 +262,55 @@ class QtUI(UserInterface):
 
     def update_interrogator(self, view_num, name):
         self.window._update_interrogator(view_num, name)
+
+    # -- figures, points on the image, messages ------------------------------------------------
+    def _new_figure(self, spec, name, reuse):
+        """A graph window for the figure: the reused figure's window, or a new one."""
+        window = getattr(reuse, "window", None) if reuse is not None else None
+        if window is not None:
+            reuse.window = None                 # the window now shows the new figure
+        else:
+            window = self._make_window()
+        return QtFigureHandle(self, spec, name, window)
+
+    def _make_window(self):
+        try:
+            from .graphwindow import GraphWindow
+        except ImportError as e:      # pyqtgraph missing
+            raise RuntimeError("Graph windows need pyqtgraph: pip install -e '.[gui]'") from e
+        return GraphWindow()
+
+    def figure_windows(self) -> list:
+        """The graph windows of the figures open now (graph windows first, then named ones)."""
+        handles = [h for h in self._graph_figures if not h.closed]
+        handles += [h for h in self._named_figures.values() if not h.closed]
+        return [h.window for h in handles if getattr(h, "window", None) is not None]
+
+    def close_figures(self):
+        """Close every figure window (the main window closes)."""
+        for h in [h for h in self._graph_figures] + list(self._named_figures.values()):
+            h.close()
+
+    def get_points(self, view, prompt="", *, default=None):
+        """getpts: the window's point-picking mode on the main image (MainWindow.pick_points)."""
+        self._record("get_points", prompt, default=default)
+        pts = self.window.pick_points(prompt)
+        return None if pts is None else np.asarray(pts, dtype=float).reshape(-1, 2)
+
+    def _show_info_dialog(self, title, text):
+        """msgbox: an information message box (its text selectable)."""
+        box = QtWidgets.QMessageBox(self.window)
+        box.setIcon(QtWidgets.QMessageBox.Icon.Information)
+        box.setWindowTitle(str(title or "mrLoadRet"))
+        box.setText(str(title or ""))
+        box.setInformativeText(text)
+        box.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Ok)
+        self._exec_info_dialog(box)
+
+    def _exec_info_dialog(self, box):
+        """Show the information dialog modally (tests replace this so that it does not block)."""
+        try:
+            return box.exec()
+        finally:
+            box.deleteLater()

@@ -11,7 +11,8 @@ real renders from `mrpytools.render`). Control inventory, callbacks and menu tre
 | Geometry | **Same rows, Qt layouts.** Same controls, order, grouping and base-type row swapping as mrLoadRet+GLM_v2, laid out by Qt: fixed-width left column, image area grows with the window, fields wide enough for their text (MATLAB truncates e.g. rotate "73.2558"), HiDPI-safe. Not pixel-identical to MATLAB's normalized positions. |
 | Look | **Native macOS widgets** (window background, sliders, popups, lists); only the layout is mrLoadRet's. |
 | Coordinate readout | **Always visible** status line under the image: Scan / Base / Magnet (or Talairach) coordinates and the current overlay's raw value at the mouse. Clicking still calls the interrogator only while *Plots ▸ Interrogate Overlay* is checked (then the interrogator popup + function field appear in the same line, as in MATLAB). Deliberate deviation (docs/differences.md). |
-| Menu scope | P0 + P1 of notes/03 §3, plus **Plots ▸ Flat Viewer / Surface Viewer / 3D Viewer** moved up from P2 (scheduled with flats/surfaces, Phase 5). |
+| Menu scope | P0 + P1 of notes/03 §3, plus **Plots ▸ Flat Viewer / Surface Viewer / 3D Viewer** moved up from P2 (scheduled with flats/surfaces, Phase 5). Session 8: **every item of the Plots menu**; the menus with view-level commands (Analysis, Plots, Overlays, File ▸ Import / Export, Edit ▸ Scan, Edit ▸ Select Plugins) are built from the registry with MATLAB's labels and order, unported items as disabled placeholders (notes/05, "A menu command is one registration"). |
+| Plot windows | Interactive plot windows (mlrDisplayEPI, mlrSpikeDetector, later GLM_v2/pRF plots) **extend FigureSpec** -- image panels, click/key/move handlers -- shown with `mlr.ui.show_figure` and driven by modeless params dialogs as in MATLAB; all logic Qt-free, no bespoke Qt windows (agreed 2026-11-25; notes/05, "A plot is a FigureSpec"). |
 | GLM_v2 | Its layout is the **native** layout (multi-select ROI/overlay lists, ROI display-mode popup, clip across overlays + clipping list, min/max cortical depth with Fix Depth Range, gyrus/sulcus checkbox, stacked colorbars, its menu items). The plugin API (notes/03 §5b) is for genuinely optional extras. |
 | Earlier decisions | PySide6 + vispy for 2-D and surfaces (no PyVista); scripting API unchanged; GUI never imported by core code (hooks in `mlr`). |
 
@@ -65,6 +66,22 @@ Reusable widgets:
   dialog; QMessageBox for yes/no; QFileDialog for file choices.
 * Window lifecycle = mrOpenWindow / mrQuit: `mr_open_window(figure=<window>)` restores
   mrLastView; closing the window calls `mr_save_view` (+ prefs/figure location), as mrQuit.
+* **Menus from the registry** (session 8): `MainWindow._add_registry_items(qmenu, path)` fills a
+  menu from `plugins.registry.menu_description(path)`; each item runs its entry through
+  `_run_registered` (wait cursor, error dialog titled with the entry, '<title> done', one
+  analysis at a time except `concurrent` items). When a menu opens, `_update_registered_actions`
+  applies `gui/logic.py registry_actions_state` (enabling and label rules, busy state) and
+  disables registry submenus with nothing enabled. Interrogate Overlay heads the Plots menu.
+* **Graph windows**: plots and interrogators show FigureSpecs with `mlr.ui.show_figure`; the
+  window's QtUI binds each figure to a `gui/graphwindow.py` GraphWindow (pyqtgraph: plots,
+  `ImageItem` images in RGB from `plot/figure.py image_rgb`, reference lines, texts), keeps the
+  current graph window (selectGraphWin's 'Replace' / 'Make new') and named windows, maps clicks
+  to panel data coordinates and keys to names for the spec's handlers, and closes them all with
+  the main window. Window ▸ New Graph Window opens an empty current graph window.
+* **getpts** (`mlr.ui.get_points`, Calculate Distance): `MainWindow.pick_points` runs the ROI
+  tools' polyline machinery (roi/tools.py `RoiTool('line')`: click adds, double-click/Enter
+  finishes, Backspace removes, Esc cancels) in a local event loop and returns the points in
+  axes units; the final line stays until the next redraw.
 
 ## 4. Rendering
 

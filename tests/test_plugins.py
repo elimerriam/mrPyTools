@@ -341,8 +341,16 @@ def test_conflicting_registrations_are_refused():
     with pytest.raises(ValueError, match="interrogator 'corAnalPlot' is already registered"):
         R.register_analysis(AnalysisType(name="x", type="x", label="X", run=_run,
                                          interrogators={"corAnalPlot": _run}))
-    with pytest.raises(ValueError, match="only items of /Analysis"):
-        R.register_command(MenuCommand(name="x", label="X", run=_run, menu="/Plots"))
+    with pytest.raises(ValueError, match="only items of /Analysis, /Plots"):
+        R.register_command(MenuCommand(name="x", label="X", run=_run, menu="/View"))
+    with pytest.raises(ValueError, match="the window builds '/Edit/ROI' itself"):
+        R.register_command(MenuCommand(name="x", label="X", run=_run, menu="/Edit/ROI"))
+    with pytest.raises(ValueError, match="is a menu of the window"):
+        R.register_command(MenuCommand(name="x", label="Group", run=_run, menu="/Edit"))
+    with pytest.raises(ValueError, match="'/Edit/Scan' is a submenu"):
+        R.register_command(MenuCommand(name="x", label="Scan", run=_run, menu="/Edit"))
+    with pytest.raises(ValueError, match="only items of"):
+        R.register_command(MenuCommand(name="x", label="X", run=_run, menu="/File"))
     with pytest.raises(ValueError, match="not a submenu"):
         R.register_command(MenuCommand(name="x", label="X", run=_run,
                                        menu="/Analysis/GLM Analysis"))
@@ -395,3 +403,207 @@ def test_enable_if_rules():
     assert not R.entry_enabled("glmAnalysis") and not R.entry_enabled("noSuchEntry")
     rows = R.menu_outline(R.menu_description())
     assert (0, "item", "Needs View", True, "") in rows   # the static description: enabled
+
+
+# ------------------------------------------------------------- the other registry menus
+# mrLoadRetGUI.fig's labels and order, with mrOpenWindow's, DefaultPlugin's and GLM_v2Plugin's
+# changes (3D Viewer, Export for Analysis, Export Images, Copy scan(s)..., Unlink Stimfile, the
+# Link Stimfile separator, Select Plugins). Rows are menu_outline's; disabled = not ported yet.
+REGISTRY_OUTLINES = {
+    "/Plots": [
+        (0, "menu", "Mean Time Series", True, ""),
+        (1, "item", "Current ROI, Current Scan", True, ""),
+        (1, "item", "Current ROI, Select Scan", True, ""),
+        (1, "item", "Current ROI, All Scans", True, ""),
+        (1, "item", "All ROIs, Current Scan", True, ""),
+        (1, "item", "All ROIs, Select Scan", True, ""),
+        (1, "item", "All ROIs, All Scans", True, ""),
+        (0, "menu", "Mean Fourier Amp", True, ""),
+        (1, "item", "Current ROI, Current Scan", True, ""),
+        (1, "item", "Current ROIs, Select Scans", True, ""),
+        (1, "item", "Current ROI, All Scans", True, ""),
+        (1, "item", "All ROIs, Current Scan", True, ""),
+        (1, "item", "All ROIs, Select Scans", True, ""),
+        (1, "item", "All ROIs, All Scans", True, ""),
+        (0, "item", "Motion Correction Matrices", True, ""),
+        (0, "item", "Display EPI Images", False, ""),
+        (0, "item", "Spike detection", False, ""),
+        (0, "item", "Flat Viewer", False, ""),
+        (0, "item", "3D Viewer", False, ""),
+        (0, "menu", "Calculate Distance", True, ""),
+        (1, "item", "Calculate Distance (segments)", True, "")],
+    "/Overlays": [(0, "item", "Combine/Transform Overlays", False, "")],
+    "/File/Import": [(0, "item", "Group", False, ""), (0, "item", "Time Series", False, ""),
+                     (0, "item", "Overlay", False, "")],
+    "/File/Export": [(0, "item", "Export for Analysis", False, ""),
+                     (0, "item", "Anatomy", False, ""), (0, "item", "Time Series", False, ""),
+                     (0, "item", "Overlay", False, ""), (0, "item", "ROI", False, ""),
+                     (0, "item", "Export Images", False, "")],
+    "/Edit/Scan": [
+        (0, "item", "Add Scan", False, ""), (0, "item", "Copy scan(s)...", False, ""),
+        (0, "item", "Paste Scan", False, ""), (0, "item", "Delete Scan", False, ""),
+        (0, "menu", "Transforms", True, ""), (1, "item", "sform", True, ""),
+        (1, "item", "scan2base", True, ""),
+        (0, "separator", "", True, ""), (0, "item", "Link Stimfile", False, ""),
+        (0, "item", "Unlink Stimfile", False, ""), (0, "item", "Edit Stimfile", False, ""),
+        (0, "separator", "", True, ""), (0, "item", "View in mlrVol", False, ""),
+        (0, "separator", "", True, ""), (0, "item", "Dicom Info", False, "Ctrl+D"),
+        (0, "item", "Info", True, "Ctrl+I")],
+    "/Edit": [(0, "separator", "", True, ""), (0, "item", "Select Plugins", False, "")],
+}
+
+
+def test_builtin_registry_menus_are_matlabs():
+    assert set(REGISTRY_OUTLINES) | {"/Analysis"} == set(R.REGISTRY_MENUS)
+    for menu, rows in REGISTRY_OUTLINES.items():
+        assert R.menu_outline(R.menu_description(menu)) == rows, menu
+    # every built-in entry is in exactly one registry menu
+    names = [e.name for m in R.REGISTRY_MENUS for e in R.menu_entries(m)]
+    assert sorted(names) == sorted(e.name for e in R.commands() + R.analysis_types())
+    assert R.check_registry() == []
+
+
+def test_registry_menu_sections():
+    assert R.menu_section("/Edit/Scan/Transforms") == "/Edit/Scan"
+    assert R.menu_section("/Plots/Mean Time Series") == "/Plots"
+    assert R.menu_section("/Edit") == "/Edit" and R.menu_section("/Edit/My Tools") == "/Edit"
+    assert R.menu_section("/Edit/ROI") is None and R.menu_section("/View") is None
+    assert R.menu_section("/File") is None and R.menu_section("/File/Export") == "/File/Export"
+    assert [e.name for e in R.menu_entries("/Edit")] == ["selectPluginMenuItem"]
+    assert "infoScanMenuItem" in [e.name for e in R.menu_entries("/Edit/Scan")]
+    # a plugin's items: in the /Edit section after Select Plugins, in a submenu of Edit > Scan,
+    # and a new submenu at the end of the Plots menu
+    R.register_command(MenuCommand(name="myEdit", label="My Edit", menu="/Edit", run=_run))
+    R.register_command(MenuCommand(name="myXform", label="qform", run=_run,
+                                   menu="/Edit/Scan/Transforms",
+                                   after="/Edit/Scan/Transforms/sform"))
+    R.register_command(MenuCommand(name="myPlot", label="My Plot", menu="/Plots/My Plots",
+                                   run=_run))
+    assert [n.label for n in R.menu_description("/Edit")] == ["Select Plugins", "My Edit"]
+    xf = next(n for n in R.menu_description("/Edit/Scan") if n.label == "Transforms")
+    assert [c.label for c in xf.children] == ["sform", "qform", "scan2base"]
+    assert R.menu_description("/Plots")[-1].label == "My Plots"
+    assert "myXform" not in [e.name for e in R.menu_entries("/Edit")]
+
+
+def test_a_placeholder_of_another_menu_is_replaced_in_place():
+    """Display EPI Images, Combine/Transform Overlays, Select Plugins ...: a later port (or a
+    plugin) registers the same name or menu path, and the item is enabled where it was."""
+    before = R.menu_outline(R.menu_description("/Plots"))
+    R.register_command(MenuCommand(name="plotsDisplayEPIImages", label="Display EPI Images",
+                                   menu="/Plots", run=_run))
+    after = R.menu_outline(R.menu_description("/Plots"))
+    i = before.index((0, "item", "Display EPI Images", False, ""))
+    assert after[i] == (0, "item", "Display EPI Images", True, "") and \
+        after[:i] + after[i + 1:] == before[:i] + before[i + 1:]
+    R.register_command(MenuCommand(name="combineTransformOverlays",
+                                   label="Combine/Transform Overlays", menu="/Overlays",
+                                   run=_run))                     # by path
+    assert R.menu_outline(R.menu_description("/Overlays")) == [
+        (0, "item", "Combine/Transform Overlays", True, "")]
+    assert R.menu_entry("transformOverlaysMenuItem") is None
+    # the idiom that keeps a placeholder's rules (Flat Viewer: enabling and label by base type)
+    fv = R.register_command(dataclasses.replace(R.menu_entry("flatViewerMenuItem"), run=_run),
+                            replace=True)
+    assert fv.enable_if is not None and fv.label_for is not None and fv.run is _run
+
+
+def test_args_concurrent_and_call():
+    calls = []
+
+    def run(v, rois, scans, *more, **kw):
+        calls.append((v, rois, scans, more, kw))
+        return "ok"
+    e = R.register_command(MenuCommand(name="argsCmd", label="Args", menu="/Plots", run=run,
+                                       args=["all", "select"], concurrent=True))
+    assert e.args == ("all", "select") and e.concurrent and not e.background
+    assert e.call("view") == "ok" and calls[-1] == ("view", "all", "select", (), {})
+    e.call("view", 7, runner="r")
+    assert calls[-1] == ("view", "all", "select", (7,), {"runner": "r"})
+    with pytest.raises(TypeError):
+        MenuCommand(name="x", label="X", args="current")
+    with pytest.raises(TypeError):
+        MenuCommand(name="x", label="X", concurrent="yes")
+    plots = [e for e in R.menu_entries("/Plots") if e.run is not None]
+    assert plots and all(e.concurrent for e in plots)
+    assert not any(e.concurrent for e in R.menu_entries("/Analysis"))
+
+
+def test_labels_and_submenu_enabling():
+    R.register_command(MenuCommand(name="dyn", label="Static", menu="/Plots", run=_run,
+                                   label_for=lambda v: "For " + str(v)))
+    R.register_command(MenuCommand(name="dynBroken", label="Static 2", menu="/Plots", run=_run,
+                                   label_for=lambda v: 1 / 0))
+    R.register_command(MenuCommand(name="dynEmpty", label="Static 3", menu="/Plots", run=_run,
+                                   label_for=lambda v: ""))
+    assert R.entry_label("dyn", "flat") == "For flat" and R.menu_entry("dyn").path == "/Plots/Static"
+    assert R.entry_label("dynBroken", "flat") == "Static 2"      # a failing rule: the label
+    assert R.entry_label("dynEmpty", "x") == "Static 3" and R.entry_label("nothing") is None
+    # a submenu is enabled when one of its items is (statically: has something to run)
+    R.register_command(MenuCommand(name="ph1", label="Later", menu="/Plots/Not Yet"))
+    rows = R.menu_outline(R.menu_description("/Plots"))
+    assert (0, "menu", "Not Yet", False, "") in rows and (1, "item", "Later", False, "") in rows
+    R.register_command(MenuCommand(name="ph2", label="Now", menu="/Plots/Not Yet", run=_run))
+    assert (0, "menu", "Not Yet", True, "") in R.menu_outline(R.menu_description("/Plots"))
+
+
+def test_interrogator_background_flag(monkeypatch):
+    assert R.INTERROGATORS.options["makeFlat"] == {"background": True}
+    assert R.interrogator_acts("makeFlat") and I.acts_in_background(" makeFlat ")
+    assert not R.interrogator_acts("corAnalPlot") and not R.interrogator_acts("noSuchOne")
+    before = R.snapshot()
+
+    def acting(*a, **k):
+        return None
+    R.register_interrogator("actingPlot", acting, background=True)
+    assert R.interrogator_acts("actingPlot")
+    # the older convention, a function attribute, is still honoured
+    def flagged(*a, **k):
+        return None
+    flagged.background = True
+    R.register_interrogator("flaggedPlot", flagged)
+    assert R.interrogator_acts("flaggedPlot") and "flaggedPlot" not in R.INTERROGATORS.options
+    # re-registering without the flag, or assigning the table entry, clears it
+    R.register_interrogator("actingPlot", acting, replace=True)
+    assert not R.interrogator_acts("actingPlot")
+    R.register_interrogator("actingPlot", acting, background=True, replace=True)
+    R.INTERROGATORS["actingPlot"] = acting
+    assert not R.interrogator_acts("actingPlot")
+    with pytest.raises(TypeError):
+        R.register_interrogator("x", acting, background="yes")
+    R.restore(before)
+    assert "actingPlot" not in R.INTERROGATORS and R.interrogator_acts("makeFlat")
+    # run_interrogator hands the runner to an acting interrogator only
+    seen = []
+    R.register_interrogator("runnerPlot", lambda *a, **k: seen.append(sorted(k)) or None,
+                            background=True)
+    monkeypatch.setattr(I, "roi_hits", lambda v, base: [])
+    monkeypatch.setattr(I, "view_get", lambda v, name, *a: 1)
+    monkeypatch.setattr(I, "set_mouse_down_coords", lambda *a: None)
+    I.run_interrogator("view", "runnerPlot", [1, 2, 3], runner="R")
+    assert seen == [["runner", "shift_down"]]
+
+
+@pytest.mark.session
+def test_base_type_rules(session_dir, monkeypatch):
+    """mlrGuiSet 'baseType': Calculate Distance only for flats; Flat Viewer disabled for
+    volumes and called Surface Viewer for surfaces."""
+    from mrpytools.core.lastview import mr_open_window
+    from mrpytools.core.mlr import open_session
+    from mrpytools.plugins.builtin import flat_base, flat_or_surface_base, flat_viewer_label
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    open_session(session_dir)
+    try:
+        v = mr_open_window(figure=1.0)
+        expect = {3: (True, True, "Flat Viewer"), 1: (False, True, "Surface Viewer"),
+                  5: (False, False, "Flat Viewer")}
+        for base, (calc, viewer, label) in expect.items():
+            view_set(v, "curBase", base)
+            assert (flat_base(v), flat_or_surface_base(v), flat_viewer_label(v)) == \
+                (calc, viewer, label), base
+            assert R.entry_enabled("calcDistMenuItemSeg", v) is calc
+            assert R.entry_label("flatViewerMenuItem", v) == label
+            assert not R.entry_enabled("flatViewerMenuItem", v)        # a placeholder still
+        assert not flat_base(None) and flat_viewer_label(None) == "Flat Viewer"
+    finally:
+        mlr.reset()

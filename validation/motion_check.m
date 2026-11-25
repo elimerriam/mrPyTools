@@ -8,6 +8,8 @@ function motion_check
 %           warpAffineInterp3, motionCompPreprocessing and robustMest on them and writes
 %           <this folder>/reference_motion.mat for tests/test_motion_reference.py.
 %           Needs mrTools on the path (mlrPath / addpath(genpath('~/proj/mrTools'))).
+%           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit and the
+%           date for validation/reference_manifest.json.
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
@@ -15,6 +17,7 @@ function motion_check
 
 thisDir = fileparts(mfilename('fullpath'));
 ref = struct;
+ref.meta = referenceMeta(mfilename, {});
 ref.matlabVersion = version;
 ref.date = datestr(now);
 
@@ -78,5 +81,5 @@ ref.robustA = AA; ref.robustB = bb;
 [p, w] = robustMest(AA, bb);
 ref.robustP = p; ref.robustW = w;
 
-save(fullfile(thisDir, 'reference_motion.mat'), 'ref');
+save(fullfile(thisDir, 'reference_motion.mat'), 'ref', '-v7');
 disp(['wrote ' fullfile(thisDir, 'reference_motion.mat')]);

@@ -25,15 +25,17 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `mrErrorDlg` | raise (`MatlabError` in viewGet/viewSet); a GUI handler that catches it calls `core.ui.report_error(e)` |
 | `mlrGuiSet(view, p, val)` | `mlr.gui_set(v, p, val)` (keep the call where MATLAB has it) |
 | `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)`, `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`) |
+| `selectGraphWin` / `newGraphWin` / `mlrSmartfig(name)` + `plot`/`image`/`subplot`... | build a `plot.figure.FigureSpec` and `handle = mlr.ui.show_figure(spec)` (`name=` for a persistent named window, `new=True` for selectGraphWin's 'make new'); `handle.update(spec)`, `handle.close()`, `handle.on_close(fn)` -- section "A plot is a FigureSpec" |
+| `getpts` on the main axes / `msgbox` | `mlr.ui.get_points(view, prompt)` (n x 2 axes coordinates, x = column, y = row; None if cancelled) / `mlr.ui.info_dialog(text, title=...)` |
 | `mrWaitBar` | `with mlr.ui.progress(text) as p: p.update(fraction)` (old style: `mlr.progress(text, fraction)`); an analysis' compute stage reports through its `progress(fraction, text)` argument instead (next-to-last section) |
-| `saveSession` | `from mrpytools.core.mlr import save_session; save_session()` |
+| `saveSession` | `from mrpytools.core.mlr import save_session; save_session()`; may raise `SessionChangedError` (another program changed mrSession.mat and the user cancelled overwriting it) -- let it propagate |
 | `isscan/isroi/...` | `mrpytools.core.validate` |
 | transforms | `mrpytools.core.xforms` (already validated against MATLAB — call these, don't re-derive) |
 | MATLAB built-ins: `round`, `a:d:b`, `length`, cell and row-vector conversions, `gray`/`hot`/`jet`/... | `mrpytools.mlab` (imports only numpy; add new MATLAB-behaviour helpers there instead of a private copy) |
 | `color2RGB`, mrTools' colormapFunctions, colormaps by name | `mrpytools.core.colormaps` |
 | `fixBadChars`, `datestr(now)` | `mrpytools.core.mlrutil` |
 | `feval(analysis.reconcileFunction/mergeFunction, ...)`, `which(interrogator)` | `analysis.reconcile.feval`, `plot.interrogators.find_interrogator` (tables in `plugins/registry.py`) |
-| Analysis menu items, `mlrAdjustGUI` 'add','menu'/'interrogator', `<Name>Plugin('install')` | `plugins.register_analysis` / `register_command` / `register_interrogator`, `plugins.load_plugins` (see below) |
+| Analysis, Plots, Overlays, File > Import / Export, Edit > Scan menu items, mlrAdjustGUI 'add','menu'/'interrogator', `<Name>Plugin('install')` | `plugins.register_analysis` / `register_command` / `register_interrogator`, `plugins.load_plugins` (see below) |
 | `[]` | `None` (`is_empty()` from `mrpytools.io.matfile` = MATLAB `isempty`) |
 
 ## Writing a case
@@ -78,14 +80,27 @@ def _nscans(v, param, args):
   (implement NYU/nottingham/default-without-fid).
 * Never import Qt.
 
-## An analysis is one registration
+## An analysis -- or a menu command -- is one registration
 
-Every analysis type and Analysis-menu command is registered once with the analysis registry
-(`src/mrpytools/plugins/registry.py`); the built-in ones are all in `plugins/builtin.py`, in
-menu order. Nothing else needs editing: the Analysis menu (`menu_description`, built into Qt by
-gui/mainwindow.py), View/Modify Params & Recompute (`recompute_analysis`), the interrogator
-table (`plot/interrogators.py` `INTERROGATORS` / `find_interrogator`) and the feval table
-(`analysis/reconcile.py` `RECONCILE_FUNCTIONS` / `feval`) all read the registry.
+Every analysis type and every view-level menu command is registered once with the analysis
+registry (`src/mrpytools/plugins/registry.py`); the built-in ones are all in
+`plugins/builtin.py`, in menu order. Nothing else needs editing: the registry menus
+(`menu_description`, built into Qt by gui/mainwindow.py), View/Modify Params & Recompute
+(`recompute_analysis`), the interrogator table (`plot/interrogators.py` `INTERROGATORS` /
+`find_interrogator`) and the feval table (`analysis/reconcile.py` `RECONCILE_FUNCTIONS` /
+`feval`) all read the registry.
+
+**Which menus.** A menu that holds view-level commands -- run on the view, asking through
+`mlr.ui` -- is built from the registry, one registration per item: `REGISTRY_MENUS` = /Analysis,
+/Plots, /Overlays, /File/Import, /File/Export, /Edit/Scan and the /Edit section (Select Plugins
+and what plugins add to Edit, between the window's Edit > ROI submenu and Preferences); an item
+belongs to the longest of these its menu path starts with, and submenus of them are made by
+their first item ('/Plots/Mean Time Series'). The window keeps hard-coded only the items that
+need the window itself -- a check state it keeps (Plots > Interrogate Overlay, which heads the
+Plots menu above the registry's items; the ROI Show modes), a Qt file dialog (the Load / Save
+items), the ROI drawing tools, Quit, Close Window, New Window -- and the submenus listed in
+`WINDOW_MENUS` (Edit > Group, Base Anatomy, Analysis, Overlay, ROI), into which nothing can be
+registered. A new view-level command goes into the registry, not into mainwindow.py.
 
 ```python
 register_analysis(AnalysisType(
@@ -99,21 +114,95 @@ register_analysis(AnalysisType(
     functions={"corAnalReconcileParams": "...:coranal_reconcile_params", ...},  # or just names
     interrogators=("corAnalPlot",),  # or {name: function}; default_interrogator = the first
     ui_dialog="coranal_dialog"))    # the mlr.ui hook that may replace its dialog (optional)
+
+register_command(MenuCommand(       # mrLoadRetGUI.m's plotMeanTseriesCurrentSelect_Callback
+    name="plotMeanTseriesCurrentSelect",       # outside /Analysis: the .fig's menu Tag
+    label="Current ROI, Select Scan", menu="/Plots/Mean Time Series",
+    run="mrpytools.plot.plots:mean_tseries_command", args=("current", "select"),  # run(v, *args)
+    title="Mean time series", done=lambda result: None,   # no status line: a window shows it
+    concurrent=True))               # may run while an analysis computes (it only reads)
+
+register_command(MenuCommand(       # an enabling rule and a label that follow the view
+    name="calcDistMenuItemSeg", label="Calculate Distance (segments)",
+    menu="/Plots/Calculate Distance", run="mrpytools.plot.calcdist:calc_dist_command",
+    enable_if=flat_base))           # flat_viewer_label / label_for=... for 'Surface Viewer'
 ```
 
 * Name functions as `'package.module:attribute'` strings: they are imported when first used and
   looked up at every call (no import cycles; monkeypatching a module attribute works).
-* Commands that install no analysis struct (motion compensation, averaging, ...) are
-  `MenuCommand`s with the same menu fields; `run=None` makes a disabled placeholder that a later
-  registration of the same name or menu path replaces in place ("GLM analysis (v2)").
+* Names: an analysis' is its MATLAB function; another menu item's is the Tag of MATLAB's menu
+  item (mrLoadRetGUI.fig, or the tag the plugin that adds it gives it), so `<name>_Callback` in
+  mrLoadRetGUI.m is what it ports. Labels, order, separators and shortcuts are MATLAB's (read
+  them off the .fig: `matfile.loadmat('.../mrLoadRetGUI.fig')['hgS_070000']`, uimenu nodes'
+  `properties.Label` / `.Tag`), with the changes of mrOpenWindow, DefaultPlugin and GLM_v2Plugin.
+* Commands that install no analysis struct (motion compensation, averaging, the plots, ...) are
+  `MenuCommand`s with the same menu fields. `run=None` makes a disabled placeholder; a later
+  registration of the same name or menu path replaces it in place -- that is how a later step
+  enables an item: give the placeholder in builtin.py its `run`, or, from a plugin,
+  `register_command(dataclasses.replace(menu_entry("flatViewerMenuItem"), run=...),
+  replace=True)` (which keeps the placeholder's `enable_if` / `label_for`).
+* `enable_if(view) -> bool` and `label_for(view) -> str` are applied when the menu opens
+  (`gui/logic.py registry_actions_state`; a rule that raises leaves the item enabled / its
+  label, logged); a submenu none of whose items is enabled is disabled. `args` follow the view
+  in `run(view, *args)`. `concurrent=True`: the item stays enabled while an analysis computes
+  in the background (one analysis at a time: everything else waits).
+* An interrogator that acts rather than plots (makeFlat) is registered with
+  `register_interrogator(name, fn, background=True)`: it gets the GUI's job runner as `runner=`
+  and no graph window opens for it (a function attribute `background = True` is still honoured).
 * The driver still writes its MATLAB names into the analysis and overlay structs. Add
   `assert check_analysis_struct(a) == []` to the driver's test so they cannot drift from the
   registration; `check_registry()` must stay empty.
 * A plugin is a module `mrpytools.plugins.<name>` that makes these calls when
-  `load_plugins([...])` imports it (before the main window is created). Only `/Analysis` items
-  can be registered so far. An analysis that runs in three stages (next section) names them with
-  `prepare=`/`compute=`/`install=` and sets `background=True`.
+  `load_plugins([...])` imports it (before the main window is created). An analysis that runs
+  in three stages (next section) names them with `prepare=`/`compute=`/`install=` and sets
+  `background=True`.
 * Tests: tests/conftest.py undoes each test's registrations (`snapshot`/`restore`).
+
+## A plot is a FigureSpec
+
+MATLAB plot code draws into figures; a port builds a `plot.figure.FigureSpec` instead -- all
+numbers computed Qt-free, so tested without a window -- and shows it with `mlr.ui.show_figure`.
+The pieces (plot/figure.py):
+
+* `FigureSpec(name, nrows, ncols, panels, font_size=None, on_click=None, on_key=None,
+  on_move=None)`: `name` is the window title (MATLAB's figure 'name'); the panels sit in an
+  `nrows x ncols` grid.
+* `Panel(row, col, rowspan=1, colspan=1, title, xlabel, ylabel, traces, xlim, ylim, xticks,
+  xgrid, vlines, hlines, legend, image, ydir, equal, axis_off, texts, tag)`: `row`/`col`
+  0-based (MATLAB's `subplot(m,n,p)` is row `(p-1)//n`, column `(p-1)%n`); `xlim=None` is axis
+  tight; `hlines=[(0.0, BLACK, ':')]` is MATLAB's `hline(0)`; `ydir` 'reverse' draws small y at
+  the top (default with an image: what `image` sets); `equal` = `axis equal`/`axis image`;
+  `axis_off` = `axis off`; `tag` names the panel for handlers.
+* `Trace(x, y, style, color, width, err, symbol, label)`: styles 'line', 'points',
+  'linepoints' ('k.-'), 'circles' ('ro'), 'bars'; `MATLAB_COLORS['c']` etc. for line specs.
+* `Image(data, cmap='gray', clim=None, direct=False, xdata=None, ydata=None)`: rows x cols
+  values (or rows x cols x 3 true colour). Scaled like `imagesc` with `clim` (`caxis`), or
+  indexed like `image` (`direct=True`: value v is colormap row floor(v)); `image_rgb(img)` gives
+  exactly MATLAB's colours, `image_extent(img)` its extent (pixel centres at 1..n). Lines drawn
+  on the panel use the image's coordinates (x = column, y = row), as `hold on; plot(...)`.
+* `Text(x, y, text, color, halign, valign)`: MATLAB's `text`.
+
+Interaction: `on_click(panel_index, x, y, modifiers)` (data coordinates of that panel -- MATLAB's
+`CurrentPoint`; `modifiers` a frozenset of 'shift', 'control', 'alt', 'meta', 'right', 'double'),
+`on_key(key)` ('left', 'right', 'up', 'down', 'escape', 'enter', ... or the character) and
+`on_move(panel_index, x, y)` (cursors; called at most ~30 times a second) each return a new
+FigureSpec, or None for no change. Keep the plot's state in the closure that builds the spec.
+Tests call `figure.dispatch_click(spec, ...)` / `dispatch_key` or the handle's `click`/`key`.
+
+```python
+handle = mlr.ui.show_figure(spec)                  # selectGraphWin ('Replace' reuses the window)
+handle = mlr.ui.show_figure(spec, name="mlrDisplayEPI")   # mlrSmartfig: a persistent window
+handle.update(new_spec, drawnow=True)              # redraw in place; drawnow lets a loop animate
+handle.on_close(lambda: state.update(running=False))      # mlrDisplayEPIClose
+handle.close()                                     # closeGraphWin
+dlg = mlr.ui.params_dialog(title, paramsInfo, defaults, callback=lambda p: handle.update(build(p)),
+                           cancel_callback=handle.close)  # a modeless controller, as MATLAB's
+```
+
+A reused window's previous figure goes (its handle is closed, its on_close called). Without a GUI
+nothing is drawn: HeadlessUI keeps the handles (`headless_ui.figures[-1].spec`). The window
+(gui/graphwindow.py) only draws and maps mouse and key events to the handlers. A plot function
+returns its FigureSpec and shows it unless `show=False` (plot/plots.py).
 
 ## An analysis runs in three stages
 
@@ -177,11 +266,21 @@ register_flatten_method("mris_flatten", flatten_mris, suffix="_mris",
   neighbour pairs); return n x 2 coordinates in mm. It runs in the compute stage: no mlr, view or
   Qt; poll `cancelled()` between iterations and raise `core.jobs.Cancelled`.
 * Nothing else changes: the popup lists the registry; makeFlat gives the result mrFlatMesh's
-  handedness and rotation, measures its distortion, writes `<name><suffix>.off` and stores
-  `coordMap.flattenMethod` / `coordMap.distortion`. A non-empty suffix keeps MATLAB's patch
-  files from being overwritten.
+  handedness and rotation, writes `<name><suffix>.off` and stores `coordMap.flattenMethod`. The
+  distortion readout (one line in the log and the status bar, `coordMap.distortion`) runs only
+  when the dialog's measureDistortion box is ticked (off by default) or baseValues is a
+  distortion map (`makeflat.measures_distortion`): its geodesic neighbour pairs cost 1-11 s. A
+  method that needs the pairs itself takes them from `patch.neighbour_pairs()`, which caches
+  them, so the readout reuses them. A non-empty suffix keeps MATLAB's patch files from being
+  overwritten.
 
 ## Tests
+
+A test that compares with a MATLAB reference declares
+`pytestmark = pytest.mark.matlab_reference('<suite>')` and gets the file with
+`_reference.reference('<suite>')`; a new suite is one entry in `tests/_reference.py` SUITES (the
+end of every run lists which suites were compared; `--require-reference` makes a missing one
+fail; README.md, "Validation status").
 
 Each module gets `tests/test_<module>.py` with synthetic checks plus checks on the example
 session (fixture `session_dir`; open with `open_session(session_dir)` + `new_view()`, never

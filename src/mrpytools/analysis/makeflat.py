@@ -13,8 +13,8 @@ and viewSet 'newBase' installs it. Here that is split into the three stages of a
   read from the view and the files that the dialogs need: the start point, the surfaces
   (loadSurfHandler);
 * :func:`compute_make_flat` (a worker thread in the GUI): the cut and flattenSurfaceMFM, the
-  winding check, the flattening method chosen, the distortion readout, writePatchOFF and
-  importFlatOFF (io/flat.py, imported when needed);
+  winding check, the flattening method chosen, the distortion readout if asked for,
+  writePatchOFF and importFlatOFF (io/flat.py, imported when needed);
 * :func:`install_make_flat` (GUI thread): viewSet 'newBase', refreshMLRDisplay.
 
 :func:`make_flat` is the interrogator: with the GUI's job runner (``runner=``, passed because
@@ -25,10 +25,15 @@ Flattening methods (beyond MATLAB; flatmesh/methods.py): the flattenMethod popup
 mrFlatMesh (the default, MATLAB's), conformal and distance-preserving. All flatten the same cut
 patch; the other two are written as ``<name>_conformal.off`` / ``<name>_distance.off`` beside
 MATLAB's, in writePatchOFF's format (MATLAB's importFlatOFF loads them), with mrFlatMesh's
-handedness and rotated to best match mrFlatMesh's flat of the same patch. Every flat's areal,
-angular and metric distortion is measured (flatmesh/distortion.py), said in one line and stored
-in the base as ``coordMap.flattenMethod`` and ``coordMap.distortion``; the dialog's baseValues
-can make the areal or angular distortion the flat's background image (io/flat.py).
+handedness and rotated to best match mrFlatMesh's flat of the same patch. The base records the
+method as ``coordMap.flattenMethod``. The distortion readout -- the flat's areal, angular and
+metric distortion (flatmesh/distortion.py), said in one line (the log and the status bar) and
+stored as ``coordMap.distortion`` -- is the dialog's measureDistortion checkbox, off by default
+(the owner's choice, 2026-11-25): its geodesic neighbour pairs add 1-11 s to a plain mrFlatMesh
+flat. Off, none of that work is done -- the distance-preserving method computes the pairs for its
+own objective all the same -- except when baseValues is a distortion map: the dialog's
+baseValues can make the areal or angular distortion the flat's background image (io/flat.py),
+and then the readout is measured too.
 
 Deviations (docs/differences.md, "makeFlat and mrFlatMesh"): the 'surfRelax' method (SurfRelax's
 surfcut and FlattenSurface.tcl) is not ported; mrFlatViewer's 3-D preview of
@@ -61,7 +66,7 @@ from ..flatmesh.flatten import RTOL
 from ..flatmesh.mesh import assign_to_nearest
 from ..flatmesh.methods import FLATTEN_METHODS, patch_from_cut
 from ..io import nifti
-from ..io.flat import BASE_VALUES
+from ..io.flat import BASE_VALUES, DISTORTION_CLIP
 from ..io.matfile import MatStruct, is_empty
 from ..mlab import mround
 
@@ -69,11 +74,21 @@ __all__ = ["make_flat", "prepare_make_flat", "compute_make_flat", "install_make_
            "MakeFlatJob", "MakeFlatResult", "flat_viewer_radius_params", "make_flat_params_info",
            "load_surf_handler", "run_mr_flat_mesh", "run_flatten", "winding_mismatch",
            "write_patch_off", "flat_name", "method_file_name", "distortion_struct",
-           "extra_params_info", "DEFAULT_RADIUS", "FLATTEN_METHODS", "BASE_VALUES"]
+           "measures_distortion", "extra_params_info", "DEFAULT_RADIUS", "FLATTEN_METHODS",
+           "BASE_VALUES"]
 
 DEFAULT_RADIUS = 75
 FIND = "Find file"
 _OFF_SPEC = "*.off"
+
+
+def _on(x) -> bool:
+    """A checkbox's value (0/1, True/False, '0'/'1') as a bool."""
+    if x is None or (isinstance(x, np.ndarray) and x.size == 0):
+        return False
+    if isinstance(x, str):
+        return x.strip() not in ("", "0")
+    return bool(np.ravel(np.asarray(x, dtype=float))[0])
 
 
 def _fmt_i(x) -> str:
@@ -403,7 +418,8 @@ def _method_help():
 
 def extra_params_info():
     """makeFlat's own dialog (after mrFlatViewer's): flatRes, threshold, flattenMethod -- every
-    method registered in flatmesh/methods.py, read when the dialog opens -- and baseValues."""
+    method registered in flatmesh/methods.py, read when the dialog opens --, baseValues and
+    measureDistortion (not in MATLAB: the distortion readout, off by default)."""
     return [
         ["flatRes", 2, "resolution of flat patch", "round=1", "minmax=[1 10]", "incdec=[-1 1]",
          "The resolution of the flat patch -- a value of 2 doubles the resolution"],
@@ -416,7 +432,20 @@ def extra_params_info():
          "whole patch (shown from -1, half the area, black, to +1, double, white); angular: log2 "
          "of the ratio of the largest to the smallest stretch (0, angles kept, black, to 1, a "
          "2:1 stretch, white). The distortion maps are never thresholded"],
+        ["measureDistortion", 0, "type=checkbox",
+         "Measure how much the flat distorts the patch -- areal, angular and metric distortion "
+         "(the error of the distances to each point's neighbours along the cortex) -- and show a "
+         "one-line summary in the status bar; kept in the base as coordMap.distortion. Finding "
+         "the neighbours adds 1-11 s, except to the distance-preserving method, which needs "
+         "them anyway. Always measured when baseValues is a distortion map"],
     ]
+
+
+def measures_distortion(params) -> bool:
+    """Whether makeFlat measures the flat's distortion: the measureDistortion checkbox, or a
+    distortion map (areal or angular) chosen as baseValues."""
+    return _on(params.get("measureDistortion", 0)) or \
+        str(params.get("baseValues", "curvature")) in DISTORTION_CLIP
 
 
 #: the dialog as the registry stood at import (extra_params_info() reads it again)
@@ -514,16 +543,18 @@ class FlattenOutcome:
 
 
 def run_flatten(params, surf=None, method="mrFlatMesh", *, disp=None, progress=None,
-                cancelled=None, rtol=RTOL, distortion=True) -> FlattenOutcome:
+                cancelled=None, rtol=RTOL, distortion=False) -> FlattenOutcome:
     """runMrFlatMesh with a choice of flattening method (flatmesh/methods.py
     :data:`FLATTEN_METHODS`): the mid-depth surface, mrFlatMesh's circular cut and flattening
     around ``[params.x params.y params.z]`` with ``params.radius`` -- always, as MATLAB does,
     with its winding check and X-Y flip --, then for another method its flat of the same patch,
     given mrFlatMesh's handedness (the same winding check) and rotated (no scaling, no
     reflection) to best match mrFlatMesh's layout, weighted by the vertices' 3-D areas. With
-    ``distortion`` the flat's distortion is measured (flatmesh/distortion.py) and said in one
-    line. The patch is written to ``<params.path>/<params.flatFileName>`` in writePatchOFF's
-    format either way. Returns a :class:`FlattenOutcome`."""
+    ``distortion`` (makeFlat: :func:`measures_distortion`) the flat's distortion is measured
+    (flatmesh/distortion.py) and said in one line; without it nothing only the readout needs is
+    computed (for mrFlatMesh not even the :class:`~mrpytools.flatmesh.patch.Patch`). The patch is
+    written to ``<params.path>/<params.flatFileName>`` in writePatchOFF's format either way.
+    Returns a :class:`FlattenOutcome`."""
     from ..flatmesh.distortion import compute_distortion
     from ..flatmesh.patch import align_rotation
     disp = disp or (lambda msg: None)
@@ -750,7 +781,7 @@ def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True)
         mlr.disp("(makeFlat) User pressed Cancel.")
         return None
     seed = {"flatRes": 2.0, "threshold": 1.0, "flattenMethod": next(iter(FLATTEN_METHODS)),
-            "baseValues": BASE_VALUES[0]}
+            "baseValues": BASE_VALUES[0], "measureDistortion": 0.0}
     seed.update({k: overrides[k] for k in seed if k in overrides})
     extra = mlr.ui.ask_params("makeFlat", extra_params_info(), seed)
     if extra is None:
@@ -759,6 +790,7 @@ def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True)
     for k in seed:
         p[k] = extra.get(k, seed[k])
     p.flattenMethod, p.baseValues = str(p.flattenMethod), str(p.baseValues)
+    p.measureDistortion = 1.0 if _on(p.measureDistortion) else 0.0
     if not os.path.isdir(p.path):
         found = mlr.ui.get_directory("Find anatomy directory", get_pref("volumeDirectory"))
         if not found:
@@ -781,10 +813,11 @@ def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True)
 
 def compute_make_flat(job, progress, cancelled):
     """runMrFlatMesh (any thread; no mlr, view or Qt): cut, flatten with ``params.flattenMethod``
-    (:func:`run_flatten`: mrFlatMesh, conformal or distance-preserving), measure the distortion,
-    write the patch, and load it back as a flat base with importFlatOFF (io/flat.py), whose
-    ``coordMap`` gets ``flattenMethod`` and ``distortion`` (:func:`distortion_struct`).
-    Messages go to ``job.messages``."""
+    (:func:`run_flatten`: mrFlatMesh, conformal or distance-preserving), measure the distortion
+    if :func:`measures_distortion` (the measureDistortion checkbox, or a distortion map as
+    baseValues), write the patch, and load it back as a flat base with importFlatOFF
+    (io/flat.py), whose ``coordMap`` gets ``flattenMethod`` -- and ``distortion``
+    (:func:`distortion_struct`) when measured. Messages go to ``job.messages``."""
     from ..io.flat import import_flat_off                  # (ported separately)
     disp = job.messages.disp
     method = str(job.params.get("flattenMethod", "mrFlatMesh"))
@@ -793,7 +826,8 @@ def compute_make_flat(job, progress, cancelled):
     else:
         disp(f"Flattening with the {method} method (the patch cut as mrFlatMesh cuts it)")
     outcome = run_flatten(job.params, job.surf, method, disp=disp, cancelled=cancelled,
-                          rtol=job.rtol, progress=lambda f, t: progress(0.9 * f, t))
+                          rtol=job.rtol, progress=lambda f, t: progress(0.9 * f, t),
+                          distortion=measures_distortion(job.params))
     progress(0.9, "Loading the flat patch")
     # importFlatOFF(params): with threshold/flatRes in params it asks nothing and touches neither
     # the view nor mlr; its messages go to the job's, said by whoever finishes the job

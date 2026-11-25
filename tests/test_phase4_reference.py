@@ -1,6 +1,6 @@
 """Compare the ROI code (mrpytools.roi) with MATLAB (validation/phase4_check.m): the same ROI
-operations with the same recorded mouse input, ROI by ROI. Skipped until
-validation/reference_phase4.mat exists.
+operations with the same recorded mouse input, ROI by ROI. Needs validation/reference_phase4.mat
+(suite 'phase4' of tests/_reference.py; its tests skip while the file is missing).
 
 Coordinates must match as sets of voxels (the order MATLAB returns them in is reported with
 ``pytest -s`` but not enforced). ROI files written by Python are put in validation/out/phase4
@@ -15,23 +15,22 @@ import numpy as np
 import pytest
 
 from _phase1 import VALIDATION_DIR
+from _reference import reference
 from mrpytools.core.lastview import mr_open_window
 from mrpytools.core.mlr import mlr, open_session
 from mrpytools.core.view import view_get, view_set
-from mrpytools.io import matfile
 from mrpytools.io import session as session_io
 from mrpytools.io.matfile import MatStruct, as_list
 from mrpytools.roi import draw, ops
 
-REF = os.path.join(VALIDATION_DIR, "reference_phase4.mat")
+pytestmark = pytest.mark.matlab_reference("phase4")
+
 OUT = os.path.join(VALIDATION_DIR, "out", "phase4")
 
 
 @pytest.fixture(scope="module")
 def ref():
-    if not os.path.isfile(REF):
-        pytest.skip("validation/reference_phase4.mat not found (run validation/phase4_check.m in MATLAB)")
-    return matfile.loadmat(REF)["ref"]
+    return reference("phase4")
 
 
 def _rowset(c):

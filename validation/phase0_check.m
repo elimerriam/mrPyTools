@@ -13,12 +13,15 @@ function phase0_check(sessionDir, pyCopyDir)
 %      variables (isequaln), runs loadSession on the copy, and reads the re-written anatomy
 %      images with cbiReadNifti and compares them with the originals.
 %
-%   Nothing in sessionDir is modified.
+%   Nothing in sessionDir is modified. ref.meta (referenceMeta.m) records the MATLAB version, the
+%   mrTools commit, the date and the arguments for validation/reference_manifest.json.
 %
 %   example:
 %     phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy')
 
 if nargin < 1, help phase0_check; return; end
+metaArgs = {sessionDir};                      % the arguments as given, for ref.meta
+if nargin >= 2, metaArgs{end+1} = pyCopyDir; end
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
 origDir = pwd;
@@ -45,6 +48,7 @@ nBases = viewGet(v, 'numBase');
 nROIs = viewGet(v, 'numberOfROIs');
 
 ref = struct;
+ref.meta = referenceMeta(mfilename, metaArgs);
 ref.groupNames = viewGet(v, 'groupNames');
 ref.baseNames = viewGet(v, 'baseNames');
 ref.roiNames = viewGet(v, 'roiNames');
@@ -107,7 +111,7 @@ ref.matlabVersion = version;
 ref.mrLoadRetVersion = mrLoadRetVersion;
 
 outFile = fullfile(thisDir, 'reference_phase0.mat');
-save(outFile, 'ref');
+save(outFile, 'ref', '-v7');
 fprintf('(phase0_check) wrote %s\n', outFile);
 deleteView(v);
 

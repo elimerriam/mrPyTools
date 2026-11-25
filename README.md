@@ -36,8 +36,70 @@ pytest                                              # synthetic tests + example-
 setenv MRPY_TEST_SESSION ~/data/s001720171026       # (default location; bash: export ...)
 ```
 
-Tests marked `session` use the example session; tests comparing against MATLAB are skipped until
-`validation/reference_phase0.mat` exists (see below).
+Tests marked `session` use the example session; tests comparing against MATLAB need the reference
+files `validation/reference_*.mat`, which the check scripts make in MATLAB (below), and skip
+while theirs is missing. The end of every run says which comparisons ran ("Validation status").
+
+## Validation status: which MATLAB comparisons ran
+
+Every comparison with MATLAB belongs to a *suite* that needs one file, `validation/reference_<suite>.mat`
+(git-ignored: each machine makes its own with a check script). The suites, their check scripts and
+the MATLAB commands are listed in `tests/_reference.py`; the procedures are below.
+
+| suite | check script | in MATLAB (after `addpath ~/proj/mrPyTools/validation`) | tests |
+|---|---|---|---|
+| phase0 | phase0_check.m | `phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy')` (first `mrpytools roundtrip ...`) | test_session_reference.py |
+| phase1 | phase1_check.m | `phase1_check('~/data/s001720171026')` | test_phase1_reference.py |
+| phase2 | phase2_check.m | `phase2_check('~/data/s001720171026')` | test_phase2_reference.py |
+| phase4 | phase4_check.m | `phase4_check('~/data/s001720171026')` (twice, see below) | test_phase4_reference.py |
+| phase5 | phase5_check.m | `phase5_check('~/data/s001720171026')` | test_phase5_reference.py |
+| motion | motion_check.m | `motion_check` | test_motion_reference.py |
+| glm | glm_check.m | `glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glm_reference.py |
+| plots | plots_check.m | `plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_plots_reference.py |
+
+**At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
+file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
+whether it is the file the manifest records), *MISSING* (how many tests skipped, and the MATLAB
+command that makes the file) or *not run* (none of its tests was in this run). For example:
+
+```
+============================== MATLAB references ===============================
+phase0  MISSING     5 tests skipped: run phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy') in MATLAB, after mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy in the venv (...)
+phase1  compared    2 passed: sha256 d5b077c6e9b9, 77 kB, made 2026-11-20 14:51, MATLAB R2025b Update 7, mrTools commit not recorded; = manifest
+...
+3 of 7 MATLAB reference suites compared, 4 missing (22 tests skipped). Status and manifest: python tools/reference_manifest.py; ...
+```
+
+Each skipped test gives the same reason, e.g. `MATLAB reference 'phase4' missing:
+validation/reference_phase4.mat -- run phase4_check('~/data/s001720171026') in MATLAB`.
+
+**`python -m pytest --require-reference`** (or `setenv MRPY_REQUIRE_REFERENCE 1`) is for runs meant
+to prove the validation: a missing reference file fails its tests instead of skipping them, and
+a suite whose tests ran against a file that is not the one the manifest records makes the run
+fail (exit status 1) after the tests, with what to do.
+
+**The manifest**, `validation/reference_manifest.json` (committed), records the reference files
+the validation was last proven against: per file its SHA-256, size, when and on which platform
+MATLAB wrote it, the MATLAB version, the mrTools commit (and whether that checkout had local
+changes), the mrPyTools commit, the check script and its arguments. The check scripts store these
+in the file (`ref.meta`, `validation/referenceMeta.m`); for files made before that, the unknown
+fields are null. MATLAB stores the time in every file it saves, so a file made again -- even with
+the same MATLAB and mrTools -- has another hash and shows as differing from the manifest until the
+manifest is refreshed. An entry whose file is not on this machine is kept.
+
+```
+python tools/reference_manifest.py                  # every suite's file, and the manifest's view of it
+python tools/reference_manifest.py --update phase4  # record that file (no name: every file present)
+```
+
+After re-running a check script on the Mac (venv active):
+
+1. run the check script in MATLAB (the procedures below);
+2. `python tools/reference_manifest.py --update <suite>`;
+3. `python -m pytest tests/test_<...>_reference.py --require-reference -rs` -- the run proves the
+   comparisons against exactly the recorded files (on the whole suite, `--require-reference`
+   fails as long as any suite's file is missing on the machine: that is its purpose);
+4. commit `validation/reference_manifest.json` (the `.mat` files stay out of git).
 
 ## Phase 0 validation against MATLAB
 
@@ -143,4 +205,43 @@ records `edge()` on binary patterns and on the restored flat map's curvature ima
 boundary) and drawSurfaceROI's vertex/coordinate logic for a set of key vertices (shortest paths with
 MATLAB's `shortestpath` on mrTools' mesh distance matrix, since `dijkstrap` needs compiling), into `validation/reference_phase5.mat`. Then
 `pytest tests/test_phase5_reference.py -s` lists every difference.
+
+## Motion compensation validation against MATLAB
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+motion_check
+```
+
+runs mrTools' warpAffine3, computeDerivatives3, estMotion3/estMotionIter3/estMotionInterp3,
+warpAffineInterp3, motionCompPreprocessing and robustMest on closed-form synthetic volumes and
+writes `validation/reference_motion.mat`; `pytest tests/test_motion_reference.py -s` rebuilds the
+same volumes and prints each difference.
+
+## GLM validation against MATLAB
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
+glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+```
+
+runs loadScan, getStimvol, hrfDiffGamma, makeglm, getr2 and getGlmContrast on three slices of the
+7T event-related session (not eventRelatedGlm itself, which would save into the session) and
+writes `validation/reference_glm.mat` for `pytest tests/test_glm_reference.py`.
+
+## Plots menu validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')
+```
+
+calls mrTools' meanTSeries, tseriesROI, plotMeanTSeries, plotMeanFourierAmp, dispmotioncorrect
+(viewGet 'transforms' of the 7T session's MotionComp group) and calcDist (three fixed points on
+the left flat base) read-only -- nothing is saved, the graph figures are closed again -- and
+writes `validation/reference_plots.mat` for `pytest tests/test_plots_reference.py`. Without the
+second argument the motion part is left out; without the third, calcDist reads the surfaces from
+the path stored in the flat base.
 

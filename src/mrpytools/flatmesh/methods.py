@@ -7,8 +7,9 @@ it, as a :class:`~.patch.Patch`, to the method chosen in its dialog. A method is
 the patch's vertices; :data:`FLATTEN_METHODS` maps the names offered in the dialog to
 :class:`FlattenMethod` entries (the function, the suffix added to the patch's file name so that a
 new method never overwrites a MATLAB-made patch, and the dialog's help). makeFlat
-(analysis/makeflat.py) then orients the result as mrFlatMesh's flat of the same patch, measures
-its distortion (:mod:`.distortion`) and writes it in writePatchOFF's format.
+(analysis/makeflat.py) then orients the result as mrFlatMesh's flat of the same patch, writes it
+in writePatchOFF's format and -- when its dialog's measureDistortion box is ticked, or baseValues
+is a distortion map -- measures its distortion (:mod:`.distortion`).
 
 * ``mrFlatMesh``: MATLAB's -- the perimeter pinned to a circle of the radius, each inside vertex
   a distance-weighted mean of its neighbours (:func:`~.flatten.solve_patch_mfm`); byte for byte
@@ -121,8 +122,9 @@ def flatten_conformal(patch, *, disp=None, progress=None, cancelled=None):
 def flatten_distance_preserving(patch, *, disp=None, progress=None, cancelled=None, **options):
     """mris_flatten's objective minimised natively (:func:`.distance.distance_preserving_map`)
     from the conformal map (or, if that kept a fold, a mean-value Tutte embedding), with the
-    patch's geodesic neighbour pairs (:meth:`.patch.Patch.neighbour_pairs`, kept for the
-    distortion readout)."""
+    patch's geodesic neighbour pairs (:meth:`.patch.Patch.neighbour_pairs`) -- which this method
+    needs whatever makeFlat's measureDistortion box says; cached on the patch, so the distortion
+    readout, when asked for, reuses them."""
     from .conformal import tutte_embedding
     from .distance import distance_preserving_map
     disp = disp or _quiet

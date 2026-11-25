@@ -1,0 +1,54 @@
+{
+  "about": "The MATLAB reference files (validation/reference_<name>.mat; git-ignored, made by the check scripts in MATLAB) the MATLAB-comparison tests were last proven against: per file its SHA-256, size, when and where MATLAB wrote it, the MATLAB version, the mrTools commit (mrtools_modified: local changes), the mrPyTools commit of the check script, the script and its arguments (null: not known). Made with python tools/reference_manifest.py --update [NAME ...]; the suites are in tests/_reference.py, the procedures in README.md.",
+  "format": 1,
+  "references": {
+    "phase1": {
+      "file": "reference_phase1.mat",
+      "sha256": "d5b077c6e9b9dd77148c5fbaf190e8f9cb52f7ce3634bd55586f9b599928ad07",
+      "size": 77083,
+      "created": "2026-11-20 14:51:19",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": null,
+      "mrtools_modified": null,
+      "mrpytools_commit": null,
+      "script": "phase1_check.m",
+      "arguments": [
+        "~/dataLocal/s001720171026"
+      ],
+      "recorded": "2026-11-25 12:02:50-05:00"
+    },
+    "phase2": {
+      "file": "reference_phase2.mat",
+      "sha256": "bfaac041d48e80ad2eb624d684009a703411eadeba769746a154687c1253f234",
+      "size": 25367837,
+      "created": "2026-11-20 15:51:44",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": null,
+      "mrtools_modified": null,
+      "mrpytools_commit": null,
+      "script": "phase2_check.m",
+      "arguments": [
+        "~/dataLocal/s001720171026"
+      ],
+      "recorded": "2026-11-25 12:02:50-05:00"
+    },
+    "glm": {
+      "file": "reference_glm.mat",
+      "sha256": "c7066c6aa85f3dda88cda238a2e372fa8739b56d101b2ef158ee127d7f96203e",
+      "size": 3831415,
+      "created": "2026-11-22 17:18:29",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": null,
+      "mrtools_modified": null,
+      "mrpytools_commit": null,
+      "script": "glm_check.m",
+      "arguments": [
+        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
+      ],
+      "recorded": "2026-11-25 12:02:50-05:00"
+    }
+  }
+}

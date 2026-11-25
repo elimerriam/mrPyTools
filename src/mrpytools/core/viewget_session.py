@@ -900,8 +900,49 @@ _not_ported("3d")
 _not_ported("tr")
 _not_ported("dicom")
 _not_ported("dicomname")
-_not_ported("transforms")
-_not_ported("params")
+
+
+def _tseries_mat(v, args, param):
+    """``[tSeriesPath tSeriesName] = fileparts(viewGet(view,'tSeriesPathStr',s,g))`` and the
+    ``<tSeriesPath>/<tSeriesName>.mat`` beside the time series, if it is a file; else None."""
+    s, g = get_scan_and_group(v, args, param)
+    path = view_get(v, "tSeriesPathStr", s, g)
+    if is_empty(path):
+        return None
+    d, name, _ = _fileparts(str(path))
+    mat = os.path.join(d, name + ".mat")
+    return mat if os.path.isfile(mat) else None
+
+
+@getter("transforms")
+def _transforms(v, param, args):
+    """transforms = viewGet(view,'transforms',scanNum,[groupNum])
+
+    The motion compensation transforms saved beside the scan's time series (the ``transforms``
+    variable of ``<tseries name>.mat``, which motionComp, motionCompWithinScan and
+    motionCompBetweenScans write -- MATLAB's and analysis/motioncomp.py's): a MATLAB cell (object
+    array, 1 x nFrames) of 4 x 4 matrices, as stored. None when there is no such file or
+    variable."""
+    mat = _tseries_mat(v, args, param)
+    if mat is None:
+        return None
+    from ..io.matfile import loadmat
+    return loadmat(mat, variable_names=["transforms"]).get("transforms")
+
+
+@getter("params")
+def _params(v, param, args):
+    """params = viewGet(view,'params',scanNum,[groupNum])
+
+    The ``.mat`` file saved beside the scan's time series (``load(<tseries name>.mat)``: a struct
+    of all its variables -- for a motion-compensated scan params, transforms, tseriesFileName and
+    evalstr; for an averaged or concatenated one its params, concatInfo, ...). None when there is
+    no such file."""
+    mat = _tseries_mat(v, args, param)
+    if mat is None:
+        return None
+    from ..io.matfile import loadmat
+    return MatStruct(loadmat(mat))
 
 
 # ----------------------------------------------------------------------------------------------

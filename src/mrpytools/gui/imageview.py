@@ -112,8 +112,9 @@ class ImageView(QtWidgets.QWidget):
         if not on:
             self.set_preview([])
 
-    def set_preview(self, shapes, color=(1.0, 1.0, 1.0)):
-        """Draw ROI-tool feedback: ``shapes`` = [(points Nx2 as (x = column, y = row), closed)]."""
+    def set_preview(self, shapes, color=(1.0, 1.0, 1.0), width=1.5):
+        """Draw ROI-tool feedback: ``shapes`` = [(points Nx2 as (x = column, y = row), closed)];
+        ``width`` in pixels (Calculate Distance draws its line 3 wide, as calcDist)."""
         for ln in self._preview:
             ln.parent = None
         self._preview = []
@@ -125,7 +126,7 @@ class ImageView(QtWidgets.QWidget):
             if closed:
                 pts = np.vstack([pts, pts[:1]])
             pos = np.column_stack([(pts[:, 0] - 0.5) * sx, (pts[:, 1] - 0.5) * sy]).astype(np.float32)
-            ln = scene.visuals.Line(pos=pos, connect="strip", color=tuple(color) + (1.0,), width=1.5,
+            ln = scene.visuals.Line(pos=pos, connect="strip", color=tuple(color) + (1.0,), width=width,
                                     parent=self.view.scene)
             ln.set_gl_state("translucent", depth_test=False)
             self._preview.append(ln)
