@@ -5,7 +5,7 @@ keeps mrTools' structure and reads/writes the same session directories, so MATLA
 working on sessions touched by Python. See [PLAN.md](PLAN.md) for scope and phases and `notes/`
 for the detailed specs extracted from the MATLAB source.
 
-**Status:** Phases 0–2 done and validated against MATLAB (file I/O, view model with all of viewGet/viewSet, loadAnat, mrLastView, mrInit, reference renderer). Phase 3 (the mrLoadRet window, PySide6 + vispy; interrogators corAnalPlot/timecoursePlot in graph windows) in progress: `python -m mrpytools.gui <session> --read-only`. See HANDOFF.md.
+**Status:** see HANDOFF.md (current state, open items, how to run the tests). Validated against MATLAB: file I/O, the view model with all of viewGet/viewSet, mrInit, the reference renderer, corAnal, event-related analysis, the canonical-HRF GLM, motion compensation, and the surface, FreeSurfer and flat imports. The mrLoadRet window (PySide6 + vispy): `python -m mrpytools.gui <session> --read-only`.
 
 | module | MATLAB counterpart |
 |---|---|
@@ -26,7 +26,7 @@ for the detailed specs extracted from the MATLAB source.
 cd ~/proj/mrPyTools
 python3 -m venv .venv
 source .venv/bin/activate.csh        # bash/zsh: source .venv/bin/activate
-pip install -e '.[test]'
+pip install -e '.[test,gui]'
 ```
 
 ## Run the tests

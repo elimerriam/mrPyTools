@@ -1,0 +1,85 @@
+#!/bin/bash
+# Run mrPyTools' test suite inside the Claude/Cowork sandbox (an Ubuntu VM with Python 3.10 and
+# numpy, but no pytest and no PyPI). Not needed on the Mac, where the venv has everything:
+#     source .venv/bin/activate.csh; rehash; python -m pytest -rs
+#
+# Usage (bash; paths are found relative to this file):
+#   tools/sandbox_tests.sh setup           once per VM boot (/tmp does not survive a restart):
+#                                          copy pytest from the Mac's .venv, plus tomli and
+#                                          exceptiongroup, which Python 3.10 needs, into /tmp/pp
+#   tools/sandbox_tests.sh a-f             one part of the suite: tests/test_[a-f]*.py
+#   tools/sandbox_tests.sh g-m             ... test_[g-m]*.py
+#   tools/sandbox_tests.sh n-z             ... test_[n-z]*.py
+#                                          Run the three parts as three separate shell commands:
+#                                          one command is cut off at ~180 s, the suite takes ~3.5 min
+#   tools/sandbox_tests.sh FILE... [ARGS]  given test files and pytest arguments, e.g.
+#                                          tools/sandbox_tests.sh tests/test_glm.py -k contrast -x
+#
+# Runs `setup` first if it has not been run. The example data are used when their folders are
+# connected to the session (mounted next to this repository under the host folders' names):
+# s001720171026, CBPatient4_20240228_scan3 and freesurfer/{s0017b/surfRelax,CBPatient4_7T}; tests
+# that need missing data skip. pytest's temporary directories are deleted before and after every
+# run: one full run leaves ~1.5 GB, and a full disk shows up as hundreds of OSErrors that look like
+# code bugs. tests/conftest.py itself sets MRPY_STRICT_ARRAYS, MRPY_MRDEFAULTS and MRPY_LOG_FILE.
+set -u
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The data folders are mounted at <mnt>. The repository is mounted there as <mnt>/mrPyTools and,
+# when ~/proj is connected, is visible again as <mnt>/proj/mrPyTools: find <mnt> from either.
+MNT="$(dirname "$REPO")"
+if [ "$(basename "$MNT")" = "proj" ] && [ -d "$(dirname "$MNT")/proj" ] \
+        && [ ! -d "$MNT/proj" ]; then
+    MNT="$(dirname "$MNT")"
+fi
+PP=/tmp/pp
+INI=/tmp/pytest.ini
+
+clean() { rm -rf /tmp/pytest-of-* "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null; }
+
+setup() {
+    local site old p
+    site="$(ls -d "$REPO"/.venv/lib/python3*/site-packages 2>/dev/null | head -1)"
+    if [ -z "$site" ]; then
+        echo "no .venv in $REPO: create it on the Mac (HANDOFF.md, 'Setting up another machine')"
+        return 1
+    fi
+    rm -rf "$PP" && mkdir -p "$PP"
+    for p in _pytest pytest py.py pluggy iniconfig packaging pygments; do
+        cp -r "$site/$p" "$PP/" || return 1
+    done
+    cp -r "$site"/pluggy-*.dist-info "$site"/pytest-*.dist-info "$PP/"   # (needed for -v)
+    if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+        old="$(ls -d "$MNT"/proj/mrtools-python/venv/lib/python3*/site-packages 2>/dev/null | head -1)"
+        if [ -z "$old" ]; then
+            echo "Python < 3.11 also needs tomli and exceptiongroup: connect ~/proj" \
+                 "(~/proj/mrtools-python's venv has them)"
+            return 1
+        fi
+        cp -r "$old/tomli" "$old/exceptiongroup" "$PP/" || return 1
+    fi
+    printf '[pytest]\nmarkers =\n    session: needs an example session\n    gui: needs Qt\n' > "$INI"
+    echo "pytest copied into $PP from $site; $INI written"
+}
+
+run() {
+    local d status
+    [ -d "$PP/pytest" ] && [ -f "$INI" ] || setup || return 1
+    export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PP:$REPO/src"
+    d="$MNT/s001720171026";             [ -f "$d/mrSession.mat" ] && export MRPY_TEST_SESSION="$d"
+    d="$MNT/CBPatient4_20240228_scan3";   [ -f "$d/mrSession.mat" ] && export MRPY_TEST_ER_SESSION="$d"
+    d="$MNT/freesurfer/s0017b/surfRelax"; [ -d "$d" ] && export MRPY_TEST_SURFRELAX="$d"
+    d="$MNT/freesurfer/CBPatient4_7T";    [ -d "$d" ] && export MRPY_TEST_FREESURFER="$d"
+    echo "data: $(env | grep '^MRPY_TEST_' | sed 's/=.*//' | sort | tr '\n' ' ')"
+    clean
+    cd "$REPO" || return 1
+    timeout 170 python3 -m pytest -c "$INI" --rootdir="$REPO" -q -p no:cacheprovider "$@"
+    status=$?
+    clean
+    return $status
+}
+
+case "${1:-}" in
+    setup) setup ;;
+    a-f|g-m|n-z) part="$1"; shift; run "$REPO"/tests/test_[$part]*.py "$@" ;;
+    ""|-h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" ;;
+    *) run "$@" ;;
+esac
