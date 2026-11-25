@@ -263,7 +263,7 @@ def test_cancelled_dialogs_and_other_methods(view, tmp_path, headless_ui):
         assert "(makeFlat) User pressed Cancel." in headless_ui.messages
     del mlr.ui.ask_params
     assert MF.make_flat(view, params={"flattenMethod": "surfRelax"}, base_coords=click) is None
-    assert any("only mrFlatMesh" in w for w in headless_ui.warnings)
+    assert any("surfRelax is not available" in w for w in headless_ui.warnings)
     assert not [f for f in os.listdir(sr) if "_Flat_" in f]
 
 
@@ -413,6 +413,135 @@ def test_background_job_through_a_runner(view, tmp_path):
     assert states[0][0] == "started" and states[-1][0] == "finished"
     assert states[-1][1].startswith("Installed flat base s_left_WM_Flat_")
     assert view_get(view, "baseType") == 1
+
+
+# ----------------------------------------------------------------------------- flattening methods
+def _header(path):
+    """The text header of a patch file, up to 'OFF BINARY'."""
+    data = open(path, "rb").read()
+    return data[:data.index(b"OFF BINARY")].split(b"\n")
+
+
+def test_dialog_offers_the_methods_and_base_images(view, tmp_path, headless_ui):
+    from mrpytools.flatmesh import methods as ME
+    info = {row[0]: row for row in MF.extra_params_info()}
+    assert info["flattenMethod"][1] == ["mrFlatMesh", "conformal", "distance-preserving"]
+    assert "mris_flatten" in info["flattenMethod"][-1] and "_conformal" in info["flattenMethod"][-1]
+    assert info["baseValues"][1] == ["curvature", "thickness", "areal distortion",
+                                     "angular distortion"]
+    try:                                 # a method registered later is offered too
+        ME.register_flatten_method("later", lambda patch, **kw: None, suffix="_later")
+        assert "later" in {row[0]: row for row in MF.extra_params_info()}["flattenMethod"][1]
+        assert MF.method_file_name("a_Rad12.off", "later") == "a_Rad12_later.off"
+    finally:
+        ME.FLATTEN_METHODS.pop("later", None)
+    sr = _subject(tmp_path)
+    base = _surface_base(view, sr)
+    job = MF.prepare_make_flat(view, {"radius": 12}, base_coords=_vertex_base_coords(base, 9))
+    seed = headless_ui.calls_to("ask_params")[1].args[1]
+    assert seed["flattenMethod"] == "mrFlatMesh" and seed["baseValues"] == "curvature"
+    assert not job.params.flatFileName.endswith(("_conformal.off", "_distance.off"))
+    job = MF.prepare_make_flat(view, {"radius": 12, "flattenMethod": "distance-preserving"},
+                               base_coords=_vertex_base_coords(base, 9))
+    assert job.params.flatFileName.endswith("_Rad12_distance.off")
+    assert MF.make_flat(view, params={"baseValues": "sulcal depth"},
+                        base_coords=_vertex_base_coords(base, 9)) is None
+    assert any("baseValues sulcal depth is not available" in w for w in headless_ui.warnings)
+
+
+@pytest.mark.parametrize("method,suffix", [("conformal", "_conformal"),
+                                           ("distance-preserving", "_distance")])
+def test_other_methods_write_beside_and_install(view, tmp_path, headless_ui, method, suffix):
+    """A conformal / distance-preserving flat of the patch mrFlatMesh would cut: its own file,
+    in writePatchOFF's format with mrFlatMesh's header (same vertices, same triangles), oriented
+    as mrFlatMesh's flat, installed with coordMap.flattenMethod and coordMap.distortion."""
+    _need_import()
+    sr = _subject(tmp_path)
+    base = _surface_base(view, sr)
+    click = _vertex_base_coords(base, 9)
+    n_bases = int(view_get(view, "numBase"))
+    mfm = MF.make_flat(view, params={"radius": 12}, base_coords=click)
+    out = MF.make_flat(view, params={"radius": 12, "flattenMethod": method}, base_coords=click)
+    assert out is not None and out.name == mfm.name + suffix
+    assert view_get(view, "baseName") == out.name
+    assert int(view_get(view, "numBase")) == n_bases + 2
+    mine = os.path.join(sr, out.name + ".off")
+    theirs = os.path.join(sr, mfm.name + ".off")
+    assert _header(mine) == _header(theirs)               # patch2parent, dimensions, parent
+    a, b = load_surf_off(mine), load_surf_off(theirs)
+    assert np.array_equal(a.tris, b.tris) and np.array_equal(a.patch2parent, b.patch2parent)
+    assert np.all(a.vtcs[:, 2] == 0) and not np.array_equal(a.vtcs, b.vtcs)
+    # mrFlatMesh's handedness (its winding check agrees) and rotation (layouts correlate)
+    p2p = (a.patch2parent[:, 1] - 1).astype(int)
+    inner = load_surf_off(os.path.join(sr, "s_left_WM.off")).vtcs[p2p]
+    outer = load_surf_off(os.path.join(sr, "s_left_GM.off")).vtcs[p2p]
+    match, mismatch = MF.winding_mismatch(inner, outer, a.vtcs[:, :2], a.tris - 1)
+    match_m, mismatch_m = MF.winding_mismatch(inner, outer, b.vtcs[:, :2], b.tris - 1)
+    assert (match > mismatch) == (match_m > mismatch_m)
+    xa = a.vtcs[:, :2] - a.vtcs[:, :2].mean(0)
+    xb = b.vtcs[:, :2] - b.vtcs[:, :2].mean(0)
+    assert np.sum(xa * xb) > 0.9 * np.sqrt(np.sum(xa * xa) * np.sum(xb * xb))
+    # the summary numbers in the base, the one-liner in the messages and the status bar
+    cm = out.coordMap
+    assert cm.flattenMethod == method and mfm.coordMap.flattenMethod == "mrFlatMesh"
+    d = cm.distortion
+    for field in ("arealMedian", "areal95", "angularMedian", "angular95", "metricMedian",
+                  "metric95", "metricMean", "folds", "areaRatio", "seconds", "nPairs"):
+        assert np.isfinite(float(d[field])), field
+    assert d.method == method and d.folds == 0 and d.summary.startswith(method + ": |areal|")
+    assert any(m == "(makeFlat) " + d.summary for m in headless_ui.messages)
+    task = MF.MakeFlatTask("makeFlat", view, None, None, None)
+    assert task.done_text(out) == f"Installed flat base {out.name} -- {d.summary}"
+    # conformal keeps the angles better, distance-preserving the distances (a sphere's patch)
+    m = mfm.coordMap.distortion
+    if method == "conformal":
+        assert d.angularMedian < 0.5 * m.angularMedian
+    else:
+        assert d.metricMedian < m.metricMedian
+
+
+@pytest.mark.parametrize("which,clip", [("areal distortion", [-1.0, 1.0]),
+                                        ("angular distortion", [0.0, 1.0])])
+def test_distortion_maps_as_the_flat_background(view, tmp_path, which, clip):
+    _need_import()
+    from mrpytools.io.flat import import_flat_off
+    sr = _subject(tmp_path)
+    base = _surface_base(view, sr)
+    out = MF.make_flat(view, params={"radius": 12, "baseValues": which},
+                       base_coords=_vertex_base_coords(base, 9))
+    data = np.asarray(out.data, dtype=float)
+    inside = np.isfinite(data)
+    assert inside.mean() > 0.3 and np.asarray(out.clip).tolist() == [clip]
+    rng = np.asarray(out.range, dtype=float).ravel()
+    assert rng[0] <= min(clip[0], np.nanmin(data)) and rng[1] >= max(clip[1], np.nanmax(data))
+    assert len(np.unique(data[inside])) > 50              # a map, not a two-tone image
+    if which == "angular distortion":
+        assert np.nanmin(data) >= 0
+    # importFlatOFF offers the same maps for any flat patch (here, the one just made)
+    p = MatStruct(path=sr, flatFileName=out.coordMap.flatFileName,
+                  innerCoordsFileName="s_left_WM.off", outerCoordsFileName="s_left_GM.off",
+                  curvFileName="s_left_Curv.vff", anatFileName="s_mprage_pp.nii",
+                  baseValues=which, threshold=1, flatRes=2)
+    again = import_flat_off(p)
+    assert np.array_equal(np.asarray(again.data), data, equal_nan=True)
+
+
+def test_cancel_during_the_distance_preserving_minimisation(view, tmp_path):
+    sr = _subject(tmp_path)
+    base = _surface_base(view, sr)
+    job = MF.prepare_make_flat(view, {"radius": 25, "flattenMethod": "distance-preserving"},
+                               base_coords=_vertex_base_coords(base, 9))
+    texts = []
+    polls = []
+
+    def cancelled():                     # cancel once the minimisation has started
+        polls.append(1)
+        return any("Minimising" in t for t in texts) or len(polls) > 10_000
+
+    with pytest.raises(Cancelled):
+        MF.compute_make_flat(job, lambda f, t: texts.append(t or ""), cancelled)
+    assert any("Minimising" in t for t in texts)
+    assert not os.path.exists(os.path.join(sr, job.params.flatFileName))
 
 
 # ----------------------------------------------------------------------------- real data

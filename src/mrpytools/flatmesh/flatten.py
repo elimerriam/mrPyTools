@@ -29,8 +29,8 @@ from ..mlab import mround
 from . import mesh as M
 from .sparse import CSRMatrix, bicgstab
 
-__all__ = ["FlatMeshSummary", "flatten_surface_mfm", "solve_flat_positions", "RTOL",
-           "RTOL_WARN"]
+__all__ = ["FlatMeshSummary", "CutPatch", "flatten_surface_mfm", "cut_patch_mfm",
+           "solve_patch_mfm", "solve_flat_positions", "RTOL", "RTOL_WARN"]
 
 #: the relative residual the position equation is solved to (BiCGSTAB)
 RTOL = 1e-14
@@ -119,7 +119,41 @@ def flatten_surface_mfm(vertices, face_index_list, start_coords, perim_dist,
     coordinates, ``perim_dist`` the radius in mm and ``scale_factor_from_mesh`` the voxel size (mm
     per unit of the coordinates; default 1). ``disp(msg)`` gets MATLAB's messages,
     ``progress(fraction, text)`` the stage reached, ``cancelled()`` is polled between stages and
-    inside the long loops. Returns a :class:`FlatMeshSummary`."""
+    inside the long loops. Returns a :class:`FlatMeshSummary`.
+
+    The circular cut (:func:`cut_patch_mfm`, Steps 1-2) and the flattening of the patch it cuts
+    (:func:`solve_patch_mfm`, Step 3) are separate functions so that makeFlat's other
+    flattening methods (flatmesh/methods.py) start from the same cut; run one after the other
+    they are this function, message for message and bit for bit."""
+    cut = cut_patch_mfm(vertices, face_index_list, start_coords, perim_dist,
+                        scale_factor_from_mesh, disp=disp, cancelled=cancelled,
+                        progress=progress)
+    return solve_patch_mfm(cut, disp=disp, cancelled=cancelled, progress=progress, rtol=rtol)
+
+
+@dataclass
+class CutPatch:
+    """flattenSurfaceMFM's state after the cut (Steps 1-2): what Step 3 flattens. ``unfold`` is
+    the sub-mesh (:class:`~.mesh.Mesh`, voxel coordinates), ``perim_sub`` its ordered perimeter;
+    the other fields go into the :class:`FlatMeshSummary`."""
+    start_coords: np.ndarray
+    scale_factor: np.ndarray
+    perim_dist: float
+    unfold: M.Mesh
+    perim_sub: np.ndarray
+    inside_nodes: np.ndarray
+    unique_to_verts: np.ndarray
+    verts_to_unique: np.ndarray
+    start_node: int
+
+
+def cut_patch_mfm(vertices, face_index_list, start_coords, perim_dist,
+                  scale_factor_from_mesh=None, *, disp=None, cancelled=None,
+                  progress=None) -> CutPatch:
+    """flattenSurfaceMFM's Steps 1 and 2: the unique vertices and faces of the surface, the
+    distances from the start node (Dijkstra), the perimeter at ``perim_dist``, the flood fill
+    inside it and the sub-mesh to unfold. Arguments as :func:`flatten_surface_mfm`; returns a
+    :class:`CutPatch`."""
     disp = disp or M._no_disp
     report = progress or (lambda fraction, text: None)
     check = cancelled
@@ -201,6 +235,23 @@ def flatten_surface_mfm(vertices, face_index_list, start_coords, perim_dist,
     unfold, n_faces = M.mfm_build_sub_mesh(mesh, perimeter_edges, inside_nodes,
                                            ordered_perimeter, disp)
     perim_sub = unfold.extra["orderedUniquePerimeterPoints"]
+    return CutPatch(start_coords=start_coords, scale_factor=scale_factor,
+                    perim_dist=float(perim_dist), unfold=unfold, perim_sub=perim_sub,
+                    inside_nodes=inside_nodes, unique_to_verts=unique_to_verts,
+                    verts_to_unique=verts_to_unique, start_node=start_node)
+
+
+def solve_patch_mfm(cut: CutPatch, *, disp=None, cancelled=None, progress=None,
+                    rtol=RTOL) -> FlatMeshSummary:
+    """flattenSurfaceMFM's Step 3, mrFlatMesh proper: the perimeter of the cut patch pinned on
+    the circle of radius perimDist (assignPerimeterPositions), every other vertex the weighted
+    mean of its neighbours (``X = (speye(size(N)) - N) \\ (P * X_zero)``). Returns the
+    :class:`FlatMeshSummary`."""
+    disp = disp or M._no_disp
+    report = progress or (lambda fraction, text: None)
+    check = cancelled
+    unfold, perim_sub = cut.unfold, cut.perim_sub
+    scale_factor, perim_dist = cut.scale_factor, cut.perim_dist
 
     # -- Step 3: unfold ------------------------------------------------------------------------
     report(0.5, "Solving position equation")
@@ -233,9 +284,9 @@ def flatten_surface_mfm(vertices, face_index_list, start_coords, perim_dist,
     disp("****** End mrFlatMesh  %s *****" % time.strftime("%d-%b-%Y %H:%M:%S"))
 
     return FlatMeshSummary(
-        startCoords=start_coords, connectionMatrix=unfold.conn,
+        startCoords=cut.start_coords, connectionMatrix=unfold.conn,
         uniqueVertices=unfold.vertices, uniqueFaceIndexList=unfold.faces,
         internalNodes=internal, orderedUniquePerimeterPoints=perim_sub,
-        scaleFactor=scale_factor, locs2d=unfolded2d[:, :2].copy(), insideNodes=inside_nodes,
-        UniqueToVerts=unique_to_verts, vertsToUnique=verts_to_unique, startNode=start_node,
-        solve=infos)
+        scaleFactor=scale_factor, locs2d=unfolded2d[:, :2].copy(), insideNodes=cut.inside_nodes,
+        UniqueToVerts=cut.unique_to_verts, vertsToUnique=cut.verts_to_unique,
+        startNode=cut.start_node, solve=infos)

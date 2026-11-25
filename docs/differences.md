@@ -452,7 +452,7 @@ tests/test_makeflat.py. Times: 1 s for an 8k-vertex patch of a 140k-vertex surfa
 | `X = (speye(size(N)) - N) \ (P * X_zero)`: UMFPACK's sparse LU | BiCGSTAB (the system is not symmetric, so no CG) to a relative residual of 1e-14, then iterative refinement to the rounding floor (~1.5e-15): 1.9e-13 mm from a dense direct solve (numpy.linalg.solve) on a 7828-unknown patch (6.8e-9 mm when stopped at 1e-12), and the float32 coordinates written are MATLAB's in 19 of the 20 patches (above) | flatmesh/sparse.py, flatten.py |
 | dijkstra.cpp, a Fibonacci-heap MEX file (dijkstra.m's dijk.m fallback is never reached) | a binary heap (heapq) with the same arithmetic -- the start node at `mxGetEps()`, path sums in the same order -- so the distances, the fixed point `D(v) = min D(u) + w(u,v)`, are MATLAB's bit for bit | flatmesh/mesh.py |
 | work whose result makeFlat never reads: flattenSurfaceMFM's curvature blur and distance-map image (griddata), mrFlatViewer's patch preview (its own Dijkstra on the inner surface), loadSurfHandler's anatomy image and curvature | not done | flatmesh/, analysis/makeflat.py |
-| flattenMethod 'surfRelax' (SurfRelax's surfcut and FlattenSurface.tcl, with the DYLD_LIBRARY_PATH of the author's machine) | not ported: the popup offers only mrFlatMesh; 'surfRelax' given in params warns and stops | analysis/makeflat.py |
+| flattenMethod 'surfRelax' (SurfRelax's surfcut and FlattenSurface.tcl, with the DYLD_LIBRARY_PATH of the author's machine) | not ported: the popup offers mrFlatMesh and, since 2026-11-25, two methods MATLAB does not have (next section); 'surfRelax' given in params warns and stops | analysis/makeflat.py |
 | mrFlatViewer: the patch in 3-D on the surfaces or the volume, display popups (whichSurface, patchColoring, displayROIs), and live callbacks -- an edited x/y/z snaps to the nearest surface vertex, an edited radius or start point renames an automatically named patch | one parameter dialog with the other fields (path, flatFileName, radius, x, y, z, the file popups with "Find file"), then makeFlat's (flatRes, threshold, flattenMethod), both through `mlr.ui.ask_params`; the callbacks' effect is applied when the dialog is closed, giving the same params; "Find file" asks for the file then. Its file lists are built as MATLAB builds them (unlike Import flat's, io/flat.py) | analysis/makeflat.py |
 | the clicked point is converted with cbiReadNiftiHeader's array2world, i.e. the anatomy header's stored pixdim(6:8), while surface and flat bases are built with mlrImageReadNiftiHeader's, where pixdim(6:8) is 1: for a header holding 0 there (s0017b's since 2 Oct 2017; old SurfRelax/mlrImportFreeSurfer .hdr files) the patch is centred on the vertex nearest a point one voxel up on each axis from the click (1.7 mm at 1 mm). On a base whose FreeSurfer offset was corrected (io/surface.py), or on the volume anatomy of a sub-millimetre FreeSurfer subject, the click is also 1/d - 1 voxels off MATLAB's surface coordinates | the click is mapped to where the surfaces are (`make_flat(..., fix_start_point=False)` reproduces MATLAB). Everything after is MATLAB's: the start point's x/y/z (in the name) are in the array coordinates of the header's stored pixdim(6:8), so a patch is named and computed as MATLAB names and computes it. Base coordinates of the centre = x/y/z + (1 - pixdim(6:8))/d - coordMap.offsetCorrection: name + 1 for s0017b, name - 0.4286 on a corrected CBPatient4_7T base (tests/test_makeflat.py checks both against MATLAB's patches) | analysis/makeflat.py |
 | makeFlat runs in MATLAB's thread | three stages (core/jobs.py): the dialogs and the surfaces in the GUI thread; flattening, writePatchOFF and importFlatOFF in a worker thread with a progress bar and Cancel (cancelling before the patch is written leaves no file); newBase and the redraw in the GUI thread. Without a GUI it runs in one go and returns the base | analysis/makeflat.py |
@@ -467,3 +467,66 @@ point; scaleConnectionMatrixToDist weights by the square roots of the edge lengt
 takes square roots again (find3DNeighbourDists has returned lengths, not squares, since 2002); the
 flood fill meets the start node again in its second ring; the 10000-step limits; a radius that
 takes in the whole closed surface fails, as in MATLAB (findBadPerimNodes on no perimeter).
+
+## makeFlat: conformal and distance-preserving flattening, distortion readout (2026-11-25)
+
+Not in MATLAB (the owner's request). makeFlat's flattenMethod popup offers, besides mrFlatMesh
+(the default, unchanged: the files are still MATLAB's byte for byte), **conformal** and
+**distance-preserving**; every flat's distortion is measured and reported; the flat base's
+background can be its areal or angular distortion. All three flatten the same patch -- mrFlatMesh's
+circular cut, now its own function (flatmesh/flatten.py `cut_patch_mfm`, then `solve_patch_mfm`
+for mrFlatMesh) -- through a registry, flatmesh/methods.py `FLATTEN_METHODS` (name -> function of
+the cut patch returning 2-D coordinates, file suffix, dialog help), so that mris_flatten can be
+added as one more entry. No scipy: flatmesh/cholesky.py is a multifrontal sparse Cholesky with a
+nested-dissection ordering (a 41k-vertex patch factors in 0.2 s, solves in 25 ms).
+
+| what | how | where |
+|---|---|---|
+| conformal | least-squares conformal maps (Lévy et al. 2002), free boundary, the two boundary vertices farthest apart pinned, solved directly (relative residual ~3e-14), scaled to the patch's 3-D area. Discrete LSCM can turn over a tangle of tiny triangles (16 in one cluster of the s0017b Rad75 patch, where the map is compressed 50-fold): such a fold is re-embedded locally with Floater's mean-value weights inside a ring that is held, grown until nothing is turned over (there: 22 vertices moved, summary unchanged) | flatmesh/conformal.py |
+| distance-preserving | mris_flatten's objective (Fischl, Sereno & Dale 1999): the mean squared *relative* error of the distances between each vertex and its neighbours, measured geodesically on the 3-D patch, plus a barrier on each triangle's flat/3-D area ratio (zero above 0.3, infinite at 0; weight 10) -- no triangle is ever turned over: each step stops at 90% of the step at which the first would (exact, a quadratic per triangle) and must lower the energy. Free boundary; starts from the conformal map (a fold-free mean-value Tutte map if that kept a fold). Minimised by L-BFGS preconditioned with a mesh Laplacian matched to the pair weights, factored once: SMACOF's step is the same gradient step with the Laplacian of *all* pairs, whose factor fills in ~100 times more (they reach 7 mm), so it would need tens of conjugate-gradient products per step instead | flatmesh/distance.py |
+| the neighbours | every mesh edge (exact) and, from a hash-chosen quarter of the vertices, up to 12 neighbours per 1 mm distance band out to 7 mm: mris_flatten's "-distances 7 12" (12 at each distance out to 7 rings, ~7 mm at FreeSurfer's 1 mm spacing) in mm rather than rings, since a 0.7 mm mesh has up to 15 rings within 5 mm. ~40 pairs per vertex | flatmesh/geodesic.py |
+| geodesic distances | the fast iterative method with Novotni & Klein's point-source update: exact on a plane (1e-13 when converged; to 1e-9 of the radius as run), 0.4% on a rolled sheet's chordal mesh, 3% at most against great circles on a 1.5 mm icosphere. Dijkstra's edge paths (mrFlatMesh's cut) are up to ~15% long. A pair whose geodesic passes through a boundary vertex bends round a notch of the patch's jagged edge; it counts only when the flat distance is *longer* (an isometric map makes it shorter), so that a developable patch has zero energy and zero metric distortion | flatmesh/geodesic.py |
+| orientation | each new flat gets mrFlatMesh's handedness (makeFlat's winding check, X-Y flip) and the proper rotation (Procrustes, no scaling or reflection, vertices weighted by area) that best matches mrFlatMesh's flat of the same patch, which is always computed | analysis/makeflat.py `run_flatten` |
+| file names | `<name>_conformal.off` / `<name>_distance.off` (any method suffix is added to a typed name too): MATLAB's patches are never overwritten. writePatchOFF's format with the same header and patch2parent as mrFlatMesh's (checked against MATLAB's file of the same patch), so MATLAB's importFlatOFF loads them | analysis/makeflat.py |
+| distortion readout | per vertex: areal = log2 of flat/3-D area (a third of each triangle's), normalised so the patch's ratio is 1; angular = log2(s1/s2) of each triangle's 3-D -> 2-D Jacobian, area-weighted to the vertices; metric = mean relative error of its neighbour distances (the same pairs for every method). One line per flat -- median/95th percentile of |areal|, angular and metric, folds, flat/3-D area if not 1, method run time -- through mlr.disp (the log) and the status bar; the numbers in the base: `coordMap.flattenMethod`, `coordMap.distortion` (struct: method, summary, seconds, arealMedian, areal95, angularMedian, angular95, metricMedian, metric95, metricMean, folds, areaRatio, nPairs, neighbourRadius; isbase keeps unknown coordMap fields). Measured for mrFlatMesh flats too, which makes makeFlat's default slower: +1.4 s for an 8k-vertex patch, +5 s for 16k, +11 s for 41k (the geodesic neighbours) | flatmesh/distortion.py, analysis/makeflat.py |
+| base image | makeFlat's dialog has a baseValues popup, and importFlatOFF's (Import flat) offers 'areal distortion' and 'angular distortion' besides curvature and thickness, for any flat patch -- MATLAB-made ones too (computed from the patch against the mid-depth surface, interpolated as the curvature is). Never thresholded; clip fixed at [-1 1] (half to double the area) and [0 1] (up to a 2:1 stretch) so flats compare, range widened to include it | io/flat.py |
+
+Validation (2026-11-25; tests/test_flatten_methods.py, tests/test_makeflat.py). A plane sheet rolled
+onto an 8 mm cylinder and cut by mrFlatMesh's cut (20 mm): conformal and distance-preserving have
+|areal|, angular and metric distortion 0.00/0.00/0.0% (median and 95th percentile); mrFlatMesh
+0.23/0.79, 0.78/1.18 and 15%/24%. A 25 mm cap of a 30 mm sphere: conformal angular 0.01, areal
+0.10/0.19, metric 3.5%/6.1%; distance-preserving areal 0.02/0.06, metric 1.6%/3.4%, angular
+0.06/0.14. Real patches (median/95th percentile over vertices; seconds of the method alone; no
+folds in any):
+
+| patch (vertices) | method | \|areal\| | angular | metric | s |
+|---|---|---|---|---|---|
+| s0017b left 77_44_114 Rad45 (8096) | mrFlatMesh | 0.54/1.68 | 0.50/1.29 | 22.3%/62.3% | 0.3 |
+| | conformal | 0.80/2.79 | 0.07/0.18 | 26.3%/70.2% | 0.1 |
+| | distance-preserving | 0.11/0.34 | 0.30/0.81 | 7.2%/14.8% | 4.3 |
+| s0017b right 114_53_118 Rad45 (8611) | mrFlatMesh | 0.46/1.43 | 0.44/1.31 | 20.0%/52.6% | 0.3 |
+| | conformal | 0.77/2.11 | 0.07/0.18 | 23.3%/63.8% | 0.1 |
+| | distance-preserving | 0.09/0.29 | 0.27/0.70 | 6.4%/13.0% | 4.1 |
+| s0017b left 83_49_122 Rad45 (8967) | mrFlatMesh | 0.50/1.63 | 0.54/1.35 | 21.1%/58.6% | 0.4 |
+| | conformal | 0.79/2.62 | 0.07/0.19 | 23.4%/75.0% | 0.1 |
+| | distance-preserving | 0.10/0.36 | 0.32/0.85 | 7.5%/15.9% | 5.2 |
+| s0017b right 111_55_129 Rad45 (9036) | mrFlatMesh | 0.49/1.45 | 0.47/1.33 | 20.2%/44.6% | 0.3 |
+| | conformal | 0.89/2.46 | 0.07/0.18 | 26.2%/78.7% | 0.1 |
+| | distance-preserving | 0.10/0.31 | 0.30/0.71 | 7.1%/13.5% | 5.2 |
+| s0017b left 88_45_123 Rad75 (20984) | mrFlatMesh | 0.79/2.10 | 0.48/1.23 | 29.3%/84.0% | 1.2 |
+| | conformal | 1.05/2.71 | 0.07/0.17 | 30.9%/71.5% | 0.3 |
+| | distance-preserving | 0.16/0.54 | 0.47/1.33 | 11.3%/23.0% | 21.9 |
+| CBPatient4_7T left 106_27_84 Rad45, 0.7 mm (16446) | mrFlatMesh | 0.48/1.53 | 0.61/1.32 | 21.3%/60.5% | 0.6 |
+| | conformal | 0.91/2.39 | 0.06/0.16 | 27.8%/72.1% | 0.2 |
+| | distance-preserving | 0.09/0.30 | 0.29/0.72 | 6.7%/13.7% | 10.6 |
+| CBPatient4_7T left 106_27_84 Rad75, 0.7 mm (41064) | mrFlatMesh | 0.79/2.09 | 0.63/1.32 | 31.5%/79.1% | 2.3 |
+| | conformal | 1.39/2.95 | 0.05/0.14 | 39.4%/94.4% | 0.5 |
+| | distance-preserving | 0.16/0.54 | 0.44/1.27 | 10.7%/21.8% | 50.4 |
+
+The distance-preserving times include the conformal start and the geodesic neighbours (2-11 s);
+the whole makeFlat job adds the cut and mrFlatMesh's flat (1-4 s) and the import (~1 s): 12 s for
+the 16k-vertex 45 mm patch, 54 s for the 41k-vertex one, in the sandbox (Python 3.10, numpy 2.2).
+The barrier's setting matters on large patches: with weight 1 and threshold 0.1 the stress
+squeezed some triangles of the 41k-vertex patch to 1e-11 of their area, every later step was
+limited by them, and after 600 iterations the energy was 6 times what the setting above reaches in
+375 (metric 28% against 10.7%).

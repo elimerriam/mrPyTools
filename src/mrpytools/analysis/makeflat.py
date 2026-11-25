@@ -12,16 +12,26 @@ and viewSet 'newBase' installs it. Here that is split into the three stages of a
 * :func:`prepare_make_flat` (GUI thread): the dialogs -- through ``mlr.ui`` -- and everything
   read from the view and the files that the dialogs need: the start point, the surfaces
   (loadSurfHandler);
-* :func:`compute_make_flat` (a worker thread in the GUI): flattenSurfaceMFM, the winding check,
-  writePatchOFF and importFlatOFF (io/flat.py, imported when needed);
+* :func:`compute_make_flat` (a worker thread in the GUI): the cut and flattenSurfaceMFM, the
+  winding check, the flattening method chosen, the distortion readout, writePatchOFF and
+  importFlatOFF (io/flat.py, imported when needed);
 * :func:`install_make_flat` (GUI thread): viewSet 'newBase', refreshMLRDisplay.
 
 :func:`make_flat` is the interrogator: with the GUI's job runner (``runner=``, passed because
 ``make_flat.background`` is true) it returns the started job at once, otherwise it runs the
 three stages in a row and returns the installed base. It never returns a figure.
 
-Deviations (docs/differences.md, "makeFlat and mrFlatMesh"): only the 'mrFlatMesh' method (the
-'surfRelax' one runs SurfRelax's surfcut and FlattenSurface.tcl); mrFlatViewer's 3-D preview of
+Flattening methods (beyond MATLAB; flatmesh/methods.py): the flattenMethod popup offers
+mrFlatMesh (the default, MATLAB's), conformal and distance-preserving. All flatten the same cut
+patch; the other two are written as ``<name>_conformal.off`` / ``<name>_distance.off`` beside
+MATLAB's, in writePatchOFF's format (MATLAB's importFlatOFF loads them), with mrFlatMesh's
+handedness and rotated to best match mrFlatMesh's flat of the same patch. Every flat's areal,
+angular and metric distortion is measured (flatmesh/distortion.py), said in one line and stored
+in the base as ``coordMap.flattenMethod`` and ``coordMap.distortion``; the dialog's baseValues
+can make the areal or angular distortion the flat's background image (io/flat.py).
+
+Deviations (docs/differences.md, "makeFlat and mrFlatMesh"): the 'surfRelax' method (SurfRelax's
+surfcut and FlattenSurface.tcl) is not ported; mrFlatViewer's 3-D preview of
 the patch and its display-only fields (whichSurface, patchColoring, displayROIs) are not shown --
 its other fields are a parameter dialog, and editing the start point or the radius has the effect
 its callbacks have (the start point snaps to the nearest surface vertex, an automatic file name
@@ -32,8 +42,10 @@ pixdim(6:8) = 0, and MATLAB's FreeSurfer offset off for offset-corrected bases.
 
 from __future__ import annotations
 
+import dataclasses
 import glob
 import os
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,21 +56,22 @@ from ..core.mlr import mlr
 from ..core.mlrutil import fix_bad_chars, get_last_dir, setext, stripext
 from ..core.prefs import get_pref
 from ..core.view import view_get, view_set_tf
-from ..flatmesh import FlatMeshSummary, flatten_surface_mfm
+from ..flatmesh import FlatMeshSummary, cut_patch_mfm, solve_patch_mfm
 from ..flatmesh.flatten import RTOL
 from ..flatmesh.mesh import assign_to_nearest
+from ..flatmesh.methods import FLATTEN_METHODS, patch_from_cut
 from ..io import nifti
+from ..io.flat import BASE_VALUES
 from ..io.matfile import MatStruct, is_empty
 from ..mlab import mround
 
 __all__ = ["make_flat", "prepare_make_flat", "compute_make_flat", "install_make_flat",
            "MakeFlatJob", "MakeFlatResult", "flat_viewer_radius_params", "make_flat_params_info",
-           "load_surf_handler", "run_mr_flat_mesh", "winding_mismatch", "write_patch_off",
-           "flat_name", "DEFAULT_RADIUS", "FLATTEN_METHODS"]
+           "load_surf_handler", "run_mr_flat_mesh", "run_flatten", "winding_mismatch",
+           "write_patch_off", "flat_name", "method_file_name", "distortion_struct",
+           "extra_params_info", "DEFAULT_RADIUS", "FLATTEN_METHODS", "BASE_VALUES"]
 
 DEFAULT_RADIUS = 75
-#: makeFlat's flattenMethod popup: MATLAB also offers 'surfRelax', which needs SurfRelax's binaries
-FLATTEN_METHODS = ["mrFlatMesh"]
 FIND = "Find file"
 _OFF_SPEC = "*.off"
 
@@ -95,6 +108,18 @@ def flat_name(parent_surface_name, x, y, z, radius) -> str:
     """mrFlatViewer's patch name ``<parent>_Flat_<x>_<y>_<z>_Rad<radius>.off`` (``%i``)."""
     return "%s_Flat_%s_%s_%s_Rad%s.off" % (stripext(parent_surface_name), _fmt_i(x), _fmt_i(y),
                                            _fmt_i(z), _fmt_i(radius))
+
+
+def method_file_name(flat_file_name, method) -> str:
+    """The patch's file name for a flattening method: the method's suffix (``_conformal``,
+    ``_distance``; none for mrFlatMesh) before ``.off``, unless the name already ends with it --
+    so another method never overwrites a patch MATLAB made, and both can be compared."""
+    entry = FLATTEN_METHODS.get(str(method))
+    suffix = entry.suffix if entry is not None else ""
+    stem = stripext(str(flat_file_name))
+    if suffix and not stem.endswith(suffix):
+        stem += suffix
+    return setext(stem, "off")
 
 
 # ==============================================================================================
@@ -368,14 +393,34 @@ def make_flat_params_info(path, name, radius, xyz, outer, inner, curvs, anats):
     ]
 
 
-EXTRA_PARAMS_INFO = [
-    ["flatRes", 2, "resolution of flat patch", "round=1", "minmax=[1 10]", "incdec=[-1 1]",
-     "The resolution of the flat patch -- a value of 2 doubles the resolution"],
-    ["threshold", 1, "type=checkbox",
-     "Thresholding the surface makes the background two-tone (binary curvature)"],
-    ["flattenMethod", list(FLATTEN_METHODS), "type=popupmenu",
-     "Use mrFlatMesh (MATLAB also offers surfRelax, which needs the SurfRelax programs)"],
-]
+def _method_help():
+    return ("How to flatten the patch (all cut the same patch). " + "; ".join(
+        "%s: %s" % (m.name, m.help) for m in FLATTEN_METHODS.values()) +
+        ". conformal and distance-preserving add _conformal / _distance to the file name, so "
+        "MATLAB's patches are never overwritten. (MATLAB also offers surfRelax, which needs the "
+        "SurfRelax programs.)")
+
+
+def extra_params_info():
+    """makeFlat's own dialog (after mrFlatViewer's): flatRes, threshold, flattenMethod -- every
+    method registered in flatmesh/methods.py, read when the dialog opens -- and baseValues."""
+    return [
+        ["flatRes", 2, "resolution of flat patch", "round=1", "minmax=[1 10]", "incdec=[-1 1]",
+         "The resolution of the flat patch -- a value of 2 doubles the resolution"],
+        ["threshold", 1, "type=checkbox",
+         "Thresholding the surface makes the background two-tone (binary curvature)"],
+        ["flattenMethod", list(FLATTEN_METHODS), "type=popupmenu", _method_help()],
+        ["baseValues", list(BASE_VALUES), "type=popupmenu",
+         "The flat base's background image: curvature (two-tone if threshold is on), thickness, "
+         "or the flattening's distortion -- areal: log2 of flat/3-D area, normalised to the "
+         "whole patch (shown from -1, half the area, black, to +1, double, white); angular: log2 "
+         "of the ratio of the largest to the smallest stretch (0, angles kept, black, to 1, a "
+         "2:1 stretch, white). The distortion maps are never thresholded"],
+    ]
+
+
+#: the dialog as the registry stood at import (extra_params_info() reads it again)
+EXTRA_PARAMS_INFO = extra_params_info()
 
 
 # ==============================================================================================
@@ -445,8 +490,48 @@ def run_mr_flat_mesh(params, surf=None, *, disp=None, progress=None, cancelled=N
     round) and the patch written to ``<params.path>/<params.flatFileName>``. ``surf``: what
     :func:`load_surf_handler` returned (loaded here if None). Returns ``(surf, summary,
     flipped)``; ``surf.flat`` is the :class:`~mrpytools.flatmesh.FlatMeshSummary` with
-    ``locs2d`` as written."""
+    ``locs2d`` as written. (:func:`run_flatten` with the method 'mrFlatMesh' and no distortion
+    readout.)"""
+    out = run_flatten(params, surf, "mrFlatMesh", disp=disp, progress=progress,
+                      cancelled=cancelled, rtol=rtol, distortion=False)
+    return out.surf, out.summary, out.flipped
+
+
+@dataclass(eq=False)
+class FlattenOutcome:
+    """What :func:`run_flatten` did: the surfaces (``surf.flat`` the summary written), the
+    summary (``locs2d`` as written), whether mrFlatMesh's flat was X-Y flipped, the method, its
+    seconds, the patch (:class:`~mrpytools.flatmesh.patch.Patch`), the distortion
+    (:class:`~mrpytools.flatmesh.distortion.Distortion`, or None) and its one-line summary."""
+    surf: Any
+    summary: FlatMeshSummary
+    flipped: bool
+    method: str
+    seconds: float
+    patch: Any = None
+    distortion: Any = None
+    line: str | None = None
+
+
+def run_flatten(params, surf=None, method="mrFlatMesh", *, disp=None, progress=None,
+                cancelled=None, rtol=RTOL, distortion=True) -> FlattenOutcome:
+    """runMrFlatMesh with a choice of flattening method (flatmesh/methods.py
+    :data:`FLATTEN_METHODS`): the mid-depth surface, mrFlatMesh's circular cut and flattening
+    around ``[params.x params.y params.z]`` with ``params.radius`` -- always, as MATLAB does,
+    with its winding check and X-Y flip --, then for another method its flat of the same patch,
+    given mrFlatMesh's handedness (the same winding check) and rotated (no scaling, no
+    reflection) to best match mrFlatMesh's layout, weighted by the vertices' 3-D areas. With
+    ``distortion`` the flat's distortion is measured (flatmesh/distortion.py) and said in one
+    line. The patch is written to ``<params.path>/<params.flatFileName>`` in writePatchOFF's
+    format either way. Returns a :class:`FlattenOutcome`."""
+    from ..flatmesh.distortion import compute_distortion
+    from ..flatmesh.patch import align_rotation
     disp = disp or (lambda msg: None)
+    report = progress or (lambda fraction, text: None)
+    method = str(method)
+    if method not in FLATTEN_METHODS:
+        raise ValueError(f"(makeFlat) unknown flattenMethod {method!r}: "
+                         f"{', '.join(FLATTEN_METHODS)}")
     if surf is None:
         surf = load_surf_handler(params)
     inner, outer = surf.inner, surf.outer
@@ -454,13 +539,20 @@ def run_mr_flat_mesh(params, surf=None, *, disp=None, progress=None, cancelled=N
     faces = np.asarray(inner.tris, dtype=np.int64) - 1
     # (MATLAB reads the same header again with cbiReadNiftiHeader for the voxel size)
     voxel_size = np.ravel(np.asarray(surf.anat.hdr.pixdim, dtype=float))[1:4]
+    mfm = method == "mrFlatMesh"
+    # the progress bar: the cut and mrFlatMesh, the method, the distortion readout
+    share = (0.8 if distortion else 1.0) if mfm else 0.2
+    stage = (lambda f, t: report(share * f, t))
     disp("(makeFlat) Calling flattenSurfaceMFM")
-    flat = flatten_surface_mfm(vertices, faces, [_num(params.x), _num(params.y), _num(params.z)],
-                               _num(params.radius), voxel_size, disp=disp, cancelled=cancelled,
-                               progress=progress, rtol=rtol)
+    cut = cut_patch_mfm(vertices, faces, [_num(params.x), _num(params.y), _num(params.z)],
+                        _num(params.radius), voxel_size, disp=disp, cancelled=cancelled,
+                        progress=stage)
+    t0 = time.monotonic()
+    flat = solve_patch_mfm(cut, disp=disp, cancelled=cancelled, progress=stage, rtol=rtol)
+    seconds = time.monotonic() - t0
     patch2parent = flat.patch2parent
-    match, mismatch = winding_mismatch(inner.vtcs[patch2parent], outer.vtcs[patch2parent],
-                                       flat.locs2d, flat.uniqueFaceIndexList)
+    v_in, v_out = inner.vtcs[patch2parent], outer.vtcs[patch2parent]
+    match, mismatch = winding_mismatch(v_in, v_out, flat.locs2d, flat.uniqueFaceIndexList)
     pct = 100 * mismatch / max(match + mismatch, 1)
     flipped = mismatch > match
     if flipped:
@@ -470,11 +562,59 @@ def run_mr_flat_mesh(params, surf=None, *, disp=None, progress=None, cancelled=N
     else:
         disp("(makeFlat) The patch is oriented properly (misMatch=%0.2f%%), not going to flip "
              "it..." % pct)
+    patch = None
+    if not mfm or distortion:
+        patch = patch_from_cut(cut, reference=flat.locs2d)
+        patch.cache["mrFlatMesh"] = flat
+    if not mfm:
+        disp("(makeFlat) Flattening the patch (%d vertices) with the %s method"
+             % (patch.n, method))
+        t0 = time.monotonic()
+        xy = FLATTEN_METHODS[method](patch, disp=disp, cancelled=cancelled,
+                                     progress=lambda f, t: report(0.2 + 0.6 * f, t))
+        seconds = time.monotonic() - t0
+        xy = np.asarray(xy, dtype=float)
+        # mrFlatMesh's handedness (makeFlat's winding check), then its rotation
+        m2, mm2 = winding_mismatch(v_in, v_out, xy, flat.uniqueFaceIndexList)
+        if mm2 > m2:
+            xy = xy[:, ::-1].copy()
+        weights = np.bincount(patch.faces.ravel(), weights=np.repeat(patch.areas, 3),
+                              minlength=patch.n) + 1e-12
+        xy, angle = align_rotation(xy, flat.locs2d, weights)
+        disp("(makeFlat) %s flat %sturned %.1f degrees to match mrFlatMesh's layout"
+             % (method, "X-Y flipped and " if mm2 > m2 else "", np.degrees(angle)))
+        flat = dataclasses.replace(flat, locs2d=xy)
+    dist = line = None
+    if distortion:
+        report(0.8, "Measuring distortion")
+        pairs = patch.neighbour_pairs(cancelled=cancelled,
+                                      progress=lambda f, t: report(0.8 + 0.2 * f, t))
+        dist = compute_distortion(patch.vertices, patch.faces, flat.locs2d, pairs)
+        line = dist.line(method, seconds)
+        disp("(makeFlat) " + line)
     if cancelled is not None:
         check_cancelled(cancelled)          # the last chance: once written, the patch is kept
     surf.flat = flat
     write_patch_off(surf, params)
-    return surf, flat, flipped
+    return FlattenOutcome(surf=surf, summary=flat, flipped=flipped, method=method,
+                          seconds=seconds, patch=patch, distortion=dist, line=line)
+
+
+def distortion_struct(outcome: FlattenOutcome) -> MatStruct:
+    """``coordMap.distortion``: the summary numbers of a flat's distortion (medians and 95th
+    percentiles over the vertices of |areal| and angular distortion, log2, and of the metric
+    distortion, a fraction; the mean relative error over the pairs, folds, the flat/3-D area
+    ratio, the pairs used), the method, its seconds and the one-line summary."""
+    s = outcome.distortion.summary()
+    pairs = outcome.patch.neighbour_pairs() if outcome.patch is not None else None
+    return MatStruct(method=outcome.method, summary=outcome.line or "",
+                     seconds=float(outcome.seconds),
+                     arealMedian=s["arealMedian"], areal95=s["areal95"],
+                     angularMedian=s["angularMedian"], angular95=s["angular95"],
+                     metricMedian=s["metricMedian"], metric95=s["metric95"],
+                     metricMean=s["metricMean"], folds=s["folds"], areaRatio=s["areaRatio"],
+                     nPairs=s["nPairs"],
+                     neighbourRadius=float(pairs.radius) if pairs is not None else float("nan"))
 
 
 def write_patch_off(surf, params):
@@ -533,12 +673,14 @@ class MakeFlatJob(Job):
 class MakeFlatResult:
     """compute's result: the job, the flattening (``summary``), whether the patch was X-Y
     flipped, the file written and the flat base importFlatOFF made of it (None: nothing to
-    install)."""
+    install); the flat's ``distortion`` and its one-line summary (``line``), if measured."""
     job: MakeFlatJob
     summary: FlatMeshSummary
     flipped: bool
     flat_file: str
     base: Any
+    distortion: Any = None
+    line: str | None = None
 
 
 class MakeFlatTask(Task):
@@ -549,7 +691,14 @@ class MakeFlatTask(Task):
         return "Make flat"
 
     def done_text(self, value):
-        return None if value is None else f"Installed flat base {value.name}"
+        """'Installed flat base <name>', and the flat's distortion summary when it has one."""
+        if value is None:
+            return None
+        text = f"Installed flat base {value.name}"
+        cm = value.get("coordMap") if hasattr(value, "get") else None
+        dist = cm.get("distortion") if cm is not None and hasattr(cm, "get") else None
+        summary = dist.get("summary") if dist is not None and hasattr(dist, "get") else None
+        return f"{text} -- {summary}" if summary else text
 
 
 def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True):
@@ -600,45 +749,65 @@ def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True)
     if p is None:
         mlr.disp("(makeFlat) User pressed Cancel.")
         return None
-    seed = {"flatRes": 2.0, "threshold": 1.0, "flattenMethod": FLATTEN_METHODS[0]}
+    seed = {"flatRes": 2.0, "threshold": 1.0, "flattenMethod": next(iter(FLATTEN_METHODS)),
+            "baseValues": BASE_VALUES[0]}
     seed.update({k: overrides[k] for k in seed if k in overrides})
-    extra = mlr.ui.ask_params("makeFlat", EXTRA_PARAMS_INFO, seed)
+    extra = mlr.ui.ask_params("makeFlat", extra_params_info(), seed)
     if extra is None:
         mlr.disp("(makeFlat) User pressed Cancel.")
         return None
     for k in seed:
         p[k] = extra.get(k, seed[k])
+    p.flattenMethod, p.baseValues = str(p.flattenMethod), str(p.baseValues)
     if not os.path.isdir(p.path):
         found = mlr.ui.get_directory("Find anatomy directory", get_pref("volumeDirectory"))
         if not found:
             return None
         p.path = found
-    if p.flattenMethod != "mrFlatMesh":
-        mlr.warn(f"(makeFlat) flattenMethod {p.flattenMethod} is not available: only mrFlatMesh "
-                 "is ported (surfRelax needs the SurfRelax programs)")
+    if p.flattenMethod not in FLATTEN_METHODS:
+        mlr.warn(f"(makeFlat) flattenMethod {p.flattenMethod} is not available: choose one of "
+                 f"{', '.join(FLATTEN_METHODS)} (surfRelax needs the SurfRelax programs)")
         return None
+    if p.baseValues not in BASE_VALUES:
+        mlr.warn(f"(makeFlat) baseValues {p.baseValues} is not available: choose one of "
+                 f"{', '.join(BASE_VALUES)}")
+        return None
+    # another method's patch gets its own name, beside MATLAB's
+    p.flatFileName = method_file_name(p.flatFileName, p.flattenMethod)
     surf = load_surf_handler(p)
     group = view_get(v, "groupName") or ""
     return MakeFlatJob(group_name=str(group), params=p, surf=surf, view_num=view_num)
 
 
 def compute_make_flat(job, progress, cancelled):
-    """runMrFlatMesh (any thread; no mlr, view or Qt): flatten, write the patch, and load it back
-    as a flat base with importFlatOFF (io/flat.py). Messages go to ``job.messages``."""
+    """runMrFlatMesh (any thread; no mlr, view or Qt): cut, flatten with ``params.flattenMethod``
+    (:func:`run_flatten`: mrFlatMesh, conformal or distance-preserving), measure the distortion,
+    write the patch, and load it back as a flat base with importFlatOFF (io/flat.py), whose
+    ``coordMap`` gets ``flattenMethod`` and ``distortion`` (:func:`distortion_struct`).
+    Messages go to ``job.messages``."""
     from ..io.flat import import_flat_off                  # (ported separately)
     disp = job.messages.disp
-    disp("Flattening using the mrVista mrFlatMesh")
-    surf, summary, flipped = run_mr_flat_mesh(
-        job.params, job.surf, disp=disp, cancelled=cancelled, rtol=job.rtol,
-        progress=lambda f, t: progress(0.9 * f, t))
+    method = str(job.params.get("flattenMethod", "mrFlatMesh"))
+    if method == "mrFlatMesh":
+        disp("Flattening using the mrVista mrFlatMesh")
+    else:
+        disp(f"Flattening with the {method} method (the patch cut as mrFlatMesh cuts it)")
+    outcome = run_flatten(job.params, job.surf, method, disp=disp, cancelled=cancelled,
+                          rtol=job.rtol, progress=lambda f, t: progress(0.9 * f, t))
     progress(0.9, "Loading the flat patch")
     # importFlatOFF(params): with threshold/flatRes in params it asks nothing and touches neither
     # the view nor mlr; its messages go to the job's, said by whoever finishes the job
     base = import_flat_off(job.params, disp=disp, warn=job.messages.warn)
+    base = None if base is None or is_empty(base) else base
+    if base is not None:
+        # (MATLAB's isbase keeps coordMap fields it does not know)
+        base.coordMap.flattenMethod = method
+        if outcome.distortion is not None:
+            base.coordMap.distortion = distortion_struct(outcome)
     progress(1.0, "Done")
-    return MakeFlatResult(job=job, summary=summary, flipped=flipped,
+    return MakeFlatResult(job=job, summary=outcome.summary, flipped=outcome.flipped,
                           flat_file=_fullfile(job.params.path, job.params.flatFileName),
-                          base=None if base is None or is_empty(base) else base)
+                          base=base, distortion=outcome.distortion, line=outcome.line)
 
 
 def install_make_flat(v, result):

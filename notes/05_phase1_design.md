@@ -161,6 +161,26 @@ def my_analysis(v, params=None, *, save=True, progress=None, runner=None):   # t
   `_same`), run compute with mlr swapped out (`_mlr_swapped_out`, in a thread), cancel after the
   first block.
 
+## A flattening method is one registration
+
+makeFlat (analysis/makeflat.py) cuts one circular patch (flatmesh/flatten.py `cut_patch_mfm`) and
+flattens it with the method its dialog names, from `flatmesh/methods.py`:
+
+```python
+register_flatten_method("mris_flatten", flatten_mris, suffix="_mris",
+                        help="FreeSurfer's mris_flatten (needs FreeSurfer)")
+```
+
+* `flatten_mris(patch, *, disp, progress, cancelled) -> xy`: the patch is a
+  `flatmesh.patch.Patch` (vertices in mm, consistently oriented faces, the ordered boundary,
+  mrFlatMesh's own flat as `patch.reference`, a `cache` dict to share work such as the geodesic
+  neighbour pairs); return n x 2 coordinates in mm. It runs in the compute stage: no mlr, view or
+  Qt; poll `cancelled()` between iterations and raise `core.jobs.Cancelled`.
+* Nothing else changes: the popup lists the registry; makeFlat gives the result mrFlatMesh's
+  handedness and rotation, measures its distortion, writes `<name><suffix>.off` and stores
+  `coordMap.flattenMethod` / `coordMap.distortion`. A non-empty suffix keeps MATLAB's patch
+  files from being overwritten.
+
 ## Tests
 
 Each module gets `tests/test_<module>.py` with synthetic checks plus checks on the example

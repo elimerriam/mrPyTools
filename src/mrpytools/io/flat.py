@@ -55,7 +55,7 @@ from .surface import (_base_field, _with_ext, freesurfer_offset, is_freesurfer_s
 
 __all__ = ["import_flat_off", "flat_viewer_choices", "flat_viewer_params", "flat_base_name",
            "flat_params_info", "delaunay", "GridInterpolator", "griddata_linear", "blur",
-           "blur_pyrtools", "nanmedian"]
+           "blur_pyrtools", "nanmedian", "distortion_values", "BASE_VALUES", "DISTORTION_CLIP"]
 
 
 # ==============================================================================================
@@ -845,16 +845,51 @@ def flat_base_name(flat_file_name) -> str:
     return stripext(get_last_dir(setext(fix_bad_chars(stripext(str(flat_file_name))), "off")))
 
 
+#: importFlatOFF's baseValues, plus the flattening's distortion (flatmesh/distortion.py)
+BASE_VALUES = ["curvature", "thickness", "areal distortion", "angular distortion"]
+#: the display range of the distortion maps (log2): half to double the area; up to a 2:1 stretch
+DISTORTION_CLIP = {"areal distortion": (-1.0, 1.0), "angular distortion": (0.0, 1.0)}
+
+
 def flat_params_info(flat_base_name_default):
     """importFlatOFF's 'Flat patch parameters' dialog (paramsInfo)."""
-    return [["baseValues", ["curvature", "thickness"],
-             "What values to use for the flat patch base amplitudes"],
+    return [["baseValues", list(BASE_VALUES),
+             "What values to use for the flat patch base amplitudes: curvature, thickness, or "
+             "the flattening's areal distortion (log2 of flat/3-D area, shown from -1, half, "
+             "black, to +1, double, white) or angular distortion (log2 of the largest/smallest "
+             "stretch, 0 black to 1 white); the distortion maps are never thresholded"],
             ["threshold", 1, "type=checkbox", "Whether or not to threshold the flat patch"],
             ["flipFlag", 0, "type=checkbox",
              "Some patches come out flipped.  Use this option to correct this problem"],
             ["flatRes", 2, "incdec=[-1 1]",
              "Factor by which the resolution of the flat patch is increased"],
             ["flatBaseName", flat_base_name_default, "Name of the flat base anatomy"]]
+
+
+def distortion_values(flat_vtcs, flat_tris, locs_inner, locs_outer, voxel_size, which):
+    """Per-vertex distortion of a flat patch (flatmesh/distortion.py) against its mid-depth
+    surface, the surface makeFlat flattens: ``which`` 'areal distortion' (log2 of the vertex's
+    flat/3-D area, normalised to the patch) or 'angular distortion' (log2 of the largest/smallest
+    stretch, area-weighted over its triangles). ``flat_tris`` 1-based (load_surf_off's), in any
+    winding; ``locs_*`` the patch vertices in array coordinates. Vertices in no triangle take the
+    value of the nearest one that is; values beyond +-8 (a vertex whose triangles all turned over)
+    are clipped."""
+    from ..flatmesh.distortion import compute_distortion
+    from ..flatmesh.patch import orient_faces
+    pix = np.ravel(np.asarray(voxel_size, dtype=float))[:3]
+    mid = (np.asarray(locs_inner, dtype=float) + np.asarray(locs_outer, dtype=float)) / 2 * pix
+    faces = np.asarray(flat_tris, dtype=np.int64) - 1
+    faces, _ = orient_faces(faces)
+    xy = np.asarray(flat_vtcs, dtype=float)[:, :2]
+    d = compute_distortion(mid, faces, xy)
+    values = np.array(d.areal if which == "areal distortion" else d.angular, dtype=float)
+    values = np.clip(values, -8.0, 8.0)
+    bad = ~np.isfinite(values)
+    if bad.any() and (~bad).any():
+        good = np.flatnonzero(~bad)
+        for k in np.flatnonzero(bad):
+            values[k] = values[good[np.argmin(np.sum((xy[good] - xy[k]) ** 2, axis=1))]]
+    return values
 
 
 def _anat_path(path, anat_file_name):
@@ -963,7 +998,7 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
                        else stripext(get_last_dir(flat_name))}
     flat_res = float(np.ravel(np.asarray(flat_params["flatRes"], dtype=float))[0])
     base_values = flat_params["baseValues"]
-    if base_values not in ("curvature", "thickness"):
+    if base_values not in BASE_VALUES:
         raise ValueError(f"(importFlatOFF) unknown baseValues {base_values!r}")
 
     # the files
@@ -1053,10 +1088,15 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
              "are not used")
     if base_values == "curvature":
         fmap = grid(curvature)
-    else:
+    elif base_values == "thickness":
         # thickness: the distance between corresponding inner and outer vertices, in mm
         pix = np.ravel(np.asarray(hdr.pixdim, dtype=float))[1:4]
         fmap = grid(np.sqrt(np.sum(((locs_inner - locs_outer) * pix) ** 2, axis=1)))
+    else:
+        # the flattening's distortion, interpolated as the curvature is (not in MATLAB)
+        fmap = grid(distortion_values(flat.vtcs, flat.tris, locs_inner, locs_outer,
+                                      np.ravel(np.asarray(hdr.pixdim, dtype=float))[1:4],
+                                      base_values))
     coords_inner = grid(locs_inner)                       # rows x cols x 3
     coords_outer = grid(locs_outer)
 
@@ -1095,7 +1135,16 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
     cm.curvFileName = files["curvFileName"]
     cm.anatFileName = str(params.anatFileName)
     base.coordMap = cm
-    if _flag(flat_params["threshold"]):
+    if base_values in DISTORTION_CLIP:
+        # a distortion map is shown as it is, on a fixed scale (so that flats made by different
+        # methods compare), the range widened to include that scale
+        lo, hi = DISTORTION_CLIP[base_values]
+        base.data = fmap
+        finite = fmap[~np.isnan(fmap)]
+        dlo, dhi = (float(finite.min()), float(finite.max())) if finite.size else (lo, hi)
+        base.range = np.array([[min(dlo, lo), max(dhi, hi)]])
+        base.clip = np.array([[lo, hi]])
+    elif _flag(flat_params["threshold"]):
         base.data = threshold_map
         base.range = np.array([[0.0, 1.0]])
         base.clip = np.array([[0.0, 1.0]])
