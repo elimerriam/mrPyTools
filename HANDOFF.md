@@ -55,6 +55,25 @@ Agreed with the user at the start (don't re-ask):
 - tools/sandbox_tests.sh now uses per-user paths (/tmp/pp-UID): the VM and its /tmp outlive a
   session, and the next session runs as another user who cannot read the old /tmp/pp.
 
+Progress (commits, all GUI parts untested on the Mac so far):
+- 6e9e8a5 steps 1A+1B: registry-built menus (Plots, Overlays, File > Import/Export, Edit > Scan,
+  Edit's Select Plugins), FigureSpec images/handlers + `mlr.ui.show_figure`, Mean Time Series,
+  Mean Fourier Amp, Motion Correction Matrices, Calculate Distance; MATLAB-reference status at
+  the end of every pytest run + `--require-reference` + validation/reference_manifest.json; the
+  mrSession.mat second-writer guard; makeFlat's measureDistortion checkbox.
+- 6ddc977 steps 2A+2B: Display EPI Images, Spike detection (background job), searchForVoxel
+  (with continuous mode), Select Plugins (shared ~/.mrDefaults.mat protected), Edit > Scan
+  (Add/Copy/Paste/Delete Scan, Link/Unlink Stimfile).
+- cf8c95b: four independent Fable reviews of the above, all findings fixed (session safety on
+  a declined save and at quit; Delete Scan's auxParams shift -- a MATLAB data error, now fixed,
+  `mrpytools check-session` reports affected groups; plot numbers under the MATLAB switches;
+  graph-window behaviour), plus step 3b Combine/Transform Overlays (14 functions, a MATLAB
+  expression evaluator, numpy special functions, five statistics errors fixed with switches).
+- Sandbox at cf8c95b: 1090 passed, 54 skipped. New MATLAB check scripts waiting to be run:
+  plots_check, spikes_check, combine_check (README.md has the commands).
+- Next: 3a File > Import/Export, 4a Flat/Surface Viewer (a Qt-free 3-D scene spec drawn by one
+  vispy window, the natural extension of the FigureSpec decision), then 3D Viewer (renderIn3D).
+
 ## Where things stand
 
 | area | status |
