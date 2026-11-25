@@ -164,7 +164,7 @@ def test_registry_actions_follow_the_base_type_and_jobs(sview):
                  "plotMeanTseriesCurrentCurrent": (True, "Current ROI, Current Scan"),
                  "corAnal": (True, "Correlation Analysis"),
                  "infoScanMenuItem": (True, "Info"),
-                 "viewIn3DMenuItem": (False, "3D Viewer"),
+                 "viewIn3DMenuItem": (True, "3D Viewer"),
                  "addScanMenuItem": (True, "Add Scan"),
                  "selectPluginMenuItem": (True, "Select Plugins")}
     view_set(sview, "curBase", 1)                                 # a surface

@@ -154,6 +154,10 @@ SUITES: dict = {s.name: s for s in (
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
                 "Statistics Toolbox (nanmean) and the Image Processing Toolbox (montage); "
                 "writes only into a temporary folder"),
+    Suite("render3d", "reference_render3d.mat", "render3d_check.m",
+          "render3d_check('~/data/s001720171026')", ("tests/test_render3d_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first (renderIn3D "
+                "is in Plugin/GLM_v2); records renderIn3D's errors and goes on"),
     Suite("spikes", "reference_spikes.mat", "spikes_check.m",
           "spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
           "CBPatient4_20240228_scan3', '~/data/s001720171026')",

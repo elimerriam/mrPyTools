@@ -1,13 +1,15 @@
 """The window a 3-D scene is drawn in (plot/scene3d.py): one vispy canvas for every Scene --
-mrSurfViewer's and mrFlatViewer's surfaces, patches and anatomy slices now, renderIn3D's ROIs,
-overlays and base slices later.
+mrSurfViewer's and mrFlatViewer's surfaces, patches and anatomy slices, renderIn3D's ROIs,
+overlay cubes and base slices or surfaces.
 
 Only drawing and event plumbing live here; every number (coordinates, colours, which view)
 comes from the Scene, built and tested without Qt. A window shows the scene of one
 :class:`~mrpytools.core.ui.SceneHandle` (``handle``):
 
 * items: a :class:`~mrpytools.plot.scene3d.Mesh` is a vispy Mesh (per-vertex colours, unlit
-  unless ``lighting``), :class:`Lines` a Line, :class:`Points` Markers, an :class:`ImagePlane` an
+  unless ``lighting``; a translucent one -- an alpha below 1 -- drawn after the opaque items
+  without writing depth, so its faces blend instead of hiding each other), :class:`Lines` a
+  Line, :class:`Points` Markers, an :class:`ImagePlane` an
   Image placed by its transform (nearest-neighbour pixels). Reversed axes and the data aspect are
   applied to the coordinates uploaded (as gui/imageview.py mirrors x for a surface). A new scene
   redraws only what changed: items that are the very objects shown are kept, a mesh with the same
@@ -15,8 +17,9 @@ comes from the Scene, built and tested without Qt. A window shows the scene of o
   for surfaces).
 * the camera: a vispy TurntableCamera, orthographic, set from MATLAB's view(az, el) and camup
   (scene3d.turntable_angles; vispy's angles are MATLAB's) only when the scene's Camera changes,
-  so that a turn of an interactive camera by the user stays. When the scene's extent changes the
-  camera is fitted to it; a 2-D view (Camera.is_top_view) is fitted exactly, also on resize.
+  so that a turn of an interactive camera by the user stays. When the scene's extent (its
+  ``limits`` if it has them) changes the camera is fitted to it; a 2-D view
+  (Camera.is_top_view) is fitted exactly, also on resize.
   Turning an interactive camera with the mouse is reported to ``handle.camera_moved`` when the
   button is released, in MATLAB's terms (scene3d.camera_from_turntable).
 * events: a click (press and release without moving) on a pickable item goes to
@@ -232,6 +235,7 @@ class SceneWindow(QtWidgets.QMainWindow):
             vis = vscene.visuals.Mesh(vertices=vt, faces=fc,
                                       shading="smooth" if item.lighting else None,
                                       parent=parent, **kw)
+            self._set_translucency(vis, item.translucent)
             return _Drawn(item, vis, vt, np.asarray(item.faces, np.int64))
         if isinstance(item, Lines):
             pts = (item.points * signs).astype(np.float32)
@@ -268,11 +272,25 @@ class SceneWindow(QtWidgets.QMainWindow):
             return _Drawn(item, vis)
         raise TypeError(f"cannot draw {type(item).__name__}")
 
+    @staticmethod
+    def _set_translucency(vis, translucent):
+        """A see-through mesh (scene3d.Mesh.translucent) is drawn after the opaque items and
+        writes no depth, so that its faces do not hide the ones behind them (the scene orders
+        them back to front); an opaque one is drawn as vispy's meshes are."""
+        if translucent:
+            vis.set_gl_state("translucent", depth_test=True, cull_face=False, depth_mask=False)
+            vis.order = 5
+        else:
+            vis.set_gl_state("translucent", depth_test=True, cull_face=False)
+            vis.order = 0
+
     def _recolour(self, d, item):
         """Only the colours of a mesh changed (same vertices and faces)."""
         try:
             d.visual.mesh_data.set_vertex_colors(_rgba(item.colors, item.alpha,
                                                        len(item.vertices)))
+            if item.translucent != d.item.translucent:
+                self._set_translucency(d.visual, item.translucent)
             d.visual.mesh_data_changed()
             d.item = item
         except Exception:  # noqa: BLE001  (another vispy: upload it again)

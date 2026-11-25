@@ -985,3 +985,62 @@ mrSurfViewer's overlay argument draws the curvature itself as a colour under the
 Not ported: mrFlatViewer for a patch given by start point and radius (makeFlat's dialog,
 analysis/makeflat.py, asks for those parameters without the 3-D view); mrSurfViewer's volume
 editing (switched off in MATLAB: editableVolume = 0).
+
+## 3D Viewer (renderIn3D) (2026-11-25)
+
+Plots > 3D Viewer (plot/render3d.py, plot/voxelmesh.py; GLM_v2's renderIn3D.m, added to the menu
+by GLM_v2Plugin.m:271). renderIn3D draws voxels, not isosurfaces: an ROI's cube edges or the
+outside faces of its voxels, the overlays' voxels as cubes, the base's slices around the ROIs or a
+surface base's two surfaces. The geometry is MATLAB's (makeCubeFaces' faces in its unique/setdiff
+order, convert2baseCoords); the window draws a 3-D scene (plot/scene3d.py) with vispy, every
+number computed without Qt. The comparison with MATLAB's own figure is
+validation/render3d_check.m + tests/test_render3d_reference.py.
+
+**Fixed on purpose**
+
+| MATLAB | mrPyTools |
+|---|---|
+| Each overlay's colours are scaled to its *clip* (`str2num(num2str(overlayClip))`), not to the colour range the main window uses (overlayColorRange / overlayRange, setRangeToMax...): the 3-D colours do not match the main window or its colour bar (co with clip [0.2 1] and range [0 1]: a voxel of 0.6 gets the main window's colour of 0.5) | the main window's colour range (render/overlay.py's rules; setRangeToMax and setRangeToMaxAroundZero over the voxels shown in 3-D). `render_in_3d(v, fix_colors=False)` reproduces MATLAB |
+| An alpha overlay is scaled by its clip and not clamped (the main window: its range, clamped to 0-1) | the main window's; `fix_colors=False` keeps MATLAB's (the voxels it masks get alpha 0 either way) |
+| On a volume base the ROI voxels "outside the base anatomy" are found by comparing the *scan* coordinates with the base's dimensions: on a base whose axes are not the scan's -- the example session's tseries base, 168 x 54 x 204 against scans of 168 x 204 x 54 -- all 1572 voxels of lV1 are removed and renderIn3D then fails | the voxels whose centre (in base coordinates) lies outside the base; none on that base, none on anat01_mr_0050 (where MATLAB's test removes none either). `fix_outside_voxels=False` reproduces MATLAB |
+| Crashes: visible ROIs without a voxel in the scan (min of an empty box); a flat base (setBaseVisibility sets the side slices a flat does not have: an error at the end of renderIn3D and at every turn of the view); a surface base whose cortical depth is one value (`corticalDepth(2)`); several current overlays with alpha overlays (viewGet alphaOverlayExponent gives a vector and `.^` fails); an analysis without a current overlay; a group without scans | a warning and nothing drawn for the first and the last two; the flat's image on the far side of the view; both surfaces at that depth; each overlay's own exponent |
+| The azimuth and elevation sliders and boxes fail: changeView tests `isnumeric(handle)`, false for graphics objects since R2014b, and then reads `eventdata.Axes` of a uicontrol event (only rotate3d's callback works) | they turn the view (rounded, as MATLAB's changeView rounds) |
+| Every overlay unticked in the list: blendOverlays leaves the previous cubes in d and divides their colours by the alpha again | no cubes |
+| Show Base unticked: the next turn of the view (setBaseVisibility) shows three slices again, and Reverse X Axis one | the slices stay hidden until Show Base is ticked |
+| A clip typed below the clip's minimum (or above its maximum) puts the limit back into the box but keeps the clip that was applied before; for the maximum the limit goes into the *min* box (a typo), and the alpha overlay's boxes are put back to the overlay's clip, not the alpha overlay's | the limit goes back into the box typed in and is applied |
+| A flat base's image is a surface of its pixel centres without the row and column the volume slices get: each pixel is drawn half a pixel off along both axes and the box's last row and column are missing | the pixels centred on the flat's voxels, as the volume slices are |
+
+**Kept on purpose**: the ROIs at scan resolution (getROICoordinates in the current scan; on a flat
+base the flat-map voxels -- row, column, cortical depth -- whose base voxel is in the ROI);
+'Perimeter' is the cube edges that belong to one voxel only (on a flat side of an ROI no line is
+drawn), 'Grid' every edge once, 'Opaque' the faces not shared by two voxels, drawn with their edges
+in the ROI's colour; each ROI in its own colour (not the main window's selected-ROI colour); the
+box around all visible ROIs (floor/ceil; clamped to the base on a volume base only) and 'Show all
+voxels' meaning every overlay voxel in that box; the clip values rounded as the boxes show them
+(`str2num(num2str())`, also for the colours with `fix_colors=False`); once a clip box is used the
+voxels at the limit go (`<=` / `>=`; maskOverlay's first mask keeps them); a face two cubes share
+drawn with the first cube in renderIn3D's alpha order -- the lower alpha, since MATLAB R2013a's
+unique keeps the first occurrence (before R2013a: the last, the higher alpha, as the comment "this
+will be important when removing duplicate cube faces" intended); alphas above 0.985 drawn as 1; the
+cubes treated as opaque (shared faces left out) only when every alpha is exactly 1 -- and always on
+a flat base, so that there a translucent overlay shows its outside faces only; several overlays
+blended as premultiplied colours `c*(1-c') + c'` (a screen of the colours) with alphas `a*(1-a') +
+a'`; the flat's daspect from `[1/3 1/3 meanThickness/corticalDepthBins]` with meanThickness the mean
+*squared* distance between the inner and outer coordinates (in voxels: the depth axis drawn about
+2.3 times too thick for s0017b); on a flat the ROI voxels from getBaseSlice's coordinates (rotated
+'nearest') and the overlay from getBaseSpaceOverlay's (rotated 'bilinear'), and a flat voxel whose
+linear resampling is NaN while its nearest mask passes shown in the colormap's first colour when
+another overlay has a value there; the lights fixed in the axes when made (camlight(90,45),
+camlight(-90,-45) of view(3)), not following a turn of the view; maskOverlay's cast to
+defaultPrecision.
+
+**Unavoidable / presentation**
+
+| MATLAB | mrPyTools |
+|---|---|
+| the controls are uicontrols in the figure | rows of a modeless dialog 'RenderRois3D' beside the window 'renderIn3D' (closing either closes both; one figure at a time, as the graph window it replaces): the ROI and overlay listboxes are a checkbox per ROI and per overlay, the sliders numeric fields with arrows (clip steps 1% of the first overlay's clip range; alpha 0.1; azimuth 15, elevation 10 within +-90; a surface's depth the coordMap's depth step); the clip boxes are disabled while several overlays are chosen, as MATLAB disables them |
+| lighting phong with two 'local' camlights; AmbientStrength .5 and SpecularStrength .3 on the cubes, MATLAB's defaults elsewhere; 'reverselit' back faces | MATLAB's reflectance model computed into the colours -- per face for the cubes, the ROI faces and the slices, per vertex for a surface -- with the two lights taken as directional; recomputed when the view stops turning (during a drag the highlights stay where they were) |
+| transparency with MATLAB's own sorting and its alphamap (64 levels over ALim [0 1]) | the alphas as given; a translucent mesh drawn after the opaque items without writing depth, its faces ordered back to front for the view (again when the view stops turning) |
+| axes with grid, ticks and the labels X, Y, Z; axis tight vis3d | no axes; XDir, daspect, view(3) and the axis-tight extent (the window fits the camera to it once: hiding a slice does not refit the view) as MATLAB's |
+| the ROI patches of Perimeter and Grid are 2-point polygons | lines |
+| tic/toc and fprintf in the command window | mlr.disp messages (the log) |

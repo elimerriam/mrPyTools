@@ -211,7 +211,8 @@ register_command(MenuCommand(               # mrLoadRetGUI.m:2642 -> mrFlatViewe
     run="mrpytools.plot.viewers:flat_viewer_command", done=_no_message, concurrent=True,
     enable_if=flat_or_surface_base, label_for=flat_viewer_label))
 register_command(MenuCommand(               # GLM_v2Plugin.m:271 -> renderIn3D
-    name="viewIn3DMenuItem", label="3D Viewer", menu="/Plots"))
+    name="viewIn3DMenuItem", label="3D Viewer", menu="/Plots", title="3D viewer",
+    run="mrpytools.plot.render3d:render_in_3d_command", done=_no_message, concurrent=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:2749 -> calcDist(v,'segments')
     name="calcDistMenuItemSeg", label="Calculate Distance (segments)",
     menu="/Plots/Calculate Distance", title="Calculate distance",

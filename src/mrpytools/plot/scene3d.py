@@ -42,6 +42,16 @@ on every overlay edit, its geometry rarely); the camera is moved only when the n
 until the scene asks for another view). An item shown is therefore never modified in place --
 build a new one. Tests call :func:`dispatch_click` / :func:`dispatch_key` / :func:`dispatch_move`
 / :func:`dispatch_camera` or the handle's ``click`` / ``key`` / ``move`` / ``camera_moved``.
+
+Transparency and lighting (renderIn3D, plot/render3d.py): a mesh with an alpha below 1 (its
+``alpha`` or a per-vertex alpha) is drawn after the opaque items and does not hide the
+translucent faces behind it (:attr:`Mesh.translucent`; order its faces back to front for the
+blending to be right). MATLAB's lighting -- ``lighting phong`` with ``camlight`` s and the
+patches' AmbientStrength, DiffuseStrength, SpecularStrength, ... -- is computed into the colours
+when the scene is built: :class:`Lighting`, :func:`camlight_direction`, :func:`lit_colors`,
+:func:`face_normals`, :func:`vertex_normals` (Qt-free and tested; the window draws such a mesh
+unlit). A scene's ``limits`` are MATLAB's axis limits (``axis tight`` once): the window fits its
+camera to them instead of to whatever is shown, so hiding an item does not refit the view.
 """
 
 from __future__ import annotations
@@ -58,7 +68,8 @@ __all__ = ["Mesh", "Lines", "Points", "ImagePlane", "Camera", "Scene", "Hit", "A
            "MATLAB_FIGURE_COLOR", "matlab_view_direction", "turntable_angles",
            "camera_from_turntable", "plane_transform", "plane_corners", "ray_plane_hit",
            "item_bounds", "scene_bounds", "axis_signs", "mirror_points", "same_geometry",
-           "dispatch_click", "dispatch_key", "dispatch_move", "dispatch_camera"]
+           "dispatch_click", "dispatch_key", "dispatch_move", "dispatch_camera", "Lighting",
+           "camlight_direction", "lit_colors", "face_normals", "vertex_normals"]
 
 #: XDir / YDir / ZDir values.
 AXIS_DIRS = ("normal", "reverse")
@@ -102,9 +113,11 @@ class Mesh:
     * ``colors``: n x 3 (or n x 4, with alpha) per-vertex colours 0-1, interpolated across the
       faces (``'FaceVertexCData'`` truecolour, ``'facecolor', 'interp'``); None: ``color`` for
       the whole mesh.
-    * ``alpha``: ``FaceAlpha`` (1 opaque).
-    * ``lighting``: lit by the window's light (MATLAB's ``lighting phong`` with ``camlight``;
-      renderIn3D); False: unlit, the colours as given (the viewers' patches).
+    * ``alpha``: ``FaceAlpha`` (1 opaque); with n x 4 ``colors`` each vertex's alpha is also
+      multiplied in (``'FaceVertexAlphaData'``; renderIn3D's overlay cubes). A mesh with any
+      alpha below 1 is :attr:`translucent`.
+    * ``lighting``: lit by the window's light; False: unlit, the colours as given (the viewers'
+      patches; renderIn3D computes MATLAB's lighting into the colours: :func:`lit_colors`).
     * ``tag``: a name for handlers; ``pickable``: clicks and moves over it report a vertex.
     """
     vertices: np.ndarray
@@ -127,6 +140,16 @@ class Mesh:
         self.faces = f.astype(np.int64, copy=False)
         self.colors = _colours(self.colors, len(self.vertices), "Mesh colors")
         self.color = _rgb(self.color)
+
+    @property
+    def translucent(self) -> bool:
+        """True when some of the mesh is see-through: ``alpha`` below 1 or a per-vertex alpha
+        (n x 4 ``colors``) below 1. The window draws it after the opaque items, without hiding
+        the translucent faces behind it."""
+        if float(self.alpha) < 1.0:
+            return True
+        c = self.colors
+        return c is not None and c.shape[1] == 4 and len(c) > 0 and bool(np.nanmin(c[:, 3]) < 1)
 
 
 @dataclass(eq=False)
@@ -348,7 +371,9 @@ class Scene:
     lines), ``status`` (a line of text under the view: mrSurfViewer's position readout),
     ``bgcolor`` (the figure colour), ``xdir`` / ``ydir`` / ``zdir`` ('normal' or 'reverse':
     the axes' XDir...), ``aspect`` (MATLAB's ``daspect``: data units per unit of length on each
-    axis), and the handlers of the module docstring."""
+    axis), ``limits`` (MATLAB's XLim / YLim / ZLim as ``((xmin, xmax), (ymin, ymax), (zmin,
+    zmax))`` in data coordinates, or None: the extent of the items -- the window fits its camera
+    to them), and the handlers of the module docstring."""
     name: str
     items: list = field(default_factory=list)
     camera: Camera = field(default_factory=Camera)
@@ -363,6 +388,7 @@ class Scene:
     on_key: Optional[Callable] = None
     on_move: Optional[Callable] = None
     on_camera: Optional[Callable] = None
+    limits: Optional[tuple] = None
 
     def __post_init__(self):
         for d in (self.xdir, self.ydir, self.zdir):
@@ -373,6 +399,12 @@ class Scene:
             raise ValueError(f"aspect: three positive numbers, got {self.aspect}")
         self.aspect = a
         self.bgcolor = _rgb(self.bgcolor)[:3]
+        if self.limits is not None:
+            lim = np.asarray(self.limits, dtype=float)
+            if lim.shape != (3, 2) or not np.all(np.isfinite(lim)) or np.any(lim[:, 1] < lim[:, 0]):
+                raise ValueError(f"limits: ((xmin, xmax), (ymin, ymax), (zmin, zmax)), finite and "
+                                 f"increasing, got {self.limits}")
+            self.limits = tuple((float(lo), float(hi)) for lo, hi in lim)
         for it in self.items:
             if not isinstance(it, (Mesh, Lines, Points, ImagePlane)):
                 raise TypeError(f"a scene item is a Mesh, Lines, Points or ImagePlane, got "
@@ -418,9 +450,13 @@ def item_bounds(item):
 
 
 def scene_bounds(scene: Scene):
-    """``(lo, hi)`` of everything in the scene, in the window's (mirrored) coordinates, or None
-    for an empty scene."""
-    boxes = [b for b in (item_bounds(it) for it in scene.items) if b is not None]
+    """``(lo, hi)`` of everything in the scene -- or of its ``limits`` when it has them -- in the
+    window's (mirrored) coordinates, or None for an empty scene."""
+    if scene.limits is not None:
+        lim = np.asarray(scene.limits, dtype=float)
+        boxes = [(lim[:, 0], lim[:, 1])]
+    else:
+        boxes = [b for b in (item_bounds(it) for it in scene.items) if b is not None]
     if not boxes:
         return None
     s = axis_signs(scene)
@@ -439,6 +475,113 @@ def same_geometry(old, new) -> bool:
     return (isinstance(old, Mesh) and isinstance(new, Mesh) and old.vertices is new.vertices
             and old.faces is new.faces and (old.colors is None) == (new.colors is None)
             and old.lighting == new.lighting)
+
+
+# ----------------------------------------------------------------------------------------------
+# MATLAB's lighting, computed into the colours
+# ----------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Lighting:
+    """The reflectance of a lit MATLAB patch or surface: ``AmbientStrength`` (0.3),
+    ``DiffuseStrength`` (0.6), ``SpecularStrength`` (0.9), ``SpecularExponent`` (10),
+    ``SpecularColorReflectance`` (1: highlights in the light's colour, white), with
+    ``BackFaceLighting`` 'reverselit' (a face turned away from the camera is lit as if it faced
+    it) -- MATLAB's defaults. renderIn3D's overlay cubes: ``Lighting(ambient=0.5,
+    specular=0.3)``."""
+    ambient: float = 0.3
+    diffuse: float = 0.6
+    specular: float = 0.9
+    exponent: float = 10.0
+    color_reflectance: float = 1.0
+
+
+def _unit(v):
+    v = np.asarray(v, dtype=float)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 0 else v
+
+
+def camlight_direction(camera: Camera, azimuth, elevation) -> np.ndarray:
+    """The unit direction (in the window's coordinates: data times :func:`axis_signs`) toward a
+    light MATLAB's ``camlight(azimuth, elevation)`` makes for the view ``camera``: the camera's
+    position turned by ``azimuth`` to its right and ``elevation`` up around the target --
+    ``camlight(0, 0)`` is a headlight, ``camlight(90, 45)`` right of the view and above it
+    (renderIn3D's two lights: (90, 45) and (-90, -45), opposite each other). MATLAB's light is
+    then fixed in the axes (a later turn of the view does not move it) and 'local' at the
+    camera's distance, many times the scene's size: taken here as directional."""
+    v = matlab_view_direction(camera.azimuth, camera.elevation)
+    up = np.asarray(camera.up, dtype=float)
+    u = up - (up @ v) * v
+    if np.linalg.norm(u) < 1e-9:                    # looking along the up vector
+        a = math.radians(camera.azimuth)
+        u = np.array([-math.sin(a), math.cos(a), 0.0]) * (1.0 if up[2] > 0 else -1.0) \
+            * (1.0 if v[2] > 0 else -1.0)
+    u = _unit(u)
+    r = np.cross(u, v)                              # the screen's right
+    a, e = math.radians(float(azimuth)), math.radians(float(elevation))
+    return _unit(math.cos(e) * (math.cos(a) * v + math.sin(a) * r) + math.sin(e) * u)
+
+
+def face_normals(points, faces) -> np.ndarray:
+    """Unit normals of triangles (m x 3 vertex indices into the n x 3 ``points``), zero for a
+    degenerate one."""
+    p = np.asarray(points, dtype=float)
+    f = np.asarray(faces, dtype=np.int64)
+    n = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
+    norm = np.linalg.norm(n, axis=1, keepdims=True)
+    return np.divide(n, norm, out=np.zeros_like(n), where=norm > 0)
+
+
+def vertex_normals(points, faces) -> np.ndarray:
+    """Unit vertex normals: at each vertex the sum of the (area-weighted) normals of its
+    triangles, as MATLAB's VertexNormals for a mesh lit with interpolated normals."""
+    p = np.asarray(points, dtype=float)
+    f = np.asarray(faces, dtype=np.int64)
+    n = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
+    acc = np.zeros_like(p)
+    for k in range(3):
+        np.add.at(acc, f[:, k], n)
+    norm = np.linalg.norm(acc, axis=1, keepdims=True)
+    return np.divide(acc, norm, out=np.zeros_like(acc), where=norm > 0)
+
+
+def lit_colors(normals, colors, view_dir, lights, lighting: Lighting = Lighting()) -> np.ndarray:
+    """MATLAB's lit colour of surface elements with unit ``normals`` (k x 3, window
+    coordinates; zero for none) and colours ``colors`` (k x 3 RGB, or k x 4: the alpha is kept
+    as it is) seen from ``view_dir`` (the unit direction toward the camera:
+    :func:`matlab_view_direction`) under white directional ``lights`` (unit directions toward
+    each light: :func:`camlight_direction`)::
+
+        ambient * C + sum_i (diffuse * max(0, n.L_i) * C
+                             + specular * max(0, R_i.V)^exponent * S)     (n.L_i > 0 only)
+
+    with ``R_i`` the reflection of ``L_i`` about ``n``, ``S`` the highlight colour
+    (``color_reflectance`` * white + (1 - ``color_reflectance``) * C) and ``n`` turned toward the
+    camera first ('reverselit'); clipped to 0-1. A new k x 3 (or k x 4) array."""
+    c = np.asarray(colors, dtype=float)
+    rgb = c[:, :3]
+    n = np.asarray(normals, dtype=float).reshape(-1, 3)
+    v = _unit(np.ravel(np.asarray(view_dir, dtype=float))[:3])
+    side = n @ v
+    n = n * np.where(side < 0, -1.0, 1.0)[:, None]
+    diffuse = np.zeros(len(n))
+    spec = np.zeros(len(n))
+    for light in lights:
+        L = _unit(np.ravel(np.asarray(light, dtype=float))[:3])
+        nl = n @ L
+        lit = nl > 0
+        diffuse += np.where(lit, nl, 0.0)
+        if lighting.specular:
+            r = 2.0 * nl[:, None] * n - L
+            rv = np.clip(r @ v, 0.0, None)
+            spec += np.where(lit, rv ** float(lighting.exponent), 0.0)
+    highlight = lighting.color_reflectance + (1.0 - lighting.color_reflectance) * rgb
+    out = (lighting.ambient * rgb + lighting.diffuse * diffuse[:, None] * rgb
+           + lighting.specular * spec[:, None] * highlight)
+    out = np.clip(np.nan_to_num(out), 0.0, 1.0)
+    if c.shape[1] == 4:
+        out = np.column_stack([out, c[:, 3]])
+    return out
 
 
 # ----------------------------------------------------------------------------------------------

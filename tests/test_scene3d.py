@@ -184,3 +184,99 @@ def test_dispatch_runs_the_handlers_and_checks_what_they_return():
     plain = S.Scene("plain")
     assert not plain.interactive and S.dispatch_click(plain, hit) is None
     assert S.Scene("t", [S.Points(np.zeros((1, 3)), tag="dots")]).item("dots") is not None
+
+
+# ----------------------------------------------------------------------------------------------
+# axis limits, translucency and MATLAB's lighting (renderIn3D, step 4b)
+# ----------------------------------------------------------------------------------------------
+def test_limits_fit_the_camera_instead_of_the_items():
+    """A scene's limits (MATLAB's XLim/YLim/ZLim after axis tight) are what the window fits its
+    camera to, mirrored and scaled like the data; None: the items' extent."""
+    pts = np.array([[0.0, 0, 0], [1, 2, 3]])
+    sc = S.Scene("s", [S.Points(pts)], limits=((-1, 4), (0, 5), (2, 3)), xdir="reverse",
+                 aspect=(2, 1, 1))
+    assert sc.limits == ((-1.0, 4.0), (0.0, 5.0), (2.0, 3.0))
+    lo, hi = S.scene_bounds(sc)
+    assert np.allclose(lo, [-2, 0, 2]) and np.allclose(hi, [0.5, 5, 3])
+    lo, hi = S.scene_bounds(S.Scene("s", [S.Points(pts)]))
+    assert np.allclose(lo, [0, 0, 0]) and np.allclose(hi, [1, 2, 3])
+    for bad in (((0, 1), (0, 1)), ((1, 0), (0, 1), (0, 1)), ((0, np.nan), (0, 1), (0, 1))):
+        with pytest.raises(ValueError):
+            S.Scene("s", [], limits=bad)
+
+
+def test_a_mesh_with_an_alpha_below_one_is_translucent():
+    v = np.eye(3)
+    f = np.array([[0, 1, 2]])
+    assert not S.Mesh(v, f).translucent
+    assert S.Mesh(v, f, alpha=0.5).translucent
+    assert not S.Mesh(v, f, colors=np.ones((3, 4))).translucent
+    c = np.ones((3, 4))
+    c[1, 3] = 0.25
+    assert S.Mesh(v, f, colors=c).translucent
+    assert not S.Mesh(v, f, colors=np.ones((3, 3))).translucent
+
+
+def test_camlight_directions_are_matlabs():
+    """camlight(az, el): the camera position turned right by az and up by el around the target --
+    (0, 0) the headlight, (90, 0) the screen's right, (0, 90) its up; renderIn3D's (90, 45) and
+    (-90, -45) are opposite each other."""
+    cam = S.Camera(0, 0)                               # looking along +y from -y, z up
+    assert np.allclose(S.camlight_direction(cam, 0, 0), [0, -1, 0])
+    assert np.allclose(S.camlight_direction(cam, 90, 0), [1, 0, 0])
+    assert np.allclose(S.camlight_direction(cam, 0, 90), [0, 0, 1])
+    v3 = S.Camera(-37.5, 30)                           # view(3)
+    for az, el in ((90, 45), (30, 30), (-90, -45), (0, 0)):
+        d = S.camlight_direction(v3, az, el)
+        right, up, toward = _matlab_frame(-37.5, 30, (0, 0, 1)).reshape(3, 3)
+        a, e = math.radians(az), math.radians(el)
+        expect = math.cos(e) * (math.cos(a) * toward + math.sin(a) * right) + math.sin(e) * up
+        assert np.allclose(d, expect) and np.isclose(np.linalg.norm(d), 1)
+    assert np.allclose(S.camlight_direction(v3, 90, 45), -S.camlight_direction(v3, -90, -45))
+    top = S.Camera(30, 90)                             # straight down: up is the screen's up
+    assert np.allclose(S.camlight_direction(top, 0, 90),
+                       [-math.sin(math.radians(30)), math.cos(math.radians(30)), 0], atol=1e-9)
+
+
+def test_lit_colors_follow_matlabs_reflectance_model():
+    """ambient * C + diffuse * max(0, n.L) * C + specular * max(0, R.V)^exp, the normal turned
+    toward the camera first ('reverselit'); alpha kept; clipped."""
+    lt = S.Lighting()
+    c = np.array([[0.5, 0.25, 1.0]])
+    view = np.array([0.0, 0.0, 1.0])
+    # light along the normal, the camera along it too: full diffuse and specular
+    out = S.lit_colors([[0, 0, 1]], c, view, [[0, 0, 1]], lt)
+    assert np.allclose(out, np.clip(0.3 * c + 0.6 * c + 0.9, 0, 1))
+    # light grazing (perpendicular to the normal): ambient only
+    out = S.lit_colors([[0, 0, 1]], c, view, [[1, 0, 0]], lt)
+    assert np.allclose(out, 0.3 * c)
+    # the normal turned away from the camera is lit as if it faced it
+    assert np.allclose(S.lit_colors([[0, 0, -1]], c, view, [[0, 0, 1]], lt),
+                       S.lit_colors([[0, 0, 1]], c, view, [[0, 0, 1]], lt))
+    # a light behind the face: ambient only, no highlight
+    assert np.allclose(S.lit_colors([[0, 0, 1]], c, view, [[0, 0, -1]], lt), 0.3 * c)
+    # 45 degrees: diffuse cos(45); the reflection is 45 degrees from the camera: highlight
+    # cos(45)^10
+    L = np.array([1.0, 0, 1.0]) / math.sqrt(2)
+    out = S.lit_colors([[0, 0, 1]], c, view, [L], lt)
+    assert np.allclose(out, 0.3 * c + 0.6 * math.cos(math.pi / 4) * c
+                       + 0.9 * math.cos(math.pi / 4) ** 10)
+    # the highlight's exponent and colour reflectance; two lights add
+    lt2 = S.Lighting(ambient=0.5, diffuse=0.0, specular=0.3, exponent=2, color_reflectance=0)
+    V = np.array([-1.0, 0, 1.0]) / math.sqrt(2)                 # along the reflection of L
+    out = S.lit_colors([[0, 0, 1]], c, V, [L], lt2)
+    assert np.allclose(out, 0.5 * c + 0.3 * c)
+    out = S.lit_colors([[0, 0, 1]], np.array([[0.1, 0.1, 0.1, 0.4]]), view,
+                       [[0, 0, 1], [0, 1, 0]], S.Lighting(specular=0))
+    assert np.allclose(out, [[0.09, 0.09, 0.09, 0.4]])
+    assert np.allclose(S.lit_colors([[0, 0, 0]], c, view, [[0, 0, 1]], lt), 0.3 * c)
+
+
+def test_face_and_vertex_normals():
+    v = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [2, 0, 0]])
+    f = np.array([[0, 1, 2], [0, 3, 1], [0, 1, 4]])        # the last is degenerate
+    n = S.face_normals(v, f)
+    assert np.allclose(n, [[0, 0, 1], [0, 1, 0], [0, 0, 0]])
+    vn = S.vertex_normals(v, f)
+    assert np.allclose(vn[2], [0, 0, 1]) and np.allclose(vn[3], [0, 1, 0])
+    assert np.allclose(vn[0], np.array([0, 1, 1]) / math.sqrt(2))

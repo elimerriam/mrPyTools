@@ -1978,3 +1978,51 @@ def test_import_flat_shows_mrflatviewers_preview(win, qtbot):
     assert SURF.import_flat(win.v, flat) is None
     assert seen == {"preview": True, "inner": True}
     assert win._ui.current_scene(VW.FLAT_PREVIEW_WINDOW) is None
+
+
+# ------------------------------------------------------------------- Plots > 3D Viewer (step 4b)
+@pytest.mark.session
+def test_3d_viewer_menu_item_opens_render_in_3d(win, qtbot):
+    """Plots > 3D Viewer on the restored flat base: the window 'RenderRois3D - ...' (the flat's
+    image, lV1's edges, the overlay's cubes) and its controls in the dialog 'RenderRois3D';
+    'Opaque' draws lV1's faces; alpha 0.5 makes the cubes translucent (drawn after the opaque
+    items, writing no depth); a turn with the mouse moves the azimuth/elevation boxes; on the
+    volume base the three far slices show; Cancel closes both."""
+    from PySide6 import QtWidgets
+    from mrpytools.core.view import view_set
+    from mrpytools.plot import render3d as R3
+    win._update_registered_actions()
+    act = win._registered_actions["viewIn3DMenuItem"]
+    assert act.isEnabled() and act.text() == "3D Viewer"
+    act.trigger()
+    h, w = _scene_window(win, R3.WINDOW)
+    qtbot.waitUntil(w.isVisible, timeout=20000)
+    (dlg,) = _params_dialogs(win, R3.DIALOG_TITLE)
+    assert w.windowTitle().startswith("RenderRois3D - ") and w.cam.interactive
+    kinds = lambda: [type(d.item).__name__ for d in w._drawn]          # noqa: E731
+    assert "ImagePlane" in kinds() and "Lines" in kinds() and "Mesh" in kinds()
+    _choose(dlg, "roiDisplay", "Opaque")
+    assert "Mesh" in [type(d.item).__name__ for d in w._drawn
+                      if getattr(d.item, "tag", "") == "roi:lV1"]
+    edit = dlg._rows["overlayAlpha"].findChild(QtWidgets.QLineEdit)
+    edit.setText("0.5")
+    edit.editingFinished.emit()
+    cubes = next(d for d in w._drawn if getattr(d.item, "tag", "") == "overlay")
+    assert cubes.item.translucent and cubes.visual.order == 5
+    w.cam.azimuth, w.cam.elevation = 20.4, 15.6          # as a drag with the mouse leaves it
+    w._camera_released()
+    az = dlg._rows["azimuth"].findChild(QtWidgets.QLineEdit)
+    assert az.text() == "20" and dlg.values()["elevation"] == 16.0
+    bb = dlg.findChild(QtWidgets.QDialogButtonBox)
+    bb.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).click()
+    assert h.closed and not _params_dialogs(win, R3.DIALOG_TITLE)
+    # the volume base (the tseries volume): the three slices on the far side of view(3)
+    view_set(win.v, "curBase", 5)
+    win._update_registered_actions()
+    win._registered_actions["viewIn3DMenuItem"].trigger()
+    h, w = _scene_window(win, R3.WINDOW)
+    qtbot.waitUntil(w.isVisible, timeout=20000)
+    assert [d.item.tag for d in w._drawn if type(d.item).__name__ == "ImagePlane"] == \
+        ["base:1:1", "base:2:2", "base:3:1"]
+    w.close()
+    assert h.closed and not _params_dialogs(win, R3.DIALOG_TITLE)

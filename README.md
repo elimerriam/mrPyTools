@@ -59,6 +59,7 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | spikes | spikes_check.m | `spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/data/s001720171026')` | test_spikes_reference.py |
 | combine | combine_check.m | `combine_check('~/data/s001720171026')` | test_combine_reference.py |
 | export | export_check.m | `export_check('~/data/s001720171026')` | test_export_reference.py |
+| render3d | render3d_check.m | `render3d_check('~/data/s001720171026')` | test_render3d_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -319,3 +320,27 @@ for `pytest tests/test_export_reference.py -s` (which prints how many voxels and
 The comparisons need the same `Averages/corAnal/corAnal.mat` (its size is recorded; the tests skip
 if it changed).
 
+## Plots > 3D Viewer (renderIn3D) validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+render3d_check('~/data/s001720171026')
+```
+
+runs GLM_v2's renderIn3D itself, as its menu item does, on a view of the Averages group's scan 1
+with its corAnal installed in memory, the ROI lV1 of mrLastView.mat and three ROIs it makes in scan
+voxels (a single voxel, an L of four, a ball), for three bases: anat01_mr_0050, the left flat
+(rotated by 30 degrees) and the left surface of mrLastView.mat. It uses the figure's controls
+(Perimeter / Grid / Opaque, the overlay's ROI modes and the ROI list, the alpha and clip boxes, two
+overlays blended, an alpha overlay, Reverse X Axis, Show Base, a surface's depth and alpha, the
+view turned as rotate3d turns it) and records what the figure then holds -- the ROI patches, the
+overlay patch's vertices, colours and alphas, the base slices or surfaces, the lights, the axes and
+the arrays renderIn3D keeps -- into `validation/reference_render3d.mat` for
+`pytest tests/test_render3d_reference.py -s`. renderIn3D draws voxel cubes and edges (no
+isosurface), so the geometry is compared face for face and edge for edge in MATLAB's order, and the
+faces' enclosed volume and area. Errors inside renderIn3D (some of its paths fail in recent MATLAB:
+the azimuth box; setBaseVisibility on a flat base) are recorded and the run goes on; the tests of a
+part that failed in MATLAB skip with its message. Nothing is saved into the session; the figures
+are deleted at the end.

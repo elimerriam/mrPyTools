@@ -435,7 +435,7 @@ REGISTRY_OUTLINES = {
         (0, "item", "Display EPI Images", True, ""),
         (0, "item", "Spike detection", True, ""),
         (0, "item", "Flat Viewer", True, ""),
-        (0, "item", "3D Viewer", False, ""),
+        (0, "item", "3D Viewer", True, ""),
         (0, "menu", "Calculate Distance", True, ""),
         (1, "item", "Calculate Distance (segments)", True, "")],
     "/Overlays": [(0, "item", "Combine/Transform Overlays", True, "")],
@@ -493,14 +493,15 @@ def test_registry_menu_sections():
 
 
 def test_a_placeholder_of_another_menu_is_replaced_in_place():
-    """3D Viewer, View in mlrVol, ...: a later port (or a plugin) registers the same name or menu
-    path, and the item is enabled where it was."""
-    before = R.menu_outline(R.menu_description("/Plots"))
-    R.register_command(MenuCommand(name="viewIn3DMenuItem", label="3D Viewer",
-                                   menu="/Plots", run=_run))
-    after = R.menu_outline(R.menu_description("/Plots"))
-    i = before.index((0, "item", "3D Viewer", False, ""))
-    assert after[i] == (0, "item", "3D Viewer", True, "") and \
+    """Dicom Info, View in mlrVol, ...: a later port (or a plugin) registers the same name or
+    menu path, and the item is enabled where it was."""
+    before = R.menu_outline(R.menu_description("/Edit/Scan"))
+    R.register_command(MenuCommand(name="dicomInfoMenuItem", label="Dicom Info",
+                                   menu="/Edit/Scan", separator=True, shortcut="Ctrl+D",
+                                   run=_run))                                       # by name
+    after = R.menu_outline(R.menu_description("/Edit/Scan"))
+    i = before.index((0, "item", "Dicom Info", False, "Ctrl+D"))
+    assert after[i] == (0, "item", "Dicom Info", True, "Ctrl+D") and \
         after[:i] + after[i + 1:] == before[:i] + before[i + 1:]
     before = R.menu_outline(R.menu_description("/Edit/Scan"))
     R.register_command(MenuCommand(name="viewInMlrVol", label="View in mlrVol",

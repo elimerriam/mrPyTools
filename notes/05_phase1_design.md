@@ -260,25 +260,42 @@ it unless `show=False` (plot/plots.py).
 
 The 3-D counterpart of a FigureSpec (plot/scene3d.py): a viewer builds a `Scene` -- all numbers
 computed Qt-free -- and shows it with `mlr.ui.show_scene`; gui/scenewindow.py draws it with vispy.
-plot/viewers.py (mrSurfViewer, mrFlatViewer) is the pattern; renderIn3D will be one too.
+plot/viewers.py (mrSurfViewer, mrFlatViewer) and plot/render3d.py (renderIn3D, Plots > 3D Viewer)
+are the patterns.
 
 * `Scene(name, items, camera, title, status, bgcolor, xdir/ydir/zdir, aspect, on_click, on_key,
-  on_move, on_camera)`: `name` the window title; `title` MATLAB's `title` (a label above the
-  view); `status` a line under it; `xdir` etc. 'normal' / 'reverse' (MATLAB's XDir ...: mirrored
-  by the window, the data stay MATLAB's); `aspect` MATLAB's `daspect`.
+  on_move, on_camera, limits)`: `name` the window title; `title` MATLAB's `title` (a label above
+  the view); `status` a line under it; `xdir` etc. 'normal' / 'reverse' (MATLAB's XDir ...:
+  mirrored by the window, the data stay MATLAB's); `aspect` MATLAB's `daspect`; `limits` MATLAB's
+  XLim/YLim/ZLim after `axis tight` -- the window fits its camera to them rather than to what is
+  shown, so hiding an item does not refit the view (None: the items' extent).
 * Items: `Mesh(vertices, faces, colors, color, alpha, lighting, tag, pickable)` -- faces
-  **0-based** (`tris - 1`), `colors` n x 3 (or n x 4) per vertex, unlit unless `lighting`
-  (renderIn3D's `lighting phong`); `Lines(points, color, width, connect='strip'|'segments')`;
-  `Points(points, colors, color, size, on_top)`; `ImagePlane(rgb, transform)` -- an RGB image
-  (build it with figure.image_rgb8) placed by a 4 x 4 taking MATLAB's image axes coordinates
-  (x = column, y = row, pixel centres at integers) to data coordinates (`plane_transform(origin,
-  x_axis, y_axis)`; renderIn3D's textured base slices).
+  **0-based** (`tris - 1`), `colors` n x 3 (or n x 4: a per-vertex alpha, MATLAB's
+  FaceVertexAlphaData) per vertex, unlit unless `lighting`; a colour per *face* (MATLAB's
+  'FaceColor','flat') is a colour per vertex of faces that share no vertex
+  (plot/voxelmesh.py `quad_mesh`); a mesh with an alpha below 1 is `translucent`: the window draws
+  it after the opaque items without writing depth, so order its faces back to front for the view;
+  `Lines(points, color, width, connect='strip'|'segments')`; `Points(points, colors, color, size,
+  on_top)`; `ImagePlane(rgb, transform)` -- an RGB image (build it with figure.image_rgb8, or 0-1
+  floats) placed by a 4 x 4 taking MATLAB's image axes coordinates (x = column, y = row, pixel
+  centres at integers) to data coordinates (`plane_transform(origin, x_axis, y_axis)`;
+  renderIn3D's base slices).
+* Lighting is computed into the colours, Qt-free (the window draws those meshes unlit):
+  `Lighting(ambient, diffuse, specular, exponent, color_reflectance)` -- a MATLAB patch's
+  AmbientStrength... (defaults MATLAB's), `camlight_direction(camera, az, el)` (MATLAB's
+  `camlight(az, el)`, in the window's coordinates: data times `axis_signs`; fixed in the axes once
+  made), `lit_colors(normals, colors, view_dir, lights, lighting)` (ambient + diffuse + specular,
+  'reverselit'), `face_normals` / `vertex_normals`. Compute normals from the mirrored, scaled
+  coordinates, relight when the camera stops turning (`on_camera`), and keep the vertex and face
+  arrays so that a relit mesh is a recolour.
 * `Camera(azimuth, elevation, up, interactive)`: MATLAB's `view(az, el)` and `camup` ((0, 0, 1)
   or (0, 0, -1)), orthographic. vispy's TurntableCamera angles are MATLAB's
   (`turntable_angles`, checked against vispy's matrices in tests/test_scene3d.py; an elevation
   beyond +-90 or camup -z becomes vispy's up '-z'). `interactive`: the mouse turns and zooms it
   (rotate3d); the window reports the turn to `on_camera(az, el, up)` when the button is
-  released. A view with `Camera(0, 90)` (not interactive) is 2-D: fitted exactly.
+  released. A view with `Camera(0, 90)` (not interactive) is 2-D: fitted exactly. A handler that
+  only follows a turn (relighting, renderIn3D's slices on the far side) returns a scene whose
+  camera is the turned one (`Camera(az, el, up, interactive=True)`): the view does not jump.
 * Handlers return a new Scene or None: `on_click(hit, modifiers)`, `on_move(hit)` (~30 a second;
   hit None over nothing), `on_key(key)`. A `Hit` has the `item` index and the 0-based `vertex`
   of a mesh (the front-most face's nearest vertex, as the main window picks) or of pickable
@@ -302,6 +319,11 @@ dialog is a modeless `params_dialog` whose one callback finds the field edited (
 `_Viewer`). A modal dialog can drive a window beside it through its fields' own callbacks
 (`'callback', fn, 'callbackArg', field` in a paramsInfo row: core/ui.py `FieldCallbacks`, called
 by QtUI's dialogs, which then block only the main window): edit/surfaces.py's import previews.
+Controls MATLAB puts *in the figure* (renderIn3D's uicontrols) are rows of such a dialog too: a
+multi-select listbox becomes a checkbox per entry, a slider a numeric field with arrows, and a
+control MATLAB disables (the clip boxes while several overlays are chosen) is `contingent=` on a
+hidden checkbox row (`visible=0`) that the viewer sets with `dialog.set_values`; closing the
+window closes the dialog (the controls belonged to the figure).
 
 ## An analysis runs in three stages
 
