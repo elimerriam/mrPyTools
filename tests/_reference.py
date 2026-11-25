@@ -21,7 +21,19 @@ run tests/conftest.py prints a "MATLAB references" section (:class:`Tracker`): e
 (its tests ran) or missing (how many tests skipped, and the command that makes the file), the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
 whether it is the file the manifest records. tools/reference_manifest.py prints the same status
-and updates the manifest (:func:`main`).
+and updates the manifest (:func:`main`). Only the tests a run selects count (-k, -m and --deselect
+leave the others out: those suites are "not run").
+
+With --require-reference a selected suite whose file is present but none of whose tests compared
+anything (all skipped for another reason -- a data folder missing, say -- or errors) also fails
+the run, and every skipped test of a selected suite is listed with its reason (a partial skip
+passes, but not silently).
+
+The manifest records the reference_<name>.mat files only. Two suites also read other
+MATLAB-made files, which it does not record: phase1 the session mrInit made in MATLAB
+(validation/out/mrinit/, test_mrinit_matches_matlab) and phase4 the ROI file MATLAB saved
+(validation/out/phase4/rA.mat, test_matlab_saved_roi_loads). Their check script writes them in the
+same run as its reference file (README.md, "Validation status", says so).
 
 To add a suite (e.g. 'plots', validation/plots_check.m -> reference_plots.mat): one
 :class:`Suite` in :data:`SUITES`, the two declarations above in its test module (in place of its
@@ -132,6 +144,11 @@ SUITES: dict = {s.name: s for s in (
           "CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')",
           ("tests/test_plots_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first"),
+    Suite("combine", "reference_combine.mat", "combine_check.m",
+          "combine_check('~/data/s001720171026')", ("tests/test_combine_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
+                "Statistics Toolbox (clusterComMax also the Image Processing Toolbox); the "
+                "argument (the session) is optional"),
     Suite("spikes", "reference_spikes.mat", "spikes_check.m",
           "spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
           "CBPatient4_20240228_scan3', '~/data/s001720171026')",
@@ -494,11 +511,17 @@ def _longrepr_text(longrepr) -> str:
     return str(longrepr)
 
 
+def _skip_reason(text) -> str:
+    """'Skipped: example session not available' -> 'example session not available'."""
+    text = str(text).strip()
+    return text[len("Skipped: "):] if text.startswith("Skipped: ") else (text or "no reason given")
+
+
 class Tracker:
-    """What tests/conftest.py's hooks feed: the suite of each collected test (its
-    ``matlab_reference`` marker), their outcomes, the files they loaded (:func:`reference`).
-    :meth:`finish` checks --require-reference after the tests; :meth:`summary` prints the
-    section."""
+    """What tests/conftest.py's hooks feed: the suite of each selected test (its
+    ``matlab_reference`` marker), their outcomes and the reasons tests were skipped, the files
+    they loaded (:func:`reference`). :meth:`finish` checks --require-reference after the tests;
+    :meth:`summary` prints the section."""
 
     def __init__(self):
         self.reset()
@@ -507,16 +530,19 @@ class Tracker:
         self.required = False
         self.suite_of: dict = {}                     # nodeid -> suite name
         self.counts = collections.defaultdict(collections.Counter)
+        self.skips = collections.defaultdict(list)   # suite name -> [(nodeid, reason)]
         self.loaded: dict = {}                       # suite name -> file_record of what was loaded
         self.statuses: list | None = None
         self.manifest_problem = None
         self.problems: list = []                     # statuses that fail a required run
+        self.uncompared: list = []                   # present, selected, nothing compared
 
     def configure(self, required=False):
         """--require-reference (or MRPY_REQUIRE_REFERENCE=1)."""
         self.required = bool(required) or env_requires()
 
     def collected(self, items):
+        """The tests this run selected (pytest_collection_finish: after -k/-m/--deselect)."""
         for item in items:
             mark = item.get_closest_marker(MARKER)
             if mark is not None and mark.args:
@@ -532,7 +558,8 @@ class Tracker:
             if rep.when == "call" or rep.outcome == "skipped":
                 c["xfail"] += 1
             return
-        m = _MISSING.search(_longrepr_text(rep.longrepr))
+        text = _longrepr_text(rep.longrepr)
+        m = _MISSING.search(text)
         missing = m is not None and m.group(1) == name
         if rep.when in ("setup", "call") and missing:
             # the reference was missing: skipped, or failed with --require-reference (in the
@@ -543,9 +570,11 @@ class Tracker:
                 c[rep.outcome] += 1
             elif rep.outcome == "skipped":
                 c["skipped"] += 1
+                self.skips[name].append((rep.nodeid, _skip_reason(text)))
         elif rep.when == "setup":
             if rep.outcome == "skipped":
                 c["skipped"] += 1
+                self.skips[name].append((rep.nodeid, _skip_reason(text)))
             elif rep.outcome == "failed":
                 c["error"] += 1
         elif rep.outcome == "failed":
@@ -563,16 +592,22 @@ class Tracker:
         return self.statuses
 
     def finish(self, session=None):
-        """After the tests. With --require-reference a suite whose tests ran against a file that
-        is not the manifest's makes the run fail (``session.testsfailed``: exit status 1)."""
-        self.problems = []
+        """After the tests. With --require-reference the run fails (``session.testsfailed``:
+        exit status 1) if a suite's tests ran against a file that is not the manifest's, or if a
+        selected suite's file is present but none of its tests compared anything (all skipped
+        for another reason, e.g. a data folder missing)."""
+        self.problems, self.uncompared = [], []
+        run = set(self.suite_of.values())
         for st in self._statuses():
-            if self.required and self.compared(st.suite.name) and \
-                    st.state in ("differs", "unrecorded"):
+            if not self.required:
+                continue
+            if self.compared(st.suite.name) and st.state in ("differs", "unrecorded"):
                 self.problems.append(st)
-        if self.problems and session is not None:
+            elif st.suite.name in run and st.present and not self.compared(st.suite.name):
+                self.uncompared.append(st)
+        if (self.problems or self.uncompared) and session is not None:
             session.testsfailed += 1
-        return self.problems
+        return self.problems + self.uncompared
 
     # ------------------------------------------------------------------------------ summary
     def summary_lines(self) -> list:
@@ -622,7 +657,9 @@ class Tracker:
                 lines.append((f"{head}compared    {counts}: {details}", markup))
             else:
                 lines.append((f"{head}not compared  {counts or 'no test ran'}: {details}",
-                              {"yellow": True}))
+                              {"red": True} if st in self.uncompared else {"yellow": True}))
+            if self.required:
+                lines.extend(self._skip_lines(name, len(head)))
         total = len(statuses)
         affected = ", ".join(f"{n} test{'s' if n != 1 else ''} {verb}"
                              for n, verb in ((n_skipped, "skipped"), (n_failed, "failed")) if n)
@@ -630,7 +667,8 @@ class Tracker:
                       + (f", {n_missing} missing ({affected or 'no test'})" if n_missing else "")
                       + f". Status and manifest: {TOOL}; README.md, 'Validation status'."
                       + ("" if self.required else
-                         f" {REQUIRE_OPTION} makes a missing or unrecorded reference fail."),
+                         f" {REQUIRE_OPTION} makes a missing, unrecorded or uncompared "
+                         "reference fail."),
                       {"bold": True}))
         if self.manifest_problem:
             lines.append((f"manifest: {self.manifest_problem}",
@@ -640,11 +678,27 @@ class Tracker:
             lines.append((f"FAILED ({REQUIRE_OPTION}): reference '{st.suite.name}' {what} "
                           f"validation/reference_manifest.json -- {_fix_hint(st.suite.name)}",
                           {"red": True, "bold": True}))
+        for st in self.uncompared:
+            n = sum(self.counts.get(st.suite.name, {}).values())
+            lines.append((f"FAILED ({REQUIRE_OPTION}): reference '{st.suite.name}' is present, but "
+                          f"none of its {n} test{'s' if n != 1 else ''} compared anything "
+                          "(skipped or errors: reasons above)", {"red": True, "bold": True}))
         if self.required and n_missing:
             lines.append((f"FAILED ({REQUIRE_OPTION}): {n_missing} reference file"
                           f"{'s' if n_missing != 1 else ''} missing (their tests failed above)",
                           {"red": True, "bold": True}))
         return lines
+
+    def _skip_lines(self, name, indent, limit=8) -> list:
+        """With --require-reference: the suite's skipped tests and why (a skip that is not a
+        missing reference file), at most ``limit`` lines."""
+        skips = self.skips.get(name, [])
+        out = [(" " * indent + f"skipped: {nodeid.rsplit('::', 1)[-1]} -- {reason}",
+                {"yellow": True}) for nodeid, reason in skips[:limit]]
+        if len(skips) > limit:
+            out.append((" " * indent + f"... and {len(skips) - limit} more skipped",
+                        {"yellow": True}))
+        return out
 
     def summary(self, terminalreporter):
         if getattr(terminalreporter.config.option, "collectonly", False):

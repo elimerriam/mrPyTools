@@ -28,6 +28,18 @@ def ref():
     return reference("spikes")
 
 
+@pytest.fixture(autouse=True)
+def matlab_prefs(ref):
+    """The preferences MATLAB ran with (ref.prefs): loadTSeries' defaultPrecision -- the files
+    are then read in the same precision -- and interpMethod. (conftest gives each test fresh
+    preferences, so this lasts one test.)"""
+    from mrpytools.core import prefs
+    p = ref.get("prefs")
+    for name in ("defaultPrecision", "interpMethod"):
+        if p is not None and name in p and not is_empty(p[name]):
+            prefs.set_pref(name, str(p[name]))
+
+
 def _single(ref) -> bool:
     prefs = ref.get("prefs")
     return prefs is not None and str(prefs.get("defaultPrecision", "double")) == "single"
@@ -87,7 +99,8 @@ SPIKE_CASES = ["raw1", "raw1median", "raw2junk", "averages1"]
 @pytest.mark.parametrize("name", SPIKE_CASES)
 def test_calc_spike_info_matches_matlab(ref, name, er_session_dir, request):
     """Every field of calcSpikeInfo's spikeInfo: the same spikes and components, in the same
-    order (a component may differ only where its z value is the criterion to 1e-8), z values,
+    order (a component may differ only where its z value is the criterion to within the
+    comparison's tolerance -- 1e-8, or ten times the single-precision tolerance), z values,
     slice means (single) and max z."""
     c = _case(ref, name)
     session_dir = request.getfixturevalue("session_dir") if name.startswith("averages") else None
@@ -101,9 +114,10 @@ def test_calc_spike_info_matches_matlab(ref, name, er_session_dir, request):
         assert got.filename == want.filename and got.criterion == crit
         assert (got.scanNum, got.groupNum) == (float(c.scan), float(g))
         tol = 1e-5 if _single(ref) else RTOL
+        band = max(1e-8, 10 * tol)                    # around the criterion
         mine, theirs = _components(got), _components(want)
         odd = set(mine) ^ set(theirs)
-        border = [k for k in odd if abs((mine.get(k, theirs.get(k)) - crit) / crit) > 1e-8]
+        border = [k for k in odd if abs((mine.get(k, theirs.get(k)) - crit) / crit) > band]
         assert not border, (f"{len(border)} components differ beyond the criterion's rounding, "
                             f"e.g. {sorted(border)[:5]}")
         common = sorted(set(mine) & set(theirs))
@@ -184,14 +198,14 @@ def test_spike_figure_matches_matlab(ref, k, er_session_dir):
         assert matrix.xlim == tuple(_vec(f.matrix.xlim))
         assert matrix.ylim == tuple(_vec(f.matrix.ylim))
         assert _box_centres(matrix.traces[0]) == _matlab_centres(f.matrix.greenBoxes)
-        assert _box_centres(matrix.traces[1]) == _matlab_centres(f.matrix.cursorBox)
+        assert _box_centres(matrix.cursors[0]) == _matlab_centres(f.matrix.cursorBox)
         mine = _box_centres(fft.traces[0]) if fft.traces else set()
         assert mine == _matlab_centres(f.fft.greenBoxes)
         assert ts.title == _text(f.tseries.title)
         assert ts.xlim == tuple(_vec(f.tseries.xlim)) and ts.ylim == tuple(_vec(f.tseries.ylim))
         np.testing.assert_array_equal(ts.traces[-1].y, _vec(f.tseries.thickY))
-        assert ts.vlines[0][0] == _vec(f.tseries.cursorX)[0]
-        assert len(ts.traces) + 1 == int(np.ravel(f.tseries.nLines)[0])   # (+ the cursor)
+        np.testing.assert_array_equal(ts.cursors[0].x, _vec(f.tseries.cursorX))
+        assert len(ts.traces) + len(ts.cursors) == int(np.ravel(f.tseries.nLines)[0])
     finally:
         close_session()
 

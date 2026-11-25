@@ -42,6 +42,48 @@ def test_direct_image_indexes_the_colormap():
     np.testing.assert_array_equal(rgb[0], cmap[[0, 0, 0, 254, 255, 255, 0]])
 
 
+def test_infinite_values_take_the_clamped_colour():
+    """MATLAB clamps the colormap index: +Inf takes the last colour (fix(Inf) beyond N), -Inf
+    the first, NaN the first -- for imagesc and image alike, a constant image included."""
+    cmap = mlab.hot(8)
+    d = np.array([[np.inf, -np.inf, np.nan, 0.0, 1.0]])
+    rgb = F.image_rgb(F.Image(d, cmap=cmap, clim=(0.0, 1.0)))
+    np.testing.assert_array_equal(rgb[0], cmap[[7, 0, 0, 0, 7]])
+    rgb = F.image_rgb(F.Image(d, cmap=cmap, direct=True))
+    np.testing.assert_array_equal(rgb[0], cmap[[7, 0, 0, 0, 0]])
+    rgb = F.image_rgb(F.Image(np.array([[2.0, np.inf, 2.0]]), cmap=cmap))       # constant
+    np.testing.assert_array_equal(rgb[0], cmap[[0, 7, 0]])
+    rgb = F.image_rgb(F.Image(np.array([[2.0, 4.0], [3.0, np.inf]]), cmap="gray", n_colors=3))
+    np.testing.assert_array_equal(rgb[1, 1], [1, 1, 1])
+
+
+def test_image_rgb8_is_the_rounded_colours_block_by_block(monkeypatch):
+    """What a window draws: uint8 round(255*colour) from a lookup table, in blocks of rows (the
+    limits of imagesc still those of the whole image)."""
+    rng = np.random.default_rng(4)
+    d = rng.normal(0, 3, (37, 23))
+    d[5, 7], d[30, 2], d[11, 11] = np.nan, np.inf, -np.inf
+    for img in (F.Image(d, cmap="jet"), F.Image(d, cmap="gray", clim=(-2.0, 5.0)),
+                F.Image(np.abs(d) * 40, cmap="hot", direct=True)):
+        ref = F.image_rgb(img)
+        want = np.round(255 * ref).astype(np.uint8)
+        got = F.image_rgb8(img)
+        assert got.dtype == np.uint8 and got.shape == (37, 23, 3)
+        np.testing.assert_array_equal(got, want)
+        monkeypatch.setattr(F, "_BLOCK", 50)                  # two rows per block
+        np.testing.assert_array_equal(F.image_rgb8(img), want)
+        np.testing.assert_array_equal(F.image_rgb(img), ref)
+        monkeypatch.undo()
+    lo, hi = F._data_limits(d)
+    assert (lo, hi) == (float(np.nanmin(d[np.isfinite(d)])), float(np.nanmax(d[np.isfinite(d)])))
+    monkeypatch.setattr(F, "_BLOCK", 30)
+    assert F._data_limits(d) == (lo, hi)
+    assert F._data_limits(np.full((3, 3), np.nan)) == (0.0, 1.0)
+    rgb = np.full((2, 2, 3), 255, np.uint8)
+    assert F.image_rgb8(F.Image(rgb)) is rgb
+    np.testing.assert_array_equal(F.image_rgb8(F.Image(np.full((1, 1, 3), 0.5))), [[[128] * 3]])
+
+
 def test_true_colour_and_bad_shapes():
     rgb = np.random.default_rng(0).random((3, 4, 3))
     np.testing.assert_array_equal(F.image_rgb(F.Image(rgb)), rgb)

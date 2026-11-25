@@ -88,6 +88,7 @@ class ImageView(QtWidgets.QWidget):
         self.tool_active = False                # an ROI tool wants pointer events
         self._preview = []
         self._marks = []                        # interrogator marks (searchForVoxel's dots)
+        self._mark_vertices = None              # (vertex positions, rgba, size) of surface marks
         self._surf = None                       # (mirrored vertices, faces) of the displayed surface
         self._surf_key = None                   # identity of the uploaded geometry (colours-only updates)
         self._surf_src = None                   # the arrays in _surf_key, held so their ids stay unique
@@ -138,16 +139,20 @@ class ImageView(QtWidgets.QWidget):
     def set_marks(self, marks):
         """Draw ``marks`` (an ImageMarks, or None to remove the marks): its ``points`` (n x 2,
         x = column, y = row in the axes units of the 2-D image, pixel centres at integers) as
-        dots on the image, its ``vertices`` as dots at those vertices of the displayed surface;
-        ``color`` and ``size`` (pixels). Always drawn on top. Points need a 2-D image on screen,
+        dots on the image, always on top; its ``vertices`` as dots at those vertices of the
+        displayed surface, depth-tested -- hidden behind nearer parts of the surface, as
+        MATLAB's plot3 point -- and moved half their size toward the viewer so that the surface
+        around the vertex does not cut them (plot/mainimage.py toward_viewer; again whenever the
+        camera turns). ``color`` and ``size`` (pixels). Points need a 2-D image on screen,
         vertices a surface; otherwise nothing is drawn. Returns the number of dots drawn."""
         for vis in self._marks:
             vis.parent = None
         self._marks = []
+        self._mark_vertices = None
         if marks is None:
             self.canvas.update()
             return 0
-        pos = None
+        pos, on_surface = None, False
         if marks.points is not None and len(marks.points) and self.image.visible \
                 and self._shape != (0, 0) and self._surf is None:
             sx, sy = self.image.transform.scale[:2]
@@ -158,17 +163,42 @@ class ImageView(QtWidgets.QWidget):
             vt = self._surf[0]
             idx = np.asarray([k for k in marks.vertices if 0 <= k < len(vt)], dtype=np.int64)
             if idx.size:
-                pos = np.asarray(vt[idx], np.float32)
+                pos, on_surface = np.asarray(vt[idx], np.float32), True
         if pos is None or not len(pos):
             self.canvas.update()
             return 0
         rgba = tuple(float(c) for c in marks.color[:3]) + (1.0,)
         mk = scene.visuals.Markers(parent=self.view.scene)
-        mk.set_data(pos, face_color=rgba, edge_color=rgba, size=float(marks.size))
-        mk.set_gl_state("translucent", depth_test=False)
+        if on_surface:
+            self._mark_vertices = (pos, rgba, float(marks.size))
+            mk.set_data(self._toward_viewer(pos, marks.size), face_color=rgba, edge_color=rgba,
+                        size=float(marks.size))
+            mk.set_gl_state("translucent", depth_test=True)
+        else:
+            mk.set_data(pos, face_color=rgba, edge_color=rgba, size=float(marks.size))
+            mk.set_gl_state("translucent", depth_test=False)
         self._marks.append(mk)
         self.canvas.update()
         return len(pos)
+
+    def _toward_viewer(self, pos, size):
+        """Surface mark positions moved ``size / 2`` pixels' worth toward the viewer (the
+        camera's current line of sight); unmoved if the transform cannot be inverted."""
+        from ..plot.mainimage import toward_viewer
+        try:
+            tr = self.mesh.get_transform("visual", "canvas")
+            return toward_viewer(pos, tr.map, tr.imap, float(size) / 2,
+                                 front_is_min=SURFACE_FRONT_IS_MIN).astype(np.float32)
+        except Exception:  # noqa: BLE001  (a degenerate camera: draw at the vertex)
+            return np.asarray(pos, np.float32)
+
+    def _replace_surface_marks(self):
+        """The camera turned: move the surface marks toward its new line of sight."""
+        if self._mark_vertices is None or not self._marks or self.mesh is None:
+            return
+        pos, rgba, size = self._mark_vertices
+        self._marks[0].set_data(self._toward_viewer(pos, size), face_color=rgba, edge_color=rgba,
+                                size=size)
 
     # -- surface picking (mlrGetMouseCoords: select3d) ----------------------------------------
     def pick_surface_vertex(self, pos) -> int:
@@ -297,6 +327,7 @@ class ImageView(QtWidgets.QWidget):
             self.cam3d.azimuth = 360 - float(rotate)
         if tilt is not None:
             self.cam3d.elevation = max(-90.0, min(90.0, -float(tilt)))
+        self._replace_surface_marks()
         self.canvas.update()
         return True
 

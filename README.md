@@ -57,6 +57,7 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | glm | glm_check.m | `glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glm_reference.py |
 | plots | plots_check.m | `plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_plots_reference.py |
 | spikes | spikes_check.m | `spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/data/s001720171026')` | test_spikes_reference.py |
+| combine | combine_check.m | `combine_check('~/data/s001720171026')` | test_combine_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -76,8 +77,12 @@ validation/reference_phase4.mat -- run phase4_check('~/data/s001720171026') in M
 
 **`python -m pytest --require-reference`** (or `setenv MRPY_REQUIRE_REFERENCE 1`) is for runs meant
 to prove the validation: a missing reference file fails its tests instead of skipping them, and
-a suite whose tests ran against a file that is not the one the manifest records makes the run
-fail (exit status 1) after the tests, with what to do.
+the run fails (exit status 1) after the tests if a suite's tests ran against a file that is not
+the one the manifest records, or if a selected suite's file is present but none of its tests
+compared anything (all skipped for another reason, e.g. a data folder missing), with what to do.
+It also lists every skipped test of a selected suite with its reason (a partial skip passes, but
+shows). Only the tests a run selects count: with `-k`, `-m` or `--deselect` the other suites are
+*not run*.
 
 **The manifest**, `validation/reference_manifest.json` (committed), records the reference files
 the validation was last proven against: per file its SHA-256, size, when and on which platform
@@ -87,6 +92,15 @@ in the file (`ref.meta`, `validation/referenceMeta.m`); for files made before th
 fields are null. MATLAB stores the time in every file it saves, so a file made again -- even with
 the same MATLAB and mrTools -- has another hash and shows as differing from the manifest until the
 manifest is refreshed. An entry whose file is not on this machine is kept.
+
+**Limit:** the manifest records the `reference_<suite>.mat` files only. Two suites also compare
+against other MATLAB-made files, which it does not record (nor does the end-of-run status): phase1
+uses the session MATLAB's mrInit made in `validation/out/mrinit/` (`test_mrinit_matches_matlab`)
+and phase4 the ROI file MATLAB saved, `validation/out/phase4/rA.mat`
+(`test_matlab_saved_roi_loads`). Their check script writes them in the same run as the reference
+file, so re-running it refreshes both; a folder edited by hand or left from an interrupted run
+would not show. (`validation/out/phase4/py_*.mat` are written by pytest for MATLAB to read; what
+MATLAB found in them is in `reference_phase4.mat`.)
 
 ```
 python tools/reference_manifest.py                  # every suite's file, and the manifest's view of it
@@ -266,4 +280,21 @@ saved and every figure the script opened is deleted. The second argument adds Av
 the retinotopy session (criterion 6; MATLAB holds that scan as 2.4 GB of doubles), and can be
 left out. Then `pytest tests/test_spikes_reference.py -s`, which prints, per scan, the spikes
 found and the largest z-value difference.
+
+## Combine/Transform Overlays validation against MATLAB
+
+With mrLoadRet not running (Statistics Toolbox; clusterComMax also needs the Image Processing
+Toolbox):
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+combine_check('~/data/s001720171026')
+```
+
+calls the 14 functions of GLM_v2's combineTransformOverlayFunctions on synthetic overlays it makes
+(and stores), evaluates 88 MATLAB expressions on the same arrays and the distributions (norminv,
+tcdf, fcdf, chi2cdf, normcdf, betainc, gammainc) on grids, and -- with the session argument --
+runs combineTransformOverlays itself in 18 settings on the Averages group's corAnal, loaded
+read-only and installed in memory (nothing is saved). It writes `validation/reference_combine.mat`
+for `pytest tests/test_combine_reference.py`. Without the argument the session part is left out.
 

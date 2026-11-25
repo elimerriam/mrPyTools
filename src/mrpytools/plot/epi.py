@@ -30,6 +30,7 @@ import time
 
 import numpy as np
 
+from .. import mlab
 from ..core.mlr import mlr
 from ..core.prefs import get_pref
 from ..core.view import View, view_get, view_set
@@ -61,27 +62,10 @@ _OPEN_DISPLAY = None            # the display shown (MATLAB's single global gMLR
 # MATLAB pieces
 # ==============================================================================================
 def hist_counts(y, nbins=100):
-    """MATLAB's ``[cnt, centers] = hist(y, nbins)``: ``nbins`` equal bins between the finite
-    minimum and maximum (a constant y gets bins of width 1 around it), counted the way hist.m
-    does -- on the edges shifted up by ``eps(edge)``, so a value on an interior edge falls into
-    the bin below ("( ] instead of [ )"), the minimum into the first bin and the maximum into the
-    last; NaNs are not counted."""
-    y = np.ravel(np.asarray(y, dtype=float), order="F")
-    vals = y[~np.isnan(y)]
-    miny, maxy = (vals.min(), vals.max()) if vals.size else (np.nan, np.nan)
-    if miny == maxy:
-        miny = miny - math.floor(nbins / 2) - 0.5
-        maxy = maxy + math.ceil(nbins / 2) - 0.5
-    with np.errstate(invalid="ignore", over="ignore"):
-        binwidth = (maxy - miny) / nbins
-        xx = miny + binwidth * np.arange(nbins + 1, dtype=float)
-        xx[-1] = maxy
-        centers = xx[:-1] + binwidth / 2
-        edges = xx + np.spacing(np.abs(xx))          # bins = xx + eps(xx)
-    if vals.size == 0 or not np.all(np.isfinite(edges)):
-        return np.zeros(nbins, dtype=np.int64), centers
-    k = np.clip(np.searchsorted(edges, vals, side="right"), 1, nbins)
-    return np.bincount(k - 1, minlength=nbins), centers
+    """MATLAB's ``[cnt, centers] = hist(y, nbins)``: :func:`mrpytools.mlab.hist` (``nbins``
+    equal bins between the finite minimum and maximum, a value on an interior edge in the bin
+    below, NaNs not counted)."""
+    return mlab.hist(y, nbins)
 
 
 def epi_clip(img):
@@ -550,7 +534,9 @@ class EpiDisplay:
         """mlrDisplayEPIAnimate (the Animate buttons): step ``kind`` -- 'scanNum', 'sliceNum'
         or 'frameNum' -- through its values from the current one, round and round, drawing each
         with drawnow and pausing 20 ms, until the button is pressed again, another edit is
-        made, or the window or the dialog closes. A press while a movie runs stops it."""
+        made, or the window or the dialog closes. A press while a movie runs stops it. The
+        first frame opens the window again if it was closed (MATLAB's ``figure(fignum)``); a
+        window closed during the movie stops it."""
         if self.animating:
             self.stop_animating = True
             return None
@@ -577,14 +563,16 @@ class EpiDisplay:
             else:
                 raise ValueError(f"(mlrDisplayEPI) cannot animate over {kind!r}")
             i = int(p[kind])
+            first = True
             while not self.stop_animating:
                 p[kind] = float(i)
                 if kind == "scanNum" and not self.src.passed_volume:
                     p["scanDescription"] = self._description(i)
                 self._set_dialog(p)
                 self.params = dict(p)
-                if not self.draw(p, drawnow=True, reopen=False):
-                    break                # the window (or the dialog) closed
+                if not self.draw(p, drawnow=True, reopen=first):
+                    break                # the window (or the dialog) closed during the movie
+                first = False
                 if self.stop_animating:
                     break
                 self.pause(FRAME_PAUSE)

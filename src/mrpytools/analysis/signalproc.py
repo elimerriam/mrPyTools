@@ -228,7 +228,8 @@ def tseries_roi(v, group_num=None, roi_list=None, scan_list=None, **options):
     series of every voxel of each ROI in each scan, junk frames excluded, each voxel converted by
     percentTSeries with ``options`` (:func:`percent_tseries`'s keywords: ``detrend='Linear'``,
     ...). Returns a list (ROIs) of lists (scans) of ``nFrames x nVoxels`` arrays, None where the
-    ROI has no voxel in the scan (MATLAB's ``[]``).
+    ROI has no voxel within the scan's slices (MATLAB's ``[]``) -- ``nFrames x 0`` where it has
+    some in the scan's slices but none within the field of view, as MATLAB.
 
     As MATLAB: the default group is the current one (the view moves to ``group_num``), the
     default ROI and scan lists are all of them (also for an empty list, ``ieNotDefined``); the ROI
@@ -274,7 +275,7 @@ def tseries_roi(v, group_num=None, roi_list=None, scan_list=None, **options):
                 sc = coords[:2, coords[2] == s]
                 for k in (0, 1):                        # within the field of view
                     sc = sc[:, (sc[k] > 0) & (sc[k] <= slice_dims[k])]
-                if sc.shape[1] == 0:
+                if sc.shape[1] == 0:                    # MATLAB: an nFrames x 0 block
                     continue
                 lin = np.unique((sc[0] - 1) + (sc[1] - 1) * slice_dims[0]).astype(np.int64)
                 ts = np.asarray(load_tseries(v, scan, int(s), group=group_num))
@@ -284,15 +285,19 @@ def tseries_roi(v, group_num=None, roi_list=None, scan_list=None, **options):
                 blocks.append(percent_tseries(sub, **options))
             if blocks:
                 out[i][j] = np.concatenate(blocks, axis=1)
+            elif coords.shape[1]:
+                # slices within the scan but no voxel within the field of view: MATLAB's
+                # [tseriesROI{..}, ptSeries] of nFrames x 0 blocks -- meanTSeries makes it NaN
+                out[i][j] = np.zeros((nframes, 0))
     return out
 
 
 def mean_tseries(v, group_num=None, roi_list=None, scan_list=None, **options):
     """``tseries = meanTSeries(view, groupNum, roiList, scanList, [param, value...])``: for each
     ROI and scan the mean over the ROI's voxels (``nanmean(...,2)``: voxels with NaN skipped
-    frame by frame; NaN where all are) of :func:`tseries_roi`'s percent time series. Returns a
-    list (ROIs) of lists (scans) of nFrames vectors, None where the ROI has no voxel in the
-    scan."""
+    frame by frame; NaN where all are -- and all NaN for an ``nFrames x 0`` block) of
+    :func:`tseries_roi`'s percent time series. Returns a list (ROIs) of lists (scans) of nFrames
+    vectors, None where the ROI has no voxel in the scan's slices."""
     import warnings
     out = tseries_roi(v, group_num, roi_list, scan_list, **options)
     for row in out:

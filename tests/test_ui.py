@@ -436,6 +436,52 @@ def test_named_windows_persist(headless_ui):
     assert not epi2.update(_spec("late"))                           # a closed figure: nothing
 
 
+def test_replace_reuses_the_most_recently_activated_graph_window(headless_ui):
+    """selectGraphWin.m:34-36 takes the first of MLR.graphFigure in the figure stack: the graph
+    window the user brought to the front last, not the newest one."""
+    h1 = mlr.ui.show_figure(_spec("a"))
+    h2 = mlr.ui.show_figure(_spec("b"), new=True)
+    assert mlr.ui.current_figure() is h2
+    h1.window_activated()                                           # the user clicked window 1
+    assert mlr.ui.current_figure() is h1
+    h3 = mlr.ui.show_figure(_spec("c"))                             # 'Replace': window 1's
+    assert h1.closed and not h2.closed and mlr.ui.current_figure() is h3
+    epi = mlr.ui.show_figure(_spec("epi"), name="mlrDisplayEPI")
+    epi.window_activated()                                          # not a graph window
+    assert mlr.ui.current_figure() is h3
+    h2.window_activated()
+    assert mlr.ui.current_figure() is h2
+    h1.window_activated()                                           # closed: nothing changes
+    assert mlr.ui.current_figure() is h2
+
+
+def test_new_is_ignored_for_a_named_window(headless_ui):
+    """A named window is one window per name: new=True does not leave the open figure of that
+    name orphaned; it is replaced (its on_close runs) as without new."""
+    gone = []
+    a = mlr.ui.show_figure(_spec("a"), name="mlrDisplayEPI")
+    a.on_close(lambda: gone.append("a"))
+    b = mlr.ui.show_figure(_spec("b"), name="mlrDisplayEPI", new=True)
+    assert a.closed and gone == ["a"] and mlr.ui.current_figure("mlrDisplayEPI") is b
+
+
+def test_drawnow_and_wait_cursor_are_recorded(headless_ui):
+    """MATLAB's drawnow mid-command and the busy cursor around a computation: no-ops without a
+    GUI, recorded for tests; the cursor is put back when the block raises."""
+    mlr.ui.drawnow()
+    with mlr.ui.wait_cursor():
+        pass
+    seen = []
+    ui = U.HeadlessUI()
+    ui._set_wait_cursor = seen.append
+    with pytest.raises(ZeroDivisionError):
+        with ui.wait_cursor():
+            1 / 0
+    assert seen == [True, False]
+    assert [c.name for c in headless_ui.calls if c.name in ("drawnow", "wait_cursor")] == \
+        ["drawnow", "wait_cursor"]
+
+
 def test_figure_handle_runs_the_handlers(headless_ui):
     from mrpytools.plot.figure import FigureSpec, Panel
     clicks = []

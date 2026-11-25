@@ -1,5 +1,7 @@
 """Tests for edit/scans.py: Edit > Scan > Add Scan, Copy scan(s)..., Paste Scan, Delete Scan, Link
-and Unlink Stimfile, on synthetic sessions (tests/_session_factory.py) in tmp_path.
+and Unlink Stimfile, on synthetic sessions (tests/_session_factory.py) in tmp_path; and for the
+file helpers they use, io/tseries.py's ports of saveNewTSeries.m (a file), copyNiftiFile.m and
+linkFile.m.
 
 What MATLAB's code writes, checked here on the files: mrSession.mat's scanParams with isscan's 15
 fields in orderfields' order, the pasted scan's params (description, junk frames, frames, original
@@ -19,6 +21,7 @@ from mrpytools.core.mlr import mlr
 from mrpytools.core.view import view_get, view_set
 from mrpytools.edit import scans as ES
 from mrpytools.io import matfile, nifti
+from mrpytools.io import tseries as TS
 from mrpytools.io.matfile import MatStruct
 
 _FIELDS = sorted(ES.SCAN_FIELDS)
@@ -69,10 +72,11 @@ def test_isscan_strict_is_isscans_one_output_form(sess, headless_ui):
 def test_new_tseries_name_moves_on_past_existing_files(tmp_path):
     from datetime import datetime
     now = datetime(2026, 11, 25, 13, 45, 59)
-    assert ES.new_tseries_name(str(tmp_path), ".nii", now=now) == "tseries-261125-134559.nii"
-    assert ES.new_tseries_name(str(tmp_path), ".img", "%m%d%y", now=now) == "tseries-112526-134559.img"
+    assert TS.new_tseries_name(str(tmp_path), ".nii", now=now) == "tseries-261125-134559.nii"
+    assert TS.new_tseries_name(str(tmp_path), ".img", "%m%d%y", now=now) == "tseries-112526-134559.img"
     (tmp_path / "tseries-261125-134559.hdr").write_bytes(b"")     # the pair's partner counts too
-    assert ES.new_tseries_name(str(tmp_path), ".img", now=now) == "tseries-261125-134600.img"
+    assert TS.new_tseries_name(str(tmp_path), ".img", now=now) == "tseries-261125-134600.img"
+    assert ES.new_tseries_name is TS.new_tseries_name               # (re-exported)
 
 
 def test_copy_nifti_file(tmp_path, headless_ui):
@@ -81,17 +85,39 @@ def test_copy_nifti_file(tmp_path, headless_ui):
     d = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
     nifti.write_nifti(str(src / "a.img"), d)
     (src / "a.mat").write_bytes(b"associated")
-    assert ES.copy_nifti_file(str(src / "a.hdr"), str(tmp_path / "b.img"))
+    assert TS.copy_nifti_file(str(src / "a.hdr"), str(tmp_path / "b.img"))
     for e in ("hdr", "img", "mat"):
         assert filecmp.cmp(src / f"a.{e}", tmp_path / f"b.{e}", shallow=False)
     # an existing destination: askuser, whose answer without a GUI is No
-    assert not ES.copy_nifti_file(str(src / "a.img"), str(tmp_path / "b.img"))
+    assert not TS.copy_nifti_file(str(src / "a.img"), str(tmp_path / "b.img"))
     assert headless_ui.calls_to("ask_question")[-1].args[0].endswith("File b.img already exists, overwrite")
     # a missing partner: copyNiftiFile's warning, nothing copied
     os.remove(src / "a.img")
-    assert not ES.copy_nifti_file(str(src / "a.hdr"), str(tmp_path / "c.hdr"))
+    assert not TS.copy_nifti_file(str(src / "a.hdr"), str(tmp_path / "c.hdr"))
     assert "Could not find nifti file" in headless_ui.warnings[-1]
     assert not (tmp_path / "c.hdr").exists()
+    assert ES.copy_nifti_file is TS.copy_nifti_file and \
+        ES.save_new_tseries_file is TS.save_new_tseries_file      # (re-exported)
+
+
+def test_copy_nifti_file_links(tmp_path, headless_ui):
+    """makeLink 1: symbolic links, relative to the link's directory as linkFile makes them (they
+    survive moving the session); 2: hard links."""
+    src = tmp_path / "data" / "src"
+    src.mkdir(parents=True)
+    nifti.write_nifti(str(src / "a.nii"), np.zeros((2, 2, 2), np.float32))
+    (src / "a.mat").write_bytes(b"x")
+    out = tmp_path / "data" / "out"
+    out.mkdir()
+    assert TS.copy_nifti_file(str(src / "a.nii"), str(out / "b.nii"), make_link=1)
+    for e in ("nii", "mat"):
+        assert os.path.islink(out / f"b.{e}")
+        assert os.readlink(out / f"b.{e}") == os.path.join("..", "src", f"a.{e}")
+        assert filecmp.cmp(src / f"a.{e}", out / f"b.{e}", shallow=False)
+    assert headless_ui.messages[-1].startswith("(copyNiftiFile) Linking file ")
+    assert TS.copy_nifti_file(str(src / "a.nii"), str(out / "c.nii"), make_link=2)
+    assert not os.path.islink(out / "c.nii")
+    assert os.stat(out / "c.nii").st_ino == os.stat(src / "a.nii").st_ino
 
 
 # -------------------------------------------------------------------------- copy and paste
@@ -217,12 +243,45 @@ def test_save_new_tseries_file_defaults(sess):
     the file's frames, the original file and group the new scan's own."""
     v, root = sess
     src = os.path.join(str(root), "Raw", "TSeries", "run01.nii")
-    name = ES.save_new_tseries_file(v, src)
+    name = TS.save_new_tseries_file(v, src)
     n = view_get(v, "nScans")
     assert view_get(v, "tSeriesFile", n) == name
     sp = view_get(v, "scanParams", n)
     assert sp.description == "" and sp.junkFrames == 0 and sp.nFrames == 8 and sp.totalFrames == 8
     assert _cell(sp.originalFileName) == [name] and _cell(sp.originalGroupName) == ["Raw"]
+
+
+def test_save_new_tseries_with_a_file_name(sess, headless_ui):
+    """io/tseries.py save_new_tseries given a file (saveNewTSeries.m's file branch): the copy is
+    named after scanParams.fileName -- or a new tseries name --, so that viewSet newScan finds
+    it, also from the group's own TSeries directory; a copy that does not happen adds no scan."""
+    v, root = sess
+    ts = os.path.join(str(root), "Raw", "TSeries")
+    _, name = TS.save_new_tseries(v, os.path.join(ts, "run02.nii"),
+                                  MatStruct(fileName="mine.nii", junkFrames=1.0, description="d"))
+    assert name == "mine.nii" and view_get(v, "tSeriesFile", 4) == "mine.nii"
+    assert filecmp.cmp(os.path.join(ts, "mine.nii"), os.path.join(ts, "run02.nii"), shallow=False)
+    assert view_get(v, "description", 4) == "d" and view_get(v, "junkFrames", 4) == 1
+    _, name = TS.save_new_tseries(v, os.path.join(ts, "run03.nii"))
+    assert re.fullmatch(r"tseries-\d{6}-\d{6}\.nii", name) and view_get(v, "nScans") == 5
+    # the destination exists and the answer is No: nothing copied, no scan, no name
+    _, name = TS.save_new_tseries(v, os.path.join(ts, "run03.nii"), MatStruct(fileName="mine.nii"))
+    assert name is None and view_get(v, "nScans") == 5
+    assert headless_ui.calls_to("ask_question")[-1].args[0].startswith("(saveNewTSeries) File mine")
+
+
+def test_save_new_tseries_of_an_array_is_unchanged(sess):
+    """The averaging, concatenation and motion compensation path (an array): a float32 NIfTI with
+    the niftiFileExtension preference's extension, named tseries-<yymmdd>-<HHMMSS>."""
+    v, root = sess
+    data = np.random.default_rng(3).normal(size=(4, 5, 3, 6)).astype(np.float32)
+    hdr = nifti.read_header(os.path.join(str(root), "Raw", "TSeries", "run01.nii"))
+    _, name = TS.save_new_tseries(v, data, MatStruct(fileName=None, junkFrames=0.0,
+                                                     description="ave", nFrames=6.0), hdr)
+    assert re.fullmatch(r"tseries-\d{6}-\d{6}\.img", name)
+    back, h = nifti.read_nifti(os.path.join(str(root), "Raw", "TSeries", name))
+    assert np.array_equal(back, data.astype(float)) and h.matlab_datatype == "float32"
+    assert view_get(v, "tSeriesFile", 4) == name and view_get(v, "description", 4) == "ave"
 
 
 # ------------------------------------------------------------------------------------ delete
@@ -259,7 +318,7 @@ def test_delete_scans_cancelled_bad_numbers_and_empty_group(sess, headless_ui, m
 
 def test_delete_scans_finds_the_file_in_the_current_group(sess, headless_ui, monkeypatch):
     """deleteScans looks each file name up with viewGet scanNum -- in every group, in MATLAB,
-    which deletes the first match's number in the current group. Here: the current group's."""
+    which deletes the first match's number in the current group. Here the chosen number goes."""
     v, root = sess
     ts2 = os.path.join(str(root), "Other", "TSeries")
     view_set(v, "newGroup", "Other")
@@ -276,6 +335,46 @@ def test_delete_scans_finds_the_file_in_the_current_group(sess, headless_ui, mon
     assert [view_get(v, "tSeriesFile", s) for s in range(1, view_get(v, "nScans") + 1)] == \
         ["run03.nii"]
     assert view_get(v, "nScans", 1) == 3                              # Raw untouched
+
+
+def test_delete_scans_of_twins_deletes_the_chosen_one(sess, headless_ui, monkeypatch):
+    """Two scans of one file (Add Scan of a file already in TSeries makes such twins): MATLAB's
+    lookup by file name deletes the first twin whichever is chosen -- the scan that stays then
+    has the other one's description, frames and stimfile. Here the chosen scan goes."""
+    v, root = sess
+    etc = root / "Etc"
+    etc.mkdir(exist_ok=True)
+    monkeypatch.setattr("mrpytools.edit.objects.edit_group", lambda v: True)
+    ES.add_scan(v, os.path.join(str(root), "Raw", "TSeries", "run02.nii"))   # scan 4 = run02 too
+    mlr.groups[0].scanParams[3].description = "the twin"
+    view_set(v, "stimFilename", "twin.mat", 4)
+    view_set(v, "stimFilename", "first.mat", 2)
+    assert ES.delete_scans(v, [4]) == ["run02.nii"]
+    names = [sp.fileName for sp in _scan_params(root)]
+    assert names == ["run01.nii", "run02.nii", "run03.nii"]
+    assert _scan_params(root)[1].description == "b"                   # the first twin stays
+    assert [a.get("stimFileName") for a in _aux(root)][1] == "first.mat"
+    # several at once, highest first: the numbers of those still to go do not move
+    assert ES.delete_scans(v, [1, 3]) == ["run01.nii", "run03.nii"]
+    assert [sp.fileName for sp in _scan_params(root)] == ["run02.nii"]
+    assert headless_ui.messages[-3:-1] == ["Scan for file run03.nii deleted.",
+                                           "Scan for file run01.nii deleted."]
+
+
+def test_delete_scans_keeps_the_stimfile_links_with_their_scans(sess, headless_ui):
+    """Delete Scan removes the scans' auxParams too (MATLAB's deleteScan leaves them, so every
+    later scan reads its predecessor's stimfile); ``fix_aux_params=False`` reproduces MATLAB."""
+    v, root = sess
+    (root / "Etc").mkdir(exist_ok=True)
+    for s in (1, 2, 3):
+        view_set(v, "stimFilename", f"s{s}.mat", s)
+    ES.delete_scans(v, [1])
+    assert [a.stimFileName for a in _aux(root)] == ["s2.mat", "s3.mat"]
+    assert view_get(v, "stimFileName", 1) == [str(root / "Etc" / "s2.mat")]
+    ES.delete_scans(v, [1], fix_aux_params=False)                   # MATLAB's
+    assert [a.stimFileName for a in _aux(root)] == ["s2.mat", "s3.mat"]
+    assert view_get(v, "tSeriesFile", 1) == "run03.nii"
+    assert view_get(v, "stimFileName", 1) == [str(root / "Etc" / "s2.mat")]
 
 
 # --------------------------------------------------------------------------------- add scan
@@ -364,6 +463,30 @@ def test_link_stimfile_must_be_in_etc(sess, tmp_path_factory):
     with pytest.raises(RuntimeError, match="Invalid stimfile file"):
         ES.link_stimfile(v, os.path.join(str(root), "Etc", "missing.mat"))
     assert ES.link_stimfile(v) is None                    # no GUI: cancelled
+
+
+def test_link_and_unlink_stimfile_refused_without_a_scan(sess, headless_ui, monkeypatch):
+    """A group with no scans: MATLAB's viewSet stimfilename sets nothing but saves, and the menu
+    items report nothing; here they refuse with a message, ask for no file and save nothing."""
+    v, root = sess
+    view_set(v, "newGroup", "Empty")
+    view_set(v, "curGroup", 2)
+    etc = root / "Etc"
+    etc.mkdir(exist_ok=True)
+    matfile.savemat(str(etc / "stim.mat"), {"x": 1.0})
+    stamp = os.stat(root / "mrSession.mat").st_mtime_ns
+    asked = []
+    monkeypatch.setattr(mlr.ui, "get_file", lambda *a, **k: asked.append(a) or str(etc / "stim.mat"))
+    assert ES.link_stimfile(v) is None and not asked
+    assert headless_ui.warnings[-1] == ("(linkStimfile) No scan in group Empty: no stimfile "
+                                        "linked")
+    assert ES.link_stimfile(v, str(etc / "stim.mat")) is None
+    assert ES.unlink_stimfile(v) is None
+    assert headless_ui.warnings[-1] == ("(unlinkStimfile) No scan in group Empty: no stimfile "
+                                        "unlinked")
+    assert os.stat(root / "mrSession.mat").st_mtime_ns == stamp
+    from mrpytools.plugins import registry as R
+    assert R.menu_entry("unlinkStimfileMenuItem").done_text(None) is None   # (no status line)
 
 
 # ------------------------------------------------------------------------- the menu items

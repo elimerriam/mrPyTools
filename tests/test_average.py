@@ -150,3 +150,64 @@ def test_cancel_and_dialog(sess3, monkeypatch):
     assert average_tseries(v) is None
     monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(d, shiftList="0"))      # length mismatch
     assert average_tseries(v) is None
+
+
+# ---------------------------------------------------------------- a second writer of mrSession.mat
+MATLAB_HEADER = "MATLAB 5.0 MAT-file, Platform: MACA64, Created on: Wed Nov 25 10:41:17 2026"
+
+
+def _matlab_saves(home):
+    """Another program (MATLAB's mrLoadRet with the same session open) saves mrSession.mat."""
+    path = os.path.join(home, "mrSession.mat")
+    d = matfile.loadmat(path)
+    d["session"].description = "saved by MATLAB"
+    matfile.savemat(path, d, header_text=MATLAB_HEADER)
+
+
+def _session_questions(ui):
+    return [c for c in ui.calls_to("ask_question") if "mrSession.mat" in c.args[0]]
+
+
+def _answer(monkeypatch, ui, answer):
+    asked = ui.ask_question
+    monkeypatch.setattr(ui, "ask_question", lambda q, c, d=None: (asked(q, c, d), answer)[1])
+
+
+def test_a_changed_session_file_is_asked_about_before_averaging(sess3, headless_ui, monkeypatch):
+    """Not in MATLAB (core/mlr.py check_session_file): the question comes before anything is
+    computed or written. Cancel (the default) changes nothing; Overwrite asks once and the
+    average is made and saved."""
+    from mrpytools.core.mlr import OVERWRITE, SessionChangedError
+    v, _ = sess3
+    home = mlr.home_dir
+    _matlab_saves(home)
+    with pytest.raises(SessionChangedError, match="'Average time series' was not run"):
+        average_tseries(v, default_params=True)
+    (q,) = _session_questions(headless_ui)
+    assert q.args[0].startswith("Before 'Average time series'")
+    assert view_get(v, "groupNames") == ["Raw"] and not os.path.exists(os.path.join(home, "Averages"))
+    assert mlr.unsaved_change is None
+    _answer(monkeypatch, headless_ui, OVERWRITE)
+    average_tseries(v, default_params=True)
+    assert len(_session_questions(headless_ui)) == 2           # the command's own saves: none
+    saved = matfile.loadmat(os.path.join(home, "mrSession.mat"))
+    assert [g.name for g in matfile.as_list(saved["groups"])] == ["Raw", "Averages"]
+
+
+def test_a_scan_whose_save_is_declined_keeps_its_sidecar(sess3, headless_ui, monkeypatch):
+    """The other program saves while the average is computed: the new scan's save is declined,
+    the scan stays in memory (a later save keeps it) -- with its params sidecar."""
+    from mrpytools.analysis import average as avg
+    from mrpytools.core.mlr import SessionChangedError
+    v, _ = sess3
+    home = mlr.home_dir
+    view_set(v, "newGroup", "Averages")
+    real = avg.check_session_file
+    monkeypatch.setattr(avg, "check_session_file", lambda c: (real(c), _matlab_saves(home)))
+    with pytest.raises(SessionChangedError):
+        average_tseries(v, default_params=True)
+    g = view_get(v, "groupNum", "Averages")
+    assert view_get(v, "nScans", g) == 1 and mlr.unsaved_change is not None
+    name = view_get(v, "tseriesFile", 1, g)
+    side = matfile.loadmat(os.path.join(home, "Averages", "TSeries", os.path.splitext(name)[0] + ".mat"))
+    assert side["tseriesFileName"] == name and "averageTSeries" in side["evalstr"]

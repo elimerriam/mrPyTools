@@ -81,9 +81,11 @@ def plot_mean_tseries(v, group_num=None, roi_list=None, scan_list=None, *, show=
     series of each ROI in each scan (meanTSeries: percentTSeries' defaults -- highpass
     detrending, divided by the mean, in percent -- unless ``options`` say otherwise), one panel
     per ROI (columns) and scan (rows), time ``linspace(framePeriod, nFrames*framePeriod,
-    nFrames)``, x limits ``ceil([0 nFrames*framePeriod])``. An ROI without voxels in a scan gets
-    no panel. Defaults as MATLAB: the current group, every ROI, every scan (also for an empty
-    list -- so 'Current ROI' with no ROI selected plots them all, as in MATLAB)."""
+    nFrames)``, x limits ``ceil([0 nFrames*framePeriod])``. An ROI without voxels in a scan's
+    slices gets no panel (one with voxels in its slices but none within the field of view gets a
+    titled, empty panel: meanTSeries' NaNs, as in MATLAB). Defaults as MATLAB: the current
+    group, every ROI, every scan (also for an empty list -- so 'Current ROI' with no ROI
+    selected plots them all, as in MATLAB)."""
     group_num = _set_group(v, group_num)
     rois = _index_list(roi_list) or list(range(1, int(view_get(v, "numberofROIs") or 0) + 1))
     scans = _index_list(scan_list) or list(range(1, int(view_get(v, "nScans", group_num) or 0) + 1))
@@ -112,6 +114,23 @@ def _nanmean(a, axis=None):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return np.nanmean(a, axis=axis)
+
+
+def _sprintf_f(digits, x) -> str:
+    """MATLAB's ``sprintf('%0.<digits>f', x)``: 'NaN', 'Inf' and '-Inf' as MATLAB spells them
+    (Python's '%f' gives 'nan' and 'inf')."""
+    x = float(x)
+    if math.isnan(x):
+        return "NaN"
+    if math.isinf(x):
+        return "Inf" if x > 0 else "-Inf"
+    return "%0.*f" % (digits, x)
+
+
+def _divide(a, b) -> float:
+    """MATLAB's ``a/b`` for doubles: x/0 is +-Inf, 0/0 NaN (no exception)."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return float(np.float64(a) / np.float64(b))
 
 
 def disp_fourier_amp(ffts, nframes, frame_period, group_name, scan_num, ncycles, roi_name,
@@ -150,11 +169,13 @@ def disp_fourier_amp(ffts, nframes, frame_period, group_name, scan_num, ncycles,
               Trace(noise_freqs, noise_amp, "circles", GRAY)]
     if signal_freq != 0:
         traces.append(Trace(np.array([signal_freq]), np.array([signal_amp]), "circles", RED))
-        header += ("\nSignal (%0.4f Hz) = %0.2f Noise (%0.4fHz and above) = %0.2f SNR=%0.3f"
-                   % (signal_freq, signal_amp, lowest_noise_freq, mean_noise,
-                      signal_amp / mean_noise if mean_noise else float("inf")))
+        header += ("\nSignal (%s Hz) = %s Noise (%sHz and above) = %s SNR=%s"
+                   % (_sprintf_f(4, signal_freq), _sprintf_f(2, signal_amp),
+                      _sprintf_f(4, lowest_noise_freq), _sprintf_f(2, mean_noise),
+                      _sprintf_f(3, _divide(signal_amp, mean_noise))))
     else:
-        header += "\nNoise (%0.4fHz and above) = %0.2f" % (lowest_noise_freq, mean_noise)
+        header += "\nNoise (%sHz and above) = %s" % (_sprintf_f(4, lowest_noise_freq),
+                                                     _sprintf_f(2, mean_noise))
     finite = meanfft[np.isfinite(meanfft)]
     maxy = float(finite.max()) if finite.size else float("nan")
     xlim = (float(frequencies[0]), float(frequencies[-1])) if n > 1 else None    # axis tight
@@ -193,7 +214,8 @@ def plot_mean_fourier_amp(v, group_num=None, roi_list=None, scan_list=None, *, s
     ``per_scan_frames``: each scan's spectrum uses its own frame count and frame period.
     MATLAB's (``False``) takes both from the first scan of the list for every scan, so a longer
     scan's spectrum is cut short and every frequency of a scan of another length is mislabelled
-    (a shorter one errors) -- docs/differences.md. Equal-length scans give the same plot."""
+    (a scan with fewer than half the first scan's frames errors) -- docs/differences.md.
+    Equal-length scans give the same plot."""
     group_num = _set_group(v, group_num)
     rois = _index_list(roi_list)
     if not rois:
@@ -221,10 +243,10 @@ def plot_mean_fourier_amp(v, group_num=None, roi_list=None, scan_list=None, *, s
                 ffts = np.full((nframes, 1), np.nan)
             else:
                 ffts = np.abs(np.fft.fft(np.asarray(ts, dtype=float), axis=0))
-                if ffts.shape[0] < nframes:
-                    raise ValueError(
+                if ffts.shape[0] < nframes // 2:     # meanfft(1:floor(nframes/2)) of a shorter
+                    raise ValueError(                # spectrum (only with per_scan_frames=False)
                         f"(plotMeanFourierAmp) scan {scan} has {ffts.shape[0]} frames, fewer "
-                        f"than the {nframes} of scan {scans[0]} (MATLAB errors too)")
+                        f"than half the {nframes} of scan {scans[0]} (MATLAB errors too)")
             panel, top = disp_fourier_amp(ffts, nframes, frame_period, group_name, scan,
                                           ncycles, name,
                                           view_get(v, "description", scan, group_num))
@@ -241,14 +263,28 @@ def plot_mean_fourier_amp(v, group_num=None, roi_list=None, scan_list=None, *, s
 # ----------------------------------------------------------------------------------------------
 # dispmotioncorrect
 # ----------------------------------------------------------------------------------------------
+def _matlab_acos(z):
+    """MATLAB's ``acos`` of real or complex values. numpy's complex arccos of a real x > 1 is
+    ``-i*acosh(x)`` (C99's branch for +0 imaginary part); MATLAB's ``acos(2)`` is ``+1.3170i``
+    -- a real argument above 1 gets ``+i*acosh(x)``. Elsewhere (|x| <= 1, x < -1, or a
+    genuinely complex argument) the two agree."""
+    z = np.asarray(z, dtype=complex)
+    out = np.arccos(z)
+    above = (z.imag == 0) & (z.real > 1)
+    if np.any(above):
+        out = np.where(above, 1j * np.arccosh(np.where(above, z.real, 1.0)), out)
+    return out
+
+
 def motion_correction_angles(mats):
     """dispmotioncorrect's rotation angle of each transform, ``2*acosd(0.5*sqrt(trace(R)+1))``
     with R the upper-left 3 x 3: complex where the argument leaves [-1, 1] (a trace a hair above
-    3 from rounding gives a tiny imaginary part), as MATLAB computes it. ``mats`` is n x 4 x 4."""
+    3 from rounding gives a tiny positive imaginary part, as MATLAB's ``acos(x)`` of a real x > 1
+    is ``+i*acosh(x)``), as MATLAB computes it. ``mats`` is n x 4 x 4."""
     mats = np.asarray(mats, dtype=float)
     tr = np.trace(mats[:, :3, :3], axis1=1, axis2=2)
-    arg = 0.5 * np.sqrt((tr + 1).astype(complex))
-    return 2 * (np.arccos(arg) * (180 / np.pi))          # acosd
+    arg = 0.5 * np.sqrt((tr + 1).astype(complex))       # MATLAB's sqrt: real for tr+1 >= 0
+    return 2 * (_matlab_acos(arg) * (180 / np.pi))       # acosd
 
 
 def dispmotioncorrect(v, scan_num=None, group_num=None, titlestr="", *, show=True,
@@ -306,7 +342,8 @@ def dispmotioncorrect(v, scan_num=None, group_num=None, titlestr="", *, show=Tru
 # ----------------------------------------------------------------------------------------------
 def _menu_lists(v, rois, scans):
     """The ROI and scan lists of a Plots > Mean ... item: 'current' or 'all' ROIs; 'current',
-    'all' or 'select' scans (selectInList; [] when cancelled)."""
+    'all' or 'select' scans (selectInList; [] when cancelled). 'current' in a group without
+    scans (viewGet 'currentScan' is then 0) gives []."""
     group = view_get(v, "currentGroup")
     if rois == "current":
         roi_list = _index_list(view_get(v, "currentROI"))
@@ -315,7 +352,8 @@ def _menu_lists(v, rois, scans):
     else:
         raise ValueError(f"rois: 'current' or 'all', got {rois!r}")
     if scans == "current":
-        scan_list = [int(view_get(v, "currentScan"))]
+        n = int(view_get(v, "nScans") or 0)
+        scan_list = [s for s in _index_list(view_get(v, "currentScan")) if 1 <= s <= n][:1]
     elif scans == "all":
         scan_list = list(range(1, int(view_get(v, "nScans") or 0) + 1))
     elif scans == "select":
@@ -328,10 +366,11 @@ def _menu_lists(v, rois, scans):
 def mean_tseries_command(v, rois="current", scans="current"):
     """Plots > Mean Time Series > <ROIs>, <Scans> (plotMeanTseries<ROIs><Scans>_Callback,
     mrLoadRetGUI.m:2481-2546): plotMeanTSeries of the current group with the current ROI(s) or
-    all ROIs and the current, selected or all scans. A cancelled scan selection plots nothing
-    (returns None); otherwise returns the FigureSpec shown."""
+    all ROIs and the current, selected or all scans. A cancelled scan selection, or 'Current
+    Scan' in a group without scans (MATLAB errors: tseriesROI reads scan 0's dimensions),
+    plots nothing (returns None); otherwise returns the FigureSpec shown."""
     group, roi_list, scan_list = _menu_lists(v, rois, scans)
-    if scans == "select" and not scan_list:
+    if scans in ("select", "current") and not scan_list:
         return None
     return plot_mean_tseries(v, group, roi_list, scan_list)
 
@@ -341,9 +380,10 @@ def mean_fourier_amp_command(v, rois="current", scans="current"):
     mrLoadRetGUI.m:2549-2609): plotMeanFourierAmp(..., 'detrend', 'Linear'). MATLAB's 'Select'
     callbacks do not check the selection, so cancelling it falls through to
     plotMeanFourierAmp's default and plots every scan; here a cancelled selection plots nothing
-    and returns None (docs/differences.md)."""
+    and returns None (docs/differences.md) -- as 'Current Scan' in a group without scans
+    (MATLAB errors)."""
     group, roi_list, scan_list = _menu_lists(v, rois, scans)
-    if scans == "select" and not scan_list:
+    if scans in ("select", "current") and not scan_list:
         return None
     return plot_mean_fourier_amp(v, group, roi_list, scan_list, detrend="Linear")
 

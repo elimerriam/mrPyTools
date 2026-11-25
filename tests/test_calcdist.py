@@ -77,8 +77,6 @@ def test_points_to_base_coords(headless_ui):
     csb = np.arange(4 * 5 * 3, dtype=float).reshape(4, 5, 3) + 1
     got = CD.points_to_base_coords(csb, [[2.4, 1.0], [2.5, 3.5]])     # MATLAB round: 2.5 -> 3
     np.testing.assert_array_equal(got, [csb[0, 1], csb[3, 2]])
-    four = np.stack([csb, -csb], axis=3)                               # a depth range
-    np.testing.assert_array_equal(CD.points_to_base_coords(four, [[1, 1]]), [csb[0, 0]])
     assert CD.points_to_base_coords(csb, [[1, 1], [6, 1]]) is None     # off the image
     assert "Point 2 (6, 1) is outside the image" in headless_ui.warnings[-1]
     csb[1, 1] = 0
@@ -203,6 +201,38 @@ def test_calc_dist_command_reports_the_distances(grid_view, headless_ui, monkeyp
     assert len(headless_ui.calls_to("info_dialog")) == n and "at least two" in headless_ui.warnings[-1]
     monkeypatch.setattr(mlr.ui, "get_points", lambda v, prompt="", **k: None)
     assert CD.calc_dist_command("view") is None                      # cancelled
+
+
+def test_feedback_after_picking_and_one_point(grid_view, headless_ui, monkeypatch):
+    """After getpts MATLAB calls drawnow (the 3-px line shows while the surfaces load); the
+    wait cursor covers the computation only -- not the picking, not the folder question; with
+    fewer than two points nothing is loaded at all."""
+    monkeypatch.setattr(mlr.ui, "get_points",
+                        lambda v, prompt="", **k: (headless_ui._record("get_points", prompt),
+                                                   np.array([_px(0, 0), _px(3, 0)]))[1])
+    CD.calc_dist("view", "segments")
+    names = [c.name for c in headless_ui.calls if c.name in ("get_points", "drawnow",
+                                                              "wait_cursor", "get_directory")]
+    assert names == ["get_points", "drawnow", "wait_cursor"]
+    i = next(k for k, c in enumerate(headless_ui.calls) if c.name == "wait_cursor")
+    later = [c.args[0] for c in headless_ui.calls[i:] if c.name == "disp"]
+    assert later[0] == "Loading inner.off"                         # inside the busy section
+    # with the surfaces gone the folder is asked for before the busy cursor goes up
+    grid_view["baseCoordMap"] = MatStruct(path="/nowhere", innerCoordsFileName="inner.off",
+                                          outerCoordsFileName="outer.off")
+    headless_ui.calls.clear()
+    CD.calc_dist("view", "segments", np.array([[0, 0, 6], [1, 0, 6.0]]))
+    assert [c.name for c in headless_ui.calls if c.name in ("get_directory", "wait_cursor")] == \
+        ["get_directory", "wait_cursor"]
+    # one point: no surfaces, no question, no busy cursor
+    headless_ui.calls.clear()
+    monkeypatch.setattr(mlr.ui, "get_points", lambda v, prompt="", **k: np.array([_px(0, 0)]))
+    d, e = CD.calc_dist("view", "segments")
+    assert d.size == 0 and e.size == 0
+    assert not [c for c in headless_ui.calls if c.name in ("get_directory", "wait_cursor")]
+    assert not any(m.startswith("Loading") for m in headless_ui.messages)
+    d, e = CD.calc_dist("view", "pairs", np.array([[0, 0, 6], [1, 0, 6], [2, 0, 6.0]])[:1])
+    assert d.size == 0
 
 
 def test_registration():

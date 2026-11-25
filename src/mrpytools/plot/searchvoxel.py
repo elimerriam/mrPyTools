@@ -24,7 +24,9 @@ Deviations (docs/differences.md, "searchForVoxel"): the orientations act as name
 'axial' shows the sagittal slice and 'sagittal' the axial one); on a surface the mark is on the
 vertex nearest the voxel, within the radius (MATLAB plots at the base coordinates in axes whose
 x and y are swapped, beside the voxel); continuous mode draws for every orientation choice
-(MATLAB only for 'default') and its checkbox can always be changed.
+(MATLAB only for 'default'), its checkbox can always be changed, it finds the chosen base again
+by name when the bases change (MATLAB keeps its number), and turning Plots > Interrogate Overlay
+off or on ends it (MATLAB's stays half alive).
 """
 
 from __future__ import annotations
@@ -206,17 +208,26 @@ def search_for_voxel(v, overlay_num, scan, x, y, s, roi=None, shift_down=False):
     when there is a volume base and opens 'Look for voxel' for the clicked scan voxel; OK runs
     :func:`search_for_voxel_apply`, Cancel redraws without marks, both end continuous mode.
     Returns None while the dialog is up; without a GUI the dialog answers with its defaults and
-    this returns the search's :class:`SearchResult`."""
+    this returns the search's :class:`SearchResult`.
+
+    The dialog's callback, as MATLAB's two: ticking or unticking continuousMode starts or ends
+    continuous mode (continuousModeCallback, the checkbox's own); any other change only updates
+    the parameters of a running one (searchForVoxelCallback) -- so continuous mode that a click
+    on the main image or closing its window ended stays ended while the box stays ticked."""
     from ..core.ui import report_error
     info, defaults, start = search_params_info(v, x, y, s)
     view_num = view_get(v, "viewNum")
+    ticked = {"on": bool(defaults.get("continuousMode"))}
 
-    def changed(params):                 # searchForVoxelCallback + continuousModeCallback
+    def changed(params):                 # continuousModeCallback + searchForVoxelCallback
         try:
-            if params.get("continuousMode"):
-                continuous_mode_start(v, params)
-            else:
-                continuous_mode_end()
+            on = bool(params.get("continuousMode"))
+            if on != ticked["on"]:
+                ticked["on"] = on
+                if on:
+                    continuous_mode_start(v, params)
+                else:
+                    continuous_mode_end()
             update_continuous_mode_params(v, params)
         except Exception as e:  # noqa: BLE001  (in a Qt callback: report, don't raise)
             report_error(e, title="searchForVoxel")
@@ -336,6 +347,7 @@ class _ContinuousMode:
     base_num: Optional[int] = None
     base2base: Optional[np.ndarray] = None
     from_base: object = None             # the current base base2base was computed from
+    #                                      (_current_base_key)
     base_type: int = 0
     color: tuple = (1.0, 1.0, 0.0)
     orientation: int = 1
@@ -371,21 +383,39 @@ def _blank_spec() -> FigureSpec:
 
 
 def continuous_mode_start(v, params):
-    """continuousModeStart: (unless running) take the parameters, install the mouse functions on
-    the view's window -- moves update the slices, a click ends continuous mode -- and open the
-    window. Returns the continuous mode."""
+    """continuousModeStart: (unless running) take the parameters, open the window and install
+    the mouse functions on the view's window -- moves update the slices, a click ends continuous
+    mode. Returns the continuous mode.
+
+    A running one is kept only if it is still whole: for this view, its window open and its
+    mouse functions installed (the window drops them when Interrogate Overlay is turned off or
+    on, plot/mainimage.py end_mouse_functions); otherwise it is ended and started again --
+    MATLAB's would stay as it was. It becomes active only once its window exists; if opening it
+    fails, nothing is left behind."""
     global _cmode
-    if continuous_mode() is not None:
-        return _cmode
+    cur = continuous_mode()
+    if cur is not None:
+        if cur.view_num == view_get(v, "viewNum") and cur.handle is not None \
+                and not cur.handle.closed and mainimage.mouse_functions_owner(v) is cur:
+            return cur
+        continuous_mode_end(cur)
     cm = _ContinuousMode(view_num=view_get(v, "viewNum"))
     _cmode = cm
-    update_continuous_mode_params(v, params)
-    mainimage.set_mouse_functions(v, move=lambda c: _mouse_move(cm, c),
-                                  down=lambda c: continuous_mode_end(cm), owner=cm)
+    try:
+        update_continuous_mode_params(v, params)
+        cm.spec = _blank_spec()
+        cm.handle = mlr.ui.show_figure(cm.spec, name=WINDOW_NAME)
+        cm.handle.on_close(lambda: continuous_mode_end(cm))     # the user closed the window
+        mainimage.set_mouse_functions(v, move=lambda c: _mouse_move(cm, c),
+                                      down=lambda c: continuous_mode_end(cm), owner=cm,
+                                      end=lambda: continuous_mode_end(cm))
+    except BaseException:
+        cm.active = True                                      # (so that the end undoes it all)
+        continuous_mode_end(cm)
+        if _cmode is cm:
+            _cmode = None
+        raise
     cm.active = True
-    cm.spec = _blank_spec()
-    cm.handle = mlr.ui.show_figure(cm.spec, name=WINDOW_NAME)
-    cm.handle.on_close(lambda: continuous_mode_end(cm))     # the user closed the window
     return cm
 
 
@@ -413,20 +443,36 @@ def update_continuous_mode_params(v, params):
     if cm is None:
         return
     cm.base_name = params["baseName"]
-    num = view_get(v, "baseNum", cm.base_name)
-    cm.base_num = None if is_empty(num) else int(np.ravel(num)[0])
-    cm.base2base = None if cm.base_num is None else view_get(v, "base2base", cm.base_num)
-    cm.from_base = view_get(v, "curBase")
-    cm.base_type = int(_num(view_get(v, "baseType", cm.base_num), 0)) if cm.base_num else 0
+    _resolve_base(cm, v)
     cm.color = _color_rgb(params.get("color", "yellow"))
     cm.orientation = SLICE_ORIENTATIONS.index(params.get("baseOrientation", "default")) + 1
-    cm.base = None if cm.base_num is None else view_get(v, "baseData", cm.base_num)
-    cm.dims = () if cm.base is None else tuple(int(d) for d in np.shape(cm.base))
-    cm.base2overlay = None if cm.base_num is None else view_get(v, "base2scan", None, None,
-                                                                    cm.base_num)
     cm.disp_overlay = bool(params.get("dispOverlay", 0))
     cm.overlay_alpha = _num(params.get("overlayAlpha"), 0.0) if "dispOverlay" in params else 0.0
     cm.last = None                       # redraw at the next move
+
+
+def _resolve_base(cm, v):
+    """The chosen base, found by its name (``cm.base_name``) in the view now: its number, type,
+    data and dims, base2scan, and base2base from the current base. A base no longer loaded has
+    no number and no base2base (the window then says MATLAB's 'Could not compute xform...')."""
+    num = view_get(v, "baseNum", cm.base_name)
+    cm.base_num = None if is_empty(num) else int(np.ravel(num)[0])
+    cm.from_base = _current_base_key(v)
+    if cm.base_num is None:
+        cm.base2base = cm.base = cm.base2overlay = None
+        cm.base_type, cm.dims = 0, ()
+    else:
+        cm.base2base = view_get(v, "base2base", cm.base_num)
+        cm.base_type = int(_num(view_get(v, "baseType", cm.base_num), 0))
+        cm.base = view_get(v, "baseData", cm.base_num)
+        cm.base2overlay = view_get(v, "base2scan", None, None, cm.base_num)
+        cm.dims = () if cm.base is None else tuple(int(d) for d in np.shape(cm.base))
+    cm.last = None
+
+
+def _current_base_key(v):
+    """What base2base depends on in the main window: its current base (number and name)."""
+    return view_get(v, "curBase"), view_get(v, "baseName")
 
 
 def _show(cm, spec, key):
@@ -447,13 +493,15 @@ def _mouse_move(cm, coords):
     v = _view(cm.view_num)
     if v is None:
         return
-    # base2base from the base shown now: MATLAB keeps the one of the base current when the
-    # parameters were last set, which is wrong once the main window shows another base
-    cur = view_get(v, "curBase")
-    if cm.base_num is not None and cur != cm.from_base:
-        cm.base2base = view_get(v, "base2base", cm.base_num)
-        cm.from_base = cur
-        cm.last = None
+    # the chosen base is found again by its name whenever the bases or the current base changed
+    # (MATLAB keeps the number and the base2base of the base current when the parameters were
+    # last set: after a base is deleted or the bases reordered the number names another base,
+    # and base2base is wrong once the main window shows another base)
+    num = view_get(v, "baseNum", cm.base_name)
+    num = None if is_empty(num) else int(np.ravel(num)[0])
+    if num != cm.base_num or _current_base_key(v) != cm.from_base \
+            or (num is not None and view_get(v, "baseData", num) is not cm.base):
+        _resolve_base(cm, v)
     if cm.base_type != 0 or is_empty(cm.base2base):
         msg = ("Could not compute xform to selected base - has base been aligned?"
                if is_empty(cm.base2base) else

@@ -21,6 +21,7 @@ from mrpytools.core.ui import HeadlessUI
 from mrpytools.io import nifti
 from mrpytools.io.matfile import MatStruct, is_empty, loadmat, matequal
 from mrpytools.io.session import SessionChangedError
+from mrpytools.plot import figure as F
 from mrpytools.plot import spikes as S
 from mrpytools.plugins import registry as R
 
@@ -253,7 +254,7 @@ def test_statistics_helpers():
 
 def test_spike_detector_dialog(spiky, headless_ui, monkeypatch):
     """criterion, useMedian and the scans to include (only the current scan at first; none:
-    nothing to do)."""
+    nothing to do); the include row reads numbers and ranges, and says what it ignored."""
     v, _ = spiky
     p = A.spike_detector_params(v, 1, 2)
     assert p == {"criterion": 4.0, "useMedian": 0, "include": [0, 1], "scanList": [2]}
@@ -262,12 +263,35 @@ def test_spike_detector_dialog(spiky, headless_ui, monkeypatch):
     monkeypatch.setattr(headless_ui, "params_dialog",
                         lambda t, info, d=None, **k: dict(d, include="2 1 7", useMedian=1,
                                                           criterion=6.5))
-    assert A.spike_detector_params(v, 1, 1) == {"criterion": 6.5, "useMedian": 1,
-                                                "include": [1, 1], "scanList": [1, 2]}
+    with pytest.warns(UserWarning, match=r"include: ignored '7' \(the scans are 1 to 2\)"):
+        assert A.spike_detector_params(v, 1, 1) == {"criterion": 6.5, "useMedian": 1,
+                                                    "include": [1, 1], "scanList": [1, 2]}
+    for text, scans in (("1:2", [1, 2]), ("[1, 2]", [1, 2]), ("2 : 2", [2]), ("2;1", [1, 2])):
+        monkeypatch.setattr(headless_ui, "params_dialog",
+                            lambda *a, _t=text, **k: dict(criterion=4.0, include=_t))
+        assert A.spike_detector_params(v, 1, 1)["scanList"] == scans, text
+    # inf, nan and words crashed int(); now they are ignored with a warning
+    for text in ("inf", "nan", "two", "0", "1.5", "3:1"):
+        monkeypatch.setattr(headless_ui, "params_dialog",
+                            lambda *a, _t=text, **k: dict(criterion=4.0, include=_t))
+        with pytest.warns(UserWarning, match="include: ignored"):
+            assert A.spike_detector_params(v, 1, 1) is None, text
     monkeypatch.setattr(headless_ui, "params_dialog", lambda *a, **k: dict(include=""))
     assert A.spike_detector_params(v, 1, 1) is None
     monkeypatch.setattr(headless_ui, "params_dialog", lambda *a, **k: None)
     assert A.spike_detector_params(v, 1, 1) is None
+
+
+def test_parse_scan_list():
+    """str2num's reading of the include row: numbers, a:b and a:d:b ranges (MATLAB's colon),
+    brackets/commas/semicolons as separators; what names no scan is returned as typed."""
+    assert A.parse_scan_list("1:3", 5) == ([1, 2, 3], [])
+    assert A.parse_scan_list(" 1 : 2 : 5 ", 5) == ([1, 3, 5], [])
+    assert A.parse_scan_list("[4, 2;2]", 5) == ([2, 4], [])
+    assert A.parse_scan_list("inf nan Inf:3 x 0 6 2.5", 5) == ([], ["inf", "nan", "Inf:3", "x",
+                                                                    "0", "6", "2.5"])
+    assert A.parse_scan_list("4:7", 5) == ([4, 5], ["4:7"])        # partly out of range
+    assert A.parse_scan_list("", 5) == ([], []) and A.parse_scan_list(None, 5) == ([], [])
 
 
 # ==============================================================================================
@@ -385,10 +409,12 @@ class _Loop:
 def test_menu_item_computes_in_the_background(spiky, headless_ui):
     """Plots > Spike detection with the GUI's job runner (here the Qt-free JobRunner): the
     started job comes back at once, the progress bar is cancellable, and the figure opens when
-    the result is installed; the item is registered as a background command."""
+    the result is installed; the item is registered as a background command that stays usable
+    while another job runs (concurrent): a stored spikeInfo is shown, computing is refused with
+    a warning before the dialog."""
     v, _ = spiky
     entry = R.menu_entry("plotSpikeDetection")
-    assert entry.background and not entry.concurrent and entry.run is not None
+    assert entry.background and entry.concurrent and entry.run is not None
     loop, states = _Loop(), []
     runner = J.JobRunner(loop.post, on_state=lambda task, s, m: states.append(s), min_interval=0)
     job = entry.call(v, runner=runner)
@@ -398,6 +424,36 @@ def test_menu_item_computes_in_the_background(spiky, headless_ui):
     assert headless_ui.calls_to("progress")[-1].args == ("Spike detection",)
     assert view_get(v, "spikeInfo", 1, 1) is not None
     assert headless_ui.figures[-1].spec.name.startswith("Spike Detector - Raw:1")
+    # another job runs: scan 1's stored spikeInfo is shown; scan 2 would compute: refused
+    busy = type("Busy", (), {"busy": True,
+                             "job": type("J", (), {"task": type("T", (), {"title": "GLM analysis"})})})()
+    n_dialogs = len(headless_ui.calls_to("params_dialog"))
+    view_set(v, "curScan", 1)
+    out = entry.call(v, runner=busy)
+    assert out is not None and out.scanNum == 1.0
+    assert headless_ui.figures[-1].spec.name.startswith("Spike Detector - Raw:1")
+    view_set(v, "curScan", 2)
+    n_dialogs = len(headless_ui.calls_to("params_dialog"))
+    with pytest.warns(UserWarning, match="GLM analysis is still running"):
+        assert entry.call(v, runner=busy) is None
+    assert len(headless_ui.calls_to("params_dialog")) == n_dialogs      # no dialog for nothing
+    with pytest.raises(J.JobBusy):
+        S.mlr_spike_detector(v, 2, 1, runner=busy)
+
+
+def test_figure_reads_scans_without_total_frames(spiky, headless_ui):
+    """A scan whose scanParams lack totalFrames (viewGet gives []): the image is read with
+    junkFrames + nFrames as the file's frame count, as the computation's prepare stage does
+    (read_tseries was handed None and failed)."""
+    v, (d1, _) = spiky
+    view_set(v, "spikeInfo", A.calc_spike_info(v, 1, 1, {"criterion": 4.0}), 1, 1)
+    sp = mlr.groups[0].scanParams[0]
+    sp.totalFrames = None
+    assert is_empty(view_get(v, "totalFrames", 1, 1))
+    fig = S.SpikeFigure(v, view_get(v, "spikeInfo", 1, 1))
+    t, s = int(fig.info.currentFrame), int(fig.info.currentSlice)
+    np.testing.assert_array_equal(fig.read_image(), d1[:, :, s - 1, 2 + t - 1].astype(np.float32))
+    assert len(fig.spec().panels) == 4
 
 
 # ==============================================================================================
@@ -454,16 +510,20 @@ def test_figure_layout_and_first_spike(shown, headless_ui):
     assert matrix.colorbar.label == "Max FFT Z value in Slice/Frame"
     assert matrix.xlim == (0.5, 30 - 2 + 0.5) and matrix.ylim == (0.5, 3.5)
     np.testing.assert_array_equal(matrix.image.data, info.maxZvalue)
-    green, cursor = matrix.traces
+    (green,) = matrix.traces
+    (cursor,) = matrix.cursors                              # moved in place by a window
     assert np.isnan(green.x).sum() == info.n - 1             # one square per spike
     assert cursor.color == (1.0, 0.0, 1.0) and cursor.width == 3.0
     np.testing.assert_allclose(np.nanmin(cursor.x), t1 - 0.5)
     assert ts.title.startswith("%i spikes found at z>4.0)\n" % info.n)
-    assert ts.xlim == (0.0, 28.0) and ts.vlines == [(1.0, (0, 0, 0), "-")]
+    sm = np.asarray(info.sliceMeans, float)
+    ylim = (np.floor(sm.min()), np.ceil(sm.max()))
+    assert ts.xlim == (0.0, 28.0) and not ts.vlines
+    (line,) = ts.cursors                                    # plot([1 1], tSeriesYlim, 'k')
+    assert line.x.tolist() == [1.0, 1.0] and tuple(line.y) == ylim and line.color == (0, 0, 0)
     assert ts.traces[-1].width == 2.0 and len(ts.traces) == 3
     assert ts.texts[0].text.startswith("Slices: 1 2 3")
-    sm = np.asarray(info.sliceMeans, float)
-    assert ts.ylim == (np.floor(sm.min()), np.ceil(sm.max()))
+    assert ts.ylim == ylim
     frame = d1[:, :, int(s1) - 1, 2 + int(t1) - 1]          # junk 2: file frame 2 + t
     want, transposed = S.imageg(frame)
     assert not transposed
@@ -500,17 +560,27 @@ def test_clicks_keys_and_the_cursor(shown, headless_ui):
     k = len(t)
     h.click(3, t[k - 1], s[k - 1])
     assert fig.info.currentSpike == float(k)
-    # moving over the matrix moves the time-series cursor: only that panel is new
+    # moving over the matrix moves the time-series cursor: only that panel is new, and only in
+    # its cursor (a window moves the line instead of redrawing the 50-odd traces)
     before = h.spec
     moved = h.move(3, 11.2, 1.0)
-    assert moved.panels[2].vlines == [(11.0, (0, 0, 0), "-")]
+    assert moved.panels[2].cursors[0].x.tolist() == [11.0, 11.0]
     assert all(moved.panels[i] is before.panels[i] for i in (0, 1, 3))
     assert moved.panels[2] is not before.panels[2]
+    assert F.cursors_only(before.panels[2], moved.panels[2])
+    assert moved.panels[2].traces is before.panels[2].traces
     assert h.move(3, 11.4, 1.0) is None                     # the same frame: nothing to redraw
     assert h.move(2, 15.0, -1e9) is None                    # below the time-series limits
-    assert h.move(2, 15.0, np.mean(fig._ylim_now)).panels[2].vlines[0][0] == 15.0
+    assert h.move(2, 15.0, np.mean(fig._ylim_now)).panels[2].cursors[0].x[0] == 15.0
     assert h.move(0, 5.0, 5.0) is None
     assert old is not h.spec
+    # a key moves the magenta box of the matrix in place (its image and boxes stay)
+    before = h.spec
+    h.key("left")
+    after = h.spec
+    assert F.cursors_only(before.panels[3], after.panels[3])
+    assert after.panels[3].image is before.panels[3].image
+    assert after.panels[0] is not before.panels[0]          # a new frame: a new image
 
 
 def test_criterion_and_the_controller(shown, headless_ui):

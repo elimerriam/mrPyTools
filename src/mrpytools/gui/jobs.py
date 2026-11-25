@@ -17,8 +17,10 @@ Threading model, kept deliberately small:
   leaves its runner in :data:`_ORPHANS`. So no signal is ever emitted on a deleted object, and the
   QObject is never destroyed by the worker thread.
 * A job's end is handled only while no modal dialog runs its own event loop
-  (``QApplication.activeModalWidget()`` is None; retried every 250 ms), so install never changes
-  the view under a command that is waiting half-way for an answer.
+  (``QApplication.activeModalWidget()`` is None) and the window's ``can_end()`` agrees -- no
+  command half-way, no point picking in its local event loop (MainWindow.pick_points) -- retried
+  every 250 ms, so install never changes the view under a command that is waiting half-way for
+  an answer or for the user's clicks.
 
 Why not QThreadPool/QRunnable: a QRunnable is not a QObject, so it would need a QObject for its
 signals anyway; Qt would own the runnable's lifetime and run it on reused pool threads that the
@@ -60,14 +62,18 @@ class _Poster(QtCore.QObject):
 
 class QtJobRunner(JobRunner):
     """core/jobs.py's JobRunner delivering through Qt; one per main window, created in the GUI
-    thread. ``on_state(task, state, message)`` as there."""
+    thread. ``on_state(task, state, message)`` as there; ``can_end()``: the window's say on
+    whether a job's end may be handled now (besides no modal dialog being open)."""
 
-    def __init__(self, on_state=None):
+    def __init__(self, on_state=None, can_end=None):
         self._poster = _Poster()
+        self._window_can_end = can_end
         super().__init__(self._poster.post, on_state=on_state)
 
     def _can_end(self):
-        return QtWidgets.QApplication.activeModalWidget() is None
+        if QtWidgets.QApplication.activeModalWidget() is not None:
+            return False
+        return self._window_can_end is None or bool(self._window_can_end())
 
     def _end_later(self, fn):
         QtCore.QTimer.singleShot(_RETRY_MS, self._poster, fn)

@@ -20,6 +20,18 @@ function meta = referenceMeta(scriptName, args)
 if nargin < 1, scriptName = ''; end
 if nargin < 2, args = {}; end
 if ~iscell(args), args = {args}; end
+% a double-quoted argument is a string object, which a MAT file stores as an object mrpytools
+% cannot read: keep it as char (a string array as a cell of char); numbers stay as they are
+for iArg = 1:numel(args)
+  if isstring(args{iArg})
+    if isscalar(args{iArg})
+      args{iArg} = char(args{iArg});
+    else
+      args{iArg} = cellstr(args{iArg});
+    end
+  end
+end
+if isstring(scriptName), scriptName = char(scriptName); end
 
 meta = struct;
 meta.matlabVersion = version;
@@ -56,7 +68,9 @@ end
 function [commit, modified] = gitState(dirName)
 % the commit checked out in the git repository holding dirName, and whether tracked files have
 % local changes ('' and [] if git cannot tell); the commit is picked out of the output, so that
-% a shell that prints something at start-up does no harm
+% a shell that prints something at start-up does no harm. --no-optional-locks: git status would
+% otherwise refresh the index and take .git/index.lock for a moment, which can make a git
+% command running at the same time in that checkout fail
 commit = '';
 modified = [];
 [status, out] = system(sprintf('git -C "%s" rev-parse HEAD', dirName));
@@ -64,7 +78,7 @@ if status ~= 0, return, end
 hashes = regexp(out, '[0-9a-f]{40}', 'match');
 if isempty(hashes), return, end
 commit = hashes{end};
-[status, out] = system(sprintf('git -C "%s" status --porcelain --untracked-files=no', dirName));
+[status, out] = system(sprintf('git --no-optional-locks -C "%s" status --porcelain --untracked-files=no', dirName));
 if status == 0
   % porcelain lines start with a two-letter status code; anything else is shell noise
   modified = ~isempty(regexp(out, '(^|\n)[ MTADRCU?!]{2} ', 'once'));

@@ -207,3 +207,70 @@ def test_dialog_roundtrip_and_cancel(sess, monkeypatch):
     assert seen["names"][0] == "motionCompGroupName"
     monkeypatch.setattr(mlr, "params_dialog", lambda *a, **k: None)
     assert mc.motion_comp(v, just_get_params=True) is None
+
+
+# ---------------------------------------------------------------- a second writer of mrSession.mat
+MATLAB_HEADER = "MATLAB 5.0 MAT-file, Platform: MACA64, Created on: Wed Nov 25 10:41:17 2026"
+
+
+def _matlab_saves(home):
+    """Another program (MATLAB's mrLoadRet with the same session open) saves mrSession.mat."""
+    path = os.path.join(home, "mrSession.mat")
+    d = matfile.loadmat(path)
+    d["session"].description = "saved by MATLAB"
+    matfile.savemat(path, d, header_text=MATLAB_HEADER)
+
+
+def _session_questions(ui):
+    return [c for c in ui.calls_to("ask_question") if "mrSession.mat" in c.args[0]]
+
+
+@pytest.mark.parametrize("driver, title", [
+    (mc.motion_comp, "Motion compensation"),
+    (mc.motion_comp_within_scan, "Within-scan motion compensation"),
+    (mc.motion_comp_between_scans, "Between-scan motion compensation"),
+    (mc.slice_time_correct, "Slice time correction")])
+def test_a_changed_session_file_is_asked_about_first(sess, headless_ui, driver, title):
+    from mrpytools.core.mlr import SessionChangedError
+    v, _ = sess
+    _matlab_saves(mlr.home_dir)
+    with pytest.raises(SessionChangedError, match=f"'{title}' was not run"):
+        driver(v, _params(v, sliceTimeCorrection=1.0) if driver is mc.slice_time_correct
+               else _params(v))
+    (q,) = _session_questions(headless_ui)
+    assert q.args[0].startswith(f"Before '{title}'")
+    assert view_get(v, "groupNames") == ["Raw"]
+    assert [w for w in mlr.views if w is not None] == [v]
+
+
+def test_a_declined_new_group_leaves_no_views_behind(sess, headless_ui, monkeypatch):
+    """_Setup makes two views, then viewSet newGroup saves the session; when that save is
+    declined the views are deleted again (else deleting the user's last view would no longer
+    close the session)."""
+    from mrpytools.core.mlr import SessionChangedError
+    from mrpytools.core.view import delete_view
+    v, _ = sess
+    monkeypatch.setattr(mc, "check_session_file", lambda c: _matlab_saves(mlr.home_dir))
+    with pytest.raises(SessionChangedError):
+        mc.motion_comp_within_scan(v, _params(v, targetScans=np.array([[1.0]])))
+    assert [w for w in mlr.views if w is not None] == [v]
+    delete_view(v)
+    assert not mlr.is_open
+
+
+def test_a_scan_whose_save_is_declined_keeps_its_transforms(sess, headless_ui, monkeypatch):
+    from mrpytools.core.mlr import SessionChangedError
+    from mrpytools.core.view import view_set
+    v, _ = sess
+    home = mlr.home_dir
+    view_set(v, "newGroup", "MotionComp")
+    real = mc.check_session_file
+    monkeypatch.setattr(mc, "check_session_file", lambda c: (real(c), _matlab_saves(home)))
+    with pytest.raises(SessionChangedError):
+        mc.motion_comp_within_scan(v, _params(v, targetScans=np.array([[1.0]])))
+    out, g = _out(v)
+    assert view_get(v, "nScans", g) == 1
+    name = view_get(v, "tseriesFile", 1, g)
+    side = matfile.loadmat(os.path.join(view_get(v, "tseriesdir", g), os.path.splitext(name)[0] + ".mat"))
+    assert np.size(side["transforms"]) == T and side["tseriesFileName"] == name
+    assert [w for w in mlr.views if w is not None] == [v]

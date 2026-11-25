@@ -89,6 +89,43 @@ def test_edit_session_and_group(sess, monkeypatch):  # noqa: F811
     assert not O.edit_group(v) and len(saved) == 3
 
 
+def test_edit_group_with_empty_values(tmp_path, monkeypatch):
+    """Add Scan opens Edit Group's dialog on the whole group, old scans included: a description,
+    junk frames or frames that is [] in mrSession.mat is shown as '', 0 and total - junk and
+    stays [] unless edited, as editGroupGUI leaves a field it was not asked to change (before:
+    str([]) wrote the text 'None' into mrSession.mat, and an empty number raised after Add Scan
+    had already added and saved the scan). An empty totalFrames leaves the frames unbounded."""
+    from _session_factory import make_session
+    from mrpytools.io import matfile
+    rng = np.random.default_rng(0)
+    try:
+        v = make_session(str(tmp_path), [rng.normal(size=(3, 3, 2, 8)).astype(np.float32)
+                                         for _ in range(2)], monkeypatch=monkeypatch)
+        sp1, sp2 = mlr.groups[0].scanParams[0], mlr.groups[0].scanParams[1]
+        sp1.description = sp1.junkFrames = sp1.nFrames = None
+        sp2.totalFrames = None
+        d = Dialog(monkeypatch, {"Edit group Raw": {"description2": "two"}})
+        assert O.edit_group(v)
+        assert (d.defaults["description1"], d.defaults["junkFrames1"], d.defaults["nFrames1"]) == \
+            ("", 0.0, 8.0)
+        info = {e[0]: e for e in d.info}
+        assert "minmax=[0 8]" in info["junkFrames1"] and "minmax=[0 inf]" in info["nFrames2"]
+        saved = matfile.as_list(matfile.loadmat(str(tmp_path / "mrSession.mat"))["groups"].scanParams)
+        assert saved[0].description is None and saved[0].junkFrames is None \
+            and saved[0].nFrames is None                              # untouched: still []
+        assert saved[1].description == "two" and saved[1].totalFrames is None
+        # edited: written; the junk frames reset nFrames = total - junk
+        Dialog(monkeypatch, {"Edit group Raw": {"description1": "one", "junkFrames1": 2.0,
+                                                "junkFrames2": 3.0}})
+        assert O.edit_group(v)
+        assert (sp1.description, sp1.junkFrames, sp1.nFrames) == ("one", 2.0, 6.0)
+        assert sp2.junkFrames == 3.0 and sp2.nFrames == 7.0           # (no total: as it was)
+        Dialog(monkeypatch, {"Edit group Raw": {"nFrames2": 50.0}})
+        assert O.edit_group(v) and sp2.nFrames == 50.0
+    finally:
+        mlr.reset()
+
+
 def test_edit_base_live_apply_and_cancel(rv, monkeypatch):  # noqa: F811
     v = rv
     d = Dialog(monkeypatch)

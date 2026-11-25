@@ -28,6 +28,8 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `selectGraphWin` / `newGraphWin` / `mlrSmartfig(name)` + `plot`/`image`/`subplot`... | build a `plot.figure.FigureSpec` and `handle = mlr.ui.show_figure(spec)` (`name=` for a persistent named window, `new=True` for selectGraphWin's 'make new'); `handle.update(spec)`, `handle.close()`, `handle.on_close(fn)` -- section "A plot is a FigureSpec" |
 | `getpts` on the main axes / `msgbox` | `mlr.ui.get_points(view, prompt)` (n x 2 axes coordinates, x = column, y = row; None if cancelled) / `mlr.ui.info_dialog(text, title=...)` |
 | `mrWaitBar` | `with mlr.ui.progress(text) as p: p.update(fraction)` (old style: `mlr.progress(text, fraction)`); an analysis' compute stage reports through its `progress(fraction, text)` argument instead (next-to-last section) |
+| `drawnow`, the busy pointer | `mlr.ui.drawnow()` (repaint now; no-op without a GUI), `with mlr.ui.wait_cursor(): ...` |
+| `figure`/`selectGraphWin` + plotting, `getpts`, `msgbox` | `mlr.ui.show_figure(spec, name=...)` with a FigureSpec ("A plot is a FigureSpec"), `mlr.ui.get_points(v, prompt)`, `mlr.ui.info_dialog(text)` / `mlr.ui.text_window(text)` |
 | `saveSession` | `from mrpytools.core.mlr import save_session; save_session()`; may raise `SessionChangedError` (another program changed mrSession.mat and the user cancelled overwriting it) -- let it propagate |
 | `isscan/isroi/...` | `mrpytools.core.validate` |
 | transforms | `mrpytools.core.xforms` (already validated against MATLAB — call these, don't re-derive) |
@@ -174,7 +176,7 @@ The pieces (plot/figure.py):
   on_move=None)`: `name` is the window title (MATLAB's figure 'name'); the panels sit in an
   `nrows x ncols` grid.
 * `Panel(row, col, rowspan=1, colspan=1, title, xlabel, ylabel, traces, xlim, ylim, xticks,
-  xgrid, vlines, hlines, legend, image, ydir, equal, axis_off, texts, tag, colorbar)`:
+  xgrid, vlines, hlines, legend, image, ydir, equal, axis_off, texts, tag, colorbar, cursors)`:
   `row`/`col` 0-based (MATLAB's `subplot(m,n,p)` is row `(p-1)//n`, column `(p-1)%n`;
   `subplot(4,5,[6:8,11:13,16:18])` is `Panel(1, 0, rowspan=3, colspan=3)`); `xlim=None` is axis
   tight; `hlines=[(0.0, BLACK, ':')]` is MATLAB's `hline(0)`; `ydir` 'reverse' draws small y at
@@ -182,14 +184,17 @@ The pieces (plot/figure.py):
   `axis_off` = `axis off`; `tag` names the panel for handlers; a title or label with '\n' has
   several lines (MATLAB's cell of lines); `colorbar=Colorbar('southoutside', label)` is MATLAB's
   `colorbar` of the panel's image ('eastoutside' by default; `colorbar_scale(img)` gives its
-  range and colours), drawn inside the panel's cell.
+  range and colours), drawn inside the panel's cell; `cursors` are Traces drawn on top that
+  follow the mouse or the keys (MATLAB's lines moved with `set(h,'XData',...)`).
 * `Trace(x, y, style, color, width, err, symbol, label)`: styles 'line', 'points',
   'linepoints' ('k.-'), 'circles' ('ro'), 'bars'; `MATLAB_COLORS['c']` etc. for line specs.
   NaNs break a line, so one trace can hold many boxes (plot/spikes.py `box_trace`).
 * `Image(data, cmap='gray', clim=None, direct=False, xdata=None, ydata=None)`: rows x cols
   values (or rows x cols x 3 true colour). Scaled like `imagesc` with `clim` (`caxis`), or
   indexed like `image` (`direct=True`: value v is colormap row floor(v)); `image_rgb(img)` gives
-  exactly MATLAB's colours, `image_extent(img)` its extent (pixel centres at 1..n). Lines drawn
+  exactly MATLAB's colours (NaN and -Inf the first, +Inf the last: the clamped index),
+  `image_rgb8(img)` the same as uint8 through a lookup table, block by block (what a window
+  draws: 3 bytes a pixel), `image_extent(img)` its extent (pixel centres at 1..n). Lines drawn
   on the panel use the image's coordinates (x = column, y = row), as `hold on; plot(...)`.
 * `Text(x, y, text, color, halign, valign, parts)`: MATLAB's `text`; `parts=[(string, color),
   ...]` is one line in several colours (a row of `text` calls placed by their extents).
@@ -202,12 +207,25 @@ FigureSpec, or None for no change. Keep the plot's state in the closure -- or th
 builds the spec. A handler that changes only some panels puts the unchanged Panel objects
 themselves into the spec it returns: the window then redraws only the others (`same_layout`; a
 cursor that follows the mouse redraws one panel). So a Panel once shown is never modified in
-place. Tests call `figure.dispatch_click(spec, ...)` / `dispatch_key` or the handle's
-`click`/`key`/`move`.
+place. A panel whose only change is its cursors is not even redrawn: build the rest once, keep
+it, and give each new spec `with_cursors(kept_panel, [cursor_trace])` -- the window replaces the
+cursor lines only (`cursors_only`; plot/spikes.py's time-series cursor and magenta box). Tests
+call `figure.dispatch_click(spec, ...)` / `dispatch_key` or the handle's `click`/`key`/`move`.
+
+The window (gui/graphwindow.py) behaves as a MATLAB figure: no mouse panning or zooming and no
+context menu, blank grid cells keep their place, `on_move` gets at most ~30 moves a second and
+always the last position, a redraw asked for by a click or key handler is made just after the
+event (never inside pyqtgraph's own dispatch), a key held down is dropped while that redraw is
+pending, a figure with `on_key` gets the keyboard when it opens, and the graph window the user
+brought to the front last is the one 'Replace' reuses (`FigureHandle.window_activated`). A
+command that draws on the main window and then computes in the GUI thread calls
+`mlr.ui.drawnow()` (MATLAB's drawnow: calcDist's picked line) and puts the computation -- never a
+dialog or point picking -- in `with mlr.ui.wait_cursor():`; both do nothing without a GUI.
 
 ```python
 handle = mlr.ui.show_figure(spec)                  # selectGraphWin ('Replace' reuses the window)
 handle = mlr.ui.show_figure(spec, name="mlrDisplayEPI")   # mlrSmartfig: a persistent window
+                                                   # (one per name: new=True is ignored there)
 handle.update(new_spec, drawnow=True)              # redraw in place; drawnow lets a loop animate
 handle.on_close(lambda: state.update(running=False))      # mlrDisplayEPIClose
 handle.close()                                     # closeGraphWin

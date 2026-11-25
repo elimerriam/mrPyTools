@@ -285,7 +285,8 @@ def test_analysis_menu_matches_the_registry(win):
 
 
 def _outline(actions, depth=0):
-    """menu_outline's rows read off a list of QActions (a submenu's enabled state included)."""
+    """menu_outline's rows read off a list of QActions (a submenu's enabled state included); an
+    item's '&' is stored escaped as '&&' (not a mnemonic: MainWindow._act)."""
     rows = []
     for a in actions:
         if a.isSeparator():
@@ -294,7 +295,8 @@ def _outline(actions, depth=0):
             rows.append((depth, "menu", a.text(), a.isEnabled(), ""))
             rows.extend(_outline(a.menu().actions(), depth + 1))
         else:
-            rows.append((depth, "item", a.text(), a.isEnabled(), a.shortcut().toString()))
+            rows.append((depth, "item", a.text().replace("&&", "&"), a.isEnabled(),
+                         a.shortcut().toString()))
     return rows
 
 
@@ -330,28 +332,30 @@ def test_analysis_menu_items_run_the_analyses(win, qtbot, monkeypatch):
                     (S, "time_series_stats"), (CA, "cor_anal"), (ER, "event_related"),
                     (G, "event_related_glm")):
         monkeypatch.setattr(mod, fn, lambda v, _n=fn, **k: calls.append((_n, v)) or True)
-    labels = {"Within Scan": "motion_comp_within_scan", "Between Scans": "motion_comp_between_scans",
-              "Slice Time Correction Only": "slice_time_correct", "Average Time Series": "average_tseries",
+    labels = {"Within Scans": "motion_comp_within_scan", "Between Scans": "motion_comp_between_scans",
+              "Slice Time Correction (only)": "slice_time_correct",
+              "Average Time Series": "average_tseries",
               "Concatenate Time Series": "concat_tseries", "Time Series Statistics": "time_series_stats",
               "Correlation Analysis": "cor_anal", "Event Related Analysis": "event_related",
               "GLM Analysis": "event_related_glm"}
     seen = {}
-    others = ("Motion Compensation", "View/Modify Params & Recompute")
+    others = ("Full Motion Comp", "View/Modify Params & Recompute")
 
     def walk(menu):
         for a in menu.actions():
+            text = a.text().replace("&&", "&")              # (an escaped '&': MainWindow._act)
             if a.menu() is not None:
                 walk(a.menu())
-            elif a.text() in labels or a.text() in others:
-                seen.setdefault(a.text(), a)
+            elif text in labels or text in others:
+                seen.setdefault(text, a)
     walk(win.menuBar())
-    for text in list(labels) + ["Motion Compensation"]:
+    for text in list(labels) + ["Full Motion Comp"]:
         assert seen[text].isEnabled(), text
     for text, fn in labels.items():
         seen[text].trigger()
         assert calls[-1] == (fn, win.v)
     assert win.statusBar().currentMessage() == "GLM analysis done"
-    seen["Motion Compensation"].trigger()
+    seen["Full Motion Comp"].trigger()
     assert calls[-1] == ("motion_comp", win.v)
     assert win.statusBar().currentMessage() == "Motion compensation done"
     from mrpytools.core.view import view_get
@@ -988,8 +992,9 @@ def test_plots_menu_spike_detection(win, qtbot, monkeypatch):
     assert hit is not None and hit[0] == 3
     h.click(*hit, frozenset())
     assert w.plots[0].titleLabel.text.startswith("Slice 2, Frame 10")
-    qtbot.keyClick(w.layout_widget, QtCore.Qt.Key.Key_Left)
-    assert w.plots[0].titleLabel.text.startswith("Slice 2, Frame 9")
+    qtbot.keyClick(w.layout_widget, QtCore.Qt.Key.Key_Left)    # (drawn just after the key event)
+    qtbot.waitUntil(lambda: w.plots[0].titleLabel.text.startswith("Slice 2, Frame 9"),
+                    timeout=5000)
     old = _visible_params_dialogs(win, "mlrSpikeDetector")
     assert len(old) == 1
     old, pos = old[0], old[0].pos()
@@ -1121,6 +1126,297 @@ def test_edit_scan_items_from_the_registry(win, monkeypatch):
     win._registered_actions["sformScanMenuItem"].trigger()
     assert seen == ["Scan info", "Transform: scan sform"]
     assert win._registered_actions["infoScanMenuItem"].shortcut().toString() == "Ctrl+I"
+
+
+@pytest.mark.session
+def test_combine_transform_overlays_item(win, qtbot, monkeypatch):
+    """Overlays > Combine/Transform Overlays (step 3b) on the restored Averages corAnal: the
+    parameter dialog (answered here: coherenceToP with n = 160), the overlay choice (co), a new
+    overlay in the analysis and in the overlay list, the status-bar line."""
+    from mrpytools.core.view import view_get
+    seen = {}
+
+    def dialog(title, info, defaults=None, **k):
+        seen["title"] = title
+        values = {e[0]: (e[1][0] if isinstance(e[1], list) else e[1]) for e in info}
+        values.update(combineFunction="coherenceToP", additionalArgs="160")
+        return values
+    monkeypatch.setattr(win._ui, "params_dialog", dialog)
+    monkeypatch.setattr(win._ui, "select_from_list", lambda *a, **k: [1])
+    action = win._registered_actions["transformOverlaysMenuItem"]
+    win._update_registered_actions()
+    assert action.isEnabled()
+    action.trigger()
+    assert seen["title"] == "Overlay Combination parameters"
+    assert view_get(win.v, "overlayNames")[-1] == "coherenceToP(co,160)"
+    assert win.statusBar().currentMessage() == "Installed 1 overlay: coherenceToP(co,160)"
+    qtbot.waitUntil(lambda: win.overlayList.count() == 4, timeout=5000)
+
+
+# ----------------------------------- graph windows, menus, jobs (review of steps 1A and 2A)
+@pytest.mark.session
+def test_graph_window_panels_are_static_and_blank_cells_stay(win, qtbot):
+    """As MATLAB axes: no context menu, no mouse panning or zooming, no autoscale button; the
+    cells of the grid no panel takes keep their place (subplot's blank slots) instead of
+    collapsing."""
+    pytest.importorskip("pyqtgraph")
+    import pyqtgraph as pg
+    from mrpytools.plot.figure import FigureSpec, Image, Panel, Trace
+    spec = FigureSpec("grid", 2, 2, [
+        Panel(0, 0, traces=[Trace(np.arange(3.0), np.arange(3.0), "linepoints")]),
+        Panel(1, 1, image=Image(np.arange(6.0).reshape(2, 3)))])
+    h = win._ui.show_figure(spec, name="gridTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    ci = w.layout_widget.ci
+    assert ci.getItem(0, 0) is w.plots[0] and ci.getItem(1, 1) is w.plots[1]
+    for r, c in ((0, 1), (1, 0)):
+        blank = ci.getItem(r, c)
+        assert blank is not None and not isinstance(blank, pg.PlotItem)
+    for plot in w.plots:
+        vb = plot.getViewBox()
+        assert list(vb.state["mouseEnabled"]) == [False, False]
+        assert not plot.menuEnabled() and not vb.menuEnabled() and plot.buttonsHidden
+    h.close()
+
+
+@pytest.mark.session
+def test_graph_window_moves_cursors_in_place(win, qtbot):
+    """A panel whose only change is its cursors (figure.with_cursors) keeps its PlotItem: the
+    cursor lines are replaced, nothing else (mlrSpikeDetector's time-series cursor)."""
+    pytest.importorskip("pyqtgraph")
+    from mrpytools.plot.figure import FigureSpec, Panel, Trace, with_cursors
+    base = Panel(0, 0, xlim=(0.0, 10.0), ylim=(0.0, 1.0),
+                 traces=[Trace(np.arange(10.0), np.linspace(0, 1, 10), "linepoints")])
+
+    def at(x):
+        return FigureSpec("cursor", 1, 1, [with_cursors(
+            base, [Trace(np.array([x, x]), np.array([0.0, 1.0]), "line")])])
+    h = win._ui.show_figure(at(1.0), name="cursorTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    plot, first = w.plots[0], list(w._cursor_items[0])
+    n = len(plot.items)
+    h.update(at(4.0))
+    assert w.plots[0] is plot and len(plot.items) == n            # not redrawn
+    assert not any(it in plot.items for it in first)
+    (line,) = w._cursor_items[0]
+    assert list(line.getData()[0]) == [4.0, 4.0]
+    h.update(FigureSpec("cursor", 1, 1, [Panel(0, 0, traces=[Trace(np.arange(3.0), np.ones(3))])]))
+    assert w.plots[0] is not plot                                  # another panel: redrawn
+    h.close()
+
+
+@pytest.mark.session
+def test_a_handler_redraw_waits_until_its_event_is_handled(win, qtbot):
+    """A click or key handler runs inside pyqtgraph's event dispatch: the redraw it asks for is
+    made just after (the items under the mouse are not removed while their event runs). A key
+    held down is dropped while that redraw is pending."""
+    pytest.importorskip("pyqtgraph")
+    from PySide6 import QtCore, QtGui
+    from mrpytools.plot.figure import FigureSpec, Panel
+    state = {"n": 0, "keys": []}
+
+    def build():
+        return FigureSpec("deferred", 1, 1, [Panel(0, 0, title="n=%d" % state["n"])],
+                          on_key=on_key, on_click=on_click)
+
+    def on_key(key):
+        state["n"] += 1
+        state["keys"].append(key)
+        return build()
+
+    def on_click(i, x, y, mods):
+        state["n"] += 1
+        return build()
+    h = win._ui.show_figure(build(), name="deferredTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    drawn = w.spec
+    w._dispatch(lambda: h.click(0, 1.0, 1.0, frozenset()))         # (as _clicked does)
+    assert state["n"] == 1 and h.spec is not drawn and w.spec is drawn and w._pending
+    qtbot.waitUntil(lambda: w.spec is h.spec, timeout=2000)
+    assert "n=1" in w.plots[0].titleLabel.text
+    no = QtCore.Qt.KeyboardModifier.NoModifier
+    press = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Right, no, "", False)
+    repeat = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Right, no, "", True)
+    assert w._key(press) and state["keys"] == ["right"] and w._pending is not None
+    assert w._key(repeat) and state["keys"] == ["right"]           # dropped: a redraw pending
+    qtbot.waitUntil(lambda: w._pending is None, timeout=2000)
+    assert w._key(repeat) and state["keys"] == ["right", "right"]
+    h.close()
+
+
+@pytest.mark.session
+def test_a_failing_partial_redraw_falls_back_to_a_full_one(win, qtbot, monkeypatch):
+    """If replacing one panel fails half-way, the window draws the figure whole and keeps a
+    consistent state (the next click does not trip over items no longer in the layout); the
+    failure goes to the log only."""
+    pytest.importorskip("pyqtgraph")
+    from mrpytools.plot.figure import FigureSpec, Panel
+    keep = Panel(0, 0, title="kept")
+    h = win._ui.show_figure(FigureSpec("fallback", 2, 1, [keep, Panel(1, 0, title="a")]),
+                            name="fallbackTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    real, calls = w.layout_widget.removeItem, []
+
+    def broken(item):
+        calls.append(item)
+        raise ValueError("Could not determine index of item")
+    monkeypatch.setattr(w.layout_widget, "removeItem", broken)
+    h.update(FigureSpec("fallback", 2, 1, [keep, Panel(1, 0, title="b")]))
+    assert calls and w.spec is h.spec and len(w.plots) == len(w._items) == 2
+    assert "b" in w.plots[1].titleLabel.text
+    monkeypatch.setattr(w.layout_widget, "removeItem", real)
+    kept = w.plots[0]
+    h.update(FigureSpec("fallback", 2, 1, [keep, Panel(1, 0, title="c")]))   # partial again
+    assert w.plots[0] is kept and "c" in w.plots[1].titleLabel.text
+    h.close()
+
+
+@pytest.mark.session
+def test_mouse_moves_reach_on_move_with_the_last_position(win, qtbot):
+    """Moves faster than ~30 a second are coalesced, and the last position is always handed on
+    (a cursor does not stop short of the mouse)."""
+    pytest.importorskip("pyqtgraph")
+    from PySide6 import QtCore
+    from mrpytools.plot.figure import FigureSpec, Panel
+    seen = []
+
+    def on_move(i, x, y):
+        seen.append(round(x, 1))
+        return None
+    h = win._ui.show_figure(FigureSpec("moves", 1, 1, [Panel(0, 0, xlim=(0.0, 10.0),
+                                                              ylim=(0.0, 10.0))],
+                                       on_move=on_move), name="movesTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    qtbot.wait(200)                                                # (the layout settles)
+    vb = w.plots[0].getViewBox()
+    for x in (2.0, 3.0, 4.0, 5.0):
+        w._moved(vb.mapViewToScene(QtCore.QPointF(x, 5.0)))
+    qtbot.waitUntil(lambda: bool(seen) and seen[-1] == 5.0, timeout=2000)
+    assert len(seen) <= 2
+    h.close()
+
+
+@pytest.mark.session
+def test_activating_a_graph_window_makes_it_the_one_replace_reuses(win, qtbot):
+    """selectGraphWin's 'Replace' reuses the graph window the user brought to the front last."""
+    pytest.importorskip("pyqtgraph")
+    from PySide6 import QtCore
+    from mrpytools.plot.figure import FigureSpec, Panel
+    h1 = win._ui.show_figure(FigureSpec("first", 1, 1, [Panel(0, 0)]))
+    h2 = win._ui.show_figure(FigureSpec("second", 1, 1, [Panel(0, 0)]), new=True)
+    assert win._graph_win is h2.window
+    w1 = h1.window
+    w1.isActiveWindow = lambda: True                               # (the window manager's say)
+    w1.changeEvent(QtCore.QEvent(QtCore.QEvent.Type.ActivationChange))
+    assert win._graph_win is w1
+    h3 = win._ui.show_figure(FigureSpec("third", 1, 1, [Panel(0, 0)]))
+    assert h3.window is w1 and h1.closed and not h2.closed
+    h2.close()
+    h3.close()
+
+
+@pytest.mark.session
+def test_a_job_end_waits_for_point_picking_and_commands(win):
+    """A background analysis' install (it may switch the group) waits while getpts picks points
+    in its local event loop or a command runs, as it waits for a modal dialog."""
+    assert win._jobs._can_end()
+    win._picking = {"tool": None, "loop": None, "points": None}
+    try:
+        assert not win._jobs._can_end()
+    finally:
+        win._picking = None
+    win._commands_running += 1
+    try:
+        assert not win._jobs._can_end()
+    finally:
+        win._commands_running -= 1
+    assert win._jobs._can_end()
+
+
+@pytest.mark.session
+def test_menu_labels_ampersand_motion_compensation_and_roi_info(win):
+    """An '&' in a label is shown (not taken as a mnemonic), also after the labels are applied
+    again; Analysis > Motion Compensation reads as MATLAB's (with GLM_v2's Apply MotionComp
+    Transforms, a placeholder); Edit > ROI > Info has its separator."""
+    a = win._registered_actions["recomputeAnalysis"]
+    assert a.text() == "View/Modify Params && Recompute"
+    win._update_registered_actions()
+    assert a.text() == "View/Modify Params && Recompute"           # not escaped twice
+    mc = _submenu(_top_menu(win, "Analysis"), "Motion Compensation").actions()
+    assert [x.text() for x in mc] == ["Full Motion Comp", "Within Scans", "Between Scans",
+                                      "Slice Time Correction (only)", "Apply MotionComp Transforms"]
+    assert not mc[-1].isEnabled() and all(x.isEnabled() for x in mc[:-1])
+    roi = _submenu(_top_menu(win, "Edit"), "ROI").actions()
+    i = next(k for k, x in enumerate(roi) if x.text() == "Info")
+    assert roi[i - 1].isSeparator()
+
+
+@pytest.mark.session
+def test_calculate_distance_busy_cursor_covers_the_computation_only(win, qtbot, monkeypatch):
+    """No busy cursor while the points are picked; the wait cursor while the surfaces load and
+    Dijkstra runs; put back afterwards."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core.view import view_set
+    from mrpytools.plot import calcdist as CD
+    surf = _local_surfrelax()
+    if surf is None:
+        pytest.skip("s0017b/surfRelax not available locally (set MRPY_TEST_SURFRELAX)")
+    view_set(win.v, "baseCoordMapPath", surf)
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))
+    monkeypatch.setattr(QtUI, "_exec_info_dialog", lambda self, box: None)
+    win.refresh()
+    cursors = {}
+
+    def shape():
+        c = QtWidgets.QApplication.overrideCursor()
+        return None if c is None else c.shape()
+    real = CD._distances
+
+    def distances(*a, **k):
+        cursors["computing"] = shape()
+        return real(*a, **k)
+    monkeypatch.setattr(CD, "_distances", distances)
+
+    def clicks():
+        cursors["picking"] = shape()
+        win._tool_pointer("press", 150.0, 180.0, 1)
+        win._tool_pointer("press", 180.0, 180.0, 1)
+        win._tool_pointer("double", 180.0, 180.0, 1)
+    QtCore.QTimer.singleShot(0, clicks)
+    win._registered_actions["calcDistMenuItemSeg"].trigger()
+    assert cursors["picking"] is None
+    assert cursors["computing"] == QtCore.Qt.CursorShape.WaitCursor
+    assert QtWidgets.QApplication.overrideCursor() is None
+
+
+@pytest.mark.session
+def test_spike_detection_stays_usable_while_a_job_runs(win, qtbot, monkeypatch):
+    """Plots > Spike detection is concurrent: enabled while an analysis computes; a scan without
+    stored spike information would have to compute, so it is refused -- a warning, no
+    parameter dialog, no second job."""
+    import threading
+    from mrpytools.core.mlr import mlr
+    started = threading.Event()
+    _background_tsstats(win, monkeypatch, compute=_polling_compute(started))
+    win._registered_actions["timeSeriesStats"].trigger()
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    try:
+        win._update_registered_actions()
+        assert win._registered_actions["plotSpikeDetection"].isEnabled()
+        warned, dialogs = [], []
+        monkeypatch.setattr(mlr, "warn", warned.append)
+        monkeypatch.setattr(QtUI, "params_dialog", lambda self, *a, **k: dialogs.append(a[0]))
+        win._registered_actions["plotSpikeDetection"].trigger()
+        assert dialogs == [] and warned and "is still running" in warned[-1]
+        assert win._jobs.job.task.name == "timeSeriesStats"
+    finally:
+        win._jobs.cancel()
+        qtbot.waitUntil(lambda: not win._jobs.busy, timeout=10000)
 
 
 # ------------------------------------ searchForVoxel, Edit > Scan, Select Plugins (step 2B)
@@ -1295,3 +1591,104 @@ def test_select_plugins_item(win, monkeypatch, tmp_path):
     assert seen and seen[0][0] == "Choose plugins you wish to install"
     assert seen[0][1][:2] == ["Default", "GLM_v2"]
     assert not (tmp_path / "prefs.mat").exists()
+
+
+# -------------------------------- searchForVoxel / Edit > Scan review fixes (step 2B, later)
+@pytest.mark.session
+def test_interrogate_overlay_off_ends_continuous_mode(win, qtbot):
+    """Turning Plots > Interrogate Overlay off while continuous mode runs resets the view's
+    interrogator state: continuous mode ends and its window closes (it used to stay half alive,
+    its window open and its mouse functions gone)."""
+    pytest.importorskip("pyqtgraph")
+    from mrpytools.plot import mainimage as MI
+    from mrpytools.plot import searchvoxel as SV
+    row, col = _choose_search_for_voxel(win)
+    win._mouse_clicked(row, col)
+    (dlg,) = _params_dialogs(win, "Look for voxel")
+    cm = SV.continuous_mode()
+    assert cm is not None and MI.mouse_functions_owner(win.v) is cm
+    win._interrogate_action.trigger()                    # Interrogate Overlay off
+    assert not SV.continuous_mode_active() and cm.handle.closed
+    assert MI.mouse_functions(win.v) == (None, None)
+    dlg.reject()
+
+
+@pytest.mark.session
+def test_surface_marks_are_depth_tested_toward_the_viewer(win, qtbot):
+    """searchForVoxel's dot on a surface is depth-tested -- the far side of the brain hides it,
+    as MATLAB's plot3 point -- and drawn half its size toward the viewer on the line of sight
+    through the vertex, so that the surface around it does not cut it; turning the camera puts
+    it on the new line of sight. Dots on a 2-D image stay on top."""
+    from mrpytools.core.view import view_set
+    from mrpytools.gui.imageview import SURFACE_FRONT_IS_MIN
+    from mrpytools.plot.mainimage import ImageMarks
+    iv = win.imageView
+    win.refresh()
+    assert iv.set_marks(ImageMarks(points=np.array([[10.0, 20.0]]))) == 1
+    assert iv._marks[0]._vshare.gl_state.get("depth_test") is False
+    view_set(win.v, "curBase", 1)                                # the surface
+    win.refresh()
+    assert iv.set_marks(ImageMarks(vertices=(5,), size=12.0)) == 1
+    assert iv._marks[0]._vshare.gl_state.get("depth_test") is True
+    vertex = np.asarray(iv._surf[0][5:6], float)
+
+    def placed():
+        tr = iv.mesh.get_transform("visual", "canvas")
+        moved = np.asarray(iv._toward_viewer(vertex, 12.0), float)
+        a, b = (np.asarray(tr.map(p), float)[0] for p in (vertex, moved))
+        a, b = a[:3] / a[3], b[:3] / b[3]
+        assert abs(a[0] - b[0]) < 0.05 and abs(a[1] - b[1]) < 0.05      # the vertex's pixel
+        assert (b[2] < a[2]) == SURFACE_FRONT_IS_MIN                     # nearer the viewer
+        assert 0 < np.linalg.norm(moved - vertex) < 50
+        return moved
+    m1 = placed()
+    assert iv.set_camera(rotate=90.0)
+    m2 = placed()
+    assert not np.allclose(m1, m2)
+    iv.set_marks(None)
+
+
+def test_quit_after_a_declined_save_asks(qtbot, tmp_path, monkeypatch):
+    """Quitting after a save of mrSession.mat was declined (another program had changed the
+    file): the window asks first (core/mlr.py confirm_quit). Cancel keeps it open and the session
+    loaded; Quit without saving closes it, leaves the file alone and writes a mrLastView.mat that
+    fits the session on disk (core/lastview.py), not one naming the group only mrPyTools had."""
+    from _session_factory import make_session
+    from mrpytools.core.mlr import CANCEL, OVERWRITE, QUIT_WITHOUT_SAVING, SessionChangedError, mlr
+    from mrpytools.core.view import view_set
+    from mrpytools.gui.mainwindow import MainWindow
+    from mrpytools.io import matfile
+    from mrpytools.io import session as session_io
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(), box.detailedText())))
+    rng = np.random.default_rng(0)
+    make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)],
+                 monkeypatch=monkeypatch)
+    w = MainWindow(read_only=False)             # (a synthetic session: mrLastView.mat may be written)
+    qtbot.addWidget(w)
+    w.show()
+    w.open_view()
+    path = tmp_path / "mrSession.mat"
+    d = matfile.loadmat(str(path))              # "MATLAB" saves the session
+    d["session"].description = "saved by MATLAB"
+    matfile.savemat(str(path), d,
+                    header_text="MATLAB 5.0 MAT-file, Platform: MACA64, Created on: Wed Nov 25 10:41:17 2026")
+    answers = []
+
+    def ask(question, choices, default=None):
+        answers.append((question, list(choices), default))
+        return CANCEL if len(answers) <= 2 else QUIT_WITHOUT_SAVING
+    monkeypatch.setattr(w._ui, "ask_question", ask)
+    with pytest.raises(SessionChangedError):
+        view_set(w.v, "newGroup", "Averages")   # the save is declined; the group stays in memory
+    view_set(w.v, "curGroup", 2)
+    w.close()                                   # asked: Cancel
+    assert len(answers) == 2 and answers[1][1] == [OVERWRITE, QUIT_WITHOUT_SAVING, CANCEL]
+    assert answers[1][2] == CANCEL and w.isVisible() and mlr.is_open and w.v is not None
+    w.close()                                   # asked: Quit without saving
+    assert len(answers) == 3 and not mlr.is_open
+    saved, _ = session_io.load_last_view(str(tmp_path))
+    assert saved.curGroup == 1.0
+    assert matfile.loadmat(str(path))["session"].description == "saved by MATLAB"
+    assert not dialogs, dialogs

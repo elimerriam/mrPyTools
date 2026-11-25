@@ -34,7 +34,7 @@ import logging
 import numpy as np
 
 from ..core.mlr import mlr
-from ..core.prefs import cellstr, get_pref, set_pref
+from ..core.prefs import cellstr, get_pref, reread_pref, set_pref
 from ..io.matfile import is_empty
 
 __all__ = ["BUILT_IN", "DIALOG_TITLE", "RESTART_MESSAGE", "selected_plugins", "plugin_choices",
@@ -143,9 +143,13 @@ def select_plugins(v=None):
     """Edit > Select Plugins (DefaultPlugin's selectPlugins -> mlrPlugin with no view): the
     plugin dialog; on OK the selection is stored in the selectedPlugins preference (written into
     ``~/.mrDefaults.mat`` only if it changed) and, if it changed, mlrPlugin's warning that a
-    restart is needed. Returns the new list of names, or None if cancelled. Without a GUI the
-    dialog answers with the current selection (nothing changes)."""
+    restart is needed. The selection shown and changed is the one in the file now (core/prefs.py
+    reread_pref): MATLAB may have saved another since this program read the file, and the names
+    written back are computed from it. Returns the new list of names, or None if cancelled.
+    Without a GUI the dialog answers with the current selection (nothing changes). Raises
+    PrefsFileError when the file cannot be read completely (nothing changes then)."""
     from ..plugins.registry import available_plugins
+    reread_pref("selectedPlugins")
     previous = selected_plugins()
     available = available_plugins()
     rows = plugin_choices(previous, available)

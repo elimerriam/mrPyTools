@@ -100,14 +100,16 @@ register_interrogator("glmContrastPlot", _I + "glm_contrast_plot")
 
 # ==============================================================================================
 # the Analysis menu, top to bottom. ``title`` is the name in the status bar ('<title> done') and
-# in error dialogs; the time-series commands show the wait cursor while they run.
+# in error dialogs; the time-series commands show the wait cursor while they run. Labels as in
+# mrLoadRetGUI.fig (the Motion Compensation submenu: Full Motion Comp, Within Scans, Between
+# Scans, Slice Time Correction (only)), plus GLM_v2Plugin.m:235's Apply MotionComp Transforms.
 # ==============================================================================================
 _MC = "/Analysis/Motion Compensation"
 register_command(MenuCommand(
-    name="motionComp", label="Motion Compensation", menu=_MC, title="Motion compensation",
+    name="motionComp", label="Full Motion Comp", menu=_MC, title="Motion compensation",
     run=_A + "motioncomp:motion_comp", wait_cursor=True))
 register_command(MenuCommand(
-    name="motionCompWithinScan", label="Within Scan", menu=_MC,
+    name="motionCompWithinScan", label="Within Scans", menu=_MC,
     title="Within-scan motion compensation", run=_A + "motioncomp:motion_comp_within_scan",
     wait_cursor=True))
 register_command(MenuCommand(
@@ -115,8 +117,10 @@ register_command(MenuCommand(
     title="Between-scan motion compensation", run=_A + "motioncomp:motion_comp_between_scans",
     wait_cursor=True))
 register_command(MenuCommand(
-    name="sliceTimeCorrect", label="Slice Time Correction Only", menu=_MC, separator=True,
+    name="sliceTimeCorrect", label="Slice Time Correction (only)", menu=_MC,
     title="Slice time correction", run=_A + "motioncomp:slice_time_correct", wait_cursor=True))
+register_command(MenuCommand(               # GLM_v2Plugin.m:235 -> applyMotionCompTransform
+    name="applyMotionCompTransform", label="Apply MotionComp Transforms", menu=_MC))
 register_command(MenuCommand(
     name="averageTSeries", label="Average Time Series", title="Average time series",
     run=_A + "average:average_tseries", wait_cursor=True))
@@ -198,9 +202,10 @@ register_command(MenuCommand(               # mrLoadRetGUI.m:2624 -> mlrDisplayE
     title="Display EPI images", run="mrpytools.plot.epi:display_epi_command", done=_no_message,
     concurrent=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:2633 -> mlrSpikeDetector; computes
-    name="plotSpikeDetection", label="Spike detection", menu="/Plots",   # in the background
+    name="plotSpikeDetection", label="Spike detection", menu="/Plots",   # in the background;
     title="Spike detection", run="mrpytools.plot.spikes:spike_detection_command",
-    done=_no_message, background=True))
+    done=_no_message, background=True,      # shows a stored spikeInfo while another job runs,
+    concurrent=True))                       # refuses (JobBusy, a warning) only to compute
 register_command(MenuCommand(               # mrLoadRetGUI.m:2642 -> mrFlatViewer / mrSurfViewer
     name="flatViewerMenuItem", label="Flat Viewer", menu="/Plots",
     enable_if=flat_or_surface_base, label_for=flat_viewer_label))
@@ -215,8 +220,12 @@ register_command(MenuCommand(               # mrLoadRetGUI.m:2749 -> calcDist(v,
 # ==============================================================================================
 # the Overlays menu (GLM_v2Plugin.m:242-244)
 # ==============================================================================================
-register_command(MenuCommand(               # -> combineTransformOverlays
-    name="transformOverlaysMenuItem", label="Combine/Transform Overlays", menu="/Overlays"))
+register_command(MenuCommand(               # -> combineTransformOverlays (edit/combine.py)
+    name="transformOverlaysMenuItem", label="Combine/Transform Overlays", menu="/Overlays",
+    title="Combine/Transform overlays",
+    run=_E + "combine:combine_transform_overlays_command",
+    done=lambda names: None if not names else
+    f"Installed {len(names)} overlay{'' if len(names) == 1 else 's'}: {', '.join(names)}"))
 
 # ==============================================================================================
 # File > Import and File > Export (mrLoadRetGUI.fig; mrOpenWindow.m:93 adds Export for Analysis

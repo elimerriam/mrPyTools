@@ -32,6 +32,13 @@ function plots_check(sessionDir, erSessionDir, surfRelaxDir)
 if nargin < 1, help plots_check; return; end
 if nargin < 2, erSessionDir = ''; end
 if nargin < 3, surfRelaxDir = ''; end
+% meanTSeries and plotMeanFourierAmp's dispFourierAmp call nanmean, which comes with the
+% Statistics and Machine Learning Toolbox (mrTools has no nanmean.m): stop now, not half-way
+if exist('nanmean', 'file') == 0 && exist('nanmean', 'builtin') == 0
+  error(['(plots_check) nanmean is not on the MATLAB path: meanTSeries and plotMeanFourierAmp ' ...
+         'need it (Statistics and Machine Learning Toolbox). Install the toolbox, or put a ' ...
+         'nanmean.m on the path, then run plots_check again.']);
+end
 metaArgs = {sessionDir, erSessionDir, surfRelaxDir};
 sessionDir = expandHome(sessionDir);
 erSessionDir = expandHome(erSessionDir);
@@ -109,12 +116,13 @@ for k = 1:length(SERIES)
     s.signalX{i} = []; s.signalY{i} = [];
     for j = 1:length(lns)
       ln = lns(j);
-      if strcmp(get(ln, 'Marker'), '.')
+      edgeColor = get(ln, 'MarkerEdgeColor');
+      if strcmp(get(ln, 'Marker'), '.')                          % plot(f, meanfft, 'k.-')
         s.fftX{i} = get(ln, 'XData'); s.fftY{i} = get(ln, 'YData');
-      elseif isequal(get(ln, 'Color'), [1 0 0])
-        s.signalX{i} = get(ln, 'XData'); s.signalY{i} = get(ln, 'YData');
-      else
+      elseif isnumeric(edgeColor) && isequal(edgeColor, [0.5 0.5 0.5])  % 'MarkerEdgeColor',[.5 .5 .5]
         s.noiseX{i} = get(ln, 'XData'); s.noiseY{i} = get(ln, 'YData');
+      else                                                       % plot(f, a, 'ro'): 'auto' edge
+        s.signalX{i} = get(ln, 'XData'); s.signalY{i} = get(ln, 'YData');
       end
     end
     s.fftXLim{i} = get(ax, 'XLim');
@@ -204,10 +212,17 @@ v = newView;
 if isempty(v), error('(plots_check) could not open a view on %s', sessionDir); end
 
 function closeFigure(fig)
-% the graph figure goes (not with closeGraphWin, which saves its position in ~/.mrDefaults.mat)
+% the graph figure goes (not with closeGraphWin, which saves its position in ~/.mrDefaults.mat);
+% forgetting it in MLR and deleting it are tried separately, so that one failing does not skip
+% the other
 global MLR
 try
-  if isfield(MLR, 'graphFigure'), MLR.graphFigure = setdiff(MLR.graphFigure, fig); end
+  if isfield(MLR, 'graphFigure') && ~isempty(MLR.graphFigure)
+    MLR.graphFigure = MLR.graphFigure(MLR.graphFigure ~= fig);
+  end
+catch
+end
+try
   if ~isempty(fig) && ishandle(fig), delete(fig); end
 catch
 end

@@ -25,16 +25,18 @@ from mrpytools.plugins.registry import AnalysisType, MenuCommand
 
 from test_interrogators import sess  # noqa: F401
 
-# The Analysis menu as gui/mainwindow.py built it by hand before the registry: labels, order,
-# separators, the Motion Compensation submenu, the disabled GLM_v2 placeholder, no shortcuts.
+# The Analysis menu: mrLoadRetGUI.fig's labels, order and separators -- the Motion Compensation
+# submenu as MATLAB labels it (Full Motion Comp, Within Scans, Between Scans, Slice Time
+# Correction (only), no separator) with GLM_v2Plugin.m:235's Apply MotionComp Transforms (a
+# disabled placeholder) --, the disabled GLM_v2 placeholder, no shortcuts.
 # Rows are menu_outline's (depth, kind, label, enabled, shortcut).
 OLD_ANALYSIS_MENU = [
     (0, "menu", "Motion Compensation", True, ""),
-    (1, "item", "Motion Compensation", True, ""),
-    (1, "item", "Within Scan", True, ""),
+    (1, "item", "Full Motion Comp", True, ""),
+    (1, "item", "Within Scans", True, ""),
     (1, "item", "Between Scans", True, ""),
-    (1, "separator", "", True, ""),
-    (1, "item", "Slice Time Correction Only", True, ""),
+    (1, "item", "Slice Time Correction (only)", True, ""),
+    (1, "item", "Apply MotionComp Transforms", False, ""),
     (0, "item", "Average Time Series", True, ""),
     (0, "item", "Concatenate Time Series", True, ""),
     (0, "separator", "", True, ""),
@@ -51,13 +53,13 @@ OLD_ANALYSIS_MENU = [
 # as the old _ANALYSES table, _analysis_command, _cor_anal, _event_related and
 # _event_related_glm had them
 OLD_ITEMS = {
-    "Motion Compensation": ("motioncomp", "motion_comp", "Motion compensation", True),
-    "Within Scan": ("motioncomp", "motion_comp_within_scan", "Within-scan motion compensation",
-                    True),
+    "Full Motion Comp": ("motioncomp", "motion_comp", "Motion compensation", True),
+    "Within Scans": ("motioncomp", "motion_comp_within_scan", "Within-scan motion compensation",
+                     True),
     "Between Scans": ("motioncomp", "motion_comp_between_scans",
                       "Between-scan motion compensation", True),
-    "Slice Time Correction Only": ("motioncomp", "slice_time_correct", "Slice time correction",
-                                   True),
+    "Slice Time Correction (only)": ("motioncomp", "slice_time_correct", "Slice time correction",
+                                     True),
     "Average Time Series": ("average", "average_tseries", "Average time series", True),
     "Concatenate Time Series": ("concat", "concat_tseries", "Concatenate time series", True),
     "Time Series Statistics": ("tsstats", "time_series_stats", "Time series statistics", True),
@@ -105,6 +107,9 @@ def test_builtin_items_run_the_old_functions(monkeypatch):
         assert e.title == title and e.wait_cursor is wait, label
         assert e.done_text("params") == f"{title} done" and e.done_text(None) is None, label
     assert R.entry_by_label("GLM analysis (v2)").run is None
+    assert R.entry_by_label("Apply MotionComp Transforms").run is None
+    assert R.menu_entry("applyMotionCompTransform").path == \
+        "/Analysis/Motion Compensation/Apply MotionComp Transforms"
     assert R.entry_by_path("/Analysis/View/Modify Params & Recompute").name == "recomputeAnalysis"
 
 
@@ -294,7 +299,7 @@ def test_menu_placement(caplog):
                                    after="/Analysis/Average Time Series", separator=True))
     R.register_command(MenuCommand(name="inMC", label="In Motion Comp", run=_run,
                                    menu="/Analysis/Motion Compensation",
-                                   after="/Analysis/Motion Compensation/Within Scan"))
+                                   after="/Analysis/Motion Compensation/Within Scans"))
     R.register_command(MenuCommand(name="tool", label="Tool", run=_run,
                                    menu="/Analysis/Plugin Tools", shortcut="Ctrl+Alt+P"))
     R.register_command(MenuCommand(name="lost", label="Lost", run=_run,
@@ -309,8 +314,8 @@ def test_menu_placement(caplog):
         "View/Modify Params & Recompute", "Plugin Tools", "Lost"]
     assert desc[4].separator and desc[12].is_menu and desc[12].children[0].shortcut == "Ctrl+Alt+P"
     assert [c.label for c in desc[1].children] == [
-        "Motion Compensation", "Within Scan", "In Motion Comp", "Between Scans",
-        "Slice Time Correction Only"]
+        "Full Motion Comp", "Within Scans", "In Motion Comp", "Between Scans",
+        "Slice Time Correction (only)", "Apply MotionComp Transforms"]
     assert (1, "item", "Tool", True, "Ctrl+Alt+P") in R.menu_outline(desc)
 
 
@@ -433,7 +438,7 @@ REGISTRY_OUTLINES = {
         (0, "item", "3D Viewer", False, ""),
         (0, "menu", "Calculate Distance", True, ""),
         (1, "item", "Calculate Distance (segments)", True, "")],
-    "/Overlays": [(0, "item", "Combine/Transform Overlays", False, "")],
+    "/Overlays": [(0, "item", "Combine/Transform Overlays", True, "")],
     "/File/Import": [(0, "item", "Group", False, ""), (0, "item", "Time Series", False, ""),
                      (0, "item", "Overlay", False, "")],
     "/File/Export": [(0, "item", "Export for Analysis", False, ""),
@@ -488,8 +493,8 @@ def test_registry_menu_sections():
 
 
 def test_a_placeholder_of_another_menu_is_replaced_in_place():
-    """3D Viewer, Combine/Transform Overlays, ...: a later port (or a plugin) registers the same
-    name or menu path, and the item is enabled where it was."""
+    """3D Viewer, View in mlrVol, ...: a later port (or a plugin) registers the same name or menu
+    path, and the item is enabled where it was."""
     before = R.menu_outline(R.menu_description("/Plots"))
     R.register_command(MenuCommand(name="viewIn3DMenuItem", label="3D Viewer",
                                    menu="/Plots", run=_run))
@@ -497,12 +502,14 @@ def test_a_placeholder_of_another_menu_is_replaced_in_place():
     i = before.index((0, "item", "3D Viewer", False, ""))
     assert after[i] == (0, "item", "3D Viewer", True, "") and \
         after[:i] + after[i + 1:] == before[:i] + before[i + 1:]
-    R.register_command(MenuCommand(name="combineTransformOverlays",
-                                   label="Combine/Transform Overlays", menu="/Overlays",
-                                   run=_run))                     # by path
-    assert R.menu_outline(R.menu_description("/Overlays")) == [
-        (0, "item", "Combine/Transform Overlays", True, "")]
-    assert R.menu_entry("transformOverlaysMenuItem") is None
+    before = R.menu_outline(R.menu_description("/Edit/Scan"))
+    R.register_command(MenuCommand(name="viewInMlrVol", label="View in mlrVol",
+                                   menu="/Edit/Scan", separator=True, run=_run))   # by path
+    after = R.menu_outline(R.menu_description("/Edit/Scan"))
+    i = before.index((0, "item", "View in mlrVol", False, ""))
+    assert after[i] == (0, "item", "View in mlrVol", True, "") and \
+        after[:i] + after[i + 1:] == before[:i] + before[i + 1:]
+    assert R.menu_entry("scanViewInMlrVolMenuItem") is None
     # the idiom that keeps a placeholder's rules (Flat Viewer: enabling and label by base type)
     fv = R.register_command(dataclasses.replace(R.menu_entry("flatViewerMenuItem"), run=_run),
                             replace=True)
@@ -794,6 +801,29 @@ def test_select_plugins_keeps_what_matlab_saved_meanwhile(plugin_dir, prefs_file
     after = _saved(prefs_file)
     assert after["prefs"].interpMethod == "linear" and "newFigure" in after["figloc"]
     assert list(after["prefs"].selectedPlugins.ravel())[-1] == "goodplug"
+
+
+def test_select_plugins_starts_from_the_selection_in_the_file(plugin_dir, prefs_file,
+                                                              monkeypatch):
+    """A selection MATLAB saved after mrPyTools read the file (its Select Plugins) is the one
+    shown and changed: the names written back are computed from the file's, not from the
+    selection cached at start, which would drop MATLAB's new plugin."""
+    from mrpytools.core import prefs
+    from mrpytools.edit import plugins as EP
+    from mrpytools.io import matfile
+    raw = _saved(prefs_file)
+    raw["prefs"].selectedPlugins = prefs.cellstr(USERS_PLUGINS + ["mrAlign2"])
+    matfile.savemat(str(prefs_file), raw, compress=False)     # MATLAB's Select Plugins, meanwhile
+    seen = {}
+
+    def dialog(title, info, defaults=None, **kw):
+        seen["rows"] = [e[0] for e in info]
+        return dict(defaults, goodplug=1)
+    monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
+    assert EP.select_plugins() == USERS_PLUGINS + ["mrAlign2", "goodplug"]
+    assert "mrAlign2" in seen["rows"]                          # shown as MATLAB's, not ported
+    assert list(_saved(prefs_file)["prefs"].selectedPlugins.ravel()) == \
+        USERS_PLUGINS + ["mrAlign2", "goodplug"]
 
 
 @pytest.mark.parametrize("previous, chosen, shape", [

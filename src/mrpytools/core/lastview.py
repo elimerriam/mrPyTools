@@ -10,6 +10,12 @@ MATLAB                                          Python
 ``mrSaveView(v)``                               :func:`mr_save_view`
 ==============================================  ============================================
 
+Not in MATLAB, so that a mrLastView.mat never names a group or scan its mrSession.mat lacks
+(MATLAB's mrOpenWindow stops in mrErrorDlg on such a group): :func:`mr_save_view` fits the view
+to the mrSession.mat on disk when that may differ from the session in memory (a declined save,
+another program's change; :func:`fit_view_to_groups`), and :func:`restore_last_view` shows the
+nearest group or scan, with a warning, when the file names one the session lacks.
+
 GUI calls that MATLAB makes on the way (scan/slice sliders, panels, refreshMLRDisplay) go to
 the ``mlr.gui_set`` / ``mlr.refresh_display`` hooks, which do nothing without a GUI. Figure
 creation, colormap/menu installation and plugins (mlrPlugin) are GUI matters and are skipped.
@@ -32,8 +38,9 @@ import sys
 
 import numpy as np
 
+from ..io import matfile
 from ..io import session as session_io
-from ..io.matfile import MatStruct, as_list, is_empty
+from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from .mlr import mlr, mr_globals
 from .mlrutil import setext, stripext
 from .prefs import set_pref
@@ -41,7 +48,7 @@ from .validate import isview
 from .view import View, new_view, view_get, view_set, from_cell
 
 __all__ = ["mr_open_window", "restore_last_view", "load_first_anatomy", "mlr_load_last_view",
-           "mr_save_view"]
+           "mr_save_view", "fit_view_to_groups"]
 
 
 def _resolve(path: str) -> str:
@@ -163,14 +170,21 @@ def restore_last_view(v: View, last_view, view_settings=None) -> View:
         else:
             base_loaded = load_first_anatomy(v)
 
-    view_set(v, "curGroup", s.curGroup)
+    # Deviation (robust opening): MATLAB's viewSet stops in mrErrorDlg on a group number beyond
+    # the session's groups (a mrLastView.mat older than mrSession.mat: written while another
+    # program had more groups, or after a declined save). The nearest group is shown instead,
+    # with a warning, without the analyses and scan saved for the other group.
+    cur_group, same_group = _restorable_group(v, s.curGroup)
+    if cur_group is not None:
+        view_set(v, "curGroup", cur_group)
     mlr.gui_set(v, "nScans", view_get(v, "nScans"))
     if base_loaded:
         view_set(v, "curBase", s.curBase)
-        view_set(v, "curScan", s.curScan)
+        if same_group:
+            view_set(v, "curScan", _restorable_scan(v, s.curScan))
         view_set(v, "displayGyrusSulcusBoundary", view_get(lvv, "displayGyrusSulcusBoundary"))
 
-    if "analyses" in lv:
+    if "analyses" in lv and same_group:
         for a in s.analyses:
             view_set(v, "newAnalysis", a)
         view_set(v, "curAnalysis", s.curAnalysis)
@@ -209,6 +223,50 @@ def restore_last_view(v: View, last_view, view_settings=None) -> View:
 
 def _is_number(x) -> bool:
     return isinstance(x, (int, float, np.number)) and not isinstance(x, (bool, np.bool_))
+
+
+def _scalar(x):
+    """The first value of a numeric ``x`` as a float; None if empty, NaN or not a number."""
+    if x is None or isinstance(x, str):
+        return None
+    a = np.ravel(np.asarray(x))
+    if a.size == 0 or a.dtype.kind not in "biuf":
+        return None
+    val = float(a[0])
+    return None if np.isnan(val) else val
+
+
+def _restorable_group(v, saved):
+    """``(group, same)``: the saved group number if the session has that group (``same``), else
+    the nearest group, with a warning (None: the session has no group at all)."""
+    n = int(view_get(v, "nGroups") or 0)
+    g = _scalar(saved)
+    if g is not None and 1 <= g <= n:
+        return g, True
+    shown = "no group" if g is None else f"group {g:g}"
+    if n == 0:
+        mlr.warn(f"(mrOpenWindow) mrLastView.mat names {shown}, but the session has no groups")
+        return None, False
+    near = int(min(max(round(g) if g is not None else 1, 1), n))
+    mlr.warn(f"(mrOpenWindow) mrLastView.mat names {shown}, but the session has {n} group"
+             f"{'s' if n != 1 else ''} (mrLastView.mat was saved for another version of "
+             f"mrSession.mat): showing group {near} ({view_get(v, 'groupName', near)}) instead, "
+             "without the scan and analyses saved for the other group")
+    return float(near), False
+
+
+def _restorable_scan(v, saved):
+    """The saved scan number if the current group has it (MATLAB's viewSet accepts 0 to
+    nScans), else the nearest scan, with a warning."""
+    n = int(view_get(v, "nScans") or 0)
+    sc = _scalar(saved)
+    if sc is not None and 0 <= sc <= n:
+        return sc
+    near = int(min(max(round(sc) if sc is not None else 1, 1), n)) if n else 0
+    mlr.warn(f"(mrOpenWindow) mrLastView.mat names scan "
+             f"{'[]' if sc is None else f'{sc:g}'} of group {view_get(v, 'groupName')}, which has "
+             f"{n} scan{'s' if n != 1 else ''}: showing scan {near}")
+    return float(near)
 
 
 def _isequal_zero(x) -> bool:
@@ -263,18 +321,38 @@ def load_first_anatomy(v: View) -> bool:
 # ----------------------------------------------------------------------------------------------
 # mrSaveView
 # ----------------------------------------------------------------------------------------------
-def mr_save_view(v: View, home_dir=None, compress: bool = False) -> str:
+def mr_save_view(v: View, home_dir=None, compress: bool = False) -> str | None:
     """mrSaveView(v): write ``view`` and ``viewSettings`` to ``<homeDir>/mrLastView.mat``.
 
     ``home_dir`` (Python extension) writes elsewhere; ``compress=True`` writes a compressed v7
     file instead of MATLAB's uncompressed -V6 one (MATLAB reads both). Returns the path.
+
+    Not in MATLAB: mrLastView.mat is made to fit the mrSession.mat beside it. When that file may
+    differ from the session in memory -- a save of it was declined (``mlr.unsaved_change``),
+    another program changed it, or it is not the file mrPyTools read -- the view's current
+    group and scan, its loaded analyses and the scan remembered for each group are mapped onto
+    the file's groups (by name) and scans (by file name), and the analyses of a current group
+    the file lacks are left out, with a warning (:func:`fit_view_to_groups`): MATLAB (viewSet
+    curGroup -> mrErrorDlg) could not open the session otherwise. If that file cannot be read
+    (a MAT v7.3 file), mrLastView.mat is not written: a warning, and None is returned.
     """
     # (mrSetFigLoc('mrLoadRetGUI', figure position): GUI)
     view_settings = MatStruct()
     view_settings.panels = mlr.panels          # MLR.panels or [] (None)
     if home_dir is None:
         home_dir = view_get(v, "homeDir")
-    view = v.to_matlab()
+    s = v.s
+    file_groups, problem = _session_groups_to_fit(home_dir)
+    if problem is not None:
+        mlr.warn(f"(mrSaveView) mrLastView.mat was not written: {problem}")
+        return None
+    if file_groups is not None:
+        s = s.copy(deep=False)
+        notes = fit_view_to_groups(s, mlr.groups, file_groups)
+        if notes:
+            mlr.warn("(mrSaveView) mrLastView.mat was fitted to the mrSession.mat on disk, which "
+                     "differs from mrPyTools' session: " + "; ".join(notes))
+    view = View(s).to_matlab()
     # view.figure = mlrGetFignum(view): a figure number or [] (never a handle object)
     fig = view.get("figure")
     if _is_number(fig):
@@ -287,3 +365,114 @@ def mr_save_view(v: View, home_dir=None, compress: bool = False) -> str:
     except Exception as e:   # MATLAB: mrErrorDlg('(mrQuit) Could not save mrLastView.mat')
         from .viewget_analysis import MatlabError
         raise MatlabError(f"(mrQuit) Could not save mrLastView.mat: {e}") from e
+
+
+def _session_groups_to_fit(home_dir):
+    """``(groups, problem)``: the groups of ``<home_dir>/mrSession.mat`` when that file may
+    differ from the session in memory (else None), or why it cannot be read (else None)."""
+    path = os.path.join(os.fspath(home_dir), "mrSession.mat")
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+            st = os.fstat(f.fileno())
+    except FileNotFoundError:
+        return None, None                   # no session file there: nothing to fit to
+    except OSError as e:
+        return None, f"{path} cannot be read ({e})"
+    current = session_io.SessionStamp.of_bytes(path, data, st)
+    stamp = mlr.session_stamp
+    if (mlr.unsaved_change is None and stamp is not None and current.path == stamp.path
+            and current.same_content(stamp)):
+        return None, None                   # the file mrPyTools read or last wrote
+    if current.hdf5:
+        return None, ("mrSession.mat is now a MAT v7.3 file, which mrPyTools cannot read to fit "
+                      "mrLastView.mat to it")
+    try:
+        groups = matfile.loadmat(data).get("groups")
+    except Exception as e:  # noqa: BLE001
+        return None, f"mrSession.mat cannot be read ({type(e).__name__}: {e})"
+    if not as_list(groups):
+        return None, "mrSession.mat has no groups"
+    return groups, None
+
+
+def fit_view_to_groups(s: MatStruct, mem_groups, file_groups) -> list:
+    """Make the view struct ``s`` (a shallow copy of a live view's, Python form: lists) refer to
+    the groups of a mrSession.mat (``file_groups``) instead of those in memory (``mem_groups``):
+    groups are matched by name and scans by file name, as io/session.py session_differences
+    does. Sets curGroup and curScan (the nearest group, its first scan, if the current group is
+    not in the file -- then without its analyses), and loadedAnalyses, groupScanNum and
+    groupSettings with one entry per group of the file. Fields are replaced, never modified in
+    place. Returns notes on what changed (empty if the two agree)."""
+    mem, disk = as_list(mem_groups), as_list(file_groups)
+    mem_names = [str(g.get("name")) for g in mem]
+    disk_names = [str(g.get("name")) for g in disk]
+    disk_files = [[str(sp.get("fileName")) for sp in as_list(g.get("scanParams"))] for g in disk]
+
+    def to_disk(gi):
+        """1-based group in memory -> 1-based group of the file, or None."""
+        if 1 <= gi <= len(mem) and mem_names[gi - 1] in disk_names:
+            return disk_names.index(mem_names[gi - 1]) + 1
+        return None
+
+    def scan_on_disk(gi, si, dj):
+        """Scan ``si`` of group ``gi`` in memory -> its number in group ``dj`` of the file (by
+        file name; else the nearest scan; 0 stays 0)."""
+        n = len(disk_files[dj - 1])
+        sps = as_list(mem[gi - 1].get("scanParams")) if 1 <= gi <= len(mem) else []
+        if 1 <= si <= len(sps):
+            name = str(sps[si - 1].get("fileName"))
+            if name in disk_files[dj - 1]:
+                return disk_files[dj - 1].index(name) + 1
+        return min(max(si, 1), n) if (n and si) else 0
+
+    notes = []
+    missing = [n for n in mem_names if n not in disk_names]
+    if missing:
+        notes.append("not in the file: group" + ("s " if len(missing) > 1 else " ")
+                     + ", ".join(missing))
+    cg = int(_scalar(s.get("curGroup")) or 1)
+    cs = int(_scalar(s.get("curScan")) or 0)
+    dj = to_disk(cg)
+    if dj is None:
+        dj = min(max(cg, 1), len(disk))
+        new_cs = 1 if disk_files[dj - 1] else 0
+        s.analyses = []
+        s.curAnalysis = None
+        notes.append(f"the current group, {mem_names[cg - 1] if 1 <= cg <= len(mem) else cg}, is "
+                     f"group {disk_names[dj - 1]} instead, without its analyses")
+    else:
+        new_cs = scan_on_disk(cg, cs, dj)
+        if dj != cg:
+            notes.append(f"group {disk_names[dj - 1]} is group {dj} in the file, not {cg}")
+        if new_cs != cs:
+            notes.append(f"the current scan, {cs}, is scan {new_cs} in the file")
+    s.curGroup = float(dj)
+    s.curScan = float(new_cs)
+    la = s.get("loadedAnalyses")
+    if isinstance(la, (list, tuple)) and len(la):
+        fitted = [None] * len(disk)
+        for gi, x in enumerate(la, start=1):
+            j = to_disk(gi)
+            if j is not None:
+                fitted[j - 1] = x
+        s.loadedAnalyses = fitted
+    gsn = s.get("groupScanNum")
+    if not is_empty(gsn):
+        old = np.ravel(np.asarray(gsn, dtype=float), order="F")
+        fitted = np.zeros((1, len(disk)))
+        for gi, x in enumerate(old, start=1):
+            j = to_disk(gi)
+            if j is not None and x > 0:
+                fitted[0, j - 1] = scan_on_disk(gi, int(x), j)
+        s.groupScanNum = fitted
+    gs = s.get("groupSettings")
+    if isinstance(gs, (MatStruct, MatStructArray)) and gs.size:
+        fields = list(gs.fieldnames)
+        fitted = [MatStruct({f: None for f in fields}) for _ in disk]
+        for gi, e in enumerate(as_list(gs), start=1):
+            j = to_disk(gi)
+            if j is not None:
+                fitted[j - 1] = e
+        s.groupSettings = MatStructArray(fitted, fields, (1, len(fitted)))
+    return notes

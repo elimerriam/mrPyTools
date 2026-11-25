@@ -401,6 +401,16 @@ def test_movies_stop(three_scans, headless_ui):
     assert seen["n"] == 2 and d.handle is None
     d.dialog_callback(dict(d.params, sliceNum=2.0))
     assert d.handle is not None and not d.handle.closed
+    # an Animate button pressed after the window was closed opens it again and runs the movie
+    # (MATLAB's figure(fignum) re-creates the window)
+    d.handle.close()
+    assert d.handle is None
+    seen["n"] = 0
+    titles.clear()
+    d.pause = lambda t: pause(t, stop_after=3)
+    d.animate("frameNum", d.params)
+    assert seen["n"] == 3 and len(titles) == 3 and None not in titles
+    assert d.handle is not None and not d.handle.closed and headless_ui.figures[-1] is d.handle
     # closing the dialog (OK) stops it and closes the window
     seen["n"] = 0
     d.pause = lambda t: pause(t, stop_after=2, action=d.close)

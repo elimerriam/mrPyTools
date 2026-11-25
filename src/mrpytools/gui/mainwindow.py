@@ -98,9 +98,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(0)
         self._refresh_timer.timeout.connect(self.refresh)
-        # analyses compute in a worker thread (core/jobs.py, gui/jobs.py), one at a time
+        # analyses compute in a worker thread (core/jobs.py, gui/jobs.py), one at a time. A job's
+        # end -- install, which may switch the group -- waits while a command runs (its progress
+        # bar or drawnow processes events) or getpts picks points in its local event loop
+        # (pick_points), as it waits for a modal dialog
         from .jobs import QtJobRunner
-        self._jobs = QtJobRunner(on_state=self._job_state)
+        self._jobs = QtJobRunner(on_state=self._job_state, can_end=lambda: (
+            self._picking is None and not self._commands_running))
         self._commands_running = 0                # Analysis-menu commands half-way (no redraws)
         self._build_left()
         self._build_right()
@@ -385,7 +389,7 @@ class MainWindow(QtWidgets.QMainWindow):
         act(rr, "Edit Many ROIs", lambda: self._roi_command(
             lambda v: RC.cmd_edit_rois(v, range(1, int(view_get(v, "numROIs") or 0) + 1))))
         act(rr, "Edit All ROIs", lambda: self._roi_command(RC.cmd_edit_all_rois))
-        act(rr, "Info", lambda: self._roi_command(INFO.roi_info), sep=False)
+        act(rr, "Info", lambda: self._roi_command(INFO.roi_info), sep=True)
         self._add_registry_items(ed, "/Edit")                 # Select Plugins (DefaultPlugin.m:39)
         act(ed, "Preferences", self._edit_prefs, sep=True, role=QtGui.QAction.MenuRole.NoRole)
         ed.aboutToShow.connect(self._update_registered_actions)
@@ -475,10 +479,12 @@ class MainWindow(QtWidgets.QMainWindow):
         pl.aboutToShow.connect(self._update_registered_actions)
 
     def _act(self, m, text, slot=None, shortcut=None, checkable=False, sep=False, role=None):
-        """Add a QAction to menu ``m`` (disabled when there is no ``slot``)."""
+        """Add a QAction to menu ``m`` (disabled when there is no ``slot``). ``text`` is shown as
+        it is: an '&' is escaped ('&&'), as Qt would take it for a mnemonic marker (MATLAB's
+        'View/Modify Params & Recompute')."""
         if sep:
             m.addSeparator()
-        a = QtGui.QAction(text, self)
+        a = QtGui.QAction(text.replace("&", "&&"), self)
         if shortcut:
             a.setShortcut(QtGui.QKeySequence(shortcut))
         if checkable:
@@ -548,12 +554,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_timer.stop()
 
     def closeEvent(self, event):  # noqa: N802
-        """mrQuit: stop an analysis computing in the background (nothing of it is installed), save
-        mrLastView.mat (unless --read-only), forget the session, and put back the user interface
-        that was installed before the window opened (e.g. when started from IPython: the no-GUI
-        behaviour)."""
+        """mrQuit: if a save of mrSession.mat was declined, ask first (core/mlr.py confirm_quit:
+        Overwrite / Quit without saving / Cancel -- Cancel keeps the window open, untouched);
+        then stop an analysis computing in the background (nothing of it is installed), save
+        mrLastView.mat (unless --read-only; core/lastview.py fits it to the mrSession.mat on
+        disk), forget the session, and put back the user interface that was installed before the
+        window opened (e.g. when started from IPython: the no-GUI behaviour)."""
         from ..core.lastview import mr_save_view
-        from ..core.mlr import close_session, mlr
+        from ..core.mlr import close_session, confirm_quit, mlr
+        try:
+            go_on = confirm_quit()
+        except Exception as e:  # noqa: BLE001  (never leave the window half closed)
+            report_error(e, "Could not check for unsaved changes:", title="mrQuit")
+            go_on = True
+        if not go_on:
+            event.ignore()
+            return
         self._sync_timer.stop()
         self._refresh_timer.stop()
         self._stop_jobs()
@@ -1006,9 +1022,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self._set_interrogator_name(name)
 
     def _set_interrogate(self, on):
-        """Plots > Interrogate Overlay (mrInterrogator 'init' / 'end')."""
+        """Plots > Interrogate Overlay (mrInterrogator 'init' / 'end'). The view's interrogator
+        state is reset either way, so mouse functions an interrogator installed are ended first
+        (searchForVoxel's continuous mode: its window closes; plot/mainimage.py
+        end_mouse_functions)."""
         from ..core.mlr import mlr
         from ..core.view import view_get
+        from ..plot.mainimage import end_mouse_functions
         self._interrogate = bool(on)
         act = getattr(self, "_interrogate_action", None)      # not built yet during __init__
         if act is not None and act.isChecked() != self._interrogate:
@@ -1017,6 +1037,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.interrogatorEdit.setVisible(self._interrogate)
         if self.v is None:
             return
+        try:
+            end_mouse_functions(self.v)
+        except Exception as e:  # noqa: BLE001
+            report_error(e, "(mrInterrogator)")
         vn = view_get(self.v, "viewNum")
         if self._interrogate:
             mlr.interrogator[vn] = {"interrogator": self._interrogator}
@@ -1169,6 +1193,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for name, (enabled, text) in state.items():
             action = self._registered_actions[name]
             action.setEnabled(enabled)
+            text = text.replace("&", "&&")        # (not a mnemonic: shown as it is, as _act)
             if action.text() != text:
                 action.setText(text)
         for path, sub in sorted(self._registry_menus.items(), key=lambda kv: -len(kv[0])):

@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gui = ["PySide6>=6.5", "vispy>=0.14", "pyqtgraph>=0.13", "pytest-qt>=4"]
+gui = ["PySide6>=6.5", "vispy>=0.14", "pyqtgraph>=0.14", "pytest-qt>=4"]   # pyqtgraph: GraphWindow's partial redraws rely on 0.14's GraphicsLayout.removeItem
 test = ["pytest>=7", "scipy>=1.10"]   # scipy: cross-checks in a few tests; mrpytools itself uses numpy only
 nifti = ["nibabel>=5"]
 hdf5 = ["h5py>=3"]

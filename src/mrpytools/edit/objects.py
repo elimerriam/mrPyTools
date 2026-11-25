@@ -25,6 +25,20 @@ def _num(x):
     return float(np.ravel(x)[0])
 
 
+def _num_or(x, default):
+    """A MATLAB number, or ``default`` for [] (a scan in a session file may have an empty
+    junkFrames, nFrames or totalFrames)."""
+    return default if is_empty(x) else _num(x)
+
+
+def _text(x) -> str:
+    """A string field for a dialog: '' for [] (``str(None)`` would put the text 'None' in the
+    field, and so into mrSession.mat on OK)."""
+    if is_empty(x):
+        return ""
+    return x if isinstance(x, str) else str(x)
+
+
 # ---------------------------------------------------------------------------------------------- base
 def default_base_clip(v):
     """'Set defaults' of Edit Base: clip from the histogram (bins holding more than 1/1000 of the voxels)."""
@@ -220,33 +234,50 @@ def edit_session(v):
 
 def edit_group(v):
     """editGroupGUI: description, junk frames and number of frames of every scan of the current group
-    (the frames follow the rules of the dialog: junk <= total, nFrames = total - junk). Saved."""
+    (the frames follow the rules of the dialog: junk <= total, nFrames = total - junk). Saved.
+
+    Only what the dialog changed is written, as editGroupGUI changes a field only when it is
+    edited: an empty description, junk frames or frames value ([] in the session file) is shown
+    as '', 0 and total - junk, and stays [] unless edited (Add Scan opens this dialog on the
+    whole group, old scans included). An empty totalFrames leaves the frames unbounded."""
     cur = int(view_get(v, "currentGroup"))
     group = mlr.groups[cur - 1]
     if is_empty(group.scanParams):
         return False
     scans = as_list(group.scanParams)
-    info, defaults = [], {}
+    info, defaults, totals = [], {}, {}
     for i, sp in enumerate(scans, 1):
-        total = int(_num(sp.totalFrames))
-        info += [[f"description{i}", str(sp.description), f"Description of scan {i} ({sp.fileName})"],
-                 [f"junkFrames{i}", float(_num(sp.junkFrames)), "round=1", f"minmax=[0 {total}]",
-                  f"Number of junk frames of scan {i} (total frames: {total})"],
-                 [f"nFrames{i}", float(_num(sp.nFrames)), "round=1", f"minmax=[0 {total}]",
+        total = _num_or(sp.get("totalFrames"), None)
+        totals[i] = total
+        junk = _num_or(sp.get("junkFrames"), 0.0)
+        nfr = _num_or(sp.get("nFrames"), 0.0 if total is None else max(total - junk, 0.0))
+        desc = _text(sp.get("description"))
+        top = "inf" if total is None else str(int(total))
+        info += [[f"description{i}", desc, f"Description of scan {i} ({sp.fileName})"],
+                 [f"junkFrames{i}", junk, "round=1", f"minmax=[0 {top}]",
+                  f"Number of junk frames of scan {i} (total frames: "
+                  f"{'unknown' if total is None else int(total)})"],
+                 [f"nFrames{i}", nfr, "round=1", f"minmax=[0 {top}]",
                   f"Number of frames of scan {i}"]]
-        defaults.update({f"description{i}": str(sp.description), f"junkFrames{i}": float(_num(sp.junkFrames)),
-                         f"nFrames{i}": float(_num(sp.nFrames))})
+        defaults.update({f"description{i}": desc, f"junkFrames{i}": junk, f"nFrames{i}": nfr})
     p = mlr.params_dialog(f"Edit group {group.name}", info, defaults, modal=True)
     if p is None:
         return False
     for i, sp in enumerate(scans, 1):
-        total = _num(sp.totalFrames)
-        sp.description = p[f"description{i}"]
+        total = totals[i]
+        if p[f"description{i}"] != defaults[f"description{i}"]:
+            sp.description = _text(p[f"description{i}"])
         junk, nfr = float(p[f"junkFrames{i}"]), float(p[f"nFrames{i}"])
         if junk != defaults[f"junkFrames{i}"]:              # changing the junk frames resets nFrames = total - junk
-            junk = min(junk, total)
-            nfr = total - junk
-        sp.junkFrames, sp.nFrames = junk, min(nfr, total)
+            if total is None:                               # (no total: the frames only as typed)
+                sp.junkFrames = junk
+                if nfr != defaults[f"nFrames{i}"]:
+                    sp.nFrames = nfr
+            else:
+                junk = min(junk, total)
+                sp.junkFrames, sp.nFrames = junk, total - junk
+        elif nfr != defaults[f"nFrames{i}"]:
+            sp.nFrames = nfr if total is None else min(nfr, total)
     save_session()
     return True
 

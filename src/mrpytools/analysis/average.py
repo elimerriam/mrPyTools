@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..core.mlr import mlr
+from ..core.mlr import SessionChangedError, check_session_file, mlr
 from ..core.view import delete_view, new_view, to_cell, view_get, view_set
 from ..io import matfile
 from ..io.matfile import MatStruct, is_empty
@@ -17,7 +17,8 @@ from ..io.tseries import load_tseries, save_new_tseries
 from ..mlab import as_row, cell_row
 from .registration import warp_affine3
 
-__all__ = ["average_tseries", "average_reconcile_params", "num2str_row", "INTERP_METHODS"]
+__all__ = ["average_tseries", "average_reconcile_params", "num2str_row", "INTERP_METHODS",
+           "added_scan_file"]
 
 INTERP_METHODS = ["nearest", "linear"]
 
@@ -141,6 +142,9 @@ def average_tseries(v, params=None, *, just_get_params=False, default_params=Fal
         return None
     if just_get_params:
         return params
+    # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
+    # computed or written, rather than when the new scan is saved (core/mlr.py)
+    check_session_file("Average time series")
     scan_list = [int(s) for s in np.ravel(params.scanList)]
     shift_list, reverse_list = np.ravel(params.shiftList), np.ravel(params.reverseList)
     base_scan = int(np.ravel(params.baseScan)[0])
@@ -240,11 +244,32 @@ def _average(v, view_base, view_ave, params, scan_list, shift_list, reverse_list
     sp.vol2mag = vol2mag
     sp.vol2tal = vol2tal
     hdr = read_nifti_header(view_get(v, "tseriesPath", base_scan))
-    _, filename = save_new_tseries(view_ave, ave, sp, hdr)
+    n_before = int(view_get(view_ave, "nScans"))
+    try:
+        _, filename = save_new_tseries(view_ave, ave, sp, hdr)
+    except SessionChangedError:
+        # saving mrSession.mat was declined after viewSet newScan had added the scan: it stays in
+        # memory (a later save keeps it), so it gets its sidecar all the same
+        filename = added_scan_file(view_ave, n_before)
+        if filename:
+            _save_sidecar(view_ave, filename, params)
+        raise
+    _save_sidecar(view_ave, filename, params)
+    progress("Computing average tSeries", 1.0)
+    return params
+
+
+def _save_sidecar(view_ave, filename, params):
     import os
     tdir = view_get(view_ave, "tseriesdir")
     matfile.savemat(os.path.join(tdir, os.path.splitext(filename)[0] + ".mat"),
                     {"evalstr": "view = newView('Volume'); view = averageTSeries(view,params);",
                      "params": params, "tseriesFileName": filename})
-    progress("Computing average tSeries", 1.0)
-    return params
+
+
+def added_scan_file(view, n_before):
+    """The file name of the scan viewSet newScan added to ``view``'s current group (which had
+    ``n_before`` scans), or None if none was added -- for a command whose save of mrSession.mat
+    was declined after the scan was added (saveNewTSeries adds it, then saves)."""
+    n = int(view_get(view, "nScans") or 0)
+    return view_get(view, "tseriesFile", n) if n == n_before + 1 else None

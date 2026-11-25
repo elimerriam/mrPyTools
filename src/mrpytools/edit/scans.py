@@ -1,7 +1,9 @@
 """Edit > Scan commands: Add Scan, Copy scan(s)..., Paste Scan, Delete Scan, Link Stimfile and
 Unlink Stimfile (mrLoadRetGUI.m's callbacks, with GLM_v2's multi-scan copy/paste and Unlink
-Stimfile; File/deleteScans.m; saveNewTSeries.m and copyNiftiFile.m for a file). Qt-free: the
-dialogs go through ``mlr.ui``.
+Stimfile; File/deleteScans.m). Qt-free: the dialogs go through ``mlr.ui``. A file becomes a scan
+through io/tseries.py's ports of saveNewTSeries.m and copyNiftiFile.m
+(:func:`~mrpytools.io.tseries.save_new_tseries_file`,
+:func:`~mrpytools.io.tseries.copy_nifti_file`; re-exported here).
 
 What each writes, as MATLAB does: Add Scan and Paste Scan a time series file in the group's
 TSeries directory (Add Scan only when the chosen file is elsewhere) and the new scan into
@@ -14,8 +16,6 @@ not to overwrite it); it propagates and stops the command.
 from __future__ import annotations
 
 import os
-import shutil
-from datetime import datetime, timedelta
 
 import numpy as np
 
@@ -23,6 +23,8 @@ from ..core.mlr import mlr
 from ..core.prefs import get_pref
 from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, is_empty
+# (io/tseries.py's ports, re-exported: their first home was this module)
+from ..io.tseries import copy_nifti_file, new_tseries_name, save_new_tseries_file
 
 __all__ = ["add_scan", "copy_scans", "paste_scans", "delete_scans", "link_stimfile",
            "unlink_stimfile", "copy_nifti_file", "save_new_tseries_file", "isscan_strict",
@@ -35,7 +37,7 @@ SCAN_FIELDS = ("description", "fileName", "fileType", "niftiHdr", "voxelSize", "
 
 
 # ----------------------------------------------------------------------------------------------
-# helpers: isscan (one output), file names, copyNiftiFile, saveNewTSeries for a file
+# helpers: isscan (one output), directories
 # ----------------------------------------------------------------------------------------------
 def isscan_strict(sp) -> bool:
     """``tf = isscan(scanParams)`` with one output, as the paste callbacks call it: every one of
@@ -57,83 +59,6 @@ def _same_dir(a, b) -> bool:
         return os.path.samefile(a, b)
     except OSError:
         return os.path.normpath(os.path.abspath(a)) == os.path.normpath(os.path.abspath(b))
-
-
-def new_tseries_name(directory, ext, date_format="%y%m%d", now=None) -> str:
-    """``['tseries-', datestr(now, <date>), '-', datestr(now, 'HHMMSS'), ext]`` -- saveNewTSeries'
-    'yymmdd' (Add Scan writes 'mmddyy': ``date_format='%m%d%y'``) -- moved on by a second while a
-    file of that name (or its .hdr/.img partner) exists: MATLAB's two scans made within one
-    second get the same name, and the second overwrites the first's data (both scans then point
-    at it)."""
-    now = datetime.now() if now is None else now
-    while True:
-        name = f"tseries-{now.strftime(date_format)}-{now:%H%M%S}{ext}"
-        stem = os.path.join(directory, os.path.splitext(name)[0])
-        if not any(os.path.exists(stem + e) for e in (ext, ".hdr", ".img", ".nii", ".mat")):
-            return name
-        now += timedelta(seconds=1)
-
-
-def copy_nifti_file(from_filename, to_filename, make_link=False, caller="copyNiftiFile") -> bool:
-    """copyNiftiFile.m: copy a NIfTI file -- a .hdr/.img pair or a .nii file, plus an associated
-    .mat file of the same name if there is one -- to ``to_filename`` (its extension follows the
-    source's). Checks that every file exists first (a warning and False otherwise); asks before
-    overwriting the destination (askuser; without a GUI: No, nothing copied, False).
-    ``make_link``: symbolic links instead of copies (1), hard links (2). Returns True when done."""
-    from_filename, to_filename = os.fspath(from_filename), os.fspath(to_filename)
-    stem_from = os.path.splitext(from_filename)[0]
-    stem_to = os.path.splitext(to_filename)[0]
-    ext = os.path.splitext(from_filename)[1].lstrip(".")
-    extensions = ["hdr", "img"] if ext in ("img", "hdr") else [ext]
-    if os.path.isfile(stem_from + ".mat"):
-        extensions.append("mat")
-    for e in extensions:
-        if not os.path.isfile(f"{stem_from}.{e}"):
-            mlr.warn(f"({caller}) Could not find nifti file {from_filename}")
-            return False
-    for k, e in enumerate(extensions):
-        src, dst = f"{stem_from}.{e}", f"{stem_to}.{e}"
-        if k == 0 and os.path.isfile(dst):
-            answer = mlr.ui.ask_question(f"({caller}) File {os.path.basename(to_filename)} "
-                                         "already exists, overwrite", ["Yes", "No"], "No")
-            if answer != "Yes":
-                return False
-        if make_link:
-            mlr.disp(f"({caller}) Linking file {src} to {dst}")
-            if os.path.lexists(dst):
-                os.remove(dst)
-            (os.link if make_link == 2 else os.symlink)(os.path.abspath(src), dst)
-        else:
-            mlr.disp(f"({caller}) Copying file {src} to {dst}")
-            shutil.copy2(src, dst)
-    return True
-
-
-def save_new_tseries_file(v, tseries_path, scan_params=None, make_link=False):
-    """``[view, filename] = saveNewTSeries(view, tseriesFilename, scanParams, hdr, makeLink)``
-    for a file: copy the NIfTI file into the current group's TSeries directory (copyNiftiFile)
-    under ``scanParams.fileName`` -- if empty, ``tseries-<yymmdd>-<HHMMSS>`` with the source's
-    extension (:func:`new_tseries_name`) -- and add it as a scan (viewSet newScan, which reads
-    the header and saves mrSession.mat). ``scanParams.nFrames`` defaults to the file's frames.
-    Returns the new file name, or None when the copy did not happen (copyNiftiFile's warning).
-
-    (io/tseries.py save_new_tseries' branch for a file name copies the file under the source's
-    own name, not scanParams.fileName, so viewSet newScan would not find the scan's file -- and
-    raises copying within one TSeries directory; this follows saveNewTSeries.m.)"""
-    from ..io.mlrimage import read_nifti_header
-    sp = MatStruct(fileName=None, junkFrames=0.0, description="") if scan_params is None \
-        else scan_params.copy(deep=False)
-    directory = view_get(v, "tseriesdir")
-    os.makedirs(directory, exist_ok=True)
-    if is_empty(sp.get("fileName")):
-        sp.fileName = new_tseries_name(directory, os.path.splitext(tseries_path)[1])
-    path = os.path.join(directory, sp.fileName)
-    if not copy_nifti_file(tseries_path, path, make_link, caller="saveNewTSeries"):
-        return None
-    if "nFrames" not in sp:
-        sp.nFrames = float(np.ravel(read_nifti_header(tseries_path).dim)[4])
-    view_set(v, "newScan", sp)
-    return sp.fileName
 
 
 def _start_dir(path):
@@ -245,19 +170,23 @@ def paste_scans(v):
 # ----------------------------------------------------------------------------------------------
 # Delete Scan (deleteScanMenuItem_Callback -> deleteScans.m)
 # ----------------------------------------------------------------------------------------------
-def delete_scans(v, scan_list=None, group=None):
+def delete_scans(v, scan_list=None, group=None, *, fix_aux_params=True):
     """Edit > Scan > Delete Scan (deleteScanMenuItem_Callback, deleteScans(v,scanList,group)):
     choose scans of the current group (selectInList, the current scan ticked; ``scan_list`` skips
     the dialog; ``group`` switches group first) and remove them from the session (viewSet
-    deleteScan; mrSession.mat saved after each). The time series files stay (mrCleanDir removes
-    them). Each scan is found again by its file name before it goes, since the numbers move as
-    scans are deleted. Returns the file names deleted, or None (no scans in the group, cancelled,
-    or a number that is not a scan).
+    deleteScan, with their auxParams -- stimfile links and the like -- unless
+    ``fix_aux_params=False`` asks for MATLAB's deleteScan, which leaves them and so shifts every
+    later scan's; mrSession.mat saved after each). The time series files stay (mrCleanDir removes
+    them). Returns the file names of the scans deleted, in the order chosen, or None (no scans in
+    the group, cancelled, or a number that is not a scan).
 
-    Fixed on purpose (docs/differences.md): deleteScans looks the file name up in *every* group
-    (viewGet scanNum without a group) and deletes, in the current group, the scan number of the
-    first match -- another scan when an earlier group has a scan with the same file name under
-    another number. Here the name is looked up in the current group."""
+    Fixed on purpose (docs/differences.md): deleteScans finds each scan again by its file name
+    (viewGet scanNum without a group: in every group) and deletes, in the current group, the
+    number of the first match -- another scan when an earlier group has a scan of that file name
+    under another number, or when two scans of the group share the file (Add Scan of a file
+    already in the TSeries directory makes such twins): the first twin goes, whichever was
+    chosen. Here the chosen numbers are deleted, highest first, so that the numbers of the scans
+    still to go do not move."""
     from ..plot.plots import select_scans
     if group is not None:
         view_set(v, "curGroup", group)
@@ -272,35 +201,46 @@ def delete_scans(v, scan_list=None, group=None):
     if bad:
         mlr.disp(f"(mrDeleteScans) No scans {'  '.join(str(b) for b in bad)}")
         return None
-    files = [view_get(v, "tSeriesFile", s) for s in scan_list]
-    group_num = view_get(v, "curGroup")
+    scan_list = list(dict.fromkeys(scan_list))                # (each scan once, in order)
+    files = {s: view_get(v, "tSeriesFile", s) for s in scan_list}
     has_figure = v.s.get("figure") is not None
-    deleted = []
-    for f in files:
-        scan_num, _ = view_get(v, "scanNum", f, group_num)
-        if not is_empty(scan_num):
-            view_set(v, "deleteScan", int(np.ravel(scan_num)[0]))
-            mlr.disp(f"Scan for file {f} deleted.")
-            deleted.append(f)
-        else:
-            mlr.disp(f"(mrDeleteScans) Could not delete scan for file {f}")
+    for s in sorted(scan_list, reverse=True):
+        view_set(v, "deleteScan", s, bool(fix_aux_params))
+        mlr.disp(f"Scan for file {files[s]} deleted.")
         if has_figure:
             view_set(v, "overlayCache", "init")     # scan numbers have changed
             mlr.refresh_display(view_get(v, "viewNum"))
     if scan_list:
         mlr.disp("To remove the nifti files for these deleted scans run mrCleanDir")
-    return deleted or None
+    return [files[s] for s in scan_list] or None
 
 
 # ----------------------------------------------------------------------------------------------
 # Link Stimfile / Unlink Stimfile
 # ----------------------------------------------------------------------------------------------
+def _current_scan_or_refuse(v, caller):
+    """The current scan number, or None -- with a message -- when the current group has no scan
+    to link a stimfile to. (MATLAB's viewSet stimfilename then sets nothing but still saves
+    mrSession.mat, and the menu items report nothing.)"""
+    n = int(view_get(v, "nScans") or 0)
+    s = view_get(v, "curScan")
+    s = None if is_empty(s) else int(np.ravel(s)[0])
+    if n == 0 or s is None or not 1 <= s <= n:
+        mlr.warn(f"({caller}) No scan in group {view_get(v, 'groupName')}: no stimfile "
+                 f"{'linked' if caller == 'linkStimfile' else 'unlinked'}")
+        return None
+    return s
+
+
 def link_stimfile(v, path=None):
     """Edit > Scan > Link Stimfile (linkStimfileMenuItem_Callback): choose a stimulus file
     (``path`` skips the dialog), which must be in the session's Etc directory, and link it to
     the current scan (viewSet stimfilename; mrSession.mat saved). Returns the file name, or None
-    if cancelled. Raises 'Invalid stimfile file' for a path that is not a file and 'Stimfile must
-    be in the Etc directory' for one elsewhere (mrErrorDlg)."""
+    if cancelled -- or refused, with a message, when the current group has no scan (MATLAB saves
+    and says nothing then). Raises 'Invalid stimfile file' for a path that is not a file and
+    'Stimfile must be in the Etc directory' for one elsewhere (mrErrorDlg)."""
+    if _current_scan_or_refuse(v, "linkStimfile") is None:
+        return None
     etc_dir = view_get(v, "etcDir")
     if path is None:
         path = mlr.ui.get_file("Link Stimfile: choose matlab file", start_path=_start_dir(etc_dir),
@@ -319,6 +259,10 @@ def link_stimfile(v, path=None):
 def unlink_stimfile(v):
     """Edit > Scan > Unlink Stimfile (GLM_v2's unlinkStimfileMenuItem_Callback): the current
     scan has no stimulus file any more (viewSet stimfilename ''; mrSession.mat saved). Returns
-    the scan number."""
+    the scan number, or None -- refused, with a message -- when the current group has no scan
+    (MATLAB saves and says nothing then)."""
+    s = _current_scan_or_refuse(v, "unlinkStimfile")
+    if s is None:
+        return None
     view_set(v, "stimfilename", "")
-    return int(view_get(v, "curScan"))
+    return s

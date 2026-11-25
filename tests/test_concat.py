@@ -134,3 +134,68 @@ def test_concat_of_scans_with_different_sforms_asks_for_warp(tmp_path, monkeypat
         assert np.all(np.isnan(cat[0, :, :, T:]))                                          # outside scan 2
     finally:
         mlr.reset()
+
+
+# ---------------------------------------------------------------- a second writer of mrSession.mat
+MATLAB_HEADER = "MATLAB 5.0 MAT-file, Platform: MACA64, Created on: Wed Nov 25 10:41:17 2026"
+
+
+def _matlab_saves(home):
+    """Another program (MATLAB's mrLoadRet with the same session open) saves mrSession.mat."""
+    path = os.path.join(home, "mrSession.mat")
+    d = matfile.loadmat(path)
+    d["session"].description = "saved by MATLAB"
+    matfile.savemat(path, d, header_text=MATLAB_HEADER)
+
+
+def _session_questions(ui):
+    return [c for c in ui.calls_to("ask_question") if "mrSession.mat" in c.args[0]]
+
+
+def _tseries_files(home):
+    d = os.path.join(home, "Concatenation", "TSeries")
+    return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+
+def test_a_changed_session_file_is_asked_about_before_concatenating(sess3, headless_ui):
+    from mrpytools.core.mlr import SessionChangedError
+    v, _ = sess3
+    home = mlr.home_dir
+    _matlab_saves(home)
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    assert _session_questions(headless_ui) == []               # (just the params: nothing asked)
+    with pytest.raises(SessionChangedError, match="'Concatenate time series' was not run"):
+        concat_tseries(v, p)
+    (q,) = _session_questions(headless_ui)
+    assert q.args[0].startswith("Before 'Concatenate time series'")
+    assert view_get(v, "groupNames") == ["Raw"] and _tseries_files(home) == []
+
+
+@pytest.mark.parametrize("when", ["first run", "second run"])
+def test_a_concatenation_whose_save_is_declined_is_taken_out(sess3, headless_ui, monkeypatch, when):
+    """The other program saves while the scans are concatenated, so that a later save of the new
+    scan (the first run's newScan, or a later run's updateScan) is declined: the unfinished scan
+    -- without concatInfo, perhaps with only some runs, which a later save would keep and event-
+    related or GLM analyses would take for one run -- is taken out of memory, its file deleted."""
+    from mrpytools.analysis import concat as cc
+    from mrpytools.core.mlr import SessionChangedError
+    from mrpytools.core.view import view_set
+    v, _ = sess3
+    del mlr.warn                                    # (make_session silenced it for mrInit)
+    home = mlr.home_dir
+    view_set(v, "newGroup", "Concatenation")
+    if when == "first run":
+        real = cc.check_session_file
+        monkeypatch.setattr(cc, "check_session_file", lambda c: (real(c), _matlab_saves(home)))
+    else:
+        real = cc.save_new_tseries
+        monkeypatch.setattr(cc, "save_new_tseries",
+                            lambda *a, **k: (real(*a, **k), _matlab_saves(home))[0])
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    with pytest.raises(SessionChangedError):
+        concat_tseries(v, p)
+    g = view_get(v, "groupNum", "Concatenation")
+    assert view_get(v, "nScans", g) == 0
+    assert _tseries_files(home) == []
+    assert any("unfinished concatenation was taken out again" in w for w in headless_ui.warnings)
+    assert len([v for v in mlr.views if v is not None]) == 1    # (the command's views are gone)

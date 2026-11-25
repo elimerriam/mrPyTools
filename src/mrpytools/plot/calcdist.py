@@ -38,16 +38,14 @@ PROMPT = ("(calcDist) Draw line segments for which you want to compute the dista
 
 def points_to_base_coords(base_coords, points, *, warn=None):
     """calcDist's mapping of getpts' points to base coordinates: ``lineInd =
-    sub2ind(size(baseX), round(yi), round(xi))`` into ``cursliceBaseCoords`` (rows x cols x 3;
-    of a 4-D one -- a cortical depth range -- MATLAB's ``baseCoords(:,:,k)`` takes the first
-    depth). ``points`` is n x 2 (x = column, y = row, axes units). Returns n x 3 base
+    sub2ind(size(baseX), round(yi), round(xi))`` into ``cursliceBaseCoords`` (rows x cols x 3:
+    on a flat, refreshMLRDisplay stores the mean over the cortical depths shown).
+    ``points`` is n x 2 (x = column, y = row, axes units). Returns n x 3 base
     coordinates, or None (after a warning) when a point is off the image -- MATLAB's sub2ind
     errors -- or off the flat patch, where the coordinates are 0 and MATLAB measures from the
     surface vertex nearest the volume's corner."""
     warn = warn or mlr.warn
     bc = np.asarray(base_coords, dtype=float)
-    if bc.ndim == 4:
-        bc = bc[:, :, :, 0]
     pts = np.asarray(points, dtype=float).reshape(-1, 2)
     cols = mround(pts[:, 0])
     rows = mround(pts[:, 1])
@@ -124,10 +122,11 @@ def calc_dist(v, method="pairs", coords=None, *, matlab_roi_euclidean=False,
     (distances>1)``: only when every point is far) and prints the squared distance -- here each
     point more than 1 voxel from its vertex is reported with its distance
     (``matlab_far_points=True`` reproduces MATLAB's message). ``disp``: where messages go
-    (default ``mlr.disp``)."""
-    from ..flatmesh import mesh as M
-    from ..flatmesh.geodesic import dijkstra_to
-    from ..io.surface import load_surf_off, xform_surface_world2array
+    (default ``mlr.disp``).
+
+    'segments' or 'pairs' with fewer than two points return empty arrays without loading the
+    surfaces. After picking, the window repaints (MATLAB's ``drawnow``: the picked line shows),
+    and the wait cursor is up while the surfaces load and Dijkstra runs."""
     disp = disp or mlr.disp
     method = str(method).lower()
     cortical_depth = float(np.mean(np.asarray(view_get(v, "corticalDepth"), dtype=float)))
@@ -153,15 +152,29 @@ def calc_dist(v, method="pairs", coords=None, *, matlab_roi_euclidean=False,
         pts = np.asarray(pts, dtype=float).reshape(-1, 2)
         if method == "pairs" and pts.shape[0] % 2:
             pts = pts[:-1]                                       # an odd last point is dropped
+        mlr.ui.drawnow()                     # MATLAB's drawnow: the picked line shows meanwhile
         coords = points_to_base_coords(base_coords, pts)
         if coords is None:
             return None
     coords = np.atleast_2d(np.asarray(coords, dtype=float))[:, :3]
     if method == "pairs" and coords.shape[0] % 2:
         coords = coords[:-1]                                     # (MATLAB errors)
+    if method in ("segments", "pairs") and coords.shape[0] < 2:
+        return np.zeros(0), np.zeros(0)      # nothing to measure (MATLAB loads the surfaces first)
 
     disp("(calcDist) Computing distance")
-    surf_dir = _surface_dir(v, cm)
+    surf_dir = _surface_dir(v, cm)                               # (may ask for the folder)
+    with mlr.ui.wait_cursor():               # two hemisphere surfaces, the mesh, Dijkstra
+        return _distances(method, coords, cm, base_hdr, surf_dir, cortical_depth, disp,
+                          matlab_roi_euclidean, matlab_far_points)
+
+
+def _distances(method, coords, cm, base_hdr, surf_dir, cortical_depth, disp,
+               matlab_roi_euclidean, matlab_far_points):
+    """calcDist from loading the surfaces on (see :func:`calc_dist`)."""
+    from ..flatmesh import mesh as M
+    from ..flatmesh.geodesic import dijkstra_to
+    from ..io.surface import load_surf_off, xform_surface_world2array
     surfs = []
     for field in ("innerCoordsFileName", "outerCoordsFileName"):
         name = str(cm[field])

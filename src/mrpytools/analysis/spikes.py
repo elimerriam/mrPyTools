@@ -24,6 +24,7 @@ stores each scan's spikeInfo (viewSet 'spikeInfo') and saves the session, as MAT
 from __future__ import annotations
 
 import math
+import re
 import warnings
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,17 +33,17 @@ import numpy as np
 
 from ..core.jobs import Job, Messages, check_cancelled, never_cancelled
 from ..core.mlr import mlr
-from ..core.paramsinfo import parse_numbers
 from ..core.prefs import get_pref
 from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import read_tseries
+from ..mlab import iqr, mcolon, nanmean, prctile
 
 __all__ = ["DEFAULT_CRITERION", "SATURATION_FRAMES", "spike_detector_params", "calc_spike_info",
            "spike_info_from_slices", "slice_spikes", "SliceSpikes", "start_frame",
            "prepare_spike_detector", "compute_spike_detector", "install_spike_detector",
            "SpikeJob", "SpikeScan", "SpikeResult", "nanmean", "prctile", "iqr", "spike_rows",
-           "spike_count", "spike_locations", "has_zvalues"]
+           "spike_count", "spike_locations", "has_zvalues", "parse_scan_list"]
 
 #: mlrSpikeDetector's default criterion (``if exist('criterion')~=1, criterion = 4``).
 DEFAULT_CRITERION = 4.0
@@ -52,56 +53,9 @@ SATURATION_FRAMES = 5
 
 
 # ==============================================================================================
-# MATLAB's statistics, as calcSpikeInfo uses them
+# MATLAB's statistics, as calcSpikeInfo uses them: nanmean, prctile and iqr are mlab's (one
+# implementation of each MATLAB built-in), re-exported here
 # ==============================================================================================
-def nanmean(x, axis=None):
-    """The Statistics Toolbox's ``nanmean(x, dim)``: the sum of the non-NaN values divided by
-    their number (NaN where there is none), without warnings."""
-    x = np.asarray(x, dtype=float)
-    nans = np.isnan(x)
-    n = np.sum(~nans, axis=axis)
-    s = np.sum(np.where(nans, 0.0, x), axis=axis)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return s / np.where(n == 0, np.nan, n)
-
-
-def prctile(x, p, axis=0):
-    """MATLAB's ``prctile(x, p, dim)`` (the 'exact' method): the sorted non-NaN values of each
-    column stand for the percentiles 100*(0.5:1:n-0.5)/n; ``p`` is interpolated linearly between
-    them and clamped to the smallest and largest value outside that range; a column without
-    values gives NaN. ``p`` a scalar or a sequence; the result has ``len(p)`` (or no) entries along
-    ``axis``."""
-    x = np.moveaxis(np.asarray(x, dtype=float), axis, 0)
-    ps = np.atleast_1d(np.asarray(p, dtype=float))
-    xs = np.sort(x, axis=0)                          # NaNs sort last
-    n = np.sum(~np.isnan(x), axis=0)                 # values per column
-    out = np.full((ps.size,) + x.shape[1:], np.nan)
-    for i, pv in enumerate(ps):
-        r = (pv / 100.0) * n                         # prctile.m: r = (p/100)*n
-        k = np.floor(r + 0.5)                        # the value just before r
-        kp1 = k + 1
-        r = r - k
-        k = np.where((k < 1) | np.isnan(k), 1, k)
-        kp1 = np.minimum(kp1, n)
-        ok = n > 0
-        kk = (np.where(ok, k, 1) - 1).astype(np.int64)
-        kkp1 = (np.where(ok, kp1, 1) - 1).astype(np.int64)
-        xk = np.take_along_axis(xs, kk[None], axis=0)[0]
-        xkp1 = np.take_along_axis(xs, kkp1[None], axis=0)[0]
-        y = (0.5 + r) * xkp1 + (0.5 - r) * xk
-        y = np.where(r == -0.5, xk, y)               # values hit exactly are copied
-        y = np.where(xk == xkp1, xk, y)              # identical values are copied
-        out[i] = np.where(ok, y, np.nan)
-    out = np.moveaxis(out, 0, axis)
-    return out if np.ndim(p) else np.take(out, 0, axis=axis)
-
-
-def iqr(x, axis=0):
-    """The Statistics Toolbox's ``iqr(x, dim)``: ``diff(prctile(x, [25; 75], dim))``."""
-    q = prctile(x, [25.0, 75.0], axis=axis)
-    return np.take(q, 1, axis=axis) - np.take(q, 0, axis=axis)
-
-
 def _std(x, axis):
     """``std(x, 0, dim)``: normalised by n-1; 0 for a single value (MATLAB), not NaN."""
     n = x.shape[axis]
@@ -294,14 +248,46 @@ _CRITERION_HELP = (
     "changed later on")
 _MEDIAN_HELP = ("Use the median and interquartile range to calculate the center and spread of "
                 "the data.  This is useful if the data are very noisy.")
+_NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[-+]?(?:inf|nan)"
+_RANGE = re.compile(r"^(%s)(?::(%s))?(?::(%s))?$" % (_NUMBER, _NUMBER, _NUMBER), re.I)
+
+
+def parse_scan_list(text, n) -> tuple:
+    """The scans an include row names, as MATLAB's str2num would read the row: numbers and
+    ranges ``a:b`` / ``a:d:b`` (brackets, commas and semicolons separate like spaces). Returns
+    ``(scans, ignored)``: the distinct scan numbers 1 ... ``n`` in increasing order, and the
+    entries that name no scan -- not a number, not finite (inf, nan), not an integer, or out of
+    range -- as typed."""
+    s = re.sub(r"\s*:\s*", ":", str(text or ""))
+    scans, ignored = set(), []
+    for tok in re.split(r"[\s,;\[\]]+", s):
+        if not tok:
+            continue
+        m = _RANGE.match(tok)
+        if m is None:
+            ignored.append(tok)
+            continue
+        a, b, c = (None if g is None else float(g) for g in m.groups())
+        if b is None:
+            values = [a]
+        else:
+            start, step, stop = (a, 1.0, b) if c is None else (a, b, c)
+            values = [float(x) for x in np.ravel(mcolon(start, step, stop))] \
+                if all(math.isfinite(x) for x in (start, step, stop)) else [math.nan]
+        good = [int(x) for x in values if math.isfinite(x) and x == int(x) and 1 <= x <= n]
+        if len(good) < len(values) or not values:
+            ignored.append(tok)
+        scans.update(good)
+    return sorted(scans), ignored
 
 
 def spike_detector_params(v, group_num, scan_num, criterion=DEFAULT_CRITERION, *,
                           default_params=False):
     """mlrSpikeDetector's dialog ('mlrSpikeDetector params'): ``criterion``, ``useMedian`` and
     the scans to include (mrParamsDialogSelectScans' include checkboxes, here an ``include`` row
-    of scan numbers -- as Motion Compensation's -- listing every scan in its help; only
-    ``scan_num`` at first, as MATLAB's includeList). Returns a dict with ``criterion``,
+    of scan numbers and ranges such as ``1:3`` -- as Motion Compensation's -- listing every scan
+    in its help; only ``scan_num`` at first, as MATLAB's includeList; entries that name no scan
+    are ignored with a warning, :func:`parse_scan_list`). Returns a dict with ``criterion``,
     ``useMedian`` (0/1), ``include`` (0/1 per scan, as MATLAB's params.include) and
     ``scanList`` (the included scans), or None when cancelled or no scan is included.
     ``default_params``: no dialog."""
@@ -313,14 +299,17 @@ def spike_detector_params(v, group_num, scan_num, criterion=DEFAULT_CRITERION, *
     info = [["criterion", float(criterion), "incdec=[-1 1]", "minmax=[0 inf]", _CRITERION_HELP],
             ["useMedian", 0, "type=checkbox", _MEDIAN_HELP],
             ["include", "%i" % int(scan_num), "type=string",
-             "Scans to include (scan numbers). Check this to include a particular scan: " + scans]]
+             "Scans to include (scan numbers; a range as 1:3). Check this to include a "
+             "particular scan: " + scans]]
     defaults = {"criterion": float(criterion), "useMedian": 0, "include": "%i" % int(scan_num)}
     out = dict(defaults) if default_params else mlr.ui.params_dialog(
         "mlrSpikeDetector params", info, defaults, modal=True)
     if out is None:
         return None
-    chosen = sorted({int(x) for x in parse_numbers(out.get("include", ""))
-                     if x == int(x) and 1 <= x <= n})
+    chosen, ignored = parse_scan_list(out.get("include", ""), n)
+    if ignored:
+        mlr.warn("(mlrSpikeDetector) include: ignored %s (the scans are 1 to %i)"
+                 % (", ".join(repr(t) for t in ignored), n))
     if not chosen:                             # ~any(params.include)
         return None
     return {"criterion": float(np.ravel(out["criterion"])[0]),

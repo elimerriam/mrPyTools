@@ -112,6 +112,25 @@ def test_tseries_roi_empty_roi_and_other_group(two_scans):
     assert mean_tseries(v, 1, [2], [1]) == [[None]]
 
 
+def test_roi_in_the_slices_but_off_the_field_of_view(two_scans, headless_ui):
+    """tseriesROI.m:66-80: a voxel in one of the scan's slices but outside the image gives an
+    nFrames x 0 block (not []): meanTSeries' nanmean makes it all NaN, plotMeanTSeries draws a
+    titled, empty panel, plotMeanFourierAmp one whose title reads NaN (MATLAB's spelling)."""
+    v, _ = two_scans
+    v.s.ROIs = MatStructArray([_roi(), _roi("offplane", [(9, 9, 2)])])
+    (got,), = tseries_roi(v, 1, [2], [1])
+    assert got.shape == (T - JUNK, 0)
+    (mean,), = mean_tseries(v, 1, [2], [1])
+    assert mean.shape == (T - JUNK,) and np.all(np.isnan(mean))
+    spec = P.plot_mean_tseries(v, None, [2], [1], show=False)
+    (p,) = spec.panels
+    assert p.title == "offplane Scan 1" and np.all(np.isnan(p.traces[0].y))
+    spec = P.plot_mean_fourier_amp(v, None, [2], [1], show=False, detrend="Linear")
+    (p,) = spec.panels
+    assert p.title.endswith("and above) = NaN") and np.all(np.isnan(p.traces[0].y))
+    assert p.ylim is None                                     # no finite maximum: no yaxis
+
+
 def test_mean_tseries_is_the_nanmean_over_voxels(two_scans):
     v, (d1, _) = two_scans
     out = mean_tseries(v, None, [1], [1])
@@ -212,7 +231,8 @@ def test_fourier_frames_per_scan_or_first_scan(tmp_path, monkeypatch):
     rng = np.random.default_rng(5)
     d1 = (100 + rng.standard_normal(DIMS + (16,))).astype(np.float32)
     d2 = (100 + rng.standard_normal(DIMS + (24,))).astype(np.float32)
-    v = _session_with_frames(str(tmp_path / "s"), [d1, d2], [16, 24], monkeypatch)
+    d3 = (100 + rng.standard_normal(DIMS + (10,))).astype(np.float32)
+    v = _session_with_frames(str(tmp_path / "s"), [d1, d2, d3], [16, 24, 10], monkeypatch)
     try:
         v.s.ROIs = MatStructArray([_roi()])
         v.s.curROI = 1.0
@@ -227,10 +247,37 @@ def test_fourier_frames_per_scan_or_first_scan(tmp_path, monkeypatch):
         ts2 = tseries_roi(v, None, [1], [2], detrend="Linear")[0][0]
         np.testing.assert_allclose(spec.panels[1].traces[0].y,
                                    (np.abs(np.fft.fft(ts2, axis=0)).mean(axis=1) / 8)[:8])
-        with pytest.raises(ValueError, match="fewer"):              # MATLAB errors too
-            P.plot_mean_fourier_amp(v, None, [1], [2, 1], show=False, per_scan_frames=False)
+        # a shorter scan after a longer one: MATLAB takes its first floor(24/2) components,
+        # divided by 24/2 and labelled with the first scan's frequencies -- an error only for a
+        # scan with fewer than 12 frames (plotMeanFourierAmp.m:107-111)
+        spec = P.plot_mean_fourier_amp(v, None, [1], [2, 1], show=False, detrend="Linear",
+                                       per_scan_frames=False)
+        ts1 = tseries_roi(v, None, [1], [1], detrend="Linear")[0][0]
+        p = spec.panels[1]
+        np.testing.assert_allclose(p.traces[0].y,
+                                   (np.abs(np.fft.fft(ts1, axis=0)).mean(axis=1) / 12)[:12])
+        np.testing.assert_allclose(p.traces[0].x, np.arange(12) / (24 * 1.5))
+        with pytest.raises(ValueError, match="fewer than half"):     # MATLAB errors too
+            P.plot_mean_fourier_amp(v, None, [1], [2, 3], show=False, per_scan_frames=False)
+        assert len(P.plot_mean_fourier_amp(v, None, [1], [2, 3], show=False).panels) == 2
     finally:
         mlr.reset()
+
+
+def test_fourier_titles_spell_nan_and_inf_as_matlab():
+    """dispFourierAmp's title through MATLAB's sprintf: NaN and Inf (not nan, inf); the SNR is
+    MATLAB's division, so 0/0 is NaN and x/0 Inf."""
+    n, fp = 12, 2.0                   # frequencies k/24; noise: components 4-6 (from 0.125 Hz)
+    ffts = np.zeros((n, 2))
+    panel, top = P.disp_fourier_amp(ffts, n, fp, "Raw", 1, [1], "r", "d")
+    assert panel.title.split("\n")[1] == \
+        "Signal (0.0417 Hz) = 0.00 Noise (0.1250Hz and above) = 0.00 SNR=NaN"
+    ffts[1] = 6.0                                             # 6 / (12/2) = 1 at 1/24 Hz
+    panel, top = P.disp_fourier_amp(ffts, n, fp, "Raw", 1, [1], "r", "d")
+    assert panel.title.endswith("= 1.00 Noise (0.1250Hz and above) = 0.00 SNR=Inf") and top == 1.0
+    panel, top = P.disp_fourier_amp(np.full((n, 1), np.nan), n, fp, "Raw", 1, [0], "r", "d")
+    assert panel.title == "d group: Raw scan: 1 roi: r\nNoise (0.1250Hz and above) = NaN"
+    assert np.isnan(top) and len(panel.traces) == 2
 
 
 # ------------------------------------------------------------------------------- the menus
@@ -277,10 +324,28 @@ def test_menu_registrations_run_the_commands(two_scans, headless_ui):
     assert e.call(v) is None and e.done_text(None) == "No associated motion correction transforms"
 
 
+def test_current_scan_items_in_a_group_without_scans(two_scans, headless_ui):
+    """viewGet 'currentScan' is 0 in a group without scans: MATLAB's 'Current Scan' callbacks
+    then error in tseriesROI (scan 0's dimensions); here they plot nothing. 'All Scans' shows
+    an empty graph window, as MATLAB's selectGraphWin does."""
+    v, _ = two_scans
+    view_set(v, "newGroup", "Empty")
+    view_set(v, "curGroup", 2)
+    assert view_get(v, "currentScan") == 0 and view_get(v, "nScans") == 0
+    n = len(headless_ui.figures)
+    for rois in ("current", "all"):
+        assert P.mean_tseries_command(v, rois, "current") is None
+        assert P.mean_fourier_amp_command(v, rois, "current") is None
+    assert len(headless_ui.figures) == n
+    spec = P.mean_tseries_command(v, "all", "all")
+    assert spec.panels == [] and spec.name == "Mean timeseries, group Empty"
+    assert P.motion_correction_command(v) is None
+
+
 # ------------------------------------------------------------------------ dispmotioncorrect
 @pytest.fixture
 def motion_session(tmp_path, monkeypatch):
-    """A synthetic session after Analysis > Motion Compensation > Within Scan (scan 1)."""
+    """A synthetic session after Analysis > Motion Compensation > Within Scans (scan 1)."""
     from mrpytools.analysis import motioncomp as mc
     from test_motioncomp import JUNK as MJ, OFFS1, OFFS2, _params, _scan
     v = make_session(str(tmp_path / "m"), [_scan(OFFS1), _scan(OFFS2)], junk=MJ,
@@ -349,6 +414,13 @@ def test_motion_angles_complex_like_matlab(monkeypatch, headless_ui, two_scans):
                         lambda vv, name, *a: cell if name == "transforms" else view_get(vv, name, *a))
     theta = P.motion_correction_angles(np.stack([np.eye(4), rot, zoom]))
     assert theta[0] == 0 and abs(theta[1].real - 3.0) < 1e-9 and theta[2].imag != 0
+    # MATLAB's acos of a real x > 1 is +i*acosh(x) (numpy's complex arccos gives -i*acosh(x)):
+    # MATLAB's documentation example acos([-2 0 2]) = [3.1416-1.3170i, 1.5708, 0+1.3170i]
+    np.testing.assert_allclose(P._matlab_acos(np.array([-2.0, 0.0, 2.0])),
+                               [np.pi - 1.3169578969248166j, np.pi / 2, 1.3169578969248166j])
+    assert theta[2].real == 0 and theta[2].imag > 0
+    assert theta[2].imag == pytest.approx(2 * np.degrees(np.arccosh(0.5 * np.sqrt(3 * 1.0000001
+                                                                                   + 1))))
     spec = P.dispmotioncorrect(v, 1, 1, show=False)
     np.testing.assert_allclose(spec.panels[2].traces[0].y, [0.0, 3.0, 0.0], atol=1e-9)
     np.testing.assert_array_equal(spec.panels[2].traces[0].x, [1, 2, 3])
@@ -356,6 +428,7 @@ def test_motion_angles_complex_like_matlab(monkeypatch, headless_ui, two_scans):
     spec = P.dispmotioncorrect(v, 1, 1, show=False, matlab_complex_angles=True)
     np.testing.assert_allclose(spec.panels[2].traces[0].x, theta.real)
     np.testing.assert_allclose(spec.panels[2].traces[0].y, theta.imag)
+    assert spec.panels[2].traces[0].y[2] > 0
 
 
 # ------------------------------------------------------------------------- example sessions

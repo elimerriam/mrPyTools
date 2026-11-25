@@ -9,7 +9,7 @@ function spikes_check(erSessionDir, sessionDir)
 %             the mrTools checkout on the path into a temporary folder and called there --
 %             mlrSpikeDetector itself would call viewSet and saveSession, i.e. write into the
 %             session) on the event-related 7T session: Raw scan 1 with criterion 4 (mean and
-%             std; and median and iqr when the Statistics Toolbox has iqr), and Raw scan 2 with
+%             std; and median and iqr), and Raw scan 2 with
 %             6 junk frames and 150 frames set in memory (MLR.groups(g).scanParams, never saved)
 %             with criterion 5; with sessionDir also Averages scan 1 of the retinotopy session,
 %             criterion 6 (MATLAB holds that scan as 2.4 GB of doubles);
@@ -35,6 +35,14 @@ function spikes_check(erSessionDir, sessionDir)
 
 if nargin < 1, help spikes_check; return; end
 if nargin < 2, sessionDir = ''; end
+% calcSpikeInfo and spikePlotImage call nanmean, which comes with the Statistics and Machine
+% Learning Toolbox (mrTools has no nanmean.m): stop now, not half-way. (iqr and prctile, for the
+% median case, are part of MATLAB itself since R2022a.)
+if exist('nanmean', 'file') == 0 && exist('nanmean', 'builtin') == 0
+  error(['(spikes_check) nanmean is not on the MATLAB path: mlrSpikeDetector needs it ' ...
+         '(Statistics and Machine Learning Toolbox). Install the toolbox, or put a nanmean.m ' ...
+         'on the path, then run spikes_check again.']);
+end
 metaArgs = {erSessionDir, sessionDir};
 erSessionDir = expandHome(erSessionDir);
 sessionDir = expandHome(sessionDir);
@@ -66,7 +74,6 @@ mkdir(tmpDir);
 cleanupTmp = onCleanup(@() removeTmp(tmpDir));
 ref.calcSpikeInfoSource = extractCalcSpikeInfo(tmpDir);
 addpath(tmpDir);
-ref.hasIqr = exist('iqr') > 0; %#ok<EXIST>
 
 %% ------------------------------------------------------------------ calcSpikeInfo, 7T session
 v = openSession(erSessionDir);
@@ -74,9 +81,7 @@ g = viewGet(v, 'groupNum', 'Raw');
 ref.group = g;
 cases = {};
 cases{end+1} = struct('name', 'raw1', 'scan', 1, 'criterion', 4, 'useMedian', 0, 'junk', [], 'nFrames', []);
-if ref.hasIqr
-  cases{end+1} = struct('name', 'raw1median', 'scan', 1, 'criterion', 4, 'useMedian', 1, 'junk', [], 'nFrames', []);
-end
+cases{end+1} = struct('name', 'raw1median', 'scan', 1, 'criterion', 4, 'useMedian', 1, 'junk', [], 'nFrames', []);
 cases{end+1} = struct('name', 'raw2junk', 'scan', 2, 'criterion', 5, 'useMedian', 0, 'junk', 6, 'nFrames', 150);
 ref.spikes = {};
 for k = 1:length(cases)

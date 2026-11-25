@@ -11,7 +11,7 @@ import os
 
 import numpy as np
 
-from ..core.mlr import mlr
+from ..core.mlr import SessionChangedError, check_session_file, mlr
 from ..core.prefs import get_pref, set_pref
 from ..core.view import delete_view, new_view, view_get, view_set
 from ..io import matfile
@@ -19,7 +19,7 @@ from ..io import nifti
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_tseries, save_new_tseries
 from ..mlab import cell_row
-from .average import num2str_row
+from .average import added_scan_file, num2str_row
 from .registration import (est_fil_int_grad, est_motion_interp3, est_motion_iter3, interpn_linear,
                            warp_affine3, warp_affine_interp3)
 
@@ -353,24 +353,29 @@ class _Setup:
         self.v, self.params = v, params
         self.group_name = params.groupName
         self.view_base = new_view(view_get(v, "viewType"))
-        self.group_num = view_get(self.view_base, "groupNum", self.group_name)
-        if not self.group_num:
-            delete_view(self.view_base)
-            raise RuntimeError(f"motionComp: {self.group_name} does not exist.")
-        view_set(self.view_base, "currentGroup", self.group_num)
-        self.view_mc = new_view(view_get(v, "viewType"))
-        mc_name = params.motionCompGroupName
-        mc_num = view_get(self.view_mc, "groupNum", mc_name)
-        if is_empty(mc_num) or mc_num == 0:
-            view_set(v, "newGroup", mc_name)
+        self.view_mc = None
+        try:
+            self.group_num = view_get(self.view_base, "groupNum", self.group_name)
+            if not self.group_num:
+                raise RuntimeError(f"motionComp: {self.group_name} does not exist.")
+            view_set(self.view_base, "currentGroup", self.group_num)
+            self.view_mc = new_view(view_get(v, "viewType"))
+            mc_name = params.motionCompGroupName
             mc_num = view_get(self.view_mc, "groupNum", mc_name)
-        view_set(self.view_mc, "currentGroup", mc_num)
-        self.targets = [int(s) for s in np.ravel(params.targetScans)]
-        self.descs = _strs(params.descriptions)
+            if is_empty(mc_num) or mc_num == 0:
+                view_set(v, "newGroup", mc_name)    # (saves mrSession.mat: may raise)
+                mc_num = view_get(self.view_mc, "groupNum", mc_name)
+            view_set(self.view_mc, "currentGroup", mc_num)
+            self.targets = [int(s) for s in np.ravel(params.targetScans)]
+            self.descs = _strs(params.descriptions)
+        except BaseException:
+            self.close()        # the caller's try/finally is not entered: no views may be left
+            raise
 
     def close(self):
-        delete_view(self.view_base)
-        delete_view(self.view_mc)
+        for view in (self.view_base, self.view_mc):
+            if view is not None:
+                delete_view(view)
 
     def save(self, warped, scan, prefix, evalfn, extra, hdr_from_base=None, junk_zero=False, n_frames=None, desc=None):
         vb = self.view_base
@@ -386,13 +391,25 @@ class _Setup:
             bscan = hdr_from_base
             nifti.set_qform(sp.niftiHdr, view_get(vb, "scanqform", bscan, self.group_name))
             nifti.set_sform(sp.niftiHdr, view_get(vb, "scansform", bscan, self.group_name))
-        _, name = save_new_tseries(self.view_mc, warped, sp, sp.niftiHdr)
+        n_before = int(view_get(self.view_mc, "nScans"))
+        try:
+            _, name = save_new_tseries(self.view_mc, warped, sp, sp.niftiHdr)
+        except SessionChangedError:
+            # saving mrSession.mat was declined after viewSet newScan had added the scan: it
+            # stays in memory (a later save keeps it), so it gets its sidecar all the same
+            name = added_scan_file(self.view_mc, n_before)
+            if name:
+                self._save_sidecar(name, evalfn, extra)
+            raise
+        self._save_sidecar(name, evalfn, extra)
+        return name
+
+    def _save_sidecar(self, name, evalfn, extra):
         tdir = view_get(self.view_mc, "tseriesdir")
         data = {"evalstr": f"view = newView('Volume'); view = {evalfn}(view,params);",
                 "params": self.params, "tseriesFileName": name}
         data.update(extra)
         matfile.savemat(os.path.join(tdir, os.path.splitext(name)[0] + ".mat"), data)
-        return name
 
 
 def _transforms_cell(ts):
@@ -442,6 +459,9 @@ def motion_comp_within_scan(v, params=None, *, just_get_params=False, default_pa
     if params is None or just_get_params:
         return params
     _check_interp(params)
+    # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
+    # computed or written, rather than when the first new scan is saved (core/mlr.py)
+    check_session_file("Within-scan motion compensation")
     S = _Setup(v, params)
     try:
         stc = bool(params.sliceTimeCorrection)
@@ -481,6 +501,9 @@ def motion_comp_between_scans(v, params=None, *, just_get_params=False, default_
     if params is None or just_get_params:
         return params
     _check_interp(params)
+    # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
+    # computed or written, rather than when the first new scan is saved (core/mlr.py)
+    check_session_file("Between-scan motion compensation")
     S = _Setup(v, params)
     try:
         base_scan = int(np.ravel(params.baseScan)[0])
@@ -540,6 +563,9 @@ def motion_comp(v, params=None, *, just_get_params=False, default_params=False, 
     if params is None or just_get_params:
         return params
     _check_interp(params)
+    # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
+    # computed or written, rather than when the first new scan is saved (core/mlr.py)
+    check_session_file("Motion compensation")
     S = _Setup(v, params)
     try:
         stc = bool(params.sliceTimeCorrection)
@@ -619,6 +645,9 @@ def slice_time_correct(v, params=None, *, default_params=False, scan_list=None, 
         return None
     if params.interpMethod not in ("nearest", "linear"):
         raise NotImplementedError("sliceTimeCorrect: only 'nearest' and 'linear' are ported")
+    # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
+    # computed or written, rather than when the first new scan is saved (core/mlr.py)
+    check_session_file("Slice time correction")
     S = _Setup(v, params)
     try:
         for scan in S.targets:

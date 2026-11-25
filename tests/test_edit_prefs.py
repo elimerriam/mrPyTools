@@ -133,3 +133,112 @@ def test_cellstr():
     c = prefs.cellstr(["a", "bc"])
     assert c.dtype == object and c.shape == (1, 2) and list(c.ravel()) == ["a", "bc"]
     assert prefs.cellstr([]).shape == (0, 0)
+
+
+# ----------------------------- a read while MATLAB rewrites the file (core/prefs.py _read_prefs_file)
+_REAL_LOADMAT = matfile.loadmat
+
+
+def _reads(monkeypatch, *results):
+    """matfile.loadmat as save_prefs calls it, answering ``results`` in turn ('file': the file
+    as it is; an exception class: raised); the reads are counted in the returned list. (Never
+    monkeypatch.undo() here: it would also undo the fixtures' MRPY_MRDEFAULTS.)"""
+    calls = []
+
+    def fake(src, *a, **k):
+        calls.append(1)
+        r = results[min(len(calls), len(results)) - 1]
+        if isinstance(r, type) and issubclass(r, Exception):
+            raise r("half-written file")
+        return _REAL_LOADMAT(src, *a, **k) if isinstance(r, str) and r == "file" else r
+    monkeypatch.setattr(prefs.matfile, "loadmat", fake)
+    monkeypatch.setattr(prefs, "REREAD_PAUSE", 0.0)
+    return calls
+
+
+def test_save_prefs_refuses_a_read_without_the_preferences(fresh_prefs, monkeypatch):
+    """A read landing while MATLAB rewrites the file may parse with only the header, or figloc
+    without prefs: writing back would leave only the changed preference. The file is read again
+    after a pause; still no complete prefs struct (MATLAB never saves 5 fields or fewer,
+    saveMrDefaults.m:36-39): PrefsFileError, nothing written."""
+    _matlab_prefs_file(fresh_prefs)
+    prefs.reload_prefs()
+    stamp = fresh_prefs.stat().st_mtime_ns
+    figloc_only = {"figloc": matfile.MatStruct(mrLoadRetGUI=np.zeros((1, 4)))}
+    for partial in ({}, figloc_only, {"figloc": None, "prefs": None}):
+        calls = _reads(monkeypatch, partial)
+        with pytest.raises(prefs.PrefsFileError, match="holds no prefs struct"):
+            prefs.set_pref("interpMethod", "linear", save=True)
+        assert len(calls) == 2 and fresh_prefs.stat().st_mtime_ns == stamp
+        assert prefs.get_pref("interpMethod") == "nearest"          # the session's value too
+    # a small prefs struct, and the file changes between the reads: MATLAB is still writing
+    seen = []
+
+    def changing(src, *a, **k):
+        seen.append(1)
+        if len(seen) == 1:
+            with open(fresh_prefs, "ab") as fh:
+                fh.write(b"\0" * 8)
+            return {"figloc": None, "prefs": matfile.MatStruct(a=1.0, b=2.0)}
+        return {"figloc": None, "prefs": matfile.MatStruct(a=1.0)}
+    monkeypatch.setattr(prefs.matfile, "loadmat", changing)
+    size = fresh_prefs.stat().st_size + 8
+    with pytest.raises(prefs.PrefsFileError, match="only 1 field"):
+        prefs.save_prefs({"interpMethod": "linear"})
+    assert len(seen) == 2 and fresh_prefs.stat().st_size == size            # (not written)
+
+
+def test_save_prefs_reads_again_when_matlab_was_writing(fresh_prefs, monkeypatch):
+    """The second read finds MATLAB's whole file: saved, every preference kept. A read that
+    fails (a truncated file) is tried again too."""
+    before = _matlab_prefs_file(fresh_prefs)
+    prefs.reload_prefs()
+    calls = _reads(monkeypatch, {"figloc": before["figloc"]}, "file")
+    prefs.save_prefs({"interpMethod": "linear"})
+    assert len(calls) == 2
+    after = _REAL_LOADMAT(str(fresh_prefs))["prefs"]
+    assert list(after.keys()) == list(before["prefs"].keys()) and after.interpMethod == "linear"
+    calls = _reads(monkeypatch, ValueError, "file")
+    prefs.save_prefs({"interpMethod": "cubic"})
+    assert len(calls) == 2
+    after = _REAL_LOADMAT(str(fresh_prefs))["prefs"]
+    assert list(after.keys()) == list(before["prefs"].keys()) and after.interpMethod == "cubic"
+    calls = _reads(monkeypatch, ValueError)
+    with pytest.raises(prefs.PrefsFileError, match="Could not read .*half-written file"):
+        prefs.save_prefs({"interpMethod": "linear"})
+    assert len(calls) == 2
+
+
+def test_save_prefs_accepts_a_small_file_that_stays_the_same(fresh_prefs, monkeypatch):
+    """A file with 5 preferences or fewer that does not change between the two reads is not
+    MATLAB's half-written one (MATLAB never writes it): mrPyTools made it when there was no
+    file. It is updated, so that a later save does not refuse mrPyTools' own file."""
+    monkeypatch.setattr(prefs, "REREAD_PAUSE", 0.0)
+    prefs.set_pref("interpMethod", "linear", save=True)       # no file: one preference written
+    assert list(matfile.loadmat(str(fresh_prefs))["prefs"].keys()) == ["interpMethod"]
+    prefs.reload_prefs()                                       # (a later session)
+    prefs.set_pref("roiContourWidth", 2.0, save=True)
+    saved = matfile.loadmat(str(fresh_prefs))["prefs"]
+    assert saved.interpMethod == "linear" and saved.roiContourWidth == 2.0
+
+
+def test_reread_pref_reads_one_preference_from_the_file(fresh_prefs, monkeypatch):
+    """reread_pref: the file's value now (MATLAB may have saved it since); the session's other
+    values stay; a preference the file lacks falls back to the default; a file that does not
+    read completely raises, so that no half-read value is used."""
+    _matlab_prefs_file(fresh_prefs)
+    prefs.reload_prefs()
+    prefs.set_pref("roiContourWidth", 3.0)                     # this session only
+    raw = matfile.loadmat(str(fresh_prefs))
+    raw["prefs"].selectedPlugins = prefs.cellstr(["Default", "GLM_v2", "pRF", "mlrAnatomy"])
+    raw["prefs"].rmfield("site")
+    matfile.savemat(str(fresh_prefs), raw, compress=False)     # MATLAB saved meanwhile
+    assert list(prefs.get_pref("selectedPlugins").ravel()) == ["Default", "GLM_v2", "pRF"]
+    assert list(prefs.reread_pref("selectedPlugins").ravel())[-1] == "mlrAnatomy"
+    assert list(prefs.get_pref("selectedPlugins").ravel())[-1] == "mlrAnatomy"
+    assert prefs.get_pref("site") == "NIH" and prefs.reread_pref("site") == "NYU"   # (default)
+    assert prefs.get_pref("roiContourWidth") == 3.0
+    _reads(monkeypatch, {})
+    with pytest.raises(prefs.PrefsFileError, match="selectedPlugins was not read"):
+        prefs.reread_pref("selectedPlugins")
+    assert list(prefs.get_pref("selectedPlugins").ravel())[-1] == "mlrAnatomy"

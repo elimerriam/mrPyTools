@@ -15,6 +15,7 @@ float array. Struct values (MatStruct, MatStructArray) are recognised by their `
 ``size`` attributes, so this module does not need to import them.
 
 numbers     mround (round), mcolon (a:d:b), mlength (length)
+statistics  hist ([counts, centers] = hist(y, n)), nanmean, prctile, iqr
 arrays      as_row, as_floats, drop_trailing_singletons (MATLAB size)
 cells       iscell, cell_items (c{:}), as_cell_items, cell_row ({a, b, c})
 colormaps   gray, hot, hsv, jet, cool, pink, bone, copper, flag, hsv2rgb, rgb2hsv
@@ -25,9 +26,10 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["mround", "mcolon", "mlength", "as_row", "as_floats", "drop_trailing_singletons",
-           "iscell", "cell_items", "as_cell_items", "cell_row", "gray", "hot", "hsv", "jet", "cool",
-           "pink", "bone", "copper", "flag", "hsv2rgb", "rgb2hsv"]
+__all__ = ["mround", "mcolon", "mlength", "hist", "nanmean", "prctile", "iqr", "as_row",
+           "as_floats", "drop_trailing_singletons", "iscell", "cell_items", "as_cell_items",
+           "cell_row", "gray", "hot", "hsv", "jet", "cool", "pink", "bone", "copper", "flag",
+           "hsv2rgb", "rgb2hsv"]
 
 _EPS = np.finfo(float).eps
 
@@ -114,6 +116,96 @@ def mlength(x) -> int:
         # (default=1: a 0-d array is a scalar)
         return 0 if x.size == 0 else int(max(x.shape, default=1))
     return 1
+
+
+# ----------------------------------------------------------------------------------------------
+# statistics
+# ----------------------------------------------------------------------------------------------
+def hist(y, nbins: int = 10):
+    """MATLAB's ``[counts, centers] = hist(y, nbins)`` for the values of ``y`` (any shape, taken
+    as a vector; NaNs are not counted), as hist.m computes it:
+
+    * ``nbins`` equal bins between the minimum and maximum of the non-NaN values -- edges
+      ``xx = miny + binwidth*(0:nbins)`` with the last edge set to ``maxy``; a constant ``y``
+      gets bins of width 1 around its value (``miny - floor(nbins/2) - 0.5`` ...);
+    * the counts are histc's on the edges shifted by ``eps(xx)`` ("Shift bins so the interval
+      is ( ] instead of [ )"), with histc's first and last bins merged into their neighbours: a
+      value on an interior edge counts in the bin *below* -- as MathWorks documents it, "hist
+      includes values falling on the right edge of each bin (the first bin includes both
+      edges)" -- the minimum in the first bin, the maximum in the last.
+
+    Returns ``(counts, centers)``: an int64 array of ``nbins`` counts (all 0 when there is no
+    value) and the bin centres ``xx(1:end-1) + binwidth/2``. Used by mrLoadRet's display clip of
+    a base anatomy (isbase.m defaultClip) and mlrDisplayEPI's image clip."""
+    nbins = int(nbins)
+    y = np.ravel(np.asarray(y, dtype=float), order="F")
+    vals = y[~np.isnan(y)]
+    miny, maxy = (float(vals.min()), float(vals.max())) if vals.size else (np.nan, np.nan)
+    if miny == maxy:
+        miny = miny - np.floor(nbins / 2) - 0.5
+        maxy = maxy + np.ceil(nbins / 2) - 0.5
+    with np.errstate(invalid="ignore", over="ignore"):
+        binwidth = (maxy - miny) / nbins
+        xx = miny + binwidth * np.arange(nbins + 1, dtype=float)
+        xx[-1] = maxy
+        centers = xx[:-1] + binwidth / 2
+        edges = xx + np.spacing(np.abs(xx))          # bins = xx + eps(xx)
+    if vals.size == 0 or not np.all(np.isfinite(edges)):
+        return np.zeros(nbins, dtype=np.int64), centers
+    # histc(y, [-inf bins]): bin k holds edges(k) <= y < edges(k+1); then the first two and the
+    # last two of histc's bins are merged -- each value's bin is the number of shifted edges at
+    # or below it, clamped to 1 ... nbins
+    k = np.clip(np.searchsorted(edges, vals, side="right"), 1, nbins)
+    return np.bincount(k - 1, minlength=nbins).astype(np.int64), centers
+
+
+def nanmean(x, axis=None):
+    """The Statistics Toolbox's ``nanmean(x, dim)``: the sum of the non-NaN values divided by
+    their number (NaN where there is none), without warnings."""
+    x = np.asarray(x, dtype=float)
+    nans = np.isnan(x)
+    n = np.sum(~nans, axis=axis)
+    s = np.sum(np.where(nans, 0.0, x), axis=axis)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return s / np.where(n == 0, np.nan, n)
+
+
+def prctile(x, p, axis=0):
+    """MATLAB's ``prctile(x, p, dim)`` (the 'exact' method): the sorted non-NaN values of each
+    column stand for the percentiles 100*(0.5:1:n-0.5)/n; ``p`` is interpolated linearly between
+    them and clamped to the smallest and largest value outside that range; a column without
+    values gives NaN. ``p`` a scalar or a sequence; the result has ``len(p)`` (or no) entries along
+    ``axis``."""
+    x = np.moveaxis(np.asarray(x, dtype=float), axis, 0)
+    ps = np.atleast_1d(np.asarray(p, dtype=float))
+    xs = np.sort(x, axis=0)                          # NaNs sort last
+    n = np.sum(~np.isnan(x), axis=0)                 # values per column
+    out = np.full((ps.size,) + x.shape[1:], np.nan)
+    for i, pv in enumerate(ps):
+        r = (pv / 100.0) * n                         # prctile.m: r = (p/100)*n
+        k = np.floor(r + 0.5)                        # the value just before r
+        kp1 = k + 1
+        r = r - k
+        k = np.where((k < 1) | np.isnan(k), 1, k)
+        kp1 = np.minimum(kp1, n)
+        ok = n > 0
+        kk = (np.where(ok, k, 1) - 1).astype(np.int64)
+        kkp1 = (np.where(ok, kp1, 1) - 1).astype(np.int64)
+        xk = np.take_along_axis(xs, kk[None], axis=0)[0]
+        xkp1 = np.take_along_axis(xs, kkp1[None], axis=0)[0]
+        y = (0.5 + r) * xkp1 + (0.5 - r) * xk
+        y = np.where(r == -0.5, xk, y)               # values hit exactly are copied
+        y = np.where(xk == xkp1, xk, y)              # identical values are copied
+        out[i] = np.where(ok, y, np.nan)
+    out = np.moveaxis(out, 0, axis)
+    return out if np.ndim(p) else np.take(out, 0, axis=axis)
+
+
+def iqr(x, axis=0):
+    """MATLAB's ``iqr(x, dim)`` (in MATLAB itself since R2022a, the Statistics Toolbox's
+    before): ``diff(prctile(x, [25; 75], dim))``."""
+    q = prctile(x, [25.0, 75.0], axis=axis)
+    return np.take(q, 1, axis=axis) - np.take(q, 0, axis=axis)
 
 
 # ----------------------------------------------------------------------------------------------

@@ -34,7 +34,8 @@ from ..core.prefs import get_pref
 from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import read_tseries
-from .figure import (BLACK, MATLAB_COLORS, Colorbar, FigureSpec, Image, Panel, Text, Trace)
+from .figure import (BLACK, MATLAB_COLORS, Colorbar, FigureSpec, Image, Panel, Text, Trace,
+                     with_cursors)
 
 __all__ = ["mlr_spike_detector", "spike_detection_command", "show_spike_figure", "SpikeFigure",
            "imageg", "box_trace", "controller_labels", "TITLE_MATRIX", "TASK_NAME"]
@@ -278,55 +279,69 @@ class SpikeFigure:
 
     # -- the panels ---------------------------------------------------------------------------
     def _matrix_panel(self):
+        """The spike matrix; the magenta box around the cursor's slice and frame is its cursor
+        (figure.with_cursors): a click or a key moves it without redrawing the matrix."""
         info = self.info
         nslices, nframes = self.dim[2], self.dim[3]
-        key = (id(info.get("maxZvalue")), _num(info.currentFrame), _num(info.currentSlice),
-               tuple(self.boxed_spikes()), nslices, nframes)
-        if self._keys.get("matrix") == key:
-            return self._panels["matrix"]
-        maxz = info.get("maxZvalue")
-        data = np.zeros((nslices, nframes)) if maxz is None else \
-            np.asarray(maxz, dtype=float).reshape(nslices, nframes)
-        boxed = self.boxed_spikes()
-        t, s = spike_rows(info, "time"), spike_rows(info, "slice")
-        traces = [box_trace([t[k - 1] for k in boxed], [s[k - 1] for k in boxed], _GREEN),
-                  box_trace([_num(info.currentFrame)], [_num(info.currentSlice)], _MAGENTA, 3.0)]
-        p = Panel(1, 0, rowspan=3, colspan=3, title=TITLE_MATRIX, xlabel="Frame number",
-                  ylabel="Slice number", image=Image(data, cmap="gray", clim=(0.0, 8.0)),
-                  ydir="normal", xlim=(0.5, nframes + 0.5), ylim=(0.5, nslices + 0.5),
-                  traces=traces, colorbar=Colorbar("southoutside",
-                                                   "Max FFT Z value in Slice/Frame"),
-                  tag="matrix")
-        self._keys["matrix"], self._panels["matrix"] = key, p
-        return p
+        key = (id(info.get("maxZvalue")), tuple(self.boxed_spikes()), nslices, nframes)
+        if self._keys.get("matrix") != key:
+            maxz = info.get("maxZvalue")
+            data = np.zeros((nslices, nframes)) if maxz is None else \
+                np.asarray(maxz, dtype=float).reshape(nslices, nframes)
+            boxed = self.boxed_spikes()
+            t, s = spike_rows(info, "time"), spike_rows(info, "slice")
+            traces = [box_trace([t[k - 1] for k in boxed], [s[k - 1] for k in boxed], _GREEN)]
+            p = Panel(1, 0, rowspan=3, colspan=3, title=TITLE_MATRIX, xlabel="Frame number",
+                      ylabel="Slice number", image=Image(data, cmap="gray", clim=(0.0, 8.0)),
+                      ydir="normal", xlim=(0.5, nframes + 0.5), ylim=(0.5, nslices + 0.5),
+                      traces=traces, colorbar=Colorbar("southoutside",
+                                                       "Max FFT Z value in Slice/Frame"),
+                      tag="matrix")
+            self._keys["matrix"], self._panels["matrix"] = key, p
+            self._keys.pop("matrix cursor", None)
+        cursor = (_num(info.currentFrame), _num(info.currentSlice))
+        if self._keys.get("matrix cursor") != cursor:
+            self._panels["matrix cursor"] = with_cursors(
+                self._panels["matrix"], [box_trace([cursor[0]], [cursor[1]], _MAGENTA, 3.0)])
+            self._keys["matrix cursor"] = cursor
+        return self._panels["matrix cursor"]
 
     def _tseries_panel(self):
+        """The slices' mean time courses; the black line at the cursor's frame is its cursor
+        (MATLAB's plot([x x], tSeriesYlim, 'k'), moved by the mouse): a move redraws one line,
+        not the 50-odd traces."""
         info = self.info
         nslices, nframes = self.dim[2], self.dim[3]
         cur = int(_num(info.currentSlice))
         n_boxed = int(_num(info.currentSpikeNumber))
         crit = _num(info.currentCriterion)
-        key = (id(info.get("sliceMeans")), cur, self.cursor_x, n_boxed, crit, self._ylim_now)
-        if self._keys.get("tseries") == key:
-            return self._panels["tseries"]
-        sm = self._slice_means()
-        x = np.arange(1, nframes + 1, dtype=float)
-        order = list(range(cur + 1, nslices + 1)) + list(range(1, cur))
-        traces = [Trace(x, sm[k - 1], "linepoints", tuple(self.colors[k - 1]), 1.0)
-                  for k in order]
-        if 1 <= cur <= nslices:
-            traces.append(Trace(x, sm[cur - 1], "linepoints", tuple(self.colors[cur - 1]), 2.0))
+        key = (id(info.get("sliceMeans")), cur, n_boxed, crit, self._ylim_now)
         lo, hi = self._ylim_now
-        labels = Text(10.0, hi, valign="top", parts=[("Slices: ", BLACK)] + [
-            ("%i " % k, tuple(self.colors[k - 1])) for k in range(1, nslices + 1)])
-        title = ("%i spikes found at z>%0.1f)\n(Note that spike detection is done on each FFT "
-                 "component not on the mean of the slice)" % (n_boxed, crit))
-        p = Panel(0, 0, colspan=3, title=title,
-                  ylabel="Mean over each slice\n(% signal change)", xlim=(0.0, float(nframes)),
-                  ylim=(lo, hi), traces=traces, vlines=[(self.cursor_x, BLACK, "-")],
-                  texts=[labels], tag="tseries")
-        self._keys["tseries"], self._panels["tseries"] = key, p
-        return p
+        if self._keys.get("tseries") != key:
+            sm = self._slice_means()
+            x = np.arange(1, nframes + 1, dtype=float)
+            order = list(range(cur + 1, nslices + 1)) + list(range(1, cur))
+            traces = [Trace(x, sm[k - 1], "linepoints", tuple(self.colors[k - 1]), 1.0)
+                      for k in order]
+            if 1 <= cur <= nslices:
+                traces.append(Trace(x, sm[cur - 1], "linepoints", tuple(self.colors[cur - 1]),
+                                    2.0))
+            labels = Text(10.0, hi, valign="top", parts=[("Slices: ", BLACK)] + [
+                ("%i " % k, tuple(self.colors[k - 1])) for k in range(1, nslices + 1)])
+            title = ("%i spikes found at z>%0.1f)\n(Note that spike detection is done on each "
+                     "FFT component not on the mean of the slice)" % (n_boxed, crit))
+            p = Panel(0, 0, colspan=3, title=title,
+                      ylabel="Mean over each slice\n(% signal change)", xlim=(0.0, float(nframes)),
+                      ylim=(lo, hi), traces=traces, texts=[labels], tag="tseries")
+            self._keys["tseries"], self._panels["tseries"] = key, p
+            self._keys.pop("tseries cursor", None)
+        if self._keys.get("tseries cursor") != self.cursor_x:
+            x = self.cursor_x
+            self._panels["tseries cursor"] = with_cursors(
+                self._panels["tseries"], [Trace(np.array([x, x]), np.array([lo, hi]), "line",
+                                                BLACK, 1.0)])
+            self._keys["tseries cursor"] = self.cursor_x
+        return self._panels["tseries cursor"]
 
     def file_frame(self, frame=None) -> int:
         """The frame of the time-series file that holds (junk-removed) frame ``frame`` (default:
@@ -338,15 +353,20 @@ class SpikeFigure:
 
     def read_image(self, slice_num=None, frame=None) -> np.ndarray:
         """``loadTSeries(v, scanNum, slice, frame)`` of the spikeInfo's group (read directly:
-        MATLAB switches the view to that group first) -- the frame of :meth:`file_frame`."""
+        MATLAB switches the view to that group first) -- the frame of :meth:`file_frame`. The
+        file's frame count is viewGet 'totalFrames' (junkFrames + nFrames when the scan does not
+        store it, as the computation's prepare stage takes it)."""
         g, s = self.group_num, self.scan_num
         slice_num = int(_num(self.info.currentSlice)) if slice_num is None else int(slice_num)
         path = view_get(self.v, "tseriesPathStr", s, g)
+        junk = int(view_get(self.v, "junkFrames", s, g) or 0)
+        used = int(view_get(self.v, "nFrames", s, g) or 0)
         total = view_get(self.v, "totalFrames", s, g)
+        total = junk + used if is_empty(total) else int(_num(total))
         data = read_tseries(path, slice_num, self.file_frame(frame),
                             precision=get_pref("defaultPrecision") or "double",
                             nslices=view_get(self.v, "nSlices", s, g),
-                            nframes=int(_num(total)) if not is_empty(total) else None)
+                            nframes=max(total, junk + used))
         return np.asarray(data, dtype=float).reshape(self.dim[0], self.dim[1], order="F")
 
     def _image_panels(self):
@@ -575,9 +595,7 @@ class SpikeFigure:
         """spikePlotRecomputeCallback: store the spikeInfo, close the figure (and the dialog),
         then mlrSpikeDetector(v, scanNum, groupNum, 'recompute=1'). While the GUI's job runner
         is busy with another analysis nothing happens but a warning (one job at a time)."""
-        if self.runner is not None and getattr(self.runner, "busy", False):
-            raise JobBusy(f"{self.runner.job.task.title} is still running"
-                          if getattr(self.runner, "job", None) is not None else "a job is running")
+        _refuse_if_busy(self.runner)
         self.store()
         scan, group = self.scan_num, self.group_num
         self._close_figure()
@@ -585,6 +603,15 @@ class SpikeFigure:
         return mlr_spike_detector(self.v, scan, group, recompute=True, runner=self.runner,
                                   matlab_frame=self.matlab_frame,
                                   matlab_boxes=self.matlab_boxes)
+
+
+def _refuse_if_busy(runner):
+    """JobBusy -- what the job runner's submit raises -- when ``runner`` is computing another
+    job: said before the parameter dialog, not after it."""
+    if runner is not None and getattr(runner, "busy", False):
+        job = getattr(runner, "job", None)
+        raise JobBusy(f"{job.task.title} is still running" if job is not None
+                      else "a job is running")
 
 
 def show_spike_figure(v, spike_info, *, runner=None, **options) -> SpikeFigure:
@@ -612,7 +639,9 @@ def mlr_spike_detector(v, scan_num=None, group_num=None, *, criterion=DEFAULT_CR
     (``progress(text, fraction)``), or -- given a job ``runner`` (the GUI's) -- in the
     background, with the started job returned at once and the figure shown when it is
     installed. Returns the spikeInfo shown (None if cancelled or nothing was computed), or the
-    background job. ``matlab_frame`` / ``matlab_boxes``: :class:`SpikeFigure`."""
+    background job. A stored spikeInfo is shown whatever the runner is doing; computing while
+    it runs another job raises :class:`~mrpytools.core.jobs.JobBusy` before the dialog opens
+    (one job at a time). ``matlab_frame`` / ``matlab_boxes``: :class:`SpikeFigure`."""
     if scan_num is None or is_empty(scan_num):
         scan_num = view_get(v, "curScan")
     if group_num is None or is_empty(group_num):
@@ -623,6 +652,7 @@ def mlr_spike_detector(v, scan_num=None, group_num=None, *, criterion=DEFAULT_CR
     options = {"matlab_frame": matlab_frame, "matlab_boxes": matlab_boxes}
     spike_info = view_get(v, "spikeInfo", scan_num, group_num)
     if is_empty(spike_info) or recompute:
+        _refuse_if_busy(runner)
         progress = old_style_progress(progress)
         if params is None:
             params = spike_detector_params(v, group_num, scan_num, criterion)
@@ -646,5 +676,13 @@ def mlr_spike_detector(v, scan_num=None, group_num=None, *, criterion=DEFAULT_CR
 def spike_detection_command(v, runner=None):
     """Plots > Spike detection (plotSpikeDetection_Callback, mrLoadRetGUI.m:2633):
     mlrSpikeDetector(view, curScan, curGroup), computing in the background with the GUI's job
-    runner."""
-    return mlr_spike_detector(v, view_get(v, "curScan"), view_get(v, "curGroup"), runner=runner)
+    runner. The item stays usable while another analysis computes (a stored spikeInfo is only
+    shown); when it would have to compute meanwhile it refuses with a warning, as the window
+    refuses a second analysis."""
+    try:
+        return mlr_spike_detector(v, view_get(v, "curScan"), view_get(v, "curGroup"),
+                                  runner=runner)
+    except JobBusy as e:
+        mlr.warn(f"(mlrSpikeDetector) {e}: wait for it to finish, or cancel it, before "
+                 f"computing spike detection")
+        return None

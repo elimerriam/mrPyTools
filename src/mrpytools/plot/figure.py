@@ -31,11 +31,15 @@ modifiers) is for cursors that follow the mouse; the window calls it at most ~30
 A handler that changes only some panels may put the unchanged :class:`Panel` objects themselves
 into the spec it returns: a window redraws only the panels that are not the very objects it
 shows already (a cursor that follows the mouse then redraws one panel, not the figure). A panel
-shown is therefore never modified in place -- build a new one (``dataclasses.replace``).
+shown is therefore never modified in place -- build a new one (``dataclasses.replace``). A
+panel whose only change is its cursors (``Panel.cursors``, a copy made with
+:func:`with_cursors`) is not even redrawn: the window moves those lines in place, as MATLAB
+code moves a line with ``set(h,'XData',...)``.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -43,9 +47,9 @@ import numpy as np
 
 __all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "Colorbar", "MODIFIERS", "KEYS",
            "BLACK", "RED", "GREEN", "GRAY", "CYAN", "MATLAB_COLORS", "COLORBAR_LOCATIONS",
-           "colormap", "image_rgb", "image_extent", "panel_ydir", "colorbar_scale",
-           "same_layout", "normalize_modifiers", "dispatch_click", "dispatch_key",
-           "dispatch_move"]
+           "colormap", "image_rgb", "image_rgb8", "image_extent", "panel_ydir", "colorbar_scale",
+           "same_layout", "with_cursors", "cursors_only", "normalize_modifiers",
+           "dispatch_click", "dispatch_key", "dispatch_move"]
 
 #: The modifier names a click handler may get: keys held (Qt's Control is the Command key on
 #: macOS, Meta the Control key), the right mouse button, a double click.
@@ -169,6 +173,10 @@ class Panel:
     * ``tag``: a name for the panel, so that a click handler can tell panels apart.
     * ``colorbar``: a :class:`Colorbar` for the panel's image (MATLAB's ``colorbar``; it takes
       its room from the panel's cell); None: none.
+    * ``cursors``: :class:`Trace` s drawn on top of everything else that follow the mouse or
+      the keys (MATLAB's lines moved with ``set(h,'XData',...)``: mlrSpikeDetector's time-series
+      cursor and magenta box). Give a panel new cursors with :func:`with_cursors`: a window then
+      moves them in place instead of redrawing the panel.
     """
     row: int
     col: int
@@ -192,6 +200,28 @@ class Panel:
     texts: list = field(default_factory=list)
     tag: str = ""
     colorbar: Optional[Colorbar] = None
+    cursors: list = field(default_factory=list)
+    # the panel this one was made from by with_cursors (everything but the cursors shared)
+    _shared: Any = field(default=None, init=False, repr=False, compare=False)
+
+
+def with_cursors(panel: Panel, cursors) -> Panel:
+    """A copy of ``panel`` with other ``cursors`` (a list of :class:`Trace`) and everything else
+    the same objects: a window showing ``panel`` -- or another copy of it made here -- moves the
+    cursors instead of redrawing the panel (:func:`cursors_only`). Build the rest of the panel
+    once and keep it; a panel shown is never modified in place."""
+    out = dataclasses.replace(panel, cursors=list(cursors))
+    out._shared = panel._shared if panel._shared is not None else panel
+    return out
+
+
+def cursors_only(old: Panel, new: Panel) -> bool:
+    """True when ``new`` differs from ``old`` only in its cursors: both made from the same panel
+    by :func:`with_cursors` (or ``new`` from ``old`` itself)."""
+    if old is None or new is None or new is old:
+        return False
+    base = old._shared if old._shared is not None else old
+    return new._shared is base
 
 
 @dataclass
@@ -248,38 +278,89 @@ def image_rgb(img: Image) -> np.ndarray:
     True colour: as given (uint8 divided by 255), clipped to 0-1. Direct mapping (``image``):
     row ``floor(v)`` of the colormap, clamped to 1 ... N. Scaled (``imagesc``): row
     ``fix((v - cmin) / (cmax - cmin) * N) + 1``, clamped -- MATLAB's caxis rule, so cmax itself
-    takes the last colour. NaN takes the first colour, as in MATLAB; a constant image (cmin =
-    cmax) takes the first colour everywhere."""
+    takes the last colour. NaN and -Inf take the first colour and +Inf the last, as in MATLAB
+    (the clamped index); a constant image (cmin = cmax) takes the first colour everywhere (+Inf
+    still the last). A window draws :func:`image_rgb8` instead: the same rows, 3 bytes a pixel."""
     d = np.asarray(img.data)
     if d.ndim == 3 and d.shape[2] == 3:
         if d.dtype == np.uint8:
             return d.astype(float) / 255.0
         return np.clip(np.nan_to_num(d.astype(float), nan=0.0), 0.0, 1.0)
+    return _mapped(img, d, lambda cmap: cmap)
+
+
+def image_rgb8(img: Image) -> np.ndarray:
+    """:func:`image_rgb` as a window draws it: rows x cols x 3 uint8, each colour
+    ``round(255*c)`` -- the colormap is rounded once into a lookup table that the colour
+    indices select, block by block, so the image costs 3 bytes a pixel instead of image_rgb's
+    24 and its temporaries stay a few MB (a 1560 x 1560 montage of a 7T scan: 7 MB, not 170;
+    every frame of a montage movie is one such image)."""
+    d = np.asarray(img.data)
+    if d.ndim == 3 and d.shape[2] == 3:
+        if d.dtype == np.uint8:
+            return d
+        return np.round(255 * np.clip(np.nan_to_num(d.astype(float), nan=0.0), 0.0,
+                                      1.0)).astype(np.uint8)
+    return _mapped(img, d, lambda cmap: np.round(255 * np.clip(cmap, 0.0, 1.0)).astype(np.uint8))
+
+
+_BLOCK = 1 << 20                # pixels mapped to colours at a time
+
+
+def _row_blocks(nrows, ncols):
+    step = max(1, _BLOCK // max(int(ncols), 1))
+    for r0 in range(0, int(nrows), step):
+        yield slice(r0, min(r0 + step, int(nrows)))
+
+
+def _mapped(img, d, table):
+    """The rows x cols x 3 colours of a colormapped image: ``table(cmap)`` (float or uint8
+    rows) indexed by :func:`_colour_rows`, one block of rows at a time."""
     if d.ndim != 2:
         raise ValueError(f"an image is rows x cols or rows x cols x 3, got shape {d.shape}")
     cmap = colormap(img.cmap, img.n_colors)
-    m = cmap.shape[0]
-    v = d.astype(float)
-    finite = np.isfinite(v)
-    if img.direct:
-        idx = np.ones(v.shape, dtype=np.int64)
-        idx[finite] = np.clip(np.floor(v[finite]), 1, m).astype(np.int64)
-    else:
-        lo, hi = img.clim if img.clim is not None else _data_limits(v)
+    lut = table(cmap)
+    lo = hi = None
+    if not img.direct:
+        lo, hi = img.clim if img.clim is not None else _data_limits(d)
         lo, hi = float(lo), float(hi)
-        idx = np.ones(v.shape, dtype=np.int64)
-        if hi > lo:
-            with np.errstate(invalid="ignore", over="ignore"):
-                k = np.fix((v[finite] - lo) / (hi - lo) * m) + 1
-            idx[finite] = np.clip(k, 1, m).astype(np.int64)
-    return cmap[idx - 1]
+    out = np.empty(d.shape + (3,), dtype=lut.dtype)
+    for rows in _row_blocks(d.shape[0], d.shape[1]):
+        out[rows] = lut[_colour_rows(d[rows], img.direct, cmap.shape[0], lo, hi)]
+    return out
+
+
+def _colour_rows(v, direct, m, lo, hi) -> np.ndarray:
+    """0-based colormap rows of the values ``v``: ``floor(v)`` (direct) or
+    ``fix((v-lo)/(hi-lo)*m) + 1`` (scaled), clamped to 1 ... m -- so +Inf takes the last
+    colour -- and NaN the first."""
+    v = np.asarray(v, dtype=float)
+    with np.errstate(invalid="ignore", over="ignore", divide="ignore"):
+        if direct:
+            k = np.floor(v)
+        elif hi > lo:
+            k = np.fix((v - lo) / (hi - lo) * m) + 1
+        else:                                       # a constant image: the first colour ...
+            k = np.where(v == np.inf, float(m), 1.0)    # ... but +Inf (clamped) the last
+    k[np.isnan(k)] = 1
+    np.clip(k, 1, m, out=k)
+    k -= 1
+    return k.astype(np.intp)
 
 
 def _data_limits(v):
-    f = v[np.isfinite(v)]
-    if f.size == 0:
+    """The finite minimum and maximum of ``v`` (0 and 1 when nothing is finite), by blocks."""
+    v = np.asarray(v)
+    flat = v.reshape(v.shape[0], -1) if v.ndim >= 2 else v.reshape(1, -1)
+    lo, hi = np.inf, -np.inf
+    for rows in _row_blocks(flat.shape[0], flat.shape[1]):
+        b = np.asarray(flat[rows], dtype=float)
+        f = b[np.isfinite(b)]
+        if f.size:
+            lo, hi = min(lo, float(f.min())), max(hi, float(f.max()))
+    if lo > hi:
         return 0.0, 1.0
-    return float(f.min()), float(f.max())
+    return lo, hi
 
 
 def image_extent(img: Image) -> tuple:
@@ -321,7 +402,7 @@ def colorbar_scale(img: Image) -> tuple:
     cmap = colormap(img.cmap, img.n_colors)
     if img.direct:
         return 1.0, float(cmap.shape[0] + 1), cmap
-    lo, hi = img.clim if img.clim is not None else _data_limits(d.astype(float))
+    lo, hi = img.clim if img.clim is not None else _data_limits(d)
     lo, hi = float(lo), float(hi)
     if not hi > lo:
         hi = lo + 1.0

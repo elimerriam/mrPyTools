@@ -187,6 +187,62 @@ def test_drop_trailing_singletons():
         assert (r is a) == (shape == expected)       # unchanged arrays are returned as they are
 
 
+# ------------------------------------------------------------------------------- statistics
+def _hist_by_comparison(y, n):
+    """hist(y, n) counted with comparisons: bin k holds (xx(k), xx(k+1)], the first bin also the
+    minimum (no double lies strictly between x and x + eps(x), so this is hist.m's eps-shifted
+    histc)."""
+    y = np.ravel(y)
+    y = y[~np.isnan(y)]
+    lo, hi = y.min(), y.max()
+    if lo == hi:
+        lo, hi = lo - np.floor(n / 2) - 0.5, hi + np.ceil(n / 2) - 0.5
+    w = (hi - lo) / n
+    xx = lo + w * np.arange(n + 1)
+    xx[-1] = hi
+    cnt = np.zeros(n, dtype=int)
+    for v in y:
+        k = 0
+        while k < n - 1 and v > xx[k + 1]:
+            k += 1
+        cnt[k] += 1
+    return cnt, xx[:-1] + w / 2
+
+
+def test_hist_counts_an_edge_value_in_the_bin_below():
+    """MATLAB's hist (hist.m: edges shifted by eps(xx), "( ] instead of [ )"; MathWorks: "The hist
+    function includes values falling on the right edge of each bin (the first bin includes both
+    edges)"): hist(0:10, 10) is [2 1 1 1 1 1 1 1 1 1]."""
+    cnt, centers = mlab.hist(np.arange(11.0), 10)
+    assert cnt.tolist() == [2, 1, 1, 1, 1, 1, 1, 1, 1, 1] and cnt.dtype == np.int64
+    np.testing.assert_allclose(centers, np.arange(0.5, 10, 1.0))
+    assert mlab.hist(np.array([1.0, 2, 3]), 2)[0].tolist() == [2, 1]          # 2 on the edge
+    cnt, centers = mlab.hist(np.array([3.0, 3.0, np.nan]), 4)                # constant, NaN
+    assert cnt.tolist() == [0, 0, 2, 0] and centers.tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert mlab.hist(np.full(3, np.nan), 5)[0].tolist() == [0] * 5
+    assert mlab.hist(np.arange(10.0))[0].tolist() == [1] * 10                 # 10 bins by default
+    rng = np.random.default_rng(0)
+    for y in (np.round(rng.normal(0, 30, 400)), rng.random(300), np.arange(-7.0, 93.0),
+              np.arange(0.0, 4029.0, 3.0)):
+        got, want = mlab.hist(y, 100), _hist_by_comparison(y, 100)
+        np.testing.assert_array_equal(got[0], want[0])
+        np.testing.assert_array_equal(got[1], want[1])
+
+
+def test_one_hist_for_the_base_clip_and_the_epi_display():
+    """isbase's defaultClip (validate.matlab_hist) and mlrDisplayEPI (epi.hist_counts) use the
+    same MATLAB hist; nanmean, prctile and iqr live in mlab, analysis/spikes.py re-exports them."""
+    from mrpytools.analysis import spikes
+    from mrpytools.core import validate
+    from mrpytools.plot import epi
+    y = np.repeat(np.arange(0.0, 4028.0 + 1, 40.28 * 25), 3)      # values exactly on edges
+    for got in (validate.matlab_hist(y, 100), epi.hist_counts(y, 100)):
+        np.testing.assert_array_equal(got[0], mlab.hist(y, 100)[0])
+    assert validate.matlab_hist(np.arange(11.0), 10)[0].tolist() == [2] + [1] * 9
+    assert spikes.nanmean is mlab.nanmean and spikes.prctile is mlab.prctile
+    assert spikes.iqr is mlab.iqr
+
+
 # ------------------------------------------------------------------------------- cells
 def test_cells():
     c = np.empty((2, 2), dtype=object)

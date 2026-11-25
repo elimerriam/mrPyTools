@@ -335,6 +335,166 @@ def test_continuous_mode_messages_and_closing_the_window(ex, headless_ui):
     assert not SV.continuous_mode_active() and MI.mouse_functions(v) == (None, None)
 
 
+def _modeless(monkeypatch):
+    """mlr.ui.params_dialog as a modeless dialog that stays up: its callbacks are returned."""
+    got = {}
+
+    def dialog(title, info, defaults=None, *, callback=None, ok_callback=None,
+               cancel_callback=None, modal=None, **k):
+        got.update(defaults=dict(defaults), callback=callback, ok=ok_callback,
+                   cancel=cancel_callback)
+        return "the dialog"
+    monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
+    return got
+
+
+@pytest.mark.session
+def test_a_click_ends_continuous_mode_for_good(ex, headless_ui, monkeypatch):
+    """MATLAB starts and ends continuous mode only from the checkbox's own callback; the
+    dialog's callback only updates the parameters. So after a click on the main image (or
+    closing the window) ended it, other edits leave it ended while the box stays ticked;
+    unticking and ticking the box starts it again."""
+    from mrpytools.gui import logic as L
+    v = ex
+    got = _modeless(monkeypatch)
+    SV.search_for_voxel(v, 1, 1, 50, 60, 20)
+    p = got["defaults"]
+    assert p["continuousMode"] == 1 and SV.continuous_mode_active()
+    assert L.mouse_pressed(v, None)                                   # a click ends it
+    assert not SV.continuous_mode_active()
+    n = len(headless_ui.calls_to("show_figure"))
+    got["callback"](dict(p, color="red"))                             # another edit
+    got["callback"](dict(p, maxSearchRadius=3.0))
+    assert not SV.continuous_mode_active() and MI.mouse_functions(v) == (None, None)
+    assert len(headless_ui.calls_to("show_figure")) == n              # no window reopened
+    got["callback"](dict(p, continuousMode=0))                        # untick, tick: again
+    got["callback"](dict(p, continuousMode=1, color="red"))
+    assert SV.continuous_mode_active() and SV.continuous_mode().color == (1.0, 0.0, 0.0)
+    headless_ui.figures[-1].window_closed()                           # closing it: for good too
+    got["callback"](dict(p, continuousMode=1, color="cyan"))
+    assert not SV.continuous_mode_active()
+    got["cancel"]()
+
+
+@pytest.mark.session
+def test_resetting_the_interrogator_ends_continuous_mode(ex, headless_ui):
+    """Plots > Interrogate Overlay turned off or on resets the view's interrogator state: the
+    window calls mainimage.end_mouse_functions, which ends continuous mode (its window closes).
+    A continuous mode whose mouse functions are gone anyway is restarted, not returned stale."""
+    v = ex
+    _, defaults, _ = SV.search_params_info(v, 50, 60, 20)
+    cm = SV.continuous_mode_start(v, defaults)
+    assert MI.mouse_functions_owner(v) is cm
+    MI.end_mouse_functions(v)
+    assert not SV.continuous_mode_active() and cm.handle.closed
+    assert MI.mouse_functions(v) == (None, None) and MI.mouse_functions_owner(v) is None
+    cm = SV.continuous_mode_start(v, defaults)
+    vn = view_get(v, "viewNum")
+    mlr.interrogator[vn] = {"interrogator": "searchForVoxel"}         # (state replaced)
+    cm2 = SV.continuous_mode_start(v, defaults)
+    assert cm2 is not cm and cm.handle.closed and not cm2.handle.closed
+    assert MI.mouse_functions_owner(v) is cm2 and SV.continuous_mode() is cm2
+    SV.continuous_mode_end()
+
+
+@pytest.mark.session
+def test_continuous_mode_start_leaves_nothing_when_the_window_fails(ex, headless_ui,
+                                                                     monkeypatch):
+    v = ex
+    _, defaults, _ = SV.search_params_info(v, 50, 60, 20)
+    show = mlr.ui.show_figure
+
+    def broken(*a, **k):
+        raise RuntimeError("no window")
+    monkeypatch.setattr(mlr.ui, "show_figure", broken)
+    with pytest.raises(RuntimeError, match="no window"):
+        SV.continuous_mode_start(v, defaults)
+    assert not SV.continuous_mode_active() and SV.continuous_mode() is None
+    assert MI.mouse_functions(v) == (None, None)
+    monkeypatch.setattr(mlr.ui, "show_figure", show)
+    assert SV.continuous_mode_start(v, defaults) is SV.continuous_mode() is not None
+
+
+@pytest.mark.session
+def test_continuous_mode_finds_the_base_again_by_name(ex, headless_ui):
+    """Bases deleted or reordered while continuous mode runs: the chosen base is found again by
+    its name (MATLAB keeps its number, which then names another base); gone: MATLAB's message
+    for a base it cannot reach."""
+    from mrpytools.gui import logic as L
+    from mrpytools.render.display import refresh_display
+    v = ex
+    _, defaults, _ = SV.search_params_info(v, 50, 60, 20)
+    vol = _base_num(v, "tseries-180216-092303")
+    cm = SV.continuous_mode_start(v, defaults)
+    h = headless_ui.figures[-1]
+    refresh_display(v)
+    c = L.mouse_coords(v, 200, 160)
+    L.mouse_moved(v, c)
+    first = h.spec.panels[0].title
+    assert first.startswith("BaseCoord: ") and cm.base_num == vol
+    # delete a base before it: its number moves, the panels follow the same base
+    earlier = 1 if vol > 1 else None
+    assert earlier is not None and view_get(v, "baseName", earlier) != "tseries-180216-092303"
+    cur_name = view_get(v, "baseName")
+    view_set(v, "deleteBase", earlier)
+    if view_get(v, "baseName") != cur_name:                           # (keep the flat shown)
+        view_set(v, "curBase", _base_num(v, cur_name))
+    refresh_display(v)
+    c = L.mouse_coords(v, 200, 160)
+    L.mouse_moved(v, c)
+    assert cm.base_num == vol - 1 == _base_num(v, "tseries-180216-092303")
+    assert h.spec.panels[0].title == first                            # the same voxel of it
+    data = view_get(v, "baseData", cm.base_num)
+    k = [int(x) for x in first.split()[1:]]
+    assert np.array_equal(h.spec.panels[0].image.data, data[:, :, k[2] - 1])
+    # the chosen base deleted: MATLAB's message
+    view_set(v, "deleteBase", cm.base_num)
+    L.mouse_moved(v, c)
+    assert cm.base_num is None
+    assert h.spec.panels[0].title == ("Could not compute xform to selected base - has base "
+                                      "been aligned?")
+    SV.continuous_mode_end()
+
+
+# ------------------------------------------------------------------- surface marks: depth
+def _ortho_camera(azimuth, elevation, width=600, height=400):
+    """A vispy-like orthographic camera (row vectors, ``coords @ M``): rotation, then an ortho
+    projection whose depth is z * -1e-6 (vispy's depth_value 1e6), then the viewbox's pixels."""
+    a, e = np.radians(azimuth), np.radians(elevation)
+    rz = np.array([[np.cos(a), np.sin(a), 0, 0], [-np.sin(a), np.cos(a), 0, 0],
+                   [0, 0, 1, 0], [0, 0, 0, 1.0]])
+    rx = np.array([[1, 0, 0, 0], [0, np.cos(e), np.sin(e), 0], [0, -np.sin(e), np.cos(e), 0],
+                   [0, 0, 0, 1.0]])
+    proj = np.diag([2 / 200.0, 2 / 200.0, -1e-6, 1.0])
+    view = np.diag([width / 2, -height / 2, 1.0, 1.0])
+    view[3, :2] = [width / 2, height / 2]
+    m = rz @ rx @ proj @ view
+    inv = np.linalg.inv(m)
+
+    def to(p):
+        p = np.asarray(p, float)
+        return np.column_stack([p, np.ones(len(p))]) @ m if p.shape[1] == 3 else p @ m
+    return to, (lambda c: np.asarray(c, float) @ inv), m
+
+
+def test_toward_viewer_moves_marks_along_the_line_of_sight():
+    """plot/mainimage.py toward_viewer: the mark stays on the vertex's pixel, nearer the viewer
+    (smaller depth), by the scene size of ``pixels`` pixels; another camera, another line."""
+    pts = np.array([[10.0, 20.0, 30.0], [-5.0, 0.0, 12.0]])
+    for az, el in ((0, 0), (90, 30), (215, -60)):
+        to, back, _ = _ortho_camera(az, el)
+        moved = MI.toward_viewer(pts, to, back, 6.0)
+        a, b = to(pts), to(moved)
+        assert np.allclose(a[:, :2], b[:, :2], atol=1e-6)               # the same pixel
+        assert np.all(b[:, 2] < a[:, 2])                                 # nearer
+        # 6 pixels at 200 scene units across 600 pixels: 2 units
+        assert np.allclose(np.linalg.norm(moved - pts, axis=1), 6 * 200 / 600)
+    far = MI.toward_viewer(pts, to, back, 6.0, front_is_min=False)
+    assert np.all(to(far)[:, 2] > a[:, 2])
+    assert np.array_equal(MI.toward_viewer(pts, to, back, 0), pts)
+    assert MI.toward_viewer(np.zeros((0, 3)), to, back, 6.0).shape == (0, 3)
+
+
 # ------------------------------------------------------------------------------- mainimage
 def test_marks_last_until_the_next_redraw(monkeypatch):
     class V:                                          # a view_get stand-in
@@ -359,3 +519,12 @@ def test_marks_last_until_the_next_redraw(monkeypatch):
     assert MI.mouse_functions(v) == (print, len)
     MI.clear_mouse_functions(v, owner="me")
     assert MI.mouse_functions(v) == (None, None) and mlr.interrogator[7] == {}
+    # the window resets its interrogator state: the owner's end is called, the functions go
+    ended = []
+    MI.set_mouse_functions(v, move=print, owner="me", end=lambda: ended.append(1))
+    assert MI.mouse_functions_owner(v) == "me"
+    MI.end_mouse_functions(v)
+    assert ended == [1] and MI.mouse_functions(v) == (None, None)
+    assert MI.mouse_functions_owner(v) is None and mlr.interrogator[7] == {}
+    MI.end_mouse_functions(v)                          # none installed: nothing called
+    assert ended == [1]

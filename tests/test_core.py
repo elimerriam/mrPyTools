@@ -121,7 +121,10 @@ def test_isbase_defaults_and_type():
 
 def test_matlab_hist_and_default_clip():
     cnt, centers = validate.matlab_hist(np.array([0.0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), 10)
-    assert np.allclose(centers, np.arange(0.5, 10.5, 1.0)) and cnt.sum() == 11 and cnt[-1] == 2
+    # MATLAB's hist(0:10,10) is [2 1 1 1 1 1 1 1 1 1]: a value on an interior bin edge counts in
+    # the bin below (hist.m shifts its edges by eps: "( ]" intervals; mlab.hist)
+    assert np.allclose(centers, np.arange(0.5, 10.5, 1.0)) and cnt.sum() == 11 and cnt[0] == 2 \
+        and cnt[-1] == 1
     cnt, centers = validate.matlab_hist(np.ones(5), 4)  # constant data
     assert cnt.sum() == 5 and np.allclose(centers, [-1, 0, 1, 2])
 

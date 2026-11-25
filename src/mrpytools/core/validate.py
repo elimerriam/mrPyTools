@@ -23,7 +23,7 @@ import warnings
 import numpy as np
 
 from ..io.matfile import MatStruct, is_empty
-from ..mlab import mround
+from ..mlab import hist as _hist, mround
 from .mlrutil import datestr_now, get_last_dir, jet
 from .prefs import get_pref
 
@@ -165,21 +165,10 @@ def isroi(roi: MatStruct):
 
 # ----------------------------------------------------------------------------------------------
 def matlab_hist(y: np.ndarray, nbins: int = 100):
-    """MATLAB ``[cnt, centers] = hist(y, nbins)`` for a vector."""
-    y = np.asarray(y, dtype=float).ravel()
-    miny, maxy = y.min(), y.max()
-    if miny == maxy:
-        miny = miny - np.floor(nbins / 2) - 0.5
-        maxy = maxy + np.ceil(nbins / 2) - 0.5
-    binwidth = (maxy - miny) / nbins
-    xx = miny + binwidth * np.arange(nbins + 1)
-    xx[-1] = maxy
-    centers = xx[:-1] + binwidth / 2
-    edges = np.concatenate([[-np.inf], (centers[:-1] + centers[1:]) / 2, [np.inf]])
-    cnt = np.histogram(y, edges)[0]
-    # np.histogram puts values equal to an interior edge in the right bin (histc does too),
-    # and the last bin is closed on the right in both.
-    return cnt, centers
+    """MATLAB ``[cnt, centers] = hist(y, nbins)`` for a vector: :func:`mrpytools.mlab.hist`
+    (a value on an interior bin edge counts in the bin below, as hist.m's eps-shifted edges
+    have it)."""
+    return _hist(y, nbins)
 
 
 def default_clip(image) -> np.ndarray:

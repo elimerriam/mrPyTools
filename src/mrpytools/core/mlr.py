@@ -34,7 +34,11 @@ to it; assigning one replaces it (``mlr.warn = my_function``, as tests and scrip
 A guard MATLAB does not have: :func:`open_session` stamps the mrSession.mat it reads
 (``mlr.session_stamp``, io/session.py :class:`~mrpytools.io.session.SessionStamp`) and
 :func:`save_session` checks that the file is still that one before overwriting it -- the same
-session open in MATLAB's mrLoadRet may have saved scans added there meanwhile.
+session open in MATLAB's mrLoadRet may have saved scans added there meanwhile. A save declined
+there leaves ``mlr.unsaved_change`` set until a later save succeeds: the window asks again
+before it closes (:func:`confirm_quit`), and core/lastview.py's ``mr_save_view`` fits
+mrLastView.mat to the session on disk. Commands that save while they work (Average, Concatenate,
+motion compensation) ask once, before they start (:func:`check_session_file`).
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from __future__ import annotations
 import inspect
 import os
 
+from ..io import matfile
 from ..io import session as session_io
 from ..io.matfile import MatStruct, MatStructArray, as_list
 from ..io.session import SessionChangedError
@@ -49,7 +54,8 @@ from . import memo
 from .ui import UserInterface
 
 __all__ = ["MLRState", "mlr", "mr_globals", "open_session", "save_session", "close_session",
-           "as_struct_array", "SessionChangedError", "OVERWRITE", "CANCEL"]
+           "as_struct_array", "SessionChangedError", "OVERWRITE", "CANCEL", "check_session_file",
+           "confirm_quit", "QUIT_WITHOUT_SAVING"]
 
 
 def as_struct_array(x) -> MatStructArray | None:
@@ -132,6 +138,10 @@ class MLRState:
         #: SessionStamp): save_session compares the file with it. None for a session made in
         #: memory (nothing to compare)
         self.session_stamp = None
+        #: set when a save of mrSession.mat was declined (io/session.py SessionChange): memory
+        #: then holds changes the file lacks, until a save succeeds. confirm_quit asks about it;
+        #: core/lastview.py mr_save_view fits mrLastView.mat to the file
+        self.unsaved_change = None
         self.version: float = 4.7
         self.views: list = []          # index = viewNum - 1; deleted views are None
         self.caches: list = []
@@ -286,11 +296,15 @@ def mr_globals(home_dir=None) -> MLRState:
 #: the answers of save_session's question (``mlr.ui.ask_question``); Cancel is the default
 OVERWRITE, CANCEL = "Overwrite", "Cancel"
 _SAVE = "Save"                      # (the choice when the file has gone)
+#: confirm_quit's third answer
+QUIT_WITHOUT_SAVING = "Quit without saving"
+_ABSENT = object()                  # (save_session: the file was gone, and saving was agreed)
+_MAX_CHECKS = 10
 
 
 def save_session(backup: bool = True, *, force: bool = False):
     """saveSession: write MLR.session and MLR.groups to <homeDir>/mrSession.mat (with a copy of
-    the old file as mrSession.mat.bak if ``backup``). Returns the path written.
+    the file it replaces as mrSession.mat.bak if ``backup``). Returns the path written.
 
     Not in MATLAB -- a guard against a second writer: if the file is no longer the one this
     session was read from or last saved to (``mlr.session_stamp``; e.g. MATLAB's mrLoadRet has
@@ -298,71 +312,263 @@ def save_session(backup: bool = True, *, force: bool = False):
     compensation), ``mlr.ui.ask_question`` asks whether to overwrite it. Cancel -- and the
     answer without a GUI, whose default is Cancel -- raises :class:`SessionChangedError` and
     writes nothing, so that the calling command stops instead of carrying on as if it had saved;
-    its change stays in memory only. ``force=True`` overwrites without asking (scripts that mean
-    it). Overwriting a changed file first copies it to mrSession.overwritten-<time>.mat. After
-    every write the stamp is taken again. A session that was never read from this file has no
-    stamp to compare with -- one built in memory by a script or test, or after viewSet homeDir
-    moved it -- and is written as before (mrInit writes its new mrSession.mat itself; opening
-    the session afterwards stamps it)."""
+    its change stays in memory only, and ``mlr.unsaved_change`` remembers that until a save
+    succeeds (:func:`confirm_quit`). ``force=True`` overwrites without asking (scripts that mean
+    it). Overwriting a changed file first keeps the version the user agreed to overwrite as
+    mrSession.overwritten-<time>.mat.
+
+    The session is serialised first (io/session.py :class:`PendingSessionFile`, ~60 ms for the
+    example session); the file on disk is checked after that, immediately before the new file is
+    renamed into place -- again after a question, which takes the user's time -- and the stamp
+    is built from the bytes written, not by reading the file back. A file that holds the same
+    content written by another program (MATLAB encodes text and numbers differently) is no
+    change. A session that was never read from a file has no stamp to compare with -- one built
+    in memory by a script or test -- and is written as before (mrInit writes its new
+    mrSession.mat itself; opening the session afterwards stamps it); after viewSet homeDir the
+    new directory's mrSession.mat, if there is one, is compared with the stamp all the same."""
+    return _save_session(backup, force)
+
+
+def check_session_file(command: str):
+    """Before a command that saves mrSession.mat while it works -- Average, Concatenate, the
+    motion-compensation commands, which write time series and add scans one after another --
+    ask now, once, if the file has changed since mrPyTools read or last wrote it: Overwrite
+    writes mrPyTools' session at once (the command's own saves then ask nothing), Cancel raises
+    :class:`SessionChangedError` before anything is computed or written (``command`` -- e.g.
+    'Average time series' -- is named in the question and in the message). A Cancel here leaves
+    no change of mrPyTools' in memory, so ``mlr.unsaved_change`` is not set. Nothing happens if
+    the file is unchanged (or the session has no stamp)."""
+    if not mlr.is_open or mlr.session_stamp is None:
+        return
+    if session_io.session_change(mlr.home_dir, mlr.session_stamp) is None:
+        return
+    _save_session(True, False, command=command)
+
+
+def _save_session(backup, force, command=None):
     if not mlr.is_open:
         raise RuntimeError("no session open")
-    change = session_io.session_change(mlr.home_dir, mlr.session_stamp)
-    if change is not None:
-        if not force:
-            lost = _what_would_go(change)
-            choices = [OVERWRITE, CANCEL] if change.current is not None else [_SAVE, CANCEL]
-            answer = mlr.ui.ask_question(_changed_question(change, lost), choices, CANCEL)
-            if answer not in (OVERWRITE, _SAVE):
-                raise SessionChangedError(_changed_message(change, lost), change)
-        kept = session_io.keep_overwritten_copy(mlr.home_dir)
-        if change.current is None:
+    home, recorded = mlr.home_dir, mlr.session_stamp
+    pending = session_io.PendingSessionFile(home, mlr.session, mlr.groups)
+    overwritten, kept = None, None
+    try:
+        expected = recorded              # the file that may be replaced without a question
+        current = None
+        for _ in range(_MAX_CHECKS):
+            current = session_io.session_stamp(home)
+            if expected is _ABSENT:
+                change = (None if current is None
+                          else session_io.SessionChange(pending.path, recorded, current))
+            else:
+                change = session_io.session_change(home, expected, current)
+            if change is None:
+                if (expected is None or expected is _ABSENT or current is None
+                        or current.sha256 == expected.sha256
+                        or current.content_sha256 == expected.content_sha256):
+                    break
+                # the same content written differently (decoded and compared, which takes a
+                # while): accept that version, and check once more that it is still there
+                expected = current
+                continue
+            if expected is not recorded:  # changed again while the question was up
+                change = session_io.SessionChange(change.path, recorded, change.current)
+            if not force:
+                lost, readable = _what_would_go(change)
+                choices = [OVERWRITE, CANCEL] if change.current is not None else [_SAVE, CANCEL]
+                answer = mlr.ui.ask_question(_changed_question(change, lost, readable, command),
+                                             choices, CANCEL)
+                if answer not in (OVERWRITE, _SAVE):
+                    if command is None:
+                        mlr.unsaved_change = change
+                    raise SessionChangedError(_changed_message(change, lost, readable, command),
+                                              change, summary=_summary(change, command))
+            if change.current is not None:
+                kept = session_io.keep_overwritten_copy(home, change.current) or kept
+            overwritten = change
+            expected = change.current if change.current is not None else _ABSENT
+        stamp = pending.commit(current, backup=backup)
+    finally:
+        pending.discard()
+    mlr.session_stamp = stamp
+    mlr.unsaved_change = None
+    if pending.backup_problem:
+        mlr.warn(f"(saveSession) {pending.backup_problem}")
+    if overwritten is not None:
+        if overwritten.current is None:
             mlr.disp("(saveSession) mrSession.mat had been deleted or renamed since mrPyTools read "
                      "it; written again")
         else:
-            mlr.disp("(saveSession) mrSession.mat had been changed by another program since "
-                     "mrPyTools read it; overwritten"
+            what = ("was another session's file" if overwritten.moved
+                    else "had been changed by another program since mrPyTools read it")
+            mlr.disp(f"(saveSession) mrSession.mat {what}; overwritten"
                      + (f" (that version is kept as {os.path.basename(kept)})" if kept else ""))
-    path = session_io.save_session(mlr.home_dir, mlr.session, mlr.groups, backup=backup)
-    mlr.session_stamp = session_io.session_stamp(mlr.home_dir)
-    return path
+    return pending.path
 
 
-def _what_would_go(change) -> str:
-    """The groups and scans in the changed file that mlr.groups lacks, as one sentence."""
-    if change.current is None:
-        return ""
+#: what the question says when the file is a MAT v7.3 one (mrpytools cannot read HDF5)
+_V73 = ("It is now a MAT v7.3 (HDF5) file, which mrPyTools cannot read: MATLAB saves "
+        "mrSession.mat in the format of its MAT-file preference (Preferences > General > "
+        "MAT-Files). With 'MATLAB Version 7 or later' chosen there -- or after "
+        "save('mrSession.mat','session','groups','-v7') in MATLAB, in the session directory -- "
+        "mrPyTools can read it.")
+
+
+def _what_would_go(change):
+    """``(sentence, readable)``: the groups and scans in the changed file that mlr.groups lacks,
+    as one sentence, from the bytes the change stamped (what is overwritten); ``readable`` is
+    False if mrPyTools cannot read the file (then the sentence says why)."""
+    cur = change.current
+    if cur is None:
+        return "", True
+    if cur.hdf5:
+        return _V73, False
     try:
-        disk = session_io.load_session(mlr.home_dir, validate=False)[1]
-    except Exception:  # noqa: BLE001  (a file being written, or not a session: say nothing)
-        return ""
+        disk = matfile.loadmat(cur.data).get("groups")
+    except Exception as e:  # noqa: BLE001  (not a session file mrPyTools reads: say so)
+        return f"mrPyTools cannot read it ({type(e).__name__}: {e}).", False
     lost = session_io.session_differences(disk, mlr.groups)
     if not lost:
         return ("No group or scan of the file is missing here, but other changes (descriptions, "
-                "frames, stimulus files, ...) would be lost.")
-    return "Only in the file, and lost if it is overwritten: " + "; ".join(lost) + "."
+                "frames, stimulus files, ...) would be lost."), True
+    return "Only in the file, and lost if it is overwritten: " + "; ".join(lost) + ".", True
 
 
-def _changed_question(change, lost) -> str:
+def _what_happened(change) -> str:
     if change.current is None:
-        return ("mrSession.mat has been deleted or renamed since mrPyTools read or last wrote it "
-                f"({change.describe()}). Save mrPyTools' session there anyway, or Cancel: nothing "
-                "is written, and what this command changed stays in mrPyTools' memory only.")
-    return ("mrSession.mat was changed by another program after mrPyTools read or last wrote it "
-            f"({change.describe()}). Is the same session open in MATLAB's mrLoadRet? {lost}\n\n"
-            "Overwrite it with mrPyTools' session (the file on disk is kept as "
-            "mrSession.overwritten-<date>-<time>.mat), or Cancel: nothing is written, and what "
-            "this command changed stays in mrPyTools' memory only (to get the other program's "
-            "changes, close and reopen the session).")
+        return "has been deleted or renamed since mrPyTools read or last wrote it"
+    if change.moved:
+        return (f"in {os.path.dirname(change.path)} is not the file mrPyTools read or last wrote "
+                f"({change.recorded.path}): the session's directory was changed (viewSet homeDir) "
+                "or a link re-pointed, and it holds another session file")
+    return "was changed by another program after mrPyTools read or last wrote it"
 
 
-def _changed_message(change, lost) -> str:
-    what = ("has been deleted or renamed" if change.current is None
-            else "was changed by another program (MATLAB's mrLoadRet?)")
-    return (f"mrSession.mat was not saved: it {what} after mrPyTools read or last wrote it "
-            f"({change.describe()})." + (f" {lost}" if lost else "")
-            + " What this command changed is in memory only. Reopen the session to get the other "
-              "program's changes (losing this one's), or save_session(force=True) to overwrite "
-              "them.")
+def _changed_question(change, lost, readable, command=None) -> str:
+    if command:
+        first = f"Before '{command}': mrSession.mat {_what_happened(change)} ({change.describe()})."
+    else:
+        first = f"mrSession.mat {_what_happened(change)} ({change.describe()})."
+    if change.current is None:
+        what = (f"Save mrPyTools' session there now, or Cancel: '{command}' is not run."
+                if command else
+                "Save mrPyTools' session there anyway, or Cancel: nothing is written, and what "
+                "this command changed stays in mrPyTools' memory only.")
+        return f"{first} {what}"
+    who = "" if change.moved else " Is the same session open in MATLAB's mrLoadRet?"
+    reopen = ""
+    if readable and not change.moved:
+        reopen = (" (to work on the other program's version instead, close and reopen the "
+                  "session)" if command else
+                  " (to get the other program's changes, close and reopen the session)")
+    if command:
+        cancel = f"Cancel: '{command}' is not run, and nothing is written{reopen}."
+        how = "Overwrite it now with mrPyTools' session"
+    else:
+        cancel = ("Cancel: nothing is written, and what this command changed stays in "
+                  f"mrPyTools' memory only{reopen}.")
+        how = "Overwrite it with mrPyTools' session"
+    return (f"{first}{who} {lost}\n\n{how} (the file on disk is kept as "
+            f"mrSession.overwritten-<date>-<time>.mat), or {cancel}")
+
+
+def _changed_message(change, lost, readable, command=None) -> str:
+    what = ("has been deleted or renamed since mrPyTools read or last wrote it"
+            if change.current is None
+            else "is another session's file, not the one mrPyTools read or last wrote"
+            if change.moved
+            else "was changed by another program (MATLAB's mrLoadRet?) after mrPyTools read or "
+                 "last wrote it")
+    head = f"'{command}' was not run" if command else "mrSession.mat was not saved"
+    what = f"mrSession.mat {what}" if command else f"it {what}"
+    tail = (" Nothing was changed." if command else " What this command changed is in memory only.")
+    if not readable:
+        tail += " save_session(force=True) overwrites the file."
+    elif command:
+        tail += (" Reopen the session to work on the other program's version, or "
+                 "save_session(force=True) to overwrite it.")
+    else:
+        tail += (" Reopen the session to get the other program's changes (losing this one's), or "
+                 "save_session(force=True) to overwrite them.")
+    return (f"{head}: {what} ({change.describe()})." + (f" {lost}" if lost else "") + tail)
+
+
+def _summary(change, command=None) -> str:
+    """The one line the GUI shows (status bar, log) for a declined save."""
+    if command:
+        why = ("was deleted or renamed, and saving it again" if change.current is None
+               else "was changed by another program, and overwriting it")
+        return f"'{command}' was not run: mrSession.mat {why} was cancelled"
+    why = ("it was deleted or renamed, and saving it again was cancelled" if change.current is None
+           else "another program changed it, and overwriting it was cancelled")
+    return f"mrSession.mat was not saved ({why}): this command's change is in memory only"
+
+
+def confirm_quit() -> bool:
+    """mrQuit's question about unsaved changes, not in MATLAB: True to go on closing the window,
+    False to keep it open. Only asked when a save of mrSession.mat was declined
+    (``mlr.unsaved_change``): mrPyTools' memory then holds groups, scans or edits the file
+    lacks, which would be lost without a word. ``mlr.ui.ask_question`` offers Overwrite (write
+    mrPyTools' session now, keeping the version on disk as mrSession.overwritten-<time>.mat;
+    Save if the file is gone), Quit without saving (those changes are lost; mrLastView.mat is
+    then fitted to the session on disk by core/lastview.py ``mr_save_view``) or Cancel (the
+    default, and the answer without a GUI: the window stays open). A failed write is reported
+    and keeps the window open."""
+    change = mlr.unsaved_change
+    if change is None or not mlr.is_open:
+        return True
+    from .ui import report_error
+    try:
+        current, unreadable = session_io.session_stamp(mlr.home_dir), None
+    except OSError as e:
+        current, unreadable = None, str(e)
+    gone = current is None and unreadable is None
+    only_here, only_there = "", ""
+    if gone:
+        state = "and the file has since been deleted or renamed"
+    elif unreadable is not None:
+        state = f"and the file cannot be read now ({unreadable})"
+    elif current.hdf5:
+        state = "and the file is now a MAT v7.3 file, which mrPyTools cannot read"
+    else:
+        state = ("and the file was last modified at "
+                 f"{session_io.format_time(current.mtime_ns / 1e9)}")
+        try:
+            disk = matfile.loadmat(current.data).get("groups")
+            here = session_io.session_differences(mlr.groups, disk)
+            there = session_io.session_differences(disk, mlr.groups)
+            if here:
+                only_here = (" Only in mrPyTools, and lost if you quit without saving: "
+                             + "; ".join(here) + ".")
+            if there:
+                only_there = (" Only in the file, and lost if you overwrite it: "
+                              + "; ".join(there) + ".")
+        except Exception:  # noqa: BLE001  (an unreadable file: the question still stands)
+            pass
+    because = ("the file had been deleted or renamed" if change.current is None
+               else "the file was another session's" if change.moved
+               else "another program had changed the file")
+    question = (
+        f"mrPyTools' session has changes that are not in mrSession.mat: saving them was cancelled "
+        f"because {because} ({change.describe()}), {state}."
+        f"{only_here}{only_there}\n\n"
+        + ("Save mrPyTools' session to mrSession.mat and quit" if gone else
+           "Overwrite mrSession.mat with mrPyTools' session and quit (the version on disk is kept "
+           "as mrSession.overwritten-<date>-<time>.mat)")
+        + ", quit without saving (mrPyTools' unsaved changes are lost; time series files it "
+          "wrote stay in their TSeries folders, unused; mrLastView.mat is fitted to the session "
+          "on disk), or Cancel (do not quit).")
+    first = _SAVE if gone else OVERWRITE
+    answer = mlr.ui.ask_question(question, [first, QUIT_WITHOUT_SAVING, CANCEL], CANCEL)
+    if answer == QUIT_WITHOUT_SAVING:
+        return True
+    if answer != first:
+        return False
+    try:
+        save_session(force=True)
+    except Exception as e:  # noqa: BLE001  (the window stays open; the user decides again)
+        report_error(e, "Could not save mrSession.mat:", title="mrQuit")
+        return False
+    return True
 
 
 def close_session():

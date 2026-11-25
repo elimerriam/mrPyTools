@@ -270,6 +270,23 @@ class QtUI(UserInterface):
     def refresh_display(self, view_num=None):
         self.window.schedule_refresh()
 
+    def drawnow(self):
+        """MATLAB's drawnow: paint what is pending now (the picked line), processing no user
+        input -- the window's resync and redraw timers do nothing while a command runs
+        (MainWindow.sync/refresh), and a background job's end waits for the command
+        (gui/jobs.py can_end)."""
+        self._record("drawnow")
+        QtWidgets.QApplication.processEvents(
+            QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+    def _set_wait_cursor(self, on):
+        if on:
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+            QtWidgets.QApplication.processEvents(            # (shows it at once)
+                QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        else:
+            QtWidgets.QApplication.restoreOverrideCursor()
+
     def update_interrogator(self, view_num, name):
         self.window._update_interrogator(view_num, name)
 

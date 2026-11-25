@@ -756,17 +756,33 @@ def _set_newscan(v, param, val, args):
 
 @setter("deletescan")
 def _set_deletescan(v, param, val, args):
-    """view = viewSet(view,'deleteScan',scanNum);  (saves)"""
+    """view = viewSet(view,'deleteScan',scanNum,[fixAuxParams]);  (saves)
+
+    Fixed on purpose (docs/differences.md): MATLAB removes only scanParams(scanNum) and leaves
+    auxParams(scanNum), so from the deleted scan on every scan of the group reads its
+    predecessor's auxParams -- stimfile, dicomInfo, eye position, spike info, fid file: viewGet
+    reads them by scan number -- and so does MATLAB from the saved mrSession.mat (wrong
+    event-related and GLM designs, silently). Here auxParams(scanNum) is removed too when it
+    exists; the struct keeps its fields (a single entry leaves a 1x0 struct, which MATLAB reads
+    as no auxParams: every reader checks the length). ``fixAuxParams`` false (an argument MATLAB
+    does not have) reproduces MATLAB. `mrpytools check-session` reports sessions MATLAB's
+    deleteScan has shifted (groups with more auxParams than scans)."""
     scannum = _num(val)
     if scannum is None:
         # MATLAB: [] ~= [1:numscans] -> size mismatch error
         raise MatlabError("Arrays have incompatible sizes for this operation.")
+    fix_aux_params = True if len(args) < 1 or args[0] is None else _if(args[0])
     numscans = view_get(v, "nscans")
     curgroup = view_get(v, "currentGroup")
     curscan = view_get(v, "currentScan")
     grp = _group(curgroup)
-    # Remove it.  MATLAB quirk: auxParams(scannum) is *not* removed
+    # Remove it (and, unless MATLAB's behaviour is asked for, its auxParams)
     grp.scanParams = _sa_select(grp.scanParams, [scannum != i for i in range(1, numscans + 1)])
+    ap = grp.get("auxParams")
+    if fix_aux_params and isinstance(ap, (MatStruct, MatStructArray)) \
+            and _valid_index(scannum, min(numscans, mlength(ap))):
+        ap = _sa_grow(ap, 0)                            # (a 1x1 struct as a struct array)
+        grp.auxParams = _sa_select(ap, [scannum != i for i in range(1, len(ap) + 1)])
     _reconcile(v)
     mlr.gui_set(v, "nScans", max(numscans - 1, 0))
     if curscan > scannum or curscan == numscans:

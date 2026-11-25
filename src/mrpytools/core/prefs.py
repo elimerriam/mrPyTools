@@ -8,9 +8,11 @@ defaults in ``mrGetPref.m`` (the first entry of each list of choices).
 ``set_pref`` changes the value for this Python session only, unless ``save=True``; saving
 writes the MATLAB file back (:func:`save_prefs`). The file is shared with MATLAB, which may be
 running and saving it too, so a save changes nothing but the preferences it names: the file is
-read again just before writing, every other variable and field is written back as read, and a
-file holding something this program cannot write back (a function handle, an object) is not
-written at all.
+read again just before writing, every other variable and field is written back as read, a read
+that finds no complete ``prefs`` struct (MATLAB may be rewriting the file) is tried once more
+and then refused, and a file holding something this program cannot write back (a function
+handle, an object) is not written at all. :func:`reread_pref` reads one preference from the
+file again (Select Plugins, before it changes the selection MATLAB shares).
 """
 
 from __future__ import annotations
@@ -23,12 +25,12 @@ from ..io import matfile
 from ..io.matfile import MatOpaque, MatStruct, MatStructArray
 
 __all__ = ["get_pref", "set_pref", "save_prefs", "cellstr", "PrefsFileError", "pref_names",
-           "pref_choices", "defaults_filename", "reload_prefs"]
+           "pref_choices", "defaults_filename", "reload_prefs", "reread_pref"]
 
 
 class PrefsFileError(RuntimeError):
-    """The MATLAB preferences file cannot be written without losing something in it (or cannot
-    be read): :func:`save_prefs` wrote nothing."""
+    """The MATLAB preferences file cannot be written without losing something in it, or cannot
+    be read completely: :func:`save_prefs` wrote nothing (:func:`reread_pref` read nothing)."""
 
 _COLOR_CHOICES = ["yellow", "magenta", "cyan", "red", "green", "blue", "orange", "purple",
                   "white", "black", "none"]
@@ -211,19 +213,18 @@ def save_prefs(changes: dict) -> str:
     its figure positions) whenever it sets one. So the file is read again right before writing
     -- what MATLAB saved since this program loaded it stays --, only the named fields of its
     ``prefs`` struct are replaced, and every other variable and field is written back as read
-    (no file yet: ``figloc`` = [] and ``prefs`` with these fields, as saveMrDefaults would).
-    Written uncompressed, as MATLAB's ``save ... -V6``, through a temporary file renamed into
-    place. Raises :class:`PrefsFileError`, writing nothing, when the file cannot be read or
-    holds a value this program cannot write back (a function handle or an object, which would
-    become []). Names are canonicalised as mrSetPref does. Returns the path written."""
+    (no file yet: ``figloc`` = [] and ``prefs`` with these fields). A file whose read does not
+    give a complete ``prefs`` struct -- MATLAB may be rewriting it -- is read again after a
+    pause and refused if it still does not (:func:`_read_prefs_file`). Written uncompressed, as
+    MATLAB's ``save ... -V6``, through a temporary file renamed into place. Raises
+    :class:`PrefsFileError`, writing nothing, when the file cannot be read completely or holds a
+    value this program cannot write back (a function handle or an object, which would become
+    []). Names are canonicalised as mrSetPref does. Returns the path written."""
     fn = _state["file"] or defaults_filename()
     raw = {}
     if os.path.isfile(fn):
-        try:
-            raw = matfile.loadmat(fn)
-        except Exception as e:  # noqa: BLE001
-            raise PrefsFileError(f"Could not read {fn} ({type(e).__name__}: {e}); the "
-                                 "preference was not saved") from e
+        raw = _read_prefs_file(fn, "the preference was not saved, so as not to lose the "
+                                   "preferences in the file")
         if _has_opaque(raw):
             raise PrefsFileError(
                 f"{fn} holds values mrPyTools cannot write back (function handles or objects "
@@ -241,3 +242,77 @@ def save_prefs(changes: dict) -> str:
     _state["raw"] = raw
     _state["file"] = fn
     return fn
+
+
+#: saveMrDefaults.m refuses to save a prefs struct with this many fields or fewer, so a file
+#: MATLAB wrote always has more.
+MATLAB_MIN_PREFS = 5
+#: The pause before a preferences file that did not read completely is read again (seconds).
+REREAD_PAUSE = 0.25
+
+
+def _complete(raw) -> bool:
+    """A read of the preferences file that MATLAB could have written: a ``prefs`` struct with
+    more fields than saveMrDefaults' minimum."""
+    p = raw.get("prefs") if isinstance(raw, dict) else None
+    return isinstance(p, MatStruct) and len(p.keys()) > MATLAB_MIN_PREFS
+
+
+def _read_prefs_file(fn, consequence) -> dict:
+    """Read the preferences file ``fn`` for an update, guarding against reading it while MATLAB
+    rewrites it (its ``save`` writes the file in place: a read may find only the header, or
+    figloc without prefs, and still parse). A read is accepted when it gives a ``prefs`` struct
+    with more than 5 fields -- MATLAB never writes fewer (saveMrDefaults.m:36-39). Otherwise
+    (or when the read fails) the file is read again after :data:`REREAD_PAUSE`; that read is
+    accepted if it is complete, or if the file did not change between the two reads and holds
+    a ``prefs`` struct (a stable file with few preferences is not MATLAB's: mrPyTools writes
+    one when there was no file). Otherwise :class:`PrefsFileError` (``consequence`` says what
+    did not happen). Returns ``{name: value}``."""
+    import time
+    first = None
+    for attempt in (1, 2):
+        if attempt == 2:
+            time.sleep(REREAD_PAUSE)
+        try:
+            with open(fn, "rb") as fh:
+                data = fh.read()
+            raw = matfile.loadmat(data)
+        except Exception as e:  # noqa: BLE001
+            if attempt == 2:
+                raise PrefsFileError(f"Could not read {fn} ({type(e).__name__}: {e}); "
+                                     f"{consequence}") from e
+            first = None
+            continue
+        if _complete(raw):
+            return raw
+        if attempt == 2 and first is not None and data == first \
+                and isinstance(raw.get("prefs"), MatStruct):
+            return raw
+        first = data
+    p = raw.get("prefs")
+    held = (f"a prefs struct with only {len(p.keys())} field(s)" if isinstance(p, MatStruct)
+            else "no prefs struct")
+    raise PrefsFileError(f"{fn} holds {held} (MATLAB may be writing it, or it is damaged): "
+                         f"{consequence}. Try again; if this persists, check the file in MATLAB "
+                         "(mrEditPrefs)")
+
+
+def reread_pref(name: str):
+    """mrGetPref(``name``) as the preferences file holds it now: the file is read again (MATLAB
+    may have saved it since this program loaded it) and the session's value of ``name`` replaced
+    by the file's -- or forgotten when the file has none, so that the default applies; every
+    other preference keeps its session value. No file: the session's value. The read is guarded
+    as :func:`save_prefs`'s (:class:`PrefsFileError` when the file cannot be read completely),
+    since a value read from a half-written file would then be written back."""
+    if not _state["loaded"]:
+        reload_prefs()
+    name = _canonical(name)
+    fn = _state["file"] or defaults_filename()
+    if os.path.isfile(fn):
+        p = _read_prefs_file(fn, f"{name} was not read from it (a value read from a "
+                                 "half-written file could be written back)").get("prefs")
+        if isinstance(p, MatStruct) and name in p:
+            _state["prefs"][name] = p[name]
+        else:
+            _state["prefs"].pop(name, None)
+    return get_pref(name)

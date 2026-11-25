@@ -204,11 +204,110 @@ def test_deletescan(tmp_path, gui_log):
     names = [s.fileName for s in as_list(mlr.groups[0].scanParams)]
     assert names == ["scan1.nii", "scan3.nii"]
     assert view_get(v, "curScan") == 2               # curscan > scannum -> decremented
-    assert len(mlr.groups[0].auxParams) == 3         # MATLAB quirk: auxParams not removed
+    assert len(mlr.groups[0].auxParams) == 2         # its auxParams go too (fixed on purpose)
     view_set(v, "deleteScan", 1)
     view_set(v, "deleteScan", 1)
     assert view_get(v, "nScans") == 0 and view_get(v, "curScan") in (0, 1)
     assert ("nScans", 0) in gui_log
+
+
+def _linked_session(tmp_path):
+    """Three scans linked to the stimfiles s1.mat, s2.mat and s3.mat."""
+    v = _make_session(tmp_path)
+    os.makedirs(tmp_path / "Etc", exist_ok=True)
+    _add_scans(v, 3)
+    for s in (1, 2, 3):
+        view_set(v, "stimFilename", f"s{s}.mat", s)
+    return v
+
+
+def _saved_aux(tmp_path, g=1):
+    return as_list(loadmat(str(tmp_path / "mrSession.mat"))["groups"][g - 1].auxParams)
+
+
+def test_deletescan_removes_the_scans_auxparams(tmp_path):
+    """MATLAB's deleteScan removes scanParams(n) but not auxParams(n), so every later scan reads
+    its predecessor's stimfile -- in mrSession.mat too. Fixed: auxParams(n) goes with the scan;
+    fixAuxParams false reproduces MATLAB's layout."""
+    v = _linked_session(tmp_path)
+    view_set(v, "deleteScan", 1)
+    aux = _saved_aux(tmp_path)
+    assert len(aux) == 2 and [a.stimFileName for a in aux] == ["s2.mat", "s3.mat"]
+    assert view_get(v, "stimFileName", 1) == [str(tmp_path / "Etc" / "s2.mat")]
+    assert mlr.groups[0].auxParams.fieldnames == ["auxParams", "stimFileName"]
+    # MATLAB's: three entries for two scans, scan 1 (scan2.nii) linked to s1.mat
+    v = _linked_session(tmp_path / "matlab")
+    view_set(v, "deleteScan", 1, False)
+    aux = _saved_aux(tmp_path / "matlab")
+    assert [a.stimFileName for a in aux] == ["s1.mat", "s2.mat", "s3.mat"]
+    assert view_get(v, "tSeriesFile", 1) == "scan2.nii"
+    assert view_get(v, "stimFileName", 1) == [str(tmp_path / "matlab" / "Etc" / "s1.mat")]
+
+
+def test_deletescan_of_the_last_and_the_only_scan(tmp_path):
+    """The last scan: the entries before it stay; the only scan: a 1x0 auxParams with its fields
+    (MATLAB reads it as no auxParams), which the next new scan replaces as MATLAB does."""
+    v = _linked_session(tmp_path)
+    view_set(v, "deleteScan", 3)
+    assert [a.stimFileName for a in _saved_aux(tmp_path)] == ["s1.mat", "s2.mat"]
+    view_set(v, "deleteScan", 7)                       # not a scan: nothing removed
+    assert view_get(v, "nScans") == 2 and len(mlr.groups[0].auxParams) == 2
+    view_set(v, "deleteScan", 1)
+    view_set(v, "deleteScan", 1)
+    ap = loadmat(str(tmp_path / "mrSession.mat"))["groups"][0].auxParams
+    assert isinstance(ap, MatStructArray) and ap.shape == (1, 0)
+    assert ap.fieldnames == ["auxParams", "stimFileName"]
+    open_session(tmp_path)                             # MATLAB-readable, and read back the same
+    assert mlr.groups[0].auxParams.shape == (1, 0)
+    v = new_view()
+    view_set(v, "newScan", MatStruct(fileName="scan1.nii"))
+    assert mlr.groups[0].auxParams.fieldnames == ["auxParams"] and len(mlr.groups[0].auxParams) == 1
+
+
+def test_deletescan_with_fewer_auxparams_than_scans(tmp_path):
+    """A group whose auxParams are shorter than its scans (newGroup's auxParams [] is not grown):
+    deleting a scan past their end removes none; within it removes that entry."""
+    v = _make_session(tmp_path)
+    _add_scans(v, 3)
+    mlr.groups[0].auxParams = MatStructArray([MatStruct(stimFileName="a.mat")], ["stimFileName"],
+                                             (1, 1))
+    view_set(v, "deleteScan", 3)
+    assert len(mlr.groups[0].auxParams) == 1 and view_get(v, "stimFileName", 1) != []
+    view_set(v, "deleteScan", 1)
+    assert mlr.groups[0].auxParams.shape == (1, 0) and view_get(v, "nScans") == 1
+    mlr.groups[0].auxParams = None                     # (MATLAB's []: nothing to remove)
+    view_set(v, "deleteScan", 1)
+    assert mlr.groups[0].auxParams is None and view_get(v, "nScans") == 0
+
+
+@pytest.mark.session
+def test_deletescan_keeps_the_example_sessions_dicominfo_aligned(session_dir, tmp_path):
+    """The reviewer's case on a copy of the example session: after Raw's scan 1 is deleted, scan
+    1 (run02) reports run02's dicomInfo, not run01's, and 15 auxParams go with 15 scans. With
+    MATLAB's deleteScan, run01's -- and 16 entries for 15 scans."""
+    for d in ("fixed", "matlab"):
+        os.makedirs(tmp_path / d)
+        shutil.copy(os.path.join(session_dir, "mrSession.mat"), tmp_path / d / "mrSession.mat")
+    open_session(tmp_path / "fixed")
+    series = [a.dicomInfo.SeriesNumber for a in as_list(mlr.groups[0].auxParams)]
+    files = [sp.fileName for sp in as_list(mlr.groups[0].scanParams)]
+    assert len(series) == len(files) == 16 and len(set(series)) == 16
+    v = new_view()
+    view_set(v, "curGroup", "Raw")
+    view_set(v, "deleteScan", 1)
+    assert view_get(v, "tSeriesFile", 1) == files[1]
+    assert view_get(v, "auxParam", "dicomInfo", 1).SeriesNumber == series[1]
+    saved = loadmat(str(tmp_path / "fixed" / "mrSession.mat"))["groups"][0]
+    assert len(as_list(saved.scanParams)) == len(as_list(saved.auxParams)) == 15
+    assert [a.dicomInfo.SeriesNumber for a in as_list(saved.auxParams)] == series[1:]
+    open_session(tmp_path / "matlab")
+    v = new_view()
+    view_set(v, "curGroup", "Raw")
+    view_set(v, "deleteScan", 1, False)
+    assert view_get(v, "tSeriesFile", 1) == files[1]
+    assert view_get(v, "auxParam", "dicomInfo", 1).SeriesNumber == series[0]
+    saved = loadmat(str(tmp_path / "matlab" / "mrSession.mat"))["groups"][0]
+    assert len(as_list(saved.scanParams)) == 15 and len(as_list(saved.auxParams)) == 16
 
 
 def test_scan_field_setters(tmp_path):

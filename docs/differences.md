@@ -31,6 +31,7 @@ crashes and data errors; list every deviation here.
 | getGlmContrast.m:115 takes the residual degrees of freedom as `length(d.volumes)-size(scm2,2)`, counting only the contrast columns although the null-space columns were fitted too, so every contrast standard error is too small by sqrt((n-nEV)/(n-nC)): 0.9991 for the 7T concatenation (1680 frames), about 0.96 for one 168-frame run with 16 regressors | dof = n - nC - nNull; tests/test_glm_reference.py checks the port equals MATLAB times exactly that factor | analysis/glm.py |
 | overlapCmap with numColors not divisible by 3 (Edit Overlay's default of 256 colours, for example): the subscripts `numGrays+numColors/3+1 : numGrays+2*numColors/3` are not integers, so MATLAB errors | the bounds are truncated: 256 colours give red rows 1-85, green 86-170 and blue 170-256 (blue overlapping green by one row, as MATLAB's does when numColors is divisible by 3). viewSet 'overlayCmap' always uses 96 colours, where nothing changes | core/colormaps.py |
 | makeFlat centres the patch away from the clicked point: one voxel per axis (1.7 mm at 1 mm) when the anatomy's header holds pixdim(6:8) = 0 (mrFlatViewer reads it with cbiReadNiftiHeader, the bases are built with mlrImageReadNiftiHeader's 1s), and MATLAB's FreeSurfer offset on an offset-corrected base or a sub-millimetre FreeSurfer subject's volume (details: "makeFlat and mrFlatMesh" below) | the click is mapped to where the surfaces are (`fix_start_point=False` reproduces MATLAB); the patch's name and file are computed as MATLAB's | analysis/makeflat.py |
+| Delete Scan (viewSet.m:677 `deleteScan`) removes `scanParams(scanNum)` but not `auxParams(scanNum)`; viewGet reads `auxParams(s)` by scan number (viewGet.m:392-418, guarded only by its length), so from the deleted scan on every scan of the group reads its predecessor's stimfile, dicomInfo, eye position, spike info and fid file -- and so do MotionComp/Average/Concatenation scans made from them (viewGet.m:439-441 falls back to the original scans' entries). Saved into mrSession.mat, MATLAB reads the same shifted links: event-related and GLM designs built from the wrong stimfile, silently. Example session: after deleting Raw's scan 1, scan 1 (run02) reports run01's dicomInfo series number, 16 entries for 15 scans | `auxParams(scanNum)` is removed too when it exists (the struct keeps its fields: a single entry leaves a 1x0 struct, which MATLAB reads as no auxParams, since every reader checks the length); `view_set(v, 'deleteScan', scanNum, False)` and `delete_scans(..., fix_aux_params=False)` reproduce MATLAB; `mrpytools check-session <session>` reports (never fixes) groups with more auxParams than scans, MATLAB's signature, listing each scan's file beside the entry it reads | core/viewset_session.py, edit/scans.py, cli.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)
 
@@ -222,8 +223,8 @@ Found in code that is **not ported yet** -- fix these when porting:
 |---|---|---|---|
 | GLM_v2/newGlmAnalysis/glmPlot.m:207-210, `sqrt(mean(f.betaSte.^2,3))` | the "ROI estimate standard error (assuming no spatial correlation)" option leaves out the 1/n: the SE of a mean of n independent estimates is sqrt(mean(se^2)/n) | too large by sqrt(nVoxels), 10x at 100 voxels | ROI error-bar menu, option 3 (option 1 is the default) |
 | glmPlot.m:241,247 with getGlmStatistics.m:890,893 | the bootstrap confidence interval is stored as its full width and drawn as +- that width | interval drawn twice as wide | only with the "(EXPERIMENTAL)" bootstrapIntervals option |
-| GLM_v2/combineTransformOverlayFunctions/coherenceToP.m:19 | applies the one-regressor correlation t-test to a coherence fitted with two regressors (cos and sin) after detrending; the null is F(2, n-3) on C^2 | p about 10x too small near usual thresholds (n=160, C=0.25: 7e-4 instead of 6e-3) | Combine/Transform Overlays |
-| combineTransformOverlayFunctions/rmHotellingT2.m:67 vs 70, 77-79 | mean vector from nanmean per variable, but N and the covariance from complete samples only | only when the variables' NaN masks differ | rarely |
+| GLM_v2/combineTransformOverlayFunctions/coherenceToP.m:19 | applies the one-regressor correlation t-test to a coherence fitted with two regressors (cos and sin) after detrending; the null is F(2, n-3) on C^2 | p about 10x too small near usual thresholds (n=160, C=0.25: 7e-4 instead of 6e-3) | Combine/Transform Overlays -- **ported and fixed 2026-11-25**: p = (1-C^2)^((n-3)/2) (`matlab=True` reproduces MATLAB; "Combine/Transform Overlays" below) |
+| combineTransformOverlayFunctions/rmHotellingT2.m:67 vs 70, 77-79 | mean vector from nanmean per variable, but N and the covariance from complete samples only | only when the variables' NaN masks differ | rarely -- **ported and fixed 2026-11-25** (with the chi-square approximation MATLAB uses from 50 pairs on, also fixed; `matlab=True` reproduces both) |
 | Plot/mlrSpikeDetector.m:121-126,147,156 | with useMedian, the interquartile range is used as if it were the SD | reported z is 0.74x a Gaussian z; the threshold is 1.35x stricter than stated | non-default useMedian box |
 | getGlmStatistics.m:962 | in 'Or' mode the "T" overlay is sqrt(F) with more than one numerator degree of freedom, so it is not t-distributed (its p-values are right) | mislabelled statistic | 'Or' contrasts |
 
@@ -260,6 +261,14 @@ for getStimvolFromVarname's `round(varval*10^7)/10^7` and Python's `round` for g
 `round(stimDuration/tr)`, so a stimulus duration of exactly 2.5 TRs counted as 2 where MATLAB makes
 it 3; analysis/eventrelated.py's getNumSlicesAtATime used Python's `round` for its row count. All
 now use `mlab.mround`.
+
+Added 2026-11-25: `mlab.hist` (MATLAB's hist, used by core/validate.py `matlab_hist` for the
+base-anatomy display clip and by Display EPI Images' clipping), `mlab.nanmean`, `mlab.prctile`
+and `mlab.iqr`. The old `matlab_hist` counted a value lying exactly on an interior bin edge in
+the bin above; MATLAB's hist.m shifts its edges by eps ("( ]" intervals) and counts it in the bin
+below (`hist(0:10,10)` is `[2 1 1 1 1 1 1 1 1 1]`). A port bug, now MATLAB's rule: it can move the
+default clip of an integer-valued anatomy by one histogram bin; the stored clips the validation
+data hold are reproduced by both rules.
 
 ## FreeSurfer import (2026-11-24)
 
@@ -545,24 +554,25 @@ Fixed on purpose (switches reproduce MATLAB):
 
 | MATLAB behaviour | mrPyTools | where |
 |---|---|---|
-| plotMeanFourierAmp.m takes `nframes` and `framePeriod` from the *first* scan of the list for every scan: the spectrum of a longer scan is cut at the first scan's half length and every frequency of a scan of another length is mislabelled (`meanfft/(nframes/2)` scales it wrongly too); a shorter scan errors. Equal-length scans (the usual case, and every 'Current Scan' item) are unaffected | each scan's own frame count and period (`per_scan_frames=False` reproduces MATLAB, including its error for a shorter scan) | plot/plots.py `plot_mean_fourier_amp` |
+| plotMeanFourierAmp.m takes `nframes` and `framePeriod` from the *first* scan of the list for every scan: the spectrum of a longer scan is cut at the first scan's half length and every frequency of a scan of another length is mislabelled (`meanfft/(nframes/2)` scales it wrongly too); a scan with fewer than half the first scan's frames errors (`meanfft(1:floor(nframes/2))`). Equal-length scans (the usual case, and every 'Current Scan' item) are unaffected | each scan's own frame count and period (`per_scan_frames=False` reproduces MATLAB, including its error for a scan with fewer than half the first scan's frames) | plot/plots.py `plot_mean_fourier_amp` |
 | dispmotioncorrect.m's angle `2*acosd(0.5*sqrt(trace(R)+1))` is complex where rounding puts the argument above 1 (a trace a hair above 3: a near-identity transform with a scale above 1), and `plot(theta,'ko')` then draws the imaginary parts against the real parts -- a different plot for the whole scan | the real part is plotted against the image number (0 for those frames); `matlab_complex_angles=True` reproduces MATLAB. The 7T session's 168 transforms have traces below 3, so nothing changes there | plot/plots.py `dispmotioncorrect` |
 | calcDist.m 'roi': the euclidean distances from the first point ignore the voxel size (`% JB (06/06/2017): NEED TO ADD SCALING FACTOR SOMEWHERE HERE`), unlike 'segments' and 'pairs' -- voxels, not mm, on a non-1 mm base | scaled to mm (`matlab_roi_euclidean=True` reproduces MATLAB). Not reachable from the menu (only 'segments' is) | plot/calcdist.py |
 | calcDist.m's warning about a point far from the surface tests `if (distances>1)` -- the whole vector, so it is said only when *every* point is more than 1 voxel from its nearest vertex -- and prints assignToNearest's *squared* distance as the distance | each point more than 1 voxel from its vertex is reported, with its distance in voxels (`matlab_far_points=True` reproduces MATLAB's test and number) | plot/calcdist.py |
 | calcDist.m with a getpts point outside the image: sub2ind errors; a point on the flat image outside the patch (base coordinates 0): measured from the surface vertex nearest the volume's corner, a meaningless distance | a warning naming the point; nothing is computed | plot/calcdist.py `points_to_base_coords` |
-| crashes: calcDist(v,'roi') without coordinates (`coords` undefined after "ROI method not implemented"); calcDist 'pairs' with an odd number of coordinates (index beyond the list); tseriesROI of an ROI without coordinates; plotMeanFourierAmp for an ROI with no voxel in a scan (`meanfft(1:floor(nframes/2))` of an empty spectrum) or an ncycles beyond the spectrum | None (after MATLAB's message); the last point ignored, as the getpts branch already does; no voxels (no panel in plotMeanTSeries); an empty panel; no signal marker | plot/calcdist.py, analysis/signalproc.py, plot/plots.py |
+| crashes: calcDist(v,'roi') without coordinates (`coords` undefined after "ROI method not implemented"); calcDist 'pairs' with an odd number of coordinates (index beyond the list); tseriesROI of an ROI without coordinates; plotMeanFourierAmp for an ROI with no voxel in a scan (`meanfft(1:floor(nframes/2))` of an empty spectrum) or an ncycles beyond the spectrum; Plots > Mean Time Series / Mean Fourier Amp > '..., Current Scan' in a group without scans (viewGet 'currentScan' is then 0: tseriesROI indexes scan 0's empty `scanDims([1,2])`, plotMeanFourierAmp its frame count) | None (after MATLAB's message); the last point ignored, as the getpts branch already does; no voxels (no panel in plotMeanTSeries); an empty panel; no signal marker; nothing is plotted (the command returns None, as for a cancelled scan selection) | plot/calcdist.py, analysis/signalproc.py, plot/plots.py |
 
 What users see differently:
 
 | MATLAB | mrPyTools | where |
 |---|---|---|
 | Plots > Mean Fourier Amp > '... Select Scans': the callbacks (mrLoadRetGUI.m:2560, 2590) do not check the selection, so a cancelled selectInList falls through plotMeanFourierAmp's `ieNotDefined('scanList')` and plots *every* scan (the Mean Time Series callbacks check it) | a cancelled selection plots nothing, as for Mean Time Series | plot/plots.py `mean_fourier_amp_command` |
-| Calculate Distance: getpts on the main axes, blocking; the segments drawn with `line(...,'linewidth',3)` until the redraw; the distances printed in the command window | a point-picking mode on the main image (click adds a point -- the line follows the pointer --, double-click or Enter finishes, Backspace removes the last point, Esc or any other command cancels); the line stays until the redraw; the distances (MATLAB's lines) go to the log and to an information dialog, with any far-point warning; fewer than two points: a warning | plot/calcdist.py, gui/mainwindow.py `pick_points` |
+| Calculate Distance: getpts on the main axes, blocking; the segments drawn with `line(...,'linewidth',3)` until the redraw; the distances printed in the command window | a point-picking mode on the main image (click adds a point -- the line follows the pointer --, double-click or Enter finishes, Backspace removes the last point, Esc or any other command cancels); the line stays until the redraw (painted at once, as MATLAB's drawnow does: `mlr.ui.drawnow`); the wait cursor while the two surfaces load and Dijkstra runs (not while picking: `mlr.ui.wait_cursor`); the distances (MATLAB's lines) go to the log and to an information dialog, with any far-point warning; fewer than two points: a warning, and the surfaces are not loaded (MATLAB loads them, computes nothing and says nothing) | plot/calcdist.py, gui/mainwindow.py `pick_points` |
 | Calculate Distance with the base's surface folder missing (the session moved to another computer): "Could not find surface file", nothing else | asks for the folder (as mrLoadRetGUI's Flat Viewer item does: "Find anatomy folder from which this flat was created") and remembers it as the base's baseCoordMapPath; cancelled: MATLAB's warning | plot/calcdist.py |
 | Motion Correction Matrices on a scan without transforms: "No associated motion correction transforms" in the command window | the same text in the status bar (and the log) | plugins/builtin.py |
-| the plots run in MATLAB's only thread (nothing else runs meanwhile) | the plots (Mean Time Series, Mean Fourier Amp, Motion Correction Matrices, Calculate Distance) and Edit > Scan's information items may run while an analysis computes in the background, as the interrogators could; the other registry items wait for it | plugins/registry.py `concurrent` |
+| the plots run in MATLAB's only thread (nothing else runs meanwhile) | the plots (Mean Time Series, Mean Fourier Amp, Motion Correction Matrices, Calculate Distance, Display EPI Images, Spike detection's figure of a stored spikeInfo) and Edit > Scan's information items may run while an analysis computes in the background, as the interrogators could; the other registry items wait for it, and Spike detection refuses to compute meanwhile (a warning: one job at a time). A finished analysis is installed only once no command runs and no points are being picked (as it waits for a modal dialog) | plugins/registry.py `concurrent`, gui/jobs.py |
 | File > Import / File > Export: enabled submenus (Export > Anatomy and Time Series only say "not yet implemented") | a submenu none of whose items is enabled is disabled itself -- File > Import and Export until they are ported; all of MATLAB's items are there (Export > Anatomy and Time Series are disabled placeholders); Edit > Scan has MATLAB's Edit Stimfile placeholder and GLM_v2's separators. Calculate Distance's submenu is disabled except on a flat, as mlrGuiSet 'baseType' disables it | gui/mainwindow.py, plugins/builtin.py |
 | -- | Window > New Graph Window opens an empty graph window that becomes the current one (the next plot goes into it, with 'Replace'); a plot window that a later plot replaces keeps its place on the screen | core/ui.py `show_figure` |
+| plotMeanFourierAmp ends with `zoom on`: clicks and drags in its figure zoom the panels (other plot figures do not zoom) | no graph window pans or zooms with the mouse or the wheel, or has a context menu (pyqtgraph's defaults, turned off as in MATLAB's other figures) | gui/graphwindow.py |
 
 Kept on purpose:
 
@@ -570,8 +580,7 @@ Kept on purpose:
 |---|---|
 | Plots > Mean Time Series > 'Current ROI, ...' with no ROI selected plots *every* ROI (plotMeanTSeries' `ieNotDefined('roiList')` default); Mean Fourier Amp > 'Current ROI, ...' shows an empty window (its default is the current ROI) | plot/plots.py |
 | mrLoadRetGUI.m:2755 `if ~exist('dijkstra') == 3` (meant to warn when the mrGray MEX is missing) is always false -- `~exist(...)` is 0 or 1 -- so MATLAB never warns; dijkstra is part of the port, so there is nothing to warn about | plot/calcdist.py |
-| calcDist maps the picked points through the first cortical depth's base coordinates (`baseCoords(:,:,1)` of a 4-D cursliceBaseCoords) but builds the surface at the mean depth; the nearest vertex absorbs the difference | plot/calcdist.py |
-| tseriesROI keeps voxels with NaNs (meanTSeries' nanmean and the Fourier mean skip them frame by frame), unlike loadROITSeries, which drops them; each slice is converted by percentTSeries on its own, the voxels in tseriesROI's order | analysis/signalproc.py |
+| tseriesROI keeps voxels with NaNs (meanTSeries' nanmean and the Fourier mean skip them frame by frame), unlike loadROITSeries, which drops them; each slice is converted by percentTSeries on its own, the voxels in tseriesROI's order; an ROI in the scan's slices but outside its field of view gives an nFrames x 0 block (meanTSeries: all NaN; a titled, empty panel) | analysis/signalproc.py |
 | dispmotioncorrect's `hline(0)` is visible only when 0 lies within the automatic y range (MATLAB's xaxis freezes the y limits before hline draws): reference lines do not widen the range | gui/graphwindow.py |
 | calcDist's messages keep MATLAB's spelling ("betwen", "Euclidian") | plot/calcdist.py |
 
@@ -592,7 +601,8 @@ Fixed on purpose (switches reproduce MATLAB):
 
 | MATLAB behaviour | mrPyTools | where |
 |---|---|---|
-| mlrSpikeDetector's spikePlotImage reads the image of frame f as `loadTSeries(v,scan,slice,f)` -- frame f of the file -- while calcSpikeInfo numbered the frames after dropping the junk frames: with junk frames the image, its FFT and the green components shown for a spike come from different frames (junkFrames earlier) | the file's frame junkFrames + f, the frame analysed (`SpikeFigure(..., matlab_frame=True)` / `mlr_spike_detector(..., matlab_frame=True)` reproduces MATLAB). Scans without junk frames (the example sessions') are unaffected | plot/spikes.py `SpikeFigure.file_frame` |
+| mlrSpikeDetector's spikePlotImage reads the image of frame f as `loadTSeries(v,scan,slice,f)` -- frame f of the file -- while calcSpikeInfo numbered the frames after dropping the junk frames: with junk frames the image, its FFT and the green components shown for a spike come from different frames (junkFrames earlier) | the file's frame junkFrames + f, the frame analysed (`SpikeFigure(..., matlab_frame=True)` / `mlr_spike_detector(..., matlab_frame=True)` reproduces MATLAB). It matters in the example session: s001720171026's Raw and MotionComp groups junk 8 frames, so MATLAB shows each spike's image and FFT 8 frames early there; its Averages and Retinotopy groups (and the 7T session's Raw group) have no junk frames and are unaffected | plot/spikes.py `SpikeFigure.file_frame` |
+| mlrSpikeDetector's setCriterion on a scan without spikes takes the branch meant for an old spikeInfo (`if spikeInfo.n && isfield(...,'zValue')`, mlrSpikeDetector.m:488-506): a spurious warning "There is no zValue information in spikeInfo, please recompute spike detection for this scan"; `for cSpike = 1:0` leaves `cSpike = []`, so sprintf skips it and `%i` prints the criterion -- the title reads "4 spikes found at z>" for none at criterion 4 --, and OK stores `currentSpikeNumber = []` | no warning; "0 spikes found at z>4.0)" (the title's parenthesis kept); currentSpikeNumber 0 stored. No switch: a count shown and stored | plot/spikes.py `SpikeFigure.set_criterion` |
 | imageg transposes an image with more rows than columns, but the green boxes of the spike's FFT components stay at their untransposed positions ("why should x and y be inverted (and does that matter ?)"): on such a scan they mark the wrong components | the boxes are transposed with the image (`matlab_boxes=True` reproduces MATLAB). Square or wider images (the example sessions') are unaffected | plot/spikes.py `SpikeFigure._image_panels` |
 | crashes: mlrDisplayEPI's 'display all scans' with a scan of a smaller image after a larger one (`epiImage(...,scnaNum) = thisEpi`: an undefined variable); the spike figure of a scan whose slice means are flat (`set(...,'yLim',[a a])`); switching the controller to a scan with more slices than the first (the colour order is the first scan's) | the smaller image padded with NaN as the code intends; a +-1 range; colours for the new scan's slices | plot/epi.py `_all_scans`, plot/spikes.py |
 
@@ -600,16 +610,16 @@ What users see differently:
 
 | MATLAB | mrPyTools | where |
 |---|---|---|
-| Spike detection computes in MATLAB's only thread, loading each scan whole as double (a 7T scan of 120x120x52x168 is 1 GB) | it computes in the background with a Cancel button (prepare/compute/install, core/jobs.py), one slice at a time; the same arithmetic per slice, the spikes put in MATLAB's order (frame by frame). MATLAB's saveSession after storing the spikeInfo is kept (its second-writer guard may stop it: the spikeInfo then stays in memory) | analysis/spikes.py |
-| the parameter dialog's scan selection: mrParamsDialogSelectScans' rows (a scan number with an include checkbox, file name and description per scan, Select all scans) | one `include` row of scan numbers, every scan listed in its help (as Motion Compensation's include row); only the current scan at first, as MATLAB's includeList | analysis/spikes.py `spike_detector_params` |
+| Spike detection computes in MATLAB's only thread, loading each scan whole as double (a 7T scan of 120x120x52x168 is 1 GB) | it computes in the background with a Cancel button (prepare/compute/install, core/jobs.py), one slice at a time; the same arithmetic per slice, the spikes put in MATLAB's order (frame by frame). MATLAB's saveSession after storing the spikeInfo is kept (its second-writer guard may stop it: the spikeInfo then stays in memory). While another analysis computes, the menu item still shows a stored spikeInfo, and refuses to compute (a warning, before the parameter dialog: one job at a time) | analysis/spikes.py, plot/spikes.py `spike_detection_command` |
+| the parameter dialog's scan selection: mrParamsDialogSelectScans' rows (a scan number with an include checkbox, file name and description per scan, Select all scans) | one `include` row of scan numbers and ranges (`1:3`, `1:2:7`, read as str2num would), every scan listed in its help (as Motion Compensation's include row); only the current scan at first, as MATLAB's includeList; what names no scan (inf, nan, a word, 0, 2.5, a scan beyond the group) is ignored with a warning | analysis/spikes.py `spike_detector_params`, `parse_scan_list` |
 | the controller dialog has only OK (and Recompute); closing the figure leaves it, and its next callback errors on the missing figure | its Cancel (or close box) closes the figure without storing the spikeInfo; closing the figure closes the dialog. Rebuilding the dialog (a new criterion or scan changes the popup's labels) opens it where the old one was, as MATLAB rebuilds it in place | plot/spikes.py, gui/dialogs.py `params_dialog(replace=...)` |
 | after switching scans in the controller, the figure keeps the first scan's name | the name follows the scan shown | plot/spikes.py `figure_name` |
 | spikePlotImage switches the view to the spikeInfo's group (`viewSet(v,'curGroup',...)`) at every redraw, and calcSpikeInfo does when computing | the image is read from that group's file directly; the view is put on the group once, when the results are installed | plot/spikes.py, analysis/spikes.py |
-| the time-series cursor follows the mouse through the time-series axes' coordinates, so over the spike matrix (x limits half a frame apart) it lags half a frame; the slice labels ('Slices: 1 2 ...') are placed one by one by their text extents | the cursor goes to the frame under the mouse; the labels are one multi-coloured text at the top left (x = 10, as MATLAB's first) | plot/spikes.py |
+| the time-series cursor follows the mouse through the time-series axes' coordinates, so over the spike matrix (x limits half a frame apart) it lags half a frame; the slice labels ('Slices: 1 2 ...') are placed one by one by their text extents | the cursor goes to the frame under the mouse -- moved in place, as MATLAB moves its line, the magenta box too (figure.py `with_cursors`) --; the labels are one multi-coloured text at the top left (x = 10, as MATLAB's first) | plot/spikes.py |
 | mlrDisplayEPI draws a view's images into a new graph window (selectGraphWin 'make new'), which then becomes the window the interrogators' plots replace, and data or files into mlrSmartfig('mlrDisplayEPI') | always the named window 'mlrDisplayEPI' (not a graph window): plots never draw into it and its OK closes only it. One display at a time, as MATLAB's global gMLRDisplayEPI (a second call takes over the first's dialog and leaves its window behind): opening another closes the first, window and dialog | plot/epi.py |
 | an edit in the dialog draws twice: mlrDisplayEPICallback with the boxes as edited -- with two display-all boxes ticked, the whole series read as double -- then mlrDisplayEPIdeselectAll's drawing after unticking | one drawing, after unticking; only the slices and frames shown are read (MATLAB reads every slice of the frames shown, so 'all frames' reads the whole series) | plot/epi.py `dialog_callback`, `_ViewSource` |
 | mrCache('init',1000): up to 1000 composed images, however large | at most 1000, and at most 256 MB together (`CACHE_BYTES`; the least recently used go first) | plot/epi.py `ImageCache` |
-| the dialog's close box does nothing (modeless); the image window closed by the user is re-created by the next drawing, a running movie included | Cancel and the close box close the display like OK; closing the image window stops a movie, and the next edit in the dialog opens the window again | plot/epi.py |
+| the dialog's close box does nothing (modeless); the image window closed by the user is re-created by the next drawing, a running movie included | Cancel and the close box close the display like OK; closing the image window stops a movie, and the next edit in the dialog, or an Animate button, opens the window again | plot/epi.py |
 | every image redraw raises the window (`figure(fignum)`) | a figure's updates (clicks, keys, movie frames, dialog edits) leave the windows' order alone, so the dialog stays in front; only a figure's first drawing raises its window | gui/dialogs.py `QtFigureHandle`, gui/graphwindow.py |
 | 'Display nifti header' prints to the command window | a text window in a fixed-width font (and the log) | plot/epi.py `show_header`, core/ui.py `text_window` |
 | mlrDisplayEPI('x.nii'): setext(v,'hdr') looks for x.hdr only and gives up | the .hdr if there is one, else the file named | plot/epi.py `_open_file` |
@@ -629,27 +639,132 @@ Kept on purpose:
 
 Unavoidable: MATLAB's FFTW and numpy's FFT, and their sums in a different order, differ by
 rounding: z values agree to ~1e-12, and a component whose z value equals the criterion to within
-that may be found on one side only (tests/test_spikes_reference.py allows exactly those);
-pyqtgraph draws the colorbar and its ticks its own way.
+that may be found on one side only (tests/test_spikes_reference.py allows exactly those -- 1e-8
+of the criterion, ten times the comparison's 1e-5 when MATLAB read the files in single
+precision, which the test then does too); pyqtgraph draws the colorbar and its ticks its own
+way.
+
+The histogram of mlrDisplayEPI's clip and of a base anatomy's default clip (isbase.m defaultClip)
+is one helper, `mlab.hist`: MATLAB's hist.m, whose edges are shifted by eps ("( ] instead of
+[ )"), so that a value on an interior bin edge counts in the bin below -- as MathWorks documents
+hist. The base clip's copy (core/validate.py) counted it in the bin above; on the example
+session's anatomy the two give the same clip.
+
+## Combine/Transform Overlays (2026-11-25)
+
+Step 3b of session 8: Overlays > Combine/Transform Overlays, GLM_v2's combineTransformOverlays
+(edit/combine.py), with the 14 functions of combineTransformOverlayFunctions (combine/
+functions.py), the MATLAB expressions its dialog takes (combine/mexpr.py, combine/builtins.py)
+and the Statistics Toolbox functions they need, without scipy (specfun.py). Compared with MATLAB
+by tests/test_combine_reference.py (validation/combine_check.m: the functions on synthetic
+overlays, ~90 MATLAB expressions, the distributions on grids, and combineTransformOverlays itself
+in 18 settings on the example session's corAnal, in memory only).
+
+**MATLAB code in the dialog, without MATLAB.** combineTransformOverlays `str2func`s the combine
+function (a name such as `max`, or `@(x,y)x-y`) and parseArguments `eval`s each additional
+argument -- the test of maskAwithB, maskBwithA, hardThreshold, maskWithLast and clusterComMax is
+itself an anonymous function (`@(x)x<=.05`). The port parses that subset of MATLAB and evaluates
+it with numpy, with MATLAB's semantics; it does not offer a Python-expression field. Why: the
+params stored in `overlay.params` stay MATLAB's -- MATLAB reruns overlays made here and the port
+reruns MATLAB's --, the expressions people type (and the mrTools wiki's) work unchanged, and
+MATLAB's rules (NaN, logicals as numbers, implicit expansion along the *first* dimension, 1-based
+dimensions, 'omitnan') live in one place. Python code comes in as named functions instead -- the
+counterpart of MATLAB's .m files: `combine.register_combine_function` from a plugin, or
+`name.py` defining `name` in an 'overlayCombineTransformPaths' folder.
+
+| | supported | not supported (refused, saying so) |
+|---|---|---|
+| syntax | numbers, 'text', [a b; c d], [], a:b, a:d:b, + - .* ./ .\\ .^, comparisons, & \| ~ && \|\|, * / \\ ^ ' with a scalar operand (or a vector/matrix transpose), parentheses, function calls, @(x,y) expr, @name, true false pi NaN Inf eps | indexing (`x(2)`, `end`, `:`), cell arrays, structures (`s.data`), assignments and statements, complex numbers (`1i`), matrix products/divisions/powers of arrays |
+| functions | the 14 combine functions; MATLAB's plus minus times rdivide ldivide power eq ne lt le gt ge and or not xor uminus logical double, abs sign sqrt exp expm1 log log2 log10 log1p sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh atan2 hypot floor ceil fix round mod rem nthroot real imag conj angle isnan isinf isfinite gamma gammaln, max min sum prod mean median std var any all nansum nanmean nanmedian nanstd nanvar nanmax nanmin, size numel length ndims isempty squeeze zeros ones, normcdf normpdf norminv tcdf fcdf chi2cdf betainc gammainc erf erfc (builtins.py) | any other function, MATLAB .m files (listed from the preference's folders as MATLAB lists them; choosing one explains), complex results (`sqrt(-1)`, `log(-1)`, a negative number to a fractional power), `round(x,n)`, std/var weight vectors, the 'Structure' type with anything but a Python function |
+
+Fixed on purpose (switches reproduce MATLAB: `matlab=True` on each function or on
+`combine_transform_overlays`):
+
+| MATLAB behaviour | mrPyTools | where |
+|---|---|---|
+| coherenceToP: `1-cdf('t', C*sqrt(n-2)/sqrt(1-C^2), n-2)`, the one-regressor correlation test, on corAnal's coherence -- a fit of two regressors (cos, sin) after mean removal, whose C^2 is Beta(1, (n-3)/2) under white noise, i.e. F(2, n-3) (the statistics audit's row). On corAnal's coherence of simulated white noise (160 frames, 20000 voxels) 25% of the voxels get p < 0.05 | p = (1-C^2)^((n-3)/2), exact (no tail loss): 4.7% below 0.05 on the same noise (slightly conservative: corAnal's denominator includes the Nyquist frequency); 9x MATLAB's p near usual thresholds (C = 0.25, n = 160: 6.3e-3 instead of 7.2e-4). With a linear trend removed as well, give n-1; temporal autocorrelation still makes p too small, as in MATLAB | combine/functions.py coherence_to_p |
+| PtoZ (transformStatistic's 'Z value'): `norminv(1-p)`, which loses the tail: 0.013 off at p = 1e-16 and Inf for p < 5.6e-17 (p = 0 is taken as 1e-16 first) | `-norminv(p)`, which the source's comment calls the better form; equal for p > 1e-12. Matters with p values computed without tail loss, such as the fixed coherenceToP's (C = 0.9, n = 160: p = 2.5e-57, MATLAB's Z Inf, the port's 15.9) | p_to_z |
+| rmHotellingT2: the mean vector from each variable's non-NaN values (nanmean) while N and the covariance use complete pairs (the audit's row); P from the chi-square approximation `1-chi2cdf(T2,2)` whenever 50 or more pairs are given -- decided on the number of inputs, not the voxel's N -- which is anticonservative (N = 50, T2 = 6: 0.050 instead of the exact 0.0625) | the mean of the complete pairs; P from the exact F(2, N-2) for every N, in closed form (1 + T2/(N-1))^(-(N-2)/2) | rm_hotelling_t2 |
+| spatialSmooth: gaussianKernel builds the kernel with `meshgrid`, so a FWHM vector [x y z] smooths dimension 1 with y and dimension 2 with x (one number: no difference) | dimension 1 with x | spatial_smooth |
+| clusterComMax: `sizes > minSize` although its help says 'minimum number of voxels in cluster': clusters of exactly minSize voxels are dropped | `sizes >= minSize` | cluster_com_max |
+
+Crashes and errors fixed (no switch: MATLAB stops or installs nothing):
+
+| MATLAB | mrPyTools |
+|---|---|
+| 'Structure': copyFields copies *all* of defaultOverlay's fields into the returned overlay, `data = []` included, so viewSet newOverlay refuses it ('No data in overlay') -- the type never worked | the returned data are kept (the other default fields still win, as copyFields makes them) |
+| weightedMeanStd hard-codes the 4th dimension: on a single-slice scan (2-D overlays) every voxel's average is 1 and the result has the wrong size | the overlays' own last dimension |
+| alphaClip on an overlay without alpha overlay: viewGet 'overlayNum' returns [] and `alphaOverlayNum(i) = []` deletes the element (or fails for an alphaOverlay of ''), so the last selected overlay without one makes it fail | no alpha overlay: not masked (the code's evident intent: `if alphaOverlayNum(iOverlay) && ...`) |
+| the dialog's check 'Anonymous functions cannot be applied recursively' tests the popup value, which never starts with '@', so an anonymous customCombineFunction goes on to an invalid str2func, outside the try: an error | the function actually used is tested: the warning, and the dialog again |
+| Scalar mode passes additionalArgs (and the view, with passView) to cellfun itself, which fails on anything but a cell | they go to every call, as the field's help says ('input at the end of each function call') |
+| additionalArrayArgs are repeated to the size of scan 1's first overlay (another scan's size fails; an empty scan 1 makes them empty); a non-numeric one is repmat'ed character by character, or fails (a function handle) | repeated to each scan's size; a non-numeric value is passed to every per-voxel call; with 'Structure' an error message (MATLAB fails) |
+| maskOverlay (whole volume) sizes every scan like the *current* scan; the clip range comes from cell2mat of all scans, which fails for scans of different sizes | each scan's own size; minimum and maximum without concatenating |
+| a parse error in the function (str2func) is not caught; an error in an argument (parseArguments) is mrErrorDlg, i.e. the debugger | warnings, nothing installed |
+| no current analysis, or no overlays: the dialog, then errors | a warning before the dialog |
+| multipleTestsAdjustment computes Hommel's O(n^2) adjustment for any number of p values (hours for a whole volume) and always, even when only the FDR output is used | only for its second output, and refused (with a message suggesting a mask or fdrAdjustment) above 100,000 non-NaN p values per volume (about 15 s here) |
+
+What users see differently:
+
+| MATLAB | mrPyTools |
+|---|---|
+| baseSpace and exportToNewGroup (flat maps only: resample to the flat's base space, combine, project back or export to a new group) | not ported: the checkboxes are disabled (with a note in their help) and params asking for them raise NotImplementedError |
+| the dialog loops (`while askForParams`) until valid params, or an overlay selection, are given | the same in the window; without a GUI (the dialog answers its defaults), the same answer twice is taken as Cancel instead of looping forever |
+| 'Print combineFunction Help' prints MATLAB's help in the command window | a text window with the port's help (MATLAB's help text plus what the port changes); for a built-in, its line of builtins.py |
+| Scalar mode calls the function voxel by voxel (cellfun) | the same numbers; element-wise functions and anonymous functions made of them are called once on the whole arrays (~1000x faster) |
+| overlays computed in the data's precision (single with defaultPrecision 'single') | in double; viewSet newOverlay stores single as before |
+| func2str in names keeps the anonymous function as MATLAB normalises it | spaces removed and matrix elements comma-separated by the port's own printer (`@(x)x>0.5`): the same text for the usual expressions |
+
+Kept on purpose: the names ('Ouput 1 - max(co,ph)' with MATLAB's typo; the outputName radical;
+num2str of additionalArrayArgs, mat2str of additionalArgs); parseArguments' splitting at every
+comma (an anonymous function cannot contain one; `@(x)max(x,0)` is an error) and its text
+fallback, which keeps the token's spaces; numeric additionalArrayArgs with '3D/4D Array', any
+other forcing 'Scalar' -- stored so in the params; a new overlay with an existing name replacing
+it (viewSet newOverlay); clip and range = [min max] of the values that are not infinite (a
+constant result makes clip [c c], which masks everything); clipAcrossOverlays masking with every
+overlay of the analysis; the interrogator ''; params as mrParamsDialog returns them, paramInfo
+included (its printHelp callback is a function handle, written to files as []), baseSpaceInterp
+[] while baseSpace is off.
+
+Statistics checked besides the audit: fdrAdjustment is Benjamini-Hochberg's step-up (R's
+p.adjust 'BH': ties equal, m = the non-NaN p values of each volume); the Hommel adjustment is
+Wright's algorithm (R's p.adjust 'hommel'), checked against an independent implementation;
+weightedMeanStd's width is the weighted second moment normalised by the sum of the weights (the
+right definition for a tuning curve: no sample size is involved), negative responses set to 0;
+its bias correction (outputs 3-4) calls meanEstimationBias, which is not part of mrTools (an
+error in both programs). A caution kept from MATLAB: with clip or alphaClip, masked voxels become
+NaN and so are not counted as tests by fdrAdjustment -- clipping at p < 0.05 and then adjusting
+makes the adjustment meaningless.
+
+Special functions (specfun.py): norminv is AS 241 (5e-16 relative against 60-digit references,
+down to subnormal p); betainc and gammainc continued fractions/series with an lgamma prefactor
+(about 2 eps times the magnitudes of the prefactor's terms: 1e-14 typically, 4e-13 at a+b = 330,
+against exact rational values); tcdf, fcdf and chi2cdf follow MATLAB's branches so that
+`1 - tcdf(...)` rounds as MATLAB's; normcdf uses the standard library's erfc. Tests compare them
+with scipy where it is installed.
 
 ## Guard against a second writer of mrSession.mat (2026-11-25)
 
 Not in MATLAB. mrLoadRet keeps the session in memory and saveSession overwrites mrSession.mat
 without looking, so with the same session open in MATLAB and in mrPyTools whoever saves last
 silently discards what the other added (scans made by averaging, concatenation or motion
-compensation, groups, edits). mrPyTools stamps the file when it reads it (open_session) and after
-every write (size, mtime and SHA-256; io/session.py `SessionStamp`), and before overwriting it
-(core/mlr.py `save_session`) checks that it is still that file.
+compensation, groups, edits). mrPyTools stamps the file when it reads it (open_session) and when
+it writes it (size, mtime, SHA-256 and the bytes; io/session.py `SessionStamp`), and before
+overwriting it (core/mlr.py `save_session`) checks that it is still that file.
 
 | what | how | where |
 |---|---|---|
-| a change | the SHA-256 of the file differs, and so does that of its bytes after the 128-byte MAT header (whose text holds the time of writing: the same session saved again is no change); a file only touched is no change | io/session.py `session_change` |
-| the question | `mlr.ui.ask_question`: when mrPyTools read or last wrote the file, when it was modified, its sizes, the groups and scans (by file name) in the file that mrPyTools lacks; Overwrite or Cancel (the default). A deleted file: Save or Cancel | core/mlr.py `save_session` |
-| Cancel | raises `SessionChangedError` and writes nothing: the command that saved (viewSet newScan/deleteScan/newGroup/deleteGroup/stimFilename, Edit session/group, Average, Concatenate, Motion compensation, File > Save mrSession) stops; its change stays in memory only. In the window this is a warning in the status bar and the log, not an error dialog (core/ui.py `report_error`: the exception is `declined`). A later save asks again; closing and reopening the session loads the other program's version | core/mlr.py, core/ui.py |
+| a change | the SHA-256 of the file differs, and so does that of its bytes after the 128-byte MAT header (whose text holds the time of writing: the same session saved again is no change); then the decoded content is compared (`content_digest`: numbers by value as float64, text as UTF-8, empty values alike; field order, classes of structs and cells, dimensions kept), so the same session encoded differently is no change -- MATLAB writes text as UTF-8 and integer-valued doubles as small integer types, mrPyTools UTF-16 and doubles, so MATLAB re-saving a file mrPyTools wrote (Save Session, Edit mrSession > OK) changes both hashes. A file only touched is no change. A file at another real path than the one stamped (viewSet homeDir to a directory holding another session, a re-pointed link) is compared as well; a new directory without a session file is written without a question | io/session.py `session_change` |
+| its cost | reading and hashing the example session's 383 kB file: 0.4 ms; decoding it and its digest, only when both hashes differ: ~75 ms per version (~155 ms for both; a version's digest is computed once) | |
+| when | the session is serialised first (~60 ms for the example session: ~30 ms serialising, ~27 ms compressing, then fsync, into a temporary file beside mrSession.mat), then the file is checked immediately before the new one is renamed into place -- again after a question, which takes the user's time, and once more, quickly, after the content was found equal by decoding. The stamp is built from the bytes written and the temporary file's stat, never by reading the file back after the rename (where another program's save would be taken for mrPyTools' own) | core/mlr.py `save_session`, io/session.py `PendingSessionFile` |
+| the question | `mlr.ui.ask_question`: when mrPyTools read or last wrote the file, when it was modified, its sizes, the groups and scans (by file name) in the file that mrPyTools lacks; Overwrite or Cancel (the default). A deleted file: Save or Cancel. A MAT v7.3 (HDF5) file, which mrPyTools cannot read (saveSession.m passes no format: MATLAB's MAT-file preference decides), is named as such, with what to change in MATLAB (the preference, or `save(...,'-v7')`), and the question then does not advise reopening the session | core/mlr.py `save_session` |
+| Cancel | raises `SessionChangedError` and writes nothing: the command that saved (viewSet newScan/deleteScan/newGroup/deleteGroup/stimFilename, Edit session/group, File > Save mrSession) stops; its change stays in memory only, and `mlr.unsaved_change` remembers that until a save succeeds. In the window this is a warning in the status bar and the log, not an error dialog (core/ui.py `report_error`: the exception is `declined`). A later save asks again; closing and reopening the session loads the other program's version | core/mlr.py, core/ui.py |
+| commands that save as they work | Average, Concatenate and the four motion-compensation commands ask before they compute or write anything (`check_session_file`, naming the command): Cancel runs nothing and records nothing; Overwrite writes at once, so their own saves ask nothing. If the other program saves while they run and a save is then declined: Concatenate takes its unfinished scan out of memory and deletes its file (kept, it would be a scan without concatInfo, perhaps with only some of its runs, which a later save would keep and event-related or GLM analyses would take for one run); Average and motion compensation keep the new scan in memory with its sidecar (params, transforms), so that a later save keeps a complete scan | analysis/average.py, concat.py, motioncomp.py |
+| quitting | with `mlr.unsaved_change` set the window asks before it closes (`confirm_quit`): Overwrite (Save if the file is gone) and quit, Quit without saving (mrPyTools' unsaved groups and scans are lost; time series files it wrote stay in their TSeries folders, unused), or Cancel (the default: the window stays open, untouched). The question lists what is only in mrPyTools and what is only in the file | core/mlr.py `confirm_quit`, gui/mainwindow.py `closeEvent` |
+| mrLastView.mat | made to fit the mrSession.mat beside it when that may differ from the session in memory (a declined save; another program's change): the current group and scan, the loaded analyses and the scan remembered per group are mapped onto the file's groups by name and scans by file name, and the analyses of a current group the file lacks are left out, with a warning -- otherwise MATLAB's mrOpenWindow (viewSet curGroup -> mrErrorDlg -> keyboard) and mrPyTools could not open the session. Not written, with a warning, if that file cannot be read (MAT v7.3). Opening a mrLastView.mat that names a group or scan the session lacks (one written by MATLAB while it had more groups, say) shows the nearest group or scan, with a warning, without the scan and analyses saved for the other group; MATLAB stops in mrErrorDlg | core/lastview.py `mr_save_view`, `fit_view_to_groups`, `restore_last_view` |
 | no GUI | the default, Cancel: scripts get `SessionChangedError`; `save_session(force=True)` overwrites without asking | core/mlr.py |
-| Overwrite | the file on disk is first copied to `mrSession.overwritten-<yyyymmdd-HHMMSS>.mat` (mrSession.mat.bak is replaced at every save), then written | io/session.py `keep_overwritten_copy` |
-| not compared | a session never read from that file: built in memory by a script, or after viewSet homeDir; mrInit writes its file itself and opening the session stamps it | |
-| limits | not a lock (a write in the milliseconds between check and write goes unnoticed); MATLAB has no guard, so saving in MATLAB after mrPyTools still discards mrPyTools' changes. Not done: noticing a change before saving (reload offers, file watching); mrLastView.mat | |
+| Overwrite | the version the user agreed to overwrite -- its exact bytes -- is kept as `mrSession.overwritten-<yyyymmdd-HHMMSS>.mat`, then the new file is renamed into place; mrSession.mat.bak (replaced at every save) is written after the rename, from the bytes of the file replaced as last checked (a backup that cannot be written is a warning, not a failed save) | io/session.py `keep_overwritten_copy`, `PendingSessionFile` |
+| not compared | a session never read from a file: built in memory by a script; mrInit writes its file itself and opening the session stamps it | |
+| limits | not a lock: a write by the other program between the last check and the rename (reading and hashing the file, under a millisecond for the example session) goes unnoticed; MATLAB has no guard, so saving in MATLAB after mrPyTools still discards mrPyTools' changes. Not done: noticing a change before saving (reload offers, file watching) | |
 
 ## searchForVoxel, Select Plugins and Edit > Scan (2026-11-25)
 
@@ -664,10 +779,12 @@ through the voxel under the pointer while the dialog is up.
 | the dots: `refreshMLRDisplay; hold on; plot(x,y,'.')` on the main axes, gone at the next refreshMLRDisplay | the same lifetime: marks the window's next redraw draws over the image and the redraw after drops (`mlr.interrogator[viewNum]['marks']`); the matching reads the cursliceBaseCoords render.display computes for the new slice, as MATLAB reads its refreshed view | plot/mainimage.py, gui/mainwindow.py, gui/imageview.py |
 | multi-axis display: the dots go into whichever axes is current, matched against a cursliceBaseCoords left from the last single-axis display | matched on the current orientation's slice; no dots drawn (the message gives the position) | plot/searchvoxel.py |
 | continuous mode replaces the figure's WindowButtonMotionFcn / WindowButtonDownFcn and draws in the current graph window (selectGraphWin: the plot there is replaced) | mouse functions the window calls after its readout (`mouse_moved`) and instead of the interrogator on a click (`mouse_pressed`); a named window 'searchForVoxel', so graph windows keep their plots; closing it ends continuous mode | plot/mainimage.py, gui/logic.py |
+| Plots > Interrogate Overlay turned off while continuous mode runs: mrInterrogator's end puts back the figure's original mouse callbacks, so continuous mode stops following the pointer while gCMode stays on and its graph window open (and continuousModeEnd later re-installs the interrogator's handlers with the interrogator off) | turning Interrogate Overlay off or on ends continuous mode (its window closes; mainimage.end_mouse_functions); a continuous mode whose mouse functions are gone, or whose window is closed, is started afresh by the next searchForVoxel instead of being taken as running | gui/mainwindow.py, plot/mainimage.py, plot/searchvoxel.py |
 | continuous mode draws only when the orientation is 'default' (the panels stay as they were otherwise) | draws for every orientation (the three panels do not depend on it) | plot/searchvoxel.py |
-| continuous mode keeps the base2base of the base that was current when the parameters were last set, though the pointer's coordinates are the current base's | base2base recomputed when the main window shows another base | plot/searchvoxel.py |
+| continuous mode keeps the number and the base2base of the chosen base as they were when the parameters were last set: once bases are deleted or reordered the number names another base, or none, while the panels go on showing the old base's data; base2base is wrong once the main window shows another base | the chosen base is found again by its name whenever the bases or the main window's base change (base2base, data and type recomputed); a base no longer loaded gives MATLAB's 'Could not compute xform to selected base - has base been aligned?' | plot/searchvoxel.py |
 | redraws the three panels on every mouse move | redraws when the base voxel under the pointer changes (the dot moves by voxels) | plot/searchvoxel.py |
 | dispOverlay: computeOverlay for the current base; image() fails with several overlays showing (a 4-D sum) and with none in the slice (no alphaMap) | computeOverlay for the chosen base; the first overlay; none: the plain slice | plot/searchvoxel.py |
+| the dot on a surface (`plot3`) is drawn where it is in 3-D: hidden behind nearer parts of the surface | depth-tested the same way, and drawn half its width (in scene units) toward the viewer along the line of sight through the vertex, so that the surface around the vertex does not cut it; moved to the new line of sight when the surface is turned | gui/imageview.py, plot/mainimage.py toward_viewer |
 
 Fixed on purpose:
 
@@ -682,7 +799,10 @@ Kept: the slice is left as it is when the voxel's slice is outside the base; MAT
 ('No voxel within %f of searched for voxel...', 'Scan voxel [...] projects to [...]', 'BaseCoord:
 x y s', 'Voxel: [...] not found in base ...'); maxSearchRadius 5; color2RGB's colour list. Dots
 are drawn 6 pixels wide on the image and 12 on a surface (MATLAB's '.' markers at MarkerSize 6
-and 30 are drawn a third of that).
+and 30 are drawn a third of that). Continuous mode starts and ends only when the checkbox
+changes (continuousModeCallback, the checkbox's own); other edits only update its parameters
+(searchForVoxelCallback): so once a click on the main image or closing its window ended it, it
+stays ended while the box stays ticked, until the box is unticked and ticked again.
 
 **Edit > Select Plugins** (edit/plugins.py). MATLAB lists the plugin directories it finds and
 saves the names ticked in the cellstr preference selectedPlugins (~/.mrDefaults.mat); a view
@@ -694,6 +814,7 @@ installs them when it opens. The preference is shared with MATLAB:
 | Default, GLM_v2 | built in (mrPyTools is mrLoadRet as GLM_v2 modifies it): shown as always on; never added to or removed from the preference |
 | other names in the preference | the Python plugin of that name if there is one (a checkbox: unticking it removes the name, so MATLAB's plugin of that name goes too -- one preference, one meaning per name); otherwise shown as a MATLAB plugin not ported and kept, in its place |
 | what is written | a 1 x n cellstr of the names (`{}` when none): mlrPlugin brace-indexes the preference, so a char array would break every start of mrLoadRet; it ignores names it has no directory for, so a Python-only plugin is harmless to it (MATLAB's own dialog drops such names when OK'd, as it drops any name it does not list) |
+| the selection shown and changed | read again from the file when the dialog opens (core/prefs.py `reread_pref`; MATLAB uses the copy it loaded at start): the names written back are computed from the file's, so a selection MATLAB saved meanwhile is kept, not replaced by the one mrPyTools read at start |
 | when | only when the selection changed (MATLAB writes on every OK); then mlrPlugin's restart warning |
 | loading | gui/app.py loads the selected Python plugins before it builds the window (a restart is needed, as in MATLAB); one that fails to import is reported in the log and on stderr and left out (MATLAB's eval would stop the start) |
 
@@ -702,7 +823,15 @@ by Edit > Preferences): MATLAB saves its whole in-memory copy (figloc and prefs)
 preference. mrPyTools now reads the file again just before writing and replaces only the named
 fields (before, it wrote back the copy it had loaded at start, losing what MATLAB had saved
 since); it refuses to write a file holding a value it cannot write back (function handles or
-objects, which would become []), and writes uncompressed, as MATLAB's `save ... -V6`.
+objects, which would become []), and writes uncompressed, as MATLAB's `save ... -V6`. MATLAB's
+`save` rewrites the file in place, so a read at that moment may parse with only the header, or
+figloc without prefs, and writing back would leave only the changed preference: a read that
+fails or gives no prefs struct with more than 5 fields (saveMrDefaults.m:36-39 never writes
+fewer) is tried again after 0.25 s, and if that read is no better the save is refused
+(PrefsFileError, nothing written). The one exception: a file that stays byte for byte the same
+between the two reads and holds a smaller prefs struct is accepted -- MATLAB never writes one,
+mrPyTools does when there is no file yet (it writes just the preferences saved), and refusing it
+would refuse mrPyTools' own file for good.
 
 **Edit > Scan** (edit/scans.py): Add Scan, Copy scan(s)... and Paste Scan as GLM_v2 changes them,
 Delete Scan (deleteScans), Link Stimfile, Unlink Stimfile. Dicom Info, View in mlrVol and Edit
@@ -711,8 +840,11 @@ Stimfile stay placeholders.
 | MATLAB | mrPyTools |
 |---|---|
 | Copy scan(s)... cancelled: `MLR.clipboard = scan` with `scan = []` empties the clipboard | the clipboard is left as it was |
-| Paste Scan / Add Scan name new files tseries-<yymmdd / mmddyy>-<HHMMSS>: two within one second get the same name -- copyNiftiFile then asks to overwrite, and Yes leaves both scans pointing at the second one's data (Add Scan's cbiWriteNifti overwrites without asking) | the time moves on by a second until the name is free (as io/tseries.py save_new_tseries already did) |
-| Delete Scan: `viewGet(v,'scanNum',file)` without a group finds the file in every group, and the first match's number is deleted in the current group -- another scan when an earlier group has a scan of that file name under another number | the file is looked up in the current group |
+| Paste Scan / Add Scan name new files tseries-<yymmdd / mmddyy>-<HHMMSS>: two within one second get the same name -- copyNiftiFile then asks to overwrite, and Yes leaves both scans pointing at the second one's data (Add Scan's cbiWriteNifti overwrites without asking) | the time moves on by a second while a file of that stem with a NIfTI or .mat extension exists (io/tseries.py `new_tseries_name`, which saveNewTSeries' array path -- averaging, concatenation, motion compensation -- uses too) |
+| Delete Scan: deleteScans finds each scan again by its file name (`viewGet(v,'scanNum',file)` without a group: in every group) and deletes the first match's number in the current group -- another scan when an earlier group has a scan of that file name under another number, or when two scans of the group share the file (Add Scan of a file already in the TSeries directory makes such twins): the first twin goes, whichever was chosen, and the one left has the other's description, frames and stimfile | the chosen numbers are deleted, highest first, so that the numbers of the scans still to go do not move (no lookup); its 'Scan for file ... deleted.' lines come in that order |
+| Delete Scan leaves the scan's auxParams (stimfile link, dicomInfo, ...) behind, shifting every later scan's ("Fixed on purpose" at the top) | they go with the scan (`delete_scans(..., fix_aux_params=False)`: MATLAB's) |
+| Link Stimfile / Unlink Stimfile in a group with no scans: viewSet stimfilename sets nothing but saves mrSession.mat, and nothing is said | refused with a message; no file asked for, nothing saved |
+| Add Scan's Edit Group dialog (editGroupGUI) shows a [] description, junk frames or frames value empty and leaves it [] unless edited | shown as '', 0 and total - junk, and left [] unless edited: only what the dialog changed is written (before, a [] description was written back as the text 'None', and an empty number raised after the scan had been added and saved); an empty totalFrames leaves the frames unbounded |
 | `strcmp(dir, tseriesDir)` / `strcmp(dir, etcDir)`: the same directory spelled another way (a symbolic link) is another directory (Add Scan copies the file, Link Stimfile refuses it) | compared as directories |
 | messages in the command window only | also a status-bar line ('Pasted 1 scan: ...'); MATLAB's disp messages go to the log |
 
@@ -720,4 +852,10 @@ Kept: pasted scans keep the copied scan's description, junk frames, frames and o
 and group, take header, voxel size, frames and frame period from the copied file, and lose its
 stimfile link (viewSet newScan gives a new scan empty auxParams); Add Scan's mmddyy (where
 saveNewTSeries has yymmdd) and its Edit Group dialog; Delete Scan leaves the files (mrCleanDir
-removes them); a single scan is copied without asking.
+removes them); a single scan is copied without asking. saveNewTSeries with a file name
+(io/tseries.py `save_new_tseries_file`, which `save_new_tseries` now calls for a path: before,
+it copied the file under the source's own name, where viewSet newScan could not find it) copies
+it with copyNiftiFile under scanParams.fileName, or links it (makeLink 1: a symbolic link made
+relative to the TSeries directory when possible, as linkFile; 2: a hard link); when the copy does
+not happen (a missing partner file, or No to overwriting) no scan is added and no name returned
+(MATLAB returns the name).

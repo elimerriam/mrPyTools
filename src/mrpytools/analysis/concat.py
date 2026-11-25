@@ -14,12 +14,13 @@ import os
 
 import numpy as np
 
-from ..core.mlr import mlr
+from ..core.mlr import SessionChangedError, check_session_file, mlr
 from ..core.mrinit import put_on_top_of_list
 from ..core.prefs import get_pref
 from ..core.view import delete_view, new_view, view_get, view_set
 from ..io import matfile
-from ..io.matfile import MatStruct, MatStructArray, is_empty
+from ..io import nifti
+from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..io.mlrimage import read_nifti_header
 from ..io.tseries import append_tseries, load_tseries, save_new_tseries
 from ..mlab import cell_row
@@ -131,6 +132,9 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
         return params
     if "projectOutMeanVector" in params and params.projectOutMeanVector:
         raise NotImplementedError("(concatTSeries) 'project out mean vector' is not ported")
+    # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
+    # computed or written, rather than when the new scan is saved (core/mlr.py)
+    check_session_file("Concatenate time series")
     view_base = new_view()
     try:
         group_num = view_get(view_base, "groupNum", params.groupName)
@@ -153,6 +157,47 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
 
 
 def _concat(v, view_base, view_concat, params, group_num, progress):
+    # the concatenation group as it is before the new scan: newScan and updateScan replace its
+    # scanParams/auxParams (they do not modify them), so these can be put back
+    concat_group = int(view_get(view_concat, "currentGroup"))
+    g0 = mlr.groups[concat_group - 1]
+    before = (g0.get("scanParams"), g0.get("auxParams"), int(view_get(view_concat, "nScans")))
+    try:
+        _concat_scans(v, view_base, view_concat, params, group_num, progress)
+    except SessionChangedError:
+        _forget_new_scan(view_concat, concat_group, before)
+        raise
+
+
+def _forget_new_scan(view_concat, concat_group, before):
+    """Not in MATLAB. Saving mrSession.mat was declined while the scans were being concatenated
+    (another program changed it; core/mlr.py): the new scan -- in memory without its concatInfo,
+    possibly with only some of the runs, which a later save would keep and event-related or GLM
+    analyses would take for one run -- is taken out of memory again and its file deleted."""
+    scan_params, aux_params, n_before = before
+    g = mlr.groups[concat_group - 1]
+    added = [str(sp.get("fileName")) for sp in as_list(g.get("scanParams"))[n_before:]]
+    g.scanParams = scan_params
+    g.auxParams = aux_params
+    tdir = view_get(view_concat, "tseriesdir")
+    for name in added:
+        _, hdr, img = nifti.nifti_paths(os.path.join(tdir, name))
+        for f in {hdr, img}:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+    for w in mlr.live_views():
+        if view_get(w, "currentGroup") == concat_group:
+            if view_get(w, "curScan") > n_before:
+                view_set(w, "curScan", n_before)
+            mlr.gui_set(w, "nScans", n_before)
+    if added:
+        mlr.warn("(concatTSeries) mrSession.mat could not be saved, so the unfinished "
+                 f"concatenation was taken out again ({', '.join(added)} deleted)")
+
+
+def _concat_scans(v, view_base, view_concat, params, group_num, progress):
     scans = [int(s) for s in np.ravel(params.scanList)]
     warp = bool(params.get("warp"))
     base_scan = int(np.ravel(params.warpBaseScan)[0]) if warp else scans[0]

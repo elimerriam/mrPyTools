@@ -51,8 +51,10 @@ def pytest_configure(config):
     _reference.TRACKER.configure(config.getoption(_reference.REQUIRE_OPTION))
 
 
-def pytest_collection_modifyitems(config, items):
-    _reference.TRACKER.collected(items)
+def pytest_collection_finish(session):
+    # after -k / -m / --deselect have removed what this run does not select (pytest's own
+    # pytest_collection_modifyitems runs after a conftest's: only session.items is final here)
+    _reference.TRACKER.collected(session.items)
 
 
 def pytest_runtest_logreport(report):

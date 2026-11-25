@@ -268,6 +268,13 @@ class FigureHandle:
             self.ui._record("figure_closed_by_user", self.name)
             self._finish()
 
+    def window_activated(self):
+        """The user brought the figure's window to the front (a GUI calls this): a graph window
+        becomes the current one, the one show_figure's 'Replace' reuses -- selectGraphWin takes
+        the first of MLR.graphFigure in the figure stack, i.e. the most recently activated."""
+        if not self.closed:
+            self.ui._figure_activated(self)
+
     def _draw(self, drawnow):        # a GUI draws self.spec here
         pass
 
@@ -437,15 +444,16 @@ class UserInterface:
         :class:`FigureHandle`.
 
         Without ``name``, MATLAB's ``selectGraphWin``: with the 'graphWindow' preference
-        'Replace' (the default) the current graph window -- the most recent one still open -- is
-        cleared and reused, otherwise (or with ``new=True``, selectGraphWin's 'make new') a new
-        graph window opens. With ``name``, a named window that persists, like
-        ``mlrSmartfig(name)``: shown again under the same name, the same window is reused (it is
-        not one of the graph windows). A reused window's previous figure goes (its handle is
-        closed and its on_close functions run). Without a GUI nothing is drawn; the handle keeps
-        the spec."""
+        'Replace' (the default) the current graph window -- the open one most recently shown or
+        brought to the front by the user (FigureHandle.window_activated) -- is cleared and
+        reused, otherwise (or with ``new=True``, selectGraphWin's 'make new') a new graph window
+        opens. With ``name``, a named window that persists, like ``mlrSmartfig(name)``: shown
+        again under the same name, the same window is reused (it is not one of the graph
+        windows; ``new`` is ignored, as there is one window per name). A reused window's
+        previous figure goes (its handle is closed and its on_close functions run). Without a
+        GUI nothing is drawn; the handle keeps the spec."""
         self._record("show_figure", spec, window=name, new=new)
-        old = None if new else self._figure_to_replace(name)
+        old = None if (new and name is None) else self._figure_to_replace(name)
         handle = self._new_figure(spec, name, old)
         if old is not None:
             old._finish()
@@ -488,6 +496,14 @@ class UserInterface:
             self._graph_figures.remove(handle)
         if handle.name is not None and self._named_figures.get(handle.name) is handle:
             del self._named_figures[handle.name]
+
+    def _figure_activated(self, handle):
+        """``handle``'s window came to the front: a graph window moves to the end of the list
+        (the current one); named windows are not graph windows."""
+        self._record("figure_activated", handle.name)
+        if handle in self._graph_figures and self._graph_figures[-1] is not handle:
+            self._graph_figures.remove(handle)
+            self._graph_figures.append(handle)
 
     def current_figure(self, name=None):
         """The open figure of the named window ``name``, or (no name) the current graph window's
@@ -542,6 +558,27 @@ class UserInterface:
     def refresh_display(self, view_num=None):
         """refreshMLRDisplay(viewNum): redraw that view's window. Nothing without a GUI."""
         self._record("refresh_display", view_num)
+
+    def drawnow(self):
+        """MATLAB's ``drawnow`` in the middle of a command: what was drawn so far is painted now
+        (calcDist's picked line, before the surfaces load). A GUI repaints its windows without
+        handling the user's clicks and keys meanwhile; nothing without a GUI."""
+        self._record("drawnow")
+
+    @contextlib.contextmanager
+    def wait_cursor(self):
+        """``with mlr.ui.wait_cursor():`` -- the busy cursor while the block computes in the GUI
+        thread (calcDist loading two hemispheres and running Dijkstra). Put it around the
+        computation only, never around a dialog or point picking. Nothing without a GUI."""
+        self._record("wait_cursor")
+        self._set_wait_cursor(True)
+        try:
+            yield
+        finally:
+            self._set_wait_cursor(False)
+
+    def _set_wait_cursor(self, on):      # a GUI shows / removes the busy cursor here
+        pass
 
     def update_interrogator(self, view_num, name):
         """mrInterrogator('updateInterrogator', viewNum, name): the current overlay (and so its

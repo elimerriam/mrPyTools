@@ -241,17 +241,52 @@ def test_the_tracker_counts_and_summarises(fake):
     assert re.search(r"gamma\s+MISSING\s+2 tests skipped: run gamma_check\('~/y'\) in MATLAB",
                      text)
     assert "2 of 3 MATLAB reference suites compared, 1 missing (2 tests skipped)" in text
-    assert "--require-reference makes a missing or unrecorded reference fail" in text
+    assert "--require-reference makes a missing, unrecorded or uncompared reference fail" in text
     t.configure(required=True)
     problems = t.finish(session)
     assert [p.suite.name for p in problems] == ["beta"] and session.testsfailed == 1
     text = "\n".join(line for line, _ in t.summary_lines())
     assert "FAILED (--require-reference): reference 'beta' differs from" in text
     assert "FAILED (--require-reference): 1 reference file missing" in text
+    # with --require-reference every skipped test of a selected suite is listed, with its reason
+    assert "skipped: a2 -- example session not available" in text
     # nothing collected: one line
     t2 = R.Tracker()
     t2.finish()
     assert len(t2.summary_lines()) == 1 and "no comparison with MATLAB" in t2.summary_lines()[0][0]
+
+
+def test_require_reference_fails_a_present_file_nothing_was_compared_with(fake):
+    """--require-reference: a selected suite whose file is present but none of whose tests
+    compared anything (all skipped for another reason, e.g. a data folder missing) fails the run;
+    without it the summary only says 'not compared'. A suite whose tests were not selected is
+    'not run', whatever its file."""
+    _write_reference(fake / "reference_alpha.mat")
+    _write_reference(fake / "reference_beta.mat")
+    R.main(["--update"], out=io.StringIO())
+    t = R.Tracker()
+    t.collected([_item("a1", "alpha"), _item("a2", "alpha"), _item("g1", "gamma")])
+    for r in (_report("a1", "setup", "skipped", "example session not available"),
+              _report("a2", "call", "skipped", "event-related example session not available"),
+              _report("g1", "setup", "skipped", R.missing_reason("gamma"))):
+        t.report(r)
+    session = types.SimpleNamespace(testsfailed=0)
+    assert t.finish(session) == [] and session.testsfailed == 0
+    text = "\n".join(line for line, _ in t.summary_lines())
+    assert re.search(r"alpha\s+not compared\s+2 skipped", text) and "FAILED" not in text
+    assert re.search(r"beta\s+not run\s+\(file present", text)
+    assert "skipped: a1" not in text                     # listed only when required
+    t.configure(required=True)
+    problems = t.finish(session)
+    assert [p.suite.name for p in problems] == ["alpha"] and session.testsfailed == 1
+    lines = t.summary_lines()
+    text = "\n".join(line for line, _ in lines)
+    assert "FAILED (--require-reference): reference 'alpha' is present, but none of its 2 tests " \
+           "compared anything" in text
+    assert "skipped: a1 -- example session not available" in text
+    assert "skipped: a2 -- event-related example session not available" in text
+    assert "reference 'beta'" not in text                # (not selected: not run)
+    assert [m for line, m in lines if line.lstrip().startswith("alpha")] == [{"red": True}]
 
 
 # ----------------------------------------------------------------------------- end to end
@@ -337,6 +372,10 @@ def test_require_reference_end_to_end(tmp_path):
                      str(vdir / "reference_manifest.json"))
     code, out = run("-k", "compares", MRPY_REQUIRE_REFERENCE="1")
     assert code == 0 and re.search(r"demo\s+compared\s+1 passed: .*= manifest", out), out
+    # the deselected test's suite is not run -- not 'MISSING 0 tests skipped', and no FAILED
+    # line (the conftest hooks count the tests after pytest's own deselection)
+    assert re.search(r"absent\s+not run\s+\(file missing\)", out), out
+    assert "FAILED" not in out, out
     _write_reference(vdir / "reference_demo.mat", meta=False,
                      header=HEADER.replace("2026", "2027"))
     code, out = run("-k", "compares", MRPY_REQUIRE_REFERENCE="1")
