@@ -33,24 +33,25 @@ analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and the .off 
 | audit — statistics across mrTools (2026-11-23) | **done**: fixes in docs/differences.md "Fixed on purpose"; unported findings in its last section |
 | design review (2026-11-23) | **done**: notes/07_design_review.md |
 | restructuring (notes/07, end) | steps 1 (mlab, b04babf), 5 (caches, 3e3c074), 2 (UI interface, logging, tracebacks, fc095a2; GUI-tested and pushed) 3 (analysis registry, 7bf60e1) and 4 (background compute with Cancel, d9467a1) done and GUI-tested: **the restructuring is complete** |
-| 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. MATLAB's FreeSurfer surface offset ((1/d − 1) voxels; 0.3 mm per axis at 0.7 mm) is **corrected by default** at import, with a MATLAB switch and a fix-surface-offset tool (b3f30b3). In the GUI since ee0cb38: File > Base anatomy > Import surface (mrSurfViewer's choices, no 3-D preview) and Import FreeSurfer subject... -- **GUI run pending**; Import flat not ported |
+| 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. MATLAB's FreeSurfer surface offset ((1/d − 1) voxels; 0.3 mm per axis at 0.7 mm) is **corrected by default** at import, with a MATLAB switch and a fix-surface-offset tool (b3f30b3). In the GUI since ee0cb38: File > Base anatomy > Import surface (mrSurfViewer's choices, no 3-D preview) and Import FreeSurfer subject... (GUI-tested by the user: surfRelax import works). Flats since d011ff1: File > Base anatomy > Import flat (importFlatOFF) and the makeFlat interrogator (mrFlatMesh), reproducing all 20 MATLAB-made patches -- **GUI run pending** |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 743 tests (`python -m pytest`): 716 pass and 27 skip in the sandbox as of commit
-ee0cb38 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
+Test suite: 814 tests (`python -m pytest`): 787 pass and 27 skip in the sandbox as of commit
+d011ff1 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
 copies connected (the skips are the phase0/4/5/motion references and Qt). On the Mac also
 `pytest -m gui tests/test_gui.py` -- **not run since 81e589f**, which touched gui/imageview.py,
 and steps 1/5 changed core code the GUI uses. Tests run with MATLAB's default preferences (autouse
 fixture, not your ~/.mrDefaults.mat) and in strict mode (MRPY_STRICT_ARRAYS=1, set by
 tests/conftest.py: arrays stored in the view are read-only, so in-place edits raise; off in the
-app). The full suite takes ~150 s; sub-agents' shell commands are cut off at ~180 s, so split the
-run (e.g. by file) if it grows.
+app). The full suite takes ~190 s and every shell command (sub-agents' and the main session's) is
+cut off at ~180 s, so run it in parts, one command each: tests/test_[a-f]*.py, test_[g-m]*.py,
+test_[n-z]*.py.
 
 ## Next steps, in order
 
 ### Working tree state at the end of the 2026-11-24 session
 
-Clean: everything is committed and tested (last commit ee0cb38, or the HANDOFF commit after it).
+Clean: everything is committed and tested (last commit d011ff1, or the HANDOFF commit after it).
 The user pushes from the Mac (`git push`). Local FreeSurfer copies are in ~/dataLocal/freesurfer
 (s0017b, CBPatient4_7T; s0108cm/surfRelax is a symlink into Box -- leave it alone); connect that
 folder for the real-data tests, with MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax and
@@ -69,16 +70,23 @@ MATLAB-made base. Not yet checked on a real sub-millimetre *flat* base. Every MA
 base of a sub-millimetre FreeSurfer subject (and analyses that sampled depths through it) still
 carries the offset; worth telling the mrTools maintainers.
 
-### First: the GUI check of the surface import menus (ee0cb38)
+### First: the GUI check of the flat maps (d011ff1)
 
-File > Base anatomy > Import surface and Import FreeSurfer subject... were placeholders until
-ee0cb38 (the owner could not import a surface). In the venv: `python -m pytest -m gui
-tests/test_gui.py -rs` (new: test_import_surface_menu_items), then in the window: Import surface
--> pick ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_left_WM.off -> the dialog's popups show the
-WM/GM pair, "Same as surface", the curvature and 0017b_mprage_pp.hdr -> OK -> the surface base
-appears and is current; Import FreeSurfer subject... -> pick ~/dataLocal/freesurfer/CBPatient4_7T
--> "Import existing" -> the same dialog for CBPatient4_7T_left_WM.off -> OK. Save a new base with
-File > Base anatomy > Save. Restructuring step 4 (d9467a1) was GUI-tested and pushed.
+New: File > Base anatomy > Import flat (importFlatOFF) and the makeFlat interrogator (mrFlatMesh
+cut-and-flatten in the background). In the venv: `python -m pytest -m gui tests/test_gui.py -rs`,
+then on a session copy: (1) Import flat -> ~/dataLocal/freesurfer/s0017b/surfRelax/
+x0017b_left_WM_Flat_77_44_114_Rad45.off -> popups show 0017b_left_GM/WM, 0017b_left_Curv.vff,
+0017b_mprage_pp.hdr -> OK -> a 181x181 flat becomes current; (2) Interrogate Overlay on, choose
+makeFlat, click a point of a surface (or volume) base -> two dialogs (start point/radius; makeFlat)
+-> a "Make flat" progress bar with Cancel and no graph window -> the new flat base becomes
+current, its .off written next to the surfaces as MATLAB does; Cancel installs nothing; a second
+click while it runs says "still running"; (3) on a 3-D surface base, check the surface does not
+start rotating with the mouse after the dialogs (if it does, trigger acting interrogators on
+mouse release in imageview.py). Decision pending with the user: the flat background shading --
+default is mrTools' blur.m; the owner's MATLAB runs matlabPyrTools' blur.m (4x darker
+background), reproducible with blur_toolbox="matlabPyrTools".
+
+The surface import menus (ee0cb38) were GUI-tested: importing surfRelax files works.
 
 ### Earlier on 2026-11-24: the GUI tests had been skipped
 
