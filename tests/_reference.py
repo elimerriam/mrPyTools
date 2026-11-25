@@ -149,6 +149,11 @@ SUITES: dict = {s.name: s for s in (
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
                 "Statistics Toolbox (clusterComMax also the Image Processing Toolbox); the "
                 "argument (the session) is optional"),
+    Suite("export", "reference_export.mat", "export_check.m",
+          "export_check('~/data/s001720171026')", ("tests/test_export_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
+                "Statistics Toolbox (nanmean) and the Image Processing Toolbox (montage); "
+                "writes only into a temporary folder"),
     Suite("spikes", "reference_spikes.mat", "spikes_check.m",
           "spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
           "CBPatient4_20240228_scan3', '~/data/s001720171026')",

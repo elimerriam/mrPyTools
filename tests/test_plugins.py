@@ -434,17 +434,17 @@ REGISTRY_OUTLINES = {
         (0, "item", "Motion Correction Matrices", True, ""),
         (0, "item", "Display EPI Images", True, ""),
         (0, "item", "Spike detection", True, ""),
-        (0, "item", "Flat Viewer", False, ""),
+        (0, "item", "Flat Viewer", True, ""),
         (0, "item", "3D Viewer", False, ""),
         (0, "menu", "Calculate Distance", True, ""),
         (1, "item", "Calculate Distance (segments)", True, "")],
     "/Overlays": [(0, "item", "Combine/Transform Overlays", True, "")],
-    "/File/Import": [(0, "item", "Group", False, ""), (0, "item", "Time Series", False, ""),
-                     (0, "item", "Overlay", False, "")],
-    "/File/Export": [(0, "item", "Export for Analysis", False, ""),
-                     (0, "item", "Anatomy", False, ""), (0, "item", "Time Series", False, ""),
-                     (0, "item", "Overlay", False, ""), (0, "item", "ROI", False, ""),
-                     (0, "item", "Export Images", False, "")],
+    "/File/Import": [(0, "item", "Group", True, ""), (0, "item", "Time Series", True, ""),
+                     (0, "item", "Overlay", True, "")],
+    "/File/Export": [(0, "item", "Export for Analysis", True, ""),
+                     (0, "item", "Anatomy", True, ""), (0, "item", "Time Series", True, ""),
+                     (0, "item", "Overlay", True, ""), (0, "item", "ROI", True, ""),
+                     (0, "item", "Export Images", True, "")],
     "/Edit/Scan": [
         (0, "item", "Add Scan", True, ""), (0, "item", "Copy scan(s)...", True, ""),
         (0, "item", "Paste Scan", True, ""), (0, "item", "Delete Scan", True, ""),
@@ -613,7 +613,7 @@ def test_base_type_rules(session_dir, monkeypatch):
                 (calc, viewer, label), base
             assert R.entry_enabled("calcDistMenuItemSeg", v) is calc
             assert R.entry_label("flatViewerMenuItem", v) == label
-            assert not R.entry_enabled("flatViewerMenuItem", v)        # a placeholder still
+            assert R.entry_enabled("flatViewerMenuItem", v) is viewer
         assert not flat_base(None) and flat_viewer_label(None) == "Flat Viewer"
     finally:
         mlr.reset()

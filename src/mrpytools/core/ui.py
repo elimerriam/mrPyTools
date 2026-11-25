@@ -31,6 +31,12 @@ figure goes (``on_close``); the spec's click and key handlers run when the user 
 in the window (``click`` / ``key``, which tests call directly). Text that MATLAB prints for the
 user to read as a block (mlrDisplayEPI's nifti header) goes to ``text_window``.
 
+3-D scenes: a viewer builds a :class:`~mrpytools.plot.scene3d.Scene` (meshes, lines, points,
+image planes, a MATLAB view/camup camera) and shows it with ``handle = mlr.ui.show_scene(scene,
+name=...)``; the :class:`SceneHandle` works as a FigureHandle does (``update``, ``close``,
+``on_close``, and ``click`` / ``move`` / ``key`` / ``camera_moved`` for the scene's handlers).
+``ui.draws`` tells whether anything is drawn at all (QtUI: True).
+
 Logging: every message also goes to the ``"mrpytools"`` logger -- disp at INFO, warnings at
 WARNING, errors at ERROR with the full traceback. :func:`configure_logging` (the GUI calls it at
 start-up) sends that log to stderr and to a per-user log file; without it the package logs
@@ -50,9 +56,10 @@ import threading
 import traceback
 import warnings
 
-__all__ = ["UserInterface", "HeadlessUI", "ProgressHandle", "FigureHandle", "UICall",
-           "ReportedError", "use_ui", "report_error", "format_error", "configure_logging",
-           "reset_logging", "default_log_file", "log_file_path", "install_excepthook", "log"]
+__all__ = ["UserInterface", "HeadlessUI", "ProgressHandle", "FigureHandle", "SceneHandle",
+           "FieldCallbacks", "UICall", "ReportedError", "use_ui", "report_error", "format_error",
+           "configure_logging", "reset_logging", "default_log_file", "log_file_path",
+           "install_excepthook", "log"]
 
 log = logging.getLogger("mrpytools")
 
@@ -282,6 +289,112 @@ class FigureHandle:
         pass
 
 
+class SceneHandle:
+    """A 3-D scene on the screen: what :meth:`UserInterface.show_scene` returns -- the 3-D
+    counterpart of :class:`FigureHandle` (plot/scene3d.py).
+
+    ``scene`` is the :class:`~mrpytools.plot.scene3d.Scene` shown and ``name`` its window's
+    name (None for a window of its own). :meth:`update` shows another scene in the same window,
+    :meth:`close` closes it, :meth:`on_close` registers ``fn()`` to be called once when the
+    scene goes -- closed by the user or by code, or replaced in its named window by a later
+    show_scene (which returns a new handle). ``closed`` tells whether it went. :meth:`click`,
+    :meth:`move`, :meth:`key` and :meth:`camera_moved` run the scene's handlers and show the
+    scene they return; the window calls them on mouse, key and camera events, and scripts and
+    tests can too. Without a GUI nothing is drawn: the handle keeps the scene."""
+
+    def __init__(self, ui, scene, name=None):
+        self.ui = ui
+        self.scene = scene
+        self.name = name
+        self.closed = False
+        self._close_callbacks: list = []
+
+    def __repr__(self):
+        title = getattr(self.scene, "name", None)
+        state = "closed" if self.closed else "open"
+        return f"<{type(self).__name__} {title!r}{f' ({self.name})' if self.name else ''} {state}>"
+
+    def update(self, scene, *, drawnow=False) -> bool:
+        """Show ``scene`` in this handle's window (only what changed is redrawn,
+        plot/scene3d.py). ``drawnow``: a GUI repaints at once and handles pending events.
+        Does nothing, returning False, once the scene is closed."""
+        if self.closed:
+            return False
+        self.ui._record("scene_update", scene, window=self.name, drawnow=drawnow)
+        self.scene = scene
+        self._draw(drawnow)
+        return True
+
+    def close(self):
+        """Close the scene (its window goes); the on_close functions are called."""
+        if self.closed:
+            return
+        self.ui._record("scene_close", self.name)
+        self._finish()
+        self._close_window()
+
+    def on_close(self, fn):
+        """Call ``fn()`` when the scene goes (once)."""
+        self._close_callbacks.append(fn)
+
+    def _run(self, new):
+        if new is not None:
+            self.update(new)
+        return new
+
+    def click(self, hit, modifiers=()):
+        """A click on ``hit`` (a :class:`~mrpytools.plot.scene3d.Hit`, or None for the
+        background) with ``modifiers``: the scene's ``on_click`` runs and the scene it returns
+        is shown. Returns that scene, or None."""
+        from ..plot.scene3d import dispatch_click
+        return None if self.closed else self._run(dispatch_click(self.scene, hit, modifiers))
+
+    def move(self, hit):
+        """The mouse moved over ``hit`` (None: over nothing): ``on_move`` runs."""
+        from ..plot.scene3d import dispatch_move
+        return None if self.closed else self._run(dispatch_move(self.scene, hit))
+
+    def key(self, key):
+        """A key typed in the window: ``on_key`` runs."""
+        from ..plot.scene3d import dispatch_key
+        return None if self.closed else self._run(dispatch_key(self.scene, key))
+
+    def camera_moved(self, azimuth, elevation, up=(0.0, 0.0, 1.0)):
+        """The user turned the (interactive) camera to MATLAB's ``view(azimuth, elevation)``
+        with ``camup(up)``: ``on_camera`` runs. The window keeps the view it has; a scene
+        returned with another camera moves it."""
+        from ..plot.scene3d import dispatch_camera
+        if self.closed:
+            return None
+        self.ui._record("scene_camera", self.name, float(azimuth), float(elevation))
+        return self._run(dispatch_camera(self.scene, azimuth, elevation, up))
+
+    # -- for a GUI ---------------------------------------------------------------------------
+    def _finish(self):
+        """The scene is gone (closed, or replaced in its window): forget it, call back, once."""
+        if self.closed:
+            return
+        self.closed = True
+        self.ui._forget_scene(self)
+        for fn in list(self._close_callbacks):
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001  (one failing callback must not stop the rest)
+                report_error(e, f"(close of scene {getattr(self.scene, 'name', '')})")
+
+    def window_closed(self):
+        """The user closed the scene's window (a GUI calls this)."""
+        if not self.closed:
+            self.ui._record("scene_closed_by_user", self.name)
+            self._finish()
+
+    def _draw(self, drawnow):        # a GUI draws self.scene here
+        pass
+
+    def _close_window(self):         # a GUI closes the window here
+        pass
+
+
 class UserInterface:
     """What the core asks of a user interface. This class is the behaviour without a GUI.
 
@@ -307,6 +420,8 @@ class UserInterface:
         self.gui_state = None
         self._graph_figures: list = []        # open graph-window figures (MLR.graphFigure)
         self._named_figures: dict = {}        # name -> the open figure of a named window
+        self._scenes: list = []               # open 3-D scenes (show_scene), oldest first
+        self._named_scenes: dict = {}         # name -> the open scene of a named scene window
 
     def __repr__(self):
         return f"<{type(self).__name__}>"
@@ -515,6 +630,58 @@ class UserInterface:
             h = open_[-1] if open_ else None
         return h if h is not None and not h.closed else None
 
+    # -------------------------------------------------------------------------------- scenes
+    #: Whether this interface draws figures and scenes on a screen. A command that opens a
+    #: window only as an aid while the user decides something -- the 3-D preview beside the
+    #: Import surface / Import flat dialogs -- skips loading and building it when this is False
+    #: (no GUI: nobody would see it). QtUI sets it.
+    draws = False
+
+    def show_scene(self, scene, *, name=None) -> SceneHandle:
+        """Show the 3-D :class:`~mrpytools.plot.scene3d.Scene` ``scene`` and return its
+        :class:`SceneHandle`. With ``name``, the window of that name is reused if open (its
+        previous scene goes: that handle is closed and its on_close functions run), as
+        mlrSmartfig(name); without, a new window. Without a GUI nothing is drawn; the handle
+        keeps the scene."""
+        self._record("show_scene", scene, window=name)
+        old = self._named_scenes.get(name) if name is not None else None
+        if old is not None and old.closed:
+            old = None
+        handle = self._new_scene(scene, name, old)
+        if old is not None:
+            old._finish()
+        self._scenes.append(handle)
+        if name is not None:
+            self._named_scenes[name] = handle
+        handle._draw(False)
+        return handle
+
+    def _new_scene(self, scene, name, reuse):
+        """A new handle for ``scene``, in the window of the scene ``reuse`` (or a new window).
+        A GUI makes and binds the window here."""
+        return SceneHandle(self, scene, name)
+
+    def _forget_scene(self, handle):
+        if handle in self._scenes:
+            self._scenes.remove(handle)
+        if handle.name is not None and self._named_scenes.get(handle.name) is handle:
+            del self._named_scenes[handle.name]
+
+    def current_scene(self, name=None):
+        """The open scene of the named window ``name``, or (no name) the scene shown last, or
+        None."""
+        if name is not None:
+            h = self._named_scenes.get(name)
+        else:
+            open_ = [h for h in self._scenes if not h.closed]
+            h = open_[-1] if open_ else None
+        return h if h is not None and not h.closed else None
+
+    def close_scenes(self):
+        """Close every open scene."""
+        for h in list(self._scenes):
+            h.close()
+
     def get_points(self, view, prompt="", *, default=None):
         """MATLAB's ``getpts`` on the view's main image: the points the user clicks -- a click adds
         a point, a double click ends (adding no further point), Backspace removes the last one,
@@ -591,16 +758,19 @@ class HeadlessUI(UserInterface):
 
     ``calls`` lists :class:`UICall` (name, args, kwargs) in order -- ``gui_set`` records
     (param, value), ``progress`` also 'progress_update' / 'progress_close', ``show_figure``
-    also 'figure_update' / 'figure_close'; ``calls_to(name)`` filters it. ``warnings`` and
-    ``messages`` are the warn / disp texts. ``figures`` lists every :class:`FigureHandle`
-    show_figure returned (``figures[-1].spec`` is the last figure shown). ``errors`` lists the
-    :class:`ReportedError` s shown; tests/conftest.py fails a test that leaves any there."""
+    also 'figure_update' / 'figure_close', ``show_scene`` also 'scene_update' / 'scene_close';
+    ``calls_to(name)`` filters it. ``warnings`` and ``messages`` are the warn / disp texts.
+    ``figures`` lists every :class:`FigureHandle` show_figure returned (``figures[-1].spec`` is
+    the last figure shown), ``scenes`` every :class:`SceneHandle` show_scene returned
+    (``scenes[-1].scene``). ``errors`` lists the :class:`ReportedError` s shown;
+    tests/conftest.py fails a test that leaves any there."""
 
     def __init__(self):
         super().__init__()
         self.calls: list[UICall] = []
         self.errors: list[ReportedError] = []
         self.figures: list[FigureHandle] = []
+        self.scenes: list[SceneHandle] = []
 
     def _record(self, name, *args, **kwargs):
         self.calls.append(UICall(name, args, kwargs))
@@ -621,6 +791,11 @@ class HeadlessUI(UserInterface):
         self.figures.append(handle)
         return handle
 
+    def _new_scene(self, scene, name, reuse):
+        handle = super()._new_scene(scene, name, reuse)
+        self.scenes.append(handle)
+        return handle
+
     def _show_error(self, title, text, details):
         self.errors.append(ReportedError(text, details, title))
         super()._show_error(title, text, details)
@@ -636,6 +811,59 @@ def use_ui(ui):
         yield ui
     finally:
         mlr.install_ui(previous)
+
+
+# ==============================================================================================
+# mrParamsDialog's per-parameter callbacks
+# ==============================================================================================
+def _same_value(a, b) -> bool:
+    try:
+        import numpy as np
+        return bool(np.array_equal(np.asarray(a), np.asarray(b)))
+    except Exception:  # noqa: BLE001
+        return a == b
+
+
+class FieldCallbacks:
+    """mrParamsDialog's callbacks of single parameters: a paramsInfo row with ``'callback', fn``
+    (and ``'callbackArg', arg``) on a field that is not a push button has ``fn(arg, params)``
+    -- or ``fn(params)`` -- called when that field changes (mrParamsDialog.m:706-714, after the
+    dialog's own callback). A dialog that reports only "something changed" with all its values
+    calls this object; it finds the fields that changed since the last values it saw and calls
+    their callbacks. :meth:`seen` takes values set without a callback (mrParamsSet). Callbacks
+    that are not callables (a MATLAB function name) are not called. Without a GUI no dialog is
+    edited, so none is ever called (MATLAB's no-GUI branch)."""
+
+    def __init__(self, params_info, values=None):
+        from .paramsinfo import defaults_of, parse_params_info
+        params = parse_params_info(params_info)
+        self.callbacks = {p.name: (p.callback, p.callback_arg) for p in params
+                          if p.kind != "pushbutton" and callable(p.callback)}
+        self.last = defaults_of(params)
+        self.last.update(values or {})
+
+    def __bool__(self):
+        return bool(self.callbacks)
+
+    def seen(self, values):
+        """Values the dialog shows now without having called back."""
+        self.last.update(values or {})
+
+    def __call__(self, values):
+        values = dict(values)
+        changed = [k for k in self.callbacks if k in values
+                   and not _same_value(values[k], self.last.get(k))]
+        self.last.update(values)
+        for k in changed:
+            fn, arg = self.callbacks[k]
+            try:
+                if arg is not None:
+                    fn(arg, values)
+                else:
+                    fn(values)
+            except Exception as e:  # noqa: BLE001  (a failing callback must not kill the dialog)
+                report_error(e, f"(callback of {k})")
+        return changed
 
 
 # ==============================================================================================

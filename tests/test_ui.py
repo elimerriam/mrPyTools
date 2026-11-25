@@ -527,3 +527,100 @@ def test_get_points_and_info_dialog(headless_ui, caplog):
                                                             {"title": "Calculate Distance"})]
     assert "10.0 mm" in caplog.text
     assert isinstance(np.asarray(pts), np.ndarray)
+
+
+# ------------------------------------------------------------------------------ 3-D scenes
+def _scene(name="scene", **kw):
+    from mrpytools.plot.scene3d import Scene
+    return Scene(name, **kw)
+
+
+def test_show_scene_named_windows_and_new_ones(headless_ui):
+    """show_scene: a named scene window is reused (its previous scene goes, on_close called);
+    without a name every scene gets a window of its own. Nothing is drawn without a GUI."""
+    assert UserInterface.draws is False and HeadlessUI.draws is False
+    gone = []
+    a = mlr.ui.show_scene(_scene("a"), name="mrSurfViewer")
+    a.on_close(lambda: gone.append("a"))
+    assert isinstance(a, U.SceneHandle) and a.scene.name == "a" and not a.closed
+    assert mlr.ui.current_scene("mrSurfViewer") is a and mlr.ui.current_scene() is a
+    b = mlr.ui.show_scene(_scene("b"), name="mrSurfViewer")
+    assert a.closed and gone == ["a"] and mlr.ui.current_scene("mrSurfViewer") is b
+    c = mlr.ui.show_scene(_scene("c"))
+    d = mlr.ui.show_scene(_scene("d"))
+    assert not c.closed and not d.closed and not b.closed and mlr.ui.current_scene() is d
+    assert headless_ui.scenes == [a, b, c, d]
+    assert headless_ui.calls_to("show_scene")[0].kwargs == {"window": "mrSurfViewer"}
+    assert b.update(_scene("b2"), drawnow=True) and b.scene.name == "b2"
+    assert headless_ui.calls_to("scene_update")[-1].kwargs == {"window": "mrSurfViewer",
+                                                                "drawnow": True}
+    b.window_closed()                                             # the user closed it
+    assert b.closed and mlr.ui.current_scene("mrSurfViewer") is None
+    assert not b.update(_scene("late"))
+    assert headless_ui.calls_to("scene_closed_by_user")
+    mlr.ui.close_scenes()
+    assert c.closed and d.closed and mlr.ui.current_scene() is None
+    d.close()                                                     # (twice: nothing)
+    assert len(headless_ui.calls_to("scene_close")) == 2
+
+
+def test_scene_handle_runs_the_handlers(headless_ui):
+    """click / move / key / camera_moved run the scene's handlers and show what they return."""
+    from mrpytools.plot.scene3d import Hit
+    got = []
+
+    def click(hit, mods):
+        got.append((hit, mods))
+        return _scene("clicked", on_key=key)
+
+    def key(k):
+        return _scene("keyed") if k == "right" else None
+    h = mlr.ui.show_scene(_scene(on_click=click, on_move=lambda hit: got.append(hit),
+                                 on_camera=lambda a, e, u: _scene("turned %g %g" % (a, e))))
+    hit = Hit(0, vertex=3)
+    new = h.click(hit, ("shift",))
+    assert h.scene is new and got == [(hit, frozenset({"shift"}))]
+    assert h.key("left") is None and h.scene is new
+    assert h.key("right").name == "keyed"
+    assert h.move(hit) is None                                    # keyed has no on_move
+    h2 = mlr.ui.show_scene(_scene(on_camera=lambda a, e, u: _scene("turned %g %g" % (a, e))))
+    assert h2.camera_moved(30, -20).name == "turned 30 -20"
+    assert headless_ui.calls_to("scene_camera")[-1].args == (None, 30.0, -20.0)
+    h2.close()
+    assert h2.click(hit) is None and h2.camera_moved(1, 2) is None
+
+
+def test_scene_on_close_errors_are_reported(headless_ui):
+    h = mlr.ui.show_scene(_scene())
+    h.on_close(lambda: 1 / 0)
+    later = []
+    h.on_close(lambda: later.append(1))
+    h.close()
+    assert later == [1] and len(headless_ui.errors) == 1
+    headless_ui.errors.clear()
+
+
+def test_field_callbacks_are_mrparamsdialogs_per_field_callbacks(headless_ui):
+    """A field's own callback (``'callback', fn, 'callbackArg', arg``) runs when that field
+    changes, with (arg, params) -- or (params) -- as mrParamsDialog.m:706-714 calls it; push
+    buttons and MATLAB function names are not field callbacks; values set by mrParamsSet are
+    not edits."""
+    got = []
+    info = [["a", ["x", "y"], "callback", lambda arg, p: got.append((arg, p["a"])),
+             "callbackArg", "A"],
+            ["b", 1, "callback", lambda p: got.append(("b", p["b"]))],
+            ["c", 0, "type=pushbutton", "callback", lambda: got.append("pushed")],
+            ["d", 2, "callback", "mrInitJunkFrames"],
+            ["e", "text"]]
+    fields = U.FieldCallbacks(info, {"b": 5})
+    assert fields and sorted(fields.callbacks) == ["a", "b"]
+    assert fields({"a": "x", "b": 5, "c": 0, "d": 2, "e": "text"}) == []      # nothing changed
+    assert fields({"a": "y", "b": 5, "e": "more"}) == ["a"] and got == [("A", "y")]
+    fields.seen({"b": 7})                                                     # mrParamsSet
+    assert fields({"a": "y", "b": 7}) == []
+    assert fields({"a": "y", "b": 8}) == ["b"] and got[-1] == ("b", 8)
+    bad = U.FieldCallbacks([["z", 1, "callback", lambda p: 1 / 0]])
+    bad({"z": 2})
+    assert len(headless_ui.errors) == 1 and "callback of z" in headless_ui.errors[0].text
+    headless_ui.errors.clear()
+    assert not U.FieldCallbacks(INFO)

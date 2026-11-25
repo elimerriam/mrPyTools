@@ -58,6 +58,7 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | plots | plots_check.m | `plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_plots_reference.py |
 | spikes | spikes_check.m | `spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/data/s001720171026')` | test_spikes_reference.py |
 | combine | combine_check.m | `combine_check('~/data/s001720171026')` | test_combine_reference.py |
+| export | export_check.m | `export_check('~/data/s001720171026')` | test_export_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -297,4 +298,24 @@ tcdf, fcdf, chi2cdf, normcdf, betainc, gammainc) on grids, and -- with the sessi
 runs combineTransformOverlays itself in 18 settings on the Averages group's corAnal, loaded
 read-only and installed in memory (nothing is saved). It writes `validation/reference_combine.mat`
 for `pytest tests/test_combine_reference.py`. Without the argument the session part is left out.
+
+## File > Import / Export validation against MATLAB
+
+With mrLoadRet not running (Statistics Toolbox for nanmean; Image Processing Toolbox for montage):
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+export_check('~/data/s001720171026')
+```
+
+records what imwrite writes for an RGB image (the TIFF's bytes and tags) and, on a view of the
+Averages group's scan 1 with its corAnal installed in memory, the ROI lV1 of mrLastView.mat and the
+bases anat01_mr_0050 and the left flat: mrExport2SR of co into both bases, mlrExportROI with both
+bases, mrSliceExport (Export Images) of two slices, mlrExportForAnalysis (its two dialogs answered
+by stand-ins put on the path for the call only) and importOverlay of an image in the scan's space
+and of one on an oblique grid (installed in memory). Every file goes to a temporary folder that is
+deleted at the end; nothing is saved into the session. It writes `validation/reference_export.mat`
+for `pytest tests/test_export_reference.py -s` (which prints how many voxels and pixels differ).
+The comparisons need the same `Averages/corAnal/corAnal.mat` (its size is recorded; the tests skip
+if it changed).
 

@@ -6,9 +6,10 @@ with a Cancel button for an analysis computing in the background, gui/jobs.py); 
 refreshMLRDisplay schedule the window's (debounced) resync and redraw; warnings go to the status
 bar; errors open a dialog with the full traceback under Details, and their one-line text goes to
 the status bar. Figures (``show_figure``) are drawn in graph windows (gui/graphwindow.py), each
-bound to a :class:`QtFigureHandle`; ``get_points`` (getpts) is a point-picking mode on the main
-image. ``MainWindow.open_view`` installs a :class:`QtUI` as ``mlr.ui`` and
-``MainWindow.closeEvent`` puts back the interface that was there before.
+bound to a :class:`QtFigureHandle`, and 3-D scenes (``show_scene``) in scene windows
+(gui/scenewindow.py, vispy), each bound to a :class:`QtSceneHandle`; ``get_points`` (getpts) is a
+point-picking mode on the main image. ``MainWindow.open_view`` installs a :class:`QtUI` as
+``mlr.ui`` and ``MainWindow.closeEvent`` puts back the interface that was there before.
 """
 
 from __future__ import annotations
@@ -18,11 +19,11 @@ import logging
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..core.ui import (FigureHandle, ProgressHandle, UserInterface, _echo, log_file_path,
-                       report_error)
+from ..core.ui import (FieldCallbacks, FigureHandle, ProgressHandle, SceneHandle, UserInterface,
+                       _echo, log_file_path, report_error)
 from .paramsdialog import ParamsDialog
 
-__all__ = ["QtUI", "QtProgress", "QtFigureHandle", "ParamsDialog"]
+__all__ = ["QtUI", "QtProgress", "QtFigureHandle", "QtSceneHandle", "ParamsDialog"]
 
 _log = logging.getLogger("mrpytools.gui")
 _MAX_TEXT = 1000          # characters of the one-line text shown in an error dialog (all in Details)
@@ -86,6 +87,33 @@ class QtFigureHandle(FigureHandle):
         if self.window is None:
             return
         self.window.show_figure(self.spec, raise_window=not self._shown)
+        self._shown = True
+        if drawnow:
+            QtWidgets.QApplication.processEvents()
+
+    def _close_window(self):
+        w, self.window = self.window, None
+        if w is not None and w.handle in (self, None):
+            w.handle = None
+            w.close()
+
+
+class QtSceneHandle(SceneHandle):
+    """A 3-D scene in a :class:`~mrpytools.gui.scenewindow.SceneWindow` (``window``): drawing
+    redraws the window (only what changed), closing closes it; the window reports clicks, moves,
+    keys, camera turns and its closing back to the handle. The scene's first drawing brings the
+    window to the front; its updates do not, so that the controlling dialog stays usable."""
+
+    def __init__(self, ui, scene, name, window):
+        super().__init__(ui, scene, name)
+        self.window = window
+        self._shown = False
+        window.handle = self
+
+    def _draw(self, drawnow):
+        if self.window is None:
+            return
+        self.window.show_scene(self.scene, raise_window=not self._shown)
         self._shown = True
         if drawnow:
             QtWidgets.QApplication.processEvents()
@@ -217,13 +245,21 @@ class QtUI(UserInterface):
         """mrParamsDialog: modal (the values, or None) unless a callback is given; then modeless,
         returning the dialog, with the edits applied through the callbacks. ``replace``: an open
         modeless dialog this one takes the place of -- the new one opens where it is, then it is
-        closed (its cancel_callback runs)."""
+        closed (its cancel_callback runs). Fields with their own callback in the paramsInfo
+        have it called when they change (core/ui.py FieldCallbacks)."""
         if modal is None:
             modal = callback is None
+        fields = FieldCallbacks(params_info, defaults)
+        if fields:
+            callback = _with_fields(callback, fields)
         dlg = ParamsDialog(title, params_info, defaults or {}, self.window, callback=callback,
                            callback_arg=callback_arg, ok_callback=ok_callback,
                            cancel_callback=cancel_callback, modal=modal)
+        if fields:
+            _track_set_values(dlg, fields)
         if modal:
+            if fields:
+                _keep_other_windows_usable(dlg)
             return dlg.values() if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted else None
         dlg.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
         old = _live_widget(replace)
@@ -235,9 +271,16 @@ class QtUI(UserInterface):
         return dlg
 
     def ask_params(self, title, params_info, default=None):
-        """The old ``mlr.ask(title, paramsInfo, default)``: ``default`` updated with the values."""
+        """The old ``mlr.ask(title, paramsInfo, default)``: ``default`` updated with the values.
+        Fields with their own callback have it called when they change (a preview beside the
+        dialog follows its choices: the Import surface / Import flat dialogs)."""
         seed = default if isinstance(default, dict) else {}
-        dlg = ParamsDialog(title, params_info, seed, self.window)
+        fields = FieldCallbacks(params_info, seed)
+        dlg = ParamsDialog(title, params_info, seed, self.window,
+                           callback=fields if fields else None)
+        if fields:
+            _track_set_values(dlg, fields)
+            _keep_other_windows_usable(dlg)
         if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return None
         out = dict(seed)
@@ -314,9 +357,31 @@ class QtUI(UserInterface):
         return [h.window for h in handles if getattr(h, "window", None) is not None]
 
     def close_figures(self):
-        """Close every figure window (the main window closes)."""
+        """Close every figure window and every scene window (the main window closes)."""
         for h in [h for h in self._graph_figures] + list(self._named_figures.values()):
             h.close()
+        self.close_scenes()
+
+    # -- 3-D scenes (plot/scene3d.py) -----------------------------------------------------------
+    draws = True
+
+    def _new_scene(self, scene, name, reuse):
+        """A scene window for the scene: the reused scene's window, or a new one."""
+        window = getattr(reuse, "window", None) if reuse is not None else None
+        if window is not None:
+            reuse.window = None                 # the window now shows the new scene
+        else:
+            window = self._make_scene_window()
+        return QtSceneHandle(self, scene, name, window)
+
+    def _make_scene_window(self):
+        from .scenewindow import SceneWindow
+        return SceneWindow()
+
+    def scene_windows(self) -> list:
+        """The windows of the scenes open now."""
+        return [h.window for h in self._scenes
+                if not h.closed and getattr(h, "window", None) is not None]
 
     def get_points(self, view, prompt="", *, default=None):
         """getpts: the window's point-picking mode on the main image (MainWindow.pick_points)."""
@@ -383,3 +448,30 @@ def _live_widget(w):
             return w
         except RuntimeError:
             return None
+
+
+def _with_fields(callback, fields):
+    """The dialog's callback followed by its fields' own (mrParamsDialog's order)."""
+    def both(values, *arg):
+        if callback is not None:
+            callback(values, *arg)
+        fields(values)
+    return both
+
+
+def _track_set_values(dlg, fields):
+    """mrParamsSet changes values without a callback: the field callbacks must not take them for
+    edits at the next one."""
+    plain = dlg.set_values
+
+    def set_values(values):
+        plain(values)
+        fields.seen(dlg.values())
+    dlg.set_values = set_values
+
+
+def _keep_other_windows_usable(dlg):
+    """A modal dialog whose fields drive a window beside it (a 3-D preview) blocks only the main
+    window, so that the preview can still be turned with the mouse -- MATLAB's modal
+    mrParamsDialog (uiwait) leaves other figures usable."""
+    dlg.setWindowModality(QtCore.Qt.WindowModality.WindowModal)

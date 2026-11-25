@@ -12,7 +12,7 @@ from _session_factory import make_session
 from mrpytools.core.mlr import mlr
 from mrpytools.core.view import view_get
 from mrpytools.edit import surfaces as SURF
-from mrpytools.io.surface import import_surface_off, surf_viewer_params
+from mrpytools.io.surface import import_surface_off, load_surf_off, surf_viewer_params
 
 from test_freesurfer_import import _fs_subject, _make_subject
 from test_surface_import import _fs_layout, _write_off
@@ -142,3 +142,91 @@ def test_import_freesurfer_real_subject(view):
     assert base is not None and "_left_" in str(base.name)
     np.testing.assert_allclose(np.ravel(base.coordMap.offsetCorrection), [1 / 0.7 - 1] * 3,
                                atol=1e-4)
+
+
+# ------------------------------------------------------------- the 3-D previews beside the dialogs
+def _drive(edits):
+    """An ask_params that behaves as the window's dialog with field callbacks: each edit (a dict
+    of changed values) is made in turn -- core/ui.py FieldCallbacks calls the rows' callbacks --
+    and the last values are the answer."""
+    from mrpytools.core.ui import FieldCallbacks
+    seen = {}
+
+    def ask(title, info, default=None):
+        fields = FieldCallbacks(info, default)
+        seen["title"], seen["fields"] = title, sorted(fields.callbacks)
+        values = dict(default)
+        for edit in edits:
+            values.update(edit)
+            fields(values)
+            seen.setdefault("scenes", []).append(mlr.ui.current_scene())
+        return values
+    return ask, seen
+
+
+def test_no_preview_without_a_gui(view, tmp_path, headless_ui):
+    params, _ = _fs_layout(tmp_path)
+    SURF.import_surface(view, os.path.join(params.path, "s_left_WM.off"))
+    assert headless_ui.scenes == []
+    (call,) = headless_ui.calls_to("ask_params")
+    assert all("callback" not in row for row in call.args[1])
+
+
+def test_import_surface_preview_follows_the_dialog(view, tmp_path, headless_ui, monkeypatch):
+    """With a GUI, mrSurfViewer's view of the dialog's choices opens beside the dialog, follows
+    its file popups (the inner surface chosen is shown), and closes with it; the import goes on
+    as before."""
+    from mrpytools.plot import viewers as VW
+    params, vtx = _fs_layout(tmp_path)
+    monkeypatch.setattr(headless_ui, "draws", True)
+    ask, seen = _drive([{"innerSurface": "s_left_GM.off"}, {"innerSurface": "s_left_WM.off"},
+                        {"fixFreeSurferOffset": 0.0}, {"fixFreeSurferOffset": 1.0}])
+    monkeypatch.setattr(mlr.ui, "ask_params", ask)
+    base = SURF.import_surface(view, os.path.join(params.path, "s_left_WM.off"))
+    assert base is not None and int(view_get(view, "baseType")) == 2
+    (preview,) = headless_ui.scenes[:1]
+    assert preview.name == VW.SURF_PREVIEW_WINDOW and preview.closed      # closed with the dialog
+    assert seen["fields"] == ["anatomy", "curv", "fixFreeSurferOffset", "innerCoords",
+                              "innerSurface", "outerCoords", "outerSurface"]
+    first = headless_ui.calls_to("show_scene")[0].args[0]
+    (mesh,) = first.items
+    assert mesh.vertices.shape == (4, 3)
+    # the inner surface chosen in the dialog is the one shown (switchFile)
+    shown = [c.args[0] for c in headless_ui.calls_to("scene_update")]
+    gm = load_surf_off(os.path.join(params.path, "s_left_GM.off"))
+    np.testing.assert_allclose(shown[0].items[0].vertices,       # array coordinates: 0.5 mm voxels
+                               (gm.vtcs - gm.vtcs.mean(axis=0)) / 0.5)
+    assert not headless_ui.errors
+
+
+def test_import_flat_preview_follows_the_dialog(view, tmp_path, headless_ui, monkeypatch):
+    from mrpytools.plot import viewers as VW
+    from test_flat_import import _flat_layout
+    params, info = _flat_layout(tmp_path)
+    monkeypatch.setattr(headless_ui, "draws", True)
+    ask, seen = _drive([{"innerCoordsFileName": "s_left_Inf.off"},
+                        {"innerCoordsFileName": "s_left_WM.off"},
+                        {"anatFileName": "Find file"},        # (the import asks after OK)
+                        {"anatFileName": "s_mprage_pp.nii"}])
+    monkeypatch.setattr(mlr.ui, "ask_params", ask)
+    base = SURF.import_flat(view, os.path.join(info["path"], params.flatFileName))
+    assert base is not None and int(view_get(view, "baseType")) == 1
+    preview = headless_ui.scenes[0]
+    assert preview.name == VW.FLAT_PREVIEW_WINDOW and preview.closed
+    assert seen["fields"] == ["anatFileName", "curvFileName", "fixFreeSurferOffset",
+                              "innerCoordsFileName", "outerCoordsFileName"]
+    first = headless_ui.calls_to("show_scene")[0].args[0]
+    assert first.items[0].colors.shape[0] == len(info["curv"])          # the outer surface
+    updates = [c.args[0] for c in headless_ui.calls_to("scene_update")]
+    assert [type(i).__name__ for i in updates[-1].items][0] == "ImagePlane"   # the anatomy
+    assert not headless_ui.errors
+
+
+def test_a_preview_that_cannot_be_made_is_left_out(view, tmp_path, headless_ui, monkeypatch):
+    from mrpytools.plot import viewers as VW
+    params, _ = _fs_layout(tmp_path)
+    monkeypatch.setattr(headless_ui, "draws", True)
+    monkeypatch.setattr(VW.SurfViewer, "_init", lambda self, *a: 1 / 0)
+    base = SURF.import_surface(view, os.path.join(params.path, "s_left_WM.off"))
+    assert base is not None and headless_ui.scenes == []
+    assert not headless_ui.errors                       # logged quietly, not reported

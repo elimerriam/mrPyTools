@@ -833,7 +833,10 @@ def test_menu_rules_follow_the_base_type(win):
     view_set(win.v, "curBase", 1)                        # the surface
     win._update_registered_actions()
     assert not calc.isEnabled() and not calc_menu.menuAction().isEnabled()
-    assert viewer.text() == "Surface Viewer" and not viewer.isEnabled()
+    assert viewer.text() == "Surface Viewer" and viewer.isEnabled()      # (ported: step 4a)
+    view_set(win.v, "curBase", 5)                        # a volume: no viewer
+    win._update_registered_actions()
+    assert not viewer.isEnabled()
     view_set(win.v, "curBase", 3)
     win._update_registered_actions()
     assert viewer.text() == "Flat Viewer" and calc.isEnabled()
@@ -1126,6 +1129,90 @@ def test_edit_scan_items_from_the_registry(win, monkeypatch):
     win._registered_actions["sformScanMenuItem"].trigger()
     assert seen == ["Scan info", "Transform: scan sform"]
     assert win._registered_actions["infoScanMenuItem"].shortcut().toString() == "Ctrl+I"
+
+
+# ------------------------------------------------------- File > Import / Export (step 3a)
+_IMPORT_EXPORT = ("importGroupMenuItem", "importTSeriesMenuItem", "importOverlayMenuItem",
+                  "mlrExportForAnalysis", "exportAnatomyMenuItem", "exportTSeriesMenuItem",
+                  "exportOverlayMenuItem", "exportROIMenuItem", "exportImageMenuItem")
+
+
+@pytest.mark.session
+def test_file_import_export_items_from_the_registry(win, monkeypatch, tmp_path):
+    """File > Import / Export: every item enabled; Anatomy and Time Series say MATLAB's 'not yet
+    implemented'; a cancelled file dialog does nothing; Export > Overlay writes the current
+    overlay (co of the restored Averages corAnal) into the current base's space, in tmp_path."""
+    from mrpytools.core.mlr import mlr
+    win._update_registered_actions()
+    acts = win._registered_actions
+    for name in _IMPORT_EXPORT:
+        assert acts[name].isEnabled(), name
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    acts["exportAnatomyMenuItem"].trigger()
+    acts["exportTSeriesMenuItem"].trigger()
+    assert warned == ["exportAnatomy not yet implemented", "exportTSeries not yet implemented"]
+    monkeypatch.setattr(win._ui, "put_file", lambda *a, **k: None)
+    acts["exportOverlayMenuItem"].trigger()                    # cancelled: nothing written
+    monkeypatch.setattr(win._ui, "put_file", lambda *a, **k: str(tmp_path / "ov.img"))
+    acts["exportOverlayMenuItem"].trigger()
+    assert (tmp_path / "ov.hdr").is_file() and (tmp_path / "ov.img").is_file()
+    assert win.statusBar().currentMessage() == "Exported the overlay to ov.img"
+
+
+@pytest.mark.session
+def test_export_images_item_opens_a_modeless_dialog(win, qtbot):
+    """File > Export > Export Images: GLM_v2's modeless 'Export Slices Parameters' dialog (a
+    flat base: depthMode instead of sliceList) with its Export Image button; the window stays
+    usable. Closing it does nothing."""
+    from PySide6 import QtWidgets
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    win._registered_actions["exportImageMenuItem"].trigger()
+    dialogs = [w for w in QtWidgets.QApplication.topLevelWidgets()
+               if isinstance(w, ParamsDialog) and w.isVisible()
+               and w.windowTitle() == "Export Slices Parameters"]
+    assert len(dialogs) == 1
+    dlg = dialogs[0]
+    assert not dlg.isModal()
+    assert "depthMode" in dlg.values() and "sliceList" not in dlg.values()
+    buttons = [b.text() for b in dlg.findChildren(QtWidgets.QPushButton)]
+    assert "Export Image" in buttons
+    dlg.close()                                  # (deleted on close: look it up again)
+    qtbot.waitUntil(lambda: not any(isinstance(w, ParamsDialog) and w.isVisible()
+                                    for w in QtWidgets.QApplication.topLevelWidgets()),
+                    timeout=5000)
+
+
+def test_import_and_export_items_in_the_window(scan_win, qtbot, monkeypatch, tmp_path):
+    """File > Import > Time Series (the test answers the dialogs) adds a scan -- the status bar
+    says so and the scan slider follows -- and File > Export > Export for Analysis writes the
+    structure to the chosen file."""
+    from mrpytools.core.view import view_get
+    from mrpytools.io import matfile, nifti
+    from mrpytools.io.matfile import MatStruct
+    w, root = scan_win
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    pd = np.ones((8, 1))
+    pd[1:4, 0] = (2.0, 2.0, 3.0)
+    pd[4, 0] = 1.5
+    q = np.diag([2.0, 2.0, 3.0, 1.0])
+    nifti.write_nifti(str(ext / "new.nii"), np.ones((4, 5, 3, 8), np.float32),
+                      MatStruct(pixdim=pd, xyzt_units=10.0, qform44=q, qform_code=1.0,
+                                sform44=q.copy(), sform_code=1.0), "float32")
+    monkeypatch.setattr(w._ui, "get_file", lambda *a, **k: [str(ext / "new.nii")])
+    monkeypatch.setattr(w._ui, "params_dialog",
+                        lambda title, info, defaults=None, **k: dict(defaults or {}))
+    w._update_registered_actions()
+    w._registered_actions["importTSeriesMenuItem"].trigger()
+    assert view_get(w.v, "nScans") == 3
+    assert w.statusBar().currentMessage() == "Imported 1 scan: new.nii"
+    qtbot.waitUntil(lambda: w._state.get("nScans") == 3, timeout=5000)
+    monkeypatch.setattr(w._ui, "put_file", lambda *a, **k: str(tmp_path / "out.mat"))
+    w._registered_actions["mlrExportForAnalysis"].trigger()
+    out = matfile.loadmat(str(tmp_path / "out.mat"))["output"]
+    assert out.groupName == "Raw" and out.nroi == 0
+    assert w.statusBar().currentMessage() == "Exported to out.mat"
 
 
 @pytest.mark.session
@@ -1692,3 +1779,202 @@ def test_quit_after_a_declined_save_asks(qtbot, tmp_path, monkeypatch):
     assert saved.curGroup == 1.0
     assert matfile.loadmat(str(path))["session"].description == "saved by MATLAB"
     assert not dialogs, dialogs
+
+
+# ------------------------------------------- 3-D scenes, Flat Viewer / Surface Viewer (step 4a)
+def _scene_window(win, name):
+    h = win._ui.current_scene(name)
+    assert h is not None and not h.closed and h.window is not None
+    return h, h.window
+
+
+def _choose(dlg, name, text):
+    """Pick ``text`` in the dialog's popup ``name`` as the user does (the dialog's callback)."""
+    combo = dlg._rows[name]
+    i = combo.findText(text)
+    assert i >= 0, (name, text)
+    combo.setCurrentIndex(i)
+    combo.activated.emit(i)
+
+
+@pytest.mark.session
+def test_scene_window_draws_a_scene_and_maps_events(win, qtbot):
+    """gui/scenewindow.py: a Scene's mesh, lines, points and image plane are drawn; an update
+    with the same geometry recolours the mesh in place; MATLAB's view(az, el) and camup set
+    vispy's camera (also over the top); a click on the mesh picks a vertex, a key reaches
+    on_key, closing the window tells the handle."""
+    from PySide6 import QtCore
+    from mrpytools.plot.scene3d import (Camera, ImagePlane, Lines, Mesh, Points, Scene,
+                                        plane_transform, turntable_angles)
+    v = np.array([[-10.0, 0, -10], [10, 0, -10], [10, 0, 10], [-10, 0, 10]])   # the x-z plane:
+    f = np.array([[0, 1, 2], [0, 2, 3]])                                       # faces view(0, 0)
+    clicks, keys = [], []
+    mesh = Mesh(v, f, colors=np.tile([0.5, 0.5, 0.5], (4, 1)))
+    plane = ImagePlane(np.zeros((4, 5, 3), np.uint8),
+                       transform=plane_transform(origin=(0, 5, 0), y_axis=(0, 0, 1)))
+
+    def scene(m, cam=Camera(0, 0, interactive=True)):
+        return Scene("test scene", [m, Lines(v[[0, 2]]), Points(v[:2], color=(1, 0, 0)), plane],
+                     camera=cam, title="a title", status="a status",
+                     on_click=lambda hit, mods: clicks.append((hit, mods)),
+                     on_key=lambda k: keys.append(k))
+    h = win._ui.show_scene(scene(mesh), name="test scene")
+    h_, w = _scene_window(win, "test scene")
+    assert h_ is h
+    qtbot.waitUntil(w.isVisible, timeout=10000)
+    assert w.windowTitle() == "test scene" and w.title_label.text() == "a title"
+    assert w.status_label.text() == "a status" and len(w._drawn) == 4
+    assert (w.cam.azimuth, w.cam.elevation, w.cam.up) == turntable_angles(Camera(0, 0))
+    visual = w._drawn[0].visual
+    h.update(scene(Mesh(mesh.vertices, mesh.faces, colors=np.tile([1.0, 0, 0], (4, 1)))))
+    assert w._drawn[0].visual is visual                 # recoloured, not uploaded again
+    over = Camera(30, 120, up=(0, 0, -1), interactive=True)
+    h.update(scene(mesh, over))
+    assert (w.cam.azimuth, w.cam.elevation, w.cam.up) == turntable_angles(over)
+    h.update(scene(mesh))                               # back to the front view
+    qtbot.wait(50)
+    c = w.canvas.native
+    centre = (c.width() / 2, c.height() / 2)
+    hit = w.hit_at(centre)
+    assert hit is not None and hit.item == 0 and hit.vertex in range(4)
+    w._clicked(centre, QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.ShiftModifier)
+    assert clicks and clicks[-1] == (hit, frozenset({"shift"}))
+    qtbot.keyClick(c, QtCore.Qt.Key.Key_Left)
+    assert keys == ["left"]
+    w.close()
+    assert h.closed and win._ui.current_scene("test scene") is None
+
+
+@pytest.mark.session
+def test_flat_viewer_menu_item_opens_the_viewer(win, qtbot):
+    """Plots > Flat Viewer on the restored flat base: the dialog 'View flat patch location on
+    surface' and the window 'mrFlatViewer' with the outer surface (the patch in red); the
+    dialog's popups drive the window (3D Anatomy: the slice and the nodes, from above; the
+    patch; a distortion colouring's title); Cancel closes both."""
+    from PySide6 import QtWidgets
+    from mrpytools.core.view import view_set
+    from mrpytools.plot import viewers as VW
+    sr = _local_surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    view_set(win.v, "baseCoordMapPath", sr)
+    win._update_registered_actions()
+    act = win._registered_actions["flatViewerMenuItem"]
+    assert act.isEnabled() and act.text() == "Flat Viewer"
+    act.trigger()
+    h, w = _scene_window(win, VW.FLAT_WINDOW)
+    qtbot.waitUntil(w.isVisible, timeout=20000)
+    (dlg,) = _params_dialogs(win, "View flat patch location on surface")
+    assert w.windowTitle() == "mrFlatViewer" and len(w._drawn) == 1
+    assert w._drawn[0].visual.mesh_data.get_vertices().shape == (140663, 3)
+    assert w.cam.interactive
+    _choose(dlg, "whichSurface", "3D Anatomy")
+    assert [type(d.item).__name__ for d in w._drawn] == \
+        ["ImagePlane", "Points", "Points", "Points", "Points"]
+    assert w.cam.elevation == 90 and not w.cam.interactive
+    _choose(dlg, "whichSurface", "Patch")
+    assert len(w._drawn) == 1 and w._drawn[0].item.tag == "patch"
+    _choose(dlg, "patchColoring", "Stretched areas in red")
+    assert w.title_label.isVisible() and w.title_label.text().startswith("Stretch: max=")
+    bb = dlg.findChild(QtWidgets.QDialogButtonBox)
+    bb.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).click()
+    assert h.closed and not _params_dialogs(win, "View flat patch location on surface")
+
+
+@pytest.mark.session
+def test_surface_viewer_menu_item_and_the_camera(win, qtbot):
+    """Plots > Surface Viewer on the left surface base: the dialog 'View surface' and the window
+    'mrSurfViewer'; a rotation typed into the dialog turns the view (setViewAngle: view(-45, 0));
+    turning it with the mouse moves the dialog's rotate and tilt; OK closes both."""
+    from PySide6 import QtWidgets
+    from mrpytools.core.view import view_set
+    from mrpytools.plot import viewers as VW
+    sr = _local_surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    view_set(win.v, "curBase", 1)
+    view_set(win.v, "baseCoordMapPath", sr)
+    win._update_registered_actions()
+    act = win._registered_actions["flatViewerMenuItem"]
+    assert act.isEnabled() and act.text() == "Surface Viewer"
+    act.trigger()
+    h, w = _scene_window(win, VW.SURF_WINDOW)
+    qtbot.waitUntil(w.isVisible, timeout=20000)
+    (dlg,) = _params_dialogs(win, "View surface")
+    viewer = VW._OPEN[VW.SURF_WINDOW]
+    assert viewer.handle is h and w.windowTitle() == "mrSurfViewer"
+    edit = dlg._rows["rotate"].findChild(QtWidgets.QLineEdit)
+    edit.setText("45")
+    edit.editingFinished.emit()
+    assert w.cam.azimuth == -45.0 and w.cam.interactive
+    w.cam.azimuth, w.cam.elevation = 10.0, 20.0         # as a drag with the mouse leaves it
+    w._camera_released()
+    assert (viewer.h_pos, viewer.v_pos) == (-10.0, -20.0) and edit.text() == "-10"
+    _choose(dlg, "whichSurface", "3D Anatomy")
+    assert type(w._drawn[0].item).__name__ == "ImagePlane"
+    bb = dlg.findChild(QtWidgets.QDialogButtonBox)
+    bb.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
+    assert h.closed and viewer.closed and viewer.result is not None
+
+
+@pytest.mark.session
+def test_import_surface_shows_mrsurfviewers_preview(win, qtbot):
+    """File > Base anatomy > Import surface: mrSurfViewer's view opens beside the dialog -- which
+    blocks only the main window, so the view can still be turned -- follows its popups, and
+    closes with it (Cancel: nothing imported)."""
+    from PySide6 import QtCore
+    from mrpytools.edit import surfaces as SURF
+    from mrpytools.plot import viewers as VW
+    sr = _local_surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    seen = {}
+
+    def answer():
+        dialogs = _params_dialogs(win, "Import surface (mrSurfViewer)")
+        if not dialogs:
+            QtCore.QTimer.singleShot(200, answer)
+            return
+        dlg = dialogs[0]
+        h = win._ui.current_scene(VW.SURF_PREVIEW_WINDOW)
+        seen["preview"] = h is not None and h.window is not None and h.window.isVisible()
+        seen["modality"] = dlg.windowModality()
+        before = h.scene if h is not None else None
+        _choose(dlg, "innerSurface", "0017b_left_GM.off")
+        seen["followed"] = h is not None and h.scene is not before
+        dlg.reject()
+    QtCore.QTimer.singleShot(200, answer)
+    assert SURF.import_surface(win.v, os.path.join(sr, "0017b_left_WM.off")) is None
+    assert seen == {"preview": True, "modality": QtCore.Qt.WindowModality.WindowModal,
+                    "followed": True}
+    assert win._ui.current_scene(VW.SURF_PREVIEW_WINDOW) is None
+
+
+@pytest.mark.session
+def test_import_flat_shows_mrflatviewers_preview(win, qtbot):
+    """File > Base anatomy > Import flat: mrFlatViewer's view of the patch on its surface beside
+    the dialog, following its popups; it closes with the dialog."""
+    from PySide6 import QtCore
+    from mrpytools.edit import surfaces as SURF
+    from mrpytools.plot import viewers as VW
+    sr = _local_surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    seen = {}
+
+    def answer():
+        dialogs = _params_dialogs(win, "Import flat patch (mrFlatViewer, importFlatOFF)")
+        if not dialogs:
+            QtCore.QTimer.singleShot(200, answer)
+            return
+        dlg = dialogs[0]
+        h = win._ui.current_scene(VW.FLAT_PREVIEW_WINDOW)
+        seen["preview"] = h is not None and h.window.isVisible()
+        _choose(dlg, "innerCoordsFileName", "0017b_left_Inf.off")
+        seen["inner"] = h is not None and h.scene.items[0].vertices.shape == (140663, 3)
+        dlg.reject()
+    QtCore.QTimer.singleShot(200, answer)
+    flat = os.path.join(sr, "x0017b_left_WM_Flat_77_44_114_Rad45.off")
+    assert SURF.import_flat(win.v, flat) is None
+    assert seen == {"preview": True, "inner": True}
+    assert win._ui.current_scene(VW.FLAT_PREVIEW_WINDOW) is None

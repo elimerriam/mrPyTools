@@ -1,0 +1,186 @@
+"""plot/scene3d.py: the Qt-free 3-D scene description -- items, the MATLAB camera and its vispy
+equivalent, image planes, bounds, handlers."""
+
+import math
+
+import numpy as np
+import pytest
+
+from mrpytools.plot import scene3d as S
+
+
+# ----------------------------------------------------------------------------------------------
+# the camera: MATLAB's view(az, el) / camup and vispy's TurntableCamera
+# ----------------------------------------------------------------------------------------------
+def _matlab_frame(az, el, up):
+    """MATLAB's screen frame for view(az, el) with camup(up): (right, up, toward the camera),
+    from the View definition (azimuth from -y, counterclockwise; elevation up)."""
+    d = S.matlab_view_direction(az, el)
+    f = -d
+    r = np.cross(f, np.asarray(up, dtype=float))
+    r /= np.linalg.norm(r)
+    return np.r_[r, np.cross(r, f), d]
+
+
+def _vispy_rotate(angle, axis):
+    """vispy 0.17's util.transforms.rotate (a matrix for row vectors), copied."""
+    angle = math.radians(angle)
+    x, y, z = np.asarray(axis, dtype=float) / np.linalg.norm(axis)
+    c, s = math.cos(angle), math.sin(angle)
+    cx, cy, cz = (1 - c) * x, (1 - c) * y, (1 - c) * z
+    return np.array([[cx * x + c, cy * x - z * s, cz * x + y * s, 0.0],
+                     [cx * y + z * s, cy * y + c, cz * y - x * s, 0.0],
+                     [cx * z - y * s, cy * z + x * s, cz * z + c, 0.0],
+                     [0.0, 0.0, 0.0, 1.0]]).T
+
+
+def _vispy_frame(azimuth, elevation, up):
+    """The camera frame of a vispy 0.17 TurntableCamera (roll 0, orthographic), as its
+    _update_camera_pos builds it: the camera's axes (x right, y up, z toward the viewer) mapped
+    to the scene by affine_map(camera axes -> right/up/forward) . rotate(elevation, -right) .
+    rotate(azimuth, up). Rows of the 3 x 3 part: right, up, toward the camera."""
+    upv, forward = {"+z": ((0, 0, 1), (0, 1, 0)), "-z": ((0, 0, -1), (0, 1, 0))}[up]
+    upv, forward = np.asarray(upv, float), np.asarray(forward, float)
+    right = np.cross(forward, upv)
+    a = np.eye(4)
+    a[0, :3], a[1, :3], a[2, :3] = right, upv, -forward
+    m = a @ _vispy_rotate(elevation, -right) @ _vispy_rotate(azimuth, upv)
+    return np.r_[m[0, :3], m[1, :3], m[2, :3]]
+
+
+VIEWS = [(0, 0, 1), (90, 0, 1), (30, 0, 1), (0, 30, 1), (30, 30, 1), (-45, 60, 1),
+         (120, -20, 1), (-170, 89, 1), (0, 90, 1), (45, -90, 1),
+         (0, 120, -1), (30, 150, -1), (-60, -120, -1), (10, 91, -1), (10, -91, -1),
+         (45, 100, -1), (-170, 135, -1), (77, 180, -1), (5, -180, -1),
+         # camup and elevation combinations setViewAngle does not make
+         (20, 40, -1), (20, 140, 1), (-100, -150, 1)]
+
+
+@pytest.mark.parametrize("az,el,upz", VIEWS)
+def test_turntable_angles_reproduce_matlabs_view(az, el, upz):
+    """vispy's camera set from turntable_angles shows what MATLAB's view(az, el) with
+    camup([0 0 upz]) shows: the same right, up and viewing directions."""
+    cam = S.Camera(az, el, up=(0, 0, upz))
+    va, ve, vu = S.turntable_angles(cam)
+    assert -90 <= ve <= 90 and -180 < va <= 180 and vu in ("+z", "-z")
+    np.testing.assert_allclose(_vispy_frame(va, ve, vu), _matlab_frame(az, el, (0, 0, upz)),
+                               atol=1e-12)
+
+
+@pytest.mark.parametrize("az,el,upz", VIEWS)
+def test_camera_from_turntable_is_the_inverse(az, el, upz):
+    va, ve, vu = S.turntable_angles(S.Camera(az, el, up=(0, 0, upz)))
+    maz, mel, mup = S.camera_from_turntable(va, ve, vu)
+    np.testing.assert_allclose(_matlab_frame(maz, mel, mup), _matlab_frame(az, el, (0, 0, upz)),
+                               atol=1e-12)
+    if vu == "-z":                      # written as setViewAngle writes it: beyond +-90
+        assert abs(mel) >= 90 and mup == (0.0, 0.0, -1.0)
+
+
+def test_plain_views_are_vispys_angles():
+    assert S.turntable_angles(S.Camera(30, 40)) == (30.0, 40.0, "+z")
+    assert S.turntable_angles(S.Camera(-91, -91, up=(0, 0, -1)))[2] == "-z"
+    assert S.Camera(0, 90).is_top_view and S.Camera(360, 90).is_top_view
+    assert not S.Camera(0, 90, interactive=True).is_top_view
+    assert not S.Camera(0, 89).is_top_view and not S.Camera(0, 90, up=(0, 0, -1)).is_top_view
+    with pytest.raises(ValueError):
+        S.Camera(up=(0, 1, 0))
+    assert S.Camera(10, 20) == S.Camera(10.0, 20.0)       # value comparison (the window's test)
+
+
+# ----------------------------------------------------------------------------------------------
+# items, planes, bounds
+# ----------------------------------------------------------------------------------------------
+def test_items_check_their_arrays():
+    v = np.zeros((4, 3))
+    m = S.Mesh(v, [[0, 1, 2], [1, 2, 3]], colors=np.ones((4, 3)))
+    assert m.faces.dtype == np.int64 and m.color == (0.7, 0.7, 0.7)
+    with pytest.raises(ValueError):
+        S.Mesh(v, [[0, 1, 4]])                     # 0-based: 4 is out of range
+    with pytest.raises(ValueError):
+        S.Mesh(v, [[0, 1, 2]], colors=np.ones((3, 3)))
+    with pytest.raises(ValueError):
+        S.Lines(np.zeros((3, 3)), connect="segments")
+    with pytest.raises(ValueError):
+        S.Points(np.zeros((2, 2)))
+    with pytest.raises(ValueError):
+        S.ImagePlane(np.zeros((3, 4)))
+    with pytest.raises(TypeError):
+        S.Scene("x", [object()])
+    with pytest.raises(ValueError):
+        S.Scene("x", ydir="flipped")
+    with pytest.raises(ValueError):
+        S.Scene("x", aspect=(1, 0, 1))
+
+
+def test_plane_transform_corners_and_ray_hits():
+    img = np.zeros((10, 20, 3), np.uint8)              # 10 rows, 20 columns
+    flat = S.ImagePlane(img)                           # z = 0, at its own coordinates
+    np.testing.assert_allclose(S.plane_corners(flat),
+                               [[0.5, 0.5, 0], [20.5, 0.5, 0], [20.5, 10.5, 0], [0.5, 10.5, 0]])
+    assert S.ray_plane_hit((3, 4, 10), (3, 4, -10), flat) == (3.0, 4.0)
+    assert S.ray_plane_hit((30, 4, 10), (30, 4, -10), flat) is None          # off the image
+    assert S.ray_plane_hit((3, 4, 10), (5, 4, 10), flat) is None             # along the plane
+    # rows going down the y axis (an imagesc shown with YDir reverse), placed in 3-D
+    down = S.ImagePlane(img, transform=S.plane_transform(origin=(1, 2, 3), y_axis=(0, -1, 0)))
+    x, y = S.ray_plane_hit((8, -4, 0), (8, -4, 10), down)                    # point (8, -4, 3)
+    assert (x, y) == pytest.approx((7.0, 6.0))
+    oblique = S.ImagePlane(img, transform=S.plane_transform(x_axis=(0, 1, 0), y_axis=(0, 0, 1)))
+    assert S.ray_plane_hit((-5, 2, 3), (5, 2, 3), oblique) == pytest.approx((2.0, 3.0))
+
+
+def test_bounds_follow_the_axis_directions_and_aspect():
+    m = S.Mesh([[0, 0, 0], [2, 4, 6], [1, 1, 1]], [[0, 1, 2]])
+    p = S.Points([[-1, 10, 0]])
+    lo, hi = S.scene_bounds(S.Scene("x", [m, p]))
+    np.testing.assert_allclose(lo, [-1, 0, 0])
+    np.testing.assert_allclose(hi, [2, 10, 6])
+    lo, hi = S.scene_bounds(S.Scene("x", [m, p], xdir="reverse", aspect=(1, 2, 3)))
+    np.testing.assert_allclose(lo, [-2, 0, 0])
+    np.testing.assert_allclose(hi, [1, 5, 2])
+    np.testing.assert_allclose(S.mirror_points(S.Scene("x", ydir="reverse"), [[1, 2, 3]]),
+                               [[1, -2, 3]])
+    assert S.scene_bounds(S.Scene("empty")) is None
+    assert S.item_bounds(S.Points(np.full((2, 3), np.nan))) is None
+
+
+def test_same_geometry_is_a_colour_only_change():
+    v, f = np.zeros((3, 3)), np.array([[0, 1, 2]])
+    a = S.Mesh(v, f, colors=np.zeros((3, 3)))
+    b = S.Mesh(a.vertices, a.faces, colors=np.ones((3, 3)))
+    assert S.same_geometry(a, b)
+    assert not S.same_geometry(a, S.Mesh(v.copy(), f, colors=np.ones((3, 3))))
+    assert not S.same_geometry(a, S.Mesh(a.vertices, a.faces))           # one colour now
+    assert not S.same_geometry(a, S.Points(v))
+
+
+# ----------------------------------------------------------------------------------------------
+# handlers
+# ----------------------------------------------------------------------------------------------
+def test_dispatch_runs_the_handlers_and_checks_what_they_return():
+    got = []
+    new = S.Scene("new")
+
+    def click(hit, mods):
+        got.append(("click", hit, mods))
+        return new
+    scene = S.Scene("s", on_click=click, on_move=lambda hit: got.append(("move", hit)),
+                    on_key=lambda k: None, on_camera=lambda a, e, u: got.append((a, e, u)))
+    assert scene.interactive
+    hit = S.Hit(0, vertex=5)
+    assert S.dispatch_click(scene, hit, ["shift"]) is new
+    assert got[-1] == ("click", hit, frozenset({"shift"}))
+    assert S.dispatch_move(scene, None) is None and got[-1] == ("move", None)
+    assert S.dispatch_key(scene, "left") is None
+    assert S.dispatch_camera(scene, 10, 20, (0, 0, -1)) is None and got[-1] == (10.0, 20.0,
+                                                                                (0.0, 0.0, -1.0))
+    with pytest.raises(ValueError):
+        S.dispatch_key(scene, "")
+    with pytest.raises(TypeError):
+        S.dispatch_click(scene, (0, 5))                 # not a Hit
+    bad = S.Scene("bad", on_key=lambda k: "not a scene")
+    with pytest.raises(TypeError):
+        S.dispatch_key(bad, "a")
+    plain = S.Scene("plain")
+    assert not plain.interactive and S.dispatch_click(plain, hit) is None
+    assert S.Scene("t", [S.Points(np.zeros((1, 3)), tag="dots")]).item("dots") is not None

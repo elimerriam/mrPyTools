@@ -207,7 +207,8 @@ register_command(MenuCommand(               # mrLoadRetGUI.m:2633 -> mlrSpikeDet
     done=_no_message, background=True,      # shows a stored spikeInfo while another job runs,
     concurrent=True))                       # refuses (JobBusy, a warning) only to compute
 register_command(MenuCommand(               # mrLoadRetGUI.m:2642 -> mrFlatViewer / mrSurfViewer
-    name="flatViewerMenuItem", label="Flat Viewer", menu="/Plots",
+    name="flatViewerMenuItem", label="Flat Viewer", menu="/Plots", title="Flat viewer",
+    run="mrpytools.plot.viewers:flat_viewer_command", done=_no_message, concurrent=True,
     enable_if=flat_or_surface_base, label_for=flat_viewer_label))
 register_command(MenuCommand(               # GLM_v2Plugin.m:271 -> renderIn3D
     name="viewIn3DMenuItem", label="3D Viewer", menu="/Plots"))
@@ -230,26 +231,59 @@ register_command(MenuCommand(               # -> combineTransformOverlays (edit/
 # ==============================================================================================
 # File > Import and File > Export (mrLoadRetGUI.fig; mrOpenWindow.m:93 adds Export for Analysis
 # first, GLM_v2Plugin.m:219-220 relabels Image as Export Images). MATLAB's Export > Anatomy and
-# Time Series callbacks only say "not yet implemented".
+# Time Series callbacks only say "not yet implemented": so do these. edit/imports.py and
+# edit/exports.py have the commands. The imports that add scans check mrSession.mat first
+# (core/mlr.py check_session_file); importOverlay installs in memory only, as MATLAB.
 # ==============================================================================================
+def _files(what, names):
+    import os
+    if not names:
+        return None
+    names = [names] if isinstance(names, str) else list(names)
+    return f"{what} {', '.join(os.path.basename(str(n)) for n in names)}"
+
+
+def _scans_imported(names):
+    return None if not names else \
+        f"Imported {_plural(len(names), 'scan')}: {', '.join(map(str, names))}"
+
+
+def _overlays_imported(names):
+    return None if not names else (f"Installed {_plural(len(names), 'overlay')}: "
+                                   f"{', '.join(names)} (save the analysis to keep them)")
+
+
+_IE = "mrpytools.edit.imports:"
+_EX = "mrpytools.edit.exports:"
 register_command(MenuCommand(               # mrLoadRetGUI.m:912 -> importGroupScans
-    name="importGroupMenuItem", label="Group", menu="/File/Import"))
+    name="importGroupMenuItem", label="Group", menu="/File/Import", title="Import group",
+    run=_IE + "import_group_scans", done=_scans_imported))
 register_command(MenuCommand(               # mrLoadRetGUI.m:921 -> importTSeries
-    name="importTSeriesMenuItem", label="Time Series", menu="/File/Import"))
+    name="importTSeriesMenuItem", label="Time Series", menu="/File/Import",
+    title="Import time series", run=_IE + "import_tseries", done=_scans_imported))
 register_command(MenuCommand(               # mrLoadRetGUI.m:927 -> importOverlay
-    name="importOverlayMenuItem", label="Overlay", menu="/File/Import"))
+    name="importOverlayMenuItem", label="Overlay", menu="/File/Import", title="Import overlay",
+    run=_IE + "import_overlay", done=_overlays_imported))
 register_command(MenuCommand(               # mrOpenWindow.m:93
-    name="mlrExportForAnalysis", label="Export for Analysis", menu="/File/Export"))
+    name="mlrExportForAnalysis", label="Export for Analysis", menu="/File/Export",
+    title="Export for analysis", run=_EX + "export_for_analysis_command",
+    done=lambda path: _files("Exported to", path)))
 register_command(MenuCommand(               # mrLoadRetGUI.m:936 (not implemented in MATLAB)
-    name="exportAnatomyMenuItem", label="Anatomy", menu="/File/Export"))
+    name="exportAnatomyMenuItem", label="Anatomy", menu="/File/Export", title="Export anatomy",
+    run=_EX + "export_anatomy_command", done=_no_message, concurrent=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:940 (not implemented in MATLAB)
-    name="exportTSeriesMenuItem", label="Time Series", menu="/File/Export"))
+    name="exportTSeriesMenuItem", label="Time Series", menu="/File/Export",
+    title="Export time series", run=_EX + "export_tseries_command", done=_no_message,
+    concurrent=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:944 -> mrExport2SR
-    name="exportOverlayMenuItem", label="Overlay", menu="/File/Export"))
+    name="exportOverlayMenuItem", label="Overlay", menu="/File/Export", title="Export overlay",
+    run=_EX + "export_overlay_command", done=lambda path: _files("Exported the overlay to", path)))
 register_command(MenuCommand(               # mrLoadRetGUI.m:954 -> mlrExportROI
-    name="exportROIMenuItem", label="ROI", menu="/File/Export"))
-register_command(MenuCommand(               # GLM_v2Plugin.m:441 exportImage_Callback
-    name="exportImageMenuItem", label="Export Images", menu="/File/Export"))
+    name="exportROIMenuItem", label="ROI", menu="/File/Export", title="Export ROI",
+    run=_EX + "export_roi_command", done=lambda paths: _files("Exported the ROI to", paths)))
+register_command(MenuCommand(               # GLM_v2Plugin.m:441 exportImage_Callback (a modeless
+    name="exportImageMenuItem", label="Export Images", menu="/File/Export",   # dialog: its
+    title="Export images", run=_EX + "export_image_command", done=_no_message))  # button exports
 
 # ==============================================================================================
 # Edit > Scan (mrLoadRetGUI.fig, as GLM_v2Plugin.m:222-231 changes it: Copy scan(s)..., Unlink

@@ -742,6 +742,77 @@ against exact rational values); tcdf, fcdf and chi2cdf follow MATLAB's branches 
 `1 - tcdf(...)` rounds as MATLAB's; normcdf uses the standard library's erfc. Tests compare them
 with scipy where it is installed.
 
+## File > Import and File > Export (2026-11-25)
+
+Step 3a of session 8: File > Import > Group / Time Series / Overlay (importGroupScans,
+importTSeries, importOverlay: edit/imports.py) and File > Export > Export for Analysis / Overlay /
+ROI / Export Images (mlrExportForAnalysis, mrExport2SR, mlrExportROI, GLM_v2's exportImage_Callback
+and mrSliceExport: edit/exports.py), with getBaseSpaceOverlay / getNewSpaceOverlay
+(render/basespace.py) and a TIFF writer (io/tiff.py). Export > Anatomy and Time Series say what
+MATLAB says ('exportAnatomy not yet implemented'). Compared with MATLAB by
+tests/test_export_reference.py (validation/export_check.m: imwrite's bytes and tags, mrExport2SR
+and mlrExportROI into the example session's volume and flat bases, mrSliceExport, mlrExportForAnalysis,
+importOverlay in memory; all files in a temporary folder).
+
+Fixed on purpose (switches reproduce MATLAB):
+
+| MATLAB behaviour | mrPyTools | where |
+|---|---|---|
+| importGroupScans reads every auxParam but stimFileName (and volTrigRatio, tSense, fidFilename) with `viewGet(fromView,'auxParam',name)` -- no scan number: the *current* scan of the source group -- for every scan imported, so e.g. one scan's spike detection ends up on all of them | the scan being imported (`aux_params_from_selected_scans=False`: MATLAB's) | edit/imports.py import_group_scans |
+| mlrExportROI on a flat map keeps the ROI's voxels within the *flat* header's dimensions (361 x 361 x 1 for the example session's flats) and numbers them in those dimensions, while the flat's voxels are numbered in the volume's (the coordMap's dims, 176 x 256 x 256): every ROI voxel above slice 1 is dropped, and the file is all zeros (the example session's lV1 on the left flat: 0 voxels set -- export_check records MATLAB's own file; fixed: 122178 pixels x depths) | the coordMap's dims for both (`fix_flat=False`: MATLAB's) | edit/exports.py mlr_export_roi |
+| mrSliceExport crops with `basedims(1)` for the columns and `basedims(2)` for the rows: right only for some orientations and rotations -- an unrotated axial slice of the example session's 224 x 320 x 320 anatomy is an index error with the default crop, and other slices lose part of the image | the image's own columns and rows (`crop_from_image=False`: MATLAB's, with its index error) | mr_slice_export |
+| mrSliceExport's 'one image per depth' (flat maps) moves the depth sliders with mlrGuiSet, which does not change the view's depth: every image shows the depth displayed | the view's depth is set for each image and put back after (`set_depth=False`: MATLAB's) | mr_slice_export |
+
+Crashes and errors fixed (no switch: MATLAB fails or writes nothing useful):
+
+| MATLAB | mrPyTools |
+|---|---|
+| mlrExportForAnalysis reads `params.pRFAnalysis`, which only a pRF analysis' dialog has: every other export fails | a missing answer is No |
+| mlrExportForAnalysis without 'roiFullTimeSeries': `mean(output.roi(iROI).tSeries)` indexes the cell with () and fails | the mean ROI time series over voxels (`mean(tSeries,1)`; MATLAB's mean would average over time for a one-voxel ROI) |
+| mlrExportROI with one file name as a char: a misspelt variable (saveFileName) leaves it a char, whose length is compared with the number of ROIs; with a header passed in, `b.originalOrient` of an undefined `b` | a str is one file name; no error |
+| importOverlay: with every chosen scan of other dimensions and an empty sform it goes on to resample with [] (the sform is tested only for scans of the same size); OK in the frame list with nothing ticked goes on with no frame | refused with MATLAB's 'dimensions differ ... and overlay sform is empty' (whose image dimensions MATLAB prints as a column, '666' for 6 x 6 x 6: here '6  6  6'); treated as Cancel |
+| importOverlay: the scan list cancelled goes on (asks for the file, installs overlays with no data) | stops |
+| importTSeries compares the number of scans with the number before the *first* file: a file that was not copied (No to overwriting) counts the previous file's scan again | each file compared with the number before it |
+| importGroupScans: a scan whose file was not copied (copyNiftiFile's warning) gets its stimfiles and auxParams on the group's last scan; without an Etc directory viewGet etcDir is [] and the stimfiles are copied into the current directory, where viewGet stimFileName does not look | nothing for that scan; Etc is created |
+| mrExport2SR with no overlay or no base fails in getNewSpaceOverlay; getBaseSpaceOverlay on a surface warns, then fails | a warning, nothing written; MATLAB's warning and nothing |
+| mrSliceExport on a multi-axis display: refreshMLRDisplay's img is a cell, cropping it fails; a file name without a folder writes `/im_*.tif` into the root directory; Export Images with no base says 'not implemented for surfaces' | the current slice orientation as the single-axis display shows it; the session directory; 'No base anatomy loaded' |
+
+What users see differently:
+
+| MATLAB | mrPyTools |
+|---|---|
+| mlrExportForAnalysis saves with `-v7.3` (HDF5; Python reads it with h5py or mat73) | a MAT v7 file (zlib-compressed, as `save` without a version): MATLAB's `load` gives the same `output`; Python reads it with scipy.io.loadmat. mrPyTools has no HDF5 writer (h5py is a compiled package; not added without the user's say). A v7 variable holds at most 2 GB: an export with 'fullTimeSeries' of a scan larger than that (in defaultPrecision) is refused before anything is loaded |
+| getInstances offered when the gru repository is on the path | never available: offered as MATLAB offers it without gru (a box with 'enable=0', which mrPyTools' dialog does not grey out: ticking it has no effect) |
+| imwrite's TIFFs are PackBits-compressed | uncompressed, with the tags imwrite writes (tests/test_export_reference.py compares them with imwrite's file); the pixels are the same |
+| mrSliceExport's montage is in the order of the directory listing: slice 100 comes between 10 and 11 | scan, then slice order (the same below 100) |
+| mrSliceExport deletes every `im*.tif` in the folder first (the user's own files included) and builds the montage from the files it finds there | deletes only the per-image files of earlier exports (`im_<n>_*.tif`); the montage is built from the images just made |
+| mrSliceExport without an analysis calls `loadAnalysis(view,'corAnal')`, which looks for `<group>/corAnal.mat` (never there: corAnal saves `<group>/corAnal/corAnal.mat`); without a base it opens loadAnat's file dialog | exports what is displayed; refuses without a base |
+| importGroupScans swaps MLR for the other session (switchSession) while its dialogs are up | the other session is read while mrPyTools' is set aside, with no dialog open meanwhile (edit/imports.py switched_session); everything is put back, also after an error |
+| importGroupScans pauses one second per scan so that file names differ | no pause: io/tseries.py new_tseries_name moves the time on while a file of that name exists |
+| importOverlay's 'useSform' box is disabled when the dimensions or the sform decide it | the box can be clicked (core/paramsinfo.py ignores 'enable=0'); its value is forced afterwards, as MATLAB restores it |
+| interpMethod 'spline' or 'cubic' (mrExport2SR's preference, importOverlay's popup) | refused with a message: interp3 is ported for 'nearest' and 'linear' |
+| the montage figure ('Exported Montage', selectGraphWin + montage) | a FigureSpec image in a graph window |
+| -- | importTSeries and importGroupScans check mrSession.mat before copying anything (core/mlr.py check_session_file); importOverlay saves nothing, as MATLAB |
+
+Kept on purpose: MATLAB's messages and file names; importTSeries keeps each file's own name
+(copyNiftiFile asks before overwriting one of that name) and refuses a name with a '.' before its
+extension; a 2-D image is imported as one frame (mlrImageReadNiftiHeader makes it 3-D);
+importGroupScans links by default and needs both groups' TSeries directories to exist, gives the
+scans '<session>:<description>' and no original file or group, and sets auxParams whose value is a
+cell of empties (a source scan's originals lacking the field); mrExport2SR's float32 output with
+the base's header, and for a flat map `qform44 = sform44 = diag([voxelSize 0])` (a 0 in (4,4)) and
+`pixdim = [0 voxelSize 0 0 0 0]`; the flat voxel size estimated with the edge mask taken from the
+unrotated coordinates (getBaseSpaceOverlay) or from the rotated ones (mlrExportROI); mlrExportROI's
+data type is the base's (an int16 base: 32767 with scl_slope 1/32767, which reads back as 1) and it
+stops at an ROI with no coordinates in the base, keeping the files written before; an ROI wholly
+outside the base gives a file of zeros; mlrExportForAnalysis' `output.roi{i}.groupNum` is the
+group's *name* (loadROITSeries is given the name) and `output.roi` is left out when there are no
+ROIs although 'roi' is ticked; importOverlay installs in memory only (save the analysis to keep the
+overlays), names them '<name> (<file>)' ('<name>(Frame <n>)' for more than 20 frames), gives them
+the brightest 256 colours of hot(312) and range and clip the min and max of the whole image;
+getBaseSpaceOverlay's "already in the base space" test reads the *current* base's type;
+mrSliceExport's default slice list (nSlices:-1:1) counts the current *scan's* slices.
+
 ## Guard against a second writer of mrSession.mat (2026-11-25)
 
 Not in MATLAB. mrLoadRet keeps the session in memory and saveSession overwrites mrSession.mat
@@ -859,3 +930,58 @@ it with copyNiftiFile under scanParams.fileName, or links it (makeLink 1: a symb
 relative to the TSeries directory when possible, as linkFile; 2: a hard link); when the copy does
 not happen (a missing partner file, or No to overwriting) no scan is added and no name returned
 (MATLAB returns the name).
+
+## Flat Viewer and Surface Viewer (2026-11-25)
+
+Plots > Flat Viewer / Surface Viewer (plot/viewers.py; mrLoadRetGUI's flatViewerMenuItem_Callback,
+mrFlatViewer.m, mrSurfViewer.m) and the 3-D views beside File > Base anatomy > Import surface /
+Import flat. The windows draw a 3-D scene (plot/scene3d.py) with vispy (gui/scenewindow.py)
+instead of a MATLAB figure; every number they show is computed without Qt.
+
+**Fixed on purpose**
+
+| MATLAB | mrPyTools |
+|---|---|
+| The viewers put the surfaces in array coordinates with the anatomy's header as cbiReadNifti reads it (mlrImageReadNifti), whose stored pixdim(6:8) is 0 for s0017b's anatomy, while importSurfaceOFF / importFlatOFF (the bases, the main window) use mlrImageReadNiftiHeader's, where it is 1: every node of the viewer is one voxel off on each axis -- in the 3-D anatomy view the surface outlines sit a voxel off the image, and the 'Current overlay' patch colouring and the ROI overlay read the overlay and the ROIs a voxel off | the bases' header, less the base's FreeSurfer offset correction (coordMap.offsetCorrection; for the import previews the dialog's checkbox): the viewer's coordinates are the base's coordMap exactly (all four surfaces of 0017b_left_WM). `flat_viewer_command(v, matlab_coords=True)` (and the viewers' `matlab_coords`) reproduce MATLAB |
+| The quick flat (a flat base whose .off is missing) compares the flat's array coordinates with the parent surface's *world* coordinates (loadSurfOFF's, never transformed): two voxels apart on each axis at 1 mm. On the session's two flat bases it misses 2.3% / 0.5% of the real patch's vertices and adds 17% / 26% | the parent's vertices are put in array coordinates first (as the flat base was made): all of the real patch's vertices, 6% extra at its border. The vertex and triangle sets are otherwise MATLAB's (a triangle with two or three matched vertices is listed two or three times, as `find` on `ismember(tris, vtcs)` lists it). `world2array=None` in `quick_flat_surface` reproduces MATLAB |
+| The quick flat looks for the parent surface in coordMap.path, the flat file in viewGet baseCoordMapPath (which finds the surfRelax folder when coordMap.path has moved) | both in baseCoordMapPath; and when neither file is there the folder is asked for, as MATLAB asks for a surface base (MATLAB shows nothing then, with '... is not a flat file' in the command window) |
+| mrFlatViewer's slice slider goes to 256 whatever the anatomy's size; a slice beyond it fails (index error). mrSurfViewer reads slice 0 before clamping it | clamped to the anatomy |
+| mrSurfViewer: 'Same as surface' chosen as a coordinate surface tries to load a file of that name and leaves no coordinate surface (that view goes blank) | the display surface |
+| mrSurfViewer drops the curvature file it is given and offers the matching .vff files in directory order | the one given goes on top (from the menu: the base's) |
+| mrFlatViewer, a curvature that does not match: the popup goes back to its first entry but the curvature shown stays (the reload goes to a surface field, a typo for 'curvFileName') | the first entry's curvature is loaded |
+| mrFlatViewer's 3-D anatomy view with the current overlay as patch colouring: a patch vertex without overlay gives plot a NaN colour (an error) | drawn in the default dot colour (white on the white matter, yellow on the gray) |
+| The areal-distortion colourings compare the surfaces' triangle areas in *array* coordinates (voxels squared) with the flat's in mm squared: right at 1 mm, but at 0.7 mm every ratio -- and the 'Stretch' / 'Compression' / 'Distortion' numbers of the title -- is half what it is, and which triangles count as stretched shifts | the surfaces' coordinates times the voxel size (mm); `matlab_coords=True` keeps MATLAB's |
+| getTriangleArea: a degenerate triangle can make Heron's p(p-a)(p-b)(p-c) slightly negative: an imaginary area, and the colours that follow fail | the modulus, sqrt(\|q\|) (none in the session's patches) |
+| mrFlatViewer caches the ROI overlay per surface and never recomputes it, also after the surfaces were switched | recomputed when the surfaces change |
+| 'Current overlay' with several overlays selected: squeeze gives N x 3 x n colours and the assignment fails | the first overlay's colours |
+| A mrFlatViewer of a flat whose parent surface name is stored without its path lists the flat itself twice in its popup (once without, once with .off) | once |
+
+**Kept on purpose**: the curvature colours -- mrSurfViewer's gray(256) through CLim [-1.2 1.2]
+(scaled CData), mrFlatViewer's clip at +-1.2 *then* stretch to the curvature's own range (a patch
+whose curvature stays inside +-1.2 gets more contrast than the surface); getPatchColoring as it is
+(flattenDistribution writes the bins into the sorted array, so the last few values -- fewer than
+the 10 bins -- keep a sorted value; patches of fewer than 10 vertices are not binned at all;
+"intermediate values turn to gray" leaves exactly 0.5 gray; areal distortion sets each vertex to
+its last triangle's value); the titles of the distortion colourings ('Stretch: max=...x median=...x
+mean=...x', NaN where no triangle is stretched; degenerate flat triangles give maxima of 1e13 as in
+MATLAB); setViewAngle's 91 for 90 degrees and its camup flip beyond +-90; slice 127 when the 3-D
+anatomy view opens and the rotation reset when it is left (switchToVolume / switchToSurface);
+mrSurfViewer called with one file looks for its anatomy among .hdr files only and asks for a .nii;
+mrSurfViewer's overlay argument draws the curvature itself as a colour under the overlay
+(clamped to 0-1).
+
+**Unavoidable / presentation**
+
+| MATLAB | mrPyTools |
+|---|---|
+| the viewer draws into the graph window (selectGraphWin), replacing the plot there | a window of its own ('mrSurfViewer', 'mrFlatViewer'; the import previews 'Import surface (mrSurfViewer)' / 'Import flat (mrFlatViewer)'): one viewer of each kind at a time, as MATLAB's one global each |
+| the two rotation sliders and the slice orientation popup are uicontrols in the figure | rows of the dialog (rotate, tilt, slice, sliceOrientation), always shown; and the view turns with the mouse (MATLAB's rotate3d) -- the dialog's rotate and tilt follow |
+| from the menu the dialog is modal (uiwait), but other figures, the main window included, stay usable | modeless (the same, in Qt); OK and Cancel close the viewer. The import dialogs stay modal; with their preview they block only the main window, so the preview can be turned |
+| camva(7) | orthographic like MATLAB's axes (camva only zooms them); the scene is fitted to the window, a 2-D view exactly |
+| the ROI overlay is a second patch with FaceAlpha 0.4 over the surface | blended into the vertex colours at 0.4 |
+| the 3-D anatomy view of mrFlatViewer keeps its axes and tick labels | no axes |
+| the dialog's path field is empty from the menu (MATLAB has cd'd into the folder) | the folder |
+
+Not ported: mrFlatViewer for a patch given by start point and radius (makeFlat's dialog,
+analysis/makeflat.py, asks for those parameters without the 3-D view); mrSurfViewer's volume
+editing (switched off in MATLAB: editableVolume = 0).

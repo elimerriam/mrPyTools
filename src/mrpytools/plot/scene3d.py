@@ -1,0 +1,489 @@
+"""3-D scenes as data: what a MATLAB 3-D figure shows, and what clicks, keys and mouse moves do.
+
+The 3-D counterpart of plot/figure.py. MATLAB code draws surfaces and slices with ``patch``,
+``surface``, ``plot3`` and ``image``, and turns them with ``view(az, el)``, ``camup`` and
+``rotate3d``. Here a viewer returns a :class:`Scene` instead: a list of items --
+
+* :class:`Mesh`: a triangle mesh (``patch('vertices', v, 'faces', f, ...)``) with one colour per
+  vertex (``'FaceVertexCData'`` truecolour with ``'facecolor', 'interp'``) or one colour, an
+  alpha (``FaceAlpha``) and optional lighting;
+* :class:`Lines`: line strips or segments (``plot3``; an ROI's outline in 3-D);
+* :class:`Points`: dots (``plot(x, y, '.')`` / ``plot3``), one colour or one per point;
+* :class:`ImagePlane`: an RGB image placed on a plane in 3-D (``imagesc`` of a slice in a 2-D
+  view, or a textured slice ``surface(X, Y, Z, C)`` in 3-D);
+
+-- a :class:`Camera` (MATLAB's ``view(az, el)`` and ``camup``), a title (``title(...)``), a
+status line, the axes' directions (``XDir`` / ``YDir`` / ``ZDir``) and data aspect (``daspect``),
+and optional handlers that turn a click, a key, a mouse move or a turn of the camera by the
+user into a new Scene. Every number (coordinates, colours) is computed when the scene is built,
+so viewers are tested without Qt; a window only draws (gui/scenewindow.py, with vispy). A scene
+is shown with ``mlr.ui.show_scene(scene, name=...)`` (core/ui.py), which returns a handle with
+``update(scene)``, ``close()`` and ``on_close(fn)``.
+
+Coordinates are MATLAB's data coordinates; a reversed axis (``ydir='reverse'``, what ``image``
+gives an axes) is mirrored by the window, not in the data, and a click reports data coordinates.
+
+Interaction, as plain functions given their state by closure (as in plot/figure.py)::
+
+    def on_click(hit, modifiers):     # hit: a Hit (or None: the background); modifiers as
+        return new_scene              #   plot/figure.py MODIFIERS; None: nothing changes
+    def on_move(hit):                 # the mouse moved (hit None: over nothing); at most ~30/s
+        return new_scene
+    def on_key(key):                  # 'left', 'escape', ... or the character (figure.KEYS)
+        return new_scene
+    def on_camera(azimuth, elevation, up):  # the user turned an interactive camera with the
+        return new_scene              #   mouse (MATLAB's rotate3d): MATLAB's view and camup
+
+A window redraws only what changed: items of the new scene that are the very objects it shows
+are kept; a :class:`Mesh` whose ``vertices`` and ``faces`` are the same arrays as those of the
+mesh it replaces at the same place gets its colours replaced only (a surface's colours change
+on every overlay edit, its geometry rarely); the camera is moved only when the new scene's
+:class:`Camera` differs from the last one (so a user's turn of an interactive camera stays
+until the scene asks for another view). An item shown is therefore never modified in place --
+build a new one. Tests call :func:`dispatch_click` / :func:`dispatch_key` / :func:`dispatch_move`
+/ :func:`dispatch_camera` or the handle's ``click`` / ``key`` / ``move`` / ``camera_moved``.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+import numpy as np
+
+from .figure import normalize_modifiers
+
+__all__ = ["Mesh", "Lines", "Points", "ImagePlane", "Camera", "Scene", "Hit", "AXIS_DIRS",
+           "MATLAB_FIGURE_COLOR", "matlab_view_direction", "turntable_angles",
+           "camera_from_turntable", "plane_transform", "plane_corners", "ray_plane_hit",
+           "item_bounds", "scene_bounds", "axis_signs", "mirror_points", "same_geometry",
+           "dispatch_click", "dispatch_key", "dispatch_move", "dispatch_camera"]
+
+#: XDir / YDir / ZDir values.
+AXIS_DIRS = ("normal", "reverse")
+#: MATLAB's default figure colour (R2014b and later): the background of a viewer's window.
+MATLAB_FIGURE_COLOR = (0.94, 0.94, 0.94)
+
+
+def _rgb(c) -> tuple:
+    c = tuple(float(x) for x in np.ravel(np.asarray(c, dtype=float))[:4])
+    if len(c) not in (3, 4):
+        raise ValueError(f"a colour is RGB or RGBA, got {c}")
+    return c
+
+
+def _points(a, what) -> np.ndarray:
+    a = np.asarray(a, dtype=float)
+    if a.ndim != 2 or a.shape[1] != 3:
+        raise ValueError(f"{what}: an n x 3 array of x, y, z, got shape {a.shape}")
+    return a
+
+
+def _colours(c, n, what):
+    """Per-vertex colours: None, or an n x 3 (RGB) / n x 4 (RGBA) array of 0-1 values."""
+    if c is None:
+        return None
+    a = np.asarray(c, dtype=float)
+    if a.ndim != 2 or a.shape[0] != n or a.shape[1] not in (3, 4):
+        raise ValueError(f"{what}: colours are n x 3 or n x 4 with n = {n}, got shape {a.shape}")
+    return a
+
+
+# ----------------------------------------------------------------------------------------------
+# items
+# ----------------------------------------------------------------------------------------------
+@dataclass(eq=False)
+class Mesh:
+    """A triangle mesh: ``patch('vertices', vertices, 'faces', faces, ...)``.
+
+    * ``vertices``: n x 3 data coordinates; ``faces``: m x 3 vertex indices, **0-based** (MATLAB's
+      are 1-based: pass ``tris - 1``).
+    * ``colors``: n x 3 (or n x 4, with alpha) per-vertex colours 0-1, interpolated across the
+      faces (``'FaceVertexCData'`` truecolour, ``'facecolor', 'interp'``); None: ``color`` for
+      the whole mesh.
+    * ``alpha``: ``FaceAlpha`` (1 opaque).
+    * ``lighting``: lit by the window's light (MATLAB's ``lighting phong`` with ``camlight``;
+      renderIn3D); False: unlit, the colours as given (the viewers' patches).
+    * ``tag``: a name for handlers; ``pickable``: clicks and moves over it report a vertex.
+    """
+    vertices: np.ndarray
+    faces: np.ndarray
+    colors: Optional[np.ndarray] = None
+    color: tuple = (0.7, 0.7, 0.7)
+    alpha: float = 1.0
+    lighting: bool = False
+    tag: str = ""
+    pickable: bool = True
+
+    def __post_init__(self):
+        self.vertices = _points(self.vertices, "Mesh vertices")
+        f = np.asarray(self.faces)
+        if f.ndim != 2 or f.shape[1] != 3:
+            raise ValueError(f"Mesh faces: an m x 3 array of 0-based indices, got {f.shape}")
+        if f.size and (f.min() < 0 or f.max() >= len(self.vertices)):
+            raise ValueError(f"Mesh faces index vertices {int(f.min())}..{int(f.max())} of "
+                             f"{len(self.vertices)} (0-based)")
+        self.faces = f.astype(np.int64, copy=False)
+        self.colors = _colours(self.colors, len(self.vertices), "Mesh colors")
+        self.color = _rgb(self.color)
+
+
+@dataclass(eq=False)
+class Lines:
+    """Lines through ``points`` (n x 3): ``connect`` 'strip' -- one polyline (``plot3``) -- or
+    'segments' -- point pairs (0-1, 2-3, ...; an ROI's edges). ``width`` in pixels."""
+    points: np.ndarray
+    color: tuple = (0.0, 0.0, 0.0)
+    width: float = 1.0
+    connect: str = "strip"
+    tag: str = ""
+
+    def __post_init__(self):
+        self.points = _points(self.points, "Lines points")
+        if self.connect not in ("strip", "segments"):
+            raise ValueError(f"Lines connect: 'strip' or 'segments', got {self.connect!r}")
+        if self.connect == "segments" and len(self.points) % 2:
+            raise ValueError("Lines with connect='segments' need an even number of points")
+        self.color = _rgb(self.color)
+
+
+@dataclass(eq=False)
+class Points:
+    """Dots at ``points`` (n x 3): ``plot(x, y, '.')`` / ``plot3``. ``colors`` (n x 3) one per
+    point, or ``color`` for all; ``size`` in pixels (MATLAB's '.' with MarkerSize 1 is a dot
+    of about 2). ``on_top``: drawn over everything (a 2-D view's marks over its image); False:
+    hidden behind nearer surfaces. ``pickable``: moves and clicks report the nearest point."""
+    points: np.ndarray
+    colors: Optional[np.ndarray] = None
+    color: tuple = (0.0, 0.0, 0.0)
+    size: float = 2.0
+    on_top: bool = True
+    tag: str = ""
+    pickable: bool = False
+
+    def __post_init__(self):
+        self.points = _points(self.points, "Points points")
+        self.colors = _colours(self.colors, len(self.points), "Points colors")
+        self.color = _rgb(self.color)
+
+
+@dataclass(eq=False)
+class ImagePlane:
+    """An image on a plane: ``image`` (rows x cols x 3 RGB, 0-1 floats or uint8; build it with
+    plot/figure.py ``image_rgb8``) placed by ``transform``, a 4 x 4 matrix taking MATLAB's image
+    axes coordinates -- x = column, y = row, pixel centres at 1..n (the coordinates of
+    ``imagesc`` and of figure.Image) -- as ``[x, y, 0, 1]`` to data coordinates
+    (:func:`plane_transform`). Pixels are drawn as squares (nearest neighbour). ``pickable``:
+    moves and clicks over it report the image coordinates (:class:`Hit` ``x``/``y``)."""
+    image: np.ndarray
+    transform: np.ndarray = field(default_factory=lambda: np.eye(4))
+    tag: str = ""
+    pickable: bool = True
+
+    def __post_init__(self):
+        img = np.asarray(self.image)
+        if img.ndim != 3 or img.shape[2] not in (3, 4) or img.shape[0] < 1 or img.shape[1] < 1:
+            raise ValueError(f"ImagePlane image: rows x cols x 3, got shape {img.shape}")
+        self.image = img
+        t = np.asarray(self.transform, dtype=float)
+        if t.shape != (4, 4):
+            raise ValueError(f"ImagePlane transform: 4 x 4, got {t.shape}")
+        self.transform = t
+
+    @property
+    def shape(self) -> tuple:
+        """(rows, cols)."""
+        return self.image.shape[:2]
+
+
+def plane_transform(origin=(0.0, 0.0, 0.0), x_axis=(1.0, 0.0, 0.0), y_axis=(0.0, 1.0, 0.0)):
+    """The :class:`ImagePlane` transform that puts image axes coordinates (x, y) at
+    ``origin + x * x_axis + y * y_axis``: ``plane_transform()`` is the image in the z = 0 plane at
+    its own coordinates; ``plane_transform(y_axis=(0, -1, 0))`` the same with rows going down
+    the y axis."""
+    t = np.eye(4)
+    t[:3, 0] = np.ravel(np.asarray(x_axis, dtype=float))[:3]
+    t[:3, 1] = np.ravel(np.asarray(y_axis, dtype=float))[:3]
+    t[:3, 2] = np.cross(t[:3, 0], t[:3, 1])
+    t[:3, 3] = np.ravel(np.asarray(origin, dtype=float))[:3]
+    return t
+
+
+def plane_corners(plane: ImagePlane) -> np.ndarray:
+    """The 4 x 3 data coordinates of the corners of the area the image covers (half a pixel
+    beyond the first and last pixel centres, as figure.image_extent)."""
+    rows, cols = plane.shape
+    uv = np.array([[0.5, 0.5], [cols + 0.5, 0.5], [cols + 0.5, rows + 0.5], [0.5, rows + 0.5]])
+    h = np.column_stack([uv, np.zeros(4), np.ones(4)])
+    return (plane.transform @ h.T)[:3].T
+
+
+def ray_plane_hit(p0, p1, plane: ImagePlane):
+    """Where the line through data points ``p0`` and ``p1`` (a pointer's ray) meets the plane of
+    ``plane``: ``(x, y)`` in the image's axes coordinates if that is on the image (within its
+    extent), else None (also when the ray runs along the plane)."""
+    t = plane.transform
+    o, ex, ey = t[:3, 3], t[:3, 0], t[:3, 1]
+    n = np.cross(ex, ey)
+    p0 = np.asarray(p0, dtype=float)[:3]
+    d = np.asarray(p1, dtype=float)[:3] - p0
+    den = float(n @ d)
+    if abs(den) < 1e-12 * max(1.0, float(np.linalg.norm(n) * np.linalg.norm(d))):
+        return None
+    s = float(n @ (o - p0)) / den
+    q = p0 + s * d - o
+    # solve q = x * ex + y * ey (least squares: exact on the plane)
+    m = np.column_stack([ex, ey])
+    xy, *_ = np.linalg.lstsq(m, q, rcond=None)
+    x, y = float(xy[0]), float(xy[1])
+    rows, cols = plane.shape
+    if 0.5 <= x <= cols + 0.5 and 0.5 <= y <= rows + 0.5:
+        return x, y
+    return None
+
+
+# ----------------------------------------------------------------------------------------------
+# the camera
+# ----------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Camera:
+    """MATLAB's ``view(azimuth, elevation)`` and ``camup(up)`` (up is (0, 0, 1) or
+    (0, 0, -1): setViewAngle in mrSurfViewer/mrFlatViewer turns it over the top), orthographic
+    (MATLAB axes' default Projection; ``camva`` only zooms then). ``interactive``: the user may
+    turn it with the mouse and zoom with the wheel (MATLAB's ``rotate3d`` / the figure toolbar),
+    which the window reports to the scene's ``on_camera``; otherwise the view stays as given
+    (and a 2-D view -- elevation 90 -- fits its contents exactly)."""
+    azimuth: float = 0.0
+    elevation: float = 0.0
+    up: tuple = (0.0, 0.0, 1.0)
+    interactive: bool = False
+
+    def __post_init__(self):
+        up = tuple(float(x) for x in np.ravel(np.asarray(self.up, dtype=float))[:3])
+        if up not in ((0.0, 0.0, 1.0), (0.0, 0.0, -1.0)):
+            raise ValueError(f"Camera up: (0, 0, 1) or (0, 0, -1), got {up}")
+        object.__setattr__(self, "up", up)
+        object.__setattr__(self, "azimuth", float(self.azimuth))
+        object.__setattr__(self, "elevation", float(self.elevation))
+
+    @property
+    def is_top_view(self) -> bool:
+        """A 2-D view: straight down the z axis, x to the right (``view(0, 90)`` with camup
+        +z, not interactive)."""
+        return (not self.interactive and self.up[2] > 0 and _wrap180(self.azimuth) == 0.0
+                and self.elevation == 90.0)
+
+
+def _wrap180(a) -> float:
+    """``a`` in (-180, 180]."""
+    a = math.fmod(float(a), 360.0)
+    if a > 180.0:
+        a -= 360.0
+    elif a <= -180.0:
+        a += 360.0
+    return a + 0.0
+
+
+def matlab_view_direction(azimuth, elevation) -> np.ndarray:
+    """The unit vector from the camera target toward the camera for MATLAB's ``view(az, el)``:
+    ``[sin(az) cos(el), -cos(az) cos(el), sin(el)]`` (azimuth measured from the negative y axis,
+    counterclockwise seen from above)."""
+    a, e = math.radians(float(azimuth)), math.radians(float(elevation))
+    return np.array([math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)])
+
+
+def turntable_angles(camera: Camera) -> tuple:
+    """``(azimuth, elevation, up)`` of a vispy ``TurntableCamera`` showing what MATLAB shows
+    for ``camera`` (orthographic, XDir/YDir/ZDir 'normal' -- reversed axes are mirrored in the
+    data). With up '+z' vispy's angles are MATLAB's (both measure the azimuth from -y,
+    counterclockwise; checked numerically against vispy 0.17's camera matrices). vispy keeps
+    the elevation within +-90, so a MATLAB elevation beyond +-90 is first written as the same
+    viewpoint seen from the other side (azimuth + 180, elevation 180 - el), and MATLAB's camup
+    (0, 0, -1) is vispy's up '-z' with both angles negated."""
+    az, el = _wrap180(camera.azimuth), _wrap180(camera.elevation)
+    if el > 90.0:
+        az, el = _wrap180(az + 180.0), 180.0 - el
+    elif el < -90.0:
+        az, el = _wrap180(az + 180.0), -180.0 - el
+    if camera.up[2] > 0:
+        return az, el, "+z"
+    return _wrap180(-az), -el + 0.0, "-z"
+
+
+def camera_from_turntable(azimuth, elevation, up="+z") -> tuple:
+    """MATLAB's ``(az, el, camup)`` for a vispy TurntableCamera's angles (the inverse of
+    :func:`turntable_angles`): with up '-z' the view is written as setViewAngle writes such a
+    view -- the elevation beyond +-90 (180 - e for e >= 0, -180 - e otherwise), the azimuth
+    turned by 180."""
+    az, el = _wrap180(azimuth), float(elevation)
+    if str(up) == "+z":
+        return az, el, (0.0, 0.0, 1.0)
+    a, e = _wrap180(-az), -el
+    if e >= 0:
+        return _wrap180(a + 180.0), 180.0 - e, (0.0, 0.0, -1.0)
+    return _wrap180(a + 180.0), -180.0 - e, (0.0, 0.0, -1.0)
+
+
+# ----------------------------------------------------------------------------------------------
+# the scene
+# ----------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Hit:
+    """What is under the mouse: ``item`` (index into ``scene.items``) and, for a :class:`Mesh`
+    or :class:`Points`, the 0-based ``vertex``; for an :class:`ImagePlane` the image axes
+    coordinates ``x`` (column) and ``y`` (row), pixel centres at integers (MATLAB's
+    CurrentPoint on an ``imagesc``). ``position``: the data coordinates, when known."""
+    item: int
+    vertex: Optional[int] = None
+    x: Optional[float] = None
+    y: Optional[float] = None
+    position: Optional[tuple] = None
+
+
+@dataclass(eq=False)
+class Scene:
+    """A 3-D figure: ``name`` (the window title, MATLAB's figure 'name'), ``items`` (drawn in
+    order), ``camera``, ``title`` (MATLAB's ``title``, shown above the view; '\\n' for several
+    lines), ``status`` (a line of text under the view: mrSurfViewer's position readout),
+    ``bgcolor`` (the figure colour), ``xdir`` / ``ydir`` / ``zdir`` ('normal' or 'reverse':
+    the axes' XDir...), ``aspect`` (MATLAB's ``daspect``: data units per unit of length on each
+    axis), and the handlers of the module docstring."""
+    name: str
+    items: list = field(default_factory=list)
+    camera: Camera = field(default_factory=Camera)
+    title: str = ""
+    status: str = ""
+    bgcolor: tuple = MATLAB_FIGURE_COLOR
+    xdir: str = "normal"
+    ydir: str = "normal"
+    zdir: str = "normal"
+    aspect: tuple = (1.0, 1.0, 1.0)
+    on_click: Optional[Callable] = None
+    on_key: Optional[Callable] = None
+    on_move: Optional[Callable] = None
+    on_camera: Optional[Callable] = None
+
+    def __post_init__(self):
+        for d in (self.xdir, self.ydir, self.zdir):
+            if d not in AXIS_DIRS:
+                raise ValueError(f"axis direction: one of {AXIS_DIRS}, got {d!r}")
+        a = tuple(float(x) for x in np.ravel(np.asarray(self.aspect, dtype=float)))
+        if len(a) != 3 or min(a) <= 0:
+            raise ValueError(f"aspect: three positive numbers, got {self.aspect}")
+        self.aspect = a
+        self.bgcolor = _rgb(self.bgcolor)[:3]
+        for it in self.items:
+            if not isinstance(it, (Mesh, Lines, Points, ImagePlane)):
+                raise TypeError(f"a scene item is a Mesh, Lines, Points or ImagePlane, got "
+                                f"{type(it).__name__}")
+
+    @property
+    def interactive(self) -> bool:
+        """True when the scene reacts to clicks, keys, moves or camera turns."""
+        return any(f is not None for f in (self.on_click, self.on_key, self.on_move,
+                                           self.on_camera))
+
+    def item(self, tag):
+        """The (first) item tagged ``tag``, or None."""
+        return next((it for it in self.items if getattr(it, "tag", "") == tag), None)
+
+
+def axis_signs(scene: Scene) -> np.ndarray:
+    """(+-1, +-1, +-1): -1 for a reversed axis, divided by the data aspect -- what the window
+    multiplies data coordinates by before drawing."""
+    s = np.array([-1.0 if d == "reverse" else 1.0 for d in (scene.xdir, scene.ydir, scene.zdir)])
+    return s / np.asarray(scene.aspect, dtype=float)
+
+
+def mirror_points(scene: Scene, points) -> np.ndarray:
+    """``points`` (n x 3 data coordinates) as the window draws them (:func:`axis_signs`)."""
+    return np.asarray(points, dtype=float) * axis_signs(scene)
+
+
+def item_bounds(item):
+    """``(lo, hi)``: the item's bounding box in data coordinates (3-vectors), or None when it
+    has no finite point."""
+    if isinstance(item, ImagePlane):
+        pts = plane_corners(item)
+    elif isinstance(item, Mesh):
+        pts = item.vertices
+    else:
+        pts = item.points
+    pts = np.asarray(pts, dtype=float)
+    pts = pts[np.all(np.isfinite(pts), axis=1)] if pts.size else pts
+    if not pts.size:
+        return None
+    return pts.min(axis=0), pts.max(axis=0)
+
+
+def scene_bounds(scene: Scene):
+    """``(lo, hi)`` of everything in the scene, in the window's (mirrored) coordinates, or None
+    for an empty scene."""
+    boxes = [b for b in (item_bounds(it) for it in scene.items) if b is not None]
+    if not boxes:
+        return None
+    s = axis_signs(scene)
+    corners = []
+    for lo, hi in boxes:
+        corners.append(lo * s)
+        corners.append(hi * s)
+    c = np.vstack(corners)
+    return c.min(axis=0), c.max(axis=0)
+
+
+def same_geometry(old, new) -> bool:
+    """True when ``new`` can be shown by recolouring ``old``: two meshes with the very same
+    ``vertices`` and ``faces`` arrays, both coloured per vertex or both in one colour, lit
+    alike."""
+    return (isinstance(old, Mesh) and isinstance(new, Mesh) and old.vertices is new.vertices
+            and old.faces is new.faces and (old.colors is None) == (new.colors is None)
+            and old.lighting == new.lighting)
+
+
+# ----------------------------------------------------------------------------------------------
+# interaction
+# ----------------------------------------------------------------------------------------------
+def _checked(scene, result, what):
+    if result is not None and not isinstance(result, Scene):
+        raise TypeError(f"({scene.name} {what}) a handler returns a Scene or None, got "
+                        f"{type(result).__name__}")
+    return result
+
+
+def _hit(hit):
+    if hit is None or isinstance(hit, Hit):
+        return hit
+    raise TypeError(f"a hit is a scene3d.Hit or None, got {type(hit).__name__}")
+
+
+def dispatch_click(scene: Scene, hit, modifiers=()):
+    """Call ``scene.on_click(hit, modifiers)``: the new Scene, or None."""
+    if scene is None or scene.on_click is None:
+        return None
+    return _checked(scene, scene.on_click(_hit(hit), normalize_modifiers(modifiers)), "on_click")
+
+
+def dispatch_move(scene: Scene, hit):
+    """Call ``scene.on_move(hit)``: the new Scene, or None."""
+    if scene is None or scene.on_move is None:
+        return None
+    return _checked(scene, scene.on_move(_hit(hit)), "on_move")
+
+
+def dispatch_key(scene: Scene, key: str):
+    """Call ``scene.on_key(key)``: the new Scene, or None."""
+    if scene is None or scene.on_key is None:
+        return None
+    if not isinstance(key, str) or not key:
+        raise ValueError(f"a key is a non-empty string, got {key!r}")
+    return _checked(scene, scene.on_key(key), "on_key")
+
+
+def dispatch_camera(scene: Scene, azimuth, elevation, up=(0.0, 0.0, 1.0)):
+    """Call ``scene.on_camera(azimuth, elevation, up)`` (MATLAB's view and camup after the
+    user turned the camera): the new Scene, or None."""
+    if scene is None or scene.on_camera is None:
+        return None
+    up = tuple(float(x) for x in np.ravel(np.asarray(up, dtype=float))[:3])
+    return _checked(scene, scene.on_camera(float(azimuth), float(elevation), up), "on_camera")

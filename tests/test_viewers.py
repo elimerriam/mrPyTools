@@ -1,0 +1,693 @@
+"""plot/viewers.py: Plots > Flat Viewer / Surface Viewer (mrFlatViewer.m, mrSurfViewer.m).
+
+What the 3-D view shows is checked number by number against independent computations and the
+example data: the vertices' array coordinates (against the bases MATLAB made), the curvature
+colours (MATLAB's caxis rule, and mrFlatViewer's own stretch), getPatchColoring's colours and
+titles, the patch-to-parent mapping, the 3-D anatomy's node dots, and the quick flat built when a
+flat's .off is missing (against a set-based recomputation and the real patch)."""
+
+import os
+
+import numpy as np
+import pytest
+
+from mrpytools import mlab
+from mrpytools.core.mlr import mlr, open_session
+from mrpytools.core.view import new_view, view_get, view_set
+from mrpytools.io.matfile import MatStruct
+from mrpytools.io.surface import import_surface_off, load_surf_off, surf_viewer_params
+from mrpytools.plot import viewers as VW
+from mrpytools.plot.scene3d import ImagePlane, Mesh, Points
+
+from test_flat_import import _SHIFT, _flat_layout
+from test_surface_import import _fs_layout, _surfrelax, _write_off
+
+GRAY = mlab.gray(256)
+
+
+# ----------------------------------------------------------------------------------------------
+# MATLAB pieces
+# ----------------------------------------------------------------------------------------------
+def test_set_view_angle_is_matlabs_set_view_angle():
+    """view(-hPos, -vPos); 90 becomes 91; camup [0 0 -1] once the elevation passes +-90."""
+    cases = {(0, 0): (0, 0, 1), (30, 45): (-30, -45, 1), (-90, 0): (91, 0, 1),
+             (90, 10): (-91, -10, 1), (0, -90): (0, 91, -1), (0, 90): (0, -91, -1),
+             (0, -89): (0, 89, 1), (0, 120): (0, -120, -1), (0, -180): (0, 180, -1),
+             (179, 0): (-179, 0, 1)}
+    for (h, v), (az, el, up) in cases.items():
+        cam = VW.set_view_angle(h, v)
+        assert (cam.azimuth, cam.elevation, cam.up[2]) == (az, el, up), (h, v)
+        assert cam.interactive
+        if abs(h) != 90 and abs(v) != 90:
+            assert VW.slider_angles(cam.azimuth, cam.elevation, cam.up) == (h, v)
+    assert [VW.wrap_angle(x) for x in (190, -190, 180, 540, 10.4, -180.5)] == \
+        [-170, 170, -180, -180, 10, 180]
+
+
+def test_surface_curvature_colours_follow_matlabs_caxis_rule():
+    """mrSurfViewer: scaled CData through gray(256) with CLim [-1.2 1.2]: row
+    fix((c+1.2)/2.4*256)+1, clamped."""
+    c = np.array([-2.0, -1.2, 0.0, 1.19, 1.2, 3.0, np.nan, -0.5])
+    rows = []
+    for x in c:
+        if np.isnan(x):
+            rows.append(1)
+            continue
+        k = int(np.trunc((x + 1.2) / 2.4 * 256)) + 1
+        rows.append(min(max(k, 1), 256))
+    assert rows[:6] == [1, 1, 129, 255, 256, 256]
+    np.testing.assert_array_equal(VW.surface_curvature_rgb(c), GRAY[np.array(rows) - 1])
+
+
+def test_flat_curvature_is_clipped_then_stretched():
+    """mrFlatViewer: clip at +-1.2, then round((256-1)*(c-min)/(max-min)+1) -- the patch's own
+    range."""
+    c = np.array([-2.0, -0.6, 0.0, 0.6, 0.15])
+    lo, hi = -1.2, 0.6
+    want = [int(np.floor(255 * (min(max(x, -1.2), 1.2) - lo) / (hi - lo) + 1 + 0.5)) for x in c]
+    assert want[0] == 1 and want[3] == 256
+    np.testing.assert_array_equal(VW.flat_curvature_index(c), want)
+    assert np.all(VW.flat_curvature_index(np.zeros(3)) == 1)        # (MATLAB: an index error)
+
+
+def test_flatten_distribution_keeps_matlabs_remainder_quirk():
+    co = np.array([0.5, 0.1, 0.9, 0.3, 0.7, 0.2, 0.8, 0.4, 0.6, 0.0, 0.05, 0.95])
+    # ranks 1..10 get 0.1..1.0; the 11th and 12th smallest keep the *sorted* value at their own
+    # position (0.9 at position 3 gets sorted(3) = 0.1)
+    np.testing.assert_allclose(VW.flatten_distribution(co),
+                               [0.7, 0.3, 0.1, 0.5, 0.9, 0.4, 1.0, 0.6, 0.8, 0.1, 0.2, 0.95])
+    few = np.array([0.3, 0.1, 0.2])                     # fewer than 10: nothing binned
+    np.testing.assert_allclose(VW.flatten_distribution(few), [0.1, 0.2, 0.3])
+
+
+def test_triangle_area_and_intermediate_colours():
+    rng = np.random.default_rng(1)
+    v = rng.normal(size=(30, 3))
+    t = rng.integers(0, 30, size=(20, 3)) + 1
+    cross = 0.5 * np.linalg.norm(np.cross(v[t[:, 1] - 1] - v[t[:, 0] - 1],
+                                          v[t[:, 2] - 1] - v[t[:, 0] - 1]), axis=1)
+    np.testing.assert_allclose(VW.triangle_area(v, t), cross, rtol=1e-6, atol=1e-12)
+    rgb = VW.intermediate_to_rgb([0.4, 0.6, 0.5, 0.2, 1.0, 0.0])
+    np.testing.assert_allclose(rgb[:, 0], [0.3, 0.7, 0.5, 0.2, 1.0, 0.0])
+    np.testing.assert_allclose(rgb[:, 1:], 1 - rgb[:, :1].repeat(2, axis=1))
+    np.testing.assert_allclose(VW.brighten(GRAY, -0.5), GRAY ** 2)
+    np.testing.assert_allclose(VW.brighten(GRAY, 0.5), GRAY ** 0.5)
+
+
+def _grid_patch(n=4, n_extra=5, seed=2):
+    """A flat n x n grid patch cut from a parent of n*n + n_extra vertices."""
+    rng = np.random.default_rng(seed)
+    g = np.arange(n, dtype=float)
+    fx, fy = (a.ravel() for a in np.meshgrid(g, g))
+    tris = []
+    for r in range(n - 1):
+        for c in range(n - 1):
+            k = r * n + c
+            tris += [[k, k + 1, k + n], [k + 1, k + n + 1, k + n]]
+    tris = np.array(tris) + 1
+    npatch = n * n
+    which = rng.permutation(npatch + n_extra)[:npatch]
+    outer = rng.uniform(0, 10, (npatch + n_extra, 3))
+    inner = outer - rng.uniform(0.5, 1.5, outer.shape)
+    curv = rng.uniform(-2, 2, npatch + n_extra)
+    flat = MatStruct(vtcs=np.column_stack([fx * 1.1, fy * 0.9, np.zeros(npatch)]), tris=tris,
+                     patch2parent=np.column_stack([np.arange(1, npatch + 1), which + 1]).astype(float),
+                     Nvtcs=float(npatch))
+    return flat, outer, inner, curv, which
+
+
+def _f2(x):
+    """MATLAB's %0.2f (NaN as NaN)."""
+    return "NaN" if np.isnan(x) else "%0.2f" % x
+
+
+def test_patch_colorings_are_get_patch_coloring():
+    flat, outer, inner, curv, which = _grid_patch()
+    n = len(which)
+
+    def rgb(c):
+        c = np.asarray(c, dtype=float).copy()
+        c[(c > 0.3) & (c < 0.5)] = 0.3
+        c[(c > 0.5) & (c < 0.7)] = 0.7
+        return np.column_stack([c, 1 - c, 1 - c])
+
+    def norm(x):
+        return (x - x.min()) / (x.max() - x.min())
+    co, alpha, title = VW.patch_coloring(1, flat, outer, inner, curv)
+    assert alpha == 0.6 and title == "" and np.array_equal(co, np.tile([1.0, 0, 0], (n, 1)))
+    for kind in (2, 3, 4):                        # Right / Rostral / Dorsal: x, y, z of the outer
+        co, _, _ = VW.patch_coloring(kind, flat, outer, inner, curv)
+        np.testing.assert_allclose(co, rgb(norm(outer[which, kind - 2])))
+    co, _, _ = VW.patch_coloring(5, flat, outer, inner, curv)
+    np.testing.assert_allclose(co, rgb(VW.flatten_distribution(norm(curv[which]))))
+    co, _, _ = VW.patch_coloring(6, flat, outer, inner, curv)
+    np.testing.assert_allclose(co, rgb(VW.flatten_distribution(1 - norm(curv[which]))))
+    # areal distortion: the flat's triangle areas over the 3-D ones, the last triangle of a
+    # vertex wins
+    t = flat.tris.astype(int) - 1
+
+    def areas(v):
+        return 0.5 * np.linalg.norm(np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]]),
+                                    axis=1)
+    for kind, surface in ((7, inner), (8, inner), (9, outer), (10, inner)):
+        ratio = areas(flat.vtcs) / areas(surface[which])
+        d = np.ones(n)
+        for col in range(3):
+            for k in range(len(t)):
+                d[t[k, col]] = ratio[k]
+        co, _, title = VW.patch_coloring(kind, flat, outer, inner, curv)
+        if kind in (7, 8):
+            c = VW.flatten_distribution(norm(d))
+            lg = np.log10(d)
+            if kind == 8:
+                c = 1 - c
+                pos = lg[lg > 0]
+                want = "Stretch: max=%sx median=%sx mean=%sx" % (
+                    _f2(10 ** lg.max()), _f2(10 ** np.median(pos) if pos.size else np.nan),
+                    _f2(10 ** np.mean(pos) if pos.size else np.nan))
+            else:
+                neg = lg[lg < 0]
+                want = "Compression: max=%sx median=%sx mean=%sx" % (
+                    _f2(10 ** abs(lg.min())), _f2(10 ** abs(np.median(neg)) if neg.size else np.nan),
+                    _f2(10 ** abs(np.mean(neg)) if neg.size else np.nan))
+        else:
+            a = np.abs(np.log10(d))
+            c = np.minimum(a, 1)
+            want = "Distortion: max=%sx median=%sx mean=%sx" % (
+                _f2((10 ** a).max()), _f2(np.median(10 ** a)), _f2(np.mean(10 ** a)))
+        np.testing.assert_allclose(co, rgb(c), atol=1e-12)
+        assert title == want, kind
+    for kind in (7, 8, 9, 10):              # the 3-D areas in mm: array coordinates x voxel size
+        mm = VW.patch_coloring(kind, flat, outer, inner, curv, voxel_size=(2.0, 2.0, 2.0))
+        same = VW.patch_coloring(kind, flat, outer * 2, inner * 2, curv)
+        np.testing.assert_allclose(mm[0], same[0])
+        assert mm[2] == same[2]
+    co, alpha, _ = VW.patch_coloring(0, flat, outer, inner, curv)          # 'None'
+    assert np.all(np.isnan(co)) and co.shape == (n, 3)
+    with pytest.raises(ValueError):
+        VW.patch_coloring(11, flat, outer, inner, curv)                    # needs the view
+
+
+# ----------------------------------------------------------------------------------------------
+# the quick flat
+# ----------------------------------------------------------------------------------------------
+def _round(x):
+    x = np.asarray(x, dtype=float)
+    return np.sign(x) * np.floor(np.abs(x) + 0.5)
+
+
+def _quick_flat_by_sets(coord_map, parent_vtcs, parent_tris, xform=None):
+    """flatViewerMenuItem_Callback's quick flat recomputed with Python sets of voxels and plain
+    loops (no linear indices, no masks)."""
+    dims = [int(d) for d in np.ravel(coord_map.dims)]
+    inner = np.asarray(coord_map.innerCoords, dtype=float).reshape(-1, 3)
+    outer = np.asarray(coord_map.outerCoords, dtype=float).reshape(-1, 3)
+    voxels = set()
+    for k in range(41):                                   # -0.5:0.05:1.5
+        depth = -0.5 + 0.05 * k
+        for p in _round(inner + (outer - inner) * depth):
+            if all(1 <= p[i] <= dims[i] for i in range(3)):
+                voxels.add(tuple(int(x) for x in p))
+    pv = np.asarray(parent_vtcs, dtype=float)
+    if xform is not None:
+        pv = (xform @ np.column_stack([pv, np.ones(len(pv))]).T)[:3].T
+    member = {i + 1 for i, p in enumerate(_round(pv)) if tuple(int(x) for x in p) in voxels}
+    tris = np.asarray(parent_tris, dtype=int)
+    rows = [r for col in range(3) for r in range(len(tris)) if tris[r, col] in member]
+    chosen = tris[rows]
+    keep = sorted(set(chosen.ravel()))
+    renum = {v: i + 1 for i, v in enumerate(keep)}
+    return keep, np.array([[renum[v] for v in row] for row in chosen])
+
+
+def test_quick_flat_surface_against_a_set_computation():
+    rng = np.random.default_rng(7)
+    n_parent = 60
+    parent_vtcs = rng.uniform(1, 9, (n_parent, 3))
+    parent_tris = rng.integers(1, n_parent + 1, (90, 3))
+    parent = MatStruct(vtcs=parent_vtcs, tris=parent_tris.astype(float), Nvtcs=float(n_parent),
+                       Ntris=90.0, filename="/x/parent.off")
+    inner = rng.uniform(2, 7, (5, 4, 1, 3))
+    inner[0, 0, 0] = 0                                   # a pixel outside the patch
+    cm = MatStruct(innerCoords=inner, outerCoords=inner + 1.0, dims=np.array([[10, 10, 10]]),
+                   path="/x")
+    xform = np.eye(4)
+    xform[:3, 3] = [2, 2, 2]
+    for w2a in (None, xform):
+        q = VW.quick_flat_surface(cm, parent, world2array=w2a)
+        keep, tris = _quick_flat_by_sets(cm, parent_vtcs, parent_tris, w2a)
+        assert keep, "the test should match some vertices"
+        np.testing.assert_array_equal(q.patch2parent[:, 1], keep)
+        np.testing.assert_array_equal(q.patch2parent[:, 0], np.arange(1, len(keep) + 1))
+        np.testing.assert_array_equal(q.tris, tris)        # duplicated rows included
+        np.testing.assert_array_equal(q.vtcs, parent_vtcs[np.array(keep) - 1])  # world coords
+        assert q.Nvtcs == len(keep) and q.Ntris == len(tris) and q.filename == ""
+        assert q.nParent.ravel().tolist() == [60.0, 90.0, 1.0]
+        assert q.nPatch.ravel().tolist() == [len(keep), len(tris), 1.0]
+        assert q.parentSurfaceName == "/x/parent.off" and q.path == "/x" and q.edges == 0
+    assert len(VW.quick_flat_surface(cm, parent).tris) != \
+        len(VW.quick_flat_surface(cm, parent, world2array=xform).tris)
+
+
+# ----------------------------------------------------------------------------------------------
+# the viewers on synthetic surfRelax directories
+# ----------------------------------------------------------------------------------------------
+def test_surf_viewer_on_a_small_freesurfer_subject(tmp_path, headless_ui):
+    """mrSurfViewer as importSurfaceOFF calls it (one file): the WM/GM pair guessed, the
+    surfaces in array coordinates as the surface base has them, curvature colours, the dialog
+    driving the scene, the 3-D anatomy with its nodes and the voxel under the mouse."""
+    params, v = _fs_layout(tmp_path)                     # 0.5 mm, 8^3, in a FreeSurfer subject
+    path = params.path
+    # one file: only .hdr anatomies are looked for; a .nii is asked for (uigetfile)
+    assert VW.mr_surf_viewer(os.path.join(path, "s_left_WM.off")) is None
+    assert headless_ui.calls_to("get_file")[-1].args[0] == "Find 3D anatomy file"
+    mlr.ui.get_file = lambda *a, **k: os.path.join(path, "s_mprage_pp.nii")
+    sv = VW.mr_surf_viewer(os.path.join(path, "s_left_WM.off"))
+    assert sv is not None and sv.ok
+    assert sv.lists["anatomy"] == ["s_mprage_pp.nii", "Find file"]
+    assert sv.lists["outerSurface"] == ["s_left_GM.off", "s_left_WM.off", "Find file"]
+    assert sv.lists["innerSurface"][0] == "s_left_WM.off"
+    assert sv.lists["outerCoords"][0] == sv.lists["innerCoords"][0] == "Same as surface"
+    assert sv.lists["curv"] == ["s_left_Curv.vff", "Find file"]
+    base = import_surface_off(None, params=surf_viewer_params(os.path.join(path, "s_left_WM.off")))
+    np.testing.assert_allclose(sv.arrays["innerSurface"].vtcs,
+                               np.asarray(base.coordMap.innerCoords).reshape(-1, 3))
+    np.testing.assert_allclose(sv.arrays["outerSurface"].vtcs,
+                               np.asarray(base.coordMap.outerCoords).reshape(-1, 3))
+    # the dialog and the window
+    assert headless_ui.calls_to("params_dialog")[-1].args[0] == "View surface"
+    scene = headless_ui.scenes[-1].scene
+    (mesh,) = scene.items
+    np.testing.assert_allclose(mesh.vertices, sv.arrays["outerSurface"].vtcs
+                               - sv.arrays["outerSurface"].vtcs.mean(axis=0))
+    np.testing.assert_array_equal(mesh.faces, [[0, 1, 2], [0, 2, 3]])
+    np.testing.assert_array_equal(mesh.colors, np.tile(GRAY[128], (4, 1)))   # curvature 0
+    assert scene.camera.interactive and scene.on_camera is not None
+    sv.dialog_callback(dict(sv.params, rotate=200.0, tilt=-90.0))           # typed angles
+    assert (sv.h_pos, sv.v_pos) == (-160.0, -90.0)
+    cam = headless_ui.scenes[-1].scene.camera
+    assert (cam.azimuth, cam.elevation, cam.up) == (160.0, 91.0, (0.0, 0.0, -1.0))
+    sv.dialog_callback(dict(sv.params, whichSurface=VW.SURFACE_TYPES[2]))   # inner surface
+    np.testing.assert_allclose(headless_ui.scenes[-1].scene.items[0].vertices,
+                               sv.arrays["innerSurface"].vtcs
+                               - sv.arrays["innerSurface"].vtcs.mean(axis=0))
+    # the 3-D anatomy: slice 127 is beyond an 8-slice anatomy: the last one
+    sv.dialog_callback(dict(sv.params, whichSurface=VW.SURFACE_TYPES[4]))
+    assert sv.which == 5 and sv.slice == 8.0 and sv.params["slice"] == 8.0
+    scene = headless_ui.scenes[-1].scene
+    plane, inner_dots, outer_dots = scene.items
+    assert isinstance(plane, ImagePlane) and plane.shape == (8, 8)
+    assert scene.camera.is_top_view
+    si = sv.slice_index
+    o1, o2 = sv.other_dims
+    want = [vv for vv in sv.arrays["innerSurface"].vtcs if _round(vv[si - 1]) == 8]
+    assert len(inner_dots.points) == len(want)
+    # the voxel under the mouse (getMouseCoords): x along o1, y counted down o2
+    from mrpytools.plot.scene3d import Hit
+    new = headless_ui.scenes[-1].move(Hit(0, x=3.2, y=2.6))
+    vox = [0, 0, 0]
+    vox[si - 1], vox[o1 - 1], vox[o2 - 1] = 8, 3, 8 - 3 + 1
+    assert new.status == "%d,%d,%d" % tuple(vox)
+    assert headless_ui.scenes[-1].move(Hit(0, x=30, y=2)).status == ""
+    # back to a surface: the rotation is reset (switchToSurface)
+    sv.dialog_callback(dict(sv.params, whichSurface=VW.SURFACE_TYPES[0]))
+    assert (sv.h_pos, sv.v_pos) == (0.0, 0.0) and sv.params["rotate"] == 0.0
+    # OK: MATLAB's return, 'Same as surface' replaced
+    sv._ok(sv._generation, dict(sv.params))
+    assert sv.result["outerCoords"] == sv.result["outerSurface"] == "s_left_GM.off"
+    assert sv.closed and headless_ui.scenes[-1].closed
+
+
+def test_surf_viewer_refuses_and_reverts_files(tmp_path, headless_ui, monkeypatch):
+    params, _ = _fs_layout(tmp_path, inside_subject=False)
+    path = params.path
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    assert VW.mr_surf_viewer(os.path.join(path, "nothing.off")) is None
+    assert any("Could not find" in w for w in warned)
+    _write_off(os.path.join(path, "small.off"), np.zeros((3, 3)), np.array([[0, 1, 2]]))
+    sv = VW.mr_surf_viewer("s_left_GM.off", None, "s_left_WM.off", None, None,
+                           "s_mprage_pp.nii", path=path)
+    assert "small.off" not in sv.lists["outerSurface"]           # another number of vertices
+    sv.dialog_callback(dict(sv.params, outerSurface="small.off"))
+    assert any("does not match patch Nvtcs" in w for w in warned)
+    assert sv.params["outerSurface"] == "s_left_GM.off"           # back to the first entry
+    # 'Same as surface' as the coordinate surface: the display surface (MATLAB is left with none)
+    sv.dialog_callback(dict(sv.params, outerCoords="s_left_WM.off"))
+    assert sv.surfaces["outerCoords"][0] == "s_left_WM.off" and sv.which == 2
+    sv.dialog_callback(dict(sv.params, outerCoords="Same as surface"))
+    assert sv.surfaces["outerCoords"] is sv.surfaces["outerSurface"]
+    # 'Find file': the chosen curvature joins the popup
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    from mrpytools.io import freesurfer as fs
+    fs.save_vff(str(other / "mine.vff"), np.ones(4))
+    monkeypatch.setattr(mlr.ui, "get_file", lambda *a, **k: str(other / "mine.vff"))
+    before = headless_ui.scenes[-1].scene.items[0]
+    sv.dialog_callback(dict(sv.params, curv="Find file"))
+    after = headless_ui.scenes[-1].scene.items[0]          # a new curvature: new colours only
+    assert after is not before and after.vertices is before.vertices
+    assert after.faces is before.faces
+    rel = os.path.relpath(str(other / "mine.vff"), path)
+    assert sv.lists["curv"][0] == rel and sv.lists["curv"][-1] == "Find file"
+    from mrpytools.io.surface import load_vff
+    np.testing.assert_array_equal(sv.curv, load_vff(str(other / "mine.vff"))[0])
+    assert not headless_ui.errors
+
+
+def test_flat_viewer_on_a_synthetic_patch(tmp_path, headless_ui):
+    """mrFlatViewer as importFlatOFF calls it (the patch only): the parent and its partner
+    found, the patch's parent vertices, the colours of the surfaces and of the patch, the 3-D
+    anatomy's dots, the patch seen from above."""
+    params, info = _flat_layout(tmp_path)
+    path, which = info["path"], info["which"]
+    fv = VW.mr_flat_viewer(os.path.join(path, params.flatFileName))
+    assert fv is not None and fv.ok
+    assert fv.flat_list == ["s_left_WM_Flat_5_6_7_Rad9"]
+    assert fv.lists["innerCoordsFileName"] == ["s_left_WM.off", "s_left_Inf.off", "Find file"]
+    assert fv.lists["outerCoordsFileName"] == ["s_left_GM.off", "s_left_Inf.off", "Find file"]
+    assert fv.lists["curvFileName"] == ["s_left_Curv.vff", "Find file"]
+    assert fv.lists["anatFileName"] == ["s_mprage_pp.nii", "Find file"]
+    np.testing.assert_array_equal(fv.patch_vertices, which)
+    assert fv.coloring_types[-1] == "None" and "Current overlay" not in fv.coloring_types
+    names = [r[0] for r in fv.params_info()]
+    assert names[:6] == ["whichSurface", "patchColoring", "path", "flatFileName",
+                         "outerCoordsFileName", "innerCoordsFileName"]
+    assert "displayROIs" not in names
+    # outer surface, uniform colouring: the patch red at 0.6 over the stretched curvature
+    scene = headless_ui.scenes[-1].scene
+    (mesh,) = scene.items
+    gm = load_surf_off(os.path.join(path, "s_left_GM.off"))
+    world2array = np.linalg.inv(np.array([[1, 0, 0, -2], [0, 1, 0, -2], [0, 0, 1, -2],
+                                          [0, 0, 0, 1.0]]))       # 1 mm, pixdim(6:8) = 1
+    arr = (world2array @ np.column_stack([gm.vtcs, np.ones(len(gm.vtcs))]).T)[:3].T
+    np.testing.assert_allclose(fv.arrays["outer"].vtcs, arr)
+    np.testing.assert_allclose(mesh.vertices, arr - arr.mean(axis=0))
+    gray = GRAY[VW.flat_curvature_index(info["curv"]) - 1]
+    want = gray.copy()
+    want[which] = 0.6 * np.array([1.0, 0, 0]) + 0.4 * gray[which]
+    np.testing.assert_allclose(mesh.colors, want)
+    # the patch, seen from above with y down (dispSurface leaves YDir reverse)
+    fv.dialog_callback(dict(fv.params, whichSurface="Patch"))
+    scene = headless_ui.scenes[-1].scene
+    assert scene.camera.is_top_view and scene.ydir == "reverse" and scene.on_camera is None
+    (mesh,) = scene.items
+    np.testing.assert_allclose(mesh.vertices[:, :2], np.column_stack([info["fx"], info["fy"]])
+                               - np.column_stack([info["fx"], info["fy"]]).mean(axis=0))
+    pc = GRAY[VW.flat_curvature_index(info["curv"][which]) - 1]
+    np.testing.assert_allclose(mesh.colors, 0.6 * np.array([1.0, 0, 0]) + 0.4 * pc)
+    # 'None': the curvature alone
+    fv.dialog_callback(dict(fv.params, patchColoring="None"))
+    np.testing.assert_allclose(headless_ui.scenes[-1].scene.items[0].colors, pc)
+    # the 3-D anatomy (slice 127 of a 32-slice anatomy: 32) with the nodes on that slice
+    fv.dialog_callback(dict(fv.params, patchColoring="Uniform", whichSurface="3D Anatomy"))
+    assert fv.slice == 32.0
+    scene = headless_ui.scenes[-1].scene
+    kinds = [type(i).__name__ for i in scene.items]
+    assert kinds == ["ImagePlane", "Points", "Points", "Points", "Points"]
+    wm, gm_dots, pwm, pgm = scene.items[1:]
+    inner_arr = fv.arrays["inner"].vtcs
+    on = _round(inner_arr[:, 2]) == 32
+    np.testing.assert_allclose(wm.points, np.column_stack([inner_arr[on, 1], -inner_arr[on, 0],
+                                                           np.zeros(on.sum())]))
+    assert wm.color[:3] == (1.0, 1.0, 1.0) and gm_dots.color[:3] == (1.0, 1.0, 0.0)
+    pon = _round(inner_arr[which, 2]) == 32
+    assert len(pwm.points) == pon.sum()
+    if pon.any():                                    # uniform: magenta on the white matter
+        np.testing.assert_allclose(pwm.colors, np.tile([1.0, 0, 1.0], (pon.sum(), 1)))
+    # OK: the flat's name made a file name
+    fv._ok(fv._generation, dict(fv.params))
+    assert fv.result["flatFileName"] == "s_left_WM_Flat_5_6_7_Rad9.off" and fv.closed
+
+
+def test_flat_viewer_distortion_title_and_file_switches(tmp_path, headless_ui, monkeypatch):
+    params, info = _flat_layout(tmp_path)
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    fv = VW.mr_flat_viewer(params.flatFileName, path=info["path"])
+    fv.dialog_callback(dict(fv.params, patchColoring="Stretched areas in red"))
+    scene = headless_ui.scenes[-1].scene
+    assert scene.title.startswith("Stretch: max=") and scene.title == fv.title
+    fv.dialog_callback(dict(fv.params, innerCoordsFileName="s_left_Inf.off"))
+    assert fv.which == 2 and fv.surfaces["inner"][0] == "s_left_Inf.off"
+    fv.dialog_callback(dict(fv.params, curvFileName="other_Curv.vff"))       # wrong length
+    assert any("does not match patch Nvtcs" in w for w in warned)
+    assert fv.params["curvFileName"] == "s_left_Curv.vff"
+    assert not headless_ui.errors
+
+
+# ----------------------------------------------------------------------------------------------
+# the example data: the session's bases and s0017b's surfRelax
+# ----------------------------------------------------------------------------------------------
+@pytest.fixture
+def surfrelax():
+    p = _surfrelax()
+    if p is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    return p
+
+
+def _view_with(session_dir, names, surfrelax, monkeypatch):
+    """A view with the session's bases ``names`` loaded, their coordMap path set to the local
+    surfRelax (the stored one is the NFS mount's)."""
+    from mrpytools.io.anat import load_anat
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    open_session(session_dir)
+    v = new_view()
+    for name in names:
+        load_anat(v, name + ".hdr", os.path.join(session_dir, "Anatomy"))
+        view_set(v, "baseCoordMapPath", surfrelax)
+    return v
+
+
+def _link(src, dst, names):
+    os.makedirs(dst, exist_ok=True)
+    for n in names:
+        os.symlink(os.path.join(src, n), os.path.join(dst, n))
+    return dst
+
+
+@pytest.mark.session
+def test_surface_viewer_of_the_example_surface_base(session_dir, surfrelax, headless_ui,
+                                                    monkeypatch):
+    """Plots > Surface Viewer on 0017b_left_WM: the four surfaces in array coordinates are the
+    base's coordMap (made by MATLAB's importSurfaceOFF) exactly -- MATLAB's own viewer puts them
+    a voxel off on each axis (cbiReadNifti's pixdim(6:8) = 0 for this anatomy); the colours are
+    the base's curvature through MATLAB's caxis rule."""
+    try:
+        v = _view_with(session_dir, ["0017b_left_WM"], surfrelax, monkeypatch)
+        cm = view_get(v, "baseCoordMap")
+        sv = VW.flat_viewer_command(v)
+        assert isinstance(sv, VW.SurfViewer) and sv.ok
+        assert sv.surfaces["outerSurface"][0] == "0017b_left_Inf.off"
+        assert sv.surfaces["outerCoords"][0] == "0017b_left_GM.off"
+        pairs = {"outerSurface": cm.outerVtcs, "outerCoords": cm.outerCoords,
+                 "innerSurface": cm.innerVtcs, "innerCoords": cm.innerCoords}
+        for field, stored in pairs.items():
+            np.testing.assert_array_equal(sv.arrays[field].vtcs,
+                                          np.asarray(stored, dtype=float).reshape(-1, 3))
+        (mesh,) = headless_ui.scenes[-1].scene.items
+        assert mesh.vertices.shape == (140663, 3) and mesh.faces.shape == (281322, 3)
+        np.testing.assert_array_equal(mesh.colors, VW.surface_curvature_rgb(
+            np.asarray(view_get(v, "base").data).ravel()))
+        np.testing.assert_array_equal(mesh.faces, np.asarray(cm.tris, dtype=np.int64) - 1)
+        # the 3-D anatomy (axial: the third array axis for this anatomy), slice 127
+        sv.dialog_callback(dict(sv.params, whichSurface="3D Anatomy"))
+        assert (sv.slice_index, sv.other_dims, sv.slice) == (3, (1, 2), 127.0)
+        plane, inner_dots, outer_dots = headless_ui.scenes[-1].scene.items
+        assert plane.shape == (256, 176)                  # flipud(img'): 256 rows, 176 columns
+        ic = np.asarray(cm.innerCoords, dtype=float).reshape(-1, 3)
+        oc = np.asarray(cm.outerCoords, dtype=float).reshape(-1, 3)
+        assert len(inner_dots.points) == int((_round(ic[:, 2]) == 127).sum()) > 1000
+        assert len(outer_dots.points) == int((_round(oc[:, 2]) == 127).sum()) > 1000
+        on = _round(ic[:, 2]) == 127
+        np.testing.assert_allclose(inner_dots.points[:, :2],
+                                   np.column_stack([ic[on, 0], -(257 - ic[on, 1])]))
+        sv.close()
+        # MATLAB's coordinates: one voxel less on each axis
+        mv = VW.flat_viewer_command(v, matlab_coords=True)
+        np.testing.assert_allclose(mv.arrays["innerCoords"].vtcs, ic - 1, atol=1e-12)
+        mv.close()
+    finally:
+        mlr.reset()
+    assert not headless_ui.errors
+
+
+@pytest.mark.session
+def test_flat_viewer_of_the_example_flat_base(session_dir, surfrelax, headless_ui, monkeypatch):
+    """Plots > Flat Viewer on x0017b_left_WM_Flat_77_44_114_Rad45: the patch's parent vertices
+    are its .off's patch2parent, the surfaces in the base's array coordinates, the patch red over
+    the surface where those vertices are."""
+    try:
+        v = _view_with(session_dir, ["0017b_left_WM", "x0017b_left_WM_Flat_77_44_114_Rad45"],
+                       surfrelax, monkeypatch)
+        surf_cm = view_get(v, "baseCoordMap", 1)
+        fv = VW.flat_viewer_command(v)
+        assert isinstance(fv, VW.FlatViewer) and fv.ok and fv.view is v
+        true = load_surf_off(os.path.join(surfrelax, "x0017b_left_WM_Flat_77_44_114_Rad45.off"))
+        np.testing.assert_array_equal(fv.patch_vertices + 1, true.patch2parent[:, 1])
+        np.testing.assert_array_equal(fv.arrays["inner"].vtcs,
+                                      np.asarray(surf_cm.innerCoords).reshape(-1, 3))
+        np.testing.assert_array_equal(fv.arrays["outer"].vtcs,
+                                      np.asarray(surf_cm.outerCoords).reshape(-1, 3))
+        assert fv.flat_list == ["x0017b_left_WM_Flat_77_44_114_Rad45"]   # parent has a path
+        assert "Current overlay" in fv.coloring_types
+        (mesh,) = headless_ui.scenes[-1].scene.items
+        p = fv.patch_vertices
+        curv = np.asarray(view_get(v, "base", 1).data).ravel()
+        gray = GRAY[VW.flat_curvature_index(curv) - 1]
+        np.testing.assert_allclose(mesh.colors[p], 0.6 * np.array([1.0, 0, 0]) + 0.4 * gray[p])
+        outside = np.setdiff1d(np.arange(len(curv)), p)
+        np.testing.assert_allclose(mesh.colors[outside], gray[outside])
+        for name in fv.coloring_types[:10]:
+            fv.dialog_callback(dict(fv.params, patchColoring=name))
+            assert headless_ui.scenes[-1].scene.items[0].colors.shape == (140663, 3)
+        fv.close()
+    finally:
+        mlr.reset()
+    assert not headless_ui.errors
+
+
+@pytest.mark.session
+def test_quick_flat_of_the_example_flat_base(session_dir, surfrelax, monkeypatch):
+    """The quick flat from the parent surface, against the real patch: in array coordinates it
+    holds every one of the patch's vertices (and a border); MATLAB's comparison of array with
+    world coordinates (two voxels apart here) misses some of them."""
+    try:
+        v = _view_with(session_dir, ["x0017b_left_WM_Flat_77_44_114_Rad45"], surfrelax,
+                       monkeypatch)
+        cm = view_get(v, "baseCoordMap")
+        parent = load_surf_off(os.path.join(surfrelax, "0017b_left_WM.off"))
+        true = set(np.asarray(load_surf_off(os.path.join(
+            surfrelax, "x0017b_left_WM_Flat_77_44_114_Rad45.off")).patch2parent[:, 1], int))
+        xform, _ = VW.anatomy_xform(os.path.join(surfrelax, "0017b_mprage_pp.hdr"))
+        np.testing.assert_allclose(xform[:3, 3], [2, 2, 2])
+        fixed = VW.quick_flat_surface(cm, parent, world2array=xform)
+        matlab = VW.quick_flat_surface(cm, parent)
+        keep, tris = _quick_flat_by_sets(cm, parent.vtcs, parent.tris, xform)
+        np.testing.assert_array_equal(fixed.patch2parent[:, 1], keep)
+        np.testing.assert_array_equal(fixed.tris, tris)
+        got = set(fixed.patch2parent[:, 1].astype(int))
+        assert true <= got and len(got - true) < 0.1 * len(true)
+        mgot = set(matlab.patch2parent[:, 1].astype(int))
+        assert len(true - mgot) > 0.01 * len(true)
+    finally:
+        mlr.reset()
+
+
+@pytest.mark.session
+def test_the_menu_builds_the_quick_flat_when_the_patch_is_missing(session_dir, surfrelax,
+                                                                  headless_ui, monkeypatch,
+                                                                  tmp_path):
+    work = _link(surfrelax, str(tmp_path / "surfRelax"), [
+        "0017b_left_WM.off", "0017b_left_GM.off", "0017b_left_Inf.off", "0017b_left_Curv.vff",
+        "0017b_mprage_pp.hdr", "0017b_mprage_pp.img"])
+    try:
+        v = _view_with(session_dir, ["x0017b_left_WM_Flat_77_44_114_Rad45"], work, monkeypatch)
+        fv = VW.flat_viewer_command(v)
+        assert isinstance(fv, VW.FlatViewer) and fv.ok
+        assert fv.flat_name == "" and fv.flat.filename == "" and fv.path == work
+        assert fv.flat.parentSurfaceName == os.path.join(work, "0017b_left_WM.off")
+        assert any("quick flat" in m for m in headless_ui.messages)
+        assert 8096 <= len(fv.patch_vertices) < 9000
+        names = [r[0] for r in fv.params_info()]
+        assert "flatFileName" in names
+        fv.dialog_callback(dict(fv.params, whichSurface="Patch"))       # the 3-D patch, from above
+        assert headless_ui.scenes[-1].scene.items[0].vertices.shape[0] == len(fv.patch_vertices)
+        fv.close()
+    finally:
+        mlr.reset()
+    assert not headless_ui.errors
+
+
+@pytest.mark.session
+def test_the_menu_asks_for_a_missing_surface_folder(session_dir, surfrelax, headless_ui,
+                                                    monkeypatch, tmp_path):
+    try:
+        v = _view_with(session_dir, ["0017b_left_WM"], str(tmp_path / "gone"), monkeypatch)
+        assert VW.flat_viewer_command(v) is None                    # headless: no folder chosen
+        asked = headless_ui.calls_to("get_directory")
+        assert asked and asked[-1].args[0] == "Find anatomy folder from which this flat was created"
+        monkeypatch.setattr(mlr.ui, "get_directory", lambda *a, **k: surfrelax)
+        sv = VW.flat_viewer_command(v)
+        assert isinstance(sv, VW.SurfViewer) and sv.path == surfrelax
+        assert view_get(v, "baseCoordMap").path == surfrelax         # viewSet baseCoordMapPath
+        sv.close()
+    finally:
+        mlr.reset()
+
+
+@pytest.mark.session
+def test_current_overlay_and_rois_colour_the_patch(session_dir, surfrelax, headless_ui,
+                                                   monkeypatch):
+    """With the view (the menu's), the patch can show the current overlay (computeOverlay at the
+    patch's vertices) and the ROIs (computeROIOverlay)."""
+    from mrpytools.core.lastview import mr_open_window
+    from mrpytools.render.rois import xform_roi_coords
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    open_session(session_dir)
+    try:
+        v = mr_open_window(figure=1.0)
+        assert view_get(v, "baseName") == "x0017b_left_WM_Flat_77_44_114_Rad45"
+        view_set(v, "baseCoordMapPath", surfrelax)
+        fv = VW.flat_viewer_command(v)
+        fv.dialog_callback(dict(fv.params, patchColoring="Current overlay"))
+        co, alpha, _ = fv._colors
+        assert co.shape == (len(fv.patch_vertices), 3)
+        assert np.isfinite(co).all(axis=1).any() and alpha == float(view_get(v, "alpha"))
+        fv.dialog_callback(dict(fv.params, patchColoring="Current overlay with patch"))
+        co2, alpha2, _ = fv._colors
+        assert alpha2 == 1.0 and np.isfinite(co2).all()               # curvature where none
+        fv.dialog_callback(dict(fv.params, patchColoring="Uniform", displayROIs=1))
+        roi = fv.roi_overlays[1]
+        hit = np.isfinite(roi[:, 0])
+        assert hit.any()
+        r = int(np.ravel(view_get(v, "currentROI"))[0])
+        rb = xform_roi_coords(view_get(v, "roiCoords", r),
+                              np.linalg.inv(view_get(v, "base2roi", r)),
+                              view_get(v, "roiVoxelSize", r), [1, 1, 1])
+        roi_voxels = {tuple(p) for p in _round(np.asarray(rb, float)[:3].T).astype(int)}
+        vt = _round(fv.arrays["outer"].vtcs[hit]).astype(int)
+        assert all(tuple(p) in roi_voxels for p in vt[:200])
+        fv.close()
+    finally:
+        mlr.reset()
+    assert not headless_ui.errors
+
+
+def test_the_menu_item_is_registered_with_its_rules():
+    """The Flat Viewer placeholder got its run and kept its rules (enabled for flats and
+    surfaces, 'Surface Viewer' on a surface)."""
+    from mrpytools.plugins.builtin import flat_or_surface_base, flat_viewer_label
+    from mrpytools.plugins.registry import menu_entry, resolve
+    e = menu_entry("flatViewerMenuItem")
+    assert resolve(e.run) is VW.flat_viewer_command
+    assert e.enable_if is flat_or_surface_base and e.label_for is flat_viewer_label
+    assert e.concurrent and e.done_text(object()) is None
+
+
+def test_surface_viewer_of_a_07mm_freesurfer_subject(headless_ui):
+    """CBPatient4_7T (0.7 mm, a FreeSurfer subject's surfRelax): the viewer removes MATLAB's
+    FreeSurfer offset as the import does by default -- its coordinates are the corrected surface
+    base's -- and puts the nodes 1/0.7 - 1 voxels further with MATLAB's coordinates."""
+    from test_freesurfer_import import _fs_subject
+    subject = _fs_subject()
+    if subject is None or not os.path.isdir(os.path.join(subject, "surfRelax")):
+        pytest.skip("CBPatient4_7T not available (set MRPY_TEST_FREESURFER)")
+    sr = os.path.join(subject, "surfRelax")
+    wm = os.path.join(sr, "CBPatient4_7T_left_WM.off")
+    p = surf_viewer_params(wm)
+    base = import_surface_off(None, params=p)
+    assert np.allclose(np.ravel(base.coordMap.offsetCorrection), 1 / 0.7 - 1, atol=1e-4)
+    sv = VW.mr_surf_viewer("CBPatient4_7T_left_GM.off", None, "CBPatient4_7T_left_WM.off", None,
+                           p.curv, p.anatomy, path=sr, show=False)
+    assert sv is not None and sv.ok
+    np.testing.assert_allclose(sv.arrays["innerSurface"].vtcs,
+                               np.asarray(base.coordMap.innerCoords).reshape(-1, 3), atol=1e-9)
+    np.testing.assert_allclose(sv.arrays["outerSurface"].vtcs,
+                               np.asarray(base.coordMap.outerCoords).reshape(-1, 3), atol=1e-9)
+    mv = VW.mr_surf_viewer("CBPatient4_7T_left_GM.off", None, "CBPatient4_7T_left_WM.off", None,
+                           p.curv, p.anatomy, path=sr, show=False, matlab_coords=True)
+    shift = mv.arrays["innerSurface"].vtcs - sv.arrays["innerSurface"].vtcs
+    np.testing.assert_allclose(shift, np.tile(np.ravel(base.coordMap.offsetCorrection), (len(shift), 1)),
+                               atol=1e-6)

@@ -153,15 +153,14 @@ def test_arrow_keys_change_slice_and_scan(sview):
 @pytest.mark.session
 def test_registry_actions_follow_the_base_type_and_jobs(sview):
     """What the registry menus show when they open (MainWindow._update_registered_actions):
-    Calculate Distance only on a flat; Flat Viewer named Surface Viewer on a surface (and still
-    a placeholder); while an analysis computes only the plots stay enabled."""
+    Calculate Distance only on a flat; Flat Viewer named Surface Viewer on a surface; while an analysis computes only the plots stay enabled."""
     from mrpytools.core.view import view_set
     names = ["calcDistMenuItemSeg", "flatViewerMenuItem", "plotMeanTseriesCurrentCurrent",
              "corAnal", "infoScanMenuItem", "viewIn3DMenuItem", "addScanMenuItem",
              "selectPluginMenuItem", "noSuchItem"]
     s = L.registry_actions_state(sview, names)                    # the flat base
     assert s == {"calcDistMenuItemSeg": (True, "Calculate Distance (segments)"),
-                 "flatViewerMenuItem": (False, "Flat Viewer"),
+                 "flatViewerMenuItem": (True, "Flat Viewer"),
                  "plotMeanTseriesCurrentCurrent": (True, "Current ROI, Current Scan"),
                  "corAnal": (True, "Correlation Analysis"),
                  "infoScanMenuItem": (True, "Info"),

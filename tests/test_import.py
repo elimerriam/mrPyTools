@@ -1,0 +1,393 @@
+"""File > Import (edit/imports.py): Time Series, Overlay and Group, on small synthetic sessions in
+tmp_path, each result compared with what MATLAB's importTSeries, importOverlay and
+importGroupScans write (scan params, files, links, stimfiles, auxParams, overlay structs) -- and
+the session-file guard before anything is copied."""
+
+import os
+
+import numpy as np
+import pytest
+
+from _session_factory import make_session
+from mrpytools.core.mlr import SessionChangedError, close_session, mlr
+from mrpytools.core.validate import isanalysis, isoverlay
+from mrpytools.core.view import new_view, to_cell, view_get, view_set
+from mrpytools.edit import imports as I
+from mrpytools.io import matfile, nifti
+from mrpytools.io import session as session_io
+from mrpytools.io.matfile import MatStruct, MatStructArray, as_list
+from mrpytools.mlab import hot, mround
+
+DIMS = (4, 5, 3)
+SCAN_XFORM = np.diag([2.0, 2.0, 3.0, 1.0])          # make_session's qform = sform
+
+
+def _nifti(path, data, xform=SCAN_XFORM, tr=1.5, sform_code=1.0, pix=None):
+    pd = np.ones((8, 1))
+    pd[1:4, 0] = pix if pix is not None else np.sqrt((np.asarray(xform)[:3, :3] ** 2).sum(0))
+    pd[4, 0] = tr
+    h = MatStruct(pixdim=pd, xyzt_units=10.0, qform44=np.asarray(xform, float), qform_code=1.0,
+                  sform44=np.asarray(xform, float), sform_code=sform_code)
+    nifti.write_nifti(str(path), np.asarray(data, np.float32), h, "float32")
+    return str(path)
+
+
+@pytest.fixture
+def ses(tmp_path, monkeypatch):
+    rng = np.random.default_rng(5)
+    root = tmp_path / "s"
+    v = make_session(str(root), [rng.normal(100, 5, DIMS + (6,)).astype(np.float32)
+                                 for _ in range(2)], monkeypatch=monkeypatch)
+    del mlr.warn                        # (make_session silenced mr_init's warnings)
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    yield v, root, ext
+    mlr.reset()
+
+
+def _with_analysis(v):
+    co = [np.full(DIMS, 0.5), np.full(DIMS, 0.25)]
+    ovs = MatStructArray([isoverlay(MatStruct(groupName="Raw", name="co", params=MatStruct(),
+                                              range=np.array([[0.0, 1.0]]),
+                                              clip=np.array([[0.0, 1.0]]), data=to_cell(co)))[1]])
+    view_set(v, "newAnalysis", isanalysis(MatStruct(name="test", groupName="Raw", type="dummy",
+                                                    overlays=ovs, curOverlay=1.0,
+                                                    params=MatStruct()))[1])
+
+
+def _disk_groups(root):
+    _, groups, _ = session_io.load_session(str(root))
+    return as_list(groups)
+
+
+def _touch_session_file(root):
+    """Another program (MATLAB's mrLoadRet) saves the session meanwhile."""
+    d = matfile.loadmat(str(root / "mrSession.mat"))
+    d["session"].description = "changed in MATLAB"
+    matfile.savemat(str(root / "mrSession.mat"), {"session": d["session"], "groups": d["groups"]})
+
+
+# ==============================================================================================
+# Import > Time Series
+# ==============================================================================================
+def test_import_tseries_copies_the_file_and_adds_a_scan(ses):
+    v, root, ext = ses
+    data = np.arange(np.prod(DIMS) * 5, dtype=np.float32).reshape(DIMS + (5,))
+    src = _nifti(ext / "new.nii", data)
+    assert I.import_tseries(v, pathname=src, default_params=True) == ["new.nii"]
+    dst = root / "Raw" / "TSeries" / "new.nii"
+    assert dst.is_file() and dst.read_bytes() == open(src, "rb").read()      # its own name
+    sp = view_get(v, "scanParams", 3)
+    assert sp.fileName == "new.nii" and sp.description == "" and sp.nFrames == 5
+    assert sp.junkFrames == 0 and sp.totalFrames == 5 and sp.framePeriod == 1.5
+    disk = _disk_groups(root)[0]
+    assert len(as_list(disk.scanParams)) == 3                   # mrSession.mat saved
+
+
+def test_import_tseries_dialog_per_file_and_refusals(ses, headless_ui, monkeypatch):
+    v, root, ext = ses
+    a = _nifti(ext / "a.nii", np.ones(DIMS + (4,)))
+    dotted = _nifti(ext / "bad.name.nii", np.ones(DIMS + (4,)))
+    b = _nifti(ext / "b.nii", np.ones(DIMS + (3,)))
+    monkeypatch.setattr(headless_ui, "get_file", lambda *a_, **k: [a, dotted, b])
+    answers = iter([{"description": "first", "nFrames": 3.0, "junkFrames": 1.0}, {}])
+
+    def dialog(title, info, defaults=None, **k):
+        out = dict(defaults)
+        out.update(next(answers))
+        return out
+    monkeypatch.setattr(headless_ui, "params_dialog", dialog)
+    assert I.import_tseries(v) == ["a.nii", "b.nii"]
+    assert headless_ui.warnings[-1].startswith("(importTSeries) Ignoring file bad.name.nii because")
+    assert headless_ui.warnings[-1].endswith("consider renaming to bad_name.nii")
+    sp3, sp4 = view_get(v, "scanParams", 3), view_get(v, "scanParams", 4)
+    assert (sp3.description, sp3.nFrames, sp3.junkFrames) == ("first", 3.0, 1.0)
+    assert (sp4.description, sp4.nFrames, sp4.junkFrames) == ("", 3.0, 0.0)
+
+
+def test_import_tseries_dialog_fields_and_just_get_params(ses, headless_ui):
+    v, root, ext = ses
+    src = _nifti(ext / "n.nii", np.ones(DIMS + (7,)))
+    p = I.import_tseries(v, pathname=src, just_get_params=True)
+    assert p == {"pathname": str(ext), "filename": "n.nii", "description": "", "nFrames": 7.0,
+                 "junkFrames": 0.0}
+    c = headless_ui.calls_to("params_dialog")[-1]
+    assert c.args[0] == "Set parameters" and view_get(v, "nScans") == 2
+    # a 2-D image is made 3-D by mlrImageReadNiftiHeader (one frame); a 5-D one is refused
+    five = _nifti(ext / "five.nii", np.ones(DIMS + (2, 2)))
+    assert I.import_tseries(v, pathname=five, default_params=True) is None
+    assert headless_ui.warnings[-1] == ("(importTSeries) Could not import tSeries because it is "
+                                        "a 5 dimensional file")
+    two_d = _nifti(ext / "flat.nii", np.ones((4, 5)))
+    assert I.import_tseries(v, pathname=two_d, default_params=True) == ["flat.nii"]
+    assert view_get(v, "nFrames", 3) == 1
+    assert I.import_tseries(v, default_params=True) is None
+    assert headless_ui.warnings[-1] == ("(importTSeries) Specify a filename when using option "
+                                        "defaultParams")
+
+
+def test_import_tseries_offers_to_fix_frame_periods(ses, headless_ui, monkeypatch):
+    v, root, ext = ses
+    src = _nifti(ext / "ms.nii", np.ones(DIMS + (4,)), tr=1500.0)    # 1500 "s": in ms
+    I.import_tseries(v, pathname=src, default_params=True)
+    q = headless_ui.calls_to("ask_question")[-1]
+    assert "Change 1500.000000 s into 1.500000 s in file ms.nii" in q.args[0]
+    assert view_get(v, "framePeriod", 3) == 1500.0               # headless: No
+    monkeypatch.setattr(headless_ui, "ask_question", lambda q, c, d=None: "Yes")
+    src2 = _nifti(ext / "ms2.nii", np.ones(DIMS + (4,)), tr=1500.0)
+    I.import_tseries(v, pathname=src2, default_params=True)
+    assert view_get(v, "framePeriod", 4) == 1.5
+    h = nifti.read_header(str(root / "Raw" / "TSeries" / "ms2.nii"))
+    assert float(np.ravel(h.pixdim)[4]) == pytest.approx(1.5)
+
+
+def test_import_tseries_checks_the_session_file_first(ses):
+    v, root, ext = ses
+    src = _nifti(ext / "new.nii", np.ones(DIMS + (4,)))
+    _touch_session_file(root)
+    with pytest.raises(SessionChangedError, match="Import time series"):
+        I.import_tseries(v, pathname=src, default_params=True)
+    assert not (root / "Raw" / "TSeries" / "new.nii").exists()
+    assert view_get(v, "nScans") == 2
+
+
+# ==============================================================================================
+# Import > Overlay
+# ==============================================================================================
+def test_import_overlay_in_scan_space(ses):
+    v, root, ext = ses
+    _with_analysis(v)
+    rng = np.random.default_rng(0)
+    data = rng.uniform(-2, 3, DIMS + (2,))
+    data[0, 0, 0, 1] = np.nan
+    src = _nifti(ext / "ov.nii", data)
+    names = I.import_overlay(v, pathname=src, default_params=True)
+    assert names == ["Frame 1 (ov.nii)", "Frame 2 (ov.nii)"]
+    ov = view_get(v, "overlay", view_get(v, "overlayNum", "Frame 2 (ov.nii)"))
+    f32 = data.astype(np.float32).astype(float)
+    for s in (1, 2):
+        np.testing.assert_array_equal(as_list(ov.data)[s - 1], f32[:, :, :, 1])
+    lo, hi = np.nanmin(f32), np.nanmax(f32)                       # over the whole image
+    assert np.ravel(ov.range).tolist() == [lo, hi] and np.ravel(ov.clip).tolist() == [lo, hi]
+    np.testing.assert_array_equal(ov.colormap, hot(312)[-256:])
+    assert ov["function"] == "importOverlay" and ov.interrogator == ""
+    assert ov.reconcileFunction == "defaultReconcileParams" and ov.colormapType == "normal"
+    p = ov.params
+    assert list(p.keys())[:8] == ["scanlist", "pathname", "frameList", "useSform", "filename",
+                                  "interpMethod", "nameFrame1", "nameFrame2"]
+    assert np.ravel(p.scanlist).tolist() == [1.0, 2.0] and p.useSform in (0, False)
+    assert p.filename == "ov.nii" and p.interpMethod == "nearest"
+
+
+def test_import_overlay_chosen_scans_and_frames(ses, headless_ui, monkeypatch):
+    v, root, ext = ses
+    _with_analysis(v)
+    data = np.stack([np.full(DIMS, k, float) for k in (1, 2, 3)], axis=3)
+    src = _nifti(ext / "three.nii", data)
+    answers = {"Choose Scans": [2], "Choose the frames to import": [3]}
+    monkeypatch.setattr(headless_ui, "select_from_list",
+                        lambda title, items, pre=None, **k: answers[title])
+    monkeypatch.setattr(headless_ui, "get_file", lambda *a, **k: src)
+    assert I.import_overlay(v) == ["Frame 3 (three.nii)"]
+    ov = view_get(v, "overlay", view_get(v, "overlayNum", "Frame 3 (three.nii)"))
+    cells = as_list(ov.data)
+    assert cells[0] is None or np.size(cells[0]) == 0
+    np.testing.assert_array_equal(cells[1], np.full(DIMS, 3.0))
+    answers["Choose the frames to import"] = [4]                  # 'All'
+    assert I.import_overlay(v) == [f"Frame {k} (three.nii)" for k in (1, 2, 3)]
+    answers["Choose the frames to import"] = None                 # cancelled
+    assert I.import_overlay(v) is None
+
+
+def test_import_overlay_resampled_through_the_sform(ses):
+    """An image of other dimensions: useSform is forced on and each scan gets the image
+    resampled at its voxels through (sform * shift) \\ (scanSform * shift)."""
+    v, root, ext = ses
+    _with_analysis(v)
+    xform = np.array([[1.0, 0, 0, -1.0], [0, 1.0, 0, 0.5], [0, 0, 1.5, 0.0], [0, 0, 0, 1]])
+    rng = np.random.default_rng(2)
+    data = rng.uniform(0, 1, (9, 11, 6))
+    src = _nifti(ext / "big.nii", data, xform=xform)
+    I.import_overlay(v, pathname=src, default_params=True)
+    ov = view_get(v, "overlay", view_get(v, "overlayNum", "Frame 1 (big.nii)"))
+    assert ov.params.useSform is True or ov.params.useSform == 1
+    from mrpytools.core.xforms import S
+    s2o = np.linalg.solve(xform @ S, SCAN_XFORM @ S)
+    s2o = mround(s2o / 1e-7) * 1e-7
+    f32 = data.astype(np.float32).astype(float)
+    want = np.full(DIMS, np.nan)
+    for i in range(DIMS[0]):
+        for j in range(DIMS[1]):
+            for k in range(DIMS[2]):
+                c = s2o @ [i + 1, j + 1, k + 1, 1.0]
+                if np.all(c[:3] >= 1) and np.all(c[:3] <= np.array(data.shape)):
+                    r = np.floor(c[:3] + 0.5).astype(int) - 1
+                    want[i, j, k] = f32[r[0], r[1], r[2]]
+    for s in (1, 2):
+        np.testing.assert_array_equal(as_list(ov.data)[s - 1], want)
+
+
+def test_import_overlay_refusals(ses, headless_ui):
+    v, root, ext = ses
+    src = _nifti(ext / "ov.nii", np.ones(DIMS))
+    assert I.import_overlay(v, pathname=src, default_params=True) is None
+    assert headless_ui.warnings[-1] == ("(importOverlay) Overlays must be imported into an "
+                                        "analysis. Use Edit -> Analysis -> New Analysis.")
+    _with_analysis(v)
+    # other dimensions and no sform: MATLAB tests the sform only for scans of the same size and
+    # goes on to resample with [] (an error); refused here with its message
+    nosform = _nifti(ext / "nosform.nii", np.ones((6, 6, 6)), sform_code=0.0)
+    from mrpytools.io.mlrimage import header_load
+    assert header_load(nosform).sform is None
+    assert I.import_overlay(v, pathname=nosform, default_params=True) is None
+    assert headless_ui.warnings[-1] == ("(importOverlay) Could not import overlay because "
+                                        "dimensions differ (6  6  6 vs 4  5  3) and overlay sform "
+                                        "is empty")
+
+
+def test_import_overlay_many_frames_and_mat_file(ses):
+    v, root, ext = ses
+    _with_analysis(v)
+    many = _nifti(ext / "many.nii", np.ones(DIMS + (21,)))
+    p = I.import_overlay(v, pathname=many, default_params=True, just_get_params=True)
+    assert "nameFrame" in p and "nameFrame1" not in p and p.nameFrame == ""
+    names = I.import_overlay(v, params=p)
+    assert names[0] == "(Frame 1) (many.nii)" and len(names) == 21
+    mat = ext / "arr.mat"
+    matfile.savemat(str(mat), {"x": np.full(DIMS, 7.0)})
+    assert I.import_overlay(v, pathname=str(mat), default_params=True) == ["Frame 1 (arr.mat)"]
+    ov = view_get(v, "overlay", view_get(v, "overlayNum", "Frame 1 (arr.mat)"))
+    np.testing.assert_array_equal(as_list(ov.data)[0], np.full(DIMS, 7.0))
+    assert not ov.params.useSform                                  # no sform: forced off
+
+
+# ==============================================================================================
+# Import > Group
+# ==============================================================================================
+@pytest.fixture
+def two_sessions(tmp_path, monkeypatch):
+    """Session A (3 scans, a stimfile linked to scan 2, an auxParam on scans 1 and 2) and the
+    open session B (1 scan), both synthetic."""
+    rng = np.random.default_rng(7)
+    a = tmp_path / "A"
+    va = make_session(str(a), [rng.normal(100, 5, DIMS + (6,)).astype(np.float32)
+                               for _ in range(3)], monkeypatch=monkeypatch)
+    (a / "Etc").mkdir()
+    matfile.savemat(str(a / "Etc" / "stim1.mat"), {"stimulus": 1.0})
+    view_set(va, "stimfilename", "stim1.mat", 2)
+    view_set(va, "auxParam", "myParam", "from scan 1", 1)
+    view_set(va, "auxParam", "myParam", "from scan 2", 2)
+    from mrpytools.core.mlr import save_session
+    save_session()
+    close_session()
+    b = tmp_path / "B"
+    vb = make_session(str(b), [rng.normal(50, 5, DIMS + (6,)).astype(np.float32)],
+                      monkeypatch=monkeypatch)
+    del mlr.warn
+    yield vb, a, b
+    mlr.reset()
+
+
+def _params(**kw):
+    p = {"fromGroup": "A:Raw (3 scans)", "toGroup": "Raw", "linkFiles": 0, "hardLink": 0}
+    p.update(kw)
+    return p
+
+
+def test_import_group_copies_scans_stimfiles_and_aux_params(two_sessions):
+    vb, a, b = two_sessions
+    views, stamp = mlr.views, mlr.session_stamp
+    added = I.import_group_scans(vb, path=str(a), params=_params(), scan_list=[2])
+    assert len(added) == 1 and added[0].startswith("tseries-") and added[0].endswith(".nii")
+    new = b / "Raw" / "TSeries" / added[0]
+    assert new.is_file() and not new.is_symlink()
+    assert new.read_bytes() == (a / "Raw" / "TSeries" / "run02.nii").read_bytes()
+    assert mlr.home_dir == str(b) and mlr.views is views and mlr.session_stamp is not stamp
+    sp = view_get(vb, "scanParams", 2)
+    assert sp.description == "A:scan2" and sp.fileName == added[0]
+    assert sp.originalFileName is None and sp.originalGroupName is None
+    assert sp.nFrames == 5 and sp.junkFrames == 1
+    assert (b / "Etc" / "stim1.mat").is_file()
+    assert view_get(vb, "stimFileName", 2) == [str(b / "Etc" / "stim1.mat")]
+    assert view_get(vb, "auxParam", "myParam", 2) == "from scan 2"
+    disk = _disk_groups(b)[0]
+    assert len(as_list(disk.scanParams)) == 2
+    assert as_list(disk.auxParams)[1].myParam == "from scan 2"   # saved
+
+
+def test_import_group_matlab_reads_aux_params_of_the_current_scan(two_sessions):
+    vb, a, b = two_sessions
+    I.import_group_scans(vb, path=str(a), params=_params(), scan_list=[2],
+                         aux_params_from_selected_scans=False)
+    assert view_get(vb, "auxParam", "myParam", 2) == "from scan 1"
+
+
+def test_import_group_links(two_sessions):
+    vb, a, b = two_sessions
+    soft = I.import_group_scans(vb, path=str(a), params=_params(linkFiles=1), scan_list=[1])
+    link = b / "Raw" / "TSeries" / soft[0]
+    assert link.is_symlink() and not os.path.isabs(os.readlink(link))
+    assert os.path.realpath(link) == os.path.realpath(a / "Raw" / "TSeries" / "run01.nii")
+    hard = I.import_group_scans(vb, path=str(a), params=_params(linkFiles=1, hardLink=1),
+                                scan_list=[3])
+    assert os.stat(b / "Raw" / "TSeries" / hard[0]).st_ino == \
+        os.stat(a / "Raw" / "TSeries" / "run03.nii").st_ino
+    assert view_get(vb, "nScans") == 3
+
+
+def test_import_group_dialogs(two_sessions, headless_ui, monkeypatch):
+    vb, a, b = two_sessions
+    monkeypatch.setattr(headless_ui, "get_directory", lambda *a_, **k: str(a))
+    seen = {}
+
+    def select(title, items, pre=None, **k):
+        seen.update(title=title, items=list(items), pre=list(pre or []))
+        return [4]                                               # 'All'
+    monkeypatch.setattr(headless_ui, "select_from_list", select)
+    added = I.import_group_scans(vb)
+    c = headless_ui.calls_to("params_dialog")[-1]
+    assert c.args[0] == "Set parameters" and c.kwargs["defaults"]["fromGroup"] == "A:Raw (3 scans)"
+    assert c.kwargs["defaults"]["linkFiles"] == 1                # link by default, as MATLAB
+    assert seen["title"] == "Choose scans to import" and seen["pre"] == [1]
+    assert seen["items"][0] == "1:scan1 (run01.nii)" and seen["items"][-1] == "All"
+    assert len(added) == 3 and view_get(vb, "nScans") == 4
+    assert all(os.path.islink(b / "Raw" / "TSeries" / f) for f in added)
+
+
+def test_import_group_refusals(two_sessions, headless_ui, tmp_path):
+    vb, a, b = two_sessions
+    assert I.import_group_scans(vb, path=str(tmp_path)) is None   # no mrSession.mat there
+    assert headless_ui.messages[-1].endswith("directory you wanted to import)")
+    view_set(vb, "newGroup", "Empty")
+    import shutil
+    shutil.rmtree(b / "Empty", ignore_errors=True)               # no TSeries directory
+    assert I.import_group_scans(vb, path=str(a), params=_params(toGroup="Empty"),
+                                scan_list=[1]) is None
+    assert headless_ui.warnings[-1] == ("(importGroupScans) Could not find directory "
+                                        f"{b / 'Empty' / 'TSeries'}")
+    (tmp_path / "junk").mkdir()
+    matfile.savemat(str(tmp_path / "junk" / "mrSession.mat"), {"x": 1.0})
+    assert I.import_group_scans(vb, path=str(tmp_path / "junk")) is None
+    assert headless_ui.warnings[-1].startswith("(importGroupScans) Unknown format for mrSession")
+
+
+def test_import_group_checks_the_session_file_first(two_sessions):
+    vb, a, b = two_sessions
+    _touch_session_file(b)
+    with pytest.raises(SessionChangedError, match="Import group scans"):
+        I.import_group_scans(vb, path=str(a), params=_params(), scan_list=[1])
+    assert sorted(os.listdir(b / "Raw" / "TSeries")) == ["run01.nii"]
+    assert mlr.home_dir == str(b) and view_get(vb, "nScans") == 1
+
+
+def test_switched_session_restores_everything_even_after_an_error(two_sessions):
+    vb, a, b = two_sessions
+    before = {k: v for k, v in vars(mlr).items()}
+    with pytest.raises(RuntimeError):
+        with I.switched_session(str(a)):
+            assert mlr.home_dir == str(a) and mlr.views == []
+            new_view()
+            raise RuntimeError("boom")
+    after = vars(mlr)
+    assert set(after) == set(before) and all(after[k] is before[k] for k in before)
+    assert view_get(vb, "nScans") == 1

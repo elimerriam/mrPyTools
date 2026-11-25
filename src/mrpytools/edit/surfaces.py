@@ -3,14 +3,20 @@
 ``import_flat`` is mrLoadRetGUI's importFlatMenuItem_Callback: importFlatOFF asks for a flat patch
 (.off), mrFlatViewer offers the surfaces, curvature and anatomy to build the flat base from, and
 importFlatOFF's 'Flat patch parameters' (base values, threshold, flip, resolution, name) follow;
-here both are one dialog, without mrFlatViewer's 3-D view of the patch. The base is made by
-io.flat.import_flat_off and installed with ``viewSet(v,'newBase',base)``.
+here both are one dialog. The base is made by io.flat.import_flat_off and installed with
+``viewSet(v,'newBase',base)``.
 
 ``import_surface`` is mrLoadRetGUI's importSurfaceMenuItem_Callback: importSurfaceOFF asks for one
 of the segmented surfaces (an .off file), mrSurfViewer offers the file set to build the base from,
 and the new base is installed with ``viewSet(v,'newBase',base)``. mrSurfViewer's popups are kept
 -- outer/inner display surface, outer/inner coordinate surface ("Same as surface"), curvature,
-anatomy, each with "Find file" -- but not its 3-D preview.
+anatomy, each with "Find file".
+
+In the window both dialogs have mrSurfViewer's / mrFlatViewer's 3-D view beside them
+(plot/viewers.py ImportPreview, in a window of its own that can be turned with the mouse): it
+shows the surface (and patch) of the dialog's choices and follows them -- the file popups and
+the FreeSurfer offset box call it back -- as MATLAB's viewer does while its dialog is open. It
+closes with the dialog; without a GUI it is not made.
 
 ``import_freesurfer`` has no menu item in MATLAB, where mlrImportFreeSurfer is run from the
 command line to write a FreeSurfer subject's SurfRelax files before importing them as above. Here
@@ -37,6 +43,7 @@ from ..core.view import view_get, view_set
 from ..io.flat import flat_base_name, flat_viewer_choices, import_flat_off
 from ..io.surface import (import_surface_off, is_freesurfer_surfrelax, load_surf_off, load_vff,
                           surf_viewer_params)
+from ..plot.viewers import flat_import_preview, surface_import_preview
 
 __all__ = ["import_flat", "import_surface", "import_freesurfer", "surface_import_choices"]
 
@@ -53,6 +60,22 @@ _FILE_FIELDS = {"outerSurface": ("an outer (display) surface", "*.off"),
 def _on_top(first, items):
     """putOnTopOfList: ``first`` followed by the other ``items`` (no duplicates)."""
     return [first] + [x for x in items if x != first]
+
+
+def _preview(make):
+    """mrSurfViewer / mrFlatViewer's 3-D view beside an import dialog (plot/viewers.py
+    ImportPreview): made only when the user interface draws (a script without a GUI would load
+    the surfaces for nothing), and never in the way of the import -- a preview that cannot be
+    made is left out (the import's own checks say what is wrong)."""
+    if not getattr(mlr.ui, "draws", False):
+        return None
+    try:
+        with mlr.ui.wait_cursor():
+            return make()
+    except Exception as e:  # noqa: BLE001
+        from ..core.ui import report_error
+        report_error(e, "(the import's 3-D preview)", quiet=True)
+        return None
 
 
 def surface_import_choices(path, defaults):
@@ -95,15 +118,21 @@ def import_surface(v, filename=None):
                  f"{os.path.basename(filename)}.")
     choices = surface_import_choices(path, defaults)
     freesurfer = is_freesurfer_surfrelax(path)
-    info = [[field, choices[field], _help(field)] for field in _FILE_FIELDS]
+    seed = {field: choices[field][0] for field in _FILE_FIELDS}
+    seed["fixFreeSurferOffset"] = 1.0 if freesurfer else 0.0
+    preview = _preview(lambda: surface_import_preview(path, seed, freesurfer))
+    more = (lambda field: preview.options(field)) if preview is not None else (lambda field: [])
+    info = [[field, choices[field], _help(field)] + more(field) for field in _FILE_FIELDS]
     info.append(["fixFreeSurferOffset", 1.0 if freesurfer else 0.0, "type=checkbox",
                  "Place FreeSurfer surfaces where FreeSurfer has them. MATLAB's import puts them "
                  "(1/voxel size - 1) voxels off on each axis (0.3 mm at 0.7 mm; nothing at 1 mm); "
                  "untick to reproduce MATLAB exactly. Ticked by default for surfaces inside a "
-                 "FreeSurfer subject."])
-    seed = {field: choices[field][0] for field in _FILE_FIELDS}
-    seed["fixFreeSurferOffset"] = 1.0 if freesurfer else 0.0
-    answer = mlr.ui.ask_params("Import surface (mrSurfViewer)", info, seed)
+                 "FreeSurfer subject."] + more("fixFreeSurferOffset"))
+    try:
+        answer = mlr.ui.ask_params("Import surface (mrSurfViewer)", info, seed)
+    finally:
+        if preview is not None:
+            preview.close()
     if answer is None:
         return None
 
@@ -235,9 +264,16 @@ def import_flat(v, filename=None):
     path, flat_name, n_parent = choices["path"], choices["flatFileName"], choices["nParent"]
     freesurfer = is_freesurfer_surfrelax(path)
     lists = {field: list(choices[field]) + [FIND] for field in _FLAT_FILE_FIELDS}
+    seed = {"path": path, "flatFileName": flat_name, "baseValues": "curvature",
+            "threshold": 1.0, "flipFlag": 0.0, "flatRes": 2.0,
+            "flatBaseName": flat_base_name(flat_name),
+            "fixFreeSurferOffset": 1.0 if freesurfer else 0.0}
+    seed.update({field: lists[field][0] for field in _FLAT_FILE_FIELDS})
+    preview = _preview(lambda: flat_import_preview(path, flat_name, seed, freesurfer))
+    more = (lambda field: preview.options(field)) if preview is not None else (lambda field: [])
     info = [["path", path, "editable=0", "The directory path to the flat file"],
             ["flatFileName", flat_name, "editable=0", "The flat patch file"]]
-    info += [[field, lists[field], _FLAT_HELP[field]] for field in _FLAT_FILE_FIELDS]
+    info += [[field, lists[field], _FLAT_HELP[field]] + more(field) for field in _FLAT_FILE_FIELDS]
     info += [["baseValues", ["curvature", "thickness"],
               "What values to use for the flat patch base amplitudes"],
              ["threshold", 1.0, "type=checkbox", "Whether or not to threshold the flat patch"],
@@ -250,13 +286,12 @@ def import_flat(v, filename=None):
               "Place FreeSurfer surfaces where FreeSurfer has them. MATLAB's import puts them "
               "(1/voxel size - 1) voxels off on each axis (0.3 mm at 0.7 mm; nothing at 1 mm); "
               "untick to reproduce MATLAB exactly. Ticked by default for surfaces inside a "
-              "FreeSurfer subject."]]
-    seed = {"path": path, "flatFileName": flat_name, "baseValues": "curvature",
-            "threshold": 1.0, "flipFlag": 0.0, "flatRes": 2.0,
-            "flatBaseName": flat_base_name(flat_name),
-            "fixFreeSurferOffset": 1.0 if freesurfer else 0.0}
-    seed.update({field: lists[field][0] for field in _FLAT_FILE_FIELDS})
-    answer = mlr.ui.ask_params("Import flat patch (mrFlatViewer, importFlatOFF)", info, seed)
+              "FreeSurfer subject."] + more("fixFreeSurferOffset")]
+    try:
+        answer = mlr.ui.ask_params("Import flat patch (mrFlatViewer, importFlatOFF)", info, seed)
+    finally:
+        if preview is not None:
+            preview.close()
     if answer is None:
         return None
 

@@ -73,6 +73,83 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 # --- end of the MATLAB reference status ---------------------------------------------------------
 
 
+# --- the example data are read-only --------------------------------------------------------------
+# The example sessions and FreeSurfer subjects are the user's data (and MATLAB's stored outputs in
+# them are the validation references): no test may write into them -- tests copy what they need
+# to tmp_path. A run records every file and folder under them (size, mtime) before the tests and
+# fails, naming what changed, if anything was written, added or removed (on 2026-11-25 a
+# corAnal.mat in the example session was found rewritten by mrPyTools; nothing caught it).
+_DATA_SNAPSHOT: dict = {}
+_DATA_CHANGES: list = []
+
+
+def _data_roots() -> list:
+    roots = [_session_dir(), _er_session_dir()]
+    for env, default in (("MRPY_TEST_SURFRELAX", "~/dataLocal/freesurfer/s0017b/surfRelax"),
+                         ("MRPY_TEST_FREESURFER", "~/dataLocal/freesurfer/CBPatient4_7T")):
+        p = os.environ.get(env) or os.path.expanduser(default)
+        if os.path.isdir(p):
+            roots.append(p)
+    return [os.path.realpath(r) for r in roots if r]
+
+
+def _data_snapshot(roots) -> dict:
+    out = {}
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            for name in dirnames + filenames:
+                p = os.path.join(dirpath, name)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                out[p] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+class _DataGuard:
+    """Prints what changed in the example data at the end of the run (registered as its own
+    plugin so that the MATLAB reference block above stays self-contained)."""
+
+    def pytest_terminal_summary(self, terminalreporter):
+        _report_data_changes(terminalreporter)
+
+
+def pytest_sessionstart(session):
+    _DATA_CHANGES.clear()
+    _DATA_SNAPSHOT.clear()
+    if os.environ.get("MRPY_CHECK_DATA", "1") != "0":
+        _DATA_SNAPSHOT.update(_data_snapshot(_data_roots()))
+        if not session.config.pluginmanager.has_plugin("mrpytools-data-guard"):
+            session.config.pluginmanager.register(_DataGuard(), "mrpytools-data-guard")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not _DATA_SNAPSHOT:
+        return
+    roots = sorted({r for r in _data_roots()})
+    after = _data_snapshot(roots)
+    for p in sorted(set(_DATA_SNAPSHOT) | set(after)):
+        before, now = _DATA_SNAPSHOT.get(p), after.get(p)
+        if before != now:
+            what = "added" if before is None else "removed" if now is None else "changed"
+            _DATA_CHANGES.append(f"{what}: {p}")
+    if _DATA_CHANGES:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def _report_data_changes(terminalreporter):
+    if _DATA_CHANGES:
+        terminalreporter.section("THE EXAMPLE DATA WERE MODIFIED", red=True, bold=True)
+        for line in _DATA_CHANGES[:50]:
+            terminalreporter.line(line, red=True)
+        if len(_DATA_CHANGES) > 50:
+            terminalreporter.line(f"... and {len(_DATA_CHANGES) - 50} more", red=True)
+        terminalreporter.line("A test wrote into the read-only example data (tests must copy what "
+                              "they need to tmp_path); the run fails.", red=True)
+# --- end of the read-only data check ---------------------------------------------------------
+
+
 @pytest.fixture(autouse=True)
 def _isolated_prefs(tmp_path_factory, monkeypatch):
     """Every test starts from MATLAB's default preferences, not from the ~/.mrDefaults.mat of

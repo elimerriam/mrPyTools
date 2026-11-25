@@ -30,6 +30,7 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `mrWaitBar` | `with mlr.ui.progress(text) as p: p.update(fraction)` (old style: `mlr.progress(text, fraction)`); an analysis' compute stage reports through its `progress(fraction, text)` argument instead (next-to-last section) |
 | `drawnow`, the busy pointer | `mlr.ui.drawnow()` (repaint now; no-op without a GUI), `with mlr.ui.wait_cursor(): ...` |
 | `figure`/`selectGraphWin` + plotting, `getpts`, `msgbox` | `mlr.ui.show_figure(spec, name=...)` with a FigureSpec ("A plot is a FigureSpec"), `mlr.ui.get_points(v, prompt)`, `mlr.ui.info_dialog(text)` / `mlr.ui.text_window(text)` |
+| 3-D figures: `patch`/`surface`/`plot3`, `view(az,el)`, `camup`, `rotate3d` | build a `plot.scene3d.Scene` and `handle = mlr.ui.show_scene(scene, name=...)` ("A 3-D view is a scene"; mrSurfViewer/mrFlatViewer in plot/viewers.py) |
 | `saveSession` | `from mrpytools.core.mlr import save_session; save_session()`; may raise `SessionChangedError` (another program changed mrSession.mat and the user cancelled overwriting it) -- let it propagate |
 | `isscan/isroi/...` | `mrpytools.core.validate` |
 | transforms | `mrpytools.core.xforms` (already validated against MATLAB — call these, don't re-derive) |
@@ -254,6 +255,53 @@ nothing is drawn: HeadlessUI keeps the handles (`headless_ui.figures[-1].spec`).
 (gui/graphwindow.py) only draws and maps mouse and key events to the handlers; a figure's first
 drawing raises its window, its updates do not. A plot function returns its FigureSpec and shows
 it unless `show=False` (plot/plots.py).
+
+## A 3-D view is a scene
+
+The 3-D counterpart of a FigureSpec (plot/scene3d.py): a viewer builds a `Scene` -- all numbers
+computed Qt-free -- and shows it with `mlr.ui.show_scene`; gui/scenewindow.py draws it with vispy.
+plot/viewers.py (mrSurfViewer, mrFlatViewer) is the pattern; renderIn3D will be one too.
+
+* `Scene(name, items, camera, title, status, bgcolor, xdir/ydir/zdir, aspect, on_click, on_key,
+  on_move, on_camera)`: `name` the window title; `title` MATLAB's `title` (a label above the
+  view); `status` a line under it; `xdir` etc. 'normal' / 'reverse' (MATLAB's XDir ...: mirrored
+  by the window, the data stay MATLAB's); `aspect` MATLAB's `daspect`.
+* Items: `Mesh(vertices, faces, colors, color, alpha, lighting, tag, pickable)` -- faces
+  **0-based** (`tris - 1`), `colors` n x 3 (or n x 4) per vertex, unlit unless `lighting`
+  (renderIn3D's `lighting phong`); `Lines(points, color, width, connect='strip'|'segments')`;
+  `Points(points, colors, color, size, on_top)`; `ImagePlane(rgb, transform)` -- an RGB image
+  (build it with figure.image_rgb8) placed by a 4 x 4 taking MATLAB's image axes coordinates
+  (x = column, y = row, pixel centres at integers) to data coordinates (`plane_transform(origin,
+  x_axis, y_axis)`; renderIn3D's textured base slices).
+* `Camera(azimuth, elevation, up, interactive)`: MATLAB's `view(az, el)` and `camup` ((0, 0, 1)
+  or (0, 0, -1)), orthographic. vispy's TurntableCamera angles are MATLAB's
+  (`turntable_angles`, checked against vispy's matrices in tests/test_scene3d.py; an elevation
+  beyond +-90 or camup -z becomes vispy's up '-z'). `interactive`: the mouse turns and zooms it
+  (rotate3d); the window reports the turn to `on_camera(az, el, up)` when the button is
+  released. A view with `Camera(0, 90)` (not interactive) is 2-D: fitted exactly.
+* Handlers return a new Scene or None: `on_click(hit, modifiers)`, `on_move(hit)` (~30 a second;
+  hit None over nothing), `on_key(key)`. A `Hit` has the `item` index and the 0-based `vertex`
+  of a mesh (the front-most face's nearest vertex, as the main window picks) or of pickable
+  points, or the image coordinates `x`, `y` on an image plane.
+* Redrawing: the window keeps the items that are the very objects it shows, recolours a mesh
+  whose `vertices` and `faces` are the same arrays as before (a colour change costs no upload),
+  and moves the camera only when the scene's `Camera` changes -- so keep item objects (and the
+  centred vertex arrays) across scenes that do not change them, and never modify an item shown.
+
+```python
+handle = mlr.ui.show_scene(scene, name="renderIn3D")   # one window per name (none: a new one)
+handle.update(new_scene)                                 # only what changed is redrawn
+handle.on_close(fn); handle.close()
+handle.click(Hit(0, vertex=12)); handle.camera_moved(30, 20)   # what the window calls; tests too
+mlr.ui.draws                                             # False without a GUI: skip previews
+```
+
+Without a GUI nothing is drawn: HeadlessUI keeps the handles (`headless_ui.scenes[-1].scene`). A
+viewer is a class holding MATLAB's global state with one method per callback and `scene()`; its
+dialog is a modeless `params_dialog` whose one callback finds the field edited (plot/viewers.py
+`_Viewer`). A modal dialog can drive a window beside it through its fields' own callbacks
+(`'callback', fn, 'callbackArg', field` in a paramsInfo row: core/ui.py `FieldCallbacks`, called
+by QtUI's dialogs, which then block only the main window): edit/surfaces.py's import previews.
 
 ## An analysis runs in three stages
 
