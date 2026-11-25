@@ -60,14 +60,14 @@ of it gets more expensive with GLM_v2 (~11,700 MATLAB lines) and pRF, so both sa
   a stale mesh [checked; fixed in 81e589f]. glmContrastPlot converted the whole ehdr to float64
   once per ROI voxel [checked; fixed]. `isanalysis`/`isoverlay` deep-copy whole analyses on every
   install and group switch (MatStruct.copy() is deep by default; ~400 MB for the 7T erAnal)
-  [checked; open]. view_get costs ~50 us a call against 1.6 us for direct access, and the clip
+  [checked; fixed in 3e3c074]. view_get costs ~50 us a call against 1.6 us for direct access, and the clip
   min/max is recomputed twice per user action [open]. Make validation status checkable: report
   skipped validation suites, a `--require-reference` option, a committed manifest of reference
   files (SHA-256, MATLAB version, mrTools commit), an ARCHITECTURE.md enforced by tests [open].
   Guard mrSession.mat against a second writer (MATLAB and Python open on the same session) [open].
   Split the renderer into stages with explicit cache keys before considering a GPU renderer.
 - Opus: the test suite read the real ~/.mrDefaults.mat [checked; fixed in 81e589f]. core/xforms.py
-  de-duplicates warnings by the id() of objects it does not keep alive [open]. FigureSpec will need
+  de-duplicates warnings by the id() of objects it does not keep alive [fixed in 3e3c074]. FigureSpec will need
   image panels and buttons for pRF and GLM_v2 plots. Decide the validation rule for
   non-deterministic analyses before porting them (pRF's lsqnonlin/fminsearch, permutation
   statistics): model and objective bit-exact, fitted parameters within the fit tolerance,
@@ -88,10 +88,10 @@ Same diagnosis and nearly the same ranking. Fable reported more concrete defects
 ones, all verified); Opus reported two unique verified issues plus the forward-looking validation
 rule, and made one false claim (that the colormap copies are identical -- true only at the
 default 96 colours). One run each, at default settings, so weak evidence. The same day a Fable
-sub-agent also did the statistics audit (docs/differences.md, last section); its findings checked
+sub-agent also did the statistics audit (docs/differences.md, section "Statistics audit of mrTools"); its findings checked
 out.
 
-## Proposed sequence (status as of 2026-11-24)
+## Proposed sequence (all five steps done and GUI-tested, 2026-11-25)
 
 Each step is its own commit and must keep every MATLAB reference test green:
 
@@ -99,16 +99,16 @@ Each step is its own commit and must keep every MATLAB reference test green:
    the colormaps). The import-direction test and the wider layering (moving load_tseries/load_anat
    out of io, reconcile into the model layer, the analysis<->edit cycle) are not done yet; they fit
    naturally with step 3.
-2. **Done (fc095a2), GUI run pending**: core/ui.py's UserInterface/HeadlessUI behind `mlr.ui`
+2. **Done (fc095a2), GUI-tested**: core/ui.py's UserInterface/HeadlessUI behind `mlr.ui`
    (the old `mlr.warn/ask/...` names forward to it, so call sites and test patches are
    unchanged); logging and a log file; every caught GUI error opens a dialog with the traceback;
    an autouse fixture gives each test a fresh headless UI. Not done: migrating call sites to the
    explicit methods, and moving viewGet's reads of GUI widget state (`gui_state`) onto the view.
-3. **Done (7bf60e1), GUI run pending**: src/mrpytools/plugins/ (AnalysisType and MenuCommand
+3. **Done (7bf60e1), GUI-tested**: src/mrpytools/plugins/ (AnalysisType and MenuCommand
    records, builtin.py registering everything, load_plugins); the Analysis menu, Recompute
    (keyed on guiFunction), interrogator lookup and feval are built from it. Not done: the
    'selectedPlugins' preference, colormaps in the registry, overlay-level merge guard.
-4. **Done (d9467a1), GUI run pending**: core/jobs.py (prepare/compute/install, Qt-free
+4. **Done (d9467a1), GUI-tested**: core/jobs.py (prepare/compute/install, Qt-free
    JobRunner) and gui/jobs.py (compute in a thread, results delivered by a queued signal); corAnal,
    eventRelated, eventRelatedGlm and timeSeriesStats run in the background with a working Cancel;
    one job at a time. Motion compensation, Average and Concatenate stay synchronous.

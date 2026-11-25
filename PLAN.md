@@ -1,5 +1,10 @@
 # mrPyTools — plan for a Python re-implementation of mrTools (mrLoadRet)
 
+> **Status, 2026-11-25:** this is the original plan (draft 1). Scope has grown well past v1 (see
+> HANDOFF.md, "Decisions agreed"), and the architecture described in §3 was replaced by the one in
+> notes/07_design_review.md (mlab, mlr.ui, the plugins registry, prepare/compute/install jobs;
+> MatStruct, not typed dataclasses). For the current state and next steps read HANDOFF.md.
+
 Draft 1, 2026-11-19. For review and iteration. Detailed specs live in `notes/`:
 
 | file | contents |
