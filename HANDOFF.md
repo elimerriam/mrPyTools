@@ -36,8 +36,8 @@ analysis, eventRelatedPlot, the canonical-HRF GLM, glmContrastPlot and the .off 
 | 8 — surface import (.off, then FreeSurfer direct) | **done and validated on real data** (f342677): the .off import reproduces s0017b's stored MATLAB base; the direct FreeSurfer import (with mri_convert in Python) reproduces CBPatient4_7T's MATLAB-written .off, curvature and volume. MATLAB's FreeSurfer surface offset ((1/d − 1) voxels; 0.3 mm per axis at 0.7 mm) is **corrected by default** at import, with a MATLAB switch and a fix-surface-offset tool (b3f30b3). In the GUI since ee0cb38: File > Base anatomy > Import surface (mrSurfViewer's choices, no 3-D preview) and Import FreeSurfer subject... (GUI-tested by the user: surfRelax import works). Flats since d011ff1: File > Base anatomy > Import flat (importFlatOFF) and the makeFlat interrogator (mrFlatMesh), reproducing all 20 MATLAB-made patches -- **GUI run pending** |
 | 7 polish | not started (PLAN.md §4) |
 
-Test suite: 814 tests (`python -m pytest`): 787 pass and 27 skip in the sandbox as of commit
-d011ff1 with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
+Test suite: 839 tests (`python -m pytest`): 812 pass and 27 skip in the sandbox as of commit
+953166b with both example sessions, the phase1/phase2/GLM reference files and the local FreeSurfer
 copies connected (the skips are the phase0/4/5/motion references and Qt). On the Mac also
 `pytest -m gui tests/test_gui.py` -- **not run since 81e589f**, which touched gui/imageview.py,
 and steps 1/5 changed core code the GUI uses. Tests run with MATLAB's default preferences (autouse
@@ -51,7 +51,7 @@ test_[n-z]*.py.
 
 ### Working tree state at the end of the 2026-11-24 session
 
-Clean: everything is committed and tested (last commit d011ff1, or the HANDOFF commit after it).
+Clean: everything is committed and tested (last commit 953166b, or the HANDOFF commit after it).
 The user pushes from the Mac (`git push`). Local FreeSurfer copies are in ~/dataLocal/freesurfer
 (s0017b, CBPatient4_7T; s0108cm/surfRelax is a symlink into Box -- leave it alone); connect that
 folder for the real-data tests, with MRPY_TEST_SURFRELAX=<mnt>/freesurfer/s0017b/surfRelax and
@@ -70,24 +70,25 @@ MATLAB-made base. Not yet checked on a real sub-millimetre *flat* base. Every MA
 base of a sub-millimetre FreeSurfer subject (and analyses that sampled depths through it) still
 carries the offset; worth telling the mrTools maintainers.
 
-### First: the GUI check of the flat maps (d011ff1)
+### First: the GUI check of makeFlat's new flattening methods (953166b)
 
-New: File > Base anatomy > Import flat (importFlatOFF) and the makeFlat interrogator (mrFlatMesh
-cut-and-flatten in the background). In the venv: `python -m pytest -m gui tests/test_gui.py -rs`,
-then on a session copy: (1) Import flat -> ~/dataLocal/freesurfer/s0017b/surfRelax/
-x0017b_left_WM_Flat_77_44_114_Rad45.off -> popups show 0017b_left_GM/WM, 0017b_left_Curv.vff,
-0017b_mprage_pp.hdr -> OK -> a 181x181 flat becomes current; (2) Interrogate Overlay on, choose
-makeFlat, click a point of a surface (or volume) base -> two dialogs (start point/radius; makeFlat)
--> a "Make flat" progress bar with Cancel and no graph window -> the new flat base becomes
-current, its .off written next to the surfaces as MATLAB does; Cancel installs nothing; a second
-click while it runs says "still running"; (3) on a 3-D surface base, check the surface does not
-start rotating with the mouse after the dialogs (if it does, trigger acting interrogators on
-mouse release in imageview.py). Flat background: the owner chose to match his MATLAB, so
-import_flat_off defaults to matlabPyrTools' blur.m (1514ed8; blur_toolbox="mrTools" gives mrTools'
-own, 4x brighter); a makeFlat click where MATLAB's user clicked now reproduces the stored flat base
-exactly, image included.
+makeFlat's second dialog now has a flattenMethod popup -- mrFlatMesh (default, MATLAB's), conformal
+(least-squares conformal map: angles kept), distance-preserving (geodesic neighbour distances kept,
+mris_flatten's objective, native; no fold-overs) -- and a baseValues popup with area and angle
+distortion maps besides curvature/thickness (also in Import flat). New methods write
+<name>_conformal.off / _distance.off beside MATLAB's; the status bar and the log show a one-line
+distortion summary for every flat; flats are oriented like mrFlatMesh's. On the Mac, in the venv:
+`python -m pytest -m gui tests/test_gui.py -rs`, then make the same patch with each method and
+compare (distortion maps as the base image). Distance-preserving takes ~5 s for a 45 mm patch of
+s0017b, ~50 s for a 75 mm patch of the 0.7 mm CBPatient4_7T; the readout adds 1-11 s to plain
+mrFlatMesh flats. Measured distortion (median |areal|, angular, metric) on s0017b L 77_44_114 R45:
+mrFlatMesh .54 / .50 / 22%, conformal .80 / .07 / 26%, distance-preserving .11 / .30 / 7.2%
+(the full table is in docs/differences.md). Not done: FreeSurfer's mris_flatten as a fourth method
+(FreeSurfer is installed on the owner's Mac; one registration in flatmesh/methods.py: write the
+patch as a FreeSurfer .patch.3d, run `mris_flatten -distances 7 12` in the compute stage, killed on
+Cancel, read the flat back).
 
-The surface import menus (ee0cb38) were GUI-tested: importing surfRelax files works.
+The flat maps themselves (d011ff1, blur default 1514ed8) were GUI-tested: "works great".
 
 ### Earlier on 2026-11-24: the GUI tests had been skipped
 
