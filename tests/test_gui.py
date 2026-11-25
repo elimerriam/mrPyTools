@@ -106,7 +106,7 @@ def test_interrogate_click_opens_graph_window(win, qtbot):
     assert win._graph_win.windowTitle() == "timecoursePlot"
     # corAnalPlot via the popup; 'Replace' reuses the same window
     first = win._graph_win
-    win.interrogatorPopup.activated.emit(2)
+    win.interrogatorPopup.activated.emit(win.interrogatorPopup.findText("corAnalPlot"))
     assert win._interrogator == "corAnalPlot"
     win._mouse_clicked(row, col)
     assert win._graph_win is first and first.windowTitle() == "corAnalPlot"
@@ -668,3 +668,104 @@ def test_import_surface_menu_items(win, monkeypatch):
         acts[label].trigger()
     assert [c[0] for c in calls] == ["surface", "freesurfer"]
     assert all(c[1] is win.v for c in calls)
+
+
+@pytest.mark.session
+def test_import_flat_menu_item(win, monkeypatch):
+    """File > Base anatomy > Import flat (importFlatMenuItem_Callback) is enabled and runs
+    edit/surfaces.py's import_flat with the view; the base it returns is announced."""
+    from mrpytools.edit import surfaces as SURF
+    from mrpytools.io.matfile import MatStruct
+    calls = []
+    monkeypatch.setattr(SURF, "import_flat",
+                        lambda v, *a: calls.append(v) or MatStruct(name="my_flat"))
+    file_menu = next(a.menu() for a in win.menuBar().actions() if a.text() == "File")
+    base_menu = next(a.menu() for a in file_menu.actions() if a.text() == "Base anatomy")
+    acts = {a.text(): a for a in base_menu.actions() if a.text()}
+    assert acts["Import flat"].isEnabled()
+    acts["Import flat"].trigger()
+    assert calls == [win.v]
+    assert "my_flat" in win.statusBar().currentMessage()
+
+
+def _fake_make_flat_stages(win, monkeypatch, started=None):
+    """makeFlat's prepare/compute replaced (no dialogs, no flattening): compute returns, in a
+    worker thread, a copy of the current base named 'xflat' -- or, with ``started``, waits to be
+    cancelled. Returns the list of compute threads."""
+    import threading
+    from mrpytools.analysis import makeflat as MF
+    from mrpytools.core.jobs import check_cancelled
+    from mrpytools.core.view import view_get
+    from mrpytools.io.matfile import MatStruct
+    base = view_get(win.v, "base").copy(deep=False)
+    base.name = "xflat"
+    threads = []
+
+    def prepare(v, params=None, **kw):
+        return MF.MakeFlatJob(group_name="Averages", surf=None,
+                              params=MatStruct(path="/nowhere", flatFileName="xflat.off"))
+
+    def compute(job, progress, cancelled):
+        threads.append(threading.current_thread())
+        if started is not None:
+            started.set()
+            while True:
+                check_cancelled(cancelled)
+                threading.Event().wait(0.01)
+        progress(0.5, "flattening")
+        return MF.MakeFlatResult(job=job, summary=None, flipped=False, flat_file="", base=base)
+    monkeypatch.setattr(MF, "prepare_make_flat", prepare)
+    monkeypatch.setattr(MF, "compute_make_flat", compute)
+    return threads
+
+
+def _choose_make_flat(win):
+    from mrpytools.render.display import refresh_display
+    q = refresh_display(win.v).roi[0]
+    win._interrogate_action.trigger()                    # Plots > Interrogate Overlay on
+    win.interrogatorEdit.setText("makeFlat")
+    win.interrogatorEdit.editingFinished.emit()
+    assert win._interrogator == "makeFlat"
+    return int(q.x[0]), int(q.y[0])
+
+
+@pytest.mark.session
+def test_make_flat_interrogator_runs_in_the_background(win, qtbot, monkeypatch):
+    """makeFlat as the interrogator: the click hands the flattening to the window's job runner
+    and opens no graph window; the Analysis menu waits while it runs; the flat base the job
+    installs becomes the current base and the status bar names it."""
+    import threading
+    from mrpytools.core.view import view_get
+    threads = _fake_make_flat_stages(win, monkeypatch)
+    row, col = _choose_make_flat(win)
+    n_graph = len(win._graph_windows)
+    win._mouse_clicked(row, col)
+    assert win._jobs.busy and win._jobs.job.task.title == "Make flat"
+    assert not win._registered_actions["corAnal"].isEnabled()
+    clicked = view_get(win.v, "mouseDownBaseCoords")
+    assert clicked.shape == (1, 3) and np.all(np.isfinite(clicked))
+    qtbot.waitUntil(lambda: not win._jobs.busy, timeout=30000)
+    assert threads and threads[0] is not threading.main_thread()
+    assert len(win._graph_windows) == n_graph            # no graph window for an act
+    assert view_get(win.v, "baseName") == "xflat"
+    qtbot.waitUntil(lambda: win.basePopup.currentText() == "xflat", timeout=5000)
+    assert win.statusBar().currentMessage() == "Installed flat base xflat"
+    assert win._registered_actions["corAnal"].isEnabled()
+
+
+@pytest.mark.session
+def test_make_flat_is_refused_while_a_job_runs_and_can_be_cancelled(win, qtbot, monkeypatch):
+    import threading
+    from mrpytools.core.view import view_get
+    started = threading.Event()
+    threads = _fake_make_flat_stages(win, monkeypatch, started=started)
+    row, col = _choose_make_flat(win)
+    names = view_get(win.v, "baseNames")
+    win._mouse_clicked(row, col)
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    win._mouse_clicked(row, col)                         # a second click: refused
+    assert len(threads) == 1 and "is still running" in win.statusBar().currentMessage()
+    win._jobs.cancel()
+    qtbot.waitUntil(lambda: not win._jobs.busy, timeout=10000)
+    assert view_get(win.v, "baseNames") == names
+    assert win.statusBar().currentMessage() == "Make flat cancelled"

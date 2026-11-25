@@ -280,3 +280,23 @@ def test_cli_fix_surface_offset(tmp_path, capsys):
     assert main(["fix-surface-offset", str(out_path)]) == 1          # already corrected
     assert main(["fix-surface-offset", str(path)]) == 1              # would overwrite
     assert "already corrected" in capsys.readouterr().out
+
+
+def test_imported_base_has_the_permutation_matrix_not_a_tuple(tmp_path):
+    """import_surface_off stored get_permutation_matrix's (matrix, indices) tuple (found while
+    porting importFlatOFF)."""
+    params, _ = _fs_layout(tmp_path)
+    base = import_surface_off(None, params=params)
+    pm = np.asarray(base.permutationMatrix, dtype=float)
+    assert pm.shape == (3, 3) and np.allclose(np.abs(pm).sum(axis=0), 1)
+
+
+def test_correcting_a_flat_base_keeps_outside_pixels_at_zero():
+    from mrpytools.io.surface import correct_surface_offset
+    coords = np.zeros((1, 2, 1, 3))
+    coords[0, 0, 0] = [10.0, 20.0, 30.0]                 # one patch pixel, one outside (zeros)
+    base = MatStruct(type=1.0, coordMap=MatStruct(innerCoords=coords, outerCoords=coords.copy()))
+    fixed, offset = correct_surface_offset(base, voxel_size=0.5)
+    got = np.asarray(fixed.coordMap.innerCoords)
+    np.testing.assert_allclose(got[0, 0, 0], [9.0, 19.0, 29.0])
+    assert not np.any(got[0, 1, 0])

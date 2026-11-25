@@ -329,7 +329,7 @@ class MainWindow(QtWidgets.QMainWindow):
         act(b, "Load from volume directory", lambda: self._load_anat(volume_dir=True))
         act(b, "Use current scan")
         act(b, "Export surface", sep=True)
-        act(b, "Import flat", sep=True)
+        act(b, "Import flat", lambda: self._import_command(SURF.import_flat), sep=True)
         act(b, "Import surface", lambda: self._import_command(SURF.import_surface))
         act(b, "Import FreeSurfer subject...", lambda: self._import_command(SURF.import_freesurfer))
         act(b, "Save", lambda: self._file_command(FS.save_base, "Saved base anatomy"), sep=True)
@@ -907,14 +907,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self._interrogate_coords(c)
 
     def _interrogate_coords(self, c):
+        """Call the interrogator for the clicked coordinates. One that plots gets a graph window
+        for its figure. One that acts (makeFlat: plot/interrogators.py ``background``) gets the
+        window's job runner -- refused while another job runs, as Analysis-menu items are -- and
+        no graph window; if it changed the view without a job (synchronously) the window resyncs
+        and redraws, otherwise the job runner does when the job ends (_job_state)."""
+        from ..core.jobs import is_background_job
+        from ..plot.interrogators import FigureSpec
         shift = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
+        acts = L.interrogator_acts(self._interrogator)
+        if acts and self._jobs.busy:
+            self.show_message(f"{self._jobs.job.task.title} is still running: wait for it to "
+                              "finish, or cancel it, before starting another")
+            return
         try:
-            spec = L.interrogate_coords(self.v, c, self._interrogator, shift)
+            spec = L.interrogate_coords(self.v, c, self._interrogator, shift,
+                                        runner=self._jobs if acts else None)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
             report_error(e, title=self._interrogator)
             return
-        if spec is not None:
+        if isinstance(spec, FigureSpec):
             self._select_graph_window().show_figure(spec)
+        elif spec is not None and not is_background_job(spec):
+            self.schedule_sync()
+            self.schedule_refresh()
 
     def _interrogator_chosen(self, index):
         """defaultInterrogatorsHandler: picking an entry sets the function field; the popup goes
@@ -1123,12 +1139,12 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             base = fn(self.v)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
-            report_error(e, title="Import surface")
+            report_error(e, title="Import")
             base = None
         self.schedule_sync()
         self.schedule_refresh()
         if base is not None:
-            self.show_message(f"Imported surface: {base.name}")
+            self.show_message(f"Imported base anatomy: {base.name}")
 
     def _file_command(self, fn, done_message=None):
         """File-menu save commands: run, report the written file(s) in the status bar."""

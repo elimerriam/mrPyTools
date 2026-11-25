@@ -1,4 +1,10 @@
-"""File > Base anatomy > Import surface, and Import FreeSurfer subject.
+"""File > Base anatomy > Import flat, Import surface, and Import FreeSurfer subject.
+
+``import_flat`` is mrLoadRetGUI's importFlatMenuItem_Callback: importFlatOFF asks for a flat patch
+(.off), mrFlatViewer offers the surfaces, curvature and anatomy to build the flat base from, and
+importFlatOFF's 'Flat patch parameters' (base values, threshold, flip, resolution, name) follow;
+here both are one dialog, without mrFlatViewer's 3-D view of the patch. The base is made by
+io.flat.import_flat_off and installed with ``viewSet(v,'newBase',base)``.
 
 ``import_surface`` is mrLoadRetGUI's importSurfaceMenuItem_Callback: importSurfaceOFF asks for one
 of the segmented surfaces (an .off file), mrSurfViewer offers the file set to build the base from,
@@ -13,8 +19,8 @@ surfaces, import those or convert again; otherwise convert (io.freesurfer.mlr_im
 which needs no FreeSurfer installation); then the import above, starting from the left white
 matter surface.
 
-Both correct MATLAB's FreeSurfer surface offset by default (io.surface.import_surface_off,
-docs/differences.md): the dialog has a checkbox for it, ticked for surfaces inside a FreeSurfer
+All three correct MATLAB's FreeSurfer surface offset by default (io.surface.import_surface_off,
+docs/differences.md): the dialogs have a checkbox for it, ticked for surfaces inside a FreeSurfer
 subject, which can be unticked to reproduce MATLAB's placement.
 """
 
@@ -23,13 +29,16 @@ from __future__ import annotations
 import glob
 import os
 
+import numpy as np
+
 from ..core.mlr import mlr
 from ..core.prefs import get_pref
 from ..core.view import view_get, view_set
+from ..io.flat import flat_base_name, flat_viewer_choices, import_flat_off
 from ..io.surface import (import_surface_off, is_freesurfer_surfrelax, load_surf_off, load_vff,
                           surf_viewer_params)
 
-__all__ = ["import_surface", "import_freesurfer", "surface_import_choices"]
+__all__ = ["import_flat", "import_surface", "import_freesurfer", "surface_import_choices"]
 
 SAME = "Same as surface"
 FIND = "Find file"
@@ -191,3 +200,108 @@ def import_freesurfer(v, subject_dir=None):
             return None
     left = [f for f in existing if "_left_" in os.path.basename(f)]
     return import_surface(v, (left or existing)[0])
+
+
+# ------------------------------------------------------------------------------- Import flat
+_FLAT_FILE_FIELDS = {"outerCoordsFileName": ("the outer (gray matter) surface", "*.off"),
+                     "innerCoordsFileName": ("the inner (white matter) surface", "*.off"),
+                     "curvFileName": ("a curvature file", "*.vff"),
+                     "anatFileName": ("the 3D anatomy", "*.hdr;*.nii")}
+_FLAT_HELP = {
+    "outerCoordsFileName": "The outer (gray matter) file",
+    "innerCoordsFileName": "The inner (white matter) file",
+    "curvFileName": "The curvature file. This is a file that can be created from the inner (WM) "
+                    "and outer (GM) surface with the command calcCurvature",
+    "anatFileName": "The 3D anatomy file",
+}
+
+
+def import_flat(v, filename=None):
+    """importFlatMenuItem_Callback: choose a flat patch, confirm or change mrFlatViewer's file set
+    and importFlatOFF's flat patch parameters in one dialog, import it (io.flat.import_flat_off)
+    and install it as a new base. Returns the base, or None if cancelled or refused (with a
+    warning saying why)."""
+    if filename is None:
+        filename = mlr.ui.get_file("Choose flat OFF file",
+                                   get_pref("volumeDirectory") or os.getcwd(), "*.off")
+        if not filename:
+            return None
+    filename = os.fspath(filename)
+    choices = flat_viewer_choices(filename)
+    if choices is None:
+        mlr.warn(f"(importFlatOFF) {os.path.basename(filename)} is not a flat patch (an .off file "
+                 "with a #PATCH header)")
+        return None
+    path, flat_name, n_parent = choices["path"], choices["flatFileName"], choices["nParent"]
+    freesurfer = is_freesurfer_surfrelax(path)
+    lists = {field: list(choices[field]) + [FIND] for field in _FLAT_FILE_FIELDS}
+    info = [["path", path, "editable=0", "The directory path to the flat file"],
+            ["flatFileName", flat_name, "editable=0", "The flat patch file"]]
+    info += [[field, lists[field], _FLAT_HELP[field]] for field in _FLAT_FILE_FIELDS]
+    info += [["baseValues", ["curvature", "thickness"],
+              "What values to use for the flat patch base amplitudes"],
+             ["threshold", 1.0, "type=checkbox", "Whether or not to threshold the flat patch"],
+             ["flipFlag", 0.0, "type=checkbox",
+              "Some patches come out flipped.  Use this option to correct this problem"],
+             ["flatRes", 2.0, "incdec=[-1 1]", "minmax=[1 inf]",
+              "Factor by which the resolution of the flat patch is increased"],
+             ["flatBaseName", flat_base_name(flat_name), "Name of the flat base anatomy"],
+             ["fixFreeSurferOffset", 1.0 if freesurfer else 0.0, "type=checkbox",
+              "Place FreeSurfer surfaces where FreeSurfer has them. MATLAB's import puts them "
+              "(1/voxel size - 1) voxels off on each axis (0.3 mm at 0.7 mm; nothing at 1 mm); "
+              "untick to reproduce MATLAB exactly. Ticked by default for surfaces inside a "
+              "FreeSurfer subject."]]
+    seed = {"path": path, "flatFileName": flat_name, "baseValues": "curvature",
+            "threshold": 1.0, "flipFlag": 0.0, "flatRes": 2.0,
+            "flatBaseName": flat_base_name(flat_name),
+            "fixFreeSurferOffset": 1.0 if freesurfer else 0.0}
+    seed.update({field: lists[field][0] for field in _FLAT_FILE_FIELDS})
+    answer = mlr.ui.ask_params("Import flat patch (mrFlatViewer, importFlatOFF)", info, seed)
+    if answer is None:
+        return None
+
+    files = {}
+    for field, (what, spec) in _FLAT_FILE_FIELDS.items():
+        value = str(answer.get(field, seed[field]))
+        if value == FIND:
+            found = mlr.ui.get_file(f"Find {what}", path, spec)
+            if not found:
+                return None
+            value = os.path.relpath(found, path)
+        files[field] = value
+    # mrFlatViewer refuses surfaces and curvature that do not have the patch's parent's vertices
+    sizes = {}
+    for field in ("outerCoordsFileName", "innerCoordsFileName"):
+        hdr = load_surf_off(os.path.join(path, files[field]), load_only_header=True) \
+            if os.path.isfile(os.path.join(path, files[field])) else None
+        if hdr is None:
+            mlr.warn(f"(mrFlatViewer) Could not read {files[field]}")
+            return None
+        sizes[files[field]] = int(np.ravel(hdr.Nvtcs)[0])
+    _, vff = load_vff(os.path.join(path, files["curvFileName"]), load_only_header=True)
+    if vff is None:
+        mlr.warn(f"(mrFlatViewer) Could not read {files['curvFileName']}")
+        return None
+    sizes[files["curvFileName"]] = int(np.ravel(vff["size"])[2])
+    wrong = {name: n for name, n in sizes.items() if n != n_parent}
+    if wrong:
+        mlr.warn(f"(mrFlatViewer) {flat_name} was cut from a surface with {n_parent} vertices, but "
+                 + ", ".join(f"{k} has {n}" for k, n in wrong.items()))
+        return None
+
+    from ..io.matfile import MatStruct
+    params = MatStruct(path=path, flatFileName=flat_name, **files,
+                       baseValues=str(answer.get("baseValues", "curvature")),
+                       threshold=float(answer.get("threshold", 1.0)),
+                       flipFlag=float(answer.get("flipFlag", 0.0)),
+                       flatRes=float(answer.get("flatRes", 2.0)),
+                       flatBaseName=str(answer.get("flatBaseName") or flat_base_name(flat_name)))
+    fix = bool(float(answer.get("fixFreeSurferOffset", seed["fixFreeSurferOffset"])))
+    with mlr.ui.progress(f"(importFlatOFF) Importing {flat_name}") as h:
+        h.update(0.0)
+        base = import_flat_off(params, fix_freesurfer_offset=fix)
+    if base is None:
+        return None
+    view_set(v, "newBase", base)
+    mlr.disp(f"(importFlatOFF) Imported {base.name} as base {view_get(v, 'numBase')}")
+    return base

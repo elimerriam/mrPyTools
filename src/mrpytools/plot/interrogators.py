@@ -7,6 +7,10 @@ list of the visible ROIs (as ROI structs) that contain the clicked voxel.
 MATLAB draws into a figure; here an interrogator returns a :class:`FigureSpec` -- a description of
 the panels, traces, titles and labels that any plotting back end (the GUI uses pyqtgraph) can
 draw. All numbers are computed here, so they can be tested without Qt.
+
+An interrogator may act instead of plotting (makeFlat, analysis/makeflat.py, makes a flat base):
+it carries the attribute ``background = True``, gets the GUI's job runner as ``runner=`` and
+never returns a FigureSpec, so no graph window opens for it (:func:`run_interrogator`).
 """
 
 from __future__ import annotations
@@ -26,7 +30,8 @@ from ..render.rois import _colon
 
 __all__ = ["Trace", "Panel", "FigureSpec", "time_course_plot", "cor_anal_plot",
            "event_related_plot", "glm_contrast_plot", "getcolor", "getsymbol", "INTERROGATORS",
-           "find_interrogator", "run_interrogator", "roi_hits"]
+           "find_interrogator", "run_interrogator", "acts_in_background",
+           "set_mouse_down_coords", "roi_hits"]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -681,9 +686,33 @@ def find_interrogator(name):
     return _registry.find_interrogator(name)
 
 
-def run_interrogator(v, name, scan_coords, base_coords=None, shift_down=False):
-    """mrInterrogator mouseDownHandler: find the clicked ROIs, call the interrogator with the
-    current overlay/scan. Returns its :class:`FigureSpec` (or None)."""
+def set_mouse_down_coords(v, scan_coords=None, base_coords=None):
+    """mrInterrogator mouseDownHandler's first lines: keep the clicked base and scan
+    coordinates in ``MLR.interrogator{viewNum}`` for viewGet 'mouseDownBaseCoords' /
+    'mouseDownScanCoords' (1 x 3; [nan nan nan] when there are none, e.g. outside the scan)."""
+    vn = view_get(v, "viewNum")
+    if vn is None:
+        return
+    state = mlr.interrogator.get(vn)
+    if not isinstance(state, dict):
+        state = mlr.interrogator[vn] = {}
+    nan3 = np.full((1, 3), np.nan)
+    state["mouseDownBaseCoords"] = nan3 if base_coords is None else \
+        np.asarray(base_coords, dtype=float).ravel()[:3].reshape(1, 3)
+    state["mouseDownScanCoords"] = nan3 if scan_coords is None else \
+        np.asarray(scan_coords, dtype=float).ravel()[:3].reshape(1, 3)
+
+
+def run_interrogator(v, name, scan_coords, base_coords=None, shift_down=False, runner=None):
+    """mrInterrogator mouseDownHandler: remember the clicked coordinates (viewGet
+    'mouseDownBaseCoords' / 'mouseDownScanCoords'), find the clicked ROIs, call the interrogator
+    with the current overlay/scan. Returns what it returns: a :class:`FigureSpec` (or None) for
+    an interrogator that plots.
+
+    An interrogator that acts instead (makeFlat) has the attribute ``background = True``: it is
+    also given ``runner=`` (the GUI's job runner, core/jobs.py; None without a GUI) and returns
+    None, the started BackgroundJob or what it installed -- never a figure."""
+    set_mouse_down_coords(v, scan_coords, base_coords)
     fn = find_interrogator(name)
     if fn is None:
         mlr.disp("(mrInterrogator) Cannot find interrogator function")
@@ -692,4 +721,13 @@ def run_interrogator(v, name, scan_coords, base_coords=None, shift_down=False):
     overlay = view_get(v, "currentOverlay")
     scan = view_get(v, "currentScan")
     x, y, z = (int(c) for c in np.ravel(scan_coords)[:3])
+    if getattr(fn, "background", False):
+        return fn(v, overlay, scan, x, y, z, roi, shift_down=shift_down, runner=runner)
     return fn(v, overlay, scan, x, y, z, roi, shift_down=shift_down)
+
+
+def acts_in_background(name) -> bool:
+    """True for an interrogator that acts rather than plots (``background`` attribute: makeFlat):
+    the GUI gives it its job runner and opens no graph window for it."""
+    fn = find_interrogator(name)
+    return fn is not None and bool(getattr(fn, "background", False))

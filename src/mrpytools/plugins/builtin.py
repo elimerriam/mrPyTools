@@ -33,9 +33,12 @@ def _stages(module, name):
 register_function("defaultReconcileParams", _R + "default_reconcile_params")
 register_function("defaultMergeParams", _R + "default_merge_params")
 
-# -- interrogators, in the order of the interrogator popup: mrLoadRet's default timecoursePlot,
-#    then the analyses' (each analysis below names its own)
+# -- interrogators, in the order of the interrogator popup: mrLoadRet's default interrogators
+#    (mrGetPref('defaultInterrogators'): timecoursePlot, makeFlat; searchForVoxel is not ported),
+#    then the analyses' (each analysis below names its own). makeFlat acts rather than plots: it
+#    makes a flat base in the background (analysis/makeflat.py; its ``background`` attribute)
 register_interrogator("timecoursePlot", _I + "time_course_plot")
+register_interrogator("makeFlat", _A + "makeflat:make_flat")
 register_interrogator("corAnalPlot", _I + "cor_anal_plot")
 register_interrogator("timeSeriesStatsPlot", _I + "time_series_stats_plot")
 register_interrogator("eventRelatedPlot", _I + "event_related_plot")

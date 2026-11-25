@@ -26,7 +26,8 @@ from ..mlab import mround
 
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
            "update_gui_state", "interrogator_choices", "interrogate_click", "interrogate_coords", "check_interrogator", "coords_from_base",
-           "multi_axis_mode", "multi_mouse_coords", "on_multi_click", "surface_mouse_coords", "on_arrow_key"]
+           "interrogator_acts", "multi_axis_mode", "multi_mouse_coords", "on_multi_click", "surface_mouse_coords",
+           "on_arrow_key"]
 
 # GLM_v2 roiDisplayModePopup entries and their showROIs values (GLM_v2Plugin.m:141-161, 408-428)
 DISPLAY_MODES = [("Selected ROIs (Voxels)", "selected"), ("Selected ROIs (Perimeter)", "selected perimeter"),
@@ -410,12 +411,24 @@ def interrogate_click(v, row: int, col: int, name: str, shift: bool = False):
     return interrogate_coords(v, mouse_coords(v, row, col), name, shift)
 
 
-def interrogate_coords(v, c, name: str, shift: bool = False):
-    """mrInterrogator mouseDownHandler for mouse coordinates ``c`` (as ``mouse_coords``)."""
+def interrogate_coords(v, c, name: str, shift: bool = False, runner=None):
+    """mrInterrogator mouseDownHandler for mouse coordinates ``c`` (as ``mouse_coords``). Returns
+    the interrogator's FigureSpec, or what an interrogator that acts returns (makeFlat: None, its
+    BackgroundJob when ``runner`` -- the window's job runner -- took the work, or the new base);
+    None for a click outside the scan, which MATLAB also does not pass on."""
+    from ..plot.interrogators import run_interrogator, set_mouse_down_coords
     if c is None or c["scan"] is None:
+        if c is not None:
+            set_mouse_down_coords(v, None, c["base"])
         return None
-    from ..plot.interrogators import run_interrogator
-    return run_interrogator(v, name, c["scan"], c["base"], shift_down=shift)
+    return run_interrogator(v, name, c["scan"], c["base"], shift_down=shift, runner=runner)
+
+
+def interrogator_acts(name: str) -> bool:
+    """True when the interrogator ``name`` acts rather than plots (makeFlat): the window gives it
+    its job runner and opens no graph window for it."""
+    from ..plot.interrogators import acts_in_background
+    return acts_in_background(name)
 
 
 def check_interrogator(name: str, previous: str) -> str:

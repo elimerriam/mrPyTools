@@ -126,8 +126,9 @@ def test_builtin_registrations_resolve_and_name_existing_hooks():
 
 def test_old_tables_are_views_onto_the_registry():
     assert I.INTERROGATORS is R.INTERROGATORS and rc.RECONCILE_FUNCTIONS is R.FUNCTIONS
-    assert L.interrogator_choices() == ["timecoursePlot", "corAnalPlot", "timeSeriesStatsPlot",
-                                        "eventRelatedPlot", "glmContrastPlot"]
+    assert L.interrogator_choices() == ["timecoursePlot", "makeFlat", "corAnalPlot",
+                                        "timeSeriesStatsPlot", "eventRelatedPlot",
+                                        "glmContrastPlot"]
     assert I.find_interrogator("glmContrastPlot") is I.glm_contrast_plot
     assert I.INTERROGATORS["timecoursePlot"] is I.time_course_plot
     assert dict(rc.RECONCILE_FUNCTIONS) == {

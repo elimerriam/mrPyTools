@@ -30,6 +30,7 @@ crashes and data errors; list every deviation here.
 | timeSeriesStatsPlot.m:39-43 averages, plots and Fourier-transforms the ROI over *every* frame, so its title's Mean/Median/STD/mean-std include the junk frames that the voxel panel and the timeSeriesStats overlays drop (a few bright pre-steady-state frames inflate the STD several-fold); for a one-voxel ROI its `mean(roi.tSeries)` averages over time instead of voxels | junk frames dropped, as for the voxel; the ROI mean is always over voxels | plot/interrogators.py |
 | getGlmContrast.m:115 takes the residual degrees of freedom as `length(d.volumes)-size(scm2,2)`, counting only the contrast columns although the null-space columns were fitted too, so every contrast standard error is too small by sqrt((n-nEV)/(n-nC)): 0.9991 for the 7T concatenation (1680 frames), about 0.96 for one 168-frame run with 16 regressors | dof = n - nC - nNull; tests/test_glm_reference.py checks the port equals MATLAB times exactly that factor | analysis/glm.py |
 | overlapCmap with numColors not divisible by 3 (Edit Overlay's default of 256 colours, for example): the subscripts `numGrays+numColors/3+1 : numGrays+2*numColors/3` are not integers, so MATLAB errors | the bounds are truncated: 256 colours give red rows 1-85, green 86-170 and blue 170-256 (blue overlapping green by one row, as MATLAB's does when numColors is divisible by 3). viewSet 'overlayCmap' always uses 96 colours, where nothing changes | core/colormaps.py |
+| makeFlat centres the patch away from the clicked point: one voxel per axis (1.7 mm at 1 mm) when the anatomy's header holds pixdim(6:8) = 0 (mrFlatViewer reads it with cbiReadNiftiHeader, the bases are built with mlrImageReadNiftiHeader's 1s), and MATLAB's FreeSurfer offset on an offset-corrected base or a sub-millimetre FreeSurfer subject's volume (details: "makeFlat and mrFlatMesh" below) | the click is mapped to where the surfaces are (`fix_start_point=False` reproduces MATLAB); the patch's name and file are computed as MATLAB's | analysis/makeflat.py |
 
 ## Kept on purpose (MATLAB quirks reproduced)
 
@@ -73,7 +74,7 @@ crashes and data errors; list every deviation here.
 | mlrImage: Agilent fid/fdf and SDT/EDT images, extension-less names (mlrImageParseArgs adds `niftiFileExtension`), `struct('filename',...)` arguments and view/scanNum arguments are not supported | not needed by the v1 callers (loadAnat, tseries headers); raise or return None with a message |
 | corAnalPlot with `ncycles == 1`: MATLAB's `mean/std(reshape(...)')` reduce along the wrong dimension and errorbar fails | per-time mean, zero error bars | plot/interrogators.py |
 | loadROITSeries / corAnalPlot re-add the clicked ROI struct to a copy of the view (getROICoordinates) just to find its number | the ROI is looked up by name in the view (its last match, as viewGet roiNum) and used by number | io/tseries.py, plot/interrogators.py |
-| interrogators draw into MATLAB figures | they return a `FigureSpec` (panels/traces/titles); the GUI draws it with pyqtgraph in a graph window (same layout: 2x3 grid for corAnalPlot, 2x1 for timecoursePlot); only the registered interrogators are available -- timecoursePlot, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot (plugins/builtin.py), plus what Python plugins register; user-written MATLAB interrogators cannot run | plot/interrogators.py, gui/graphwindow.py |
+| interrogators draw into MATLAB figures | they return a `FigureSpec` (panels/traces/titles); the GUI draws it with pyqtgraph in a graph window (same layout: 2x3 grid for corAnalPlot, 2x1 for timecoursePlot); only the registered interrogators are available -- timecoursePlot, makeFlat (which makes a flat base instead of plotting: see "makeFlat and mrFlatMesh"), corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot (plugins/builtin.py), plus what Python plugins register; user-written MATLAB interrogators cannot run | plot/interrogators.py, gui/graphwindow.py |
 | drawROI 'line': a horizontal line drawn right-to-left or a vertical line drawn upwards gives no voxels (`x1:x2` is empty when x1 > x2) | the points are ordered like the sloped case | roi/draw.py |
 | drawROI 'polygon' uses `roipoly`/poly2mask | scan conversion with poly2mask's boundary convention (centres on the bottom/right edge are in, top/left out: exact for vertices on pixel centres, measured). For other vertices a few pixels along the edges (centres within ~0.06 px of an edge, on its inner side) are in Python but not in MATLAB (5 of 143 and 2 of 142 pixels in phase4_check) | roi/draw.py |
 | drawROI 'contiguous' tests `base2scan - eye(4) > 1e-6` without `abs` (negative deviations, e.g. flips, are missed, so the scan mask is used unresampled) | uses `abs`: the mask is resampled whenever the base is not in scan space | roi/draw.py |
@@ -392,4 +393,77 @@ What users see differently:
 |---|---|---|
 | File > Base anatomy > Import surface: importSurfaceOFF asks for an .off file, then mrSurfViewer shows the surfaces in 3-D with popups for outer/inner display and coordinate surfaces, curvature and anatomy | the same file choice and the same popups (each with "Find file") in a parameter dialog, without the 3-D preview; plus a "fixFreeSurferOffset" checkbox, ticked for surfaces inside a FreeSurfer subject (see "FreeSurfer import"); surfaces and curvature with different vertex counts are refused with a warning before importing | edit/surfaces.py |
 | mlrImportFreeSurfer is run from the command line; its surfaces are then imported with Import surface | File > Base anatomy > Import FreeSurfer subject...: choose the subject directory; an existing `<subject>/surfRelax` is imported as is (or converted again, on request), otherwise it is written first (io/freesurfer.py, no FreeSurfer installation needed); then the Import surface dialog opens on the left white matter surface | edit/surfaces.py |
-| Import flat (importFlatOFF) | not ported yet: the item stays disabled | gui/mainwindow.py |
+| Import flat (importFlatOFF) | ported on 2026-11-24: see "Flat patch import" below | edit/surfaces.py |
+
+## Flat patch import: importFlatOFF and Import flat (2026-11-24)
+
+`io/flat.py` ports importFlatOFF with the file choices of mrFlatViewer, MATLAB's
+`griddata(...,'linear')` (no scipy: a sweep-hull Delaunay triangulation -- mapbox/delaunator's
+algorithm, Lawson flips as it goes -- with exact orientation/incircle fallbacks, then exact
+point-in-triangle tests and barycentric weights on the grid) and blur (corrDn/upConv's 'reflect1'
+arithmetic as in the MEX files); `edit/surfaces.py` `import_flat` is File > Base anatomy > Import
+flat. **Checked against MATLAB on 2026-11-24**: re-importing the example session's two flat bases
+(Anatomy/x0017b_{left,right}_WM_Flat_*_Rad45, made by makeFlat at flatRes 4, thresholded) from
+s0017b/surfRelax gives, with `blur_toolbox="matlabPyrTools"`, byte-identical .hdr/.img files as
+saveAnat writes them (data and NaN mask bit-identical), every non-interpolated field equal (name,
+coordMap file names and field order, dims, range, clip, type, vol2mag, vol2tal, permutationMatrix,
+hdr) and coordMap.innerCoords/outerCoords within 8.6e-14 voxel (28 % of entries differ at all; zero
+masks identical). tests/test_flat_import.py. ~0.25 s for those 8k-vertex patches at flatRes 4,
+0.8 s for a 41k-vertex patch at flatRes 2, 3 s for a 138k-vertex hemisphere.
+
+| MATLAB | mrPyTools | where |
+|---|---|---|
+| griddata 'linear' (scatteredInterpolant on MATLAB's Delaunay triangulation) | own triangulation: values agree to rounding (8.6e-14 voxel above), NaN outside the same convex hull; where four flat vertices are exactly cocircular the Delaunay triangulation is not unique and that quadrilateral may be split the other way (not seen in the real patches) | io/flat.py |
+| `blur` is whichever blur.m comes first on the path: mrTools' (the two-tone image is about 0.25/0.75 in its [0 1] range) or matlabPyrTools' (filter normalised to sum 1, so a quarter of that: 0.0625-0.1875, and the last rows/columns of an odd-sized image are treated slightly differently). The example session's flats were made with matlabPyrTools first (their bases also have gamma 0.5) | mrTools' blur.m, the one importFlatOFF ships with, by default; `import_flat_off(..., blur_toolbox="matlabPyrTools")` reproduces the other bit for bit. Only the background image's brightness differs: coordinates, and so every value read off an overlay, are the same | io/flat.py |
+| flats cut from FreeSurfer surfaces carry MATLAB's surface offset, (1/d - 1) voxels per axis (see "FreeSurfer import") | removed by default as for surfaces: `fix_freesurfer_offset` (None = auto for a FreeSurfer subject's surfRelax, `False` reproduces MATLAB; params may carry `fixFreeSurferOffset`), recorded in coordMap.offsetCorrection. It is applied to the surface vertices before interpolation, so pixels outside the patch stay 0, and on CBPatient4_7T the corrected flat's coordinates equal the corrected surface import's vertex coordinates interpolated on the flat grid exactly | io/flat.py |
+| params.anatFileName with a directory part -- '../x.nii', which mrFlatViewer offers for anatomies one directory up -- is used relative to the current directory: loadAnat fails, then `b.vol2mag` errors | taken relative to the flat's directory, where mrFlatViewer loaded it from | io/flat.py |
+| coordMap.flatFileName is mrFlatViewer's fixBadChars'd name, which names no file when the real name has characters fixBadChars changes (e.g. a leading digit) | the real file name; the base name is still the fixBadChars'd one | io/flat.py |
+| with params (makeFlat) the base is always named after the flat file | an optional params field `flatBaseName` names it (the menu dialog sets it; makeFlat's params have none, so its bases are named as in MATLAB) | io/flat.py |
+| vol2mag/vol2tal come from loading the whole anatomy into a temporary view (loadAnat) | read from the anatomy's .mat sidecar, the same values; loadAnat's "No base coordinate frame" warning is kept. flat.blurMap, computed and never used, is skipped | io/flat.py |
+| a flat whose parent indexes exceed the chosen surfaces or curvature: index error | refused with a warning naming the sizes | io/flat.py |
+| mrFlatViewer checks candidate outer surfaces against the inner list (so the default GM is listed twice and the inflated surface not at all), re-reads the first curvature guess for every candidate, and validates anatomies by loading each volume | each list is checked against itself, the first matching curvature file is used, anatomies are validated by their header; the defaults are MATLAB's | io/flat.py flat_viewer_choices |
+| File > Base anatomy > Import flat: importFlatOFF's file dialog, mrFlatViewer (the patch on the surfaces in 3-D, with file popups), then importFlatOFF's 'Flat patch parameters' dialog | the file dialog, then one parameter dialog with mrFlatViewer's file popups (each with "Find file") and importFlatOFF's parameters, plus the fixFreeSurferOffset checkbox; no 3-D view; surfaces and curvature that do not have the patch's parent vertex count are refused before importing (mrFlatViewer drops them from its lists with a warning) | edit/surfaces.py |
+
+Kept: the X-Y swap and the flipped row order ("why is this flip required???"); coordMap.dims is
+`hdr.dim([2 3 4])` (importSurfaceOFF uses [3 2 4]); `A(isnan(map)) = 0` on the rows x cols x 3
+coordinates zeroes only their first plane before every non-finite value is zeroed (it matters only
+for a NaN curvature value inside the patch); the curvature-map scaling `32*(map+1)` for unthresholded
+flats.
+
+## makeFlat and mrFlatMesh (2026-11-24)
+
+`flatmesh/` ports flattenSurfaceMFM.m and the mrFlatMesh helpers it calls, MEX files included
+(dijkstra.cpp, assignToNearest.c), with a small CSR matrix and BiCGSTAB instead of scipy;
+`analysis/makeflat.py` ports makeFlat (mrFlatViewer's start-point/radius branch, loadSurfHandler,
+runMrFlatMesh with its winding check, writePatchOFF), registered as the interrogator makeFlat.
+**Checked against MATLAB on 2026-11-24** with all 20 flat patches in the local s0017b and
+CBPatient4_7T surfRelax copies (each made by mrFlatMesh: z = 0, the perimeter vertices last and
+exactly on the circle of the radius): rerun from their surfaces, centre and radius, the patch's
+vertices (patch2parent, set and order) and triangles are identical for all 20, and the files are
+byte-identical but for the `#parent_surface` line (the path on the machine that made them) for 19;
+in the 20th one coordinate is one float32 ulp (2.3e-10) away. Four s0017b patches from September
+2017 match with their centre one voxel lower: 0017b_mprage_pp.hdr was rewritten on 2 Oct 2017 with
+pixdim(6:8) = 0 instead of 1 (see the start point below). tests/test_flatmesh.py,
+tests/test_makeflat.py. Times: 1 s for an 8k-vertex patch of a 140k-vertex surface, 3.6 s for a
+41k-vertex patch of a 266k-vertex 0.7 mm surface, 42 s for a 138k-vertex hemisphere.
+
+| MATLAB | mrPyTools | where |
+|---|---|---|
+| `X = (speye(size(N)) - N) \ (P * X_zero)`: UMFPACK's sparse LU | BiCGSTAB (the system is not symmetric, so no CG) to a relative residual of 1e-14, then iterative refinement to the rounding floor (~1.5e-15): 1.9e-13 mm from a dense direct solve (numpy.linalg.solve) on a 7828-unknown patch (6.8e-9 mm when stopped at 1e-12), and the float32 coordinates written are MATLAB's in 19 of the 20 patches (above) | flatmesh/sparse.py, flatten.py |
+| dijkstra.cpp, a Fibonacci-heap MEX file (dijkstra.m's dijk.m fallback is never reached) | a binary heap (heapq) with the same arithmetic -- the start node at `mxGetEps()`, path sums in the same order -- so the distances, the fixed point `D(v) = min D(u) + w(u,v)`, are MATLAB's bit for bit | flatmesh/mesh.py |
+| work whose result makeFlat never reads: flattenSurfaceMFM's curvature blur and distance-map image (griddata), mrFlatViewer's patch preview (its own Dijkstra on the inner surface), loadSurfHandler's anatomy image and curvature | not done | flatmesh/, analysis/makeflat.py |
+| flattenMethod 'surfRelax' (SurfRelax's surfcut and FlattenSurface.tcl, with the DYLD_LIBRARY_PATH of the author's machine) | not ported: the popup offers only mrFlatMesh; 'surfRelax' given in params warns and stops | analysis/makeflat.py |
+| mrFlatViewer: the patch in 3-D on the surfaces or the volume, display popups (whichSurface, patchColoring, displayROIs), and live callbacks -- an edited x/y/z snaps to the nearest surface vertex, an edited radius or start point renames an automatically named patch | one parameter dialog with the other fields (path, flatFileName, radius, x, y, z, the file popups with "Find file"), then makeFlat's (flatRes, threshold, flattenMethod), both through `mlr.ui.ask_params`; the callbacks' effect is applied when the dialog is closed, giving the same params; "Find file" asks for the file then. Its file lists are built as MATLAB builds them (unlike Import flat's, io/flat.py) | analysis/makeflat.py |
+| the clicked point is converted with cbiReadNiftiHeader's array2world, i.e. the anatomy header's stored pixdim(6:8), while surface and flat bases are built with mlrImageReadNiftiHeader's, where pixdim(6:8) is 1: for a header holding 0 there (s0017b's since 2 Oct 2017; old SurfRelax/mlrImportFreeSurfer .hdr files) the patch is centred on the vertex nearest a point one voxel up on each axis from the click (1.7 mm at 1 mm). On a base whose FreeSurfer offset was corrected (io/surface.py), or on the volume anatomy of a sub-millimetre FreeSurfer subject, the click is also 1/d - 1 voxels off MATLAB's surface coordinates | the click is mapped to where the surfaces are (`make_flat(..., fix_start_point=False)` reproduces MATLAB). Everything after is MATLAB's: the start point's x/y/z (in the name) are in the array coordinates of the header's stored pixdim(6:8), so a patch is named and computed as MATLAB names and computes it. Base coordinates of the centre = x/y/z + (1 - pixdim(6:8))/d - coordMap.offsetCorrection: name + 1 for s0017b, name - 0.4286 on a corrected CBPatient4_7T base (tests/test_makeflat.py checks both against MATLAB's patches) | analysis/makeflat.py |
+| makeFlat runs in MATLAB's thread | three stages (core/jobs.py): the dialogs and the surfaces in the GUI thread; flattening, writePatchOFF and importFlatOFF in a worker thread with a progress bar and Cancel (cancelling before the patch is written leaves no file); newBase and the redraw in the GUI thread. Without a GUI it runs in one go and returns the base | analysis/makeflat.py |
+| an interrogator is called and does what it does; makeFlat opens no figure | interrogators that act declare `background = True` (makeFlat): they get the window's job runner, no graph window opens, and a click is refused with a status-bar message while another job runs. viewGet 'mouseDownBaseCoords'/'mouseDownScanCoords' (were "not ported") are kept by run_interrogator as mouseDownHandler keeps them | plot/interrogators.py, gui/logic.py, gui/mainwindow.py, core/viewget_session.py |
+| the interrogator popup lists mrGetPref('defaultInterrogators'): timecoursePlot, makeFlat, searchForVoxel | every registered interrogator, makeFlat second (searchForVoxel is not ported) | plugins/builtin.py |
+
+Kept, although odd, because they decide the patch or its file: the patch's vertices are the
+flood-filled ones in sortrows order of the mid-depth vertices, then the perimeter as walked; each
+face lists its vertices sorted, so the flat triangles' winding is mixed, hence the X-Y flip decided
+by a majority of faces; `linspace(0, 2*pi, n)` puts the first and last perimeter vertices on one
+point; scaleConnectionMatrixToDist weights by the square roots of the edge lengths and findFaceArea
+takes square roots again (find3DNeighbourDists has returned lengths, not squares, since 2002); the
+flood fill meets the start node again in its second ring; the 10000-step limits; a radius that
+takes in the whole closed surface fails, as in MATLAB (findBadPerimNodes on no perimeter).

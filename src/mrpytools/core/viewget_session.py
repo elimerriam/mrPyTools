@@ -863,8 +863,36 @@ def _concatinfo(v, param, args):
 
 _not_ported("stimfileold")
 _not_ported("stimfilenameold")
-_not_ported("mousedownscancoords")
-_not_ported("mousedownbasecoords")
+
+
+def _mouse_down(v, field):
+    vn = view_get(v, "viewNum")
+    state = mlr.interrogator.get(vn) if vn is not None else None
+    if isinstance(state, dict):
+        return state.get(field)
+    return None
+
+
+@getter("mousedownscancoords")
+def _mousedownscancoords(v, param, args):
+    """scanCoords = viewGet(view,'mouseDownScanCoords')
+
+    The scan voxel of the last click mrInterrogator handled (``MLR.interrogator{viewNum}``; set
+    by plot/interrogators.py run_interrogator), [nan nan nan] outside the scan; None before any
+    click."""
+    return _mouse_down(v, "mouseDownScanCoords")
+
+
+@getter("mousedownbasecoords")
+def _mousedownbasecoords(v, param, args):
+    """baseCoords = viewGet(view,'mouseDownBaseCoords')
+
+    The base coordinates of the last click mrInterrogator handled (makeFlat's start point; set
+    by plot/interrogators.py run_interrogator), [nan nan nan] off the base; None before any
+    click."""
+    return _mouse_down(v, "mouseDownBaseCoords")
+
+
 _not_ported("spikeinfo")
 _not_ported("eyepos")
 _not_ported("eyeposfilename")

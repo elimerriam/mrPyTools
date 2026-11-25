@@ -347,7 +347,7 @@ def import_surface_off(path_str, both_hemi: bool = False, params=None,
         mlr.warn(f"(importSurfaceOFF) Could not load anatomy file: {params.anatomy}")
         return None
     base.name = filename
-    base.permutationMatrix = get_permutation_matrix(base.hdr)
+    base.permutationMatrix = get_permutation_matrix(base.hdr)[0]     # (matrix, indices)
     base.range = np.array([[-1.5, 1.5]])
     base.clip = np.array([[-1.5, 1.5]])
 
@@ -463,7 +463,10 @@ def correct_surface_offset(base, voxel_size=None, force: bool = False):
         if field in new_cm and not is_empty(new_cm[field]):
             a = np.asarray(new_cm[field], dtype=float)
             if a.shape[-1] == 3:
-                new_cm[field] = a - offset              # a new array: the input stays as it was
+                # a new array (the input stays as it was); a flat base's pixels outside the patch
+                # hold (0, 0, 0) and must stay so
+                inside = np.any(a != 0, axis=-1, keepdims=True)
+                new_cm[field] = np.where(inside, a - offset, a)
     prev = np.ravel(cm.offsetCorrection) if "offsetCorrection" in cm and \
         not is_empty(cm.offsetCorrection) else np.zeros(3)
     new_cm.offsetCorrection = (prev + offset).reshape(1, 3)
