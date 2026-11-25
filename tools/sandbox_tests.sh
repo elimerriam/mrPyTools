@@ -6,7 +6,7 @@
 # Usage (bash; paths are found relative to this file):
 #   tools/sandbox_tests.sh setup           once per VM boot (/tmp does not survive a restart):
 #                                          copy pytest from the Mac's .venv, plus tomli and
-#                                          exceptiongroup, which Python 3.10 needs, into /tmp/pp
+#                                          exceptiongroup, which Python 3.10 needs, into /tmp/pp-UID
 #   tools/sandbox_tests.sh a-f             one part of the suite: tests/test_[a-f]*.py
 #   tools/sandbox_tests.sh g-m             ... test_[g-m]*.py
 #   tools/sandbox_tests.sh n-z             ... test_[n-z]*.py
@@ -30,8 +30,10 @@ if [ "$(basename "$MNT")" = "proj" ] && [ -d "$(dirname "$MNT")/proj" ] \
         && [ ! -d "$MNT/proj" ]; then
     MNT="$(dirname "$MNT")"
 fi
-PP=/tmp/pp
-INI=/tmp/pytest.ini
+# Per-user paths: the VM (and its /tmp) can outlive a session, and a later session runs as another
+# user who can neither read nor delete the previous one's /tmp/pp (its directories are mode 700).
+PP=/tmp/pp-$(id -u)
+INI=/tmp/pytest-$(id -u).ini
 
 clean() { rm -rf /tmp/pytest-of-* "${TMPDIR:-/tmp}"/pytest-of-* 2>/dev/null; }
 

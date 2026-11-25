@@ -33,6 +33,28 @@ Last updated: 2026-11-25, end of the seventh working session (2026-11-23 to 25).
    `-c user.name=merriamep -c user.email=merriamep@nih.gov`. `git rev-list --count
    origin/main..HEAD` shows how many commits the user still has to push (0 = pushed).
 
+## Session 8 (2026-11-25, in progress)
+
+Agreed with the user at the start (don't re-ask):
+
+- Scope: "smaller ports + infra" plus **every item of the Plots menu** (Display EPI Images
+  included). Order, one Fable agent and one commit per step, pairs in parallel on disjoint files:
+  1A registry-built menus (Plots, Edit, File, Overlays, not only Analysis) + FigureSpec image
+  panels and click handlers + `mlr.ui.show_figure` + Mean Time Series / Mean Fourier Amp / Motion
+  Correction Matrices / Calculate Distance, in parallel with 1B validation status made checkable
+  (named skipped reference suites, `--require-reference`, a reference-file manifest), a guard
+  against MATLAB and Python writing mrSession.mat, and the distortion checkbox; 2A Display EPI
+  Images + Spike detection, in parallel with 2B searchForVoxel, Select Plugins, Edit > Scan items;
+  3 File > Import/Export + Combine/Transform Overlays; 4 Flat/Surface Viewer + 3D Viewer last.
+- Interactive plot windows (mlrDisplayEPI, mlrSpikeDetector; later GLM_v2/pRF plots): **extend
+  FigureSpec** (image panels, click handlers) driven by modeless params dialogs as in MATLAB, all
+  logic Qt-free; not bespoke Qt windows.
+- makeFlat's distortion readout: a **checkbox, off by default**; a distortion map chosen as
+  baseValues computes it regardless.
+- The GUI checks of makeFlat's new methods and of Import FreeSurfer subject...: not tried yet.
+- tools/sandbox_tests.sh now uses per-user paths (/tmp/pp-UID): the VM and its /tmp outlive a
+  session, and the next session runs as another user who cannot read the old /tmp/pp.
+
 ## Where things stand
 
 | area | status |
