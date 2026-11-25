@@ -780,6 +780,8 @@ class MainWindow(QtWidgets.QMainWindow):
         L.update_gui_state(self.v, bool(self.clipAcross.isChecked()), self._clip_sel)
         if is_empty(base_num):
             self.imageView.show_image(np.zeros((2, 2, 3)))
+            L.image_marks(self.v)                 # (an interrogator's marks: nothing to draw on)
+            self.imageView.set_marks(None)
             self.colorbar.set_colorbar(None, None)
             return
         try:
@@ -817,6 +819,10 @@ class MainWindow(QtWidgets.QMainWindow):
         from ..core.view import view_get
         if self._tool is None:              # (Calculate Distance's line stays until the redraw)
             self.imageView.set_preview([])
+        # an interrogator's marks (searchForVoxel): drawn by this redraw over the new image, gone
+        # at the next one (plot/mainimage.py); none in the multi-axis display
+        marks = L.image_marks(self.v)
+        self.imageView.set_marks(None)
         mode = L.multi_axis_mode(self.v)
         if mode:
             return self._draw_multi(out, base_num, mode)
@@ -842,6 +848,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.imageView.show_image(out.img, out.roi, aspect, labels=bool(view_get(self.v, "labelROIs")),
                                       roi_names=view_get(self.v, "roiNames"),
                                       line_width=float(get_pref("roiContourWidth") or 1))
+        if marks is not None:
+            self.imageView.set_marks(marks)
         self.colorbar.set_colorbar(out.cmap, out.cbarRange)
 
     # ======================================================================================
@@ -853,7 +861,15 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception as e:  # noqa: BLE001   (every mouse move: logged once, no dialog)
             report_error(e, "(mouse coordinates)", quiet=True)
             c = None
+        self._pointer_moved(c)
+
+    def _pointer_moved(self, c):
+        """The pointer moved over the main image to coordinates ``c`` (None: off it): the
+        coordinate readout, then the mouse-move function an interrogator may have installed
+        (searchForVoxel's continuous mode; gui/logic.py mouse_moved)."""
         self._show_coords(c)
+        if self.v is not None:
+            L.mouse_moved(self.v, c)
 
     def _show_coords(self, c):
         f = L.format_coords(c)
@@ -883,9 +899,12 @@ class MainWindow(QtWidgets.QMainWindow):
             report_error(e, "(surface coordinates)", quiet=True)
             c = None
         if kind == "move":
-            self._show_coords(c)
-        elif kind == "press" and self._interrogate and c is not None:
-            self._interrogate_coords(c)
+            self._pointer_moved(c)
+        elif kind == "press":
+            if L.mouse_pressed(self.v, c):        # an interrogator's mouse-down function took it
+                return
+            if self._interrogate and c is not None:
+                self._interrogate_coords(c)
 
     def _multi_coords(self, axis, row, col):
         try:
@@ -897,14 +916,17 @@ class MainWindow(QtWidgets.QMainWindow):
             return None
 
     def _multi_moved(self, axis, row, col):
-        self._show_coords(self._multi_coords(axis, row, col))
+        self._pointer_moved(self._multi_coords(axis, row, col))
 
     def _multi_clicked(self, axis, row, col):
         """mrLoadRetGUI WindowButtonDown (multi-axis 1 only: move curCoords to the clicked voxel),
-        then the interrogator as in mrInterrogator's mouse-down handler."""
+        then the interrogator as in mrInterrogator's mouse-down handler -- unless an interrogator's
+        mouse-down function takes the click (searchForVoxel's continuous mode)."""
         if self.v is None:
             return
         c = self._multi_coords(axis, row, col)
+        if L.mouse_pressed(self.v, c):
+            return
         if c is None:
             return
         if self._interrogate:
@@ -914,14 +936,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _mouse_clicked(self, row, col):
         """mrInterrogator mouseDownHandler: with Interrogate Overlay on, call the interrogator;
-        shift-click ignores ROIs (SelectionType 'extend')."""
-        if not self._interrogate or self.v is None:
+        shift-click ignores ROIs (SelectionType 'extend'). A mouse-down function an interrogator
+        installed (searchForVoxel's continuous mode: the click ends it) takes the click first."""
+        if self.v is None:
             return
         try:
             c = L.mouse_coords(self.v, row, col)
         except Exception as e:  # noqa: BLE001   (the hover readout's computation: logged once)
             report_error(e, "(mouse coordinates)", quiet=True)
             c = None
+        if L.mouse_pressed(self.v, c) or not self._interrogate:
+            return
         self._interrogate_coords(c)
 
     def _interrogate_coords(self, c):

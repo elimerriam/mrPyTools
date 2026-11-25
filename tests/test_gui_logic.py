@@ -157,14 +157,17 @@ def test_registry_actions_follow_the_base_type_and_jobs(sview):
     a placeholder); while an analysis computes only the plots stay enabled."""
     from mrpytools.core.view import view_set
     names = ["calcDistMenuItemSeg", "flatViewerMenuItem", "plotMeanTseriesCurrentCurrent",
-             "corAnal", "infoScanMenuItem", "plotsDisplayEPIImages", "noSuchItem"]
+             "corAnal", "infoScanMenuItem", "viewIn3DMenuItem", "addScanMenuItem",
+             "selectPluginMenuItem", "noSuchItem"]
     s = L.registry_actions_state(sview, names)                    # the flat base
     assert s == {"calcDistMenuItemSeg": (True, "Calculate Distance (segments)"),
                  "flatViewerMenuItem": (False, "Flat Viewer"),
                  "plotMeanTseriesCurrentCurrent": (True, "Current ROI, Current Scan"),
                  "corAnal": (True, "Correlation Analysis"),
                  "infoScanMenuItem": (True, "Info"),
-                 "plotsDisplayEPIImages": (False, "Display EPI Images")}
+                 "viewIn3DMenuItem": (False, "3D Viewer"),
+                 "addScanMenuItem": (True, "Add Scan"),
+                 "selectPluginMenuItem": (True, "Select Plugins")}
     view_set(sview, "curBase", 1)                                 # a surface
     s = L.registry_actions_state(sview, names)
     assert s["calcDistMenuItemSeg"][0] is False and s["flatViewerMenuItem"][1] == "Surface Viewer"
@@ -174,4 +177,41 @@ def test_registry_actions_follow_the_base_type_and_jobs(sview):
     busy = L.registry_actions_state(sview, names, busy=True)
     assert busy["plotMeanTseriesCurrentCurrent"][0] and busy["calcDistMenuItemSeg"][0]
     assert busy["infoScanMenuItem"][0]                            # (it only reads)
-    assert not busy["corAnal"][0]
+    assert busy["selectPluginMenuItem"][0]                        # (only preferences)
+    assert not busy["corAnal"][0] and not busy["addScanMenuItem"][0]   # (changes the scans)
+
+
+# --------------------------------------- an interrogator's marks and mouse functions (step 2B)
+def test_mouse_functions_and_marks(monkeypatch, headless_ui):
+    """What the window asks when the pointer moves or clicks over the main image, and when it
+    redraws (plot/mainimage.py state, which searchForVoxel sets)."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.plot import mainimage as MI
+    monkeypatch.setattr("mrpytools.core.view.view_get", lambda v, name, *a: 3)
+    monkeypatch.setattr(mlr, "interrogator", {})
+    v = object()
+    assert not L.mouse_moved(v, {"base": [1, 2, 3]}) and not L.mouse_pressed(v, None)
+    assert not L.mouse_moved(None, None) and L.image_marks(None) is None
+    seen = []
+    MI.set_mouse_functions(v, move=seen.append, down=lambda c: seen.append(("down", c)))
+    assert L.mouse_moved(v, {"base": [1, 2, 3]}) and seen[-1] == {"base": [1, 2, 3]}
+    assert L.mouse_moved(v, None) and seen[-1] is None
+    assert L.mouse_pressed(v, "c") and seen[-1] == ("down", "c")
+    # a failing move function is logged once, quietly (every move); a failing click is reported
+    MI.set_mouse_functions(v, move=lambda c: 1 / 0, down=lambda c: 1 / 0)
+    assert L.mouse_moved(v, None) and not headless_ui.errors
+    assert L.mouse_pressed(v, None) and "ZeroDivisionError" in headless_ui.errors[-1].text
+    headless_ui.errors.clear()
+    # marks: drawn by the next redraw, dropped by the one after
+    m = MI.mark_image(v, points=[[2, 3]])
+    assert L.image_marks(v) is m and L.image_marks(v) is None
+
+
+@pytest.mark.session
+def test_search_for_voxel_marks_reach_the_redraw(sview, headless_ui):
+    """searchForVoxel on the example session leaves its dots for the window's next redraw."""
+    from mrpytools.plot.interrogators import run_interrogator
+    res = run_interrogator(sview, "searchForVoxel", [50, 60, 20], None)
+    marks = L.image_marks(sview)
+    assert marks is not None and np.array_equal(marks.points, res.points)
+    assert L.image_marks(sview) is None

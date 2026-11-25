@@ -863,6 +863,150 @@ def test_plots_menu_motion_correction_matrices(win):
     assert win.statusBar().currentMessage() == "No associated motion correction transforms"
 
 
+# ------------------------------------------ Display EPI Images, Spike detection (step 2A)
+@pytest.mark.session
+def test_graph_window_colorbar_coloured_text_and_partial_redraw(win, qtbot):
+    """FigureSpec additions of step 2A: a colorbar under an image panel (the panel's cell holds
+    the plot and the bar), a text in several colours, and an update that gives the window the
+    same Panel object again (that panel's PlotItem is kept; only the new panel is redrawn)."""
+    pytest.importorskip("pyqtgraph")
+    import pyqtgraph as pg
+    from mrpytools.plot.figure import Colorbar, FigureSpec, Image, Panel, Text, Trace
+    matrix = Panel(1, 0, image=Image(np.arange(12.0).reshape(3, 4), cmap="gray", clim=(0, 8)),
+                   ydir="normal", colorbar=Colorbar("southoutside", "Max FFT Z value"))
+
+    def tseries(x):
+        return Panel(0, 0, vlines=[(x, (0, 0, 0), "-")],
+                     traces=[Trace(np.arange(1.0, 5.0), np.ones(4), "linepoints")],
+                     texts=[Text(1.0, 1.0, parts=[("Slices: ", (0, 0, 0)), ("1", (1, 0, 0))])])
+    h = win._ui.show_figure(FigureSpec("partial", 2, 1, [tseries(1.0), matrix]),
+                            name="partialRedrawTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    assert isinstance(w._items[1], pg.GraphicsLayout) and w._items[0] is w.plots[0]
+    bars = [it for it in w._items[1].items if isinstance(it, pg.PlotItem) and it is not w.plots[1]]
+    assert len(bars) == 1 and len(bars[0].items) == 1           # the colormap strip
+    texts = [it for it in w.plots[0].items if isinstance(it, pg.TextItem)]
+    assert len(texts) == 1
+    assert "Slices: 1" in texts[0].textItem.toPlainText().replace("\xa0", " ")   # (&nbsp;)
+    kept, old = w.plots[1], w.plots[0]
+    h.update(FigureSpec("partial", 2, 1, [tseries(3.0), matrix]))
+    assert w.plots[1] is kept and w.plots[0] is not old
+    lines = [it for it in w.plots[0].items if isinstance(it, pg.InfiniteLine)]
+    assert len(lines) == 1 and lines[0].value() == 3.0
+    h.close()
+
+
+def _visible_params_dialogs(win, title=None):
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    return [d for d in win.findChildren(ParamsDialog)
+            if d.isVisible() and (title is None or d.windowTitle() == title)]
+
+
+@pytest.mark.session
+def test_plots_menu_display_epi_images(win, qtbot):
+    """Plots > Display EPI Images: the modeless dialog and the named window 'mlrDisplayEPI' with
+    the restored scan's image; ticking 'displayAllSlices' redraws a montage; 'Animate over
+    frames' runs until the button is pressed again (the movie draws with drawnow, so the button
+    works meanwhile); OK closes the window and the dialog."""
+    pytest.importorskip("pyqtgraph")
+    import time
+    from PySide6 import QtCore, QtWidgets
+    from pyqtgraph import ImageItem
+    from mrpytools.plot.epi import EpiDisplay
+    win._registered_actions["plotsDisplayEPIImages"].trigger()
+    h = win._ui.current_figure("mlrDisplayEPI")
+    assert h is not None and not h.closed
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=10000)
+    dialogs = _visible_params_dialogs(win, "EPI images for Averages")
+    assert len(dialogs) == 1
+    dlg = dialogs[0]
+    display = dlg._callback.__self__
+    assert isinstance(display, EpiDisplay) and display.handle is h
+
+    def image():
+        return [it for it in w.plots[0].items if isinstance(it, ImageItem)][0].image
+    assert image().shape == (168, 204, 3)                        # one 168 x 204 slice
+    assert w.plots[0].titleLabel.text.startswith("Scan: 1 slice ")
+    dlg._rows["displayAllSlices"].setChecked(True)               # -> the dialog's callback
+    assert image().shape[:2] == (168 * 8, 204 * 8)               # 54 slices: 8 x 8 tiles
+    assert "slice 1:54 frame 1/160" in w.plots[0].titleLabel.text
+    dlg._rows["displayAllSlices"].setChecked(False)
+    movie = dlg._rows["frameNumMovie"]
+    t0 = time.monotonic()
+    QtCore.QTimer.singleShot(400, movie.click)                   # pressed again during the movie
+    QtCore.QTimer.singleShot(8000, lambda: setattr(display, "stop_animating", True))  # (safety)
+    movie.click()
+    assert time.monotonic() - t0 < 6, "the button did not stop the movie"
+    assert not display.animating and "frame 1/160" not in w.plots[0].titleLabel.text
+    assert dlg._rows["frameNum"].findChild(QtWidgets.QLineEdit).text() == \
+        "%d" % display.params["frameNum"]                        # the dialog followed it
+    bb = dlg.findChild(QtWidgets.QDialogButtonBox)
+    bb.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
+    assert h.closed and display.closed
+    assert not _visible_params_dialogs(win, "EPI images for Averages")
+
+
+@pytest.mark.session
+def test_plots_menu_spike_detection(win, qtbot, monkeypatch):
+    """Plots > Spike detection on the restored Averages scan (two slices only, to keep it
+    short; nothing is saved): the parameter dialog (answered OK here), the detection in the
+    background, then the figure -- four panels, the spike matrix with its colorbar -- and the
+    controller dialog. A click on the matrix and an arrow key move the cursor; a higher
+    criterion rebuilds the controller in place; OK stores the criterion and closes the figure."""
+    pytest.importorskip("pyqtgraph")
+    import pyqtgraph as pg
+    from PySide6 import QtCore, QtWidgets
+    import mrpytools.core.mlr as M
+    from mrpytools.core.view import view_get
+    from mrpytools.plot import spikes as S
+    monkeypatch.setattr(M, "save_session", lambda *a, **k: None)      # never the example session
+    real_prepare = S.prepare_spike_detector
+
+    def two_slices(*a, **k):
+        job = real_prepare(*a, **k)
+        for s in job.scans:
+            if s.dims:
+                s.dims = (s.dims[0], s.dims[1], 2)
+        return job
+    monkeypatch.setattr(S, "prepare_spike_detector", two_slices)
+    real_dialog = QtUI.params_dialog
+
+    def dialog(self, title, info, defaults=None, **kw):              # the modal one: OK
+        if kw.get("callback") is None:
+            return dict(defaults or {})
+        return real_dialog(self, title, info, defaults, **kw)
+    monkeypatch.setattr(QtUI, "params_dialog", dialog)
+    win._registered_actions["plotSpikeDetection"].trigger()
+    qtbot.waitUntil(lambda: not win._jobs.busy, timeout=60000)
+    w = win._graph_win
+    assert w is not None and w.windowTitle().startswith("Spike Detector - Averages:1 ")
+    h = w.handle
+    assert len(w.plots) == 4 and isinstance(w._items[3], pg.GraphicsLayout)   # matrix + colorbar
+    hit = w.panel_at(w.plots[3].getViewBox().mapViewToScene(QtCore.QPointF(10.0, 2.0)))
+    assert hit is not None and hit[0] == 3
+    h.click(*hit, frozenset())
+    assert w.plots[0].titleLabel.text.startswith("Slice 2, Frame 10")
+    qtbot.keyClick(w.layout_widget, QtCore.Qt.Key.Key_Left)
+    assert w.plots[0].titleLabel.text.startswith("Slice 2, Frame 9")
+    old = _visible_params_dialogs(win, "mlrSpikeDetector")
+    assert len(old) == 1
+    old, pos = old[0], old[0].pos()
+    up = [b for b in old._rows["criterion"].findChildren(QtWidgets.QToolButton)
+          if b.text() == "▲"][0]
+    up.click()                                                   # criterion 4.5: rebuilt
+    new = _visible_params_dialogs(win, "mlrSpikeDetector")
+    assert len(new) == 1 and new[0] is not old
+    assert (new[0].pos() - pos).manhattanLength() < 40           # where the old one was
+    assert "z>4.5)" in w.plots[2].titleLabel.text
+    bb = new[0].findChild(QtWidgets.QDialogButtonBox)
+    bb.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
+    assert h.closed and not _visible_params_dialogs(win, "mlrSpikeDetector")
+    stored = view_get(win.v, "spikeInfo", 1, view_get(win.v, "currentGroup"))
+    assert stored.currentCriterion == 4.5 and stored.currentFrame == 9.0
+
+
 def _local_surfrelax():
     p = os.environ.get("MRPY_TEST_SURFRELAX",
                        os.path.expanduser("~/dataLocal/freesurfer/s0017b/surfRelax"))
@@ -977,3 +1121,177 @@ def test_edit_scan_items_from_the_registry(win, monkeypatch):
     win._registered_actions["sformScanMenuItem"].trigger()
     assert seen == ["Scan info", "Transform: scan sform"]
     assert win._registered_actions["infoScanMenuItem"].shortcut().toString() == "Ctrl+I"
+
+
+# ------------------------------------ searchForVoxel, Edit > Scan, Select Plugins (step 2B)
+def _params_dialogs(win, title):
+    """The open parameter dialogs (gui/paramsdialog.py) titled ``title``."""
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    return [d for d in win.findChildren(ParamsDialog) if d.windowTitle() == title and d.isVisible()]
+
+
+def _choose_search_for_voxel(win):
+    from mrpytools.render.display import refresh_display
+    q = refresh_display(win.v).roi[0]
+    win._interrogate_action.trigger()                    # Plots > Interrogate Overlay on
+    i = win.interrogatorPopup.findText("searchForVoxel")
+    assert i == 3                                        # after timecoursePlot and makeFlat
+    win.interrogatorPopup.activated.emit(i)
+    assert win._interrogator == "searchForVoxel"
+    return int(q.x[0]), int(q.y[0])
+
+
+@pytest.mark.session
+def test_search_for_voxel_marks_the_voxel(win, qtbot):
+    """A click on the flat with searchForVoxel: 'Look for voxel' opens without blocking the window
+    and continuous mode's window follows the pointer over the image; OK switches to the volume
+    base and the slice through the voxel and draws the dot, which the next redraw removes."""
+    pytest.importorskip("pyqtgraph")
+    from mrpytools.plot import searchvoxel as SV
+    row, col = _choose_search_for_voxel(win)
+    win._mouse_clicked(row, col)
+    dialogs = _params_dialogs(win, "Look for voxel")
+    assert len(dialogs) == 1 and not dialogs[0].isModal()
+    cm = SV.continuous_mode()
+    assert cm is not None
+    qtbot.waitUntil(lambda: cm.handle.window is not None and cm.handle.window.isVisible(),
+                    timeout=10000)
+    assert cm.handle.window.windowTitle() == "searchForVoxel"
+    win._mouse_moved(row, col)                           # the pointer over the flat
+    assert cm.handle.spec.panels[0].title.startswith("BaseCoord: ")
+    assert cm.handle.spec.panels[0].image is not None
+    dialogs[0].accept()                                  # OK
+    assert not SV.continuous_mode_active() and cm.handle.closed
+    qtbot.waitUntil(lambda: win.basePopup.currentText() == "tseries-180216-092303", timeout=10000)
+    qtbot.waitUntil(lambda: len(win.imageView._marks) == 1, timeout=10000)
+    assert win.stackA.currentIndex() == 0                # a volume: the slice rows
+    win.refresh()                                        # the next redraw: the dot goes
+    assert not win.imageView._marks
+
+
+@pytest.mark.session
+def test_search_for_voxel_click_ends_continuous_mode_and_cancel(win, qtbot):
+    """While continuous mode runs, a click on the main image ends it (MATLAB's
+    WindowButtonDownFcn) and opens no second dialog; Cancel changes nothing."""
+    pytest.importorskip("pyqtgraph")
+    from mrpytools.core.view import view_get
+    from mrpytools.plot import searchvoxel as SV
+    row, col = _choose_search_for_voxel(win)
+    base = view_get(win.v, "curBase")
+    win._mouse_clicked(row, col)
+    (dlg,) = _params_dialogs(win, "Look for voxel")
+    cm = SV.continuous_mode()
+    win._mouse_clicked(row, col)
+    assert not SV.continuous_mode_active() and cm.handle.closed
+    assert len(_params_dialogs(win, "Look for voxel")) == 1
+    dlg.reject()                                         # Cancel
+    assert view_get(win.v, "curBase") == base
+    win.refresh()
+    assert not win.imageView._marks
+
+
+@pytest.mark.session
+def test_marks_layer_on_images_and_surfaces(win, qtbot):
+    """gui/imageview.py set_marks: dots at image positions on a 2-D base, at vertices on a
+    surface, nothing where they do not apply; None removes them."""
+    from mrpytools.core.view import view_set
+    from mrpytools.plot.mainimage import ImageMarks
+    win.refresh()
+    iv = win.imageView
+    assert iv.set_marks(ImageMarks(points=np.array([[10.0, 20.0], [30.0, 40.0]]),
+                                   color=(1.0, 0.0, 0.0))) == 2
+    assert len(iv._marks) == 1
+    assert iv.set_marks(ImageMarks(vertices=(5,))) == 0          # no surface on screen
+    assert iv.set_marks(None) == 0 and not iv._marks
+    view_set(win.v, "curBase", 1)                                # the surface
+    win.refresh()
+    assert iv.set_marks(ImageMarks(vertices=(5, 10 ** 9), size=12.0)) == 1   # (past the end: left out)
+    assert iv.set_marks(ImageMarks(points=np.array([[1.0, 1.0]]))) == 0
+    iv.set_marks(None)
+
+
+@pytest.fixture
+def scan_win(qtbot, tmp_path, monkeypatch):
+    """A window on a small synthetic session in tmp_path (Edit > Scan writes files)."""
+    from _session_factory import make_session
+    from mrpytools.core.mlr import mlr
+    from mrpytools.gui.mainwindow import MainWindow
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(), box.detailedText())))
+    rng = np.random.default_rng(0)
+    make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)
+                                 for _ in range(2)], monkeypatch=monkeypatch)
+    w = MainWindow(read_only=True)
+    qtbot.addWidget(w)
+    w.show()
+    w.open_view()
+    yield w, tmp_path
+    w.v = None
+    mlr.reset()
+    if dialogs:
+        pytest.fail("error dialog(s) shown during the test:\n\n"
+                    + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
+
+
+def test_edit_scan_commands_in_the_window(scan_win, qtbot, monkeypatch):
+    """Edit > Scan > Copy scan(s)..., Paste Scan, Delete Scan, Link / Unlink Stimfile and Add Scan
+    from their menu items (the test answers the dialogs): the status bar says what happened and
+    the scan slider follows the number of scans."""
+    import shutil
+    from mrpytools.core.view import view_get
+    from mrpytools.io import matfile
+    w, root = scan_win
+    acts = w._registered_actions
+    w._update_registered_actions()
+    for name in ("addScanMenuItem", "copyScanMenuItem", "pasteScanMenuItem",
+                 "deleteScanMenuItem", "linkStimfileMenuItem", "unlinkStimfileMenuItem"):
+        assert acts[name].isEnabled(), name
+    assert not acts["editStimfileMenuItem"].isEnabled()        # still a placeholder
+    monkeypatch.setattr(w._ui, "select_from_list", lambda *a, **k: [1])
+    acts["copyScanMenuItem"].trigger()
+    assert w.statusBar().currentMessage() == "Copied 1 scan (1) to the clipboard"
+    acts["pasteScanMenuItem"].trigger()
+    assert view_get(w.v, "nScans") == 3
+    assert w.statusBar().currentMessage().startswith("Pasted 1 scan: tseries-")
+    qtbot.waitUntil(lambda: w._state.get("nScans") == 3, timeout=5000)
+    monkeypatch.setattr(w._ui, "select_from_list", lambda *a, **k: [3])
+    acts["deleteScanMenuItem"].trigger()
+    assert view_get(w.v, "nScans") == 2
+    qtbot.waitUntil(lambda: w._state.get("nScans") == 2, timeout=5000)
+    etc = root / "Etc"
+    etc.mkdir(exist_ok=True)
+    matfile.savemat(str(etc / "stim.mat"), {"x": 1.0})
+    monkeypatch.setattr(w._ui, "get_file", lambda *a, **k: str(etc / "stim.mat"))
+    acts["linkStimfileMenuItem"].trigger()
+    assert w.statusBar().currentMessage() == "Linked stimfile stim.mat to the current scan"
+    assert view_get(w.v, "stimFileName") == [str(etc / "stim.mat")]
+    acts["unlinkStimfileMenuItem"].trigger()
+    assert view_get(w.v, "stimFileName") == []
+    # Add Scan: a file already in the TSeries directory, then Edit Group's dialog (unchanged)
+    ts = root / "Raw" / "TSeries"
+    shutil.copy(ts / "run01.nii", ts / "added.nii")
+    monkeypatch.setattr(w._ui, "get_file", lambda *a, **k: str(ts / "added.nii"))
+    monkeypatch.setattr(w._ui, "params_dialog",
+                        lambda title, info, defaults=None, **k: dict(defaults or {}))
+    acts["addScanMenuItem"].trigger()
+    assert view_get(w.v, "nScans") == 3 and w.statusBar().currentMessage() == "Added scan added.nii"
+
+
+@pytest.mark.session
+def test_select_plugins_item(win, monkeypatch, tmp_path):
+    """Edit > Select Plugins: the plugin dialog (Default and GLM_v2 shown as built in); OK
+    without a change writes no preferences file."""
+    from mrpytools.core import prefs
+    monkeypatch.setenv("MRPY_MRDEFAULTS", str(tmp_path / "prefs.mat"))
+    prefs.reload_prefs()
+    seen = []
+    monkeypatch.setattr(win._ui, "params_dialog", lambda title, info, defaults=None, **k:
+                        (seen.append((title, [e[0] for e in info])), dict(defaults or {}))[1])
+    win._update_registered_actions()
+    act = win._registered_actions["selectPluginMenuItem"]
+    assert act.isEnabled()
+    act.trigger()
+    assert seen and seen[0][0] == "Choose plugins you wish to install"
+    assert seen[0][1][:2] == ["Default", "GLM_v2"]
+    assert not (tmp_path / "prefs.mat").exists()

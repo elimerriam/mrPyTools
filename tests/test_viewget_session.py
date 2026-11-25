@@ -262,13 +262,37 @@ def test_panel_and_callback(syn):
 
 
 @pytest.mark.parametrize("name", ["fidinfo", "fidfilename",
-                                  "stimfileold", "stimfilenameold", "spikeinfo",
+                                  "stimfileold", "stimfilenameold",
                                   "eyepos", "eyeposfilename", "3d", "tr", "dicom", "dicomname"])
 def test_not_ported(syn, name):
     # (mouseDownScanCoords / mouseDownBaseCoords are ported now: tests/test_makeflat.py;
-    # transforms and params: tests/test_plots.py)
+    # transforms and params: tests/test_plots.py; spikeinfo: test_spikeinfo below)
     with pytest.raises(NotImplementedError):
         view_get(syn, name, 1, 1)
+
+
+def test_spikeinfo(syn):
+    """viewGet 'spikeinfo': auxParams(s).spikeinfo (mlrSpikeDetector), None where the field is
+    missing or empty, out of range, or computed for another time-series file."""
+    v = syn
+    assert view_get(v, "spikeinfo", 1, 1) is None            # no such field
+    info = MatStruct(filename="r2.nii", n=3.0, slice=np.array([[1.0, 2.0, 2.0]]))
+    mlr.groups[0].auxParams = MatStructArray(
+        [MatStruct(stimFileName="stim1.mat", spikeinfo=None),
+         MatStruct(stimFileName="stim2.mat", spikeinfo=info)], ["stimFileName", "spikeinfo"],
+        (1, 2))
+    got = view_get(v, "spikeInfo", 2, 1)
+    assert got.n == 3.0 and got is not info and got.slice is not info.slice   # (a copy)
+    assert view_get(v, "spikeinfo", 1, 1) is None             # empty for scan 1
+    assert view_get(v, "spikeinfo", 3, 1) is None and view_get(v, "spikeinfo", 0, 1) is None
+    assert view_get(v, "spikeinfo", 1, 2) is None             # (the other group has none)
+    assert view_get(v, "spikeinfo", 2, "Raw").n == 3.0
+    info2 = info.copy()
+    info2.filename = "r1.nii"
+    mlr.groups[0].auxParams[1].spikeinfo = info2              # computed for another file
+    assert view_get(v, "spikeinfo", 2, 1) is None
+    del info2.filename                                         # no file name: not checked
+    assert view_get(v, "spikeinfo", 2, 1).n == 3.0
 
 
 def test_stimfilename_and_stimfile(syn):

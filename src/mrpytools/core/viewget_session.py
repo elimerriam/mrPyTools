@@ -893,7 +893,31 @@ def _mousedownbasecoords(v, param, args):
     return _mouse_down(v, "mouseDownBaseCoords")
 
 
-_not_ported("spikeinfo")
+@getter("spikeinfo")
+def _spikeinfo(v, param, args):
+    """eyepos = viewGet(view,'spikeinfo',scanNum,[groupNum]);
+
+    The spike detection results stored for the scan (mlrSpikeDetector:
+    ``MLR.groups(g).auxParams(s).spikeinfo``), or None -- also when they were computed for
+    another time-series file than the scan's now (their ``filename`` is checked)."""
+    s, g = get_scan_and_group(v, args, param)
+    if is_empty(g) or is_empty(s):
+        return None
+    if not g > 0:                       # (MATLAB's `if` stops at the first false operand)
+        return None
+    ap = _group_struct(g).get("auxParams")
+    if not (mlength(ap) >= s and s > 0):
+        return None
+    elem = as_list(ap)[int(s) - 1]
+    if "spikeinfo" not in elem:
+        return None
+    val = elem.spikeinfo
+    if isinstance(val, MatStruct) and "filename" in val \
+            and not _if_strcmp(val.filename, view_get(v, "tSeriesFile", s, g)):
+        return None                     # computed for another file
+    return None if is_empty(val) else _copy(val)
+
+
 _not_ported("eyepos")
 _not_ported("eyeposfilename")
 _not_ported("3d")

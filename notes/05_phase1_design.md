@@ -152,10 +152,16 @@ register_command(MenuCommand(       # an enabling rule and a label that follow t
 * The driver still writes its MATLAB names into the analysis and overlay structs. Add
   `assert check_analysis_struct(a) == []` to the driver's test so they cannot drift from the
   registration; `check_registry()` must stay empty.
-* A plugin is a module `mrpytools.plugins.<name>` that makes these calls when
-  `load_plugins([...])` imports it (before the main window is created). An analysis that runs
-  in three stages (next section) names them with `prepare=`/`compute=`/`install=` and sets
-  `background=True`.
+* A plugin is a module `mrpytools.plugins.<name>` (a module or a subpackage; the name a MATLAB
+  identifier, so that the shared preference can hold it) that makes these calls when
+  `load_plugins([...])` imports it. The GUI imports the plugins named in the selectedPlugins
+  preference before it creates the main window (gui/app.py -> edit/plugins.py
+  `load_selected_plugins`; a change needs a restart, as in MATLAB); Edit > Select Plugins lists
+  `available_plugins()` with the first paragraph of each module's docstring as its help (MATLAB's
+  `<Name>Plugin('help')`, read without importing). The preference is MATLAB's too: Default and
+  GLM_v2 are built in, other names are the plugin module of that name or a MATLAB plugin kept
+  untouched (edit/plugins.py docstring). An analysis that runs in three stages (next section)
+  names them with `prepare=`/`compute=`/`install=` and sets `background=True`.
 * Tests: tests/conftest.py undoes each test's registrations (`snapshot`/`restore`).
 
 ## A plot is a FigureSpec
@@ -168,26 +174,36 @@ The pieces (plot/figure.py):
   on_move=None)`: `name` is the window title (MATLAB's figure 'name'); the panels sit in an
   `nrows x ncols` grid.
 * `Panel(row, col, rowspan=1, colspan=1, title, xlabel, ylabel, traces, xlim, ylim, xticks,
-  xgrid, vlines, hlines, legend, image, ydir, equal, axis_off, texts, tag)`: `row`/`col`
-  0-based (MATLAB's `subplot(m,n,p)` is row `(p-1)//n`, column `(p-1)%n`); `xlim=None` is axis
+  xgrid, vlines, hlines, legend, image, ydir, equal, axis_off, texts, tag, colorbar)`:
+  `row`/`col` 0-based (MATLAB's `subplot(m,n,p)` is row `(p-1)//n`, column `(p-1)%n`;
+  `subplot(4,5,[6:8,11:13,16:18])` is `Panel(1, 0, rowspan=3, colspan=3)`); `xlim=None` is axis
   tight; `hlines=[(0.0, BLACK, ':')]` is MATLAB's `hline(0)`; `ydir` 'reverse' draws small y at
   the top (default with an image: what `image` sets); `equal` = `axis equal`/`axis image`;
-  `axis_off` = `axis off`; `tag` names the panel for handlers.
+  `axis_off` = `axis off`; `tag` names the panel for handlers; a title or label with '\n' has
+  several lines (MATLAB's cell of lines); `colorbar=Colorbar('southoutside', label)` is MATLAB's
+  `colorbar` of the panel's image ('eastoutside' by default; `colorbar_scale(img)` gives its
+  range and colours), drawn inside the panel's cell.
 * `Trace(x, y, style, color, width, err, symbol, label)`: styles 'line', 'points',
   'linepoints' ('k.-'), 'circles' ('ro'), 'bars'; `MATLAB_COLORS['c']` etc. for line specs.
+  NaNs break a line, so one trace can hold many boxes (plot/spikes.py `box_trace`).
 * `Image(data, cmap='gray', clim=None, direct=False, xdata=None, ydata=None)`: rows x cols
   values (or rows x cols x 3 true colour). Scaled like `imagesc` with `clim` (`caxis`), or
   indexed like `image` (`direct=True`: value v is colormap row floor(v)); `image_rgb(img)` gives
   exactly MATLAB's colours, `image_extent(img)` its extent (pixel centres at 1..n). Lines drawn
   on the panel use the image's coordinates (x = column, y = row), as `hold on; plot(...)`.
-* `Text(x, y, text, color, halign, valign)`: MATLAB's `text`.
+* `Text(x, y, text, color, halign, valign, parts)`: MATLAB's `text`; `parts=[(string, color),
+  ...]` is one line in several colours (a row of `text` calls placed by their extents).
 
 Interaction: `on_click(panel_index, x, y, modifiers)` (data coordinates of that panel -- MATLAB's
 `CurrentPoint`; `modifiers` a frozenset of 'shift', 'control', 'alt', 'meta', 'right', 'double'),
 `on_key(key)` ('left', 'right', 'up', 'down', 'escape', 'enter', ... or the character) and
 `on_move(panel_index, x, y)` (cursors; called at most ~30 times a second) each return a new
-FigureSpec, or None for no change. Keep the plot's state in the closure that builds the spec.
-Tests call `figure.dispatch_click(spec, ...)` / `dispatch_key` or the handle's `click`/`key`.
+FigureSpec, or None for no change. Keep the plot's state in the closure -- or the object -- that
+builds the spec. A handler that changes only some panels puts the unchanged Panel objects
+themselves into the spec it returns: the window then redraws only the others (`same_layout`; a
+cursor that follows the mouse redraws one panel). So a Panel once shown is never modified in
+place. Tests call `figure.dispatch_click(spec, ...)` / `dispatch_key` or the handle's
+`click`/`key`/`move`.
 
 ```python
 handle = mlr.ui.show_figure(spec)                  # selectGraphWin ('Replace' reuses the window)
@@ -197,12 +213,29 @@ handle.on_close(lambda: state.update(running=False))      # mlrDisplayEPIClose
 handle.close()                                     # closeGraphWin
 dlg = mlr.ui.params_dialog(title, paramsInfo, defaults, callback=lambda p: handle.update(build(p)),
                            cancel_callback=handle.close)  # a modeless controller, as MATLAB's
+dlg2 = mlr.ui.params_dialog(title, newInfo, defaults, callback=..., replace=dlg)  # rebuilt in place
+dlg.set_values({"frameNum": 3.0})                  # mrParamsSet (a GUI's dialog; None headless)
+mlr.ui.text_window(text, title="Nifti header")     # what MATLAB prints for the user to read
 ```
+
+The interactive ports are the pattern for later ones (GLM_v2's and pRF's plots): plot/epi.py
+(mlrDisplayEPI) and plot/spikes.py (mlrSpikeDetector). Each is a class holding MATLAB's global or
+guidata state with one method per MATLAB callback; `spec()` builds the figure from that state.
+MATLAB's per-parameter callbacks of a modeless mrParamsDialog (mlrDisplayEPIdeselectAll) run in
+the dialog's one callback, which compares the values with the last ones to see what was edited;
+mrParamsSet is `dialog.set_values` (the dialog is None without a GUI, so guard it). A movie is
+MATLAB's loop: draw with `handle.update(spec, drawnow=True)` -- which processes events, so the
+dialog's buttons work during it -- and stop when a flag is set or `update` returns False (the
+window closed); `pause` is an attribute tests replace. A dialog rebuilt in place (MATLAB calls
+mrParamsDialog again to change a popup's entries) is opened with `replace=old`, which closes the
+old one -- its cancel_callback runs then, so the callbacks carry a generation number and those
+of a replaced dialog are ignored.
 
 A reused window's previous figure goes (its handle is closed, its on_close called). Without a GUI
 nothing is drawn: HeadlessUI keeps the handles (`headless_ui.figures[-1].spec`). The window
-(gui/graphwindow.py) only draws and maps mouse and key events to the handlers. A plot function
-returns its FigureSpec and shows it unless `show=False` (plot/plots.py).
+(gui/graphwindow.py) only draws and maps mouse and key events to the handlers; a figure's first
+drawing raises its window, its updates do not. A plot function returns its FigureSpec and shows
+it unless `show=False` (plot/plots.py).
 
 ## An analysis runs in three stages
 

@@ -56,6 +56,7 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | motion | motion_check.m | `motion_check` | test_motion_reference.py |
 | glm | glm_check.m | `glm_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glm_reference.py |
 | plots | plots_check.m | `plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_plots_reference.py |
+| spikes | spikes_check.m | `spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/data/s001720171026')` | test_spikes_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -244,4 +245,25 @@ the left flat base) read-only -- nothing is saved, the graph figures are closed 
 writes `validation/reference_plots.mat` for `pytest tests/test_plots_reference.py`. Without the
 second argument the motion part is left out; without the third, calcDist reads the surfaces from
 the path stored in the flat base.
+
+## Spike detection and Display EPI Images validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/data/s001720171026')
+```
+
+runs mrTools' calcSpikeInfo -- copied at run time out of the mlrSpikeDetector.m on the path into a
+temporary folder, because mlrSpikeDetector itself saves the session -- on the 7T session's Raw
+scan 1 (criterion 4; also with useMedian when the Statistics Toolbox has iqr) and Raw scan 2 with
+6 junk frames set in memory (criterion 5), then lets mlrSpikeDetector draw its figure for two of
+those spikeInfo (stored with viewSet in memory, so no dialog appears) and records the figure's
+images, boxes, titles and cursor, and draws mlrDisplayEPI's composed images for a volume the
+script makes and for Raw scans of the 7T session by calling the dialog's own callback. Nothing is
+saved and every figure the script opened is deleted. The second argument adds Averages scan 1 of
+the retinotopy session (criterion 6; MATLAB holds that scan as 2.4 GB of doubles), and can be
+left out. Then `pytest tests/test_spikes_reference.py -s`, which prints, per scan, the spikes
+found and the largest z-value difference.
 

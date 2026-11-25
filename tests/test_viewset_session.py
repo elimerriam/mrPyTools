@@ -278,6 +278,10 @@ def test_aux_setters(tmp_path, monkeypatch):
     assert ap[1].eyeposFileName == "eye.edf" and ap[1].eyeposNum == 3
     view_set(v, "spikeinfo", MatStruct(a=1), 2)
     assert mlr.groups[0].auxParams[1].spikeinfo.a == 1
+    assert mlr.groups[0].auxParams[0].spikeinfo is None and view_get(v, "spikeinfo", 1) is None
+    assert view_get(v, "spikeinfo", 2).a == 1                     # (no filename: not checked)
+    view_set(v, "spikeinfo", MatStruct(a=2), 9)                   # out of range: nothing
+    assert view_get(v, "spikeinfo", 2).a == 1
     msgs = []
     mlr.disp = msgs.append
     view_set(v, "auxParam", "x")

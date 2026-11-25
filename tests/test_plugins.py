@@ -6,6 +6,7 @@ the GUI. Qt-free; tests/test_gui.py checks the window's menu against the same de
 import dataclasses
 import importlib
 import logging
+import os
 import sys
 
 import pytest
@@ -126,8 +127,8 @@ def test_builtin_registrations_resolve_and_name_existing_hooks():
 
 def test_old_tables_are_views_onto_the_registry():
     assert I.INTERROGATORS is R.INTERROGATORS and rc.RECONCILE_FUNCTIONS is R.FUNCTIONS
-    assert L.interrogator_choices() == ["timecoursePlot", "makeFlat", "corAnalPlot",
-                                        "timeSeriesStatsPlot", "eventRelatedPlot",
+    assert L.interrogator_choices() == ["timecoursePlot", "makeFlat", "searchForVoxel",
+                                        "corAnalPlot", "timeSeriesStatsPlot", "eventRelatedPlot",
                                         "glmContrastPlot"]
     assert I.find_interrogator("glmContrastPlot") is I.glm_contrast_plot
     assert I.INTERROGATORS["timecoursePlot"] is I.time_course_plot
@@ -426,8 +427,8 @@ REGISTRY_OUTLINES = {
         (1, "item", "All ROIs, Select Scans", True, ""),
         (1, "item", "All ROIs, All Scans", True, ""),
         (0, "item", "Motion Correction Matrices", True, ""),
-        (0, "item", "Display EPI Images", False, ""),
-        (0, "item", "Spike detection", False, ""),
+        (0, "item", "Display EPI Images", True, ""),
+        (0, "item", "Spike detection", True, ""),
         (0, "item", "Flat Viewer", False, ""),
         (0, "item", "3D Viewer", False, ""),
         (0, "menu", "Calculate Distance", True, ""),
@@ -440,16 +441,16 @@ REGISTRY_OUTLINES = {
                      (0, "item", "Overlay", False, ""), (0, "item", "ROI", False, ""),
                      (0, "item", "Export Images", False, "")],
     "/Edit/Scan": [
-        (0, "item", "Add Scan", False, ""), (0, "item", "Copy scan(s)...", False, ""),
-        (0, "item", "Paste Scan", False, ""), (0, "item", "Delete Scan", False, ""),
+        (0, "item", "Add Scan", True, ""), (0, "item", "Copy scan(s)...", True, ""),
+        (0, "item", "Paste Scan", True, ""), (0, "item", "Delete Scan", True, ""),
         (0, "menu", "Transforms", True, ""), (1, "item", "sform", True, ""),
         (1, "item", "scan2base", True, ""),
-        (0, "separator", "", True, ""), (0, "item", "Link Stimfile", False, ""),
-        (0, "item", "Unlink Stimfile", False, ""), (0, "item", "Edit Stimfile", False, ""),
+        (0, "separator", "", True, ""), (0, "item", "Link Stimfile", True, ""),
+        (0, "item", "Unlink Stimfile", True, ""), (0, "item", "Edit Stimfile", False, ""),
         (0, "separator", "", True, ""), (0, "item", "View in mlrVol", False, ""),
         (0, "separator", "", True, ""), (0, "item", "Dicom Info", False, "Ctrl+D"),
         (0, "item", "Info", True, "Ctrl+I")],
-    "/Edit": [(0, "separator", "", True, ""), (0, "item", "Select Plugins", False, "")],
+    "/Edit": [(0, "separator", "", True, ""), (0, "item", "Select Plugins", True, "")],
 }
 
 
@@ -487,14 +488,14 @@ def test_registry_menu_sections():
 
 
 def test_a_placeholder_of_another_menu_is_replaced_in_place():
-    """Display EPI Images, Combine/Transform Overlays, Select Plugins ...: a later port (or a
-    plugin) registers the same name or menu path, and the item is enabled where it was."""
+    """3D Viewer, Combine/Transform Overlays, ...: a later port (or a plugin) registers the same
+    name or menu path, and the item is enabled where it was."""
     before = R.menu_outline(R.menu_description("/Plots"))
-    R.register_command(MenuCommand(name="plotsDisplayEPIImages", label="Display EPI Images",
+    R.register_command(MenuCommand(name="viewIn3DMenuItem", label="3D Viewer",
                                    menu="/Plots", run=_run))
     after = R.menu_outline(R.menu_description("/Plots"))
-    i = before.index((0, "item", "Display EPI Images", False, ""))
-    assert after[i] == (0, "item", "Display EPI Images", True, "") and \
+    i = before.index((0, "item", "3D Viewer", False, ""))
+    assert after[i] == (0, "item", "3D Viewer", True, "") and \
         after[:i] + after[i + 1:] == before[:i] + before[i + 1:]
     R.register_command(MenuCommand(name="combineTransformOverlays",
                                    label="Combine/Transform Overlays", menu="/Overlays",
@@ -525,7 +526,9 @@ def test_args_concurrent_and_call():
     with pytest.raises(TypeError):
         MenuCommand(name="x", label="X", concurrent="yes")
     plots = [e for e in R.menu_entries("/Plots") if e.run is not None]
-    assert plots and all(e.concurrent for e in plots)
+    # the plots only read: they may run while an analysis computes -- or compute in the
+    # background themselves (Spike detection), which makes them wait for another job
+    assert plots and all(e.concurrent or e.background for e in plots)
     assert not any(e.concurrent for e in R.menu_entries("/Analysis"))
 
 
@@ -607,3 +610,255 @@ def test_base_type_rules(session_dir, monkeypatch):
         assert not flat_base(None) and flat_viewer_label(None) == "Flat Viewer"
     finally:
         mlr.reset()
+
+
+# ------------------------------------------------- Edit > Select Plugins (edit/plugins.py)
+# MATLAB's selection on the user's Mac (HANDOFF.md): Default and GLM_v2 are built into the port,
+# the others are MATLAB plugins mrPyTools does not have
+USERS_PLUGINS = ["Default", "GLM_v2", "mlrAnatomy", "pRF", "pRFNext", "gru", "pRFv2"]
+
+PLUGIN_SOURCES = {
+    "goodplug.py": '"""A plugin for the tests: it\nadds a menu item.\n\nMore help here."""\n'
+                   'import mrpytools.plugins.registry as R\n'
+                   'from mrpytools.plugins.registry import MenuCommand\n'
+                   'R.register_command(MenuCommand(name="goodPlugItem", label="Good Plug",\n'
+                   '                               menu="/Plots", run=lambda v: "ran"))\n',
+    "nodoc.py": "X = 1\n",
+    "broken.py": '"""Fails when imported."""\nraise RuntimeError("broken plugin")\n',
+    "syntaxerr.py": "def (:\n",
+    "_private.py": '"""not a plugin"""\n',
+}
+
+
+@pytest.fixture
+def plugin_dir(tmp_path, monkeypatch):
+    """A directory of plugin modules added to mrpytools.plugins' path; whatever the test
+    imports from it is forgotten afterwards."""
+    import mrpytools.plugins as P
+    d = tmp_path / "plugins"
+    d.mkdir()
+    for name, src in PLUGIN_SOURCES.items():
+        (d / name).write_text(src)
+    (d / "subplug").mkdir()
+    (d / "subplug" / "__init__.py").write_text('"""A plugin that is a package."""\n')
+    monkeypatch.setattr(P, "__path__", list(P.__path__) + [str(d)])
+    importlib.invalidate_caches()
+    yield d
+    for name in ("goodplug", "nodoc", "broken", "syntaxerr", "subplug", "_private"):
+        sys.modules.pop(f"mrpytools.plugins.{name}", None)
+        vars(P).pop(name, None)
+
+
+@pytest.fixture
+def prefs_file(tmp_path, monkeypatch):
+    """A preferences file as MATLAB's saveMrDefaults writes it -- figloc and prefs, the user's
+    selectedPlugins -- at MRPY_MRDEFAULTS."""
+    import numpy as np
+    from mrpytools.core import prefs
+    from mrpytools.io import matfile
+    path = tmp_path / ".mrDefaults.mat"
+    figloc = MatStruct(mrLoadRetGUI=np.array([[10.0, 20.0, 800.0, 600.0]]),
+                       graphFigure=np.array([[1.0, 2.0, 3.0, 4.0]]))
+    p = MatStruct(site="NIH", verbose="No", magnet=prefs.cellstr(["GE Discovery MR750", "other"]),
+                  corticalDepthBins=11.0, mlrVolDisplayControls=False,
+                  selectedPlugins=prefs.cellstr(USERS_PLUGINS), pluginPaths="",
+                  interpMethod="nearest")
+    matfile.savemat(str(path), {"figloc": figloc, "prefs": p}, compress=False)
+    monkeypatch.setenv("MRPY_MRDEFAULTS", str(path))
+    prefs.reload_prefs()
+    yield path
+    monkeypatch.delenv("MRPY_MRDEFAULTS")
+    prefs.reload_prefs()
+
+
+def _saved(path):
+    from mrpytools.io import matfile
+    return matfile.loadmat(str(path))
+
+
+_TEST_PLUGINS = ["broken", "goodplug", "nodoc", "subplug", "syntaxerr"]
+
+
+def _test_plugins():
+    """available_plugins() restricted to plugin_dir's modules (the port may have its own)."""
+    return {k: t for k, t in R.available_plugins().items() if k in _TEST_PLUGINS}
+
+
+def test_available_plugins_lists_modules_without_importing_them(plugin_dir):
+    all_ = R.available_plugins()
+    assert list(all_) == sorted(all_) and "_private" not in all_
+    assert not set(R.NOT_PLUGINS) & set(all_)
+    avail = _test_plugins()
+    assert list(avail) == _TEST_PLUGINS
+    assert avail["goodplug"] == "A plugin for the tests: it adds a menu item."
+    assert avail["subplug"] == "A plugin that is a package."
+    assert avail["nodoc"] == avail["syntaxerr"] == R.NO_PLUGIN_HELP
+    assert avail["broken"] == "Fails when imported."
+    assert not any(f"mrpytools.plugins.{n}" in sys.modules for n in avail)     # none imported
+    assert R.menu_entry("goodPlugItem") is None
+
+
+def test_plugin_names():
+    assert all(R.is_plugin_name(n) for n in R.available_plugins())   # (none ship yet)
+    assert R.is_plugin_name("pRF") and R.is_plugin_name("GLM_v2")
+    assert not any(R.is_plugin_name(n) for n in ("_x", "1x", "a-b", "", "x" * 64, None))
+
+
+def test_merge_selection_keeps_what_the_port_does_not_manage():
+    from mrpytools.edit.plugins import merge_selection
+    assert merge_selection(USERS_PLUGINS, ["newplug"], ["newplug"]) == USERS_PLUGINS + ["newplug"]
+    assert merge_selection(USERS_PLUGINS, ["newplug"], []) == USERS_PLUGINS
+    # a Python plugin with a MATLAB plugin's name is that plugin: unticking it removes the name
+    assert merge_selection(USERS_PLUGINS, ["pRF", "newplug"], ["newplug"]) == \
+        ["Default", "GLM_v2", "mlrAnatomy", "pRFNext", "gru", "pRFv2", "newplug"]
+    assert merge_selection(USERS_PLUGINS, ["pRF"], ["pRF"]) == USERS_PLUGINS
+    # Default and GLM_v2 are never added or removed, whatever is chosen
+    assert merge_selection(["pRF"], ["Default", "pRF"], ["Default"]) == []
+    assert merge_selection(["GLM_v2"], ["GLM_v2"], []) == ["GLM_v2"]
+
+
+def test_plugin_choices_and_dialog(plugin_dir):
+    from mrpytools.edit import plugins as EP
+    rows = EP.plugin_choices(USERS_PLUGINS + ["goodplug"], _test_plugins())
+    assert [(n, k, val) for n, k, val, _ in rows] == [
+        ("Default", "builtin", True), ("GLM_v2", "builtin", True),
+        ("broken", "python", False), ("goodplug", "python", True), ("nodoc", "python", False),
+        ("subplug", "python", False), ("syntaxerr", "python", False),
+        ("mlrAnatomy", "notported", False), ("pRF", "notported", False),
+        ("pRFNext", "notported", False), ("gru", "notported", False),
+        ("pRFv2", "notported", False)]
+    info, defaults = EP.plugins_dialog_info(rows)
+    assert defaults == {"broken": 0, "goodplug": 1, "nodoc": 0, "subplug": 0, "syntaxerr": 0}
+    d = {e[0]: e for e in info}
+    assert d["goodplug"][1:3] == [True, "type=checkbox"]
+    assert d["goodplug"][3] == "A plugin for the tests: it adds a menu item."
+    assert d["Default"][2] == "type=statictext" and "always on" in d["Default"][1]
+    assert d["pRF"][2] == "type=statictext" and "not ported" in d["pRF"][1]
+
+
+def test_select_plugins_changes_only_what_it_should(plugin_dir, prefs_file, headless_ui,
+                                                    monkeypatch):
+    """Ticking a Python plugin adds its name to the shared preference -- after MATLAB's, which
+    stay as they are, in their order -- and writes nothing else in the file; unticking it
+    removes it again; Cancel, or OK without a change, writes nothing."""
+    import numpy as np
+    from mrpytools.core import prefs
+    from mrpytools.edit import plugins as EP
+    from mrpytools.io import matfile
+    before = _saved(prefs_file)
+    answers = {}
+
+    def dialog(title, info, defaults=None, **kw):
+        assert title == "Choose plugins you wish to install" and kw["modal"]
+        return dict(defaults, **answers) if answers is not None else None
+    monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
+    answers.update(goodplug=1)
+    assert EP.select_plugins() == USERS_PLUGINS + ["goodplug"]
+    assert headless_ui.warnings[-1] == EP.RESTART_MESSAGE
+    after = _saved(prefs_file)
+    sel = after["prefs"].selectedPlugins
+    assert isinstance(sel, np.ndarray) and sel.dtype == object and sel.shape == (1, 8)
+    assert list(sel.ravel()) == USERS_PLUGINS + ["goodplug"]
+    assert matfile.mat_diff(after["figloc"], before["figloc"]) == []
+    for f in before["prefs"].keys():
+        if f != "selectedPlugins":
+            assert matfile.mat_diff(after["prefs"][f], before["prefs"][f]) == [], f
+    assert list(after) == ["figloc", "prefs"]
+    assert EP.selected_plugins() == USERS_PLUGINS + ["goodplug"]
+    # unticked again: the file's selection is MATLAB's again
+    answers.update(goodplug=0)
+    assert EP.select_plugins() == USERS_PLUGINS
+    assert matfile.mat_diff(_saved(prefs_file)["prefs"].selectedPlugins,
+                            before["prefs"].selectedPlugins) == []
+    # OK without a change, and Cancel: the file is not written
+    stamp = os.stat(prefs_file).st_mtime_ns
+    n_warnings = len(headless_ui.warnings)
+    assert EP.select_plugins() == USERS_PLUGINS
+    monkeypatch.setattr(mlr.ui, "params_dialog", lambda *a, **k: None)
+    assert EP.select_plugins() is None
+    assert os.stat(prefs_file).st_mtime_ns == stamp and len(headless_ui.warnings) == n_warnings
+    assert prefs.get_pref("site") == "NIH"
+
+
+def test_select_plugins_keeps_what_matlab_saved_meanwhile(plugin_dir, prefs_file, monkeypatch):
+    """MATLAB saves the whole file whenever it sets a preference: what it saved after mrPyTools
+    read the file stays when mrPyTools writes its selection."""
+    from mrpytools.edit import plugins as EP
+    from mrpytools.io import matfile
+    raw = _saved(prefs_file)
+    raw["prefs"].interpMethod = "linear"                     # MATLAB: mrSetPref('interpMethod',...)
+    raw["figloc"].newFigure = raw["figloc"].graphFigure
+    matfile.savemat(str(prefs_file), raw, compress=False)
+    monkeypatch.setattr(mlr.ui, "params_dialog", lambda t, i, d=None, **k: dict(d, goodplug=1))
+    EP.select_plugins()
+    after = _saved(prefs_file)
+    assert after["prefs"].interpMethod == "linear" and "newFigure" in after["figloc"]
+    assert list(after["prefs"].selectedPlugins.ravel())[-1] == "goodplug"
+
+
+@pytest.mark.parametrize("previous, chosen, shape", [
+    (["goodplug"], {"goodplug": 0}, (0, 0)),          # none left: MATLAB's {}
+    ([], {"goodplug": 1}, (1, 1))])                   # one: still a cell, never a char array
+def test_select_plugins_always_writes_a_cellstr(plugin_dir, tmp_path, monkeypatch, previous,
+                                                chosen, shape):
+    import numpy as np
+    from mrpytools.core import prefs
+    from mrpytools.edit import plugins as EP
+    path = tmp_path / "prefs.mat"
+    monkeypatch.setenv("MRPY_MRDEFAULTS", str(path))
+    prefs.reload_prefs()
+    if previous:
+        prefs.set_pref("selectedPlugins", prefs.cellstr(previous), save=True)
+    monkeypatch.setattr(mlr.ui, "params_dialog", lambda t, i, d=None, **k: dict(d, **chosen))
+    EP.select_plugins()
+    sel = _saved(path)["prefs"].selectedPlugins
+    assert isinstance(sel, np.ndarray) and sel.dtype == object and sel.shape == shape
+    assert all(isinstance(x, str) for x in sel.ravel())
+    assert EP.selected_plugins() == [n for n, on in chosen.items() if on]
+    prefs.reload_prefs()
+    assert EP.selected_plugins() == [n for n, on in chosen.items() if on]
+
+
+def test_selected_plugins_reads_any_form_of_the_preference(monkeypatch):
+    import numpy as np
+    from mrpytools.core import prefs
+    from mrpytools.edit import plugins as EP
+    for value, names in (("", []), ("pRF", ["pRF"]), (["a", "b"], ["a", "b"]),
+                         (prefs.cellstr(["x", "y"]), ["x", "y"]),
+                         (np.empty((0, 0), dtype=object), []), (3.0, [])):
+        prefs.set_pref("selectedPlugins", value)
+        assert EP.selected_plugins() == names, value
+
+
+def test_load_selected_plugins_at_start(plugin_dir, monkeypatch, headless_ui, caplog):
+    """What the GUI does before building its window: import the selected Python plugins; one
+    that fails is reported and left out; MATLAB's plugins that are not ported are only logged."""
+    from mrpytools.core import prefs
+    from mrpytools.edit import plugins as EP
+    prefs.set_pref("selectedPlugins",
+                   prefs.cellstr(["Default", "GLM_v2", "goodplug", "broken", "pRF", "goodplug"]))
+    assert EP.plugins_to_load() == ["goodplug", "broken"]
+    with caplog.at_level(logging.INFO, logger="mrpytools.plugins"):
+        assert EP.load_selected_plugins() == ["goodplug"]
+    assert "(mlrPlugin) Installing plugin goodplug" in headless_ui.messages
+    assert len(headless_ui.errors) == 1 and "Could not install plugin broken" in \
+        headless_ui.errors[0].text and "broken plugin" in headless_ui.errors[0].text
+    headless_ui.errors.clear()
+    assert "Not ported to mrPyTools, not installed: pRF" in caplog.text
+    e = R.menu_entry("goodPlugItem")
+    assert e is not None and e.path == "/Plots/Good Plug" and e.call(None) == "ran"
+    prefs.set_pref("selectedPlugins", "")
+    assert EP.load_selected_plugins() == [] and EP.plugins_to_load() == []
+
+
+def test_select_plugins_menu_item(prefs_file, headless_ui):
+    """Edit > Select Plugins runs the dialog (without a GUI it answers with the current
+    selection: nothing is written); it only touches preferences, so it may run while an
+    analysis computes."""
+    e = R.menu_entry("selectPluginMenuItem")
+    assert e.run == "mrpytools.edit.plugins:select_plugins" and e.concurrent
+    assert R.entry_enabled(e, None) and e.path == "/Edit/Select Plugins"
+    stamp = os.stat(prefs_file).st_mtime_ns
+    assert e.call(None) == USERS_PLUGINS
+    assert os.stat(prefs_file).st_mtime_ns == stamp and e.done_text(USERS_PLUGINS) is None
+    assert headless_ui.calls_to("params_dialog")[-1].args[0] == "Choose plugins you wish to install"

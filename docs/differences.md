@@ -579,6 +579,59 @@ Unavoidable: pyqtgraph picks its own automatic axis ranges and ticks where MATLA
 limits to "nice" tick values (the numbers plotted are the same); dispmotioncorrect's `newView`
 (a view MATLAB never deletes) has no counterpart -- the transforms come from the same file.
 
+## Display EPI Images and Spike detection (2026-11-25)
+
+Step 2A of session 8: Plots > Display EPI Images (Plot/mlrDisplayEPI.m; plot/epi.py) and Plots >
+Spike detection (Plot/mlrSpikeDetector.m; analysis/spikes.py for calcSpikeInfo and the dialog,
+plot/spikes.py for the figure and its controller), viewGet 'spikeinfo' (viewSet 'spikeinfo' was
+ported before). Both windows are FigureSpecs driven by modeless parameter dialogs, as in MATLAB;
+FigureSpec gained colorbars, text in several colours and partial redraws. Compared with MATLAB by
+tests/test_spikes_reference.py (validation/spikes_check.m).
+
+Fixed on purpose (switches reproduce MATLAB):
+
+| MATLAB behaviour | mrPyTools | where |
+|---|---|---|
+| mlrSpikeDetector's spikePlotImage reads the image of frame f as `loadTSeries(v,scan,slice,f)` -- frame f of the file -- while calcSpikeInfo numbered the frames after dropping the junk frames: with junk frames the image, its FFT and the green components shown for a spike come from different frames (junkFrames earlier) | the file's frame junkFrames + f, the frame analysed (`SpikeFigure(..., matlab_frame=True)` / `mlr_spike_detector(..., matlab_frame=True)` reproduces MATLAB). Scans without junk frames (the example sessions') are unaffected | plot/spikes.py `SpikeFigure.file_frame` |
+| imageg transposes an image with more rows than columns, but the green boxes of the spike's FFT components stay at their untransposed positions ("why should x and y be inverted (and does that matter ?)"): on such a scan they mark the wrong components | the boxes are transposed with the image (`matlab_boxes=True` reproduces MATLAB). Square or wider images (the example sessions') are unaffected | plot/spikes.py `SpikeFigure._image_panels` |
+| crashes: mlrDisplayEPI's 'display all scans' with a scan of a smaller image after a larger one (`epiImage(...,scnaNum) = thisEpi`: an undefined variable); the spike figure of a scan whose slice means are flat (`set(...,'yLim',[a a])`); switching the controller to a scan with more slices than the first (the colour order is the first scan's) | the smaller image padded with NaN as the code intends; a +-1 range; colours for the new scan's slices | plot/epi.py `_all_scans`, plot/spikes.py |
+
+What users see differently:
+
+| MATLAB | mrPyTools | where |
+|---|---|---|
+| Spike detection computes in MATLAB's only thread, loading each scan whole as double (a 7T scan of 120x120x52x168 is 1 GB) | it computes in the background with a Cancel button (prepare/compute/install, core/jobs.py), one slice at a time; the same arithmetic per slice, the spikes put in MATLAB's order (frame by frame). MATLAB's saveSession after storing the spikeInfo is kept (its second-writer guard may stop it: the spikeInfo then stays in memory) | analysis/spikes.py |
+| the parameter dialog's scan selection: mrParamsDialogSelectScans' rows (a scan number with an include checkbox, file name and description per scan, Select all scans) | one `include` row of scan numbers, every scan listed in its help (as Motion Compensation's include row); only the current scan at first, as MATLAB's includeList | analysis/spikes.py `spike_detector_params` |
+| the controller dialog has only OK (and Recompute); closing the figure leaves it, and its next callback errors on the missing figure | its Cancel (or close box) closes the figure without storing the spikeInfo; closing the figure closes the dialog. Rebuilding the dialog (a new criterion or scan changes the popup's labels) opens it where the old one was, as MATLAB rebuilds it in place | plot/spikes.py, gui/dialogs.py `params_dialog(replace=...)` |
+| after switching scans in the controller, the figure keeps the first scan's name | the name follows the scan shown | plot/spikes.py `figure_name` |
+| spikePlotImage switches the view to the spikeInfo's group (`viewSet(v,'curGroup',...)`) at every redraw, and calcSpikeInfo does when computing | the image is read from that group's file directly; the view is put on the group once, when the results are installed | plot/spikes.py, analysis/spikes.py |
+| the time-series cursor follows the mouse through the time-series axes' coordinates, so over the spike matrix (x limits half a frame apart) it lags half a frame; the slice labels ('Slices: 1 2 ...') are placed one by one by their text extents | the cursor goes to the frame under the mouse; the labels are one multi-coloured text at the top left (x = 10, as MATLAB's first) | plot/spikes.py |
+| mlrDisplayEPI draws a view's images into a new graph window (selectGraphWin 'make new'), which then becomes the window the interrogators' plots replace, and data or files into mlrSmartfig('mlrDisplayEPI') | always the named window 'mlrDisplayEPI' (not a graph window): plots never draw into it and its OK closes only it. One display at a time, as MATLAB's global gMLRDisplayEPI (a second call takes over the first's dialog and leaves its window behind): opening another closes the first, window and dialog | plot/epi.py |
+| an edit in the dialog draws twice: mlrDisplayEPICallback with the boxes as edited -- with two display-all boxes ticked, the whole series read as double -- then mlrDisplayEPIdeselectAll's drawing after unticking | one drawing, after unticking; only the slices and frames shown are read (MATLAB reads every slice of the frames shown, so 'all frames' reads the whole series) | plot/epi.py `dialog_callback`, `_ViewSource` |
+| mrCache('init',1000): up to 1000 composed images, however large | at most 1000, and at most 256 MB together (`CACHE_BYTES`; the least recently used go first) | plot/epi.py `ImageCache` |
+| the dialog's close box does nothing (modeless); the image window closed by the user is re-created by the next drawing, a running movie included | Cancel and the close box close the display like OK; closing the image window stops a movie, and the next edit in the dialog opens the window again | plot/epi.py |
+| every image redraw raises the window (`figure(fignum)`) | a figure's updates (clicks, keys, movie frames, dialog edits) leave the windows' order alone, so the dialog stays in front; only a figure's first drawing raises its window | gui/dialogs.py `QtFigureHandle`, gui/graphwindow.py |
+| 'Display nifti header' prints to the command window | a text window in a fixed-width font (and the log) | plot/epi.py `show_header`, core/ui.py `text_window` |
+| mlrDisplayEPI('x.nii'): setext(v,'hdr') looks for x.hdr only and gives up | the .hdr if there is one, else the file named | plot/epi.py `_open_file` |
+| a volume passed in keeps its class: an integer volume's 0-255 image is computed in integers (rounded) | composed in double | plot/epi.py |
+| with defaultPrecision 'single', calcSpikeInfo and the EPI composition compute in single precision | the files are read in that precision, the arithmetic is double | analysis/spikes.py, plot/epi.py |
+
+Kept on purpose:
+
+| quirk | where |
+|---|---|
+| mlrDisplayEPI's frames are the file's frames 1 ... nFrames (junk frames are not skipped; the last junkFrames frames are never shown); slice and frame beyond a smaller scan are clamped in the drawing but not in the dialog | plot/epi.py |
+| titles: all frames shown as a montage still read 'frame f/n' (the frame field's value), all scans 'Scan: s' (the scan field's); the time-series title's unbalanced parenthesis ('... at z>4.0)') | plot/epi.py, plot/spikes.py |
+| a movie over slices leaves 'display all frames' ticked (a movie of montages); a movie over scans unticks only 'display all scans' | plot/epi.py `animate` |
+| the controller's criterion cannot go below the one the spikes were detected with; its popup lists only scans with spike information; OK stores the cursor and criterion in the session's spikeinfo (viewSet) without saving | plot/spikes.py |
+| a component of a spike counts when `fft - mean > criterion*std` (z values are stored per component); maxZvalue ignores NaN (0/0 where a component never changes) as MATLAB's max | analysis/spikes.py |
+| the nifti header's numbers through MATLAB's `%i` (a voxel size of 2.5 reads 2.500000e+00); the button's name displayNifitHdr | plot/epi.py `nifti_header_text` |
+
+Unavoidable: MATLAB's FFTW and numpy's FFT, and their sums in a different order, differ by
+rounding: z values agree to ~1e-12, and a component whose z value equals the criterion to within
+that may be found on one side only (tests/test_spikes_reference.py allows exactly those);
+pyqtgraph draws the colorbar and its ticks its own way.
+
 ## Guard against a second writer of mrSession.mat (2026-11-25)
 
 Not in MATLAB. mrLoadRet keeps the session in memory and saveSession overwrites mrSession.mat
@@ -597,3 +650,74 @@ every write (size, mtime and SHA-256; io/session.py `SessionStamp`), and before 
 | Overwrite | the file on disk is first copied to `mrSession.overwritten-<yyyymmdd-HHMMSS>.mat` (mrSession.mat.bak is replaced at every save), then written | io/session.py `keep_overwritten_copy` |
 | not compared | a session never read from that file: built in memory by a script, or after viewSet homeDir; mrInit writes its file itself and opening the session stamps it | |
 | limits | not a lock (a write in the milliseconds between check and write goes unnoticed); MATLAB has no guard, so saving in MATLAB after mrPyTools still discards mrPyTools' changes. Not done: noticing a change before saving (reload offers, file watching); mrLastView.mat | |
+
+## searchForVoxel, Select Plugins and Edit > Scan (2026-11-25)
+
+**searchForVoxel** (plot/searchvoxel.py) is in the interrogator popup after makeFlat, as in
+mrGetPref('systemInterrogators'). A click opens 'Look for voxel'; OK switches base, orientation
+and slice and marks the nearest voxels; continuous mode shows the chosen base's three slices
+through the voxel under the pointer while the dialog is up.
+
+| MATLAB | mrPyTools | where |
+|---|---|---|
+| 'Look for voxel' is modal through uiwait, which leaves the main window usable -- continuous mode needs that | a modeless dialog whose OK and Cancel act through its callbacks; the interrogator returns at once. Without a GUI the dialog answers with its defaults (the clicked voxel), as a modal dialog does, and the search runs | plot/searchvoxel.py |
+| the dots: `refreshMLRDisplay; hold on; plot(x,y,'.')` on the main axes, gone at the next refreshMLRDisplay | the same lifetime: marks the window's next redraw draws over the image and the redraw after drops (`mlr.interrogator[viewNum]['marks']`); the matching reads the cursliceBaseCoords render.display computes for the new slice, as MATLAB reads its refreshed view | plot/mainimage.py, gui/mainwindow.py, gui/imageview.py |
+| multi-axis display: the dots go into whichever axes is current, matched against a cursliceBaseCoords left from the last single-axis display | matched on the current orientation's slice; no dots drawn (the message gives the position) | plot/searchvoxel.py |
+| continuous mode replaces the figure's WindowButtonMotionFcn / WindowButtonDownFcn and draws in the current graph window (selectGraphWin: the plot there is replaced) | mouse functions the window calls after its readout (`mouse_moved`) and instead of the interrogator on a click (`mouse_pressed`); a named window 'searchForVoxel', so graph windows keep their plots; closing it ends continuous mode | plot/mainimage.py, gui/logic.py |
+| continuous mode draws only when the orientation is 'default' (the panels stay as they were otherwise) | draws for every orientation (the three panels do not depend on it) | plot/searchvoxel.py |
+| continuous mode keeps the base2base of the base that was current when the parameters were last set, though the pointer's coordinates are the current base's | base2base recomputed when the main window shows another base | plot/searchvoxel.py |
+| redraws the three panels on every mouse move | redraws when the base voxel under the pointer changes (the dot moves by voxels) | plot/searchvoxel.py |
+| dispOverlay: computeOverlay for the current base; image() fails with several overlays showing (a 4-D sum) and with none in the slice (no alphaMap) | computeOverlay for the chosen base; the first overlay; none: the plain slice | plot/searchvoxel.py |
+
+Fixed on purpose:
+
+| MATLAB | mrPyTools |
+|---|---|
+| `viewSet(v,'sliceOrientation',whichSliceOrientation-1)` with {'default','axial','coronal','sagittal'}: 'axial' sets 1, which viewSet calls sagittal, and 'sagittal' sets 3, axial (coronal is right) | the name goes to viewSet: each orientation shows what it says |
+| surfaces: `plot3(baseVoxel(1),baseVoxel(2),baseVoxel(3))` in axes that show viewGet baseSurface, whose vertices have x and y swapped: the dot is beside the voxel unless x = y; no search radius | a dot on the vertex whose rounded base coordinates at the displayed depth (the depth the coordinate readout uses) are nearest the voxel, if within maxSearchRadius; MATLAB's warning otherwise |
+| the continuousMode checkbox is `'editable',isempty(startBaseNum)`: locked on when there is a volume base, changeable only when there is none (where it can only say "not implemented") | always changeable; on by default with a volume base, as in MATLAB |
+| a base without base2scan (not aligned): inv([]) fails | an error naming the base |
+
+Kept: the slice is left as it is when the voxel's slice is outside the base; MATLAB's texts
+('No voxel within %f of searched for voxel...', 'Scan voxel [...] projects to [...]', 'BaseCoord:
+x y s', 'Voxel: [...] not found in base ...'); maxSearchRadius 5; color2RGB's colour list. Dots
+are drawn 6 pixels wide on the image and 12 on a surface (MATLAB's '.' markers at MarkerSize 6
+and 30 are drawn a third of that).
+
+**Edit > Select Plugins** (edit/plugins.py). MATLAB lists the plugin directories it finds and
+saves the names ticked in the cellstr preference selectedPlugins (~/.mrDefaults.mat); a view
+installs them when it opens. The preference is shared with MATLAB:
+
+| | mrPyTools |
+|---|---|
+| plugins | Python modules `mrpytools.plugins.<name>` (plugins/registry.py `available_plugins`: help from the module docstring, read without importing it); none ship yet. MATLAB's 'pluginPaths' and PluginAlt directories are MATLAB's: not read |
+| Default, GLM_v2 | built in (mrPyTools is mrLoadRet as GLM_v2 modifies it): shown as always on; never added to or removed from the preference |
+| other names in the preference | the Python plugin of that name if there is one (a checkbox: unticking it removes the name, so MATLAB's plugin of that name goes too -- one preference, one meaning per name); otherwise shown as a MATLAB plugin not ported and kept, in its place |
+| what is written | a 1 x n cellstr of the names (`{}` when none): mlrPlugin brace-indexes the preference, so a char array would break every start of mrLoadRet; it ignores names it has no directory for, so a Python-only plugin is harmless to it (MATLAB's own dialog drops such names when OK'd, as it drops any name it does not list) |
+| when | only when the selection changed (MATLAB writes on every OK); then mlrPlugin's restart warning |
+| loading | gui/app.py loads the selected Python plugins before it builds the window (a restart is needed, as in MATLAB); one that fails to import is reported in the log and on stderr and left out (MATLAB's eval would stop the start) |
+
+**The preferences file** (core/prefs.py `save_prefs`, used by `set_pref(..., save=True)`, so also
+by Edit > Preferences): MATLAB saves its whole in-memory copy (figloc and prefs) whenever it sets a
+preference. mrPyTools now reads the file again just before writing and replaces only the named
+fields (before, it wrote back the copy it had loaded at start, losing what MATLAB had saved
+since); it refuses to write a file holding a value it cannot write back (function handles or
+objects, which would become []), and writes uncompressed, as MATLAB's `save ... -V6`.
+
+**Edit > Scan** (edit/scans.py): Add Scan, Copy scan(s)... and Paste Scan as GLM_v2 changes them,
+Delete Scan (deleteScans), Link Stimfile, Unlink Stimfile. Dicom Info, View in mlrVol and Edit
+Stimfile stay placeholders.
+
+| MATLAB | mrPyTools |
+|---|---|
+| Copy scan(s)... cancelled: `MLR.clipboard = scan` with `scan = []` empties the clipboard | the clipboard is left as it was |
+| Paste Scan / Add Scan name new files tseries-<yymmdd / mmddyy>-<HHMMSS>: two within one second get the same name -- copyNiftiFile then asks to overwrite, and Yes leaves both scans pointing at the second one's data (Add Scan's cbiWriteNifti overwrites without asking) | the time moves on by a second until the name is free (as io/tseries.py save_new_tseries already did) |
+| Delete Scan: `viewGet(v,'scanNum',file)` without a group finds the file in every group, and the first match's number is deleted in the current group -- another scan when an earlier group has a scan of that file name under another number | the file is looked up in the current group |
+| `strcmp(dir, tseriesDir)` / `strcmp(dir, etcDir)`: the same directory spelled another way (a symbolic link) is another directory (Add Scan copies the file, Link Stimfile refuses it) | compared as directories |
+| messages in the command window only | also a status-bar line ('Pasted 1 scan: ...'); MATLAB's disp messages go to the log |
+
+Kept: pasted scans keep the copied scan's description, junk frames, frames and original file
+and group, take header, voxel size, frames and frame period from the copied file, and lose its
+stimfile link (viewSet newScan gives a new scan empty auxParams); Add Scan's mmddyy (where
+saveNewTSeries has yymmdd) and its Edit Group dialog; Delete Scan leaves the files (mrCleanDir
+removes them); a single scan is copied without asking.

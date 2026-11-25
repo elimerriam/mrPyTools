@@ -27,7 +27,7 @@ from ..mlab import mround
 __all__ = ["DISPLAY_MODES", "widget_state", "num2str6", "clipping_labels", "mouse_coords",
            "update_gui_state", "interrogator_choices", "interrogate_click", "interrogate_coords", "check_interrogator", "coords_from_base",
            "interrogator_acts", "multi_axis_mode", "multi_mouse_coords", "on_multi_click", "surface_mouse_coords",
-           "on_arrow_key", "registry_actions_state"]
+           "on_arrow_key", "registry_actions_state", "image_marks", "mouse_moved", "mouse_pressed"]
 
 # GLM_v2 roiDisplayModePopup entries and their showROIs values (GLM_v2Plugin.m:141-161, 408-428)
 DISPLAY_MODES = [("Selected ROIs (Voxels)", "selected"), ("Selected ROIs (Perimeter)", "selected perimeter"),
@@ -435,6 +435,52 @@ def check_interrogator(name: str, previous: str) -> str:
     """interrogatorHandler: a name that is not a known function goes back to the old one."""
     from ..plot.interrogators import find_interrogator
     return name.strip() if find_interrogator(name) is not None else previous
+
+
+# ----------------------------------------------------------------------------------------------
+# what interrogators do to the main image (plot/mainimage.py): marks until the next redraw, and
+# mouse functions (searchForVoxel's continuous mode) -- MATLAB's plot on the main axes after
+# refreshMLRDisplay, and set(fig,'WindowButtonMotionFcn'/'WindowButtonDownFcn',...)
+# ----------------------------------------------------------------------------------------------
+def image_marks(v):
+    """The marks the window draws over the main image with this redraw (call once per redraw):
+    an :class:`~mrpytools.plot.mainimage.ImageMarks` left since the last redraw, or None --
+    marks that an earlier redraw showed are dropped now, as MATLAB's last until the next
+    refreshMLRDisplay."""
+    from ..plot.mainimage import marks_to_draw
+    return None if v is None else marks_to_draw(v)
+
+
+def mouse_moved(v, coords) -> bool:
+    """The mouse moved over the main image (``coords`` as mouse_coords / surface_mouse_coords /
+    multi_mouse_coords give them, None off the image): call the view's mouse-move function if an
+    interrogator installed one (searchForVoxel's continuous mode). Its errors are logged once per
+    code location, without a dialog (it runs on every move). Returns True if there was one."""
+    from ..plot.mainimage import mouse_functions
+    move = None if v is None else mouse_functions(v)[0]
+    if move is None:
+        return False
+    try:
+        move(coords)
+    except Exception as e:  # noqa: BLE001   (every mouse move: logged once, no dialog)
+        report_error(e, "(mouse move function)", quiet=True)
+    return True
+
+
+def mouse_pressed(v, coords) -> bool:
+    """A click on the main image: if an interrogator installed a mouse-down function on the view
+    (searchForVoxel's continuous mode: a click ends it), it takes the click -- True: the window
+    does nothing else with it (no interrogator, no multi-axis cursor move), as MATLAB's replaced
+    WindowButtonDownFcn. Its errors are reported. False: no such function."""
+    from ..plot.mainimage import mouse_functions
+    down = None if v is None else mouse_functions(v)[1]
+    if down is None:
+        return False
+    try:
+        down(coords)
+    except Exception as e:  # noqa: BLE001   (mrErrorDlg)
+        report_error(e, "(mouse down function)")
+    return True
 
 
 # ----------------------------------------------------------------------------------------------

@@ -58,7 +58,8 @@ __all__ = ["ANALYSIS_MENU", "REGISTRY_MENUS", "WINDOW_MENUS", "AnalysisType", "M
            "get_function", "has_function", "menu_description", "menu_outline", "menu_section",
            "menu_entries", "entry_enabled", "entry_label", "recompute_analysis",
            "recompute_done", "check_registry", "check_analysis_struct", "resolve", "snapshot",
-           "restore", "load_plugins"]
+           "restore", "load_plugins", "available_plugins", "is_plugin_name", "NOT_PLUGINS",
+           "NO_PLUGIN_HELP"]
 
 log = logging.getLogger("mrpytools.plugins")
 
@@ -1016,7 +1017,8 @@ def load_plugins(names) -> list:
     list or a comma-separated string. A plugin already imported is not imported again. Load
     plugins before the main window is created: it builds its registry menus once (MATLAB also
     needs a restart after a change of plugins). Returns the modules, in order; raises
-    ImportError naming the plugin if there is no such module."""
+    ImportError naming the plugin if there is no such module. (Which plugins the GUI loads at
+    start: the selectedPlugins preference, edit/plugins.py.)"""
     if isinstance(names, str):
         names = [n.strip() for n in names.split(",") if n.strip()]
     modules = []
@@ -1033,6 +1035,52 @@ def load_plugins(names) -> list:
                               f"{module_name})", name=module_name) from e
         modules.append(module)
     return modules
+
+
+#: Modules of this package that are not plugins.
+NOT_PLUGINS = ("registry", "builtin")
+#: mlrPlugin's text for a plugin that gives no help.
+NO_PLUGIN_HELP = "No help information for plugin"
+
+
+def is_plugin_name(name) -> bool:
+    """A name both programs accept for a plugin: a MATLAB identifier (a letter, then letters,
+    digits and underscores; at most 63 characters -- MATLAB's plugin is the function
+    ``<Name>Plugin``) and so also a Python module name."""
+    import re
+    return (isinstance(name, str) and len(name) <= 63
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) is not None)
+
+
+def available_plugins() -> dict:
+    """The plugins there are to choose from (mlrPlugin's getPlugins): the modules of this
+    package (``mrpytools.plugins.<name>``, a module or a subpackage) other than registry and
+    builtin, whose names are plugin names (:func:`is_plugin_name`; so not private ``_x``
+    modules), sorted by name, each with its help text -- the first paragraph of its docstring,
+    read from the source without importing it (importing a plugin installs it), or
+    :data:`NO_PLUGIN_HELP`. Returns {name: help}."""
+    import ast
+    import importlib.util
+    import pkgutil
+    package = importlib.import_module(__package__)
+    out = {}
+    for info in pkgutil.iter_modules(package.__path__):
+        name = info.name
+        if name in NOT_PLUGINS or name in out or not is_plugin_name(name):
+            continue
+        text = None
+        try:
+            spec = importlib.util.find_spec(f"{__package__}.{name}")
+            origin = getattr(spec, "origin", None)
+            if origin and origin.endswith(".py"):
+                with open(origin, encoding="utf-8") as f:
+                    text = ast.get_docstring(ast.parse(f.read(), origin))
+        except Exception as e:  # noqa: BLE001  (a broken plugin is still listed)
+            log.debug("(available_plugins) %s: no help text (%s: %s)", name,
+                      type(e).__name__, e)
+        help_text = " ".join((text or "").strip().split("\n\n")[0].split())
+        out[name] = help_text or NO_PLUGIN_HELP
+    return dict(sorted(out.items()))
 
 
 # The built-in analyses, commands, interrogators and functions -- everything the port has, in one

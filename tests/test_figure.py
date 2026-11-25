@@ -145,3 +145,46 @@ def test_move_handler():
     spec = F.FigureSpec("cursor", 1, 1, [F.Panel(0, 0)],
                         on_move=lambda i, x, y: seen.append((i, x, y)) or None)
     assert F.dispatch_move(spec, 0, 2.5, 3) is None and seen == [(0, 2.5, 3.0)]
+
+
+# ------------------------------------------------- colorbars, coloured text, partial redraws (2A)
+def test_colorbar_scale():
+    """MATLAB's colorbar of an image: imagesc's colour limits (caxis, or the data's range) and
+    the colormap, lowest first; image's direct mapping spans the rows 1 ... N+1."""
+    img = F.Image(np.array([[1.0, 9.0], [3.0, np.nan]]), cmap="gray", clim=(0.0, 8.0))
+    lo, hi, cmap = F.colorbar_scale(img)
+    assert (lo, hi) == (0.0, 8.0)
+    np.testing.assert_array_equal(cmap, mlab.gray(256))
+    lo, hi, _ = F.colorbar_scale(F.Image(np.array([[2.0, 5.0], [np.inf, 3.0]]), cmap="hot"))
+    assert (lo, hi) == (2.0, 5.0)
+    assert F.colorbar_scale(F.Image(np.full((2, 2), 4.0)))[:2] == (4.0, 5.0)    # constant
+    lo, hi, cmap = F.colorbar_scale(F.Image(np.zeros((2, 2)), cmap="jet", direct=True,
+                                            n_colors=64))
+    assert (lo, hi) == (1.0, 65.0) and cmap.shape == (64, 3)
+    with pytest.raises(ValueError):
+        F.colorbar_scale(F.Image(np.zeros((2, 2, 3))))
+    bar = F.Colorbar("southoutside", "Max FFT Z value in Slice/Frame")
+    assert F.Panel(0, 0, colorbar=bar).colorbar.label == "Max FFT Z value in Slice/Frame"
+    assert F.Panel(0, 0).colorbar is None and F.Colorbar().location == "eastoutside"
+    with pytest.raises(ValueError, match="colorbar location"):
+        F.Colorbar("inside")
+
+
+def test_text_in_several_colours():
+    t = F.Text(10.0, 3.0, valign="top", parts=[("Slices: ", F.BLACK), ("1 ", (1, 0, 0)),
+                                                ("2", (0, 1, 0))])
+    assert t.text == "Slices: 1 2" and t.parts[1] == ("1 ", (1, 0, 0))
+    assert F.Text(1, 2, "plain").parts == [] and F.Text(1, 2, "a").text == "a"
+
+
+def test_same_layout_lets_a_window_redraw_only_new_panels():
+    """A spec that keeps the grid and the panels' cells: a window can keep the Panel objects it
+    shows already (the spike detector's cursor redraws one panel)."""
+    a, b = F.Panel(0, 0), F.Panel(1, 0, colspan=2)
+    s1 = F.FigureSpec("x", 2, 2, [a, b])
+    assert F.same_layout(s1, F.FigureSpec("y", 2, 2, [a, F.Panel(1, 0, colspan=2, title="t")]))
+    assert not F.same_layout(s1, F.FigureSpec("y", 2, 2, [a, F.Panel(1, 1)]))
+    assert not F.same_layout(s1, F.FigureSpec("y", 2, 3, [a, b]))
+    assert not F.same_layout(s1, F.FigureSpec("y", 2, 2, [a]))
+    assert not F.same_layout(s1, F.FigureSpec("y", 2, 2, [a, b], font_size=14))
+    assert not F.same_layout(None, s1)

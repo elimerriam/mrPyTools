@@ -1,12 +1,14 @@
 """The graph windows plots draw into (``selectGraphWin`` / ``newGraphWin`` / ``mlrSmartfig``): a
 pyqtgraph layout that draws a :class:`mrpytools.plot.figure.FigureSpec`.
 
-Only drawing and event plumbing live here; every number -- the colours of an image included
-(plot/figure.py ``image_rgb``) -- comes from Qt-free code that is tested without Qt. A window
-shows the figure of one :class:`~mrpytools.core.ui.FigureHandle` (``handle``); a click in a panel
-is mapped to that panel's data coordinates (MATLAB's CurrentPoint) and handed to
-``handle.click``, a key to ``handle.key``, a mouse move to ``handle.move``, which run the spec's
-handlers and redraw with the spec they return. Closing the window tells the handle.
+Only drawing and event plumbing live here; every number -- the colours of an image and of a
+colorbar included (plot/figure.py ``image_rgb``, ``colorbar_scale``) -- comes from Qt-free code
+that is tested without Qt. A window shows the figure of one
+:class:`~mrpytools.core.ui.FigureHandle` (``handle``); a click in a panel is mapped to that
+panel's data coordinates (MATLAB's CurrentPoint) and handed to ``handle.click``, a key to
+``handle.key``, a mouse move to ``handle.move``, which run the spec's handlers and redraw with
+the spec they return -- only the panels that changed, when the new spec keeps the grid and reuses
+the other Panel objects (plot/figure.py ``same_layout``). Closing the window tells the handle.
 """
 
 from __future__ import annotations
@@ -19,11 +21,13 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtWidgets
 
 from ..core.ui import report_error
-from ..plot.figure import FigureSpec, Panel, Trace, image_extent, image_rgb, panel_ydir
+from ..plot.figure import (FigureSpec, Panel, Text, Trace, colorbar_scale, image_extent,
+                           image_rgb, panel_ydir, same_layout)
 
 __all__ = ["GraphWindow", "draw_figure", "key_name", "modifier_names"]
 
 MOVE_INTERVAL = 1 / 30          # seconds between two on_move calls
+COLORBAR_SIZE = 50              # pixels: a horizontal colorbar's height, a vertical one's width
 
 
 def _rgb(c):
@@ -44,6 +48,8 @@ def _draw_trace(plot: pg.PlotItem, t: Trace):
     x, y = np.asarray(t.x, float), np.asarray(t.y, float)
     col = _rgb(t.color)
     name = t.label or None
+    # NaN breaks a line, as in MATLAB (several boxes in one trace, separated by NaNs)
+    gaps = {} if (np.all(np.isfinite(x)) and np.all(np.isfinite(y))) else {"connect": "finite"}
     if t.err is not None:
         e = np.asarray(t.err, float)
         plot.addItem(pg.ErrorBarItem(x=x, y=y, top=e, bottom=e, beam=0, pen=pg.mkPen(col, width=t.width)))
@@ -52,10 +58,11 @@ def _draw_trace(plot: pg.PlotItem, t: Trace):
         plot.addItem(pg.BarGraphItem(x=x, height=y, width=t.width, brush=col,
                                      pen=pg.mkPen((0, 0, 0), width=1)))
     elif t.style == "line":
-        plot.plot(x, y, pen=pg.mkPen(col, width=t.width), name=name)
+        plot.plot(x, y, pen=pg.mkPen(col, width=t.width), name=name, **gaps)
     elif t.style == "linepoints":                      # MATLAB 'k.-'
         plot.plot(x, y, pen=pg.mkPen(col, width=t.width), symbol=sym,
-                  symbolSize=8 if t.symbol else 4, symbolBrush=col, symbolPen=col, name=name)
+                  symbolSize=8 if t.symbol else 4, symbolBrush=col, symbolPen=col, name=name,
+                  **gaps)
     elif t.style == "points":
         plot.plot(x, y, pen=None, symbol=sym, symbolSize=8 if t.symbol else 4,
                   symbolBrush=col, symbolPen=col, name=name)
@@ -82,8 +89,59 @@ def _draw_image(plot, p: Panel):
     return (x0, x1, y0, y1)
 
 
-def _draw_panel(layout: pg.GraphicsLayoutWidget, p: Panel, font_pt):
-    plot = layout.addPlot(row=p.row, col=p.col, rowspan=p.rowspan, colspan=p.colspan)
+def _draw_text(plot, t: Text):
+    anchor = (_HALIGN.get(t.halign, 0.0), _VALIGN.get(t.valign, 0.5))
+    if t.parts:                     # one line in several colours
+        spans = "".join('<span style="color: rgb(%d, %d, %d)">%s</span>'
+                        % (*_rgb(c), html.escape(s).replace(" ", "&nbsp;")) for s, c in t.parts)
+        item = pg.TextItem(html=spans, anchor=anchor)
+    else:
+        item = pg.TextItem(t.text, color=_rgb(t.color), anchor=anchor)
+    item.setPos(float(t.x), float(t.y))
+    plot.addItem(item, ignoreBounds=True)
+
+
+def _draw_colorbar(bar: pg.PlotItem, p: Panel):
+    """MATLAB's colorbar of the panel's image in the PlotItem ``bar``: the colormap as a strip
+    over the value range (plot/figure.py colorbar_scale), ticks on the outer axis, the label."""
+    lo, hi, cmap = colorbar_scale(p.image)
+    strip = np.round(255 * np.asarray(cmap, float)).astype(np.uint8)
+    horizontal = p.colorbar.location in ("southoutside", "northoutside")
+    item = pg.ImageItem(axisOrder="row-major")
+    if horizontal:
+        item.setImage(np.ascontiguousarray(strip[None, :, :]), autoLevels=False, levels=(0, 255))
+        item.setRect(QtCore.QRectF(lo, 0.0, hi - lo, 1.0))
+    else:                           # row 0 (the lowest value) at the bottom
+        item.setImage(np.ascontiguousarray(strip[:, None, :]), autoLevels=False, levels=(0, 255))
+        item.setRect(QtCore.QRectF(0.0, lo, 1.0, hi - lo))
+    bar.addItem(item)
+    bar.setMouseEnabled(x=False, y=False)
+    bar.setMenuEnabled(False)
+    bar.hideButtons()
+    if horizontal:
+        bar.hideAxis("left")
+        side = "bottom" if p.colorbar.location == "southoutside" else "top"
+        if side == "top":
+            bar.hideAxis("bottom")
+            bar.showAxis("top")
+        bar.setXRange(lo, hi, padding=0)
+        bar.setYRange(0.0, 1.0, padding=0)
+        bar.setLabel(side, p.colorbar.label)
+        bar.setMaximumHeight(COLORBAR_SIZE + (18 if p.colorbar.label else 0))
+    else:
+        bar.hideAxis("bottom")
+        side = "right" if p.colorbar.location == "eastoutside" else "left"
+        if side == "right":
+            bar.hideAxis("left")
+            bar.showAxis("right")
+        bar.setYRange(lo, hi, padding=0)
+        bar.setXRange(0.0, 1.0, padding=0)
+        bar.setLabel(side, p.colorbar.label)
+        bar.setMaximumWidth(COLORBAR_SIZE + (18 if p.colorbar.label else 0))
+
+
+def _fill_panel(plot: pg.PlotItem, p: Panel, font_pt):
+    """Draw panel ``p`` into the PlotItem ``plot``."""
     if p.legend:
         plot.addLegend(offset=(-10, 10), labelTextColor="k")
     extent = _draw_image(plot, p) if p.image is not None else None
@@ -97,15 +155,18 @@ def _draw_panel(layout: pg.GraphicsLayoutWidget, p: Panel, font_pt):
         y, col = line[0], line[1]
         _ref_line(plot, y, col, line[2] if len(line) > 2 else ":", 0)
     for t in p.texts:
-        item = pg.TextItem(t.text, color=_rgb(t.color),
-                           anchor=(_HALIGN.get(t.halign, 0.0), _VALIGN.get(t.valign, 0.5)))
-        item.setPos(float(t.x), float(t.y))
-        plot.addItem(item, ignoreBounds=True)
+        _draw_text(plot, t)
     if p.title:
         txt = "<br>".join(html.escape(line) for line in p.title.split("\n"))
         plot.setTitle(txt, size=f"{font_pt}pt" if font_pt else "11pt", color="k")
-    plot.setLabel("bottom", p.xlabel)
-    plot.setLabel("left", p.ylabel)
+    if p.xlabel:
+        plot.setLabel("bottom", "<br>".join(html.escape(x) for x in p.xlabel.split("\n")))
+    else:
+        plot.setLabel("bottom", p.xlabel)
+    if p.ylabel:
+        plot.setLabel("left", "<br>".join(html.escape(x) for x in p.ylabel.split("\n")))
+    else:
+        plot.setLabel("left", p.ylabel)
     if panel_ydir(p) == "reverse":
         plot.invertY(True)
     if p.equal:
@@ -123,7 +184,9 @@ def _draw_panel(layout: pg.GraphicsLayoutWidget, p: Panel, font_pt):
         lo, hi = extent[0], extent[1]
     else:                                              # axis tight
         xs = [np.asarray(t.x, float) for t in p.traces if np.size(t.x)]
-        lo, hi = (min(np.nanmin(a) for a in xs), max(np.nanmax(a) for a in xs)) if xs else (0.0, 1.0)
+        xs = [a[np.isfinite(a)] for a in xs]
+        xs = [a for a in xs if a.size]
+        lo, hi = (min(a.min() for a in xs), max(a.max() for a in xs)) if xs else (0.0, 1.0)
         if lo == hi:
             lo, hi = lo - 0.5, hi + 0.5
     plot.setXRange(lo, hi, padding=0)
@@ -143,11 +206,40 @@ def _draw_panel(layout: pg.GraphicsLayoutWidget, p: Panel, font_pt):
     return plot
 
 
+def _add_panel(layout, p: Panel, font_pt):
+    """Add panel ``p`` to ``layout`` at its cell: ``(item, plot)`` -- the layout item that takes
+    the cell (the PlotItem, or a sub-layout holding it and its colorbar) and the PlotItem."""
+    span = dict(row=p.row, col=p.col, rowspan=p.rowspan, colspan=p.colspan)
+    if p.colorbar is None or p.image is None:
+        plot = layout.addPlot(**span)
+        return _fill_panel(plot, p, font_pt), plot
+    cell = layout.addLayout(**span)
+    loc = p.colorbar.location
+    if loc in ("southoutside", "eastoutside"):
+        plot = cell.addPlot(row=0, col=0)
+        bar = cell.addPlot(row=1, col=0) if loc == "southoutside" else cell.addPlot(row=0, col=1)
+    else:
+        bar = cell.addPlot(row=0, col=0)
+        plot = cell.addPlot(row=1, col=0) if loc == "northoutside" else cell.addPlot(row=0, col=1)
+    _draw_colorbar(bar, p)
+    _fill_panel(plot, p, font_pt)
+    return cell, plot
+
+
+def _draw_all(layout: pg.GraphicsLayoutWidget, spec: FigureSpec):
+    layout.clear()
+    items, plots = [], []
+    for p in spec.panels:
+        item, plot = _add_panel(layout, p, spec.font_size)
+        items.append(item)
+        plots.append(plot)
+    return items, plots
+
+
 def draw_figure(layout: pg.GraphicsLayoutWidget, spec: FigureSpec):
     """Draw ``spec`` into ``layout`` (cleared first). Returns the PlotItems, one per panel, in
     the order of ``spec.panels``."""
-    layout.clear()
-    return [_draw_panel(layout, p, spec.font_size) for p in spec.panels]
+    return _draw_all(layout, spec)[1]
 
 
 # -- events -> the names plot/figure.py uses ----------------------------------------------------
@@ -220,22 +312,41 @@ class GraphWindow(QtWidgets.QMainWindow):
         self.handle = None
         self.spec = None
         self.plots = []
+        self._items = []                # the layout item of each panel (its PlotItem or cell)
         self._last_move = 0.0
         scene = self.layout_widget.scene()
         scene.sigMouseClicked.connect(self._clicked)
         scene.sigMouseMoved.connect(self._moved)
 
-    def show_figure(self, spec: FigureSpec):
-        """Draw ``spec`` (and show and raise the window)."""
+    def show_figure(self, spec: FigureSpec, raise_window: bool = True):
+        """Draw ``spec`` and show the window; ``raise_window``: also bring it to the front (a new
+        figure; an update -- a click, a key, an animation frame -- leaves the windows' order
+        alone). When ``spec`` keeps the grid of the figure shown (plot/figure.py
+        ``same_layout``), only its panels that are not the very Panel objects already drawn are
+        redrawn."""
+        old, old_items = self.spec, self._items
         self.spec = spec
         self.setWindowTitle(spec.name)
-        self.plots = draw_figure(self.layout_widget, spec)
-        self.show()
-        self.raise_()
+        if old is not None and len(old_items) == len(old.panels) and same_layout(old, spec):
+            items, plots = list(old_items), list(self.plots)
+            for i, p in enumerate(spec.panels):
+                if p is old.panels[i]:
+                    continue
+                self.layout_widget.removeItem(old_items[i])
+                items[i], plots[i] = _add_panel(self.layout_widget, p, spec.font_size)
+            self._items, self.plots = items, plots
+        else:
+            self._items, self.plots = _draw_all(self.layout_widget, spec)
+        if raise_window or not self.isVisible():
+            self.show()
+        if raise_window:
+            self.raise_()
 
     def clear(self):
         self.layout_widget.clear()
         self.plots = []
+        self._items = []
+        self.spec = None
 
     # -- events ------------------------------------------------------------------------------
     def panel_at(self, scene_pos):

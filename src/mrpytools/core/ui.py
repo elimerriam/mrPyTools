@@ -28,7 +28,8 @@ Figures: a plot builds a :class:`~mrpytools.plot.figure.FigureSpec` and shows it
 window that persists (``name='mlrDisplayEPI'``, as mlrSmartfig). The :class:`FigureHandle` shows
 another spec in the same window (``update``), closes it (``close``) and calls back when the
 figure goes (``on_close``); the spec's click and key handlers run when the user clicks or types
-in the window (``click`` / ``key``, which tests call directly).
+in the window (``click`` / ``key``, which tests call directly). Text that MATLAB prints for the
+user to read as a block (mlrDisplayEPI's nifti header) goes to ``text_window``.
 
 Logging: every message also goes to the ``"mrpytools"`` logger -- disp at INFO, warnings at
 WARNING, errors at ERROR with the full traceback. :func:`configure_logging` (the GUI calls it at
@@ -387,17 +388,24 @@ class UserInterface:
         return default
 
     def params_dialog(self, title, params_info, defaults=None, *, callback=None, callback_arg=None,
-                      ok_callback=None, cancel_callback=None, modal=None):
+                      ok_callback=None, cancel_callback=None, modal=None, replace=None):
         """mrParamsDialog for a paramsInfo list (core/paramsinfo.py).
 
         Modal (unless a ``callback`` is given): the values, or None if cancelled. Without a GUI
         the paramsInfo defaults updated with ``defaults`` (so extra keys in ``defaults`` are
         kept). Modeless, with live callbacks (``callback(values[, callback_arg])`` after every
         edit, ``ok_callback(values)`` / ``cancel_callback()`` at the end): the dialog; without a
-        GUI None, and no callback is called."""
+        GUI None, and no callback is called.
+
+        ``replace``: an open modeless dialog (one this method returned) that the new one takes
+        the place of -- MATLAB's mrParamsDialog called while one is open rebuilds that one in
+        place (mlrSpikeDetector's controller does this to change its popup's entries): a GUI
+        opens the new dialog where the old one is, then closes the old one (its
+        cancel_callback runs, so a caller ignores the callbacks of a dialog it replaced)."""
         if modal is None:
             modal = callback is None
-        self._record("params_dialog", title, defaults=defaults, modal=modal)
+        extra = {} if replace is None else {"replace": True}
+        self._record("params_dialog", title, defaults=defaults, modal=modal, **extra)
         if not modal:
             return None
         from .paramsinfo import defaults_of, parse_params_info
@@ -511,6 +519,18 @@ class UserInterface:
         self._show_info_dialog(title, str(text))
 
     def _show_info_dialog(self, title, text):
+        pass
+
+    def text_window(self, text, *, title=None):
+        """Show ``text`` -- several lines meant to be read as a block, in a fixed-width font --
+        in a window of its own that stays open (what a MATLAB function prints in the command
+        window for the user to read, such as mlrDisplayEPI's 'Display nifti header'). Logged at
+        INFO; without a GUI only logged (the caller returns the text to scripts)."""
+        self._record("text_window", text, title=title)
+        log.info("%s", text)
+        self._show_text_window(title, str(text))
+
+    def _show_text_window(self, title, text):
         pass
 
     # ----------------------------------------------------------------------- the main window

@@ -132,6 +132,12 @@ SUITES: dict = {s.name: s for s in (
           "CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')",
           ("tests/test_plots_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first"),
+    Suite("spikes", "reference_spikes.mat", "spikes_check.m",
+          "spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
+          "CBPatient4_20240228_scan3', '~/data/s001720171026')",
+          ("tests/test_spikes_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; the second "
+                "argument (Averages scan 1, 2.4 GB as double in MATLAB) is optional"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

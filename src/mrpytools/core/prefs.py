@@ -6,7 +6,11 @@ depth bins, ROI colours, ... as your MATLAB mrTools. Missing preferences fall ba
 defaults in ``mrGetPref.m`` (the first entry of each list of choices).
 
 ``set_pref`` changes the value for this Python session only, unless ``save=True``; saving
-writes the MATLAB file back (keeping every other variable/field in it).
+writes the MATLAB file back (:func:`save_prefs`). The file is shared with MATLAB, which may be
+running and saving it too, so a save changes nothing but the preferences it names: the file is
+read again just before writing, every other variable and field is written back as read, and a
+file holding something this program cannot write back (a function handle, an object) is not
+written at all.
 """
 
 from __future__ import annotations
@@ -16,9 +20,15 @@ import os
 import numpy as np
 
 from ..io import matfile
-from ..io.matfile import MatStruct
+from ..io.matfile import MatOpaque, MatStruct, MatStructArray
 
-__all__ = ["get_pref", "set_pref", "pref_names", "pref_choices", "defaults_filename", "reload_prefs"]
+__all__ = ["get_pref", "set_pref", "save_prefs", "cellstr", "PrefsFileError", "pref_names",
+           "pref_choices", "defaults_filename", "reload_prefs"]
+
+
+class PrefsFileError(RuntimeError):
+    """The MATLAB preferences file cannot be written without losing something in it (or cannot
+    be read): :func:`save_prefs` wrote nothing."""
 
 _COLOR_CHOICES = ["yellow", "magenta", "cyan", "red", "green", "blue", "orange", "purple",
                   "white", "black", "none"]
@@ -153,16 +163,81 @@ def get_pref(name: str):
 
 
 def set_pref(name: str, value, save: bool = False):
-    """mrSetPref(name, value). With ``save=True`` writes ``~/.mrDefaults.mat``."""
+    """mrSetPref(name, value). With ``save=True`` also writes it into ``~/.mrDefaults.mat``
+    (:func:`save_prefs`: only this preference changes in the file)."""
     if not _state["loaded"]:
         reload_prefs()
     name = _canonical(name)
-    _state["prefs"][name] = value
     if save:
-        raw = dict(_state["raw"] or {})
-        prefs = raw.get("prefs") if isinstance(raw.get("prefs"), MatStruct) else MatStruct()
-        prefs[name] = value
-        raw["prefs"] = prefs
-        raw.setdefault("figloc", None)
-        matfile.savemat(_state["file"] or defaults_filename(), raw)
-        _state["raw"] = raw
+        save_prefs({name: value})          # (raises before anything changes if it cannot write)
+    _state["prefs"][name] = value
+
+
+def cellstr(names) -> np.ndarray:
+    """A MATLAB cellstr for a list of strings, as MATLAB code builds one: a 1 x n cell, or the
+    0 x 0 cell ``{}`` when there are none. (A preference that MATLAB indexes with ``{i}`` --
+    selectedPlugins -- must be a cell even with a single name: a char array would make
+    mlrPlugin fail at every start of mrLoadRet.)"""
+    names = [str(n) for n in names]
+    out = np.empty((1, len(names)) if names else (0, 0), dtype=object)
+    for i, n in enumerate(names):
+        out[0, i] = n
+    return out
+
+
+def _has_opaque(v) -> bool:
+    """True when ``v`` holds a value matfile reads as a placeholder (function handles, objects,
+    sparse matrices: MatOpaque), which would be written back as [] -- lost."""
+    if isinstance(v, MatOpaque):
+        return True
+    if isinstance(v, MatStruct):
+        return any(_has_opaque(x) for x in v.values())
+    if isinstance(v, MatStructArray):
+        return any(_has_opaque(e) for e in v)
+    if isinstance(v, np.ndarray) and v.dtype == object:
+        return any(_has_opaque(x) for x in v.ravel())
+    if isinstance(v, (list, tuple)):
+        return any(_has_opaque(x) for x in v)
+    if isinstance(v, dict):
+        return any(_has_opaque(x) for x in v.values())
+    return False
+
+
+def save_prefs(changes: dict) -> str:
+    """mrSetPref's saveMrDefaults for the preferences ``changes`` ({name: value}), written into
+    the MATLAB preferences file (:func:`defaults_filename`) so that nothing else in it changes.
+
+    The file is shared with MATLAB, which saves its own copy of all preferences (and figloc,
+    its figure positions) whenever it sets one. So the file is read again right before writing
+    -- what MATLAB saved since this program loaded it stays --, only the named fields of its
+    ``prefs`` struct are replaced, and every other variable and field is written back as read
+    (no file yet: ``figloc`` = [] and ``prefs`` with these fields, as saveMrDefaults would).
+    Written uncompressed, as MATLAB's ``save ... -V6``, through a temporary file renamed into
+    place. Raises :class:`PrefsFileError`, writing nothing, when the file cannot be read or
+    holds a value this program cannot write back (a function handle or an object, which would
+    become []). Names are canonicalised as mrSetPref does. Returns the path written."""
+    fn = _state["file"] or defaults_filename()
+    raw = {}
+    if os.path.isfile(fn):
+        try:
+            raw = matfile.loadmat(fn)
+        except Exception as e:  # noqa: BLE001
+            raise PrefsFileError(f"Could not read {fn} ({type(e).__name__}: {e}); the "
+                                 "preference was not saved") from e
+        if _has_opaque(raw):
+            raise PrefsFileError(
+                f"{fn} holds values mrPyTools cannot write back (function handles or objects "
+                "saved by MATLAB); the preference was not saved, so as not to lose them. Set it "
+                f"in MATLAB: mrSetPref({', '.join(repr(_canonical(k)) for k in changes)}, ...)")
+    raw = dict(raw)
+    old = raw.get("prefs")
+    prefs = old.copy(deep=False) if isinstance(old, MatStruct) else MatStruct()
+    for name, value in changes.items():
+        prefs[_canonical(name)] = value
+    raw["prefs"] = prefs
+    if "figloc" not in raw:
+        raw = {"figloc": None, **raw}
+    matfile.savemat(fn, raw, compress=False)
+    _state["raw"] = raw
+    _state["file"] = fn
+    return fn

@@ -87,6 +87,7 @@ class ImageView(QtWidgets.QWidget):
         self._last_pixel = None
         self.tool_active = False                # an ROI tool wants pointer events
         self._preview = []
+        self._marks = []                        # interrogator marks (searchForVoxel's dots)
         self._surf = None                       # (mirrored vertices, faces) of the displayed surface
         self._surf_key = None                   # identity of the uploaded geometry (colours-only updates)
         self._surf_src = None                   # the arrays in _surf_key, held so their ids stay unique
@@ -131,6 +132,43 @@ class ImageView(QtWidgets.QWidget):
             ln.set_gl_state("translucent", depth_test=False)
             self._preview.append(ln)
         self.canvas.update()
+
+    # -- interrogator marks (plot/mainimage.py ImageMarks: MATLAB's plot(x,y,'.') / plot3 on the
+    #    main axes after a redraw) --------------------------------------------------------------
+    def set_marks(self, marks):
+        """Draw ``marks`` (an ImageMarks, or None to remove the marks): its ``points`` (n x 2,
+        x = column, y = row in the axes units of the 2-D image, pixel centres at integers) as
+        dots on the image, its ``vertices`` as dots at those vertices of the displayed surface;
+        ``color`` and ``size`` (pixels). Always drawn on top. Points need a 2-D image on screen,
+        vertices a surface; otherwise nothing is drawn. Returns the number of dots drawn."""
+        for vis in self._marks:
+            vis.parent = None
+        self._marks = []
+        if marks is None:
+            self.canvas.update()
+            return 0
+        pos = None
+        if marks.points is not None and len(marks.points) and self.image.visible \
+                and self._shape != (0, 0) and self._surf is None:
+            sx, sy = self.image.transform.scale[:2]
+            pts = np.asarray(marks.points, float).reshape(-1, 2)
+            pos = np.column_stack([(pts[:, 0] - 0.5) * sx, (pts[:, 1] - 0.5) * sy]).astype(np.float32)
+        elif len(marks.vertices) and self._surf is not None and self.mesh is not None \
+                and self.mesh.visible:
+            vt = self._surf[0]
+            idx = np.asarray([k for k in marks.vertices if 0 <= k < len(vt)], dtype=np.int64)
+            if idx.size:
+                pos = np.asarray(vt[idx], np.float32)
+        if pos is None or not len(pos):
+            self.canvas.update()
+            return 0
+        rgba = tuple(float(c) for c in marks.color[:3]) + (1.0,)
+        mk = scene.visuals.Markers(parent=self.view.scene)
+        mk.set_data(pos, face_color=rgba, edge_color=rgba, size=float(marks.size))
+        mk.set_gl_state("translucent", depth_test=False)
+        self._marks.append(mk)
+        self.canvas.update()
+        return len(pos)
 
     # -- surface picking (mlrGetMouseCoords: select3d) ----------------------------------------
     def pick_surface_vertex(self, pos) -> int:

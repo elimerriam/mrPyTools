@@ -27,6 +27,11 @@ Interaction, as plain functions (they are given the state they need by closure):
 :func:`dispatch_click` / :func:`dispatch_key` call them (the window does, on mouse and key
 events; tests call them directly). ``on_move`` (same arguments as ``on_click`` without the
 modifiers) is for cursors that follow the mouse; the window calls it at most ~30 times a second.
+
+A handler that changes only some panels may put the unchanged :class:`Panel` objects themselves
+into the spec it returns: a window redraws only the panels that are not the very objects it
+shows already (a cursor that follows the mouse then redraws one panel, not the figure). A panel
+shown is therefore never modified in place -- build a new one (``dataclasses.replace``).
 """
 
 from __future__ import annotations
@@ -36,9 +41,11 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-__all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "MODIFIERS", "KEYS", "BLACK", "RED",
-           "GREEN", "GRAY", "CYAN", "MATLAB_COLORS", "colormap", "image_rgb", "image_extent",
-           "panel_ydir", "normalize_modifiers", "dispatch_click", "dispatch_key", "dispatch_move"]
+__all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "Colorbar", "MODIFIERS", "KEYS",
+           "BLACK", "RED", "GREEN", "GRAY", "CYAN", "MATLAB_COLORS", "COLORBAR_LOCATIONS",
+           "colormap", "image_rgb", "image_extent", "panel_ydir", "colorbar_scale",
+           "same_layout", "normalize_modifiers", "dispatch_click", "dispatch_key",
+           "dispatch_move"]
 
 #: The modifier names a click handler may get: keys held (Qt's Control is the Command key on
 #: macOS, Meta the Control key), the right mouse button, a double click.
@@ -99,13 +106,46 @@ class Image:
 @dataclass
 class Text:
     """MATLAB ``text(x, y, string)`` in a panel's data coordinates (MATLAB's defaults:
-    horizontally left-aligned, vertically centred on y)."""
+    horizontally left-aligned, vertically centred on y).
+
+    ``parts``: ``[(string, color), ...]`` -- one line in several colours, drawn one after the
+    other from (x, y) (what a row of MATLAB ``text`` calls placed side by side by their extents
+    draws, e.g. mlrSpikeDetector's coloured slice numbers); ``text`` is then their
+    concatenation (filled in when left empty) and ``color`` is unused."""
     x: float
     y: float
-    text: str
+    text: str = ""
     color: tuple = (0.0, 0.0, 0.0)
     halign: str = "left"            # 'left' | 'center' | 'right'
     valign: str = "middle"          # 'top' | 'middle' | 'bottom'
+    parts: list = field(default_factory=list)
+
+    def __post_init__(self):
+        if self.parts:
+            self.parts = [(str(s), tuple(c)) for s, c in self.parts]
+            if not self.text:
+                self.text = "".join(s for s, _ in self.parts)
+
+
+#: Where MATLAB's ``colorbar(..., 'location', loc)`` may put a colorbar (the outside ones).
+COLORBAR_LOCATIONS = ("eastoutside", "westoutside", "southoutside", "northoutside")
+
+
+@dataclass
+class Colorbar:
+    """MATLAB's ``colorbar`` for a panel's :class:`Image`: its colormap as a strip beside the
+    axes, with the values as ticks (:func:`colorbar_scale`).
+
+    * ``location``: 'eastoutside' (MATLAB's default: a vertical bar to the right of the axes),
+      'westoutside', 'southoutside' (a horizontal bar under them) or 'northoutside';
+    * ``label``: its label (``set(get(h,'XLabel'),'string',...)``, ``h.Label.String``)."""
+    location: str = "eastoutside"
+    label: str = ""
+
+    def __post_init__(self):
+        if self.location not in COLORBAR_LOCATIONS:
+            raise ValueError(f"colorbar location: one of {COLORBAR_LOCATIONS}, "
+                             f"got {self.location!r}")
 
 
 @dataclass
@@ -127,6 +167,8 @@ class Panel:
       ``axis_off``: no axes, ticks or labels (``axis off``; the title stays).
     * ``texts``: :class:`Text` s; ``legend``: show the traces' labels.
     * ``tag``: a name for the panel, so that a click handler can tell panels apart.
+    * ``colorbar``: a :class:`Colorbar` for the panel's image (MATLAB's ``colorbar``; it takes
+      its room from the panel's cell); None: none.
     """
     row: int
     col: int
@@ -149,6 +191,7 @@ class Panel:
     axis_off: bool = False
     texts: list = field(default_factory=list)
     tag: str = ""
+    colorbar: Optional[Colorbar] = None
 
 
 @dataclass
@@ -263,6 +306,39 @@ def panel_ydir(panel: Panel) -> str:
             raise ValueError(f"ydir is 'normal' or 'reverse', got {panel.ydir!r}")
         return panel.ydir
     return "reverse" if panel.image is not None else "normal"
+
+
+def colorbar_scale(img: Image) -> tuple:
+    """``(lo, hi, colors)``: the value range the colorbar of ``img`` spans and its N x 3 colours,
+    lowest value first. A scaled image (imagesc): its colour limits -- ``clim``, or the data's
+    finite range as :func:`image_rgb` takes it -- each colour covering (hi - lo)/N; a direct
+    image (``image``): the colormap rows, 1 ... N + 1 (colour k covers [k, k + 1), as MATLAB's
+    colorbar shows a direct mapping). A constant image's range is widened to lo ... lo + 1.
+    ValueError for a true-colour image, which has no colormap."""
+    d = np.asarray(img.data)
+    if d.ndim == 3:
+        raise ValueError("a true-colour image has no colorbar")
+    cmap = colormap(img.cmap, img.n_colors)
+    if img.direct:
+        return 1.0, float(cmap.shape[0] + 1), cmap
+    lo, hi = img.clim if img.clim is not None else _data_limits(d.astype(float))
+    lo, hi = float(lo), float(hi)
+    if not hi > lo:
+        hi = lo + 1.0
+    return lo, hi, cmap
+
+
+def same_layout(a: FigureSpec, b: FigureSpec) -> bool:
+    """True when ``b`` puts as many panels as ``a`` in the same cells of the same grid (and with
+    the same title font): a window that shows ``a`` can then show ``b`` by redrawing only the
+    panels of ``b`` that are not the very objects of ``a`` (module docstring)."""
+    if a is None or b is None:
+        return False
+    if (a.nrows, a.ncols, a.font_size, len(a.panels)) != (b.nrows, b.ncols, b.font_size,
+                                                          len(b.panels)):
+        return False
+    return all((p.row, p.col, p.rowspan, p.colspan) == (q.row, q.col, q.rowspan, q.colspan)
+               for p, q in zip(a.panels, b.panels))
 
 
 # ----------------------------------------------------------------------------------------------

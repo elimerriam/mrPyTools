@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 
 import numpy as np
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.ui import (FigureHandle, ProgressHandle, UserInterface, _echo, log_file_path,
                        report_error)
@@ -73,17 +73,20 @@ class QtProgress(ProgressHandle):
 class QtFigureHandle(FigureHandle):
     """A figure in a :class:`~mrpytools.gui.graphwindow.GraphWindow` (``window``): drawing
     redraws the window, closing closes it; the window reports clicks, keys and its closing back
-    to the handle."""
+    to the handle. The figure's first drawing brings the window to the front; its updates
+    (clicks, keys, an animation's frames) do not, so that a controlling dialog stays usable."""
 
     def __init__(self, ui, spec, name, window):
         super().__init__(ui, spec, name)
         self.window = window
+        self._shown = False
         window.handle = self
 
     def _draw(self, drawnow):
         if self.window is None:
             return
-        self.window.show_figure(self.spec)
+        self.window.show_figure(self.spec, raise_window=not self._shown)
+        self._shown = True
         if drawnow:
             QtWidgets.QApplication.processEvents()
 
@@ -210,9 +213,11 @@ class QtUI(UserInterface):
         return path or None
 
     def params_dialog(self, title, params_info, defaults=None, *, callback=None, callback_arg=None,
-                      ok_callback=None, cancel_callback=None, modal=None):
+                      ok_callback=None, cancel_callback=None, modal=None, replace=None):
         """mrParamsDialog: modal (the values, or None) unless a callback is given; then modeless,
-        returning the dialog, with the edits applied through the callbacks."""
+        returning the dialog, with the edits applied through the callbacks. ``replace``: an open
+        modeless dialog this one takes the place of -- the new one opens where it is, then it is
+        closed (its cancel_callback runs)."""
         if modal is None:
             modal = callback is None
         dlg = ParamsDialog(title, params_info, defaults or {}, self.window, callback=callback,
@@ -221,7 +226,12 @@ class QtUI(UserInterface):
         if modal:
             return dlg.values() if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted else None
         dlg.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        old = _live_widget(replace)
+        if old is not None:
+            dlg.move(old.pos())
         dlg.show()
+        if old is not None:
+            old.close()
         return dlg
 
     def ask_params(self, title, params_info, default=None):
@@ -314,3 +324,45 @@ class QtUI(UserInterface):
             return box.exec()
         finally:
             box.deleteLater()
+
+    def _show_text_window(self, title, text):
+        """A modeless window with ``text`` in a fixed-width font, selectable (what MATLAB prints
+        in its command window, e.g. mlrDisplayEPI's nifti header)."""
+        win = QtWidgets.QDialog(self.window)
+        win.setWindowTitle(str(title or "mrLoadRet"))
+        win.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        lay = QtWidgets.QVBoxLayout(win)
+        edit = QtWidgets.QPlainTextEdit()
+        edit.setReadOnly(True)
+        edit.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.NoWrap)
+        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+        edit.setFont(font)
+        edit.setPlainText(text)
+        lay.addWidget(edit)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
+        bb.rejected.connect(win.close)
+        lay.addWidget(bb)
+        width = max((len(line) for line in text.splitlines()), default=40)
+        metrics = QtGui.QFontMetrics(font)
+        win.resize(min(1000, metrics.horizontalAdvance("x") * (width + 6) + 40),
+                   min(700, metrics.lineSpacing() * (text.count("\n") + 4) + 80))
+        self._text_windows = [w for w in getattr(self, "_text_windows", []) if _live_widget(w)]
+        self._text_windows.append(win)          # (kept referenced while it is open)
+        win.show()
+        return win
+
+
+def _live_widget(w):
+    """``w`` if it is a Qt widget whose C++ object still exists, else None (a dialog closed with
+    WA_DeleteOnClose is deleted under its Python wrapper)."""
+    if w is None:
+        return None
+    try:
+        from shiboken6 import isValid
+        return w if isValid(w) else None
+    except ImportError:                 # (shiboken6 comes with PySide6)
+        try:
+            w.objectName()
+            return w
+        except RuntimeError:
+            return None

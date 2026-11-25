@@ -55,7 +55,12 @@ def main(argv=None) -> int:
               sys.version.split()[0], QtCore.qVersion(), log_file)
 
     from ..core.mlr import open_session
+    from ..edit.plugins import load_selected_plugins
     from .mainwindow import MainWindow
+    # mlrPlugin(v): the plugins selected in the selectedPlugins preference (Edit > Select
+    # Plugins) register their menu items and interrogators before the window builds its menus
+    # (a change of plugins needs a restart, as in MATLAB); one that fails is reported and left out
+    load_selected_plugins()
     os.chdir(home)                      # mrLoadRet runs in the session directory
     open_session(home)
     win = MainWindow(read_only=args.read_only)

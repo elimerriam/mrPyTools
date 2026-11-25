@@ -85,12 +85,14 @@ register_function("defaultReconcileParams", _R + "default_reconcile_params")
 register_function("defaultMergeParams", _R + "default_merge_params")
 
 # -- interrogators, in the order of the interrogator popup: mrLoadRet's default interrogators
-#    (mrGetPref('defaultInterrogators'): timecoursePlot, makeFlat; searchForVoxel is not ported),
-#    then the analyses' (each analysis below names its own). makeFlat acts rather than plots: it
-#    makes a flat base in the background (analysis/makeflat.py), so it is given the GUI's job
-#    runner and no graph window opens for it
+#    (mrGetPref('systemInterrogators'), which defaultInterrogators always includes: timecoursePlot,
+#    makeFlat, searchForVoxel), then the analyses' (each analysis below names its own). makeFlat
+#    acts rather than plots: it makes a flat base in the background (analysis/makeflat.py), so it
+#    is given the GUI's job runner and no graph window opens for it. searchForVoxel opens its own
+#    dialog and marks the voxel on the main image (plot/searchvoxel.py); it returns no figure
 register_interrogator("timecoursePlot", _I + "time_course_plot")
 register_interrogator("makeFlat", _A + "makeflat:make_flat", background=True)
+register_interrogator("searchForVoxel", "mrpytools.plot.searchvoxel:search_for_voxel")
 register_interrogator("corAnalPlot", _I + "cor_anal_plot")
 register_interrogator("timeSeriesStatsPlot", _I + "time_series_stats_plot")
 register_interrogator("eventRelatedPlot", _I + "event_related_plot")
@@ -192,9 +194,13 @@ register_command(MenuCommand(               # mrLoadRetGUI.m:2612 -> dispmotionc
     title="Motion correction matrices", run=_P + "motion_correction_command",
     done=_no_transforms, concurrent=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:2624 -> mlrDisplayEPI
-    name="plotsDisplayEPIImages", label="Display EPI Images", menu="/Plots"))
-register_command(MenuCommand(               # mrLoadRetGUI.m:2633 -> mlrSpikeDetector
-    name="plotSpikeDetection", label="Spike detection", menu="/Plots"))
+    name="plotsDisplayEPIImages", label="Display EPI Images", menu="/Plots",
+    title="Display EPI images", run="mrpytools.plot.epi:display_epi_command", done=_no_message,
+    concurrent=True))
+register_command(MenuCommand(               # mrLoadRetGUI.m:2633 -> mlrSpikeDetector; computes
+    name="plotSpikeDetection", label="Spike detection", menu="/Plots",   # in the background
+    title="Spike detection", run="mrpytools.plot.spikes:spike_detection_command",
+    done=_no_message, background=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:2642 -> mrFlatViewer / mrSurfViewer
     name="flatViewerMenuItem", label="Flat Viewer", menu="/Plots",
     enable_if=flat_or_surface_base, label_for=flat_viewer_label))
@@ -238,23 +244,67 @@ register_command(MenuCommand(               # GLM_v2Plugin.m:441 exportImage_Cal
 
 # ==============================================================================================
 # Edit > Scan (mrLoadRetGUI.fig, as GLM_v2Plugin.m:222-231 changes it: Copy scan(s)..., Unlink
-# Stimfile after Link Stimfile, which gets a separator). The information items only read, so
-# they stay usable while an analysis computes (as they were before the registry built them).
+# Stimfile after Link Stimfile, which gets a separator). The information items and Copy only
+# read, so they stay usable while an analysis computes (as the information items were before the
+# registry built them); the others change the group's scans and wait for it. edit/scans.py has
+# the commands.
 # ==============================================================================================
+def _plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _scan_added(name):
+    return None if name is None else f"Added scan {name}"
+
+
+def _scans_copied(scans):
+    return None if not scans else \
+        f"Copied {_plural(len(scans), 'scan')} ({', '.join(map(str, scans))}) to the clipboard"
+
+
+def _scans_pasted(names):
+    return None if not names else f"Pasted {_plural(len(names), 'scan')}: {', '.join(names)}"
+
+
+def _scans_deleted(names):
+    return None if not names else \
+        f"Deleted {_plural(len(names), 'scan')} ({', '.join(names)}); the files stay (mrCleanDir)"
+
+
+def _stimfile_linked(name):
+    return None if name is None else f"Linked stimfile {name} to the current scan"
+
+
+def _stimfile_unlinked(scan):
+    return None if scan is None else f"Unlinked the stimfile of scan {scan}"
+
+
 _ES = "/Edit/Scan"
-register_command(MenuCommand(name="addScanMenuItem", label="Add Scan", menu=_ES))
-register_command(MenuCommand(name="copyScanMenuItem", label="Copy scan(s)...", menu=_ES))
-register_command(MenuCommand(name="pasteScanMenuItem", label="Paste Scan", menu=_ES))
-register_command(MenuCommand(name="deleteScanMenuItem", label="Delete Scan", menu=_ES))
+_S = "mrpytools.edit.scans:"
+register_command(MenuCommand(               # mrLoadRetGUI.m:1086 addScanMenuItem_Callback
+    name="addScanMenuItem", label="Add Scan", menu=_ES, title="Add scan", run=_S + "add_scan",
+    done=_scan_added))
+register_command(MenuCommand(               # GLM_v2Plugin.m:528 copyScanCallback (only reads)
+    name="copyScanMenuItem", label="Copy scan(s)...", menu=_ES, title="Copy scans",
+    run=_S + "copy_scans", done=_scans_copied, concurrent=True))
+register_command(MenuCommand(               # GLM_v2Plugin.m:555 pasteScanCallback
+    name="pasteScanMenuItem", label="Paste Scan", menu=_ES, title="Paste scan",
+    run=_S + "paste_scans", done=_scans_pasted, wait_cursor=True))
+register_command(MenuCommand(               # mrLoadRetGUI.m:1156 -> deleteScans
+    name="deleteScanMenuItem", label="Delete Scan", menu=_ES, title="Delete scan",
+    run=_S + "delete_scans", done=_scans_deleted))
 register_command(MenuCommand(
     name="sformScanMenuItem", label="sform", menu=_ES + "/Transforms", title="Scan sform",
     run=_E + "info:show_transform", args=("scan sform",), done=_no_message, concurrent=True))
 register_command(MenuCommand(
     name="scan2BaseMenuItem", label="scan2base", menu=_ES + "/Transforms", title="scan2base",
     run=_E + "info:show_transform", args=("scan2base",), done=_no_message, concurrent=True))
-register_command(MenuCommand(name="linkStimfileMenuItem", label="Link Stimfile", menu=_ES,
-                             separator=True))
-register_command(MenuCommand(name="unlinkStimfileMenuItem", label="Unlink Stimfile", menu=_ES))
+register_command(MenuCommand(               # mrLoadRetGUI.m:1253 linkStimfileMenuItem_Callback
+    name="linkStimfileMenuItem", label="Link Stimfile", menu=_ES, separator=True,
+    title="Link stimfile", run=_S + "link_stimfile", done=_stimfile_linked))
+register_command(MenuCommand(               # GLM_v2Plugin.m:572 unlinkStimfileMenuItem_Callback
+    name="unlinkStimfileMenuItem", label="Unlink Stimfile", menu=_ES, title="Unlink stimfile",
+    run=_S + "unlink_stimfile", done=_stimfile_unlinked))
 register_command(MenuCommand(name="editStimfileMenuItem", label="Edit Stimfile", menu=_ES))
 register_command(MenuCommand(name="scanViewInMlrVolMenuItem", label="View in mlrVol", menu=_ES,
                              separator=True))
@@ -268,4 +318,6 @@ register_command(MenuCommand(
 # the Edit section, after the window's Edit > ROI submenu (DefaultPlugin.m:39)
 # ==============================================================================================
 register_command(MenuCommand(               # -> mlrPlugin (the selectedPlugins preference)
-    name="selectPluginMenuItem", label="Select Plugins", menu="/Edit", separator=True))
+    name="selectPluginMenuItem", label="Select Plugins", menu="/Edit", separator=True,
+    title="Select plugins", run=_E + "plugins:select_plugins", done=_no_message,
+    concurrent=True))
