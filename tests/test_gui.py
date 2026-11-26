@@ -308,6 +308,13 @@ def _submenu(menu, title):
     return next(a.menu() for a in menu.actions() if a.menu() is not None and a.text() == title)
 
 
+def _title(plot):
+    """A graph-window panel's title as plain text. pyqtgraph keeps the HTML it was given
+    (gui/graphwindow.py escapes each line and joins them with <br>), so '>' reads '&gt;' there."""
+    import html
+    return html.unescape(plot.titleLabel.text.replace("<br>", "\n"))
+
+
 def _registered_names(nodes):
     for n in nodes:
         if n.is_menu:
@@ -798,8 +805,9 @@ def test_make_flat_is_refused_while_a_job_runs_and_can_be_cancelled(win, qtbot, 
 def test_registry_menus_match_the_registry(win):
     """Plots (after the window's Interrogate Overlay), Overlays, File > Import / Export, Edit >
     Scan and Edit's Select Plugins section are built from the registry: the same rows as
-    menu_outline, in MATLAB's order, with the placeholders disabled; a submenu of placeholders
-    only (File > Import, File > Export) is disabled itself."""
+    menu_outline, in MATLAB's order, with the placeholders disabled; a window-built submenu that
+    the registry fills (File > Import, File > Export) is enabled exactly when one of its items
+    is (disabled while it held placeholders only, before step 3a ported them)."""
     from mrpytools.plugins.registry import menu_description, menu_outline
     plots = _top_menu(win, "Plots").actions()
     assert plots[0].text() == "Interrogate Overlay" and plots[0].isCheckable()
@@ -809,8 +817,9 @@ def test_registry_menus_match_the_registry(win):
     file_menu = _top_menu(win, "File")
     for title, path in (("Import", "/File/Import"), ("Export", "/File/Export")):
         sub = _submenu(file_menu, title)
-        assert _outline(sub.actions()) == menu_outline(menu_description(path)), path
-        assert not sub.menuAction().isEnabled()             # nothing ported in them yet
+        nodes = menu_description(path)
+        assert _outline(sub.actions()) == menu_outline(nodes), path
+        assert sub.menuAction().isEnabled() == any(n.enabled for n in nodes), path
     edit = _top_menu(win, "Edit")
     assert _outline(_submenu(edit, "Scan").actions()) == menu_outline(menu_description("/Edit/Scan"))
     acts = edit.actions()
@@ -853,7 +862,7 @@ def test_plots_menu_mean_time_series_and_fourier(win, qtbot, monkeypatch):
     assert first.windowTitle() == "Mean timeseries, group Averages" and len(first.plots) == 1
     win._registered_actions["plotMeanFourierAmpCurrentCurrent"].trigger()
     assert win._graph_win is first and first.windowTitle() == "Mean Fourier amplitude, group Averages"
-    assert "Signal (" in first.plots[0].titleLabel.text
+    assert "Signal (" in _title(first.plots[0])
     monkeypatch.setattr(win._ui, "select_from_list", lambda *a, **k: None)
     win._registered_actions["plotMeanFourierAmpAllSelect"].trigger()   # cancelled
     assert first.windowTitle() == "Mean Fourier amplitude, group Averages"
@@ -935,10 +944,10 @@ def test_plots_menu_display_epi_images(win, qtbot):
     def image():
         return [it for it in w.plots[0].items if isinstance(it, ImageItem)][0].image
     assert image().shape == (168, 204, 3)                        # one 168 x 204 slice
-    assert w.plots[0].titleLabel.text.startswith("Scan: 1 slice ")
+    assert _title(w.plots[0]).startswith("Scan: 1 slice ")
     dlg._rows["displayAllSlices"].setChecked(True)               # -> the dialog's callback
     assert image().shape[:2] == (168 * 8, 204 * 8)               # 54 slices: 8 x 8 tiles
-    assert "slice 1:54 frame 1/160" in w.plots[0].titleLabel.text
+    assert "slice 1:54 frame 1/160" in _title(w.plots[0])
     dlg._rows["displayAllSlices"].setChecked(False)
     movie = dlg._rows["frameNumMovie"]
     t0 = time.monotonic()
@@ -946,7 +955,7 @@ def test_plots_menu_display_epi_images(win, qtbot):
     QtCore.QTimer.singleShot(8000, lambda: setattr(display, "stop_animating", True))  # (safety)
     movie.click()
     assert time.monotonic() - t0 < 6, "the button did not stop the movie"
-    assert not display.animating and "frame 1/160" not in w.plots[0].titleLabel.text
+    assert not display.animating and "frame 1/160" not in _title(w.plots[0])
     assert dlg._rows["frameNum"].findChild(QtWidgets.QLineEdit).text() == \
         "%d" % display.params["frameNum"]                        # the dialog followed it
     bb = dlg.findChild(QtWidgets.QDialogButtonBox)
@@ -994,9 +1003,9 @@ def test_plots_menu_spike_detection(win, qtbot, monkeypatch):
     hit = w.panel_at(w.plots[3].getViewBox().mapViewToScene(QtCore.QPointF(10.0, 2.0)))
     assert hit is not None and hit[0] == 3
     h.click(*hit, frozenset())
-    assert w.plots[0].titleLabel.text.startswith("Slice 2, Frame 10")
+    assert _title(w.plots[0]).startswith("Slice 2, Frame 10")
     qtbot.keyClick(w.layout_widget, QtCore.Qt.Key.Key_Left)    # (drawn just after the key event)
-    qtbot.waitUntil(lambda: w.plots[0].titleLabel.text.startswith("Slice 2, Frame 9"),
+    qtbot.waitUntil(lambda: _title(w.plots[0]).startswith("Slice 2, Frame 9"),
                     timeout=5000)
     old = _visible_params_dialogs(win, "mlrSpikeDetector")
     assert len(old) == 1
@@ -1007,7 +1016,7 @@ def test_plots_menu_spike_detection(win, qtbot, monkeypatch):
     new = _visible_params_dialogs(win, "mlrSpikeDetector")
     assert len(new) == 1 and new[0] is not old
     assert (new[0].pos() - pos).manhattanLength() < 40           # where the old one was
-    assert "z>4.5)" in w.plots[2].titleLabel.text
+    assert "z>4.5)" in _title(w.plots[2])
     bb = new[0].findChild(QtWidgets.QDialogButtonBox)
     bb.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
     assert h.closed and not _visible_params_dialogs(win, "mlrSpikeDetector")
@@ -1096,7 +1105,7 @@ def test_graph_window_images_handlers_and_named_windows(win, qtbot):
     hit = w.panel_at(vb.mapViewToScene(QtCore.QPointF(2.0, 1.0)))
     assert hit is not None and hit[0] == 0 and abs(hit[1] - 2.0) < 0.05 and abs(hit[2] - 1.0) < 0.05
     h.click(*hit, frozenset())
-    assert state["clicks"][0][0] == 0 and "clicks 1" in w.plots[0].titleLabel.text
+    assert state["clicks"][0][0] == 0 and "clicks 1" in _title(w.plots[0])
     qtbot.keyClick(w.layout_widget, QtCore.Qt.Key.Key_Right)
     assert state["keys"] == ["right"]
     assert win._graph_win is not w                        # a named window is not a graph window
@@ -1323,7 +1332,7 @@ def test_a_handler_redraw_waits_until_its_event_is_handled(win, qtbot):
     w._dispatch(lambda: h.click(0, 1.0, 1.0, frozenset()))         # (as _clicked does)
     assert state["n"] == 1 and h.spec is not drawn and w.spec is drawn and w._pending
     qtbot.waitUntil(lambda: w.spec is h.spec, timeout=2000)
-    assert "n=1" in w.plots[0].titleLabel.text
+    assert "n=1" in _title(w.plots[0])
     no = QtCore.Qt.KeyboardModifier.NoModifier
     press = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Right, no, "", False)
     repeat = QtGui.QKeyEvent(QtCore.QEvent.Type.KeyPress, QtCore.Qt.Key.Key_Right, no, "", True)
@@ -1354,11 +1363,11 @@ def test_a_failing_partial_redraw_falls_back_to_a_full_one(win, qtbot, monkeypat
     monkeypatch.setattr(w.layout_widget, "removeItem", broken)
     h.update(FigureSpec("fallback", 2, 1, [keep, Panel(1, 0, title="b")]))
     assert calls and w.spec is h.spec and len(w.plots) == len(w._items) == 2
-    assert "b" in w.plots[1].titleLabel.text
+    assert "b" in _title(w.plots[1])
     monkeypatch.setattr(w.layout_widget, "removeItem", real)
     kept = w.plots[0]
     h.update(FigureSpec("fallback", 2, 1, [keep, Panel(1, 0, title="c")]))   # partial again
-    assert w.plots[0] is kept and "c" in w.plots[1].titleLabel.text
+    assert w.plots[0] is kept and "c" in _title(w.plots[1])
     h.close()
 
 

@@ -32,3 +32,9 @@ markers = [
     "session: needs the example session (set MRPY_TEST_SESSION)",
     "gui: needs Qt/OpenGL (run on a desktop machine)",
 ]
+# numpy >= 2.5 (the Mac's venv) raises TypeError for float()/int() of a one-element array with
+# ndim > 0; older numpy (the Claude sandbox's 2.2) only warns: make the warning an error
+# everywhere, so that the sandbox catches what the Mac would (tools/sandbox_tests.sh does the same)
+filterwarnings = [
+    "error:Conversion of an array with ndim > 0 to a scalar:DeprecationWarning",
+]

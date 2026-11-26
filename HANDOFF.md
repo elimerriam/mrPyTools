@@ -113,8 +113,10 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
    `~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off`
    (2026-11-24 23:54) and a 0-byte `~/dataLocal/freesurfer/s0017b/s0017b/surfRelax/
    x0017b_left_WM_Flat_68_91_124_Rad205.off` (2026-11-22).
-2. **The GUI check.** `python -m pytest -m gui tests/test_gui.py -rs` in the venv (about 30 new GUI
-   tests), then by hand -- `--read-only` for viewing, an APFS copy (`cp -Rc
+2. **The GUI check.** `python -m pytest -m gui tests/test_gui.py -rs` in the venv: first run on
+   2026-11-25, 70 of 72 passed; the two failures were stale test expectations (File > Import /
+   Export now enabled; a title compared as HTML), fixed in the commit after 3aae103 -- re-run to
+   confirm 72. Then by hand -- `--read-only` for viewing, an APFS copy (`cp -Rc
    ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy`) for anything that writes:
    - Plots > Mean Time Series / Mean Fourier Amp > Current ROI, Current Scan: a "Mean timeseries"
      window; the Fourier title with Signal / Noise / SNR and the red signal circle.
@@ -264,7 +266,8 @@ tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifes
 - MATLAB **R2025b**; tcsh; NIH vision lab. Prefers concise answers with exact commands to run.
   Wants design-level judgment too, not only the next port.
 - Home `/Users/merriamep`. FreeSurfer is installed on the Mac. mrPyTools' venv: `~/proj/mrPyTools/
-  .venv` (Python 3.13; pyqtgraph >= 0.14, vispy 0.17). The GUI writes its log to
+  .venv` (Python 3.13; numpy 2.5.5, PySide6 6.12, pyqtgraph 0.14.0, vispy 0.17, pytest-qt 4.5).
+  The GUI writes its log to
   `~/Library/Logs/mrpytools/mrpytools.log`.
 - Data (local copies; the originals of the FreeSurfer subjects are on the NFS mount; the example
   session's master copy is in Box): `~/data/s001720171026` -> `~/dataLocal/s001720171026`
@@ -364,6 +367,12 @@ only the first line of an assertion message: re-run a failing test with `-x`.
 - Tests must not assume a path stored in a session is missing (a surface's coordMap.path exists
   on the Mac but not in the sandbox) or depend on which preferences file is present.
 - `copy.copy` on a MatStruct shares the field dict (it uses __slots__): use `.copy(deep=False)`.
+- numpy differs: the Mac has 2.5.5, the sandbox 2.2.6. Under 2.5, `float()`/`int()` of a
+  one-element array with ndim > 0 raises TypeError (2.2 only warns: pyproject.toml and the
+  sandbox's pytest.ini turn that warning into an error, so the sandbox catches it -- use
+  `.item()` or index first), and `np.fix`, `np.typename` and `np.char.chararray` are deprecated
+  (use `np.trunc`). Check the Mac venv's numpy source (readable under `.venv/lib/python3.13/
+  site-packages/numpy`) when in doubt.
 - The VM (and its /tmp) can outlive a session, and the next session runs as another user who can
   neither read nor delete the previous one's /tmp files: tools/sandbox_tests.sh uses /tmp/pp-<uid>.
 - Parallel agents share the sandbox: give each its own TMPDIR for the test script, and tell them

@@ -333,7 +333,7 @@ def test_text_forms():
 def test_anonymous_functions_pass_nargout_and_check_arguments():
     f = M.str2func("@(x)max(x)")
     m, i = M.call_function(f, [np.array([[1.0, 5, 3]])], 2)
-    assert float(m) == 5 and float(i) == 2
+    assert m.item() == 5 and i.item() == 2
     with pytest.raises(M.MatlabExprError, match="Too many input arguments"):
         M.str2func("@(x)x")(1, 2)
     with pytest.raises(M.NotEnoughInputs):
@@ -358,7 +358,7 @@ def test_reductions_nan_rules_and_dimensions():
     assert B.BUILTINS["mean"](x, np.array(3.0), "omitnan")[0, 0, 0] == 2      # (1+2+3)/3
     assert B.BUILTINS["mean"](x).shape == (1, 3, 4)                           # first non-singleton
     np.testing.assert_array_equal(B.BUILTINS["sum"](x[:1], np.array(4.0)), x[:1])   # beyond ndims
-    assert float(B.BUILTINS["std"](np.array(5.0))) == 0                       # N = 1
+    assert np.asarray(B.BUILTINS["std"](np.array(5.0))).item() == 0          # N = 1
     np.testing.assert_allclose(B.BUILTINS["std"](np.array([[1.0, 2, 3, 4]])),
                                np.std([1, 2, 3, 4], ddof=1))
     np.testing.assert_allclose(B.BUILTINS["var"](np.array([[1.0, 2, 3, 4]]), np.array(1.0)), 1.25)
@@ -388,7 +388,7 @@ def test_reductions_of_the_empty_matrix_are_matlabs():
     np.testing.assert_array_equal(ev("sum(zeros(0,3))"), [[0, 0, 0]])
     assert np.isnan(ev("mean(zeros(0,3))")).all() and ev("mean(zeros(0,3))").shape == (1, 3)
     assert ev("sum(zeros(3,0))").shape == (1, 0) and ev("sum([],1)").shape == (1, 0)
-    assert float(ev("sum(1:0)")) == 0 and np.isnan(ev("mean(1:0)"))
+    assert np.asarray(ev("sum(1:0)")).item() == 0 and np.isnan(ev("mean(1:0)"))
 
 
 def test_mod_rem_round_any_all():
@@ -637,7 +637,7 @@ def test_index_max_min_and_weighted_mean_std():
         F.index_max(np.ones(2), np.ones(3))
     w1, w2, w3 = np.array([[1.0]]), np.array([[2.0]]), np.array([[-1.0]])
     avg, sd = F.weighted_mean_std(w1, w2, w3, nargout=2)                  # -1 counts as 0
-    assert float(avg) == pytest.approx(5 / 3) and float(sd) == pytest.approx(np.sqrt(2 / 9))
+    assert avg.item() == pytest.approx(5 / 3) and sd.item() == pytest.approx(np.sqrt(2 / 9))
     single = [np.random.default_rng(k).uniform(0, 1, (3, 4)) for k in range(3)]   # one slice
     avg2 = F.weighted_mean_std(*single)
     tot = sum(single)

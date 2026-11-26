@@ -58,7 +58,8 @@ setup() {
         fi
         cp -r "$old/tomli" "$old/exceptiongroup" "$PP/" || return 1
     fi
-    printf '[pytest]\nmarkers =\n    session: needs an example session\n    gui: needs Qt\n' > "$INI"
+    # (the filter as in pyproject.toml: numpy >= 2.5 on the Mac raises where this numpy only warns)
+    printf '[pytest]\nmarkers =\n    session: needs an example session\n    gui: needs Qt\nfilterwarnings =\n    error:Conversion of an array with ndim > 0 to a scalar:DeprecationWarning\n' > "$INI"
     echo "pytest copied into $PP from $site; $INI written"
 }
 

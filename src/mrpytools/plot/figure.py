@@ -339,7 +339,7 @@ def _colour_rows(v, direct, m, lo, hi) -> np.ndarray:
         if direct:
             k = np.floor(v)
         elif hi > lo:
-            k = np.fix((v - lo) / (hi - lo) * m) + 1
+            k = np.trunc((v - lo) / (hi - lo) * m) + 1    # MATLAB fix (np.fix: deprecated)
         else:                                       # a constant image: the first colour ...
             k = np.where(v == np.inf, float(m), 1.0)    # ... but +Inf (clamped) the last
     k[np.isnan(k)] = 1
