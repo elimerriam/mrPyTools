@@ -3,19 +3,19 @@
 Read this first when resuming (on any machine, in a new Claude session). The rest of the project
 documentation: README.md (install, and the exact MATLAB commands of every validation script),
 PLAN.md (the original plan and phases; scope and architecture have moved on, see below),
-notes/07_design_review.md (the current architecture and why), notes/05_phase1_design.md (code
-conventions, including how an analysis, interrogator or menu command is written and registered
-now), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every deliberate deviation from
-MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
+notes/07_design_review.md (the architecture review and why), notes/05_phase1_design.md (code
+conventions: how an analysis, interrogator, menu command, plot or 3-D view is written and
+registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every deliberate deviation
+from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-25, end of the seventh working session (2026-11-23 to 25).
+Last updated: 2026-11-25, end of the eighth working session.
 
 ## Start here (a fresh session)
 
 1. Read this section, "Where things stand", "Open items" and "How we work". The rest is reference.
-2. Ask the user what to work on; suggest from "Open items". Pending answers from him are listed
-   first there.
+2. Ask the user what to work on; suggest from "Open items". His pending checks come first there:
+   **everything written in session 8 that touches the GUI has never run in Qt.**
 3. Connect the folders you need (request_cowork_directory; only ~/proj/mrPyTools is mounted at
    the start): `~/proj` (the MATLAB source at ~/proj/mrTools, and the venv the sandbox's pytest
    needs), `~/dataLocal/s001720171026`, `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/
@@ -24,55 +24,63 @@ Last updated: 2026-11-25, end of the seventh working session (2026-11-23 to 25).
    `/home/...`: the user's home is `/Users/merriamep`, and /home can be a network automount.
 4. Run the tests in the sandbox with `bash <mnt>/mrPyTools/tools/sandbox_tests.sh` (see "Running
    the tests"): `setup` once, then the parts `a-f`, `g-m`, `n-z` as three separate shell commands.
-   At the end of session 7: 812 passed, 27 skipped, with the four data folders connected. (With
-   ~/proj connected the repository is also visible as `<mnt>/proj/mrPyTools`; it is the same
-   folder, and the script works from either.)
+   At the end of session 8: 430 + 333 + 555 = 1318 passed, 74 skipped, with the four data folders
+   connected. A run fails if any test changed a file in the example data (tests/conftest.py).
 5. Git: the sandbox cannot push; the user pushes from the Mac. Before the first commit, ask for
    delete permission on the repository (allow_cowork_file_delete with the sandbox path
    `<mnt>/mrPyTools/.git/index.lock`), then `rm -f .git/index.lock` before each commit; commit as
    `-c user.name=merriamep -c user.email=merriamep@nih.gov`. `git rev-list --count
    origin/main..HEAD` shows how many commits the user still has to push (0 = pushed).
 
-## Session 8 (2026-11-25, in progress)
+## What session 8 did (2026-11-25)
 
-Agreed with the user at the start (don't re-ask):
+The user chose "smaller ports + infra" plus every item of the Plots menu. Commits 1ba31ff..d3117b3
+(plus this HANDOFF); 13 Fable implementation and fix agents, 8 independent Fable reviews.
 
-- Scope: "smaller ports + infra" plus **every item of the Plots menu** (Display EPI Images
-  included). Order, one Fable agent and one commit per step, pairs in parallel on disjoint files:
-  1A registry-built menus (Plots, Edit, File, Overlays, not only Analysis) + FigureSpec image
-  panels and click handlers + `mlr.ui.show_figure` + Mean Time Series / Mean Fourier Amp / Motion
-  Correction Matrices / Calculate Distance, in parallel with 1B validation status made checkable
-  (named skipped reference suites, `--require-reference`, a reference-file manifest), a guard
-  against MATLAB and Python writing mrSession.mat, and the distortion checkbox; 2A Display EPI
-  Images + Spike detection, in parallel with 2B searchForVoxel, Select Plugins, Edit > Scan items;
-  3 File > Import/Export + Combine/Transform Overlays; 4 Flat/Surface Viewer + 3D Viewer last.
-- Interactive plot windows (mlrDisplayEPI, mlrSpikeDetector; later GLM_v2/pRF plots): **extend
-  FigureSpec** (image panels, click handlers) driven by modeless params dialogs as in MATLAB, all
-  logic Qt-free; not bespoke Qt windows.
-- makeFlat's distortion readout: a **checkbox, off by default**; a distortion map chosen as
-  baseValues computes it regardless.
-- The GUI checks of makeFlat's new methods and of Import FreeSurfer subject...: not tried yet.
-- tools/sandbox_tests.sh now uses per-user paths (/tmp/pp-UID): the VM and its /tmp outlive a
-  session, and the next session runs as another user who cannot read the old /tmp/pp.
-
-Progress (commits, all GUI parts untested on the Mac so far):
-- 6e9e8a5 steps 1A+1B: registry-built menus (Plots, Overlays, File > Import/Export, Edit > Scan,
-  Edit's Select Plugins), FigureSpec images/handlers + `mlr.ui.show_figure`, Mean Time Series,
-  Mean Fourier Amp, Motion Correction Matrices, Calculate Distance; MATLAB-reference status at
-  the end of every pytest run + `--require-reference` + validation/reference_manifest.json; the
-  mrSession.mat second-writer guard; makeFlat's measureDistortion checkbox.
-- 6ddc977 steps 2A+2B: Display EPI Images, Spike detection (background job), searchForVoxel
-  (with continuous mode), Select Plugins (shared ~/.mrDefaults.mat protected), Edit > Scan
-  (Add/Copy/Paste/Delete Scan, Link/Unlink Stimfile).
-- cf8c95b: four independent Fable reviews of the above, all findings fixed (session safety on
-  a declined save and at quit; Delete Scan's auxParams shift -- a MATLAB data error, now fixed,
-  `mrpytools check-session` reports affected groups; plot numbers under the MATLAB switches;
-  graph-window behaviour), plus step 3b Combine/Transform Overlays (14 functions, a MATLAB
-  expression evaluator, numpy special functions, five statistics errors fixed with switches).
-- Sandbox at cf8c95b: 1090 passed, 54 skipped. New MATLAB check scripts waiting to be run:
-  plots_check, spikes_check, combine_check (README.md has the commands).
-- Next: 3a File > Import/Export, 4a Flat/Surface Viewer (a Qt-free 3-D scene spec drawn by one
-  vispy window, the natural extension of the FigureSpec decision), then 3D Viewer (renderIn3D).
+- **Plots menu, complete**: Mean Time Series, Mean Fourier Amp, Motion Correction Matrices,
+  Display EPI Images, Spike detection (computed in the background; spikeinfo saved into
+  mrSession.mat as MATLAB does), Flat Viewer / Surface Viewer, 3D Viewer (GLM_v2's renderIn3D),
+  Calculate Distance.
+- **Smaller ports**: the searchForVoxel interrogator (with continuous mode); Edit > Select Plugins;
+  Edit > Scan (Add / Copy / Paste / Delete Scan, Link / Unlink Stimfile); File > Import (Group,
+  Time Series, Overlay) and Export (for Analysis, Overlay, ROI, Images); Overlays >
+  Combine/Transform Overlays (the 14 functions, an evaluator for the MATLAB expressions these
+  fields take, numpy special functions in specfun.py).
+- **Architecture** (decided with the user): the menus that hold view-level commands are built from
+  the registry (Analysis, Plots, Overlays, File > Import / Export, Edit > Scan, Edit's Select
+  Plugins), so a port is one registration; interactive plot windows extend FigureSpec (image
+  panels, colorbars, cursors, click / key / move handlers, `mlr.ui.show_figure`) driven by
+  modeless params dialogs; 3-D windows are a Qt-free scene spec (plot/scene3d.py,
+  `mlr.ui.show_scene`) drawn by one vispy window (gui/scenewindow.py). notes/05: "A menu command
+  is one registration", "A plot is a FigureSpec", "A 3-D view is a scene".
+- **Infrastructure**: every pytest run ends with the status of each MATLAB reference suite
+  (compared / missing / differs from validation/reference_manifest.json; tools/reference_manifest.py
+  updates it; the check scripts now store ref.meta: MATLAB version, mrTools commit);
+  `--require-reference`. A guard against a second writer of mrSession.mat (stamp and content
+  digest, Overwrite / Cancel, a quit question after a declined save, mrLastView.mat fitted to the
+  session file). The data guard in tests/conftest.py. makeFlat's measureDistortion checkbox.
+- **MATLAB data errors found and fixed** (each with a switch that reproduces MATLAB; all in
+  docs/differences.md). The ones a scientist would care about most:
+  - Delete Scan leaves auxParams(scan) in place, so every later scan takes its predecessor's
+    stimfile, dicomInfo and spikeinfo -- saved, and read back the same way by MATLAB.
+    `mrpytools check-session <dir>` reports affected groups.
+  - coherenceToP uses the wrong distribution (28% of white-noise voxels below p = 0.05). The
+    corrected p = (1-C^2)^((n-3)/2) needs corAnal's *effective* n under Highpass detrending (150.6
+    for 160 frames / 10 cycles; 5.01% below 0.05 in 10 million simulated voxels); the dialog
+    proposes it. Also PtoZ, rmHotellingT2, spatialSmooth, clusterComMax.
+  - MATLAB's File > Import flat (importFlatOFF via mrFlatViewer) places the surfaces one voxel off
+    for anatomies whose header stores pixdim(6:8) = 0 (s0017b); makeFlat's placement is the right
+    one (sharpest white/grey boundary). `mrpytools check-session` lists such bases; `mrpytools
+    fix-base-origin Anatomy/<flat>.img` writes a corrected copy.
+  - importTSeries never saved its frame-period correction (a TR in ms stayed in mrSession.mat);
+    importGroupScans linked a same-named but different stimfile and copied the current scan's
+    auxParams to every imported scan; mlrExportROI on a flat wrote zeros; plotMeanFourierAmp used
+    the first scan's frame count for every scan; the spike detector showed the wrong frame with
+    junk frames; renderIn3D dropped ROI voxels by comparing scan coordinates with base dimensions.
+- **Incident**: `~/dataLocal/s001720171026/Averages/corAnal/corAnal.mat` was found overwritten at
+  14:38 by a corAnal that mrPyTools recomputed (header "Platform: mrpytools") -- not by the test
+  suite; either an agent's ad-hoc script or a GUI run. Restore it (Open items, 1). Since then the
+  suite fails any run that changes the example data, and briefs forbid saving on the real session.
 
 ## Where things stand
 
@@ -80,163 +88,152 @@ Progress (commits, all GUI parts untested on the Mac so far):
 |---|---|
 | 0 — MAT/NIfTI I/O, session files, transforms | done, validated against MATLAB (phase0_check); its reference file is missing on this machine now, see Open items |
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView, mrInit | done, validated (phase1_check: every probe matches) |
-| 2 — numpy reference renderer (refreshMLRDisplay without graphics) | done, validated (phase2_check: 14 renders, 0 pixels beyond tolerance, also after the display caching) |
-| 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D (the 3-D panel first drew after c5e51f3), error dialogs with tracebacks and a log file: all GUI-tested on the Mac. 3.3 (GPU renderer) not needed so far |
-| 4 — ROIs (create/draw/edit/combine/restrict/undo/save/load) | written and in daily GUI use; Qt-free parts tested; phase4_check (comparison with MATLAB) **never run** |
-| 5 — flats and surfaces | display and interaction done and validated. File > Base anatomy > Import surface / Import FreeSurfer subject... / Import flat; the makeFlat interrogator with three flattening methods (below). Flat/Surface/3D viewer windows and the import dialogs' 3-D previews not started; phase5_check **never run** |
-| 6 — analyses | corAnal (validated: recomputing both Retinotopy scans reproduces the stored corAnal.mat, co 2.3e-10, amp 1.1e-13, ph 3.3e-12), event-related deconvolution (r2 bit-identical over 686,974 voxels), canonical-HRF GLM and contrasts (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries, motion compensation (~1e-13, validated 2026-11-21). These four run in the background with Cancel: corAnal, event-related, GLM, timeSeriesStats |
-| interrogators | timecoursePlot, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot, makeFlat |
-| 8 — surface import | .off (surfRelax) import and direct FreeSurfer import (no FreeSurfer binaries: mri_convert done in Python), both validated on real data; MATLAB's FreeSurfer surface offset corrected by default |
-| makeFlat / flats | importFlatOFF and mrFlatMesh reproduce MATLAB (all 20 MATLAB-made patches; the stored flat bases exactly, image included). New: conformal and distance-preserving flattening of the same circular patch, with a distortion readout (953166b) |
-| restructuring (notes/07) | all five steps done and GUI-tested: `mlab` helpers, memo-cache registry and strict arrays, `mlr.ui` interface with logging, the plugins registry, background jobs |
+| 2 — numpy reference renderer (refreshMLRDisplay without graphics) | done, validated (phase2_check: 14 renders, 0 pixels beyond tolerance) |
+| 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. **Session 8's menus, plot windows and 3-D windows have not run in Qt** |
+| 4 — ROIs | written and in daily GUI use; Qt-free parts tested; phase4_check **never run** |
+| 5 — flats and surfaces | display, imports, makeFlat with three flattening methods; Flat / Surface Viewer and the import dialogs' 3-D previews (session 8, not GUI-tested); phase5_check **never run** |
+| 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries, motion compensation (~1e-13); background with Cancel for corAnal, event-related, GLM, timeSeriesStats, spike detection |
+| interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot |
+| Plots menu | complete (session 8) |
+| File / Edit / Overlays menus | Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8) |
+| validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard |
 | 7 — polish | not started (PLAN.md §4) |
-| not ported | GLM_v2's newGlmAnalysis, pRF, mrAlign, the searchForVoxel interrogator, Combine/Transform Overlays, File > Import/Export, Edit > Scan items, Plots > Mean Time Series / Mean Fourier Amp, Select Plugins, viewer windows |
-
-## What session 7 did (2026-11-23 to 25)
-
-- **Statistics**: glmContrastPlot's ROI standard error (81e589f); an audit of mrTools for
-  statistics whose n doesn't match the data (f58b4ea): five MATLAB data errors fixed on purpose
-  (corAnalPlot's ROI error bars ~4x too large on real data, averageTSeries counting NaN scans,
-  timeSeriesStatsPlot including junk frames, getGlmContrast's degrees of freedom,
-  setRangeToMaxAroundZero), plus mrInit's microsecond divisor and a port bug (gethdr ignored
-  d.hrf). MATLAB's round where the port used Python's (4afd0ab: a 2.5-TR stimulus duration).
-  Errors in code not yet ported (GLM_v2's glmPlot, coherenceToP, ...) are listed in
-  docs/differences.md, section "Statistics audit of mrTools", for whoever ports it.
-- **Design review and restructuring**: two independent reviews (Fable and Opus, same brief) in
-  notes/07, then its five steps: b04babf (mlab), 3e3c074 (memo registry, strict arrays, shallow
-  validators: installing the 7T erAnal went from 833 ms / 414 MB to 1 ms), fc095a2 (mlr.ui,
-  logging, error dialogs with tracebacks), 7bf60e1 (plugins registry), d9467a1 (prepare/compute/
-  install, background compute with Cancel; bit-identical, proven against the old drivers kept in
-  tests/_legacy_drivers.py). The error dialogs exposed a bug the status bar had hidden: the
-  multi-axis 3-D panel had never drawn (c5e51f3).
-- **Surfaces**: the .off import and the direct FreeSurfer import, validated on real data
-  (f342677). Found and fixed (b3f30b3): MATLAB's FreeSurfer chain puts surfaces (1/d - 1) voxels
-  off the anatomy on each axis for voxel size d, 0.3 mm per axis at 0.7 mm (shown in the source,
-  in MATLAB's own files, and in the image: validation/surface_offset_check.py). Menu items for the
-  imports (ee0cb38).
-- **Flats**: importFlatOFF (MATLAB's griddata and blur without scipy), mrFlatMesh and the makeFlat
-  interrogator, run in the background (d011ff1); flats as dark as the user's MATLAB makes them
-  (1514ed8); conformal and distance-preserving flattening and a distortion readout (953166b).
-  Fixed on purpose: makeFlat centred patches one voxel per axis off the click for s0017b (the
-  anatomy header's stored origin; `fix_start_point=False` reproduces MATLAB).
-- **Handoff**: tools/sandbox_tests.sh; the corAnal acceptance test turned out to run and pass in
-  the sandbox (Phase 6 validated).
+| not ported | GLM_v2's newGlmAnalysis (Analysis > GLM analysis (v2)), pRF, mrAlign; Apply MotionComp Transforms; Edit > Scan > Dicom Info / View in mlrVol / Edit Stimfile; File > Base anatomy > Use current scan / Export surface; File > ROI > Load from volume directory / Import; File > Print; Window > New Window; ROI > Transform / Convert; ROI > Show > Set Group; GLM_v2's Copy / Paste sform; Combine's baseSpace / exportToNewGroup; mrFlatViewer's start-point mode (makeFlat's 3-D preview); motion compensation's cubic/spline warps, projectOutMeanVector, crop-region picking |
 
 ## Open items
 
 ### Awaiting the user
 
-- The push: at the end of session 7, 14 commits (from 7bf60e1 on) were waiting to be pushed and
-  the user was about to push them. Check with `git rev-list --count origin/main..HEAD`.
-- GUI check of makeFlat's new flattening methods (953166b) in the window. Click path, on a copy of
-  the example session: load a surface base (File > Base anatomy > Load: Anatomy/0017b_left_WM.mat,
-  or Import surface from ~/dataLocal/freesurfer/s0017b/surfRelax), turn on Plots > Interrogate
-  Overlay, type or pick makeFlat in the interrogator field, click a point on the cortex; in the
-  second dialog pick flattenMethod (mrFlatMesh / conformal / distance-preserving) and baseValues
-  (curvature, thickness, area or angle distortion). Expect a progress bar with Cancel, then the new
-  flat as the current base, `<name>_conformal.off` / `_distance.off` written beside MATLAB's
-  patches, and a one-line distortion summary in the status bar. Not reported yet.
-- Whether to make the distortion readout optional: it adds 1-11 s to plain mrFlatMesh flats
-  (geodesic neighbours). Offered, no answer yet.
-- "Import FreeSurfer subject..." in the window: the surfRelax import was confirmed ("works"), this
-  path not explicitly.
-- Optional, his call: telling the mrTools maintainers about the FreeSurfer surface offset,
-  makeFlat's start-point offset and the statistics errors (all in docs/differences.md).
+1. **Restore the overwritten corAnal** -- before running any MATLAB check script, several of which
+   load it (plots_check, export_check, render3d_check, combine_check):
+   ```
+   rsync -a ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/Averages/corAnal/ ~/dataLocal/s001720171026/Averages/corAnal/
+   ```
+   Stray files in the data, probably from earlier makeFlat tests (delete if not his):
+   `~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off`
+   (2026-11-24 23:54) and a 0-byte `~/dataLocal/freesurfer/s0017b/s0017b/surfRelax/
+   x0017b_left_WM_Flat_68_91_124_Rad205.off` (2026-11-22).
+2. **The GUI check.** `python -m pytest -m gui tests/test_gui.py -rs` in the venv (about 30 new GUI
+   tests), then by hand -- `--read-only` for viewing, an APFS copy (`cp -Rc
+   ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy`) for anything that writes:
+   - Plots > Mean Time Series / Mean Fourier Amp > Current ROI, Current Scan: a "Mean timeseries"
+     window; the Fourier title with Signal / Noise / SNR and the red signal circle.
+   - Plots > Motion Correction Matrices on the 7T session's MotionComp group: three panels.
+   - Plots > Calculate Distance on the flat: click 2-3 points, double-click -> a distances dialog
+     (Esc cancels).
+   - Plots > Display EPI Images: steppers, display-all checkboxes, Animate (also after closing the
+     image window).
+   - Plots > Spike detection (on the copy: it saves spikeinfo): include `1 2`, a progress bar with
+     Cancel, four panels and a colorbar, arrow keys without clicking first, criterion up.
+   - Plots > Flat Viewer (flat base) / Surface Viewer (surface base): drag to rotate (the dialog
+     follows), 3D Anatomy slices, the patch colourings.
+   - Plots > 3D Viewer: MATLAB's colours (dialog row colorRange `co [0.2 1]`); Alpha 0.5, then
+     Opaque, then turn: base slices and ROI lines stay; Reverse X keeps the zoom.
+   - Interrogator searchForVoxel: its dialog and the continuous-mode window following the mouse;
+     OK lands on the volume base with a dot.
+   - Edit > Scan on the copy (Copy / Paste / Delete Scan, Link / Unlink Stimfile); Edit > Select
+     Plugins (Default and GLM_v2 built in, his MATLAB plugins "not ported"; ~/.mrDefaults.mat
+     untouched unless he changes something).
+   - File > Import / Export on the copy (Export Overlay / ROI / for Analysis / Images; Import
+     Overlay / Time Series / Group).
+   - Overlays > Combine/Transform Overlays: coherenceToP on co with additionalArgs empty -> the
+     dialog proposes 150.6.
+   - File > Base anatomy > Import surface / Import flat: the dialog floats beside a live 3-D
+     preview; the main window is greyed meanwhile.
+   - The session guard, on the copy open in MATLAB and mrPyTools: New Group in MATLAB, then New
+     Group in mrPyTools -> the question names MATLAB's group; Cancel -> a status-bar warning;
+     Cmd-Q -> the quit question.
+   - Still open from session 7: makeFlat's flattening methods in the window (now with the
+     measureDistortion checkbox, off by default) and Import FreeSurfer subject....
+3. **His existing data**: `mrpytools check-session <session>` on sessions with flats imported
+   through MATLAB's File > Import flat (affected bases: `mrpytools fix-base-origin
+   Anatomy/<flat>.img`, then load `<flat>_originFixed`) and on sessions where MATLAB's Delete Scan
+   was used (auxParams shift: reported, not fixed automatically).
+4. Optional, his call: tell the mrTools maintainers about the MATLAB errors in docs/differences.md
+   (FreeSurfer surface offset, makeFlat's start point, the statistics audit, and now Delete Scan's
+   auxParams, coherenceToP, the Import flat menu offset, importTSeries' frame periods).
 
-### MATLAB-side validation (needs MATLAB R2025b on the Mac, mrTools on the path)
+### MATLAB-side validation (MATLAB R2025b on the Mac, mrTools on the path, mrLoadRet not running)
 
-The check scripts are functions; README.md has each procedure in full. They write git-ignored
-`validation/reference_*.mat` files that the skipped reference tests then use.
+README.md has each procedure; the end of every pytest run lists what is missing. After each
+script: `python tools/reference_manifest.py --update <suite>`, then `python -m pytest
+tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifest.
 
-- ROIs and flats/surfaces were never compared with MATLAB (11 tests skip). With mrLoadRet not
-  running and the Image Processing Toolbox installed:
-  `addpath ~/proj/mrPyTools/validation; phase4_check('~/data/s001720171026');
-  phase5_check('~/data/s001720171026')`, then `python -m pytest tests/test_phase4_reference.py
-  tests/test_phase5_reference.py -s`. Phase 4 takes a second pass: that pytest run writes ROI
-  files to validation/out/phase4/py_*.mat; run phase4_check once more so MATLAB loads them, then
-  pytest again (test_matlab_reads_python_rois).
-- `reference_phase0.mat` and `reference_motion.mat` are missing from this machine (both were
-  validated in earlier sessions; 11 tests skip): `mrpytools roundtrip ~/data/s001720171026
-  /tmp/s0017_pycopy` in the venv, then in MATLAB `phase0_check('~/data/s001720171026',
-  '/tmp/s0017_pycopy')` and `addpath(genpath('~/proj/mrTools')); motion_check`.
-- Load files written by mrPyTools in mrLoadRet: corAnal.mat, erAnal.mat, glmAnal.mat (File >
-  Analysis > Load), a saved surface base and makeFlat flats including `_conformal`/`_distance`
-  (File > Base anatomy > Load). Writing files MATLAB can read is an agreed constraint, and it has
-  never been checked for analyses.
+- First: `addpath ~/proj/mrPyTools/validation; m = referenceMeta('test', {'x'})` -- mrToolsCommit
+  should be 40 hex characters (empty: git is not on MATLAB's PATH).
+- New in session 8, never run (their tests skip): plots_check, spikes_check, combine_check,
+  export_check, render3d_check (restore the corAnal first). They will expose port differences the
+  sandbox could not see.
+- Still missing on this machine: phase0 (after `mrpytools roundtrip ~/data/s001720171026
+  /tmp/s0017_pycopy`), phase4 (run twice), phase5, motion.
+- Optionally re-run phase1, phase2 and glm so the manifest records the mrTools commit.
+- Load files written by mrPyTools in mrLoadRet (never checked for analyses): corAnal.mat,
+  erAnal.mat, glmAnal.mat, Combine/Transform overlays (they carry params.mrpytoolsStatistics), a
+  saved surface base, makeFlat flats (`_conformal` / `_distance`), the exported NIfTIs.
 
 ### Development candidates (roughly in the order they'd pay off)
 
-1. FreeSurfer's `mris_flatten` as a fourth flattening method, the reference to compare against
-   (FreeSurfer is installed on the user's Mac; he did not pick it this time). One registration in
-   flatmesh/methods.py: write the cut patch as a FreeSurfer surface + `.patch.3d`, run
-   `mris_flatten -distances 7 12` in the compute stage (killed on Cancel), read the flat back.
-2. GLM_v2's newGlmAnalysis as a plugin (plugins/registry), with glmPlot; fix the unported
-   statistics errors listed in docs/differences.md ("Statistics audit of mrTools") while porting;
-   getr2timecourse (the "Compute error bars" button). Its plots need FigureSpec image panels and
-   buttons (notes/07).
-3. pRF as a plugin. Agree the validation rule for non-deterministic fits first (proposal in
-   notes/07: model and objective bit-exact, fitted parameters within the fit tolerance, seeded
-   runs reproducible).
-4. Viewer windows: Flat/Surface/3D viewers (Phase 5), the 3-D previews of mrSurfViewer/
-   mrFlatViewer in the import dialogs, surfaces in the multi-axis 3-D panel.
-5. Smaller ports: the searchForVoxel interrogator (in the defaultInterrogators preference), Plots >
-   Mean Time Series / Mean Fourier Amp, File > Import/Export, Edit > Scan items, Select Plugins
-   (the selectedPlugins preference -> plugins.load_plugins), Combine/Transform Overlays, surface
-   and slice contours, motion compensation's cubic/spline warps, projectOutMeanVector and
-   crop-region picking with the mouse.
-6. Open points from notes/07 not yet done: make validation status checkable (name the skipped
-   reference suites, a `--require-reference` option, a committed manifest of the reference files
-   with their SHA-256, MATLAB version and mrTools commit); guard mrSession.mat against a second
-   writer (MATLAB and Python open on the same session); view_get's overhead (~50 us a call) and the
-   clip min/max computed twice per user action; split the renderer into stages before any GPU
-   work; an import-direction (layering) test; colormaps in the registry; a Merge guard for
-   overlays; viewGet's reads of GUI widget state (`gui_state`) moved onto the view. From the
-   makeFlat work: acting interrogators' `background` flag as a registry field.
+1. GLM_v2's newGlmAnalysis (Analysis > GLM analysis (v2)) as a plugin, with glmPlot and
+   getr2timecourse; fix the audited statistics errors while porting. Its plots can now use
+   FigureSpec image panels, colorbars, cursors and handlers.
+2. pRF as a plugin. Agree the validation rule for non-deterministic fits first (notes/07).
+3. FreeSurfer's mris_flatten as a fourth flattening method (one registration in
+   flatmesh/methods.py; FreeSurfer is installed on the Mac).
+4. The remaining placeholders ("not ported" above).
+5. Clean-ups the session-8 agents suggested: one helper for the overlay colour-range rules
+   (render/overlay.py and plot/render3d.py duplicate them); roi/draw.py's _flat_mask_space vs
+   render/basespace.py; select_scans out of plot/plots.py; a public helper for the preference
+   colour names; brighten into mlab; core/paramsinfo.py ignores 'enable=0' and gui/paramsdialog.py
+   a checkbox's 'editable'; a `close_if_last` option for delete_view; `mrpytools check-session`
+   could report scans whose frame period differs from their file's header (what MATLAB's
+   importTSeries left behind); Export for Analysis writes MAT v7 where MATLAB writes v7.3 (an HDF5
+   writer needs h5py, a compiled package: his decision).
+6. notes/07 open points: view_get's overhead and the clip min/max computed twice; renderer stages
+   before any GPU work; an import-direction (layering) test; colormaps in the registry; an
+   overlay-level Merge guard; viewGet's reads of GUI widget state (gui_state) moved onto the view.
 7. Phase 7 polish (PLAN.md §4).
 
-## How we work (validated in session 7)
+## How we work (validated in sessions 7 and 8)
 
-- **Fable sub-agents implement, the main session reviews.** Each big step went to a Fable
-  `general-purpose` sub-agent (Agent tool, `model: "fable"`; ~30-65 min and 440-740k tokens per
-  step). The main session then ran the whole suite itself, read the diff and committed one step
-  per commit with a detailed message. A brief states the goal, the files the agent owns and the
-  ones it must not touch, the MATLAB sources and reference data to validate against, the rules
-  (below) and the report wanted. Two agents can run in parallel on disjoint files; only one runs
-  the whole suite. One Fable run died on an API 401 error before doing anything; a plain retry
-  worked.
+- **Fable sub-agents implement, independent Fable reviews check, the main session integrates.**
+  Session 8's loop: two implementation agents per wave on disjoint files (general-purpose,
+  `model: "fable"`; 35-65 min, 500-800k tokens each), then a read-only review per step (`Plan`
+  type, `model: "fable"`, given the MATLAB files; 15-30 min), then fixer agents per file area.
+  Every review found real problems (10-23 findings each, including data-safety bugs and two
+  statistics errors); reviewers sometimes misdiagnose, so fixers verify each finding first.
+- **Briefs** state the goal, the files the agent owns and those it must not touch -- for shared
+  files, the region ("append at the end of tests/test_gui.py", "insert before the Guard section of
+  docs/differences.md") --, the MATLAB sources, what is already validated, the rules and the report
+  wanted. Agents report the edits they need in files they don't own (a Suite line in
+  tests/_reference.py, README rows, test expectations that change when a placeholder is enabled);
+  the main session applies them, runs the whole suite and commits per wave with a sectioned
+  message.
 - **Rules every sub-agent brief needs**: no git at all (any git command can leave a
   `.git/index.lock` that only allow_cowork_file_delete can remove); never touch the NFS path;
-  shell commands are cut off at ~180 s, so tests in parts; clean pytest's temporary directories;
-  ~3.9 GB of RAM.
-- **Independent review**: read-only review or audit sub-agents (`Plan` type) given the specific
-  MATLAB files to read keep finding real bugs; tell them what is already validated.
+  commands are cut off at ~180 s, so tests file by file; **each agent runs the test script with its
+  own TMPDIR** (the script deletes every pytest temp dir under $TMPDIR before and after a run);
+  **never write into the example data, also not from ad-hoc scripts** (cor_anal, save_analysis,
+  the drivers and makeFlat save by default); ~3.9 GB RAM shared by all agents; Python 3.10.
 - **Validate against MATLAB's own output first**: a stored analysis or file in an example session
-  (erAnal.mat, corAnal.mat, flat bases, MATLAB-made .off patches) is a complete reference. If
-  none exists, write a check script that calls mrTools' own functions and saves
-  `validation/reference_*.mat` with `save(f,'ref')` (v7; mrpytools cannot read -v7.3), never
-  one that runs an analysis driver, which would write into the user's session.
-- **The GUI cannot run in the sandbox.** Every step that touches gui/ ends with the user running
-  `python -m pytest -m gui tests/test_gui.py -rs` in the venv plus a short click-through list, and
-  he pushes only after that. The GUI test fixture fails a test whose callbacks raised (error
-  dialogs are recorded), so old hidden failures surface as test failures.
-- **"Done" includes the GUI entry point**: the surface imports were finished as functions but
-  their menu items were placeholders, and the user found out by trying. Say how a feature is
-  reached in the window, or that it is API-only.
-- Every deviation from MATLAB goes into docs/differences.md ("Fixed on purpose", "Kept on
-  purpose", "Unavoidable", or a section per feature).
-- The package uses numpy only (its own MAT-file layer, griddata, sparse solvers, Dijkstra): scipy
-  is a compiled package the sandbox cannot get, so code that needs it could not be tested here.
-  Tests use scipy for a few cross-checks when it is installed (pyproject's `test` extra). Not a
-  decision the user made; ask him before adding a compiled dependency.
+  is a complete reference. Otherwise a check script that calls mrTools' own functions and saves
+  `validation/reference_<suite>.mat` with `save(f,'ref','-v7')` and `ref.meta =
+  referenceMeta(mfilename, {args})`, never one that runs an analysis driver (which would write into
+  the session); register the suite in tests/_reference.py and README.md.
+- **The GUI cannot run in the sandbox.** GUI work ends with the user's `python -m pytest -m gui
+  tests/test_gui.py -rs` plus a click-through list. The GUI test fixture fails a test whose
+  callbacks raised.
+- **"Done" includes the GUI entry point**: say how a feature is reached in the window, or that it
+  is API-only.
+- Every deviation from MATLAB goes into docs/differences.md.
+- The package uses numpy only (its own MAT-file layer, griddata, sparse solvers, Dijkstra, special
+  functions): scipy is a compiled package the sandbox cannot get. Tests use scipy for a few
+  cross-checks when installed. Ask the user before adding a compiled dependency.
 
 ## Decisions agreed with the user (don't re-ask)
 
 - Python + PySide6 desktop app; vispy for 2-D slices and surfaces (no PyVista).
 - Read **and write** mrTools session directories so MATLAB keeps working on them.
-- Scope: v1 was "viewer + corAnal only"; at the user's request the port has since gained
-  event-related, GLM, motion compensation, averaging, concatenation, time-series statistics,
-  surface/FreeSurfer/flat imports and makeFlat. Scope is set session by session; GLM_v2 and pRF
-  are the next big candidates.
+- Scope is set session by session; GLM_v2's newGlmAnalysis and pRF are the next big candidates.
 - GUI = mrLoadRet **as modified by GLM_v2**: same controls and rows, Qt layouts, native macOS
   look; **coordinate readout always visible** (clicks run the interrogator only when Interrogate
   Overlay is on). Shortcuts: mrLoadRet's Ctrl+key as Cmd+key, except Cmd-Q = Quit (Contiguous
@@ -246,16 +243,20 @@ The check scripts are functions; README.md has each procedure in full. They writ
   change a number a scientist reads off a plot or an overlay?" The user reads the MATLAB source
   critically and will challenge a reproduced "quirk". For data errors with real consequences:
   **fix by default, keep a switch that reproduces MATLAB, and provide a tool for existing data**
-  (the FreeSurfer surface offset: `fix_freesurfer_offset`, `mrpytools fix-surface-offset`;
-  makeFlat's start point: `fix_start_point`). Everything is listed in docs/differences.md.
-- What the user sees should match his MATLAB as it runs (e.g. flats use matlabPyrTools' blur.m,
-  which his MATLAB path picks; `blur_toolbox="mrTools"` for mrTools' own).
+  (`fix_freesurfer_offset` + `mrpytools fix-surface-offset`; `fix_start_point`; Delete Scan's
+  auxParams + `mrpytools check-session`; `fix_menu_import` + `mrpytools fix-base-origin`).
+- What the user sees should match his MATLAB as it runs (flats use matlabPyrTools' blur.m, which
+  his path picks; by this rule the 3D Viewer uses MATLAB's colour scaling by default --
+  `colors='main window'` gives the main window's -- a main-session call, open to his veto).
+- Interactive plot windows extend FigureSpec, driven by modeless params dialogs, all logic
+  Qt-free -- not bespoke Qt windows (2026-11-25); 3-D windows follow the same idea (the scene spec).
+- makeFlat's distortion readout: a checkbox, off by default (2026-11-25).
 - FreeSurfer binaries are not required (mri_convert is done in Python). An optional feature may
   call FreeSurfer when it is installed (the mris_flatten idea).
-- The architecture after the restructuring (notes/07, notes/05): MATLAB-behaviour helpers live in
-  `mlab`; anything the core asks of the user goes through `mlr.ui`; an analysis, interrogator or
-  menu command is one registration in `plugins/`; analyses run as prepare/compute/install with
-  compute in the background; tests run with stored arrays read-only (strict mode).
+- The architecture (notes/07, notes/05): MATLAB-behaviour helpers in `mlab`; anything the core asks
+  of the user through `mlr.ui`; an analysis, interrogator or menu command is one registration in
+  `plugins/`; analyses run as prepare/compute/install with compute in the background; tests run
+  with stored arrays read-only (strict mode).
 - Import name `mrpytools`; repo github.com/elimerriam/mrPyTools (`~/proj/mrPyTools`).
 
 ## Facts about the user's setup
@@ -263,16 +264,21 @@ The check scripts are functions; README.md has each procedure in full. They writ
 - MATLAB **R2025b**; tcsh; NIH vision lab. Prefers concise answers with exact commands to run.
   Wants design-level judgment too, not only the next port.
 - Home `/Users/merriamep`. FreeSurfer is installed on the Mac. mrPyTools' venv: `~/proj/mrPyTools/
-  .venv` (Python 3.13). The GUI writes its log to `~/Library/Logs/mrpytools/mrpytools.log`.
-- Data (local copies; the originals of the FreeSurfer subjects are on the NFS mount):
-  `~/data/s001720171026` -> `~/dataLocal/s001720171026` (retinotopy, corAnal, two MATLAB-made flat
-  bases); `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3` (7T
-  event-related, carries MATLAB's erAnal); `~/dataLocal/freesurfer/s0017b` (1 mm) and
-  `CBPatient4_7T` (0.7 mm): FreeSurfer subjects with MATLAB-made surfRelax folders and flat
-  patches. `~/dataLocal/freesurfer/s0108cm/surfRelax` is a symlink into Box: leave it alone.
-- `~/.mrDefaults.mat` sets e.g. magnet 'GE Discovery MR750', coil 'Nova Medical 32-channel',
-  pulseSequence 'epi', selectedROIColor 'black' (the tests use MATLAB's defaults instead). MATLAB's
-  selectedPlugins = Default, GLM_v2, mlrAnatomy, pRF, pRFNext, gru, pRFv2.
+  .venv` (Python 3.13; pyqtgraph >= 0.14, vispy 0.17). The GUI writes its log to
+  `~/Library/Logs/mrpytools/mrpytools.log`.
+- Data (local copies; the originals of the FreeSurfer subjects are on the NFS mount; the example
+  session's master copy is in Box): `~/data/s001720171026` -> `~/dataLocal/s001720171026`
+  (retinotopy, corAnal, two MATLAB-made flat bases; Raw and MotionComp junk 8 frames);
+  `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3` (7T event-related,
+  carries MATLAB's erAnal, has a MotionComp group); `~/dataLocal/freesurfer/s0017b` (1 mm; its
+  anatomy header stores pixdim(6:8) = 0) and `CBPatient4_7T` (0.7 mm): FreeSurfer subjects with
+  MATLAB-made surfRelax folders and flat patches. `~/dataLocal/freesurfer/s0108cm/surfRelax` is a
+  symlink into Box: leave it alone.
+- `~/.mrDefaults.mat` is shared with MATLAB: it sets e.g. magnet 'GE Discovery MR750', coil 'Nova
+  Medical 32-channel', pulseSequence 'epi', selectedROIColor 'black' (the tests use MATLAB's
+  defaults instead), selectedPlugins = Default, GLM_v2, mlrAnatomy, pRF, pRFNext, gru, pRFv2.
+  core/prefs.py save_prefs re-reads the file and replaces only the named preferences; Select
+  Plugins never drops MATLAB plugin names.
 - On the Mac the vispy canvas did not deliver hover moves; the readout uses Qt hover events.
 
 ## Running the tests
@@ -285,22 +291,25 @@ source .venv/bin/activate.csh
 rehash
 python -m pytest -rs                           # everything, GUI tests included
 python -m pytest -m gui tests/test_gui.py -rs  # GUI tests only
+python -m pytest --require-reference -rs       # also fail on missing / unrecorded MATLAB references
 ```
 
 The tests find the data in the places above by default. Elsewhere set `MRPY_TEST_SESSION`,
 `MRPY_TEST_ER_SESSION`, `MRPY_TEST_SURFRELAX` (.../s0017b/surfRelax) and `MRPY_TEST_FREESURFER`
 (.../CBPatient4_7T); `MRPY_TEST_ER_FULL=1` checks every slice of the 7T event-related analysis.
-tests/conftest.py sets `MRPY_STRICT_ARRAYS`, `MRPY_MRDEFAULTS` and `MRPY_LOG_FILE` itself. If
-test_gui.py reports only "1 skipped", the venv is not active.
+tests/conftest.py sets `MRPY_STRICT_ARRAYS`, `MRPY_MRDEFAULTS` and `MRPY_LOG_FILE` itself, prints
+the MATLAB reference status at the end, and fails the run if a test changed anything under the
+example data folders (`MRPY_CHECK_DATA=0` turns that off). If test_gui.py reports only
+"1 skipped", the venv is not active.
 
 In the Claude sandbox (Ubuntu VM, Python 3.10, no pytest, no PyPI): `bash <mnt>/mrPyTools/
 tools/sandbox_tests.sh setup` once per VM boot (it copies pytest from the Mac's venv, and tomli/
-exceptiongroup from ~/proj/mrtools-python's venv, into /tmp/pp), then `... a-f`, `... g-m`,
-`... n-z` as three separate commands, or `... tests/test_x.py -k name -x`. The script finds the
-connected data folders and cleans pytest's temporary directories. Expected at the end of session
-7: 230 + 295 + 287 = 812 passed, 27 skipped (22 for the missing phase0/4/5/motion reference files,
-4 cross-checks against scipy, which the sandbox lacks, and the Qt tests). pytest's short summary
-shows only the first line of an assertion message: re-run a failing test with `-x` to see all of it.
+exceptiongroup from ~/proj/mrtools-python's venv, into /tmp/pp-<uid>), then `... a-f`, `... g-m`,
+`... n-z` as three separate commands, or `... tests/test_x.py -k name -x` (the script already
+passes -q). Expected at the end of session 8: 430 + 333 + 555 = 1318 passed, 74 skipped (68 for
+the nine missing MATLAB reference suites -- phase0, phase4, phase5, motion, plots, spikes, combine,
+export, render3d --, the rest scipy cross-checks and the Qt tests). pytest's short summary shows
+only the first line of an assertion message: re-run a failing test with `-x`.
 
 ## Setting up another machine (e.g. home)
 
@@ -333,8 +342,9 @@ shows only the first line of an assertion message: re-run a failing test with `-
    rsync -a $FS/CBPatient4_7T/mri/T1.mgz ~/dataLocal/freesurfer/CBPatient4_7T/mri/
    ```
 5. MATLAB reference files (git-ignored `validation/reference_*.mat`): the work Mac has
-   reference_glm, reference_phase1 and reference_phase2 (copy them); the others have to be made
-   with the check scripts in MATLAB (see "MATLAB-side validation" and README.md).
+   reference_glm, reference_phase1 and reference_phase2 (copy them; validation/reference_manifest.json
+   records their hashes); the others have to be made with the check scripts in MATLAB (see
+   "MATLAB-side validation" and README.md).
 6. mrTools source (for porting): `~/proj/mrTools` (github.com/justingardner/mrTools).
 
 ## Claude sandbox notes (for the assistant)
@@ -354,6 +364,10 @@ shows only the first line of an assertion message: re-run a failing test with `-
 - Tests must not assume a path stored in a session is missing (a surface's coordMap.path exists
   on the Mac but not in the sandbox) or depend on which preferences file is present.
 - `copy.copy` on a MatStruct shares the field dict (it uses __slots__): use `.copy(deep=False)`.
+- The VM (and its /tmp) can outlive a session, and the next session runs as another user who can
+  neither read nor delete the previous one's /tmp files: tools/sandbox_tests.sh uses /tmp/pp-<uid>.
+- Parallel agents share the sandbox: give each its own TMPDIR for the test script, and tell them
+  never to call a saving function (cor_anal, save_analysis, drivers, makeFlat) on the real session.
 - ~/proj/mrtools-python is an older, separate Python reimplementation (not ours); ~/proj/CLAUDE.md
   describes that one, and its conventions do NOT apply here.
 - MATLAB validation scripts: mrErrorDlg stops in the debugger (keyboard), not catchable by
@@ -372,17 +386,49 @@ shows only the first line of an assertion message: re-run a failing test with `-
 | GLM (canonical HRF) | glm_check.m | hrf 4.7e-16, design 9.4e-16, ehdr 2.8e-14, r2 1.7e-14 (contrast SEs differ by the documented dof fix) |
 | .off surface import | the session's stored 0017b_left_WM.mat | coordMap within 1e-6 |
 | FreeSurfer import | CBPatient4_7T's MATLAB-made surfRelax | .off and curvature vertex for vertex; volume data, qform, sform identical |
-| importFlatOFF | the session's two stored flat bases | files byte-identical; coordinates within 8.6e-14 voxel |
+| importFlatOFF | the session's two stored flat bases (made by makeFlat) | files byte-identical; coordinates within 8.6e-14 voxel (MATLAB's File > Import flat menu path is one voxel off for s0017b: fixed on purpose, docs/differences.md) |
 | mrFlatMesh / makeFlat | the 20 MATLAB-made patches | vertex sets and triangles identical; 19 files byte-identical (but for the parent path line) |
+| Plots menu, spike detection / EPI display, Combine/Transform, Import/Export, 3D Viewer | plots_check, spikes_check, combine_check, export_check, render3d_check (session 8) | **not run yet**: independent checks only (simulations, closed forms, re-derivations); the Flat/Surface viewers' coordinates equal the stored bases' coordMaps |
 
-## Archive: notes from sessions 1–6
+## Archive: notes from sessions 1–7
 
 Kept for reference. Their open items have been merged into "Open items" above; where these notes
 say something is "not done" or "to run", check that list first. Two things here are no longer how
 the code works: the analysis drivers described below (cor_anal, event_related,
 event_related_glm) are now thin wrappers over prepare/compute/install stages registered in
 plugins/builtin.py (d9467a1): model a new analysis on those and on notes/05, not on these notes.
-And not every interrogator returns a FigureSpec any more: makeFlat acts, in the background.
+And not every interrogator returns a FigureSpec any more: makeFlat and searchForVoxel act. Since
+session 8, FigureSpec lives in plot/figure.py (re-exported by plot/interrogators.py).
+
+### Session 7 (2026-11-23 to 25)
+
+- **Statistics**: glmContrastPlot's ROI standard error (81e589f); an audit of mrTools for
+  statistics whose n doesn't match the data (f58b4ea): five MATLAB data errors fixed on purpose
+  (corAnalPlot's ROI error bars ~4x too large on real data, averageTSeries counting NaN scans,
+  timeSeriesStatsPlot including junk frames, getGlmContrast's degrees of freedom,
+  setRangeToMaxAroundZero), plus mrInit's microsecond divisor and a port bug (gethdr ignored
+  d.hrf). MATLAB's round where the port used Python's (4afd0ab: a 2.5-TR stimulus duration).
+  Errors in code not yet ported (GLM_v2's glmPlot, coherenceToP, ...) are listed in
+  docs/differences.md, section "Statistics audit of mrTools", for whoever ports it.
+- **Design review and restructuring**: two independent reviews (Fable and Opus, same brief) in
+  notes/07, then its five steps: b04babf (mlab), 3e3c074 (memo registry, strict arrays, shallow
+  validators: installing the 7T erAnal went from 833 ms / 414 MB to 1 ms), fc095a2 (mlr.ui,
+  logging, error dialogs with tracebacks), 7bf60e1 (plugins registry), d9467a1 (prepare/compute/
+  install, background compute with Cancel; bit-identical, proven against the old drivers kept in
+  tests/_legacy_drivers.py). The error dialogs exposed a bug the status bar had hidden: the
+  multi-axis 3-D panel had never drawn (c5e51f3).
+- **Surfaces**: the .off import and the direct FreeSurfer import, validated on real data
+  (f342677). Found and fixed (b3f30b3): MATLAB's FreeSurfer chain puts surfaces (1/d - 1) voxels
+  off the anatomy on each axis for voxel size d, 0.3 mm per axis at 0.7 mm (shown in the source,
+  in MATLAB's own files, and in the image: validation/surface_offset_check.py). Menu items for the
+  imports (ee0cb38).
+- **Flats**: importFlatOFF (MATLAB's griddata and blur without scipy), mrFlatMesh and the makeFlat
+  interrogator, run in the background (d011ff1); flats as dark as the user's MATLAB makes them
+  (1514ed8); conformal and distance-preserving flattening and a distortion readout (953166b).
+  Fixed on purpose: makeFlat centred patches one voxel per axis off the click for s0017b (the
+  anatomy header's stored origin; `fix_start_point=False` reproduces MATLAB).
+- **Handoff**: tools/sandbox_tests.sh; the corAnal acceptance test turned out to run and pass in
+  the sandbox (Phase 6 validated).
 
 ### eventRelatedPlot and the GLM (sixth session, later)
 
