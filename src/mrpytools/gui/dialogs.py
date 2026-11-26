@@ -246,7 +246,9 @@ class QtUI(UserInterface):
         returning the dialog, with the edits applied through the callbacks. ``replace``: an open
         modeless dialog this one takes the place of -- the new one opens where it is, then it is
         closed (its cancel_callback runs). Fields with their own callback in the paramsInfo
-        have it called when they change (core/ui.py FieldCallbacks)."""
+        have it called when they change (core/ui.py FieldCallbacks); a modal dialog with such
+        fields floats beside the main window, which is disabled until it closes
+        (:func:`_exec_floating`)."""
         if modal is None:
             modal = callback is None
         fields = FieldCallbacks(params_info, defaults)
@@ -258,9 +260,8 @@ class QtUI(UserInterface):
         if fields:
             _track_set_values(dlg, fields)
         if modal:
-            if fields:
-                _keep_other_windows_usable(dlg)
-            return dlg.values() if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted else None
+            code = _exec_floating(dlg, self.window) if fields else dlg.exec()
+            return dlg.values() if code == QtWidgets.QDialog.DialogCode.Accepted else None
         dlg.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
         old = _live_widget(replace)
         if old is not None:
@@ -273,15 +274,18 @@ class QtUI(UserInterface):
     def ask_params(self, title, params_info, default=None):
         """The old ``mlr.ask(title, paramsInfo, default)``: ``default`` updated with the values.
         Fields with their own callback have it called when they change (a preview beside the
-        dialog follows its choices: the Import surface / Import flat dialogs)."""
+        dialog follows its choices: the Import surface / Import flat dialogs, which then float
+        beside the disabled main window, :func:`_exec_floating`)."""
         seed = default if isinstance(default, dict) else {}
         fields = FieldCallbacks(params_info, seed)
         dlg = ParamsDialog(title, params_info, seed, self.window,
                            callback=fields if fields else None)
         if fields:
             _track_set_values(dlg, fields)
-            _keep_other_windows_usable(dlg)
-        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            code = _exec_floating(dlg, self.window)
+        else:
+            code = dlg.exec()
+        if code != QtWidgets.QDialog.DialogCode.Accepted:
             return None
         out = dict(seed)
         out.update(dlg.values())
@@ -357,7 +361,14 @@ class QtUI(UserInterface):
         return [h.window for h in handles if getattr(h, "window", None) is not None]
 
     def close_figures(self):
-        """Close every figure window and every scene window (the main window closes)."""
+        """Close every viewer (plot/viewers.py: its dialog and window), every figure window and
+        every scene window (the main window closes; the viewers' modeless dialogs, its children,
+        would otherwise be destroyed with it without telling the viewers)."""
+        from ..plot.viewers import close_viewers
+        try:
+            close_viewers()
+        except Exception as e:  # noqa: BLE001  (the window closes anyway)
+            report_error(e, "(closing the flat/surface viewers)", quiet=True)
         for h in [h for h in self._graph_figures] + list(self._named_figures.values()):
             h.close()
         self.close_scenes()
@@ -470,8 +481,56 @@ def _track_set_values(dlg, fields):
     dlg.set_values = set_values
 
 
-def _keep_other_windows_usable(dlg):
-    """A modal dialog whose fields drive a window beside it (a 3-D preview) blocks only the main
-    window, so that the preview can still be turned with the mouse -- MATLAB's modal
-    mrParamsDialog (uiwait) leaves other figures usable."""
-    dlg.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+class _RefuseClose(QtCore.QObject):
+    """Event filter: the main window may not close while a floating dialog waits for its answer
+    (a disabled window still gets the window system's close request)."""
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        if event.type() == QtCore.QEvent.Type.Close:
+            event.ignore()
+            return True
+        return False
+
+
+def _exec_floating(dlg, window):
+    """Run ``dlg`` -- a dialog whose fields drive a window beside it (an import's 3-D preview) --
+    as MATLAB's modal mrParamsDialog (uiwait) runs: the call waits for the answer, and the
+    preview can still be turned with the mouse. The dialog is not Qt-modal: on macOS a
+    window-modal dialog is a sheet fixed to the main window (it cannot be moved off the preview,
+    which may end up behind it), and an application-modal one would block the preview too.
+    Instead the main window is disabled until the dialog closes (the dialog, its child, is
+    enabled explicitly; the scene windows have no parent and stay usable) and refuses to close,
+    and the call waits in a local event loop, as MainWindow.pick_points does. Meanwhile the
+    window counts as running a command (``_commands_running``): it neither resyncs nor redraws,
+    and a background job's end waits (gui/jobs.py can_end) as it waits for a modal dialog.
+    Returns the dialog's result code (Rejected if the dialog was destroyed)."""
+    window = _live_widget(window) if isinstance(window, QtWidgets.QWidget) else None
+    loop = QtCore.QEventLoop()
+    dlg.finished.connect(loop.quit)
+    dlg.destroyed.connect(loop.quit)
+    counted = window is not None and isinstance(getattr(window, "_commands_running", None), int)
+    disabled = window is not None and window.isEnabled()
+    refuse = _RefuseClose()
+    if counted:
+        window._commands_running += 1
+    try:
+        if window is not None:
+            window.installEventFilter(refuse)
+        if disabled:
+            window.setEnabled(False)
+        dlg.setWindowModality(QtCore.Qt.WindowModality.NonModal)
+        dlg.setEnabled(True)            # (a window may be enabled while its parent is not)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        loop.exec()
+    finally:
+        window = _live_widget(window)
+        if window is not None:
+            window.removeEventFilter(refuse)
+            if disabled:
+                window.setEnabled(True)
+            if counted:
+                window._commands_running -= 1
+    live = _live_widget(dlg)
+    return live.result() if live is not None else QtWidgets.QDialog.DialogCode.Rejected

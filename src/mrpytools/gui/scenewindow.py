@@ -7,19 +7,26 @@ comes from the Scene, built and tested without Qt. A window shows the scene of o
 :class:`~mrpytools.core.ui.SceneHandle` (``handle``):
 
 * items: a :class:`~mrpytools.plot.scene3d.Mesh` is a vispy Mesh (per-vertex colours, unlit
-  unless ``lighting``; a translucent one -- an alpha below 1 -- drawn after the opaque items
-  without writing depth, so its faces blend instead of hiding each other), :class:`Lines` a
-  Line, :class:`Points` Markers, an :class:`ImagePlane` an
-  Image placed by its transform (nearest-neighbour pixels). Reversed axes and the data aspect are
-  applied to the coordinates uploaded (as gui/imageview.py mirrors x for a surface). A new scene
-  redraws only what changed: items that are the very objects shown are kept, a mesh with the same
-  vertex and face arrays gets new colours only (scene3d.same_geometry; imageview does the same
-  for surfaces).
+  unless ``lighting``), :class:`Lines` a Line, :class:`Points` Markers, an :class:`ImagePlane` an
+  Image placed by its transform (nearest-neighbour pixels). How each is drawn -- its draw order,
+  depth test, depth writes, polygon offset -- comes from scene3d.draw_states (translucent meshes
+  after the opaque items, back to front, writing no depth; a mesh with ``polygon_offset`` behind
+  the lines on its faces) and is set on every visual at every redraw: OpenGL keeps such state
+  until it is set again, and the canvas turns depth writes back on before it clears the depth
+  buffer (glClear does not clear depth while writes are off). Reversed axes and the data aspect
+  are applied to the coordinates uploaded (as gui/imageview.py mirrors x for a surface). A new
+  scene redraws only what changed: items that are the very objects shown are kept, a mesh with
+  the same vertex and face arrays keeps its visual and gets new colours (scene3d.same_geometry;
+  imageview does the same for surfaces) -- no new vispy object and no new picking arrays, but
+  vispy's MeshVisual uploads the face-indexed vertices and colours again on any change of its
+  data (visuals/mesh.py _update_data: about 24 MB for a 281k-face hemisphere).
 * the camera: a vispy TurntableCamera, orthographic, set from MATLAB's view(az, el) and camup
   (scene3d.turntable_angles; vispy's angles are MATLAB's) only when the scene's Camera changes,
   so that a turn of an interactive camera by the user stays. When the scene's extent (its
-  ``limits`` if it has them) changes the camera is fitted to it; a 2-D view
-  (Camera.is_top_view) is fitted exactly, also on resize.
+  ``limits`` if it has them) changes the camera is fitted to it -- but when only an axis
+  direction changed (XDir: the data extent is the same) the camera's centre follows the mirror
+  and its zoom stays, as in MATLAB; a 2-D view (Camera.is_top_view) is fitted exactly, also on
+  resize.
   Turning an interactive camera with the mouse is reported to ``handle.camera_moved`` when the
   button is released, in MATLAB's terms (scene3d.camera_from_turntable).
 * events: a click (press and release without moving) on a pickable item goes to
@@ -47,15 +54,17 @@ from vispy.visuals.transforms import MatrixTransform  # noqa: E402
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
 from ..core.ui import report_error  # noqa: E402
-from ..plot.scene3d import (Hit, ImagePlane, Lines, Mesh, Points, axis_signs,  # noqa: E402
-                            camera_from_turntable, same_geometry, scene_bounds,
-                            turntable_angles)
+from ..plot.scene3d import (Camera, Hit, ImagePlane, Lines, Mesh, Points,  # noqa: E402
+                            axis_signs, camera_from_turntable, draw_states, same_geometry,
+                            scene_bounds, scene_data_bounds, turntable_angles)
 
-__all__ = ["SceneWindow", "scene_key_name", "MOVE_INTERVAL", "CLICK_SLOP"]
+__all__ = ["SceneWindow", "scene_key_name", "gl_state_of", "visual_gl_states", "MOVE_INTERVAL",
+           "CLICK_SLOP", "POLYGON_OFFSET"]
 
 MOVE_INTERVAL = 1 / 30          # seconds between two on_move calls
 CLICK_SLOP = 3                  # pixels the mouse may move between press and release of a click
 POINT_PICK = 6                  # pixels: how near a pickable point must be
+POLYGON_OFFSET = (1.0, 1.0)     # glPolygonOffset(factor, units) of a mesh with polygon_offset
 
 _KEYS = {QtCore.Qt.Key.Key_Left: "left", QtCore.Qt.Key.Key_Right: "right",
          QtCore.Qt.Key.Key_Up: "up", QtCore.Qt.Key.Key_Down: "down",
@@ -98,12 +107,46 @@ def _rgba(colors, alpha, n):
     return out
 
 
+def gl_state_of(state) -> dict:
+    """The vispy gl state (``set_gl_state('translucent', **kw)``) of a scene3d.DrawState: every
+    setting given -- depth test, depth writes, polygon offset fill -- since OpenGL keeps each
+    until it is set again."""
+    kw = dict(depth_test=bool(state.depth_test), cull_face=False,
+              depth_mask=bool(state.depth_write), polygon_offset_fill=bool(state.polygon_offset))
+    if state.polygon_offset:
+        kw["polygon_offset"] = POLYGON_OFFSET
+    return kw
+
+
+def visual_gl_states(visual) -> list:
+    """The gl state dicts a vispy visual draws with (a compound visual's -- a Line's -- of each
+    of its parts)."""
+    parts = getattr(visual, "_subvisuals", None)
+    if parts is None:
+        parts = [visual]
+    return [dict(p._vshare.gl_state) for p in parts]
+
+
+class _Canvas(vscene.SceneCanvas):
+    """vispy's SceneCanvas with depth writes turned on before each frame clears its buffers:
+    glClear leaves the depth buffer alone while writes are off (glDepthMask is global OpenGL
+    state), so after a translucent mesh -- drawn without writing depth -- every later frame would
+    keep the old depth, and the opaque items, drawn again at the same depth, would fail the depth
+    test and vanish."""
+
+    def _draw_scene(self, bgcolor=None):
+        self.context.set_depth_mask(True)
+        super()._draw_scene(bgcolor=bgcolor)
+
+
 class _Drawn:
-    """One item on the canvas: the scene item, its visual and what picking needs."""
-    __slots__ = ("item", "visual", "points", "faces")
+    """One item on the canvas: the scene item, its visual, what picking needs and the draw state
+    applied (scene3d.DrawState)."""
+    __slots__ = ("item", "visual", "points", "faces", "state")
 
     def __init__(self, item, visual, points=None, faces=None):
         self.item, self.visual, self.points, self.faces = item, visual, points, faces
+        self.state = None
 
 
 class SceneWindow(QtWidgets.QMainWindow):
@@ -124,7 +167,7 @@ class SceneWindow(QtWidgets.QMainWindow):
         self.title_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter)
         self.title_label.setVisible(False)
         lay.addWidget(self.title_label)
-        self.canvas = vscene.SceneCanvas(keys=None, show=False)
+        self.canvas = _Canvas(keys=None, show=False)
         lay.addWidget(self.canvas.native, 1)
         self.status_label = QtWidgets.QLabel("")
         lay.addWidget(self.status_label)
@@ -137,6 +180,7 @@ class SceneWindow(QtWidgets.QMainWindow):
         self._drawn = []                     # a _Drawn per item of self.spec
         self._camera = None                  # the scene Camera last applied
         self._bounds = None                  # the extent the camera was fitted to
+        self._data_bounds = None             # the same in data coordinates (scene_data_bounds)
         self._signs = None
         self._dispatching = 0
         self._pending = None                 # (scene, raise_window)
@@ -183,6 +227,7 @@ class SceneWindow(QtWidgets.QMainWindow):
         bg = tuple(float(c) for c in spec.bgcolor[:3])
         self.canvas.bgcolor = bg
         signs = tuple(axis_signs(spec))
+        old_signs = self._signs
         old = list(self._drawn) if signs == self._signs else []
         if signs != self._signs:
             for d in self._drawn:
@@ -206,7 +251,8 @@ class SceneWindow(QtWidgets.QMainWindow):
                 o.visual.parent = None
         self._drawn = new
         self.spec = spec
-        self._apply_camera(spec)
+        self._apply_states(spec)
+        self._apply_camera(spec, old_signs)
         self.setWindowTitle(spec.name)
         self.title_label.setText(spec.title)
         self.title_label.setVisible(bool(spec.title))
@@ -219,7 +265,26 @@ class SceneWindow(QtWidgets.QMainWindow):
             self.canvas.native.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
         self.canvas.update()
 
+    def _apply_states(self, spec):
+        """Each visual's OpenGL state and draw order from scene3d.draw_states. vispy caches the
+        order it draws in until the scene graph changes (SceneCanvas._draw_order; a new
+        ``order`` alone does not clear it): a visual whose order changed is taken off the scene
+        and put back, which does."""
+        moved = []
+        for d, state in zip(self._drawn, draw_states(spec)):
+            d.visual.set_gl_state("translucent", **gl_state_of(state))
+            d.state = state
+            if d.visual.order != state.order:
+                d.visual.order = state.order
+                moved.append(d.visual)
+        for vis in moved:
+            parent = vis.parent
+            if parent is not None:
+                vis.parent = None
+                vis.parent = parent
+
     def _make(self, item, signs) -> _Drawn:
+        """A visual for ``item`` (its gl state and order: :meth:`_apply_states`)."""
         parent = self.view.scene
         if isinstance(item, Mesh) and (not len(item.vertices) or not len(item.faces)):
             return _Drawn(item, vscene.visuals.Markers(parent=parent),
@@ -235,7 +300,6 @@ class SceneWindow(QtWidgets.QMainWindow):
             vis = vscene.visuals.Mesh(vertices=vt, faces=fc,
                                       shading="smooth" if item.lighting else None,
                                       parent=parent, **kw)
-            self._set_translucency(vis, item.translucent)
             return _Drawn(item, vis, vt, np.asarray(item.faces, np.int64))
         if isinstance(item, Lines):
             pts = (item.points * signs).astype(np.float32)
@@ -252,9 +316,6 @@ class SceneWindow(QtWidgets.QMainWindow):
                           else tuple(item.color[:3]) + (1.0,))
                 vis.set_data(pts, face_color=colors, edge_color=colors, size=float(item.size),
                              edge_width=0)
-            if item.on_top:
-                vis.set_gl_state("translucent", depth_test=False)
-                vis.order = 10
             return _Drawn(item, vis, pts)
         if isinstance(item, ImagePlane):
             img = np.asarray(item.image)
@@ -268,29 +329,16 @@ class SceneWindow(QtWidgets.QMainWindow):
             shift[:2, 3] = 0.5
             m = np.diag(list(signs) + [1.0]) @ item.transform @ shift
             vis.transform = MatrixTransform(m.T)      # (vispy maps row vectors)
-            vis.set_gl_state("translucent", depth_test=True, cull_face=False)
             return _Drawn(item, vis)
         raise TypeError(f"cannot draw {type(item).__name__}")
 
-    @staticmethod
-    def _set_translucency(vis, translucent):
-        """A see-through mesh (scene3d.Mesh.translucent) is drawn after the opaque items and
-        writes no depth, so that its faces do not hide the ones behind them (the scene orders
-        them back to front); an opaque one is drawn as vispy's meshes are."""
-        if translucent:
-            vis.set_gl_state("translucent", depth_test=True, cull_face=False, depth_mask=False)
-            vis.order = 5
-        else:
-            vis.set_gl_state("translucent", depth_test=True, cull_face=False)
-            vis.order = 0
-
     def _recolour(self, d, item):
-        """Only the colours of a mesh changed (same vertices and faces)."""
+        """Only the colours of a mesh changed (same vertices and faces): the visual and its
+        picking arrays are kept (vispy still uploads the mesh's face-indexed data again; its gl
+        state follows in :meth:`_apply_states`)."""
         try:
             d.visual.mesh_data.set_vertex_colors(_rgba(item.colors, item.alpha,
                                                        len(item.vertices)))
-            if item.translucent != d.item.translucent:
-                self._set_translucency(d.visual, item.translucent)
             d.visual.mesh_data_changed()
             d.item = item
         except Exception:  # noqa: BLE001  (another vispy: upload it again)
@@ -299,9 +347,10 @@ class SceneWindow(QtWidgets.QMainWindow):
             d.item, d.visual, d.points, d.faces = fresh.item, fresh.visual, fresh.points, \
                 fresh.faces
 
-    def _apply_camera(self, spec):
+    def _apply_camera(self, spec, old_signs=None):
         cam = spec.camera
         bounds = scene_bounds(spec)
+        data = scene_data_bounds(spec)
         moved = cam != self._camera
         if moved:
             az, el, up = turntable_angles(cam)
@@ -312,6 +361,21 @@ class SceneWindow(QtWidgets.QMainWindow):
             self._camera = cam
         changed = bounds is not None and (self._bounds is None or not (
             np.allclose(bounds[0], self._bounds[0]) and np.allclose(bounds[1], self._bounds[1])))
+        flipped = (not cam.is_top_view and old_signs is not None
+                   and tuple(old_signs) != tuple(self._signs)
+                   and np.allclose(np.abs(old_signs), np.abs(self._signs))   # (not the aspect)
+                   and data is not None and self._data_bounds is not None
+                   and np.allclose(data[0], self._data_bounds[0])
+                   and np.allclose(data[1], self._data_bounds[1]))
+        self._data_bounds = data
+        if flipped:
+            # only an axis direction changed (MATLAB's XDir): the centre follows the data, the
+            # zoom stays (MATLAB's camera view angle does not change)
+            centre = np.asarray(self.cam.center, dtype=float)[:3]
+            ratio = np.asarray(self._signs, dtype=float) / np.asarray(old_signs, dtype=float)
+            self.cam.center = tuple(float(x) for x in centre * ratio)
+            self._bounds = bounds
+            return
         if changed or (moved and cam.is_top_view):
             self._bounds = bounds
             self._fit()
@@ -471,11 +535,16 @@ class SceneWindow(QtWidgets.QMainWindow):
                        context=f"({self.windowTitle()} on_move)")
 
     def _camera_released(self):
-        """The user turned the camera: tell the scene, in MATLAB's view and camup."""
+        """The user turned the camera: tell the scene, in MATLAB's view and camup. The turned
+        view becomes the camera last applied, so that a scene asking for the view it had before
+        the turn (a typed angle, a reset) moves it back, while one returning the turned camera
+        (renderIn3D's relighting) leaves it where the mouse put it. (A scene without on_camera
+        is not told, and its next redraws leave the turn alone, as before.)"""
         az, el, up = camera_from_turntable(self.cam.azimuth, self.cam.elevation, self.cam.up)
         h = self.handle
         if h is None or self._handler("on_camera") is None:
             return
+        self._camera = Camera(az, el, up, interactive=True)
         self._dispatch(lambda: h.camera_moved(az, el, up))
 
     def _key(self, ev) -> bool:

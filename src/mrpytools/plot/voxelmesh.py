@@ -108,14 +108,20 @@ def once_rows(a):
 # ----------------------------------------------------------------------------------------------
 def convert_to_base(points, base2scan=None) -> np.ndarray:
     """``convert2baseCoords``: n x 3 scan coordinates to base coordinates, ``base2scan \\ [x; y;
-    z; 1]`` (a linear solve, as MATLAB's mldivide). ``base2scan`` None: the identity (renderIn3D
-    on a flat base). A new n x 3 array."""
+    z; 1]`` (a linear solve, as MATLAB's mldivide; in blocks of points, so that the homogeneous
+    4 x n copies stay small). ``base2scan`` None: the identity (renderIn3D on a flat base). A
+    new n x 3 array."""
     p = np.asarray(points, dtype=float).reshape(-1, 3)
     if base2scan is None or p.shape[0] == 0:
         return p.copy()
     m = np.asarray(base2scan, dtype=float)
-    h = np.vstack([p.T, np.ones((1, p.shape[0]))])
-    return np.linalg.solve(m, h)[:3].T.copy()
+    out = np.empty_like(p)
+    block = 1 << 18
+    for s in range(0, p.shape[0], block):
+        q = p[s:s + block]
+        h = np.vstack([q.T, np.ones((1, q.shape[0]))])
+        out[s:s + block] = np.linalg.solve(m, h)[:3].T
+    return out
 
 
 # ----------------------------------------------------------------------------------------------
@@ -130,6 +136,18 @@ def _coords3(voxel_coords) -> np.ndarray:
     return c[:3]
 
 
+def _row_dtype(c):
+    """The dtype the edge and face rows are built in: float32 when the voxel coordinates are
+    integers below 2^22 -- their corners (integers +- 0.5) are then exact in float32, so the
+    rows sort and compare exactly as in float64, in half the memory (renderIn3D's overlay cubes:
+    the 12-column face rows and their sorted copies are most of makeCubeFaces' memory) --
+    float64 otherwise."""
+    if c.size and np.all(np.isfinite(c)) and np.all(c == np.round(c)) and \
+            float(np.max(np.abs(c))) < 2.0 ** 22:
+        return np.float32
+    return np.float64
+
+
 def cube_edges(voxel_coords):
     """The edges of the cubes around the voxels ``voxel_coords`` (3 x n, MATLAB's roiCoords), as
     renderIn3D builds an ROI's 'Grid' and 'Perimeter': ``(grid, perimeter)``, each m x 6 rows
@@ -141,11 +159,13 @@ def cube_edges(voxel_coords):
     n = c.shape[1]
     if n == 0:
         return np.zeros((0, 6)), np.zeros((0, 6))
-    centre = c[[0, 0, 1, 1, 2, 2]].T                         # n x 6: x x y y z z
-    edges = (centre[:, None, :] + CUBE_EDGES[None, :, :]).reshape(12 * n, 6)
+    dt = _row_dtype(c)
+    centre = c[[0, 0, 1, 1, 2, 2]].T.astype(dt)              # n x 6: x x y y z z
+    edges = (centre[:, None, :] + CUBE_EDGES[None, :, :].astype(dt)).reshape(12 * n, 6)
+    del centre
     grid, _ = unique_rows(edges)
     perimeter, _ = once_rows(edges)
-    return grid, perimeter
+    return grid.astype(float), perimeter.astype(float)
 
 
 def make_cube_faces(voxel_coords, color_data=None, alpha_data=None, opaque=False,
@@ -168,15 +188,18 @@ def make_cube_faces(voxel_coords, color_data=None, alpha_data=None, opaque=False
     if n == 0:
         return (np.zeros((0, 4, 3)), None if color_data is None else np.zeros((0, 3)),
                 np.zeros(0))
-    # faces as MATLAB's rows [x1..x4 y1..y4 z1..z4], voxel-major (6 rows per voxel)
-    fx = (c[0][:, None, None] + CUBE_X[None]).reshape(6 * n, 4)
-    fy = (c[1][:, None, None] + CUBE_Y[None]).reshape(6 * n, 4)
-    fz = (c[2][:, None, None] + CUBE_Z[None]).reshape(6 * n, 4)
-    rows = np.hstack([fx, fy, fz])
+    # faces as MATLAB's rows [x1..x4 y1..y4 z1..z4], voxel-major (6 rows per voxel); exact in
+    # float32 for integer voxel coordinates (_row_dtype)
+    dt = _row_dtype(c)
+    rows = np.empty((6 * n, 12), dtype=dt)
+    for k, (axis, cube) in enumerate(((0, CUBE_X), (1, CUBE_Y), (2, CUBE_Z))):
+        rows[:, 4 * k:4 * k + 4] = (c[axis].astype(dt)[:, None, None]
+                                    + cube.astype(dt)[None]).reshape(6 * n, 4)
     if opaque:
         kept, idx = once_rows(rows)
     else:
         kept, idx = unique_rows(rows)
+    del rows
     voxel = idx // 6
     colors = None
     if color_data is not None:
@@ -186,7 +209,8 @@ def make_cube_faces(voxel_coords, color_data=None, alpha_data=None, opaque=False
         alphas[alphas > ALPHA_ROUND_UP] = 1.0
     else:
         alphas = np.ones(len(idx))
-    corners = np.stack([kept[:, 0:4], kept[:, 4:8], kept[:, 8:12]], axis=2)   # m x 4 x 3
+    corners = np.stack([kept[:, 0:4], kept[:, 4:8], kept[:, 8:12]], axis=2).astype(float)
+    del kept
     if base2scan is not None and len(corners):
         corners = convert_to_base(corners.reshape(-1, 3), base2scan).reshape(-1, 4, 3)
     return corners, colors, alphas

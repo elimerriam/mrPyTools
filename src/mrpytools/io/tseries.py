@@ -17,7 +17,7 @@ from ..io.nifti import read_nifti
 
 __all__ = ["load_tseries", "read_tseries", "load_roi_tseries", "save_new_tseries",
            "save_new_tseries_file", "copy_nifti_file", "link_file", "new_tseries_name",
-           "append_tseries"]
+           "append_tseries", "scans_using_files"]
 
 
 def load_tseries(v, scan=None, slice_="all", frame=None, x=None, y=None, precision=None,
@@ -75,7 +75,10 @@ def load_roi_tseries(v, roi_num, scan=None, group=None, keep_nan=False, load_typ
     Returns a MatStruct: the ROI's fields plus ``scanNum``, ``groupNum``, ``scanCoords`` (3 x n),
     ``scan2roi``, ``n``, ``tSeries`` (n x totalFrames; voxels with NaNs are dropped unless
     ``keep_nan``), ``concatInfo``, ``framePeriod``, ``nFrames``. ``load_type='none'`` skips the
-    time series."""
+    time series. ``tSeries`` is double with the default 'block' load whatever the
+    defaultPrecision preference (loadROITSeries copies the block's voxels into an array it made
+    with ``nan(n, frames)``); 'vox' keeps loadTSeries' precision (MATLAB builds the field from
+    the first voxel's series)."""
     if group is None:
         group = view_get(v, "currentGroup")
     if scan is None:
@@ -107,8 +110,11 @@ def load_roi_tseries(v, roi_num, scan=None, group=None, keep_nan=False, load_typ
                                    [y.min(), y.max()], group=group)
                 blk = np.asarray(blk).reshape(int(x.max() - x.min() + 1), int(y.max() - y.min() + 1),
                                               int(s.max() - s.min() + 1), -1)
-                ts = blk[(x - x.min()).astype(int), (y - y.min()).astype(int),
-                         (s - s.min()).astype(int), :]
+                # (loadROITSeries.m:183: rois{end}.tSeries = nan(n, frames), then each voxel
+                # assigned into it -- double, also when loadTSeries read single)
+                ts = np.asarray(blk[(x - x.min()).astype(int), (y - y.min()).astype(int),
+                                    (s - s.min()).astype(int), :], dtype=np.float64)
+                del blk
             roi.tSeries = ts
             nan_vox = np.isnan(ts).any(axis=1)
             if nan_vox.any():
@@ -147,7 +153,13 @@ def link_file(from_filename, to_filename, link_type=1):
     """linkFile.m: link ``to_filename`` to ``from_filename`` -- a symbolic link (``link_type``
     1), made relative to the link's directory when possible, as MATLAB's; a hard link (2). An
     existing ``to_filename`` is replaced (MATLAB's ``ln`` fails on it; copyNiftiFile has asked
-    before overwriting it) -- unless it is ``from_filename`` itself, which is refused."""
+    before overwriting it) -- unless it is ``from_filename`` itself, which is refused.
+
+    The relative target is computed from the real paths of both folders (MATLAB's from the
+    paths as written): the system resolves a link's target from the folder the link really is
+    in, so through a directory link whose real target lies at another depth MATLAB's relative
+    link does not resolve. (The source's own name is kept: a source that is itself a link is
+    linked to, as by MATLAB.) A link that still does not resolve is made absolute."""
     src = os.path.abspath(os.fspath(from_filename))
     dst = os.fspath(to_filename)
     if os.path.lexists(dst):
@@ -157,50 +169,117 @@ def link_file(from_filename, to_filename, link_type=1):
     if int(link_type) == 2:
         os.link(src, dst)
         return
+    real_src = os.path.join(os.path.realpath(os.path.dirname(src)), os.path.basename(src))
     try:
-        target = os.path.relpath(src, os.path.dirname(os.path.abspath(dst)))
+        target = os.path.relpath(real_src, os.path.realpath(os.path.dirname(os.path.abspath(dst))))
     except ValueError:                      # (another drive, on Windows)
-        target = src
+        target = real_src
     os.symlink(target, dst)
+    if not os.path.exists(dst) and target != real_src:
+        os.remove(dst)
+        os.symlink(real_src, dst)
 
 
-def copy_nifti_file(from_filename, to_filename, make_link=False, caller="copyNiftiFile") -> bool:
+def _copy_extensions(from_filename) -> list:
+    """copyNiftiFile's files: ['hdr', 'img'] for a pair, else the file's own extension, plus
+    'mat' when a .mat file of the same name is beside it."""
+    stem, ext = os.path.splitext(os.fspath(from_filename))
+    ext = ext.lstrip(".")
+    extensions = ["hdr", "img"] if ext in ("img", "hdr") else [ext]
+    if os.path.isfile(stem + ".mat"):
+        extensions.append("mat")
+    return extensions
+
+
+def _remove_files(paths):
+    for p in paths:
+        try:
+            if os.path.lexists(p):
+                os.remove(p)
+        except OSError:
+            pass
+
+
+def copy_nifti_file(from_filename, to_filename, make_link=False, caller="copyNiftiFile",
+                    created=None) -> bool:
     """copyNiftiFile.m: copy a NIfTI file -- a .hdr/.img pair or a .nii file, plus an associated
     .mat file of the same name if there is one -- to ``to_filename`` (each file keeps its own
     extension). Checks that every file exists first (copyNiftiFile's warning and False
     otherwise); asks before overwriting the destination (askuser; without a GUI: No, nothing
     copied, False). ``make_link``: symbolic links instead of copies (1), hard links (2)
     (:func:`link_file`). ``caller`` names the function in the messages (MATLAB's dbstack).
-    Returns True when done."""
+    ``created``: a list the files this call made (that were not there before) are appended to;
+    if a copy or link fails, those are removed again before the error is raised. Returns True
+    when done."""
     import shutil
     from_filename, to_filename = os.fspath(from_filename), os.fspath(to_filename)
     stem_from = os.path.splitext(from_filename)[0]
     stem_to = os.path.splitext(to_filename)[0]
-    ext = os.path.splitext(from_filename)[1].lstrip(".")
-    extensions = ["hdr", "img"] if ext in ("img", "hdr") else [ext]
-    if os.path.isfile(stem_from + ".mat"):
-        extensions.append("mat")
+    extensions = _copy_extensions(from_filename)
     for e in extensions:
         if not os.path.isfile(f"{stem_from}.{e}"):
             mlr.warn(f"({caller}) Could not find nifti file {from_filename}")
             return False
-    for k, e in enumerate(extensions):
-        src, dst = f"{stem_from}.{e}", f"{stem_to}.{e}"
-        if k == 0 and os.path.isfile(dst):
-            answer = mlr.ui.ask_question(f"({caller}) File {os.path.basename(to_filename)} "
-                                         "already exists, overwrite", ["Yes", "No"], "No")
-            if answer != "Yes":
-                return False
-        if make_link:
-            mlr.disp(f"({caller}) Linking file {src} to {dst}")
-            link_file(src, dst, make_link)
-        else:
-            mlr.disp(f"({caller}) Copying file {src} to {dst}")
-            shutil.copy2(src, dst)
+    made = []
+    try:
+        for k, e in enumerate(extensions):
+            src, dst = f"{stem_from}.{e}", f"{stem_to}.{e}"
+            if k == 0 and os.path.isfile(dst):
+                answer = mlr.ui.ask_question(f"({caller}) File {os.path.basename(to_filename)} "
+                                             "already exists, overwrite", ["Yes", "No"], "No")
+                if answer != "Yes":
+                    return False
+            new = not os.path.lexists(dst)
+            if make_link:
+                mlr.disp(f"({caller}) Linking file {src} to {dst}")
+                link_file(src, dst, make_link)
+            else:
+                mlr.disp(f"({caller}) Copying file {src} to {dst}")
+                shutil.copy2(src, dst)
+            if new:
+                made.append(dst)
+    except BaseException:
+        _remove_files(made)
+        raise
+    if created is not None:
+        created.extend(made)
     return True
 
 
-def save_new_tseries_file(v, tseries_path, scan_params=None, make_link=False):
+def _same_file(a, b) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.abspath(a) == os.path.abspath(b)
+
+
+def scans_using_files(v, paths) -> list:
+    """The scans of the view's current group whose time series files -- the NIfTI file or
+    .hdr/.img pair, and the .mat file beside it -- include one of ``paths``: the same file
+    (links and the case-insensitive names of macOS count), or the same path where the file is
+    missing (a pruned scan's: copying one there would give that scan this file's data).
+    1-based scan numbers."""
+    paths = [os.path.abspath(os.fspath(p)) for p in paths]
+    if not paths:
+        return []
+    existing = [p for p in paths if os.path.lexists(p)]
+    directory = view_get(v, "tseriesdir")
+    hits = []
+    for s in range(1, int(view_get(v, "nScans") or 0) + 1):
+        name = view_get(v, "tSeriesFile", s)
+        if is_empty(name):
+            continue
+        path = os.path.abspath(os.path.join(directory, str(name)))
+        stem = os.path.splitext(path)[0]
+        files = [stem + "." + e for e in _copy_extensions(path)] + [stem + ".mat"]
+        if any(f in paths or (existing and os.path.lexists(f)
+                              and any(_same_file(f, p) for p in existing)) for f in files):
+            hits.append(s)
+    return hits
+
+
+def save_new_tseries_file(v, tseries_path, scan_params=None, make_link=False, *,
+                          protect_scan_files=True):
     """``[view, filename] = saveNewTSeries(view, tseriesFilename, scanParams, hdr, makeLink)``
     for a file: copy the NIfTI file into the current group's TSeries directory (copyNiftiFile)
     under ``scanParams.fileName`` -- if empty, ``tseries-<yymmdd>-<HHMMSS>`` with the source's
@@ -208,7 +287,15 @@ def save_new_tseries_file(v, tseries_path, scan_params=None, make_link=False):
     the header and saves mrSession.mat). ``scanParams.nFrames`` defaults to the file's frames;
     MATLAB's ``hdr`` is not used for a file (the copied file's header is). Returns the new file
     name, or None when the copy did not happen (copyNiftiFile's warning, or the answer No to
-    overwriting); MATLAB returns the name then, though it added no scan."""
+    overwriting); MATLAB returns the name then, though it added no scan.
+
+    Not in MATLAB (``protect_scan_files=False`` gives MATLAB's question only): a destination
+    that is a scan's time series file in that group (Import Time Series of a file named like
+    one) is not overwritten -- answering Yes to copyNiftiFile's 'File x already exists,
+    overwrite' replaces that scan's data and leaves two scans using one file; a warning names
+    the scan, and nothing is copied. And if the scan cannot be added (viewSet newScan fails),
+    the files this call copied or linked are removed again (MATLAB leaves them in TSeries); a
+    scan that was added keeps them, also when its save of mrSession.mat was declined."""
     from .mlrimage import read_nifti_header
     sp = MatStruct(fileName=None, junkFrames=0.0, description="") if scan_params is None \
         else scan_params.copy(deep=False)
@@ -217,25 +304,51 @@ def save_new_tseries_file(v, tseries_path, scan_params=None, make_link=False):
     if is_empty(sp.get("fileName")):
         sp.fileName = new_tseries_name(directory, os.path.splitext(os.fspath(tseries_path))[1])
     path = os.path.join(directory, sp.fileName)
-    if not copy_nifti_file(tseries_path, path, make_link, caller="saveNewTSeries"):
+    if protect_scan_files:
+        stem = os.path.splitext(path)[0]
+        used = scans_using_files(v, [stem + "." + e for e in _copy_extensions(tseries_path)])
+        if used:
+            group = view_get(v, "groupName")
+            which = ", ".join("%i (%s)" % (s, _description(v, s)) for s in used)
+            mlr.warn(f"(saveNewTSeries) {sp.fileName} is the time series file of scan "
+                     f"{which} of group {group}: not overwritten. Copying over it would replace "
+                     "that scan's data, and two scans would use the one file. Rename the file "
+                     "to import, or delete that scan first")
+            return None
+    created = []
+    if not copy_nifti_file(tseries_path, path, make_link, caller="saveNewTSeries",
+                           created=created):
         return None
     if "nFrames" not in sp:
         sp.nFrames = float(np.ravel(read_nifti_header(os.fspath(tseries_path)).dim)[4])
-    view_set(v, "newScan", sp)
+    n_before = int(view_get(v, "nScans") or 0)
+    try:
+        view_set(v, "newScan", sp)
+    except BaseException:
+        if int(view_get(v, "nScans") or 0) <= n_before:      # (not added: no debris)
+            _remove_files(created)
+        raise
     return sp.fileName
 
 
-def save_new_tseries(v, tseries, scan_params=None, hdr=None, make_link=False):
+def _description(v, scan) -> str:
+    d = view_get(v, "description", scan)
+    return "" if is_empty(d) else str(d)
+
+
+def save_new_tseries(v, tseries, scan_params=None, hdr=None, make_link=False, *,
+                     protect_scan_files=True):
     """``[view, filename] = saveNewTSeries(view, tseries, scanParams, hdr, makeLink)``: write a
     new 4-D time series (single precision NIfTI named ``tseries-yymmdd-HHMMSS<ext>``, ext from
     the niftiFileExtension preference, unless ``scanParams.fileName`` names it) into the view's
     current group and add it as a scan (``viewSet newScan``, which also saves mrSession.mat).
     ``tseries`` may also be the path of an existing NIfTI file, which is copied (or linked:
     ``make_link``) there by :func:`save_new_tseries_file` -- the filename is then None when the
-    copy did not happen. Returns ``(view, filename)``."""
+    copy did not happen (``protect_scan_files``: see there). Returns ``(view, filename)``."""
     from . import nifti
     if isinstance(tseries, (str, os.PathLike)):
-        return v, save_new_tseries_file(v, tseries, scan_params, make_link)
+        return v, save_new_tseries_file(v, tseries, scan_params, make_link,
+                                        protect_scan_files=protect_scan_files)
     sp = scan_params.copy() if scan_params is not None else MatStruct(fileName=None, junkFrames=0.0, description="")
     directory = view_get(v, "tseriesdir")
     if is_empty(sp.get("fileName")):

@@ -6,10 +6,12 @@ the reference file is absent (suite 'render3d' of tests/_reference.py), and a pa
 MATLAB skips with MATLAB's error message. The reference holds what renderIn3D's figure held on
 the example session -- ROI patches, the overlay patch, base slices or surfaces, lights, axes,
 and the arrays it keeps in the figure -- after each of its controls was used. The same view is
-built here and the same controls are used (``fix_colors=False, fix_outside_voxels=False``:
-renderIn3D's own colour scaling and voxel removal); the geometry is compared in MATLAB's order
-(renderIn3D's unique/setdiff rows: the
-port sorts the same way), and as sets where an order is not part of what is drawn.
+built here and the same controls are used (renderIn3D's own colour scaling -- the default,
+``colors='matlab'`` -- and ``fix_outside_voxels=False``: its voxel removal); the geometry is
+compared in MATLAB's order (renderIn3D's unique/setdiff rows: the port sorts the same way), and
+as sets where an order is not part of what is drawn. (If this MATLAB rejects renderIn3D's
+``lighting phong``, render3d_check ran it as 'gouraud' -- ref.probe -- which changes nothing
+recorded here.)
 
 Differences checked to be deliberate (docs/differences.md, "3D Viewer (renderIn3D)"): a flat's
 base image is drawn with its pixels centred on the flat's voxels (MATLAB's surface puts them half
@@ -118,7 +120,7 @@ def _figure(v, info):
     b2s = view_get(v, "base2scan")
     if not is_empty(info.base2scan) and int(np.ravel(info.baseType)[0]) != 1:
         assert np.allclose(b2s, info.base2scan, atol=1e-9)
-    fig = R.render_in_3d(v, show=True, fix_colors=False, fix_outside_voxels=False)
+    fig = R.render_in_3d(v, show=True, fix_outside_voxels=False)
     assert fig is not None
     assert [int(r.number) for r in fig.d.rois] == [int(x) for x in np.ravel(info.visibleROIs)]
     return fig
@@ -385,6 +387,38 @@ def test_alpha_overlay(ref, mview):
     if "alphaClip" in C:
         fig.dialog_callback(dict(fig.params, alphaOverlayMin=3.0))
         _check_overlay(fig, _part(C, "alphaClip"), "alpha overlay min 3")
+
+
+def test_set_range_to_max_alpha_overlay(ref, mview):
+    """co with amp -- made setRangeToMax -- as its alpha overlay (render3d_check's part D), on the
+    anatomy and on the flat: renderIn3D narrows amp's range to its values over the whole scan
+    (the whole flat map at the depth shown) before it keeps the box's voxels -- the alphas of
+    the voxels kept, and the cubes."""
+    from mrpytools.core.viewset_analysis import _set_overlay_field
+    v, bases = mview
+    D = _part(ref, "rangeToMax")
+    view_set(v, "alphaOverlay", 2, 1)
+    _set_overlay_field(v, view_get(v, "currentAnalysis"), 2, "colormapType", "setRangeToMax")
+    assert str(view_get(v, "alphaOverlay", 1)) == str(D.alphaOverlay)
+    assert str(view_get(v, "overlayCtype", 2)) == str(D.alphaOverlayCtype) == "setRangeToMax"
+    compared = []
+    for what, base, part in (("volume", "vol", D), ("flat", "flat", D.get("flat"))):
+        # (a flat's figure is drawn whole before renderIn3D fails in setBaseVisibility: look at
+        # what was recorded, not at that error)
+        ini = part.get("initial") if isinstance(part, MatStruct) else None
+        if not isinstance(ini, MatStruct) or not is_empty(ini.get("error")) or "d" not in ini:
+            continue
+        view_set(v, "curBase", bases[base])
+        fig = _figure(v, part)
+        _check_overlay_arrays(fig, ini, f"setRangeToMax alpha overlay ({what})")
+        alpha = np.asarray(ini.d.overlayAlpha, dtype=float).reshape(len(fig.d.overlay.data), -1,
+                                                                    order="F")[:, :1]
+        assert np.allclose(fig.d.overlay.alpha, alpha, atol=1e-12), what
+        _check_overlay(fig, ini, f"setRangeToMax alpha overlay ({what})")
+        fig.close()
+        compared.append(what)
+    if not compared:
+        pytest.skip("render3d_check recorded no setRangeToMax alpha-overlay figure")
 
 
 # ----------------------------------------------------------------------------------------------

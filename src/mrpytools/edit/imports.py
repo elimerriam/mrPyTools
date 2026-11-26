@@ -7,11 +7,13 @@ Qt-free: the dialogs go through ``mlr.ui``. What each writes, as MATLAB does:
   link) -- into a group of this one through saveNewTSeries (``tseries-<yymmdd>-<HHMMSS>`` with the
   source's extension and its .mat file), each a new scan whose params are the source scan's with
   the description ``<session>:<description>`` and no original file or group; the scan's stimulus
-  files copied into this session's Etc directory (unless one of that name is there) and linked to
-  it; its other auxParams set; mrSession.mat saved.
+  files copied into this session's Etc directory (a file of that name already there is used when
+  it is the same file; MATLAB uses it whatever it holds) and linked to it; its other auxParams
+  set; mrSession.mat saved.
 * Time Series: each chosen NIfTI file copied into the current group's TSeries directory under its
   own name and added as a scan (description, frames and junk frames from the dialog);
-  mrSession.mat saved; abnormal frame periods offered for correction (fixFramePeriods).
+  mrSession.mat saved; abnormal frame periods offered for correction (fixFramePeriods), and saved
+  (MATLAB leaves the corrected values in memory only).
 * Overlay: overlays installed into the current analysis, in memory only (as MATLAB: save the
   analysis to keep them) -- one per chosen frame of an image file, given to the chosen scans as it
   is or, with 'useSform', resampled into each scan through the file's sform (render/basespace.py
@@ -68,7 +70,8 @@ def _dialog(title, info, default_params=False):
 # ----------------------------------------------------------------------------------------------
 # File > Import > Time Series: importTSeries
 # ----------------------------------------------------------------------------------------------
-def import_tseries(v, params=None, *, just_get_params=False, default_params=False, pathname=None):
+def import_tseries(v, params=None, *, just_get_params=False, default_params=False, pathname=None,
+                   save_fixed_frame_periods=True, protect_scan_files=True):
     """``[v, params] = importTSeries(v, params, 'justGetParams=1', 'defaultParams=1',
     'pathname=...')``: import NIfTI time series as new scans of the current group.
 
@@ -79,7 +82,17 @@ def import_tseries(v, params=None, *, just_get_params=False, default_params=Fals
     scan; a file name with a '.' before its extension is refused (as MATLAB). Scans whose frame
     period is below 0.01 s or above 100 s are then offered for correction (fixFramePeriods).
     Returns the params with ``just_get_params``, else the file names of the scans added (None if
-    cancelled before any)."""
+    cancelled before any).
+
+    Fixed on purpose: a corrected frame period is saved into mrSession.mat
+    (``save_fixed_frame_periods=False`` reproduces MATLAB): importTSeries sets it with viewSet
+    'scanParams', which does not save, while fixFramePeriods has rewritten the copied file's
+    header -- so the session file kept the wrong TR (1500 s for a 1.5 s TR stored in ms), which
+    analyses use once the session is reopened, and nothing asked about it on quitting. A save
+    declined (core/mlr.py) raises SessionChangedError and leaves ``mlr.unsaved_change`` set, as
+    for any other command. And a file named like one of the group's scans is not copied over
+    that scan's file (``protect_scan_files=False``: MATLAB's 'already exists, overwrite' question
+    only; io/tseries.py save_new_tseries_file)."""
     from ..core.mrinit import fix_frame_periods
     from ..io.mlrimage import read_nifti_header
     from ..io.tseries import save_new_tseries_file
@@ -153,7 +166,7 @@ def import_tseries(v, params=None, *, just_get_params=False, default_params=Fals
             check_session_file("Import time series")
             checked = True
         n_before = int(view_get(v, "nScans") or 0)
-        file_name = save_new_tseries_file(v, full, sp)
+        file_name = save_new_tseries_file(v, full, sp, protect_scan_files=protect_scan_files)
         new_scan = int(view_get(v, "nScans") or 0)
         # (MATLAB compares with the number of scans before the *first* file, so a file that
         # was not copied counts the previous file's scan again)
@@ -168,11 +181,17 @@ def import_tseries(v, params=None, *, just_get_params=False, default_params=Fals
     if just_get_params:
         return params                                # (every file was skipped)
     if any(weird):
+        before = [float(np.ravel(p.framePeriod)[0]) for p in scan_params]
         scan_params = fix_frame_periods(scan_params, weird, MIN_FRAME_PERIOD, MAX_FRAME_PERIOD,
                                         view_get(v, "tseriesDir"))
         for p, s, w in zip(scan_params, scan_nums, weird):
             if w:
                 view_set(v, "scanParams", p, s)
+        # (MATLAB stops here: viewSet scanParams does not save, so mrSession.mat keeps the
+        # frame periods the copied files' headers no longer have)
+        changed = [float(np.ravel(p.framePeriod)[0]) != b for p, b in zip(scan_params, before)]
+        if save_fixed_frame_periods and any(changed):
+            save_session()
     return added or None
 
 
@@ -448,7 +467,7 @@ def _aux_names(aux) -> list:
 
 
 def import_group_scans(v=None, *, path=None, params=None, scan_list=None,
-                       aux_params_from_selected_scans=True):
+                       aux_params_from_selected_scans=True, rename_different_stimfiles=True):
     """``importGroupScans``: copy scans of a group of another session into a group of this one.
 
     The session (uigetdir from this session's directory, or ``path``), then a dialog -- the group
@@ -457,19 +476,32 @@ def import_group_scans(v=None, *, path=None, params=None, scan_list=None,
     ``scan_list`` gives them). Each scan's file (and .mat file) is copied or linked into the
     group's TSeries directory as a new ``tseries-<yymmdd>-<HHMMSS>`` file and added as a scan with
     the source scan's params (description '<session>:<description>', no original file or group);
-    the source's stimulus files are copied into this session's Etc directory (an existing file of
-    that name is kept) and linked to the scan; its other auxParams are set (stimFileName apart,
-    plus volTrigRatio, tSense and fidFilename, as MATLAB lists them; the empty ones are left out);
-    mrSession.mat is saved. Both groups' TSeries directories must exist (as MATLAB). Returns the
-    new scans' file names, or None.
+    the source's stimulus files are copied into this session's Etc directory and linked to the
+    scan; its other auxParams are set (stimFileName apart, plus volTrigRatio, tSense and
+    fidFilename, as MATLAB lists them; the empty ones are left out); mrSession.mat is saved. Both
+    groups' TSeries directories must exist (as MATLAB). Returns the new scans' file names, or
+    None.
 
-    Fixed on purpose (``aux_params_from_selected_scans=False`` reproduces MATLAB): MATLAB reads
-    those auxParams with viewGet 'auxParam' without a scan number, i.e. from the *current* scan
-    of the source group for every scan imported (so a spike detection, say, ends up on scans it
-    was not computed for). Also: a scan whose file was not copied (a missing source file) gets
-    no stimulus file or auxParams (MATLAB gives them to the group's last scan); no one-second
-    pause between scans (the file names are made unique instead)."""
-    from ..core.view import delete_view, new_view
+    Fixed on purpose (switches reproduce MATLAB):
+
+    * ``aux_params_from_selected_scans=False``: MATLAB reads those auxParams with viewGet
+      'auxParam' without a scan number, i.e. from the *current* scan of the source group for
+      every scan imported (so a spike detection, say, ends up on scans it was not computed for).
+    * ``rename_different_stimfiles=False``: MATLAB keeps a stimfile of the same name already in
+      this session's Etc directory and links the scan to it, whatever it holds -- mgl names
+      stimfiles by date ('171026_stim01.mat'), so two sessions recorded the same day collide
+      and the imported scan gets another run's timing (event-related and GLM designs built from
+      it, silently). Here the two files are compared byte for byte: the same file is reused, a
+      different one is copied as '<name>_<session>.mat' ('_2', '_3', ... if that is taken by
+      yet another file) and the scan linked to that, with a warning.
+
+    Also: a scan whose file was not copied (a missing source file) gets no stimulus file or
+    auxParams (MATLAB gives them to the group's last scan); no one-second pause between scans
+    (the file names are made unique instead). Run with no view open (a script), the session
+    stays open afterwards: MATLAB's deleteView of its own last view clears MLR -- here that would
+    throw away the scans just added when their save was declined, ``mlr.unsaved_change`` with
+    them, and leave the copied files unused."""
+    from ..core.view import new_view
     from ..io.tseries import save_new_tseries_file
     home = view_get(v, "homeDir") if v is not None else mlr.home_dir
     if path is None:
@@ -605,16 +637,8 @@ def import_group_scans(v=None, *, path=None, params=None, scan_list=None,
                     continue
                 to_stim = []
                 for stim_name in stim:
-                    src = os.path.join(path, "Etc", stim_name)
-                    dst = os.path.join(etc_dir, stim_name)
-                    if os.path.isfile(dst):
-                        mlr.disp(f"(importGroupScans) Stimfile {dst} already exists")
-                    elif not os.path.isfile(src):
-                        mlr.warn(f"(importGroupScans) !!! Missing stimfile: {src} !!!")
-                    else:
-                        os.makedirs(etc_dir, exist_ok=True)
-                        shutil.copyfile(src, dst)
-                    to_stim.append(stim_name)
+                    to_stim.append(_import_stimfile(path, etc_dir, stim_name, from_name, to_scan,
+                                                    rename_different_stimfiles))
                 view_set(to_view, "stimFileName", to_stim or None, to_scan)
                 for n, val in zip(names, values):
                     if not is_empty(val):
@@ -623,9 +647,74 @@ def import_group_scans(v=None, *, path=None, params=None, scan_list=None,
                 bar.update((k + 1) / len(sources))
         save_session()
     finally:
-        # (after the save: deleting the last view closes the session)
-        delete_view(to_view)
+        # (after the save: MATLAB's deleteView of the last view would close the session)
+        _delete_view_keeping_session(to_view)
     return added or None
+
+
+def _delete_view_keeping_session(view):
+    """deleteView, except that the session stays open when ``view`` is its last view: deleteView
+    then clears MLR (core/view.py delete_view closes the session) -- with what is only in memory,
+    such as scans whose save was declined and ``mlr.unsaved_change``."""
+    from ..core.view import delete_view
+    if any(w is not view for w in mlr.live_views()):
+        delete_view(view)
+        return
+    n = view.view_num
+    if 1 <= n <= len(mlr.views) and mlr.views[n - 1] is view:
+        mlr.views[n - 1] = None
+        if n <= len(mlr.caches):
+            mlr.caches[n - 1] = None
+    memo.clear_all()
+
+
+def _same_bytes(a, b) -> bool:
+    import filecmp
+    try:
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
+
+
+def _import_stimfile(path, etc_dir, stim_name, from_name, to_scan, rename_different):
+    """importGroupScans' copy of one stimulus file into this session's Etc directory; returns the
+    name to link the scan to. MATLAB: an existing file of that name is kept and linked, the
+    source copied otherwise. ``rename_different``: an existing file that is not byte for byte the
+    source is kept, and the source copied as '<stem>_<from_name><ext>' (or with '_2', '_3', ...
+    when that name holds yet another file), which the scan is linked to."""
+    src = os.path.join(path, "Etc", stim_name)
+    dst = os.path.join(etc_dir, stim_name)
+    if not os.path.isfile(dst):
+        if not os.path.isfile(src):
+            mlr.warn(f"(importGroupScans) !!! Missing stimfile: {src} !!!")
+        else:
+            os.makedirs(etc_dir, exist_ok=True)
+            shutil.copyfile(src, dst)
+        return stim_name
+    if not rename_different or not os.path.isfile(src) or _same_bytes(src, dst):
+        mlr.disp(f"(importGroupScans) Stimfile {dst} already exists")
+        if rename_different and not os.path.isfile(src):
+            mlr.warn(f"(importGroupScans) !!! Missing stimfile: {src} !!! Scan {to_scan} is linked "
+                     f"to this session's {stim_name}, which may be another run's")
+        return stim_name
+    stem, ext = os.path.splitext(stim_name)
+    k, copied = 1, False
+    while True:
+        name = f"{stem}_{from_name}{ext}" if k == 1 else f"{stem}_{from_name}_{k}{ext}"
+        new = os.path.join(etc_dir, name)
+        if not os.path.exists(new):
+            shutil.copyfile(src, new)
+            copied = True
+            break
+        if _same_bytes(src, new):                   # (imported before)
+            break
+        k += 1
+    mlr.warn(f"(importGroupScans) This session's stimfile {stim_name} is not the file of that "
+             f"name in {os.path.join(path, 'Etc')} (another run's? mgl names stimfiles by date, "
+             f"so sessions recorded the same day share names): {from_name}'s is "
+             f"{'copied' if copied else 'already here'} as {name}, and scan {to_scan} is "
+             "linked to that")
+    return name
 
 
 def _text(x) -> str:

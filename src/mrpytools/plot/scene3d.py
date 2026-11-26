@@ -36,22 +36,31 @@ Interaction, as plain functions given their state by closure (as in plot/figure.
 
 A window redraws only what changed: items of the new scene that are the very objects it shows
 are kept; a :class:`Mesh` whose ``vertices`` and ``faces`` are the same arrays as those of the
-mesh it replaces at the same place gets its colours replaced only (a surface's colours change
-on every overlay edit, its geometry rarely); the camera is moved only when the new scene's
-:class:`Camera` differs from the last one (so a user's turn of an interactive camera stays
-until the scene asks for another view). An item shown is therefore never modified in place --
-build a new one. Tests call :func:`dispatch_click` / :func:`dispatch_key` / :func:`dispatch_move`
-/ :func:`dispatch_camera` or the handle's ``click`` / ``key`` / ``move`` / ``camera_moved``.
+mesh it replaces at the same place keeps its visual and gets new colours (a surface's colours
+change on every overlay edit, its geometry rarely) -- no new vispy object, but vispy's
+MeshVisual uploads the mesh's face-indexed vertices and colours again (about 24 MB for a
+281k-face hemisphere), so a recolour is cheaper than a new mesh, not free; the camera is moved
+only when the new scene's :class:`Camera` differs from the last one (so a user's turn of an
+interactive camera stays until the scene asks for another view -- after a turn, the turned view
+counts as the last one). An item shown is therefore never modified in place -- build a new one.
+Tests call :func:`dispatch_click` / :func:`dispatch_key` / :func:`dispatch_move` /
+:func:`dispatch_camera` or the handle's ``click`` / ``key`` / ``move`` / ``camera_moved``.
 
 Transparency and lighting (renderIn3D, plot/render3d.py): a mesh with an alpha below 1 (its
 ``alpha`` or a per-vertex alpha) is drawn after the opaque items and does not hide the
 translucent faces behind it (:attr:`Mesh.translucent`; order its faces back to front for the
-blending to be right). MATLAB's lighting -- ``lighting phong`` with ``camlight`` s and the
-patches' AmbientStrength, DiffuseStrength, SpecularStrength, ... -- is computed into the colours
-when the scene is built: :class:`Lighting`, :func:`camlight_direction`, :func:`lit_colors`,
-:func:`face_normals`, :func:`vertex_normals` (Qt-free and tested; the window draws such a mesh
-unlit). A scene's ``limits`` are MATLAB's axis limits (``axis tight`` once): the window fits its
-camera to them instead of to whatever is shown, so hiding an item does not refit the view.
+blending to be right; translucent meshes themselves are drawn from the farthest to the nearest).
+How the window draws each item -- its draw order, depth test, depth writes and polygon offset --
+is decided here too (:func:`draw_states`, Qt-free and tested), the window only applies it. A
+mesh with ``polygon_offset`` has the lines lying on its faces drawn in front of them (MATLAB draws
+a patch's edges over its faces). MATLAB's lighting -- ``lighting phong`` (now gouraud: per vertex)
+with ``camlight`` s and the patches' AmbientStrength, DiffuseStrength, SpecularStrength, ... -- is
+computed into the colours when the scene is built, with OpenGL's lighting model (Blinn-Phong):
+:class:`Lighting`, :func:`camlight_direction`, :func:`lit_colors`, :func:`face_normals`,
+:func:`vertex_normals` (Qt-free and tested; the window draws such a mesh unlit). A scene's
+``limits`` are MATLAB's axis limits (``axis tight`` once): the window fits its camera to them
+instead of to whatever is shown, so hiding an item does not refit the view, and mirroring an axis
+(XDir) keeps the zoom (:func:`scene_data_bounds` stays the same).
 """
 
 from __future__ import annotations
@@ -67,9 +76,11 @@ from .figure import normalize_modifiers
 __all__ = ["Mesh", "Lines", "Points", "ImagePlane", "Camera", "Scene", "Hit", "AXIS_DIRS",
            "MATLAB_FIGURE_COLOR", "matlab_view_direction", "turntable_angles",
            "camera_from_turntable", "plane_transform", "plane_corners", "ray_plane_hit",
-           "item_bounds", "scene_bounds", "axis_signs", "mirror_points", "same_geometry",
-           "dispatch_click", "dispatch_key", "dispatch_move", "dispatch_camera", "Lighting",
-           "camlight_direction", "lit_colors", "face_normals", "vertex_normals"]
+           "item_bounds", "scene_bounds", "scene_data_bounds", "axis_signs", "mirror_points",
+           "same_geometry", "dispatch_click", "dispatch_key", "dispatch_move", "dispatch_camera",
+           "Lighting", "camlight_direction", "lit_colors", "face_normals", "vertex_normals",
+           "DrawState", "draw_states", "scene_view_direction", "OPAQUE_ORDER",
+           "TRANSLUCENT_ORDER", "ON_TOP_ORDER"]
 
 #: XDir / YDir / ZDir values.
 AXIS_DIRS = ("normal", "reverse")
@@ -119,6 +130,9 @@ class Mesh:
     * ``lighting``: lit by the window's light; False: unlit, the colours as given (the viewers'
       patches; renderIn3D computes MATLAB's lighting into the colours: :func:`lit_colors`).
     * ``tag``: a name for handlers; ``pickable``: clicks and moves over it report a vertex.
+    * ``polygon_offset``: lines lying on its faces are drawn in front of them -- the faces' depth
+      is pushed back a hair (OpenGL's polygon offset) -- as MATLAB draws a patch's edges over
+      its faces (renderIn3D's opaque ROI faces under their edges, two items here).
     """
     vertices: np.ndarray
     faces: np.ndarray
@@ -128,6 +142,7 @@ class Mesh:
     lighting: bool = False
     tag: str = ""
     pickable: bool = True
+    polygon_offset: bool = False
 
     def __post_init__(self):
         self.vertices = _points(self.vertices, "Mesh vertices")
@@ -449,22 +464,27 @@ def item_bounds(item):
     return pts.min(axis=0), pts.max(axis=0)
 
 
+def scene_data_bounds(scene: Scene):
+    """``(lo, hi)`` of everything in the scene -- or its ``limits`` when it has them -- in data
+    coordinates (not mirrored), or None for an empty scene. When only the axes' directions
+    change (MATLAB's Reverse X Axis) this stays, and the window keeps its zoom."""
+    if scene.limits is not None:
+        lim = np.asarray(scene.limits, dtype=float)
+        return lim[:, 0].copy(), lim[:, 1].copy()
+    boxes = [b for b in (item_bounds(it) for it in scene.items) if b is not None]
+    if not boxes:
+        return None
+    return (np.min([b[0] for b in boxes], axis=0), np.max([b[1] for b in boxes], axis=0))
+
+
 def scene_bounds(scene: Scene):
     """``(lo, hi)`` of everything in the scene -- or of its ``limits`` when it has them -- in the
     window's (mirrored) coordinates, or None for an empty scene."""
-    if scene.limits is not None:
-        lim = np.asarray(scene.limits, dtype=float)
-        boxes = [(lim[:, 0], lim[:, 1])]
-    else:
-        boxes = [b for b in (item_bounds(it) for it in scene.items) if b is not None]
-    if not boxes:
+    box = scene_data_bounds(scene)
+    if box is None:
         return None
     s = axis_signs(scene)
-    corners = []
-    for lo, hi in boxes:
-        corners.append(lo * s)
-        corners.append(hi * s)
-    c = np.vstack(corners)
+    c = np.vstack([box[0] * s, box[1] * s])
     return c.min(axis=0), c.max(axis=0)
 
 
@@ -478,6 +498,75 @@ def same_geometry(old, new) -> bool:
 
 
 # ----------------------------------------------------------------------------------------------
+# how the window draws each item (OpenGL state), decided without Qt
+# ----------------------------------------------------------------------------------------------
+#: Draw orders: opaque items first, then the translucent meshes (from the farthest to the
+#: nearest, within [TRANSLUCENT_ORDER, TRANSLUCENT_ORDER + 1)), the points drawn on top last.
+OPAQUE_ORDER = 0.0
+TRANSLUCENT_ORDER = 5.0
+ON_TOP_ORDER = 10.0
+
+
+@dataclass(frozen=True)
+class DrawState:
+    """How the window draws one item (gui/scenewindow.py applies it as the visual's OpenGL
+    state): ``order`` (items are drawn in increasing order), ``depth_test``, ``depth_write``
+    (glDepthMask; off for a translucent mesh, so that its faces neither hide each other nor what
+    is drawn after it) and ``polygon_offset`` (glPolygonOffset fill: the faces pushed back a
+    hair, so that lines lying on them are drawn in front). Every item gets every setting:
+    OpenGL keeps such state until something sets it again, so an item that left it out would
+    inherit the previous item's (a translucent mesh's depth writes off made later frames keep
+    their old depth)."""
+    order: float = OPAQUE_ORDER
+    depth_test: bool = True
+    depth_write: bool = True
+    polygon_offset: bool = False
+
+
+def scene_view_direction(scene: Scene) -> np.ndarray:
+    """The unit direction from the target toward the camera in the window's coordinates (data
+    times :func:`axis_signs`): MATLAB's view direction of the scene's camera (camup only rolls
+    the picture)."""
+    return matlab_view_direction(scene.camera.azimuth, scene.camera.elevation)
+
+
+def _centre(item) -> np.ndarray:
+    pts = item.vertices if isinstance(item, Mesh) else getattr(item, "points", np.zeros((0, 3)))
+    pts = np.asarray(pts, dtype=float)
+    pts = pts[np.all(np.isfinite(pts), axis=1)] if pts.size else pts
+    return pts.mean(axis=0) if len(pts) else np.zeros(3)
+
+
+def draw_states(scene: Scene) -> list:
+    """The :class:`DrawState` of each item of ``scene``, in order: opaque items (meshes, lines,
+    image planes, depth-tested points) at :data:`OPAQUE_ORDER`, writing depth; translucent meshes
+    (:attr:`Mesh.translucent`) after them without writing depth, ordered back to front among
+    themselves by their centre's distance along the view direction (each mesh is drawn whole:
+    the scene orders its faces; two translucent meshes that interpenetrate blend in one order
+    only); points drawn on top (``on_top``) last, without a depth test. ``polygon_offset`` as
+    the mesh asks."""
+    states, translucent = [], []
+    for i, it in enumerate(scene.items):
+        if isinstance(it, Mesh) and it.translucent:
+            translucent.append(i)
+            states.append(None)
+        elif isinstance(it, Points) and it.on_top:
+            states.append(DrawState(ON_TOP_ORDER, depth_test=False))
+        else:
+            offset = isinstance(it, Mesh) and bool(it.polygon_offset)
+            states.append(DrawState(OPAQUE_ORDER, polygon_offset=offset))
+    if translucent:
+        view = scene_view_direction(scene)
+        signs = axis_signs(scene)
+        depth = np.array([float((_centre(scene.items[i]) * signs) @ view) for i in translucent])
+        for rank, k in enumerate(np.argsort(depth, kind="stable")):
+            i = translucent[int(k)]
+            states[i] = DrawState(TRANSLUCENT_ORDER + rank / len(translucent), depth_write=False,
+                                  polygon_offset=bool(scene.items[i].polygon_offset))
+    return states
+
+
+# ----------------------------------------------------------------------------------------------
 # MATLAB's lighting, computed into the colours
 # ----------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
@@ -486,8 +575,8 @@ class Lighting:
     ``DiffuseStrength`` (0.6), ``SpecularStrength`` (0.9), ``SpecularExponent`` (10),
     ``SpecularColorReflectance`` (1: highlights in the light's colour, white), with
     ``BackFaceLighting`` 'reverselit' (a face turned away from the camera is lit as if it faced
-    it) -- MATLAB's defaults. renderIn3D's overlay cubes: ``Lighting(ambient=0.5,
-    specular=0.3)``."""
+    it) -- MATLAB's defaults, used with OpenGL's lighting model (:func:`lit_colors`).
+    renderIn3D's overlay cubes: ``Lighting(ambient=0.5, specular=0.3)``."""
     ambient: float = 0.3
     diffuse: float = 0.6
     specular: float = 0.9
@@ -546,18 +635,23 @@ def vertex_normals(points, faces) -> np.ndarray:
 
 
 def lit_colors(normals, colors, view_dir, lights, lighting: Lighting = Lighting()) -> np.ndarray:
-    """MATLAB's lit colour of surface elements with unit ``normals`` (k x 3, window
-    coordinates; zero for none) and colours ``colors`` (k x 3 RGB, or k x 4: the alpha is kept
-    as it is) seen from ``view_dir`` (the unit direction toward the camera:
-    :func:`matlab_view_direction`) under white directional ``lights`` (unit directions toward
-    each light: :func:`camlight_direction`)::
+    """The lit colour of surface elements (vertices, or faces whose vertices are their own) with
+    unit ``normals`` (k x 3, window coordinates; zero for none) and colours ``colors`` (k x 3
+    RGB, or k x 4: the alpha is kept as it is) seen from ``view_dir`` (the unit direction toward
+    the camera: :func:`matlab_view_direction`) under white directional ``lights`` (unit
+    directions toward each light: :func:`camlight_direction`), with a MATLAB patch's material
+    parameters (:class:`Lighting`) in OpenGL's classic lighting model -- Blinn-Phong, the
+    highlight from the half vector, as in the OpenGL renderer renderIn3D asks for::
 
         ambient * C + sum_i (diffuse * max(0, n.L_i) * C
-                             + specular * max(0, R_i.V)^exponent * S)     (n.L_i > 0 only)
+                             + specular * max(0, n.H_i)^exponent * S)     (n.L_i > 0 only)
 
-    with ``R_i`` the reflection of ``L_i`` about ``n``, ``S`` the highlight colour
-    (``color_reflectance`` * white + (1 - ``color_reflectance``) * C) and ``n`` turned toward the
-    camera first ('reverselit'); clipped to 0-1. A new k x 3 (or k x 4) array."""
+    with ``H_i = (L_i + V) / |L_i + V|``, ``S`` the highlight colour (``color_reflectance`` *
+    white + (1 - ``color_reflectance``) * C) and ``n`` turned toward the camera first
+    ('reverselit'); clipped to 0-1. (The reflection-vector form ``max(0, R_i.V)^exponent`` gives
+    much smaller highlights for the same exponent: 30 degrees off the mirror direction it is
+    0.24 where the half vector gives 0.71.) Not compared with MATLAB's pixels. A new k x 3 (or
+    k x 4) array."""
     c = np.asarray(colors, dtype=float)
     rgb = c[:, :3]
     n = np.asarray(normals, dtype=float).reshape(-1, 3)
@@ -572,9 +666,9 @@ def lit_colors(normals, colors, view_dir, lights, lighting: Lighting = Lighting(
         lit = nl > 0
         diffuse += np.where(lit, nl, 0.0)
         if lighting.specular:
-            r = 2.0 * nl[:, None] * n - L
-            rv = np.clip(r @ v, 0.0, None)
-            spec += np.where(lit, rv ** float(lighting.exponent), 0.0)
+            h = _unit(L + v)                     # (zero when the light faces the camera: unlit)
+            nh = np.clip(n @ h, 0.0, None)
+            spec += np.where(lit, nh ** float(lighting.exponent), 0.0)
     highlight = lighting.color_reflectance + (1.0 - lighting.color_reflectance) * rgb
     out = (lighting.ambient * rgb + lighting.diffuse * diffuse[:, None] * rgb
            + lighting.specular * spec[:, None] * highlight)

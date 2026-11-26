@@ -13,8 +13,10 @@ and addBaseOverlays, ported from ``mrLoadRet/GUI``.
     alphaMap    rows x cols x 3
 
 Agreed fixes (docs/differences.md): the alpha-overlay setRangeToMax branch uses the alpha
-overlay's clip (MATLAB references an undefined ``clip``); setRangeToMaxAcrossSlices[AndScans]
-use the overlay's own colour range row (MATLAB indexes ``colorRange(1)``/``(2)`` linearly).
+overlay's clip (MATLAB's ``clip(1)`` / ``clip(2)`` there name no variable: MATLAB calls
+mrUtilities/ImageProcessing/clip.m, which returns 1 and 2 -- see compute_overlay);
+setRangeToMaxAcrossSlices[AndScans] use the overlay's own colour range row (MATLAB indexes
+``colorRange(1)``/``(2)`` linearly).
 """
 
 from __future__ import annotations
@@ -391,8 +393,14 @@ def compute_overlay(v, base2overlay, base_coords_homogeneous, base_dims, alpha=N
             a_img = alpha_imgs[:, :, 0, i]
             rng = np.ravel(np.asarray(_vg(v, "overlayRange", cur_alpha[i]), dtype=float)).copy()
             if _vg(v, "overlayCtype", cur_alpha[i]) == "setRangeToMax":
-                # FIX: MATLAB uses an undefined variable 'clip' here (error); we use the alpha
-                # overlay's clip
+                # FIX: computeOverlay.m:168/170 write clip(1) / clip(2) with no variable 'clip'
+                # in scope, so MATLAB silently calls the function clip --
+                # mrUtilities/ImageProcessing/clip.m, ahead of R2024a's built-in clip(x,lo,hi)
+                # when mrTools is added to the front of the path (behind it, clip(1) is an
+                # error). Given a scalar and no limits, clip.m takes them from hist(x, 100),
+                # whose bins around a constant are centred on the integers: clip(1) is 1 and
+                # clip(2) is 2, and MATLAB's alpha range is [max(1, min), min(max, 2)] -- clamped
+                # to [1 2] whatever the alpha overlay's values. We use the alpha overlay's clip.
                 clip = np.ravel(np.asarray(_vg(v, "overlayClip", cur_alpha[i]), dtype=float))
                 vals = _re(a_img[mask_i])
                 if vals.size:

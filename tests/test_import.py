@@ -133,12 +133,83 @@ def test_import_tseries_offers_to_fix_frame_periods(ses, headless_ui, monkeypatc
     q = headless_ui.calls_to("ask_question")[-1]
     assert "Change 1500.000000 s into 1.500000 s in file ms.nii" in q.args[0]
     assert view_get(v, "framePeriod", 3) == 1500.0               # headless: No
+    assert as_list(_disk_groups(root)[0].scanParams)[2].framePeriod == 1500.0
     monkeypatch.setattr(headless_ui, "ask_question", lambda q, c, d=None: "Yes")
     src2 = _nifti(ext / "ms2.nii", np.ones(DIMS + (4,)), tr=1500.0)
     I.import_tseries(v, pathname=src2, default_params=True)
     assert view_get(v, "framePeriod", 4) == 1.5
     h = nifti.read_header(str(root / "Raw" / "TSeries" / "ms2.nii"))
     assert float(np.ravel(h.pixdim)[4]) == pytest.approx(1.5)
+    # fixed on purpose: the corrected frame period is in mrSession.mat too (MATLAB's viewSet
+    # scanParams does not save: the file kept 1500 s, which analyses use after reopening)
+    disk = as_list(_disk_groups(root)[0].scanParams)[3]
+    assert disk.framePeriod == 1.5 and float(np.ravel(disk.niftiHdr.pixdim)[4]) == 1.5
+    assert mlr.unsaved_change is None
+
+
+def test_import_tseries_frame_period_fix_unsaved_as_matlab(ses, headless_ui, monkeypatch):
+    v, root, ext = ses
+    monkeypatch.setattr(headless_ui, "ask_question", lambda q, c, d=None: "Yes")
+    src = _nifti(ext / "ms.nii", np.ones(DIMS + (4,)), tr=1500.0)
+    I.import_tseries(v, pathname=src, default_params=True, save_fixed_frame_periods=False)
+    assert view_get(v, "framePeriod", 3) == 1.5                  # memory and the file's header
+    assert as_list(_disk_groups(root)[0].scanParams)[2].framePeriod == 1500.0   # MATLAB's
+
+
+def test_import_tseries_frame_period_fix_declined_save(ses, headless_ui, monkeypatch):
+    """Another program saved the session between the import's own save and the frame-period
+    save: Cancel (headless) raises, and the quit question will know (mlr.unsaved_change)."""
+    v, root, ext = ses
+    from mrpytools.core import mrinit
+    fix = mrinit.fix_frame_periods
+
+    def fix_then_matlab_saves(*a, **k):
+        out = fix(*a, **k)
+        _touch_session_file(root)
+        return out
+    monkeypatch.setattr(mrinit, "fix_frame_periods", fix_then_matlab_saves)
+    answers = {"Abnormal": "Yes"}
+    monkeypatch.setattr(headless_ui, "ask_question",
+                        lambda q, c, d=None: answers.get(q.split(" ")[0], d))
+    src = _nifti(ext / "ms.nii", np.ones(DIMS + (4,)), tr=1500.0)
+    with pytest.raises(SessionChangedError):
+        I.import_tseries(v, pathname=src, default_params=True)
+    assert view_get(v, "framePeriod", 3) == 1.5 and mlr.unsaved_change is not None
+
+
+def test_import_tseries_does_not_copy_over_a_scans_file(ses, headless_ui):
+    """A file named like a scan's file of the group: copyNiftiFile's 'already exists, overwrite'
+    -- Yes would replace that scan's data and leave two scans on one file. Refused, naming the
+    scan (protect_scan_files=False: MATLAB's question)."""
+    v, root, ext = ses
+    scan1 = root / "Raw" / "TSeries" / "run01.nii"
+    before = scan1.read_bytes()
+    src = _nifti(ext / "run01.nii", np.zeros(DIMS + (6,)))
+    n_questions = len(headless_ui.calls_to("ask_question"))          # (mrInit's)
+    assert I.import_tseries(v, pathname=src, default_params=True) is None
+    w = headless_ui.warnings[-1]
+    assert w.startswith("(saveNewTSeries) run01.nii is the time series file of scan 1 (scan1)")
+    assert "not overwritten" in w and len(headless_ui.calls_to("ask_question")) == n_questions
+    assert scan1.read_bytes() == before and view_get(v, "nScans") == 2
+    assert I.import_tseries(v, pathname=src, default_params=True, protect_scan_files=False) is None
+    q = headless_ui.calls_to("ask_question")[-1]
+    assert q.args[0] == "(saveNewTSeries) File run01.nii already exists, overwrite"   # headless: No
+    assert scan1.read_bytes() == before and view_get(v, "nScans") == 2
+    # a file of that name no scan uses: MATLAB's question
+    other = _nifti(root / "Raw" / "TSeries" / "spare.nii", np.ones(DIMS + (6,)))
+    assert I.import_tseries(v, pathname=_nifti(ext / "spare.nii", np.ones(DIMS + (6,))),
+                            default_params=True) is None
+    assert headless_ui.calls_to("ask_question")[-1].args[0].endswith("spare.nii already exists, "
+                                                                     "overwrite")
+    assert os.path.isfile(other)
+    # a scan whose file is missing (a pruned TSeries folder): copying one of that name there
+    # would make it that scan's data
+    os.remove(root / "Raw" / "TSeries" / "run02.nii")
+    src2 = _nifti(ext / "run02.nii", np.zeros(DIMS + (6,)))
+    assert I.import_tseries(v, pathname=src2, default_params=True) is None
+    assert headless_ui.warnings[-1].startswith("(saveNewTSeries) run02.nii is the time series "
+                                               "file of scan 2 (scan2)")
+    assert not (root / "Raw" / "TSeries" / "run02.nii").exists()
 
 
 def test_import_tseries_checks_the_session_file_first(ses):
@@ -333,6 +404,144 @@ def test_import_group_links(two_sessions):
     assert os.stat(b / "Raw" / "TSeries" / hard[0]).st_ino == \
         os.stat(a / "Raw" / "TSeries" / "run03.nii").st_ino
     assert view_get(vb, "nScans") == 3
+
+
+def test_import_group_links_through_a_directory_link_at_another_depth(tmp_path, monkeypatch):
+    """The open session reached through a directory link whose real target lies deeper: a
+    relative target computed from the paths as written (MATLAB's linkFile) would climb from the
+    link's real folder and miss -- 'Tseries file not found', dangling links left behind."""
+    rng = np.random.default_rng(8)
+    a = tmp_path / "A"
+    make_session(str(a), [rng.normal(100, 5, DIMS + (6,)).astype(np.float32)],
+                 monkeypatch=monkeypatch)
+    close_session()
+    real_b = tmp_path / "real" / "deep" / "B"
+    make_session(str(real_b), [rng.normal(50, 5, DIMS + (6,)).astype(np.float32)],
+                 monkeypatch=monkeypatch)
+    close_session()
+    del mlr.warn
+    (tmp_path / "Blink").symlink_to(real_b, target_is_directory=True)
+    from mrpytools.core.mlr import open_session
+    open_session(str(tmp_path / "Blink"))
+    vb = new_view()
+    try:
+        assert mlr.home_dir == str(tmp_path / "Blink")
+        added = I.import_group_scans(vb, path=str(a), params=_params(fromGroup="A:Raw (1 scans)",
+                                                                     linkFiles=1), scan_list=[1])
+        link = real_b / "Raw" / "TSeries" / added[0]
+        assert link.is_symlink() and not os.path.isabs(os.readlink(link))
+        assert os.path.exists(link)
+        assert os.path.samefile(link, a / "Raw" / "TSeries" / "run01.nii")
+        assert view_get(vb, "nScans") == 2
+    finally:
+        mlr.reset()
+
+
+def test_link_file_falls_back_to_an_absolute_target(tmp_path, monkeypatch):
+    from mrpytools.io import tseries as TS
+    src = tmp_path / "src.nii"
+    src.write_bytes(b"x")
+    real_relpath = os.path.relpath
+    monkeypatch.setattr(TS.os.path, "relpath", lambda *a, **k: "nowhere/src.nii")
+    TS.link_file(str(src), str(tmp_path / "dst.nii"))
+    monkeypatch.setattr(TS.os.path, "relpath", real_relpath)
+    assert os.readlink(tmp_path / "dst.nii") == os.path.realpath(src)
+    assert (tmp_path / "dst.nii").read_bytes() == b"x"
+    # a source that is itself a link is linked to by its name, as MATLAB's ln -s does
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "alias.nii").symlink_to(src)
+    TS.link_file(str(tmp_path / "alias.nii"), str(tmp_path / "sub" / "l.nii"))
+    assert os.readlink(tmp_path / "sub" / "l.nii") == os.path.join("..", "alias.nii")
+    assert (tmp_path / "sub" / "l.nii").read_bytes() == b"x"
+
+
+def test_import_group_takes_its_files_back_when_the_scan_is_not_added(two_sessions, monkeypatch):
+    vb, a, b = two_sessions
+    from mrpytools.core.viewget_analysis import MatlabError
+    from mrpytools.io import tseries as TS
+    real_view_set = TS.view_set
+
+    def failing_new_scan(v, param, *args):
+        if param.lower() == "newscan":
+            raise MatlabError("Tseries file not found: (simulated)")
+        return real_view_set(v, param, *args)
+    monkeypatch.setattr(TS, "view_set", failing_new_scan)
+    tseries = b / "Raw" / "TSeries"
+    for link in (1, 0):
+        with pytest.raises(MatlabError, match="simulated"):
+            I.import_group_scans(vb, path=str(a), params=_params(linkFiles=link), scan_list=[1])
+        assert sorted(os.listdir(tseries)) == ["run01.nii"]           # no debris
+        assert view_get(vb, "nScans") == 1 and mlr.is_open
+
+
+def _stimfile(path, value):
+    matfile.savemat(str(path), {"stimulus": value})
+
+
+def test_import_group_stimfile_of_the_same_name_that_differs(two_sessions, headless_ui):
+    """mgl names stimfiles by date: this session's Etc may hold another run's file of the same
+    name. MATLAB links the imported scan to it; here it gets its own copy, with a warning."""
+    vb, a, b = two_sessions
+    (b / "Etc").mkdir(exist_ok=True)
+    _stimfile(b / "Etc" / "stim1.mat", 99.0)                    # B's own run of that day
+    mine = (b / "Etc" / "stim1.mat").read_bytes()
+    I.import_group_scans(vb, path=str(a), params=_params(), scan_list=[2])
+    assert (b / "Etc" / "stim1.mat").read_bytes() == mine
+    assert (b / "Etc" / "stim1_A.mat").read_bytes() == (a / "Etc" / "stim1.mat").read_bytes()
+    assert view_get(vb, "stimFileName", 2) == [str(b / "Etc" / "stim1_A.mat")]
+    w = headless_ui.warnings[-1]
+    assert "stim1.mat is not the file of that name" in w and "copied as stim1_A.mat" in w
+    # imported again: the copy made before is used, no third file
+    I.import_group_scans(vb, path=str(a), params=_params(), scan_list=[2])
+    assert view_get(vb, "stimFileName", 3) == [str(b / "Etc" / "stim1_A.mat")]
+    assert "already here as stim1_A.mat" in headless_ui.warnings[-1]
+    assert sorted(os.listdir(b / "Etc")) == ["stim1.mat", "stim1_A.mat"]
+    # stim1_A.mat taken by yet another file: _2
+    _stimfile(b / "Etc" / "stim1_A.mat", 7.0)
+    I.import_group_scans(vb, path=str(a), params=_params(), scan_list=[2])
+    assert view_get(vb, "stimFileName", 4) == [str(b / "Etc" / "stim1_A_2.mat")]
+    # MATLAB's: the existing file of that name, whatever it holds
+    I.import_group_scans(vb, path=str(a), params=_params(), scan_list=[2],
+                         rename_different_stimfiles=False)
+    assert view_get(vb, "stimFileName", 5) == [str(b / "Etc" / "stim1.mat")]
+    assert "(importGroupScans) Stimfile %s already exists" % (b / "Etc" / "stim1.mat") in \
+        headless_ui.messages
+    disk = as_list(_disk_groups(b)[0].auxParams)
+    assert np.ravel(np.asarray(disk[1].stimFileName, dtype=object)).tolist() == ["stim1_A.mat"]
+
+
+def test_import_group_same_stimfile_is_reused(two_sessions, headless_ui):
+    vb, a, b = two_sessions
+    import shutil
+    (b / "Etc").mkdir(exist_ok=True)
+    shutil.copyfile(a / "Etc" / "stim1.mat", b / "Etc" / "stim1.mat")
+    I.import_group_scans(vb, path=str(a), params=_params(), scan_list=[2])
+    assert view_get(vb, "stimFileName", 2) == [str(b / "Etc" / "stim1.mat")]
+    assert sorted(os.listdir(b / "Etc")) == ["stim1.mat"]
+    assert not any("is not the file of that name" in w for w in headless_ui.warnings)
+
+
+def test_import_group_from_a_script_keeps_the_session_open(two_sessions, monkeypatch):
+    """No view open (a script): deleting the import's own view must not close the session --
+    least of all when the save was declined, which would throw away the scan in memory and
+    mlr.unsaved_change and leave the copied file unused."""
+    vb, a, b = two_sessions
+    from mrpytools.core.mlr import open_session
+    close_session()
+    open_session(str(b))
+    assert not mlr.live_views()
+    added = I.import_group_scans(None, path=str(a), params=_params(), scan_list=[1])
+    assert mlr.is_open and mlr.home_dir == str(b) and not mlr.live_views()
+    assert len(as_list(as_list(mlr.groups)[0].scanParams)) == 2
+    # the save declined: another program saved after the check
+    monkeypatch.setattr(I, "check_session_file", lambda command: None)
+    _touch_session_file(b)
+    with pytest.raises(SessionChangedError):
+        I.import_group_scans(None, path=str(a), params=_params(), scan_list=[3])
+    assert mlr.is_open and mlr.unsaved_change is not None and not mlr.live_views()
+    sp = as_list(as_list(mlr.groups)[0].scanParams)
+    assert len(sp) == 3 and (b / "Raw" / "TSeries" / sp[2].fileName).is_file()
+    assert added[0] in os.listdir(b / "Raw" / "TSeries")
 
 
 def test_import_group_dialogs(two_sessions, headless_ui, monkeypatch):

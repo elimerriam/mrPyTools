@@ -15,26 +15,41 @@ function export_check(sessionDir)
 %           C. mlrExportROI of lV1 with the volume base and with the flat base (header, the
 %              voxels set);
 %           D. mrSliceExport (GLM_v2's Export Images) of two axial slices of the volume base,
-%              rotated 90 degrees: the per-slice images and the montage MATLAB wrote;
+%              rotated 90 degrees: the per-slice images and the montage MATLAB wrote.
+%              mrSliceExport takes its images from refreshMLRDisplay, which works only for a
+%              view with mrLoadRet's window (it defines gui only when the view has a figure,
+%              refreshMLRDisplay.m:19-20, and draws with gui.axis, :152): this part opens
+%              mrLoadRet's window (mrOpenWindow, without mrLastView.mat and from the temporary
+%              folder, so that it loads no base), sets that view up as above and deletes the
+%              window afterwards -- never through its close request, mrQuit, which saves
+%              mrLastView.mat into the session (mrQuit(0) would not, but it also closes every
+%              view, saves ~/.mrDefaults.mat and reverts the path);
 %           E. mlrExportForAnalysis, whose two dialogs are answered by stand-ins put on the path
 %              for the call only (mrParamsDialog: the dialog's defaults with fullTimeSeries 0,
 %              roi 1, roiFullTimeSeries 1 and pRFAnalysis 0 -- MATLAB's code reads that field
 %              whatever the analysis, and only a pRF analysis' dialog has it; uiputfile: a file
-%              in the temporary folder): the saved structure and the file's MAT header;
+%              in the temporary folder): the saved structure and the file's MAT header.
+%              loadROITSeries' viewGet 'roidir' creates <session>/ROIs: removed again if this
+%              script made it and it is empty;
 %           F. importOverlay (into the analysis in memory: it saves nothing) of an image in the
 %              scan's space (two frames) and of an image on an oblique grid of its own
 %              (resampled through its sform): the overlays' names, params, range, clip,
 %              colormap, three slices of their data, and the images' headers (the data are a
-%              formula the Python test repeats).
+%              formula the Python test repeats). importOverlay ends with refreshMLRDisplay,
+%              which fails for this view without a window: a stand-in that draws nothing is put
+%              on the path for these calls only.
 %           Read-only for the session: every file goes to a temporary folder, deleted at the end,
-%           and nothing is saved into the session (no saveSession, no analysis or ROI file); the
-%           figure mrSliceExport opens is closed again. Run it with mrLoadRet not running. Needs
-%           the Statistics Toolbox (nanmean: the flat map's voxel size) and the Image Processing
-%           Toolbox (montage). A part that fails is recorded with its error message and the
-%           Python tests of that part skip with it. ref.meta (referenceMeta.m) records the
-%           MATLAB version, the mrTools commit, the date and the arguments for
-%           validation/reference_manifest.json. The comparisons need the same corAnal.mat (its
-%           size and date are recorded).
+%           and nothing is saved into the session (no saveSession, no analysis or ROI file, no
+%           mrLastView.mat); a folder mrTools makes in it as a side effect (viewGet 'roidir',
+%           'datadir') is removed again if it is empty, anything else new there is reported. The
+%           figures opened (mrLoadRet's window, mrSliceExport's montage) are closed again, and
+%           ~/.mrDefaults.mat, which mrOpenWindow saves (mrSetPref('importROIPath','')), is put
+%           back as it was. Run it with mrLoadRet not running. Needs the Statistics Toolbox
+%           (nanmean: the flat map's voxel size) and the Image Processing Toolbox (montage). A
+%           part that fails is recorded with its error message and the Python tests of that
+%           part skip with it. ref.meta (referenceMeta.m) records the MATLAB version, the
+%           mrTools commit, the date and the arguments for validation/reference_manifest.json.
+%           The comparisons need the same corAnal.mat (its size and date are recorded).
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
@@ -48,7 +63,13 @@ origDir = pwd;
 tmpDir = tempname;
 mkdir(tmpDir);
 oldFigs = findall(0, 'Type', 'figure');
-cleanupObj = onCleanup(@() cleanUp(origDir, tmpDir, oldFigs));
+% what is in the session folder now (mrTools' side effects are checked against it), and the
+% preferences file as it is (mrOpenWindow saves it in part D)
+sessionBefore = dirNames(sessionDir);
+prefsFile = mrDefaultsFilename;
+prefsBytes = readBytesIfFile(prefsFile);
+cleanupObj = onCleanup(@() cleanUp(origDir, tmpDir, oldFigs, sessionDir, sessionBefore, ...
+                                   prefsFile, prefsBytes));
 
 global MLR
 if ~isempty(MLR) && isfield(MLR, 'views') && any(~cellfun(@isempty, MLR.views))
@@ -152,25 +173,46 @@ ref.export = ex;
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % D. mrSliceExport (Export Images) of two axial slices of the volume base, rotated 90 degrees
 %    (MATLAB crops with basedims(1) for the columns and basedims(2) for the rows, which fits
-%    this 224 x 320 x 320 anatomy's axial slices only when they are rotated by 90)
+%    this 224 x 320 x 320 anatomy's axial slices only when they are rotated by 90).
+%    mrSliceExport's images come from refreshMLRDisplay, which needs mrLoadRet's window (without
+%    one it fails on gui.axis): this part runs in a window of its own, opened by mrOpenWindow
+%    from the temporary folder (no Anatomy folder there: it loads no base) without
+%    mrLastView.mat ([]), set up as the script's view, and deleted afterwards. Its close request
+%    is mrQuit, which saves mrLastView.mat into the session, so it is replaced at once, and the
+%    window is deleted (delete does not call it; mrLoadRetGUI's DeleteFcn deletes its view).
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 im = struct('error', '');
+winFig = [];
 try
-  v = viewSet(viewGet(viewNum, 'view'), 'curBase', volBase);
-  v = viewSet(v, 'sliceOrientation', 'axial');
-  v = viewSet(v, 'rotate', 90);
-  v = viewSet(v, 'curOverlay', 1);
-  im.rotate = viewGet(v, 'rotate');
-  im.sliceIndex = viewGet(v, 'baseSliceIndex');
-  im.sliceOrientation = viewGet(v, 'sliceOrientation');
-  im.curSlice = viewGet(v, 'curSlice');
-  im.basedims = viewGet(v, 'basedims');
+  cd(tmpDir);
+  w = mrOpenWindow('Volume', []);
+  cd(sessionDir);
+  winFig = viewGet(w, 'figNum');
+  set(winFig, 'CloseRequestFcn', 'closereq');
+  w = viewSet(w, 'curGroup', viewGet(w, 'groupNum', 'Averages'));
+  w = viewSet(w, 'curScan', 1);
+  s = load(corAnalFile);
+  w = viewSet(w, 'newAnalysis', s.corAnal);
+  clear s
+  w = loadAnat(w, 'anat01_mr_0050.nii', fullfile(sessionDir, 'Anatomy'));
+  w = viewSet(w, 'sliceOrientation', 'axial');
+  w = viewSet(w, 'rotate', 90);
+  w = viewSet(w, 'curOverlay', 1);
+  im.window = 1;
+  im.overlayName = viewGet(w, 'overlayName');
+  im.rotate = viewGet(w, 'rotate');
+  im.sliceIndex = viewGet(w, 'baseSliceIndex');
+  im.sliceOrientation = viewGet(w, 'sliceOrientation');
+  im.curSlice = viewGet(w, 'curSlice');
+  im.basedims = viewGet(w, 'basedims');
+  im.overlayClip = [viewGet(w, 'overlayMin') viewGet(w, 'overlayMax')];
+  im.alpha = viewGet(w, 'alpha');
   im.imrange = [0.1 0.9 0 1];
   im.sliceList = [100 160];
   im.scanList = 1;
   im.nRows = 1;
   fname = fullfile(tmpDir, 'Images', 'image.tif');
-  mrSliceExport(v, im.imrange, im.sliceList, fname, im.nRows, im.scanList);
+  mrSliceExport(w, im.imrange, im.sliceList, fname, im.nRows, im.scanList);
   im.images = cell(1, length(im.sliceList));
   for k = 1:length(im.sliceList)
     im.images{k} = imread(fullfile(tmpDir, 'Images', sprintf('im_%02d_%02d.tif', 1, im.sliceList(k))));
@@ -178,8 +220,10 @@ try
   im.montage = imread(fname);
   im.montageInfo = cleanInfo(imfinfo(fname));
 catch err
+  cd(sessionDir);
   im.error = err.message;
 end
+closeWindow(winFig);
 closeNewFigures(oldFigs);
 ref.images = im;
 
@@ -210,14 +254,22 @@ catch err
   fa.error = err.message;
 end
 clear global gExportCheck
+% (loadROITSeries' viewGet 'roidir' made <session>/ROIs if it was not there)
+fa.removedFolders = removeNewEmptyDirs(sessionDir, sessionBefore);
 ref.forAnalysis = fa;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% F. importOverlay (in memory) of an image in scan space and of one on an oblique grid
+% F. importOverlay (in memory) of an image in scan space and of one on an oblique grid; its
+%    last line, refreshMLRDisplay, fails for a view without mrLoadRet's window (gui.axis): a
+%    stand-in that draws nothing is on the path for these calls only
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 imp = struct;
 imp.slices = [10 27 45];
 imp.formula = 'single(mod(x + 2*y + 3*z + 5*frame, 17) - 4), x y z 1-based voxel numbers';
+refreshDir = fullfile(tmpDir, 'refreshstandin');
+writeRefreshStandIn(refreshDir);
+addpath(refreshDir);
+clear refreshMLRDisplay
 try
   v = viewGet(viewNum, 'view');
   h1 = viewGet(v, 'niftiHdr', 1);
@@ -249,10 +301,12 @@ try
 catch err
   imp.oblique = struct('error', err.message);
 end
+removeRefreshStandIn(refreshDir);
 ref.importOverlay = imp;
 
 deleteView(viewGet(viewNum, 'view'));
 cd(origDir);
+ref.removedFolders = removeNewEmptyDirs(sessionDir, sessionBefore);
 outName = fullfile(thisDir, 'reference_export.mat');
 % plain save (v7): mrpytools cannot read HDF5/-v7.3 files
 save(outName, 'ref', '-v7');
@@ -393,6 +447,75 @@ if ~isempty(strfind(path, d))
 end
 clear mrParamsDialog uiputfile
 
+function writeRefreshStandIn(d)
+% the stand-in for refreshMLRDisplay while importOverlay runs on the script's view (no window)
+mkdir(d);
+fid = fopen(fullfile(d, 'refreshMLRDisplay.m'), 'w');
+fprintf(fid, 'function [img, base, roi, overlays, altBase] = refreshMLRDisplay(viewNum)\n');
+fprintf(fid, '%% export_check''s stand-in: the view has no window to draw in\n');
+fprintf(fid, 'img = []; base = []; roi = []; overlays = []; altBase = [];\n');
+fclose(fid);
+
+function removeRefreshStandIn(d)
+if ~isempty(strfind(path, d))
+  rmpath(d);
+end
+clear refreshMLRDisplay
+
+function closeWindow(fig)
+% delete mrLoadRet's window without its close request (mrQuit, which saves mrLastView.mat into
+% the session); mrLoadRetGUI's DeleteFcn deletes the window's view
+if ~isempty(fig) && ishandle(fig)
+  set(fig, 'CloseRequestFcn', 'closereq');
+  delete(fig);
+end
+
+function names = dirNames(d)
+% the names in a folder, without '.', '..' and hidden files (.DS_Store, ...)
+l = dir(d);
+names = {l.name};
+names = names(~strncmp(names, '.', 1));
+
+function removed = removeNewEmptyDirs(sessionDir, before)
+% folders mrTools makes in the session as a side effect (viewGet 'roidir' makes ROIs, 'datadir'
+% a group's folder) are removed if this script made them and they are empty; anything else new
+% in the session folder is reported
+removed = {};
+added = setdiff(dirNames(sessionDir), before);
+for i = 1:length(added)
+  p = fullfile(sessionDir, added{i});
+  if isfolder(p) && isempty(dirNames(p))
+    rmdir(p);
+    removed{end+1} = added{i};
+    disp(sprintf('(export_check) Removed the empty folder %s that mrTools made', p));
+  else
+    warning('(export_check) %s is new in the session folder', p);
+  end
+end
+
+function b = readBytesIfFile(f)
+% the bytes of a file, or [] if there is none
+b = [];
+if isfile(f)
+  b = readBytes(f);
+end
+
+function restorePrefs(prefsFile, prefsBytes)
+% ~/.mrDefaults.mat as it was before the script (mrOpenWindow saves it)
+if isempty(prefsBytes)
+  return
+end
+if ~isequal(readBytesIfFile(prefsFile), prefsBytes)
+  fid = fopen(prefsFile, 'w');
+  if fid == -1
+    warning('(export_check) Could not restore %s', prefsFile);
+    return
+  end
+  fwrite(fid, prefsBytes, 'uint8');
+  fclose(fid);
+  disp(sprintf('(export_check) Restored %s as it was before', prefsFile));
+end
+
 function closeNewFigures(oldFigs)
 newFigs = setdiff(findall(0, 'Type', 'figure'), oldFigs);
 for i = 1:length(newFigs)
@@ -403,10 +526,13 @@ for i = 1:length(newFigs)
   end
 end
 
-function cleanUp(origDir, tmpDir, oldFigs)
+function cleanUp(origDir, tmpDir, oldFigs, sessionDir, sessionBefore, prefsFile, prefsBytes)
 cd(origDir);
 removeStandIns(fullfile(tmpDir, 'standins'));
+removeRefreshStandIn(fullfile(tmpDir, 'refreshstandin'));
 closeNewFigures(oldFigs);
+removeNewEmptyDirs(sessionDir, sessionBefore);
+restorePrefs(prefsFile, prefsBytes);
 if exist(tmpDir, 'dir')
   rmdir(tmpDir, 's');
 end

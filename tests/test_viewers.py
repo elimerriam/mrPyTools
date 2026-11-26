@@ -691,3 +691,233 @@ def test_surface_viewer_of_a_07mm_freesurfer_subject(headless_ui):
     shift = mv.arrays["innerSurface"].vtcs - sv.arrays["innerSurface"].vtcs
     np.testing.assert_allclose(shift, np.tile(np.ravel(base.coordMap.offsetCorrection), (len(shift), 1)),
                                atol=1e-6)
+
+
+# ----------------------------------------------------------------------------------------------
+# review fixes (2026-11-25): the base's header convention, ROIs, caches, closing, the cursor
+# ----------------------------------------------------------------------------------------------
+@pytest.fixture
+def flat_view(tmp_path, monkeypatch):
+    """A session view and the synthetic flat layout (1 mm) whose anatomy header stores
+    pixdim(6:8) = 0, as s0017b's does."""
+    from _session_factory import make_session
+    from test_flat_import import _store_origin
+    v = make_session(str(tmp_path / "sess"), [np.ones((4, 4, 3, 5), np.float32)], junk=0,
+                     monkeypatch=monkeypatch)
+    params, info = _flat_layout(tmp_path)
+    _store_origin(info, 0.0)
+    params.threshold, params.flatRes = 1.0, 2.0
+    yield v, params, info
+    mlr.reset()
+
+
+def test_the_viewer_follows_the_bases_header_convention(flat_view, headless_ui, monkeypatch):
+    """Plots > Flat Viewer puts the surfaces where the base has them: a flat made as makeFlat
+    makes it (the default import; its header stores pixdim(6:8) = 1) with mlrImageReadNiftiHeader's
+    world2array, a flat made by MATLAB's File > Import flat (fix_menu_import=False: the anatomy's
+    raw header, pixdim(6:8) = 0, kept as the base's) one voxel lower on each axis, as its
+    coordMap -- with a warning naming the base. ``matlab_coords``: MATLAB's viewer (the raw
+    header) either way."""
+    from mrpytools.io import flat as F
+    from mrpytools.io import nifti
+    from mrpytools.io.surface import world2array
+    v, params, info = flat_view
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    anat = os.path.join(info["path"], "s_mprage_pp.nii")
+    raw = world2array(nifti.read_header(anat))
+    from mrpytools.io.mlrimage import read_nifti_header
+    mlr_xform = world2array(read_nifti_header(anat))
+    np.testing.assert_allclose(raw[:3, 3] - mlr_xform[:3, 3], [-1, -1, -1])
+    wm = load_surf_off(os.path.join(info["path"], "s_left_WM.off"))
+    for fix, xform in ((True, mlr_xform), (False, raw)):
+        base = F.import_flat_off(params, fix_menu_import=fix, disp=lambda m: None)
+        base.name = "makeFlat_placed" if fix else "menu_imported"
+        view_set(v, "newBase", base)
+        assert view_get(v, "baseName") == base.name
+        warned.clear()
+        fv = VW.flat_viewer_command(v)
+        assert isinstance(fv, VW.FlatViewer) and fv.ok
+        np.testing.assert_allclose(fv.xform, xform, atol=1e-12)
+        arr = (xform @ np.column_stack([wm.vtcs, np.ones(len(wm.vtcs))]).T)[:3].T
+        np.testing.assert_allclose(fv.arrays["inner"].vtcs, arr, atol=1e-12)
+        assert any("File > Import flat" in w and "fix-base-origin" in w for w in warned) == (not fix)
+        fv.close()
+        mv = VW.flat_viewer_command(v, matlab_coords=True)      # MATLAB's viewer: the raw header
+        np.testing.assert_allclose(mv.xform, raw, atol=1e-12)
+        mv.close()
+    assert not headless_ui.errors
+
+
+def test_roi_overlay_with_several_or_no_rois_selected(monkeypatch):
+    """computeROIOverlay: several ROIs selected (viewGet currentROI is an array) colour the
+    selected ones in selectedROIColor (it crashed); with none selected MATLAB's ``roinum ~= []``
+    is false, so every ROI takes selectedROIColor (kept); 'none' keeps the ROIs' own colours;
+    showROIs 'selected...' draws the selected ones only."""
+    from mrpytools.core import view as core_view
+    coords = {1: [[2, 2, 2]], 2: [[3, 3, 3]], 3: [[4, 4, 4]]}
+    own = {1: (1.0, 0.0, 0.0), 2: (0.0, 1.0, 0.0), 3: (0.0, 0.0, 1.0)}
+    state = {"numberofROIs": 3, "showROIs": "all", "currentROI": None}
+
+    def fake_view_get(v, param, *args):
+        if param in state:
+            return state[param]
+        r = args[0]
+        if param == "roiCoords":
+            c = np.asarray(coords[r], dtype=float).T
+            return np.vstack([c, np.ones((1, c.shape[1]))])
+        if param == "base2roi":
+            return np.eye(4)
+        if param == "roiVoxelSize":
+            return np.array([[1.0, 1.0, 1.0]])
+        if param == "roiColorRGB":
+            return np.array([own[r]])
+        raise KeyError(param)
+    monkeypatch.setattr(core_view, "view_get", fake_view_get)
+    pref = {"selectedROIColor": "black"}
+    monkeypatch.setattr(VW, "get_pref", lambda name: pref[name])
+    verts = np.array([[2.0, 2, 2], [3, 3, 3], [4, 4, 4], [9, 9, 9]])
+    black = (0.0, 0.0, 0.0)
+
+    def colours():
+        out = VW.compute_roi_overlay(object(), verts)
+        assert np.all(np.isnan(out[3]))
+        return [tuple(out[k]) for k in range(3)]
+    state["currentROI"] = np.array([1.0, 3.0])                 # two selected (crashed)
+    assert colours() == [black, own[2], black]
+    state["currentROI"] = 2.0                                  # one
+    assert colours() == [own[1], black, own[3]]
+    state["currentROI"] = None                                 # none: all in the selected colour
+    assert colours() == [black, black, black]
+    pref["selectedROIColor"] = "none"
+    assert colours() == [own[1], own[2], own[3]]
+    pref["selectedROIColor"] = "black"
+    state["currentROI"], state["showROIs"] = np.array([1.0, 3.0]), "selected perimeter"
+    out = VW.compute_roi_overlay(object(), verts)
+    assert tuple(out[0]) == black and np.all(np.isnan(out[1])) and tuple(out[2]) == black
+
+
+def test_current_overlay_colours_are_computed_again_at_each_redraw(flat_view, headless_ui):
+    """'Current overlay' depends on the view: every redraw but a turn of the view or a slice
+    step computes it again (MATLAB's dispSurface calls getPatchColoring each time); the other
+    colourings are kept until what they depend on changes."""
+    v, params, info = flat_view
+    fv = VW.mr_flat_viewer(params.flatFileName, path=info["path"], view=v)
+    calls = []
+    real = fv._current_overlay
+
+    def counting(with_patch):
+        calls.append(with_patch)
+        return real(with_patch)
+    fv._current_overlay = counting
+    fv.dialog_callback(dict(fv.params, patchColoring="Current overlay"))
+    assert len(calls) == 1
+    fv.dialog_callback(dict(fv.params, rotate=30.0))
+    fv.dialog_callback(dict(fv.params, tilt=-15.0))
+    assert len(calls) == 1                                   # a turn of the view: kept
+    fv.dialog_callback(dict(fv.params, displayROIs=1))       # the overlay may have changed
+    assert len(calls) == 2
+    fv.dialog_callback(dict(fv.params, whichSurface="3D Anatomy"))
+    assert len(calls) == 3
+    fv.dialog_callback(dict(fv.params, slice=20.0))          # a slice step: kept
+    assert len(calls) == 3
+    patch = fv.patch_colors
+    seen = []
+    fv.patch_colors = lambda: seen.append(1) or patch()
+    fv.dialog_callback(dict(fv.params, patchColoring="Uniform"))
+    fv.dialog_callback(dict(fv.params, displayROIs=0))
+    assert len(seen) == 1                                    # uniform: computed once
+    fv.close()
+    assert not headless_ui.errors
+
+
+def test_closed_viewers_leave_open_and_let_go(flat_view, headless_ui):
+    """A closed viewer is no longer the open one of its kind and keeps only its result (not the
+    surfaces, the anatomy or the view); close_viewers closes them all (the main window closes)."""
+    v, params, info = flat_view
+    fv = VW.mr_flat_viewer(params.flatFileName, path=info["path"], view=v)
+    assert VW._OPEN[VW.FLAT_WINDOW] is fv
+    fv._ok(fv._generation, dict(fv.params))
+    assert fv.closed and VW.FLAT_WINDOW not in VW._OPEN and fv.result is not None
+    assert fv.view is None and fv.anat is None and fv.curv is None and fv.flat is None
+    assert fv.surfaces == {"outer": None, "inner": None} and not fv._cache
+    assert fv.draw() is False                                # (a late edit does nothing)
+    assert fv._from_dialog(fv._generation, dict(fv.params)) is None
+    sv = VW.mr_surf_viewer("s_left_GM.off", None, "s_left_WM.off", None, "s_left_Curv.vff",
+                           "s_mprage_pp.nii", path=info["path"])
+    fv2 = VW.mr_flat_viewer(params.flatFileName, path=info["path"], view=v)
+    assert VW._OPEN == {VW.SURF_WINDOW: sv, VW.FLAT_WINDOW: fv2}
+    VW.close_viewers()
+    assert sv.closed and fv2.closed and not VW._OPEN
+    assert all(h.closed for h in headless_ui.scenes)
+    assert not headless_ui.errors
+
+
+def test_file_dialogs_while_loading_have_the_normal_cursor(tmp_path, headless_ui, monkeypatch):
+    """mrFlatViewer's initHandler asks for a missing outer surface half-way: the wait cursor is
+    taken off while the file dialog is open and put back for the loading that follows."""
+    params, info = _flat_layout(tmp_path)
+    path = info["path"]
+    os.rename(os.path.join(path, "s_left_GM.off"), os.path.join(path, "moved_GM.off"))
+    cursor = []
+    monkeypatch.setattr(headless_ui, "_set_wait_cursor", cursor.append)
+    asked = []
+
+    def get_file(title, start=None, spec=None, **k):
+        asked.append((title, bool(cursor) and cursor[-1]))
+        return os.path.join(path, "moved_GM.off")
+    monkeypatch.setattr(headless_ui, "get_file", get_file)
+    fv = VW.mr_flat_viewer(params.flatFileName, path=path, show=False)
+    assert fv is not None and fv.ok and fv.surfaces["outer"][0] == "moved_GM.off"
+    assert asked == [("Find outer surface", False)]          # not under the wait cursor
+    assert cursor and cursor[0] is True and cursor[-1] is False
+    assert cursor.count(True) == cursor.count(False) == 2    # loading, paused, loading again
+    # outside a load (a dialog's 'Find file') nothing is touched
+    cursor.clear()
+    with VW._BUSY.paused():
+        pass
+    assert cursor == []
+
+
+def test_the_flat_viewer_reads_each_surface_once_and_loads_the_anatomy_given(tmp_path,
+                                                                              headless_ui,
+                                                                              monkeypatch):
+    """initHandler loads the inner and outer surfaces once each; given an anatomy (from the menu:
+    the base's own) it loads that one -- MATLAB loads every valid anatomy in turn and keeps the
+    last, here another file; without one the list is MATLAB's."""
+    from test_flat_import import _store_origin
+    params, info = _flat_layout(tmp_path)
+    path = info["path"]
+    _store_origin(info, 1.0, 1.0)
+    import shutil
+    shutil.copyfile(os.path.join(path, "s_mprage_pp.nii"), os.path.join(path, "z_other.nii"))
+    loads = []
+    real = VW._load_surface
+    monkeypatch.setattr(VW, "_load_surface", lambda p, n: loads.append(n) or real(p, n))
+    fv = VW.mr_flat_viewer(params.flatFileName, None, None, None, "s_mprage_pp.nii",
+                           path=path, show=False)
+    assert fv.ok
+    for name in ("s_left_WM.off", "s_left_GM.off"):
+        assert loads.count(name) == 1, (name, loads)
+    assert fv.anat.filename.endswith("s_mprage_pp.nii")
+    assert fv.lists["anatFileName"][:2] == ["s_mprage_pp.nii", "z_other.nii"]
+    matlab = VW.mr_flat_viewer(params.flatFileName, path=path, show=False)
+    assert matlab.anat.filename.endswith("z_other.nii")      # MATLAB's: the last valid one
+    assert matlab.lists["anatFileName"][0] == "z_other.nii"
+
+
+def test_same_as_surface_follows_a_new_display_surface(tmp_path, headless_ui, monkeypatch):
+    """mrSurfViewer: with 'Same as surface' as the outer coordinate surface, choosing another
+    outer display surface makes it the coordinate surface too (MATLAB keeps the copy made at
+    init, though importSurfaceOFF then takes the new one)."""
+    params, _ = _fs_layout(tmp_path, inside_subject=False)
+    path = params.path
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    sv = VW.mr_surf_viewer("s_left_GM.off", None, "s_left_WM.off", None, None,
+                           "s_mprage_pp.nii", path=path)
+    assert sv.params["outerCoords"] == "Same as surface"
+    sv.dialog_callback(dict(sv.params, outerSurface="s_left_WM.off"))
+    assert sv.surfaces["outerSurface"][0] == "s_left_WM.off"
+    assert sv.surfaces["outerCoords"] is sv.surfaces["outerSurface"]
+    sv._ok(sv._generation, dict(sv.params))
+    assert sv.result["outerCoords"] == "s_left_WM.off"

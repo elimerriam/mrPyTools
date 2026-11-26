@@ -35,15 +35,20 @@ anatomy's array coordinates with the header the bases are made with (mlrImageRea
 pixdim(6:8) = 1) less the base's FreeSurfer offset correction, so that they lie where the base
 and the main window have them -- MATLAB's viewers read the header with cbiReadNifti, whose stored
 pixdim(6:8) put every node one voxel off on each axis for s0017b (``matlab_coords=True``
-reproduces that); the quick flat matches the parent surface in array coordinates too (MATLAB
-compares world with array coordinates, two voxels off at 1 mm); the view controls MATLAB puts in
-the figure (two sliders, the slice orientation popup) are rows of the dialog; MATLAB's crashes
-(a slice beyond the anatomy, 'Same as surface' chosen as a coordinate surface, a degenerate
-triangle's complex area) are fixed.
+reproduces that). From the menu the convention is the base's own: a base keeps the header its
+coordinates were made with, and a flat made by MATLAB's File > Import flat (with mrFlatViewer's
+cbiReadNifti header) stores that pixdim(6:8), so the viewer puts the surfaces where that base has
+them (io.flat.header_origin_offset; ``mrpytools check-session`` reports such bases). The quick
+flat matches the parent surface in array coordinates too (MATLAB compares world with array
+coordinates, two voxels off at 1 mm); the view controls MATLAB puts in the figure (two sliders,
+the slice orientation popup) are rows of the dialog; MATLAB's crashes (a slice beyond the
+anatomy, 'Same as surface' chosen as a coordinate surface, a degenerate triangle's complex area)
+are fixed.
 """
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import math
 import os
@@ -59,7 +64,7 @@ from .figure import Image, image_rgb, image_rgb8
 from .scene3d import Camera, ImagePlane, Mesh, Points, Scene, plane_transform
 
 __all__ = ["SurfViewer", "FlatViewer", "flat_viewer_command", "mr_surf_viewer", "mr_flat_viewer",
-           "quick_flat_surface", "set_view_angle", "slider_angles", "wrap_angle",
+           "close_viewers", "quick_flat_surface", "set_view_angle", "slider_angles", "wrap_angle",
            "surface_curvature_rgb", "flat_curvature_index", "brighten", "flatten_distribution",
            "triangle_area", "patch_coloring", "intermediate_to_rgb", "anatomy_xform",
            "surface_nodes_on_slice", "compute_roi_overlay", "ImportPreview",
@@ -341,7 +346,8 @@ def patch_coloring(kind, flat, outer_vtcs, inner_vtcs, curv, voxel_size=None):
 def anatomy_xform(anat_file, offset=None, *, matlab_coords=False):
     """``(world2array, hdr)`` for surfaces over the anatomy ``anat_file``
     (xformSurfaceWorld2Array): the header the bases are made with (mlrImageReadNiftiHeader:
-    pixdim(6:8) = 1) less ``offset`` voxels (a FreeSurfer offset correction), or, with
+    pixdim(6:8) = 1) less ``offset`` voxels (a FreeSurfer offset correction; from the menu also
+    the base's own header convention, :func:`flat_viewer_command`), or, with
     ``matlab_coords``, the header as cbiReadNifti reads it -- what MATLAB's viewers use, whose
     stored pixdim(6:8) can differ from 1 (0 for s0017b: every node one voxel off the base).
     ``hdr`` is None (and the xform the identity) when the anatomy cannot be read."""
@@ -657,6 +663,49 @@ def _same(a, b) -> bool:
         return a == b
 
 
+class _Busy:
+    """``mlr.ui.wait_cursor()`` around a viewer's loading (mrSurfViewer / mrFlatViewer's
+    initHandler) that a file dialog can interrupt: initHandler asks for a missing parent
+    surface, outer surface, curvature or anatomy half-way, and :meth:`paused` gives the normal
+    cursor back while the user chooses (``mlr.ui.wait_cursor`` is never to be around a dialog).
+    Re-entrant; outside a ``with`` block :meth:`paused` does nothing (the dialog's 'Find file'
+    callbacks)."""
+
+    def __init__(self):
+        self._cm = None
+        self._depth = 0
+
+    def __enter__(self):
+        if self._depth == 0:
+            self._cm = mlr.ui.wait_cursor()
+            self._cm.__enter__()
+        self._depth += 1
+        return self
+
+    def __exit__(self, *exc):
+        self._depth -= 1
+        if self._depth == 0:
+            cm, self._cm = self._cm, None
+            if cm is not None:
+                cm.__exit__(None, None, None)
+        return False
+
+    @contextlib.contextmanager
+    def paused(self):
+        cm, self._cm = self._cm, None
+        if cm is not None:
+            cm.__exit__(None, None, None)
+        try:
+            yield
+        finally:
+            if cm is not None:
+                self._cm = mlr.ui.wait_cursor()
+                self._cm.__enter__()
+
+
+_BUSY = _Busy()
+
+
 class _Viewer:
     """The dialog-and-window machinery of mrSurfViewer and mrFlatViewer: a modeless
     mrParamsDialog whose one callback (:meth:`dialog_callback`) finds what was edited and runs
@@ -780,11 +829,15 @@ class _Viewer:
         self.handle = None
 
     def close(self, *args):
-        """Close the window and the dialog."""
+        """Close the window and the dialog, and let go of what the viewer holds (surfaces,
+        anatomy slices, the view -- 100-200 MB for a hemisphere): a closed viewer keeps only
+        ``result``. It is no longer the open viewer of its kind."""
         if self.closed:
             return
         self.closed = True
         self._generation += 1
+        if _OPEN.get(self.window) is self:
+            del _OPEN[self.window]
         h, self.handle = self.handle, None
         if h is not None:
             h.close()
@@ -794,6 +847,24 @@ class _Viewer:
                 d.close()
             except RuntimeError:
                 pass
+        self._release()
+
+    def _release(self):
+        """Drop the loaded data and the caches (after :meth:`close`)."""
+        for name in ("surfaces", "arrays"):
+            held = getattr(self, name, None)
+            if isinstance(held, dict):
+                setattr(self, name, dict.fromkeys(held))
+        for name in ("curv", "anat", "xform", "flat", "view", "_mesh", "_mesh_key",
+                     "_volume_items", "_volume_key", "_scene_items", "_scene_key", "_colors",
+                     "_colors_key"):
+            if hasattr(self, name):
+                setattr(self, name, None)
+        if hasattr(self, "overlays"):
+            self.overlays = []
+        if hasattr(self, "roi_overlays"):
+            self.roi_overlays = {}
+        self._cache = {}
 
     # -- the view: setViewAngle ----------------------------------------------------------------
     def camera(self) -> Camera:
@@ -822,8 +893,10 @@ class _Viewer:
         self._set_dialog({"rotate": 0.0, "tilt": 0.0})
 
     def _file_found(self, title, spec, path):
-        """'Find file': uigetfile, the answer relative to ``path`` (getRelativePath)."""
-        found = mlr.ui.get_file(title, path or None, spec)
+        """'Find file': uigetfile, the answer relative to ``path`` (getRelativePath). Asked
+        while the viewer loads (initHandler), the dialog has the normal cursor."""
+        with _BUSY.paused():
+            found = mlr.ui.get_file(title, path or None, spec)
         if isinstance(found, (list, tuple)):
             found = found[0] if found else None
         if not found:
@@ -1187,7 +1260,9 @@ class SurfViewer(_Viewer):
         joins the top of its popup -- and show that surface; one that does not load, or has
         another number of vertices (a warning), puts the popup back to its first entry, which is
         loaded again. 'Same as surface' as a coordinate surface is the display surface
-        (MATLAB tries to load a file of that name and is left with none)."""
+        (MATLAB tries to load a file of that name and is left with none), and follows it when
+        another display surface is chosen (MATLAB keeps the copy initHandler made, although
+        importSurfaceOFF then takes the new display surface as the coordinates)."""
         choice = values.get(field)
         add = False
         if choice == FIND:
@@ -1373,6 +1448,8 @@ _FLAT_HELP = {
 WM_DOTS, GM_DOTS = (1.0, 1.0, 1.0), (1.0, 1.0, 0.0)
 #: computeROIOverlay's patch, drawn with FaceAlpha 0.4 over the surface.
 ROI_ALPHA = 0.4
+#: Dialog fields whose edit only turns the view or steps the slice (MATLAB's sliders).
+_VIEW_ONLY_FIELDS = ("rotate", "tilt", "slice")
 
 
 def _flat_like(name) -> bool:
@@ -1410,15 +1487,21 @@ def _rows_member(a, b) -> np.ndarray:
 def compute_roi_overlay(v, base_coords) -> np.ndarray:
     """mrFlatViewer's computeROIOverlay: an n x 3 colour per vertex of ``base_coords`` (n x 3,
     rounded array coordinates of the base's anatomy) -- the colour of the ROI holding it, the
-    selected ROI in the selectedROIColor preference, NaN elsewhere -- for the ROIs the view
-    shows ('none': none; showROIs naming 'selected': the selected ones; otherwise all)."""
+    selected ROIs in the selectedROIColor preference, NaN elsewhere -- for the ROIs the view
+    shows ('none': none; showROIs naming 'selected': the selected ones; otherwise all).
+
+    MATLAB's test ``if roinum ~= selectedROI`` (kept): with several ROIs selected an ROI keeps
+    its own colour only when it is none of them; with none selected ``roinum ~= []`` is empty,
+    i.e. false, so every ROI is drawn in selectedROIColor (unless that is 'none') -- unlike the
+    main window, which colours only the selected ROI."""
     from ..core.colormaps import color2rgb
     from ..core.view import view_get
     from ..render.rois import xform_roi_coords
     base_coords = np.asarray(base_coords, dtype=float).reshape(-1, 3)
     out = np.full((len(base_coords), 3), np.nan)
     n_rois = int(view_get(v, "numberofROIs") or 0)
-    selected = [int(x) for x in np.ravel(view_get(v, "currentROI") or [])]
+    cur = view_get(v, "currentROI")              # None, one number, or an array of several
+    selected = [] if cur is None or is_empty(cur) else [int(x) for x in np.ravel(cur)]
     selected_color = get_pref("selectedROIColor")
     show = view_get(v, "showROIs")
     show = str(show[0] if isinstance(show, (list, tuple)) and show else show or "")
@@ -1431,7 +1514,8 @@ def compute_roi_overlay(v, base_coords) -> np.ndarray:
             continue
         base2roi = np.asarray(view_get(v, "base2roi", r), dtype=float)
         vox = view_get(v, "roiVoxelSize", r)
-        if all(r != s for s in selected) or str(selected_color) == "none":
+        own = bool(selected) and all(r != s for s in selected)
+        if own or str(selected_color) == "none":
             color = tuple(float(c) for c in np.ravel(view_get(v, "roiColorRGB", r))[:3])
         else:
             color = color2rgb(selected_color)
@@ -1486,6 +1570,7 @@ class FlatViewer(_Viewer):
         self.coloring_types.append("None")
         self._scene_key = self._scene_items = None
         self._colors_key = self._colors = None
+        self._redraws = 0              # redraws other than a turn of the view or a slice step
         self._init(flat, outer, inner, curv, anat, path)
 
     # -- initHandler ---------------------------------------------------------------------------
@@ -1550,12 +1635,12 @@ class FlatViewer(_Viewer):
                 if f not in inner_list and "GM" not in f and not _flat_like(f) and \
                         self._matches(_surface_header(path, f)):
                     inner_list.append(f)
-        first = next((n for n in inner_list if self._load(n, warn=False) is not None), None)
+        first = self._first_loadable(inner_list)
         if first is None:
             mlr.warn(f"(mrFlatViewer) Could not load inner surface {inner_list[0]}")
             return
-        self.surfaces["inner"] = self._load(first, warn=False)
-        inner_list = _on_top(first, inner_list) + [FIND]
+        self.surfaces["inner"] = first
+        inner_list = _on_top(first[0], inner_list) + [FIND]
         # outer: '<stem>GM.off', then surfaces with the stem and no 'WM'
         if not outer:
             guess = _stripext_delim(stripext(stripext(inner_list[0])), "WM") + "GM.off"
@@ -1576,12 +1661,12 @@ class FlatViewer(_Viewer):
                 if f not in outer_list and "WM" not in f and not _flat_like(f) and \
                         self._matches(_surface_header(path, f)):
                     outer_list.append(f)
-        first = next((n for n in outer_list if self._load(n, warn=False) is not None), None)
+        first = self._first_loadable(outer_list)
         if first is None:                               # (MATLAB returns without a word)
             mlr.warn(f"(mrFlatViewer) Could not load outer surface {outer_list[0]}")
             return
-        self.surfaces["outer"] = self._load(first, warn=False)
-        outer_list = _on_top(first, outer_list) + [FIND]
+        self.surfaces["outer"] = first
+        outer_list = _on_top(first[0], outer_list) + [FIND]
         # curvature
         check_more = True
         if not curv:
@@ -1629,6 +1714,11 @@ class FlatViewer(_Viewer):
         if not anats:
             mlr.warn("(mrFlatViewer) Could not find any valid 3D anatomies")
             return
+        if anat and anat in anats:
+            # the anatomy asked for (from the menu: the base's own anatFileName) is the one
+            # loaded; MATLAB loads every valid one in turn and keeps the last, which need not be
+            # it -- the surfaces would then be in another anatomy's array coordinates
+            anats = _on_top(anat, anats)
         if not self._init_anatomy(anats[0]):
             mlr.warn(f"(mrFlatViewer) Could not load nifti file {anats[0]}")
             return
@@ -1638,6 +1728,16 @@ class FlatViewer(_Viewer):
 
     def _matches(self, hdr) -> bool:
         return hdr is not None and _n_vtcs(hdr) == self.n_parent
+
+    def _first_loadable(self, names):
+        """The first of ``names`` that loads with the parent's number of vertices, as
+        ``(name, surface)`` (initHandler's loop over myLoadSurface), or None. Each surface is
+        read once."""
+        for name in names:
+            loaded = self._load(name, warn=False)
+            if loaded is not None:
+                return loaded
+        return None
 
     def _load(self, name, warn=True):
         """myLoadSurface: ``(name, surface)`` if it loads with the parent's number of vertices
@@ -1725,11 +1825,15 @@ class FlatViewer(_Viewer):
     def dialog_callback(self, values):
         """An edit in the dialog: MATLAB's callback of the field edited (whichSurfaceCallback,
         patchColoringCallback, switchFlat, switchFile, switchAnatomy, the sliders), then the
-        window redrawn."""
+        window redrawn. Every redraw but a turn of the view or a slice step computes the
+        'Current overlay' colours again (MATLAB's dispSurface calls getPatchColoring each time:
+        the main window's overlay may have changed meanwhile)."""
         old = self.params
         values = dict(values)
         edited = [k for k in values if not _same(values.get(k), old.get(k))]
         self.params = dict(values)
+        if any(k not in _VIEW_ONLY_FIELDS for k in edited):
+            self._redraws += 1
         for k in edited:
             if k in ("whichSurface", "displayROIs"):
                 self.which_surface_callback(values)
@@ -1942,9 +2046,11 @@ class FlatViewer(_Viewer):
     # -- the scene -----------------------------------------------------------------------------
     def scene(self) -> Scene:
         current = self.coloring_types[self.patch_coloring - 1].startswith("Current overlay")
-        key = (self.patch_coloring, self.which if current else 0, self.arrays["outer"],
-               self.arrays["inner"], self.flat, self.curv)
-        if not _same_key(key, self._colors_key):          # (not again for a turn of the view)
+        # the colours are kept for a turn of the view or a slice step; the current overlay's
+        # are computed again at every other redraw (they depend on the view, not only on these)
+        key = (self.patch_coloring, self.which if current else 0, self._redraws if current else 0,
+               self.arrays["outer"], self.arrays["inner"], self.flat, self.curv)
+        if not _same_key(key, self._colors_key):
             self._colors, self._colors_key = self.patch_colors(), key
         co, alpha, title = self._colors
         self.title = title
@@ -2033,12 +2139,21 @@ _OPEN = {}                      # window name -> the viewer shown (MATLAB's one 
 
 def _show(viewer):
     """Show ``viewer``, closing the one of its kind already open (MATLAB keeps one gSurfViewer /
-    gFlatViewer; a second call takes over the first's state). Returns the viewer."""
+    gFlatViewer; a second call takes over the first's state). Returns the viewer; a viewer
+    leaves :data:`_OPEN` when it closes."""
     old = _OPEN.get(viewer.window)
     if old is not None and old is not viewer:
         old.close()
     _OPEN[viewer.window] = viewer
     return viewer.show()
+
+
+def close_viewers():
+    """Close every viewer open (dialog and window): the main window closes (QtUI.close_figures),
+    and the viewers' modeless dialogs would otherwise go with it without telling them."""
+    for viewer in list(_OPEN.values()):
+        viewer.close()
+    _OPEN.clear()
 
 
 def mr_surf_viewer(outer_surface, outer_coords=None, inner_surface=None, inner_coords=None,
@@ -2048,24 +2163,31 @@ def mr_surf_viewer(outer_surface, outer_coords=None, inner_surface=None, inner_c
     overlays, overlayNames)``: a :class:`SurfViewer`, shown (dialog and window) unless
     ``show=False``; None (after MATLAB's message) when a file is missing. ``options``:
     SurfViewer's keywords (``path``, ``offset``, ``fix_freesurfer_offset``,
-    ``matlab_coords``)."""
-    with mlr.ui.wait_cursor():
+    ``matlab_coords``). The wait cursor shows while the files load, not while a file is asked
+    for."""
+    with _BUSY:
         viewer = SurfViewer(outer_surface, outer_coords, inner_surface, inner_coords, curv, anat,
                             overlays, overlay_names, **options)
     if not viewer.ok:
         return None
-    return _show(viewer) if show else viewer
+    if not show:
+        return viewer
+    with _BUSY:
+        return _show(viewer)
 
 
 def mr_flat_viewer(flat, outer=None, inner=None, curv=None, anat=None, view=None, *, show=True,
                    **options):
     """``mrFlatViewer(flat, outer, inner, curv, anat, viewNum)``: a :class:`FlatViewer`, shown
     unless ``show=False``; None (after MATLAB's message) when a file is missing."""
-    with mlr.ui.wait_cursor():
+    with _BUSY:
         viewer = FlatViewer(flat, outer, inner, curv, anat, view, **options)
     if not viewer.ok:
         return None
-    return _show(viewer) if show else viewer
+    if not show:
+        return viewer
+    with _BUSY:
+        return _show(viewer)
 
 
 def _offset_correction(coord_map):
@@ -2075,6 +2197,30 @@ def _offset_correction(coord_map):
             not is_empty(coord_map.offsetCorrection):
         return np.ravel(np.asarray(coord_map.offsetCorrection, dtype=float))[:3]
     return np.zeros(3)
+
+
+def _base_origin_offset(v):
+    """The voxels by which the current base's coordinates lie below mrTools' placement because
+    its header (the one its coordinates were made with) stores pixdim(6:8) other than 1 -- a
+    flat made by MATLAB's File > Import flat (io.flat.header_origin_offset) -- with a warning
+    naming the base; zeros for every other base."""
+    from ..core.view import view_get
+    from ..io.flat import header_origin_offset
+    try:
+        hdr = view_get(v, "baseHdr")
+    except Exception:  # noqa: BLE001  (no header: mrTools' placement)
+        return np.zeros(3)
+    offset = header_origin_offset(hdr)
+    if np.any(np.abs(offset) > 1e-9):
+        name = view_get(v, "baseName")
+        mlr.warn("(mrFlatViewer) The base %s was made with an anatomy header storing pixdim(6:8) "
+                 "= [%s] (MATLAB's File > Import flat): its coordinates lie [%s] voxels below "
+                 "where makeFlat and importSurfaceOFF put the same surfaces. The viewer shows "
+                 "the surfaces where this base has them; 'mrpytools fix-base-origin' writes a "
+                 "corrected copy of a saved base." % (
+                     name, " ".join("%g" % x for x in np.ravel(hdr.pixdim)[5:8]),
+                     " ".join("%g" % x for x in offset)))
+    return offset
 
 
 def flat_viewer_command(v, *, matlab_coords=False):
@@ -2087,8 +2233,10 @@ def flat_viewer_command(v, *, matlab_coords=False):
     stores it with viewSet baseCoordMapPath); for a flat base it builds the quick flat from the
     parent surface (:func:`quick_flat_surface`, in array coordinates unless ``matlab_coords``)
     -- and here, when the parent is missing too, it asks for the folder as for a surface
-    (MATLAB shows nothing then). The surfaces are placed as the base has them (its FreeSurfer
-    offset correction removed; ``matlab_coords``: MATLAB's viewer coordinates). Returns the
+    (MATLAB shows nothing then). The surfaces are placed as the base has them: its FreeSurfer
+    offset correction removed, and in the convention of the base's own header -- a flat made by
+    MATLAB's File > Import flat stores the anatomy's raw pixdim(6:8), and its coordinates follow
+    it (said with a warning); ``matlab_coords``: MATLAB's viewer coordinates. Returns the
     viewer, or None if cancelled or a file is missing."""
     from ..core.view import view_get, view_set
     params = view_get(v, "baseCoordMap")
@@ -2102,7 +2250,7 @@ def flat_viewer_command(v, *, matlab_coords=False):
         filename = stripext(str(params.flatFileName)) + ".off"
     else:
         filename = stripext(str(params.outerSurfaceFileName)) + ".off"
-    offset = None if matlab_coords else _offset_correction(params)
+    offset = None if matlab_coords else _offset_correction(params) + _base_origin_offset(v)
     path, flat = flat_path, filename
 
     def ask_folder():

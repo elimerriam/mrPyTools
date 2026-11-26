@@ -165,10 +165,11 @@ def _t_tail_even(t, nu):
     try:
         t, n, k = Decimal(t), Decimal(nu), nu // 2
         y = n / (n + t * t)
-        s, c = Decimal(0), Decimal(1)
+        s, c, yj = Decimal(0), Decimal(1), Decimal(1)
         for j in range(k):
-            s += c * y ** j
+            s += c * yj
             c = c * (2 * j + 1) / (2 * j + 2)
+            yj *= y
         return Decimal(1) / 2 - abs(t) / (2 * (n + t * t).sqrt()) * s
     finally:
         getcontext().prec = 60
@@ -184,6 +185,19 @@ def test_tcdf_against_the_exact_series():
                 continue
             assert float(abs((Decimal(S.tcdf(t, nu)) - ref) / ref)) < 3e-14, (nu, t)
             assert float(abs((Decimal(S.t_upper_tail(-t, nu)) - ref) / ref)) < 3e-14, (nu, t)
+
+
+def test_accuracy_statements_of_specfun():
+    """specfun's documented accuracies: normcdf within z^2 eps in the lower tail (rounding
+    z/sqrt(2), as MATLAB), 5.7e-15 at z = -8 and 1.4e-13 at -37.5; tcdf at 1e4 and 1e5 degrees
+    of freedom within 1e-11 and 5e-11 (the lgamma prefactor's error grows with them)."""
+    for z, documented in ((-1.0, 2e-16), (-8.0, 6e-15), (-20.0, 4e-14), (-37.5, 1.5e-13)):
+        ref = _phi_dec(z)
+        err = float(abs((Decimal(S.normcdf(z)) - ref) / ref))
+        assert err < documented and err < z * z * np.finfo(float).eps, z
+    for nu, documented in ((10_000, 1e-11), (100_000, 5e-11)):
+        ref = _t_tail_even(-3.0, nu)
+        assert float(abs((Decimal(S.tcdf(-3.0, nu)) - ref) / ref)) < documented, nu
 
 
 def test_special_functions_against_scipy():
@@ -219,6 +233,38 @@ def test_parser_precedence_and_literals():
     assert bool(ev("~(1 > 2) && 3 >= 3")) and not bool(ev("1 > 2 || 0"))
     assert np.isnan(ev("NaN")) and float(ev("Inf")) == np.inf and float(ev("pi")) == np.pi
     assert ev("true").dtype == bool and float(ev("true + true")) == 2.0   # logicals are numbers
+
+
+def test_element_wise_operators_after_a_number():
+    """The '.' of ./ .^ .\\ .* .' after a number is the operator's, not a decimal point (the lexer
+    took '1.' as the number and refused 1./x as a matrix division); 1.e3, 5.d2 and 3. are
+    numbers."""
+    x = np.array([[1.0, 2.0], [4.0, 8.0]])
+    np.testing.assert_array_equal(ev("1./x", {"x": x}), 1 / x)
+    np.testing.assert_array_equal(ev("2.^x", {"x": x}), 2.0 ** x)
+    np.testing.assert_array_equal(ev("10.^(-x)", {"x": x}), 10.0 ** -x)
+    np.testing.assert_array_equal(ev("1./(x+1)", {"x": x}), 1 / (x + 1))
+    np.testing.assert_array_equal(ev("2.\\x", {"x": x}), x / 2)
+    np.testing.assert_array_equal(ev("2.*x", {"x": x}), 2 * x)
+    assert float(ev("2.'")) == 2 and float(ev("1.e3")) == 1000 and float(ev("5.d2")) == 500
+    assert float(ev("3.")) == 3 and float(ev("2.5.^2")) == 6.25 and float(ev("1.5e-3")) == 0.0015
+
+
+def test_transpose_and_power_are_one_level():
+    """MATLAB's level 2 (transposes and powers) evaluates left to right: a.^b' is (a.^b)', a'.^b
+    is (a').^b. Signed exponents: 2^-1^-2 is (2^-1)^-2 = 4 and 2^+3^2 is 64 as in MATLAB; longer
+    chains with a signed exponent (MATLAB: 2^-1^-2^3 = 0.125) and a transpose after one are
+    refused."""
+    a = np.array([[1.0, 2.0], [3.0, 4.0]])
+    np.testing.assert_array_equal(ev("a.^[1 2]'", {"a": a}), (a ** np.array([[1, 2]])).T)
+    np.testing.assert_array_equal(ev("a'.^[1 2]", {"a": a}), a.T ** np.array([[1, 2]]))
+    np.testing.assert_array_equal(ev("a.^2.'", {"a": a}), (a ** 2).T)
+    assert float(ev("2^-1^-2")) == 4 and float(ev("2^+3^2")) == 64 and float(ev("2^2^2^2")) == 256
+    assert float(ev("2^3^-1")) == 0.125 and float(ev("2^--1")) == 2
+    assert M.func2str(M.str2func("@(a,b)a.^b'")) == "@(a,b)a.^b'"
+    for text in ("2^-1^-2^3", "2^3^2^-1", "2^-1^2^3", "2^-a'"):
+        with pytest.raises(M.NotSupported, match="signed exponent"):
+            ev(text, {"a": a})
 
 
 def test_implicit_expansion_is_matlabs():
@@ -326,6 +372,25 @@ def test_reductions_nan_rules_and_dimensions():
         B.matlab_max(np.ones(2), np.ones(2), nargout=2)
 
 
+def test_reductions_of_the_empty_matrix_are_matlabs():
+    """A 0x0 array without a dimension: sum([]) = 0, prod([]) = 1, mean/median/std/var([]) = NaN,
+    any([]) false, all([]) true, max([]) = [] (the first-dimension rule gave 1x0); other empty
+    shapes and explicit dimensions follow that rule."""
+    for text, want in (("sum([])", 0.0), ("prod([])", 1.0), ("nansum([])", 0.0)):
+        got = ev(text)
+        assert np.shape(got) == () and float(got) == want, text
+    for text in ("mean([])", "median([])", "std([])", "var([])", "nanmean([])", "nanstd([])",
+                 "nanvar([])", "nanmedian([])", "mean([],'omitnan')", "std([],1)"):
+        got = ev(text)
+        assert np.shape(got) == () and np.isnan(got), text
+    assert ev("any([])").shape == () and not bool(ev("any([])")) and bool(ev("all([])"))
+    assert ev("max([])").shape == (0, 0) and ev("min([])").shape == (0, 0)
+    np.testing.assert_array_equal(ev("sum(zeros(0,3))"), [[0, 0, 0]])
+    assert np.isnan(ev("mean(zeros(0,3))")).all() and ev("mean(zeros(0,3))").shape == (1, 3)
+    assert ev("sum(zeros(3,0))").shape == (1, 0) and ev("sum([],1)").shape == (1, 0)
+    assert float(ev("sum(1:0)")) == 0 and np.isnan(ev("mean(1:0)"))
+
+
 def test_mod_rem_round_any_all():
     y = np.array([[-7.0, -2.5, 0.0, 2.5, 7.0]])
     np.testing.assert_array_equal(B.BUILTINS["mod"](y, np.array(3.0)), [[2, 0.5, 0, 2.5, 1]])
@@ -340,24 +405,37 @@ def test_mod_rem_round_any_all():
 # ==============================================================================================
 # the ported functions
 # ==============================================================================================
-def _corAnal_coherence(rng, n_frames, n_voxels):
+def _corAnal_coherence(rng, n_frames, n_voxels, detrend="Highpass", n_cycles=10):
+    """corAnal's coherence (computeCoranal, the validated port) of white noise."""
     from mrpytools.analysis.signalproc import compute_coranal
     ts = 100 + rng.normal(0, 1, (n_frames, n_voxels))
-    co, _, _, _ = compute_coranal(ts, 10, "None", "Divide by mean", "Cosine")
+    co, _, _, _ = compute_coranal(ts, n_cycles, detrend, "Divide by mean", "Cosine")
     return co.astype(float)
 
 
 def test_coherence_to_p_under_the_null():
-    """corAnal's coherence of white noise: the port's p values are uniform (5% below 0.05);
-    MATLAB's one-regressor t-test gives 'p < 0.05' for about a quarter of the voxels."""
+    """corAnal's coherence of white noise, 160 frames, 10 cycles. With corAnal's default 'Highpass'
+    detrending the p values from the effective n (150.6) are uniform, while n = 160 frames gives
+    too many small ones (6.0% below 0.05) and MATLAB's one-regressor t-test about a quarter;
+    without detrending the effective n is n+1 = 161. The effective n also matches the simulated
+    mean of C^2 (1 + 2/mean(C^2)), an estimate independent of the matrix computation."""
     rng = np.random.default_rng(7)
-    co = _corAnal_coherence(rng, 160, 20000)
-    fixed = F.coherence_to_p(co, 160)
-    matlab = F.coherence_to_p(co, 160, matlab=True)
-    rate_fixed = float(np.mean(fixed < 0.05))
-    rate_matlab = float(np.mean(matlab < 0.05))
-    assert 0.04 < rate_fixed < 0.06, rate_fixed
-    assert rate_matlab > 0.2, rate_matlab
+    co = _corAnal_coherence(rng, 160, 30000, "Highpass")
+    n_eff = F.coranal_effective_n(160, 10, "Highpass")
+
+    def bound(a, size):                                  # 4 binomial standard errors
+        return 4 * np.sqrt(a * (1 - a) / size)
+    for a in (0.05, 0.01):
+        assert abs(np.mean(F.coherence_to_p(co, n_eff) < a) - a) < bound(a, co.size), a
+    assert np.mean(F.coherence_to_p(co, 160) < 0.05) > 0.05 + bound(0.05, co.size)   # ~0.060
+    assert np.mean(F.coherence_to_p(co, 160, matlab=True) < 0.05) > 0.2
+    mean_c2 = np.mean(co ** 2)
+    se_n = 2 / mean_c2 ** 2 * np.std(co ** 2) / np.sqrt(co.size)
+    assert abs(1 + 2 / mean_c2 - n_eff) < 4 * se_n and abs(1 + 2 / mean_c2 - 160) > 4 * se_n
+    co0 = _corAnal_coherence(rng, 160, 20000, "None")
+    assert F.coranal_effective_n(160, 10, "None") == pytest.approx(161, abs=1e-9)
+    for a in (0.05, 0.01):
+        assert abs(np.mean(F.coherence_to_p(co0, 161) < a) - a) < bound(a, co0.size), a
     # the audit's numbers (n = 160, C = 0.25), and the F(2, n-3) form through another path
     assert F.coherence_to_p(np.array(0.25), 160) == pytest.approx(6.3e-3, rel=0.01)
     assert F.coherence_to_p(np.array(0.25), 160, matlab=True) == pytest.approx(7.16e-4, rel=0.01)
@@ -369,12 +447,33 @@ def test_coherence_to_p_under_the_null():
     assert np.isnan(F.coherence_to_p(np.array([0.5, 1.2]), 3)).all()
 
 
+def test_coranal_effective_n():
+    """The values in coherenceToP's help; exact cases (no detrending: n+1 for an even number of
+    frames, n for an odd one); the arguments corAnal could not have used are refused."""
+    assert F.coranal_effective_n(161, 10, "None") == pytest.approx(161, abs=1e-9)
+    assert F.coranal_effective_n(64, 4, "None") == pytest.approx(65, abs=1e-9)
+    for (nf, nc, det), want in {(160, 10, "Linear"): 160.5, (160, 10, "Quadratic"): 159.5,
+                                (160, 10, "Highpass"): 150.6, (160, 16, "Highpass"): 141.7,
+                                (120, 8, "Highpass"): 113.1, (240, 12, "Highpass"): 228.5}.items():
+        assert round(F.coranal_effective_n(nf, nc, det), 1) == want, (nf, nc, det)
+    assert F.coranal_effective_n(160, 10) == F.coranal_effective_n(160, 10, "Highpass")
+    for args in ((160, 80, "None"), (160, 0, "Highpass"), (3, 1, "None"), (160, 10, "Spline")):
+        with pytest.raises(ValueError):
+            F.coranal_effective_n(*args)
+
+
 def test_p_to_z():
+    """-norminv(p) to the last bit down to the smallest double; p = 0 is the smallest double (the
+    largest Z, 38.47: Z stays monotone). MATLAB: p = 0 is 1e-16 (Z = 8.22, below Z(1e-20) = 9.26),
+    and norminv(1-p) is Inf below 5.6e-17."""
     p = np.array([0.5, 0.05, 1e-20, 0.0, 1.0, 1.2, np.nan])
     z = F.p_to_z(p)
     np.testing.assert_allclose(z[:3], [0, 1.6448536269514722, 9.262340089798408], rtol=1e-15)
-    assert z[3] == pytest.approx(8.222082216130435, rel=1e-15)        # p = 0 is taken as 1e-16
+    tiny = np.nextafter(0.0, 1.0)
+    assert z[3] == pytest.approx(-float(_norminv_exact(tiny, -38.4)), rel=5e-16)   # 38.4674...
     assert z[4] == 0 and np.isnan(z[5:]).all() and not np.signbit(z[0])
+    ordered = F.p_to_z(np.array([0.0, tiny, 1e-300, 1e-20, 1e-16, 1e-3, 0.4]))
+    assert ordered[0] == ordered[1] and np.all(np.diff(ordered[1:]) < 0)
     zm = F.p_to_z(p, matlab=True)
     assert zm[2] == np.inf and zm[3] == pytest.approx(8.209536151601387, rel=1e-12)
     with F.matlab_statistics():
@@ -428,6 +527,31 @@ def test_fdr_is_benjamini_hochberg_with_ties_and_nans():
     np.testing.assert_allclose(q4[..., 1], _bh_reference(p[::-1]), rtol=1e-15, equal_nan=True)
 
 
+def _hommel_quadratic(p):
+    """fweAdjust.m's loop (the port's implementation until 2026-11-25): O(n^2) operations."""
+    p = np.asarray(p, dtype=float)
+    out = np.full(p.shape, np.nan)
+    ok = ~np.isnan(p)
+    data = p.ravel(order="F")[ok.ravel(order="F")]
+    n = data.size
+    if n:
+        order = np.argsort(data, kind="stable")
+        s = data[order]
+        adj = s.copy()
+        for i in range(1, n):                              # MATLAB's i = 1:n-1
+            m = n + 1 - i
+            cmin = np.min(m * s[i - 1:] / np.arange(1, m + 1))
+            np.maximum(adj[i - 1:], cmin, out=adj[i - 1:])
+            if i > 1:
+                np.maximum(adj[:i - 1], np.minimum(cmin, m * s[:i - 1]), out=adj[:i - 1])
+        res = np.empty(n)
+        res[order] = np.minimum(adj, 1.0)
+        flat = out.ravel(order="F")
+        flat[ok.ravel(order="F")] = res
+        out = flat.reshape(p.shape, order="F")
+    return out
+
+
 def test_hommel_equals_wrights_algorithm():
     rng = np.random.default_rng(4)
     p = rng.uniform(0, 1, 60) ** 2
@@ -435,9 +559,53 @@ def test_hommel_equals_wrights_algorithm():
     fdr, fwe = F.multiple_tests_adjustment(p.reshape(6, 10, 1), nargout=2)
     np.testing.assert_allclose(fwe.ravel(), _hommel_reference(p), rtol=1e-15)
     np.testing.assert_allclose(fdr.ravel(), _bh_reference(p), rtol=1e-15)
-    with pytest.raises(M.MatlabExprError, match="O\\(n\\^2\\)"):
-        F.multiple_tests_adjustment(p, nargout=2, max_tests=10)
-    assert F.multiple_tests_adjustment(p, max_tests=10).shape == p.shape   # FDR only: no limit
+
+
+def test_hommel_in_n_log_n_equals_the_quadratic_loop():
+    """The O(n log n) Hommel adjustment against fweAdjust's loop, bit for bit, on random sets with
+    ties, zeros, ones, tiny values and NaNs, and on patterns with exact ties among the Simes
+    terms j*p/k; the Simes p values of the j largest against the direct minimum; and a whole
+    volume, which the loop could not do (it was refused above 100,000 p values)."""
+    rng = np.random.default_rng(41)
+    cases = []
+    for trial in range(300):
+        n = int(rng.integers(1, 160))
+        kind = trial % 5
+        if kind == 0:
+            p = rng.uniform(0, 1, n) ** rng.uniform(1, 6)
+        elif kind == 1:
+            p = np.round(rng.uniform(0, 1, n) ** 2, 2)                      # many ties
+        elif kind == 2:
+            p = rng.choice([0.0, 1e-300, 1e-5, 0.01, 0.02, 0.5, 1.0], n)
+        elif kind == 3:
+            p = np.concatenate((rng.uniform(0, 1e-6, n // 3), rng.uniform(0, 1, n - n // 3)))
+        else:
+            p = rng.choice([0.001, 0.01, 0.05, 0.2], n) * rng.integers(1, 5, n) / \
+                rng.integers(1, 5, n)
+        p = p.copy()
+        p[rng.uniform(size=n) < 0.15] = np.nan
+        cases.append(p.reshape(-1, 1, 1) if trial % 2 else p)
+    for n in (10, 64, 101):
+        for c in (0.05, 1.0, 0.1 / 3):
+            cases.append(c * np.arange(1, n + 1) / n)                     # Simes-linear: ties
+    cases += [np.zeros(5), np.ones(7), np.full(4, 0.3), np.array([0.2]), np.full(3, np.nan)]
+    for p in cases:
+        np.testing.assert_array_equal(F.hommel_adjust(p), _hommel_quadratic(p))
+    for _ in range(50):
+        s = np.sort(np.round(rng.uniform(0, 1, int(rng.integers(1, 80))) ** 3, 3))
+        direct = [np.min((j * s[s.size - j:]) / np.arange(1, j + 1)) for j in range(1, s.size + 1)]
+        np.testing.assert_array_equal(F.simes_of_largest(s), direct)
+    vol = rng.uniform(0, 1, (60, 60, 50)) ** 2                              # 180,000 tests
+    vol[:5, :5, :5] = rng.uniform(0, 1e-9, (5, 5, 5))
+    vol[0, 0, :] = np.nan
+    fdr, fwe = F.multiple_tests_adjustment(vol, nargout=2)
+    ok = ~np.isnan(vol)
+    assert np.array_equal(np.isnan(fwe), ~ok) and np.all(fwe[ok] >= vol[ok]) and \
+        np.nanmax(fwe) <= 1
+    order = np.argsort(vol[ok], kind="stable")
+    assert np.all(np.diff(fwe[ok][order]) >= 0)                            # monotone in p
+    m = int(ok.sum())                                                      # Bonferroni bounds it
+    assert np.all(fwe[ok] <= np.minimum(m * vol[ok], 1.0)) and np.all(fwe[1:5, :5, :5] < 1e-3)
 
 
 def test_masks():
@@ -630,6 +798,25 @@ def test_rm_hotelling_t2():
         F.rm_hotelling_t2(*args[:4])
 
 
+def test_rm_hotelling_t2_collinear_pairs():
+    """Collinear pairs (y = 3.1 x): the computed covariance is singular to rounding and T2 comes
+    out negative at some voxels. P is then 1 -- the upper tail of F at F <= 0, and MATLAB's
+    1 - fcdf / 1 - chi2cdf, which are 0 for a negative argument -- never above 1 or NaN (the
+    closed forms gave exp(-T2/2) > 1, or NaN below T2 = -(N-1))."""
+    rng = np.random.default_rng(1)
+    for n_pairs in (3, 5, 60):                              # 60: MATLAB's chi-square branch
+        xs = [rng.uniform(0.5, 2.0, (20, 30, 1)) for _ in range(n_pairs)]
+        args = [a for x in xs for a in (x, 3.1 * x)]
+        P, N, T2 = F.rm_hotelling_t2(*args, nargout=3)
+        Pm = F.rm_hotelling_t2(*args, matlab=True)
+        neg = T2 < 0
+        assert neg.any(), n_pairs
+        assert np.all(P[neg] == 1) and np.all(Pm[neg] == 1)
+        assert np.nanmax(P) <= 1 and np.nanmax(Pm) <= 1
+        assert np.array_equal(np.isnan(P), np.isnan(T2)) and np.array_equal(np.isnan(Pm),
+                                                                             np.isnan(T2))
+
+
 # ==============================================================================================
 # the command, on a small synthetic session
 # ==============================================================================================
@@ -751,6 +938,65 @@ def test_dialog_flow_installs_overlays(ses, monkeypatch, headless_ui):
     assert headless_ui.calls_to("refresh_display")
 
 
+def _as_coranal(v, data, ncycles):
+    """The ses fixture's overlays installed as a corAnal (params as corAnal stores them)."""
+    ovs = MatStructArray([isoverlay(MatStruct(
+        groupName="Raw", name=n, params=MatStruct(), range=np.array([[0.0, 1.0]]),
+        clip=np.array([[0.0, 1.0]]), data=to_cell(data[n])))[1] for n in ("co", "amp", "ph")])
+    an = isanalysis(MatStruct(
+        name="corAnal", groupName="Raw", type="corAnal", overlays=ovs, curOverlay=1.0,
+        params=MatStruct(groupName="Raw", recompute=np.array([[1.0, 1.0]]),
+                         ncycles=np.array([ncycles], dtype=float),
+                         detrend=np.array([["Highpass", "Highpass"]], dtype=object),
+                         spatialnorm=np.array([["Divide by mean"] * 2], dtype=object)),
+        clipAcrossOverlays=0.0))[1]
+    view_set(v, "newAnalysis", an)
+
+
+def test_dialog_proposes_the_effective_n_for_coherence_to_p(ses, monkeypatch, headless_ui):
+    """On a corAnal, coherenceToP chosen with additionalArgs left empty (MATLAB: an error, n is
+    required): the dialog reopens once with the effective number of frames filled in, saying so
+    (also in additionalArgs' help and in coherenceToP's help); the overlay is computed with it
+    and the params store it, for MATLAB too. Not when the scans' settings differ."""
+    v, data = ses
+    _as_coranal(v, data, [2, 2])                            # 2 cycles, Highpass
+    nf = int(view_get(v, "nFrames", 1))
+    n_eff = F.coranal_effective_n(nf, 2, "Highpass")
+    text = f"{n_eff:.1f}"
+    original = mlr.ui.params_dialog
+    seen = []
+
+    def dialog(title, info, defaults=None, **kw):
+        seen.append({e[0]: e for e in info})
+        if len(seen) == 1:
+            return dict(original(title, info, defaults), combineFunction="coherenceToP")
+        return original(title, info, defaults)              # OK with what the dialog shows
+    monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
+    monkeypatch.setattr(mlr.ui, "select_from_list", lambda title, items, pre=None, **k: [1])
+    names = C.combine_transform_overlays_command(v)
+    assert len(seen) == 2 and seen[1]["additionalArgs"][1] == text
+    assert seen[1]["combineFunction"][1][0] == "coherenceToP"
+    assert f"n = {text}" in seen[0]["additionalArgs"][2] and f"{nf} frames, 2 cycles" in \
+        seen[0]["additionalArgs"][2]
+    assert headless_ui.warnings[-1].startswith("(combineTransformOverlays) coherenceToP needs n")
+    assert text in headless_ui.warnings[-1]
+    assert names == [f"coherenceToP(co,{text})"]
+    o = view_get(v, "overlay", 4)
+    assert o.params.additionalArgs == text and o.params.mrpytoolsStatistics == "corrected"
+    np.testing.assert_allclose(as_list(o.data)[1], (1 - data["co"][1] ** 2) ** ((float(text) - 3)
+                                                                                 / 2), rtol=1e-13)
+    texts = []
+    monkeypatch.setattr(mlr.ui, "text_window", lambda t, title=None: texts.append(t))
+    seen[0]["printHelp"][4]({"combineFunction": "coherenceToP"})
+    assert texts[-1].endswith(f"For the current analysis: n = {text} ({nf} frames, 2 cycles, "
+                              "Highpass detrending), the effective number of frames of this "
+                              "corAnal's coherence.")
+    # scans analysed with different cycles: no single n -- explained, not proposed
+    _as_coranal(v, data, [2, 3])
+    n_texts, note = C._coherence_n_suggestion(v)
+    assert n_texts is None and "scan 1: " in note and "scan 2: " in note
+
+
 def test_recursive_anonymous_function_is_refused_and_reasked(ses, monkeypatch, headless_ui):
     v, _ = ses
     answers = [{"combineFunction": "User Defined", "customCombineFunction": "@(x,y)x+y",
@@ -832,6 +1078,80 @@ def test_scalar_mode_vectorized_equals_cellfun(ses):
                                                    additionalArgs="@(x)x>0.5",
                                                    overlayList=[1]))
     assert p.inputOutputType == "3D Array"
+
+
+def test_scalar_mode_with_non_scalar_arguments_goes_voxel_by_voxel(ses, headless_ui):
+    """A vector among the other arguments: cellfun's per-voxel calls return vectors and fail
+    ('Non-scalar in Uniform output'), so nothing is installed -- the whole-array call would have
+    broadcast it along dimension 2 (5 = the overlays' second size) and installed the result.
+    max(x,[]) reduces each voxel (itself) per voxel, where on the whole array it reduced
+    dimension 1."""
+    v, d = ses
+    C.combine_transform_overlays(v, _params(v, combineFunction="@(x,y)x+y",
+                                            inputOutputType="Scalar",
+                                            additionalArgs="[1 2 3 4 5]", overlayList=[2]))
+    assert view_get(v, "numberofOverlays") == 3
+    assert "Non-scalar in Uniform output" in headless_ui.warnings[-1]
+    C.combine_transform_overlays(v, _params(v, combineFunction="max", inputOutputType="Scalar",
+                                            additionalArgs="[]", overlayList=[2]))
+    o = _new(v)[0]
+    assert o.name == "max(amp,[])"
+    for s in range(2):
+        np.testing.assert_array_equal(as_list(o.data)[s], d["amp"][s])
+    C.combine_transform_overlays(v, _params(v, combineFunction="@(x,y)x+y",
+                                            inputOutputType="Scalar", additionalArgs="2",
+                                            overlayList=[2]))     # a scalar: whole arrays
+    np.testing.assert_array_equal(as_list(_new(v, 4)[0].data)[1], d["amp"][1] + 2)
+
+
+def test_overlays_record_the_statistics_variant(ses, tmp_path):
+    """Overlays made by a function whose arithmetic the port fixes record which arithmetic made
+    them (params.mrpytoolsStatistics, which MATLAB ignores) -- also inside an anonymous function;
+    others do not, and a record carried in with the params of an older overlay is dropped. Saved
+    and loaded with the analysis."""
+    from mrpytools.io import matfile
+    v, _ = ses
+    _, params = C.combine_transform_overlays(v, _params(v, combineFunction="coherenceToP",
+                                                        additionalArgs="8", overlayList=[1]))
+    assert _new(v)[0].params.mrpytoolsStatistics == "corrected"
+    assert F.STATISTICS_FIELD not in params                 # a record of the overlay only
+    C.combine_transform_overlays(v, _params(v, combineFunction="PtoZ", outputName="zm",
+                                            overlayList=[1]), matlab=True)
+    assert _new(v, 4)[0].params.mrpytoolsStatistics == "matlab"
+    C.combine_transform_overlays(v, _params(v, combineFunction="@(x)PtoZ(x)+0",
+                                            overlayList=[1]))
+    assert _new(v, 5)[0].params.mrpytoolsStatistics == "corrected"
+    old = _params(v, combineFunction="@(x)x*2", overlayList=[1])
+    old["mrpytoolsStatistics"] = "corrected"
+    C.combine_transform_overlays(v, old)
+    assert "mrpytoolsStatistics" not in _new(v, 6)[0].params
+    path = str(tmp_path / "test.mat")
+    matfile.savemat(path, {"test": view_get(v, "analysis")})
+    back = as_list(matfile.loadmat(path)["test"].overlays)
+    assert back[3].params.mrpytoolsStatistics == "corrected"
+    assert back[4].params.mrpytoolsStatistics == "matlab"
+
+
+def test_single_precision_clip_comes_from_the_stored_values(ses):
+    """With defaultPrecision 'single' viewSet newOverlay stores float32: clip and range are the
+    float32 extremes, so that the maximum (0.1 rounds up in float32) and the minimum (0.03
+    rounds down) pass the clip test (d >= clip(1) & d <= clip(2)) instead of being masked."""
+    v, _ = ses
+    prefs.set_pref("defaultPrecision", "single")
+
+    def known(x):
+        out = np.full(np.shape(x), 0.05)
+        out[0, 0, 0], out[1, 1, 1] = 0.03, 0.1
+        return out
+    F.register_combine_function("knownValues", known)
+    C.combine_transform_overlays(v, _params(v, combineFunction="knownValues", overlayList=[1]))
+    o = _new(v)[0]
+    data = as_list(o.data)[0]
+    assert data.dtype == np.float32
+    np.testing.assert_array_equal(o.clip, [[float(np.float32(0.03)), float(np.float32(0.1))]])
+    np.testing.assert_array_equal(o.range, o.clip)
+    mask = C.mask_overlay_volume(v, [4], [1])[0][..., 0]
+    assert mask[0, 0, 0] and mask[1, 1, 1] and mask.all()
 
 
 def _by_name(v, name):
@@ -985,19 +1305,22 @@ def coranal_view(session_dir):
 
 @pytest.mark.session
 def test_example_session_coranal(coranal_view):
-    """The Averages corAnal: coherence to p for 160 frames, amplitude masked by coherence, the
-    best of co/ph, and clip masks with the analysis' clipAcrossOverlays (1), each against numpy."""
+    """The Averages corAnal (160 frames, 10 cycles, Highpass): coherence to p with the effective
+    number of frames the dialog proposes (150.6), amplitude masked by coherence, the best of
+    co/ph, and clip masks with the analysis' clipAcrossOverlays (1), each against numpy."""
     v = coranal_view
     co = np.asarray(as_list(view_get(v, "overlay", 1).data)[0], dtype=float)
     amp = np.asarray(as_list(view_get(v, "overlay", 2).data)[0], dtype=float)
     ph = np.asarray(as_list(view_get(v, "overlay", 3).data)[0], dtype=float)
     nframes = int(view_get(v, "nFrames", 1))
     assert nframes == 160
+    n_text, note = C._coherence_n_suggestion(v)
+    assert n_text == "150.6" and "160 frames, 10 cycles, Highpass detrending" in note
     C.combine_transform_overlays(v, _params(v, combineFunction="coherenceToP",
-                                            additionalArgs=str(nframes), overlayList=[1]))
+                                            additionalArgs=n_text, overlayList=[1]))
     p = as_list(_new(v)[0].data)[0]
-    np.testing.assert_allclose(p, (1 - co ** 2) ** (157 / 2), rtol=1e-12)
-    threshold = np.sqrt(1 - 0.05 ** (2 / 157))                       # p = 0.05 at C = 0.1935
+    np.testing.assert_allclose(p, (1 - co ** 2) ** (147.6 / 2), rtol=1e-12)
+    threshold = np.sqrt(1 - 0.05 ** (2 / 147.6))                     # p = 0.05 at C = 0.1994
     assert float(np.mean(p < 0.05)) == pytest.approx(float(np.mean(co > threshold)), abs=1e-5)
     C.combine_transform_overlays(v, _params(v, combineFunction="maskAwithB", overlayList=[2, 1],
                                             additionalArgs="@(x)x>0.3"))

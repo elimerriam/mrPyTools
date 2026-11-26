@@ -7,9 +7,14 @@ roundtrip <session> <out>    read every session file with mrpytools and write it
                              (for checking in MATLAB that Python-written files are identical)
 fix-surface-offset <base>    copy a MATLAB-made FreeSurfer surface/flat base with MATLAB's
                              (1/voxel - 1)-voxel surface offset removed (sub-mm anatomies)
+fix-base-origin <base>       copy a flat (or surface) base made with an anatomy header storing
+                             pixdim(6:8) other than 1 -- MATLAB's File > Import flat, a voxel off
+                             for s0017b -- with its coordinates where makeFlat puts them
 check-session <session>      report groups with more auxParams than scans, which MATLAB's
                              Delete Scan leaves (each later scan then reads its predecessor's
-                             stimfile, dicomInfo, ...); changes nothing; exit status 1 if found
+                             stimfile, dicomInfo, ...), and flat/surface bases made with an
+                             anatomy header storing pixdim(6:8) other than 1 (MATLAB's File >
+                             Import flat); changes nothing; exit status 1 if found
 gui [session] [--read-only]  open the mrLoadRet window (needs the 'gui' extra)
 """
 
@@ -18,6 +23,8 @@ from __future__ import annotations
 import argparse
 import glob
 import os
+import shutil
+import struct
 import sys
 
 import numpy as np
@@ -93,9 +100,60 @@ def cmd_roundtrip(args):
     return 0
 
 
+def _base_stem(path) -> str:
+    """``Anatomy/<name>`` of a saved base given as its .mat, .hdr, .img or .nii file."""
+    path = os.path.abspath(os.fspath(path))
+    stem, ext = os.path.splitext(path)
+    return stem if ext.lower() in (".mat", ".hdr", ".img", ".nii") else path
+
+
+def _base_image(stem):
+    """The NIfTI file(s) of a saved base: ``[<stem>.hdr, <stem>.img]`` or ``[<stem>.nii]``
+    (saveAnat's image beside the .mat sidecar), or [] when there is none."""
+    if os.path.isfile(stem + ".hdr") and os.path.isfile(stem + ".img"):
+        return [stem + ".hdr", stem + ".img"]
+    if os.path.isfile(stem + ".nii"):
+        return [stem + ".nii"]
+    return []
+
+
+#: byte offset of pixdim(6:8) (C: pixdim[5..7]) in a NIfTI-1 / Analyze header
+_PIXDIM_6_OFFSET = 76 + 5 * 4
+
+
+def _copy_base_image(files, out_stem, origin_one=False):
+    """Copy a saved base's NIfTI file(s) to ``out_stem`` -- byte for byte, or with
+    ``origin_one`` pixdim(6:8) set to 1 in the copy's header (every other byte the same).
+    Returns the files written."""
+    written = []
+    for src in files:
+        dst = out_stem + os.path.splitext(src)[1]
+        if origin_one and src.lower().endswith((".hdr", ".nii")):
+            with open(src, "rb") as f:
+                raw = bytearray(f.read())
+            e = "<" if struct.unpack_from("<i", raw, 0)[0] == 348 else ">"
+            struct.pack_into(e + "3f", raw, _PIXDIM_6_OFFSET, 1.0, 1.0, 1.0)
+            with open(dst, "wb") as f:
+                f.write(raw)
+        else:
+            shutil.copyfile(src, dst)
+        written.append(dst)
+    return written
+
+
+def _refuse_existing(paths, source) -> bool:
+    """Print and return True when one of ``paths`` exists or is one of the ``source`` files."""
+    bad = [p for p in paths if os.path.exists(p) or os.path.abspath(p) in source]
+    if bad:
+        print(f"{bad[0]} exists (or is the input); choose another name with --out")
+    return bool(bad)
+
+
 def cmd_fix_surface_offset(args):
     """Write a copy of a MATLAB-made surface/flat base file with MATLAB's FreeSurfer surface
-    offset removed (io.surface.correct_surface_offset). The original is never overwritten."""
+    offset removed (io.surface.correct_surface_offset): ``<name>_offsetFixed.mat``, and copies
+    of its image (``.hdr``/``.img`` or ``.nii``) under that name when they are beside it, so
+    that File > Base anatomy > Load can open it. The original is never overwritten."""
     from .io.surface import correct_surface_offset
     d = matfile.loadmat(args.base)
     if "base" not in d:
@@ -110,12 +168,58 @@ def cmd_fix_surface_offset(args):
     stem = os.path.splitext(os.path.basename(args.base))[0]
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.base)),
                                    stem + "_offsetFixed.mat")
-    if os.path.abspath(out) == os.path.abspath(args.base) or os.path.exists(out):
-        print(f"{out} exists (or is the input); choose another name with --out")
+    out_stem = os.path.splitext(os.path.abspath(out))[0]
+    images = _base_image(os.path.splitext(os.path.abspath(args.base))[0])
+    targets = [out] + [out_stem + os.path.splitext(f)[1] for f in images]
+    if _refuse_existing(targets, {os.path.abspath(args.base)} | set(images)):
         return 1
-    fixed.name = os.path.splitext(os.path.basename(out))[0]     # the base name mrLoadRet shows
+    fixed.name = os.path.basename(out_stem)                   # the base name mrLoadRet shows
     matfile.savemat(out, {"base": fixed})
-    print(f"{args.base}: coordinates moved by {-offset} voxels -> {out} (base '{fixed.name}')")
+    copied = _copy_base_image(images, out_stem)
+    print(f"{args.base}: coordinates moved by {-offset} voxels -> {out} (base '{fixed.name}')"
+          + (f"; image copied to {', '.join(os.path.basename(c) for c in copied)}" if copied
+             else "; no image beside it to copy (Load needs <name>.img/.hdr or .nii beside "
+                  "the .mat)"))
+    return 0
+
+
+def cmd_fix_base_origin(args):
+    """Write a corrected copy of a saved flat (or surface) base made with an anatomy header
+    storing pixdim(6:8) other than 1 -- MATLAB's File > Import flat (io.flat.correct_header_origin):
+    ``<name>_originFixed.mat`` with the coordinates moved to where makeFlat puts them, and its
+    image with pixdim(6:8) = 1 in the header (every other byte copied). The original is never
+    overwritten."""
+    from .io.flat import correct_header_origin
+    stem = _base_stem(args.base)
+    mat, images = stem + ".mat", _base_image(stem)
+    if not os.path.isfile(mat) or not images:
+        print(f"{args.base}: a saved base needs both <name>.mat and its image (<name>.hdr/.img or "
+              "<name>.nii) in the Anatomy folder")
+        return 1
+    d = matfile.loadmat(mat)
+    if "base" not in d:
+        print(f"{mat}: no 'base' variable -- not a base anatomy file")
+        return 1
+    hdr = nifti.read_header(images[0])
+    try:
+        fixed, offset = correct_header_origin(d["base"], hdr)
+    except ValueError as e:
+        print(f"{images[0]}: {e}")
+        return 1
+    out_stem = os.path.splitext(os.path.abspath(args.out))[0] if args.out else \
+        stem + "_originFixed"
+    targets = [out_stem + ".mat"] + [out_stem + os.path.splitext(f)[1] for f in images]
+    if _refuse_existing(targets, {os.path.abspath(mat)} | set(images)):
+        return 1
+    fixed.name = os.path.basename(out_stem)                   # the base name mrLoadRet shows
+    matfile.savemat(out_stem + ".mat", {"base": fixed})
+    copied = _copy_base_image(images, out_stem, origin_one=True)
+    pix = np.ravel(np.asarray(hdr.pixdim, dtype=float))[5:8]
+    print(f"{os.path.basename(images[0])}: made with pixdim(6:8) = "
+          f"[{' '.join('%g' % x for x in pix)}]; coordinates moved up by "
+          f"[{' '.join('%g' % x for x in offset)}] voxels -> {os.path.basename(out_stem)}.mat and "
+          f"{', '.join(os.path.basename(c) for c in copied)} (base '{fixed.name}', pixdim(6:8) "
+          "= 1)")
     return 0
 
 
@@ -172,27 +276,112 @@ def check_session(session_dir) -> list:
     return found
 
 
+def _base_type(base) -> int:
+    t = base.get("type") if isinstance(base, matfile.MatStruct) else None
+    if t is None or matfile.is_empty(t):
+        return 0
+    try:
+        return int(round(float(np.ravel(np.asarray(t, dtype=float))[0])))
+    except (TypeError, ValueError):
+        return 0
+
+
+def check_base_origins(session_dir, last_view=True) -> list:
+    """The flat and surface bases of ``session_dir`` made with an anatomy header storing
+    pixdim(6:8) other than 1 -- MATLAB's File > Import flat (importFlatOFF without params builds
+    the flat from mrFlatViewer's surfaces, which mrFlatViewer put in array coordinates with
+    cbiReadNifti's header, and keeps that header as the base's): their coordinates lie
+    ``(1 - pixdim(6:8))/voxel size`` voxels below where makeFlat, importSurfaceOFF and mrPyTools
+    put the same surfaces (io.flat.header_origin_offset). Looks at the saved bases (an
+    ``Anatomy/<name>.mat`` holding a flat or surface base, with its .hdr/.img or .nii) and, with
+    ``last_view``, at the bases of mrLastView.mat (read whole). Returns ``[(where, base name,
+    base type, pixdim(6:8), offset)]``; nothing is changed."""
+    from .io.flat import header_origin_offset
+    found = []
+
+    def check(where, base, hdr):
+        offset = header_origin_offset(hdr)
+        if np.any(np.abs(offset) > 1e-6):
+            pix = np.ravel(np.asarray(hdr["pixdim"], dtype=float))[5:8]
+            found.append((where, str(base.get("name", "")), _base_type(base), pix, offset))
+
+    for mat in sorted(glob.glob(os.path.join(session_dir, "Anatomy", "*.mat"))):
+        images = _base_image(os.path.splitext(mat)[0])
+        if not images:
+            continue
+        try:
+            base = matfile.loadmat(mat, variable_names=["base"]).get("base")
+        except Exception:  # noqa: BLE001  (not a MAT file mrpytools can read)
+            continue
+        if _base_type(base) not in (1, 2):
+            continue
+        try:
+            hdr = nifti.read_header(images[0])
+        except Exception:  # noqa: BLE001
+            continue
+        check(os.path.relpath(images[0], session_dir), base, hdr)
+    lv = os.path.join(session_dir, "mrLastView.mat")
+    if last_view and os.path.isfile(lv):
+        try:
+            view = matfile.loadmat(lv, variable_names=["view"]).get("view")
+        except Exception:  # noqa: BLE001
+            view = None
+        bases = view.get("baseVolumes") if isinstance(view, matfile.MatStruct) else None
+        for base in as_list(bases) if bases is not None else []:
+            if isinstance(base, matfile.MatStruct) and _base_type(base) in (1, 2):
+                hdr = base.get("hdr")
+                if isinstance(hdr, matfile.MatStruct):
+                    check("mrLastView.mat", base, hdr)
+    return found
+
+
 def cmd_check_session(args):
-    """Report (never fix) the signature of MATLAB's Delete Scan: groups with more auxParams
-    than scans. Exit status 1 when one is found, 2 when there is no mrSession.mat."""
+    """Report (never fix) the signature of MATLAB's Delete Scan -- groups with more auxParams
+    than scans -- and flat/surface bases made with an anatomy header storing pixdim(6:8) other
+    than 1 (MATLAB's File > Import flat). Exit status 1 when one is found, 2 when there is no
+    mrSession.mat."""
     if not os.path.isfile(os.path.join(args.session, "mrSession.mat")):
         print(f"{args.session}: no mrSession.mat")
         return 2
+    status = 0
     found = check_session(args.session)
     if not found:
         print(f"{args.session}: no group has more auxParams than scans")
-        return 0
-    for name, n_scans, n_aux, rows in found:
-        print(f"group {name!r}: {n_scans} scan(s) but {n_aux} auxParams entries")
-        for s, fname, summary in rows:
-            print(f"  {'scan %d' % s if s else 'surplus':>8}  {fname:<28} {summary}")
-    print("\nMATLAB's Delete Scan (viewSet deleteScan) removes a scan but not its auxParams entry,\n"
-          "so from the deleted scan on each scan reads the entry of the scan before it: its\n"
-          "stimfile (event-related and GLM designs), dicomInfo, eye position, spike info and fid\n"
-          "file. Scans made from these (motion compensation, averages, concatenations) read their\n"
-          "original scans' entries. Compare each scan's file with its entry above; relink the\n"
-          "stimfiles that are wrong (Edit > Scan > Link Stimfile, or viewSet stimFilename), then\n"
-          "recompute the analyses that used them. Nothing was changed.")
+    else:
+        status = 1
+        for name, n_scans, n_aux, rows in found:
+            print(f"group {name!r}: {n_scans} scan(s) but {n_aux} auxParams entries")
+            for s, fname, summary in rows:
+                print(f"  {'scan %d' % s if s else 'surplus':>8}  {fname:<28} {summary}")
+        print("\nMATLAB's Delete Scan (viewSet deleteScan) removes a scan but not its auxParams "
+              "entry,\nso from the deleted scan on each scan reads the entry of the scan before "
+              "it: its\nstimfile (event-related and GLM designs), dicomInfo, eye position, spike "
+              "info and fid\nfile. Scans made from these (motion compensation, averages, "
+              "concatenations) read their\noriginal scans' entries. Compare each scan's file with "
+              "its entry above; relink the\nstimfiles that are wrong (Edit > Scan > Link Stimfile, "
+              "or viewSet stimFilename), then\nrecompute the analyses that used them. Nothing was "
+              "changed.")
+    bases = check_base_origins(args.session, last_view=not getattr(args, "no_last_view", False))
+    if not bases:
+        print(f"{args.session}: no flat or surface base made with an anatomy header storing "
+              "pixdim(6:8) other than 1")
+        return status
+    print()
+    for where, name, btype, pix, offset in bases:
+        kind = {1: "flat", 2: "surface"}.get(btype, "base")
+        print(f"{where}: {kind} base {name!r} made with pixdim(6:8) = "
+              f"[{' '.join('%g' % x for x in pix)}]: coordinates "
+              f"[{' '.join('%g' % x for x in offset)}] voxels below makeFlat's placement")
+    print("\nMATLAB's File > Import flat (importFlatOFF without params) builds the flat from "
+          "mrFlatViewer's\nsurfaces, which mrFlatViewer puts in array coordinates with the "
+          "anatomy's header as\ncbiReadNifti reads it, and keeps that header. Where that header "
+          "stores pixdim(6:8) other\nthan 1 (s0017b's stores 0 since October 2017) the flat lies "
+          "(1 - pixdim(6:8))/voxel size\nvoxels below where makeFlat and importSurfaceOFF put the "
+          "same surfaces -- for surfaces\nfrom FreeSurfer, that many voxels off the anatomy on "
+          "each axis, so overlays and ROIs on\nthe flat are read from the wrong voxels. "
+          "'mrpytools fix-base-origin Anatomy/<name>.img'\nwrites a corrected copy of a saved base "
+          "(one only in mrLastView.mat: save it first,\nFile > Base anatomy > Save), or import "
+          "the flat again with mrPyTools. Nothing was changed.")
     return 1
 
 
@@ -216,11 +405,23 @@ def main(argv=None):
     pf.add_argument("--out", default=None, help="output file (default <name>_offsetFixed.mat)")
     pf.add_argument("--force", action="store_true", help="correct a base marked as corrected")
     pf.set_defaults(func=cmd_fix_surface_offset)
+    po = sub.add_parser("fix-base-origin",
+                        help="copy a flat/surface base made with an anatomy header storing "
+                             "pixdim(6:8) other than 1 (MATLAB's File > Import flat) with its "
+                             "coordinates where makeFlat puts them")
+    po.add_argument("base", help="Anatomy/<name>.img (or .hdr, .nii, .mat) of a saved flat or "
+                                 "surface base")
+    po.add_argument("--out", default=None,
+                    help="output name (default <name>_originFixed: .mat and .hdr/.img or .nii)")
+    po.set_defaults(func=cmd_fix_base_origin)
     pc = sub.add_parser("check-session",
                         help="report groups with more auxParams than scans (left by MATLAB's "
-                             "Delete Scan: later scans read their predecessor's stimfile); "
-                             "changes nothing")
+                             "Delete Scan: later scans read their predecessor's stimfile) and "
+                             "flat/surface bases made with an anatomy header storing pixdim(6:8) "
+                             "other than 1 (MATLAB's File > Import flat); changes nothing")
     pc.add_argument("session")
+    pc.add_argument("--no-last-view", action="store_true",
+                    help="do not read mrLastView.mat (read whole) for its bases")
     pc.set_defaults(func=cmd_check_session)
     pg = sub.add_parser("gui", help="open the mrLoadRet main window")
     pg.add_argument("session", nargs="?", default=".")

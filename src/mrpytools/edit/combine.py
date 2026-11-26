@@ -32,11 +32,16 @@ Script use, as MATLAB's::
     v, params = combine_transform_overlays(v, params)
 
 MATLAB's 'justGetParams=1', 'defaultParams=1', 'overlayList=[1 2]' strings are accepted too.
-``matlab=True`` reproduces MATLAB's arithmetic where the port fixes it (combine/functions.py).
+``matlab=True`` reproduces MATLAB's arithmetic where the port fixes it (combine/functions.py);
+the overlays made by a fixed function record which arithmetic made them in
+``params.mrpytoolsStatistics`` ('corrected' or 'matlab'; MATLAB ignores the field). For
+coherenceToP on a corAnal the dialog proposes the effective number of frames as n
+(combine.functions.coranal_effective_n).
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 
 import numpy as np
@@ -48,6 +53,7 @@ from ..combine.mexpr import (AnonymousFunction, MatlabExprError, call_function, 
 from ..core.mlr import mlr
 from ..core.mrinit import put_on_top_of_list
 from ..core.paramsinfo import defaults_of, parse_params_info
+from ..core.prefs import get_pref
 from ..core.view import view_get, view_set
 from ..io.matfile import MatOpaque, MatStruct, as_list, is_empty
 from ..mlab import cell_items
@@ -76,8 +82,9 @@ _BASE_SPACE_NOTE = (" Not available in mrPyTools yet (MATLAB: flat maps only): t
 # ==============================================================================================
 # the dialog
 # ==============================================================================================
-def _print_help(values):
-    """The dialog's 'Print combineFunction Help' button (printHelp)."""
+def _print_help(values, coherence_note=None):
+    """The dialog's 'Print combineFunction Help' button (printHelp). ``coherence_note``: what
+    :func:`_coherence_n_suggestion` says about the current corAnal, added to coherenceToP's."""
     name = values.get("combineFunction")
     if name == "User Defined":
         mlr.warn("(combineTransformOverlays) Please select a combination function")
@@ -86,10 +93,67 @@ def _print_help(values):
     if not text:
         mlr.warn("(combineTransformOverlays) No help available")
         return
+    if name == "coherenceToP" and coherence_note:
+        text += f"\n\nFor the current analysis: n = {coherence_note}."
     mlr.ui.text_window(text, title=f"Help: {name}")
 
 
-def _params_info(functions_menu, io_menu, mode_menu, interp_menu, p):
+def _coherence_n_suggestion(v):
+    """coherenceToP's n for the current analysis when it is a corAnal: ``(text, note)`` -- text
+    the effective number of frames of its coherence (``'150.6'``, combine.functions.
+    coranal_effective_n) when every scan with a coherence has the same frames, cycles and
+    detrending, else None; note the explanation for the dialog. None when the analysis is not a
+    corAnal (or its params cannot be read)."""
+    try:
+        a = view_get(v, "analysis")
+        if not isinstance(a, MatStruct) or str(a.get("type") or "") != "corAnal":
+            return None
+        params = a.get("params")
+        ncycles = [float(x) for x in np.ravel(np.asarray(params.get("ncycles"), dtype=float))]
+        detrend = [str(x) for x in cell_items(params.get("detrend"))] \
+            if not isinstance(params.get("detrend"), str) else [params.get("detrend")]
+        overlays = as_list(a.get("overlays"))
+        co = next((o for o in overlays if str(o.get("name")) == "co"), overlays[0])
+        cells = cell_items(co.get("data")) if not is_empty(co.get("data")) else []
+        settings = {}
+        for s, d in enumerate(cells, start=1):
+            if is_empty(d) or s > len(ncycles) or s > len(detrend):
+                continue
+            nf = int(view_get(v, "nFrames", s))
+            settings.setdefault((nf, int(round(ncycles[s - 1])), detrend[s - 1]), []).append(s)
+    except Exception:  # noqa: BLE001  (a suggestion; the dialog works without it)
+        log.debug("(combineTransformOverlays) no coherenceToP suggestion", exc_info=True)
+        return None
+    if not settings:
+        return None
+    described = []
+    values = []
+    for (nf, nc, det), scans in sorted(settings.items()):
+        try:
+            n_eff = CF.coranal_effective_n(nf, nc, det)
+        except ValueError:
+            return None
+        values.append(f"{n_eff:.1f}")
+        which = f"scan{'s' if len(scans) > 1 else ''} {', '.join(str(s) for s in scans)}: "
+        described.append(f"{which if len(settings) > 1 else ''}{n_eff:.1f} ({nf} frames, {nc} "
+                         f"cycles, {det} detrending)")
+    if len(settings) == 1:
+        return values[0], (f"{described[0]}, the effective number of frames of this corAnal's "
+                           "coherence")
+    return None, ("different for its scans -- " + "; ".join(described) + " -- run "
+                  "Combine/Transform once per setting, or give the n of the scans you look at")
+
+
+def _params_info(functions_menu, io_menu, mode_menu, interp_menu, p, coherence=None):
+    note = coherence[1] if coherence else None
+    args_help = ("constant scalar arguments for functions that take both arrays and scalars. "
+                 "These arguments will be input at the end of each function call. They must be "
+                 "separated by commas. If using vector argument, do not use commas inside square "
+                 "brackets. ")
+    if note:
+        args_help += f"For coherenceToP on this corAnal: n = {note} (coherenceToP's help)"
+        args_help += (", proposed when the field is left empty. " if coherence[0] else ". ")
+    help_callback = functools.partial(_print_help, coherence_note=note) if note else _print_help
     return [
         ["combineFunction", functions_menu, "type=popupmenu",
          "name of the function to apply. This is a list of existing combine functions in the "
@@ -125,10 +189,7 @@ def _params_info(functions_menu, io_menu, mode_menu, interp_menu, p):
          "constant arguments for functions that accept them. Arguments must be separated by "
          "commas. for Array input/output type, each argument will be repeated in a matrix of "
          "same dimensions of the overlay "],
-        ["additionalArgs", p["additionalArgs"],
-         "constant scalar arguments for functions that take both arrays and scalars. These "
-         "arguments will be input at the end of each function call. They must be separated by "
-         "commas. If using vector argument, do not use commas inside square brackets. "],
+        ["additionalArgs", p["additionalArgs"], args_help],
         ["passView", p["passView"], "type=checkbox",
          "Check this if the function requires the current mrLoadRet view"],
         ["clip", p["clip"], "type=checkbox", "Mask overlays according to clip values"],
@@ -147,7 +208,7 @@ def _params_info(functions_menu, io_menu, mode_menu, interp_menu, p):
          "the data is exported to a volume in an arbitrary space. ROIs and overlays defined "
          "outside this new group will not be in register." + _BASE_SPACE_NOTE],
         ["outputName", p["outputName"], "radical of the output overlay names"],
-        ["printHelp", 0, "type=pushbutton", "callback", _print_help, "passParams=1",
+        ["printHelp", 0, "type=pushbutton", "callback", help_callback, "passParams=1",
          "buttonString=Print combineFunction Help",
          "Prints combination function help in command window"],
     ]
@@ -182,7 +243,11 @@ def _defaults_like_mrparamsdefault(info):
 
 def _ask_params(v, default_params):
     """The dialog loop of combineTransformOverlays (lines 26-126). Returns the params (dict, with
-    overlayList) and the paramsInfo, or (None, None) when cancelled."""
+    overlayList) and the paramsInfo, or (None, None) when cancelled.
+
+    Beyond MATLAB: on a corAnal, coherenceToP chosen with additionalArgs left empty (MATLAB then
+    fails: n is required) reopens the dialog once, with the effective number of frames of the
+    corAnal's coherence filled in and a message saying so (:func:`_coherence_n_suggestion`)."""
     functions_menu = ["User Defined"] + CF.combine_function_names()
     if default_params and len(functions_menu) > 1:
         functions_menu = put_on_top_of_list(functions_menu[1], functions_menu)
@@ -192,9 +257,11 @@ def _ask_params(v, default_params):
     p = {"customCombineFunction": "", "nOutputOverlays": 1.0, "additionalArrayArgs": "",
          "additionalArgs": "", "clip": 0, "alphaClip": 0, "passView": 0, "baseSpace": 0,
          "exportToNewGroup": 0, "outputName": ""}
+    coherence = _coherence_n_suggestion(v)
+    proposed = False
     last = None
     while True:
-        info = _params_info(functions_menu, io_menu, mode_menu, interp_menu, p)
+        info = _params_info(functions_menu, io_menu, mode_menu, interp_menu, p, coherence)
         if default_params:
             values, _ = _defaults_like_mrparamsdefault(info)
         else:
@@ -236,6 +303,13 @@ def _ask_params(v, default_params):
                 _base_type(v) != 1:
             problem = ("(combineTransformOverlays) Base space conversion is not yet compatible "
                        "with using (alpha) masking.")
+        elif (not proposed and coherence and coherence[0] and str(effective).strip() ==
+              "coherenceToP" and not str(values.get("additionalArgs") or "").strip()):
+            proposed = True                  # once: an n cleared again goes on (MATLAB's error)
+            p["additionalArgs"] = coherence[0]
+            problem = (f"(combineTransformOverlays) coherenceToP needs n, the number of time "
+                       f"samples: additionalArgs is now {coherence[1]} (coherenceToP's help). "
+                       "Press OK to use it, or type another n.")
         if problem is not None:
             mlr.warn(problem)
             key = repr(sorted((k, str(x)) for k, x in values.items()))
@@ -398,16 +472,34 @@ def _to_overlay_array(out):
     return np.array(a, dtype=float)
 
 
-def _scalar_mode(fn, array_args, extra_args, nout):
+def _same_in_every_call(a) -> bool:
+    """Whether an argument that every per-voxel call of Scalar mode receives unchanged can be
+    passed as it is to a single call on the whole arrays: a numeric or logical scalar, text, a
+    function handle, or another object (the view). Not a numeric array of another size: cellfun's
+    per-voxel calls would fail on its non-scalar result (or, for max(x,[]), reduce a scalar),
+    where the whole-array call would broadcast it (or reduce the volume)."""
+    if isinstance(a, str) or is_function_handle(a):
+        return True
+    if isinstance(a, (np.ndarray, np.generic, bool, int, float)):
+        return np.size(a) == 1
+    return True
+
+
+def _scalar_mode(fn, overlays, consts, extra_args, nout):
     """cellfun(fn, C1, C2, ..., extra...) with 'UniformOutput' true: fn on each voxel (column-major
-    order); each call must return scalars. An element-wise function is called once on the whole
-    arrays instead (the same numbers). nout = 0 calls it for nothing but its effects."""
-    shape = np.shape(array_args[0])
-    if CF.is_pointwise(fn, list(array_args) + list(extra_args)):
+    order) of the ``overlays``, with the ``consts`` (additionalArrayArgs) and ``extra_args``
+    (additionalArgs, the view) in every call; each call must return scalars. An element-wise
+    function is called once on the whole arrays instead (the same numbers) when every other
+    argument can stand in for its per-voxel copies (:func:`_same_in_every_call`). nout = 0
+    calls it for nothing but its effects."""
+    shape = np.shape(overlays[0])
+    rest = list(consts) + list(extra_args)
+    if all(_same_in_every_call(a) for a in rest) and \
+            CF.is_pointwise(fn, list(overlays) + rest):
         if isinstance(fn, AnonymousFunction):
-            outs = fn.mcall(list(array_args) + list(extra_args), nout, elementwise=True)
+            outs = fn.mcall(list(overlays) + rest, nout, elementwise=True)
         else:
-            outs = call_function(fn, list(array_args) + list(extra_args), nout)
+            outs = call_function(fn, list(overlays) + rest, nout)
         res = []
         for o in outs:
             a = _to_overlay_array(o)
@@ -416,12 +508,10 @@ def _scalar_mode(fn, array_args, extra_args, nout):
             res.append(a)
         return res
     n = int(np.prod(shape))
-    flats = [np.asarray(a, dtype=float).ravel(order="F") if isinstance(a, np.ndarray) and
-             a.shape == shape else a for a in array_args]
+    flats = [np.asarray(a, dtype=float).ravel(order="F") for a in overlays]
     results = [np.empty(n) for _ in range(nout)]
     for i in range(n):
-        args = [np.array(f[i]) if isinstance(f, np.ndarray) and f.ndim == 1 else f for f in flats]
-        outs = call_function(fn, args + list(extra_args), nout)
+        outs = call_function(fn, [np.array(f[i]) for f in flats] + rest, nout)
         for k, o in enumerate(outs):
             a = np.asarray(o)
             if a.size != 1 or a.dtype == object or isinstance(o, str):
@@ -575,7 +665,7 @@ def _combine(v, params, matlab=False):
     # evaluate the function
     scan_range = [0] if io_type == "Structure" else list(range(n_scans))
     output = {}                                        # (scan, k, op) -> array or struct
-    with CF.matlab_statistics(matlab):
+    with CF.matlab_statistics(matlab), CF.record_fixed_functions() as fixed_used:
         for op in range(n_ops):
             for s in scan_range:
                 inputs = inputs_for(s, op)
@@ -618,6 +708,17 @@ def _combine(v, params, matlab=False):
         return []
     names = _output_names(params, overlay_names, n_inputs, n_ops, array_args, extra_args)
     group_name = view_get(v, "groupName")
+    # which arithmetic made the values, when a function the port fixes ran (MATLAB ignores the
+    # field; a value copied in with the params of an older overlay is not kept)
+    variant = CF.statistics_variant(fixed_used)
+    overlay_params = params.copy(deep=False)
+    overlay_params.rmfield(CF.STATISTICS_FIELD)
+    if variant is not None:
+        overlay_params[CF.STATISTICS_FIELD] = variant
+    # viewSet newOverlay stores single precision with defaultPrecision 'single': clip and range
+    # come from the values as stored, so that the extremes are not clipped away (MATLAB computes
+    # in the data's precision)
+    single = get_pref("defaultPrecision") == "single"
     new_overlays = []
     for op in range(n_ops):                     # cellReshape: output k of operation op is
         for k in range(nout):                   # column k + nout*op
@@ -626,7 +727,7 @@ def _combine(v, params, matlab=False):
             o["function"] = "combineTransformOverlays"
             o["interrogator"] = ""
             o["type"] = "combination"
-            o["params"] = params.copy(deep=False)          # (MATLAB: each overlay its own copy)
+            o["params"] = overlay_params.copy(deep=False)  # (MATLAB: each overlay its own copy)
             o["clip"] = None
             o["range"] = None
             o["name"] = None
@@ -645,13 +746,15 @@ def _combine(v, params, matlab=False):
             # maxValue = max(allScansData(allScansData<inf)); minValue = min(allScansData(... >
             # -inf)), scan by scan instead of on cell2mat of all scans
             highs, lows = [], []
-            with np.errstate(invalid="ignore"):
+            with np.errstate(invalid="ignore", over="ignore"):
                 for d in scan_data:
+                    if single:
+                        d = np.asarray(d, dtype=np.float32)
                     below, above = d[d < np.inf], d[d > -np.inf]
                     if below.size:
-                        highs.append(below.max())
+                        highs.append(float(below.max()))
                     if above.size:
-                        lows.append(above.min())
+                        lows.append(float(above.min()))
             if highs and lows:
                 lo, hi = float(min(lows)), float(max(highs))
                 o["clip"] = np.array([[lo, hi]])
@@ -688,7 +791,7 @@ def _evaluate(fn, io_type, inputs, array_args, extra_args, view, nout, scan, n_s
     # Scalar: each additional array argument is a constant in every call
     consts = [np.array(float(np.ravel(a)[0])) if not isinstance(a, str)
               and not is_function_handle(a) else a for a in array_args]
-    return _scalar_mode(fn, list(inputs) + consts, tail, nout)
+    return _scalar_mode(fn, list(inputs), consts, tail, nout)
 
 
 # ==============================================================================================
@@ -715,6 +818,7 @@ def _run(v, params=None, *args, just_get_params=None, default_params=None, overl
         params = _as_params_struct(values, info)
     else:
         params = _as_params_struct(params)
+        params.rmfield(CF.STATISTICS_FIELD)         # a record of an overlay, not a parameter
     if overlay_list is not None:
         params["overlayList"] = _store_list(overlay_list)
     if params.get("combineFunction") == "User Defined":

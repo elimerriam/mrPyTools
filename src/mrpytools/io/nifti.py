@@ -620,7 +620,12 @@ def write_nifti(fname, data, hdr: MatStruct | None = None, prec: str | None = No
     (float32 for a new header), as in MATLAB. mrTools' saveAnat/saveNewTSeries pass 'float32'.
 
     Value conversion follows cbiWriteNifti's convertData exactly, including MATLAB integer
-    arithmetic for integer input data, rounding half away from zero and saturation.
+    arithmetic for integer input data, rounding half away from zero and saturation. NaN is
+    written as 0 for every integer type, int16 included: convertData's first case lists 'int16'
+    (cbiWriteNifti.m:286), so its ``short_nan`` case ({'int16','short'}, NaN -> -32768) is
+    reached only when ``prec`` is 'short' -- cbiCreateNiftiHeader then keeps that name, while a
+    header's datatype 4 is always 'int16'. ``short_nan`` has that meaning here too.
+    (cbiReadNifti does read -32768 in an int16 file as NaN.)
 
     Includes the 1-D surface hack: a 1xN image with N > 32767 is stored as
     ceil(N/32767) x 32767 padded with NaN and ``"<N>:"`` prefixed to descrip.
@@ -673,10 +678,8 @@ def write_nifti(fname, data, hdr: MatStruct | None = None, prec: str | None = No
         elif md in _MAXINT:
             out = mround(out)
     if md in _MAXINT:
-        if md == "int16":
-            out[np.isnan(out)] = -32768 if short_nan else 0
-        else:
-            out[np.isnan(out)] = 0
+        # (MATLAB's matlab_datatype stays 'short' only for prec='short': the second case)
+        out[np.isnan(out)] = -32768 if (short_nan and prec == "short") else 0
     elif out.dtype.kind == "f":
         # MATLAB's NaN has the sign bit set (0xFFF8... / 0xFFC00000); match it bit for bit
         out[np.isnan(out)] = _MATLAB_NAN

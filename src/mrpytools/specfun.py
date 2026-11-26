@@ -12,8 +12,9 @@ when it is installed.
 function       method                                                                      accuracy
 =============  ==========================================================================  =========
 norminv        Wichura's algorithm AS 241 (PPND16), with the tails in sqrt(-log p): p      5e-16
-               down to the smallest subnormal (norminv(1e-300) = -37.047...)               relative
-normcdf        0.5*erfc(-z/sqrt(2)) with the standard library's ``math.erfc``, as          ~1e-15
+               down to the smallest subnormal (norminv(1e-300) = -37.047...,               relative
+               norminv(4.9e-324) = -38.467..., 2.5e-16)
+normcdf        0.5*erfc(-z/sqrt(2)) with the standard library's ``math.erfc``, as          see below
                MATLAB's normcdf
 betainc        regularized incomplete beta: continued fraction (modified Lentz), the       see below
                complement through I_x(a,b) = 1 - I_{1-x}(b,a); prefactor from ``lgamma``
@@ -23,12 +24,22 @@ tcdf, fcdf,    through betainc / gammainc as MATLAB's own tcdf, fcdf, chi2cdf (s
 chi2cdf        branches, so ``1 - tcdf(...)`` rounds as MATLAB's does)
 =============  ==========================================================================  =========
 
+normcdf: rounding z/sqrt(2) (as MATLAB's normcdf does) changes erfc's argument w by up to eps
+relative, and erfc(w) by about 2 w^2 = z^2 times that, so the relative error grows as z^2 eps
+in the lower tail (measured against 60-digit references: 1.4e-16 at z = -1, 8.4e-16 at -3,
+5.7e-15 at -8, 8.8e-15 at -10, 3.6e-14 at -20, 1.4e-13 at -37.5); below z = -37.5 the result is
+subnormal (under 2.2e-308) and has fewer significant digits (3e-9 relative at z = -38).
+
 betainc and gammainc: the continued fractions and series converge to machine precision; the
 prefactor ``exp(lgamma(a+b) - lgamma(a) - lgamma(b) + a*log(x) + b*log(1-x))`` carries a relative
-error of up to about 2*eps times the sum of the magnitudes of its exponent's terms: ~1e-14 for
-a+b ~ 50 and moderate tails, 1e-13 for a = 80, b = 0.5 (tcdf with 160 degrees of freedom), 4e-13
-for a+b = 330 (measured against exact rational values; tests/test_combine.py). Values below the
-smallest double underflow to 0.
+error of up to about 2*eps times the sum of the magnitudes of its exponent's terms, which grows
+with the degrees of freedom: ~1e-14 for a+b ~ 50 and moderate tails, 1e-13 for a = 80, b = 0.5
+(tcdf with 160 degrees of freedom), 4e-13 for a+b = 330 (measured against exact rational
+values; tests/test_combine.py); tcdf(-3, nu) is off by 3e-14 at nu = 100, 1.4e-13 at 1e3, 6e-12
+at 1e4, 2.5e-11 at 1e5 and 7.2e-10 at 1e6 (against the exact finite series for even nu; above
+1e7 tcdf is normcdf, as MATLAB's), gammainc(x, a) near its centre by 4e-13 at a = 1e3, 4e-12 at
+1e4, 4e-10 at 1e5 and 6e-10 at 1e6 (against the exact finite sums for integer a). Values below
+the smallest double underflow to 0.
 """
 
 from __future__ import annotations

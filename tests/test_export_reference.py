@@ -5,6 +5,10 @@ reference file is absent (suite 'export' of tests/_reference.py), and a test who
 MATLAB skips with MATLAB's error message. The reference holds what mrTools' own imwrite,
 mrExport2SR, mlrExportROI, mrSliceExport, mlrExportForAnalysis and importOverlay wrote or
 installed on the example session (read only: the files went to a temporary folder).
+mrSliceExport ran in a mrLoadRet window of its own (its images come from refreshMLRDisplay,
+which needs one), importOverlay with refreshMLRDisplay replaced by a stand-in that draws
+nothing; a reference_export.mat made before those changes recorded both parts as failed (their
+tests skip with the error): run export_check again.
 """
 
 import os
@@ -241,6 +245,11 @@ def test_export_images_match_mrsliceexport(ref, mview, tmp_path):
     view_set(v, "curOverlay", 1)
     assert int(view_get(v, "baseSliceIndex")) == int(np.ravel(m.sliceIndex)[0])
     view_set(v, "curSlice", float(np.ravel(m.curSlice)[0]))
+    if "overlayClip" in m:
+        # (in MATLAB's window these come from its sliders, which viewSet curOverlay sets)
+        print(f"overlay clip: MATLAB's window {np.ravel(m.overlayClip).tolist()}, here "
+              f"{[view_get(v, 'overlayMin'), view_get(v, 'overlayMax')]}; alpha "
+              f"{float(np.ravel(m.alpha)[0])} and {view_get(v, 'alpha')}")
     slices = [float(s) for s in np.ravel(m.sliceList)]
     scans = [int(s) for s in np.ravel(m.scanList)]
     args = (np.ravel(m.imrange), slices)
@@ -292,6 +301,8 @@ def test_export_for_analysis_matches_mlrexportforanalysis(ref, mview):
                                   np.asarray(mr.scanCoords, float))
     assert orr.n == float(np.ravel(mr.n)[0])
     np.testing.assert_array_equal(np.asarray(orr.tSeries, float), np.asarray(mr.tSeries, float))
+    # double whatever defaultPrecision (loadROITSeries' nan(n, frames))
+    assert np.asarray(orr.tSeries).dtype == np.asarray(mr.tSeries).dtype == np.float64
     np.testing.assert_allclose(orr.scan2roi, mr.scan2roi, atol=1e-10)
     for f in ("framePeriod", "nFrames", "scanNum"):
         assert float(np.ravel(orr[f])[0]) == float(np.ravel(mr[f])[0]), f

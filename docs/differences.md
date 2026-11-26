@@ -9,7 +9,7 @@ crashes and data errors; list every deviation here.
 |---|---|---|
 | `viewGet 'datadir'/'tseriesdir'/'roidir'/...` create missing directories as a side effect (recreating pruned `Raw/`) | reading never creates directories; writers create only the directory they write into | io/session.py |
 | corAnal merge drops `trigonometricFunction` from old params | (Phase 6) | — |
-| `setRangeToMax` for alpha overlays references an undefined variable `clip` (error) | uses the alpha overlay's clip | render/overlay.py |
+| `setRangeToMax` for alpha overlays calls `clip` where it means the alpha overlay's clip (computeOverlay.m:168/170): with mrTools first on the path that is mrTools' own clip.m, which returns 1 and 2, so the alpha range is [1 2] and nearly every voxel gets full alpha (the alpha overlay has no effect); behind MATLAB's built-in clip (R2024a+) it errors | uses the alpha overlay's clip | render/overlay.py |
 | `setRangeToMaxAcrossSlices[AndScans]` compare with `colorRange(1)`/`(2)` (linear indexing: overlay 1's row) | each overlay's own row | render/overlay.py |
 | surfaces imported from FreeSurfer (mlrImportFreeSurfer's freeSurfer2off, then importSurfaceOFF) land (1/d - 1) voxels off the anatomy on each axis for voxel size d: 0.3 mm per axis at 0.7 mm, nothing at 1 mm (details and evidence: "FreeSurfer import" below) | import_surface_off corrects it by default for surfaces in a FreeSurfer subject's surfRelax (`fix_freesurfer_offset=False` reproduces MATLAB); `mrpytools fix-surface-offset` corrects existing MATLAB-made bases | io/surface.py, cli.py |
 | `setRangeToMaxAroundZero` (computeOverlay.m) takes `max(abs(overlayIm(mask)))`, which indexes overlay 1's slab, so a second displayed overlay gets overlay 1's colour range (the setRangeToMax branch uses `overlayIm(:,:,iOverlay)`). Previously listed under "Kept on purpose"; moved 2026-11-23 because it changes the colour scale. | each overlay's own values | render/overlay.py |
@@ -40,7 +40,7 @@ crashes and data errors; list every deviation here.
 | `base2mag` with sform_code 0 uses the *current* base's qform; `base2scan` fallback uses the *current* scan's/base's qforms (pass `cur_base_qform`/`cur_scan_qform`) | core/xforms.py |
 | `cbiReadNiftiHeader`'s `is_analyze` is `[]` (never true), so qform44/sform44 are always computed | io/nifti.py |
 | `cbiCreateNiftiHeader` sets `qform_code` (not `sform_code`) to 1 when an sform exists with sform_code 0 | io/nifti.py |
-| `cbiWriteNifti` integer conversion: slope = max/MAXINT (in the data's integer class for integer data), round half away from zero, saturate | io/nifti.py |
+| `cbiWriteNifti` integer conversion: slope = max/MAXINT (in the data's integer class for integer data), round half away from zero, saturate; NaN written as 0 for every integer type, int16 included (-32768 only for prec 'short' with short_nan, the one case where cbiWriteNifti's code reaches it) | io/nifti.py |
 | `isscan` rejects scans with any unknown field; `isroi`/`isbase`/`isview` delete unknown fields | core/validate.py |
 | unknown colour names in `color2RGB` give white | core/mlrutil.py |
 | `mlrImageGetNiftiHeader` copies `pixdim` from the original file header, so after loadAnat's LPI reorientation `base.hdr.pixdim` is *not* permuted (and keeps the TR of a 4-D file); `matlab_datatype` stays 'float32' | io/mlrimage.py |
@@ -223,8 +223,8 @@ Found in code that is **not ported yet** -- fix these when porting:
 |---|---|---|---|
 | GLM_v2/newGlmAnalysis/glmPlot.m:207-210, `sqrt(mean(f.betaSte.^2,3))` | the "ROI estimate standard error (assuming no spatial correlation)" option leaves out the 1/n: the SE of a mean of n independent estimates is sqrt(mean(se^2)/n) | too large by sqrt(nVoxels), 10x at 100 voxels | ROI error-bar menu, option 3 (option 1 is the default) |
 | glmPlot.m:241,247 with getGlmStatistics.m:890,893 | the bootstrap confidence interval is stored as its full width and drawn as +- that width | interval drawn twice as wide | only with the "(EXPERIMENTAL)" bootstrapIntervals option |
-| GLM_v2/combineTransformOverlayFunctions/coherenceToP.m:19 | applies the one-regressor correlation t-test to a coherence fitted with two regressors (cos and sin) after detrending; the null is F(2, n-3) on C^2 | p about 10x too small near usual thresholds (n=160, C=0.25: 7e-4 instead of 6e-3) | Combine/Transform Overlays -- **ported and fixed 2026-11-25**: p = (1-C^2)^((n-3)/2) (`matlab=True` reproduces MATLAB; "Combine/Transform Overlays" below) |
-| combineTransformOverlayFunctions/rmHotellingT2.m:67 vs 70, 77-79 | mean vector from nanmean per variable, but N and the covariance from complete samples only | only when the variables' NaN masks differ | rarely -- **ported and fixed 2026-11-25** (with the chi-square approximation MATLAB uses from 50 pairs on, also fixed; `matlab=True` reproduces both) |
+| GLM_v2/combineTransformOverlayFunctions/coherenceToP.m:19 | applies the one-regressor correlation t-test to a coherence fitted with two regressors (cos and sin); without detrending the null is F(2, n-3) on C^2, and corAnal's default 'Highpass' detrending removes of the order of nCycles more denominator degrees of freedom | p about 10x too small near usual thresholds (160 frames, 10 cycles, Highpass, C = 0.25: 7.2e-4 instead of 8.6e-3); 28% of white-noise voxels below 0.05 | Combine/Transform Overlays -- **ported and fixed 2026-11-25**: p = (1-C^2)^((n-3)/2) with n corAnal's effective number of frames (150.6 for 160 frames, 10 cycles, Highpass; the dialog proposes it; `matlab=True` reproduces MATLAB; "Combine/Transform Overlays" below) |
+| combineTransformOverlayFunctions/rmHotellingT2.m:67 vs 70, 77-79 | mean vector from nanmean per variable, but N and the covariance from complete samples only | only when the variables' NaN masks differ | rarely -- **ported and fixed 2026-11-25** (with the chi-square approximation MATLAB uses from 50 pairs on, also fixed; `matlab=True` reproduces both; a negative T2 from collinear pairs gives P = 1 in both, as MATLAB's cdfs) |
 | Plot/mlrSpikeDetector.m:121-126,147,156 | with useMedian, the interquartile range is used as if it were the SD | reported z is 0.74x a Gaussian z; the threshold is 1.35x stricter than stated | non-default useMedian box |
 | getGlmStatistics.m:962 | in 'Or' mode the "T" overlay is sqrt(F) with more than one numerator degree of freedom, so it is not t-distributed (its p-values are right) | mislabelled statistic | 'Or' contrasts |
 
@@ -418,7 +418,37 @@ saveAnat writes them (data and NaN mask bit-identical), every non-interpolated f
 coordMap file names and field order, dims, range, clip, type, vol2mag, vol2tal, permutationMatrix,
 hdr) and coordMap.innerCoords/outerCoords within 8.6e-14 voxel (28 % of entries differ at all; zero
 masks identical). tests/test_flat_import.py. ~0.25 s for those 8k-vertex patches at flatRes 4,
-0.8 s for a 41k-vertex patch at flatRes 2, 3 s for a 138k-vertex hemisphere.
+0.8 s for a 41k-vertex patch at flatRes 2, 3 s for a 138k-vertex hemisphere. (Both stored bases
+came from makeFlat; no flat made by MATLAB's File > Import flat was available to compare with --
+its placement, below, rests on the source and on the arithmetic checked against those bases.)
+
+**Fixed on purpose (2026-11-25): MATLAB's File > Import flat places flats with mrFlatViewer's
+header.** The menu calls importFlatOFF without params (mrLoadRetGUI.m:762); that path runs
+mrFlatViewer and builds the base from its state (importFlatOFF.m:40-46, 117-125):
+`flat.locsInner/locsOuter = gFlatViewer.surfaces.*.vtcs(...)`, `flat.hdr = gFlatViewer.anat.hdr`.
+mrFlatViewer put those surfaces in array coordinates with the anatomy's header as cbiReadNifti
+reads it (mlrImageReadNifti, mrFlatViewer.m:328, 1355-1362), whose *stored* pixdim(6:8) is
+array2world's origin (`-pixdim(6:8) - 1`); makeFlat's call, importFlatOFF(params) (makeFlat.m:205,
+348; importFlatOFF.m:64), and importSurfaceOFF use mlrImageReadNiftiHeader's copy, where pixdim(6:8)
+is 1. So for an anatomy whose header stores something else the menu's flat lies
+(1 - pixdim(6:8))/voxel size voxels lower on each axis than the same patch through makeFlat --
+one voxel (1.7 mm) for s0017b, whose 0017b_mprage_pp.hdr stores 0 since it was rewritten on 2 Oct
+2017; nothing for CBPatient4_7T, which stores 1 -- and the base keeps that raw header (pixdim(5:8)
+= 0 in the saved .hdr). Which placement is right: the surfaces belong where FreeSurfer has them,
+and at 1 mm makeFlat's is that one -- s0017b's lh/rh.white land within 0.01 voxel of FreeSurfer's
+own vertex positions, where the white/grey boundary is sharpest (mean -dI/dn 24.5 / 23.6 per mm),
+while at the menu's placement it is half as sharp (12.9 / 13.0); freeSurfer2off's "-1 for OFF
+compatibility" assumes pixdim(6:8) = 1 (s0017b's header stored 1 before the rewrite, as its
+September 2017 patches show: "makeFlat and mrFlatMesh" below). Overlays and ROIs shown on a
+menu-imported s0017b flat are therefore read one voxel off on each axis. (For SurfRelax's own
+surfaces over an anatomy whose header holds a real SurfRelax origin -- none seen -- the stored
+value would be the right one, and importSurfaceOFF and makeFlat, like mrPyTools, have misplaced
+them since mrTools moved to mlrImageReadNiftiHeader in 2015.)
+
+| MATLAB | mrPyTools | where |
+|---|---|---|
+| File > Base anatomy > Import flat (and `importFlatOFF('x.off')`): the surfaces placed with cbiReadNifti's header, which becomes the base's (above) | every import places flats as makeFlat does, with mlrImageReadNiftiHeader's header kept as the base's; `import_flat_off(..., fix_menu_import=False)` / `import_flat(v, fix_menu_import=False)` reproduce the menu exactly -- its placement and its raw header (tests: exactly one voxel below the stored makeFlat base inside the patch, 0 outside, on s0017b). Import flat says so (an INFO line) when the anatomy stores pixdim(6:8) other than 1 | io/flat.py, edit/surfaces.py |
+| -- | existing bases: `mrpytools check-session <session>` lists the saved (Anatomy/) and mrLastView.mat flat and surface bases whose header stores pixdim(6:8) other than 1, with their offset (a base keeps the header its coordinates were made with, so the header tells: importSurfaceOFF and makeFlat bases store 1); `mrpytools fix-base-origin Anatomy/<name>.img` writes `<name>_originFixed.hdr/.img/.mat` -- the coordinates moved up by (1 - pixdim(6:8))/voxel size inside the patch (`io.flat.correct_header_origin`; coordMap.originCorrection records it), the header copied with pixdim(6:8) = 1 and every other byte as it was; never overwrites. On s0017b the moved menu base equals the stored makeFlat base to 1e-13 voxel. The Flat Viewer follows such a base's own convention (warning that it is affected; "Flat Viewer and Surface Viewer") | cli.py, io/flat.py |
 
 | MATLAB | mrPyTools | where |
 |---|---|---|
@@ -431,7 +461,7 @@ masks identical). tests/test_flat_import.py. ~0.25 s for those 8k-vertex patches
 | vol2mag/vol2tal come from loading the whole anatomy into a temporary view (loadAnat) | read from the anatomy's .mat sidecar, the same values; loadAnat's "No base coordinate frame" warning is kept. flat.blurMap, computed and never used, is skipped | io/flat.py |
 | a flat whose parent indexes exceed the chosen surfaces or curvature: index error | refused with a warning naming the sizes | io/flat.py |
 | mrFlatViewer checks candidate outer surfaces against the inner list (so the default GM is listed twice and the inflated surface not at all), re-reads the first curvature guess for every candidate, and validates anatomies by loading each volume | each list is checked against itself, the first matching curvature file is used, anatomies are validated by their header; the defaults are MATLAB's | io/flat.py flat_viewer_choices |
-| File > Base anatomy > Import flat: importFlatOFF's file dialog, mrFlatViewer (the patch on the surfaces in 3-D, with file popups), then importFlatOFF's 'Flat patch parameters' dialog | the file dialog, then one parameter dialog with mrFlatViewer's file popups (each with "Find file") and importFlatOFF's parameters, plus the fixFreeSurferOffset checkbox; no 3-D view; surfaces and curvature that do not have the patch's parent vertex count are refused before importing (mrFlatViewer drops them from its lists with a warning) | edit/surfaces.py |
+| File > Base anatomy > Import flat: importFlatOFF's file dialog, mrFlatViewer (the patch on the surfaces in 3-D, with file popups), then importFlatOFF's 'Flat patch parameters' dialog | the file dialog, then one parameter dialog with mrFlatViewer's file popups (each with "Find file") and importFlatOFF's parameters, plus the fixFreeSurferOffset checkbox, with mrFlatViewer's 3-D view in a window beside it (since 2026-11-25: "Flat Viewer and Surface Viewer"); surfaces and curvature that do not have the patch's parent vertex count are refused before importing (mrFlatViewer drops them from its lists with a warning) | edit/surfaces.py |
 
 Kept: the X-Y swap and the flipped row order ("why is this flip required???"); coordMap.dims is
 `hdr.dim([2 3 4])` (importSurfaceOFF uses [3 2 4]); `A(isnan(map)) = 0` on the rows x cols x 3
@@ -657,8 +687,11 @@ Step 3b of session 8: Overlays > Combine/Transform Overlays, GLM_v2's combineTra
 functions.py), the MATLAB expressions its dialog takes (combine/mexpr.py, combine/builtins.py)
 and the Statistics Toolbox functions they need, without scipy (specfun.py). Compared with MATLAB
 by tests/test_combine_reference.py (validation/combine_check.m: the functions on synthetic
-overlays, ~90 MATLAB expressions, the distributions on grids, and combineTransformOverlays itself
-in 18 settings on the example session's corAnal, in memory only).
+overlays, ~105 MATLAB expressions, the distributions on grids, and combineTransformOverlays
+itself in 18 settings on the example session's corAnal, in memory only). Review fixes of the same
+day: the effective n for coherenceToP after corAnal's detrending, the record of the arithmetic in
+each overlay, PtoZ's p = 0, Hommel in O(n log n), and the evaluator (1./x, a.^b', reductions of
+[], Scalar mode with vector arguments).
 
 **MATLAB code in the dialog, without MATLAB.** combineTransformOverlays `str2func`s the combine
 function (a name such as `max`, or `@(x,y)x-y`) and parseArguments `eval`s each additional
@@ -674,17 +707,24 @@ counterpart of MATLAB's .m files: `combine.register_combine_function` from a plu
 
 | | supported | not supported (refused, saying so) |
 |---|---|---|
-| syntax | numbers, 'text', [a b; c d], [], a:b, a:d:b, + - .* ./ .\\ .^, comparisons, & \| ~ && \|\|, * / \\ ^ ' with a scalar operand (or a vector/matrix transpose), parentheses, function calls, @(x,y) expr, @name, true false pi NaN Inf eps | indexing (`x(2)`, `end`, `:`), cell arrays, structures (`s.data`), assignments and statements, complex numbers (`1i`), matrix products/divisions/powers of arrays |
+| syntax | numbers, 'text', [a b; c d], [], a:b, a:d:b, + - .* ./ .\\ .^ (also after a number: `1./x`, `2.^x`), comparisons, & \| ~ && \|\|, * / \\ ^ ' with a scalar operand (or a vector/matrix transpose), transposes and powers left to right (`a.^b'` is `(a.^b)'`, `2^-1^-2` is 4), parentheses, function calls, @(x,y) expr, @name, true false pi NaN Inf eps | indexing (`x(2)`, `end`, `:`), cell arrays, structures (`s.data`), assignments and statements, complex numbers (`1i`), matrix products/divisions/powers of arrays, chains of three or more powers with a signed exponent (`2^-1^-2^3`) and a transpose after a signed exponent (`2^-x'`): MATLAB evaluates `^-`, `^+`, `^~` "from second from the right to left" (its operator-precedence page; `2^-1^-2^3` is 0.125 there, 64 left to right), an order the port does not reproduce |
 | functions | the 14 combine functions; MATLAB's plus minus times rdivide ldivide power eq ne lt le gt ge and or not xor uminus logical double, abs sign sqrt exp expm1 log log2 log10 log1p sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh atan2 hypot floor ceil fix round mod rem nthroot real imag conj angle isnan isinf isfinite gamma gammaln, max min sum prod mean median std var any all nansum nanmean nanmedian nanstd nanvar nanmax nanmin, size numel length ndims isempty squeeze zeros ones, normcdf normpdf norminv tcdf fcdf chi2cdf betainc gammainc erf erfc (builtins.py) | any other function, MATLAB .m files (listed from the preference's folders as MATLAB lists them; choosing one explains), complex results (`sqrt(-1)`, `log(-1)`, a negative number to a fractional power), `round(x,n)`, std/var weight vectors, the 'Structure' type with anything but a Python function |
 
 Fixed on purpose (switches reproduce MATLAB: `matlab=True` on each function or on
-`combine_transform_overlays`):
+`combine_transform_overlays`). The overlays these five functions make -- also when called inside
+an anonymous function -- record which arithmetic made them, `params.mrpytoolsStatistics =
+'corrected'` (or `'matlab'` with the switch): otherwise they would carry MATLAB's name and params
+with different values. MATLAB ignores the field, and the field keeps viewSet newOverlay from
+merging a corrected overlay with a MATLAB-computed one of the same name (their params differ). It
+is a record, not a parameter: a rerun of these params does not read it (the port drops it from
+params given back to it), and MATLAB, which copies params into the overlays it makes, would carry
+it along -- remove it before rerunning such params in MATLAB.
 
 | MATLAB behaviour | mrPyTools | where |
 |---|---|---|
-| coherenceToP: `1-cdf('t', C*sqrt(n-2)/sqrt(1-C^2), n-2)`, the one-regressor correlation test, on corAnal's coherence -- a fit of two regressors (cos, sin) after mean removal, whose C^2 is Beta(1, (n-3)/2) under white noise, i.e. F(2, n-3) (the statistics audit's row). On corAnal's coherence of simulated white noise (160 frames, 20000 voxels) 25% of the voxels get p < 0.05 | p = (1-C^2)^((n-3)/2), exact (no tail loss): 4.7% below 0.05 on the same noise (slightly conservative: corAnal's denominator includes the Nyquist frequency); 9x MATLAB's p near usual thresholds (C = 0.25, n = 160: 6.3e-3 instead of 7.2e-4). With a linear trend removed as well, give n-1; temporal autocorrelation still makes p too small, as in MATLAB | combine/functions.py coherence_to_p |
-| PtoZ (transformStatistic's 'Z value'): `norminv(1-p)`, which loses the tail: 0.013 off at p = 1e-16 and Inf for p < 5.6e-17 (p = 0 is taken as 1e-16 first) | `-norminv(p)`, which the source's comment calls the better form; equal for p > 1e-12. Matters with p values computed without tail loss, such as the fixed coherenceToP's (C = 0.9, n = 160: p = 2.5e-57, MATLAB's Z Inf, the port's 15.9) | p_to_z |
-| rmHotellingT2: the mean vector from each variable's non-NaN values (nanmean) while N and the covariance use complete pairs (the audit's row); P from the chi-square approximation `1-chi2cdf(T2,2)` whenever 50 or more pairs are given -- decided on the number of inputs, not the voxel's N -- which is anticonservative (N = 50, T2 = 6: 0.050 instead of the exact 0.0625) | the mean of the complete pairs; P from the exact F(2, N-2) for every N, in closed form (1 + T2/(N-1))^(-(N-2)/2) | rm_hotelling_t2 |
+| coherenceToP: `1-cdf('t', C*sqrt(n-2)/sqrt(1-C^2), n-2)`, the one-regressor correlation test, on corAnal's coherence -- for white noise without detrending a fit of two regressors (cos, sin) after mean removal, whose C^2 is Beta(1, (n-3)/2), i.e. F(2, n-3) (the statistics audit's row); n is "the number of time samples". On the coherence of 10 million simulated white-noise voxels (corAnal's computeCoranal, 160 frames, 10 cycles, its default 'Highpass' detrending) 28% / 7.9% / 1.14% / 0.153% of the p values fall below 0.05 / 0.01 / 0.001 / 1e-4 | p = (1-C^2)^((n-3)/2) without tail loss -- exact for no detrending and an odd number of frames -- with n the *effective* number of frames, `combine.functions.coranal_effective_n(nFrames, nCycles, detrend)`: detrending removes degrees of freedom from the denominator (Highpass, removeBaseline with period nFrames/nCycles, of the order of nCycles of them: 10.4 for 160 frames and 10 cycles, 19.3 for 16 cycles) and with an even number of frames the Nyquist term weighs double. The effective n is 1 + 2 ‖G‖²/‖g‖², G the one-sided DFT of corAnal's (linear) preprocessing and g its row at the stimulus frequency: the n at which Beta(1, (n-3)/2) has the mean of C² under white noise (the ratio of the expectations, within 0.1 of 1 + 2/mean(C²) simulated). 160 frames, 10 cycles: None 161.0 (n+1 for even, n for odd frame counts), Linear 160.5, Quadratic 159.5, Highpass 150.6 (Highpass: 141.7 for 160/16, 113.1 for 120/8, 228.5 for 240/12). Same simulation: with n = 150.6, 5.01% / 1.00% / 0.0995% / 0.0102% (and 0.00105% below 1e-5); with n = 160, 6.00% / 1.32% / 0.151% / 0.0176% (too small); n matched to each simulated quantile: 150.1-150.7; the other settings above equally exact (4 million voxels each). At C = 0.25: 8.6e-3 (n = 150.6) where MATLAB gives 7.2e-4 (6.3e-3 with n = 160). On a corAnal the dialog proposes the effective n (below). Temporal autocorrelation of real fMRI noise still makes p too small, as in MATLAB | combine/functions.py coherence_to_p, coranal_effective_n |
+| PtoZ (transformStatistic's 'Z value'): p = 0 taken as 1e-16 (Z = 8.22, below the Z of every p in (0, 1e-16): 9.26 at 1e-20), then `norminv(1-p)`, which loses the tail: Inf for p < 5.6e-17 and off by MATLAB's rounding of 1-p, at most 2^-54/φ(Z) -- 2.4e-12 relative at p = 1e-6, 1.7e-10 at 1e-8, 1.1e-6 at 1e-12, 0.013 at p = 1e-16 (0.05 between 1e-16 and 1e-15) | `-norminv(p)` (5e-16 relative down to the smallest double), which the source's comment calls the better form, and p = 0 as the smallest double, 4.9e-324: Z = 38.47, the largest Z of any double, so Z stays monotone and finite (displayed, counted in clip ranges). Matters with p values computed without tail loss, such as the fixed coherenceToP's (C = 0.9, n = 150.6: p = 6.1e-54, the port's Z 15.4; MATLAB's coherenceToP rounds that p to 0, its PtoZ gives 8.21). p values from MATLAB-style 1-cdf are 0 already below 1.1e-16: their Z is 38.47 here, about 8.2 in MATLAB | p_to_z |
+| rmHotellingT2: the mean vector from each variable's non-NaN values (nanmean) while N and the covariance use complete pairs (the audit's row); P from the chi-square approximation `1-chi2cdf(T2,2)` whenever 50 or more pairs are given -- decided on the number of inputs, not the voxel's N -- which is anticonservative (N = 50, T2 = 6: 0.050 instead of the exact 0.0625) | the mean of the complete pairs; P from the exact F(2, N-2) for every N, in closed form (1 + T2/(N-1))^(-(N-2)/2). Collinear pairs make the computed covariance singular to rounding, and T2 (of either sign) is then decided by rounding, in both programs; a negative T2 gives P = 1, as MATLAB's chi2cdf and fcdf (0 for a negative argument) -- the closed forms gave P > 1 or NaN, also with the switch | rm_hotelling_t2 |
 | spatialSmooth: gaussianKernel builds the kernel with `meshgrid`, so a FWHM vector [x y z] smooths dimension 1 with y and dimension 2 with x (one number: no difference) | dimension 1 with x | spatial_smooth |
 | clusterComMax: `sizes > minSize` although its help says 'minimum number of voxels in cluster': clusters of exactly minSize voxels are dropped | `sizes >= minSize` | cluster_com_max |
 
@@ -701,7 +741,7 @@ Crashes and errors fixed (no switch: MATLAB stops or installs nothing):
 | maskOverlay (whole volume) sizes every scan like the *current* scan; the clip range comes from cell2mat of all scans, which fails for scans of different sizes | each scan's own size; minimum and maximum without concatenating |
 | a parse error in the function (str2func) is not caught; an error in an argument (parseArguments) is mrErrorDlg, i.e. the debugger | warnings, nothing installed |
 | no current analysis, or no overlays: the dialog, then errors | a warning before the dialog |
-| multipleTestsAdjustment computes Hommel's O(n^2) adjustment for any number of p values (hours for a whole volume) and always, even when only the FDR output is used | only for its second output, and refused (with a message suggesting a mask or fdrAdjustment) above 100,000 non-NaN p values per volume (about 15 s here) |
+| multipleTestsAdjustment computes Hommel's O(n^2) adjustment for any number of p values (hours for a whole volume) and always, even when only the FDR output is used | only for its second output, in O(n log n) (below): about 0.5 s for a million p values, so whole volumes work |
 
 What users see differently:
 
@@ -709,9 +749,10 @@ What users see differently:
 |---|---|
 | baseSpace and exportToNewGroup (flat maps only: resample to the flat's base space, combine, project back or export to a new group) | not ported: the checkboxes are disabled (with a note in their help) and params asking for them raise NotImplementedError |
 | the dialog loops (`while askForParams`) until valid params, or an overlay selection, are given | the same in the window; without a GUI (the dialog answers its defaults), the same answer twice is taken as Cancel instead of looping forever |
-| 'Print combineFunction Help' prints MATLAB's help in the command window | a text window with the port's help (MATLAB's help text plus what the port changes); for a built-in, its line of builtins.py |
-| Scalar mode calls the function voxel by voxel (cellfun) | the same numbers; element-wise functions and anonymous functions made of them are called once on the whole arrays (~1000x faster) |
-| overlays computed in the data's precision (single with defaultPrecision 'single') | in double; viewSet newOverlay stores single as before |
+| 'Print combineFunction Help' prints MATLAB's help in the command window | a text window with the port's help (MATLAB's help text plus what the port changes); for a built-in, its line of builtins.py; for coherenceToP on a corAnal, also the effective n of its coherence |
+| coherenceToP with additionalArgs left empty: an error (n is required) | on a corAnal whose scans share frames, cycles and detrending, the dialog reopens once with the effective number of frames filled in (150.6 for the example session) and a message saying so; additionalArgs' help shows it too (scans that differ: their values, nothing filled in). Stored as text in additionalArgs, so MATLAB reruns it (with its own formula) |
+| Scalar mode calls the function voxel by voxel (cellfun) | the same numbers; element-wise functions and anonymous functions made of them are called once on the whole arrays (~1000x faster) when every other argument is a scalar, text or a function handle -- a vector argument goes voxel by voxel and fails as cellfun does ('Non-scalar in Uniform output'), `max(x,[])` reduces each voxel |
+| overlays computed in the data's precision (single with defaultPrecision 'single'), clip and range from those values | in double; viewSet newOverlay stores single as before, and clip and range come from the values as stored, so the extremes stay inside the clip (from the double values, float32 rounding could put the maximum above it: masked) |
 | func2str in names keeps the anonymous function as MATLAB normalises it | spaces removed and matrix elements comma-separated by the port's own printer (`@(x)x>0.5`): the same text for the usual expressions |
 
 Kept on purpose: the names ('Ouput 1 - max(co,ph)' with MATLAB's typo; the outputName radical;
@@ -727,20 +768,35 @@ included (its printHelp callback is a function handle, written to files as []), 
 
 Statistics checked besides the audit: fdrAdjustment is Benjamini-Hochberg's step-up (R's
 p.adjust 'BH': ties equal, m = the non-NaN p values of each volume); the Hommel adjustment is
-Wright's algorithm (R's p.adjust 'hommel'), checked against an independent implementation;
-weightedMeanStd's width is the weighted second moment normalised by the sum of the weights (the
-right definition for a tuning curve: no sample size is involved), negative responses set to 0;
-its bias correction (outputs 3-4) calls meanEstimationBias, which is not part of mrTools (an
-error in both programs). A caution kept from MATLAB: with clip or alphaClip, masked voxels become
-NaN and so are not counted as tests by fdrAdjustment -- clipping at p < 0.05 and then adjusting
-makes the adjustment meaningless.
+Wright's (R's p.adjust 'hommel', checked against an independent implementation), computed in
+O(n log n) through Hommel's h(a) = #{j : t_j > a}, with t_j the largest Simes p value among the
+sets of the j' >= j largest p values: the adjusted p value of p_(i) is min_m max(t_{m+1},
+m p_(i)), found by bisection, and the Simes p values come from a divide and conquer over their
+monotone minimizers. Equal bit for bit to fweAdjust's O(n^2) loop on ~950,000 adjusted values
+(random sets with ties, zeros, ones, tiny values and NaNs, and patterns with exact ties among the
+Simes terms; tests/test_combine.py keeps the loop as the reference); weightedMeanStd's width is
+the weighted second moment normalised by the sum of the weights (the right definition for a
+tuning curve: no sample size is involved), negative responses set to 0; its bias correction
+(outputs 3-4) calls meanEstimationBias, which is not part of mrTools (an error in both programs).
+A caution kept from MATLAB: with clip or alphaClip, masked voxels become NaN and so are not
+counted as tests by fdrAdjustment -- clipping at p < 0.05 and then adjusting makes the adjustment
+meaningless.
 
 Special functions (specfun.py): norminv is AS 241 (5e-16 relative against 60-digit references,
-down to subnormal p); betainc and gammainc continued fractions/series with an lgamma prefactor
-(about 2 eps times the magnitudes of the prefactor's terms: 1e-14 typically, 4e-13 at a+b = 330,
-against exact rational values); tcdf, fcdf and chi2cdf follow MATLAB's branches so that
-`1 - tcdf(...)` rounds as MATLAB's; normcdf uses the standard library's erfc. Tests compare them
-with scipy where it is installed.
+down to the smallest subnormal p); normcdf is MATLAB's 0.5*erfc(-z/sqrt(2)) with the standard
+library's erfc, whose rounding of z/sqrt(2) gives up to z^2 eps relative in the lower tail (5.7e-15
+at z = -8, 1.4e-13 at -37.5; subnormal results below that have fewer digits); betainc and
+gammainc continued fractions/series with an lgamma prefactor, whose relative error is about 2 eps
+times the magnitudes of its terms and so grows with the degrees of freedom (1e-14 typically,
+4e-13 at a+b = 330 against exact rational values; tcdf(-3, nu) 1.4e-13 at nu = 1e3, 6e-12 at
+1e4, 2.5e-11 at 1e5, 7.2e-10 at 1e6; gammainc near its centre 4e-10 at a = 1e5, 6e-10 at 1e6);
+tcdf, fcdf and chi2cdf follow MATLAB's branches so that `1 - tcdf(...)` rounds as MATLAB's.
+Tests compare them with scipy where it is installed.
+
+Evaluator bugs fixed in the review (MATLAB's behaviour, so no table row): the '.' of ./ .^ .\\
+after a number was read as a decimal point (`1./x` refused); a transpose after a power bound to
+the exponent (`a.^b'` was `a.^(b')`); reductions of [] gave 1x0 (MATLAB: sum([]) = 0, prod([]) =
+1, mean/median/std/var([]) = NaN, any([]) false, all([]) true).
 
 ## File > Import and File > Export (2026-11-25)
 
@@ -749,15 +805,25 @@ importTSeries, importOverlay: edit/imports.py) and File > Export > Export for An
 ROI / Export Images (mlrExportForAnalysis, mrExport2SR, mlrExportROI, GLM_v2's exportImage_Callback
 and mrSliceExport: edit/exports.py), with getBaseSpaceOverlay / getNewSpaceOverlay
 (render/basespace.py) and a TIFF writer (io/tiff.py). Export > Anatomy and Time Series say what
-MATLAB says ('exportAnatomy not yet implemented'). Compared with MATLAB by
-tests/test_export_reference.py (validation/export_check.m: imwrite's bytes and tags, mrExport2SR
-and mlrExportROI into the example session's volume and flat bases, mrSliceExport, mlrExportForAnalysis,
-importOverlay in memory; all files in a temporary folder).
+MATLAB says ('exportAnatomy not yet implemented'). To be compared with MATLAB by
+tests/test_export_reference.py once validation/export_check.m has made its reference file (not
+yet: until then those tests skip): imwrite's bytes and tags, mrExport2SR and mlrExportROI into
+the example session's volume and flat bases, mlrExportForAnalysis (its dialogs answered by
+stand-ins), mrSliceExport -- in a mrLoadRet window the script opens and deletes again, since
+refreshMLRDisplay, which makes its images, fails for a view without one (it defines `gui` only
+for a view with a figure) -- and importOverlay in memory, with refreshMLRDisplay (its last line)
+replaced by a stand-in that draws nothing, for the same reason; all files in a temporary folder.
+The script's first version ran both of those on a view without a window, so they could only fail
+and their tests skip.
 
 Fixed on purpose (switches reproduce MATLAB):
 
 | MATLAB behaviour | mrPyTools | where |
 |---|---|---|
+| importTSeries sets the frame periods fixFramePeriods corrected (a 1500 "s" TR stored in ms -> 1.5 s) with viewSet 'scanParams', which does not save, while fixFramePeriods has rewritten the copied file's header: mrSession.mat keeps 1500 s, nothing asks about it on quitting, and once the session is reopened every analysis uses a TR of 1500 s | saved into mrSession.mat (a declined save raises and sets `mlr.unsaved_change`, as for any command) (`save_fixed_frame_periods=False`: MATLAB's) | edit/imports.py import_tseries |
+| importGroupScans keeps a stimfile of the same name already in this session's Etc and links the imported scan to it, whatever it holds: mgl names stimfiles by date (`171026_stim01.mat`), so sessions recorded the same day collide and the scan gets another run's timing -- event-related and GLM designs built from it, silently | compared byte for byte: the same file is reused; a different one is kept, the source copied as `<name>_<session>.mat` (`_2`, `_3`, ... when that name holds yet another file) and the scan linked to it, with a warning (`rename_different_stimfiles=False`: MATLAB's) | import_group_scans |
+| importTSeries copies each file under its own name; copyNiftiFile asks 'File x already exists, overwrite' -- for a file named like one of the group's scans, Yes replaces that scan's data and leaves two scans using one file (the old scan's params no longer describing it); where that scan's file is missing (a pruned TSeries folder) it is copied without a question and becomes that scan's data | refused with a warning naming the scan; nothing copied (`protect_scan_files=False`: MATLAB's question) | io/tseries.py save_new_tseries_file |
+| mrExport2SR writes `stripext(name)` + the niftiFileExtension preference, but the save dialog confirmed only the name chosen: choosing `x0017b_left_WM_Flat_77_44_114_Rad45.nii` in Anatomy with the preference at .img overwrites that flat base's .hdr/.img without a word | when the file written is not the one named and exists, `mlr.ui.ask_question` asks first (No, the default and the answer without a GUI: nothing written) (`ask_overwrite=False`: MATLAB's) | edit/exports.py mr_export_2sr |
 | importGroupScans reads every auxParam but stimFileName (and volTrigRatio, tSense, fidFilename) with `viewGet(fromView,'auxParam',name)` -- no scan number: the *current* scan of the source group -- for every scan imported, so e.g. one scan's spike detection ends up on all of them | the scan being imported (`aux_params_from_selected_scans=False`: MATLAB's) | edit/imports.py import_group_scans |
 | mlrExportROI on a flat map keeps the ROI's voxels within the *flat* header's dimensions (361 x 361 x 1 for the example session's flats) and numbers them in those dimensions, while the flat's voxels are numbered in the volume's (the coordMap's dims, 176 x 256 x 256): every ROI voxel above slice 1 is dropped, and the file is all zeros (the example session's lV1 on the left flat: 0 voxels set -- export_check records MATLAB's own file; fixed: 122178 pixels x depths) | the coordMap's dims for both (`fix_flat=False`: MATLAB's) | edit/exports.py mlr_export_roi |
 | mrSliceExport crops with `basedims(1)` for the columns and `basedims(2)` for the rows: right only for some orientations and rotations -- an unrotated axial slice of the example session's 224 x 320 x 320 anatomy is an index error with the default crop, and other slices lose part of the image | the image's own columns and rows (`crop_from_image=False`: MATLAB's, with its index error) | mr_slice_export |
@@ -774,6 +840,7 @@ Crashes and errors fixed (no switch: MATLAB fails or writes nothing useful):
 | importOverlay: the scan list cancelled goes on (asks for the file, installs overlays with no data) | stops |
 | importTSeries compares the number of scans with the number before the *first* file: a file that was not copied (No to overwriting) counts the previous file's scan again | each file compared with the number before it |
 | importGroupScans: a scan whose file was not copied (copyNiftiFile's warning) gets its stimfiles and auxParams on the group's last scan; without an Etc directory viewGet etcDir is [] and the stimfiles are copied into the current directory, where viewGet stimFileName does not look | nothing for that scan; Etc is created |
+| importGroupScans with links (its default): linkFile makes the link relative from the paths as written, but the system resolves a link's target from the folder the link really is in, so through a directory link whose real target lies at another depth (a session reached as ~/data/x -> /Volumes/disk/deep/x) the link does not resolve: newScan fails ('Tseries file not found'), the import stops partway and the dangling .hdr/.img/.mat links stay | the relative target is computed from the real paths of both folders, a link that still does not resolve is made absolute, and if a scan cannot be added the files just copied or linked for it are removed (io/tseries.py link_file, save_new_tseries_file) |
 | mrExport2SR with no overlay or no base fails in getNewSpaceOverlay; getBaseSpaceOverlay on a surface warns, then fails | a warning, nothing written; MATLAB's warning and nothing |
 | mrSliceExport on a multi-axis display: refreshMLRDisplay's img is a cell, cropping it fails; a file name without a folder writes `/im_*.tif` into the root directory; Export Images with no base says 'not implemented for surfaces' | the current slice orientation as the single-axis display shows it; the session directory; 'No base anatomy loaded' |
 
@@ -781,7 +848,7 @@ What users see differently:
 
 | MATLAB | mrPyTools |
 |---|---|
-| mlrExportForAnalysis saves with `-v7.3` (HDF5; Python reads it with h5py or mat73) | a MAT v7 file (zlib-compressed, as `save` without a version): MATLAB's `load` gives the same `output`; Python reads it with scipy.io.loadmat. mrPyTools has no HDF5 writer (h5py is a compiled package; not added without the user's say). A v7 variable holds at most 2 GB: an export with 'fullTimeSeries' of a scan larger than that (in defaultPrecision) is refused before anything is loaded |
+| mlrExportForAnalysis saves with `-v7.3` (HDF5; Python reads it with h5py or mat73) | a MAT v7 file (zlib-compressed, as `save` without a version): MATLAB's `load` gives the same `output`; Python reads it with scipy.io.loadmat. mrPyTools has no HDF5 writer (h5py is a compiled package; not added without the user's say). A v7 variable holds at most 2 GB: an export whose `output` would be larger is refused before any time series is read -- its size estimated from the full time series (in defaultPrecision), the ROIs' time series (double), the overlays' data for the scan and the analysis' d, which until 2026-11-25 counted the full time series only (savemat then refused after everything was loaded) |
 | getInstances offered when the gru repository is on the path | never available: offered as MATLAB offers it without gru (a box with 'enable=0', which mrPyTools' dialog does not grey out: ticking it has no effect) |
 | imwrite's TIFFs are PackBits-compressed | uncompressed, with the tags imwrite writes (tests/test_export_reference.py compares them with imwrite's file); the pixels are the same |
 | mrSliceExport's montage is in the order of the directory listing: slice 100 comes between 10 and 11 | scan, then slice order (the same below 100) |
@@ -795,23 +862,30 @@ What users see differently:
 | -- | importTSeries and importGroupScans check mrSession.mat before copying anything (core/mlr.py check_session_file); importOverlay saves nothing, as MATLAB |
 
 Kept on purpose: MATLAB's messages and file names; importTSeries keeps each file's own name
-(copyNiftiFile asks before overwriting one of that name) and refuses a name with a '.' before its
-extension; a 2-D image is imported as one frame (mlrImageReadNiftiHeader makes it 3-D);
-importGroupScans links by default and needs both groups' TSeries directories to exist, gives the
-scans '<session>:<description>' and no original file or group, and sets auxParams whose value is a
-cell of empties (a source scan's originals lacking the field); mrExport2SR's float32 output with
-the base's header, and for a flat map `qform44 = sform44 = diag([voxelSize 0])` (a 0 in (4,4)) and
-`pixdim = [0 voxelSize 0 0 0 0]`; the flat voxel size estimated with the edge mask taken from the
-unrotated coordinates (getBaseSpaceOverlay) or from the rotated ones (mlrExportROI); mlrExportROI's
-data type is the base's (an int16 base: 32767 with scl_slope 1/32767, which reads back as 1) and it
-stops at an ROI with no coordinates in the base, keeping the files written before; an ROI wholly
-outside the base gives a file of zeros; mlrExportForAnalysis' `output.roi{i}.groupNum` is the
-group's *name* (loadROITSeries is given the name) and `output.roi` is left out when there are no
-ROIs although 'roi' is ticked; importOverlay installs in memory only (save the analysis to keep the
-overlays), names them '<name> (<file>)' ('<name>(Frame <n>)' for more than 20 frames), gives them
-the brightest 256 colours of hot(312) and range and clip the min and max of the whole image;
-getBaseSpaceOverlay's "already in the base space" test reads the *current* base's type;
-mrSliceExport's default slice list (nSlices:-1:1) counts the current *scan's* slices.
+(copyNiftiFile asks before overwriting one of that name no scan uses) and refuses a name with a
+'.' before its extension; a 2-D image is imported as one frame (mlrImageReadNiftiHeader makes it
+3-D); importGroupScans links by default and needs both groups' TSeries directories to exist, gives
+the scans '<session>:<description>' and no original file or group, and sets auxParams whose value
+is a cell of empties (a source scan's originals lacking the field); mrExport2SR's float32 output
+with the base's header, and for a flat map `qform44 = sform44 = diag([voxelSize 0])` (a 0 in
+(4,4)) and `pixdim = [0 voxelSize 0 0 0 0]`; the flat voxel size estimated with the edge mask taken
+from the unrotated coordinates (getBaseSpaceOverlay) or from the rotated ones (mlrExportROI), and
+getBaseSpaceOverlay's cortical depths `0:1/(depthBins-1):1` with MATLAB's colon (mlab.mcolon: its
+fourth value is 0.30000000000000004, not 3/10, and the flat's coordinates follow it bit for bit);
+mlrExportROI's data type is the base's (an int16 base: 32767 with scl_slope 1/32767, which reads
+back as 1) and it stops at an ROI with no coordinates in the base, keeping the files written
+before; an ROI wholly outside the base gives a file of zeros; cbiWriteNifti writes NaN as 0 for
+every integer data type, int16 included (the first case of convertData's switch lists 'int16', so
+its short_nan case, NaN -> -32768, is reached only for a precision given as 'short';
+io/nifti.py write_nifti, which wrote -32768 for int16 until 2026-11-25); mlrExportForAnalysis'
+`output.roi{i}.groupNum` is the group's *name* (loadROITSeries is given the name), its
+`output.roi{i}.tSeries` is double whatever defaultPrecision (loadROITSeries copies the voxels into
+`nan(n, frames)`; the full time series is in defaultPrecision), and `output.roi` is left out when
+there are no ROIs although 'roi' is ticked; importOverlay installs in memory only (save the
+analysis to keep the overlays), names them '<name> (<file>)' ('<name>(Frame <n>)' for more than
+20 frames), gives them the brightest 256 colours of hot(312) and range and clip the min and max of
+the whole image; getBaseSpaceOverlay's "already in the base space" test reads the *current* base's
+type; mrSliceExport's default slice list (nSlices:-1:1) counts the current *scan's* slices.
 
 ## Guard against a second writer of mrSession.mat (2026-11-25)
 
@@ -942,7 +1016,7 @@ instead of a MATLAB figure; every number they show is computed without Qt.
 
 | MATLAB | mrPyTools |
 |---|---|
-| The viewers put the surfaces in array coordinates with the anatomy's header as cbiReadNifti reads it (mlrImageReadNifti), whose stored pixdim(6:8) is 0 for s0017b's anatomy, while importSurfaceOFF / importFlatOFF (the bases, the main window) use mlrImageReadNiftiHeader's, where it is 1: every node of the viewer is one voxel off on each axis -- in the 3-D anatomy view the surface outlines sit a voxel off the image, and the 'Current overlay' patch colouring and the ROI overlay read the overlay and the ROIs a voxel off | the bases' header, less the base's FreeSurfer offset correction (coordMap.offsetCorrection; for the import previews the dialog's checkbox): the viewer's coordinates are the base's coordMap exactly (all four surfaces of 0017b_left_WM). `flat_viewer_command(v, matlab_coords=True)` (and the viewers' `matlab_coords`) reproduce MATLAB |
+| The viewers put the surfaces in array coordinates with the anatomy's header as cbiReadNifti reads it (mlrImageReadNifti), whose stored pixdim(6:8) is 0 for s0017b's anatomy, while importSurfaceOFF and makeFlat's importFlatOFF(params) make the bases with mlrImageReadNiftiHeader's, where it is 1: for those bases every node of the viewer is one voxel off on each axis -- in the 3-D anatomy view the surface outlines sit a voxel off the image, and the 'Current overlay' patch colouring and the ROI overlay read the overlay and the ROIs a voxel off. (A flat made by File > Import flat -- importFlatOFF without params -- is built with the viewer's own header and matches it; that placement is the error there: "Flat patch import") | the convention of the base's own header, which keeps the header its coordinates were made with: pixdim(6:8) = 1 (importSurfaceOFF, makeFlat, mrPyTools' imports) gives mlrImageReadNiftiHeader's placement; another value (a flat from MATLAB's File > Import flat) puts the surfaces (1 - pixdim(6:8))/voxel size voxels lower, where that base has them, with a warning naming the base and `mrpytools fix-base-origin`; less the base's FreeSurfer offset correction (coordMap.offsetCorrection; for the import previews the dialog's checkbox). The viewer's coordinates are the base's coordMap exactly (all four surfaces of 0017b_left_WM; a menu-made flat's world2array in tests/test_viewers.py). `flat_viewer_command(v, matlab_coords=True)` (and the viewers' `matlab_coords`) reproduce MATLAB |
 | The quick flat (a flat base whose .off is missing) compares the flat's array coordinates with the parent surface's *world* coordinates (loadSurfOFF's, never transformed): two voxels apart on each axis at 1 mm. On the session's two flat bases it misses 2.3% / 0.5% of the real patch's vertices and adds 17% / 26% | the parent's vertices are put in array coordinates first (as the flat base was made): all of the real patch's vertices, 6% extra at its border. The vertex and triangle sets are otherwise MATLAB's (a triangle with two or three matched vertices is listed two or three times, as `find` on `ismember(tris, vtcs)` lists it). `world2array=None` in `quick_flat_surface` reproduces MATLAB |
 | The quick flat looks for the parent surface in coordMap.path, the flat file in viewGet baseCoordMapPath (which finds the surfRelax folder when coordMap.path has moved) | both in baseCoordMapPath; and when neither file is there the folder is asked for, as MATLAB asks for a surface base (MATLAB shows nothing then, with '... is not a flat file' in the command window) |
 | mrFlatViewer's slice slider goes to 256 whatever the anatomy's size; a slice beyond it fails (index error). mrSurfViewer reads slice 0 before clamping it | clamped to the anatomy |
@@ -955,6 +1029,8 @@ instead of a MATLAB figure; every number they show is computed without Qt.
 | mrFlatViewer caches the ROI overlay per surface and never recomputes it, also after the surfaces were switched | recomputed when the surfaces change |
 | 'Current overlay' with several overlays selected: squeeze gives N x 3 x n colours and the assignment fails | the first overlay's colours |
 | A mrFlatViewer of a flat whose parent surface name is stored without its path lists the flat itself twice in its popup (once without, once with .off) | once |
+| mrFlatViewer given an anatomy (from the menu: the base's anatFileName) loads every valid anatomy of its list in turn and keeps the last -- another file when the folder holds several, whose array coordinates the surfaces are then put in (and whose slices are shown) | the anatomy given is loaded and heads the popup; without one, MATLAB's choice |
+| mrSurfViewer: 'Same as surface' as a coordinate surface keeps the surface initHandler copied when another display surface is chosen, so the coordinate view shows the old surface although importSurfaceOFF then takes the new display surface as the coordinates | the coordinate surface follows the display surface (what the import will use) |
 
 **Kept on purpose**: the curvature colours -- mrSurfViewer's gray(256) through CLim [-1.2 1.2]
 (scaled CData), mrFlatViewer's clip at +-1.2 *then* stretch to the curvature's own range (a patch
@@ -968,15 +1044,19 @@ MATLAB); setViewAngle's 91 for 90 degrees and its camup flip beyond +-90; slice 
 anatomy view opens and the rotation reset when it is left (switchToVolume / switchToSurface);
 mrSurfViewer called with one file looks for its anatomy among .hdr files only and asks for a .nii;
 mrSurfViewer's overlay argument draws the curvature itself as a colour under the overlay
-(clamped to 0-1).
+(clamped to 0-1); computeROIOverlay's `if roinum ~= selectedROI`: with several ROIs selected the
+selected ones take selectedROIColor, and with none selected `roinum ~= []` is false, so every ROI
+is drawn in selectedROIColor (unless it is 'none') -- unlike the main window, which colours only
+the selected ROI.
 
 **Unavoidable / presentation**
 
 | MATLAB | mrPyTools |
 |---|---|
-| the viewer draws into the graph window (selectGraphWin), replacing the plot there | a window of its own ('mrSurfViewer', 'mrFlatViewer'; the import previews 'Import surface (mrSurfViewer)' / 'Import flat (mrFlatViewer)'): one viewer of each kind at a time, as MATLAB's one global each |
-| the two rotation sliders and the slice orientation popup are uicontrols in the figure | rows of the dialog (rotate, tilt, slice, sliceOrientation), always shown; and the view turns with the mouse (MATLAB's rotate3d) -- the dialog's rotate and tilt follow |
-| from the menu the dialog is modal (uiwait), but other figures, the main window included, stay usable | modeless (the same, in Qt); OK and Cancel close the viewer. The import dialogs stay modal; with their preview they block only the main window, so the preview can be turned |
+| the viewer draws into the graph window (selectGraphWin), replacing the plot there | a window of its own ('mrSurfViewer', 'mrFlatViewer'; the import previews 'Import surface (mrSurfViewer)' / 'Import flat (mrFlatViewer)'): one viewer of each kind at a time, as MATLAB's one global each; closing the main window closes the viewers (dialog and window), and a closed viewer lets go of its surfaces and view |
+| the two rotation sliders and the slice orientation popup are uicontrols in the figure | rows of the dialog (rotate, tilt, slice, sliceOrientation), always shown; and the view turns with the mouse (MATLAB's rotate3d) -- the dialog's rotate and tilt follow, and a typed angle moves the view from wherever the mouse left it |
+| from the menu the dialog is modal (uiwait), but other figures, the main window included, stay usable | modeless (the same, in Qt); OK and Cancel close the viewer. The import dialogs wait for their answer, as MATLAB's do; with their preview they float beside it (not Qt-modal: on macOS a window-modal dialog is a sheet fixed to the main window) and the main window is disabled until they close, so the preview can be turned |
+| getPatchColoring runs at every redraw (dispSurface, dispVolume), so 'Current overlay' follows the main window's overlay at the next redraw | at every redraw but a turn of the view or a slice step |
 | camva(7) | orthographic like MATLAB's axes (camva only zooms them); the scene is fitted to the window, a 2-D view exactly |
 | the ROI overlay is a second patch with FaceAlpha 0.4 over the surface | blended into the vertex colours at 0.4 |
 | the 3-D anatomy view of mrFlatViewer keeps its axes and tick labels | no axes |
@@ -996,14 +1076,21 @@ order, convert2baseCoords); the window draws a 3-D scene (plot/scene3d.py) with 
 number computed without Qt. The comparison with MATLAB's own figure is
 validation/render3d_check.m + tests/test_render3d_reference.py.
 
+**Options**
+
+| MATLAB (the default) | the option |
+|---|---|
+| Each overlay's colours span its *clip* as the edit boxes round it (`str2num(num2str(overlayClip))`; its 3-D Min/Max sliders span exactly that clip), not the colour range the main window uses (overlayColorRange / overlayRange, setRangeToMax...): co with clip [0.2 1] and range [0 1] gives a voxel of 0.6 colormap row 128 in 3-D, row 154 in the main window. The 3-D figure has no colour bar: the dialog's 'colorRange' row shows the range used | `render_in_3d(v, colors='main window')`: the main window's colour range (render/overlay.py's rules; setRangeToMax and setRangeToMaxAroundZero over the voxels shown in 3-D) |
+| An alpha overlay is scaled by its clip, not clamped to 0-1 (the voxels its masks exclude get alpha 0 either way); a setRangeToMax one has that clip narrowed to its values over the whole scan -- on a flat base the whole flat map at the depths shown -- where it passes its own mask, taken before renderIn3D keeps the voxels in the box | `colors='main window'`: the main window's -- the alpha overlay's range (setRangeToMax: its clip narrowed to its values where the overlay is shown, here the voxels in the box), clamped to 0-1 |
+
 **Fixed on purpose**
 
 | MATLAB | mrPyTools |
 |---|---|
-| Each overlay's colours are scaled to its *clip* (`str2num(num2str(overlayClip))`), not to the colour range the main window uses (overlayColorRange / overlayRange, setRangeToMax...): the 3-D colours do not match the main window or its colour bar (co with clip [0.2 1] and range [0 1]: a voxel of 0.6 gets the main window's colour of 0.5) | the main window's colour range (render/overlay.py's rules; setRangeToMax and setRangeToMaxAroundZero over the voxels shown in 3-D). `render_in_3d(v, fix_colors=False)` reproduces MATLAB |
-| An alpha overlay is scaled by its clip and not clamped (the main window: its range, clamped to 0-1) | the main window's; `fix_colors=False` keeps MATLAB's (the voxels it masks get alpha 0 either way) |
-| On a volume base the ROI voxels "outside the base anatomy" are found by comparing the *scan* coordinates with the base's dimensions: on a base whose axes are not the scan's -- the example session's tseries base, 168 x 54 x 204 against scans of 168 x 204 x 54 -- all 1572 voxels of lV1 are removed and renderIn3D then fails | the voxels whose centre (in base coordinates) lies outside the base; none on that base, none on anat01_mr_0050 (where MATLAB's test removes none either). `fix_outside_voxels=False` reproduces MATLAB |
-| Crashes: visible ROIs without a voxel in the scan (min of an empty box); a flat base (setBaseVisibility sets the side slices a flat does not have: an error at the end of renderIn3D and at every turn of the view); a surface base whose cortical depth is one value (`corticalDepth(2)`); several current overlays with alpha overlays (viewGet alphaOverlayExponent gives a vector and `.^` fails); an analysis without a current overlay; a group without scans | a warning and nothing drawn for the first and the last two; the flat's image on the far side of the view; both surfaces at that depth; each overlay's own exponent |
+| On a volume base the ROI voxels "outside the base anatomy" are found by comparing the *scan* coordinates with the base's dimensions: on a base whose axes are not the scan's -- the example session's tseries base, 168 x 54 x 204 against scans of 168 x 204 x 54 -- all 1572 voxels of lV1 are removed and renderIn3D then fails | the voxels whose centre (in base coordinates) lies outside the base; none on that base, none on anat01_mr_0050 (where MATLAB's test removes none either). `fix_outside_voxels=False` reproduces MATLAB; when every voxel goes the warning says they lie outside the base (by MATLAB's test), not that the ROIs have no voxel in the scan, and an ROI emptied that way says so in its row of the dialog |
+| Crashes: visible ROIs without a voxel in the scan (min of an empty box); a flat base (setBaseVisibility sets the side slices a flat does not have: an error at the end of renderIn3D and at every turn of the view); a surface base whose cortical depth is one value (`corticalDepth(2)`); several current overlays with alpha overlays (viewGet alphaOverlayExponent gives a vector and `.^` fails; before that, the setRangeToMax test asks viewGet for the colormapType of the whole list of alpha overlays, and the range is taken over every alpha-overlay column at once); an analysis without a current overlay; a group without scans | a warning and nothing drawn for the first and the last two; the flat's image on the far side of the view; both surfaces at that depth; each overlay's own exponent, and each alpha overlay's own colormapType and range (the same as MATLAB's with one current overlay, the only case in which its alpha overlays work) |
+| `lighting phong` (renderIn3D.m:564): the 'phong' FaceLighting is removed in current MATLAB ("The 'phong' value has been removed. Use 'gouraud' instead"); where it errors, renderIn3D stops there -- before XDir 'reverse', the Reverse X Axis box, rotate3d and the azimuth and elevation controls, the two camlights and the last save of its state (render3d_check probes this MATLAB: ref.probe; it then runs renderIn3D with 'phong' as 'gouraud') | lit per vertex, as gouraud lighting is |
+| No limit on the number of overlay cubes: 'Show all voxels' with a permissive clip in a large box asks for hundreds of thousands of cubes (MATLAB's makeCubeFaces alone builds 12-column rows for six faces a voxel) and runs out of memory | more than 250,000 cubes (about 0.5-1 GB) are not drawn: a warning the first time and a line under the view say how many and what brings the number down ('Restrict to ...', Min.); `render_in_3d(v, max_cubes=...)` changes the limit (0: none) |
 | The azimuth and elevation sliders and boxes fail: changeView tests `isnumeric(handle)`, false for graphics objects since R2014b, and then reads `eventdata.Axes` of a uicontrol event (only rotate3d's callback works) | they turn the view (rounded, as MATLAB's changeView rounds) |
 | Every overlay unticked in the list: blendOverlays leaves the previous cubes in d and divides their colours by the alpha again | no cubes |
 | Show Base unticked: the next turn of the view (setBaseVisibility) shows three slices again, and Reverse X Axis one | the slices stay hidden until Show Base is ticked |
@@ -1017,11 +1104,14 @@ drawn), 'Grid' every edge once, 'Opaque' the faces not shared by two voxels, dra
 in the ROI's colour; each ROI in its own colour (not the main window's selected-ROI colour); the
 box around all visible ROIs (floor/ceil; clamped to the base on a volume base only) and 'Show all
 voxels' meaning every overlay voxel in that box; the clip values rounded as the boxes show them
-(`str2num(num2str())`, also for the colours with `fix_colors=False`); once a clip box is used the
+(`str2num(num2str())`, also for the colours); once a clip box is used the
 voxels at the limit go (`<=` / `>=`; maskOverlay's first mask keeps them); a face two cubes share
 drawn with the first cube in renderIn3D's alpha order -- the lower alpha, since MATLAB R2013a's
 unique keeps the first occurrence (before R2013a: the last, the higher alpha, as the comment "this
 will be important when removing duplicate cube faces" intended); alphas above 0.985 drawn as 1; the
+cubes' opacities shown through the figure's alphamap -- MATLAB's default, 64 opacities from 0 to 1,
+with renderIn3D's ALim [0 1]: index `fix(alpha*64)+1`, so 0.5 shows as 32/63 = 0.508 and anything
+from 63/64 up as 1 (render3d.py `displayed_alpha`; the surfaces' scalar FaceAlpha is not mapped); the
 cubes treated as opaque (shared faces left out) only when every alpha is exactly 1 -- and always on
 a flat base, so that there a translucent overlay shows its outside faces only; several overlays
 blended as premultiplied colours `c*(1-c') + c'` (a screen of the colours) with alphas `a*(1-a') +
@@ -1038,9 +1128,10 @@ defaultPrecision.
 
 | MATLAB | mrPyTools |
 |---|---|
-| the controls are uicontrols in the figure | rows of a modeless dialog 'RenderRois3D' beside the window 'renderIn3D' (closing either closes both; one figure at a time, as the graph window it replaces): the ROI and overlay listboxes are a checkbox per ROI and per overlay, the sliders numeric fields with arrows (clip steps 1% of the first overlay's clip range; alpha 0.1; azimuth 15, elevation 10 within +-90; a surface's depth the coordMap's depth step); the clip boxes are disabled while several overlays are chosen, as MATLAB disables them |
-| lighting phong with two 'local' camlights; AmbientStrength .5 and SpecularStrength .3 on the cubes, MATLAB's defaults elsewhere; 'reverselit' back faces | MATLAB's reflectance model computed into the colours -- per face for the cubes, the ROI faces and the slices, per vertex for a surface -- with the two lights taken as directional; recomputed when the view stops turning (during a drag the highlights stay where they were) |
-| transparency with MATLAB's own sorting and its alphamap (64 levels over ALim [0 1]) | the alphas as given; a translucent mesh drawn after the opaque items without writing depth, its faces ordered back to front for the view (again when the view stops turning) |
-| axes with grid, ticks and the labels X, Y, Z; axis tight vis3d | no axes; XDir, daspect, view(3) and the axis-tight extent (the window fits the camera to it once: hiding a slice does not refit the view) as MATLAB's |
+| the controls are uicontrols in the figure | rows of a modeless dialog 'RenderRois3D' beside the window 'renderIn3D' (closing either closes both, and closing the main window closes them; one figure at a time, as the graph window it replaces; a closed figure lets go of its data): the ROI and overlay listboxes are a checkbox per ROI and per overlay, the sliders numeric fields with arrows (the clip's step 1% of the chosen overlay's clip range, as the slider's, and the alpha overlay's of its clip -- choosing another overlay alone rebuilds the dialog in place with its step; alpha 0.1; azimuth 15, elevation 10 within +-90; a surface's depth the coordMap's depth step); the clip boxes are disabled while several overlays are chosen, as MATLAB disables them; a 'colorRange' row (not editable) shows the range the colours span, since the figure has no colour bar |
+| lighting phong (gouraud in current MATLAB: per vertex) with two 'local' camlights; AmbientStrength .5 and SpecularStrength .3 on the cubes, MATLAB's defaults elsewhere; 'reverselit' back faces | MATLAB's material parameters with OpenGL's lighting model (Blinn-Phong: the highlight from the half vector; the reflection-vector form gives far smaller highlights for the same exponent -- 30 degrees off the mirror direction, 0.24 against 0.71), per vertex -- each cube or ROI face has its own four vertices, as in MATLAB's patches, so per face; per vertex for a surface -- computed into the colours; the two lights taken as directional (MATLAB's are at the camera's distance, so their direction changes by a few degrees across the box); recomputed when the view stops turning (during a drag the highlights stay where they were). Not compared with MATLAB's pixels |
+| transparency with MATLAB's own sorting | a translucent mesh drawn after the opaque items without writing depth, its faces ordered back to front for the view, and translucent meshes (the cubes, a surface) ordered back to front among themselves by their centres (again when the view stops turning) |
+| 'Opaque' ROIs: one patch whose edges MATLAB draws over its faces | the lit faces and the edges are two items at the same depth: the faces are pushed back a hair (OpenGL's polygon offset), so the edges show in front |
+| axes with grid, ticks and the labels X, Y, Z; axis tight vis3d | no axes; XDir, daspect, view(3) and the axis-tight extent (the window fits the camera to it once: hiding a slice does not refit the view, and Reverse X Axis keeps the zoom, as MATLAB's camera view angle stays) as MATLAB's |
 | the ROI patches of Perimeter and Grid are 2-point polygons | lines |
 | tic/toc and fprintf in the command window | mlr.disp messages (the log) |

@@ -27,7 +27,10 @@ matter surface.
 
 All three correct MATLAB's FreeSurfer surface offset by default (io.surface.import_surface_off,
 docs/differences.md): the dialogs have a checkbox for it, ticked for surfaces inside a FreeSurfer
-subject, which can be unticked to reproduce MATLAB's placement.
+subject, which can be unticked to reproduce MATLAB's placement. Import flat also places the flat
+as makeFlat does, where MATLAB's File > Import flat uses mrFlatViewer's header (cbiReadNifti's,
+whose stored pixdim(6:8) -- 0 for s0017b -- moves the flat a voxel per axis):
+``import_flat(v, fix_menu_import=False)`` reproduces MATLAB's menu (io.flat.import_flat_off).
 """
 
 from __future__ import annotations
@@ -245,11 +248,13 @@ _FLAT_HELP = {
 }
 
 
-def import_flat(v, filename=None):
+def import_flat(v, filename=None, *, fix_menu_import=True):
     """importFlatMenuItem_Callback: choose a flat patch, confirm or change mrFlatViewer's file set
     and importFlatOFF's flat patch parameters in one dialog, import it (io.flat.import_flat_off)
     and install it as a new base. Returns the base, or None if cancelled or refused (with a
-    warning saying why)."""
+    warning saying why). ``fix_menu_import=False``: MATLAB's menu placement (with the anatomy
+    header's stored pixdim(6:8), io.flat.import_flat_off); by default the flat lies where
+    makeFlat puts it."""
     if filename is None:
         filename = mlr.ui.get_file("Choose flat OFF file",
                                    get_pref("volumeDirectory") or os.getcwd(), "*.off")
@@ -332,11 +337,33 @@ def import_flat(v, filename=None):
                        flatRes=float(answer.get("flatRes", 2.0)),
                        flatBaseName=str(answer.get("flatBaseName") or flat_base_name(flat_name)))
     fix = bool(float(answer.get("fixFreeSurferOffset", seed["fixFreeSurferOffset"])))
+    if fix_menu_import:
+        _menu_origin_note(path, files["anatFileName"])
     with mlr.ui.progress(f"(importFlatOFF) Importing {flat_name}") as h:
         h.update(0.0)
-        base = import_flat_off(params, fix_freesurfer_offset=fix)
+        base = import_flat_off(params, fix_freesurfer_offset=fix, fix_menu_import=fix_menu_import)
     if base is None:
         return None
     view_set(v, "newBase", base)
     mlr.disp(f"(importFlatOFF) Imported {base.name} as base {view_get(v, 'numBase')}")
     return base
+
+
+def _menu_origin_note(path, anat_name):
+    """Say so when MATLAB's File > Import flat would place this flat elsewhere: it uses the
+    anatomy's header as cbiReadNifti reads it, whose stored pixdim(6:8) is then the origin
+    (io.flat.header_origin_offset; docs/differences.md, "Flat patch import")."""
+    from ..io import nifti
+    from ..io.flat import header_origin_offset
+    anat = anat_name if os.path.isabs(anat_name) else os.path.join(path, anat_name)
+    try:
+        raw = nifti.read_header(anat)
+    except Exception:  # noqa: BLE001  (the import says what is wrong with the anatomy)
+        return
+    offset = header_origin_offset(raw)
+    if np.any(np.abs(offset) > 1e-9):
+        mlr.disp("(importFlatOFF) %s stores pixdim(6:8) = [%s]: MATLAB's File > Import flat would "
+                 "put this flat [%s] voxels lower on each axis than makeFlat and importSurfaceOFF "
+                 "put the same surfaces; it is placed as makeFlat places it" % (
+                     os.path.basename(anat), " ".join("%g" % x for x in np.ravel(raw.pixdim)[5:8]),
+                     " ".join("%g" % x for x in offset)))

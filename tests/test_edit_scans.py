@@ -264,8 +264,15 @@ def test_save_new_tseries_with_a_file_name(sess, headless_ui):
     assert view_get(v, "description", 4) == "d" and view_get(v, "junkFrames", 4) == 1
     _, name = TS.save_new_tseries(v, os.path.join(ts, "run03.nii"))
     assert re.fullmatch(r"tseries-\d{6}-\d{6}\.nii", name) and view_get(v, "nScans") == 5
-    # the destination exists and the answer is No: nothing copied, no scan, no name
+    # the destination is scan 4's file: refused, naming the scan (not in MATLAB: copying over it
+    # would replace scan 4's data and leave two scans on one file); MATLAB's question with
+    # protect_scan_files=False -- the answer No: nothing copied, no scan, no name
     _, name = TS.save_new_tseries(v, os.path.join(ts, "run03.nii"), MatStruct(fileName="mine.nii"))
+    assert name is None and view_get(v, "nScans") == 5
+    assert headless_ui.warnings[-1].startswith("(saveNewTSeries) mine.nii is the time series file "
+                                               "of scan 4 (d) of group Raw: not overwritten")
+    _, name = TS.save_new_tseries(v, os.path.join(ts, "run03.nii"), MatStruct(fileName="mine.nii"),
+                                  protect_scan_files=False)
     assert name is None and view_get(v, "nScans") == 5
     assert headless_ui.calls_to("ask_question")[-1].args[0].startswith("(saveNewTSeries) File mine")
 

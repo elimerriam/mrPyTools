@@ -607,6 +607,126 @@ def test_import_flat_find_file(view, tmp_path):
                                                                 info["path"])
 
 
+# ------------------------------------------- MATLAB's File > Import flat: mrFlatViewer's header
+def _store_origin(info, origin, d=1.0):
+    """Rewrite the layout's anatomy with ``origin`` in its header's pixdim(6:8) (cbiReadNifti
+    returns it as stored; mlrImageReadNiftiHeader makes it 1)."""
+    nv = 32
+    pd = np.ones((8, 1))
+    pd[1:4, 0] = d
+    pd[5:8, 0] = origin
+    q = np.diag([d, d, d, 1.0])
+    h = MatStruct(pixdim=pd, xyzt_units=10.0, qform44=q, qform_code=1.0, sform44=q.copy(),
+                  sform_code=1.0)
+    nifti.write_nifti(os.path.join(info["path"], "s_mprage_pp.nii"),
+                      np.zeros((nv, nv, nv), np.uint8), h, "uint8")
+
+
+def test_header_origin_offset():
+    """(1 - pixdim(6:8)) / pixdim(2:4); zeros for a header storing 1 or no usable header."""
+    h = MatStruct(pixdim=np.array([[1.0], [1], [1], [1], [0], [0], [0], [0]]))
+    np.testing.assert_array_equal(F.header_origin_offset(h), [1, 1, 1])
+    h.pixdim = np.array([1.0, 0.5, 0.5, 2.0, 1.0, 0.0, 1.0, 3.0])
+    np.testing.assert_allclose(F.header_origin_offset(h), [2.0, 0.0, -1.0])
+    h.pixdim = np.ones(8)
+    np.testing.assert_array_equal(F.header_origin_offset(h), [0, 0, 0])
+    for bad in (None, MatStruct(), MatStruct(pixdim=np.ones(4)),
+                MatStruct(pixdim=np.array([1.0, 0, 1, 1, 1, 0, 0, 0])), np.zeros((0, 0))):
+        np.testing.assert_array_equal(F.header_origin_offset(bad), [0, 0, 0])
+
+
+@pytest.mark.parametrize("d", [1.0, 0.5])
+def test_menu_import_places_the_flat_with_the_stored_origin(tmp_path, d):
+    """fix_menu_import=False is MATLAB's File > Import flat: the surfaces in array coordinates of
+    the anatomy's header as cbiReadNifti reads it (pixdim(6:8) = 0 here: (1 - 0)/d voxels lower
+    than makeFlat's placement on every axis, inside the patch; 0 outside), and that header the
+    base's. The default places it as makeFlat does; correct_header_origin moves a menu-made base
+    there exactly."""
+    params, info = _flat_layout(tmp_path, d=d)
+    _store_origin(info, 0.0, d)
+    params.threshold, params.flatRes = 1.0, 2.0
+    fixed, _ = _import(params)
+    menu, msgs = _import(params, fix_menu_import=False)
+    assert any("as MATLAB's File > Import flat does" in m for m in msgs)
+    np.testing.assert_array_equal(np.ravel(fixed.hdr.pixdim)[5:8], [1, 1, 1])
+    np.testing.assert_array_equal(np.ravel(menu.hdr.pixdim)[5:8], [0, 0, 0])
+    assert "single_file" in menu.hdr and "magic" in menu.hdr          # cbiReadNiftiHeader's
+    np.testing.assert_allclose(F.header_origin_offset(menu.hdr), [1 / d] * 3)
+    np.testing.assert_array_equal(F.header_origin_offset(fixed.hdr), [0, 0, 0])
+    inside = ~np.isnan(fixed.data)
+    for f in ("innerCoords", "outerCoords"):
+        a, b = fixed.coordMap[f][:, :, 0], menu.coordMap[f][:, :, 0]
+        np.testing.assert_allclose((a - b)[inside], 1 / d, atol=1e-9)
+        assert np.all(a[~inside] == 0) and np.all(b[~inside] == 0)
+    np.testing.assert_array_equal(fixed.data, menu.data)
+    # the default is makeFlat's placement: the layout's known coordinates
+    x, y, xi, yi, pfx, pfy = _grid(info)
+    np.testing.assert_allclose(fixed.coordMap.innerCoords[:, :, 0][inside],
+                               _expected_coords(fixed, pfx, pfy)[inside], atol=1e-9)
+    # a menu-made base moved to makeFlat's placement
+    moved, offset = F.correct_header_origin(menu)
+    np.testing.assert_allclose(offset, [1 / d] * 3)
+    np.testing.assert_allclose(np.ravel(moved.coordMap.originCorrection), [1 / d] * 3)
+    np.testing.assert_array_equal(np.ravel(moved.hdr.pixdim)[5:8], [1, 1, 1])
+    for f in ("innerCoords", "outerCoords", "coords"):
+        np.testing.assert_allclose(moved.coordMap[f], fixed.coordMap[f], atol=1e-9)
+        assert np.array_equal(moved.coordMap[f] == 0, fixed.coordMap[f] == 0)
+    assert moved.coordMap.coords is moved.coordMap.innerCoords
+    np.testing.assert_array_equal(np.ravel(menu.hdr.pixdim)[5:8], [0, 0, 0])   # input untouched
+    assert "originCorrection" not in menu.coordMap
+    with pytest.raises(ValueError, match="already where makeFlat"):
+        F.correct_header_origin(moved)
+    with pytest.raises(ValueError, match="already where makeFlat"):
+        F.correct_header_origin(fixed)
+    with pytest.raises(ValueError, match="header is needed"):
+        F.correct_header_origin(MatStruct(coordMap=menu.coordMap, type=1.0))
+    # an anatomy storing 1 there: the menu's placement is makeFlat's
+    _store_origin(info, 1.0, d)
+    same, _ = _import(params, fix_menu_import=False)
+    np.testing.assert_allclose(same.coordMap.innerCoords, fixed.coordMap.innerCoords, atol=1e-12)
+
+
+def test_menu_import_header_survives_saving_and_loading(view, tmp_path, monkeypatch):
+    """A menu-made flat base keeps its header's pixdim(6:8) through saveAnat and loadAnat
+    (mlrImageGetNiftiHeader copies pixdim from the file): the viewer and check-session read the
+    convention from it."""
+    from mrpytools.edit.filesave import save_base
+    from mrpytools.io.anat import load_anat
+    from mrpytools.core.view import view_set
+    params, info = _flat_layout(tmp_path)
+    _store_origin(info, 0.0)
+    params.threshold, params.flatRes = 1.0, 2.0
+    menu, _ = _import(params, fix_menu_import=False)
+    view_set(view, "newBase", menu)
+    np.testing.assert_array_equal(np.ravel(view_get(view, "baseHdr").pixdim)[5:8], [0, 0, 0])
+    path = save_base(view, confirm=False)
+    np.testing.assert_array_equal(np.ravel(nifti.read_header(path).pixdim)[5:8], [0, 0, 0])
+    load_anat(view, os.path.basename(path), os.path.dirname(path))
+    hdr = view_get(view, "baseHdr")
+    np.testing.assert_array_equal(np.ravel(hdr.pixdim)[5:8], [0, 0, 0])
+    np.testing.assert_array_equal(F.header_origin_offset(hdr), [1, 1, 1])
+    np.testing.assert_allclose(view_get(view, "baseCoordMap").innerCoords, menu.coordMap.innerCoords)
+
+
+def test_import_flat_menu_says_where_matlab_would_put_it(view, tmp_path, monkeypatch):
+    """File > Import flat over an anatomy storing pixdim(6:8) = 0: imported as makeFlat places it,
+    with a note; ``fix_menu_import=False`` reproduces MATLAB's menu."""
+    said = []
+    monkeypatch.setattr(mlr, "disp", said.append)
+    params, info = _flat_layout(tmp_path)
+    _store_origin(info, 0.0)
+    flat = os.path.join(info["path"], params.flatFileName)
+    base = SURF.import_flat(view, flat)
+    np.testing.assert_array_equal(F.header_origin_offset(base.hdr), [0, 0, 0])
+    assert any("MATLAB's File > Import flat would put this flat [1 1 1] voxels lower" in m
+               for m in said)
+    menu = SURF.import_flat(view, flat, fix_menu_import=False)
+    np.testing.assert_array_equal(F.header_origin_offset(menu.hdr), [1, 1, 1])
+    inside = ~np.isnan(base.data)
+    np.testing.assert_allclose((base.coordMap.innerCoords - menu.coordMap.innerCoords)[:, :, 0][inside],
+                               1.0, atol=1e-9)
+
+
 # ----------------------------------------------------------------------------- real data
 @pytest.fixture(scope="module")
 def surfrelax():
@@ -727,3 +847,28 @@ def test_freesurfer_flat_offset_matches_the_surface_import():
     ref = g(np.asarray(surf.coordMap.innerCoords).reshape(-1, 3)[which])
     ref[~np.isfinite(ref)] = 0
     np.testing.assert_array_equal(ref, a)
+
+
+@pytest.mark.session
+def test_matlabs_menu_import_of_the_example_flat_is_a_voxel_low(surfrelax, session_dir):
+    """s0017b's anatomy header stores pixdim(6:8) = 0. MATLAB's File > Import flat of the example
+    session's patch (fix_menu_import=False) puts every coordinate exactly one voxel below the
+    stored base, which makeFlat made (with mlrImageReadNiftiHeader's header), and stores the raw
+    header; the default reproduces the stored base, and correct_header_origin moves the menu's
+    base onto it."""
+    name = FLATS[0]
+    stored, _ = _stored(session_dir, name)
+    hdr = nifti.read_header(os.path.join(surfrelax, str(stored.coordMap.anatFileName)))
+    np.testing.assert_array_equal(np.ravel(hdr.pixdim)[5:8], [0, 0, 0])
+    p = _params_of(stored, surfrelax)
+    menu, _ = _import(p, fix_menu_import=False)
+    np.testing.assert_array_equal(np.ravel(menu.hdr.pixdim), np.ravel(hdr.pixdim))
+    for f in ("innerCoords", "outerCoords"):
+        a, b = np.asarray(stored.coordMap[f], dtype=float), np.asarray(menu.coordMap[f])
+        inside = a != 0
+        assert np.array_equal(inside, b != 0)
+        assert np.abs((a - b)[inside] - 1).max() < 1e-9, f
+    moved, offset = F.correct_header_origin(menu)
+    np.testing.assert_array_equal(offset, [1, 1, 1])
+    assert np.abs(np.asarray(moved.coordMap.innerCoords)
+                  - np.asarray(stored.coordMap.innerCoords, dtype=float)).max() < 1e-9

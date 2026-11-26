@@ -23,7 +23,9 @@ Not supported -- each raises :class:`NotSupported` saying so, instead of computi
 else: indexing (``x(2)``, ``end``, ``x(:)``), cell arrays and structures (``{...}``, ``s.data``),
 assignments, statements and other MATLAB syntax, complex numbers (``1i``, and complex *results*
 such as ``sqrt(-1)``), matrix products, divisions and powers of non-scalars, arithmetic on text,
-and functions that builtins.py does not have.
+chains of three or more powers with a signed exponent (``2^-1^-2^3``) and a transpose after a
+signed exponent (``2^-x'``), which MATLAB evaluates in an unusual order, and functions that
+builtins.py does not have.
 """
 
 from __future__ import annotations
@@ -234,7 +236,9 @@ _MISSING = object()
 # ==============================================================================================
 # tokenizer
 # ==============================================================================================
-_NUM = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eEdD][+-]?\d+)?")
+# a number; the '.' of the element-wise operators ./ .* .\ .^ .' after a number is not its
+# decimal point (1./x, 2.^x, 2.'), but 1.e3 and 3. are numbers
+_NUM = re.compile(r"(?:\d+(?:\.(?![*/\\^'])\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?")
 _IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _OPS = (".^", ".*", "./", ".\\", ".'", "==", "~=", "!=", "<=", ">=", "&&", "||",
         "+", "-", "*", "/", "\\", "^", "<", ">", "&", "|", "~", "!", ":", "(", ")", "[", "]",
@@ -417,29 +421,53 @@ class _Parser:
         return self.power()
 
     def power(self):
-        left = self.postfix()
+        """MATLAB's precedence level 2: transposes and powers, one level, left to right -- a.^b'
+        is (a.^b)', a'.^b is (a').^b, 2^3^2 is 64. The exponent may carry signs (2^-2, 2.^~x:
+        MATLAB's level 3), and MATLAB evaluates those operators 'from second from the right to
+        left' (its operator-precedence page): 2^-1^-2 is (2^-1)^-2 = 4, but 2^-1^-2^3 is 0.125.
+        Chains of three or more powers with a signed exponent, and a transpose after a signed
+        exponent, are refused rather than evaluated in a possibly different order."""
+        left = self.call_chain()
+        n_powers, signed = 0, False
         while True:
+            t = self.peek()
+            if t[0] == "op" and t[1] in ("'", ".'"):
+                if signed:
+                    raise NotSupported("a transpose after a power with a signed exponent (e.g. "
+                                       "2^-x'; MATLAB's order of evaluation there is unusual: "
+                                       "add parentheses)")
+                self.next()
+                left = ("post", t[1], left)
+                continue
             op = self.accept("^", ".^")
             if op is None:
                 return left
-            left = ("bin", op, left, self.power_operand())
+            operand, has_sign = self.power_operand()
+            n_powers += 1
+            signed = signed or has_sign
+            if signed and n_powers >= 3:
+                raise NotSupported("a chain of three or more powers with a signed exponent "
+                                   "(e.g. 2^-1^-2^3; MATLAB evaluates these in an unusual order: "
+                                   "add parentheses)")
+            left = ("bin", op, left, operand)
 
     def power_operand(self):
+        """The operand of ^ or .^: signs, then a primary with its call arguments -- no transposes,
+        which apply to the whole power (level 2, left to right). Returns (node, has_sign)."""
         op = self.accept("+", "-", "~", "!")
         if op is not None:
-            return ("un", "~" if op == "!" else op, self.power_operand())
-        return self.postfix()
+            node, _ = self.power_operand()
+            return ("un", "~" if op == "!" else op, node), True
+        return self.call_chain(), False
 
-    def postfix(self):
+    def call_chain(self):
+        """A primary followed by call (or indexing) argument lists."""
         e = self.primary()
         while True:
             t = self.peek()
             if t[0] == "op" and t[1] == "(":
                 self.next()
                 e = ("call", e, self.arguments(")"))
-            elif t[0] == "op" and t[1] in ("'", ".'"):
-                self.next()
-                e = ("post", t[1], e)
             elif t[0] == "op" and t[1] == "{":
                 raise NotSupported("cell indexing ('{...}')")
             else:

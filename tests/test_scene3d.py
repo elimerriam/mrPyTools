@@ -239,8 +239,9 @@ def test_camlight_directions_are_matlabs():
 
 
 def test_lit_colors_follow_matlabs_reflectance_model():
-    """ambient * C + diffuse * max(0, n.L) * C + specular * max(0, R.V)^exp, the normal turned
-    toward the camera first ('reverselit'); alpha kept; clipped."""
+    """MATLAB's material parameters in OpenGL's lighting model (Blinn-Phong): ambient * C +
+    diffuse * max(0, n.L) * C + specular * max(0, n.H)^exp, H the half vector of the light and
+    the view, the normal turned toward the camera first ('reverselit'); alpha kept; clipped."""
     lt = S.Lighting()
     c = np.array([[0.5, 0.25, 1.0]])
     view = np.array([0.0, 0.0, 1.0])
@@ -255,12 +256,18 @@ def test_lit_colors_follow_matlabs_reflectance_model():
                        S.lit_colors([[0, 0, 1]], c, view, [[0, 0, 1]], lt))
     # a light behind the face: ambient only, no highlight
     assert np.allclose(S.lit_colors([[0, 0, 1]], c, view, [[0, 0, -1]], lt), 0.3 * c)
-    # 45 degrees: diffuse cos(45); the reflection is 45 degrees from the camera: highlight
-    # cos(45)^10
+    # 45 degrees: diffuse cos(45); the half vector is 22.5 degrees from the normal: highlight
+    # cos(22.5)^10 (the reflection-vector form would give cos(45)^10)
     L = np.array([1.0, 0, 1.0]) / math.sqrt(2)
     out = S.lit_colors([[0, 0, 1]], c, view, [L], lt)
-    assert np.allclose(out, 0.3 * c + 0.6 * math.cos(math.pi / 4) * c
-                       + 0.9 * math.cos(math.pi / 4) ** 10)
+    assert np.allclose(out, np.clip(0.3 * c + 0.6 * math.cos(math.pi / 4) * c
+                                    + 0.9 * math.cos(math.pi / 8) ** 10, 0, 1))
+    # the reviewer's example: the camera 30 degrees off the mirror direction of the light --
+    # n.H = cos(15): 0.9 * 0.71 = +0.64 white (R.V = cos(30): 0.9 * 0.24 = +0.21)
+    a15 = math.radians(15)
+    V30 = np.array([-math.sin(a15), 0, math.cos(a15)])
+    out = S.lit_colors([[0, 0, 1]], np.zeros((1, 3)), V30, [L], S.Lighting(ambient=0, diffuse=0))
+    assert np.allclose(out, 0.9 * math.cos(a15) ** 10) and abs(out[0, 0] - 0.636) < 1e-3
     # the highlight's exponent and colour reflectance; two lights add
     lt2 = S.Lighting(ambient=0.5, diffuse=0.0, specular=0.3, exponent=2, color_reflectance=0)
     V = np.array([-1.0, 0, 1.0]) / math.sqrt(2)                 # along the reflection of L
@@ -280,3 +287,91 @@ def test_face_and_vertex_normals():
     vn = S.vertex_normals(v, f)
     assert np.allclose(vn[2], [0, 0, 1]) and np.allclose(vn[3], [0, 1, 0])
     assert np.allclose(vn[0], np.array([0, 1, 1]) / math.sqrt(2))
+
+
+def test_a_turned_camera_is_the_one_handlers_build():
+    """gui/scenewindow.py records ``Camera(*camera_from_turntable(vispy's angles),
+    interactive=True)`` as the last camera after the user turns the view: a handler returning the
+    turned view (renderIn3D's camera_turned builds ``Camera(az, el, up, interactive=True)`` from
+    the angles on_camera gets) compares equal, so the view stays put; the camera from before the
+    turn does not, so a scene asking for it again (a typed angle, a reset) moves the view back."""
+    before = S.Camera(0, 0, interactive=True)
+    for va, ve, vu in ((10.0, 20.0, "+z"), (-37.5, 80.2, "+z"), (100.0, -30.0, "-z"),
+                       (0.0, 0.0, "+z")):
+        az, el, up = S.camera_from_turntable(va, ve, vu)
+        recorded = S.Camera(az, el, up, interactive=True)
+        handler = S.Camera(float(az), float(el), tuple(float(x) for x in up), interactive=True)
+        assert recorded == handler
+        assert (recorded != before) == ((va, ve, vu) != (0.0, 0.0, "+z"))
+
+
+# ----------------------------------------------------------------------------------------------
+# how the window draws each item (3D Viewer review fixes, 2026-11-25)
+# ----------------------------------------------------------------------------------------------
+def _quad(y, alpha=1.0, **kw):
+    """A square in the x-z plane at ``y`` (faces view(0, 0) and view(180, 0))."""
+    v = np.array([[-1.0, y, -1], [1, y, -1], [1, y, 1], [-1, y, 1]])
+    c = np.ones((4, 4))
+    c[:, 3] = alpha
+    return S.Mesh(v, [[0, 1, 2], [0, 2, 3]], colors=c, **kw)
+
+
+def test_every_item_gets_its_full_draw_state():
+    """draw_states: opaque items (meshes, lines, image planes, depth-tested points) at order 0
+    writing depth; a translucent mesh after them writing no depth (glDepthMask is global OpenGL
+    state: every item sets it, else a translucent mesh's 'off' leaks into later frames); points
+    on top last without a depth test; polygon offset only where a mesh asks for it."""
+    opaque = _quad(0.0)
+    behind = _quad(0.0, polygon_offset=True)
+    lines = S.Lines(np.zeros((2, 3)))
+    plane = S.ImagePlane(np.zeros((2, 2, 3)))
+    dots = S.Points(np.zeros((1, 3)), on_top=False)
+    marks = S.Points(np.zeros((1, 3)))
+    glass = _quad(0.0, alpha=0.5)
+    sc = S.Scene("s", [opaque, behind, lines, plane, dots, marks, glass])
+    st = S.draw_states(sc)
+    assert [s.order for s in st] == [0.0, 0.0, 0.0, 0.0, 0.0, S.ON_TOP_ORDER,
+                                     S.TRANSLUCENT_ORDER]
+    assert [s.depth_write for s in st] == [True] * 6 + [False]
+    assert [s.depth_test for s in st] == [True] * 5 + [False, True]
+    assert [s.polygon_offset for s in st] == [False, True] + [False] * 5
+    assert S.DrawState() == S.DrawState(0.0, True, True, False)
+    assert not _quad(0.0).polygon_offset                       # off by default
+
+
+def test_translucent_meshes_are_drawn_back_to_front():
+    """Translucent meshes come after the opaque items, ordered among themselves from the farthest
+    to the nearest along the view direction (their centres), within [5, 6): seen from -y (view(0,
+    0)) the mesh at y = 1 first; seen from +y (view(180, 0)) the other way round; a mirrored axis
+    is taken into account (the window draws data times axis_signs)."""
+    near, far, opaque = _quad(-1.0, 0.5), _quad(1.0, 0.5), _quad(5.0)
+    front = S.Scene("s", [near, opaque, far], camera=S.Camera(0, 0))
+    o = [s.order for s in S.draw_states(front)]
+    assert o[1] == 0.0 and S.TRANSLUCENT_ORDER <= o[2] < o[0] < S.TRANSLUCENT_ORDER + 1
+    back = S.Scene("s", [near, opaque, far], camera=S.Camera(180, 0))
+    o = [s.order for s in S.draw_states(back)]
+    assert o[0] < o[2]
+    assert np.allclose(S.scene_view_direction(back), [0, 1, 0], atol=1e-12)
+    # along x, mirrored: seen from +x (view(90, 0)), x = 1 is near -- unless XDir is reversed
+    left = S.Mesh(np.array([[-1.0, -1, -1], [-1, 1, -1], [-1, 1, 1]]), [[0, 1, 2]],
+                  colors=np.tile([1, 1, 1, 0.5], (3, 1)))
+    right = S.Mesh(left.vertices + [2.0, 0, 0], left.faces, colors=left.colors)
+    side = S.Scene("s", [left, right], camera=S.Camera(90, 0))
+    assert [s.order for s in S.draw_states(side)] == [5.0, 5.5]
+    mirrored = S.Scene("s", [left, right], camera=S.Camera(90, 0), xdir="reverse")
+    assert [s.order for s in S.draw_states(mirrored)] == [5.5, 5.0]
+
+
+def test_data_bounds_stay_when_an_axis_is_mirrored():
+    """scene_data_bounds is the extent in data coordinates -- the same for XDir normal and
+    reverse (the window then keeps its zoom, as MATLAB does) -- while scene_bounds is mirrored."""
+    pts = S.Points(np.array([[1.0, 2, 3], [4, 6, 9]]))
+    a = S.Scene("s", [pts])
+    b = S.Scene("s", [pts], xdir="reverse")
+    for lo_hi in (S.scene_data_bounds(a), S.scene_data_bounds(b)):
+        assert np.allclose(lo_hi[0], [1, 2, 3]) and np.allclose(lo_hi[1], [4, 6, 9])
+    lo, hi = S.scene_bounds(b)
+    assert np.allclose(lo, [-4, 2, 3]) and np.allclose(hi, [-1, 6, 9])
+    lim = S.Scene("s", [pts], limits=((0, 5), (0, 7), (0, 10)), xdir="reverse")
+    assert np.allclose(S.scene_data_bounds(lim)[0], [0, 0, 0])
+    assert S.scene_data_bounds(S.Scene("empty")) is None

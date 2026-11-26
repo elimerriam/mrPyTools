@@ -29,10 +29,21 @@ rounding (and could differ more where four vertices are exactly cocircular, whic
 Delaunay triangulation ambiguous); everything else is reproduced exactly (tests/test_flat_import.py
 measures both against the example session's MATLAB-made flat bases).
 
-Deviation (docs/differences.md, "Fixed on purpose"): flats made from FreeSurfer surfaces carry the
-same (1/d - 1)-voxel offset as MATLAB's surface import (io/surface.py :func:`freesurfer_offset`),
-since their 3-D coordinates come from the same .off surfaces through world2array. It is corrected
-the same way, with the same switch: ``fix_freesurfer_offset``.
+Deviations (docs/differences.md, "Flat patch import"):
+
+* flats made from FreeSurfer surfaces carry the same (1/d - 1)-voxel offset as MATLAB's surface
+  import (io/surface.py :func:`freesurfer_offset`), since their 3-D coordinates come from the same
+  .off surfaces through world2array. It is corrected the same way, with the same switch:
+  ``fix_freesurfer_offset``.
+* MATLAB's File > Import flat (importFlatOFF called without params) builds the base from
+  mrFlatViewer's surfaces, which mrFlatViewer put in array coordinates with the anatomy's header
+  as cbiReadNifti reads it, and keeps that header as the base's: the header's stored pixdim(6:8)
+  is then the origin, where makeFlat (importFlatOFF(params)) and importSurfaceOFF use
+  mlrImageReadNiftiHeader's copy, whose pixdim(6:8) is 1. For an anatomy storing 0 there --
+  s0017b's since October 2017 -- MATLAB's menu import puts the flat one voxel per axis below
+  the surfaces' place (:func:`header_origin_offset`). Every import here places flats as makeFlat
+  does; ``fix_menu_import=False`` reproduces the menu's placement and header, and
+  :func:`correct_header_origin` (``mrpytools fix-base-origin``) moves an existing base.
 """
 
 from __future__ import annotations
@@ -55,7 +66,8 @@ from .surface import (_base_field, _with_ext, freesurfer_offset, is_freesurfer_s
 
 __all__ = ["import_flat_off", "flat_viewer_choices", "flat_viewer_params", "flat_base_name",
            "flat_params_info", "delaunay", "GridInterpolator", "griddata_linear", "blur",
-           "blur_pyrtools", "nanmedian", "distortion_values", "BASE_VALUES", "DISTORTION_CLIP"]
+           "blur_pyrtools", "nanmedian", "distortion_values", "header_origin_offset",
+           "correct_header_origin", "BASE_VALUES", "DISTORTION_CLIP"]
 
 
 # ==============================================================================================
@@ -901,8 +913,39 @@ def _anat_path(path, anat_file_name):
     return a if os.path.isabs(a) else os.path.join(str(path), a)
 
 
+def header_origin_offset(hdr) -> np.ndarray:
+    """``(1 - pixdim(6:8)) ./ pixdim(2:4)``: how many voxels (x, y, z) below mrTools' placement
+    surfaces land when xformSurfaceWorld2Array puts them in array coordinates with the header
+    ``hdr`` -- its array2world has the origin ``-pixdim(6:8) - 1`` -- instead of with
+    mlrImageReadNiftiHeader's copy of it, whose pixdim(6:8) is 1: the header importSurfaceOFF,
+    makeFlat and mrPyTools make bases with, and the placement that puts FreeSurfer's surfaces
+    where FreeSurfer has them (s0017b: the white/grey boundary is twice as sharp along lh.white
+    there as one voxel lower). Zeros for a header storing 1 there, or none (None, no or a short
+    pixdim, voxel sizes that are not positive).
+
+    A base keeps the header its coordinates were made with (importFlatOFF: ``base.hdr =
+    flat.hdr``; importSurfaceOFF: ``base.hdr`` itself), so for a base's ``hdr`` this is how far
+    its coordinates lie below mrTools' placement: one voxel per axis for a flat that MATLAB's File
+    > Import flat made over s0017b's anatomy, whose header stores 0 (cbiReadNifti's raw pixdim,
+    which mrFlatViewer reads), and zeros for every base importSurfaceOFF, makeFlat or mrPyTools
+    made."""
+    if hdr is None or is_empty(hdr) or not isinstance(hdr, (MatStruct, dict)) or "pixdim" not in hdr:
+        return np.zeros(3)
+    pd = np.ravel(np.asarray(hdr["pixdim"], dtype=float))
+    if pd.size < 8:
+        return np.zeros(3)
+    d, p = pd[1:4], pd[5:8]
+    if not (np.all(np.isfinite(d)) and np.all(d > 0) and np.all(np.isfinite(p))):
+        return np.zeros(3)
+    return (1.0 - p) / d
+
+
+def _origin_note(offset) -> str:
+    return "[%s]" % " ".join("%g" % float(x) for x in np.ravel(offset))
+
+
 def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox="matlabPyrTools",
-                    disp=None, warn=None):
+                    fix_menu_import=True, disp=None, warn=None):
     """``base = importFlatOFF(flatFile)``: a flat base anatomy from a flat .off patch.
 
     ``flat_file`` is
@@ -927,11 +970,20 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
     blurred two-tone curvature, or the curvature/thickness map), ``range``, ``clip``, ``type`` 1
     -- or None if cancelled or a file is missing (after saying why).
 
-    Deviation (docs/differences.md): MATLAB's FreeSurfer surface offset is removed as by
-    io.surface.import_surface_off -- ``fix_freesurfer_offset`` None (default) corrects flats
-    whose surfaces are in a FreeSurfer subject's surfRelax directory, True always, False
-    reproduces MATLAB; a corrected base records the voxels subtracted in
+    Deviations (docs/differences.md, "Flat patch import"): MATLAB's FreeSurfer surface offset is
+    removed as by io.surface.import_surface_off -- ``fix_freesurfer_offset`` None (default)
+    corrects flats whose surfaces are in a FreeSurfer subject's surfRelax directory, True always,
+    False reproduces MATLAB; a corrected base records the voxels subtracted in
     ``coordMap.offsetCorrection``.
+
+    ``fix_menu_import`` (default True): the surfaces are put in array coordinates with
+    mlrImageReadNiftiHeader's header (pixdim(6:8) = 1), as makeFlat's importFlatOFF(params) and
+    importSurfaceOFF put them, and that header is the base's. False reproduces MATLAB's File >
+    Import flat (importFlatOFF without params, which takes mrFlatViewer's surfaces and header):
+    the anatomy's header as cbiReadNifti reads it, whose stored pixdim(6:8) is then the origin --
+    :func:`header_origin_offset` voxels lower on each axis (one for s0017b, whose header stores
+    0; none for a header storing 1) -- and that header, raw pixdim(5:8) included, is the base's.
+    makeFlat's own call (params) is MATLAB's with the default.
 
     ``blur_toolbox``: which MATLAB ``blur`` makes the two-tone image. "matlabPyrTools"
     (default) is matlabPyrTools' blur.m (:func:`blur_pyrtools`), which MATLAB runs when that
@@ -941,6 +993,7 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
     (about 0.25 and 0.75 in the [0 1] range). Chosen by the owner, 2026-11-24.
     """
     from ..core.xforms import get_permutation_matrix
+    from . import nifti
     from .mlrimage import read_nifti_header
 
     disp = mlr.disp if disp is None else disp
@@ -1024,6 +1077,16 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
     if hdr is None:
         warn(f"(importFlatOFF) Could not read the anatomy header {anat_file}")
         return None
+    if not fix_menu_import:
+        # MATLAB's File > Import flat: mrFlatViewer's surfaces, in array coordinates of the header
+        # cbiReadNifti returns (mlrImageReadNifti), and that header as the base's
+        hdr = nifti.read_header(anat_file)
+        menu = header_origin_offset(hdr)
+        if np.any(np.abs(menu) > 1e-9):
+            disp("(importFlatOFF) The anatomy's header stores pixdim(6:8) = %s: placing the "
+                 "surfaces with it as MATLAB's File > Import flat does, %s voxels below makeFlat's "
+                 "placement (fix_menu_import=True corrects it)"
+                 % (_origin_note(np.ravel(hdr.pixdim)[5:8]), _origin_note(menu)))
 
     # world -> array (xformSurfaceWorld2Array), less MATLAB's FreeSurfer offset if it applies
     if fix_freesurfer_offset is None and "fixFreeSurferOffset" in params \
@@ -1167,3 +1230,71 @@ def import_flat_off(flat_file=None, *, fix_freesurfer_offset=None, blur_toolbox=
         cm.offsetCorrection = np.asarray(offset, dtype=float).reshape(1, 3)
     base.type = 1.0
     return base
+
+
+# ==============================================================================================
+# bases made with an anatomy header storing pixdim(6:8) other than 1 (MATLAB's File > Import flat)
+# ==============================================================================================
+_ORIGIN_FIELDS = ("innerCoords", "outerCoords", "coords", "innerVtcs", "outerVtcs")
+
+
+def correct_header_origin(base, hdr=None):
+    """A copy of a flat (or surface) base whose coordinates were made with an anatomy header
+    storing pixdim(6:8) other than 1, moved to where makeFlat, importSurfaceOFF and mrPyTools put
+    the same surfaces (mlrImageReadNiftiHeader's header: pixdim(6:8) = 1). MATLAB's File > Import
+    flat makes such bases: importFlatOFF without params takes mrFlatViewer's surfaces, which
+    mrFlatViewer put in array coordinates with cbiReadNifti's header, and keeps that header as
+    the base's (:func:`header_origin_offset`: one voxel per axis for s0017b's anatomy).
+
+    ``hdr``: the base's header (default ``base.hdr``; for a saved base, whose .mat holds no
+    header, the header of its .hdr/.nii file). The coordinates in coordMap's ``innerCoords``,
+    ``outerCoords``, ``coords`` (and a surface base's ``innerVtcs``/``outerVtcs``) move up by
+    ``(1 - pixdim(6:8))/pixdim(2:4)`` voxels -- a flat's pixels outside the patch, which hold 0,
+    stay 0 -- ``base.hdr`` (when the base holds one) gets pixdim(6:8) = 1, so that the base
+    describes itself as mrTools' bases do, and ``coordMap.originCorrection`` adds up the voxels
+    moved (MATLAB's isbase keeps the field). Returns ``(corrected_base, offset)``. Raises
+    ValueError for a base without a coordMap or whose header stores 1 already. The input is not
+    modified."""
+    cm = base.get("coordMap") if "coordMap" in base else None
+    if cm is None or is_empty(cm):
+        raise ValueError("(correct_header_origin) not a flat or surface base: no coordMap")
+    if hdr is None:
+        hdr = base.get("hdr") if "hdr" in base else None
+    if hdr is None or is_empty(hdr) or "pixdim" not in hdr:
+        raise ValueError("(correct_header_origin) the base's header is needed (pass hdr: its "
+                         ".hdr/.nii file's)")
+    offset = header_origin_offset(hdr)
+    if not np.any(np.abs(offset) > 1e-9):
+        raise ValueError("(correct_header_origin) the base's header stores pixdim(6:8) = %s: its "
+                         "coordinates are already where makeFlat and importSurfaceOFF put them"
+                         % _origin_note(np.ravel(np.asarray(hdr["pixdim"], dtype=float))[5:8]))
+    btype = float(np.ravel(base.get("type"))[0]) if not is_empty(base.get("type")) else 1.0
+    out = base.copy(deep=False)
+    new_cm = cm.copy(deep=False)
+    moved = {}
+    for field in _ORIGIN_FIELDS:
+        if field not in new_cm or is_empty(new_cm[field]):
+            continue
+        src = new_cm[field]
+        if id(src) in moved:                           # (coords is innerCoords: keep them one)
+            new_cm[field] = moved[id(src)]
+            continue
+        a = np.asarray(src, dtype=float)
+        if a.shape[-1] != 3:
+            continue
+        # a new array (the input stays as it was); a flat's pixels outside the patch hold
+        # (0, 0, 0) and stay so (MATLAB zeroes them after interpolating)
+        new = np.where(a != 0, a + offset, a) if btype == 1 else a + offset
+        moved[id(src)] = new
+        new_cm[field] = new
+    prev = np.ravel(np.asarray(cm.originCorrection, dtype=float)) \
+        if "originCorrection" in cm and not is_empty(cm.originCorrection) else np.zeros(3)
+    new_cm.originCorrection = (prev + offset).reshape(1, 3)
+    out.coordMap = new_cm
+    if "hdr" in base and isinstance(base.get("hdr"), MatStruct):
+        h = base.hdr.copy(deep=False)
+        pd = np.array(h.pixdim, dtype=float).reshape(-1, 1)
+        pd[5:8, 0] = 1.0
+        h.pixdim = pd
+        out.hdr = h
+    return out, offset

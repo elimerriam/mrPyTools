@@ -365,9 +365,10 @@ def test_synthetic_box_and_base_slices(ses):
 
 
 def test_synthetic_overlay_voxels_and_their_colours(ses):
-    """The cubes are the scan voxels in the box that pass the clip (co >= .25; NaN out), in the
-    main window's colours (compute_overlay's at those voxels; fix_colors=False: scaled to the
-    clip); 'Restrict to all ROIs' keeps the ROIs' voxels."""
+    """The cubes are the scan voxels in the box that pass the clip (co >= .25; NaN out), in
+    renderIn3D's colours -- each overlay's colormap over its rounded clip, the default -- or the
+    main window's (colors='main window': compute_overlay's at those voxels); the dialog shows the
+    range the colours span; 'Restrict to all ROIs' keeps the ROIs' voxels."""
     from mrpytools.core.prefs import set_pref
     from mrpytools.render.imgproc import rescale2rgb
     from mrpytools.render.overlay import compute_overlay
@@ -381,14 +382,26 @@ def test_synthetic_overlay_voxels_and_their_colours(ses):
               if lo[0] <= i + 1 <= hi[0] and lo[1] <= j + 1 <= hi[1] and lo[2] <= k + 1 <= hi[2]}
     assert {tuple(p) for p in ov.scan_coords.T.astype(int)} == expect
     assert ov.names == ["co"] and ov.clip.tolist() == [[0.25, 1.0]]
+    assert fig.d.colors == "matlab" and ov.color_ranges.tolist() == [[0.25, 1.0]]
+    cmap = np.asarray(view_get(v, "overlayCmap", 1), float)
+    assert np.array_equal(ov.rgb[:, :, 0], rescale2rgb(ov.data[:, 0], cmap, [0.25, 1.0]))
+    info = {row[0]: row for row in fig.params_info()}
+    assert info["colorRange"][1] == "co [0.25 1]" and "editable=0" in info["colorRange"]
+    assert fig.defaults()["colorRange"] == "co [0.25 1]"
     # the main window's colours at the same voxels
+    w = R.render_in_3d(v, show=False, colors="main window")
+    assert w.d.colors == "main window" and w.d.overlay.color_ranges.tolist() == [[0.0, 1.0]]
     pts = np.vstack([ov.scan_coords, np.ones(ov.scan_coords.shape[1])])
     o = compute_overlay(v, np.eye(4), pts, [pts.shape[1], 1])
-    assert np.array_equal(o.RGB[:, 0, :, 0], ov.rgb[:, :, 0])
-    assert ov.color_ranges.tolist() == [[0.0, 1.0]]
-    m = R.render_in_3d(v, show=False, fix_colors=False).d.overlay
-    cmap = np.asarray(view_get(v, "overlayCmap", 1), float)
-    assert np.array_equal(m.rgb[:, :, 0], rescale2rgb(m.data[:, 0], cmap, [0.25, 1.0]))
+    assert np.array_equal(o.RGB[:, 0, :, 0], w.d.overlay.rgb[:, :, 0])
+    assert w.color_range_text() == "co [0 1]"
+    with pytest.raises(ValueError):
+        R.render_in_3d(v, show=False, colors="fixed")
+    # the reviewer's example: clip [0.2 1], range [0 1] -- 0.6 is colormap row 128 in MATLAB's
+    # 3-D figure (round(255 * 0.4999...) + 1: (0.6 - 0.2)/0.8 is just below 0.5 in floating
+    # point, in MATLAB's rescale2rgb as here), row 154 with the main window's scaling
+    assert np.array_equal(rescale2rgb(np.array([0.6]), cmap, [0.2, 1.0]).reshape(3), cmap[127])
+    assert np.array_equal(rescale2rgb(np.array([0.6]), cmap, [0.0, 1.0]).reshape(3), cmap[153])
     # the cubes: opaque (alpha 1), every voxel's colour; restricted to the ROIs
     corners, rgb, alphas = fig.cubes
     assert np.all(alphas == 1)
@@ -403,9 +416,9 @@ def test_synthetic_overlay_voxels_and_their_colours(ses):
 
 def test_synthetic_alpha_overlay_makes_cubes_translucent(ses):
     """co with amp as its alpha overlay: each cube's alpha is the alpha slider times
-    clamp((amp - range1)/(range2 - range1)) (the main window's), shared faces drawn once, the
-    mesh translucent with its faces ordered back to front; 'Use Alpha Overlay' off: the slider's
-    alpha only."""
+    (amp - range1)/(range2 - range1) (renderIn3D's range: amp's clip [0 10]), shared faces drawn
+    once, the mesh translucent with its faces ordered back to front and its opacities those of
+    MATLAB's 64-level alphamap; 'Use Alpha Overlay' off: the slider's alpha only."""
     v, data = ses
     view_set(v, "alphaOverlay", 2, 1)
     fig = R.render_in_3d(v, show=False)
@@ -413,11 +426,13 @@ def test_synthetic_alpha_overlay_makes_cubes_translucent(ses):
     amp = data["amp"]
     idx = tuple((ov.scan_coords - 1).astype(int))
     assert ov.alpha_numbers == [2] and np.allclose(ov.alpha[:, 0], amp[idx] / 10.0)
+    assert ov.alpha_ranges.tolist() == [[0.0, 10.0]]
     corners, rgb, alphas = fig.cubes
     assert alphas.min() < 1 and len(corners) > len(VM.make_cube_faces(ov.scan_coords,
                                                                         opaque=True)[0])
     mesh = fig.scene().item("overlay")
     assert mesh.translucent
+    assert np.array_equal(np.sort(mesh.colors[::4, 3]), np.sort(R.displayed_alpha(alphas)))
     centres = mesh.vertices.reshape(-1, 4, 3).mean(axis=1) * fig._signs()
     depth = centres @ fig.view_direction()
     assert np.all(np.diff(depth) >= -1e-9)                # back to front
@@ -591,6 +606,188 @@ def test_synthetic_surface_base(ses):
 
 
 # ==============================================================================================
+# 3D Viewer review fixes (2026-11-25)
+# ==============================================================================================
+def test_set_range_to_max_alpha_overlay_uses_the_whole_scan(ses):
+    """renderIn3D narrows a setRangeToMax alpha overlay's range to its values before it reduces
+    the data to the box (renderIn3D.m:305-312): over the whole scan where the alpha overlay passes
+    its own mask -- not over the voxels in the box; the main window's colours keep their own
+    rule (the voxels shown, its range clamped)."""
+    from mrpytools.core.viewset_analysis import _set_overlay_field
+    v, data = ses
+    view_set(v, "alphaOverlay", 2, 1)
+    _set_overlay_field(v, view_get(v, "currentAnalysis"), 2, "colormapType", "setRangeToMax")
+    view_set(v, "overlayMin", 0.5, 2)                     # amp's mask: 0.5 <= amp <= 9.5
+    view_set(v, "overlayMax", 9.5, 2)
+    amp = data["amp"]
+    fig = R.render_in_3d(v, show=False)
+    ov = fig.d.overlay
+    passing = amp[(amp >= 0.5) & (amp <= 9.5)]
+    whole = [max(0.5, passing.min()), min(passing.max(), 9.5)]
+    assert np.allclose(ov.alpha_ranges[0], whole, rtol=0, atol=1e-6)    # (defaultPrecision)
+    lo, hi = fig.d.box
+    box = amp[int(lo[0]) - 1:int(hi[0]), int(lo[1]) - 1:int(hi[1]), int(lo[2]) - 1:int(hi[2])]
+    in_box = box[(box >= 0.5) & (box <= 9.5)]
+    assert (in_box.min(), in_box.max()) != (passing.min(), passing.max())   # (a real test)
+    idx = tuple((ov.scan_coords - 1).astype(int))
+    a = (amp[idx].astype(np.float32).astype(float) - ov.alpha_ranges[0, 0]) / np.diff(
+        ov.alpha_ranges[0])
+    assert np.allclose(ov.alpha[:, 0], a)                 # not clamped: renderIn3D's
+    w = R.render_in_3d(v, show=False, colors="main window").d.overlay
+    assert 0 <= w.alpha.min() and w.alpha.max() <= 1
+
+
+def test_displayed_alpha_is_matlabs_64_level_alphamap():
+    """FaceVertexAlphaData go through the figure's alphamap (64 opacities, ALim [0 1]): index
+    fix(a*64)+1, so 0.5 shows as 32/63, 1 as 1, anything below 0 as 0."""
+    a = R.displayed_alpha([0.0, 0.5, 0.984, 0.99, 1.0, 1.5, -0.2, np.nan, 0.3])
+    assert np.allclose(a, [0, 32 / 63, 62 / 63, 1, 1, 1, 0, 0, 19 / 63])
+    assert abs(R.displayed_alpha(0.5) - 0.508) < 1e-3
+
+
+def test_opaque_roi_faces_lie_behind_their_edges(ses):
+    """'Opaque': the lit faces and their edges are two items at the same depth (one patch in
+    MATLAB, whose edges show over its faces): the faces carry a polygon offset, so that the
+    window draws the edges in front instead of z-fighting with them."""
+    from mrpytools.plot.scene3d import Mesh, draw_states
+    v, _ = ses
+    fig = R.render_in_3d(v, show=False)
+    fig.dialog_callback(dict(fig.defaults(), roiDisplay="Opaque"))
+    sc = fig.scene()
+    faces, edges = sc.item("roi:ball"), sc.item("roi:ball:edges")
+    assert isinstance(faces, Mesh) and faces.polygon_offset and isinstance(edges, Lines)
+    states = dict(zip((it.tag for it in sc.items), draw_states(sc)))
+    assert states["roi:ball"].polygon_offset and not states["roi:ball:edges"].polygon_offset
+    assert not states["overlay"].polygon_offset and states["overlay"].depth_write
+
+
+def test_too_many_cubes_are_not_drawn(ses, headless_ui):
+    """More than max_cubes overlay cubes: none is drawn -- a warning the first time and a line
+    under the view say why -- until the controls bring the number down."""
+    v, _ = ses
+    full = R.render_in_3d(v, show=False)
+    n_all = full.d.overlay.data.shape[0]
+    n_rois = len(full.d.overlay.all_rois_index)
+    fig = R.render_in_3d(v, show=False, max_cubes=n_rois)
+    assert fig.too_many == n_all > n_rois and fig.cubes[0].shape == (0, 4, 3)
+    assert f"{n_all:,} voxels" in headless_ui.warnings[-1]
+    sc = fig.scene()
+    assert sc.item("overlay") is None and "not drawn" in sc.status
+    n_warn = len(headless_ui.warnings)
+    fig.dialog_callback(dict(fig.defaults(), overlayAlpha=0.5))           # still too many
+    assert fig.too_many and len(headless_ui.warnings) == n_warn             # warned once
+    fig.dialog_callback(dict(fig.params, overlayRoiMode="Restrict to all ROIs"))
+    assert not fig.too_many and len(fig.cubes[0]) and fig.scene().status == ""
+    assert R.render_in_3d(v, show=False, max_cubes=0).too_many == 0       # no limit
+    assert R.MAX_CUBES == 250_000
+
+
+def test_closing_the_figure_lets_it_go(ses):
+    """A closed 3D Viewer is no longer kept as the open one, and lets go of its data; closing
+    the main window closes it through its scene (QtUI.close_figures -> close_scenes)."""
+    v, _ = ses
+    fig = R.render_in_3d(v, show=True)
+    assert R._OPEN[R.WINDOW] is fig
+    fig.close()
+    assert fig.closed and R.WINDOW not in R._OPEN and fig.d is None and fig.cubes is None
+    fig2 = R.render_in_3d(v, show=True)
+    mlr.ui.close_scenes()
+    assert fig2.closed and not R._OPEN
+    fig3 = R.render_in_3d(v, show=True)
+    R.close_render_in_3d()
+    assert fig3.closed and fig3.handle is None and not R._OPEN
+
+
+class _FakeDialog:
+    """A modeless params dialog as QtUI makes it, for the controls' rebuilds."""
+
+    def __init__(self, info, values, cancel):
+        self.info, self.values, self.cancel, self.closed = info, dict(values), cancel, False
+
+    def set_values(self, values):
+        self.values.update(values)
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self.cancel()                     # (QtUI: closing a dialog runs its cancel_callback)
+
+
+def test_clip_arrows_step_through_the_overlay_chosen(ses, monkeypatch):
+    """MATLAB's Min/Max sliders take the chosen overlay's clip as their range, and so their step
+    (1%): choosing another overlay alone rebuilds the controls in place with that step (the old
+    dialog's cancel does not close the figure)."""
+    v, _ = ses
+    made = []
+
+    def params_dialog(title, info, defaults=None, *, callback=None, ok_callback=None,
+                      cancel_callback=None, replace=None, **kw):
+        dlg = _FakeDialog(info, defaults or {}, cancel_callback)
+        made.append((dlg, replace))
+        if replace is not None:
+            replace.close()
+        return dlg
+    monkeypatch.setattr(mlr.ui, "params_dialog", params_dialog)
+    view_set(v, "curOverlay", [1, 3])
+    fig = R.render_in_3d(v, show=True)
+    step = lambda info: next(r for r in info if r[0] == "overlayMin")[2]   # noqa: E731
+    assert len(made) == 1 and step(made[0][0].info) == "incdec=[-0.0075 0.0075]"
+    fig.dialog_callback(dict(fig.params, **{"overlay: co": 0}))           # ph alone
+    assert len(made) == 2 and made[1][1] is made[0][0] and made[0][0].closed
+    assert not fig.closed and fig.dialog is made[1][0]
+    assert step(made[1][0].info) == f"incdec=[-{6.2832 / 100} {6.2832 / 100}]"
+    assert made[1][0].values["overlayMin"] == 0.0 and made[1][0].values["oneOverlay"] == 1
+    fig.dialog_callback(dict(fig.params, **{"overlay: co": 1, "overlay: ph": 0}))   # co alone
+    assert len(made) == 3 and step(made[2][0].info) == "incdec=[-0.0075 0.0075]"
+    fig.dialog_callback(dict(fig.params, overlayAlpha=0.5))               # nothing to rebuild
+    assert len(made) == 3
+    fig.close()
+
+
+def test_rois_outside_the_base_are_named_as_such(ses, headless_ui):
+    """On a base smaller than the scan, an ROI whose voxels all lie outside the base: the
+    warning says so (not 'no voxel in this scan'), by the voxel centres or by MATLAB's test; an
+    ROI partly drawn keeps the others, and the emptied one's row says why."""
+    v, _ = ses
+    rng = np.random.default_rng(3)
+    pd = np.ones((8, 1))
+    pd[1:4, 0] = 1.5
+    h = MatStruct(pixdim=pd, xyzt_units=10.0, qform44=ANAT_SFORM, qform_code=1.0,
+                  sform44=ANAT_SFORM, sform_code=1.0)
+    adir = os.path.join(str(mlr.home_dir), "Anatomy")
+    nifti.write_nifti(os.path.join(adir, "small.nii"),
+                      rng.uniform(0, 1000, (5, 5, 5)).astype(np.float32), h, "float32")
+    load_anat(v, "small.nii", adir)
+    assert np.ravel(view_get(v, "baseDims")).tolist() == [5, 5, 5]
+    fig = R.render_in_3d(v, show=False, fix_outside_voxels=False)    # the ball partly kept
+    single = fig.d.rois[1]
+    assert single.empty and single.outside == 1 and not fig.d.rois[0].empty
+    row = next(r for r in fig.params_info() if r[0] == "ROI: single")
+    assert "all its voxels are outside the base anatomy" in row[-1]
+    view_set(v, "deleteROI", 1)                                      # only 'single' is left
+    assert R.render_in_3d(v, show=False, fix_outside_voxels=False) is None
+    assert "outside the base anatomy by MATLAB's test" in headless_ui.warnings[-1]
+    assert R.render_in_3d(v, show=False) is None
+    assert headless_ui.warnings[-1] == ("(renderRois3D) Every voxel of the visible ROIs lies "
+                                        "outside the base anatomy: nothing to draw")
+
+
+def test_reverse_x_keeps_the_axis_limits(ses):
+    """Reverse X Axis mirrors the view but keeps MATLAB's axis limits in data coordinates (the
+    window then keeps its zoom and mirrors its centre)."""
+    from mrpytools.plot.scene3d import scene_bounds, scene_data_bounds
+    v, _ = ses
+    fig = R.render_in_3d(v, show=False)
+    before = fig.scene()
+    fig.dialog_callback(dict(fig.defaults(), reverseX=0))
+    after = fig.scene()
+    assert after.xdir == "normal" and before.xdir == "reverse" and after.limits == before.limits
+    for a, b in zip(scene_data_bounds(before), scene_data_bounds(after)):
+        assert np.allclose(a, b)
+    assert not np.allclose(scene_bounds(before)[0], scene_bounds(after)[0])
+
+
+# ==============================================================================================
 # the menu item
 # ==============================================================================================
 def test_the_menu_item_runs_render_in_3d():
@@ -618,11 +815,13 @@ def example(session_dir):
 @pytest.mark.session
 def test_example_session_three_bases(example, headless_ui):
     """The restored flat base, the 0.7 mm anatomy and the left surface: lV1 drawn, the overlay
-    cubes in the main window's colours, in seconds; the flat's ROI voxels are its pixels (at the
-    view's cortical depth) whose base voxel is in lV1."""
+    cubes in renderIn3D's colours (the main window's with colors='main window'), in seconds; the
+    flat's ROI voxels are its pixels (at the view's cortical depth) whose base voxel is in
+    lV1."""
     from mrpytools.core.prefs import set_pref
     from mrpytools.core.roi_coords import get_roi_coordinates
     from mrpytools.render.base import get_base_slice
+    from mrpytools.render.imgproc import rescale2rgb
     from mrpytools.render.overlay import compute_overlay
     from mrpytools.render.rois import mr_sub2ind
     from mrpytools import mlab
@@ -649,7 +848,7 @@ def test_example_session_three_bases(example, headless_ui):
     # the volume base
     load_anat(v, "anat01_mr_0050.nii", os.path.join(str(mlr.home_dir), "Anatomy"))
     t = time.time()
-    vol = R.render_in_3d(v, show=False)
+    vol = R.render_in_3d(v, show=False, colors="main window")
     assert time.time() - t < 20
     d = vol.d
     assert d.base_type == 0 and len(d.planes) == 6 and d.overlay.n == 1
@@ -662,6 +861,13 @@ def test_example_session_three_bases(example, headless_ui):
     corners = vol.cubes[0]
     lo, hi = d.box
     assert len(corners) and np.all(np.asarray(pts[:3].T) >= lo) and np.all(pts[:3].T <= hi)
+    # renderIn3D's colours (the default): co over its clip [0.2 1], not its range [0 1]
+    m = R.render_in_3d(v, show=False).d.overlay
+    cmap = np.asarray(view_get(v, "overlayCmap", 1), float)
+    assert m.color_ranges.tolist() == [[0.2, 1.0]] and np.array_equal(m.scan_coords,
+                                                                      ov.scan_coords)
+    assert np.array_equal(m.rgb[:, :, 0], rescale2rgb(m.data[:, 0], cmap, [0.2, 1.0]))
+    assert not np.array_equal(m.rgb, ov.rgb)
     # the surface base
     view_set(v, "curBase", 1)
     surf = R.render_in_3d(v, show=False)
@@ -673,16 +879,42 @@ def test_example_session_three_bases(example, headless_ui):
 
 
 @pytest.mark.session
+def test_example_session_set_range_to_max_alpha_overlay(example, headless_ui):
+    """co with amp (made setRangeToMax) as its alpha overlay, on the restored flat base and on the
+    anatomy: renderIn3D's range is amp's clip narrowed to amp's values over the whole flat map at
+    the depth shown (the whole scan on a volume base) where amp passes its mask -- so it reaches
+    at least as far as the values of the voxels kept in the box."""
+    from mrpytools.core.viewset_analysis import _set_overlay_field
+    v = example
+    view_set(v, "alphaOverlay", 2, 1)
+    _set_overlay_field(v, view_get(v, "currentAnalysis"), 2, "colormapType", "setRangeToMax")
+    clip = np.ravel(np.asarray(view_get(v, "overlayClip", 2), float))
+    for base in ("flat", "volume"):
+        if base == "volume":
+            load_anat(v, "anat01_mr_0050.nii", os.path.join(str(mlr.home_dir), "Anatomy"))
+        ov = R.render_in_3d(v, show=False).d.overlay
+        lo_r, hi_r = ov.alpha_ranges[0]
+        kept = ov.alpha_data[:, 0][ov.alpha_mask[:, 0]]
+        kept = kept[~np.isnan(kept)]
+        assert clip[0] <= lo_r <= kept.min() and kept.max() <= hi_r <= clip[1], base
+        assert (lo_r, hi_r) != (kept.min(), kept.max()), base     # (the box is not the scan)
+    assert not headless_ui.errors
+
+
+@pytest.mark.session
 def test_example_session_roi_voxels_outside_the_base(example, headless_ui):
     """On the tseries volume base (168 x 54 x 204; the scans are 168 x 204 x 54) every voxel of
     lV1 is inside the base, so all are drawn; MATLAB's test compares the scan coordinates with
     the base's dimensions and removes them all (then fails: fix_outside_voxels=False says there
-    is nothing to draw)."""
+    is nothing to draw -- because they are all outside the base by that test, not because the
+    ROI has no voxel in the scan)."""
     from mrpytools.core.roi_coords import get_roi_coordinates
     v = example
     view_set(v, "curBase", 5)
     assert np.ravel(view_get(v, "baseDims")).tolist() == [168, 54, 204]
     fig = R.render_in_3d(v, show=False)
     assert np.array_equal(fig.d.rois[0].coords, get_roi_coordinates(v, 1)[0])
+    assert fig.d.rois[0].outside == 0
     assert R.render_in_3d(v, show=False, fix_outside_voxels=False) is None
-    assert "no voxel" in headless_ui.warnings[-1]
+    assert "outside the base anatomy by MATLAB's test" in headless_ui.warnings[-1]
+    assert "no voxel in this scan" not in headless_ui.warnings[-1]

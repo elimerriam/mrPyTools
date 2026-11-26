@@ -315,7 +315,12 @@ bases anat01_mr_0050 and the left flat: mrExport2SR of co into both bases, mlrEx
 bases, mrSliceExport (Export Images) of two slices, mlrExportForAnalysis (its two dialogs answered
 by stand-ins put on the path for the call only) and importOverlay of an image in the scan's space
 and of one on an oblique grid (installed in memory). Every file goes to a temporary folder that is
-deleted at the end; nothing is saved into the session. It writes `validation/reference_export.mat`
+deleted at the end; nothing is saved into the session. mrSliceExport needs a window: the script
+opens a mrLoadRet window with no base for that part and deletes it again without mrQuit (which
+would close every view and save ~/.mrDefaults.mat); importOverlay runs with a do-nothing
+refreshMLRDisplay stand-in on the path; the ROIs folder loadROITSeries makes (viewGet 'roidir')
+is removed again if the script created it, and ~/.mrDefaults.mat, which mrOpenWindow rewrites, is
+restored byte for byte. It writes `validation/reference_export.mat`
 for `pytest tests/test_export_reference.py -s` (which prints how many voxels and pixels differ).
 The comparisons need the same `Averages/corAnal/corAnal.mat` (its size is recorded; the tests skip
 if it changed).
@@ -342,5 +347,9 @@ the arrays renderIn3D keeps -- into `validation/reference_render3d.mat` for
 isosurface), so the geometry is compared face for face and edge for edge in MATLAB's order, and the
 faces' enclosed volume and area. Errors inside renderIn3D (some of its paths fail in recent MATLAB:
 the azimuth box; setBaseVisibility on a flat base) are recorded and the run goes on; the tests of a
-part that failed in MATLAB skip with its message. Nothing is saved into the session; the figures
+part that failed in MATLAB skip with its message. The script first probes `lighting phong` (a value
+removed from current MATLAB; renderIn3D calls it before its lights and controls): if it fails, a
+temporary lighting.m mapping phong to gouraud is put on the path for the run, and recorded; it also
+probes how an edit box stores a numeric String (renderIn3D's alpha box) and converts it if needed.
+Part D makes amp a setRangeToMax alpha overlay of co (in memory) on the anatomy and on the flat. Nothing is saved into the session; the figures
 are deleted at the end.

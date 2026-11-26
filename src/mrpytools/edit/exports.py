@@ -148,15 +148,21 @@ def export_overlay_command(v):
     return mr_export_2sr(v, path)
 
 
-def mr_export_2sr(v, pathstr, *, interp_method=None):
+def mr_export_2sr(v, pathstr, *, interp_method=None, ask_overwrite=True):
     """``mrExport2SR(viewNum, pathstr)``: the current overlay of the current scan in the current
     base's space (getBaseSpaceOverlay with mrGetPref('interpMethod'), or ``interp_method``)
     written as ``stripext(pathstr)`` + mrGetPref('niftiFileExtension') ('.img' if empty) with
     the base's NIfTI header: datatype float32 (16), bitpix 32, scl_slope 1, little endian; for a
     flat map (whose voxel size is estimated) ``pixdim = [0 voxelSize 0 0 0 0]`` and qform and
     sform ``diag([voxelSize 0])``. Returns the file name, or None (a surface base: MATLAB's
-    warning; no base or no overlay: a warning where MATLAB fails)."""
-    from ..io.nifti import write_nifti
+    warning; no base or no overlay: a warning where MATLAB fails).
+
+    Fixed on purpose (``ask_overwrite=False`` reproduces MATLAB): when the file written is not
+    the one named -- another extension: the save dialog confirmed 'x.nii', the preference makes
+    it x.hdr/x.img -- and it exists, ``mlr.ui.ask_question`` asks before overwriting it
+    (default, and without a GUI: No, nothing written). MATLAB overwrites without a word: naming
+    a flat base's .nii in Anatomy with the preference at '.img' replaces that base's .hdr/.img."""
+    from ..io.nifti import nifti_paths, write_nifti
     from ..render.basespace import get_base_space_overlay
     scan = view_get(v, "curscan")
     base_num = view_get(v, "currentBase")
@@ -171,6 +177,25 @@ def mr_export_2sr(v, pathstr, *, interp_method=None):
     if is_empty(data):
         mlr.warn(f"(mrExport2SR) The overlay has no data for scan {scan}")
         return None
+    filename = stripext(os.fspath(pathstr)) + _nifti_ext()
+    if ask_overwrite:
+        _, hdr_name, img_name = nifti_paths(filename)
+        written = list(dict.fromkeys([hdr_name, img_name]))
+        named = any(os.path.abspath(f) == os.path.abspath(os.fspath(pathstr))
+                    or (os.path.exists(f) and os.path.exists(pathstr)
+                        and os.path.samefile(f, pathstr)) for f in written)
+        there = [f for f in written if os.path.exists(f)]
+        if there and not named:
+            names = " and ".join(os.path.basename(f) for f in there)
+            answer = mlr.ui.ask_question(
+                f"(mrExport2SR) The overlay is written as {os.path.basename(filename)} (the "
+                f"niftiFileExtension preference is {_nifti_ext()}), not as "
+                f"{os.path.basename(os.fspath(pathstr))}, and {names} already "
+                f"{'exist' if len(there) > 1 else 'exists'} in {os.path.dirname(filename)}. "
+                "Overwrite?", ["Yes", "No"], "No")
+            if answer != "Yes":
+                mlr.warn(f"(mrExport2SR) Nothing written: {names} not overwritten")
+                return None
     new, voxel_size = get_base_space_overlay(v, data, scan, base_num, interp_method)
     if is_empty(new):
         return None
@@ -182,7 +207,6 @@ def mr_export_2sr(v, pathstr, *, interp_method=None):
     hdr.endian = "l"
     if _voxel_size_changed(voxel_size, view_get(v, "basevoxelsize", base_num)):
         _flat_header(hdr, voxel_size)       # all pix dims must be specified here
-    filename = stripext(os.fspath(pathstr)) + _nifti_ext()
     write_nifti(filename, new, hdr)
     return filename
 
@@ -384,17 +408,54 @@ def _tseries_bytes(v) -> int:
     return int(np.prod(dims)) * frames * per
 
 
+#: what a MAT v5/v7 file adds per value (about: the miMATRIX tag, array flags, dimensions, name)
+_MAT_HEADER = 64
+
+
+def _mat_bytes(x) -> int:
+    """About the bytes ``x`` takes in a MAT v7 file before compression: its arrays' data (UTF-16
+    text, as mrpytools writes it) plus a small header per value and per struct field."""
+    if isinstance(x, np.ndarray):
+        if x.dtype == object:
+            return _MAT_HEADER + sum(_mat_bytes(e) for e in x.ravel())
+        return _MAT_HEADER + int(x.nbytes)
+    if isinstance(x, MatStructArray):
+        return _MAT_HEADER + sum(_mat_bytes(e) for e in as_list(x))
+    if isinstance(x, MatStruct):
+        return _MAT_HEADER + sum(_MAT_HEADER + _mat_bytes(val) for val in x.values())
+    if isinstance(x, str):
+        return _MAT_HEADER + 2 * len(x)
+    if isinstance(x, (list, tuple)):
+        return _MAT_HEADER + sum(_mat_bytes(e) for e in x)
+    return _MAT_HEADER + 8
+
+
+def _size_text(n) -> str:
+    if n >= 2 ** 30:
+        return f"{n / 2 ** 30:.1f} GB"
+    if n >= 2 ** 20:
+        return f"{n / 2 ** 20:.0f} MB"
+    return f"{n / 2 ** 10:.0f} kB"
+
+
 def export_for_analysis_output(v, params=None) -> MatStruct:
     """The structure ``output`` mlrExportForAnalysis saves, for the view's current group and
     scan: experimentName, groupName, scanNum, description, tSeries (the whole scan, all frames,
     if ``fullTimeSeries``; else []), dims ([x y z totalFrames]), framePeriod, concatInfo, nroi
     and roi (loadROITSeries of every ROI -- the struct of the ROI with scanNum, groupNum (the
-    group's *name*, as MATLAB passes it), scanCoords, scan2roi, n, tSeries (voxels x frames; the
-    mean over voxels without ``roiFullTimeSeries``), concatInfo, framePeriod, nFrames), and when
-    there are some, eventRelated / pRF (the analysis' d of the scan) and overlay (each overlay
-    of the current analysis with only the scan's data). ``params``: the dialog's values
-    (default: its defaults, :func:`export_for_analysis_params_info`)."""
+    group's *name*, as MATLAB passes it), scanCoords, scan2roi, n, tSeries (voxels x frames,
+    double; the mean over voxels without ``roiFullTimeSeries``), concatInfo, framePeriod,
+    nFrames), and when there are some, eventRelated / pRF (the analysis' d of the scan) and
+    overlay (each overlay of the current analysis with only the scan's data). ``params``: the
+    dialog's values (default: its defaults, :func:`export_for_analysis_params_info`).
+
+    Before any time series is read, the size of ``output`` is estimated -- the full time series
+    in defaultPrecision, the ROIs' time series (double: voxels x frames, or frames), the
+    overlays' data for the scan and the analysis' d, plus the rest -- and an export a MAT v7 file
+    cannot hold (one variable of at most 2 GB; MATLAB saves this export as -v7.3) raises
+    RuntimeError."""
     from ..core.paramsinfo import defaults_of, parse_params_info
+    from ..core.roi_coords import get_roi_coordinates
     from ..io.tseries import load_roi_tseries, load_tseries
     if params is None:
         params = defaults_of(parse_params_info(export_for_analysis_params_info(v)))
@@ -403,14 +464,56 @@ def export_for_analysis_output(v, params=None) -> MatStruct:
     out.groupName = view_get(v, "groupName")
     out.scanNum = float(view_get(v, "curScan"))
     out.description = view_get(v, "description")
-    if _flag(params, "fullTimeSeries"):
-        size = _tseries_bytes(v)
-        if size > V7_LIMIT:
-            raise RuntimeError(
-                f"(mlrExportForAnalysis) The full time series is {size / 2 ** 30:.1f} GB in "
-                f"{get_pref('defaultPrecision')}, more than a MAT v7 file holds in one variable "
-                "(2 GB); MATLAB saves this export as -v7.3 (HDF5), which mrPyTools cannot write. "
-                "Export it without 'fullTimeSeries', or from MATLAB")
+    scan = int(out.scanNum)
+    group_num = int(view_get(v, "currentGroup"))
+    frames = int(view_get(v, "totalFrames") or 0)
+    full = _flag(params, "fullTimeSeries")
+    want_rois = _flag(params, "roi")
+    n_rois = int(view_get(v, "nrois") or 0) if want_rois else 0
+
+    # what is in memory already: the analysis' d of the scan and the overlays (with the scan's
+    # data only)
+    analysis = view_get(v, "analysis")
+    analysis_parts = []
+    for flag, field, what in (("eventRelatedAnalysis", "eventRelated", "event related"),
+                              ("pRFAnalysis", "pRF", "pRF")):
+        # (MATLAB reads params.pRFAnalysis unconditionally, which only a pRF analysis' dialog
+        # has: every other export fails there)
+        if _flag(params, flag):
+            d = as_list(analysis.get("d")) if isinstance(analysis, MatStruct) else []
+            if len(d) >= scan:
+                analysis_parts.append((field, d[scan - 1]))
+            else:
+                mlr.disp(f"(mlrExportForAnalysis) No {what} analysis for {scan}")
+                analysis_parts.append((field, None))
+    n_overlays = int(view_get(v, "nOverlays") or 0)
+    overlays = []
+    for o in range(1, n_overlays + 1):
+        ov = view_get(v, "overlay", o).copy(deep=False)
+        ov.data = view_get(v, "overlayData", scan, o)
+        overlays.append(ov)
+
+    # the size of output, before anything is read from the files (MATLAB saves -v7.3 and has no
+    # limit; savemat would refuse only after everything was loaded)
+    sizes = {"full time series": _tseries_bytes(v) if full else 0, "ROI time series": 0,
+             "overlays": sum(_mat_bytes(ov) for ov in overlays),
+             "analysis": sum(_mat_bytes(x) for _, x in analysis_parts)}
+    for r in range(1, n_rois + 1):
+        coords, _ = get_roi_coordinates(v, r, scan, group_num)
+        n = 0 if coords is None else int(np.shape(coords)[1])
+        values = n * frames if _flag(params, "roiFullTimeSeries") else frames
+        sizes["ROI time series"] += (_mat_bytes(view_get(v, "roi", r)) + 8 * (3 * n + values)
+                                     + 32 * _MAT_HEADER)
+    total = sum(sizes.values()) + 64 * _MAT_HEADER
+    if total > V7_LIMIT:
+        parts = ", ".join(f"{k} {_size_text(b)}" for k, b in sizes.items() if b)
+        raise RuntimeError(
+            f"(mlrExportForAnalysis) This export would be about {_size_text(total)} ({parts}), "
+            "more than a MAT v7 file holds in one variable (2 GB); MATLAB saves this export as "
+            "-v7.3 (HDF5), which mrPyTools cannot write. Leave out the full time series (or the "
+            "ROIs' voxels: 'roiFullTimeSeries'), or export from MATLAB")
+
+    if full:
         with mlr.ui.progress("(mlrExportForAnalysis) Loading time series") as bar:
             out.tSeries = load_tseries(v)
             bar.update(1.0)
@@ -420,12 +523,11 @@ def export_for_analysis_output(v, params=None) -> MatStruct:
                           float(view_get(v, "totalFrames"))]])
     out.framePeriod = view_get(v, "framePeriod")
     out.concatInfo = view_get(v, "concatInfo")
-    group_num = int(view_get(v, "currentGroup"))
-    if _flag(params, "roi"):
-        out.nroi = float(view_get(v, "nrois") or 0)
+    if want_rois:
+        out.nroi = float(n_rois)
         rois = []
-        for r in range(1, int(out.nroi) + 1):
-            roi = load_roi_tseries(v, r, int(out.scanNum), group_num)
+        for r in range(1, n_rois + 1):
+            roi = load_roi_tseries(v, r, scan, group_num)
             roi.groupNum = out.groupName           # loadROITSeries is given the group's name
             if not _flag(params, "roiFullTimeSeries") and not is_empty(roi.get("tSeries")):
                 # MATLAB indexes the cell with () here and fails; the mean ROI time series
@@ -440,26 +542,9 @@ def export_for_analysis_output(v, params=None) -> MatStruct:
     else:
         out.nroi = 0.0
         out.roi = np.empty((0, 0), dtype=object)
-    analysis = view_get(v, "analysis")
-    scan = int(out.scanNum)
-    for flag, field, what in (("eventRelatedAnalysis", "eventRelated", "event related"),
-                              ("pRFAnalysis", "pRF", "pRF")):
-        # (MATLAB reads params.pRFAnalysis unconditionally, which only a pRF analysis' dialog
-        # has: every other export fails there)
-        if _flag(params, flag):
-            d = as_list(analysis.get("d")) if isinstance(analysis, MatStruct) else []
-            if len(d) >= scan:
-                out[field] = d[scan - 1]
-            else:
-                mlr.disp(f"(mlrExportForAnalysis) No {what} analysis for {scan}")
-                out[field] = None
-    n_overlays = int(view_get(v, "nOverlays") or 0)
-    if n_overlays:
-        overlays = []
-        for o in range(1, n_overlays + 1):
-            ov = view_get(v, "overlay", o).copy(deep=False)
-            ov.data = view_get(v, "overlayData", scan, o)
-            overlays.append(ov)
+    for field, x in analysis_parts:
+        out[field] = x
+    if overlays:
         out.overlay = MatStructArray(overlays, overlays[0].fieldnames, (1, len(overlays)))
     return out
 
@@ -467,8 +552,8 @@ def export_for_analysis_output(v, params=None) -> MatStruct:
 def export_for_analysis(v, params=None, path=None):
     """``mlrExportForAnalysis(v, ...)`` without its dialogs: :func:`export_for_analysis_output`
     saved as the variable ``output`` in ``path`` (a MAT v7 file; MATLAB writes -v7.3). Returns
-    ``path``. Raises before anything is loaded if the full time series alone exceeds what a v7
-    file can hold (2 GB)."""
+    ``path``. Raises before any time series is loaded if ``output`` would exceed what a v7 file
+    can hold (2 GB)."""
     from ..io import matfile
     if path is None:
         raise ValueError("(mlrExportForAnalysis) No file name given")

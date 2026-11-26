@@ -11,18 +11,22 @@ What MATLAB shows, and here (:func:`render_in_3d`; the menu item is :func:`rende
   lit, with their edges): plot/voxelmesh.py. No isosurface, no smoothing.
 * **Overlays** as cubes: every scan voxel (flat-map voxel) inside the box around the ROIs that
   passes the overlays' clipping, a cube in its overlay colour; several overlays blended as
-  premultiplied colours; per-voxel transparency from the alpha slider and an alpha overlay; a
-  face shared by two cubes drawn once (not at all when everything is opaque). 'Restrict to all /
-  selected ROIs' keeps the ROIs' voxels only. The cubes are lit (AmbientStrength .5,
-  SpecularStrength .3).
+  premultiplied colours; per-voxel transparency from the alpha slider and an alpha overlay (shown
+  through MATLAB's 64-level alphamap: :func:`displayed_alpha`); a face shared by two cubes drawn
+  once (not at all when everything is opaque). 'Restrict to all / selected ROIs' keeps the ROIs'
+  voxels only. The cubes are lit (AmbientStrength .5, SpecularStrength .3). More than
+  :data:`MAX_CUBES` cubes are not drawn (a warning and a line under the view say why; MATLAB
+  tries, and runs out of memory with a permissive clip in a large box).
 * **The base**: a volume's slices on the six sides of the box around the ROIs, of which the
   three on the far side of the view are shown (setBaseVisibility); a flat map's image below and
   above its cortical depths; a surface's inner and outer surfaces at two cortical depths, with
   their transparency -- coloured by the base (gray, clip and gamma: rescale2rgb).
 * the axes: ``daspect(1./baseVoxelSize)``, ``view(3)``, ``axis tight vis3d``, XDir 'reverse'
-  (a checkbox turns it back), two lights ``camlight(90,45)`` and ``camlight(-90,-45)`` and
-  ``lighting phong`` (computed into the colours: plot/scene3d.py :func:`lit_colors`), the figure
-  grey (.7), the view turned with the mouse (rotate3d) or the azimuth and elevation controls.
+  (a checkbox turns it back, keeping the zoom), two lights ``camlight(90,45)`` and
+  ``camlight(-90,-45)`` and ``lighting phong`` (gouraud in current MATLAB: lit per vertex;
+  computed into the colours with OpenGL's Blinn-Phong model: plot/scene3d.py
+  :func:`lit_colors`), the figure grey (.7), the view turned with the mouse (rotate3d) or the
+  azimuth and elevation controls.
 
 MATLAB's controls are uicontrols in the figure; here they are the rows of a modeless parameter
 dialog beside the window (:class:`RenderIn3D`, one method per MATLAB callback: drawRois,
@@ -30,20 +34,23 @@ showRois, recomputeOverlay, blendOverlays, recomputeSurface, changeView, setBase
 reverseX, makeVisible). Every number is computed here, without Qt; the window
 (gui/scenewindow.py) only draws.
 
-Deviations (docs/differences.md, "3D Viewer (renderIn3D)"): the overlay colours and their
-transparency are the main window's (render/overlay.py's colour range -- overlayColorRange or
-overlayRange, setRangeToMax over the voxels shown -- and its alpha-overlay scaling), where MATLAB's
-renderIn3D scales the colours to the overlay's clip and the alpha overlay to its clip without
-clamping (``fix_colors=False`` reproduces it); on a volume base the ROI voxels left out as
-"outside the base anatomy" are those whose centre is outside it, where MATLAB compares the scan
-coordinates with the base's dimensions -- and on a base whose axes are not the scan's loses ROIs
-(``fix_outside_voxels=False``); MATLAB's crashes (no ROI voxel, an overlay listbox emptied, a flat
-base's missing side slices, a scalar cortical depth on a surface base, several current overlays
-with alpha overlays, the azimuth and elevation boxes) are fixed; the controls keep their state
-(unticked, Show Base stays off when the view turns; a clip typed beyond its limit is put back to
-the limit and applied; a flat's image is drawn on its voxels, not half a pixel off); MATLAB's
-lights, phong shading, 64-level alphamap and transparency sorting are approximated (lighting per
-face or vertex, translucent faces ordered back to front for the view).
+The overlay colours are MATLAB's: each overlay's colormap spans its clip as the edit boxes round
+it (``str2num(num2str(overlayClip))``), which the dialog's 'colorRange' row shows (the figure has
+no colour bar); an alpha overlay is scaled to its clip, a setRangeToMax one narrowed to its values
+over the whole scan. ``colors='main window'`` gives the main window's colours instead
+(render/overlay.py's colour range -- overlayColorRange or overlayRange, setRangeToMax over the
+voxels shown -- and its alpha-overlay scaling, clamped to 0-1).
+
+Deviations (docs/differences.md, "3D Viewer (renderIn3D)"): on a volume base the ROI voxels left
+out as "outside the base anatomy" are those whose centre is outside it, where MATLAB compares the
+scan coordinates with the base's dimensions -- and on a base whose axes are not the scan's loses
+ROIs (``fix_outside_voxels=False``); MATLAB's crashes (no ROI voxel, an overlay listbox emptied, a
+flat base's missing side slices, a scalar cortical depth on a surface base, several current
+overlays with alpha overlays, the azimuth and elevation boxes) are fixed; the controls keep their
+state (unticked, Show Base stays off when the view turns; a clip typed beyond its limit is put
+back to the limit and applied; a flat's image is drawn on its voxels, not half a pixel off);
+MATLAB's lights (local, at the camera's distance) are taken as directional, and its transparency
+sorting is approximated (translucent faces and meshes ordered back to front for the view).
 """
 
 from __future__ import annotations
@@ -64,9 +71,10 @@ from .scene3d import (Camera, ImagePlane, Lighting, Lines, Mesh, Scene, camlight
 __all__ = ["RenderIn3D", "Render3D", "RoiShape", "BasePlane", "BaseSurfaces", "OverlaySet",
            "render_in_3d", "render_in_3d_command", "render3d_data", "mask_overlay_voxels",
            "voxels_in_box", "blend_overlays", "base_visibility", "num2str_roundtrip",
+           "displayed_alpha", "close_render_in_3d",
            "WINDOW", "DIALOG_TITLE", "FIGURE_NAME", "FIGURE_COLOR", "VIEW_3", "CAMLIGHTS",
            "ROI_MODES", "OVERLAY_ROI_MODES", "OVERLAY_LIGHTING", "ROI_LINE_WIDTH",
-           "FLAT_RESOLUTION"]
+           "FLAT_RESOLUTION", "COLOR_MODES", "MAX_CUBES", "ALPHAMAP_LEVELS"]
 
 #: The scene window's name (MATLAB draws into the graph window: selectGraphWin).
 WINDOW = "renderIn3D"
@@ -93,6 +101,18 @@ ROI_LINE_WIDTH = 2.0
 #: "we assume that flat maps have a resolution of 3 times the base voxel dimensions".
 FLAT_RESOLUTION = 3
 N_GRAY = 256
+#: The overlay colours: 'matlab' -- renderIn3D's, each overlay's colormap over its rounded clip
+#: -- or 'main window' -- the main window's colour range and alpha-overlay scaling.
+COLOR_MODES = ("matlab", "main window")
+#: The most overlay cubes drawn (voxels after blending): a cube costs about 2-4 KB of memory
+#: while it is built and drawn (its six faces, duplicates removed, lit, sorted, uploaded), so
+#: 250,000 is about 0.5-1 GB. Above it no cube is drawn (a warning; the controls -- 'Restrict
+#: to ...', Min. -- bring the number down). ``render_in_3d(v, max_cubes=...)``; 0 or None: no
+#: limit (MATLAB has none).
+MAX_CUBES = 250_000
+#: MATLAB's default figure alphamap: 64 opacities from 0 to 1 (the overlay patch's
+#: FaceVertexAlphaData go through it: :func:`displayed_alpha`).
+ALPHAMAP_LEVELS = 64
 
 
 # ==============================================================================================
@@ -124,6 +144,24 @@ def num2str_roundtrip(x) -> np.ndarray:
     if a.size == 0:
         return np.zeros(0)
     return np.array([float(t) for t in num2str(a).split()])
+
+
+def displayed_alpha(alpha) -> np.ndarray:
+    """The opacity MATLAB shows for the overlay patch's FaceVertexAlphaData ``alpha``: with
+    'FaceAlpha' 'flat' the data are 'scaled' alpha data, indexing the figure's alphamap (64
+    opacities from 0 to 1, MATLAB's default) through renderIn3D's ALim [0 1] -- index
+    ``fix(a * 64) + 1`` clamped to 1..64 -- so 0.5 shows as 32/63 = 0.508, and anything from
+    63/64 up (and anything below 0) as 1 (0). A new float array."""
+    a = np.nan_to_num(np.asarray(alpha, dtype=float), nan=0.0)
+    k = np.clip(np.floor(a * ALPHAMAP_LEVELS), 0, ALPHAMAP_LEVELS - 1)
+    return k / (ALPHAMAP_LEVELS - 1)
+
+
+def _color_mode(colors) -> str:
+    mode = str(colors).strip().lower()
+    if mode not in COLOR_MODES:
+        raise ValueError(f"colors: one of {COLOR_MODES}, got {colors!r}")
+    return mode
 
 
 # ==============================================================================================
@@ -234,7 +272,8 @@ class RoiShape:
     """A visible ROI as renderIn3D draws it: ``number`` (roiList(iRoi)), ``name``, ``color``
     (color2RGB of its colour), ``coords`` (3 x n voxel coordinates: scan voxels, or flat-map
     voxels on a flat base), and in base coordinates the segment points of its 'Grid' and
-    'Perimeter' edges (2m x 3) and the corners of its 'Opaque' faces (k x 4 x 3)."""
+    'Perimeter' edges (2m x 3) and the corners of its 'Opaque' faces (k x 4 x 3); ``outside``
+    the number of its voxels left out as outside the base anatomy."""
     number: int
     name: str
     color: tuple
@@ -242,6 +281,7 @@ class RoiShape:
     grid: np.ndarray
     perimeter: np.ndarray
     faces: np.ndarray
+    outside: int = 0
 
     @property
     def empty(self) -> bool:
@@ -285,7 +325,8 @@ class OverlaySet:
     ``alpha_data`` / ``alpha_mask`` (N x n), ``scan_coords`` (3 x N), ``rgb`` (N x 3 x n: each
     overlay's colours), ``color_ranges`` (n x 2: what they are scaled to), ``roi_index`` (per
     ROI, 0-based indices of its voxels among the N, in MATLAB's intersect order) and
-    ``all_rois_index``; ``alpha_value`` the view's alpha (the slider's start)."""
+    ``all_rois_index``; ``alpha_value`` the view's alpha (the slider's start); ``alpha_ranges``
+    (n x 2: the range each alpha overlay is scaled to, NaN without one)."""
     names: list
     numbers: list
     alpha_numbers: list
@@ -302,6 +343,7 @@ class OverlaySet:
     roi_index: list
     all_rois_index: np.ndarray
     alpha_value: float
+    alpha_ranges: Optional[np.ndarray] = None
 
     @property
     def n(self) -> int:
@@ -318,7 +360,7 @@ class Render3D:
     ``base2scan`` None on a flat base (MATLAB's eye(4)); ``box`` the base coordinates
     ``(minBaseCoords, maxBaseCoords)`` around the ROIs; ``planes`` {(dim, side): BasePlane} for
     a volume or flat base, ``surfaces`` for a surface base; ``overlay`` None without an analysis
-    (or without a current overlay)."""
+    (or without a current overlay); ``colors`` one of :data:`COLOR_MODES`."""
     name: str
     base_type: int
     base_num: int
@@ -329,7 +371,7 @@ class Render3D:
     planes: dict = field(default_factory=dict)
     surfaces: Optional[BaseSurfaces] = None
     overlay: Optional[OverlaySet] = None
-    fix_colors: bool = True
+    colors: str = "matlab"
     fix_outside_voxels: bool = True
 
 
@@ -373,32 +415,43 @@ def _color_range(v, o, values, mask, base_type, analysis_num, scan) -> np.ndarra
     return np.ravel(np.asarray(cr, dtype=float)).copy()
 
 
-def _alpha_factor(v, o, ao, alpha_data, mask, alpha_mask, matlab_colors) -> np.ndarray:
-    """The per-voxel alpha that alpha overlay ``ao`` of overlay ``o`` gives (before the alpha
-    slider): ``((x - r1) / (r2 - r1)) ^ exponent`` (1 - that for a negative exponent). As the main
-    window computes it (compute_overlay): r = the alpha overlay's range (setRangeToMax: its clip
-    narrowed to the values where overlay ``o`` is shown), clamped to 0-1. ``matlab_colors``:
-    renderIn3D's -- r = the alpha overlay's clip (setRangeToMax: narrowed to its own shown
-    values), not clamped (the voxels it masks get 0 later anyway)."""
+def _extremes(values):
+    """``(min, max)`` of the values that are not NaN (MATLAB's min/max), or None for none."""
+    vals = np.asarray(values, dtype=float).ravel()
+    vals = vals[~np.isnan(vals)]
+    return (float(vals.min()), float(vals.max())) if vals.size else None
+
+
+def _alpha_range(v, ao, matlab_colors, extremes) -> np.ndarray:
+    """The range alpha overlay ``ao`` is scaled to. renderIn3D's (``matlab_colors``): its clip
+    (as viewGet gives it, not rounded); a setRangeToMax alpha overlay's narrowed to ``extremes``
+    -- renderIn3D takes them before it reduces the data to the box: over the whole scan (on a
+    flat base the whole flat map at the depths shown) where the alpha overlay passes its own
+    mask (renderIn3D.m:305-312). The main window's: the alpha overlay's range; setRangeToMax:
+    its clip narrowed to ``extremes`` -- computeOverlay's values where the overlay is shown
+    (here the voxels in the box). ``extremes`` None: no value, the range stays."""
+    if matlab_colors:
+        rng = np.ravel(np.asarray(_vg(v, "overlayClip", ao), dtype=float)).copy()[:2]
+        if _vg(v, "overlayCtype", ao) == "setRangeToMax" and extremes is not None:
+            rng[0] = max(rng[0], extremes[0])
+            rng[1] = min(extremes[1], rng[1])
+        return rng
+    rng = np.ravel(np.asarray(_vg(v, "overlayRange", ao), dtype=float)).copy()[:2]
+    if _vg(v, "overlayCtype", ao) == "setRangeToMax" and extremes is not None:
+        clip = np.ravel(np.asarray(_vg(v, "overlayClip", ao), dtype=float))
+        rng[0] = max(clip[0], extremes[0])
+        rng[1] = min(extremes[1], clip[1])
+    return rng
+
+
+def _alpha_factor(v, o, alpha_data, rng, matlab_colors) -> np.ndarray:
+    """The per-voxel alpha that an alpha overlay with values ``alpha_data`` gives overlay ``o``
+    (before the alpha slider): ``((x - r1) / (r2 - r1)) ^ exponent`` (1 - that for a negative
+    exponent, the overlay's alphaOverlayExponent) for the range ``rng``
+    (:func:`_alpha_range`). The main window's is clamped to 0-1; renderIn3D's
+    (``matlab_colors``) is not (the voxels its masks exclude get 0 later anyway)."""
     exp = _vg(v, "alphaOverlayExponent", o)
     e = _num(exp, 1.0)
-    if matlab_colors:
-        rng = np.ravel(np.asarray(_vg(v, "overlayClip", ao), dtype=float)).copy()
-        if _vg(v, "overlayCtype", ao) == "setRangeToMax":
-            vals = alpha_data[alpha_mask]
-            vals = vals[~np.isnan(vals)]
-            if vals.size:
-                rng[0] = max(rng[0], float(vals.min()))
-                rng[1] = min(float(vals.max()), rng[1])
-    else:
-        rng = np.ravel(np.asarray(_vg(v, "overlayRange", ao), dtype=float)).copy()
-        if _vg(v, "overlayCtype", ao) == "setRangeToMax":
-            clip = np.ravel(np.asarray(_vg(v, "overlayClip", ao), dtype=float))
-            vals = alpha_data[mask]
-            vals = vals[~np.isnan(vals)]
-            if vals.size:
-                rng[0] = max(clip[0], float(vals.min()))
-                rng[1] = min(float(vals.max()), clip[1])
     with np.errstate(invalid="ignore", divide="ignore"):
         a = (alpha_data - rng[0]) / (rng[1] - rng[0])
         if e < 0:
@@ -435,18 +488,19 @@ def _intersect_index(kept_coords, kept_keys, roi_coords, dims) -> np.ndarray:
     return idx[order]
 
 
-def render3d_data(v, *, fix_colors=True, fix_outside_voxels=True) -> Optional[Render3D]:
+def render3d_data(v, *, colors="matlab", fix_outside_voxels=True) -> Optional[Render3D]:
     """renderIn3D up to the figure: the visible ROIs' voxels, edges and faces, the box around
     them, the base's slices or surfaces, and the current overlays at the voxels kept -- MATLAB's
     struct d. None (after MATLAB's warning) when no ROI is visible, and (where MATLAB fails) when
-    no visible ROI has a voxel or the base has no transform to the scan.
+    no visible ROI has a voxel to draw or the base has no transform to the scan.
 
-    ``fix_colors``: the overlays' colours and alphas as the main window computes them; False:
-    as renderIn3D does (module docstring). ``fix_outside_voxels``: on a volume base the ROI voxels
-    whose centre lies outside the base are left out; False: MATLAB's test, which compares the
-    *scan* coordinates with the base's dimensions (on the example session's tseries base, 168 x
-    54 x 204 against scans of 168 x 204 x 54, it removes every voxel of lV1)."""
-    matlab_colors = not fix_colors
+    ``colors``: 'matlab' (the default) -- the overlays' colours and alphas as renderIn3D
+    computes them (module docstring); 'main window' -- as the main window does.
+    ``fix_outside_voxels``: on a volume base the ROI voxels whose centre lies outside the base
+    are left out; False: MATLAB's test, which compares the *scan* coordinates with the base's
+    dimensions (on the example session's tseries base, 168 x 54 x 204 against scans of 168 x
+    204 x 54, it removes every voxel of lV1)."""
+    matlab_colors = _color_mode(colors) == "matlab"
     from ..core.mlrutil import color2rgb
     from ..core.prefs import get_pref
     from ..core.roi_coords import get_roi_coordinates
@@ -519,6 +573,7 @@ def render3d_data(v, *, fix_colors=True, fix_outside_voxels=True) -> Optional[Re
         else:
             rc, _ = get_roi_coordinates(v, r)
             coords = np.zeros((3, 0)) if rc is None else np.asarray(rc, dtype=float)[:3]
+        n_outside = 0
         if coords.size and base_type == 0:
             d = np.asarray(base_dims, dtype=float)
             if fix_outside_voxels:
@@ -529,6 +584,7 @@ def render3d_data(v, *, fix_colors=True, fix_outside_voxels=True) -> Optional[Re
             else:
                 # MATLAB compares the *scan* coordinates with the base's dimensions
                 outside = np.any((coords < 1) | (coords > d[:, None]), axis=0)
+            n_outside = int(np.count_nonzero(outside))
             coords = coords[:, ~outside]
         color = tuple(float(c) for c in color2rgb(_vg(v, "roiColor", r)))
         name = str(_vg(v, "roiName", r))
@@ -541,10 +597,17 @@ def render3d_data(v, *, fix_colors=True, fix_outside_voxels=True) -> Optional[Re
         else:
             grid_pts = perim_pts = np.zeros((0, 3))
             faces = np.zeros((0, 4, 3))
-        rois.append(RoiShape(r, name, color, coords, grid_pts, perim_pts, faces))
+        rois.append(RoiShape(r, name, color, coords, grid_pts, perim_pts, faces, n_outside))
     mlr.disp("(renderRois3D) Done")
     if not all_coords:
-        mlr.warn("(renderRois3D) The visible ROIs have no voxel in this scan: nothing to draw")
+        if any(roi.outside for roi in rois):
+            how = ("" if fix_outside_voxels else
+                   " by MATLAB's test, which compares their scan coordinates with the base's "
+                   "dimensions (fix_outside_voxels=False)")
+            mlr.warn("(renderRois3D) Every voxel of the visible ROIs lies outside the base "
+                     f"anatomy{how}: nothing to draw")
+        else:
+            mlr.warn("(renderRois3D) The visible ROIs have no voxel in this scan: nothing to draw")
         return None
     all_rois, _ = VM.unique_rows(np.hstack(all_coords).T)
     all_rois = all_rois.T
@@ -594,7 +657,7 @@ def render3d_data(v, *, fix_colors=True, fix_outside_voxels=True) -> Optional[Re
     if has_analysis and overlay_list:
         name = f"{FIGURE_NAME} - {_vg(v, 'homeDir')} - {_vg(v, 'analysisName')}"
     return Render3D(name, base_type, base_num, base2scan, base_voxel_size, (lo, hi), rois,
-                    planes, surfaces, overlay, bool(fix_colors), bool(fix_outside_voxels))
+                    planes, surfaces, overlay, _color_mode(colors), bool(fix_outside_voxels))
 
 
 def _plane_transform(dim, fixed, o1, o2, lo):
@@ -650,24 +713,44 @@ def _overlays(v, overlay_list, scan, base_type, base_num, base2scan, overlay_dim
     alpha_clip = np.vstack([num2str_roundtrip(_vg(v, "overlayClip", a))[:2] if a else
                             np.array([-1.0, 1.0]) for a in alpha_numbers])
     to_get = list(overlay_list) + alpha_numbers
+    # renderIn3D narrows a setRangeToMax alpha overlay's range to its values before reducing the
+    # data to the box: over the whole scan (the whole flat map at the depths shown)
+    whole = [c for c in range(n) if matlab_colors and alpha_numbers[c]
+             and _vg(v, "overlayCtype", alpha_numbers[c]) == "setRangeToMax"]
+    extremes = [None] * n
     if base_type == 1:
         index, coords = voxels_in_box(overlay_dims, None, lo, hi)
-        mask, data = _flat_overlays(v, to_get, scan, base_num, flat, index)
+        mask, data, full = _flat_overlays(v, to_get, scan, base_num, flat, index,
+                                          stats=[n + c for c in whole])
+        for c in whole:
+            extremes[c] = full.get(n + c)
     else:
         index, coords = voxels_in_box(overlay_dims, base2scan, lo, hi)
         mask, data = mask_overlay_voxels(v, to_get, scan, index, overlay_dims)
+        seen = {}
+        for c in whole:
+            a = alpha_numbers[c]
+            if a not in seen:
+                m_all, d_all = mask_overlay_voxels(v, [a], scan, None, overlay_dims)
+                seen[a] = _extremes(d_all[m_all[:, 0], 0])
+                del m_all, d_all
+            extremes[c] = seen[a]
     alpha_data = data[:, n:].copy()
     alpha_mask = mask[:, n:].copy()
     data, mask = data[:, :n].copy(), mask[:, :n].copy()
     alpha = np.ones((len(index), n))
+    alpha_ranges = np.full((n, 2), np.nan)
     if any(alpha_numbers):
         for c in range(n):
             if not alpha_numbers[c]:
                 alpha_data[:, c] = 0.0
                 alpha_mask[:, c] = True
             else:
-                alpha[:, c] = _alpha_factor(v, overlay_list[c], alpha_numbers[c], alpha_data[:, c],
-                                            mask[:, c], alpha_mask[:, c], matlab_colors)
+                ext = extremes[c] if matlab_colors else _extremes(alpha_data[:, c][mask[:, c]])
+                rng = _alpha_range(v, alpha_numbers[c], matlab_colors, ext)
+                alpha_ranges[c] = rng
+                alpha[:, c] = _alpha_factor(v, overlay_list[c], alpha_data[:, c], rng,
+                                            matlab_colors)
         alpha[np.isnan(alpha)] = 0.0
     else:
         alpha_data = np.zeros((len(index), n))
@@ -694,15 +777,18 @@ def _overlays(v, overlay_list, scan, base_type, base_num, base2scan, overlay_dim
     names = [names[o - 1] if 0 < o <= len(names) else str(o) for o in overlay_list]
     return OverlaySet(names, list(overlay_list), alpha_numbers, clip, alpha_clip, data, mask,
                       alpha, alpha_data, alpha_mask, coords, rgb, ranges, roi_index, all_index,
-                      float(_num(_vg(v, "alpha"), 1.0)))
+                      float(_num(_vg(v, "alpha"), 1.0)), alpha_ranges)
 
 
-def _flat_overlays(v, to_get, scan, base_num, flat, index):
+def _flat_overlays(v, to_get, scan, base_num, flat, index, stats=()):
     """On a flat base: maskOverlay over the whole scan, then the data (linearly) and the mask
     (nearest) resampled into the flat map at every cortical depth (getBaseSpaceOverlay), the
     displayed depths kept, at the flat-map voxels ``index``. (MATLAB does not mask out what the
     linear resampling leaves NaN: a voxel whose nearest scan voxel passes shows the colormap's
-    first colour there when another overlay has a value. Kept.)"""
+    first colour there when another overlay has a value. Kept.) Returns ``(mask, data,
+    extremes)``: ``extremes`` {column: (min, max) or None} for the columns ``stats``, over the
+    whole flat map at the displayed depths where the column's mask passes (renderIn3D's range
+    of a setRangeToMax alpha overlay)."""
     from ..render.basespace import get_base_space_overlay
     bins, rotate, depth_index = flat
     scan_dims = ([int(d) for d in np.ravel(_vg(v, "scanDims"))] + [1, 1, 1])[:3]
@@ -710,6 +796,7 @@ def _flat_overlays(v, to_get, scan, base_num, flat, index):
     m = data.shape[1]
     out_data = np.full((len(index), m), np.nan)
     out_mask = np.zeros((len(index), m), dtype=bool)
+    extremes = {j: None for j in stats}
     live = [j for j in range(m) if not np.all(np.isnan(data[:, j]))]
     if live:
         d4 = data[:, live].reshape(scan_dims + [len(live)], order="F")
@@ -719,15 +806,20 @@ def _flat_overlays(v, to_get, scan, base_num, flat, index):
         del d4
         new_m, _ = get_base_space_overlay(v, m4, scan, base_num, "nearest", bins, rotate)
         del m4
-        for arr, out, is_mask in ((new_d, out_data, False), (new_m, out_mask, True)):
+        full = []
+        for arr in (new_d, new_m):
             a = np.asarray(arr, dtype=float)
             a = a.reshape(a.shape[:2] + (bins, len(live)))[:, :, depth_index, :]
-            vals = a.reshape(-1, len(live), order="F")[index]
-            if is_mask:
-                out[:, live] = np.nan_to_num(vals) != 0
-            else:
-                out[:, live] = vals
-    return out_mask, out_data
+            full.append(a.reshape(-1, len(live), order="F"))
+        del new_d, new_m
+        full_d, full_m = full[0], np.nan_to_num(full[1]) != 0
+        for j in stats:
+            if j in live:
+                k = live.index(j)
+                extremes[j] = _extremes(full_d[full_m[:, k], k])
+        out_data[:, live] = full_d[index]
+        out_mask[:, live] = full_m[index]
+    return out_mask, out_data, extremes
 
 
 def blend_overlays(overlay: OverlaySet, which, mode, roi_selected, clipped_mask,
@@ -800,14 +892,16 @@ class RenderIn3D:
     """The figure renderIn3D draws and its controls: the state of MATLAB's uicontrols, one
     method per callback, :meth:`scene` (what the window shows) and :meth:`dialog_callback`
     (what an edit in the controls' dialog does). ``d`` is the :class:`Render3D` computed from the
-    view. Without a GUI there is no dialog; the methods and :meth:`dialog_callback` work all the
-    same (tests drive them)."""
+    view; ``max_cubes`` the most overlay cubes drawn (:data:`MAX_CUBES`; 0 or None: no limit).
+    Without a GUI there is no dialog; the methods and :meth:`dialog_callback` work all the same
+    (tests drive them)."""
 
     window = WINDOW
     dialog_title = DIALOG_TITLE
 
-    def __init__(self, d: Render3D):
+    def __init__(self, d: Render3D, max_cubes=MAX_CUBES):
         self.d = d
+        self.max_cubes = int(max_cubes) if max_cubes else 0
         self.handle = None
         self.dialog = None
         self.closed = False
@@ -836,6 +930,9 @@ class RenderIn3D:
         # the overlays
         ov = d.overlay
         self.overlay_labels = []
+        self.too_many = 0                           # cubes not drawn: more than max_cubes
+        self._warned_too_many = False
+        self._step_overlay = 0                      # whose clip the Min/Max arrows step through
         if ov is not None:
             self.overlay_labels = _unique_names("overlay: ", ov.names)
             self.show_overlay = True
@@ -862,6 +959,16 @@ class RenderIn3D:
             return []
         return [k + 1 for k, on in enumerate(self.overlay_selected) if on]
 
+    def color_range_text(self) -> str:
+        """What the dialog's 'colorRange' row shows: the range each overlay's colormap spans
+        (``co [0.2 1]``; several overlays separated by ';')."""
+        from ..combine.mexpr import num2str
+        ov = self.d.overlay
+        if ov is None:
+            return ""
+        return "; ".join(f"{name} [{num2str(float(lo))} {num2str(float(hi))}]"
+                         for name, (lo, hi) in zip(ov.names, ov.color_ranges))
+
     # -- the dialog ----------------------------------------------------------------------------
     def params_info(self) -> list:
         """MATLAB's uicontrols as paramsInfo rows."""
@@ -871,12 +978,22 @@ class RenderIn3D:
                  "How the ROIs are drawn: Perimeter (the voxel edges that belong to one voxel "
                  "only), Grid (every voxel edge) or Opaque (the outside faces of the voxels)"]]
         for label, roi in zip(self.roi_labels, d.rois):
-            info.append([label, 1, "type=checkbox", f"Show ROI {roi.name} (the ROI list)"
-                         + (" -- it has no voxel in this scan" if roi.empty else "")])
+            note = ""
+            if roi.empty:
+                note = (" -- all its voxels are outside the base anatomy" if roi.outside else
+                        " -- it has no voxel in this scan")
+            info.append([label, 1, "type=checkbox", f"Show ROI {roi.name} (the ROI list){note}"])
         ov = d.overlay
         if ov is not None:
-            r0 = float(np.ptp(ov.clip[0])) if ov.n else 1.0
-            step = max(r0 / 100.0, 1e-12)
+            w = min(max(int(self._step_overlay), 0), ov.n - 1) if ov.n else 0
+            r0 = float(np.ptp(ov.clip[w])) if ov.n else 1.0
+            step = max(r0 / 100.0, 1e-12)            # the slider's SliderStep(1): 1% of its range
+            if self.d.colors == "matlab":
+                how = ("each overlay's clip, as MATLAB's renderIn3D scales the colours "
+                       "(render_in_3d(v, colors='main window'): the main window's colour range)")
+            else:
+                how = ("the main window's colour range (render_in_3d(v, colors='matlab'): the "
+                       "clip, as MATLAB's renderIn3D scales the colours)")
             info += [["showOverlay", 1, "type=checkbox", "Show Overlay"],
                      ["overlayRoiMode", list(OVERLAY_ROI_MODES), "type=popupmenu",
                       "Which voxels of the overlays are shown: all those in the box around the "
@@ -884,23 +1001,29 @@ class RenderIn3D:
             for label, name in zip(self.overlay_labels, ov.names):
                 info.append([label, 1, "type=checkbox", f"Show overlay {name} (the overlay "
                              "list; several are blended)"])
-            info += [["oneOverlay", 1 if ov.n == 1 else 0, "type=checkbox", "visible=0"],
-                     ["overlayMin", float(self.current_clip[0, 0]), f"incdec=[-{step} {step}]",
+            info += [["colorRange", self.color_range_text(), "type=string", "editable=0",
+                      "The range each overlay's colormap spans (the 3-D figure has no colour "
+                      f"bar): {how}"],
+                     ["oneOverlay", 1 if ov.n == 1 else 0, "type=checkbox", "visible=0"],
+                     ["overlayMin", float(self.current_clip[w, 0]), f"incdec=[-{step} {step}]",
                       "contingent=oneOverlay", "Min. (only for one overlay chosen): voxels at or "
                       "below it are hidden once it is changed"],
-                     ["overlayMax", float(self.current_clip[0, 1]), f"incdec=[-{step} {step}]",
+                     ["overlayMax", float(self.current_clip[w, 1]), f"incdec=[-{step} {step}]",
                       "contingent=oneOverlay", "Max. (only for one overlay chosen): voxels at or "
                       "above it are hidden once it is changed"],
                      ["overlayAlpha", float(self.overlay_alpha), "incdec=[-0.1 0.1]",
                       "minmax=[0 1]", "Alpha: the overlay cubes' opacity"]]
             if ov.has_alpha:
                 one = ov.n == 1 and bool(ov.alpha_numbers[0])
+                astep = max(float(np.ptp(ov.alpha_clip[w])) / 100.0, 1e-12)
                 info += [["useAlphaOverlay", 1, "type=checkbox", "Use Alpha Overlay"],
                          ["oneAlphaOverlay", 1 if one else 0, "type=checkbox", "visible=0"],
-                         ["alphaOverlayMin", float(self.alpha_current_clip[0, 0]),
-                          "contingent=oneAlphaOverlay", "Min. of the alpha overlay"],
-                         ["alphaOverlayMax", float(self.alpha_current_clip[0, 1]),
-                          "contingent=oneAlphaOverlay", "Max. of the alpha overlay"]]
+                         ["alphaOverlayMin", float(self.alpha_current_clip[w, 0]),
+                          f"incdec=[-{astep} {astep}]", "contingent=oneAlphaOverlay",
+                          "Min. of the alpha overlay"],
+                         ["alphaOverlayMax", float(self.alpha_current_clip[w, 1]),
+                          f"incdec=[-{astep} {astep}]", "contingent=oneAlphaOverlay",
+                          "Max. of the alpha overlay"]]
         s = d.surfaces
         if s is not None:
             lo, hi = float(s.depths[0]), float(s.depths[-1])
@@ -929,14 +1052,21 @@ class RenderIn3D:
         from ..core.paramsinfo import defaults_of, parse_params_info
         return defaults_of(parse_params_info(self.params_info()))
 
-    def _open_dialog(self):
+    def _open_dialog(self, replace=None):
         self._generation += 1
         gen = self._generation
         self.dialog = mlr.ui.params_dialog(
             self.dialog_title, self.params_info(), dict(self.params),
             callback=lambda p, g=gen: self._from_dialog(g, p),
             ok_callback=lambda p=None, g=gen: self._end(g),
-            cancel_callback=lambda g=gen: self._end(g))
+            cancel_callback=lambda g=gen: self._end(g), replace=replace)
+
+    def _rebuild_dialog(self):
+        """The dialog opened again in place (MATLAB sets the sliders' Min, Max -- and so their
+        step -- to the overlay chosen: here the arrows' step is part of the row)."""
+        if self.dialog is None or self.closed:
+            return
+        self._open_dialog(replace=self.dialog)
 
     def _from_dialog(self, gen, values):
         if gen != self._generation or self.closed:
@@ -1065,10 +1195,12 @@ class RenderIn3D:
     def recompute_overlay(self, handle, values=None):
         """recomputeOverlay, called from the control ``handle`` (a field name; None: at the
         start, as MATLAB's call from the alpha box): the overlays chosen, the clip of the one
-        chosen (only one: its clip boxes are enabled and show its clip; one of them edited clips
-        the voxels at or beyond it -- MATLAB's mask then excludes the limits), the alpha
-        overlay's clip likewise, then blendOverlays and the cubes (makeCubeFaces: opaque when
-        every alpha is 1, always on a flat base)."""
+        chosen (only one: its clip boxes are enabled and show its clip -- their arrows step by
+        1% of it, as MATLAB's sliders; one of them edited clips the voxels at or beyond it --
+        MATLAB's mask then excludes the limits), the alpha overlay's clip likewise, then
+        blendOverlays and the cubes (makeCubeFaces: opaque when every alpha is 1, always on a
+        flat base) -- none when there are more than ``max_cubes`` (a warning the first time, and
+        a line under the view)."""
         ov = self.d.overlay
         if ov is None:
             return
@@ -1085,8 +1217,12 @@ class RenderIn3D:
         which = self.which_overlays
         clip_fields = ("overlayMin", "overlayMax")
         alpha_fields = ("alphaOverlayMin", "alphaOverlayMax")
+        rebuild = False
         if len(which) == 1:
             w = which[0] - 1
+            if w != self._step_overlay:
+                self._step_overlay = w             # the clip boxes' arrows follow its clip
+                rebuild = True
             if handle not in clip_fields:
                 self._set_dialog({"oneOverlay": 1, "overlayMin": float(self.current_clip[w, 0]),
                                   "overlayMax": float(self.current_clip[w, 1])})
@@ -1130,13 +1266,30 @@ class RenderIn3D:
             cubes_alpha = self.overlay_alpha * alpha
         else:
             cubes_alpha = self.overlay_alpha * np.ones(len(alpha))
-        if len(cubes_alpha):
+        n_cubes = len(cubes_alpha)
+        self.too_many = n_cubes if self.max_cubes and n_cubes > self.max_cubes else 0
+        if self.too_many:
+            if not self._warned_too_many:
+                self._warned_too_many = True
+                mlr.warn(f"(renderRois3D) {self.too_many_text()}")
+            corners, colors, alphas = np.zeros((0, 4, 3)), np.zeros((0, 3)), np.zeros(0)
+        elif n_cubes:
             opaque = bool(np.all(cubes_alpha == 1)) or self.d.base_type == 1
             corners, colors, alphas = VM.make_cube_faces(coords, rgb, cubes_alpha, opaque,
                                                          self.d.base2scan)
         else:
             corners, colors, alphas = np.zeros((0, 4, 3)), np.zeros((0, 3)), np.zeros(0)
         self.cubes = (corners, colors, alphas)
+        if rebuild:
+            self._rebuild_dialog()
+
+    def too_many_text(self) -> str:
+        """Why the overlay is not drawn (more than ``max_cubes`` cubes), or ''."""
+        if not self.too_many:
+            return ""
+        return (f"The overlay is not drawn: {self.too_many:,} voxels to draw as cubes, more than "
+                f"{self.max_cubes:,} (2-4 KB of memory each; render_in_3d(v, max_cubes=...) "
+                "changes the limit). Restrict it to the ROIs or raise its Min.")
 
     # -- the window ----------------------------------------------------------------------------
     def show(self):
@@ -1167,11 +1320,15 @@ class RenderIn3D:
         self.close()
 
     def close(self, *args):
-        """Close the window and the controls."""
+        """Close the window and the controls, and let go of what the figure holds (the overlay
+        arrays, the ROI geometry, the base's slices, the drawn items): a closed figure keeps
+        nothing, and it is no longer the open 3D Viewer."""
         if self.closed:
             return
         self.closed = True
         self._generation += 1
+        if _OPEN.get(self.window) is self:
+            del _OPEN[self.window]
         h, self.handle = self.handle, None
         if h is not None:
             h.close()
@@ -1181,6 +1338,9 @@ class RenderIn3D:
                 dlg.close()
             except RuntimeError:
                 pass
+        self._cache, self._items = {}, {}
+        self.cubes = None
+        self.d = None
 
     # -- the scene -----------------------------------------------------------------------------
     def _signs(self) -> np.ndarray:
@@ -1202,7 +1362,9 @@ class RenderIn3D:
         return matlab_view_direction(self.camera.azimuth, self.camera.elevation)
 
     def _lit_quads(self, corners, rgb, lighting, alphas=None):
-        """Per-face lit colours of quads, one RGB(A) per vertex (4 per quad)."""
+        """Lit colours of quads, one RGB(A) per vertex (4 per quad): MATLAB lights per vertex
+        (gouraud), and each of these faces has its own four vertices (as in MATLAB's patches),
+        whose normals are the face's -- under directional lights the same colour at all four."""
         q = np.asarray(corners, dtype=float).reshape(-1, 4, 3)
         n = VM.quad_normals(q * self._signs())
         rgb = np.asarray(rgb, dtype=float).reshape(-1, 3)
@@ -1249,10 +1411,13 @@ class RenderIn3D:
             return [self._cached(key, lambda: Lines(pts, color=roi.color, width=ROI_LINE_WIDTH,
                                                     connect="segments", tag=f"roi:{roi.name}"))]
         verts, faces = self._cached(("roi-mesh", k), lambda: VM.quad_mesh(roi.faces))
+        # the faces behind their edges: one patch in MATLAB (its edges drawn over its faces),
+        # two items here at the same depth -- the faces pushed back a hair (polygon offset)
         mesh = self._lit(("roi", k), (), lambda: Mesh(
             verts, faces, colors=self._lit_quads(roi.faces, np.tile(roi.color,
                                                                     (len(roi.faces), 1)),
-                                                 DEFAULT_LIGHTING), tag=f"roi:{roi.name}"))
+                                                 DEFAULT_LIGHTING), tag=f"roi:{roi.name}",
+            polygon_offset=True))
         edges = self._cached(("roi-edges", k), lambda: Lines(
             VM.quad_edges(roi.faces), color=roi.color, width=ROI_LINE_WIDTH, connect="segments",
             tag=f"roi:{roi.name}:edges"))
@@ -1266,8 +1431,9 @@ class RenderIn3D:
 
     def _make_overlay_item(self):
         corners, rgb, alphas = self.cubes
-        colors = self._lit_quads(corners, rgb, OVERLAY_LIGHTING, alphas)
-        if np.any(alphas < 1):
+        shown = displayed_alpha(alphas)              # through MATLAB's 64-level alphamap
+        colors = self._lit_quads(corners, rgb, OVERLAY_LIGHTING, shown)
+        if np.any(shown < 1):
             # translucent: the faces back to front for this view (the window blends them in
             # the order given)
             centre = (np.asarray(corners).mean(axis=1) * self._signs()) @ self.view_direction()
@@ -1356,31 +1522,34 @@ class RenderIn3D:
 
     def scene(self) -> Scene:
         """The figure for the current state."""
+        status = self.too_many_text() if self.d.overlay is not None and self.show_overlay else ""
         return Scene(self.d.name, self.items(), camera=self.camera, bgcolor=FIGURE_COLOR,
                      xdir="reverse" if self.reversed_x else "normal",
                      aspect=tuple(float(a) for a in self._aspect()),
-                     limits=self.limits, on_camera=self.camera_turned)
+                     limits=self.limits, on_camera=self.camera_turned, status=status)
 
 
 # ==============================================================================================
 # the function and the menu item
 # ==============================================================================================
-_OPEN = {}                     # the figure shown (MATLAB draws into one graph window)
+_OPEN = {}                     # the figure shown (MATLAB draws into one graph window); a figure
+                               # leaves it when it closes
 
 
-def render_in_3d(v, *, show=True, fix_colors=True,
-                 fix_outside_voxels=True) -> Optional[RenderIn3D]:
+def render_in_3d(v, *, show=True, colors="matlab", fix_outside_voxels=True,
+                 max_cubes=MAX_CUBES) -> Optional[RenderIn3D]:
     """``renderIn3D``: the 3-D figure of the view's visible ROIs, current overlays and base,
     with its controls (a modeless dialog) unless ``show=False``. Returns the
     :class:`RenderIn3D`, or None (after MATLAB's warning) when there is nothing to draw.
-    ``fix_colors=False``: the overlay colours as MATLAB's renderIn3D scales them;
-    ``fix_outside_voxels=False``: MATLAB's removal of ROI voxels "outside the base"
-    (:func:`render3d_data`)."""
+    ``colors``: 'matlab' (renderIn3D's: each overlay's colormap over its clip) or 'main window'
+    (the main window's colour range and alpha scaling); ``fix_outside_voxels=False``: MATLAB's
+    removal of ROI voxels "outside the base" (:func:`render3d_data`); ``max_cubes``: the most
+    overlay cubes drawn (:data:`MAX_CUBES`; 0 or None: no limit)."""
     with mlr.ui.wait_cursor():
-        d = render3d_data(v, fix_colors=fix_colors, fix_outside_voxels=fix_outside_voxels)
+        d = render3d_data(v, colors=colors, fix_outside_voxels=fix_outside_voxels)
     if d is None:
         return None
-    fig = RenderIn3D(d)
+    fig = RenderIn3D(d, max_cubes=max_cubes)
     if not show:
         return fig
     old = _OPEN.get(WINDOW)
@@ -1388,6 +1557,14 @@ def render_in_3d(v, *, show=True, fix_colors=True,
         old.close()
     _OPEN[WINDOW] = fig
     return fig.show()
+
+
+def close_render_in_3d():
+    """Close the 3D Viewer if one is open (window and controls). (The main window's
+    QtUI.close_figures closes it through its scene; this is for scripts.)"""
+    for fig in list(_OPEN.values()):
+        fig.close()
+    _OPEN.clear()
 
 
 def render_in_3d_command(v):

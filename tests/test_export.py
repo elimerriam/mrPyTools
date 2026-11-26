@@ -257,6 +257,28 @@ def test_flat_voxel_size_and_dilation():
     assert B._nanmean_nested(np.array([[[1.0, np.nan], [3.0, np.nan]]])) == 2.0
 
 
+def test_flat_depths_are_matlabs_colon(monkeypatch):
+    """getBaseSpaceOverlay asks for the coordMap at 0:1/(depthBins-1):1: MATLAB's colon, bit for
+    bit (its 4th value is 0.30000000000000004, not 3/10)."""
+    from mrpytools.mlab import mcolon
+    d = B.flat_depths(11)
+    assert d.shape == (1, 11) and np.array_equal(d, mcolon(0, 0.1, 1))
+    assert d[0, 3] == 0.30000000000000004 and d[0, 3] != 3 / 10
+    assert B.flat_depths(1).tolist() == [[0.0]]                 # 0:Inf:1
+    import mrpytools.core.view as CV
+    seen = {}
+
+    def fake_view_get(v, param, *args):
+        p = param.lower()
+        if p == "basecoordmap":
+            seen["depths"] = args[1]
+            return MatStruct(coords=np.zeros((2, 2, 1, 3, 11)))
+        return {"basesliceindex": 3, "rotate": 0}[p]
+    monkeypatch.setattr(CV, "view_get", fake_view_get)
+    B._flat_coords(None, 1, 11, 0.0)
+    assert np.array_equal(seen["depths"], mcolon(0, 0.1, 1))
+
+
 # ==============================================================================================
 # Export > Overlay (mrExport2SR)
 # ==============================================================================================
@@ -297,6 +319,38 @@ def test_export_overlay_command_asks_for_the_file(ses, tmp_path, headless_ui, mo
     monkeypatch.setattr(headless_ui, "put_file", lambda *a, **k: str(tmp_path / "o.img"))
     assert E.export_overlay_command(v) == str(tmp_path / "o.img")
     assert os.path.isfile(tmp_path / "o.hdr")
+
+
+def test_mr_export_2sr_asks_before_overwriting_a_file_not_named(ses, tmp_path, headless_ui,
+                                                                monkeypatch):
+    """The save dialog confirms the name chosen (flat.nii); the preference makes it flat.hdr/.img
+    -- here a base anatomy's files. MATLAB overwrites them without a word; here it asks (No
+    without a GUI), and ask_overwrite=False reproduces MATLAB."""
+    v, root, d = ses
+    monkeypatch.setattr(E, "_nifti_ext", lambda: ".img")
+    _write_anat(str(tmp_path / "flat.img"), np.ones((3, 4, 5), np.float32))
+    before = [(tmp_path / f).read_bytes() for f in ("flat.hdr", "flat.img")]
+    n_q = len(headless_ui.calls_to("ask_question"))
+    assert E.mr_export_2sr(v, str(tmp_path / "flat.nii"), interp_method="nearest") is None
+    q = headless_ui.calls_to("ask_question")[n_q:]
+    assert len(q) == 1 and q[0].args[1:] == (["Yes", "No"], "No")
+    assert "written as flat.img" in q[0].args[0] and "not as flat.nii" in q[0].args[0]
+    assert "flat.hdr and flat.img already exist" in q[0].args[0]
+    assert headless_ui.warnings[-1] == ("(mrExport2SR) Nothing written: flat.hdr and flat.img "
+                                        "not overwritten")
+    assert [(tmp_path / f).read_bytes() for f in ("flat.hdr", "flat.img")] == before
+    monkeypatch.setattr(headless_ui, "ask_question", lambda q, c, dflt=None: "Yes")
+    assert E.mr_export_2sr(v, str(tmp_path / "flat.nii"), interp_method="nearest") == \
+        str(tmp_path / "flat.img")
+    assert nifti.read_nifti(str(tmp_path / "flat.img"))[0].shape == ANAT
+    # the name chosen is the file written (the dialog asked), or MATLAB's behaviour: no question
+    asked = []
+    monkeypatch.setattr(headless_ui, "ask_question", lambda q, c, dflt=None: asked.append(q))
+    assert E.mr_export_2sr(v, str(tmp_path / "flat.img"), interp_method="nearest") is not None
+    assert E.mr_export_2sr(v, str(tmp_path / "flat.hdr"), interp_method="nearest") is not None
+    assert E.mr_export_2sr(v, str(tmp_path / "flat.nii"), interp_method="nearest",
+                           ask_overwrite=False) == str(tmp_path / "flat.img")
+    assert not asked
 
 
 # ==============================================================================================
@@ -487,9 +541,59 @@ def test_export_for_analysis_refuses_what_v7_cannot_hold(ses, tmp_path, monkeypa
     loads = []
     import mrpytools.io.tseries as TS
     monkeypatch.setattr(TS, "load_tseries", lambda *a, **k: loads.append(1))
+    monkeypatch.setattr(TS, "load_roi_tseries", lambda *a, **k: loads.append(2))
     with pytest.raises(RuntimeError, match="v7.3"):
         E.export_for_analysis(v, {"fullTimeSeries": 1}, str(tmp_path / "big.mat"))
     assert not loads and not os.path.exists(tmp_path / "big.mat")
+    # without the full time series: the ROIs' time series, the overlays and the analysis count
+    # too (only the full time series was checked; savemat refused after everything was loaded)
+    with pytest.raises(RuntimeError, match="v7.3"):
+        E.export_for_analysis(v, {"fullTimeSeries": 0, "roi": 1, "roiFullTimeSeries": 1},
+                              str(tmp_path / "big.mat"))
+    assert not loads and not os.path.exists(tmp_path / "big.mat")
+
+
+def _mat_size(output, tmp_path):
+    p = tmp_path / "size.mat"
+    matfile.savemat(str(p), {"output": output}, compress=False)
+    n = os.path.getsize(p) - 128
+    p.unlink()
+    return n
+
+
+def test_export_for_analysis_size_estimate_brackets_the_file(ses, tmp_path, monkeypatch):
+    """The estimate made before loading is at least the size of the variable written (so what
+    passes fits) and not far above it."""
+    v, root, d = ses
+    view_set(v, "curScan", 2)
+    params = {"fullTimeSeries": 1, "roi": 1, "roiFullTimeSeries": 1}
+    out = E.export_for_analysis_output(v, params)
+    size = _mat_size(out, tmp_path)
+    monkeypatch.setattr(E, "V7_LIMIT", size - 1)
+    with pytest.raises(RuntimeError, match="v7.3"):
+        E.export_for_analysis_output(v, params)
+    monkeypatch.setattr(E, "V7_LIMIT", 2 * size + 100_000)
+    assert E.export_for_analysis_output(v, params).fieldnames == out.fieldnames
+    # the overlays alone above the limit
+    monkeypatch.setattr(E, "V7_LIMIT", sum(np.asarray(c[1]).nbytes for c in (d["co"], d["amp"])))
+    with pytest.raises(RuntimeError, match="overlays"):
+        E.export_for_analysis_output(v, {"roi": 0})
+
+
+def test_export_for_analysis_roi_time_series_are_double(ses):
+    """loadROITSeries copies the voxels into nan(n, frames): double, also with defaultPrecision
+    'single' (loadTSeries then reads single: the full time series stays single)."""
+    v, root, d = ses
+    from mrpytools.core.prefs import set_pref
+    set_pref("defaultPrecision", "single")
+    out = E.export_for_analysis_output(v, {"fullTimeSeries": 1, "roi": 1,
+                                           "roiFullTimeSeries": 1})
+    assert out.tSeries.dtype == np.float32
+    roi = out.roi[0, 0]
+    assert roi.tSeries.dtype == np.float64
+    sc = np.asarray(roi.scanCoords, int)
+    want = np.stack([d["datas"][0][x - 1, y - 1, z - 1, :] for x, y, z in sc.T]).astype(float)
+    np.testing.assert_array_equal(roi.tSeries, want)
 
 
 def test_export_for_analysis_command(ses, tmp_path, headless_ui, monkeypatch):

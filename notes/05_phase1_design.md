@@ -268,24 +268,39 @@ are the patterns.
   the view); `status` a line under it; `xdir` etc. 'normal' / 'reverse' (MATLAB's XDir ...:
   mirrored by the window, the data stay MATLAB's); `aspect` MATLAB's `daspect`; `limits` MATLAB's
   XLim/YLim/ZLim after `axis tight` -- the window fits its camera to them rather than to what is
-  shown, so hiding an item does not refit the view (None: the items' extent).
-* Items: `Mesh(vertices, faces, colors, color, alpha, lighting, tag, pickable)` -- faces
-  **0-based** (`tris - 1`), `colors` n x 3 (or n x 4: a per-vertex alpha, MATLAB's
+  shown, so hiding an item does not refit the view (None: the items' extent); a change of `xdir`
+  alone (the same data extent, `scene_data_bounds`) keeps the zoom and mirrors the camera's
+  centre, as MATLAB's Reverse X Axis does.
+* Items: `Mesh(vertices, faces, colors, color, alpha, lighting, tag, pickable, polygon_offset)` --
+  faces **0-based** (`tris - 1`), `colors` n x 3 (or n x 4: a per-vertex alpha, MATLAB's
   FaceVertexAlphaData) per vertex, unlit unless `lighting`; a colour per *face* (MATLAB's
   'FaceColor','flat') is a colour per vertex of faces that share no vertex
   (plot/voxelmesh.py `quad_mesh`); a mesh with an alpha below 1 is `translucent`: the window draws
-  it after the opaque items without writing depth, so order its faces back to front for the view;
+  it after the opaque items without writing depth, so order its faces back to front for the view
+  (translucent meshes themselves are drawn back to front by their centres); `polygon_offset`:
+  lines lying on its faces are drawn in front (renderIn3D's opaque ROI faces under their edges,
+  one patch in MATLAB);
   `Lines(points, color, width, connect='strip'|'segments')`; `Points(points, colors, color, size,
   on_top)`; `ImagePlane(rgb, transform)` -- an RGB image (build it with figure.image_rgb8, or 0-1
   floats) placed by a 4 x 4 taking MATLAB's image axes coordinates (x = column, y = row, pixel
   centres at integers) to data coordinates (`plane_transform(origin, x_axis, y_axis)`;
   renderIn3D's base slices).
+* How the window draws each item -- draw order, depth test, depth writes, polygon offset -- is
+  decided Qt-free too: `draw_states(scene)` gives a `DrawState` per item (opaque items first, then
+  the translucent meshes back to front, points on top last). The window sets *every* setting on
+  every visual at every redraw: OpenGL keeps such state (glDepthMask, polygon offset fill) until
+  something sets it again, so a visual that leaves one out inherits the previous visual's -- a
+  translucent mesh's depth writes off made the next frames keep their old depth, since glClear
+  does not clear depth while writes are off (the canvas also turns them on before it clears).
+  vispy caches its draw order until the scene graph changes: a visual whose order changes is
+  re-parented.
 * Lighting is computed into the colours, Qt-free (the window draws those meshes unlit):
   `Lighting(ambient, diffuse, specular, exponent, color_reflectance)` -- a MATLAB patch's
   AmbientStrength... (defaults MATLAB's), `camlight_direction(camera, az, el)` (MATLAB's
   `camlight(az, el)`, in the window's coordinates: data times `axis_signs`; fixed in the axes once
-  made), `lit_colors(normals, colors, view_dir, lights, lighting)` (ambient + diffuse + specular,
-  'reverselit'), `face_normals` / `vertex_normals`. Compute normals from the mirrored, scaled
+  made), `lit_colors(normals, colors, view_dir, lights, lighting)` (ambient + diffuse + specular
+  in OpenGL's Blinn-Phong form -- the highlight from the half vector --, 'reverselit'),
+  `face_normals` / `vertex_normals`. Compute normals from the mirrored, scaled
   coordinates, relight when the camera stops turning (`on_camera`), and keep the vertex and face
   arrays so that a relit mesh is a recolour.
 * `Camera(azimuth, elevation, up, interactive)`: MATLAB's `view(az, el)` and `camup` ((0, 0, 1)
@@ -301,9 +316,13 @@ are the patterns.
   of a mesh (the front-most face's nearest vertex, as the main window picks) or of pickable
   points, or the image coordinates `x`, `y` on an image plane.
 * Redrawing: the window keeps the items that are the very objects it shows, recolours a mesh
-  whose `vertices` and `faces` are the same arrays as before (a colour change costs no upload),
-  and moves the camera only when the scene's `Camera` changes -- so keep item objects (and the
-  centred vertex arrays) across scenes that do not change them, and never modify an item shown.
+  whose `vertices` and `faces` are the same arrays as before (it keeps the visual and its
+  picking arrays; vispy's MeshVisual still uploads the face-indexed vertices and colours again,
+  ~24 MB for a 281k-face hemisphere, so a recolour is cheaper than a new mesh but not free),
+  and moves the camera only when the scene's `Camera` changes -- a turn by the user counts as
+  the last camera, so asking for the view from before the turn moves it back -- so keep item
+  objects (and the centred vertex arrays) across scenes that do not change them, and never
+  modify an item shown.
 
 ```python
 handle = mlr.ui.show_scene(scene, name="renderIn3D")   # one window per name (none: a new one)
@@ -322,8 +341,12 @@ by QtUI's dialogs, which then block only the main window): edit/surfaces.py's im
 Controls MATLAB puts *in the figure* (renderIn3D's uicontrols) are rows of such a dialog too: a
 multi-select listbox becomes a checkbox per entry, a slider a numeric field with arrows, and a
 control MATLAB disables (the clip boxes while several overlays are chosen) is `contingent=` on a
-hidden checkbox row (`visible=0`) that the viewer sets with `dialog.set_values`; closing the
-window closes the dialog (the controls belonged to the figure).
+hidden checkbox row (`visible=0`) that the viewer sets with `dialog.set_values`; a slider whose
+range (and so step) follows a choice is rebuilt with the dialog in place (`params_dialog(...,
+replace=old)`, callbacks tagged with a generation so the old dialog's cancel is ignored); what the
+figure would show beside the view (renderIn3D's colour range, there being no colour bar) is a
+string row with `editable=0`; closing the window closes the dialog (the controls belonged to the
+figure), and a closed viewer leaves its module's open-figure slot and lets go of its data.
 
 ## An analysis runs in three stages
 

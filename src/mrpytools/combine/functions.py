@@ -9,13 +9,18 @@ Overlays reports them as MATLAB's try/catch does: a warning, nothing installed).
 
 Statistics fixed on purpose (docs/differences.md, "Combine/Transform Overlays"); the MATLAB
 arithmetic is reproduced with ``matlab=True`` on each function, or for a whole Combine/Transform
-run with ``combine_transform_overlays(..., matlab=True)`` (:func:`matlab_statistics`):
+run with ``combine_transform_overlays(..., matlab=True)`` (:func:`matlab_statistics`). An overlay
+made by one of these five functions records which arithmetic made it in
+``params.mrpytoolsStatistics`` ('corrected' or 'matlab'; :func:`record_fixed_functions`):
 
 * coherenceToP: MATLAB applies the correlation t-test (one regressor) to a coherence fitted with
   two (cos and sin); the null distribution of C^2 for white noise after mean removal is
-  Beta(1, (n-3)/2), i.e. F(2, n-3), so p = (1-C^2)^((n-3)/2) (~9x larger near usual thresholds).
+  Beta(1, (n-3)/2), i.e. F(2, n-3), so p = (1-C^2)^((n-3)/2) (~10x larger near usual thresholds).
+  corAnal's detrending (by default 'Highpass') removes degrees of freedom: n is then the
+  effective number of frames, :func:`coranal_effective_n` (150.6 for 160 frames, 10 cycles).
 * PtoZ: MATLAB's norminv(1-p) loses the tail -- Inf for p < 5.6e-17 -- the port takes
-  -norminv(p) (exact to 5e-16 down to the smallest double), as its source comment intends.
+  -norminv(p) (exact to 5e-16 down to the smallest double), as its source comment intends; p = 0
+  is taken as the smallest double (Z = 38.47) instead of 1e-16 (Z = 8.22), so Z stays monotone.
 * rmHotellingT2: the mean vector from complete samples only (MATLAB: nanmean of each variable,
   while N and the covariance use complete samples), and the exact F distribution for every N
   (MATLAB switches to the chi-square approximation when 50 or more overlay pairs are given,
@@ -24,6 +29,9 @@ run with ``combine_transform_overlays(..., matlab=True)`` (:func:`matlab_statist
   the second array dimension and FWHM(2) to the first).
 * clusterComMax: minSize keeps clusters of minSize voxels, as its help says ('minimum number of
   voxels'; MATLAB's test is sizes > minSize).
+
+multipleTestsAdjustment's Hommel adjustment is computed in O(n log n) (:func:`hommel_adjust`),
+equal to the quadratic loop of fweAdjust.m bit for bit, so that it runs on whole volumes.
 
 The table: the 14 functions, functions that Python plugins register
 (:func:`register_combine_function`), and the files in the folders of the
@@ -36,6 +44,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import importlib.util
 import os
 
@@ -46,15 +55,20 @@ from ..mlab import mround
 from .mexpr import (MatlabExprError, NotSupported, _num, call_function, is_function_handle, msize,
                     to_logical)
 
-__all__ = ["p_to_z", "coherence_to_p", "fdr_adjustment", "multiple_tests_adjustment",
-           "hard_threshold", "mask_a_with_b", "mask_b_with_a", "mask_with_last", "index_max",
-           "index_min", "weighted_mean_std", "spatial_smooth", "cluster_com_max",
-           "rm_hotelling_t2", "label_components", "fdr_step_up", "hommel_adjust",
-           "CombineFunction", "COMBINE_FUNCTIONS", "register_combine_function",
-           "combine_function_names", "find_combine_function", "combine_function_help",
-           "matlab_statistics", "HOMMEL_MAX_TESTS"]
+__all__ = ["p_to_z", "coherence_to_p", "coranal_effective_n", "fdr_adjustment",
+           "multiple_tests_adjustment", "hard_threshold", "mask_a_with_b", "mask_b_with_a",
+           "mask_with_last", "index_max", "index_min", "weighted_mean_std", "spatial_smooth",
+           "cluster_com_max", "rm_hotelling_t2", "label_components", "fdr_step_up",
+           "hommel_adjust", "simes_of_largest", "CombineFunction", "COMBINE_FUNCTIONS",
+           "register_combine_function", "combine_function_names", "find_combine_function",
+           "combine_function_help", "matlab_statistics", "record_fixed_functions",
+           "statistics_variant", "STATISTICS_FIELD"]
 
 _MATLAB = contextvars.ContextVar("matlab_statistics", default=False)
+_RECORD = contextvars.ContextVar("fixed_functions_used", default=None)
+
+#: the overlay params field that records which arithmetic made an overlay of a fixed function
+STATISTICS_FIELD = "mrpytoolsStatistics"
 
 
 @contextlib.contextmanager
@@ -68,8 +82,39 @@ def matlab_statistics(on=True):
         _MATLAB.reset(token)
 
 
-def _matlab(flag):
-    return _MATLAB.get() if flag is None else bool(flag)
+@contextlib.contextmanager
+def record_fixed_functions():
+    """``with record_fixed_functions() as used:`` -- ``used`` collects, for each call of a
+    function whose arithmetic the port fixes (coherenceToP, PtoZ, rmHotellingT2, spatialSmooth,
+    clusterComMax), its name and whether it ran MATLAB's arithmetic: {name: {False, True}}.
+    Combine/Transform Overlays records the result in the new overlays' params
+    (:data:`STATISTICS_FIELD`)."""
+    used = {}
+    token = _RECORD.set(used)
+    try:
+        yield used
+    finally:
+        _RECORD.reset(token)
+
+
+def statistics_variant(used):
+    """The value of :data:`STATISTICS_FIELD` for what :func:`record_fixed_functions` collected:
+    None when no fixed function ran, else 'corrected', 'matlab', or 'mixed'."""
+    flags = set().union(*used.values()) if used else set()
+    if not flags:
+        return None
+    if flags == {True}:
+        return "matlab"
+    return "corrected" if flags == {False} else "mixed"
+
+
+def _matlab(flag, name=None):
+    on = _MATLAB.get() if flag is None else bool(flag)
+    if name is not None:
+        used = _RECORD.get()
+        if used is not None:
+            used.setdefault(name, set()).add(on)
+    return on
 
 
 def _usage(text):
@@ -99,16 +144,24 @@ def _scalar_value(v):
 # p-values and z-values
 # ==============================================================================================
 def p_to_z(P, *, matlab=None):
-    """Z = PtoZ(P): converts P value to Z value (one-sided; negative Z set to 0, P = 0 taken as
-    1e-16 to avoid infinite values). transformStatistic's 'Z value' conversion.
+    """Z = PtoZ(P): converts P value to Z value (one-sided; negative Z set to 0).
+    transformStatistic's 'Z value' conversion.
 
-    The port computes ``-norminv(p)`` (exact to 5e-16 for every p down to the smallest double);
-    ``matlab=True`` reproduces MATLAB's ``norminv(1-p)``, which loses the tail: Z is off by up to
-    0.013 for p ~ 1e-16 and Inf for p < 5.6e-17."""
+    The port computes ``-norminv(p)`` (exact to 5e-16 for every p down to the smallest double),
+    and takes p = 0 as the smallest positive double, 4.9e-324: Z = 38.47, the largest Z of any
+    double p, so that Z stays monotone in p (a p of 0 is one that underflowed; it stays finite,
+    so that it is displayed and counted in clip ranges). p values computed as 1-cdf (MATLAB's
+    habit) are 0 already below 1.1e-16: their Z is then 38.47 rather than about 8.2.
+
+    ``matlab=True`` reproduces MATLAB: p = 0 taken as 1e-16 first (Z = 8.22, below the Z of every
+    p in (0, 1e-16)), then ``norminv(1-p)``, which loses the tail: Inf for p < 5.6e-17, and off
+    by MATLAB's rounding of 1-p, up to 2^-54/phi(Z) (1.7e-10 relative at p = 1e-8, 1.1e-6 at
+    1e-12, 0.013 at p = 1e-16)."""
     p = np.array(_num(P), dtype=float)
-    p[p == 0] = 1e-16
+    mat = _matlab(matlab, "PtoZ")
+    p[p == 0] = 1e-16 if mat else np.nextafter(0.0, 1.0)
     with np.errstate(invalid="ignore"):
-        if _matlab(matlab):
+        if mat:
             z = np.asarray(specfun.norminv(1.0 - p), dtype=float)
         else:
             z = -np.asarray(specfun.norminv(p), dtype=float)
@@ -122,20 +175,39 @@ p_to_z.pointwise = True
 def coherence_to_p(C, n=None, *args, matlab=None):
     """P = coherenceToP(C,n): converts a coherence to a p value, under the assumption that time
     samples are independent. C: coherence data; n: number of time samples in the original time
-    series.
+    series -- for corAnal's coherence, its effective number (below).
 
-    corAnal's coherence C is the correlation of the (mean-removed, detrended) time series with the
-    best-fitting sinusoid at the stimulus frequency -- a fit of two regressors, cos and sin -- so
-    under the null hypothesis (white Gaussian noise) C^2 follows Beta(1, (n-3)/2), i.e. F(2, n-3):
-    ``p = (1 - C^2)^((n-3)/2)`` (exact, no tail loss). With a linear trend removed as well, give
-    n-1 for n. ``matlab=True`` reproduces MATLAB's ``1 - tcdf(C*sqrt(n-2)/sqrt(1-C^2), n-2)``,
-    the one-regressor correlation test, about 9x too small near usual thresholds (n = 160,
-    C = 0.25: 7.2e-4 instead of 6.3e-3). n <= 3 (n <= 2 for MATLAB's) or |C| > 1 give NaN."""
+    corAnal's coherence C is the amplitude at the stimulus frequency over the root sum of squares
+    of the amplitudes at all frequencies (DC to Nyquist) of the detrended, mean-removed time
+    series. Without detrending, and for an odd number of frames, that is the correlation with the
+    best-fitting sinusoid -- a fit of two regressors, cos and sin -- so for white Gaussian noise
+    C^2 follows Beta(1, (n-3)/2), i.e. F(2, n-3), exactly: p = (1 - C^2)^((n-3)/2), computed
+    without tail loss. Detrending removes degrees of freedom from the denominator -- corAnal's
+    default 'Highpass' (removeBaseline, period nFrames/nCycles) of the order of nCycles of them
+    (10.4 for 160 frames and 10 cycles) -- and with an even number of frames the Nyquist term
+    weighs double. So give the effective n,
+    ``coranal_effective_n(nFrames, nCycles, detrend)`` (the n at which Beta(1, (n-3)/2) has the
+    mean of corAnal's C^2 under white noise); the dialog proposes it for a corAnal when
+    additionalArgs is left empty. For 160 frames and 10 cycles it is 161.0 with detrend 'None'
+    (n+1 for an even number of frames, n for an odd one), 160.5 'Linear', 159.5 'Quadratic',
+    150.6 'Highpass' (Highpass: 141.7 for 160 frames and 16 cycles, 113.1 for 120 and 8, 228.5
+    for 240 and 12).
+
+    White noise, 160 frames, 10 cycles, Highpass (corAnal's coherence of 10 million simulated
+    voxels): with n = 150.6, 5.01% / 1.00% / 0.0995% / 0.0102% of the p values fall below
+    0.05 / 0.01 / 0.001 / 1e-4; with n = 160, 6.00% / 1.32% / 0.151% / 0.0176% (too small);
+    MATLAB's formula gives 28% / 7.9% / 1.14% / 0.153%. Temporal autocorrelation of real fMRI
+    noise still makes p too small, as in MATLAB.
+
+    ``matlab=True`` reproduces MATLAB's ``1 - tcdf(C*sqrt(n-2)/sqrt(1-C^2), n-2)``, the
+    one-regressor correlation test, about 10x too small near usual thresholds (n = 160,
+    C = 0.25: 7.2e-4 where the right p is 8.6e-3 with n = 150.6 for a Highpass corAnal, 6.3e-3
+    without detrending). n <= 3 (n <= 2 for MATLAB's) or |C| > 1 give NaN."""
     if n is None or args:
         raise _usage("(coherenceToP) usage: P = coherenceToP(C,n)")
     c, nn = np.broadcast_arrays(_num(C), _num(n))
     with np.errstate(invalid="ignore", divide="ignore"):
-        if _matlab(matlab):
+        if _matlab(matlab, "coherenceToP"):
             t = c * np.sqrt(nn - 2) / np.sqrt(1 - c ** 2)
             p = 1.0 - np.asarray(specfun.tcdf(t, nn - 2), dtype=float)
             p = np.where(np.abs(c) > 1, np.nan, p)
@@ -148,6 +220,55 @@ def coherence_to_p(C, n=None, *args, matlab=None):
 
 
 coherence_to_p.pointwise = True
+
+
+CORANAL_DETRENDS = ("None", "Highpass", "Linear", "Quadratic")
+
+
+@functools.lru_cache(maxsize=64)
+def _coranal_effective_n(n, k, detrend):
+    from ..analysis.signalproc import percent_tseries
+    period = int(mround(n / k))                       # computeCoranal's highpassPeriod
+    total = at_k = 0.0
+    block = max(1, min(n, 2_000_000 // n))            # identity columns per pass (~16 MB)
+    for start in range(0, n, block):
+        m = min(block, n - start)
+        e = np.zeros((n, m))
+        e[start + np.arange(m), np.arange(m)] = 1.0
+        pt = percent_tseries(e, detrend=detrend, highpass_period=period,
+                             spatial_normalization="None", subtract_mean="Yes")
+        power = np.abs(np.fft.rfft(pt, axis=0)) ** 2      # bins 0..fix(n/2), as computeCoranal
+        total += float(power.sum())
+        at_k += float(power[k].sum())
+    return 1.0 + 2.0 * total / at_k
+
+
+def coranal_effective_n(n_frames, n_cycles, detrend="Highpass"):
+    """The n to give coherenceToP for a coherence computed by corAnal (computeCoranal) from
+    ``n_frames`` frames with the stimulus at ``n_cycles`` cycles and ``detrend`` 'None',
+    'Highpass' (corAnal's default), 'Linear' or 'Quadratic'.
+
+    corAnal's preprocessing (percentTSeries: detrending, then mean removal; the division by the
+    mean does not change the coherence) is linear, x -> P x. With G the one-sided DFT (bins 0 to
+    fix(n/2), as computeCoranal keeps) of P and g its row at the stimulus frequency, the coherence
+    of white noise x has C^2 = |g x|^2 / ||G x||^2, and E|g x|^2 / E||G x||^2 = ||g||^2/||G||^2.
+    Without detrending and for an odd number of frames C^2 ~ Beta(1, (n-3)/2) exactly, with mean
+    2/(n-1); the effective n is the one that gives that mean, ``1 + 2 ||G||^2 / ||g||^2`` (P is
+    computed by applying percentTSeries to the identity matrix) -- the ratio of the expectations,
+    within 0.1 of matching E[C^2] itself (simulated 1 + 2/mean(C^2): 150.51 +- 0.07 for 160
+    frames, 10 cycles, Highpass, against 150.56). Its p values match simulated white noise to the
+    Monte-Carlo error down to 1e-5 (coherence_to_p's help has the numbers)."""
+    n, k = int(n_frames), int(n_cycles)
+    if detrend not in CORANAL_DETRENDS:
+        raise ValueError(f"(coranal_effective_n) detrend must be one of {CORANAL_DETRENDS}, "
+                         f"not {detrend!r}")
+    if n < 4:
+        raise ValueError(f"(coranal_effective_n) {n} frames: at least 4 are needed")
+    if not 1 <= k < n / 2:
+        raise ValueError(f"(coranal_effective_n) the stimulus frequency ({k} cycles) must be at "
+                         f"least 1 cycle and below the Nyquist frequency ({n / 2:g} cycles for "
+                         f"{n} frames)")
+    return _coranal_effective_n(n, k, str(detrend))
 
 
 def fdr_step_up(p):
@@ -173,39 +294,85 @@ def fdr_step_up(p):
     return out
 
 
-#: Hommel's adjustment takes O(N^2) operations (MATLAB's loop as R's p.adjust): ~15 s for 1e5
-#: p values here, hours for a whole volume (in MATLAB too). Above this it refuses.
-HOMMEL_MAX_TESTS = 100_000
+def simes_of_largest(s):
+    """For p values ``s`` sorted in ascending order (n of them): the Simes p values of the sets of
+    the j largest, j = 1..n, ``S[j-1] = min_{k=1..j} (j*s[n-j+k-1])/k`` (each term computed as
+    fweAdjust.m computes it). In O(n log n): writing m = n-j, S is j times the smallest slope
+    from (m, 0) to the points (r, s_r), r > m; the leftmost minimizing r never decreases as m
+    grows (the points' y never decreases with x, so of two points the right one, once preferred,
+    stays preferred), so divide and conquer over m restricts each minimum to the range between
+    its neighbours' minimizers -- one vectorized pass per level, log2(n) levels."""
+    s = np.asarray(s, dtype=float)
+    n = s.size
+    out = np.empty(n)
+    if n == 0:
+        return out
+    # nodes of one level: offsets m in [m_lo, m_hi] whose minimizer lies in [r_lo, r_hi]
+    # (r 1-based); the root covers every m with every r
+    m_lo, m_hi = np.array([0]), np.array([n - 1])
+    r_lo, r_hi = np.array([1]), np.array([n])
+    while m_lo.size:
+        mid = (m_lo + m_hi) // 2
+        lo = np.maximum(r_lo, mid + 1)
+        lengths = r_hi - lo + 1
+        offsets = np.concatenate(([0], np.cumsum(lengths)[:-1]))
+        total = int(lengths.sum())
+        node = np.repeat(np.arange(mid.size), lengths)
+        pos = np.arange(total)
+        r = lo[node] + (pos - offsets[node])
+        vals = ((n - mid)[node] * s[r - 1]) / (r - mid[node])
+        best = np.minimum.reduceat(vals, offsets)
+        first = np.minimum.reduceat(np.where(vals == best[node], pos, total), offsets)
+        opt = r[first]                                  # the leftmost minimizer of each node
+        out[n - mid - 1] = best
+        left, right = m_lo <= mid - 1, mid + 1 <= m_hi
+        m_lo, m_hi, r_lo, r_hi = (np.concatenate((m_lo[left], mid[right] + 1)),
+                                  np.concatenate((mid[left] - 1, m_hi[right])),
+                                  np.concatenate((r_lo[left], opt[right])),
+                                  np.concatenate((opt[left], r_hi[right])))
+    return out
 
 
-def hommel_adjust(p, max_tests=None):
-    """fweAdjust's 'Hommel' (Wright 1992's adjusted p values, the loop of fweAdjust.m) for one
-    volume; NaNs are not tests and stay NaN. Refuses more than ``max_tests`` non-NaN values
-    (:data:`HOMMEL_MAX_TESTS`): the computation is quadratic."""
+def _hommel_sorted(s):
+    """Hommel adjusted p values of the sorted p values ``s``. Hommel's procedure rejects H_(i) at
+    level a when s_i <= a/h(a), h(a) = max{j : the Simes test of the j largest p values does not
+    reject at a} = #{j : t_j > a}, t_j = max_{j' >= j} S_j' (S: :func:`simes_of_largest`); the
+    adjusted p value inf{a : a >= h(a) s_i} equals min_{m=0..n} max(t_{m+1}, m s_i) (t_{n+1} =
+    -Inf), attained where m s_i first reaches t_{m+1}: min(m s_i, t_m) -- found for all i at once
+    by bisection over m."""
+    n = s.size
+    t = np.maximum.accumulate(simes_of_largest(s)[::-1])[::-1]
+    t_next = np.concatenate((t, [-np.inf]))            # t_next[m] = t_{m+1}
+    lo = np.zeros(n, dtype=np.int64)
+    hi = np.full(n, n, dtype=np.int64)                 # m = n always qualifies
+    while True:
+        active = lo < hi
+        if not active.any():
+            break
+        mid = (lo + hi) // 2
+        reached = (mid * s) >= t_next[mid]
+        hi = np.where(active & reached, mid, hi)
+        lo = np.where(active & ~reached, mid + 1, lo)
+    m = lo
+    adj = np.where(m >= 1, np.minimum(m * s, t_next[np.maximum(m - 1, 0)]),
+                   np.maximum(t_next[0], 0.0))
+    return np.minimum(adj, 1.0)
+
+
+def hommel_adjust(p):
+    """fweAdjust's 'Hommel' (Wright 1992's adjusted p values, which fweAdjust.m and R's
+    p.adjust(p, 'hommel') compute with a loop of O(n^2) operations) for one volume; NaNs are not
+    tests and stay NaN. Computed in O(n log n) through Hommel's h(a) (:func:`_hommel_sorted`):
+    equal to the loop bit for bit (tests/test_combine.py: random sets with ties, zeros, ones and
+    NaNs), about 0.5 s for a million p values."""
     p = np.asarray(p, dtype=float)
     out = np.full(p.shape, np.nan)
     ok = ~np.isnan(p)
     data = p.ravel(order="F")[ok.ravel(order="F")]
-    n = data.size
-    limit = HOMMEL_MAX_TESTS if max_tests is None else max_tests
-    if n > limit:
-        raise MatlabExprError(
-            f"(multipleTestsAdjustment) Hommel's adjustment of {n} p values takes O(n^2) "
-            f"operations (hours for a whole volume, in MATLAB as well); it is limited to {limit} "
-            "p values: restrict the overlay first (clip, a mask), or use fdrAdjustment")
-    if n:
+    if data.size:
         order = np.argsort(data, kind="stable")
-        s = data[order]
-        adj = s.copy()
-        for i in range(1, n):                              # MATLAB's i = 1:n-1
-            m = n + 1 - i
-            cmin = np.min(m * s[i - 1:] / np.arange(1, m + 1))
-            np.maximum(adj[i - 1:], cmin, out=adj[i - 1:])
-            if i > 1:
-                np.maximum(adj[:i - 1], np.minimum(cmin, m * s[:i - 1]), out=adj[:i - 1])
-        adj = np.minimum(adj, 1.0)
-        res = np.empty(n)
-        res[order] = adj
+        res = np.empty(data.size)
+        res[order] = _hommel_sorted(data[order])
         flat = out.ravel(order="F")
         flat[ok.ravel(order="F")] = res
         out = flat.reshape(p.shape, order="F")
@@ -233,18 +400,18 @@ def fdr_adjustment(p, *args):
     return _per_volume(fdr_step_up, p)
 
 
-def multiple_tests_adjustment(p, *args, nargout=1, max_tests=None):
+def multiple_tests_adjustment(p, *args, nargout=1):
     """[fdrAdjustedP,fweAdjustedP] = multipleTestsAdjustment(p): adjusts p values using the False
     Discovery Rate Step-up method and the Hommel Bonferroni correction (transformStatistic's
-    defaults). The Hommel adjustment is computed only when the second output is asked for, and is
-    limited to :data:`HOMMEL_MAX_TESTS` p values (it is quadratic)."""
+    defaults). Each 3-D volume separately; NaNs are not counted as tests. The Hommel adjustment
+    is computed only when the second output is asked for (:func:`hommel_adjust`)."""
     if args:
         raise _usage("(multipleTestsAdjustment) usage: [fdrAdjustedP,fweAdjustedP] = "
                      "multipleTestsAdjustment(p)")
     fdr = _per_volume(fdr_step_up, p)
     if nargout < 2:
         return fdr
-    fwe = _per_volume(lambda v: hommel_adjust(v, max_tests), p)
+    fwe = _per_volume(hommel_adjust, p)
     return fdr, fwe
 
 
@@ -448,7 +615,7 @@ def spatial_smooth(overlay, FWHM=None, *args, matlab=None):
     a3 = a.reshape(shape + (1,) * (3 - a.ndim)) if a.ndim < 3 else a
     if a3.ndim > 3:
         raise MatlabExprError("(spatialSmooth) the overlay must be a 3-D array")
-    factors = _gaussian_factors(FWHM, _matlab(matlab))
+    factors = _gaussian_factors(FWHM, _matlab(matlab, "spatialSmooth"))
     nan = np.isnan(a3)
     data = np.where(nan, 0.0, a3)
     weights = (~nan).astype(float)
@@ -537,7 +704,7 @@ def cluster_com_max(inputOverlay, test=None, minSize=0, *args, nargout=1, matlab
     comps = label_components(np.reshape(passing, shape))
     min_size = _scalar_value(minSize)
     sizes = np.array([len(c) for c in comps], dtype=float)
-    keep = sizes > min_size if _matlab(matlab) else sizes >= min_size
+    keep = sizes > min_size if _matlab(matlab, "clusterComMax") else sizes >= min_size
     comps = [c for c, k in zip(comps, keep) if k]
     sizes = sizes[keep]
     order = np.argsort(-sizes, kind="stable")
@@ -576,14 +743,18 @@ def rm_hotelling_t2(*overlays, nargout=1, matlab=None, amplitude_phase=False):
     (pairs per subject or session; at least 3 pairs). N is the number of complete pairs (both
     values non-NaN) at each voxel; T2 = N m' S^-1 m with m and S the mean and covariance of those
     pairs; P from F = (N-2)/(2(N-1)) T2 ~ F(2, N-2), here in closed form
-    ``P = (1 + T2/(N-1))^(-(N-2)/2)``. Voxels with N <= 2 are NaN.
+    ``P = (1 + T2/(N-1))^(-(N-2)/2)``. Voxels with N <= 2 are NaN. A negative T2 (pairs so
+    nearly collinear that their computed covariance is not positive definite, where T2 is decided
+    by rounding, as in MATLAB) gives P = 1, the upper tail of F at F <= 0 (the closed form would
+    exceed 1, or be NaN below T2 = -(N-1)).
 
     ``matlab=True`` reproduces MATLAB: the mean of each variable over its own non-NaN values
     (nanmean, while N and S use complete pairs -- different only where the NaNs of the two
     variables differ) and, with 50 or more pairs given, P from the chi-square approximation
-    1 - chi2cdf(T2, 2) instead of the F distribution. ``amplitude_phase=True`` (MATLAB's
-    hard-coded amplitudePhase flag) takes each pair as amplitude and phase, and tests the complex
-    amplitude's real and imaginary parts."""
+    1 - chi2cdf(T2, 2) instead of the F distribution (MATLAB's chi2cdf and fcdf are 0 for a
+    negative argument, so a negative T2 gives P = 1 there too). ``amplitude_phase=True``
+    (MATLAB's hard-coded amplitudePhase flag) takes each pair as amplitude and phase, and tests
+    the complex amplitude's real and imaginary parts."""
     p = 2
     nargin = len(overlays)
     n = int(mround(nargin / p))
@@ -606,7 +777,7 @@ def rm_hotelling_t2(*overlays, nargout=1, matlab=None, amplitude_phase=False):
         amp, ph = X[:, :, 0].copy(), X[:, :, 1].copy()
         X[:, :, 0] = amp * np.cos(ph)
         X[:, :, 1] = amp * np.sin(ph)
-    mat = _matlab(matlab)
+    mat = _matlab(matlab, "rmHotellingT2")
     complete = ~np.isnan(X).any(axis=2)                       # (nvox, n)
     N = complete.sum(axis=1).astype(float)
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -630,13 +801,14 @@ def rm_hotelling_t2(*overlays, nargout=1, matlab=None, amplitude_phase=False):
         T2 = np.where(good, T2, np.nan)
         if mat and n >= 50:
             P = 1.0 - (-np.expm1(-T2 / 2.0))                 # 1-chi2cdf(T2,2) as MATLAB rounds it
+            P = np.where(T2 < 0, 1.0, P)                     # chi2cdf(x < 0) = 0
         elif mat:
             F = (N - p) / ((N - 1) * p) * T2
             v2 = N - p
             P = 1.0 - (1.0 - (v2 / (v2 + p * F)) ** (v2 / 2.0))   # 1-fcdf(F,2,v2)
+            P = np.where(F < 0, 1.0, P)                      # fcdf(F < 0) = 0
         else:
-            P = np.power(1.0 + T2 / (N - 1.0), -(N - 2.0) / 2.0)
-            P = np.minimum(P, 1.0)
+            P = np.power(1.0 + np.maximum(T2, 0.0) / (N - 1.0), -(N - 2.0) / 2.0)
         P = np.where(good, P, np.nan)
     outs = (P.reshape(shape, order="F"), N.reshape(shape, order="F"),
             T2.reshape(shape, order="F"))
@@ -806,7 +978,11 @@ def is_pointwise(fn, args=()) -> bool:
     """Whether calling ``fn`` on whole arrays equals calling it element by element (Scalar mode
     then calls it once): the MATLAB built-ins that work element-wise, anonymous functions made
     of them, PtoZ and coherenceToP, the masks when their test is element-wise, and functions
-    that declare ``pointwise = True``."""
+    that declare ``pointwise = True``. This judges the function (and, for the masks, which of
+    ``args`` are tests); the caller checks that the arguments other than the overlays are the
+    same in every per-voxel call and can stand in for them -- scalars, text, function handles
+    (edit/combine.py: a vector there would be broadcast instead of failing as cellfun does, and
+    max(x,[]) would reduce the whole array)."""
     from .mexpr import AnonymousFunction, FunctionHandle
     if isinstance(fn, FunctionHandle):
         fn = fn.fn

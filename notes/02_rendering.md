@@ -224,7 +224,7 @@ NaN maps to idx 1, but its alpha is 0.
 - No alpha overlay: `A_i = alpha · mask_i` (0 or alpha) (`:159-160`).
 - With alpha overlay `j` (`:161-187`):
   ```
-  r = overlays(j).range            # NB: range, not clip/colorRange (setRangeToMax branch uses an undefined `clip` → error)
+  r = overlays(j).range            # NB: range, not clip/colorRange (the setRangeToMax branch calls `clip`: mrTools' clip.m returns 1 and 2, so the range is [1 2]; behind MATLAB's built-in clip it errors)
   a = (V_j − r0)/(r1 − r0)
   e = alphaOverlayExponent_i;  if e<0: a = 1 − a, e = −e
   a = alpha · a.^e ; a(NaN)=0 ; a = min(a, alpha) ; a = max(a, 0)
@@ -645,8 +645,8 @@ Numerics
 
 Behavioural quirks to preserve (or consciously fix)
 13. Every overlay uses the first selected overlay's alpha (`computeOverlay.m:156`).
-14. The alphaOverlay range uses `overlay.range`. The setRangeToMax branch for alpha overlays references an
-    undefined `clip`.
+14. The alphaOverlay range uses `overlay.range`. The setRangeToMax branch for alpha overlays calls `clip`, which
+    is mrTools' clip.m (returns 1 and 2: range [1 2], nearly full alpha) -- or MATLAB's built-in, which errors.
 15. 'Classic' colorRange = the overlay *range* (the slider extent), not clip. The clip only masks.
 16. clipAcrossOverlays masks with **all** overlays of the analysis, including undisplayed ones. An overlay
     that is all-NaN in the current slice is ignored for that slice only.

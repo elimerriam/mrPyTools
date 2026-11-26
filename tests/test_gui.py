@@ -1226,7 +1226,7 @@ def test_combine_transform_overlays_item(win, qtbot, monkeypatch):
     def dialog(title, info, defaults=None, **k):
         seen["title"] = title
         values = {e[0]: (e[1][0] if isinstance(e[1], list) else e[1]) for e in info}
-        values.update(combineFunction="coherenceToP", additionalArgs="160")
+        values.update(combineFunction="coherenceToP", additionalArgs="150.6")
         return values
     monkeypatch.setattr(win._ui, "params_dialog", dialog)
     monkeypatch.setattr(win._ui, "select_from_list", lambda *a, **k: [1])
@@ -1235,8 +1235,8 @@ def test_combine_transform_overlays_item(win, qtbot, monkeypatch):
     assert action.isEnabled()
     action.trigger()
     assert seen["title"] == "Overlay Combination parameters"
-    assert view_get(win.v, "overlayNames")[-1] == "coherenceToP(co,160)"
-    assert win.statusBar().currentMessage() == "Installed 1 overlay: coherenceToP(co,160)"
+    assert view_get(win.v, "overlayNames")[-1] == "coherenceToP(co,150.6)"
+    assert win.statusBar().currentMessage() == "Installed 1 overlay: coherenceToP(co,150.6)"
     qtbot.waitUntil(lambda: win.overlayList.count() == 4, timeout=5000)
 
 
@@ -1827,7 +1827,7 @@ def test_scene_window_draws_a_scene_and_maps_events(win, qtbot):
     assert (w.cam.azimuth, w.cam.elevation, w.cam.up) == turntable_angles(Camera(0, 0))
     visual = w._drawn[0].visual
     h.update(scene(Mesh(mesh.vertices, mesh.faces, colors=np.tile([1.0, 0, 0], (4, 1)))))
-    assert w._drawn[0].visual is visual                 # recoloured, not uploaded again
+    assert w._drawn[0].visual is visual                 # recoloured in place (vispy re-uploads the data)
     over = Camera(30, 120, up=(0, 0, -1), interactive=True)
     h.update(scene(mesh, over))
     assert (w.cam.azimuth, w.cam.elevation, w.cam.up) == turntable_angles(over)
@@ -1945,7 +1945,7 @@ def test_import_surface_shows_mrsurfviewers_preview(win, qtbot):
         dlg.reject()
     QtCore.QTimer.singleShot(200, answer)
     assert SURF.import_surface(win.v, os.path.join(sr, "0017b_left_WM.off")) is None
-    assert seen == {"preview": True, "modality": QtCore.Qt.WindowModality.WindowModal,
+    assert seen == {"preview": True, "modality": QtCore.Qt.WindowModality.NonModal,
                     "followed": True}
     assert win._ui.current_scene(VW.SURF_PREVIEW_WINDOW) is None
 
@@ -2026,3 +2026,233 @@ def test_3d_viewer_menu_item_opens_render_in_3d(win, qtbot):
         ["base:1:1", "base:2:2", "base:3:1"]
     w.close()
     assert h.closed and not _params_dialogs(win, R3.DIALOG_TITLE)
+
+
+# --------------------------------------------- viewer review fixes (2026-11-25): camera, dialogs
+@pytest.mark.session
+def test_a_typed_angle_moves_the_view_back_after_a_mouse_turn(win, qtbot):
+    """Surface Viewer: type rotate 45 (view(-45, 0)), turn the view with the mouse, type 45
+    again: the view goes back to view(-45, 0) -- the window counts the turn as the last camera
+    (it compared with the camera applied before the turn and ignored the request)."""
+    from PySide6 import QtWidgets
+    from mrpytools.core.view import view_set
+    from mrpytools.plot import viewers as VW
+    sr = _local_surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    view_set(win.v, "curBase", 1)
+    view_set(win.v, "baseCoordMapPath", sr)
+    win._update_registered_actions()
+    win._registered_actions["flatViewerMenuItem"].trigger()
+    h, w = _scene_window(win, VW.SURF_WINDOW)
+    qtbot.waitUntil(w.isVisible, timeout=20000)
+    (dlg,) = _params_dialogs(win, "View surface")
+    edit = dlg._rows["rotate"].findChild(QtWidgets.QLineEdit)
+    edit.setText("45")
+    edit.editingFinished.emit()
+    assert (w.cam.azimuth, w.cam.elevation) == (-45.0, 0.0)
+    w.cam.azimuth = 10.0                                  # a drag with the mouse, sideways
+    w._camera_released()
+    assert edit.text() == "-10"
+    edit.setText("45")                                    # view(-45, 0) again: the camera the
+    edit.editingFinished.emit()                           # window applied before the turn
+    assert (w.cam.azimuth, w.cam.elevation) == (-45.0, 0.0)
+    bb = dlg.findChild(QtWidgets.QDialogButtonBox)
+    bb.button(QtWidgets.QDialogButtonBox.StandardButton.Cancel).click()
+    assert h.closed and VW.SURF_WINDOW not in VW._OPEN
+
+
+@pytest.mark.session
+def test_import_dialog_floats_beside_its_preview(win, qtbot):
+    """File > Base anatomy > Import surface: the dialog is not Qt-modal (a window-modal one is a
+    sheet on macOS, fixed to the main window); the main window is disabled while it is open and
+    counts as running a command (no redraws, no job end installed), the preview stays usable,
+    and everything is back once the dialog closes."""
+    from PySide6 import QtCore
+    from mrpytools.edit import surfaces as SURF
+    from mrpytools.plot import viewers as VW
+    sr = _local_surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    seen = {}
+
+    def answer():
+        dialogs = _params_dialogs(win, "Import surface (mrSurfViewer)")
+        if not dialogs:
+            QtCore.QTimer.singleShot(200, answer)
+            return
+        dlg = dialogs[0]
+        h = win._ui.current_scene(VW.SURF_PREVIEW_WINDOW)
+        seen.update(modality=dlg.windowModality(), window_enabled=win.isEnabled(),
+                    dialog_enabled=dlg.isEnabled(), busy=win._commands_running > 0,
+                    can_end=win._jobs._can_end(),
+                    preview_enabled=h is not None and h.window.isEnabled())
+        dlg.reject()
+    QtCore.QTimer.singleShot(200, answer)
+    assert SURF.import_surface(win.v, os.path.join(sr, "0017b_left_WM.off")) is None
+    assert seen == {"modality": QtCore.Qt.WindowModality.NonModal, "window_enabled": False,
+                    "dialog_enabled": True, "busy": True, "can_end": False,
+                    "preview_enabled": True}
+    assert win.isEnabled() and win._commands_running == 0
+    assert win._ui.current_scene(VW.SURF_PREVIEW_WINDOW) is None
+
+
+@pytest.mark.session
+def test_closing_the_window_closes_the_viewers(win, qtbot):
+    """The viewers' modeless dialogs are the main window's children: closing the window
+    (QtUI.close_figures) closes each viewer -- dialog and window -- so none stays 'open' with
+    its surfaces and the old session's view."""
+    from mrpytools.core.view import view_set
+    from mrpytools.plot import viewers as VW
+    sr = _local_surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    view_set(win.v, "baseCoordMapPath", sr)
+    win._update_registered_actions()
+    win._registered_actions["flatViewerMenuItem"].trigger()
+    h, w = _scene_window(win, VW.FLAT_WINDOW)
+    qtbot.waitUntil(w.isVisible, timeout=20000)
+    viewer = VW._OPEN[VW.FLAT_WINDOW]
+    assert viewer.view is win.v
+    win._ui.close_figures()
+    assert viewer.closed and viewer.view is None and not VW._OPEN and h.closed
+    assert not _params_dialogs(win, "View flat patch location on surface")
+
+
+# ---------------------------- 3D Viewer review fixes (2026-11-25): GL state, draw order, zoom
+def _centre_pixel(w):
+    """The RGB (0-255) at the middle of the scene window's canvas, rendered offscreen now."""
+    img = w.canvas.render()
+    hh, ww = img.shape[:2]
+    return tuple(int(x) for x in img[hh // 2, ww // 2, :3])
+
+
+@pytest.mark.session
+def test_scene_window_gl_state_survives_a_translucent_mesh(win, qtbot):
+    """gui/scenewindow.py: every visual sets glDepthMask and polygon offset fill itself (a
+    translucent mesh writes no depth, everything else does; polygon offset only where a mesh asks
+    for it), and the canvas turns depth writes on before it clears: a frame drawn after one with
+    a translucent mesh still clears the depth buffer, so the opaque square is there in every
+    frame (before, it failed the depth test against the old depth and vanished)."""
+    from mrpytools.gui.scenewindow import POLYGON_OFFSET, visual_gl_states
+    from mrpytools.plot.scene3d import (Camera, ImagePlane, Lines, Mesh, Points, Scene,
+                                        plane_transform)
+
+    def square(x0, x1, z0, z1, y, rgba, **kw):
+        v = np.array([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], float)
+        return Mesh(v, [[0, 1, 2], [0, 2, 3]], colors=np.tile(rgba, (4, 1)), **kw)
+    opaque = square(-10, 10, -10, 10, 0.0, [0.0, 1.0, 0.0, 1.0])          # green, at the centre
+    behind = square(-1, 1, -1, 1, 5.0, [0.0, 0.0, 1.0, 1.0], polygon_offset=True)
+    glass = square(6, 9, 6, 9, -5.0, [1.0, 0.0, 0.0, 0.5])               # off the centre
+    line = Lines(np.array([[-10.0, -1, -8], [10, -1, -8]]))
+    dots = Points(np.array([[8.0, -1, 8]]), color=(1, 1, 0))
+    plane = ImagePlane(np.zeros((2, 2, 3), np.uint8),
+                       transform=plane_transform(origin=(0, 8, 0), y_axis=(0, 0, 1)))
+    items = [opaque, behind, line, dots, plane, glass]
+    win._ui.show_scene(Scene("gl state", items, camera=Camera(0, 0), bgcolor=(0.7, 0.7, 0.7)),
+                       name="gl state")
+    h, w = _scene_window(win, "gl state")
+    qtbot.waitUntil(w.isVisible, timeout=10000)
+    qtbot.wait(100)
+    drawn = {id(d.item): d for d in w._drawn}
+    for d in w._drawn:
+        states = visual_gl_states(d.visual)
+        assert states and all("depth_mask" in s and "polygon_offset_fill" in s for s in states), \
+            type(d.item).__name__
+    first = lambda item, key: visual_gl_states(drawn[id(item)].visual)[0][key]   # noqa: E731
+    assert first(glass, "depth_mask") is False and first(opaque, "depth_mask") is True
+    assert first(line, "depth_mask") is True and first(plane, "depth_mask") is True
+    assert first(behind, "polygon_offset_fill") is True
+    assert tuple(first(behind, "polygon_offset")) == POLYGON_OFFSET
+    assert first(opaque, "polygon_offset_fill") is False and first(dots, "depth_test") is False
+    assert drawn[id(glass)].visual.order == 5.0 and drawn[id(dots)].visual.order == 10.0
+    for _ in range(3):                                   # frame after frame: still green
+        r, g, b = _centre_pixel(w)
+        assert g > 200 and r < 60 and b < 60, (r, g, b)
+    w.close()
+    assert h.closed
+
+
+@pytest.mark.session
+def test_scene_window_blends_translucent_meshes_back_to_front(win, qtbot):
+    """Two overlapping translucent squares are drawn from the farthest to the nearest -- also
+    after the view turns to the other side, when their order swaps (vispy caches the order it
+    draws in until the scene graph changes; a new order alone was not used)."""
+    from mrpytools.plot.scene3d import Camera, Mesh, Scene
+
+    def square(y, rgba):
+        v = np.array([[-5.0, y, -5], [5, y, -5], [5, y, 5], [-5, y, 5]])
+        return Mesh(v, [[0, 1, 2], [0, 2, 3]], colors=np.tile(rgba, (4, 1)))
+    red, blue = square(-1.0, [1.0, 0, 0, 0.5]), square(1.0, [0, 0, 1.0, 0.5])
+    lim = ((-5, 5), (-5, 5), (-5, 5))
+
+    def scene(az):
+        return Scene("glass", [red, blue], camera=Camera(az, 0), bgcolor=(0.7, 0.7, 0.7),
+                     limits=lim)
+    h = win._ui.show_scene(scene(0), name="glass")
+    _, w = _scene_window(win, "glass")
+    qtbot.waitUntil(w.isVisible, timeout=10000)
+    qtbot.wait(100)
+    r, g, b = _centre_pixel(w)                  # seen from -y: red is nearer, blended last
+    assert r > b + 40, (r, g, b)
+    h.update(scene(180))                        # seen from +y: blue is nearer
+    qtbot.wait(50)
+    r, g, b = _centre_pixel(w)
+    assert b > r + 40, (r, g, b)
+    w.close()
+
+
+@pytest.mark.session
+def test_scene_window_keeps_the_zoom_when_an_axis_flips(win, qtbot):
+    """Only an axis direction changing (MATLAB's Reverse X Axis: the same limits, x mirrored)
+    keeps the camera's zoom and mirrors its centre -- before, the window refitted and the zoom
+    went back; another extent is still fitted."""
+    from mrpytools.plot.scene3d import Camera, Points, Scene
+    pts = Points(np.array([[0.0, 0, 0], [4, 6, 8]]))
+    lim = ((0, 4), (0, 6), (0, 8))
+    cam = Camera(-37.5, 30, interactive=True)
+    h = win._ui.show_scene(Scene("flip", [pts], camera=cam, xdir="reverse", limits=lim),
+                           name="flip")
+    _, w = _scene_window(win, "flip")
+    qtbot.waitUntil(w.isVisible, timeout=10000)
+    w.cam.scale_factor = w.cam.scale_factor / 2          # zoomed in with the wheel
+    w.cam.center = (-1.0, 2.0, 3.0)                      # and panned
+    zoom = w.cam.scale_factor
+    h.update(Scene("flip", [pts], camera=cam, xdir="normal", limits=lim))
+    assert w.cam.scale_factor == pytest.approx(zoom)
+    assert tuple(w.cam.center) == pytest.approx((1.0, 2.0, 3.0))
+    h.update(Scene("flip", [pts], camera=cam, xdir="normal", limits=((0, 8), (0, 6), (0, 8))))
+    assert w.cam.scale_factor != pytest.approx(zoom)     # another extent: fitted again
+    w.close()
+
+
+@pytest.mark.session
+def test_3d_viewer_colour_range_offset_faces_and_closing(win, qtbot):
+    """Plots > 3D Viewer: the dialog shows the range the overlay colours span (renderIn3D's: the
+    clip), not editable; in 'Opaque' the ROI's faces carry a polygon offset and its edges not
+    (the edges are drawn in front instead of z-fighting); Reverse X Axis keeps the zoom;
+    closing the main window (QtUI.close_figures) closes the viewer -- window and dialog -- and
+    it is no longer kept."""
+    from mrpytools.gui.scenewindow import visual_gl_states
+    from mrpytools.plot import render3d as R3
+    win._update_registered_actions()
+    win._registered_actions["viewIn3DMenuItem"].trigger()
+    h, w = _scene_window(win, R3.WINDOW)
+    qtbot.waitUntil(w.isVisible, timeout=20000)
+    (dlg,) = _params_dialogs(win, R3.DIALOG_TITLE)
+    fig = R3._OPEN[R3.WINDOW]
+    edit = dlg._rows["colorRange"]
+    assert fig.d.colors == "matlab" and edit.text() == fig.color_range_text() != ""
+    assert not edit.isEnabled()
+    _choose(dlg, "roiDisplay", "Opaque")
+    faces = next(d for d in w._drawn if getattr(d.item, "tag", "") == "roi:lV1")
+    edges = next(d for d in w._drawn if getattr(d.item, "tag", "") == "roi:lV1:edges")
+    assert visual_gl_states(faces.visual)[0]["polygon_offset_fill"] is True
+    assert all(s["polygon_offset_fill"] is False for s in visual_gl_states(edges.visual))
+    w.cam.scale_factor = w.cam.scale_factor / 2
+    zoom = w.cam.scale_factor
+    dlg._rows["reverseX"].setChecked(False)              # (the dialog's callback)
+    assert fig.reversed_x is False and w.cam.scale_factor == pytest.approx(zoom)
+    win._ui.close_figures()
+    assert h.closed and fig.closed and not R3._OPEN
+    assert not _params_dialogs(win, R3.DIALOG_TITLE)

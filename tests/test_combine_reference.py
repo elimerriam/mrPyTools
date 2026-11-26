@@ -72,13 +72,25 @@ T = M.str2func
 # the 14 functions
 # ==============================================================================================
 def test_p_to_z(ref):
+    """MATLAB's norminv(1-p) with matlab=True; the fixed -norminv(p) differs from it only by
+    MATLAB's rounding of 1-p -- at most half a spacing of the doubles below 1 (2^-54) through
+    the slope of norminv, 2^-54/phi(Z): 2.4e-12 relative at p = 1e-6, 1.7e-10 at 1e-8, 1.1e-6
+    at 1e-12 -- here allowed twice that plus 1e-12 relative (MATLAB's own norminv); p = 0 is
+    MATLAB's 1e-16 (Z = 8.21) and the port's smallest double (Z = 38.47)."""
     i = _inputs(ref)
-    _close(F.p_to_z(i.P, matlab=True), _entry(ref, "PtoZ").value, what="PtoZ")
+    want = _arr(_entry(ref, "PtoZ").value)
+    _close(F.p_to_z(i.P, matlab=True), want, what="PtoZ")
     fixed = F.p_to_z(i.P)
     p = _arr(i.P)
-    big = p >= 1e-12                                  # the fix changes only the far tail
-    _close(fixed[big], _arr(_entry(ref, "PtoZ").value)[big], rtol=1e-10, what="PtoZ (fixed)")
-    assert np.isinf(_arr(ref.functions.PtoZ.value)[0, 1, 0]) and np.isfinite(fixed[0, 1, 0])
+    with np.errstate(invalid="ignore"):
+        cmp = np.isfinite(want) & (p > 0)
+    tol = 2.0 ** -53 / S.normpdf(fixed[cmp]) + 1e-12 * np.abs(fixed[cmp])
+    excess = np.abs(fixed[cmp] - want[cmp]) - tol
+    assert np.all(excess <= 0), f"PtoZ (fixed): {int(np.sum(excess > 0))} values beyond rounding"
+    assert np.isinf(want[0, 1, 0]) and np.isfinite(fixed[0, 1, 0])          # p = 1e-20
+    zero = p == 0
+    np.testing.assert_allclose(want[zero], 8.209536151601387, rtol=1e-12)
+    assert np.all(fixed[zero] > 38.4)
 
 
 def test_coherence_to_p(ref):
@@ -188,6 +200,8 @@ def test_expressions(ref):
         try:
             if isinstance(want, str):
                 assert got == want
+            elif want is None:                        # MATLAB's [] (an empty cell element)
+                assert M.msize(got) == (0, 0), f"size {M.msize(got)} vs MATLAB's []"
             else:
                 _close(got, want, rtol=1e-13, atol=1e-15, what=text)
         except AssertionError as exc:

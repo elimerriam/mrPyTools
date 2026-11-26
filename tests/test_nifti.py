@@ -56,10 +56,38 @@ def test_int16_nan_and_scaling(tmp_path):
     # cbiWriteNifti sets scl_slope = max/32767 for integer types
     assert np.isclose(h.scl_slope, 100.0 / 32767)
     d, h2 = nifti.read_nifti(tmp_path / "i.nii")
-    assert np.isnan(d[0, 1, 0])
-    assert np.allclose(d[~np.isnan(d)], data[~np.isnan(data)], atol=h.scl_slope)
+    assert np.allclose(d[~np.isnan(data)], data[~np.isnan(data)], atol=h.scl_slope)
+    # NaN is written as 0: convertData's first case lists 'int16' (cbiWriteNifti.m:286), so its
+    # short_nan case (-32768) is never reached for int16 -- MATLAB's file reads back 0 there
     raw, _ = nifti.read_nifti(tmp_path / "i.nii", prec="native")
-    assert raw.dtype == np.int16 and raw[0, 1, 0] == -32768
+    assert raw.dtype == np.int16 and raw[0, 1, 0] == 0
+    assert d[0, 1, 0] == 0 and not np.isnan(d).any()
+    # ... a header read from an int16 file (datatype 4: matlab_datatype 'int16') too
+    h3 = nifti.write_nifti(tmp_path / "j.nii", data, h2)
+    assert h3.datatype == 4 and nifti.read_nifti(tmp_path / "j.nii", prec="native")[0][0, 1, 0] == 0
+
+
+def test_int16_nan_only_for_prec_short(tmp_path):
+    """cbiWriteNifti(f, data, hdr, 'short'): cbiCreateNiftiHeader keeps matlab_datatype 'short',
+    which only the second case lists: NaN -> -32768 (short_nan, default 1), or 0 without it."""
+    data = np.array([[[0.0, 100.0], [np.nan, -50.0]]])
+    h = nifti.write_nifti(tmp_path / "s.nii", data, make_hdr(), prec="short")
+    assert h.datatype == 4
+    raw, _ = nifti.read_nifti(tmp_path / "s.nii", prec="native")
+    assert raw[0, 1, 0] == -32768
+    d, _ = nifti.read_nifti(tmp_path / "s.nii")
+    assert np.isnan(d[0, 1, 0])                     # cbiReadNifti: -32768 -> NaN for int16
+    nifti.write_nifti(tmp_path / "s0.nii", data, make_hdr(), prec="short", short_nan=False)
+    assert nifti.read_nifti(tmp_path / "s0.nii", prec="native")[0][0, 1, 0] == 0
+
+
+@pytest.mark.parametrize("prec", ["uint8", "int8", "uint16", "int32", "uint32", "int64",
+                                  "uint64", "int"])
+def test_nan_is_zero_for_every_integer_type(tmp_path, prec):
+    data = np.array([[np.nan, 2.0, 5.0]])
+    nifti.write_nifti(tmp_path / "n.nii", data, make_hdr(), prec=prec)
+    raw, h = nifti.read_nifti(tmp_path / "n.nii", prec="native")
+    assert raw.dtype.kind in "iu" and raw[0, 0] == 0
 
 
 def test_surface_width_hack(tmp_path):

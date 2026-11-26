@@ -19,7 +19,8 @@ from ..io.matfile import is_empty
 from ..mlab import drop_trailing_singletons, mround
 from .imgproc import interp3, mr_im_rotate
 
-__all__ = ["get_new_space_overlay", "get_base_space_overlay", "interp_method_or_default"]
+__all__ = ["get_new_space_overlay", "get_base_space_overlay", "interp_method_or_default",
+           "flat_depths"]
 
 _EPSILON = 1e-7
 
@@ -136,6 +137,15 @@ def _dilate_box(mask, radius=2) -> np.ndarray:
     return out
 
 
+def flat_depths(depth_bins) -> np.ndarray:
+    """getBaseSpaceOverlay's cortical depths, ``0:1/(depthBins-1):1`` with MATLAB's colon
+    (mlab.mcolon: bit for bit, e.g. 0.30000000000000004 where 3/10 is 0.3; one bin: 1/0 = Inf,
+    ``0:Inf:1`` = 0). Returns (1, depthBins)."""
+    from ..mlab import mcolon
+    n = int(depth_bins)
+    return mcolon(0, 1 / (n - 1) if n != 1 else np.inf, 1)
+
+
 def _flat_coords(v, base_num, depth_bins, rotate_angle):
     """getBaseSpaceOverlay's flat-map coordinates: (X, Y, Z) rows x cols x depthBins (rotated
     with the view's rotation) and the unrotated X (for the voxel-size mask)."""
@@ -146,8 +156,7 @@ def _flat_coords(v, base_num, depth_bins, rotate_angle):
         depth_bins = int(float(np.ravel(get_pref("corticalDepthBins"))[0]))
     if rotate_angle is None:
         rotate_angle = float(view_get(v, "rotate") or 0)
-    depths = np.arange(depth_bins) / (depth_bins - 1) if depth_bins > 1 else np.zeros(1)
-    cm = view_get(v, "baseCoordMap", base_num, depths)
+    cm = view_get(v, "baseCoordMap", base_num, flat_depths(depth_bins))
     if is_empty(cm) or "coords" not in cm or is_empty(cm.coords):
         raise RuntimeError("(getBaseSpaceOverlay) The flat map has no coordMap: cannot resample "
                            "into its space")

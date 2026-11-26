@@ -18,8 +18,10 @@ function render3d_check(sessionDir)
 %           anat01_mr_0050, the left flat (rotated by 30 degrees) and the left surface of
 %           mrLastView.mat; four ROIs: lV1 of mrLastView.mat and three in scan voxels (a single
 %           voxel, an L of four, a ball of radius 3); the overlay co of Averages scan 1's corAnal
-%           (then co and ph blended, then co with ph as its alpha overlay). Writes
-%           <this folder>/reference_render3d.mat for tests/test_render3d_reference.py.
+%           (then co and ph blended, then co with ph as its alpha overlay, then co with amp --
+%           made setRangeToMax in memory -- as its alpha overlay, on the anatomy and on the
+%           flat). Writes <this folder>/reference_render3d.mat for
+%           tests/test_render3d_reference.py.
 %
 %           Read-only: no mrLoadRet window, nothing saved (corAnal is installed in memory with
 %           viewSet newAnalysis, the ROIs with viewSet newROI, the bases with loadAnat and viewSet
@@ -28,8 +30,16 @@ function render3d_check(sessionDir)
 %           renderIn3D's code is wrapped: an error there is recorded (ref.*.error, *Error fields)
 %           and the run goes on -- some of renderIn3D's paths fail in recent MATLAB (its
 %           azimuth/elevation boxes test isnumeric(handle); a flat base has no side slices for
-%           setBaseVisibility). Run it with mrLoadRet not running. ref.meta (referenceMeta.m)
-%           records the MATLAB version, the mrTools commit, the date and the arguments.
+%           setBaseVisibility). Recent MATLAB also removed the 'phong' lighting renderIn3D asks
+%           for (renderIn3D.m:564, before its camlights, its controls and its final userdata):
+%           the script probes it first (ref.probe) and, if it fails, runs renderIn3D with a
+%           temporary lighting.m -- written to a folder of tempname, on the path for the run only
+%           -- that makes 'phong' 'gouraud' (what phong lighting now is; ref.probe.lightingShim).
+%           It also probes how an edit box stores the number renderIn3D gives as its String
+%           (line 468); if not as that number's text, the alpha box gets num2str(alpha) and
+%           recomputeOverlay runs again before anything is recorded (*.alphaStringConverted).
+%           Run it with mrLoadRet not running. ref.meta (referenceMeta.m) records the MATLAB
+%           version, the mrTools commit, the date and the arguments.
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
@@ -63,6 +73,10 @@ prefNames = {'corticalDepthBins', 'defaultPrecision', 'interpMethod', 'overlayRa
 for i = 1:length(prefNames)
   ref.prefs.(prefNames{i}) = mrGetPref(prefNames{i});
 end
+% what this MATLAB makes of 'lighting phong' and of a number as an edit box's String; the
+% temporary lighting.m (if one is needed) leaves the path at the end, whatever happens
+[ref.probe, shimDir] = probeMatlab;
+shimCleanup = onCleanup(@() removeShim(shimDir)); %#ok<NASGU>
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % the view: Averages scan 1, its corAnal in memory, lV1 and three ROIs in scan voxels, the bases
@@ -119,6 +133,7 @@ ref.baseNames = {viewGet(v, 'baseName', volBase), viewGet(v, 'baseName', flatBas
 v = viewSet(viewGet(viewNum, 'view'), 'curBase', volBase);
 A = baseInfo(v);
 [fig, A.error, A.seconds] = render(viewNum);
+A.alphaStringConverted = fixAlphaString(fig, v);
 A.initial = harvest(fig);
 if ~isempty(fig)
   d = get(fig, 'userdata');
@@ -159,6 +174,7 @@ fprintf('(render3d_check) volume base done%s\n', errorNote(A.error));
 v = viewSet(viewGet(viewNum, 'view'), 'curOverlay', [1 3]);
 B = baseInfo(v);
 [fig, B.error, B.seconds] = render(viewNum);
+B.alphaStringConverted = fixAlphaString(fig, v);
 B.initial = harvestOverlay(fig);
 if ~isempty(fig)
   d = get(fig, 'userdata');
@@ -178,6 +194,7 @@ fprintf('(render3d_check) two overlays done%s\n', errorNote(B.error));
 v = viewSet(viewGet(viewNum, 'view'), 'curBase', flatBase);
 F = baseInfo(v);
 [fig, F.error, F.seconds] = render(viewNum);
+F.alphaStringConverted = fixAlphaString(fig, v);
 F.initial = harvest(fig);
 if ~isempty(fig)
   pop = control(fig, 'popupmenu', 'Perimeter');
@@ -193,6 +210,7 @@ fprintf('(render3d_check) flat base done%s\n', errorNote(F.error));
 v = viewSet(viewGet(viewNum, 'view'), 'curBase', surfBase);
 S = baseInfo(v);
 [fig, S.error, S.seconds] = render(viewNum);
+S.alphaStringConverted = fixAlphaString(fig, v);
 S.initial = harvest(fig);
 if ~isempty(fig)
   d = get(fig, 'userdata');
@@ -216,6 +234,7 @@ C = baseInfo(v);
 C.alphaOverlay = viewGet(v, 'alphaOverlay', 1);
 C.alphaOverlayExponent = viewGet(v, 'alphaOverlayExponent', 1);
 [fig, C.error, C.seconds] = render(viewNum);
+C.alphaStringConverted = fixAlphaString(fig, v);
 C.initial = harvestOverlay(fig);
 if ~isempty(fig)
   d = get(fig, 'userdata');
@@ -233,6 +252,39 @@ end
 ref.alphaOverlay = C;
 fprintf('(render3d_check) alpha overlay done%s\n', errorNote(C.error));
 
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% D. co with amp -- made setRangeToMax in memory -- as its alpha overlay: renderIn3D narrows the
+%    alpha range to amp's values over the whole scan (on the flat, the whole flat map at the
+%    depths shown) before it keeps the voxels in the box (renderIn3D.m:305-312)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+D = struct('error', '');
+try
+  setOverlayColormapType(viewNum, 2, 'setRangeToMax');
+  v = viewSet(viewGet(viewNum, 'view'), 'alphaOverlay', 2, 1);
+  v = viewSet(v, 'curBase', volBase);
+  D = baseInfo(v);
+  D.error = '';
+  D.alphaOverlay = viewGet(v, 'alphaOverlay', 1);
+  D.alphaOverlayCtype = viewGet(v, 'overlayCtype', 2);
+  D.alphaOverlayClip = viewGet(v, 'overlayClip', 2);
+catch e
+  D.error = e.message;
+end
+if isempty(D.error)
+  [fig, D.error, D.seconds] = render(viewNum);
+  D.alphaStringConverted = fixAlphaString(fig, v);
+  D.initial = harvestOverlay(fig);
+  closeFigure(fig);
+  v = viewSet(viewGet(viewNum, 'view'), 'curBase', flatBase);
+  D.flat = baseInfo(v);
+  [fig, D.flat.error, D.flat.seconds] = render(viewNum);
+  D.flat.alphaStringConverted = fixAlphaString(fig, v);
+  D.flat.initial = harvestOverlay(fig);
+  closeFigure(fig);
+end
+ref.rangeToMax = D;
+fprintf('(render3d_check) setRangeToMax alpha overlay done%s\n', errorNote(D.error));
+
 deleteView(viewGet(viewNum, 'view'));
 clear global MLR
 
@@ -244,6 +296,121 @@ fprintf(['(render3d_check) wrote %s. Now run pytest tests/test_render3d_referenc
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % helpers
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function [probe, shimDir] = probeMatlab
+% how this MATLAB takes two things renderIn3D does: 'lighting phong' (renderIn3D.m:564; the
+% 'phong' FaceLighting is removed in recent MATLAB, 'gouraud' is what it now is) and a number as
+% an edit box's String (line 468). If 'lighting phong' fails, a temporary lighting.m makes it
+% 'gouraud' for the run (shimDir: its folder, '' for none).
+probe = struct('error', '', 'lightingPhongError', '', 'faceLightingAfterPhong', '', ...
+               'lightingShim', 0, 'numericStringError', '', 'numericStringClass', '', ...
+               'numericStringValue', []);
+shimDir = '';
+f = figure('Visible', 'off', 'HandleVisibility', 'off');
+try
+  ax = axes('Parent', f);
+  p = patch('Parent', ax, 'XData', [0 1 0], 'YData', [0 0 1], 'ZData', [0 0 0], ...
+            'FaceColor', 'r');
+  try
+    lighting(ax, 'phong');
+    probe.faceLightingAfterPhong = char(get(p, 'FaceLighting'));
+  catch e
+    probe.lightingPhongError = e.message;
+  end
+  try
+    h = uicontrol('Parent', f, 'Style', 'edit', 'String', 0.5);
+    s = get(h, 'String');
+    probe.numericStringClass = class(s);
+    if ischar(s) || isstring(s)
+      probe.numericStringValue = str2num(char(s)); %#ok<ST2NM>
+    end
+  catch e
+    probe.numericStringError = e.message;
+  end
+catch e
+  probe.error = e.message;
+end
+delete(f);
+if ~isempty(probe.lightingPhongError)
+  shimDir = makeLightingShim;
+  probe.lightingShim = 1;
+end
+
+function shimDir = makeLightingShim
+% a folder of tempname holding a lighting.m that runs 'lighting phong' as 'lighting gouraud',
+% put on the path for the run (removeShim takes it away again)
+shimDir = tempname;
+mkdir(shimDir);
+fid = fopen(fullfile(shimDir, 'lighting.m'), 'w');
+fprintf(fid, '%s\n', ...
+  'function lighting(varargin)', ...
+  '% LIGHTING  written by render3d_check for its run, deleted after it: recent', ...
+  '% MATLAB removed the ''phong'' lighting renderIn3D asks for (renderIn3D.m:564),', ...
+  '% so it is run as ''gouraud'' (what phong lighting now is): the axes'' patches', ...
+  '% and surfaces get that FaceLighting (meshes without faces that EdgeLighting),', ...
+  '% as MATLAB''s lighting sets them.', ...
+  'if nargin > 1, ax = varargin{1}; method = varargin{2};', ...
+  'else, ax = gca; method = varargin{1}; end', ...
+  'method = lower(char(method));', ...
+  'if strcmp(method, ''phong''), method = ''gouraud''; end', ...
+  'kids = [findobj(ax, ''Type'', ''surface''); findobj(ax, ''Type'', ''patch'')];', ...
+  'for k = 1:numel(kids)', ...
+  '  fc = get(kids(k), ''FaceColor'');', ...
+  '  if strcmp(method, ''none'')', ...
+  '    set(kids(k), ''FaceLighting'', ''none'', ''EdgeLighting'', ''none'');', ...
+  '  elseif ischar(fc) && strcmp(fc, ''none'')', ...
+  '    set(kids(k), ''FaceLighting'', ''none'', ''EdgeLighting'', method);', ...
+  '  else', ...
+  '    set(kids(k), ''FaceLighting'', method, ''EdgeLighting'', ''none'');', ...
+  '  end', ...
+  'end');
+fclose(fid);
+addpath(shimDir);
+
+function removeShim(shimDir)
+% the temporary lighting.m leaves the path and the disk
+if isempty(shimDir), return; end
+try
+  rmpath(shimDir);
+catch
+end
+clear('lighting');
+try
+  delete(fullfile(shimDir, 'lighting.m'));
+  rmdir(shimDir);
+catch
+end
+
+function converted = fixAlphaString(fig, v)
+% renderIn3D gives its alpha box a number as String (renderIn3D.m:468: viewGet(v,'alpha')) and
+% its first recomputeOverlay reads that box with str2num: if this MATLAB did not store the number
+% as its text, the box gets num2str(alpha) and recomputeOverlay runs again, as an edit by the user
+% would
+converted = 0;
+if isempty(fig) || ~ishandle(fig), return; end
+try
+  alpha = viewGet(v, 'alpha');
+catch
+  return
+end
+if isempty(alpha), return; end
+d = get(fig, 'userdata');
+if ~isstruct(d) || ~isfield(d, 'hOverlayAlphaEdit') || ~ishandle(d.hOverlayAlphaEdit), return; end
+s = get(d.hOverlayAlphaEdit, 'String');
+value = [];
+if ischar(s) || isstring(s), value = str2num(char(s)); end %#ok<ST2NM>
+if isempty(value) || value(1) ~= alpha(1)
+  set(d.hOverlayAlphaEdit, 'String', num2str(alpha(1)));
+  fire(d.hOverlayAlphaEdit);
+  converted = 1;
+end
+
+function setOverlayColormapType(viewNum, overlayNum, ctype)
+% overlays(overlayNum).colormapType of the view's current analysis, in memory only (viewSet has
+% no parameter for it)
+global MLR
+analysisNum = viewGet(viewNum, 'currentAnalysis');
+MLR.views{viewNum}.analyses{analysisNum}.overlays(overlayNum).colormapType = ctype;
+
 function v = openSession(sessionDir)
 % a view on the session, without a window (as scripts use mrTools)
 cd(sessionDir);

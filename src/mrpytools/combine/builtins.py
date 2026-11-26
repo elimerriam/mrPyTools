@@ -130,8 +130,11 @@ def _with_dim(a, d):
 
 def reduce_dim(a, dim):
     """(array with the reduced axis available, numpy axis) for MATLAB's dim (None: the first
-    non-singleton dimension; 'all': everything in MATLAB's column-major order, axis None)."""
-    if isinstance(dim, str):
+    non-singleton dimension; 'all': everything in MATLAB's column-major order, axis None). A 0x0
+    array without a dimension reduces like 'all', as MATLAB's: sum([]) = 0, prod([]) = 1,
+    mean([]) = median([]) = std([]) = var([]) = NaN, any([]) false, all([]) true (max([]) and
+    min([]) are []), where the first-dimension rule would give 1x0."""
+    if isinstance(dim, str) or (dim is None and msize(a) == (0, 0)):
         return np.asarray(a).ravel(order="F"), None
     d = first_nonsingleton(a) if dim is None else dim
     return _with_dim(a, d), d - 1
