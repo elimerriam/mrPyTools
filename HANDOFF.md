@@ -118,8 +118,9 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
    in 31243c4; vispy's own QMouseEvent.pos() deprecation warnings are filtered in pyproject.toml).
    The full suite on the Mac (numpy 2.5.5): 1393 passed, 2 failed on 2026-11-27 -- uint64 NIfTI
    writing (numpy 2.5 refuses what 2.2 silently wrapped) and a tcdf accuracy test whose bound was
-   tighter than the method's documented accuracy; both fixed in the commit after e8ccbee:
-   re-run `python -m pytest tests/test_nifti.py tests/test_combine.py -q` to confirm. Then by hand
+   tighter than the method's documented accuracy; both fixed in 1156349 and confirmed on the Mac
+   (those two files: 99 passed; 33 warnings there against 13 in the sandbox, the extra ones not
+   looked at yet). Then by hand
    -- `--read-only` for viewing, an APFS copy (`cp -Rc
    ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy`) for anything that writes:
    - Plots > Mean Time Series / Mean Fourier Amp > Current ROI, Current Scan: a "Mean timeseries"
