@@ -24,7 +24,7 @@ Last updated: 2026-11-25, end of the eighth working session.
    `/home/...`: the user's home is `/Users/merriamep`, and /home can be a network automount.
 4. Run the tests in the sandbox with `bash <mnt>/mrPyTools/tools/sandbox_tests.sh` (see "Running
    the tests"): `setup` once, then the parts `a-f`, `g-m`, `n-z` as three separate shell commands.
-   At the end of session 8: 430 + 333 + 555 = 1318 passed, 74 skipped, with the four data folders
+   At the end of session 8: 430 + 333 + 563 = 1326 passed, 74 skipped, with the four data folders
    connected. A run fails if any test changed a file in the example data (tests/conftest.py).
 5. Git: the sandbox cannot push; the user pushes from the Mac. Before the first commit, ask for
    delete permission on the repository (allow_cowork_file_delete with the sandbox path
@@ -116,7 +116,10 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
 2. **The GUI check.** `python -m pytest -m gui tests/test_gui.py -rs` in the venv: 72 of 72
    passed on 2026-11-27 (the first run, 70 of 72, failed on two stale test expectations, fixed
    in 31243c4; vispy's own QMouseEvent.pos() deprecation warnings are filtered in pyproject.toml).
-   Still to do: the full suite once on the Mac's numpy 2.5 (`python -m pytest -rs`), and by hand
+   The full suite on the Mac (numpy 2.5.5): 1393 passed, 2 failed on 2026-11-27 -- uint64 NIfTI
+   writing (numpy 2.5 refuses what 2.2 silently wrapped) and a tcdf accuracy test whose bound was
+   tighter than the method's documented accuracy; both fixed in the commit after e8ccbee:
+   re-run `python -m pytest tests/test_nifti.py tests/test_combine.py -q` to confirm. Then by hand
    -- `--read-only` for viewing, an APFS copy (`cp -Rc
    ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy`) for anything that writes:
    - Plots > Mean Time Series / Mean Fourier Amp > Current ROI, Current Scan: a "Mean timeseries"
@@ -310,7 +313,7 @@ In the Claude sandbox (Ubuntu VM, Python 3.10, no pytest, no PyPI): `bash <mnt>/
 tools/sandbox_tests.sh setup` once per VM boot (it copies pytest from the Mac's venv, and tomli/
 exceptiongroup from ~/proj/mrtools-python's venv, into /tmp/pp-<uid>), then `... a-f`, `... g-m`,
 `... n-z` as three separate commands, or `... tests/test_x.py -k name -x` (the script already
-passes -q). Expected at the end of session 8: 430 + 333 + 555 = 1318 passed, 74 skipped (68 for
+passes -q). Expected at the end of session 8: 430 + 333 + 563 = 1326 passed, 74 skipped (68 for
 the nine missing MATLAB reference suites -- phase0, phase4, phase5, motion, plots, spikes, combine,
 export, render3d --, the rest scipy cross-checks and the Qt tests). pytest's short summary shows
 only the first line of an assertion message: re-run a failing test with `-x`.
@@ -372,8 +375,17 @@ only the first line of an assertion message: re-run a failing test with `-x`.
   one-element array with ndim > 0 raises TypeError (2.2 only warns: pyproject.toml and the
   sandbox's pytest.ini turn that warning into an error, so the sandbox catches it -- use
   `.item()` or index first), and `np.fix`, `np.typename` and `np.char.chararray` are deprecated
-  (use `np.trunc`). Check the Mac venv's numpy source (readable under `.venv/lib/python3.13/
-  site-packages/numpy`) when in doubt.
+  (use `np.trunc`). `np.where(mask, <Python int>, <array>)` with an int that does not fit the
+  array's type wraps silently in 2.2 and raises OverflowError in 2.5: assign into a typed array.
+  Check the Mac venv's numpy source (readable under `.venv/lib/python3.13/site-packages/numpy`)
+  when in doubt.
+- The Mac's libm rounds differently from the sandbox's: accuracy tests need bounds that hold
+  across platforms (derived from the documented error model, e.g. specfun's 2*eps times the
+  prefactor's terms), not the error measured here -- tcdf at 158 degrees of freedom measured
+  1.6e-14 here and moves by up to 1.3e-13 when lgamma is off by one ulp.
+- To see which tests failed in the user's last Mac run without asking him: the repository's
+  `.pytest_cache/v/cache/lastfailed` (pytest's cache, written by his runs; the sandbox runs with
+  the cache disabled, so it stays his).
 - The VM (and its /tmp) can outlive a session, and the next session runs as another user who can
   neither read nor delete the previous one's /tmp files: tools/sandbox_tests.sh uses /tmp/pp-<uid>.
 - Parallel agents share the sandbox: give each its own TMPDIR for the test script, and tell them

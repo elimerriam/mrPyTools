@@ -598,16 +598,22 @@ _MATLAB_NAN = np.array([0xFFF8000000000000], dtype=np.uint64).view(np.float64)[0
 
 def _to_int(x, dtype):
     """MATLAB conversion of doubles to an integer class: round half away from zero,
-    saturate at the type limits, NaN -> 0 (also what fwrite does for integer precisions)."""
+    saturate at the type limits, NaN -> 0 (also what fwrite does for integer precisions).
+
+    Built in the integer type itself. float(info.max) rounds up for int64 and uint64 (to 2^63
+    and 2^64), so only values strictly inside the limits are cast from float -- casting a float
+    outside an integer type's range gives different results on different CPUs -- and the limits
+    are assigned as integers. (The earlier np.where(..., info.max, <int64 array>) relied on numpy
+    2.2 wrapping the Python int 2^64-1 to -1; numpy 2.5 raises OverflowError there.)"""
     dtype = np.dtype(dtype)
     info = np.iinfo(dtype)
-    x = np.asarray(x, dtype=np.float64)
-    r = mround(np.nan_to_num(x, nan=0.0))
-    r = np.clip(r, float(info.min), float(info.max))
-    # float(info.max) may round up (int64/uint64): clamp again in the integer domain
-    out = np.where(r >= float(info.max), info.max, np.where(r <= float(info.min), info.min, 0))
-    mid = (r > float(info.min)) & (r < float(info.max))
-    out = out.astype(dtype)
+    r = mround(np.nan_to_num(np.asarray(x, dtype=np.float64), nan=0.0))
+    hi = r >= float(info.max)
+    lo = r <= float(info.min)
+    out = np.zeros(r.shape, dtype=dtype)
+    out[hi] = info.max
+    out[lo] = info.min
+    mid = ~(hi | lo)
     out[mid] = r[mid].astype(dtype)
     return out
 

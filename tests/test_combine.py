@@ -175,16 +175,32 @@ def _t_tail_even(t, nu):
         getcontext().prec = 60
 
 
+def _tcdf_error_bound(t, nu):
+    """specfun's documented accuracy of tcdf (its module docstring): a few eps from the
+    continued fraction, plus up to about 2*eps times the magnitudes of the prefactor's exponent
+    terms -- lgamma(a+b), lgamma(a), lgamma(b), a*log(x), b*log(1-x) with a = nu/2, b = 1/2,
+    x = nu/(nu+t^2). The lgamma terms dominate at many degrees of freedom (~265 at nu = 158), and
+    how they round depends on the platform's libm: the sandbox (Linux) measured 1.6e-14 at
+    nu = 158, t = -7, and the Mac's first run exceeded the earlier fixed 3e-14."""
+    a, b, x = nu / 2, 0.5, nu / (nu + t * t)
+    terms = (abs(math.lgamma(a + b)) + abs(math.lgamma(a)) + abs(math.lgamma(b))
+             + abs(a * math.log(x)) + abs(b * math.log1p(-x)))
+    return 3e-14 + 2 * np.finfo(float).eps * terms
+
+
 def test_tcdf_against_the_exact_series():
-    """tcdf (the MATLAB-mode coherenceToP's distribution) for 2, 10 and 158 degrees of freedom:
-    within 3e-14 relative of the exact value, tails down to 1e-44."""
+    """tcdf (the MATLAB-mode coherenceToP's distribution) for 2, 10 and 158 degrees of freedom,
+    tails down to 1e-44: within the documented accuracy of the exact value (3e-14 for few degrees
+    of freedom; 2.7e-13 at nu = 158, t = -7, where lgamma's rounding dominates)."""
     for nu in (2, 10, 158):
         for t in (-50.0, -19.5, -7.0, -2.0, -0.3):
             ref = _t_tail_even(t, nu)
             if ref < Decimal(10) ** -50:
                 continue
-            assert float(abs((Decimal(S.tcdf(t, nu)) - ref) / ref)) < 3e-14, (nu, t)
-            assert float(abs((Decimal(S.t_upper_tail(-t, nu)) - ref) / ref)) < 3e-14, (nu, t)
+            tol = _tcdf_error_bound(t, nu)
+            for name, value in (("tcdf", S.tcdf(t, nu)), ("t_upper_tail", S.t_upper_tail(-t, nu))):
+                err = float(abs((Decimal(value) - ref) / ref))
+                assert err < tol, f"{name}: nu={nu}, t={t}: relative error {err:.2e} > {tol:.2e}"
 
 
 def test_accuracy_statements_of_specfun():

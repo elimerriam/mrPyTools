@@ -90,6 +90,37 @@ def test_nan_is_zero_for_every_integer_type(tmp_path, prec):
     assert raw.dtype.kind in "iu" and raw[0, 0] == 0
 
 
+@pytest.mark.parametrize("dt", ["uint8", "int8", "uint16", "int16", "uint32", "int32", "uint64",
+                                "int64"])
+def test_integer_conversion_rounds_and_saturates_exactly(dt):
+    """MATLAB's double -> integer conversion (round half away from zero, saturate, NaN -> 0),
+    against exact integer arithmetic, at the limits too: float(max) of int64/uint64 rounds up to
+    2^63/2^64, a float beyond an integer type casts differently on different CPUs, and numpy
+    2.5 refuses the Python int 2^64-1 next to an int64 array (the Mac's first run failed on
+    uint64 here)."""
+    import math
+    import warnings
+    from fractions import Fraction
+    info = np.iinfo(dt)
+    vals = [np.nan, -np.inf, np.inf, -1e30, 1e30, 2.0**63, 2.0**64, -2.0**63, 2.0**63 - 1024,
+            2.0**64 - 2048, 1.5, -1.5, 2.5, -2.5, 0.49999999999999994, -0.4, 127.5, -128.5,
+            255.5, 65535.4, 4294967295.5, 0.0]
+
+    def exact(v):
+        if math.isnan(v):
+            return 0
+        if math.isinf(v):
+            return info.max if v > 0 else info.min
+        q = math.floor(abs(Fraction(v)) + Fraction(1, 2))
+        return min(max(q if v >= 0 else -q, info.min), info.max)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                 # no overflowing cast, no wrapped int
+        got = nifti._to_int(np.array(vals), dt)
+        scalar = nifti._to_int(3.7, dt)                # (the scl_slope path: 0-d in and out)
+    assert got.dtype == np.dtype(dt) and got.tolist() == [exact(v) for v in vals]
+    assert scalar.shape == () and int(scalar) == 4
+
+
 def test_surface_width_hack(tmp_path):
     n = 70000
     curv = np.linspace(-1, 1, n).reshape(1, n)
