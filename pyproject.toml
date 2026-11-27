@@ -37,4 +37,8 @@ markers = [
 # everywhere, so that the sandbox catches what the Mac would (tools/sandbox_tests.sh does the same)
 filterwarnings = [
     "error:Conversion of an array with ndim > 0 to a scalar:DeprecationWarning",
+    # vispy 0.17's Qt backend calls QMouseEvent.pos(), which PySide6 6.12 marks deprecated, before
+    # falling back to position() (vispy/app/backends/_qt.py _get_event_xy): harmless noise from
+    # the GUI tests' mouse events; vispy keeps working when PySide6 drops pos()
+    "ignore:Function:DeprecationWarning:vispy.app.backends._qt",
 ]

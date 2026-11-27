@@ -113,10 +113,11 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
    `~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off`
    (2026-11-24 23:54) and a 0-byte `~/dataLocal/freesurfer/s0017b/s0017b/surfRelax/
    x0017b_left_WM_Flat_68_91_124_Rad205.off` (2026-11-22).
-2. **The GUI check.** `python -m pytest -m gui tests/test_gui.py -rs` in the venv: first run on
-   2026-11-25, 70 of 72 passed; the two failures were stale test expectations (File > Import /
-   Export now enabled; a title compared as HTML), fixed in the commit after 3aae103 -- re-run to
-   confirm 72. Then by hand -- `--read-only` for viewing, an APFS copy (`cp -Rc
+2. **The GUI check.** `python -m pytest -m gui tests/test_gui.py -rs` in the venv: 72 of 72
+   passed on 2026-11-27 (the first run, 70 of 72, failed on two stale test expectations, fixed
+   in 31243c4; vispy's own QMouseEvent.pos() deprecation warnings are filtered in pyproject.toml).
+   Still to do: the full suite once on the Mac's numpy 2.5 (`python -m pytest -rs`), and by hand
+   -- `--read-only` for viewing, an APFS copy (`cp -Rc
    ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy`) for anything that writes:
    - Plots > Mean Time Series / Mean Fourier Amp > Current ROI, Current Scan: a "Mean timeseries"
      window; the Fourier title with Signal / Noise / SNR and the red signal circle.
