@@ -529,6 +529,21 @@ def _dist(f, nmin, nmax):
     return g
 
 
+_betainc_values = _dist(specfun.betainc, 3, 3)
+
+
+def _betainc(*args):
+    """MATLAB's betainc refuses an X outside [0, 1] -- NaN included (R2025b: betainc(y,2,3) of an
+    overlay with one NaN voxel is the error 'X must be in the interval [0,1].'), so a betainc of
+    an overlay with NaN fails in MATLAB and here alike."""
+    rest, _ = _flag(args, {"upper"})
+    if rest:
+        x = np.asarray(_num(rest[0]), dtype=float)
+        if not np.all((x >= 0) & (x <= 1)):
+            raise MatlabExprError("X must be in the interval [0,1].")
+    return _betainc_values(*args)
+
+
 def _plain(f):
     def g(*args):
         vals = align(*[_num(a) for a in args])
@@ -663,8 +678,8 @@ R("tcdf", _dist(specfun.tcdf, 2, 2), "tcdf(x,nu), tcdf(x,nu,'upper')", nargin=(2
 R("fcdf", _dist(specfun.fcdf, 3, 3), "fcdf(x,v1,v2), ...,'upper'", nargin=(3, 4), pointwise=True)
 R("chi2cdf", _dist(specfun.chi2cdf, 2, 2), "chi2cdf(x,nu), ...,'upper'", nargin=(2, 3),
   pointwise=True)
-R("betainc", _dist(specfun.betainc, 3, 3), "betainc(x,a,b), ...,'upper'", nargin=(3, 4),
-  pointwise=True)
+R("betainc", _betainc, "betainc(x,a,b), ...,'upper' (x in [0,1]: NaN is an error, as in "
+  "MATLAB)", nargin=(3, 4), pointwise=True)
 R("gammainc", _dist(specfun.gammainc, 2, 2), "gammainc(x,a), ...,'upper' (MATLAB's argument "
   "order)", nargin=(2, 3), pointwise=True)
 R("erf", _plain(specfun.erf), "erf(x)", pointwise=True)

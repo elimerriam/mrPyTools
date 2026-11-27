@@ -260,9 +260,43 @@ def test_export_images_match_mrsliceexport(ref, mview, tmp_path):
         mine = T.read_tiff(str(tmp_path / "Images" / f"im_01_{int(s):02d}.tif"))[0]
         theirs = _u8(as_list(m.images)[k])
         _compare_image(mine, theirs, f"slice {int(s)}")
-    _compare_image(T.read_tiff(out)[0], _u8(m.montage), "montage")
+    # The montage. MATLAB's montage() (Image Processing Toolbox, R2018b on) resizes it to the
+    # screen, bicubic, when no ThumbnailSize is given (two 320 x 179 slices became 1788 x 2000 on
+    # the owner's Mac); mrPyTools keeps the slices' own pixels, as mrSliceExport's montage was
+    # before R2018b (docs/differences.md). So: ours is MATLAB's per-slice images tiled, exactly,
+    # and MATLAB's resized montage has the same layout and content.
+    mine = T.read_tiff(out)[0]
+    tiled = _tile([_u8(x) for x in as_list(m.images)], int(np.ravel(m.nRows)[0]))
+    _compare_image(mine, tiled, "montage (MATLAB's slices, tiled)")
+    _same_layout(mine, _u8(m.montage))
     fixed = E.mr_slice_export(v, *args, str(tmp_path / "F" / "image.tif"), *rest, show=False)
     assert np.array_equal(T.read_tiff(fixed)[0], T.read_tiff(out)[0])
+
+
+def _tile(images, nrows):
+    """montage's layout: nrows rows, ceil(n/nrows) columns, filled row by row, black where no
+    image is left (all images the size of the first, as mrSliceExport's are)."""
+    h, w = images[0].shape[:2]
+    ncols = -(-len(images) // nrows)
+    out = np.zeros((nrows * h, ncols * w) + images[0].shape[2:], dtype=np.uint8)
+    for k, im in enumerate(images):
+        r, c = divmod(k, ncols)
+        out[r * h:(r + 1) * h, c * w:(c + 1) * w] = im
+    return out
+
+
+def _same_layout(ours, matlab):
+    """MATLAB's screen-resized montage against ours: the same aspect ratio (to a pixel), and
+    sampled at the centres of our pixels the same image but for the bicubic resize's ringing."""
+    h, w = ours.shape[:2]
+    H, W = matlab.shape[:2]
+    assert abs(H / W - h / w) < 1.0 / min(h, w), f"montage aspect {H}x{W} vs {h}x{w}"
+    r = np.clip(np.round((np.arange(h) + 0.5) * H / h - 0.5).astype(int), 0, H - 1)
+    c = np.clip(np.round((np.arange(w) + 0.5) * W / w - 0.5).astype(int), 0, W - 1)
+    d = np.abs(matlab[np.ix_(r, c)].astype(float) - ours.astype(float))
+    print(f"MATLAB's resized montage ({H}x{W}) at our pixels: mean |d| {d.mean():.2f}, "
+          f"95th percentile {np.percentile(d, 95):.0f}")
+    assert d.mean() < 2 and np.percentile(d, 95) <= 8
 
 
 def _compare_image(a, b, what):

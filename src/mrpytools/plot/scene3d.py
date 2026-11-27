@@ -53,7 +53,7 @@ blending to be right; translucent meshes themselves are drawn from the farthest 
 How the window draws each item -- its draw order, depth test, depth writes and polygon offset --
 is decided here too (:func:`draw_states`, Qt-free and tested), the window only applies it. A
 mesh with ``polygon_offset`` has the lines lying on its faces drawn in front of them (MATLAB draws
-a patch's edges over its faces). MATLAB's lighting -- ``lighting phong`` (now gouraud: per vertex)
+a patch's edges over its faces). MATLAB's lighting -- ``lighting phong`` (here per vertex)
 with ``camlight`` s and the patches' AmbientStrength, DiffuseStrength, SpecularStrength, ... -- is
 computed into the colours when the scene is built, with OpenGL's lighting model (Blinn-Phong):
 :class:`Lighting`, :func:`camlight_direction`, :func:`lit_colors`, :func:`face_normals`,

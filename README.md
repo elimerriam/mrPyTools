@@ -347,8 +347,9 @@ the arrays renderIn3D keeps -- into `validation/reference_render3d.mat` for
 isosurface), so the geometry is compared face for face and edge for edge in MATLAB's order, and the
 faces' enclosed volume and area. Errors inside renderIn3D (some of its paths fail in recent MATLAB:
 the azimuth box; setBaseVisibility on a flat base) are recorded and the run goes on; the tests of a
-part that failed in MATLAB skip with its message. The script first probes `lighting phong` (a value
-removed from current MATLAB; renderIn3D calls it before its lights and controls): if it fails, a
+part that failed in MATLAB skip with its message. The script first probes `lighting phong` (MathWorks
+no longer recommends it -- R2025b still accepts it; renderIn3D calls it before its lights and
+controls): if it fails, a
 temporary lighting.m mapping phong to gouraud is put on the path for the run, and recorded; it also
 probes how an edit box stores a numeric String (renderIn3D's alpha box) and converts it if needed.
 Part D makes amp a setRangeToMax alpha overlay of co (in memory) on the anatomy and on the flat. Nothing is saved into the session; the figures

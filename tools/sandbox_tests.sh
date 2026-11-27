@@ -7,11 +7,14 @@
 #   tools/sandbox_tests.sh setup           once per VM boot (/tmp does not survive a restart):
 #                                          copy pytest from the Mac's .venv, plus tomli and
 #                                          exceptiongroup, which Python 3.10 needs, into /tmp/pp-UID
-#   tools/sandbox_tests.sh a-f             one part of the suite: tests/test_[a-f]*.py
-#   tools/sandbox_tests.sh g-m             ... test_[g-m]*.py
-#   tools/sandbox_tests.sh n-z             ... test_[n-z]*.py
-#                                          Run the three parts as three separate shell commands:
-#                                          one command is cut off at ~180 s, the suite takes ~3.5 min
+#   tools/sandbox_tests.sh a-d             one part of the suite: tests/test_[a-d]*.py
+#   tools/sandbox_tests.sh e-m             ... test_[e-m]*.py
+#   tools/sandbox_tests.sh n-r             ... test_[n-r]*.py
+#   tools/sandbox_tests.sh s-z             ... test_[s-z]*.py
+#                                          (any letter range works; these four take 80-125 s
+#                                          each with all MATLAB references present, 2026-11-27)
+#                                          Run the parts as separate shell commands:
+#                                          one command is cut off at ~180 s, the suite takes ~7 min
 #   tools/sandbox_tests.sh FILE... [ARGS]  given test files and pytest arguments, e.g.
 #                                          tools/sandbox_tests.sh tests/test_glm.py -k contrast -x
 #
@@ -82,7 +85,7 @@ run() {
 
 case "${1:-}" in
     setup) setup ;;
-    a-f|g-m|n-z) part="$1"; shift; run "$REPO"/tests/test_[$part]*.py "$@" ;;
+    [a-z]-[a-z]) part="$1"; shift; run "$REPO"/tests/test_[$part]*.py "$@" ;;
     ""|-h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" ;;
     *) run "$@" ;;
 esac

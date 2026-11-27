@@ -8,9 +8,10 @@ which MATLAB's Tiff class uses: the 8-byte header, the strips (about 8 kB each, 
 default), the image file directory (IFD) at the end with its entries sorted by tag, and the
 values that do not fit in an entry after the IFD, in the order libtiff writes them. The tags are
 those imwrite writes for an RGB uint8 image (:data:`DEFAULT_TAGS`): ImageWidth, ImageLength,
-BitsPerSample, Compression, PhotometricInterpretation, StripOffsets, SamplesPerPixel,
-RowsPerStrip, StripByteCounts, XResolution and YResolution (72), PlanarConfiguration (chunky),
-ResolutionUnit (inch).
+BitsPerSample, Compression, PhotometricInterpretation, StripOffsets, Orientation (top-left),
+SamplesPerPixel, RowsPerStrip, StripByteCounts, XResolution and YResolution (72),
+PlanarConfiguration (chunky), ResolutionUnit (inch) -- an uncompressed file is byte for byte
+the one MATLAB R2025b's imwrite(img, f, 'tif', 'Compression', 'none') writes.
 
 :func:`read_tiff` reads baseline strip TIFFs (uncompressed or PackBits, 8 bits per sample, either
 byte order): the tests read the files back with it, and it reads MATLAB's own TIFFs.
@@ -100,14 +101,20 @@ def write_tiff(path, img, *, resolution=72.0, software=None, description=None,
         return (tag, _SHORT, [value]) if value <= 0xFFFF else (tag, _LONG, [value])
 
     res = _rational(resolution)
+    counts = [len(s) for s in strips]
     # (tag, type, values), in the order libtiff's TIFFWriteDirectorySec writes them: it inserts
     # each entry at its sorted place in the IFD, but writes the values that do not fit in an
-    # entry in this order, one after the other, after the IFD
+    # entry in this order, one after the other, after the IFD. As MATLAB's imwrite (R2025b,
+    # checked byte for byte by tests/test_export_reference.py): Orientation (top-left) is
+    # written, StripByteCounts is SHORT when every count fits in 16 bits (libtiff's
+    # TIFFWriteDirectoryTagShortLong...), StripOffsets is always LONG
     entries = [short_long(256, width), short_long(257, height),
                (282, _RATIONAL, [res]), (283, _RATIONAL, [res]),
                (258, _SHORT, [8] * samples), (259, _SHORT, [1]), (262, _SHORT, [photometric]),
+               (274, _SHORT, [1]),
                (277, _SHORT, [samples]), short_long(278, rps), (284, _SHORT, [1]),
-               (296, _SHORT, [2]), (279, _LONG, [len(s) for s in strips]),
+               (296, _SHORT, [2]),
+               (279, _SHORT if max(counts) <= 0xFFFF else _LONG, counts),
                (273, _LONG, offsets)]
     if description is not None:
         entries.append((270, _ASCII, str(description).encode("latin-1") + b"\x00"))

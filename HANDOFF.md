@@ -23,9 +23,9 @@ Last updated: 2026-11-25, end of the eighth working session.
    `/System/Volumes/Data/misc/...` (listing it hung the sandbox's file share for good), and never
    `/home/...`: the user's home is `/Users/merriamep`, and /home can be a network automount.
 4. Run the tests in the sandbox with `bash <mnt>/mrPyTools/tools/sandbox_tests.sh` (see "Running
-   the tests"): `setup` once, then the parts `a-f`, `g-m`, `n-z` as three separate shell commands.
-   At the end of session 8: 430 + 333 + 563 = 1326 passed, 74 skipped, with the four data folders
-   connected. A run fails if any test changed a file in the example data (tests/conftest.py).
+   the tests"): `setup` once, then the parts `a-d`, `e-m`, `n-r`, `s-z` as four separate shell
+   commands. At the end of session 8: 1372 passed, 28 skipped, with the four data folders
+   connected and the eight MATLAB reference files the Mac has. A run fails if any test changed a file in the example data (tests/conftest.py).
 5. Git: the sandbox cannot push; the user pushes from the Mac. Before the first commit, ask for
    delete permission on the repository (allow_cowork_file_delete with the sandbox path
    `<mnt>/mrPyTools/.git/index.lock`), then `rm -f .git/index.lock` before each commit; commit as
@@ -176,9 +176,13 @@ tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifes
 
 - First: `addpath ~/proj/mrPyTools/validation; m = referenceMeta('test', {'x'})` -- mrToolsCommit
   should be 40 hex characters (empty: git is not on MATLAB's PATH).
-- New in session 8, never run (their tests skip): plots_check, spikes_check, combine_check,
-  export_check, render3d_check (restore the corAnal first). They will expose port differences the
-  sandbox could not see.
+- Done 2026-11-27 on the Mac (R2025b Update 7, mrTools 987169c094): plots_check, spikes_check,
+  combine_check, export_check, render3d_check, recorded in the manifest. The first comparison
+  failed in 5 tests, none a port error in the numbers: a multi-line title MATLAB returns as a
+  cell of lines; imwrite's Orientation tag and SHORT StripByteCounts (io/tiff.py now writes
+  imwrite's file byte for byte); MATLAB's montage resizing to the screen since R2018b (kept at
+  full resolution here, documented); betainc refusing NaN (reproduced). All 8 present suites now
+  compare and pass with --require-reference.
 - Still missing on this machine: phase0 (after `mrpytools roundtrip ~/data/s001720171026
   /tmp/s0017_pycopy`), phase4 (run twice), phase5, motion.
 - Optionally re-run phase1, phase2 and glm so the manifest records the mrTools commit.
@@ -320,11 +324,12 @@ example data folders (`MRPY_CHECK_DATA=0` turns that off). If test_gui.py report
 
 In the Claude sandbox (Ubuntu VM, Python 3.10, no pytest, no PyPI): `bash <mnt>/mrPyTools/
 tools/sandbox_tests.sh setup` once per VM boot (it copies pytest from the Mac's venv, and tomli/
-exceptiongroup from ~/proj/mrtools-python's venv, into /tmp/pp-<uid>), then `... a-f`, `... g-m`,
-`... n-z` as three separate commands, or `... tests/test_x.py -k name -x` (the script already
-passes -q). Expected at the end of session 8: 430 + 333 + 563 = 1326 passed, 74 skipped (68 for
-the nine missing MATLAB reference suites -- phase0, phase4, phase5, motion, plots, spikes, combine,
-export, render3d --, the rest scipy cross-checks and the Qt tests). pytest's short summary shows
+exceptiongroup from ~/proj/mrtools-python's venv, into /tmp/pp-<uid>), then `... a-d`, `... e-m`,
+`... n-r`, `... s-z` as four separate commands (80-125 s each; any letter range works), or
+`... tests/test_x.py -k name -x` (the script already passes -q). Expected at the end of session
+8: 161 + 626 + 247 + 338 = 1372 passed, 28 skipped (22 for the four
+missing MATLAB reference suites -- phase0, phase4, phase5, motion --, 5 scipy cross-checks, the
+Qt tests). pytest's short summary shows
 only the first line of an assertion message: re-run a failing test with `-x`.
 
 ## Setting up another machine (e.g. home)
@@ -419,7 +424,12 @@ only the first line of an assertion message: re-run a failing test with `-x`.
 | FreeSurfer import | CBPatient4_7T's MATLAB-made surfRelax | .off and curvature vertex for vertex; volume data, qform, sform identical |
 | importFlatOFF | the session's two stored flat bases (made by makeFlat) | files byte-identical; coordinates within 8.6e-14 voxel (MATLAB's File > Import flat menu path is one voxel off for s0017b: fixed on purpose, docs/differences.md) |
 | mrFlatMesh / makeFlat | the 20 MATLAB-made patches | vertex sets and triangles identical; 19 files byte-identical (but for the parent path line) |
-| Plots menu, spike detection / EPI display, Combine/Transform, Import/Export, 3D Viewer | plots_check, spikes_check, combine_check, export_check, render3d_check (session 8) | **not run yet**: independent checks only (simulations, closed forms, re-derivations); the Flat/Surface viewers' coordinates equal the stored bases' coordMaps |
+| Mean Time Series, Mean Fourier Amp, Motion Correction Matrices, Calculate Distance | plots_check.m (2026-11-27) | 5 tests, values within 1e-10 relative; titles identical |
+| spike detection, Display EPI Images | spikes_check.m | the same spikes (773, 524, 75, 40 in four cases); z within 1.7e-13; the figure and the composed EPI images |
+| Combine/Transform Overlays | combine_check.m | 13 tests: the 14 functions, ~100 MATLAB expressions, the distributions, combineTransformOverlays itself |
+| File > Import / Export | export_check.m | 11 tests: exported overlay, ROI and per-slice images identical (0 values differ); imwrite's TIFF byte for byte; Export for Analysis; importOverlay |
+| 3D Viewer (renderIn3D) | render3d_check.m | 9 tests: the cubes, edges and faces, colours and alphas, base slices and surfaces |
+| Flat / Surface Viewer | the stored bases | coordinates equal the bases' coordMaps |
 
 ## Archive: notes from sessions 1–7
 

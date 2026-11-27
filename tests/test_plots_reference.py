@@ -42,6 +42,18 @@ def _cells(x):
     return as_list(x) if isinstance(x, np.ndarray) and x.dtype == object else [x]
 
 
+def _text(x):
+    """A title as MATLAB's get(h,'String') returns it, as one string: MATLAB R2025b gives a
+    title made from a char with a newline back as a cell of its lines (or a char matrix)."""
+    if x is None or (isinstance(x, np.ndarray) and x.size == 0):
+        return ""
+    if isinstance(x, str):
+        return x.replace("\r", "")
+    lines = [str(e) for e in np.ravel(np.asarray(x, dtype=object))]
+    return "\n".join(line.rstrip() if isinstance(x, np.ndarray) and x.dtype != object else line
+                     for line in lines).replace("\r", "")
+
+
 def _close(got, want, what, tol=None):
     tol = TOL if tol is None else tol
     got, want = _vec(got), _vec(want)
@@ -102,7 +114,7 @@ def test_plotted_mean_tseries_match_matlab(ref, example):
             _close(p.traces[0].x, _cells(s.tsX)[i], f"time {s.group} {i}")
             _close(p.traces[0].y, _cells(s.tsY)[i], f"mean tseries {s.group} {i}")
             assert p.xlim == tuple(_vec(_cells(s.tsXLim)[i]))
-            assert p.title == str(_cells(s.tsTitle)[i])
+            assert p.title == _text(_cells(s.tsTitle)[i])
 
 
 @pytest.mark.session
@@ -125,7 +137,7 @@ def test_plotted_fourier_amplitudes_match_matlab(ref, example):
                 assert len(p.traces) == 2, what
             _close(p.ylim, _cells(s.fftYLim)[i], "y limits " + what)
             _close(p.xlim, _cells(s.fftXLim)[i], "x limits " + what)
-            assert p.title == str(_cells(s.fftTitle)[i]).replace("\r", ""), what
+            assert p.title == _text(_cells(s.fftTitle)[i]), what
 
 
 def _surfrelax():
@@ -185,7 +197,7 @@ def test_motion_correction_matrices_match_matlab(ref, er_session_dir):
                 t = next(t for t in mine.traces if np.allclose(t.color, col))
                 _close(t.x, x, f"panel {k + 1} x")
                 _close(t.y, y, f"panel {k + 1} y")
-            assert mine.title == (p.title if isinstance(p.title, str) else "")
+            assert mine.title == _text(p.title)
     finally:
         mlr.reset()
 

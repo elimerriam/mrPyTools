@@ -23,7 +23,7 @@ What MATLAB shows, and here (:func:`render_in_3d`; the menu item is :func:`rende
   their transparency -- coloured by the base (gray, clip and gamma: rescale2rgb).
 * the axes: ``daspect(1./baseVoxelSize)``, ``view(3)``, ``axis tight vis3d``, XDir 'reverse'
   (a checkbox turns it back, keeping the zoom), two lights ``camlight(90,45)`` and
-  ``camlight(-90,-45)`` and ``lighting phong`` (gouraud in current MATLAB: lit per vertex;
+  ``camlight(-90,-45)`` and ``lighting phong`` (R2025b accepts it; here lit per vertex,
   computed into the colours with OpenGL's Blinn-Phong model: plot/scene3d.py
   :func:`lit_colors`), the figure grey (.7), the view turned with the mouse (rotate3d) or the
   azimuth and elevation controls.

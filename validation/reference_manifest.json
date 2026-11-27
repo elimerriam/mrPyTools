@@ -49,6 +49,89 @@
         "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
       ],
       "recorded": "2026-11-25 12:02:50-05:00"
+    },
+    "plots": {
+      "file": "reference_plots.mat",
+      "sha256": "94c360bf4bf8f54675b4d5e09e3882ee29d88edfb11dd2aa980aca2ce1dca04c",
+      "size": 5896085,
+      "created": "2026-11-27 17:12:05",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
+      "script": "plots_check.m",
+      "arguments": [
+        "~/data/s001720171026",
+        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3",
+        "~/dataLocal/freesurfer/s0017b/surfRelax"
+      ],
+      "recorded": "2026-11-27 17:25:40-05:00"
+    },
+    "combine": {
+      "file": "reference_combine.mat",
+      "sha256": "f1907f0b31dae3510cb6fcf457635a0d967fab56ff0642caf0c2976abfe1d4b0",
+      "size": 3030791,
+      "created": "2026-11-27 17:11:28",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
+      "script": "combine_check.m",
+      "arguments": [
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-27 17:25:41-05:00"
+    },
+    "export": {
+      "file": "reference_export.mat",
+      "sha256": "6d433d0dff7bf8b3ab489b47bb6e97c4adede39a658d1d5913d8522608eec4cb",
+      "size": 45182779,
+      "created": "2026-11-27 17:12:39",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
+      "script": "export_check.m",
+      "arguments": [
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-27 17:25:41-05:00"
+    },
+    "render3d": {
+      "file": "reference_render3d.mat",
+      "sha256": "fa99e1882e3a71b4fd5263c6a88316c949e656eaf29ae583e4a895af34f97ff4",
+      "size": 27543492,
+      "created": "2026-11-27 17:13:04",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
+      "script": "render3d_check.m",
+      "arguments": [
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-27 17:25:41-05:00"
+    },
+    "spikes": {
+      "file": "reference_spikes.mat",
+      "sha256": "869782f0a70ff4397ceb9d3ead3a4921bde34440ae30ff765b25dded31a9b1b6",
+      "size": 18254038,
+      "created": "2026-11-27 17:14:01",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "829d92452db1ff3df5ae8ec1f8aed30459e6a720",
+      "script": "spikes_check.m",
+      "arguments": [
+        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3",
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-27 17:25:41-05:00"
     }
   }
 }

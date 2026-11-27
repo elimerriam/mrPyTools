@@ -104,18 +104,19 @@ def test_tiff_round_trip_and_layout(tmp_path):
     n = struct.unpack("<H", data[diroff:diroff + 2])[0]
     order = [struct.unpack("<H", data[diroff + 2 + 12 * k:diroff + 4 + 12 * k])[0]
              for k in range(n)]
-    assert order == sorted(order) == [256, 257, 258, 259, 262, 273, 277, 278, 279, 282, 283,
-                                      284, 296]
+    assert order == sorted(order) == [256, 257, 258, 259, 262, 273, 274, 277, 278, 279, 282,
+                                      283, 284, 296]
+    assert tags[274] == (1,)                       # Orientation top-left, as imwrite writes it
     assert tags[256] == (361,) and tags[257] == (37,) and tags[258] == (8, 8, 8)
     assert tags[259] == (1,) and tags[262] == (2,) and tags[277] == (3,) and tags[284] == (1,)
     assert tags[282] == ((72, 1),) and tags[283] == ((72, 1),) and tags[296] == (2,)
     assert sum(tags[279]) == 37 * 361 * 3
     # values that do not fit in an entry follow the IFD, in libtiff's order: the resolutions,
-    # BitsPerSample, StripByteCounts, StripOffsets
+    # BitsPerSample, StripByteCounts (SHORT: every count fits in 16 bits), StripOffsets (LONG)
     after = diroff + 2 + 12 * n + 4
     assert struct.unpack("<II", data[after:after + 8]) == (72, 1)
     assert struct.unpack("<3H", data[after + 16:after + 22]) == (8, 8, 8)
-    assert len(data) == after + 16 + 6 + 4 * len(tags[273]) * 2   # (all even: no padding)
+    assert len(data) == after + 16 + 6 + (2 + 4) * len(tags[273])   # (all even: no padding)
 
 
 def test_tiff_grayscale_double_and_options(tmp_path):
