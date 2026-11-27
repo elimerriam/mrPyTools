@@ -15,7 +15,8 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = ["PySide6>=6.5", "vispy>=0.14", "pyqtgraph>=0.14", "pytest-qt>=4"]   # pyqtgraph: GraphWindow's partial redraws rely on 0.14's GraphicsLayout.removeItem
-test = ["pytest>=7", "scipy>=1.10"]   # scipy: cross-checks in a few tests; mrpytools itself uses numpy only
+test = ["pytest>=7", "scipy>=1.10",   # scipy: cross-checks in a few tests; mrpytools itself uses numpy only
+        "tomli>=2", "exceptiongroup>=1"]   # pure Python, unused on 3.11+: tools/sandbox_tests.sh copies them into the Claude sandbox's Python 3.10
 nifti = ["nibabel>=5"]
 hdf5 = ["h5py>=3"]
 

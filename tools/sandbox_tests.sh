@@ -53,10 +53,19 @@ setup() {
     done
     cp -r "$site"/pluggy-*.dist-info "$site"/pytest-*.dist-info "$PP/"   # (needed for -v)
     if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
-        old="$(ls -d "$MNT"/proj/mrtools-python/venv/lib/python3*/site-packages 2>/dev/null | head -1)"
+        # Python < 3.11 also needs tomli and exceptiongroup (pure Python): from the repository's
+        # .venv (pyproject's test extra installs them, also on 3.13 where pytest needs neither),
+        # else from ~/proj/mrtools-python's venv (the work Mac's older venv)
+        old=""
+        for d in "$site" "$(ls -d "$MNT"/proj/mrtools-python/venv/lib/python3*/site-packages \
+                            2>/dev/null | head -1)"; do
+            if [ -n "$d" ] && [ -d "$d/tomli" ] && [ -d "$d/exceptiongroup" ]; then
+                old="$d"; break
+            fi
+        done
         if [ -z "$old" ]; then
-            echo "Python < 3.11 also needs tomli and exceptiongroup: connect ~/proj" \
-                 "(~/proj/mrtools-python's venv has them)"
+            echo "Python < 3.11 also needs tomli and exceptiongroup: on the Mac, in the venv," \
+                 "pip install -e '.[test,gui]' (or pip install tomli exceptiongroup)"
             return 1
         fi
         cp -r "$old/tomli" "$old/exceptiongroup" "$PP/" || return 1

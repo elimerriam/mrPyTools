@@ -89,6 +89,10 @@ def _data_roots() -> list:
                          ("MRPY_TEST_FREESURFER", "~/dataLocal/freesurfer/CBPatient4_7T")):
         p = os.environ.get(env) or os.path.expanduser(default)
         if os.path.isdir(p):
+            # a surfRelax folder: watch its whole FreeSurfer subject (a stray file once landed in
+            # s0017b/s0017b/surfRelax, beside the folder the tests read)
+            if os.path.basename(os.path.normpath(p)) == "surfRelax":
+                p = os.path.dirname(os.path.normpath(p))
             roots.append(p)
     return [os.path.realpath(r) for r in roots if r]
 

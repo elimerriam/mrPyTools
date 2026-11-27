@@ -5,7 +5,7 @@ keeps mrTools' structure and reads/writes the same session directories, so MATLA
 working on sessions touched by Python. See [PLAN.md](PLAN.md) for scope and phases and `notes/`
 for the detailed specs extracted from the MATLAB source.
 
-**Status:** see HANDOFF.md (current state, open items, how to run the tests). Validated against MATLAB: file I/O, the view model with all of viewGet/viewSet, mrInit, the reference renderer, corAnal, event-related analysis, the canonical-HRF GLM, motion compensation, and the surface, FreeSurfer and flat imports. The mrLoadRet window (PySide6 + vispy): `python -m mrpytools.gui <session> --read-only`.
+**Status:** see HANDOFF.md (current state, open items, how to run the tests). Validated against MATLAB: file I/O, the view model with all of viewGet/viewSet, mrInit, the reference renderer, corAnal, event-related analysis, the canonical-HRF GLM, motion compensation, the surface, FreeSurfer and flat imports, makeFlat, and (2026-11-27) the Plots menu, spike detection and Display EPI Images, Combine/Transform Overlays, File > Import / Export and the 3D Viewer. The mrLoadRet window (PySide6 + vispy): `python -m mrpytools.gui <session> --read-only`.
 
 | module | MATLAB counterpart |
 |---|---|
@@ -43,7 +43,8 @@ while theirs is missing. The end of every run says which comparisons ran ("Valid
 ## Validation status: which MATLAB comparisons ran
 
 Every comparison with MATLAB belongs to a *suite* that needs one file, `validation/reference_<suite>.mat`
-(git-ignored: each machine makes its own with a check script). The suites, their check scripts and
+(git-ignored: made by a check script in MATLAB, then copied to the other computers --
+validation/reference_manifest.json records which files the validation was proven with). The suites, their check scripts and
 the MATLAB commands are listed in `tests/_reference.py`; the procedures are below.
 
 | suite | check script | in MATLAB (after `addpath ~/proj/mrPyTools/validation`) | tests |
@@ -71,7 +72,7 @@ command that makes the file) or *not run* (none of its tests was in this run). F
 phase0  MISSING     5 tests skipped: run phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy') in MATLAB, after mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy in the venv (...)
 phase1  compared    2 passed: sha256 d5b077c6e9b9, 77 kB, made 2026-11-20 14:51, MATLAB R2025b Update 7, mrTools commit not recorded; = manifest
 ...
-3 of 7 MATLAB reference suites compared, 4 missing (22 tests skipped). Status and manifest: python tools/reference_manifest.py; ...
+8 of 12 MATLAB reference suites compared, 4 missing (22 tests skipped). Status and manifest: python tools/reference_manifest.py; ...
 ```
 
 Each skipped test gives the same reason, e.g. `MATLAB reference 'phase4' missing:
@@ -294,7 +295,7 @@ combine_check('~/data/s001720171026')
 ```
 
 calls the 14 functions of GLM_v2's combineTransformOverlayFunctions on synthetic overlays it makes
-(and stores), evaluates 88 MATLAB expressions on the same arrays and the distributions (norminv,
+(and stores), evaluates 107 MATLAB expressions on the same arrays and the distributions (norminv,
 tcdf, fcdf, chi2cdf, normcdf, betainc, gammainc) on grids, and -- with the session argument --
 runs combineTransformOverlays itself in 18 settings on the Averages group's corAnal, loaded
 read-only and installed in memory (nothing is saved). It writes `validation/reference_combine.mat`

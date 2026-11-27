@@ -9,33 +9,61 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-25, end of the eighth working session.
+Last updated: 2026-11-27, end of the eighth working session (2026-11-25 to 27).
 
 ## Start here (a fresh session)
 
-1. Read this section, "Where things stand", "Open items" and "How we work". The rest is reference.
-2. Ask the user what to work on; suggest from "Open items". His pending checks come first there:
-   **everything written in session 8 that touches the GUI has never run in Qt.**
+1. Read this section, "Where things stand", "Open items", "How we work", "Decisions agreed with
+   the user" and "Facts about the user's setup". The rest is reference. This file is the whole
+   state: Claude's memory notes stay on the computer where they were written, so a session on
+   another computer starts from here alone. ~/proj/CLAUDE.md, which the app may load when ~/proj
+   is connected, describes a different project (mrtools-python): its conventions (scipy, nibabel,
+   black/ruff, tests/unit, ...) do NOT apply here; this repository's CLAUDE.md says so too.
+2. Ask the user what to work on and suggest from "Open items" (his pending checks are items 1-2
+   there). On a computer other than the work Mac also ask: has he pulled the latest commit (the
+   newest should be the HANDOFF commit that follows f6d1cd7); is the venv current (after a pull
+   that changed pyproject.toml: `pip install -e '.[test,gui]'`); where are the example data and
+   the MATLAB reference files ("Setting up another machine"); is MATLAB R2025b with mrTools there.
 3. Connect the folders you need (request_cowork_directory; only ~/proj/mrPyTools is mounted at
-   the start): `~/proj` (the MATLAB source at ~/proj/mrTools, and the venv the sandbox's pytest
-   needs), `~/dataLocal/s001720171026`, `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/
-   CBPatient4_20240228_scan3` and `~/dataLocal/freesurfer`. **Never** connect the NFS path
-   `/System/Volumes/Data/misc/...` (listing it hung the sandbox's file share for good), and never
-   `/home/...`: the user's home is `/Users/merriamep`, and /home can be a network automount.
-4. Run the tests in the sandbox with `bash <mnt>/mrPyTools/tools/sandbox_tests.sh` (see "Running
-   the tests"): `setup` once, then the parts `a-d`, `e-m`, `n-r`, `s-z` as four separate shell
-   commands. At the end of session 8: 1372 passed, 28 skipped, with the four data folders
-   connected and the eight MATLAB reference files the Mac has. A run fails if any test changed a file in the example data (tests/conftest.py).
-5. Git: the sandbox cannot push; the user pushes from the Mac. Before the first commit, ask for
-   delete permission on the repository (allow_cowork_file_delete with the sandbox path
-   `<mnt>/mrPyTools/.git/index.lock`), then `rm -f .git/index.lock` before each commit; commit as
-   `-c user.name=merriamep -c user.email=merriamep@nih.gov`. `git rev-list --count
-   origin/main..HEAD` shows how many commits the user still has to push (0 = pushed).
+   the start): `~/proj` (the MATLAB sources: mrTools, mgl, matlabPyrTools, jgMatlab), the example
+   session, the 7T session and the FreeSurfer subjects. On the work Mac these are
+   `~/dataLocal/s001720171026` (`~/data/s001720171026` is a symlink to it),
+   `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3` and
+   `~/dataLocal/freesurfer`; on another computer ask where they are -- tests that need missing
+   data skip. **Never** connect the NFS path `/System/Volumes/Data/misc/...` (listing it hung the
+   sandbox's file share for good), and never `/home/...`: the user's home is `/Users/merriamep`,
+   and /home can be a network automount.
+4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
+   `... a-d`, `... e-m`, `... n-r`, `... s-z` as four separate shell commands (`<mnt>` is the
+   sandbox's mount point, /sessions/<id>/mnt, where the connected folders appear under their own
+   names). At the end of session 8: 1372 passed, 28 skipped, with the three data folders and
+   ~/proj connected and the eight MATLAB reference files of the work Mac. A part cut off by the
+   ~180 s limit (exit status 124, no summary line) has to be split into smaller letter ranges. A
+   run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
+   pytest from the repository's `.venv` (the Mac's venv: the sandbox has no pytest) and, for the
+   sandbox's Python 3.10, tomli and exceptiongroup from the same `.venv` or from
+   ~/proj/mrtools-python's venv; if it says they are missing, ask the user to run
+   `pip install -e '.[test,gui]'` in the venv.
+5. Git: the sandbox cannot push (no GitHub access); the user pushes from the computer he works on
+   and pulls on the next one. Before any git command, ask for delete permission on the repository
+   (allow_cowork_file_delete with the sandbox path `<mnt>/mrPyTools/.git/index.lock`); use `git
+   --no-optional-locks` for read-only commands and `rm -f .git/index.lock` before each commit;
+   commit as `-c user.name=merriamep -c user.email=merriamep@nih.gov`. `git rev-list --count
+   origin/main..HEAD` = the commits not yet pushed (as of the last pull; 0 = pushed).
+6. Safety rules for the main session too (sub-agents get them in their briefs): never save into
+   the example data -- no analysis driver, save_analysis or makeFlat on the real sessions, also
+   not from a quick script (they save by default); the GUI on a real session only with
+   `--read-only`, and even then an analysis run saves its file; ask before deleting anything in
+   his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
+   sub-agents.
 
 ## What session 8 did (2026-11-25)
 
-The user chose "smaller ports + infra" plus every item of the Plots menu. Commits 1ba31ff..d3117b3
-(plus this HANDOFF); 13 Fable implementation and fix agents, 8 independent Fable reviews.
+The user chose "smaller ports + infra" plus every item of the Plots menu. Commits 1ba31ff..f6d1cd7
+and this HANDOFF; 13 Fable implementation and fix agents, 8 independent Fable reviews. On
+2026-11-27 the user ran everything on the work Mac: the GUI tests (72 pass), the full suite (two
+failures from numpy 2.5 and the Mac's libm, fixed), and the five new MATLAB check scripts (five
+test-side failures, fixed; all eight reference suites present now compare and pass).
 
 - **Plots menu, complete**: Mean Time Series, Mean Fourier Amp, Motion Correction Matrices,
   Display EPI Images, Spike detection (computed in the background; spikeinfo saved into
@@ -88,12 +116,12 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
 
 | area | status |
 |---|---|
-| 0 — MAT/NIfTI I/O, session files, transforms | done, validated against MATLAB (phase0_check); its reference file is missing on this machine now, see Open items |
+| 0 — MAT/NIfTI I/O, session files, transforms | done, validated against MATLAB (phase0_check, in an earlier session); its reference file is not on the work Mac any more, see Open items |
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView, mrInit | done, validated (phase1_check: every probe matches) |
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | done, validated (phase2_check: 14 renders, 0 pixels beyond tolerance) |
-| 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. **Session 8's menus, plot windows and 3-D windows have not run in Qt** |
+| 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. With session 8's menus, plot windows and 3-D windows, the 72 tests of tests/test_gui.py pass on the work Mac (2026-11-27); **the check by hand is pending** (Open items, 2) |
 | 4 — ROIs | written and in daily GUI use; Qt-free parts tested; phase4_check **never run** |
-| 5 — flats and surfaces | display, imports, makeFlat with three flattening methods; Flat / Surface Viewer and the import dialogs' 3-D previews (session 8, not GUI-tested); phase5_check **never run** |
+| 5 — flats and surfaces | display, imports, makeFlat with three flattening methods; Flat / Surface Viewer and the import dialogs' 3-D previews (session 8: GUI tests pass, check by hand pending); phase5_check **never run** |
 | 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries, motion compensation (~1e-13); background with Cancel for corAnal, event-related, GLM, timeSeriesStats, spike detection |
 | interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot |
 | Plots menu | complete (session 8) |
@@ -106,27 +134,41 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
 
 ### Awaiting the user
 
-1. Done 2026-11-27: the Averages corAnal is MATLAB's again (restored from Box), as the MATLAB
-   check scripts that load it expect (plots_check, export_check, render3d_check, combine_check).
-   Still his call -- stray files in the data, probably from earlier makeFlat tests (delete if not
-   his):
-   `~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off`
-   (2026-11-24 23:54) and a 0-byte `~/dataLocal/freesurfer/s0017b/s0017b/surfRelax/
-   x0017b_left_WM_Flat_68_91_124_Rad205.off` (2026-11-22).
+1. The example data. Done 2026-11-27: the Averages corAnal is MATLAB's again (restored from Box),
+   as the MATLAB check scripts that load it expect. Still open, on the work Mac:
+   - **Do not delete** `~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/
+     CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off` (an earlier note here called it a stray):
+     tests/test_flatmesh.py and test_makeflat.py compare mrPyTools with it as MATLAB's patch, but
+     it was rewritten on 2026-11-24 23:54, after those tests were committed, and its
+     `#parent_surface` line names /tmp/fx/out_cb75 -- a sandbox path: an agent's mrFlatMesh run
+     wrote over MATLAB's file (before the data guard existed). Restore MATLAB's from the NFS
+     master copy, on the Mac: `set FS = /System/Volumes/Data/misc/data58/merriamep/data/freesurfer`,
+     `ls -l $FS/CBPatient4_7T/surfRelax/*106_27_84*`, then `rsync -a
+     $FS/CBPatient4_7T/surfRelax/CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off
+     ~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/` and run tests/test_flatmesh.py and
+     tests/test_makeflat.py. If the NFS copy does not exist, the patch was never MATLAB's: then
+     "the 20 MATLAB-made patches" (docs/differences.md, the validation record) are 19, and the two
+     tests need another reference.
+   - A 0-byte `~/dataLocal/freesurfer/s0017b/s0017b/surfRelax/x0017b_left_WM_Flat_68_91_124_
+     Rad205.off` (2026-11-22, in a doubled s0017b/s0017b folder: an agent's path mistake; no test
+     uses it) can be deleted with that folder.
 2. **The GUI check.** `python -m pytest -m gui tests/test_gui.py -rs` in the venv: 72 of 72
-   passed on 2026-11-27 (the first run, 70 of 72, failed on two stale test expectations, fixed
+   (all of tests/test_gui.py) passed on the work Mac on 2026-11-27 (the first run, 70 of 72, failed on two stale test expectations, fixed
    in 31243c4; vispy's own QMouseEvent.pos() deprecation warnings are filtered in pyproject.toml).
-   The full suite on the Mac (numpy 2.5.5): 1393 passed, 2 failed on 2026-11-27 -- uint64 NIfTI
+   The full suite on the work Mac (numpy 2.5.5): 1393 passed, 2 failed on 2026-11-27 -- uint64 NIfTI
    writing (numpy 2.5 refuses what 2.2 silently wrapped) and a tcdf accuracy test whose bound was
-   tighter than the method's documented accuracy; both fixed in 1156349 and confirmed on the Mac
+   tighter than the method's documented accuracy; both fixed in 1156349 and confirmed there
    (those two files: 99 passed; 33 warnings there against 13 in the sandbox, the extra ones not
    looked at yet).
    **Still to do: the check by hand** -- open the window and try each new item yourself; the tests
    cannot judge whether a plot looks right or a dialog makes sense. Window for viewing: `python -m
    mrpytools.gui ~/data/s001720171026 --read-only` (it opens on the left flat, group Averages, ROI
-   lV1); for the items that save, a copy: `cp -Rc ~/dataLocal/s001720171026
-   ~/dataLocal/s0017_copy`, then `python -m mrpytools.gui ~/dataLocal/s0017_copy`. If a viewer asks
-   for the surface folder: ~/dataLocal/freesurfer/s0017b/surfRelax. An error opens a dialog whose
+   lV1); for the items that save, a copy of the real folder (on the work Mac
+   `cp -Rc ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy` -- not of the ~/data symlink, which
+   cp would copy as a link), then `python -m mrpytools.gui ~/dataLocal/s0017_copy`. The surface
+   and flat bases name the NFS surfRelax folder (their coordMap.path): at work they read the
+   surfaces from there; elsewhere a viewer asks for the folder: ~/dataLocal/freesurfer/s0017b/
+   surfRelax. An error opens a dialog whose
    Details hold the traceback (also in ~/Library/Logs/mrpytools/mrpytools.log).
    Viewing only:
    1. Plots > Mean Time Series > Current ROI, Current Scan: window "Mean timeseries, group
@@ -138,8 +180,8 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
       displayAllSlices (a montage), Animate over frames (press again to stop).
    4. Plots > Flat Viewer: a 3-D window (the folded surface, the patch marked) and a dialog; drag to
       rotate. Then Base popup 0017b_left_WM and Plots > Surface Viewer.
-   5. Plots > 3D Viewer: lV1 and the co voxels in 3-D with a dialog; try Alpha 0.5, roiDisplay
-      Opaque, then rotate (the base slices and ROI lines stay).
+   5. Plots > 3D Viewer: lV1 and the voxels of the co overlay inside its clip, in 3-D, with a
+      dialog; try Alpha 0.5, roiDisplay Opaque, then rotate (the base slices and ROI lines stay).
    6. Plots > Interrogate Overlay, interrogator searchForVoxel (the field at the bottom right), click
       the image: "Look for voxel"; OK jumps to the volume base and marks the voxel with a dot.
    7. Overlays > Combine/Transform Overlays: coherenceToP with additionalArgs empty, OK: a warning
@@ -155,7 +197,9 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
    12. File > Export > Overlay to /tmp/co.nii, then File > Import > Overlay of it (a new overlay);
        File > Export > Export Images (writes <session>/Images, shows the montage).
    13. Base 0017b_left_WM, interrogator makeFlat, click the cortex, flattenMethod conformal: a
-       progress bar, then a new flat base (the patch file is written next to the surfaces).
+       progress bar, then a new flat base. Its patch file is written into the base's surfRelax
+       folder -- at work the NFS master copy, elsewhere the local copy the tests use: delete the
+       new `*_conformal.off` afterwards (or skip this item).
    Optional: Motion Correction Matrices on the 7T session's MotionComp group (three panels);
    Import FreeSurfer subject... (~/dataLocal/freesurfer/CBPatient4_7T); the session guard (the copy
    open in MATLAB and in mrPyTools: New Group in MATLAB, then New Group in mrPyTools -> a question
@@ -168,23 +212,29 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
    (FreeSurfer surface offset, makeFlat's start point, the statistics audit, and now Delete Scan's
    auxParams, coherenceToP, the Import flat menu offset, importTSeries' frame periods).
 
-### MATLAB-side validation (MATLAB R2025b on the Mac, mrTools on the path, mrLoadRet not running)
+### MATLAB-side validation (MATLAB R2025b, mrTools on the path, mrLoadRet not running)
 
-README.md has each procedure; the end of every pytest run lists what is missing. After each
-script: `python tools/reference_manifest.py --update <suite>`, then `python -m pytest
-tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifest.
+README.md has each procedure and each suite's test file (tests/_reference.py lists them: phase0's
+is tests/test_session_reference.py, the others tests/test_<suite>_reference.py); the end of every
+pytest run lists what is missing. After each script: `python tools/reference_manifest.py --update
+<suite>`, then that suite's tests with `--require-reference -rs` (per suite: on the whole suite
+it fails while phase0/4/5/motion are missing), and commit the manifest. A reference file made
+again on one computer must be copied to the others (or they show it as differing from the
+manifest).
 
 - First: `addpath ~/proj/mrPyTools/validation; m = referenceMeta('test', {'x'})` -- mrToolsCommit
   should be 40 hex characters (empty: git is not on MATLAB's PATH).
-- Done 2026-11-27 on the Mac (R2025b Update 7, mrTools 987169c094): plots_check, spikes_check,
+- Done 2026-11-27 on the work Mac (R2025b Update 7, mrTools 987169c094): plots_check, spikes_check,
   combine_check, export_check, render3d_check, recorded in the manifest. The first comparison
   failed in 5 tests, none a port error in the numbers: a multi-line title MATLAB returns as a
   cell of lines; imwrite's Orientation tag and SHORT StripByteCounts (io/tiff.py now writes
   imwrite's file byte for byte); MATLAB's montage resizing to the screen since R2018b (kept at
   full resolution here, documented); betainc refusing NaN (reproduced). All 8 present suites now
   compare and pass with --require-reference.
-- Still missing on this machine: phase0 (after `mrpytools roundtrip ~/data/s001720171026
-  /tmp/s0017_pycopy`), phase4 (run twice), phase5, motion.
+- Missing: phase0 and motion (made and compared in earlier sessions, on another computer; the
+  files are not on the work Mac -- if a computer has them, `--update phase0 motion`); phase4 and
+  phase5 (never run). phase0 first needs `mrpytools roundtrip ~/data/s001720171026
+  /tmp/s0017_pycopy` in the venv; phase4 runs twice (README.md).
 - Optionally re-run phase1, phase2 and glm so the manifest records the mrTools commit.
 - Load files written by mrPyTools in mrLoadRet (never checked for analyses): corAnal.mat,
   erAnal.mat, glmAnal.mat, Combine/Transform overlays (they carry params.mrpytoolsStatistics), a
@@ -195,9 +245,10 @@ tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifes
 1. GLM_v2's newGlmAnalysis (Analysis > GLM analysis (v2)) as a plugin, with glmPlot and
    getr2timecourse; fix the audited statistics errors while porting. Its plots can now use
    FigureSpec image panels, colorbars, cursors and handlers.
-2. pRF as a plugin. Agree the validation rule for non-deterministic fits first (notes/07).
+2. pRF as a plugin. His MATLAB has pRF, pRFNext and pRFv2: ask which. Agree the validation rule
+   for non-deterministic fits first (notes/07).
 3. FreeSurfer's mris_flatten as a fourth flattening method (one registration in
-   flatmesh/methods.py; FreeSurfer is installed on the Mac).
+   flatmesh/methods.py; FreeSurfer is installed on the work Mac).
 4. The remaining placeholders ("not ported" above).
 5. Clean-ups the session-8 agents suggested: one helper for the overlay colour-range rules
    (render/overlay.py and plot/render3d.py duplicate them); roi/draw.py's _flat_mask_space vs
@@ -206,7 +257,10 @@ tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifes
    a checkbox's 'editable'; a `close_if_last` option for delete_view; `mrpytools check-session`
    could report scans whose frame period differs from their file's header (what MATLAB's
    importTSeries left behind); Export for Analysis writes MAT v7 where MATLAB writes v7.3 (an HDF5
-   writer needs h5py, a compiled package: his decision).
+   writer needs h5py, a compiled package: his decision); the 20 warnings the work Mac shows in
+   tests/test_nifti.py + test_combine.py beyond the sandbox's 13 (numpy 2.5 / macOS libm; not
+   looked at: `python -m pytest tests/test_nifti.py tests/test_combine.py -q -W
+   ignore::UserWarning` lists them).
 6. notes/07 open points: view_get's overhead and the clip min/max computed twice; renderer stages
    before any GPU work; an import-direction (layering) test; colormaps in the registry; an
    overlay-level Merge guard; viewGet's reads of GUI widget state (gui_state) moved onto the view.
@@ -215,7 +269,8 @@ tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifes
 ## How we work (validated in sessions 7 and 8)
 
 - **Fable sub-agents implement, independent Fable reviews check, the main session integrates.**
-  Session 8's loop: two implementation agents per wave on disjoint files (general-purpose,
+  The user asked for Claude Fable (the Agent tool's `model: "fable"`) wherever possible; if that
+  model is not offered, use the strongest available and say so. Session 8's loop: two implementation agents per wave on disjoint files (general-purpose,
   `model: "fable"`; 35-65 min, 500-800k tokens each), then a read-only review per step (`Plan`
   type, `model: "fable"`, given the MATLAB files; 15-30 min), then fixer agents per file area.
   Every review found real problems (10-23 findings each, including data-safety bugs and two
@@ -282,12 +337,12 @@ tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifes
 
 - MATLAB **R2025b**; tcsh; NIH vision lab. Prefers concise answers with exact commands to run.
   Wants design-level judgment too, not only the next port.
-- Home `/Users/merriamep`. FreeSurfer is installed on the Mac. mrPyTools' venv: `~/proj/mrPyTools/
-  .venv` (Python 3.13; numpy 2.5.5, PySide6 6.12, pyqtgraph 0.14.0, vispy 0.17, pytest-qt 4.5).
-  The GUI writes its log to
-  `~/Library/Logs/mrpytools/mrpytools.log`.
-- Data (local copies; the originals of the FreeSurfer subjects are on the NFS mount; the example
-  session's master copy is in Box): `~/data/s001720171026` -> `~/dataLocal/s001720171026`
+- Home `/Users/merriamep`. On the work Mac: FreeSurfer installed; mrPyTools' venv
+  `~/proj/mrPyTools/.venv` (miniforge's Python 3.13; numpy 2.5.5, PySide6 6.12, pyqtgraph 0.14.0,
+  vispy 0.17, pytest-qt 4.5). The GUI writes its log to `~/Library/Logs/mrpytools/mrpytools.log`.
+- Data on the work Mac (local copies; the originals of the FreeSurfer subjects are on the NFS
+  mount; the example session's master copy is in Box): `~/data/s001720171026` is a symlink to
+  `~/dataLocal/s001720171026`
   (retinotopy, corAnal, two MATLAB-made flat bases; Raw and MotionComp junk 8 frames);
   `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3` (7T event-related,
   carries MATLAB's erAnal, has a MotionComp group); `~/dataLocal/freesurfer/s0017b` (1 mm; its
@@ -300,6 +355,9 @@ tests/test_<suite>_reference.py --require-reference -rs`, and commit the manifes
   core/prefs.py save_prefs re-reads the file and replaces only the named preferences; Select
   Plugins never drops MATLAB plugin names.
 - On the Mac the vispy canvas did not deliver hover moves; the readout uses Qt hover events.
+- The MATLAB sources in ~/proj (porting and validation): mrTools (github.com/justingardner/mrTools;
+  the references were made with commit 987169c094), mgl (glm_check), matlabPyrTools (its blur.m
+  is first on his MATLAB path: flats) and jgMatlab (getcolor/getsymbol).
 
 ## Running the tests
 
@@ -311,31 +369,44 @@ source .venv/bin/activate.csh
 rehash
 python -m pytest -rs                           # everything, GUI tests included
 python -m pytest -m gui tests/test_gui.py -rs  # GUI tests only
-python -m pytest --require-reference -rs       # also fail on missing / unrecorded MATLAB references
+python -m pytest tests/test_plots_reference.py --require-reference -rs   # one MATLAB suite, strictly
 ```
+
+(`--require-reference` fails a missing or unrecorded reference: use it per suite, since phase0,
+phase4, phase5 and motion are missing everywhere.) Expected on the work Mac now, derived from its
+last runs: about 1449 passed, 22 skipped (the four missing suites' tests).
 
 The tests find the data in the places above by default. Elsewhere set `MRPY_TEST_SESSION`,
 `MRPY_TEST_ER_SESSION`, `MRPY_TEST_SURFRELAX` (.../s0017b/surfRelax) and `MRPY_TEST_FREESURFER`
 (.../CBPatient4_7T); `MRPY_TEST_ER_FULL=1` checks every slice of the 7T event-related analysis.
 tests/conftest.py sets `MRPY_STRICT_ARRAYS`, `MRPY_MRDEFAULTS` and `MRPY_LOG_FILE` itself, prints
-the MATLAB reference status at the end, and fails the run if a test changed anything under the
-example data folders (`MRPY_CHECK_DATA=0` turns that off). If test_gui.py reports only
+the MATLAB reference status at the end, and fails the run if a test changed anything in the
+example session, the 7T session or the two FreeSurfer subjects (s0017b, CBPatient4_7T) --
+`MRPY_CHECK_DATA=0` turns that off. If test_gui.py reports only
 "1 skipped", the venv is not active.
 
 In the Claude sandbox (Ubuntu VM, Python 3.10, no pytest, no PyPI): `bash <mnt>/mrPyTools/
 tools/sandbox_tests.sh setup` once per VM boot (it copies pytest from the Mac's venv, and tomli/
-exceptiongroup from ~/proj/mrtools-python's venv, into /tmp/pp-<uid>), then `... a-d`, `... e-m`,
+exceptiongroup from the same venv or ~/proj/mrtools-python's, into /tmp/pp-<uid>), then `... a-d`, `... e-m`,
 `... n-r`, `... s-z` as four separate commands (80-125 s each; any letter range works), or
 `... tests/test_x.py -k name -x` (the script already passes -q). Expected at the end of session
-8: 161 + 626 + 247 + 338 = 1372 passed, 28 skipped (22 for the four
-missing MATLAB reference suites -- phase0, phase4, phase5, motion --, 5 scipy cross-checks, the
-Qt tests). pytest's short summary shows
-only the first line of an assertion message: re-run a failing test with `-x`.
+8: 161 + 626 + 247 + 338 = 1372 passed, 28 skipped (22 for the four missing MATLAB reference
+suites -- phase0, phase4, phase5, motion --, 5 scipy cross-checks, the Qt tests). A part cut off
+by the ~180 s limit (exit 124, no summary line): split its letter range. pytest's short summary
+shows only the first line of an assertion message: re-run a failing test with `-x`.
 
 ## Setting up another machine (e.g. home)
 
+Switching computers -- leaving one: the session commits its work and HANDOFF.md, the user pushes
+(the sandbox cannot), and the git-ignored files below that this computer has but the other lacks
+are copied (validation/reference_*.mat and validation/out/). Arriving: `git pull`; after a change
+to pyproject.toml, `pip install -e '.[test,gui]'` in the venv; then `python
+tools/reference_manifest.py` says which reference files are here and whether they are the
+recorded ones.
+
 1. Code: `git clone https://github.com/elimerriam/mrPyTools.git ~/proj/mrPyTools` (or `git pull`).
-2. Python env (tcsh):
+2. Python env: Python 3.10 or newer (the work Mac's venv is miniforge's 3.13; Apple's
+   /usr/bin/python3 is 3.9, too old). In tcsh (in bash: `source .venv/bin/activate`, no rehash):
    ```
    cd ~/proj/mrPyTools
    python3 -m venv .venv
@@ -344,17 +415,20 @@ only the first line of an assertion message: re-run a failing test with `-x`.
    rehash
    python -m pytest              # data/MATLAB tests skip until steps 3-5
    ```
-3. Example session (3.7 GB, not in git; master copy in Box):
+3. Example session (3.7 GB, not in git; master copy in Box), into ~/dataLocal with the same
+   ~/data symlink as on the work Mac (the tests and the MATLAB commands use ~/data/s001720171026):
    ```
-   mkdir -p ~/data
-   rsync -a --exclude MotionComp ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/ ~/data/s001720171026/
+   mkdir -p ~/dataLocal ~/data
+   rsync -a --exclude MotionComp ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/ ~/dataLocal/s001720171026/
+   ln -s ~/dataLocal/s001720171026 ~/data/s001720171026
    ```
    Open the GUI with `python -m mrpytools.gui ~/data/s001720171026 --read-only` (without
    --read-only, quitting saves mrLastView.mat, and the tests rely on the original file). The 7T
-   session goes to `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3`
-   (ask the user where its master copy is).
+   session (13 GB) goes to `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/
+   CBPatient4_20240228_scan3` (ask the user where its master copy is).
 4. FreeSurfer subjects, local copies of what the tests and imports need (from the NFS mount, on
-   the Mac, never from the sandbox):
+   the Mac, never from the sandbox -- away from work, copy the work Mac's
+   ~/dataLocal/freesurfer/s0017b and CBPatient4_7T instead; s0108cm is a Box link, leave it):
    ```
    mkdir -p ~/dataLocal/freesurfer/s0017b ~/dataLocal/freesurfer/CBPatient4_7T/mri
    set FS = /System/Volumes/Data/misc/data58/merriamep/data/freesurfer
@@ -362,11 +436,17 @@ only the first line of an assertion message: re-run a failing test with `-x`.
    rsync -a $FS/CBPatient4_7T/surf $FS/CBPatient4_7T/surfRelax ~/dataLocal/freesurfer/CBPatient4_7T/
    rsync -a $FS/CBPatient4_7T/mri/T1.mgz ~/dataLocal/freesurfer/CBPatient4_7T/mri/
    ```
-5. MATLAB reference files (git-ignored `validation/reference_*.mat`): the work Mac has
-   reference_glm, reference_phase1 and reference_phase2 (copy them; validation/reference_manifest.json
-   records their hashes); the others have to be made with the check scripts in MATLAB (see
-   "MATLAB-side validation" and README.md).
-6. mrTools source (for porting): `~/proj/mrTools` (github.com/justingardner/mrTools).
+5. MATLAB reference files (git-ignored, about 125 MB): the work Mac has eight,
+   `validation/reference_{phase1,phase2,glm,plots,spikes,combine,export,render3d}.mat`, and
+   `validation/out/mrinit/` (48 kB, written by phase1_check, needed by test_phase1_reference's
+   mrInit test). Copy them into ~/proj/mrPyTools/validation/ (validation/reference_manifest.json
+   records the files' SHA-256, so `python tools/reference_manifest.py` confirms the copies), or
+   make them again with the check scripts ("MATLAB-side validation", README.md), then `--update`
+   and commit the manifest -- and copy them back to the work Mac. Without the files their tests
+   skip, and the end of every pytest run says which.
+6. MATLAB sources in ~/proj: `git clone https://github.com/justingardner/mrTools.git ~/proj/mrTools`
+   (the references were made with commit 987169c094: `git -C ~/proj/mrTools checkout 987169c094`
+   to reproduce them), and mgl, matlabPyrTools and jgMatlab as on the work Mac (copy them).
 
 ## Claude sandbox notes (for the assistant)
 
@@ -385,7 +465,7 @@ only the first line of an assertion message: re-run a failing test with `-x`.
 - Tests must not assume a path stored in a session is missing (a surface's coordMap.path exists
   on the Mac but not in the sandbox) or depend on which preferences file is present.
 - `copy.copy` on a MatStruct shares the field dict (it uses __slots__): use `.copy(deep=False)`.
-- numpy differs: the Mac has 2.5.5, the sandbox 2.2.6. Under 2.5, `float()`/`int()` of a
+- numpy differs: the work Mac has 2.5.5, the sandbox 2.2.6. Under 2.5, `float()`/`int()` of a
   one-element array with ndim > 0 raises TypeError (2.2 only warns: pyproject.toml and the
   sandbox's pytest.ini turn that warning into an error, so the sandbox catches it -- use
   `.item()` or index first), and `np.fix`, `np.typename` and `np.char.chararray` are deprecated
@@ -426,7 +506,7 @@ only the first line of an assertion message: re-run a failing test with `-x`.
 | mrFlatMesh / makeFlat | the 20 MATLAB-made patches | vertex sets and triangles identical; 19 files byte-identical (but for the parent path line) |
 | Mean Time Series, Mean Fourier Amp, Motion Correction Matrices, Calculate Distance | plots_check.m (2026-11-27) | 5 tests, values within 1e-10 relative; titles identical |
 | spike detection, Display EPI Images | spikes_check.m | the same spikes (773, 524, 75, 40 in four cases); z within 1.7e-13; the figure and the composed EPI images |
-| Combine/Transform Overlays | combine_check.m | 13 tests: the 14 functions, ~100 MATLAB expressions, the distributions, combineTransformOverlays itself |
+| Combine/Transform Overlays | combine_check.m | 13 tests: the 14 functions, 107 MATLAB expressions (and 4 with two outputs), the distributions, combineTransformOverlays itself |
 | File > Import / Export | export_check.m | 11 tests: exported overlay, ROI and per-slice images identical (0 values differ); imwrite's TIFF byte for byte; Export for Analysis; importOverlay |
 | 3D Viewer (renderIn3D) | render3d_check.m | 9 tests: the cubes, edges and faces, colours and alphas, base slices and surfaces |
 | Flat / Surface Viewer | the stored bases | coordinates equal the bases' coordMaps |
