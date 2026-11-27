@@ -120,38 +120,46 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
    writing (numpy 2.5 refuses what 2.2 silently wrapped) and a tcdf accuracy test whose bound was
    tighter than the method's documented accuracy; both fixed in 1156349 and confirmed on the Mac
    (those two files: 99 passed; 33 warnings there against 13 in the sandbox, the extra ones not
-   looked at yet). Then by hand
-   -- `--read-only` for viewing, an APFS copy (`cp -Rc
-   ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy`) for anything that writes:
-   - Plots > Mean Time Series / Mean Fourier Amp > Current ROI, Current Scan: a "Mean timeseries"
-     window; the Fourier title with Signal / Noise / SNR and the red signal circle.
-   - Plots > Motion Correction Matrices on the 7T session's MotionComp group: three panels.
-   - Plots > Calculate Distance on the flat: click 2-3 points, double-click -> a distances dialog
-     (Esc cancels).
-   - Plots > Display EPI Images: steppers, display-all checkboxes, Animate (also after closing the
-     image window).
-   - Plots > Spike detection (on the copy: it saves spikeinfo): include `1 2`, a progress bar with
-     Cancel, four panels and a colorbar, arrow keys without clicking first, criterion up.
-   - Plots > Flat Viewer (flat base) / Surface Viewer (surface base): drag to rotate (the dialog
-     follows), 3D Anatomy slices, the patch colourings.
-   - Plots > 3D Viewer: MATLAB's colours (dialog row colorRange `co [0.2 1]`); Alpha 0.5, then
-     Opaque, then turn: base slices and ROI lines stay; Reverse X keeps the zoom.
-   - Interrogator searchForVoxel: its dialog and the continuous-mode window following the mouse;
-     OK lands on the volume base with a dot.
-   - Edit > Scan on the copy (Copy / Paste / Delete Scan, Link / Unlink Stimfile); Edit > Select
-     Plugins (Default and GLM_v2 built in, his MATLAB plugins "not ported"; ~/.mrDefaults.mat
-     untouched unless he changes something).
-   - File > Import / Export on the copy (Export Overlay / ROI / for Analysis / Images; Import
-     Overlay / Time Series / Group).
-   - Overlays > Combine/Transform Overlays: coherenceToP on co with additionalArgs empty -> the
-     dialog proposes 150.6.
-   - File > Base anatomy > Import surface / Import flat: the dialog floats beside a live 3-D
-     preview; the main window is greyed meanwhile.
-   - The session guard, on the copy open in MATLAB and mrPyTools: New Group in MATLAB, then New
-     Group in mrPyTools -> the question names MATLAB's group; Cancel -> a status-bar warning;
-     Cmd-Q -> the quit question.
-   - Still open from session 7: makeFlat's flattening methods in the window (now with the
-     measureDistortion checkbox, off by default) and Import FreeSurfer subject....
+   looked at yet).
+   **Still to do: the check by hand** -- open the window and try each new item yourself; the tests
+   cannot judge whether a plot looks right or a dialog makes sense. Window for viewing: `python -m
+   mrpytools.gui ~/data/s001720171026 --read-only` (it opens on the left flat, group Averages, ROI
+   lV1); for the items that save, a copy: `cp -Rc ~/dataLocal/s001720171026
+   ~/dataLocal/s0017_copy`, then `python -m mrpytools.gui ~/dataLocal/s0017_copy`. If a viewer asks
+   for the surface folder: ~/dataLocal/freesurfer/s0017b/surfRelax. An error opens a dialog whose
+   Details hold the traceback (also in ~/Library/Logs/mrpytools/mrpytools.log).
+   Viewing only:
+   1. Plots > Mean Time Series > Current ROI, Current Scan: window "Mean timeseries, group
+      Averages". Plots > Mean Fourier Amp > Current ROI, Current Scan: title with Signal / Noise /
+      SNR, a red circle at the stimulus frequency.
+   2. Plots > Calculate Distance > Calculate Distance (segments): click 2-3 points on the flat,
+      double-click the last: a dialog with the distances in mm (Esc cancels).
+   3. Plots > Display EPI Images: a dialog and an image window; step slice and frame, tick
+      displayAllSlices (a montage), Animate over frames (press again to stop).
+   4. Plots > Flat Viewer: a 3-D window (the folded surface, the patch marked) and a dialog; drag to
+      rotate. Then Base popup 0017b_left_WM and Plots > Surface Viewer.
+   5. Plots > 3D Viewer: lV1 and the co voxels in 3-D with a dialog; try Alpha 0.5, roiDisplay
+      Opaque, then rotate (the base slices and ROI lines stay).
+   6. Plots > Interrogate Overlay, interrogator searchForVoxel (the field at the bottom right), click
+      the image: "Look for voxel"; OK jumps to the volume base and marks the voxel with a dot.
+   7. Overlays > Combine/Transform Overlays: coherenceToP with additionalArgs empty, OK: a warning
+      and the dialog back with 150.6 filled in; OK, pick co: overlay coherenceToP(co,150.6).
+   8. File > Base anatomy > Import surface, 0017b_left_WM.off from the surfRelax folder: the dialog
+      beside a 3-D preview that follows its choices; Cancel. Same for Import flat.
+   9. Edit > Select Plugins: Default and GLM_v2 built in, his other MATLAB plugins "not ported";
+      Cancel.
+   In the copy (these save):
+   10. Plots > Spike detection, include 1, OK: a progress bar, then a "Spike Detector" figure (four
+       panels, a colour bar) and a small dialog; the arrow keys step through the spikes.
+   11. Edit > Scan > Copy scan(s)..., Paste Scan (a scan is added), Delete Scan.
+   12. File > Export > Overlay to /tmp/co.nii, then File > Import > Overlay of it (a new overlay);
+       File > Export > Export Images (writes <session>/Images, shows the montage).
+   13. Base 0017b_left_WM, interrogator makeFlat, click the cortex, flattenMethod conformal: a
+       progress bar, then a new flat base (the patch file is written next to the surfaces).
+   Optional: Motion Correction Matrices on the 7T session's MotionComp group (three panels);
+   Import FreeSurfer subject... (~/dataLocal/freesurfer/CBPatient4_7T); the session guard (the copy
+   open in MATLAB and in mrPyTools: New Group in MATLAB, then New Group in mrPyTools -> a question
+   naming MATLAB's group; Cancel -> a status-bar warning; Cmd-Q -> the quit question).
 3. **His existing data**: `mrpytools check-session <session>` on sessions with flats imported
    through MATLAB's File > Import flat (affected bases: `mrpytools fix-base-origin
    Anatomy/<flat>.img`, then load `<flat>_originFixed`) and on sessions where MATLAB's Delete Scan
