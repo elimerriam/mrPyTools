@@ -77,10 +77,12 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
     auxParams to every imported scan; mlrExportROI on a flat wrote zeros; plotMeanFourierAmp used
     the first scan's frame count for every scan; the spike detector showed the wrong frame with
     junk frames; renderIn3D dropped ROI voxels by comparing scan coordinates with base dimensions.
-- **Incident**: `~/dataLocal/s001720171026/Averages/corAnal/corAnal.mat` was found overwritten at
-  14:38 by a corAnal that mrPyTools recomputed (header "Platform: mrpytools") -- not by the test
-  suite; either an agent's ad-hoc script or a GUI run. Restore it (Open items, 1). Since then the
-  suite fails any run that changes the example data, and briefs forbid saving on the real session.
+- **The example corAnal**: `~/dataLocal/s001720171026/Averages/corAnal/corAnal.mat` was found
+  replaced on 2026-11-25 14:38 by a corAnal mrPyTools computed -- the user had run Correlation
+  Analysis in the window to try it (not a test, not an agent). He restored MATLAB's file from Box
+  on 2026-11-27; the sandbox suite passes against it as it did against the recomputed one (the
+  GUI tests read the analyses stored in mrLastView.mat). Kept as safety nets: the suite fails any
+  run that changes the example data, and briefs forbid saving on the real session.
 
 ## Where things stand
 
@@ -104,12 +106,10 @@ The user chose "smaller ports + infra" plus every item of the Plots menu. Commit
 
 ### Awaiting the user
 
-1. **Restore the overwritten corAnal** -- before running any MATLAB check script, several of which
-   load it (plots_check, export_check, render3d_check, combine_check):
-   ```
-   rsync -a ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/Averages/corAnal/ ~/dataLocal/s001720171026/Averages/corAnal/
-   ```
-   Stray files in the data, probably from earlier makeFlat tests (delete if not his):
+1. Done 2026-11-27: the Averages corAnal is MATLAB's again (restored from Box), as the MATLAB
+   check scripts that load it expect (plots_check, export_check, render3d_check, combine_check).
+   Still his call -- stray files in the data, probably from earlier makeFlat tests (delete if not
+   his):
    `~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off`
    (2026-11-24 23:54) and a 0-byte `~/dataLocal/freesurfer/s0017b/s0017b/surfRelax/
    x0017b_left_WM_Flat_68_91_124_Rad205.off` (2026-11-22).
