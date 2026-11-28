@@ -25,8 +25,10 @@ D. ref.label: mlrGetSurfaceNames('surfPath', <surfRelax>/0017b_left_GM.off), and
    port must reproduce it with ``fix_out_of_range=False`` and give the intended voxels -- every
    distinct rounded blend, in the order MATLAB's index sorts them -- by default.
 E. ref.uicontrol: uicontrols made in an invisible figure as mlrAdjustGUI's addControl makes them:
-   the String an edit box returns after set(h,'String',x) for eight numbers -- the panel model
-   stores num2str's text (core/panels.py matlab_num2str) -- and num2str itself; the properties
+   the String an edit box returns after set(h,'String',x) for eight numbers -- '%g', six
+   significant digits (R2025b; the panel model's core/panels.py uicontrol_number_text: the
+   assumption of num2str's text was wrong, 1/3 shows '0.333333') -- and num2str itself (at most
+   16 significant digits: mlab.num2str); the properties
    of a control just made and of mlrAnatomy's popups (the Overlay popup made without a Value),
    radio button, checkbox, sliders, edit box and text, against the model's defaults
    (core/panels.py PROPERTIES, add_control). A case MATLAB recorded an error for is skipped;
@@ -351,8 +353,9 @@ def _value(x):
 
 
 def test_a_number_set_as_an_edit_boxs_string(ref):
-    """set(h,'String',x) on an edit box: the panel model stores num2str's text (core/panels.py,
-    an assumption until measured) -- what get(h,'String') returns, of class char."""
+    """set(h,'String',x) on an edit box: what get(h,'String') returns, of class char, is what the
+    panel model stores (core/panels.py uicontrol_number_text: '%g' as measured, not num2str); and
+    num2str itself (mlab.num2str)."""
     from mrpytools import mlab
     from mrpytools.core import panels as P
     U = _uicontrols(ref)
@@ -367,10 +370,10 @@ def test_a_number_set_as_an_edit_boxs_string(ref):
         what = f"set(h,'String',{float(x)!r}) in MATLAB {U.matlabVersion}"
         assert _text(cls) == "char", f"{what}: get(h,'String') is a {_text(cls)}, not text"
         edit.set("String", x)
-        assert edit.get("String") == _text(s) == P.matlab_num2str(x), what
+        assert edit.get("String") == _text(s) == P.uicontrol_number_text(x), what
         compared += 1
-    assert compared, "MATLAB refused every number: the model's num2str text is unverified"
-    # num2str itself (mlab.num2str is the model's)
+    assert compared, "MATLAB refused every number: the model's text of a number is unverified"
+    # num2str itself (Combine/Transform's expressions use mlab.num2str)
     for x, s in zip(_row(U.num2strValues), _cells(U.num2str)):
         assert mlab.num2str(x) == _text(s), f"num2str({float(x)!r})"
 

@@ -192,6 +192,9 @@ def test_num2str_sprintf_g_and_sprintf_i():
     assert n2s(np.pi) == "3.1416" and n2s(-0.0) == "0" and n2s(True) == "1"
     assert n2s([1, 2, 30]) == "1  2  30" and n2s([1.5, np.nan, -np.inf]) == "1.5  NaN  -Inf"
     assert n2s([]) == "" and n2s(np.array([[2.0]])) == "2" and n2s(1e20) == "100000000000000000000"
+    # at most 16 significant digits (MATLAB R2025b: num2str(1e15/3), anatomy_check section E)
+    assert n2s(1e15 / 3) == "333333333333333.3" and n2s(123456789.123) == "123456789.123"
+    assert n2s(-0.001234567) == "-0.0012346"
     assert mlab.sprintf_g(1e-7, 5) == "1e-07" and mlab.sprintf_g(1.5e100, 3) == "1.5e+100"
     assert mlab.sprintf_g(np.nan, 5) == "NaN" and mlab.sprintf_g(-np.inf, 15) == "-Inf"
     assert mlab.sprintf_g(0.1, 15) == "0.1" and mlab.sprintf_g(2 / 3, 15) == "0.666666666666667"

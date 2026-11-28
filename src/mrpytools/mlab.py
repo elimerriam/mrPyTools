@@ -138,15 +138,21 @@ def sprintf_g(x, digits: int) -> str:
     return s
 
 
+#: num2str's most significant digits for a value that is not an integer: MATLAB R2025b gives
+#: num2str(1e15/3) = '333333333333333.3' (validation/anatomy_check.m section E), 16 digits where
+#: floor(log10)+5 would give 19
+NUM2STR_MAX_DIGITS = 16
+
+
 def num2str(x) -> str:
     """MATLAB ``num2str`` of a real number or vector in num2str.m's default format: integer
-    values as they are ('%d'), any other values with max(floor(log10(max|x|)) + 5, 5)
-    significant digits ('0.33333', '123.456', '1e-07'); NaN, Inf, -Inf; the elements of a vector
-    two spaces apart ('1  2'); '' for an empty value. What a uicontrol's String becomes when it
-    is set to a number (core/panels.py) and how numbers are written into the expressions of
-    Combine/Transform Overlays (combine/mexpr.py). Not covered: matrices, num2str's format and
-    precision arguments, and its alignment of vector elements of different widths
-    (analysis/glm.py num2str_row has that)."""
+    values as they are ('%d'), any other values with min(max(floor(log10(max|x|)) + 5, 5), 16)
+    significant digits ('0.33333', '123.456', '1e-07', '333333333333333.3'); NaN, Inf, -Inf; the
+    elements of a vector two spaces apart ('1  2'); '' for an empty value. How numbers are
+    written into the expressions of Combine/Transform Overlays (combine/mexpr.py). (A uicontrol
+    given a number as its String writes it with '%g' instead: core/panels.py, measured.) Not
+    covered: matrices, num2str's format and precision arguments, and its alignment of vector
+    elements of different widths (analysis/glm.py num2str_row has that)."""
     a = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
     if a.size == 0:
         return ""
@@ -156,7 +162,7 @@ def num2str(x) -> str:
     else:
         m = float(np.max(np.abs(finite)))
         d = int(np.floor(np.log10(m))) if m > 0 else 0
-        digits = max(d + 5, 5)
+        digits = min(max(d + 5, 5), NUM2STR_MAX_DIGITS)
         parts = [sprintf_g(v, digits) for v in a]
     return "  ".join(parts)
 

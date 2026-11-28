@@ -132,6 +132,23 @@
         "~/data/s001720171026"
       ],
       "recorded": "2026-11-27 17:25:41-05:00"
+    },
+    "anatomy": {
+      "file": "reference_anatomy.mat",
+      "sha256": "a8732f5079fb2dcd0e9d5866dd4e019693d4f7e843925d4a7fb9f4bd9d95d34a",
+      "size": 10505817,
+      "created": "2026-11-28 13:56:01",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "95393153c36526d763b06e31a0971b750f1e8e64",
+      "script": "anatomy_check.m",
+      "arguments": [
+        "~/data/s001720171026",
+        "~/dataLocal/freesurfer/s0017b/surfRelax"
+      ],
+      "recorded": "2026-11-28 13:56:14-05:00"
     }
   }
 }

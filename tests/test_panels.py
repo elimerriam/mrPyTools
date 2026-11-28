@@ -94,13 +94,18 @@ def test_styles_strings_and_popup_defaults(view):
     assert pop.get("Value") == 1.0 and radio.get("Value") == 0.0
     assert txt.get("HorizontalAlignment") == "center"
     assert lst.get("String") == ["x", "y"]
-    # a number given as String is its text (num2str); get returns a copy of a list
+    # a number given as String is the text MATLAB's uicontrol shows ('%g', measured by
+    # validation/anatomy_check.m section E: not num2str's '0.33333'); get returns a copy of a list
     txt.set("String", 0.37)
     assert txt.get("String") == "0.37"
     txt.set("String", 1.0)
     assert txt.get("String") == "1"
     txt.set("String", 1 / 3)
-    assert txt.get("String") == "0.33333"
+    assert txt.get("String") == "0.333333"
+    txt.set("String", 123456.789)
+    assert txt.get("String") == "123457"
+    txt.set("String", np.array([[1e-5]]))
+    assert txt.get("String") == "1e-05"
     names = pop.get("String")
     names.append("c")
     assert pop.get("String") == ["a", "b"]
@@ -113,6 +118,12 @@ def test_matlab_text_conversions():
     assert P.matlab_num2str(0.46) == "0.46" and P.matlab_num2str(1e-7) == "1e-07"
     assert P.matlab_num2str(np.nan) == "NaN" and P.matlab_num2str(-np.inf) == "-Inf"
     assert P.matlab_num2str([1, 2]) == "1  2"
+    # num2str keeps at most 16 significant digits (MATLAB R2025b, anatomy_check section E)
+    assert P.matlab_num2str(1e15 / 3) == "333333333333333.3"
+    assert P.matlab_num2str(np.pi * 1e10) == "31415926535.8979"
+    # a uicontrol's String set to a number: MATLAB's '%g' (six significant digits)
+    assert P.uicontrol_number_text(1 / 3) == "0.333333" and P.uicontrol_number_text(-2) == "-2"
+    assert P.uicontrol_number_text(np.nan) == "NaN" and P.uicontrol_number_text(np.inf) == "Inf"
     # sprintf('%i', x): MATLAB prints a value that is not an integer with %e
     assert P.sprintf_i(30.0) == "30" and P.sprintf_i(12.5) == "1.250000e+01"
     assert P.sprintf_i(-0.25) == "-2.500000e-01" and P.sprintf_i(np.array([[7.0]])) == "7"

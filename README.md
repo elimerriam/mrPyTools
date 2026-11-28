@@ -377,8 +377,8 @@ degrees); (C) a surface drawn on another base (multiDisplay: its vertices in the
 frame); (D) mrUtilities' mlrImportFreesurferLabel of two label files the script writes into a
 temporary folder; (E) what MATLAB's uicontrols do where mrPyTools' panel model (core/panels.py)
 assumed it -- in an invisible figure, controls made as mlrAdjustGUI makes them: the String an edit
-box returns after `set(h,'String',x)` for eight numbers (the model stores num2str's text), num2str
-itself, and the Value, Min, Max, SliderStep and String of a control just made and of mlrAnatomy's
+box returns after `set(h,'String',x)` for eight numbers ('%g' in R2025b, which the model now
+stores; it had assumed num2str's text), num2str itself (at most 16 significant digits), and the Value, Min, Max, SliderStep and String of a control just made and of mlrAnatomy's
 popups (the Overlay popup is made without a Value: the model starts it on its first item), radio
 button, checkbox, sliders, edit box and text. calcPlaneCoords, getBaseSurface and
 computeIntersection are subfunctions MATLAB cannot call from outside their files: the script

@@ -21,7 +21,8 @@ which a plugin's code reads and writes as MATLAB's does, and which the GUI draws
 A control's properties are read and written by MATLAB's property names, case-insensitively and
 abbreviated as MATLAB allows ('style', 'pos', 'unit'), with MATLAB's values: 'on'/'off' for
 Visible and Enable (True/False are taken), Style 'popupmenu' for 'popup', a number given as
-String stored as its text (num2str), a cell of strings as a list. The properties: Style,
+String stored as the text MATLAB's uicontrol shows ('%g': :func:`uicontrol_number_text`), a
+cell of strings as a list. The properties: Style,
 Position (normalized [x y w h] in the panel), String (a str, or a list of str for popupmenus and
 listboxes), Value (a float; a tuple for a listbox with several items chosen; None for MATLAB's
 []), Min, Max, SliderStep ([minor major], fractions of Max - Min), Visible, Enable ('on', 'off',
@@ -123,7 +124,7 @@ from .mlr import mlr
 __all__ = ["Panel", "Control", "PanelEvent", "adjust_gui", "add_panel", "add_control",
            "disp_panel", "hide_panel", "view_panels", "find_panel", "find_control", "user_edit",
            "run_callback", "add_listener", "remove_listener", "panels_cells", "remove_panels",
-           "STYLES", "PROPERTIES", "matlab_num2str", "sprintf_i"]
+           "STYLES", "PROPERTIES", "matlab_num2str", "sprintf_i", "uicontrol_number_text"]
 
 log = logging.getLogger("mrpytools.panels")
 
@@ -201,9 +202,9 @@ def _notify(event: PanelEvent):
 
 
 # ==============================================================================================
-# MATLAB's text conversions: matlab_num2str (num2str: what a uicontrol's String becomes when it is
-# set to a number) and sprintf_i are mlab's -- MATLAB-behaviour helpers live there --, imported
-# above so that they stay importable from here
+# MATLAB's text conversions: matlab_num2str (num2str) and sprintf_i are mlab's -- MATLAB-behaviour
+# helpers live there --, imported above so that they stay importable from here; what a
+# uicontrol's String becomes when it is set to a number is uicontrol_number_text (below)
 # ==============================================================================================
 
 
@@ -249,9 +250,21 @@ def _enum(value, choices, what) -> str:
     raise ValueError(f"bad value {value!r} for {what}: one of {', '.join(choices)}")
 
 
+def uicontrol_number_text(value) -> str:
+    """The text a uicontrol shows when its String is set to a number: MATLAB writes a scalar with
+    '%g' -- six significant digits: 0.37 '0.37', 1 '1', 1/3 '0.333333', 1e-05 '1e-05',
+    123456.789 '123457' (measured in R2025b by validation/anatomy_check.m section E; not
+    num2str, which writes 1/3 as '0.33333'). A vector is written as num2str writes it: never
+    measured (no plugin sets one)."""
+    a = np.ravel(np.asarray(value, dtype=float))
+    if a.size == 1:
+        return _g(float(a[0]), 6)
+    return matlab_num2str(value)
+
+
 def _string(value):
     """A uicontrol's String: a str, or a list of str (a cell of strings, one item per line); a
-    number becomes its text as num2str writes it."""
+    number becomes its text as MATLAB's uicontrol writes it (:func:`uicontrol_number_text`)."""
     if value is None:
         return ""
     if isinstance(value, str):
@@ -264,7 +277,7 @@ def _string(value):
         raise ValueError(f"String must be text or a list of text, got {value!r}")
     if isinstance(value, np.ndarray) and value.dtype.kind in "US":
         return [str(x) for x in value.ravel()]
-    return matlab_num2str(value)
+    return uicontrol_number_text(value)
 
 
 def _value(value):
