@@ -1,9 +1,16 @@
-"""The image area: a vispy canvas showing what refresh_display() computed.
+"""The image area: what refresh_display() computed, on one of three pages.
 
-2-D bases (volumes, flats): the blended RGB image as a texture with nearest sampling, image rows
-going down (MATLAB ``image``), the data aspect ratio of refreshMLRDisplay (voxel sizes, rotated),
-ROI outline segments as line visuals and optional labels. Surfaces: the mesh with the per-vertex
-colours (unlit, orthographic camera; exact MATLAB camera angles are Phase 5).
+* 2-D bases (volumes, flats; page 0, a vispy canvas): the blended RGB image as a texture with
+  nearest sampling, image rows going down (MATLAB ``image``), the data aspect ratio of
+  refreshMLRDisplay (voxel sizes, rotated), the surface contours of a volume slice
+  (displaySurfaceOnVolume) and the ROI outline segments as line visuals over it, optional labels,
+  an interrogator's marks and the ROI tools' feedback.
+* Surfaces (a page of its own, made when first shown): the surface display as a plot/scene3d.py
+  Scene -- gui/mainscene.py ``surface_scene``: the current surface, the other bases drawn with it,
+  its ROIs, and the marks and ROI-tool feedback the window adds (gui/surfpick.py) -- drawn by the
+  program's 3-D renderer (gui/sceneview.py SceneView), which also maps the pointer on it to the
+  scene's handlers (:meth:`ImageView.surface_handlers`: the picked vertex, as ``surface_pointer``).
+* The multi-axis display of a volume (gui/multiview.py; a page of its own).
 """
 
 from __future__ import annotations
@@ -17,11 +24,7 @@ from vispy.visuals.transforms import STTransform  # noqa: E402
 
 from PySide6 import QtCore, QtWidgets  # noqa: E402
 
-__all__ = ["ImageView", "image_aspect", "SURFACE_FRONT_IS_MIN"]
-
-# vispy canvas-transform depth of the surface vertices: is the front-most face the one with the smallest
-# depth? (If clicks pick the far side of the brain, flip this.)
-SURFACE_FRONT_IS_MIN = True
+__all__ = ["ImageView", "image_aspect"]
 
 
 def image_aspect(v, base_num, slice_index, rotate):
@@ -41,16 +44,26 @@ def image_aspect(v, base_num, slice_index, rotate):
     return ar[1] / ar[0], 1.0
 
 
+def _hit_vertex(hit) -> int:
+    """The vertex of the current surface under the pointer: a Hit on item 0 of a surface scene
+    (gui/mainscene.py: the current surface, the only pickable item), else -1."""
+    if hit is None or hit.item != 0 or hit.vertex is None:
+        return -1
+    return int(hit.vertex)
+
+
 class ImageView(QtWidgets.QWidget):
-    """vispy SceneCanvas embedded in Qt. ``mouse_pixel(row, col)`` (1-based, or (0, 0) when off
-    the image) and ``clicked(row, col)`` signals feed the status line / interrogator."""
+    """The 2-D canvas, the surface display and the multi-axis display (module docstring).
+    ``mouse_pixel(row, col)`` (1-based, or (0, 0) when off the image) and ``clicked(row, col)``
+    signals feed the status line / interrogator."""
 
     mouse_pixel = QtCore.Signal(int, int)
     clicked = QtCore.Signal(int, int)
     pointer = QtCore.Signal(str, float, float, int)  # ROI tools: kind ('press'|'move'|'release'|'double'),
     #                                                 x = column, y = row (MATLAB axes units), button (1 left, 2 right)
     surface_pointer = QtCore.Signal(str, int, int)   # surfaces: kind ('move'|'press'), picked vertex (0-based, -1 =
-    #                                                  none), button -- always emitted while a surface is shown
+    #                                                  none), button -- from the surface scene's handlers
+    #                                                  (surface_handlers): a move, or a click ('press')
     multi_pixel = QtCore.Signal(int, int, int)      # multi-axis display: (slice_index, row, col)
     multi_clicked = QtCore.Signal(int, int, int)
 
@@ -59,8 +72,9 @@ class ImageView(QtWidgets.QWidget):
         self.canvas = scene.SceneCanvas(keys=None, show=False, bgcolor=bgcolor)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        self._bgcolor = bgcolor
+        self._bgcolor = tuple(float(c) for c in bgcolor[:3])
         self.multi = None                       # MultiView, created on first use
+        self.surface = None                     # SceneView of the surface display, created on first use
         self.stack = QtWidgets.QStackedLayout()
         lay.addLayout(self.stack)
         self.stack.addWidget(self.canvas.native)
@@ -74,9 +88,7 @@ class ImageView(QtWidgets.QWidget):
         # vispy's 'translucent' preset enables depth testing: lines at the image's z would be
         # hidden behind it, so 2-D visuals are drawn in order without depth test
         self.image.set_gl_state("translucent", depth_test=False, cull_face=False)
-        self.mesh = None
-        self.cam3d = None
-        self._lines, self._labels = [], []
+        self._lines, self._labels, self._contours = [], [], []
         self._shape = (0, 0)
         self.canvas.events.mouse_move.connect(self._on_move)
         self.canvas.events.mouse_press.connect(self._on_press)
@@ -88,14 +100,13 @@ class ImageView(QtWidgets.QWidget):
         self.tool_active = False                # an ROI tool wants pointer events
         self._preview = []
         self._marks = []                        # interrogator marks (searchForVoxel's dots)
-        self._mark_vertices = None              # (vertex positions, rgba, size) of surface marks
-        self._surf = None                       # (mirrored vertices, faces) of the displayed surface
-        self._surf_key = None                   # identity of the uploaded geometry (colours-only updates)
-        self._surf_src = None                   # the arrays in _surf_key, held so their ids stay unique
-        self._surf_preview = []
-        self._last_surf_pick = 0.0
         self.canvas.events.mouse_release.connect(lambda e: self._pointer("release", e.pos, e.button))
         self.canvas.events.mouse_double_click.connect(lambda e: self._pointer("double", e.pos, e.button))
+
+    @property
+    def bgcolor(self) -> tuple:
+        """The canvases' background (RGB): the window's colour."""
+        return self._bgcolor
 
     # -- ROI tools ---------------------------------------------------------------------------
     def _axes_xy(self, pos):
@@ -134,159 +145,136 @@ class ImageView(QtWidgets.QWidget):
             self._preview.append(ln)
         self.canvas.update()
 
-    # -- interrogator marks (plot/mainimage.py ImageMarks: MATLAB's plot(x,y,'.') / plot3 on the
-    #    main axes after a redraw) --------------------------------------------------------------
+    # -- interrogator marks (plot/mainimage.py ImageMarks: MATLAB's plot(x,y,'.') on the main
+    #    axes after a redraw) ---------------------------------------------------------------------
     def set_marks(self, marks):
         """Draw ``marks`` (an ImageMarks, or None to remove the marks): its ``points`` (n x 2,
         x = column, y = row in the axes units of the 2-D image, pixel centres at integers) as
-        dots on the image, always on top; its ``vertices`` as dots at those vertices of the
-        displayed surface, depth-tested -- hidden behind nearer parts of the surface, as
-        MATLAB's plot3 point -- and moved half their size toward the viewer so that the surface
-        around the vertex does not cut them (plot/mainimage.py toward_viewer; again whenever the
-        camera turns). ``color`` and ``size`` (pixels). Points need a 2-D image on screen,
-        vertices a surface; otherwise nothing is drawn. Returns the number of dots drawn."""
+        dots on the image, always on top, in ``color`` and ``size`` (pixels). Only on a 2-D
+        image: marks on a surface are items of its scene (gui/surfpick.py surface_mark_items),
+        and nothing is drawn here then. Returns the number of dots drawn."""
         for vis in self._marks:
             vis.parent = None
         self._marks = []
-        self._mark_vertices = None
-        if marks is None:
+        if marks is None or marks.points is None or not len(marks.points) \
+                or not self.image.visible or self._shape == (0, 0):
             self.canvas.update()
             return 0
-        pos, on_surface = None, False
-        if marks.points is not None and len(marks.points) and self.image.visible \
-                and self._shape != (0, 0) and self._surf is None:
-            sx, sy = self.image.transform.scale[:2]
-            pts = np.asarray(marks.points, float).reshape(-1, 2)
-            pos = np.column_stack([(pts[:, 0] - 0.5) * sx, (pts[:, 1] - 0.5) * sy]).astype(np.float32)
-        elif len(marks.vertices) and self._surf is not None and self.mesh is not None \
-                and self.mesh.visible:
-            vt = self._surf[0]
-            idx = np.asarray([k for k in marks.vertices if 0 <= k < len(vt)], dtype=np.int64)
-            if idx.size:
-                pos, on_surface = np.asarray(vt[idx], np.float32), True
-        if pos is None or not len(pos):
-            self.canvas.update()
-            return 0
+        sx, sy = self.image.transform.scale[:2]
+        pts = np.asarray(marks.points, float).reshape(-1, 2)
+        pos = np.column_stack([(pts[:, 0] - 0.5) * sx, (pts[:, 1] - 0.5) * sy]).astype(np.float32)
         rgba = tuple(float(c) for c in marks.color[:3]) + (1.0,)
         mk = scene.visuals.Markers(parent=self.view.scene)
-        if on_surface:
-            self._mark_vertices = (pos, rgba, float(marks.size))
-            mk.set_data(self._toward_viewer(pos, marks.size), face_color=rgba, edge_color=rgba,
-                        size=float(marks.size))
-            mk.set_gl_state("translucent", depth_test=True)
-        else:
-            mk.set_data(pos, face_color=rgba, edge_color=rgba, size=float(marks.size))
-            mk.set_gl_state("translucent", depth_test=False)
+        mk.set_data(pos, face_color=rgba, edge_color=rgba, size=float(marks.size))
+        mk.set_gl_state("translucent", depth_test=False)
         self._marks.append(mk)
         self.canvas.update()
         return len(pos)
 
-    def _toward_viewer(self, pos, size):
-        """Surface mark positions moved ``size / 2`` pixels' worth toward the viewer (the
-        camera's current line of sight); unmoved if the transform cannot be inverted."""
-        from ..plot.mainimage import toward_viewer
-        try:
-            tr = self.mesh.get_transform("visual", "canvas")
-            return toward_viewer(pos, tr.map, tr.imap, float(size) / 2,
-                                 front_is_min=SURFACE_FRONT_IS_MIN).astype(np.float32)
-        except Exception:  # noqa: BLE001  (a degenerate camera: draw at the vertex)
-            return np.asarray(pos, np.float32)
-
-    def _replace_surface_marks(self):
-        """The camera turned: move the surface marks toward its new line of sight."""
-        if self._mark_vertices is None or not self._marks or self.mesh is None:
-            return
-        pos, rgba, size = self._mark_vertices
-        self._marks[0].set_data(self._toward_viewer(pos, size), face_color=rgba, edge_color=rgba,
-                                size=size)
-
-    # -- surface picking (mlrGetMouseCoords: select3d) ----------------------------------------
-    def pick_surface_vertex(self, pos) -> int:
-        """Vertex under canvas position ``pos`` (the closest vertex of the front-most face), or -1."""
-        if self.mesh is None or self._surf is None or not self.mesh.visible:
-            return -1
-        from .surfpick import pick_vertex
-        vt, faces = self._surf
-        tr = self.mesh.get_transform("visual", "canvas")
-        p = np.asarray(tr.map(vt), dtype=float)
-        if p.shape[1] >= 4:
-            w = p[:, 3:4]
-            w = np.where(w == 0, 1.0, w)
-            xy, depth = p[:, :2] / w, p[:, 2] / w[:, 0]
-        else:
-            xy, depth = p[:, :2], p[:, 2]
-        k = pick_vertex(xy, faces, (float(pos[0]), float(pos[1])), depth, front_is_min=SURFACE_FRONT_IS_MIN)
-        return -1 if k is None else int(k)
-
-    def _surface_event(self, kind, pos, button=1):
-        if self.mesh is None or self._surf is None or not self.mesh.visible:
-            return
-        if kind == "move":                       # picking is O(faces): at most every 60 ms
-            import time
-            now = time.monotonic()
-            if now - self._last_surf_pick < 0.06:
-                return
-            self._last_surf_pick = now
-        self.surface_pointer.emit(kind, self.pick_surface_vertex(pos), int(button or 1))
-
-    def set_surface_preview(self, paths, marks=()):
-        """ROI-tool feedback on the surface: ``paths`` = [vertex index lists] drawn as lines, ``marks`` =
-        vertices drawn as dots (white)."""
-        for vis in self._surf_preview:
-            vis.parent = None
-        self._surf_preview = []
-        if self._surf is None:
-            return
-        vt = self._surf[0]
-        for path in paths:
-            if len(path) >= 2:
-                ln = scene.visuals.Line(pos=vt[np.asarray(path)], connect="strip", color=(1, 1, 1, 1), width=2,
-                                        parent=self.view.scene)
-                ln.set_gl_state("translucent", depth_test=False)
-                self._surf_preview.append(ln)
-        if len(marks):
-            mk = scene.visuals.Markers(parent=self.view.scene)
-            mk.set_data(vt[np.asarray(list(marks))], face_color=(1, 1, 1, 1), size=8)
-            mk.set_gl_state("translucent", depth_test=False)
-            self._surf_preview.append(mk)
-        self.canvas.update()
-
-    # -- 2-D -------------------------------------------------------------------------------
+    # -- pages -----------------------------------------------------------------------------
     def _single(self):
         self.stack.setCurrentIndex(0)
+        self.image.visible = True
 
-    def show_multi(self, mode, panels, planes, bounds, angles, line_width=1.0):
-        """Multi-axis volume display (see gui/multiview.py)."""
+    def _away(self, page):
+        """Show ``page`` (the surface or multi-axis display): the 2-D image is not on screen."""
+        self.stack.setCurrentWidget(page)
+        self.image.visible = False
+        self._shape = (0, 0)
+
+    # -- multi-axis display ----------------------------------------------------------------------
+    def show_multi(self, mode, panels, scene3d, line_width=1.0):
+        """Multi-axis volume display (gui/multiview.py): ``panels`` the 2-D panels of mode 1,
+        ``scene3d`` the 3-D panel's Scene (gui/mainscene.py multi_axis_scene)."""
         if self.multi is None:
             from .multiview import MultiView
             self.multi = MultiView(self._bgcolor)
             self.multi.mouse_pixel.connect(self.multi_pixel)
             self.multi.clicked.connect(self.multi_clicked)
             self.stack.addWidget(self.multi)
-        self.stack.setCurrentWidget(self.multi)
-        self._shape = (0, 0)
-        self.multi.show_multi(mode, panels, planes, bounds, angles, line_width)
+        self._away(self.multi)
+        self.multi.show_multi(mode, panels, scene3d, line_width)
 
-    def show_image(self, rgb, rois=None, aspect=(1.0, 1.0), labels=False, roi_names=None, line_width=1.0):
+    def show_multi_scene(self, scene3d):
+        """Only the multi-axis display's 3-D panel shows ``scene3d`` (its camera turned, ...)."""
+        if self.multi is not None and self.stack.currentWidget() is self.multi:
+            self.multi.show_scene(scene3d)
+
+    def multi_scene(self):
+        """The Scene of the multi-axis display's 3-D panel, or None when it is not on screen."""
+        if self.multi is None or self.stack.currentWidget() is not self.multi:
+            return None
+        return self.multi.scene
+
+    # -- surfaces --------------------------------------------------------------------------
+    def show_surface_scene(self, scene3d):
+        """Show the surface display: ``scene3d`` (gui/mainscene.py surface_scene, or the same
+        scene seen from another camera: scene_with_view) drawn by the 3-D renderer -- only what
+        changed (a recolour uploads the colours alone, a turn of the camera nothing)."""
+        if self.surface is None:
+            from .sceneview import SceneView
+            self.surface = SceneView(bgcolor=self._bgcolor,
+                                     error_title=lambda: self.window().windowTitle())
+            self.stack.addWidget(self.surface)
+        self._away(self.surface)
+        self.surface.show_scene(scene3d)
+
+    def surface_scene(self):
+        """The surface display's Scene (the newest: drawn, or waiting for the end of a handler),
+        or None when the surface display is not on screen."""
+        if self.surface is None or self.stack.currentWidget() is not self.surface:
+            return None
+        return self.surface.scene
+
+    def surface_handlers(self):
+        """``(on_click, on_move)`` for a surface scene (gui/mainscene.py surface_scene's
+        handlers): the vertex of the current surface under the pointer (item 0; -1 off it) is
+        emitted as ``surface_pointer`` -- ``'move'`` for a move (and ``-1`` when the pointer leaves
+        the display), ``'press'`` for a click (button 2 for the right button; a double click's
+        second click is left out: its first counted) -- and the handlers return None (the window
+        redraws through its own calls)."""
+        def on_click(hit, modifiers):
+            if "double" in modifiers:
+                return None
+            self.surface_pointer.emit("press", _hit_vertex(hit), 2 if "right" in modifiers else 1)
+            return None
+
+        def on_move(hit):
+            self.surface_pointer.emit("move", _hit_vertex(hit), 1)
+            return None
+        return on_click, on_move
+
+    def pick_surface_vertex(self, pos) -> int:
+        """The vertex of the current surface under position ``pos`` of the surface display's
+        canvas (logical pixels: the closest vertex of the front-most face), or -1."""
+        if self.surface is None or self.stack.currentWidget() is not self.surface:
+            return -1
+        return _hit_vertex(self.surface.drawer.hit_at(pos))
+
+    # -- 2-D -------------------------------------------------------------------------------
+    def show_image(self, rgb, rois=None, aspect=(1.0, 1.0), labels=False, roi_names=None, line_width=1.0,
+                   contours=None):
+        """The 2-D image ``rgb`` with ``aspect`` (sx, sy); ``contours`` [(polyline k x 2 as (x =
+        column, y = row), rgb)] -- the surface contours of a volume slice (refresh_display's
+        ``surfaceContours``), drawn first, with line's default width -- then the ROI lines of
+        ``rois`` (render/rois.py) ``line_width`` wide, and their names if ``labels``."""
+        from ..render.surfcontours import CONTOUR_LINE_WIDTH
+        from .surfpick import polyline_batches
         self._single()
-        if self._surf is not None:
-            self.set_surface_preview([])
-        self._surf = None
-        self._surf_key = None
-        self._surf_src = None
-        if self.mesh is not None:
-            self.mesh.parent = None
-            self.mesh = None
-        self.view.camera = self.cam2d
-        self.image.visible = True
         rgb = np.ascontiguousarray(np.clip(np.nan_to_num(np.real(rgb)), 0, 1), dtype=np.float32)
         self.image.set_data(rgb)
         sx, sy = aspect
         self.image.transform.scale = (sx, sy, 1)
         self._shape = rgb.shape[:2]
-        for ln in self._lines + self._labels:
+        for ln in self._lines + self._labels + self._contours:
             ln.parent = None
-        self._lines, self._labels = [], []
+        self._lines, self._labels, self._contours = [], [], []
+        # displaySurfaceOnVolume draws inside dispBase, before displayROIs: under the ROI lines
+        for pos, connect, rgb3 in polyline_batches(contours or [], sx, sy):
+            ln = scene.visuals.Line(pos=pos, connect=connect, color=tuple(rgb3) + (1.0,),
+                                    width=CONTOUR_LINE_WIDTH, parent=self.view.scene)
+            ln.set_gl_state("translucent", depth_test=False)
+            self._contours.append(ln)
         for k, roi in enumerate(rois or []):
             if roi is None:
                 continue
@@ -312,85 +300,6 @@ class ImageView(QtWidgets.QWidget):
         self.cam2d.set_range(x=(0, w * sx), y=(0, h * sy), margin=0)
         self.canvas.update()
 
-    # -- surfaces --------------------------------------------------------------------------
-    def set_camera(self, rotate=None, tilt=None):
-        """Move the 3-D camera without recomputing anything.
-
-        Rotating or tilting a surface changes no pixel of the rendered image (``disp_base``
-        forces ``rotate = 0`` for surfaces, and the colours are per vertex), so the whole
-        display pipeline can be skipped. Returns False if there is no surface on screen, in
-        which case the caller must do a full redraw.
-        """
-        if self._surf is None or self.mesh is None or self.cam3d is None:
-            return False
-        if rotate is not None:
-            self.cam3d.azimuth = 360 - float(rotate)
-        if tilt is not None:
-            self.cam3d.elevation = max(-90.0, min(90.0, -float(tilt)))
-        self._replace_surface_marks()
-        self.canvas.update()
-        return True
-
-    def show_surface(self, vertices, faces, vertex_rgb, rotate=0.0, tilt=0.0):
-        self._single()
-        self.image.visible = False
-        for ln in self._lines + self._labels:
-            ln.parent = None
-        self._lines, self._labels = [], []
-        rgba = np.ones((vertex_rgb.shape[0], 4), np.float32)
-        rgba[:, :3] = np.clip(np.nan_to_num(vertex_rgb), 0, 1)
-        # The geometry only changes when the base or the cortical depth does, but the colours
-        # change on every overlay edit; converting and re-uploading 140k vertices and 280k
-        # triangles each time is the bulk of a surface redraw. viewGet baseSurface memoises its
-        # vertex array, so identity is enough to tell that nothing moved -- provided the arrays
-        # in the key stay alive: _surf_src holds them, because once the memo cache dropped one, a
-        # new array could be allocated at the same address (same id) and show a stale mesh.
-        key = (id(vertices), id(faces), np.shape(vertices), np.shape(faces))
-        if self.mesh is not None and key == self._surf_key:
-            self.set_surface_preview([])
-            if self._set_vertex_colors(rgba):
-                self._position_camera(rotate, tilt, recentre=False)
-                self.canvas.update()
-                return
-        # XDir 'reverse': mirror x in the vertices (camera bounds ignore visual transforms)
-        vt = np.asarray(vertices, np.float32).copy()
-        vt[:, 0] *= -1
-        fc = np.asarray(faces, np.uint32)
-        self._surf = (vt, np.asarray(faces, np.int64))
-        self._surf_key = key
-        self._surf_src = (vertices, faces)      # keeps the key's ids from being reused
-        self.set_surface_preview([])
-        if self.mesh is None:
-            self.mesh = scene.visuals.Mesh(vertices=vt, faces=fc, vertex_colors=rgba,
-                                           shading=None, parent=self.view.scene)
-        else:
-            self.mesh.set_data(vertices=vt, faces=fc, vertex_colors=rgba)
-        self._position_camera(rotate, tilt, recentre=True)
-        self._shape = (0, 0)
-        self.canvas.update()
-
-    def _set_vertex_colors(self, rgba):
-        """Replace only the per-vertex colours of the existing mesh. Returns False if this
-        vispy version does not support it, so the caller re-uploads the whole mesh."""
-        try:
-            self.mesh.mesh_data.set_vertex_colors(rgba)
-            self.mesh.mesh_data_changed()
-            return True
-        except Exception:  # noqa: BLE001  (older/newer vispy: fall back to a full set_data)
-            return False
-
-    def _position_camera(self, rotate, tilt, recentre):
-        if self.cam3d is None:
-            self.cam3d = scene.TurntableCamera(fov=0)
-        # (exact MATLAB az/el conventions are verified in Phase 5)
-        self.cam3d.azimuth = 360 - rotate
-        self.cam3d.elevation = max(-90.0, min(90.0, -tilt))
-        self.view.camera = self.cam3d
-        if recentre and self._surf is not None:
-            vt = self._surf[0]
-            lo, hi = vt.min(axis=0), vt.max(axis=0)
-            self.cam3d.set_range(x=(lo[0], hi[0]), y=(lo[1], hi[1]), z=(lo[2], hi[2]))
-
     # -- mouse -----------------------------------------------------------------------------
     def _pixel(self, pos):
         if self._shape == (0, 0) or not self.image.visible:
@@ -411,7 +320,6 @@ class ImageView(QtWidgets.QWidget):
     def _on_move(self, event):
         self._emit_pixel(event.pos)
         self._pointer("move", event.pos)
-        self._surface_event("move", event.pos)
 
     def eventFilter(self, obj, event):  # noqa: N802
         t = event.type()
@@ -419,16 +327,12 @@ class ImageView(QtWidgets.QWidget):
             p = event.position()
             self._emit_pixel((p.x(), p.y()))
             self._pointer("move", (p.x(), p.y()))
-            self._surface_event("move", (p.x(), p.y()))
         elif t == QtCore.QEvent.Type.Leave:
             self._last_pixel = (0, 0)
             self.mouse_pixel.emit(0, 0)
         return False                         # never swallow the event
 
     def _on_press(self, event):
-        if self._surf is not None and self.mesh is not None and self.mesh.visible:
-            self._surface_event("press", event.pos, event.button)
-            return
         if self.tool_active:
             self._pointer("press", event.pos, event.button)
             return

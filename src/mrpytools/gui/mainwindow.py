@@ -57,6 +57,13 @@ def _combo():
     return cb
 
 
+def _first(x, default=0.0) -> float:
+    """The first number of a viewGet value ([] or None: ``default``)."""
+    if x is None or is_empty(x):
+        return float(default)
+    return float(np.ravel(np.asarray(x, dtype=float))[0])
+
+
 def _hrow(*items, margins=(0, 0, 0, 0)):
     w = QtWidgets.QWidget()
     lay = QtWidgets.QHBoxLayout(w)
@@ -73,6 +80,14 @@ def _hrow(*items, margins=(0, 0, 0, 0)):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    # the 3-D view on screen -- the surface display or the multi-axis display's 3-D panel, a
+    # gui/mainscene.py Scene -- as (kind 'surface' | 'multi', baseNum, its refresh_display output),
+    # so that it is rebuilt without computing the display again when only its extra items (marks,
+    # ROI-tool feedback) or its interaction change (_build_scene); None for a 2-D image
+    _scene_out = None
+    _surface_marks = ()             # an interrogator's marks on the surface: this redraw's items
+    _surface_preview = ()           # the surface ROI tool's feedback: scene items
+
     def __init__(self, read_only: bool = False):
         super().__init__()
         self.v = None
@@ -656,21 +671,51 @@ class MainWindow(QtWidgets.QMainWindow):
             self.schedule_refresh()
 
     def _surface_camera(self, rotate=None, tilt=None):
-        """Move the 3-D camera for a surface base instead of redrawing.
+        """Turn the surface display's camera instead of redrawing: to the view's Rotate and Tilt,
+        or -- while a slider's thumb is dragged -- to the value under it (``rotate`` / ``tilt``,
+        the other angle the view's).
 
-        Rotate and tilt do not change a surface's rendered colours (``disp_base`` forces
-        ``rotate = 0`` for surfaces), so a full ``refreshMLRDisplay`` would recompute the whole
-        image to produce exactly what is already on screen. Returns False when the display is
-        not a plain surface, so the caller falls back to a normal redraw.
+        Rotate and tilt change no colour of a surface (``disp_base`` forces ``rotate = 0`` for
+        surfaces; MATLAB's slider callbacks call only setMLRViewAngle for baseType 2), so a full
+        ``refreshMLRDisplay`` would recompute the whole display to produce what is already on
+        screen: the scene shown is seen from the new camera instead (gui/mainscene.py
+        scene_with_view / scene_with_camera: the same items, a translucent surface's faces
+        re-ordered for the view), and the renderer uploads nothing else. Returns False when the
+        display is not a surface on screen, so the caller falls back to a normal redraw.
         """
         from ..core.view import view_get
+        from . import mainscene as MS
         if self.v is None or int(view_get(self.v, "baseType") or 0) != 2 or L.multi_axis_mode(self.v):
             return False
-        return self.imageView.set_camera(rotate, tilt)
+        scene = self.imageView.surface_scene()
+        if scene is None or self._scene_out is None or self._scene_out[0] != "surface":
+            return False
+        try:
+            if rotate is None and tilt is None:
+                new = MS.scene_with_view(self.v, scene)
+            else:
+                new = MS.scene_with_camera(scene, self._view_camera(rotate, tilt, scene.camera.interactive))
+        except Exception as e:  # noqa: BLE001
+            report_error(e, "(setMLRViewAngle)")
+            return False
+        self.imageView.show_surface_scene(new)
+        return True
+
+    def _view_camera(self, rotate=None, tilt=None, interactive=True):
+        """setMLRViewAngle's camera (gui/mainscene.py view_camera) with ``rotate`` / ``tilt`` in
+        place of the view's rotateSurface / baseTilt (None: the view's)."""
+        from ..core.view import view_get
+        from ..plot.scene3d import Camera
+        from .multiaxis import view_angles
+        rot = _first(view_get(self.v, "rotateSurface")) if rotate is None else float(rotate)
+        tl = _first(view_get(self.v, "baseTilt")) if tilt is None else float(tilt)
+        az, el, up_z = view_angles(rot, tl)
+        return Camera(az, el, (0.0, 0.0, -1.0 if up_z < 0 else 1.0), interactive=bool(interactive))
 
     def _set_angle(self, which, value):
         """Rotate/Tilt slider released or typed: store the angle, then move the camera (surfaces)
-        or redraw (flats and volumes, where rotate really does change the image)."""
+        or redraw (flats and volumes, where rotate really does change the image; the multi-axis
+        display's 3-D panel, as MATLAB redraws it)."""
         if self.v is None:
             return
         self._cancel_tool()
@@ -680,13 +725,20 @@ class MainWindow(QtWidgets.QMainWindow):
             report_error(e)
             return
         self.schedule_sync()
-        if not self._surface_camera(**{which: value}):
+        if not self._surface_camera():
             self.schedule_refresh()
 
     def _live_angle(self, which, value):
         """While the Rotate/Tilt thumb is dragged: surfaces follow the cursor (the camera alone
         is free to move); other base types wait for the release, as in MATLAB."""
         self._surface_camera(**{which: value})
+
+    def _scene_turned(self, rotate, tilt):
+        """The user turned a 3-D view with the mouse (the scene's on_camera, mlrSetRotate3d's
+        ActionPostCallback, has set the view's rotate and tilt): the Rotate and Tilt sliders
+        follow, without a redraw (their signals blocked)."""
+        self.rotateSE.set_value(rotate)
+        self.tiltSE.set_value(tilt)
 
     def _do_set(self, param, value):
         from ..core.view import view_set
@@ -795,6 +847,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # viewGet's GUI branches (clippingOverlayList...) must see the current checkbox state
         L.update_gui_state(self.v, bool(self.clipAcross.isChecked()), self._clip_sel)
         if is_empty(base_num):
+            self._scene_out = None
             self.imageView.show_image(np.zeros((2, 2, 3)))
             L.image_marks(self.v)                 # (an interrogator's marks: nothing to draw on)
             self.imageView.set_marks(None)
@@ -811,25 +864,19 @@ class MainWindow(QtWidgets.QMainWindow):
             report_error(e, "(refreshMLRDisplay)")
 
     def _draw_multi(self, out, base_num, mode):
-        """baseMultiAxis 1: coronal / sagittal / axial panels + 3-D; 2: the 3-D panel only."""
+        """baseMultiAxis 1: coronal / sagittal / axial panels + 3-D; 2: the 3-D panel only (a
+        gui/mainscene.py scene: the slice planes, their ROI lines, the surfaces drawn with
+        them)."""
         from ..core.prefs import get_pref
         from ..core.view import view_get
         from . import multiaxis as M
         parts = out.parts
         vox = np.ravel(view_get(self.v, "baseVoxelSize", base_num)).astype(float)
-        dims = np.ravel(view_get(self.v, "baseDims", base_num)).astype(float)
-        cur = np.ravel(view_get(self.v, "curCoords"))
         panels = {k: M.panel_2d(parts[k - 1], k, vox) for k in (1, 2, 3)} if mode == 1 else {}
-        planes = [M.plane_3d(parts[k - 1], k, cur, vox) for k in (1, 2, 3)]
         self._multi_shapes = {k: tuple(np.asarray(parts[k - 1].img).shape[:2]) for k in (1, 2, 3)}
-        # world frame X = -vox2*dim2, Y = vox1*dim1, Z = vox3*dim3; voxel i spans [i - 0.5, i + 0.5]
-        bounds = ((-vox[1] * (dims[1] + 0.5), -vox[1] * 0.5), (vox[0] * 0.5, vox[0] * (dims[0] + 0.5)),
-                  (vox[2] * 0.5, vox[2] * (dims[2] + 0.5)))
-        angles = M.view_angles(view_get(self.v, "rotateSurface") or 0, view_get(self.v, "baseTilt") or 0)
-        self.imageView.show_multi(mode, panels, planes, bounds, angles,
+        self._scene_out = ("multi", base_num, out)
+        self.imageView.show_multi(mode, panels, self._build_scene(),
                                   line_width=float(get_pref("roiContourWidth") or 1))
-        last = parts[2]                                   # dispColorbar only for the axial image
-        self.colorbar.set_colorbar(last.cmap, last.cbarRange)
 
     def _draw(self, out, base_num):
         from ..core.view import view_get
@@ -839,34 +886,98 @@ class MainWindow(QtWidgets.QMainWindow):
         # at the next one (plot/mainimage.py); none in the multi-axis display
         marks = L.image_marks(self.v)
         self.imageView.set_marks(None)
+        self._scene_out = None
+        self._surface_marks = ()
         mode = L.multi_axis_mode(self.v)
         if mode:
-            return self._draw_multi(out, base_num, mode)
-        if int(view_get(self.v, "baseType")) == 2:
-            surf = view_get(self.v, "baseSurface", base_num)
-            rgb = np.asarray(out.img, float).reshape(-1, 3).copy()
-            for roi in out.roi or []:
-                if roi is not None and roi.get("overlayImage") is not None:
-                    oc = np.asarray(roi.overlayImage, float)
-                    m = ~np.isnan(oc[:, 0])
-                    rgb[m] = 0.6 * rgb[m] + 0.4 * oc[m]          # ROI patch with FaceAlpha 0.4
-            # convert the triangles once: viewGet returns the stored array, so identity tells us
-            # the mesh has not changed, which lets ImageView repaint without re-uploading it
-            if surf.tris is not self._surf_tris_src:
-                self._surf_tris_src = surf.tris
-                self._surf_tris0 = np.asarray(surf.tris, np.int64) - 1
-            self.imageView.show_surface(surf.vtcs, self._surf_tris0, rgb,
-                                        rotate=float(view_get(self.v, "baseRotate") or 0),
-                                        tilt=float(view_get(self.v, "baseTilt") or 0))
+            self._draw_multi(out, base_num, mode)
+        elif int(view_get(self.v, "baseType") or 0) >= 2:
+            # the surface display: a gui/mainscene.py scene -- the surface, the bases drawn with
+            # it, its ROIs -- with this redraw's marks and the surface ROI tool's feedback
+            self._scene_out = ("surface", base_num, out)
+            self._surface_marks = self._surface_mark_items(marks)
+            self.imageView.show_surface_scene(self._build_scene())
         else:
             aspect = image_aspect(self.v, base_num, out.sliceIndex, out.rotate)
             from ..core.prefs import get_pref
             self.imageView.show_image(out.img, out.roi, aspect, labels=bool(view_get(self.v, "labelROIs")),
                                       roi_names=view_get(self.v, "roiNames"),
-                                      line_width=float(get_pref("roiContourWidth") or 1))
-        if marks is not None:
-            self.imageView.set_marks(marks)
-        self.colorbar.set_colorbar(out.cmap, out.cbarRange)
+                                      line_width=float(get_pref("roiContourWidth") or 1),
+                                      contours=out.get("surfaceContours"))
+            if marks is not None:
+                self.imageView.set_marks(marks)
+        # the colour bar MATLAB's figure ends up showing (render/display.py)
+        self.colorbar.set_colorbar(out.get("colorbarCmap"), out.get("colorbarRange"))
+
+    # -- the 3-D views (gui/mainscene.py scenes, drawn by gui/sceneview.py) ----------------------
+    def _build_scene(self):
+        """The 3-D scene of the last redraw -- the surface display, or the multi-axis display's
+        3-D panel (gui/mainscene.py) -- from its refresh_display output, with this redraw's marks,
+        the surface ROI tool's feedback, and rotate3d off while Interrogate Overlay is on
+        (mrInterrogator turns it off when it starts and on when it ends). Built again without
+        computing the display: the items that did not change are the very objects, which the
+        renderer keeps."""
+        from ..core.prefs import get_pref
+        from . import mainscene as MS
+        kind, _, out = self._scene_out
+        interactive = False if self._interrogate else None      # None: MATLAB's rule
+        if kind == "surface":
+            on_click, on_move = self.imageView.surface_handlers()
+            return MS.surface_scene(self.v, out, list(self._surface_marks) + list(self._surface_preview),
+                                    bgcolor=self.imageView.bgcolor, on_click=on_click,
+                                    on_move=on_move, on_turn=self._scene_turned,
+                                    interactive=interactive)
+        return MS.multi_axis_scene(self.v, out, bgcolor=self.imageView.bgcolor,
+                                   line_width=float(get_pref("roiContourWidth") or 1),
+                                   on_turn=self._scene_turned, interactive=interactive)
+
+    def _redraw_scene(self):
+        """Show the 3-D view again with its current extra items and interaction (_build_scene):
+        the surface ROI tool's feedback changed, or Interrogate Overlay was switched. Nothing when
+        no 3-D view is on screen or the current base is no longer the one drawn (a redraw is
+        due)."""
+        from ..core.view import view_get
+        drawn = self._scene_out
+        if self.v is None or drawn is None:
+            return
+        try:
+            if _first(view_get(self.v, "currentBase"), -1) != _first(drawn[1], -2):
+                return
+            scene = self._build_scene()
+            if drawn[0] == "surface":
+                self.imageView.show_surface_scene(scene)
+            else:
+                self.imageView.show_multi_scene(scene)
+        except Exception as e:  # noqa: BLE001
+            report_error(e, "(refreshMLRDisplay)")
+
+    def _surface_mark_items(self, marks):
+        """An interrogator's marks on the surface display, as scene items (gui/surfpick.py:
+        depth-tested dots at the vertices, half their size toward the viewer)."""
+        from ..core.view import view_get
+        from .surfpick import surface_mark_items
+        if marks is None or not len(marks.vertices):
+            return ()
+        surf = view_get(self.v, "baseSurface")
+        if surf is None or is_empty(surf.get("vtcs")):
+            return ()
+        return tuple(surface_mark_items(surf.vtcs, marks))
+
+    def _set_surface_preview(self, paths=(), vertices=()):
+        """The surface ROI tool's feedback (gui/surfpick.py surface_preview_items: its paths
+        between the clicked vertices and the vertices, white, on top) drawn over the surface
+        display; none when called without paths and vertices."""
+        from ..core.view import view_get
+        from .surfpick import surface_preview_items
+        items = ()
+        if self.v is not None and (len(paths) or len(vertices)):
+            surf = view_get(self.v, "baseSurface")
+            if surf is not None and not is_empty(surf.get("vtcs")):
+                items = tuple(surface_preview_items(surf.vtcs, paths, vertices))
+        if not items and not self._surface_preview:
+            return
+        self._surface_preview = items
+        self._redraw_scene()
 
     # ======================================================================================
     # mouse / interrogator
@@ -1049,6 +1160,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._set_interrogator_name(str(name))
         else:
             mlr.interrogator.pop(vn, None)
+        # rotate3d is off while the interrogator is on (mrInterrogator.m:337, :313-315): the 3-D
+        # view on screen gets its camera again (gui/mainscene.py interactive)
+        self._redraw_scene()
 
     # -- graph windows (selectGraphWin / newGraphWin): kept by the window's QtUI -------------
     @property
@@ -1368,14 +1482,14 @@ class MainWindow(QtWidgets.QMainWindow):
             from ..roi.surface import shortest_path
             v = t.vertices
             paths = [shortest_path(self._surf_graph, a, b) for a, b in zip(v[:-1], v[1:])]
-            self.imageView.set_surface_preview(paths, v)
+            self._set_surface_preview(paths, v)
         else:
             self.imageView.set_preview(t.preview())
 
     def _end_tool(self):
         self._tool = None
         self.imageView.set_tool_active(False)
-        self.imageView.set_surface_preview([])
+        self._set_surface_preview()
         for sc in getattr(self, "_tool_shortcuts", []):
             sc.setEnabled(False)
         picking = self._picking

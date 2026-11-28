@@ -192,10 +192,11 @@ def test_surface_hover_picking_and_polygon_tool(win, qtbot, monkeypatch):
     monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))      # see the ROI test: pin the keyboard state
     win.basePopup.setCurrentIndex(0)
     win.basePopup.activated.emit(0)                             # the surface base of the example session
-    qtbot.waitUntil(lambda: win.imageView.mesh is not None and win.imageView._surf is not None, timeout=20000)
+    qtbot.waitUntil(lambda: win.imageView.surface_scene() is not None, timeout=20000)
     assert int(view_get(win.v, "baseType")) == 2
-    # picking by screen position returns a vertex near the middle of the canvas
-    w, h = win.imageView.canvas.size
+    qtbot.wait(100)                                             # (the surface page laid out)
+    # picking by screen position returns a vertex near the middle of the surface display's canvas
+    w, h = win.imageView.surface.canvas.size
     vertex = win.imageView.pick_surface_vertex((w / 2, h / 2))
     assert vertex >= 0
     win._surface_pointer("move", vertex, 1)
@@ -384,11 +385,11 @@ def test_surface_rotate_moves_the_camera_without_redrawing(win, qtbot):
         pytest.skip("no surface base in this session")
     view_set(win.v, "curBase", surf)
     win.refresh()
-    qtbot.waitUntil(lambda: win.imageView._surf is not None, timeout=5000)
+    qtbot.waitUntil(lambda: win.imageView.surface_scene() is not None, timeout=5000)
 
     redraws = []
     win._refresh_timer.timeout.connect(lambda: redraws.append(1))
-    cam = win.imageView.cam3d
+    cam = win.imageView.surface.drawer.cam              # (the scene renderer's camera)
     before = (cam.azimuth, cam.elevation)
     win.rotateSE.committed.emit(45.0, False)
     qtbot.wait(150)
@@ -413,8 +414,9 @@ def test_surface_rotate_moves_the_camera_without_redrawing(win, qtbot):
 @pytest.mark.session
 def test_surface_colour_change_does_not_reupload_the_mesh(win, qtbot, monkeypatch):
     """Changing an overlay repaints the vertices; the 140k-vertex geometry must not be
-    re-uploaded. If this vispy version has no mesh_data.set_vertex_colors, the fallback does a
-    full set_data and the colours must still be right."""
+    re-uploaded: the scene renderer keeps the surface's visual (gui/sceneview.py SurfaceMesh)
+    and its data object and replaces the colours only -- no new vertex positions, no new faces
+    (the surface scene's mesh has the same vertex and face arrays: scene3d.same_geometry)."""
     from mrpytools.core.view import view_get, view_set
     names = view_get(win.v, "baseNames") or []
     surf = next((i + 1 for i, _ in enumerate(names) if int(view_get(win.v, "baseType", i + 1)) == 2), None)
@@ -422,15 +424,16 @@ def test_surface_colour_change_does_not_reupload_the_mesh(win, qtbot, monkeypatc
         pytest.skip("no surface base in this session")
     view_set(win.v, "curBase", surf)
     win.refresh()
-    qtbot.waitUntil(lambda: win.imageView.mesh is not None, timeout=5000)
-    key_before = win.imageView._surf_key
-    assert key_before is not None
+    qtbot.waitUntil(lambda: win.imageView.surface_scene() is not None, timeout=5000)
+    drawn = win.imageView.surface.drawer._drawn[0]
+    assert drawn.item.tag == "surface"
+    visual, data = drawn.visual, drawn.visual.mesh_data
 
     uploads = []
-    real_set_data = win.imageView.mesh.set_data
-    monkeypatch.setattr(win.imageView.mesh, "set_data",
-                        lambda *a, **k: (uploads.append(k.keys()), real_set_data(*a, **k))[1])
-    before = np.array(win.imageView.mesh.mesh_data.get_vertex_colors(), copy=True)
+    for name in ("set_vertices", "set_faces", "set_colors"):
+        real = getattr(visual, name)
+        monkeypatch.setattr(visual, name, lambda *a, _n=name, _r=real, **k: (uploads.append(_n), _r(*a, **k))[1])
+    before = np.array(data.get_vertex_colors(), copy=True)
     # 'overlayMax' is what the Max slider sets; there is no 'overlayClip' setter (a typo there
     # is silently ignored, and the fixture mutes mlr.warn, so check the image really changed)
     clip = np.ravel(np.asarray(view_get(win.v, "overlayClip"), dtype=float))
@@ -440,13 +443,13 @@ def test_surface_colour_change_does_not_reupload_the_mesh(win, qtbot, monkeypatc
     assert not np.array_equal(img_before, np.asarray(refresh_display(win.v).img, dtype=float)), \
         "the stimulus did not change the rendered image, so this test proves nothing"
     win.refresh()
-    after = np.asarray(win.imageView.mesh.mesh_data.get_vertex_colors())
+    now = win.imageView.surface.drawer._drawn[0]
+    after = np.asarray(now.visual.mesh_data.get_vertex_colors())
 
-    assert win.imageView._surf_key == key_before, "the geometry key changed although nothing moved"
+    assert now.visual is visual and visual.mesh_data is data, "the surface was drawn anew"
+    assert uploads == ["set_colors"], uploads              # the colours only
     assert not np.array_equal(before, after), "the new clip did not repaint the surface"
-    assert after.shape[0] == before.shape[0]
-    if uploads:
-        print(f"note: this vispy needed a full set_data ({list(uploads[0])}) - fallback path")
+    assert after.shape == before.shape
 
 
 # ------------------------------------------------------------------ user interface (step 2)
@@ -1584,10 +1587,12 @@ def test_search_for_voxel_click_ends_continuous_mode_and_cancel(win, qtbot):
 
 @pytest.mark.session
 def test_marks_layer_on_images_and_surfaces(win, qtbot):
-    """gui/imageview.py set_marks: dots at image positions on a 2-D base, at vertices on a
-    surface, nothing where they do not apply; None removes them."""
+    """gui/imageview.py set_marks: dots at image positions on a 2-D base, nothing where they do
+    not apply; None removes them. On a surface the marks are items of the surface display's
+    scene (gui/surfpick.py surface_mark_items): the redraw after mark_image draws a dot at each
+    vertex of the surface (numbers past its end left out), and the 2-D layer draws nothing."""
     from mrpytools.core.view import view_set
-    from mrpytools.plot.mainimage import ImageMarks
+    from mrpytools.plot.mainimage import ImageMarks, mark_image
     win.refresh()
     iv = win.imageView
     assert iv.set_marks(ImageMarks(points=np.array([[10.0, 20.0], [30.0, 40.0]]),
@@ -1597,8 +1602,13 @@ def test_marks_layer_on_images_and_surfaces(win, qtbot):
     assert iv.set_marks(None) == 0 and not iv._marks
     view_set(win.v, "curBase", 1)                                # the surface
     win.refresh()
-    assert iv.set_marks(ImageMarks(vertices=(5, 10 ** 9), size=12.0)) == 1   # (past the end: left out)
+    mark_image(win.v, vertices=(5, 10 ** 9), size=12.0)          # (past the end: left out)
+    win.refresh()
+    marks = [d for d in iv.surface.drawer._drawn if getattr(d.item, "tag", "") == "mark"]
+    assert len(marks) == 1 and len(marks[0].item.points) == 1
     assert iv.set_marks(ImageMarks(points=np.array([[1.0, 1.0]]))) == 0
+    win.refresh()                                                # the redraw after: gone
+    assert not [d for d in iv.surface.drawer._drawn if getattr(d.item, "tag", "") == "mark"]
     iv.set_marks(None)
 
 
@@ -1713,35 +1723,42 @@ def test_interrogate_overlay_off_ends_continuous_mode(win, qtbot):
 def test_surface_marks_are_depth_tested_toward_the_viewer(win, qtbot):
     """searchForVoxel's dot on a surface is depth-tested -- the far side of the brain hides it,
     as MATLAB's plot3 point -- and drawn half its size toward the viewer on the line of sight
-    through the vertex, so that the surface around it does not cut it; turning the camera puts
-    it on the new line of sight. Dots on a 2-D image stay on top."""
+    through the vertex, so that the surface around it does not cut it; turning the camera (the
+    Rotate slider) puts it on the new line of sight. Dots on a 2-D image stay on top. (On the
+    surface the dot is an item of the surface display's scene: gui/surfpick.py
+    surface_mark_items, placed by the scene renderer.)"""
     from mrpytools.core.view import view_set
-    from mrpytools.gui.imageview import SURFACE_FRONT_IS_MIN
-    from mrpytools.plot.mainimage import ImageMarks
+    from mrpytools.gui.sceneview import FRONT_IS_MIN, visual_gl_states
+    from mrpytools.plot.mainimage import ImageMarks, mark_image
     iv = win.imageView
     win.refresh()
     assert iv.set_marks(ImageMarks(points=np.array([[10.0, 20.0]]))) == 1
     assert iv._marks[0]._vshare.gl_state.get("depth_test") is False
     view_set(win.v, "curBase", 1)                                # the surface
     win.refresh()
-    assert iv.set_marks(ImageMarks(vertices=(5,), size=12.0)) == 1
-    assert iv._marks[0]._vshare.gl_state.get("depth_test") is True
-    vertex = np.asarray(iv._surf[0][5:6], float)
+    mark_image(win.v, vertices=(5,), size=12.0)
+    win.refresh()
+    drawer = iv.surface.drawer
+    mark = next(d for d in drawer._drawn if getattr(d.item, "tag", "") == "mark")
+    assert visual_gl_states(mark.visual)[0]["depth_test"] is True and not mark.item.on_top
+    assert mark.item.toward_viewer == 6.0
+    vertex = np.asarray(mark.points[0:1], float)                 # (the window's coordinates)
+    surface = drawer._drawn[0]
 
     def placed():
-        tr = iv.mesh.get_transform("visual", "canvas")
-        moved = np.asarray(iv._toward_viewer(vertex, 12.0), float)
+        tr = surface.visual.get_transform("visual", "canvas")
+        moved = np.asarray(mark.placed, float)
         a, b = (np.asarray(tr.map(p), float)[0] for p in (vertex, moved))
         a, b = a[:3] / a[3], b[:3] / b[3]
         assert abs(a[0] - b[0]) < 0.05 and abs(a[1] - b[1]) < 0.05      # the vertex's pixel
-        assert (b[2] < a[2]) == SURFACE_FRONT_IS_MIN                     # nearer the viewer
+        assert (b[2] < a[2]) == FRONT_IS_MIN                              # nearer the viewer
         assert 0 < np.linalg.norm(moved - vertex) < 50
         return moved
     m1 = placed()
-    assert iv.set_camera(rotate=90.0)
+    win.rotateSE.committed.emit(90.0, False)                     # the camera alone turns
+    assert next(d for d in drawer._drawn if getattr(d.item, "tag", "") == "mark") is mark
     m2 = placed()
     assert not np.allclose(m1, m2)
-    iv.set_marks(None)
 
 
 def test_quit_after_a_declined_save_asks(qtbot, tmp_path, monkeypatch):
@@ -2265,3 +2282,200 @@ def test_3d_viewer_colour_range_offset_faces_and_closing(win, qtbot):
     win._ui.close_figures()
     assert h.closed and fig.closed and not R3._OPEN
     assert not _params_dialogs(win, R3.DIALOG_TITLE)
+
+
+# ----------------------- the main window's 3-D views on scenes (gui/sceneview.py, 2026-11-28)
+def _show_surface(win, qtbot, base=1):
+    """Make ``base`` (a surface of the example session) the current base and wait for the
+    surface display's scene; returns its SceneDrawer."""
+    from mrpytools.core.view import view_set
+    view_set(win.v, "curBase", base)
+    win.refresh()
+    qtbot.waitUntil(lambda: win.imageView.surface_scene() is not None, timeout=20000)
+    qtbot.wait(100)                                    # (the surface page laid out)
+    return win.imageView.surface.drawer
+
+
+def _mouse(kind, pos):
+    """A Qt mouse event at canvas position ``pos`` without a button (a hover move)."""
+    from PySide6 import QtCore, QtGui
+    p = QtCore.QPointF(float(pos[0]), float(pos[1]))
+    none = QtCore.Qt.MouseButton.NoButton
+    return QtGui.QMouseEvent(kind, p, p, none, none, QtCore.Qt.KeyboardModifier.NoModifier)
+
+
+@pytest.mark.session
+def test_surface_display_draws_a_multidisplayed_surface_translucent(win, qtbot):
+    """0017b_left_WM with 0017b_right_WM multiDisplayed at baseAlpha 0.5 (the mlrAnatomy panel's
+    settings): the surface display is gui/mainscene.py's scene drawn by the scene renderer -- two
+    surface meshes, the current one opaque, pickable and pushed back for what lies on it, the other
+    translucent (its colours' alpha 0.5), drawn after the opaque items without writing depth --
+    and the canvas shows it, frame after frame."""
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.gui.sceneview import SurfaceMesh, visual_gl_states
+    view_set(win.v, "baseMultiDisplay", 1, 2)
+    view_set(win.v, "baseAlpha", 0.5, 2)
+    drawer = _show_surface(win, qtbot)
+    meshes = [d for d in drawer._drawn if isinstance(d.visual, SurfaceMesh)]
+    assert [d.item.tag for d in meshes[:2]] == ["surface", "altBase:0017b_right_WM"]
+    cur, alt = meshes[0], meshes[1]
+    assert drawer._drawn[0] is cur and cur.item.pickable and not cur.item.translucent
+    assert visual_gl_states(cur.visual)[0]["polygon_offset_fill"] is True
+    assert cur.visual.mesh_data.get_vertices().shape == (len(view_get(win.v, "baseSurface").vtcs), 3)
+    assert alt.item.alpha == 0.5 and alt.item.translucent and not alt.item.pickable
+    assert np.allclose(alt.visual.mesh_data.get_vertex_colors()[:, 3], 0.5)
+    assert visual_gl_states(alt.visual)[0]["depth_mask"] is False and alt.visual.order >= 5
+    assert all(not d.item.pickable for d in drawer._drawn[1:] if hasattr(d.item, "pickable"))
+    canvas = win.imageView.surface.canvas
+    bg = np.asarray(win.imageView.bgcolor, float) * 255
+    for _ in range(2):                                 # (frame after frame: the depth buffer clears)
+        img = canvas.render()
+        drawn = np.any(np.abs(img[..., :3].astype(float) - bg) > 12, axis=-1)
+        assert drawn.mean() > 0.05, drawn.mean()
+
+
+@pytest.mark.session
+def test_surface_picking_maps_a_vertex_to_the_readout(win, qtbot, monkeypatch):
+    """Hovering the surface display (a Qt mouse move on its canvas, through the scene renderer's
+    move throttle and picking) shows the coordinates of the vertex under the pointer -- the
+    readout always visible --; leaving clears them. With Interrogate Overlay on, rotate3d is off
+    (the camera is fixed) and a click goes to the interrogator with that vertex; off, rotate3d
+    comes back."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.gui import logic as L
+    drawer = _show_surface(win, qtbot)
+    native = win.imageView.surface.canvas.native
+    centre = (native.width() / 2, native.height() / 2)
+    vertex = win.imageView.pick_surface_vertex(centre)
+    assert vertex >= 0
+    hit = drawer.hit_at(centre)
+    assert hit.item == 0 and hit.vertex == vertex
+    expect = L.format_coords(L.surface_mouse_coords(win.v, vertex))
+    win._show_coords(None)
+    QtWidgets.QApplication.sendEvent(native, _mouse(QtCore.QEvent.Type.MouseMove, centre))
+    qtbot.waitUntil(lambda: win._readouts["base"][1].text() == expect["base"], timeout=5000)
+    assert win._readouts["scan"][1].text() == expect["scan"]
+    QtWidgets.QApplication.sendEvent(native, QtCore.QEvent(QtCore.QEvent.Type.Leave))
+    assert win._readouts["base"][1].text() == ""
+    # Interrogate Overlay: rotate3d off, the click runs the interrogator on the vertex
+    assert drawer.cam.interactive
+    win._interrogate_action.trigger()
+    assert win._interrogate and not drawer.cam.interactive
+    assert not win.imageView.surface_scene().camera.interactive
+    seen = []
+    monkeypatch.setattr(win, "_interrogate_coords", lambda c: seen.append(c))
+    drawer._clicked(centre, QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier)
+    qtbot.wait(50)
+    assert seen and seen[-1]["vertex"] == vertex
+    win._interrogate_action.trigger()
+    assert not win._interrogate and drawer.cam.interactive
+
+
+@pytest.mark.session
+def test_surface_sliders_and_a_mouse_turn_move_only_the_camera(win, qtbot, monkeypatch):
+    """Rotate / Tilt on a surface (released, typed or dragged) and a turn with the mouse move the
+    scene renderer's camera only: no refresh_display, the surface's visual and its data object
+    stay, nothing is uploaded again. A turn with the mouse sets the view's rotate and tilt
+    (mlrSetRotate3d: the turned view rounded) and the sliders follow without a redraw."""
+    from mrpytools.core.view import view_get
+    from mrpytools.plot.scene3d import turntable_angles
+    drawer = _show_surface(win, qtbot)
+    surface = drawer._drawn[0]
+    visual, data = surface.visual, surface.visual.mesh_data
+    calls, redraws = [], []
+    for name in ("set_vertices", "set_faces", "set_colors"):
+        real = getattr(visual, name)
+        monkeypatch.setattr(visual, name, lambda *a, _n=name, _r=real, **k: (calls.append(_n), _r(*a, **k))[1])
+    win._refresh_timer.timeout.connect(lambda: redraws.append(1))
+    win.rotateSE.committed.emit(120.0, False)
+    win.tiltSE.committed.emit(40.0, False)
+    assert float(view_get(win.v, "rotateSurface")) == 120.0 and float(view_get(win.v, "baseTilt")) == 40.0
+    assert (drawer.cam.azimuth, drawer.cam.elevation, drawer.cam.up) == \
+        turntable_angles(win._view_camera(None, None))
+    win.rotateSE.moved.emit(150.0)                     # the thumb dragged: the camera follows
+    assert (drawer.cam.azimuth, drawer.cam.elevation) == turntable_angles(win._view_camera(150.0, None))[:2]
+    assert float(view_get(win.v, "rotateSurface")) == 120.0
+    qtbot.wait(100)
+    assert not redraws and not calls
+    assert drawer._drawn[0].visual is visual and visual.mesh_data is data
+    # a turn with the mouse (as vispy's camera leaves it when the button is released)
+    drawer.cam.azimuth, drawer.cam.elevation = 30.0, -20.0
+    drawer._camera_released()
+    qtbot.wait(50)
+    assert float(view_get(win.v, "rotateSurface")) == 330.0 and float(view_get(win.v, "baseTilt")) == 20.0
+    assert win.rotateSE.value() == 330.0 and win.tiltSE.value() == 20.0
+    assert (drawer.cam.azimuth, drawer.cam.elevation) == (30.0, -20.0)     # the view stays put
+    assert not redraws and not calls and drawer._drawn[0].visual is visual
+
+
+@pytest.mark.session
+def test_multi_axis_3d_panel_draws_a_surface_with_the_slices(win, qtbot):
+    """The tseries volume in the multi-axis display with 0017b_left_WM multiDisplayed: the 3-D
+    panel is gui/mainscene.py's multi_axis_scene drawn by the scene renderer bound to the panel's
+    ViewBox -- the three slice planes (pushed back for their ROI lines) and the surface; the camera
+    is fixed in mode 1 and turns in the 3-D-only mode 2 (rotate3d), not while Interrogate Overlay
+    is on."""
+    from mrpytools.core.view import view_set
+    from mrpytools.gui.sceneview import visual_gl_states
+    view_set(win.v, "baseMultiDisplay", 1, 1)
+    win.basePopup.setCurrentIndex(4)
+    win.basePopup.activated.emit(4)                    # tseries volume
+    qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+    win._do_set("baseMultiAxis", 1)
+    iv = win.imageView
+    qtbot.waitUntil(lambda: iv.multi_scene() is not None, timeout=20000)
+    drawer = iv.multi.drawer
+    tags = [getattr(d.item, "tag", "") for d in drawer._drawn]
+    assert tags[0] == "slice:3" and {"slice:2", "slice:1", "altBase:0017b_left_WM"} <= set(tags)
+    plane = drawer._drawn[0]
+    assert visual_gl_states(plane.visual)[0]["polygon_offset_fill"] is True
+    alt = next(d for d in drawer._drawn if getattr(d.item, "tag", "") == "altBase:0017b_left_WM")
+    assert type(alt.visual).__name__ == "SurfaceMesh"
+    assert alt.visual.mesh_data.get_vertices().shape[0] > 100000
+    assert drawer.view is iv.multi._views["3d"] and not drawer.cam.interactive
+    win._do_set("baseMultiAxis", 2)                    # (a new grid: a new drawer)
+    qtbot.waitUntil(lambda: iv.multi.drawer.cam.interactive, timeout=20000)
+    drawer = iv.multi.drawer
+    assert "altBase:0017b_left_WM" in [getattr(d.item, "tag", "") for d in drawer._drawn]
+    win._interrogate_action.trigger()
+    assert not drawer.cam.interactive
+    win._interrogate_action.trigger()
+    assert drawer.cam.interactive
+    win._do_set("baseMultiAxis", 0)
+    qtbot.waitUntil(lambda: iv.stack.currentIndex() == 0, timeout=10000)
+
+
+@pytest.mark.session
+def test_surface_contours_on_a_volume_slice(win, qtbot):
+    """The example session's mrLastView.mat sets baseMultiDisplayContours for 0017b_left_WM: on the
+    tseries volume (its restored slice 102 cuts the hemisphere) the image shows the surface's
+    contours (refresh_display's surfaceContours) as line strips, one line visual per colour (WM/GM
+    and GM/CSF), with line's default width, drawn under the ROI lines; in multi-axis mode 1 the
+    2-D panels draw theirs."""
+    from mrpytools.render.display import refresh_display
+    from mrpytools.render.surfcontours import CONTOUR_LINE_WIDTH
+    win.basePopup.setCurrentIndex(4)
+    win.basePopup.activated.emit(4)                    # tseries volume
+    iv = win.imageView
+    qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0 and iv._shape != (361, 361), timeout=10000)
+    qtbot.waitUntil(lambda: len(iv._contours) > 0, timeout=10000)
+    out = refresh_display(win.v)
+    colours = []
+    for _, rgb in out.surfaceContours:
+        if tuple(rgb) not in colours:
+            colours.append(tuple(rgb))
+    assert colours and len(iv._contours) == len(colours)
+    for ln, rgb in zip(iv._contours, colours):
+        assert ln.width == CONTOUR_LINE_WIDTH and np.allclose(np.ravel(ln.color)[:3], rgb)
+        assert len(ln.pos) == sum(len(c) for c, col in out.surfaceContours if tuple(col) == rgb)
+        assert int(np.sum(~np.asarray(ln.connect))) == sum(1 for _, col in out.surfaceContours
+                                                            if tuple(col) == rgb)
+    kids = iv.view.scene.children
+    if iv._lines:                                      # (an ROI on this slice)
+        assert max(kids.index(c) for c in iv._contours) < min(kids.index(x) for x in iv._lines)
+    win._do_set("baseMultiAxis", 1)
+    qtbot.waitUntil(lambda: iv.multi_scene() is not None, timeout=20000)
+    assert sum(len(c) for c in iv.multi._contours.values()) >= 1
+    win._do_set("baseMultiAxis", 0)
+    qtbot.waitUntil(lambda: iv.stack.currentIndex() == 0, timeout=10000)
+    assert len(iv._contours) == len(colours)
