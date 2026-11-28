@@ -16,7 +16,8 @@ The 3-D counterpart of plot/figure.py. MATLAB code draws surfaces and slices wit
 status line, the axes' directions (``XDir`` / ``YDir`` / ``ZDir``) and data aspect (``daspect``),
 and optional handlers that turn a click, a key, a mouse move or a turn of the camera by the
 user into a new Scene. Every number (coordinates, colours) is computed when the scene is built,
-so viewers are tested without Qt; a window only draws (gui/scenewindow.py, with vispy). A scene
+so viewers are tested without Qt; a window only draws (gui/sceneview.py, with vispy: the scene
+windows of gui/scenewindow.py and the main window's 3-D views). A scene
 is shown with ``mlr.ui.show_scene(scene, name=...)`` (core/ui.py), which returns a handle with
 ``update(scene)``, ``close()`` and ``on_close(fn)``.
 
@@ -35,12 +36,13 @@ Interaction, as plain functions given their state by closure (as in plot/figure.
         return new_scene              #   mouse (MATLAB's rotate3d): MATLAB's view and camup
 
 A window redraws only what changed: items of the new scene that are the very objects it shows
-are kept; a :class:`Mesh` whose ``vertices`` and ``faces`` are the same arrays as those of the
-mesh it replaces at the same place keeps its visual and gets new colours (a surface's colours
-change on every overlay edit, its geometry rarely) -- no new vispy object, but vispy's
-MeshVisual uploads the mesh's face-indexed vertices and colours again (about 24 MB for a
-281k-face hemisphere), so a recolour is cheaper than a new mesh, not free; the camera is moved
-only when the new scene's :class:`Camera` differs from the last one (so a user's turn of an
+are kept; a :class:`Mesh` whose ``vertices`` are the same array as those of the mesh it replaces
+(the one with the same ``tag``; untagged: the one at the same place) keeps its visual and its vertex
+positions on the GPU (:func:`same_vertices`): only what differs is uploaded -- new colours (a
+surface's colours change on every overlay edit, its geometry rarely; n x 4 floats, 2.25 MB for a
+140k-vertex hemisphere) and/or new faces (a translucent mesh's faces re-ordered for a turned
+view; :func:`same_geometry` when the faces are the same array too); the camera is moved only
+when the new scene's :class:`Camera` differs from the last one (so a user's turn of an
 interactive camera stays until the scene asks for another view -- after a turn, the turned view
 counts as the last one). An item shown is therefore never modified in place -- build a new one.
 Tests call :func:`dispatch_click` / :func:`dispatch_key` / :func:`dispatch_move` /
@@ -66,6 +68,7 @@ instead of to whatever is shown, so hiding an item does not refit the view, and 
 from __future__ import annotations
 
 import math
+import weakref
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -77,7 +80,8 @@ __all__ = ["Mesh", "Lines", "Points", "ImagePlane", "Camera", "Scene", "Hit", "A
            "MATLAB_FIGURE_COLOR", "matlab_view_direction", "turntable_angles",
            "camera_from_turntable", "plane_transform", "plane_corners", "ray_plane_hit",
            "item_bounds", "scene_bounds", "scene_data_bounds", "axis_signs", "mirror_points",
-           "same_geometry", "dispatch_click", "dispatch_key", "dispatch_move", "dispatch_camera",
+           "same_geometry", "same_vertices", "dispatch_click", "dispatch_key", "dispatch_move",
+           "dispatch_camera",
            "Lighting", "camlight_direction", "lit_colors", "face_normals", "vertex_normals",
            "DrawState", "draw_states", "scene_view_direction", "OPAQUE_ORDER",
            "TRANSLUCENT_ORDER", "ON_TOP_ORDER"]
@@ -170,12 +174,15 @@ class Mesh:
 @dataclass(eq=False)
 class Lines:
     """Lines through ``points`` (n x 3): ``connect`` 'strip' -- one polyline (``plot3``) -- or
-    'segments' -- point pairs (0-1, 2-3, ...; an ROI's edges). ``width`` in pixels."""
+    'segments' -- point pairs (0-1, 2-3, ...; an ROI's edges). ``width`` in pixels. ``on_top``:
+    drawn over everything, last and without a depth test (the main window's ROI-tool preview on
+    a surface, which MATLAB draws over the patch); False: hidden behind nearer surfaces."""
     points: np.ndarray
     color: tuple = (0.0, 0.0, 0.0)
     width: float = 1.0
     connect: str = "strip"
     tag: str = ""
+    on_top: bool = False
 
     def __post_init__(self):
         self.points = _points(self.points, "Lines points")
@@ -191,7 +198,13 @@ class Points:
     """Dots at ``points`` (n x 3): ``plot(x, y, '.')`` / ``plot3``. ``colors`` (n x 3) one per
     point, or ``color`` for all; ``size`` in pixels (MATLAB's '.' with MarkerSize 1 is a dot
     of about 2). ``on_top``: drawn over everything (a 2-D view's marks over its image); False:
-    hidden behind nearer surfaces. ``pickable``: moves and clicks report the nearest point."""
+    hidden behind nearer surfaces. ``pickable``: moves and clicks report the nearest point.
+    ``toward_viewer`` (pixels, for dots that are not on top): each dot is drawn that many screen
+    pixels' worth nearer the viewer along its line of sight, so that the surface around the
+    vertex it marks does not cut it -- a dot is a flat sprite at its centre's depth -- while the
+    far side of the surface still hides it (searchForVoxel's mark: MATLAB's plot3 point;
+    plot/mainimage.py toward_viewer). The window places the dots again when its camera moves;
+    0: drawn at the points."""
     points: np.ndarray
     colors: Optional[np.ndarray] = None
     color: tuple = (0.0, 0.0, 0.0)
@@ -199,11 +212,16 @@ class Points:
     on_top: bool = True
     tag: str = ""
     pickable: bool = False
+    toward_viewer: float = 0.0
 
     def __post_init__(self):
         self.points = _points(self.points, "Points points")
         self.colors = _colours(self.colors, len(self.points), "Points colors")
         self.color = _rgb(self.color)
+        t = float(self.toward_viewer)
+        if not math.isfinite(t) or t < 0:
+            raise ValueError(f"Points toward_viewer: pixels, finite and >= 0, got {t}")
+        self.toward_viewer = t
 
 
 @dataclass(eq=False)
@@ -213,11 +231,14 @@ class ImagePlane:
     axes coordinates -- x = column, y = row, pixel centres at 1..n (the coordinates of
     ``imagesc`` and of figure.Image) -- as ``[x, y, 0, 1]`` to data coordinates
     (:func:`plane_transform`). Pixels are drawn as squares (nearest neighbour). ``pickable``:
-    moves and clicks over it report the image coordinates (:class:`Hit` ``x``/``y``)."""
+    moves and clicks over it report the image coordinates (:class:`Hit` ``x``/``y``).
+    ``polygon_offset``: lines lying on the plane are drawn in front of it (the main window's
+    multi-axis 3-D panel: ROI lines on the slice planes; gui/mainscene.py)."""
     image: np.ndarray
     transform: np.ndarray = field(default_factory=lambda: np.eye(4))
     tag: str = ""
     pickable: bool = True
+    polygon_offset: bool = False
 
     def __post_init__(self):
         img = np.asarray(self.image)
@@ -492,8 +513,17 @@ def same_geometry(old, new) -> bool:
     """True when ``new`` can be shown by recolouring ``old``: two meshes with the very same
     ``vertices`` and ``faces`` arrays, both coloured per vertex or both in one colour, lit
     alike."""
+    return same_vertices(old, new) and old.faces is new.faces
+
+
+def same_vertices(old, new) -> bool:
+    """True when ``new`` can be shown by keeping the visual of ``old`` and its vertex positions:
+    two meshes with the very same ``vertices`` array, both coloured per vertex or both in one
+    colour, lit alike -- their faces and colours may differ (a translucent mesh whose faces were
+    re-ordered for a turned view, a recolour): the window uploads only those
+    (:func:`same_geometry`: the faces are the same array too, a recolour at most)."""
     return (isinstance(old, Mesh) and isinstance(new, Mesh) and old.vertices is new.vertices
-            and old.faces is new.faces and (old.colors is None) == (new.colors is None)
+            and (old.colors is None) == (new.colors is None)
             and old.lighting == new.lighting)
 
 
@@ -509,7 +539,7 @@ ON_TOP_ORDER = 10.0
 
 @dataclass(frozen=True)
 class DrawState:
-    """How the window draws one item (gui/scenewindow.py applies it as the visual's OpenGL
+    """How the window draws one item (gui/sceneview.py applies it as the visual's OpenGL
     state): ``order`` (items are drawn in increasing order), ``depth_test``, ``depth_write``
     (glDepthMask; off for a translucent mesh, so that its faces neither hide each other nor what
     is drawn after it) and ``polygon_offset`` (glPolygonOffset fill: the faces pushed back a
@@ -530,11 +560,32 @@ def scene_view_direction(scene: Scene) -> np.ndarray:
     return matlab_view_direction(scene.camera.azimuth, scene.camera.elevation)
 
 
+#: the centres draw_states has computed, per point array: id -> (weak reference, centre). Items
+#: are never modified once shown (module docstring), so an array's centre stays; translucent
+#: meshes share their surface's vertex array (the main window's ROI patches: 140k vertices each),
+#: and the order is needed at every redraw, a turn of the camera included
+_CENTRES: dict = {}
+_CENTRES_LIMIT = 32
+
+
 def _centre(item) -> np.ndarray:
-    pts = item.vertices if isinstance(item, Mesh) else getattr(item, "points", np.zeros((0, 3)))
-    pts = np.asarray(pts, dtype=float)
-    pts = pts[np.all(np.isfinite(pts), axis=1)] if pts.size else pts
-    return pts.mean(axis=0) if len(pts) else np.zeros(3)
+    pts = item.vertices if isinstance(item, Mesh) else getattr(item, "points", None)
+    if pts is None:
+        return np.zeros(3)
+    hit = _CENTRES.get(id(pts))
+    if hit is not None and hit[0]() is pts:
+        return hit[1]
+    p = np.asarray(pts, dtype=float)
+    p = p[np.all(np.isfinite(p), axis=1)] if p.size else p
+    centre = p.mean(axis=0) if len(p) else np.zeros(3)
+    try:
+        ref = weakref.ref(pts)
+    except TypeError:                                   # (not an ndarray: not kept)
+        return centre
+    while len(_CENTRES) >= _CENTRES_LIMIT:
+        _CENTRES.pop(next(iter(_CENTRES)))
+    _CENTRES[id(pts)] = (ref, centre)
+    return centre
 
 
 def draw_states(scene: Scene) -> list:
@@ -543,17 +594,17 @@ def draw_states(scene: Scene) -> list:
     (:attr:`Mesh.translucent`) after them without writing depth, ordered back to front among
     themselves by their centre's distance along the view direction (each mesh is drawn whole:
     the scene orders its faces; two translucent meshes that interpenetrate blend in one order
-    only); points drawn on top (``on_top``) last, without a depth test. ``polygon_offset`` as
-    the mesh asks."""
+    only); points and lines drawn on top (``on_top``) last, without a depth test.
+    ``polygon_offset`` as the mesh asks."""
     states, translucent = [], []
     for i, it in enumerate(scene.items):
         if isinstance(it, Mesh) and it.translucent:
             translucent.append(i)
             states.append(None)
-        elif isinstance(it, Points) and it.on_top:
+        elif isinstance(it, (Points, Lines)) and it.on_top:
             states.append(DrawState(ON_TOP_ORDER, depth_test=False))
         else:
-            offset = isinstance(it, Mesh) and bool(it.polygon_offset)
+            offset = isinstance(it, (Mesh, ImagePlane)) and bool(it.polygon_offset)
             states.append(DrawState(OPAQUE_ORDER, polygon_offset=offset))
     if translucent:
         view = scene_view_direction(scene)

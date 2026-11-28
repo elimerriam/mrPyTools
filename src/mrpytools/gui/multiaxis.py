@@ -9,8 +9,14 @@ columns = the second in-plane base dimension (dims {1,2,3} minus k).
 ``view(-90,90)`` and ``YDir reverse``: screen right = image row, screen up = image column, which
 is ``rot90(img, 1)`` (same as single-axis display at rotate = 90).
 
-3-D panel (:94-146): three textured planes at ``curCoords`` in a world frame
-``X = base dim 2, Y = base dim 1, Z = dim 3`` with XDir reversed and daspect(1/voxelSize).
+3-D panel (:94-146): three textured planes at ``curCoords`` in a world frame ``X = base dim 2,
+Y = base dim 1, Z = dim 3`` with XDir reversed, each axis scaled by its own dimension's voxel
+size -- MATLAB's ``daspect(1./baseVoxelSize)`` scales axis X (dim 2) by the voxel size of dim 1
+and Y by that of dim 2, a stretch where the two differ (docs/differences.md, "Fixed on purpose";
+gui/mainscene.py's multi_axis_scene draws the same frame).
+
+Surface contours (displaySurfaceOnVolume, render/surfcontours.py) are drawn on the 2-D panels
+only, as in MATLAB (dispBase draws them into each slice axes; the 3-D panel shows none).
 """
 
 from __future__ import annotations
@@ -39,6 +45,9 @@ class Panel2D:
     shape: tuple                       # (nr, nc) of the *unrotated* image
     aspect: tuple                      # (sx, sy): pixel width, height of the *displayed* image
     rois: list = field(default_factory=list)   # [(lines x, lines y, rgb)] in displayed pixel units
+    # [(x (k,), y (k,), rgb)]: surface contours, polylines (connected in order) in displayed pixel
+    # units, transformed as the ROI lines; MATLAB draws them with line's default width (0.5 pt)
+    contours: list = field(default_factory=list)
 
 
 @dataclass
@@ -84,7 +93,8 @@ def _lines_of(roi):
 
 
 def panel_2d(part, slice_index, base_vox, base_dims=None) -> Panel2D:
-    """One 2-D panel: rotated image, aspect, and ROI segments in displayed pixel units
+    """One 2-D panel: rotated image, aspect, and ROI segments and surface contours (the part's
+    ``surfaceContours``, refresh_display in multi-axis mode 1) in displayed pixel units
     (``x`` = displayed column, ``y`` = displayed row, pixel centres at integers)."""
     img = np.asarray(part.img)
     nr, nc = img.shape[:2]
@@ -104,12 +114,21 @@ def panel_2d(part, slice_index, base_vox, base_dims=None) -> Panel2D:
         drow, dcol = image_to_display((nr, nc), rows, cols)
         color = tuple(float(c) for c in np.ravel(roi.color)[:3])
         p.rois.append((dcol, drow, color))                # x = displayed column, y = displayed row
+    contours = part.get("surfaceContours") if hasattr(part, "get") else None
+    for xy, rgb in (contours or []):
+        c = np.asarray(xy, float)
+        if c.ndim != 2 or len(c) == 0:
+            continue
+        # line(c(:,1), c(:,2)): x = column, y = row of the unrotated image, as the ROI lines
+        drow, dcol = image_to_display((nr, nc), c[:, 1], c[:, 0])
+        p.contours.append((dcol, drow, tuple(float(x) for x in np.ravel(rgb)[:3])))
     return p
 
 
 def world_matrix(base_vox):
     """World frame of the 3-D panel from base dims: X = -vox2*dim2 (XDir reverse), Y = vox1*dim1,
-    Z = vox3*dim3 (daspect(1./voxelSize)). 4x4, columns are (dim1, dim2, dim3, 1)."""
+    Z = vox3*dim3 (each dimension by its own voxel size: module docstring). 4x4, columns are
+    (dim1, dim2, dim3, 1)."""
     v = np.ravel(base_vox).astype(float)
     m = np.zeros((4, 4))
     m[0, 1] = -v[1]

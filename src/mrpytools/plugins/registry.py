@@ -12,11 +12,12 @@ items, interrogators and colormaps with mlrAdjustGUI. Here one registration hold
   reconcile/merge functions and interrogators it brings;
 * :class:`MenuCommand` -- a menu item that is not an analysis type: the Analysis menu's commands
   (motion compensation, averaging, concatenation, View/Modify Params & Recompute), the Plots
-  menu's plots, Overlays, File > Import / Export, Edit > Scan, Edit > Select Plugins, and
-  disabled placeholders for what is not ported yet;
+  menu's plots, Overlays, File > Import / Export, the imports of File > Base anatomy and File >
+  ROI, Edit > Scan, Edit > Select Plugins, and disabled placeholders for what is not ported yet;
 * :func:`register_interrogator` / :func:`register_function` -- functions found by name: the
   interrogators, and the reconcile/merge functions MATLAB calls with feval. An AnalysisType can
-  bring its own.
+  bring its own;
+* :func:`register_view_install` -- what a plugin does for each view whose window opens.
 
 Built from the registry: the menus listed in :data:`REGISTRY_MENUS` (:func:`menu_description`,
 a Qt-free tree that gui/mainwindow.py turns into QMenus and QActions); View/Modify Params &
@@ -30,7 +31,17 @@ the window itself (Plots > Interrogate Overlay's check state, the file dialogs o
 items, Quit, Close Window, the ROI drawing tools, ...); they sit outside the registry's menus or
 sections (Interrogate Overlay heads the Plots menu, above the registry's items; the /Edit
 section -- Select Plugins and what plugins add to Edit -- comes after the window's Edit > ROI
-submenu, before Preferences).
+submenu, before Preferences; the /File/Base anatomy section -- Use current scan, Export surface,
+the imports, and what plugins add there (mlrAnatomy's Make plane) -- comes after the window's
+Load and Load from volume directory, before its Save and Save As...; the /File/ROI section --
+Load from volume directory, Import, and what plugins add (Import Freesurfer Label) -- after the
+window's Load, before its Save selected ROI(s), Save Many and Save All).
+
+A plugin's per-view part -- MATLAB's ``<Name>Plugin('install', v)``, which mlrPlugin runs for
+every view whose window opens: the panels and controls it adds to the window (core/panels.py) and
+the viewSet callbacks it registers -- is :func:`register_view_install`'d; core/lastview.py's
+mr_open_window runs the installs (:func:`run_view_installs`) when a view is opened with a window,
+before mrLastView.mat is restored, as mrOpenWindow does.
 
 Functions are given as callables or as ``'package.module:attribute'`` strings. A string is
 imported when the function is first needed and looked up again at every call: analysis modules
@@ -59,7 +70,7 @@ __all__ = ["ANALYSIS_MENU", "REGISTRY_MENUS", "WINDOW_MENUS", "AnalysisType", "M
            "menu_entries", "entry_enabled", "entry_label", "recompute_analysis",
            "recompute_done", "check_registry", "check_analysis_struct", "resolve", "snapshot",
            "restore", "load_plugins", "available_plugins", "is_plugin_name", "NOT_PLUGINS",
-           "NO_PLUGIN_HELP"]
+           "NO_PLUGIN_HELP", "register_view_install", "view_installs", "run_view_installs"]
 
 log = logging.getLogger("mrpytools.plugins")
 
@@ -68,9 +79,12 @@ ANALYSIS_MENU = "/Analysis"
 #: The menus the main window builds from the registry (each in one place, in this order of
 #: precedence: an item belongs to the longest of these that its menu path starts with). Items
 #: elsewhere are refused (no window would show them). '/Edit' is the section of the Edit menu
-#: between the window's ROI submenu and Preferences (MATLAB's Select Plugins is there).
+#: between the window's ROI submenu and Preferences (MATLAB's Select Plugins is there);
+#: '/File/Base anatomy' the section of that submenu between the window's Load from volume
+#: directory and Save, '/File/ROI' the section of File > ROI between the window's Load and Save
+#: selected ROI(s) (the window's items there open its file dialogs).
 REGISTRY_MENUS = (ANALYSIS_MENU, "/Plots", "/Overlays", "/File/Import", "/File/Export",
-                  "/Edit/Scan", "/Edit")
+                  "/Edit/Scan", "/Edit", "/File/Base anatomy", "/File/ROI")
 #: Submenus inside a registry section that the window builds itself (they hold window-level
 #: items); nothing can be registered into them.
 WINDOW_MENUS = ("/Edit/Group", "/Edit/Base Anatomy", "/Edit/Analysis", "/Edit/Overlay",
@@ -411,6 +425,7 @@ class _Registry:
         self.entries: dict = {}            # name -> AnalysisType | MenuCommand, in menu order
         self.interrogators = FunctionTable("interrogator")
         self.functions = FunctionTable("reconcile/merge function")
+        self.view_installs: dict = {}      # plugin name -> install(view), in registration order
 
 
 _registry = _Registry()
@@ -578,7 +593,8 @@ def register_analysis(analysis: AnalysisType, *, replace: bool = False) -> Analy
 
 def register_command(command: MenuCommand, *, replace: bool = False) -> MenuCommand:
     """Register a menu command -- in the Analysis, Plots or Overlays menu, File > Import /
-    Export, Edit > Scan or the Edit section (:data:`REGISTRY_MENUS`) -- with the same rules as
+    Export, Edit > Scan, the Edit section or the sections of File > Base anatomy and File > ROI
+    (:data:`REGISTRY_MENUS`) -- with the same rules as
     :func:`register_analysis`: registering the name or the menu path of a placeholder replaces
     it in place (that is how a later port enables a disabled item)."""
     if not isinstance(command, MenuCommand):
@@ -990,9 +1006,11 @@ def check_analysis_struct(analysis) -> list:
 
 def snapshot():
     """The registry's contents, for :func:`restore` (tests/conftest.py undoes each test's
-    registrations with the two)."""
+    registrations with the two): entries, the two function tables, the interrogators' options
+    and the plugins' view installs."""
     return (dict(_registry.entries), dict(INTERROGATORS._refs), dict(FUNCTIONS._refs),
-            {k: dict(o) for k, o in INTERROGATORS.options.items()})
+            {k: dict(o) for k, o in INTERROGATORS.options.items()},
+            dict(_registry.view_installs))
 
 
 def restore(state):
@@ -1000,6 +1018,7 @@ def restore(state):
     (INTERROGATORS and RECONCILE_FUNCTIONS elsewhere refer to them)."""
     entries, interrogators, functions = state[:3]
     options = state[3] if len(state) > 3 else {}
+    installs = state[4] if len(state) > 4 else {}
     _registry.entries.clear()
     _registry.entries.update(entries)
     INTERROGATORS._refs.clear()
@@ -1008,12 +1027,74 @@ def restore(state):
     INTERROGATORS.options.update({k: dict(o) for k, o in options.items()})
     FUNCTIONS._refs.clear()
     FUNCTIONS._refs.update(functions)
+    _registry.view_installs.clear()
+    _registry.view_installs.update(installs)
+
+
+# ----------------------------------------------------------------------------------------------
+# a plugin's per-view install
+# ----------------------------------------------------------------------------------------------
+def _plugin_name_of(fn) -> Optional[str]:
+    module = fn.partition(":")[0] if isinstance(fn, str) else getattr(fn, "__module__", None)
+    if isinstance(module, str) and module.startswith(f"{__package__}."):
+        name = module[len(__package__) + 1:].split(".")[0]
+        if is_plugin_name(name):
+            return name
+    return None
+
+
+def register_view_install(fn, *, name: Optional[str] = None):
+    """Make ``fn(view)`` the part of a plugin that MATLAB's ``<Name>Plugin('install', v)`` does
+    for each view: what it adds to the view's window -- panels and controls (core/panels.py
+    adjust_gui) -- and the viewSet callbacks it registers. MATLAB's mrOpenWindow runs mlrPlugin,
+    which installs every selected plugin, after the window is made and *before* mrLastView.mat
+    is restored (mrOpenWindow.m:101), so that the callbacks a plugin registers fill its panel as
+    the bases load; core/lastview.py mr_open_window runs the installs at that point when a view
+    is opened with a window (:func:`run_view_installs`). A script or test that opens a view
+    without one calls the plugin's install itself. (What a plugin adds to the menus is
+    registered when the module is imported: :func:`register_command`.)
+
+    ``name``: the plugin's (default: the plugin module ``fn`` belongs to); registering a name
+    again replaces its install in place. ``fn`` is a function or a 'module:attribute' string.
+    Returns ``fn``."""
+    _check_ref(fn, "view install")
+    if name is None:
+        name = _plugin_name_of(fn)
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"(register_view_install) {fn!r}: give the plugin's name (name=...)")
+    _registry.view_installs[name] = fn
+    return fn
+
+
+def view_installs() -> dict:
+    """The registered view installs, {plugin name: function or reference}, in registration
+    order."""
+    return dict(_registry.view_installs)
+
+
+def run_view_installs(v) -> list:
+    """mlrPlugin(v): run every registered view install on the view ``v``, in registration order
+    (MATLAB: each selected plugin's ``<Name>Plugin('install',v)``). An install that raises is
+    reported through ``mlr.ui`` with its traceback and the others still run -- the window opens
+    without that plugin's part (MATLAB's mrOpenWindow would stop with the error). Returns the
+    names installed."""
+    from ..core.ui import report_error
+    done = []
+    for name, fn in list(_registry.view_installs.items()):
+        try:
+            resolve(fn)(v)
+        except Exception as e:  # noqa: BLE001
+            report_error(e, f"(mlrPlugin) Could not install plugin {name}:")
+            continue
+        done.append(name)
+    return done
 
 
 def load_plugins(names) -> list:
     """Import the plugin modules ``mrpytools.plugins.<name>``; each registers its analyses,
-    commands, interrogators and functions with the calls above when imported (MATLAB:
-    mlrPlugin(v) evals ``<Name>Plugin('install',v)`` for each selected plugin). ``names`` is a
+    commands, interrogators and functions with the calls above when imported, and the part it
+    does for every view whose window opens with :func:`register_view_install` (MATLAB: mlrPlugin(v)
+    evals ``<Name>Plugin('install',v)`` for each selected plugin, which adds both). ``names`` is a
     list or a comma-separated string. A plugin already imported is not imported again. Load
     plugins before the main window is created: it builds its registry menus once (MATLAB also
     needs a restart after a change of plugins). Returns the modules, in order; raises

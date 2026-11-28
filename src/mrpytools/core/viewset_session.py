@@ -847,6 +847,7 @@ def _set_newbase(v, param, val, args):
     view_set(v, "overlayCache", "clear", base_anatomy.name)
     view_set(v, "roiCache", "clear", base_anatomy.name)
     mlr.gui_set(v, "basePopup", _base_names(v))
+    _call_callbacks(v, "baseChange")        # (mlrGuiSet 'basePopup' runs them: mlrGuiSet.m:63-70)
     # Set it to be the current base Volume
     view_set(v, "curBase", new_base_num)
     _call_callbacks(v, "newBase")
@@ -872,6 +873,7 @@ def _set_deletebase(v, param, val, args):
     if not string_list:
         string_list = ["none"]
     mlr.gui_set(v, "basePopup", string_list)
+    _call_callbacks(v, "baseChange")        # (mlrGuiSet 'basePopup' runs them: mlrGuiSet.m:63-70)
 
 
 @setter("currentbase", "curbase", "curanat")
@@ -1231,3 +1233,4 @@ def _set_basename(v, param, val, args):
     if not is_empty(base_num):
         _base_set(v, base_num, "name", val)
         mlr.gui_set(v, "basePopup", view_get(v, "baseNames"))
+        _call_callbacks(v, "baseChange")    # (mlrGuiSet 'basePopup' runs them: mlrGuiSet.m:63-70)

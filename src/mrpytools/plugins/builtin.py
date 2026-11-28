@@ -7,6 +7,7 @@ here, or in a plugin module ``mrpytools.plugins.<name>`` -- and nothing in the G
 
 The menus built from the registry (registry.REGISTRY_MENUS) are the Analysis menu, the Plots
 menu (after the window's own Interrogate Overlay), the Overlays menu, File > Import and Export,
+the sections of File > Base anatomy and File > ROI between the window's Load and Save items,
 Edit > Scan and the Edit section (Select Plugins). Items not ported yet are disabled placeholders
 (``run=None``) with MATLAB's labels, order, separators and shortcuts: a later port enables one by
 giving its placeholder a ``run`` here, or a plugin by registering the same name or menu path,
@@ -228,6 +229,43 @@ register_command(MenuCommand(               # -> combineTransformOverlays (edit/
     run=_E + "combine:combine_transform_overlays_command",
     done=lambda names: None if not names else
     f"Installed {len(names)} overlay{'' if len(names) == 1 else 's'}: {', '.join(names)}"))
+
+# ==============================================================================================
+# File > Base anatomy and File > ROI: the sections between the window's own items (Base anatomy:
+# Load, Load from volume directory before; Save, Save As... after. ROI: Load before; Save
+# selected ROI(s), Save Many, Save All after -- their Qt file dialogs are the window's).
+# mrLoadRetGUI.fig's labels, order and separators; mrOpenWindow.m:96 adds Export surface after
+# Use current scan, with a separator (named by its function: it has no tag). Import FreeSurfer
+# subject... is mrPyTools' own (edit/surfaces.py import_freesurfer: mlrImportFreeSurfer, then
+# importSurfaceOFF); it is placed after Import surface, where a plugin's item put "after Import
+# surface" (mlrAnatomy's Make plane, as MATLAB's mlrAdjustGUI places it) then follows it, after
+# the imports. edit/surfaces.py has the import commands.
+# ==============================================================================================
+def _base_imported(base):
+    return None if base is None else f"Imported base anatomy: {base.name}"
+
+
+_BA = "/File/Base anatomy"
+_SU = "mrpytools.edit.surfaces:"
+register_command(MenuCommand(               # mrLoadRetGUI.m useCurrentScanMenuItem_Callback
+    name="useCurrentScanMenuItem", label="Use current scan", menu=_BA))
+register_command(MenuCommand(               # mrOpenWindow.m:96 -> mlrExportSurface
+    name="mlrExportSurface", label="Export surface", menu=_BA, separator=True))
+register_command(MenuCommand(               # mrLoadRetGUI.m importFlatMenuItem_Callback
+    name="importFlatMenuItem", label="Import flat", menu=_BA, separator=True,
+    title="Import flat", run=_SU + "import_flat", done=_base_imported))
+register_command(MenuCommand(               # mrLoadRetGUI.m importSurfaceMenuItem_Callback
+    name="importSurfaceMenuItem", label="Import surface", menu=_BA, title="Import surface",
+    run=_SU + "import_surface", done=_base_imported))
+register_command(MenuCommand(               # mrPyTools' own
+    name="importFreeSurferMenuItem", label="Import FreeSurfer subject...", menu=_BA,
+    after=_BA + "/Import surface", title="Import FreeSurfer subject",
+    run=_SU + "import_freesurfer", done=_base_imported))
+_FR = "/File/ROI"
+register_command(MenuCommand(               # mrLoadRetGUI.m loadFromVolumeDirectoryROIMenuItem
+    name="loadFromVolumeDirectoryROIMenuItem", label="Load from volume directory", menu=_FR))
+register_command(MenuCommand(               # mrLoadRetGUI.m importROIMenuItem_Callback
+    name="importROIMenuItem", label="Import", menu=_FR, separator=True))
 
 # ==============================================================================================
 # File > Import and File > Export (mrLoadRetGUI.fig; mrOpenWindow.m:93 adds Export for Analysis

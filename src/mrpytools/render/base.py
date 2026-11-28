@@ -38,6 +38,19 @@ def _matlab_squeeze(a: np.ndarray) -> np.ndarray:
     return a.reshape(rest, order="F")
 
 
+def _clamped_slice(vol_size, slice_num, slice_index: int) -> float:
+    """getBaseSlice's "validate sliceNum against base dimensions" (getBaseSlice.m:26-38): the
+    slice number capped at the base's size along ``slice_index`` (only from above, as MATLAB).
+    A surface (1 x nVtx data, baseSliceIndex 1) or a flat therefore always gets slice 1, whatever
+    the current slice of the base drawn with it. No base size: unchanged."""
+    slice_num = float(slice_num)
+    if not is_empty(vol_size):
+        vs = [int(x) for x in np.ravel(vol_size)]
+        slice_num = float(min(slice_num, vs[0] if slice_index == 1 else vs[1] if slice_index == 2
+                              else vs[2]))
+    return slice_num
+
+
 def get_base_slice(v, slice_num, slice_index: int, rotate: float, base_num: int, base_type: int):
     """[baseIm baseCoords baseCoordsHomogeneous] = getBaseSlice(view,sliceNum,sliceIndex,rotate,
     baseNum,baseType). Returns (im, coords (r,c,3,nd), coords_h (4,npix,nd)); Nones if no base."""
@@ -45,21 +58,18 @@ def get_base_slice(v, slice_num, slice_index: int, rotate: float, base_num: int,
     vol_size = view_get(v, "baseDims", base_num)
     base_data = view_get(v, "baseData", base_num)
     crop_type = "loose" if base_type == 0 else "crop"
-    slice_num = float(slice_num)
+    slice_num = _clamped_slice(vol_size, slice_num, slice_index)
     coords = coords_h = im = None
 
     if not is_empty(vol_size):
         vs = [int(x) for x in np.ravel(vol_size)]
         if slice_index == 1:
-            slice_num = min(slice_num, vs[0])
             x = slice_num * np.ones((vs[1], vs[2]))
             z, y = np.meshgrid(np.arange(1, vs[2] + 1, dtype=float), np.arange(1, vs[1] + 1, dtype=float))
         elif slice_index == 2:
-            slice_num = min(slice_num, vs[1])
             y = slice_num * np.ones((vs[0], vs[2]))
             z, x = np.meshgrid(np.arange(1, vs[2] + 1, dtype=float), np.arange(1, vs[0] + 1, dtype=float))
         else:
-            slice_num = min(slice_num, vs[2])
             z = slice_num * np.ones((vs[0], vs[1]))
             y, x = np.meshgrid(np.arange(1, vs[1] + 1, dtype=float), np.arange(1, vs[0] + 1, dtype=float))
         x, y, z = (a[:, :, None] for a in (x, y, z))
@@ -112,7 +122,9 @@ def base_nans_color(fig_color=None) -> np.ndarray:
     return np.array([0.0, 0.0, 0.0])
 
 
-_BASE_CACHE = memo.register("render.base.compute_base", limit=1)   # the arrays are large
+_BASE_CACHE = memo.register("render.base.compute_base", limit=4)   # the arrays are large; 4:
+# what one redraw uses -- the current base (or the multi-axis display's three slices) and the
+# multiDisplay bases drawn with it (render/multibase.py) -- least recently used first out
 
 
 def compute_base(v, base_num: int, slice_num, slice_index: int, rotate: float,
@@ -124,8 +136,19 @@ def compute_base(v, base_num: int, slice_num, slice_index: int, rotate: float,
     switching overlays, editing the colormap -- does not redo the base. That matters for flats
     and surfaces, where the coordinates of every cortical depth are rotated and reassembled
     (~175 ms on the example session); a volume slice is ~1 ms, and changing slices misses the
-    cache anyway. Only the last base is kept, because these arrays are large (~80 MB for a
-    flat). Callers must treat the result as read-only, which ``disp_base`` does.
+    cache anyway. The slice in the key is the one getBaseSlice uses, capped at the base's size
+    (:func:`_clamped_slice`): a multiDisplay surface drawn with a volume is called with the
+    volume's current slice (dispBase's ``viewGet(v,'curslice')``) but always shows all of
+    itself, so stepping through the volume's slices must not recompute it.
+
+    Up to four bases are kept (least recently used first out, core/memo.py): what one redraw
+    uses -- the current base, or the three slices of the multi-axis display, and the
+    multiDisplay bases drawn with it. They are large: one entry of a surface is ~91 MB for the
+    example session's 139,799-vertex hemisphere (``coords`` 1 x nVtx x 3 x 11 depths and
+    ``coordsHomogeneous`` 4 x nVtx x 11, in doubles), ~80 MB for a flat, and it also keeps alive
+    the 37 MB depth-coordinate array of viewGet 'baseCoordMap' whose id is in its key (an array
+    the depth-coords memo would otherwise drop when it evicts it). Callers must treat the result
+    as read-only, which ``disp_base`` does.
 
     The entry holds the base data *and* the coordinate array whose ids are in the key: before
     2026-11-24 it held only the data, so once the depth-coords memo had dropped an old coords
@@ -139,7 +162,8 @@ def compute_base(v, base_num: int, slice_num, slice_index: int, rotate: float,
     clip = view_get(v, "baseClip", base_num)
     cm = view_get(v, "baseCoordMap", base_num)
     coords = cm.coords if (not is_empty(cm) and "coords" in cm) else None
-    key = (int(base_num), base_type, float(slice_num), int(slice_index), float(rotate), gamma,
+    slice_key = _clamped_slice(view_get(v, "baseDims", base_num), slice_num, int(slice_index))
+    key = (int(base_num), base_type, slice_key, int(slice_index), float(rotate), gamma,
            id(base_data), np.shape(base_data), id(coords),
            np.asarray(clip, dtype=float).tobytes() if not is_empty(clip) else b"",
            str(get_pref("baseNaNsColor")),

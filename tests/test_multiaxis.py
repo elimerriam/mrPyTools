@@ -121,3 +121,72 @@ def test_plane_3d_segments_are_paired():
     np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[1], 1])[:3], [2, 4, 8])
     np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[2], 1])[:3], [5, 1, 8])
     np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[3], 1])[:3], [6, 1, 8])
+
+
+# ----------------------------------------------------------------------------------------------
+# surface contours on the 2-D panels (render/surfcontours.py; refresh_display mode 1)
+# ----------------------------------------------------------------------------------------------
+def test_panel_2d_surface_contours_transform_as_roi_lines():
+    """A part's surfaceContours (polylines, x = column and y = row of the unrotated image) go to
+    the panel exactly as its ROI lines do: the same points give the same displayed coordinates."""
+    part = _part(([3.0, 4.0], [2.0, 2.0]))
+    xy = np.array([[3.0, 2.0], [4.0, 2.0], [4.0, 5.0]])
+    part.surfaceContours = [(xy, (0.9, 0.4, 0.9)), (np.zeros((0, 2)), (0.4, 0.7, 0.9))]
+    p = M.panel_2d(part, 3, VOX)
+    (cx, cy, rgb), = p.contours                       # (the empty polyline is dropped)
+    (rx, ry, _), = p.rois
+    assert rgb == (0.9, 0.4, 0.9)
+    np.testing.assert_array_equal(cx[:2], rx.ravel())
+    np.testing.assert_array_equal(cy[:2], ry.ravel())
+    # displayed (row, col) of image point (row 5, col 4): row = NC - 4 + 1, col = 5
+    assert (cy[2], cx[2]) == (NC - 4 + 1, 5)
+    # the displayed pixel under each point is the unrotated pixel the point is on
+    for (x, y), dx, dy in zip(xy, cx, cy):
+        np.testing.assert_array_equal(p.img[int(dy) - 1, int(dx) - 1], part.img[int(y) - 1, int(x) - 1])
+    assert M.panel_2d(_part(), 3, VOX).contours == []
+
+
+def test_panel_2d_contours_of_a_multi_axis_display(tmp_path):
+    """refresh_display in multi-axis mode 1 gives each part its surface contours; panel_2d puts
+    them on the rotated panel -- checked against the geometry, not the transform panel_2d uses:
+    each slice is one voxel off the centre of the WM (radius 4) and GM (radius 6) octahedra, so
+    their contours are squares whose corners are 3 and 5 voxels out in the plane, on whole
+    voxels. The voxel under every corner of the displayed panel (np.rot90 of the part's base
+    coordinates, the rotation the panel shows) must be such a corner, in the slice."""
+    from _session_factory import make_session
+    from mrpytools.core.mlr import close_session
+    from mrpytools.core.view import view_set
+    from mrpytools.render.display import refresh_display
+    from test_surfcontours import CENTRE, octahedron, surface_base, volume_base
+    v = make_session(str(tmp_path / "s"), [np.zeros((4, 4, 3, 5), np.float32)])
+    try:
+        view_set(v, "newBase", volume_base())
+        wm, tris = octahedron(radius=4.0)
+        gm, _ = octahedron(radius=6.0)
+        view_set(v, "newBase", surface_base("s", wm, gm, tris))
+        view_set(v, "baseMultiDisplayContours", 1, 2)
+        view_set(v, "curBase", 1)
+        cur = np.array([CENTRE[0] + 1, CENTRE[1] + 1, CENTRE[2] + 1])
+        view_set(v, "curCoords", cur)
+        view_set(v, "baseMultiAxis", 1)
+        out = refresh_display(v)
+        for k in (1, 2, 3):
+            part = out.parts[k - 1]
+            p = M.panel_2d(part, k, (1.0, 1.0, 1.0))
+            assert [rgb for _, _, rgb in p.contours] == [(0.9, 0.4, 0.9), (0.4, 0.7, 0.9)]
+            shown = np.rot90(np.asarray(part.base.coords)[:, :, :, 0], 1)   # (dim1, dim2, dim3)
+            assert shown.shape[:2] == p.img.shape[:2]
+            inplane = [d for d in range(3) if d != k - 1]
+            for (dx, dy, _), out_by in zip(p.contours, (3.0, 5.0)):
+                assert len(dx) == 5 and dx[0] == dx[-1] and dy[0] == dy[-1]     # closed
+                corners = set()
+                for x, y in zip(dx, dy):
+                    assert x == int(x) and y == int(y)
+                    voxel = shown[int(y) - 1, int(x) - 1]          # displayed row y, column x
+                    assert voxel[k - 1] == cur[k - 1]              # in the slice
+                    off = voxel - np.asarray(CENTRE)
+                    assert sorted(abs(off[d]) for d in inplane) == [0.0, out_by]
+                    corners.add(tuple(off[inplane]))
+                assert len(corners) == 4                           # the four corners
+    finally:
+        close_session()

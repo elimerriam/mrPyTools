@@ -23,20 +23,34 @@ from test_viewset_analysis import DIMS, _cell, _install, env  # noqa: F401  (fix
 PKG = os.path.dirname(os.path.dirname(os.path.abspath(memo.__file__)))      # src/mrpytools
 SRC = os.path.dirname(PKG)
 
-# every module-level memo cache, with the size limit it had before the registry existed
+# every module-level memo cache, with its own size limit (render.base.compute_base keeps 4 since
+# 2026-11-28: the bases one redraw draws -- the multi-axis display's three slices and the
+# multiDisplay surfaces drawn with them)
 EXPECTED_CACHES = {
-    "render.base.compute_base": 1,
+    "render.base.compute_base": 4,
     "render.overlay.complex_field": 4,
     "render.rois.get_roi_base_coords": 16,
     "render.imgproc.rotate_plan": 4,
     "core.viewget_base_roi.depth_coords": 4,
     "core.viewget_base_roi.surface_vtcs": 4,
+    "render.multibase.alt_surface": 8,
+    "render.surfcontours.surface_slice": 50,
+    "render.surfcontours.triangle_index": 4,
+    "render.surfcontours.base_vertices": 4,
+    "gui.mainscene.faces": 8,
+    "gui.mainscene.face_order": 8,
+    "gui.mainscene.items": 24,
+    "gui.mainscene.roi_faces": 64,
+    "gui.mainscene.roi_meshes": 64,
 }
 
 
 def _import_cache_modules():
     import mrpytools.render.display  # noqa: F401  (base, overlay, imgproc)
     import mrpytools.render.rois  # noqa: F401
+    import mrpytools.render.multibase  # noqa: F401
+    import mrpytools.render.surfcontours  # noqa: F401
+    import mrpytools.gui.mainscene  # noqa: F401  (Qt-free)
     _ensure_handlers()                           # viewget_base_roi
 
 
@@ -154,6 +168,41 @@ def test_memo_cache_keeps_its_size_limit_and_freezes_its_entries():
     for k in range(50):
         unlimited.put(k, k)
     assert len(unlimited) == 50
+
+
+def test_memo_cache_drops_the_least_recently_used_entry():
+    """A lookup that finds an entry makes it the newest (LRU, not insertion order): a redraw that
+    uses as many entries as the limit -- render/base.py's four: the multi-axis display's three
+    slices and a multiDisplay surface -- keeps the ones it uses at every redraw."""
+    c = memo.MemoCache("test-lru", limit=3)
+    for k in "abc":
+        c.put(k, k.upper())
+    assert c.get("a") == "A"                              # a hit: now the newest
+    c.put("d", "D")                                       # full: the least recently used goes
+    assert list(c) == ["c", "a", "d"]
+    assert c["c"] == "C" and list(c) == ["a", "d", "c"]   # indexing counts as a use too
+    assert c.get("b") is None and c.get("b", 0) == 0      # (gone; a miss changes nothing)
+    assert list(c) == ["a", "d", "c"]
+    with pytest.raises(KeyError):
+        c["b"]
+    # replacing an entry evicts nothing else and makes it the newest
+    c.put("a", "A2")
+    assert list(c) == ["d", "c", "a"] and c.get("a") == "A2" and len(c) == 3
+    # the multi-axis pattern: three slices and a surface in four entries, one slice changing at
+    # each redraw -- every entry the next redraw needs is still there
+    c = memo.MemoCache("test-redraw", limit=4)
+    misses = []
+
+    def use(key):
+        if c.get(key) is None:
+            misses.append(key)
+            c.put(key, key)
+
+    for step in range(6):
+        for key in (("sagittal", 0), ("coronal", 0), ("axial", step), "surface"):
+            use(key)
+    assert misses == [("sagittal", 0), ("coronal", 0), ("axial", 0), "surface"] + \
+        [("axial", s) for s in range(1, 6)]
 
 
 def test_every_display_cache_is_registered_with_its_own_limit():

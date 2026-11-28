@@ -456,6 +456,15 @@ REGISTRY_OUTLINES = {
         (0, "separator", "", True, ""), (0, "item", "Dicom Info", False, "Ctrl+D"),
         (0, "item", "Info", True, "Ctrl+I")],
     "/Edit": [(0, "separator", "", True, ""), (0, "item", "Select Plugins", True, "")],
+    # mrLoadRetGUI.fig's items of these sections, mrOpenWindow.m:96's Export surface, and
+    # mrPyTools' own Import FreeSurfer subject... (the window's Load / Save items around them)
+    "/File/Base anatomy": [
+        (0, "item", "Use current scan", False, ""), (0, "separator", "", True, ""),
+        (0, "item", "Export surface", False, ""), (0, "separator", "", True, ""),
+        (0, "item", "Import flat", True, ""), (0, "item", "Import surface", True, ""),
+        (0, "item", "Import FreeSurfer subject...", True, "")],
+    "/File/ROI": [(0, "item", "Load from volume directory", False, ""),
+                  (0, "separator", "", True, ""), (0, "item", "Import", False, "")],
 }
 
 
@@ -475,6 +484,8 @@ def test_registry_menu_sections():
     assert R.menu_section("/Edit") == "/Edit" and R.menu_section("/Edit/My Tools") == "/Edit"
     assert R.menu_section("/Edit/ROI") is None and R.menu_section("/View") is None
     assert R.menu_section("/File") is None and R.menu_section("/File/Export") == "/File/Export"
+    assert R.menu_section("/File/Base anatomy") == "/File/Base anatomy"
+    assert R.menu_section("/File/ROI") == "/File/ROI" and R.menu_section("/File/Analysis") is None
     assert [e.name for e in R.menu_entries("/Edit")] == ["selectPluginMenuItem"]
     assert "infoScanMenuItem" in [e.name for e in R.menu_entries("/Edit/Scan")]
     # a plugin's items: in the /Edit section after Select Plugins, in a submenu of Edit > Scan,
@@ -515,6 +526,71 @@ def test_a_placeholder_of_another_menu_is_replaced_in_place():
     fv = R.register_command(dataclasses.replace(R.menu_entry("flatViewerMenuItem"), run=_run),
                             replace=True)
     assert fv.enable_if is not None and fv.label_for is not None and fv.run is _run
+
+
+def test_file_base_anatomy_and_roi_sections(monkeypatch):
+    """File > Base anatomy's imports run edit/surfaces.py's commands with the view (looked up when
+    run) and name the new base in the status bar, as the window's _import_command did; Use
+    current scan, Export surface and File > ROI's two items are placeholders; a plugin's item put
+    after Import surface (mlrAnatomy's Make plane) comes after mrPyTools' own Import FreeSurfer
+    subject..., at the end of the imports."""
+    from mrpytools.edit import surfaces as SURF
+    for name, fn in (("importFlatMenuItem", "import_flat"),
+                     ("importSurfaceMenuItem", "import_surface"),
+                     ("importFreeSurferMenuItem", "import_freesurfer")):
+        calls = []
+        monkeypatch.setattr(SURF, fn, lambda v, *a, _c=calls: _c.append(v) or MatStruct(name="b1"))
+        e = R.menu_entry(name)
+        out = e.call("view")
+        assert calls == ["view"] and e.done_text(out) == "Imported base anatomy: b1", name
+        assert e.done_text(None) is None and not e.concurrent and R.entry_enabled(e, None), name
+    for name in ("useCurrentScanMenuItem", "mlrExportSurface", "loadFromVolumeDirectoryROIMenuItem",
+                 "importROIMenuItem"):
+        assert R.menu_entry(name).run is None and not R.entry_enabled(name), name
+    assert R.menu_entry("importROIMenuItem").path == "/File/ROI/Import"
+    R.register_command(MenuCommand(name="planeX", label="Plane X", menu="/File/Base anatomy",
+                                   after="/File/Base anatomy/Import surface", separator=True,
+                                   run=_run))
+    R.register_command(MenuCommand(name="labelX", label="Label X", menu="/File/ROI",
+                                   after="/File/ROI/Import", run=_run))
+    assert R.menu_outline(R.menu_description("/File/Base anatomy"))[-4:] == [
+        (0, "item", "Import surface", True, ""),
+        (0, "item", "Import FreeSurfer subject...", True, ""),
+        (0, "separator", "", True, ""), (0, "item", "Plane X", True, "")]
+    assert [n.label for n in R.menu_description("/File/ROI")] == [
+        "Load from volume directory", "Import", "Label X"]
+    with pytest.raises(ValueError, match="only items of"):
+        R.register_command(MenuCommand(name="x", label="X", run=_run, menu="/File/Overlay"))
+
+
+def test_view_installs_are_registrations(headless_ui):
+    """register_view_install: run in registration order by run_view_installs (mlrPlugin(v)); a
+    name registered again keeps its place; an install that raises is reported and the others
+    still run; snapshot/restore undo the registrations (tests/conftest.py)."""
+    before = R.snapshot()
+    calls = []
+    R.register_view_install(lambda v: calls.append(("a", v)), name="plugA")
+
+    def broken(v):
+        raise RuntimeError("no install")
+    R.register_view_install(broken, name="plugB")
+    R.register_view_install(lambda v: calls.append(("c", v)), name="plugC")
+    R.register_view_install(lambda v: calls.append(("a2", v)), name="plugA")     # replaced
+    assert list(R.view_installs())[-3:] == ["plugA", "plugB", "plugC"]
+    assert R.run_view_installs("view") == [n for n in R.view_installs() if n != "plugB"]
+    assert calls[-2:] == [("a2", "view"), ("c", "view")]
+    assert len(headless_ui.errors) == 1 and "Could not install plugin plugB" in \
+        headless_ui.errors[0].text and "no install" in headless_ui.errors[0].text
+    headless_ui.errors.clear()
+    with pytest.raises(ValueError, match="give the plugin's name"):
+        R.register_view_install(lambda v: None)          # not a plugin module's function
+    with pytest.raises(TypeError):
+        R.register_view_install("not a reference", name="x")
+    R.register_view_install("mrpytools.plugins.someplug:install")    # named by its module
+    assert "someplug" in R.view_installs()
+    R.restore(before)
+    assert "plugA" not in R.view_installs() and "someplug" not in R.view_installs()
+    assert R.snapshot() == before
 
 
 def test_args_concurrent_and_call():
@@ -707,7 +783,8 @@ def test_available_plugins_lists_modules_without_importing_them(plugin_dir):
 
 
 def test_plugin_names():
-    assert all(R.is_plugin_name(n) for n in R.available_plugins())   # (none ship yet)
+    assert all(R.is_plugin_name(n) for n in R.available_plugins())   # (mlrAnatomy ships)
+    assert "mlrAnatomy" in R.available_plugins()
     assert R.is_plugin_name("pRF") and R.is_plugin_name("GLM_v2")
     assert not any(R.is_plugin_name(n) for n in ("_x", "1x", "a-b", "", "x" * 64, None))
 

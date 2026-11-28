@@ -164,6 +164,12 @@ SUITES: dict = {s.name: s for s in (
           ("tests/test_spikes_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; the second "
                 "argument (Averages scan 1, 2.4 GB as double in MATLAB) is optional"),
+    Suite("anatomy", "reference_anatomy.mat", "anatomy_check.m",
+          "anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')",
+          ("tests/test_anatomy_reference.py", "tests/test_multibase_reference.py"),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first (the "
+                "mlrAnatomy plugin and mrUtilities' FreeSurfer label import); writes only into "
+                "a temporary folder"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

@@ -118,7 +118,8 @@ is checked: with `MRPY_STRICT_ARRAYS=1` (set for the whole test suite by tests/c
 by default so the GUI never raises) every array viewSet stores -- bases, analyses, overlays, ROIs
 and their fields, hence also loadAnat, mrLastView and analysis/ROI loads -- and every array a
 memo entry holds is made read-only, so an in-place edit raises where it happens (core/memo.py).
-The caches are registered in one place (`core/memo.py`) with their own size limits, and
+The caches are registered in one place (`core/memo.py`) with their own size limits -- the
+least recently used entry goes first (since 2026-11-28; before, the oldest) -- and
 `close_session` / `delete_view` empty them all, so they no longer keep a closed session's arrays
 alive.
 Each memo is covered by a test that edits the underlying data and checks the result follows.
@@ -130,7 +131,7 @@ Each memo is covered by a test that edits the underlying data and checks the res
 | `_complex_field` (corAnalInterp): `amp*exp(i*phase)` | formed over every voxel of the scan before sampling, so it cost 60-115 ms per redraw regardless of how much was on screen | `viewSet overlayDataReplace` (builds a new data cell) |
 | `_rotate_plan` (mrImRotate): sample grid + nearest-neighbour gather indices | a rotated flat rotates x, y and z at 11 depths -- 33 calls with an identical grid (8.8x) | shape, angle, bbox are the key |
 | `get_roi_base_coords` | does not depend on the displayed slice, but `xformROIcoords` supersamples every ROI voxel when the ROI and base grids differ (~200 ms per slice change) | ROI edits replace the coords array; transform and voxel sizes are in the key |
-| `compute_base` (last base only) | overlay edits (clip drags, colormaps) do not change the base, but it was recomputed every time (~175 ms for a rotated flat) | slice, orientation, rotation, base data, cortical-depth coords, clip, gamma, NaN colour |
+| `compute_base` (the four bases one redraw uses -- the current base or the multi-axis display's three slices, and the multiDisplay surfaces; least recently used first out; the last base only until 2026-11-28) | overlay edits (clip drags, colormaps) do not change the base, but it was recomputed every time (~175 ms for a rotated flat) | the slice getBaseSlice uses (capped at the base's size: 1 for a surface or flat), orientation, rotation, base data, cortical-depth coords, clip, gamma, NaN colour |
 
 Measured on the example session (`validation/perf_check.py`), `refreshMLRDisplay` went from 845 to
 94 ms for the flat, 542 to 96 ms for the surface and 361 to 15 ms for the volume; the window's own
@@ -1138,3 +1139,169 @@ defaultPrecision.
 | axes with grid, ticks and the labels X, Y, Z; axis tight vis3d | no axes; XDir, daspect, view(3) and the axis-tight extent (the window fits the camera to it once: hiding a slice does not refit the view, and Reverse X Axis keeps the zoom, as MATLAB's camera view angle stays) as MATLAB's |
 | the ROI patches of Perimeter and Grid are 2-point polygons | lines |
 | tic/toc and fprintf in the command window | mlr.disp messages (the log) |
+
+## Multiple base display and surface contours (2026-11-28)
+
+What refreshMLRDisplay draws for the flags the mlrAnatomy plugin's "Multiple base display" panel
+sets (render/multibase.py, render/surfcontours.py, render/display.py; the main window's 3-D views
+as scenes: gui/mainscene.py). With ``baseMultiDisplay`` a surface base is drawn into the 3-D axes
+of the current surface, or of a volume's multi-axis display, coloured with its own overlays and
+ROIs, with its own ``baseAlpha`` (refreshMLRDisplay.m:168-181), its vertices taken into the
+current base's frame by getBaseSurface (:598-625); with ``baseMultiDisplayContours`` its WM/GM and
+GM/CSF boundaries are drawn as lines over every volume slice shown as an image
+(displaySurfaceOnVolume / computeIntersection, :1013-1217). ``baseOverlay`` / ``baseOverlayAlpha``
+were already honoured (render/overlay.py add_base_overlays). The comparison with MATLAB is
+validation/anatomy_check.m (sections B and C) + tests/test_multibase_reference.py. (The example
+session's mrLastView.mat stores baseMultiDisplayContours = 1 for 0017b_left_WM: its volume bases
+now show that surface's contours, as MATLAB shows them.)
+
+**Kept on purpose (MATLAB quirks reproduced)**
+
+| MATLAB | mrPyTools |
+|---|---|
+| The GM/CSF contours are drawn only when the WM/GM contours of that surface are not empty (:1073 tests `contoursWM` twice, a typo): a slice that cuts only the pial surface -- the top of a gyrus, the top slices of the brain -- shows no line | the same by default; `surface_contours(..., gm_requires_wm=False)` draws them |
+| A contour breaks into separate cells where the two triangles sharing an edge lie on opposite sides of it: each computes the edge's crossing from its own lone vertex, the two doubles need not be equal, and the chaining (`ismember(...,'rows')` on exact doubles) does not join them. What is drawn is the same, only the number of line objects differs | the same chaining and arithmetic, so the same cells wherever the vertex coordinates are MATLAB's doubles. They are not always: MATLAB's `base2surf\X` (mldivide's LU solve) and numpy's solve may round the vertex transform differently in the last bit, and that alone changes the cells (in a test with `inv` against `solve`, 46 of 56 contour sets of the example surfaces had other cells: 589 against 609 lines). tests/test_multibase_reference.py therefore checks the geometry within 1e-9 and the chaining exactly on MATLAB's own points |
+| `cSurf` (the colour pair of a surface) counts only surfaces whose contours were not cached | counted for every contour surface; with MATLAB's `numberDifferentColors = 1` every surface gets [.9 .4 .9] / [.4 .7 .9] either way |
+| The rotation of a volume slice that is not a multiple of 90 draws no contours, with a warning at every redraw; a displayed base without base2mag likewise | the same warnings (`mlr.warn`) at every redraw, nothing drawn |
+| computeIntersection's branch for other rotations ("not tested") rotates about the origin and leaves the homogeneous 1 as a third column of the coordinates | kept as written in `compute_intersection` (unreachable from the display, which returns first) |
+| In the 3-D-only multi-axis mode the slices' dispBase draws nothing (hAxis = []): no contours there; the 3-D panel never shows contours | the same (the parts of mode 2 have empty `surfaceContours`) |
+| getBaseSurface draws a multiDisplay surface at its cortical depth between innerCoords and outerCoords (WM and GM), while the current surface is drawn between innerVtcs and outerVtcs (WM and the inflated surface) | the same |
+
+**Fixed on purpose**
+
+| MATLAB | mrPyTools |
+|---|---|
+| Each multiDisplay base's dispBase draws the colour bar again (dispColorbar is true at every call), so the colour bar left on screen is the last multiDisplay base's while the current base is coloured with its own: with a setRangeToMax overlay the bar shows the range of the *other* surface's vertices -- the current hemisphere coloured over its values, the numbers under the bar those of the hemisphere drawn beside it -- and with a base overlay on that base no bar at all (addBaseOverlays: cmap = []) | the colour bar of the current base -- of the axial slice in the multi-axis display, the bar MATLAB draws before its loop over the multiDisplay bases --: refresh_display's `colorbarCmap` / `colorbarRange` (the fields the window shows, rather than `out.cmap`). `refresh_display(v, matlab_colorbar=True)`, or render/display.py `MATLAB_COLORBAR = True`, gives MATLAB's |
+| The multi-axis 3-D panel sets `daspect(1./baseVoxelSize)` on axes whose X holds base dimension 2 and Y dimension 1, so a voxel of dimension 2 is drawn as long as a voxel of dimension 1 and vice versa: visible only when the voxel sizes of dimensions 1 and 2 differ, as the planes and multiDisplay surfaces stretched by v1/v2 along X (relative to Y) | each axis scaled by its own dimension's voxel size, the true shape -- as the window has always drawn the panel (gui/multiaxis.py world frame, gui/mainscene.py `multi_axis_scene`); the same picture for the user's data (isotropic anatomies, anat01_mr_0050 0.7 mm) and wherever v1 = v2 |
+| The 3-D panel's slices are `surf`s over the voxel grid 1..n with 'FaceColor' 'texturemap', which stretches the n pixels of a row over the n - 1 voxel spacings: pixel k is centred at 1 + (k - 1/2)(n - 1)/n instead of k, the image shrunk by (n - 1)/n about its centre -- up to half a voxel off at the edges, visible only zoomed in, against the ROI lines and multiDisplay surfaces MATLAB draws at the voxel centres | each pixel centred on its voxel, as on the 2-D panels (gui/mainscene.py `slice_plane_transform`) |
+| Crashes the redraw: a contour surface whose coordMap has no innerCoords, outerCoords or tris, or whose base2mag is empty (base2base [] in `base2surf\...`) | no contours for that surface |
+| The contours are cached in the base cache under the base's and the surface's names, slice, orientation and rotation only: after a change of either base's sform they stay where they were until the cache is cleared | the memo's key also holds base2base and the surface's coordinate arrays (by identity), so the contours follow |
+
+**Unavoidable / presentation**
+
+| MATLAB | mrPyTools |
+|---|---|
+| Each visible ROI on a surface (the current one and every multiDisplay one: their dispBase calls displayROIs) is a separate patch of the whole surface, FaceVertexCData NaN outside the ROI and the ROI's colour in it, 'facecolor' 'interp', FaceAlpha 0.4: a face with a NaN vertex colour is not drawn, so the faces tinted are those whose three vertices are in the ROI | the same, as a translucent mesh per ROI (alpha 0.4, the ROI's colour; displayROIs' order) of those faces over the surface, whose polygon offset lets the patch win the depth test (gui/mainscene.py ROI patches). Until 2026-11-28 the window blended 0.4 of the ROI's colour into the surface's vertex colours instead, which also tinted the faces with only one or two vertices in the ROI: a one-face halo around every ROI |
+| MATLAB's `inv` of a singular matrix warns ("Matrix is singular to working precision") and returns Inf: a multiDisplay surface whose base2base is singular (a degenerate sform of the current base or of that surface) gets non-finite vertices and is not drawn, and a contour surface with a singular sform intersects nothing | numpy's `inv` raises, which stopped the redraw: render/multibase.py and render/surfcontours.py catch it and do what MATLAB's Inf leads to -- the warning (the log), NaN vertices (gui/mainscene.py draws no face with a non-finite vertex), no contours. (viewGet base2base itself still raises for a singular base2mag elsewhere) |
+| dispBase draws every base of type >= 2 as a patch; rotate3d is turned on only for baseType 2 or multi-axis mode 2 (:158-164), and mrInterrogator turns it off while it is active (mrInterrogator.m:337) and on again at its end (:313-315) | the same: `surface_scene` takes any type >= 2; the scenes' `interactive=None` is MATLAB's rule (a type-3 surface is not turned), and the window passes `interactive=False` while Interrogate Overlay is on |
+| `camtarget(mean(vtcs))` (surface) / `camtarget(dims([2 1 3])/2)` (multi-axis) with `camva 9` | the scene's axis limits centred on that point, holding everything drawn; the window fits its camera to them: the same centre, a zoom that shows it all |
+| rotate3d's ActionPostCallback (mlrSetRotate3d) sets Rotate and Tilt from the rounded View; the view stays where the mouse left it until the next redraw, whose setMLRViewAngle uses the rounded values | the same (the scene's `on_camera`); camup after such a round trip is always +z, as in MATLAB |
+| The contours are `line` objects with the default width (0.5 pt) | returned as polylines with their colour; the width is the window's (surfcontours.CONTOUR_LINE_WIDTH = 0.5) |
+
+**Performance.** The contours are memoised (MATLAB's base-cache entry): on the example session the
+left hemisphere (281,322 triangles) on anat01_mr_0050 costs 8-13 ms for a new slice (both
+boundaries; 18 ms the first time, when the vertices are taken into the anatomy -- memoised
+separately), 0.2 ms for a redraw of the same slice. A redraw without any multiDisplay or contour
+base reads the bases' flags in one pass over view.baseVolumes (the same fields viewGet returns):
+no measurable cost (a volume's redraw: 12 ms with the corAnal shown). A multiDisplay surface costs
+its own overlays (~22 ms for the corAnal on 140k vertices: the right hemisphere with the left one
+45 ms a redraw, 23 ms alone). render/base.py's memo keeps the four bases one redraw uses -- the
+current base or the multi-axis display's three slices, and the multiDisplay surfaces --, least
+recently used first out (core/memo.py), and keys a surface on the slice getBaseSlice really uses
+(1: dispBase asks for it at the volume's current slice). Until 2026-11-28 it evicted in insertion
+order and keyed on the volume's slice, so every slice step in anat01_mr_0050's multi-axis display
+recomputed the left hemisphere's base and one of the other two slices: 85 ms a step (3 bases
+computed), now 59 ms (1: the slice that moved); without a multiDisplay surface 39 ms (1.5 bases a
+step) against 38 ms (1) (sandbox timings). Memory: a surface's entry is ~91 MB for the 139,799
+vertices (coords 1 x nVtx x 3 x 11 depths and coordsHomogeneous 4 x nVtx x 11, doubles), and it
+keeps alive the 37 MB depth-coordinate array whose id is in its key (viewGet baseCoordMap's memo
+would drop it when evicting it): ~260 MB for the current surface with one multiDisplay surface, at
+most ~0.5 GB (four surfaces).
+
+**The window (GUI).** The main window draws its surface display and the multi-axis display's 3-D
+panel as these scenes with the program's one 3-D renderer (gui/sceneview.py, also the viewers'
+and the 3D Viewer's windows).
+
+| MATLAB | mrPyTools |
+|---|---|
+| The ROI tool on a surface (drawROI's polygon) takes button presses on the patch, and rotate3d, on for a surface, takes the press too: a press-and-drag turns the view | a click (press and release without moving) adds a vertex and a drag turns the view; the second click of a double click adds no vertex. The interrogator, while Interrogate Overlay is on (rotate3d off, as in MATLAB), runs on a click as well |
+| A turn of the 3-D-only multi-axis display or of a surface with the mouse moves the Rotate and Tilt sliders (mlrSetRotate3d) | the same; the sliders move without a redraw. Dragging a slider's thumb on a surface turns the view while the thumb moves (MATLAB turns it when the thumb is released) -- as the window did before |
+| The surface contours are `line`s 0.5 points wide | 1 pixel wide on screen: OpenGL lines are at least a pixel wide (vispy rounds a smaller width up) |
+
+## mlrAnatomy plugin and FreeSurfer label import (2026-11-28)
+
+Plugin/mlrAnatomy/mlrAnatomyPlugin.m is plugins/mlrAnatomy.py: the "Multiple base display" panel
+(a popup of the surface bases; MultiDisplay and Contours checkboxes; Alpha; a base Overlay colour
+and its alpha; for a plane base its rotation about X/Y/Z and its centre's shift), the viewSet
+'baseChange' / 'curBaseChange' callbacks that keep it current, and File > Base anatomy > Make
+plane (mlrAnatomyMakePlaneBase, calcPlaneCoords). The panel is core/panels.py's Qt-free model of
+mlrAdjustGUI's panels and controls ('add','panel' / 'add','control' / 'get' / 'set'; mlrGuiSet
+'addPanel' / 'dispPanel' / 'hidePanel'), which the window draws as a docked panel; a plugin's
+per-view install is plugins/registry.py `register_view_install`, run by core/lastview.py
+mr_open_window before mrLastView.mat is restored (mrOpenWindow.m:101). mlrGuiSet 'basePopup' now
+runs the 'baseChange' callbacks (viewSet newBase, deleteBase, baseName), as MATLAB's does.
+File > ROI > Import Freesurfer Label runs roi/fslabel.py, a port of mrUtilities'
+mlrImportFreesurferLabel, mlrGetSurfaceNames and mlrMakeROIFromSurfaceVertices. File > Base
+anatomy and File > ROI have registry sections now (Use current scan, Export surface, the
+imports; Load from volume directory, Import), into which the plugin's two items go. The
+comparison with MATLAB is validation/anatomy_check.m (sections A and D) +
+tests/test_anatomy_reference.py; tests/test_mlranatomy.py and test_fslabel.py also check
+calcPlaneCoords against a literal transcription of it, the interpolation against values worked
+out by hand, and the label import against a direct computation on s0017b's surfRelax files.
+
+**Not ported**: the fascicle controls (mrLoadRet/PluginAlt/mlrLife makes fascicle bases): a base
+with `fascicles` loads, saves and is listed (as MATLAB lists base type 3) with its fascicles
+unchanged, but no fascicle control is shown -- the help text Select Plugins shows is MATLAB's,
+which mentions them; the ROI listbox MATLAB has commented out; mlrImportFreesurferLabel's
+doTestInMLR; mlrAdjustGUI's 'add','menu' / 'interrogator' / 'colormap' and 'remove' (menus,
+interrogators and colormaps are registrations made when a plugin is imported).
+
+**Kept on purpose (MATLAB quirks reproduced)**
+
+| MATLAB | mrPyTools |
+|---|---|
+| A rotation radio button writes the plane's angle into the edit box with `sprintf('%i',val)`: an angle typed with a decimal (12.5) reads '1.250000e+01' when its axis is chosen again; the slider and the edit box write '%0.1f'; the centre writes '%0.1f' everywhere | the same (`core/panels.py sprintf_i`) |
+| The popup keeps the base it selected when bases are added: a new plane or surface is listed but not selected, and a plane's controls appear only once it is chosen | the same |
+| The popup lists base type 3 (mlrLife's fascicle bases) with the surfaces | the same |
+| A base overlay that is a string but not one of color2RGB's names is appended to the Overlay popup, which keeps it | the same |
+| The plane base copies the volume's fields (its rotate of 90, curCoords, clip, range, gamma, ...): the plane is first shown turned by the volume's rotation | the same |
+| calcPlaneCoords: a grid of size(canonical,2) x size(canonical,1) vertices through slice round(dims(3)/2), rotated by rotxy*rotyz*rotxz about dims/2 (not the centre voxel, (dims+1)/2), shifted by (x, y, z); the triangles from the canonical's dims; data by interp3 'linear', 0 outside; the slider rounds to whole degrees (voxels), the edit box to 0.1 and clips to 0..360 (-100..100), `max`/`min` ignoring NaN (an entry 'nan' sets 0, or -100 for the centre) | the same arithmetic (`calc_plane_coords`; render/imgproc.py interp3) |
+| Make plane asks only with several volume bases; the one with most voxels first (the first of them on a tie) | the same |
+| The plane keeps the volume's data as `plane.canonical`: File > Base anatomy > Save writes it into the base's .mat, and mrLastView.mat holds it (~180 MB as double for anat01_mr_0050, 224 x 320 x 320 as loadAnat orients it) | the same; in memory it is the volume's own array, not a copy |
+| The checkboxes, Alpha and Overlay act on the popup's base: with 'empty' (no surface) they set nothing but redraw | the same |
+| `mlrAdjustGUI(v,'add','panel',name)` without a size calls the panel 'Default panel' | the same in `adjust_gui` |
+| A label's ROI is named after the file ('lh.V1_exvivo.label'); the hemisphere is the name's first part, else asked with 'right' first (the default); the ROI's voxels are `round(d*WM + (1-d)*GM)` at MATLAB's 0:0.1:1 (bit for bit), each once, ordered by their linear index (third coordinate, then second, then first); voxelSize and xform the anatomy's (sform unless its code is 0) | the same |
+| mlrMakeROIFromSurfaceVertices stores the imported surface base in `roi.surface` and then calls isroi, which removes the field at once: the ROI returned has none | the same: neither that ROI nor the one viewSet newROI installs carries the surface |
+
+**Fixed on purpose**
+
+| MATLAB | mrPyTools |
+|---|---|
+| Errors in the plane callbacks: with no plane selected (`b.plane` of []), and after an entry that is not one number in the rotation or centre box (`round([])` goes on into calcPlaneCoords) | nothing happens; the box shows the plane's value again |
+| An Alpha or Overlay Alpha entry of several numbers fails (`&&` on a vector) | a bad value: the box shows the base's value again, as for any value outside 0..1 |
+| multiBaseOverlay with a Value outside the popup's list, multiBaseListboxSelect for a base no longer there | nothing happens |
+| calcPlaneCoords of a 2-D volume (size gives two dimensions) | taken as n x m x 1 |
+| mlrMakeROIFromSurfaceVertices: a label of one vertex (squeeze turns its coordinates into a column) and voxels outside the anatomy (sub2ind: 'Out of range subscript.') fail | one vertex works; outside voxels are kept, in the order MATLAB's linear index gives where it succeeds (`fix_out_of_range=False` raises MATLAB's error) |
+| mlrImportFreesurferLabel: the directory form given surface names fails (it tests `rightSurfaceNAmes`, a typo); a label without vertices fails (the vertex list is never assigned); a vertex number beyond the surface makes a struct with only a name after the mismatch message (newROI then refuses it); a label that cannot be imported in the directory form becomes a struct with only a colour; a cancelled dialog fails on an unassigned output; mlrGetSurfaceNames for a folder without an anatomy returns names without one (the import then fails) | the typo fixed; an ROI without coordinates (with a message); MATLAB's mismatch message and no ROI; that label left out; None; (None, None) with MATLAB's message |
+
+**Deviations / presentation**
+
+| MATLAB | mrPyTools |
+|---|---|
+| File > ROI > Import Freesurfer Label prints 'Not yet implemented' | it runs mlrImportFreesurferLabel: one or more .label files are chosen (starting in the volumeDirectory preference); one is imported as mlrImportFreesurferLabel does, several as its directory form does (the surfaces asked once, hsv colours); each is installed with viewSet newROI and selected (as loadROI selects a loaded ROI), then the display is redrawn; the status bar names the ROIs |
+| importSurfaceOFF puts FreeSurfer surfaces (1/voxel size - 1) voxels off the anatomy, and so the label's voxels | the label import uses the surface import's correction ("FreeSurfer import" above): nothing changes at 1 mm (s0017b); `fix_freesurfer_offset=False` reproduces MATLAB |
+| The edit boxes read a number with str2num / mrStr2num, which evaluate MATLAB expressions ('1/2', 'pi') | numbers only; anything else is a bad value (Alpha) or puts the box back (plane) |
+| `set(h,'String',number)` | the number's text as num2str writes it ('0.37', '1') -- assumed, not measured |
+| A popup menu created without a Value | starts on its first item (Value 1), as MATLAB's popups created without one show |
+| mlrAdjustGUI does nothing for a view without a figure; a control added without a panel goes into the main window; a panel added twice is listed twice in MLR.panels; dispPanel / hidePanel resize the image axes and redraw | the panel model works without a window (scripts and tests install a plugin on such a view; the GUI's window draws it); a control is added to a panel only; adding an existing panel returns it; dispPanel / hidePanel change the panel's visibility (the window's layout follows) and call the `mlr.gui_set` hook as MATLAB calls mlrGuiSet |
+| The panel's View menu item (checked, after Remove All Overlays) is a uimenu mlrAdjustGUI adds | the window's own item, following the panel's visibility |
+| A callback is `fn(hObject, eventdata, ...)` and gets the view from guidata | `fn(view, control, ...)` (core/panels.py) |
+| mrSaveView saves MLR.panels -- every panel, with its uipanel handle -- as viewSettings.panels | the view's panels as `{name, [], percentSize, visible}`, which MATLAB's mrOpenWindow reads (it hides those whose 4th element is false) |
+| A plugin's install adds its menu items to each new window (mlrAdjustGUI 'add','menu'), and mlrPlugin runs it from mrOpenWindow for every view | menu items are registered when the plugin module is imported (before the window is built); the per-view part (panel, callbacks) runs from mr_open_window with a window only; an install that fails is reported and the window opens without it (MATLAB's mrOpenWindow stops) |
+| Make plane and Import Freesurfer Label have no tag (mlrAdjustGUI names them by their label) | registered as 'mlrAnatomyMakePlaneBase' and 'mlrAnatomyImportFreesurferLabel' (their callbacks' names); Make plane goes after Import surface as MATLAB places it -- after mrPyTools' own Import FreeSurfer subject..., which itself follows Import surface; status-bar messages 'Made plane base: <name>' / 'Imported ROI(s): ...' (MATLAB says nothing) |
+| mlrImportFreesurferLabel loads the whole grey matter surface to count its vertices | only its header (the same count) |
+
+**A premise that does not hold.** validation/anatomy_check.m (section D) expected
+mlrMakeROIFromSurfaceVertices to fail for s0017b once a coordinate along the second dimension
+exceeds 176 (`dims = coordMap.dims([2 1 3])`). It does not: importSurfaceOFF stores
+`coordMap.dims = hdr.dim([3 2 4])` -- [256 176 256] for this 176 x 256 x 256 anatomy, as MATLAB's
+own Anatomy/0017b_left_WM.mat has it --, so the swap gives the anatomy's [176 256 256] and
+sub2ind fails only for voxels outside the anatomy (none for s0017b's surfaces: their second
+coordinate reaches 208). Region B is then a second successful case; tests/test_anatomy_reference.py
+compares whatever the file records (a recorded error must be reproduced with
+`fix_out_of_range=False`).
+
+**Performance.** On anat01_mr_0050 (224 x 320 x 320, as loaded): Make plane ~15 ms (71,680
+vertices, 142,274 triangles), a rotation or shift ~10 ms, the plane's redraw ~20 ms (1 ms
+memoised). The label import reads four surfaces and the curvature (as File > Base anatomy >
+Import surface does).

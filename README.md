@@ -61,6 +61,7 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | combine | combine_check.m | `combine_check('~/data/s001720171026')` | test_combine_reference.py |
 | export | export_check.m | `export_check('~/data/s001720171026')` | test_export_reference.py |
 | render3d | render3d_check.m | `render3d_check('~/data/s001720171026')` | test_render3d_reference.py |
+| anatomy | anatomy_check.m | `anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_anatomy_reference.py, test_multibase_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -355,3 +356,29 @@ temporary lighting.m mapping phong to gouraud is put on the path for the run, an
 probes how an edit box stores a numeric String (renderIn3D's alpha box) and converts it if needed.
 Part D makes amp a setRangeToMax alpha overlay of co (in memory) on the anatomy and on the flat. Nothing is saved into the session; the figures
 are deleted at the end.
+
+## mlrAnatomy plugin validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')
+```
+
+builds a view of the example session without a window (anat01_mr_0050, then the left and right
+surfaces and the tseries base of mrLastView.mat) and writes `validation/reference_anatomy.mat` for
+`pytest tests/test_anatomy_reference.py tests/test_multibase_reference.py -s`: (A) mlrAnatomy's
+Make plane -- the plane base made from anat01_mr_0050 at four placements and from the non-square
+tseries base at two (coordinates, triangles, the data resliced by interp3, and what viewSet newBase
+installs); (B) the surfaces' contours on volume slices that refreshMLRDisplay draws for a surface
+whose Contours box is ticked (three slices in each orientation, and rotations of 90, 180 and 270
+degrees); (C) a surface drawn on another base (multiDisplay: its vertices in the other base's
+frame); (D) mrUtilities' mlrImportFreesurferLabel of two label files the script writes into a
+temporary folder. calcPlaneCoords, getBaseSurface and computeIntersection are subfunctions MATLAB
+cannot call from outside their files: the script holds verbatim copies (from mrTools commit
+987169c094). Label region B is centred where the surface's second coordinate is largest; an error
+there was suspected from mlrMakeROIFromSurfaceVertices' dims = coordMap.dims([2 1 3]), but
+importSurfaceOFF stores coordMap.dims = hdr.dim([3 2 4]), so the swap gives the anatomy's own
+176 x 256 x 256 and no error is expected (one would be recorded, not fatal).
+Nothing is saved into the session or the surfRelax folder.

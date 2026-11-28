@@ -15,9 +15,10 @@ The preference is shared with MATLAB, so the two programs read the same names:
   removed from the preference.
 * another name is the Python plugin module of the same name if there is one: a checkbox, and
   ticking or unticking it adds or removes that name (so the same plugin in MATLAB, if MATLAB has
-  one of that name, follows the choice: one preference, one meaning per name).
-* every other name in the preference -- a MATLAB plugin that is not ported (mlrAnatomy, pRF,
-  ...) -- is shown as not ported and kept in the preference as it is, in its place.
+  one of that name, follows the choice: one preference, one meaning per name). mlrAnatomy
+  (plugins/mlrAnatomy.py) is one: MATLAB's plugin of that name, ported.
+* every other name in the preference -- a MATLAB plugin that is not ported (pRF, gru, ...) --
+  is shown as not ported and kept in the preference as it is, in its place.
 
 What is written is always a cellstr of plugin names (letters, digits and underscores; MATLAB's
 ``{}`` when there are none): mlrPlugin brace-indexes the preference (a char array would break

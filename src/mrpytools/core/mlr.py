@@ -150,6 +150,9 @@ class MLRState:
         self.default_interrogators: list = []
         self.clipboard: list = []      # MLR.clipboard: copied ROIs
         self.colormaps: list = []
+        #: MLR.panels: the panels plugins added to the views' windows (core/panels.py Panel, in
+        #: the order added; each reads as MATLAB's {name, handle, percentSize, visible}); None
+        #: before the first, as MATLAB's MLR has no 'panels' field then
         self.panels = None
         self.load_problems: list = []
 

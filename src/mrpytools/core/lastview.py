@@ -16,9 +16,12 @@ to the mrSession.mat on disk when that may differ from the session in memory (a 
 another program's change; :func:`fit_view_to_groups`), and :func:`restore_last_view` shows the
 nearest group or scan, with a warning, when the file names one the session lacks.
 
-GUI calls that MATLAB makes on the way (scan/slice sliders, panels, refreshMLRDisplay) go to
-the ``mlr.gui_set`` / ``mlr.refresh_display`` hooks, which do nothing without a GUI. Figure
-creation, colormap/menu installation and plugins (mlrPlugin) are GUI matters and are skipped.
+GUI calls that MATLAB makes on the way (scan/slice sliders, refreshMLRDisplay) go to the
+``mlr.gui_set`` / ``mlr.refresh_display`` hooks, which do nothing without a GUI. Figure creation
+and colormap/menu installation are GUI matters and are skipped. With a window (``figure=``) the
+plugins' view installs run where mrOpenWindow runs mlrPlugin (plugins/registry.py
+run_view_installs); the panels they add are core/panels.py's model, whose hidden ones
+mrLastView.mat's viewSettings.panels records and the restore hides again.
 
 Typical non-GUI use::
 
@@ -88,7 +91,8 @@ def mr_open_window(view_type: str = "Volume", last_view="mrLastView.mat", figure
     ``None``/'' starts without it (MATLAB: pass ``[]``), loading the first ``Anatomy/*.img``.
     ``figure``: the window (or figure number) to store in ``view.figure`` before anything is
     restored, as MATLAB creates its window first -- viewSet branches that depend on a figure
-    (e.g. sliceOrientation re-setting curSlice, viewSet callbacks) then run as in MATLAB.
+    (e.g. sliceOrientation re-setting curSlice, viewSet callbacks) then run as in MATLAB, and the
+    loaded plugins' view installs (mlrPlugin) run before the restore.
     Returns the new :class:`View` (None if no session is open).
     """
     mr_globals()
@@ -104,7 +108,15 @@ def mr_open_window(view_type: str = "Volume", last_view="mrLastView.mat", figure
     mlr.gui_set(v, "nSlices", 0)
     view_set(v, "showROIs", "all perimeter")
     view_set(v, "labelROIs", 1)
-    # (colormap list, 'Export for Analysis' / 'Export surface' menus, mlrPlugin: GUI)
+    # (colormap list, 'Export for Analysis' / 'Export surface' menus: GUI)
+    # Add plugins (mrOpenWindow.m:101, mlrPlugin(view)): each loaded plugin's install for this
+    # view -- its panels and controls (core/panels.py) and viewSet callbacks -- before
+    # mrLastView.mat is restored, so that those callbacks follow the bases as they are installed.
+    # Only with a window: a script or test that opens a view without one calls a plugin's install
+    # itself (plugins/registry.py register_view_install)
+    if figure is not None:
+        from ..plugins.registry import run_view_installs
+        run_view_installs(v)
 
     if not is_empty(last_view) and os.path.isfile(_resolve(f"{stripext(os.fspath(last_view))}.mat")):
         mlr.disp(f"(mrOpenWindow) Loading {last_view}")
@@ -209,14 +221,16 @@ def restore_last_view(v: View, last_view, view_settings=None) -> View:
         if "roiGroup" in s and _filled(s.roiGroup):
             view_set(v, "roiGroup", list(s.roiGroup))
 
-    # panels that were hidden
+    # panels that were hidden (mrOpenWindow.m:192-203)
     if isinstance(view_settings, MatStruct) and "panels" in view_settings:
+        from .panels import hide_panel
         for panel in from_cell(view_settings.panels):
             p = from_cell(panel)
             # if ~panels{i}{4}: hides only a non-empty, all-zero flag (~[] is [] -> false)
             if len(p) >= 4 and not is_empty(p[3]) and not np.any(np.asarray(p[3])):
-                mlr.gui_set(v, "hidePanel", p[0])
-                # (mlrAdjustGUI(view,'set',panelName,'Checked','off'): GUI)
+                hide_panel(v, str(p[0]))    # mlrGuiSet(view,'hidePanel',panelName): the model
+                # (mlrAdjustGUI(view,'set',panelName,'Checked','off'): the window's View menu
+                #  item follows the panel's visibility)
     mlr.refresh_display(v.view_num)
     return v
 
@@ -337,8 +351,12 @@ def mr_save_view(v: View, home_dir=None, compress: bool = False) -> str | None:
     (a MAT v7.3 file), mrLastView.mat is not written: a warning, and None is returned.
     """
     # (mrSetFigLoc('mrLoadRetGUI', figure position): GUI)
+    from .panels import panels_cells
     view_settings = MatStruct()
-    view_settings.panels = mlr.panels          # MLR.panels or [] (None)
+    # MLR.panels: {name, handle, percentSize, visible} per panel (the handle saved as []), or []
+    # without panels; the view's panels (MATLAB writes every panel of MLR.panels -- the same
+    # with one window)
+    view_settings.panels = panels_cells(v)
     if home_dir is None:
         home_dir = view_get(v, "homeDir")
     s = v.s

@@ -375,3 +375,70 @@ def test_data_bounds_stay_when_an_axis_is_mirrored():
     lim = S.Scene("s", [pts], limits=((0, 5), (0, 7), (0, 10)), xdir="reverse")
     assert np.allclose(S.scene_data_bounds(lim)[0], [0, 0, 0])
     assert S.scene_data_bounds(S.Scene("empty")) is None
+
+
+# ----------------------------------------------------------------------------------------------
+# the main window's 3-D views on scenes (2026-11-28): on-top lines, marks toward the viewer,
+# visuals kept for new faces or colours
+# ----------------------------------------------------------------------------------------------
+def test_lines_on_top_are_drawn_last_without_a_depth_test():
+    """Lines(on_top=True) -- the surface ROI tool's preview path, which MATLAB draws over the
+    patch -- get the on-top state of points (last, no depth test); lines are depth-tested by
+    default, as before."""
+    mesh = _quad(0.0, polygon_offset=True)
+    path = S.Lines(np.zeros((3, 3)), color=(1, 1, 1), width=2, on_top=True)
+    edges = S.Lines(np.zeros((2, 3)))
+    dots = S.Points(np.zeros((2, 3)), on_top=True)
+    st = S.draw_states(S.Scene("s", [mesh, path, edges, dots]))
+    assert [s.order for s in st] == [S.OPAQUE_ORDER, S.ON_TOP_ORDER, S.OPAQUE_ORDER,
+                                     S.ON_TOP_ORDER]
+    assert [s.depth_test for s in st] == [True, False, True, False]
+    assert [s.polygon_offset for s in st] == [True, False, False, False]
+    assert not edges.on_top and S.Lines(np.zeros((2, 3)), (0, 0, 0), 1.0, "segments", "t").tag == "t"
+
+
+def test_points_toward_viewer_is_pixels():
+    """Points.toward_viewer: how many screen pixels' worth a depth-tested dot is drawn nearer the
+    viewer (the window applies plot/mainimage.py toward_viewer); 0 by default; negative or not
+    finite is refused."""
+    assert S.Points(np.zeros((1, 3))).toward_viewer == 0.0
+    p = S.Points(np.zeros((1, 3)), size=12.0, on_top=False, toward_viewer=6)
+    assert p.toward_viewer == 6.0 and isinstance(p.toward_viewer, float)
+    for bad in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            S.Points(np.zeros((1, 3)), toward_viewer=bad)
+
+
+def test_same_vertices_keeps_the_visual_for_new_faces_or_colours():
+    """same_vertices: the window keeps a mesh's visual and its vertex positions when the new mesh
+    has the very same vertex array (faces re-ordered for a turned view, new colours); it uploads
+    the faces only when they differ (same_geometry: the faces are the same array too)."""
+    v = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]])
+    f = np.array([[0, 1, 2], [1, 3, 2]])
+    a = S.Mesh(v, f, colors=np.zeros((4, 3)), alpha=0.5)
+    reordered = S.Mesh(a.vertices, f[::-1].copy(), colors=a.colors, alpha=0.5)
+    recoloured = S.Mesh(a.vertices, a.faces, colors=np.ones((4, 3)), alpha=0.5)
+    assert S.same_vertices(a, reordered) and not S.same_geometry(a, reordered)
+    assert S.same_vertices(a, recoloured) and S.same_geometry(a, recoloured)
+    assert not S.same_vertices(a, S.Mesh(v.copy(), f, colors=a.colors))      # another array
+    assert not S.same_vertices(a, S.Mesh(a.vertices, f))                    # one colour now
+    assert not S.same_vertices(a, S.Mesh(a.vertices, f, colors=a.colors, lighting=True))
+    assert not S.same_vertices(a, S.Points(v)) and not S.same_vertices(S.Points(v), a)
+
+
+def test_translucent_order_computes_each_arrays_centre_once():
+    """draw_states orders translucent meshes by their centres at every redraw (a turn of the
+    camera too); meshes sharing a vertex array -- a surface's ROI patches -- share its centre,
+    computed once per array (items are never modified once shown), and a new array with other
+    values is ordered by its own."""
+    v = np.array([[-1.0, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1]])
+    f = [[0, 1, 2], [0, 2, 3]]
+    patch1 = S.Mesh(v, f[:1], color=(1, 0, 0), alpha=0.4)
+    patch2 = S.Mesh(patch1.vertices, f[1:], color=(0, 0, 1), alpha=0.4)
+    assert S._centre(patch1) is S._centre(patch2)              # one computation per array
+    far = S.Mesh(v + [0.0, 5, 0], f, colors=np.ones((4, 4)) * 0.5)
+    st = S.draw_states(S.Scene("s", [patch1, patch2, far], camera=S.Camera(0, 0)))
+    assert st[2].order < st[0].order and st[2].order < st[1].order      # far drawn first
+    moved = S.Mesh(v + [0.0, -5, 0], f, colors=np.ones((4, 4)) * 0.5)   # (another array)
+    st = S.draw_states(S.Scene("s", [patch1, moved], camera=S.Camera(0, 0)))
+    assert st[0].order < st[1].order                           # now the patches are farther

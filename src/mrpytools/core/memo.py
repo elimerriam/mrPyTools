@@ -8,10 +8,12 @@ in place**. An in-place edit keeps the id, so the cache would go on serving the 
 
 Registry
     Every module-level memo cache is a :class:`MemoCache` made by :func:`register`: a dict that
-    keeps the cache's own size limit (:meth:`MemoCache.put` drops the oldest entry first).
-    :func:`clear_all` empties every registered cache; ``close_session`` and ``delete_view`` call
-    it, so the caches do not keep a closed session's arrays alive. (mrLoadRet's own per-view
-    roiCache/baseCache/overlayCache viewSet parameters are a different thing: core/caches.py.)
+    keeps the cache's own size limit, least recently used first out (a lookup that finds an entry
+    makes it the newest; :meth:`MemoCache.put` drops the least recently used entry when the cache
+    is full). :func:`clear_all` empties every registered cache; ``close_session`` and
+    ``delete_view`` call it, so the caches do not keep a closed session's arrays alive.
+    (mrLoadRet's own per-view roiCache/baseCache/overlayCache viewSet parameters are a different
+    thing: core/caches.py.)
 
 Strict mode
     With ``MRPY_STRICT_ARRAYS=1`` in the environment (tests/conftest.py sets it for the whole test
@@ -94,10 +96,15 @@ def _freeze(x, seen: set) -> None:
 # registry
 # ----------------------------------------------------------------------------------------------
 class MemoCache(dict):
-    """A registered memo cache: a dict holding at most ``limit`` entries (None: no limit).
+    """A registered memo cache: a dict holding at most ``limit`` entries (None: no limit),
+    least recently used first out.
 
-    Lookups are plain dict operations; insert with :meth:`put`, which evicts the oldest entry
-    first (insertion order), exactly as the caches did by hand before the registry existed.
+    Look up with :meth:`get` (or ``cache[key]``): an entry found becomes the newest. Insert with
+    :meth:`put`, which drops the least recently used entry when the cache is full. The dict's
+    order is therefore the order of use, oldest first. (Until 2026-11-28 the caches evicted in
+    insertion order and a hit did not count as a use: a redraw that needs as many entries as the
+    limit -- the multi-axis display's three slices and a multiDisplay surface in render/base.py's
+    four -- then pushed out, at every slice step, an entry it was about to use again.)
     """
 
     def __init__(self, name: str, limit: int | None = None):
@@ -105,14 +112,32 @@ class MemoCache(dict):
         self.name = name
         self.limit = limit
 
+    def get(self, key, default=None):
+        """The entry under ``key`` -- made the most recently used -- or ``default``."""
+        try:
+            value = dict.pop(self, key)
+        except KeyError:
+            return default
+        dict.__setitem__(self, key, value)       # re-inserted: the newest end of the order
+        return value
+
+    def __getitem__(self, key):
+        value = dict.pop(self, key)              # KeyError as a dict's
+        dict.__setitem__(self, key, value)
+        return value
+
     def put(self, key, value):
-        """Store ``value`` under ``key`` and return it. In strict mode the arrays ``value``
-        refers to -- the inputs an entry keeps alive and the result -- are frozen, because from
-        now on an in-place edit of either would make the entry wrong."""
-        if self.limit is not None:
+        """Store ``value`` under ``key`` (as the most recently used entry) and return it. A key
+        already present is replaced; otherwise, when the cache is full, the least recently used
+        entry goes first. In strict mode the arrays ``value`` refers to -- the inputs an entry
+        keeps alive and the result -- are frozen, because from now on an in-place edit of either
+        would make the entry wrong."""
+        if key in self:
+            dict.__delitem__(self, key)
+        elif self.limit is not None:
             while self and len(self) >= self.limit:
-                self.pop(next(iter(self)))
-        self[key] = freeze(value)
+                dict.__delitem__(self, next(iter(self)))
+        dict.__setitem__(self, key, freeze(value))
         return value
 
     def __repr__(self):
