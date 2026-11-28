@@ -8,11 +8,14 @@
 #                                          copy pytest from the Mac's .venv, plus tomli and
 #                                          exceptiongroup, which Python 3.10 needs, into /tmp/pp-UID
 #   tools/sandbox_tests.sh a-d             one part of the suite: tests/test_[a-d]*.py
-#   tools/sandbox_tests.sh e-m             ... test_[e-m]*.py
+#   tools/sandbox_tests.sh e-g             ... test_[e-g]*.py
+#   tools/sandbox_tests.sh h-m             ... test_[h-m]*.py
 #   tools/sandbox_tests.sh n-r             ... test_[n-r]*.py
 #   tools/sandbox_tests.sh s-z             ... test_[s-z]*.py
-#                                          (any letter range works; these four take 80-125 s
-#                                          each with all MATLAB references present, 2026-11-27)
+#                                          (any letter range works; these five take 35-125 s
+#                                          each with the eight MATLAB references of the work
+#                                          Mac, 2026-11-28; e-m in one part takes ~125 s alone
+#                                          and is cut off when other agents load the VM)
 #                                          Run the parts as separate shell commands:
 #                                          one command is cut off at ~180 s, the suite takes ~7 min
 #   tools/sandbox_tests.sh FILE... [ARGS]  given test files and pytest arguments, e.g.
