@@ -350,8 +350,9 @@ def surface_slice(v, base_num, slice_num, slice_index, rotate, slice_dims, surfa
     try:
         base2surf = _vg(v, "base2base", surface_base)        # (:1044)
     except np.linalg.LinAlgError:
-        # viewGet base2base inverts the surface's base2mag: a singular sform raises there, where
-        # MATLAB's inv warns and gives Inf -- non-finite vertices, which no slice intersects
+        # viewGet base2base warns and returns Inf for a singular sform, as MATLAB's inv does
+        # (core/viewget_base_roi.py, since 2026-11-28; non-finite vertices intersect no slice):
+        # kept for a base2base that raises anyway
         from ..core.mlr import mlr
         mlr.disp("Warning: Matrix is singular to working precision.")
         return None

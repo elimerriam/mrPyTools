@@ -34,11 +34,13 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `saveSession` | `from mrpytools.core.mlr import save_session; save_session()`; may raise `SessionChangedError` (another program changed mrSession.mat and the user cancelled overwriting it) -- let it propagate |
 | `isscan/isroi/...` | `mrpytools.core.validate` |
 | transforms | `mrpytools.core.xforms` (already validated against MATLAB — call these, don't re-derive) |
-| MATLAB built-ins: `round`, `a:d:b`, `length`, cell and row-vector conversions, `gray`/`hot`/`jet`/... | `mrpytools.mlab` (imports only numpy; add new MATLAB-behaviour helpers there instead of a private copy) |
-| `color2RGB`, mrTools' colormapFunctions, colormaps by name | `mrpytools.core.colormaps` |
-| `fixBadChars`, `datestr(now)` | `mrpytools.core.mlrutil` |
+| MATLAB built-ins: `round`, `a:d:b`, `length`, `num2str`, `sprintf('%i')`, cell and row-vector conversions, `gray`/`hot`/`jet`/... | `mrpytools.mlab` (imports only numpy; add new MATLAB-behaviour helpers there instead of a private copy) |
+| `color2RGB` (with no argument: `color_names()`, the colorNames preference's too), mrTools' colormapFunctions, colormaps by name | `mrpytools.core.colormaps` |
+| `fixBadChars`, `datestr(now)`, `str2num`, `mrStr2num` | `mrpytools.core.mlrutil` |
 | `feval(analysis.reconcileFunction/mergeFunction, ...)`, `which(interrogator)` | `analysis.reconcile.feval`, `plot.interrogators.find_interrogator` (tables in `plugins/registry.py`) |
-| Analysis, Plots, Overlays, File > Import / Export, Edit > Scan menu items, mlrAdjustGUI 'add','menu'/'interrogator', `<Name>Plugin('install')` | `plugins.register_analysis` / `register_command` / `register_interrogator`, `plugins.load_plugins` (see below) |
+| Analysis, Plots, Overlays, File > Import / Export, File > Base anatomy / ROI, Edit > Scan menu items, mlrAdjustGUI 'add','menu'/'interrogator' | `plugins.register_analysis` / `register_command` / `register_interrogator`, `plugins.load_plugins` (see below) |
+| `<Name>Plugin('install', v)` (what a plugin adds to each view's window) | `plugins.register_view_install` (see below) |
+| mlrAdjustGUI 'add','panel' / 'add','control' / 'get' / 'set', mlrGuiSet 'dispPanel' / 'hidePanel', a uicontrol's `get`/`set` | `core.panels.adjust_gui(v, ...)` (MATLAB's arguments), `disp_panel` / `hide_panel`, `control.get(prop)` / `control.set(prop, value)` -- section "A plugin's panel" |
 | `[]` | `None` (`is_empty()` from `mrpytools.io.matfile` = MATLAB `isempty`) |
 
 ## Writing a case
@@ -95,15 +97,20 @@ registry (`src/mrpytools/plugins/registry.py`); the built-in ones are all in
 
 **Which menus.** A menu that holds view-level commands -- run on the view, asking through
 `mlr.ui` -- is built from the registry, one registration per item: `REGISTRY_MENUS` = /Analysis,
-/Plots, /Overlays, /File/Import, /File/Export, /Edit/Scan and the /Edit section (Select Plugins
-and what plugins add to Edit, between the window's Edit > ROI submenu and Preferences); an item
-belongs to the longest of these its menu path starts with, and submenus of them are made by
-their first item ('/Plots/Mean Time Series'). The window keeps hard-coded only the items that
-need the window itself -- a check state it keeps (Plots > Interrogate Overlay, which heads the
-Plots menu above the registry's items; the ROI Show modes), a Qt file dialog (the Load / Save
-items), the ROI drawing tools, Quit, Close Window, New Window -- and the submenus listed in
-`WINDOW_MENUS` (Edit > Group, Base Anatomy, Analysis, Overlay, ROI), into which nothing can be
-registered. A new view-level command goes into the registry, not into mainwindow.py.
+/Plots, /Overlays, /File/Import, /File/Export, /Edit/Scan, the /Edit section (Select Plugins
+and what plugins add to Edit, between the window's Edit > ROI submenu and Preferences), and the
+/File/Base anatomy and /File/ROI sections (Use current scan, Export surface, the imports and what
+plugins add there, such as mlrAnatomy's Make plane; Load from volume directory, Import, and
+mlrAnatomy's Import Freesurfer Label); an item belongs to the longest of these its menu path
+starts with, and submenus of them are made by their first item ('/Plots/Mean Time Series'). The
+window keeps hard-coded only the items that need the window itself -- a check state it keeps
+(Plots > Interrogate Overlay, which heads the Plots menu above the registry's items; the ROI
+Show modes), a Qt file dialog (the Load / Save items: in File > Base anatomy its Load and Load
+from volume directory come before the registry's section and its Save and Save As... after it;
+in File > ROI its Load comes before, its Save selected ROI(s), Save Many and Save All after), the
+ROI drawing tools, Quit, Close Window, New Window -- and the submenus listed in `WINDOW_MENUS`
+(Edit > Group, Base Anatomy, Analysis, Overlay, ROI), into which nothing can be registered. A new
+view-level command goes into the registry, not into mainwindow.py.
 
 ```python
 register_analysis(AnalysisType(
@@ -165,7 +172,43 @@ register_command(MenuCommand(       # an enabling rule and a label that follow t
   GLM_v2 are built in, other names are the plugin module of that name or a MATLAB plugin kept
   untouched (edit/plugins.py docstring). An analysis that runs in three stages (next section)
   names them with `prepare=`/`compute=`/`install=` and sets `background=True`.
+* What MATLAB's `<Name>Plugin('install', v)` does for each view -- the panels and controls it adds
+  to the window, the viewSet callbacks it registers -- is `register_view_install(fn)` (or
+  `'module:attribute'`), made when the module is imported: core/lastview.py mr_open_window runs
+  the installs (`run_view_installs(v)`, MATLAB's mlrPlugin) when the view has a window, *before*
+  mrLastView.mat is restored (mrOpenWindow.m:101), so the callbacks fill the panel as the bases
+  load; a script or test that opens a view without a window calls the install itself. An install
+  that raises is reported and the window opens without it. `check_registry()` resolves the
+  installs too. Model: plugins/mlrAnatomy.py (`register()` at the end of the module).
 * Tests: tests/conftest.py undoes each test's registrations (`snapshot`/`restore`).
+
+## A plugin's panel
+
+MATLAB plugins put uicontrols in a panel on the right of mrLoadRet's window with mlrAdjustGUI;
+here the same calls build a Qt-free model (core/panels.py) that a plugin's code reads and writes
+as MATLAB's does, and that the window draws:
+
+* `adjust_gui(v, 'add', 'panel', name, percentSize)` -> a `Panel`; `adjust_gui(v, 'add',
+  'control', tag, 'panel', name, prop, value, ...)` -> a `Control`; `adjust_gui(v, 'get', tag)`,
+  `adjust_gui(v, 'set', tag, prop, value)`. Properties by MATLAB's names (case-insensitive,
+  abbreviated as MATLAB allows: 'style', 'pos'), MATLAB's values and defaults: `control.get(prop)`
+  / `control.set(prop, value)` are `get(h, prop)` / `set(h, prop, value)` (a number given as
+  String becomes num2str's text, `mlab.num2str`).
+* A control's Callback is `fn` or `(fn, extra, ...)`, called as `fn(view, control, *extra)` --
+  MATLAB's `fn(hObject, eventdata, extra...)` -- when the user operates the control; the window
+  calls `user_edit(control, value)`, which changes the control as MATLAB's widget would and runs
+  the callback (an error is reported through `mlr.ui`).
+* The window follows the model through listeners: `add_listener(fn)` (every panel),
+  `panel.add_listener` / `control.add_listener`, with `PanelEvent(kind, panel, control, prop,
+  value)` of kind 'panel', 'control', 'property', 'visible' and 'removed' (the view was deleted or
+  the session closed: `delete_view` / `close_session` take the panels out of `mlr.panels`).
+  core/panels.py's docstring, "For the GUI", is the contract (radio buttons are independent
+  toggles, a popup's list and selection arrive as two events, ...).
+* Shown and hidden: `disp_panel(v, name)` / `hide_panel(v, name)` (mlrGuiSet 'dispPanel' /
+  'hidePanel'); mrLastView.mat keeps which panels were hidden (viewSettings.panels, MATLAB's
+  `{name, [], percentSize, visible}`) and the restore hides them again, after the installs.
+
+The window draws each visible panel docked on its right side (gui/paneldock.py).
 
 ## A plot is a FigureSpec
 

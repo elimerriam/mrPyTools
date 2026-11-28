@@ -187,6 +187,34 @@ def test_base_transforms(synth):
     assert view_get(v, "base2roi", 3) is None
 
 
+def test_base2base_of_a_singular_base2mag_is_matlabs(synth, headless_ui):
+    """inv(base2magTo)*base2magFrom: for a base whose sform is singular MATLAB's inv prints
+    'Warning: Matrix is singular to working precision.' and returns Inf(4), so base2base holds
+    only Inf and NaN (callers then place nothing); numpy's inv raised. Other matrices are as
+    before, bit for bit; a singular *from* base gives a singular, finite product, as MATLAB's."""
+    v = synth
+    good = view_get(v, "base2base", 2, 1)
+    assert np.array_equal(good, xforms.inv(view_get(v, "base2mag", 2)) @ view_get(v, "base2mag", 1))
+    b = v.s.baseVolumes[1].copy(deep=False)
+    flat = np.diag([1.0, 2.0, 0.0, 1.0])
+    b.hdr = _hdr(flat, flat.copy(), 1.0)
+    v.s.baseVolumes[1] = b
+    n = len(headless_ui.messages)
+    bb = view_get(v, "base2base", 2, 1)
+    assert bb.shape == (4, 4) and not np.any(np.isfinite(bb))
+    assert headless_ui.messages[n:] == ["Warning: Matrix is singular to working precision."]
+    # the product MATLAB makes: Inf(4) * base2mag of the other base (Inf*0 is NaN)
+    frm = view_get(v, "base2mag", 1)
+    with np.errstate(invalid="ignore"):
+        expect = np.full((4, 4), np.inf) @ frm
+    np.testing.assert_array_equal(bb, expect)
+    # singular the other way round: no warning here (only the 'to' base is inverted)
+    n = len(headless_ui.messages)
+    out = view_get(v, "base2base", 1, 2)
+    assert np.all(np.isfinite(out)) and headless_ui.messages[n:] == []
+    assert np.linalg.matrix_rank(out) == 3
+
+
 def test_coordmap_and_surfaces(synth):
     v = synth
     cm = view_get(v, "baseCoordMap", 3)

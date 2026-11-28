@@ -35,7 +35,7 @@ import re
 
 import numpy as np
 
-from ..mlab import mcolon
+from ..mlab import mcolon, num2str, sprintf_g
 
 __all__ = ["MatlabExprError", "NotSupported", "UndefinedName", "NotEnoughInputs",
            "parse_expression", "evaluate", "str2func", "AnonymousFunction", "FunctionHandle",
@@ -960,7 +960,7 @@ def evalargs(args) -> dict:
 
 
 # ==============================================================================================
-# MATLAB's text forms: func2str, mat2str, num2str
+# MATLAB's text forms: func2str, mat2str (num2str is mlab's, imported above and exported here)
 # ==============================================================================================
 def _unparse(node) -> str:
     kind = node[0]
@@ -1003,17 +1003,8 @@ def func2str(f) -> str:
 
 
 def _g(x, digits):
-    if np.isnan(x):
-        return "NaN"
-    if np.isinf(x):
-        return "Inf" if x > 0 else "-Inf"
-    s = f"{x:.{digits}g}"
-    if "e" in s:
-        mant, exp = s.split("e")
-        sign = exp[0]
-        exp = exp[1:].lstrip("0").rjust(2, "0")
-        s = f"{mant}e{sign}{exp}"
-    return s
+    """``sprintf('%.<digits>g', x)``: mlab's (MATLAB-behaviour helpers live there)."""
+    return sprintf_g(x, digits)
 
 
 def mat2str(x) -> str:
@@ -1032,21 +1023,3 @@ def mat2str(x) -> str:
     if a2 is None:
         raise NotSupported("mat2str of an N-dimensional array")
     return "[" + ";".join(" ".join(f(v) for v in row) for row in a2) + "]"
-
-
-def num2str(x) -> str:
-    """MATLAB ``num2str`` of a real number or vector: integers with %d, other values with
-    max(floor(log10(max|x|)) + 5, 5) significant digits (num2str.m), vector elements two spaces
-    apart."""
-    a = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
-    if a.size == 0:
-        return ""
-    finite = a[np.isfinite(a)]
-    if np.all(a[np.isfinite(a)] == np.trunc(finite)):
-        parts = [("%d" % v) if np.isfinite(v) else _g(v, 5) for v in a]
-    else:
-        m = np.max(np.abs(finite)) if finite.size else 0.0
-        d = int(np.floor(np.log10(m))) if m > 0 else 0
-        digits = max(d + 5, 5)
-        parts = [_g(float(v), digits) for v in a]
-    return "  ".join(parts)

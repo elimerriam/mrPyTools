@@ -593,6 +593,26 @@ def test_view_installs_are_registrations(headless_ui):
     assert R.snapshot() == before
 
 
+def test_check_registry_resolves_the_view_installs():
+    """A view install's 'module:attribute' reference is checked with the rest: one that does not
+    import, or names something that cannot be called, would otherwise surface only when a
+    window opens (run_view_installs)."""
+    assert R.check_registry() == []
+    R.register_view_install("mrpytools.plugins.noSuchPlugin:install", name="noSuchPlugin")
+    R.register_view_install("mrpytools.plugins.registry:REGISTRY_MENUS", name="notCallable")
+    R.register_view_install("mrpytools.plugins.registry:no_such_function", name="noAttribute")
+    R.register_view_install(lambda v: None, name="aFunction")
+    problems = R.check_registry()
+    assert len(problems) == 3, problems
+    assert problems[0].startswith("view install 'noSuchPlugin': "
+                                  "'mrpytools.plugins.noSuchPlugin:install' does not import "
+                                  "(ModuleNotFoundError")
+    assert problems[1] == ("view install 'notCallable': "
+                           "'mrpytools.plugins.registry:REGISTRY_MENUS' is not callable")
+    assert problems[2].startswith("view install 'noAttribute': ") and "AttributeError" in \
+        problems[2]
+
+
 def test_args_concurrent_and_call():
     calls = []
 

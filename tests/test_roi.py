@@ -410,3 +410,24 @@ def test_roi_base_coords_cache_follows_edits(rv):  # noqa: F811
     R._ROI_BASE_COORDS_CACHE.clear()
     np.testing.assert_array_equal(moved, R.get_roi_base_coords(v, 1, 1))
     assert not np.array_equal(warm, moved), "the base transform is not part of the key"
+
+
+def test_roi_on_a_base_with_a_singular_sform_shows_no_voxels(rv, headless_ui):  # noqa: F811
+    """A base whose sform is degenerate makes base2roi singular: MATLAB's inv in getROIBaseCoords
+    warns and gives Inf, so the ROI shows no voxel; numpy's inv raised, and refreshMLRDisplay
+    stopped. Here the warning, no voxels, at every redraw, and the redraw goes on."""
+    import mrpytools.render.rois as R
+    from mrpytools.render.display import refresh_display
+    v = rv
+    ops.new_roi(v, name="c1")
+    draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])
+    assert R.get_roi_base_coords(v, 1, 1) is not None
+    view_set(v, "baseSform", np.diag([2.0, 2.0, 0.0, 1.0]))
+    with pytest.raises(np.linalg.LinAlgError):
+        np.linalg.inv(view_get(v, "base2roi", 1, 1))
+    n = len(headless_ui.messages)
+    assert R.get_roi_base_coords(v, 1, 1) is None
+    assert R.get_roi_base_coords(v, 1, 1) is None                        # warned again
+    assert headless_ui.messages[n:] == ["Warning: Matrix is singular to working precision."] * 2
+    out = refresh_display(v)                                             # no LinAlgError
+    assert out.roi and all(r is None or np.size(r.x) == 0 for r in out.roi)

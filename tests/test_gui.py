@@ -280,7 +280,7 @@ def test_analysis_menu_matches_the_registry(win):
     assert _outline(analysis[0].actions()) == menu_outline(menu_description("/Analysis"))
     names = set()
     for m in ("/Analysis", "/Plots", "/Overlays", "/File/Import", "/File/Export", "/Edit/Scan",
-              "/Edit"):
+              "/Edit", "/File/Base anatomy", "/File/ROI"):
         names |= set(_registered_names(menu_description(m)))
     assert set(win._registered_actions) == names
 
@@ -807,7 +807,8 @@ def test_make_flat_is_refused_while_a_job_runs_and_can_be_cancelled(win, qtbot, 
 @pytest.mark.session
 def test_registry_menus_match_the_registry(win):
     """Plots (after the window's Interrogate Overlay), Overlays, File > Import / Export, Edit >
-    Scan and Edit's Select Plugins section are built from the registry: the same rows as
+    Scan, Edit's Select Plugins section and the sections of File > Base anatomy and File > ROI
+    (between the window's Load and Save items) are built from the registry: the same rows as
     menu_outline, in MATLAB's order, with the placeholders disabled; a window-built submenu that
     the registry fills (File > Import, File > Export) is enabled exactly when one of its items
     is (disabled while it held placeholders only, before step 3a ported them)."""
@@ -823,6 +824,13 @@ def test_registry_menus_match_the_registry(win):
         nodes = menu_description(path)
         assert _outline(sub.actions()) == menu_outline(nodes), path
         assert sub.menuAction().isEnabled() == any(n.enabled for n in nodes), path
+    for title, path, before, after in (
+            ("Base anatomy", "/File/Base anatomy", ("Load", "Load from volume directory"),
+             ("Save", "Save As...")),
+            ("ROI", "/File/ROI", ("Load",), ("Save selected ROI(s)", "Save Many", "Save All"))):
+        assert _outline(_submenu(file_menu, title).actions()) == \
+            [(0, "item", t, True, "") for t in before] + menu_outline(menu_description(path)) + \
+            [(0, "separator", "", True, "")] + [(0, "item", t, True, "") for t in after], path
     edit = _top_menu(win, "Edit")
     assert _outline(_submenu(edit, "Scan").actions()) == menu_outline(menu_description("/Edit/Scan"))
     acts = edit.actions()
@@ -2479,3 +2487,345 @@ def test_surface_contours_on_a_volume_slice(win, qtbot):
     win._do_set("baseMultiAxis", 0)
     qtbot.waitUntil(lambda: iv.stack.currentIndex() == 0, timeout=10000)
     assert len(iv._contours) == len(colours)
+
+
+# ---------------- the mlrAnatomy plugin: its docked panel and the File menu sections (2026-11-28)
+PANEL = "Multiple base display"
+
+
+def _load_mlr_anatomy():
+    """Load the mlrAnatomy plugin before a window is made, as gui/app.py loads the plugins of the
+    selectedPlugins preference (the tests run with MATLAB's default preferences, which name none
+    of ours). A module is imported once per process and tests/conftest.py undoes registrations
+    after each test: register again. Returns the module."""
+    from mrpytools.plugins.registry import load_plugins
+    (anat,) = load_plugins(["mlrAnatomy"])
+    anat.register()
+    return anat
+
+
+def _record_error_dialogs(monkeypatch, dialogs):
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(), box.detailedText())))
+
+
+def _new_window(qtbot, read_only=True):
+    """A main window shown on the open session (the win fixture's steps)."""
+    from mrpytools.gui.mainwindow import MainWindow
+    w = MainWindow(read_only=read_only)
+    qtbot.addWidget(w)
+    w.show()
+    w.open_view()
+    return w
+
+
+@pytest.fixture
+def anat_win(qtbot, session_dir, monkeypatch):
+    """The win fixture's window with the mlrAnatomy plugin loaded: its panel 'Multiple base
+    display' docked right of the image, Make plane in File > Base anatomy and Import Freesurfer
+    Label in File > ROI."""
+    from mrpytools.core.mlr import mlr, open_session
+    _load_mlr_anatomy()
+    dialogs = []
+    _record_error_dialogs(monkeypatch, dialogs)
+    open_session(session_dir)
+    w = _new_window(qtbot)
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    w.error_dialogs = dialogs
+    yield w
+    w.v = None
+    mlr.reset()
+    if dialogs:
+        pytest.fail("error dialog(s) shown during the test:\n\n"
+                    + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
+
+
+def _panel_items(win):
+    """The View menu's items after Remove All Overlays: the panels' (mlrAdjustGUI addPanel)."""
+    acts = _top_menu(win, "View").actions()
+    i = next(k for k, a in enumerate(acts) if a.text() == "Remove All Overlays")
+    return acts[i + 1:]
+
+
+def _panel_shown(win, qtbot):
+    """The frame of mlrAnatomy's panel, once it is laid out in the column."""
+    frame = win.panel_frame(PANEL)
+    assert frame is not None
+    qtbot.waitUntil(lambda: frame.isVisible() and frame.height() > 100, timeout=5000)
+    return frame
+
+
+@pytest.mark.session
+def test_without_a_plugin_panel_the_image_keeps_the_width(win):
+    """No plugin with a panel (MATLAB's default preferences): no column, no panel items in the
+    View menu -- the window as it was."""
+    assert not win.panelColumn.isVisible() and win.panelColumn.frames() == []
+    assert win.panel_frame(PANEL) is None and _panel_items(win) == []
+
+
+@pytest.mark.session
+def test_mlranatomy_panel_is_docked_right_of_the_image(anat_win, qtbot):
+    """mlrAnatomy's panel as MATLAB shows it: in a column right of the image, 0.25 of the window
+    wide, at its top and 0.49 of its height (size 0.5 less MATLAB's margins), each control a
+    native widget at its normalized Position (y from the panel's bottom); the popup lists the
+    session's surfaces, the first selected; the plane controls are hidden for a surface."""
+    from PySide6 import QtWidgets
+    from mrpytools.core import panels as P
+    w = anat_win
+    (panel,) = P.view_panels(w.v)
+    assert panel.name == PANEL and panel.visible
+    frame = _panel_shown(w, qtbot)
+    col = w.panelColumn
+    width = max(200, int(0.25 * w.width() + 0.5))
+    qtbot.waitUntil(lambda: col.width() == width and frame.width() < width, timeout=5000)
+    assert col.isVisible() and w.right.geometry().right() < col.geometry().left()
+    assert frame.x() == 0 and col.width() - frame.width() == int(0.01 * w.width() + 0.5)
+    assert frame.y() <= 0.03 * col.height() and abs(frame.height() / col.height() - 0.49) < 0.01
+    kinds = {"multiBaseListbox": QtWidgets.QComboBox, "multiBaseCheckbox": QtWidgets.QCheckBox,
+             "multiBaseAlphaText": QtWidgets.QLabel, "multiBaseAlphaSlider": QtWidgets.QSlider,
+             "multiBaseAlphaEdit": QtWidgets.QLineEdit,
+             "mlrAnatomyRotateAroundX": QtWidgets.QRadioButton}
+    for tag, cls in kinds.items():
+        assert isinstance(frame.widget(tag), cls), tag
+    assert not frame.widget("mlrAnatomyRotateAroundX").autoExclusive()     # independent toggles
+    inner = frame.contentsRect()
+    for tag in ("multiBaseListbox", "multiBaseContoursCheckbox", "multiBaseAlphaSlider",
+                "multiBaseOverlayAlphaEdit", "mlrAnatomyCenterZ"):
+        x, y, wd, ht = panel.controls[tag].get("Position")
+        g = frame.widget(tag).geometry()
+        assert abs((g.x() - inner.x()) / inner.width() - x) < 0.01, tag
+        assert abs(g.width() / inner.width() - wd) < 0.01, tag
+        assert abs((inner.y() + inner.height() - g.y() - g.height()) / inner.height() - y) < 0.01, tag
+        assert abs(g.height() / inner.height() - ht) < 0.01, tag
+    combo = frame.widget("multiBaseListbox")
+    assert [combo.itemText(i) for i in range(combo.count())] == ["0017b_left_WM", "0017b_right_WM"]
+    assert combo.currentIndex() == 0
+    assert frame.widget("multiBaseAlphaSlider").isVisible()
+    assert not frame.widget("mlrAnatomyRotateAroundSlider").isVisible()
+    assert not frame.widget("mlrAnatomyCenterEdit").isVisible()
+
+
+@pytest.mark.session
+def test_mlranatomy_panel_controls_set_the_selected_surface(anat_win, qtbot):
+    """The panel's widgets run the plugin's callbacks (core/panels.py user_edit) on the surface
+    the popup selects (0017b_left_WM, base 1): ticking MultiDisplay sets its baseMultiDisplay --
+    with the other surface current it is drawn with it, a second mesh --; 0.5 typed in the Alpha
+    box (Return) sets baseAlpha and moves the slider; the Overlay popup sets baseOverlay."""
+    from PySide6 import QtCore
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.sceneview import SurfaceMesh
+    w = anat_win
+    frame = _panel_shown(w, qtbot)
+    box = frame.widget("multiBaseCheckbox")
+    before = bool(view_get(w.v, "baseMultiDisplay", 1))
+    assert box.isChecked() is before
+    box.click()
+    assert bool(view_get(w.v, "baseMultiDisplay", 1)) is (not before)
+    assert box.isChecked() is (not before)
+    if before:
+        box.click()
+    assert view_get(w.v, "baseMultiDisplay", 1) and box.isChecked()
+    drawer = _show_surface(w, qtbot, base=2)
+    tags = [d.item.tag for d in drawer._drawn if isinstance(d.visual, SurfaceMesh)]
+    assert tags[0] == "surface" and "altBase:0017b_left_WM" in tags
+    assert frame.widget("multiBaseListbox").currentText() == "0017b_left_WM"    # (kept)
+    edit, slider = frame.widget("multiBaseAlphaEdit"), frame.widget("multiBaseAlphaSlider")
+    edit.setText("0.5")
+    qtbot.keyClick(edit, QtCore.Qt.Key.Key_Return)
+    assert view_get(w.v, "baseAlpha", 1) == 0.5
+    assert edit.text() == "0.5" and slider.value() == slider.maximum() // 2
+    overlay = frame.widget("multiBaseOverlay")
+    i = overlay.findText("red")
+    overlay.setCurrentIndex(i)
+    overlay.activated.emit(i)
+    assert view_get(w.v, "baseOverlay", 1) == "red" and overlay.currentText() == "red"
+
+
+@pytest.mark.session
+def test_view_menu_item_hides_and_shows_the_panel(anat_win, qtbot):
+    """View > Multiple base display -- after Remove All Overlays, a separator above it (MATLAB's
+    addPanel) -- is checked while the panel shows; choosing it hides the panel (the column goes,
+    the image widens) and shows it again. Hidden or shown by the model (a plugin, a script,
+    mrLastView.mat), the check follows."""
+    from mrpytools.core import panels as P
+    w = anat_win
+    frame = _panel_shown(w, qtbot)
+    items = _panel_items(w)
+    assert len(items) == 2 and items[0].isSeparator() and items[1].text() == PANEL
+    item = items[1]
+    assert item.isCheckable() and item.isChecked()
+    (panel,) = P.view_panels(w.v)
+    narrow = w.right.width()
+    item.trigger()
+    assert not panel.visible and not item.isChecked()
+    assert not w.panelColumn.isVisible() and not frame.isVisible()
+    qtbot.waitUntil(lambda: w.right.width() > narrow, timeout=5000)
+    item.trigger()
+    assert panel.visible and item.isChecked() and w.panelColumn.isVisible()
+    qtbot.waitUntil(lambda: w.right.width() == narrow, timeout=5000)
+    P.hide_panel(w.v, PANEL)
+    assert not item.isChecked() and not w.panelColumn.isVisible()
+    P.disp_panel(w.v, PANEL)
+    assert item.isChecked() and w.panelColumn.isVisible() and frame.isVisible()
+
+
+@pytest.mark.session
+def test_file_menus_hold_the_registry_sections_with_the_plugins_items(anat_win, monkeypatch):
+    """File > Base anatomy and File > ROI: the window's Load and Save items around the registry's
+    sections, where the plugin's Make plane (after the imports, a separator above it) and Import
+    Freesurfer Label (after Import) appear -- the window's former hard-coded items come from the
+    registry now (Use current scan, Export surface and File > ROI's two items still
+    placeholders); opening a submenu applies the registry's rules; Import Freesurfer Label runs
+    roi/fslabel.py's command with the view."""
+    from mrpytools.plugins.registry import menu_description, menu_outline
+    from mrpytools.roi import fslabel
+    w = anat_win
+    file_menu = _top_menu(w, "File")
+    base_menu, roi_menu = _submenu(file_menu, "Base anatomy"), _submenu(file_menu, "ROI")
+    base_menu.aboutToShow.emit()
+    roi_menu.aboutToShow.emit()
+    sep = (0, "separator", "", True, "")
+    base = _outline(base_menu.actions())
+    assert base == [(0, "item", "Load", True, ""), (0, "item", "Load from volume directory", True, "")] \
+        + menu_outline(menu_description("/File/Base anatomy")) \
+        + [sep, (0, "item", "Save", True, ""), (0, "item", "Save As...", True, "")]
+    assert [(r[2], r[3]) for r in base if r[1] == "item"][2:-2] == [
+        ("Use current scan", False), ("Export surface", False), ("Import flat", True),
+        ("Import surface", True), ("Import FreeSurfer subject...", True), ("Make plane", True)]
+    assert base[-5:-3] == [sep, (0, "item", "Make plane", True, "")]
+    roi = _outline(roi_menu.actions())
+    assert roi == [(0, "item", "Load", True, "")] + menu_outline(menu_description("/File/ROI")) \
+        + [sep, (0, "item", "Save selected ROI(s)", True, ""), (0, "item", "Save Many", True, ""),
+           (0, "item", "Save All", True, "")]
+    assert [(r[2], r[3]) for r in roi if r[1] == "item"][1:-3] == [
+        ("Load from volume directory", False), ("Import", False),
+        ("Import Freesurfer Label", True)]
+    calls = []
+    monkeypatch.setattr(fslabel, "import_freesurfer_label_command",
+                        lambda v, *a, **k: calls.append(v))
+    w._registered_actions["mlrAnatomyImportFreesurferLabel"].trigger()
+    assert calls == [w.v]
+
+
+@pytest.mark.session
+def test_make_plane_and_the_plane_controls(anat_win, qtbot, monkeypatch):
+    """File > Base anatomy > Make plane with one volume base (the tseries base): no dialog, the
+    plane base '<name>Plane' installed and current; chosen in the popup, it shows the plane
+    controls (X selected, 0.0). A click in the rotate slider's trough (+15 degrees: MATLAB's
+    SliderStep(2) of 0..360), an arrow (+1) and a drag released at 90 degrees recompute the plane
+    and redraw; nothing is set while the thumb is dragged. A radio button selects the axis."""
+    from PySide6 import QtWidgets
+    import mrpytools.plugins.mlrAnatomy as anat
+    from mrpytools.core.view import view_get
+    w = anat_win
+    frame = _panel_shown(w, qtbot)
+    assert anat.plane_dialog_list(w.v) == ["tseries-180216-092303"]
+    asked = []
+    monkeypatch.setattr(w._ui, "params_dialog", lambda *a, **k: asked.append(a))
+    n = int(view_get(w.v, "numBase"))
+    w._update_registered_actions()
+    w._registered_actions["mlrAnatomyMakePlaneBase"].trigger()
+    name = "tseries-180216-092303Plane"
+    assert asked == [] and int(view_get(w.v, "numBase")) == n + 1
+    assert view_get(w.v, "baseName") == name and int(view_get(w.v, "baseType")) == 2
+    assert w.statusBar().currentMessage() == f"Made plane base: {name}"
+    qtbot.waitUntil(lambda: w.basePopup.currentText() == name, timeout=5000)
+    combo = frame.widget("multiBaseListbox")
+    assert [combo.itemText(i) for i in range(combo.count())] == \
+        ["0017b_left_WM", "0017b_right_WM", name]
+    assert combo.currentIndex() == 0                     # (the selection stays: MATLAB's)
+    assert not frame.widget("mlrAnatomyRotateAroundSlider").isVisible()
+    combo.setCurrentIndex(2)
+    combo.activated.emit(2)
+    for tag in anat.ROTATE_CONTROLS + anat.CENTER_CONTROLS:
+        assert frame.widget(tag).isVisible(), tag
+    radios = [frame.widget(t) for t in ("mlrAnatomyRotateAroundX", "mlrAnatomyRotateAroundY",
+                                        "mlrAnatomyRotateAroundZ")]
+    assert [r.isChecked() for r in radios] == [True, False, False]
+    rot_edit = frame.widget("mlrAnatomyRotateAroundEdit")
+    assert rot_edit.text() == "0.0"
+    plane_num = int(view_get(w.v, "baseNum", name))
+
+    def base():
+        return view_get(w.v, "base", plane_num)
+    vertices = np.array(base().coordMap.innerVtcs)
+    redraws = []
+    w._refresh_timer.timeout.connect(lambda: redraws.append(1))
+    sl = frame.widget("mlrAnatomyRotateAroundSlider")
+    action = QtWidgets.QAbstractSlider.SliderAction
+    sl.triggerAction(action.SliderPageStepAdd)           # a click in the trough
+    assert base().plane.xRot == 15.0 and rot_edit.text() == "15.0"
+    assert sl.value() == sl.maximum() * 15 // 360
+    assert not np.allclose(base().coordMap.innerVtcs, vertices)
+    qtbot.waitUntil(lambda: bool(redraws), timeout=5000)
+    sl.triggerAction(action.SliderSingleStepAdd)         # an arrow
+    assert base().plane.xRot == 16.0 and rot_edit.text() == "16.0"
+    sl.setSliderDown(True)                               # the thumb dragged ...
+    sl.setSliderPosition(sl.maximum() // 4)
+    assert base().plane.xRot == 16.0
+    sl.setSliderDown(False)                              # ... and released at 90 degrees
+    assert base().plane.xRot == 90.0 and rot_edit.text() == "90.0"
+    radios[1].click()                                    # Y: its angle, MATLAB's '%i'
+    assert [r.isChecked() for r in radios] == [False, True, False] and rot_edit.text() == "0"
+    assert sl.value() == 0
+
+
+def test_a_panel_hidden_when_the_window_closes_comes_back_hidden(qtbot, tmp_path, monkeypatch):
+    """mrLastView.mat keeps which panels were hidden (viewSettings.panels): the panel hidden with
+    View > Multiple base display before the window closes (a session in tmp_path) is hidden again
+    in the next window -- the column away, the item unchecked -- and the item shows it again."""
+    from _session_factory import make_session
+    from mrpytools.core import panels as P
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.core.view import from_cell
+    from mrpytools.io import session as session_io
+    _load_mlr_anatomy()
+    dialogs = []
+    _record_error_dialogs(monkeypatch, dialogs)
+    rng = np.random.default_rng(0)
+    make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)],
+                 monkeypatch=monkeypatch)
+    w = _new_window(qtbot, read_only=False)      # (a synthetic session: mrLastView.mat is written)
+    (item,) = [a for a in _panel_items(w) if not a.isSeparator()]
+    assert item.text() == PANEL and item.isChecked() and w.panelColumn.isVisible()
+    item.trigger()
+    assert not item.isChecked() and not w.panelColumn.isVisible()
+    w.close()
+    assert not mlr.is_open
+    _, settings = session_io.load_last_view(str(tmp_path))
+    (saved,) = [from_cell(p) for p in from_cell(settings.panels)]
+    assert str(saved[0]) == PANEL and not np.any(np.asarray(saved[3]))
+    open_session(str(tmp_path))
+    w2 = _new_window(qtbot)
+    (panel,) = P.view_panels(w2.v)
+    (item2,) = [a for a in _panel_items(w2) if not a.isSeparator()]
+    assert not panel.visible and not item2.isChecked()
+    assert not w2.panelColumn.isVisible() and not w2.panel_frame(PANEL).isVisible()
+    item2.trigger()
+    assert panel.visible and item2.isChecked() and w2.panelColumn.isVisible()
+    w2.close()
+    assert not dialogs, dialogs
+
+
+@pytest.mark.session
+def test_a_closed_window_gets_no_panel_events(anat_win, session_dir):
+    """Closing the window removes its listener from core/panels.py's global list (tests open
+    several windows in one process) and drops its panels: a later session's panel -- even of a
+    view that names the closed window as its figure -- reaches it no more."""
+    from mrpytools.core import panels as P
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.view import new_view
+    w = anat_win
+    assert w._panel_listener in P._LISTENERS
+    w.close()
+    assert w._panel_listener not in P._LISTENERS
+    assert w.panelColumn.frames() == [] and _panel_items(w) == []
+    assert not w.panelColumn.isVisible()
+    open_session(session_dir)
+    try:
+        v = new_view()
+        v.s.figure = w
+        assert P.add_panel(v, "Late panel", 0.25) is not None
+        assert w.panelColumn.frames() == [] and _panel_items(w) == []
+    finally:
+        close_session()

@@ -1234,10 +1234,18 @@ File > ROI > Import Freesurfer Label runs roi/fslabel.py, a port of mrUtilities'
 mlrImportFreesurferLabel, mlrGetSurfaceNames and mlrMakeROIFromSurfaceVertices. File > Base
 anatomy and File > ROI have registry sections now (Use current scan, Export surface, the
 imports; Load from volume directory, Import), into which the plugin's two items go. The
-comparison with MATLAB is validation/anatomy_check.m (sections A and D) +
-tests/test_anatomy_reference.py; tests/test_mlranatomy.py and test_fslabel.py also check
-calcPlaneCoords against a literal transcription of it, the interpolation against values worked
-out by hand, and the label import against a direct computation on s0017b's surfRelax files.
+comparison with MATLAB is validation/anatomy_check.m (sections A, D and E -- E measures the
+uicontrol behaviour the panel model assumes) + tests/test_anatomy_reference.py;
+tests/test_mlranatomy.py and test_fslabel.py also check calcPlaneCoords against a literal
+transcription of it, the interpolation against values worked out by hand, and the label import
+against a direct computation on s0017b's surfRelax files. Its edit boxes read numbers with
+core/mlrutil.py's `str2num` / `mr_str2num` (MATLAB's str2num and mrUtilities' mrStr2num); the
+panel model's text conversions (num2str, sprintf '%i') are mlab's. When a view is deleted or the
+session closes, the panels go with a 'removed' event the window follows (MATLAB's panels die with
+their figure). A base with a singular sform no longer stops the redraw: viewGet base2base and
+getROIBaseCoords print MATLAB's "Warning: Matrix is singular to working precision." where numpy's
+inv raised, base2base is then Inf/NaN as MATLAB's (`Inf(4)*base2mag`), and the ROIs show no
+voxels on that base, as in MATLAB.
 
 **Not ported**: the fascicle controls (mrLoadRet/PluginAlt/mlrLife makes fascicle bases): a base
 with `fascicles` loads, saves and is listed (as MATLAB lists base type 3) with its fascicles
@@ -1250,7 +1258,7 @@ interrogators and colormaps are registrations made when a plugin is imported).
 
 | MATLAB | mrPyTools |
 |---|---|
-| A rotation radio button writes the plane's angle into the edit box with `sprintf('%i',val)`: an angle typed with a decimal (12.5) reads '1.250000e+01' when its axis is chosen again; the slider and the edit box write '%0.1f'; the centre writes '%0.1f' everywhere | the same (`core/panels.py sprintf_i`) |
+| A rotation radio button writes the plane's angle into the edit box with `sprintf('%i',val)`: an angle typed with a decimal (12.5) reads '1.250000e+01' when its axis is chosen again; the slider and the edit box write '%0.1f'; the centre writes '%0.1f' everywhere | the same (`mlab.sprintf_i`) |
 | The popup keeps the base it selected when bases are added: a new plane or surface is listed but not selected, and a plane's controls appear only once it is chosen | the same |
 | The popup lists base type 3 (mlrLife's fascicle bases) with the surfaces | the same |
 | A base overlay that is a string but not one of color2RGB's names is appended to the Overlay popup, which keeps it | the same |
@@ -1262,12 +1270,15 @@ interrogators and colormaps are registrations made when a plugin is imported).
 | `mlrAdjustGUI(v,'add','panel',name)` without a size calls the panel 'Default panel' | the same in `adjust_gui` |
 | A label's ROI is named after the file ('lh.V1_exvivo.label'); the hemisphere is the name's first part, else asked with 'right' first (the default); the ROI's voxels are `round(d*WM + (1-d)*GM)` at MATLAB's 0:0.1:1 (bit for bit), each once, ordered by their linear index (third coordinate, then second, then first); voxelSize and xform the anatomy's (sform unless its code is 0) | the same |
 | mlrMakeROIFromSurfaceVertices stores the imported surface base in `roi.surface` and then calls isroi, which removes the field at once: the ROI returned has none | the same: neither that ROI nor the one viewSet newROI installs carries the surface |
+| loadROI selects the last ROI (numberofROIs) after each ROI viewSet newROI installs -- also after a 'replace' answer in newROI's name dialog, which puts the new ROI in the replaced one's place, so that another ROI is selected then | the same for Import Freesurfer Label (as roi/ops.py load_roi does); its status-bar message names the ROI actually installed (renamed in the dialog, or the one replaced) |
+| dispPanel puts a panel under the visible panels added before it and moves no other panel: a hidden panel leaves its space empty ('FIX, FIX, FIX - need to shift down panels below this one'), and a panel shown while one above it is hidden can land on another | the same (gui/panellayout.py PanelStack; mlrAnatomy's is the only panel of mrTools' plugins, so this shows only with a plugin of one's own) |
+| addPanel puts each panel's View menu item directly below Remove All Overlays (the newest first), the separator above the first panel's item | the same |
 
 **Fixed on purpose**
 
 | MATLAB | mrPyTools |
 |---|---|
-| Errors in the plane callbacks: with no plane selected (`b.plane` of []), and after an entry that is not one number in the rotation or centre box (`round([])` goes on into calcPlaneCoords) | nothing happens; the box shows the plane's value again |
+| Errors in the plane callbacks. With no plane selected (`b.plane` of [], or a base without a plane: the plane controls stay on screen when the popup falls back to 'empty' after the last surface is deleted) MATLAB first sets the controls -- a radio button makes itself the only one selected, the slider writes its rounded value into the edit box, the edit box sets the slider and its own '%0.1f' text -- and then fails at `b.plane` (a radio button) or in calcPlaneCoords. After an entry that is not one number in the rotation or centre box, `round([])` goes on: the slider's Value becomes [], the box '', and calcPlaneCoords fails | the controls change as MATLAB's do, then nothing more happens (there is no plane to change); an entry that is not one number puts the plane's value back into the box (with no plane selected the box keeps the entry) |
 | An Alpha or Overlay Alpha entry of several numbers fails (`&&` on a vector) | a bad value: the box shows the base's value again, as for any value outside 0..1 |
 | multiBaseOverlay with a Value outside the popup's list, multiBaseListboxSelect for a base no longer there | nothing happens |
 | calcPlaneCoords of a 2-D volume (size gives two dimensions) | taken as n x m x 1 |
@@ -1278,13 +1289,19 @@ interrogators and colormaps are registrations made when a plugin is imported).
 
 | MATLAB | mrPyTools |
 |---|---|
-| File > ROI > Import Freesurfer Label prints 'Not yet implemented' | it runs mlrImportFreesurferLabel: one or more .label files are chosen (starting in the volumeDirectory preference); one is imported as mlrImportFreesurferLabel does, several as its directory form does (the surfaces asked once, hsv colours); each is installed with viewSet newROI and selected (as loadROI selects a loaded ROI), then the display is redrawn; the status bar names the ROIs |
+| File > ROI > Import Freesurfer Label prints 'Not yet implemented' | it runs mlrImportFreesurferLabel: one or more .label files are chosen (starting in the volumeDirectory preference); one is imported as mlrImportFreesurferLabel does, several as its directory form does (the surfaces asked once, hsv colours); each is installed with viewSet newROI, and the last ROI selected as loadROI selects (above), then the display is redrawn; the status bar names the ROIs as they were installed |
 | importSurfaceOFF puts FreeSurfer surfaces (1/voxel size - 1) voxels off the anatomy, and so the label's voxels | the label import uses the surface import's correction ("FreeSurfer import" above): nothing changes at 1 mm (s0017b); `fix_freesurfer_offset=False` reproduces MATLAB |
-| The edit boxes read a number with str2num / mrStr2num, which evaluate MATLAB expressions ('1/2', 'pi') | numbers only; anything else is a bad value (Alpha) or puts the box back (plane) |
-| `set(h,'String',number)` | the number's text as num2str writes it ('0.37', '1') -- assumed, not measured |
-| A popup menu created without a Value | starts on its first item (Value 1), as MATLAB's popups created without one show |
+| The Alpha and Overlay Alpha boxes read their text with str2num, which evaluates any MATLAB expression in brackets (`[text]`: '1/2' 0.5, 'pi/4' 0.785, '45+10' 55, '45 +10' [45 10], 'pi' 3.14); the plane's boxes with mrStr2num (mrUtilities/MatlabUtilities/mrStr2num.m), which returns [] when a space-delimited word of the text -- lowered, 'nan', 'inf' and '-' taken out -- is a function or an m-file on the path (`exist`: 'pi' alone gives [], while 'pi/4' is one word and not a name, and gives 0.785), and otherwise calls str2num | the same (core/mlrutil.py `str2num`, `mr_str2num`): numbers are read directly, other text is evaluated with Combine/Transform's MATLAB expression evaluator (combine/mexpr.py: MATLAB's matrix rules, operators, constants, the built-ins of combine/builtins.py); for mrStr2num every word that is a MATLAB name counts as a function (a name that is not one cannot be evaluated either, so MATLAB returns [] too). Not evaluated, None (a bad value; the plane box puts the plane's value back): ranges (`1:3`), text (`'a'`, whose character codes MATLAB returns), function handles, functions that make an array of a size given as a number (ones, zeros, NaN(n), Inf(n): MATLAB asks for the memory), hexadecimal literals, and functions the evaluator does not have (rand, ...); a logical result is a number, a complex one None |
+| `set(h,'String',number)` | the number's text as num2str writes it ('0.37', '1'; `mlab.num2str`) -- an assumption until validation/anatomy_check.m section E is run: it records what get(h,'String') returns, and tests/test_anatomy_reference.py compares |
+| A popup menu created without a Value (the Overlay popup) | starts on its first item (Value 1) -- an assumption section E checks too (it records the Value of a popup made as the plugin's Overlay popup, and of a radio button, a checkbox and the sliders made as the plugin makes them) |
 | mlrAdjustGUI does nothing for a view without a figure; a control added without a panel goes into the main window; a panel added twice is listed twice in MLR.panels; dispPanel / hidePanel resize the image axes and redraw | the panel model works without a window (scripts and tests install a plugin on such a view; the GUI's window draws it); a control is added to a panel only; adding an existing panel returns it; dispPanel / hidePanel change the panel's visibility (the window's layout follows) and call the `mlr.gui_set` hook as MATLAB calls mlrGuiSet |
 | The panel's View menu item (checked, after Remove All Overlays) is a uimenu mlrAdjustGUI adds | the window's own item, following the panel's visibility |
+| dispPanel narrows the image axes and colour bar to 1 - 0.3 - 0.25 - marginSize of the figure and puts the panels at x 0.75, 0.25 - marginSize wide, stacked from the top ((1 - 2 marginSize) x percentSize high); hidePanel widens them again -- also while another panel is still shown (its `panelsDisplaying` is set and never used), which puts the image under that panel | a column right of the image, 0.25 of the window's width (at least 200 pixels; the window's fixed-width left column keeps its width, notes/06) and as high as the window's central area, the panels at MATLAB's normalized places in it; it shows while one of its panels is visible: the image area (image, colour bar, coordinate line) narrows then, and widens when no panel is visible (with one panel, MATLAB's behaviour). Not floatable, movable or resizable, as MATLAB's |
+| uicontrols at normalized Positions in an etched-in uipanel; a text control's text at the top of its box; a slider has arrow buttons | native Qt widgets in macOS's small control size at the same normalized Positions inside an etched-in frame without a title; labels vertically centred and wrapped (the 0.2-wide 'Overlay Alpha' and 'Rotate around' wrap, as MATLAB's); a QSlider has no arrows: the arrow keys (with the focus) step by SliderStep(1), Page Up/Down and clicks in the trough by SliderStep(2), from the control's Value as MATLAB's arrows do (on macOS a click in the trough may move the thumb to the click instead -- the style's choice -- which sets that value); the thumb has 1000 positions or more (1080 for the rotation, so that SliderStep's fractions are whole positions) |
+| A slider's Callback runs after each arrow or trough click and when its dragged thumb is released; an edit box's on Return and when it loses the focus after a change | the same; pressing and releasing the thumb without moving it runs nothing |
+| mlrAdjustGUIPanel checks the panel's View item after dispPanel even when there was no room to show the panel | the item stays unchecked (it follows the panel's visibility) |
+| Enable 'inactive': the control looks enabled and takes no input | the same; an edit box is read-only (its text can still be selected and copied) |
+| A panel (a uipanel) dies with its figure; nothing ever takes an entry out of MLR.panels | deleteView and closing the session take the view's / every panel out of `mlr.panels`, each with a 'removed' event to the panel listeners, so the window removes its dock (core/panels.py, "When panels go away") |
 | A callback is `fn(hObject, eventdata, ...)` and gets the view from guidata | `fn(view, control, ...)` (core/panels.py) |
 | mrSaveView saves MLR.panels -- every panel, with its uipanel handle -- as viewSettings.panels | the view's panels as `{name, [], percentSize, visible}`, which MATLAB's mrOpenWindow reads (it hides those whose 4th element is false) |
 | A plugin's install adds its menu items to each new window (mlrAdjustGUI 'add','menu'), and mlrPlugin runs it from mrOpenWindow for every view | menu items are registered when the plugin module is imported (before the window is built); the per-view part (panel, callbacks) runs from mr_open_window with a window only; an install that fails is reported and the window opens without it (MATLAB's mrOpenWindow stops) |

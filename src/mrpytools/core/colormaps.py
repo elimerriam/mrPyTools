@@ -12,7 +12,9 @@ call paths use it with the argument meaning they have in MATLAB:
   colormap takes that single argument as numGrays and uses its own default numColors (96), so
   ``overlapCmap(256)`` is 256 grays followed by 96 colours.
 
-This module imports only numpy and mlab (never the view), so any module can use it.
+This module imports only numpy and mlab (never the view), so any module can use it; the colour
+names of the colorNames preference (:func:`pref_color_names`, :func:`color_names`) are read with
+core/prefs.py, imported when they are asked for.
 """
 
 from __future__ import annotations
@@ -23,12 +25,13 @@ from ..mlab import bone, cool, copper, flag, gray, hot, hsv, hsv2rgb, jet, mroun
 
 __all__ = ["BUILTIN_COLORMAPS", "TWO_ARG_COLORMAPS", "EDIT_OVERLAY_TWO_ARG", "COLORMAP_FUNCTIONS",
            "make_colormap", "eval_colormap", "register_colormap", "color2rgb", "COLOR_NAMES",
-           "pink", "cool", "bone", "copper", "flag"]
+           "color_names", "pref_color_names", "pink", "cool", "bone", "copper", "flag"]
 
 
 # ----------------------------------------------------------------------------------------------
 # color2RGB (mrUtilities/ImageProcessing/color2RGB.m)
 # ----------------------------------------------------------------------------------------------
+#: color2RGB's own colour names, in its order
 COLOR_NAMES = ["yellow", "magenta", "cyan", "red", "green", "blue", "orange", "purple", "white",
                "black"]
 _COLOR_RGB = {
@@ -57,6 +60,38 @@ def color2rgb(color, color_names=None):
         if name.lower() == color.lower():
             return tuple(float(x) for x in np.ravel(rgb)[:3])
     return (1.0, 1.0, 1.0)
+
+
+def pref_color_names() -> list:
+    """The user's colour names as color2RGB.m reads them from the colorNames preference
+    (``mrSetPref('colorNames',{{'mycolor',[0.3 0.8 0.2]},...})``): ``[(fixBadChars(name), rgb),
+    ...]`` -- what :func:`color2rgb` takes as its second argument. [] when the preference is not
+    set, and (with color2RGB's message) when an entry is not a name and an RGB triplet."""
+    from ..io.matfile import as_list, is_empty
+    from .prefs import get_pref
+    cn = get_pref("colorNames")
+    if is_empty(cn):
+        return []
+    from .mlrutil import fix_bad_chars
+    out = []
+    for item in as_list(cn):
+        el = as_list(item) if (isinstance(item, (list, tuple))
+                               or (isinstance(item, np.ndarray) and item.dtype == object)) else None
+        ok = (el is not None and len(el) == 2 and isinstance(el[0], str)
+              and not isinstance(el[1], str) and np.size(el[1]) == 3)
+        if not ok:
+            from .mlr import mlr
+            mlr.disp("(color2RGB) colorNames preference is of an unrecognized fromat, so ignoring.")
+            return []
+        out.append((fix_bad_chars(el[0]), el[1]))
+    return out
+
+
+def color_names() -> list:
+    """``color2RGB`` with no argument: its ten colour names (:data:`COLOR_NAMES`), then the
+    user's from the colorNames preference (:func:`pref_color_names`) -- the list MATLAB's colour
+    popups show (searchForVoxel's colour, mlrAnatomy's base Overlay)."""
+    return list(COLOR_NAMES) + [name for name, _ in pref_color_names()]
 
 
 # ----------------------------------------------------------------------------------------------

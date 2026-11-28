@@ -26,7 +26,7 @@ from ..io.matfile import MatOpaque, MatStruct, MatStructArray, as_list, is_empty
 from ..mlab import as_row, mcolon, mround   # (mcolon re-exported: tests import it from here)
 from . import memo, xforms
 from .mlr import mlr
-from .mlrutil import color2rgb, fix_bad_chars
+from .mlrutil import color2rgb
 from .prefs import get_pref
 from .registry import getter, arg, get_base_num, get_roi_num, get_scan_and_group, _scalar
 from .validate import isbase
@@ -815,7 +815,12 @@ def _base2mag(v, param, args):
 
 @getter("base2base")
 def _base2base(v, param, args):
-    """xform = viewGet(view,'base2base',baseNum1,[baseNum2])  (baseNum2/current -> baseNum1)"""
+    """xform = viewGet(view,'base2base',baseNum1,[baseNum2])  (baseNum2/current -> baseNum1)
+
+    ``inv(base2magTo)*base2magFrom``. A singular base2mag of baseNum1 (a degenerate sform):
+    MATLAB's inv prints "Warning: Matrix is singular to working precision." and returns Inf(4),
+    so the transform is all Inf and NaN and callers place nothing; here the same warning
+    (``mlr.disp``) and the same product (numpy's inv raises)."""
     if len(args) < 1:
         mlr.disp("(viewGet:base2base) Most specify baseNum1")
         return None
@@ -826,7 +831,14 @@ def _base2base(v, param, args):
     to = view_get(v, "base2mag", base_to_num)
     frm = view_get(v, "base2mag", base_from_num)
     if to is not None and frm is not None:
-        return xforms.inv(to) @ frm
+        try:
+            inv_to = xforms.inv(to)
+        except np.linalg.LinAlgError:
+            mlr.disp("Warning: Matrix is singular to working precision.")
+            inv_to = np.full((4, 4), np.inf)
+            with np.errstate(invalid="ignore"):
+                return inv_to @ np.asarray(frm, dtype=float)       # (Inf*0: NaN, as MATLAB's)
+        return inv_to @ frm
     mlr.disp(f"(viewGet:base2base) Could not compute transform of base "
              f"{view_get(v, 'baseName', base_to_num)} to base {view_get(v, 'baseName', base_from_num)}")
     return None
@@ -1095,21 +1107,10 @@ def _roicolor(v, param, args):
 
 
 def _pref_color_names():
-    """mrGetPref('colorNames') validated as in color2RGB.m -> [(fixBadChars(name), rgb)]."""
-    cn = get_pref("colorNames")
-    if is_empty(cn):
-        return []
-    out = []
-    for item in as_list(cn):
-        el = as_list(item) if (isinstance(item, (list, tuple))
-                               or (isinstance(item, np.ndarray) and item.dtype == object)) else None
-        ok = (el is not None and len(el) == 2 and isinstance(el[0], str)
-              and not isinstance(el[1], str) and np.size(el[1]) == 3)
-        if not ok:
-            mlr.disp("(color2RGB) colorNames preference is of an unrecognized fromat, so ignoring.")
-            return []
-        out.append((fix_bad_chars(el[0]), el[1]))
-    return out
+    """mrGetPref('colorNames') validated as in color2RGB.m -> [(fixBadChars(name), rgb)]: core/
+    colormaps.py ``pref_color_names`` (the public one; this name is kept for older imports)."""
+    from .colormaps import pref_color_names
+    return pref_color_names()
 
 
 @getter("roicolorrgb")

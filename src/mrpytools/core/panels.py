@@ -46,13 +46,35 @@ For the GUI
   :class:`PanelEvent` ``(kind, panel, control, prop, value)`` with ``kind`` 'panel' (a panel was
   added: build its dock; its controls follow as 'control' events), 'control' (a control was
   added, its properties all set already), 'property' (a control's property changed: ``prop`` is
-  its MATLAB name, ``value`` the new value) or 'visible' (the panel was shown or hidden:
-  ``panel.visible``). ``panel.add_listener(fn)`` / ``control.add_listener(fn)`` get the events of
-  that panel / control only. Events come only for actual changes, after the change. The
-  properties a plugin changes while it runs: Visible (mlrAnatomy shows its plane controls only
-  for a plane base), String (the base list, the edit boxes, a colour added to the popup), Value
-  (sliders, radio buttons, checkboxes, popup selections), Min / Max / SliderStep (MATLAB's
-  mlrAnatomy changes them for its fascicle sliders), Enable.
+  its MATLAB name, ``value`` the new value), 'visible' (the panel was shown or hidden:
+  ``panel.visible``) or 'removed' (the panel is gone: remove its dock -- see below).
+  ``panel.add_listener(fn)`` / ``control.add_listener(fn)`` get the events of that panel /
+  control only. Events come only for actual changes, after the change. The properties a plugin
+  changes while it runs: Visible (mlrAnatomy shows its plane controls only for a plane base),
+  String (the base list, the edit boxes, a colour added to the popup), Value (sliders, radio
+  buttons, checkboxes, popup selections), Min / Max / SliderStep (MATLAB's mlrAnatomy changes
+  them for its fascicle sliders), Enable.
+* **A popup's list and selection are two events.** A plugin sets a popup menu's String and then
+  its Value with two calls, as MATLAB's code does (mlrAnatomy's base list:
+  ``mlr_anatomy_base_change`` sets String, then Value), so a listener gets the new list first,
+  while Value is still the old one -- which may be beyond the new list for a moment (MATLAB
+  draws nothing for such a popup until its Value is valid). Show no item then, or clamp, and
+  take the Value event that follows; never write a clamped Value back into the model.
+* **Radio buttons are independent toggles.** MATLAB's plugins create their radio buttons as
+  plain uicontrols, not in a uibuttongroup, so MATLAB does not make them exclusive: the
+  plugin's callback does (mlrAnatomy's X / Y / Z set all three Values to 0 and the clicked one
+  to 1). The GUI must not group them -- Qt's ``autoExclusive`` off, no QButtonGroup -- and must
+  call ``user_edit`` on every click, also on a button already checked (a click toggles it, as
+  MATLAB's; the callback then sets the Values it wants, which come back as 'property' events).
+* **When panels go away.** A view's panels go when the view is deleted (core/view.py
+  delete_view), every panel when the session closes (core/mlr.py close_session, which
+  open_session also runs before it reads another session): each panel is taken out of
+  ``mlr.panels`` and then ``PanelEvent(kind='removed', panel=<the Panel>, control=None,
+  prop=None, value=None)`` goes to the panel's own listeners and the global ones (an exception
+  in one of these listeners is logged and the others still get the event: the view or session
+  goes all the same). During the event the view still exists (``panel.view``); after it no
+  event comes for that panel any more, its and its controls' own listeners are dropped, and
+  the Panel object stays readable (its ``view`` is None once the view is gone).
 * **What to call when the user operates a control.** ``user_edit(control, value)``: it changes
   the control as MATLAB's widget would -- a popup menu or listbox: ``value`` is the 1-based item
   chosen; a slider: the new position (clipped to [Min, Max]); an edit box: the text (the callback
@@ -93,12 +115,15 @@ from typing import Any, NamedTuple, Optional
 
 import numpy as np
 
+from ..mlab import num2str as matlab_num2str
+from ..mlab import sprintf_g as _g                     # noqa: F401  (the old private name)
+from ..mlab import sprintf_i
 from .mlr import mlr
 
 __all__ = ["Panel", "Control", "PanelEvent", "adjust_gui", "add_panel", "add_control",
            "disp_panel", "hide_panel", "view_panels", "find_panel", "find_control", "user_edit",
-           "run_callback", "add_listener", "remove_listener", "panels_cells", "STYLES",
-           "PROPERTIES", "matlab_num2str", "sprintf_i"]
+           "run_callback", "add_listener", "remove_listener", "panels_cells", "remove_panels",
+           "STYLES", "PROPERTIES", "matlab_num2str", "sprintf_i"]
 
 log = logging.getLogger("mrpytools.panels")
 
@@ -139,8 +164,9 @@ _LISTENERS: list = []
 class PanelEvent(NamedTuple):
     """A change of the panel model (see the module docstring, "For the GUI"). ``kind``: 'panel'
     (a panel was added), 'visible' (``panel.visible`` changed), 'control' (``control`` was added
-    to ``panel``) or 'property' (``control``'s property ``prop`` -- its MATLAB name -- is now
-    ``value``)."""
+    to ``panel``), 'property' (``control``'s property ``prop`` -- its MATLAB name -- is now
+    ``value``) or 'removed' (``panel`` was taken out of ``mlr.panels``: its view was deleted or
+    the session closed; ``control``, ``prop`` and ``value`` are None)."""
     kind: str
     panel: "Panel"
     control: Optional["Control"] = None
@@ -163,6 +189,8 @@ def remove_listener(fn):
 
 
 def _notify(event: PanelEvent):
+    if event.panel._removed:
+        return                      # (out of mlr.panels: its 'removed' event was the last)
     targets = []
     if event.control is not None:
         targets += event.control._listeners
@@ -173,49 +201,10 @@ def _notify(event: PanelEvent):
 
 
 # ==============================================================================================
-# MATLAB's text conversions
+# MATLAB's text conversions: matlab_num2str (num2str: what a uicontrol's String becomes when it is
+# set to a number) and sprintf_i are mlab's -- MATLAB-behaviour helpers live there --, imported
+# above so that they stay importable from here
 # ==============================================================================================
-def _g(x: float, digits: int) -> str:
-    """C's %.<digits>g with MATLAB's exponent (at least two digits)."""
-    s = f"{x:.{digits}g}"
-    if "e" in s:
-        mant, exp = s.split("e")
-        s = f"{mant}e{exp[0]}{exp[1:].lstrip('0').rjust(2, '0')}"
-    return s
-
-
-def matlab_num2str(x) -> str:
-    """MATLAB ``num2str`` of a real number (a vector: the numbers two spaces apart): integers as
-    they are, other values with max(floor(log10(max|x|)) + 5, 5) significant digits (num2str.m);
-    NaN, Inf, -Inf. What a uicontrol's String becomes when it is set to a number."""
-    a = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
-    if a.size == 0:
-        return ""
-    finite = a[np.isfinite(a)]
-    if np.all(finite == np.trunc(finite)):
-        parts = [("%d" % v) if np.isfinite(v) else ("NaN" if np.isnan(v) else
-                                                     ("Inf" if v > 0 else "-Inf")) for v in a]
-    else:
-        m = float(np.max(np.abs(finite))) if finite.size else 0.0
-        d = int(np.floor(np.log10(m))) if m > 0 else 0
-        digits = max(d + 5, 5)
-        parts = [("NaN" if np.isnan(v) else ("Inf" if v > 0 else "-Inf")) if not np.isfinite(v)
-                 else _g(float(v), digits) for v in a]
-    return "  ".join(parts)
-
-
-def sprintf_i(x) -> str:
-    """MATLAB ``sprintf('%i', x)`` of a real scalar: the integer for an integer value; any other
-    value is printed with %e, as MATLAB overrides a conversion that does not fit the data
-    (``sprintf('%i', 12.5)`` = '1.250000e+01'); NaN, Inf."""
-    x = float(np.ravel(np.asarray(x, dtype=float))[0])
-    if np.isnan(x):
-        return "NaN"
-    if np.isinf(x):
-        return "Inf" if x > 0 else "-Inf"
-    if x == np.trunc(x):
-        return "%d" % x
-    return "%e" % x
 
 
 # ==============================================================================================
@@ -422,6 +411,7 @@ class Panel:
         self.visible = False
         self.controls: dict = {}
         self._listeners: list = []
+        self._removed = False               # (taken out of mlr.panels: remove_panels)
 
     def __repr__(self):
         return (f"<Panel {self.name!r} of view {self.view_num}: size {self.size:g}, "
@@ -464,7 +454,7 @@ def _view_num(v) -> int:
 def view_panels(v) -> list:
     """The panels of view ``v`` (a View or a view number), in the order they were added."""
     n = _view_num(v)
-    return [p for p in (mlr.panels or []) if p.view_num == n]
+    return [p for p in (mlr.panels or []) if isinstance(p, Panel) and p.view_num == n]
 
 
 def find_panel(v, name) -> Optional[Panel]:
@@ -572,6 +562,37 @@ def panels_cells(v=None):
         return None
     from ..mlab import cell_row
     return cell_row([cell_row(p.to_cell()) for p in panels])
+
+
+def remove_panels(v=None) -> list:
+    """Take the panels of view ``v`` (a View or a view number; every panel if None) out of
+    ``mlr.panels`` and tell the listeners: for each panel, in the order added,
+    ``PanelEvent('removed', panel)`` goes to the panel's own listeners and the global ones (module
+    docstring, "When panels go away"); an exception in a listener is logged and the others still
+    get the event. The panel's and its controls' own listeners are dropped afterwards. core/view.py
+    delete_view calls this for the deleted view, core/mlr.py close_session for every panel, before
+    MLR is reset. Returns the panels removed."""
+    if not mlr.panels:
+        return []
+    n = None if v is None else _view_num(v)
+    # (only Panel entries: a script may have put MATLAB's {name, handle, ...} entries there)
+    gone = [p for p in mlr.panels if isinstance(p, Panel) and (n is None or p.view_num == n)]
+    if not gone:
+        return []
+    mlr.panels = [p for p in mlr.panels if not any(p is q for q in gone)]
+    for panel in gone:
+        panel._removed = True
+        event = PanelEvent("removed", panel)
+        for fn in list(panel._listeners) + list(_LISTENERS):
+            try:
+                fn(event)
+            except Exception:  # noqa: BLE001  (the view or session goes all the same)
+                log.exception("(panels) a listener failed on the removal of panel %r of view %d",
+                              panel.name, panel.view_num)
+        panel._listeners.clear()
+        for control in panel.controls.values():
+            control._listeners.clear()
+    return gone
 
 
 # ==============================================================================================

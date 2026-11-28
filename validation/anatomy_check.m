@@ -38,6 +38,16 @@ function anatomy_check(sessionDir, surfRelaxDir)
 %              (ref.label.region(k).error), not fatal. Columns 2-4 of a label file
 %              hold the .off surface's coordinates (FreeSurfer writes tkr RAS there); only
 %              column 1, the 0-based vertex number, is read.
+%           E. ref.uicontrol: what MATLAB's uicontrols do where the port's panel model
+%              (core/panels.py) assumed it -- in an invisible figure with a uipanel, each control
+%              created as mlrAdjustGUI.m:260-272 addControl creates one (uicontrol(f,'Parent',
+%              panel), set(h,'unit','normalized'), then the plugin's property pairs in its
+%              order): the String an edit box returns after set(h,'String',x) for eight numbers
+%              (and its class), num2str of those and a few more, the properties of a control
+%              just created, and Value, Min, Max, SliderStep, String of mlrAnatomy's popups
+%              (multiBaseOverlay is created without a Value, multiBaseListbox with 'Value',1),
+%              a radio button, a checkbox, sliders, an edit box and a text. Each case is in
+%              try/catch: an error is recorded (its message), not fatal.
 %
 %           calcPlaneCoords, getBaseSurface, displaySurfaceOnVolume's coordinate transform and
 %           computeIntersection are subfunctions (of mlrAnatomyPlugin.m and refreshMLRDisplay.m)
@@ -49,10 +59,11 @@ function anatomy_check(sessionDir, surfRelaxDir)
 %
 %           Read-only: no mrLoadRet window, nothing saved into the session or into the surfRelax
 %           folder (the label files go to a folder of tempname, removed at the end; the bases
-%           are installed in memory with loadAnat and viewSet newBase). Run it with mrLoadRet
-%           not running. ref.meta (referenceMeta.m) records the MATLAB version, the mrTools
-%           commit, the date and the arguments. Writes <this folder>/reference_anatomy.mat for
-%           tests/test_anatomy_reference.py and tests/test_multibase_reference.py.
+%           are installed in memory with loadAnat and viewSet newBase; section E's figure is
+%           invisible and deleted at the end, also when an error stops the script). Run it with
+%           mrLoadRet not running. ref.meta (referenceMeta.m) records the MATLAB version, the
+%           mrTools commit, the date and the arguments. Writes <this folder>/reference_anatomy.mat
+%           for tests/test_anatomy_reference.py and tests/test_multibase_reference.py.
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
@@ -315,6 +326,18 @@ for k = 1:2
 end
 ref.label = L;
 
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% E. uicontrols as mlrAdjustGUI creates them (the defaults the port's panel model assumes)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+try
+  ref.uicontrol = uicontrolCheck;
+  fprintf('(anatomy_check) E. uicontrols done\n');
+catch e
+  % (e.g. no figure without a display: sections A-D are saved all the same)
+  ref.uicontrol = struct('error', e.message);
+  fprintf('(anatomy_check) E. uicontrols failed: %s\n', e.message);
+end
+
 deleteView(viewGet(viewNum, 'view'));
 clear global MLR
 
@@ -392,9 +415,118 @@ end
 function x = fieldOr(s, name)
 if isfield(s, name), x = s.(name); else, x = []; end
 
+function U = uicontrolCheck
+% section E: uicontrols in an invisible figure, each made as mlrAdjustGUI's addControl makes one
+% (mlrAdjustGUI.m:260-272) with the property pairs of mlrAnatomyPlugin.m:28-76 in their order (a
+% short colour list for the Overlay popup; callbacks that are never called). The figure carries
+% the tag cleanUp looks for, so that an error does not leave it behind.
+f = figure('Visible', 'off', 'Tag', 'anatomy_check_uicontrol', 'HandleVisibility', 'off', ...
+           'IntegerHandle', 'off', 'NumberTitle', 'off', 'Name', 'anatomy_check');
+p = uipanel('Parent', f, 'Position', [0.75 0.5 0.25 0.5]);
+U = struct;
+U.error = '';
+U.matlabVersion = version;
+% a control just made: before and after addControl's set(h,'unit','normalized')
+U.created = makeControl(f, p, {});
+U.createdBeforeUnits = struct('Units', '', 'error', '');
+try
+  h = uicontrol(f, 'Parent', p);
+  U.createdBeforeUnits.Units = get(h, 'Units');
+  delete(h);
+catch e
+  U.createdBeforeUnits.error = e.message;
+end
+% set(h,'String',x) on an edit box made as the plugin's multiBaseAlphaEdit (:36), for numbers
+U.editValues = [0.37 1 1/3 12.5 0.5 1e-5 123456.789 -2];
+n = numel(U.editValues);
+U.editString = cell(1, n);
+U.editClass = cell(1, n);
+U.editError = cell(1, n);
+for i = 1:n
+  U.editString{i} = [];
+  U.editClass{i} = '';
+  U.editError{i} = '';
+  try
+    h = uicontrol(f, 'Parent', p);
+    set(h, 'unit', 'normalized');
+    set(h, 'style', 'edit');
+    set(h, 'position', [0.8 0.76 0.19 0.07]);
+    set(h, 'Callback', @(varargin) []);
+    set(h, 'String', U.editValues(i));
+    s = get(h, 'String');
+    U.editString{i} = s;
+    U.editClass{i} = class(s);
+    delete(h);
+  catch e
+    U.editError{i} = e.message;
+  end
+end
+% num2str itself, of those numbers and of a few more (a precision cap would show at 1e15/3)
+U.num2strValues = [U.editValues 1e15/3 pi*1e10 123456789.123 1e-7 -0.001234567];
+U.num2str = cell(1, numel(U.num2strValues));
+for i = 1:numel(U.num2strValues)
+  U.num2str{i} = num2str(U.num2strValues(i));
+end
+% mlrAnatomy's controls (their property pairs in the plugin's order)
+cb = @(varargin) [];
+U.overlayPopup = makeControl(f, p, {'style', 'popup', 'position', [0.22 0.68 0.72 0.07], ...
+    'String', {'none', 'yellow', 'magenta'}, 'Callback', cb});                  % :41, no Value
+U.listboxPopup = makeControl(f, p, {'style', 'popupmenu', 'position', [0.01 0.92 0.98 0.07], ...
+    'Callback', cb, 'String', {'empty'}, 'Value', 1});                          % :28
+U.radio = makeControl(f, p, {'style', 'radio', 'position', [0.22 0.52 0.15 0.07], ...
+    'String', 'X', 'Callback', cb, 'Visible', 'off'});                          % :64
+U.checkbox = makeControl(f, p, {'style', 'checkbox', 'position', [0.01 0.84 0.48 0.07], ...
+    'String', 'MultiDisplay', 'Callback', {cb, 'base'}});                       % :30
+U.slider = makeControl(f, p, {'style', 'slider', 'position', [0.22 0.76 0.57 0.07], ...
+    'String', 'Alpha', 'SliderStep', [0.1 0.25], 'Callback', cb});              % :35
+U.rotateSlider = makeControl(f, p, {'style', 'slider', 'position', [0.22 0.44 0.57 0.07], ...
+    'String', 'Rotate', 'SliderStep', [1 15]/360, 'Callback', cb, 'Max', 360, 'Min', 0, ...
+    'Visible', 'off'});                                                         % :67
+U.centerSlider = makeControl(f, p, {'style', 'slider', 'position', [0.22 0.28 0.57 0.07], ...
+    'String', 'Rotate', 'SliderStep', [1 10]/200, 'Callback', cb, 'Max', 100, 'Min', -100, ...
+    'Visible', 'off'});                                                         % :75
+U.edit = makeControl(f, p, {'style', 'edit', 'position', [0.8 0.76 0.19 0.07], ...
+    'Callback', cb});                                                           % :36
+U.text = makeControl(f, p, {'style', 'text', 'position', [0.01 0.76 0.2 0.07], ...
+    'String', 'Alpha'});                                                        % :34
+delete(f);
+
+function S = makeControl(f, p, props)
+% a uicontrol made as mlrAdjustGUI's addControl makes it, then its properties as get returns
+% them (Visible and Enable as text: R2025b returns OnOffSwitchState values); the last warning
+% MATLAB gave while making it, and an error's message
+S = struct('Style', '', 'Value', [], 'Min', [], 'Max', [], 'SliderStep', [], 'String', [], ...
+           'StringClass', '', 'HorizontalAlignment', '', 'Units', '', 'Visible', '', ...
+           'Enable', '', 'warning', '', 'error', '');
+lastwarn('');
+try
+  h = uicontrol(f, 'Parent', p);
+  set(h, 'unit', 'normalized');
+  for i = 1:2:numel(props)
+    set(h, props{i}, props{i+1});
+  end
+  S.Style = get(h, 'Style');
+  S.Value = get(h, 'Value');
+  S.Min = get(h, 'Min');
+  S.Max = get(h, 'Max');
+  S.SliderStep = get(h, 'SliderStep');
+  S.String = get(h, 'String');
+  S.StringClass = class(S.String);
+  S.HorizontalAlignment = char(get(h, 'HorizontalAlignment'));
+  S.Units = char(get(h, 'Units'));
+  S.Visible = char(get(h, 'Visible'));
+  S.Enable = char(get(h, 'Enable'));
+  delete(h);
+catch e
+  S.error = e.message;
+end
+S.warning = lastwarn;
+
 function cleanUp(origDir, tmpDir)
 cd(origDir);
 if exist(tmpDir, 'dir'), rmdir(tmpDir, 's'); end
+% section E's invisible figure, if an error stopped the script before it was deleted
+delete(findall(groot, 'Type', 'figure', 'Tag', 'anatomy_check_uicontrol'));
 
 function s = errorNote(err)
 if isempty(err), s = ''; else, s = sprintf(' (error: %s)', err); end

@@ -102,11 +102,13 @@ def _selected(names, value):
     return int(value)
 
 
-def _str2num(s):
-    """str2num / mrStr2num of an edit box's text: the number, or None when the text is not one
-    number (MATLAB: [] -- several numbers give a vector, on which MATLAB's callbacks fail)."""
-    from ..analysis.reconcile import mr_str2num
-    x = mr_str2num(s) if isinstance(s, str) else None
+def _str2num(s, mr=False):
+    """The number in an edit box's text: MATLAB's str2num (the Alpha boxes) or, with ``mr``,
+    mrStr2num (the plane's boxes, which do not evaluate a word naming a function: 'pi' is not a
+    number there, 'pi/4' is) -- core/mlrutil.py. None when the text is not one number (MATLAB:
+    [] -- several numbers give a vector, on which MATLAB's callbacks fail)."""
+    from ..core.mlrutil import mr_str2num, str2num
+    x = (mr_str2num if mr else str2num)(s) if isinstance(s, str) else None
     if x is None or np.size(x) != 1:
         return None
     return float(np.ravel(np.asarray(x, dtype=float))[0])
@@ -178,7 +180,7 @@ def install(v):
     adjust_gui(v, "add", "control", "multiBaseAlphaEdit", "panel", P, "style", "edit",
                "position", [0.8, 0.76, 0.19, 0.07], "Callback", multi_base_alpha)
     # the base's overlay colour (color2RGB's names)
-    from ..plot.searchvoxel import color_names
+    from ..core.colormaps import color_names
     colors = ["none"] + color_names()
     adjust_gui(v, "add", "control", "multiBaseOverlayText", "panel", P, "style", "text",
                "position", [0.01, 0.68, 0.2, 0.07], "String", "Overlay")
@@ -436,13 +438,19 @@ def _plane_callback(v, control, tags, fields, limits, radio_format):
     """mlrAnatomyRotateAround's and mlrAnatomyCenter's common part (mlrAnatomyPlugin.m:664-742,
     :747-825). ``tags``: the X, Y, Z radio buttons, the slider and the edit box; ``fields``: the
     plane's fields for X, Y and Z; ``limits``: the edit box's clip; ``radio_format``: how a
-    radio button writes the value into the edit box."""
+    radio button writes the value into the edit box.
+
+    The controls change first, as MATLAB's do, also when the popup selects no plane (the plane
+    controls stay on screen when the popup falls back to 'empty': mlrAnatomyBaseChange does not
+    hide them then): a radio button makes itself the only one selected, the slider writes its
+    rounded value into the edit box, the edit box sets the slider and its own text. Only then
+    does MATLAB use the plane -- and fails without one (``b.plane`` of [], or calcPlaneCoords on
+    a plane without its canonical): here nothing more happens (Fixed)."""
     h_x, h_y, h_z = (_get(v, t) for t in tags[:3])
     slider = _get(v, tags[3])
     b, base_num = mlr_anatomy_get_selected_base(v)
-    if b is None or is_empty(b.get("plane")):
-        return                      # (Fixed: MATLAB's callback errors on b.plane)
-    plane = b.plane.copy(deep=False)        # (b's fields are the stored base's)
+    has_plane = b is not None and not is_empty(b.get("plane"))
+    plane = b.plane.copy(deep=False) if has_plane else None     # (b's fields are the stored base's)
 
     def axis_field():
         if _true(h_x.get("Value")):
@@ -451,44 +459,47 @@ def _plane_callback(v, control, tags, fields, limits, radio_format):
             return fields[1]
         return fields[2]
 
-    recompute = False
     if any(control is h for h in (h_x, h_y, h_z)):
         # a radio button: select it, show its value in the edit box and the slider
         for h in (h_x, h_y, h_z):
             h.set("Value", 0)
         control.set("Value", 1)
+        if plane is None:
+            return                  # (Fixed: MATLAB's callback errors on b.plane here)
         val = plane[fields[0] if control is h_x else fields[1] if control is h_y else fields[2]]
         _set(v, tags[3], "Value", val)
         _set(v, tags[4], "String", radio_format(_num(val, 0.0)))
-    elif control is slider:
+        return
+    if control is slider:
         val = float(mround(control.get("Value")))
         _set(v, tags[4], "String", "%0.1f" % val)
-        plane[axis_field()] = val
-        recompute = True
     else:
-        num = _str2num(control.get("String"))
+        num = _str2num(control.get("String"), mr=True)
         if num is None:
-            # Fixed: MATLAB goes on with [] (round of mrStr2num's []) and calcPlaneCoords
-            # fails; the box shows the plane's value again
-            _set(v, tags[4], "String", "%0.1f" % _num(plane[axis_field()], 0.0))
+            # Fixed: MATLAB goes on with [] (round of mrStr2num's []): the slider's Value becomes
+            # [], the box '', and calcPlaneCoords fails. The box shows the plane's value again
+            # (without a plane it keeps the entry)
+            if plane is not None:
+                _set(v, tags[4], "String", "%0.1f" % _num(plane[axis_field()], 0.0))
             return
         val = float(mround(num * 10)) / 10
         # min(max(lo,val),hi): MATLAB's max and min ignore a NaN
         val = float(np.fmin(np.fmax(limits[0], val), limits[1]))
         _set(v, tags[3], "Value", val)
         _set(v, tags[4], "String", "%0.1f" % val)
-        plane[axis_field()] = val
-        recompute = True
-    if recompute:
-        b = b.copy(deep=False)
-        b.plane = plane
-        b = calc_plane_coords(b)
-        # reset the base and the caches
-        view_set(v, "base", b, base_num)
-        view_set(v, "baseCache", "clear", b.name)
-        view_set(v, "overlayCache", "clear", b.name)
-        view_set(v, "roiCache", "clear", b.name)
-        mlr.refresh_display(v.view_num)
+    if plane is None:
+        return                      # (Fixed: MATLAB's calcPlaneCoords errors without a plane)
+    plane[axis_field()] = val
+    # recompute
+    b = b.copy(deep=False)
+    b.plane = plane
+    b = calc_plane_coords(b)
+    # reset the base and the caches
+    view_set(v, "base", b, base_num)
+    view_set(v, "baseCache", "clear", b.name)
+    view_set(v, "overlayCache", "clear", b.name)
+    view_set(v, "roiCache", "clear", b.name)
+    mlr.refresh_display(v.view_num)
 
 
 def mlr_anatomy_rotate_around(v, control):

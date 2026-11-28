@@ -4,6 +4,36 @@ import pytest
 from mrpytools.core.colormaps import make_colormap, BUILTIN_COLORMAPS
 
 
+def test_color_names_are_color2rgbs_and_the_preferences(headless_ui):
+    """color2RGB with no argument: its ten names, then the colorNames preference's (fixBadChars
+    applied); an entry that is not a name and an RGB triplet: color2RGB's message, none of the
+    user's. The old names (plot/searchvoxel.py color_names, viewget_base_roi._pref_color_names)
+    give the same."""
+    from mrpytools.core import colormaps as C, prefs
+    from mrpytools.core.viewget_base_roi import _pref_color_names
+    from mrpytools.plot import searchvoxel
+    builtin = ["yellow", "magenta", "cyan", "red", "green", "blue", "orange", "purple", "white",
+               "black"]
+    assert C.color_names() == builtin == C.COLOR_NAMES and C.pref_color_names() == []
+    prefs.set_pref("colorNames", [["my colour", [0.3, 0.8, 0.2]], ["teal", np.array([0, .5, .5])]])
+    assert C.color_names() == builtin + ["my_colour", "teal"]
+    assert [n for n, _ in C.pref_color_names()] == ["my_colour", "teal"]
+    assert C.color2rgb("My_Colour", C.pref_color_names()) == (0.3, 0.8, 0.2)
+    assert searchvoxel.color_names() == C.color_names()
+    assert _pref_color_names() == C.pref_color_names()
+    # as MATLAB's preferences file holds it: a cell of cells
+    cell = np.empty((1, 1), dtype=object)
+    entry = np.empty((1, 2), dtype=object)
+    entry[0, 0], entry[0, 1] = "dark", np.array([[0.1, 0.1, 0.1]])
+    cell[0, 0] = entry
+    prefs.set_pref("colorNames", cell)
+    assert C.color_names() == builtin + ["dark"]
+    prefs.set_pref("colorNames", [["bad", [1, 2]]])
+    assert C.color_names() == builtin
+    assert headless_ui.messages[-1].startswith("(color2RGB) colorNames preference is of an "
+                                               "unrecognized fromat")
+
+
 def test_builtin_shapes_and_ranges():
     for name in BUILTIN_COLORMAPS[1:]:
         c = make_colormap(name, 64)

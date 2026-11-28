@@ -532,6 +532,84 @@ def test_plane_controls(synth, anat, headless_ui):
                anat.CENTER_CONTROLS)
 
 
+def test_plane_controls_without_a_plane_change_as_matlabs(synth, anat, headless_ui):
+    """The popup falls back to 'empty' when the last surface goes, and the plane controls stay on
+    screen (mlrAnatomyBaseChange does not hide them then). MATLAB's callbacks set the controls
+    first -- the clicked radio button the only one selected, the slider's rounded value into the
+    edit box, the edit box's value into the slider and itself -- and only then fail on the
+    missing plane (b.plane of [], calcPlaneCoords): the controls change the same here, then
+    nothing more happens."""
+    v = synth
+    view_set(v, "newBase", volume())
+    anat.mlr_anatomy_make_plane_base(v)
+    lb = ctl(v, "multiBaseListbox")
+    assert lb.get("String") == ["volPlane"]
+    P.user_edit(lb, 1)
+    rot = ("mlrAnatomyRotateAroundX", "mlrAnatomyRotateAroundY", "mlrAnatomyRotateAroundZ",
+           "mlrAnatomyRotateAroundSlider", "mlrAnatomyRotateAroundEdit")
+    cen = ("mlrAnatomyCenterX", "mlrAnatomyCenterY", "mlrAnatomyCenterZ", "mlrAnatomyCenterSlider",
+           "mlrAnatomyCenterEdit")
+    P.user_edit(ctl(v, rot[4]), "20")
+    view_set(v, "deleteBase", 2)
+    assert (lb.get("String"), lb.get("Value")) == (["empty"], 1.0)
+    assert all(ctl(v, t).get("Visible") == "on" for t in rot + cen)       # still on screen
+    assert anat.mlr_anatomy_get_selected_base(v) == (None, None)
+    n_bases, n_refresh = int(view_get(v, "numBase")), len(headless_ui.calls_to("refresh_display"))
+    # a radio button: exclusive, as MATLAB's callback sets it before failing at b.plane
+    assert P.user_edit(ctl(v, rot[1]))
+    assert [ctl(v, t).get("Value") for t in rot[:3]] == [0.0, 1.0, 0.0]
+    assert ctl(v, rot[3]).get("Value") == 20.0 and ctl(v, rot[4]).get("String") == "20.0"
+    # the edit box: the slider and the box itself, as MATLAB sets them before calcPlaneCoords
+    assert P.user_edit(ctl(v, rot[4]), "30")
+    assert ctl(v, rot[3]).get("Value") == 30.0 and ctl(v, rot[4]).get("String") == "30.0"
+    assert P.user_edit(ctl(v, rot[4]), "412.34")                          # clipped to 0..360
+    assert ctl(v, rot[3]).get("Value") == 360.0 and ctl(v, rot[4]).get("String") == "360.0"
+    # the slider: its rounded value into the edit box
+    assert P.user_edit(ctl(v, rot[3]), 45.6)
+    assert ctl(v, rot[3]).get("Value") == 45.6 and ctl(v, rot[4]).get("String") == "46.0"
+    # text that is not a number: no plane value to put back, the box keeps it
+    assert P.user_edit(ctl(v, rot[4]), "abc")
+    assert ctl(v, rot[4]).get("String") == "abc" and ctl(v, rot[3]).get("Value") == 45.6
+    # the centre the same way
+    assert P.user_edit(ctl(v, cen[2]))
+    assert [ctl(v, t).get("Value") for t in cen[:3]] == [0.0, 0.0, 1.0]
+    assert P.user_edit(ctl(v, cen[4]), "-7.25")
+    assert ctl(v, cen[3]).get("Value") == -7.3 and ctl(v, cen[4]).get("String") == "-7.3"
+    # no error reported, no base made or changed, nothing redrawn
+    assert headless_ui.errors == []
+    assert int(view_get(v, "numBase")) == n_bases == 1
+    assert len(headless_ui.calls_to("refresh_display")) == n_refresh
+
+
+def test_edit_boxes_read_numbers_as_matlab(synth, anat):
+    """The Alpha boxes read their text with str2num, which evaluates MATLAB expressions ('pi/4',
+    '1/2'); the plane's boxes with mrStr2num, which does not evaluate text one of whose words
+    names a function ('pi' alone) but evaluates the rest ('pi*20')."""
+    v = synth
+    view_set(v, "newBase", volume())
+    anat.mlr_anatomy_make_plane_base(v)
+    P.user_edit(ctl(v, "multiBaseListbox"), 1)
+    alpha = ctl(v, "multiBaseAlphaEdit")
+    P.user_edit(alpha, "pi/4")
+    assert view_get(v, "baseAlpha", 2) == np.pi / 4
+    assert ctl(v, "multiBaseAlphaSlider").get("Value") == np.pi / 4
+    P.user_edit(alpha, "1/2")
+    assert view_get(v, "baseAlpha", 2) == 0.5
+    P.user_edit(alpha, "pi")                                  # 3.14: outside 0..1, put back
+    assert view_get(v, "baseAlpha", 2) == 0.5 and alpha.get("String") == "0.5"
+    P.user_edit(ctl(v, "multiBaseOverlayAlphaEdit"), "0.2 + 0.05")
+    assert view_get(v, "baseOverlayAlpha", 2) == 0.25
+    edit = ctl(v, "mlrAnatomyRotateAroundEdit")
+    P.user_edit(edit, "pi*20")                                # 62.83..., to 0.1
+    assert view_get(v, "base", 2).plane.xRot == 62.8 and edit.get("String") == "62.8"
+    P.user_edit(edit, "pi")                                   # a function's name: not a number
+    assert view_get(v, "base", 2).plane.xRot == 62.8 and edit.get("String") == "62.8"
+    P.user_edit(edit, "45 +10")                               # [45 10]: not one number
+    assert view_get(v, "base", 2).plane.xRot == 62.8
+    P.user_edit(edit, "45+10")
+    assert view_get(v, "base", 2).plane.xRot == 55.0
+
+
 def test_plane_base_is_drawn(synth, anat):
     v = synth
     view_set(v, "newBase", volume())

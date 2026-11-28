@@ -131,16 +131,15 @@ def nearest_vertex(v, base_voxel):
 
 
 def color_names() -> list:
-    """``color2RGB`` with no argument: mrTools' colour names, then the user's (pref colorNames)."""
-    from ..core.colormaps import COLOR_NAMES
-    from ..core.viewget_base_roi import _pref_color_names
-    return list(COLOR_NAMES) + [name for name, _ in _pref_color_names()]
+    """``color2RGB`` with no argument: mrTools' colour names, then the user's (pref colorNames):
+    core/colormaps.py ``color_names`` (this name is kept for older imports)."""
+    from ..core.colormaps import color_names as _color_names
+    return _color_names()
 
 
 def _color_rgb(name) -> tuple:
-    from ..core.colormaps import color2rgb
-    from ..core.viewget_base_roi import _pref_color_names
-    return tuple(float(c) for c in color2rgb(name, _pref_color_names()))
+    from ..core.colormaps import color2rgb, pref_color_names
+    return tuple(float(c) for c in color2rgb(name, pref_color_names()))
 
 
 def _int(x) -> int:

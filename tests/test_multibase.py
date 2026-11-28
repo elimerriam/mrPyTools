@@ -140,8 +140,8 @@ def test_singular_base2base_draws_nothing_with_matlabs_warning(bases, headless_u
     v.s.baseVolumes[0] = with_hdr(1, good)
     v.s.baseVolumes[2] = with_hdr(3, singular)
     view_set(v, "baseMultiDisplayContours", 1, 3)
-    with pytest.raises(np.linalg.LinAlgError):
-        view_get(v, "base2base", 3)
+    b2b = view_get(v, "base2base", 3)              # MATLAB's inv: a warning and Inf(4)
+    assert b2b.shape == (4, 4) and not np.any(np.isfinite(b2b))
     out = refresh_display(v)
     assert np.all(np.isnan(out.altBases[0].surface.vtcs))
     assert [p.surfaceContours for p in out.parts] == [[], [], []]

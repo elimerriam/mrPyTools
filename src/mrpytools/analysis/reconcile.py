@@ -32,13 +32,13 @@ that brings them: the name -> function table is the analysis registry's (plugins
 from __future__ import annotations
 
 import os
-import re
 
 import numpy as np
 
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..mlab import as_row, cell_items, cell_row, iscell, mlength
 from ..core.mlr import mlr
+from ..core.mlrutil import mr_str2num
 from ..core.prefs import get_pref
 from ..plugins import registry as _registry
 
@@ -178,31 +178,8 @@ def isequal(a, b, _nan: bool = False) -> bool:
         return False
 
 
-def mr_str2num(s):
-    """mrStr2num (subset): parse a number or a bracketed list of numbers; None if not numeric."""
-    if not isinstance(s, str):
-        return s
-    t = s.strip()
-    if t.startswith("[") and t.endswith("]"):
-        t = t[1:-1]
-    toks = [x for x in re.split(r"[\s,;]+", t) if x]
-    if not toks:
-        return None
-    vals = []
-    for tok in toks:
-        tl = tok.lower()
-        try:
-            if tl in ("inf", "+inf"):
-                vals.append(np.inf)
-            elif tl == "-inf":
-                vals.append(-np.inf)
-            elif tl == "nan":
-                vals.append(np.nan)
-            else:
-                vals.append(float(tok))
-        except ValueError:
-            return None
-    return vals[0] if len(vals) == 1 else as_row(vals)
+# (mr_str2num, mrStr2num, is core/mlrutil.py's -- an mrUtilities function --, imported at the top
+# of this module: the name stays importable from here)
 
 
 def _view_get(param, *args):

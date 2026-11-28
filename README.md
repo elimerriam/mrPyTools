@@ -375,10 +375,19 @@ installs); (B) the surfaces' contours on volume slices that refreshMLRDisplay dr
 whose Contours box is ticked (three slices in each orientation, and rotations of 90, 180 and 270
 degrees); (C) a surface drawn on another base (multiDisplay: its vertices in the other base's
 frame); (D) mrUtilities' mlrImportFreesurferLabel of two label files the script writes into a
-temporary folder. calcPlaneCoords, getBaseSurface and computeIntersection are subfunctions MATLAB
-cannot call from outside their files: the script holds verbatim copies (from mrTools commit
-987169c094). Label region B is centred where the surface's second coordinate is largest; an error
-there was suspected from mlrMakeROIFromSurfaceVertices' dims = coordMap.dims([2 1 3]), but
-importSurfaceOFF stores coordMap.dims = hdr.dim([3 2 4]), so the swap gives the anatomy's own
-176 x 256 x 256 and no error is expected (one would be recorded, not fatal).
-Nothing is saved into the session or the surfRelax folder.
+temporary folder; (E) what MATLAB's uicontrols do where mrPyTools' panel model (core/panels.py)
+assumed it -- in an invisible figure, controls made as mlrAdjustGUI makes them: the String an edit
+box returns after `set(h,'String',x)` for eight numbers (the model stores num2str's text), num2str
+itself, and the Value, Min, Max, SliderStep and String of a control just made and of mlrAnatomy's
+popups (the Overlay popup is made without a Value: the model starts it on its first item), radio
+button, checkbox, sliders, edit box and text. calcPlaneCoords, getBaseSurface and
+computeIntersection are subfunctions MATLAB cannot call from outside their files: the script
+holds verbatim copies (from mrTools commit 987169c094). Label region B is centred where the
+surface's second coordinate is largest; an error there was suspected from
+mlrMakeROIFromSurfaceVertices' dims = coordMap.dims([2 1 3]), but importSurfaceOFF stores
+coordMap.dims = hdr.dim([3 2 4]), so the swap gives the anatomy's own 176 x 256 x 256 and no error
+is expected (one would be recorded, not fatal; so is an error of a section E case, and section E
+as a whole when MATLAB cannot make a figure). A reference file made before section E existed
+still compares sections A-D; the section E tests skip until anatomy_check is run again. Nothing is
+saved into the session or the surfRelax folder; section E's figure is deleted at the end (also
+when an error stops the script).

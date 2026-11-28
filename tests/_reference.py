@@ -169,7 +169,7 @@ SUITES: dict = {s.name: s for s in (
           ("tests/test_anatomy_reference.py", "tests/test_multibase_reference.py"),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first (the "
                 "mlrAnatomy plugin and mrUtilities' FreeSurfer label import); writes only into "
-                "a temporary folder"),
+                "a temporary folder; section E opens an invisible figure"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

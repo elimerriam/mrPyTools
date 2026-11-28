@@ -186,7 +186,11 @@ def get_roi_base_coords(v, base_num, roi_num):
     per slice change on the example session. ``viewGet roiCoords`` returns the stored array
     itself and ROI edits replace that array rather than mutating it, so its identity is a sound
     cache key; the transform and the two voxel sizes are part of the key as well.
-    """
+
+    A singular base2roi (a base whose sform is degenerate): MATLAB's ``inv`` prints "Warning:
+    Matrix is singular to working precision." and returns Inf, so no ROI voxel lands in the
+    base and the ROI shows none; here the same warning (``mlr.disp``, at every redraw, as
+    MATLAB's) and None (numpy's inv raised, which stopped the redraw)."""
     base_vox = _vg(v, "baseVoxelSize", base_num)
     roi_coords = _vg(v, "roiCoords", roi_num)
     roi_vox = _vg(v, "roiVoxelSize", roi_num)
@@ -198,7 +202,13 @@ def get_roi_base_coords(v, base_num, roi_num):
     hit = _ROI_BASE_COORDS_CACHE.get(key)
     if hit is not None and hit[0] is roi_coords:
         return hit[1]
-    c = xform_roi_coords(roi_coords, np.linalg.inv(np.asarray(base2roi, dtype=float)), roi_vox, base_vox)
+    try:
+        roi2base = np.linalg.inv(np.asarray(base2roi, dtype=float))
+    except np.linalg.LinAlgError:
+        from ..core.mlr import mlr
+        mlr.disp("Warning: Matrix is singular to working precision.")
+        return None
+    c = xform_roi_coords(roi_coords, roi2base, roi_vox, base_vox)
     out = None if c is None else mround(c)
     _ROI_BASE_COORDS_CACHE.put(key, (roi_coords, out))
     return out

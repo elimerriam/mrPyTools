@@ -2,12 +2,21 @@
 
 Left column (same controls and rows as MATLAB, Qt layouts), image view + colorbar + an always
 visible coordinate status line on the right, mrLoadRet's menu tree. The menus that hold
-view-level commands -- Analysis, Plots, Overlays, File > Import / Export, Edit > Scan and Edit's
+view-level commands -- Analysis, Plots, Overlays, File > Import / Export, the sections of File >
+Base anatomy and File > ROI between the window's Load and Save items, Edit > Scan and Edit's
 Select Plugins section -- are built from the analysis registry (plugins/registry.py
 REGISTRY_MENUS; items not ported yet are its disabled placeholders); the items that need the
 window itself (file dialogs, Interrogate Overlay, the ROI tools, Quit, ...) are built here. All
 behaviour goes through gui/logic.py and the registry's Qt-free commands; this module only builds
 widgets, forwards user actions and applies ``logic.widget_state`` back to the widgets.
+
+The panels plugins add to the view (core/panels.py; mlrAnatomy's 'Multiple base display') are
+drawn in a column right of the image (gui/paneldock.py PanelColumn: MATLAB's x 0.75, width 0.25
+of the figure, panels stacked from the top), shown while one of them is visible -- the image area
+narrows then, as mlrGuiSet 'dispPanel' narrows MATLAB's image axes. The window follows the panel
+model's events (core/panels.py add_listener, from open_view until the window closes) and puts a
+checked item per panel into the View menu after Remove All Overlays (MATLAB's mlrAdjustGUI
+addPanel), which hides and shows it.
 """
 
 from __future__ import annotations
@@ -17,12 +26,14 @@ import os
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core import panels as CP
 from ..core.ui import report_error
 from ..core.view import view_get
 from ..io.matfile import is_empty
 from . import logic as L
 from .colorbar import ColorbarView
 from .imageview import ImageView, image_aspect
+from .paneldock import PanelColumn
 from ..roi import commands as RC
 from ..roi import ops as ROPS
 from ..roi.draw import draw_roi
@@ -32,7 +43,6 @@ from ..edit import info as INFO
 from ..edit import objects as EO
 from ..edit import overlay as EOV
 from ..edit import prefs as EPREFS
-from ..edit import surfaces as SURF
 from .widgets import MultiSelectList, SliderEdit, blocked
 
 __all__ = ["MainWindow"]
@@ -96,8 +106,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._previous_ui = None                  # the interface it replaced (back on close)
         self._state = {}
         self._clip_sel = 1
-        self._surf_tris_src = None      # stored triangles, and their 0-based copy:
-        self._surf_tris0 = None         # converting 280k triangles per redraw is wasteful
         self._interrogate = False
         self._arrow_keys = False                  # View > Arrow Keys (opt-in; mrAcceleratorKeys is off in MATLAB)
         self._interrogator = "corAnalPlot"        # MLR.interrogator{viewNum}.interrogator
@@ -105,6 +113,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._picking = None                      # getpts in progress (pick_points): tool, loop, points
         self._registered_actions = {}             # registry entry name -> QAction
         self._registry_menus = {}                 # registry submenu path -> QMenu
+        # the plugins' panels (core/panels.py): the View menu's item per panel, and the listener
+        # that follows the panel model from open_view until the window closes (one bound
+        # method, so that remove_listener finds it)
+        self._panel_actions = {}                  # Panel -> its checkable View menu item
+        self._panel_listener = self._panel_event
         self._sync_timer = QtCore.QTimer(self)
         self._sync_timer.setSingleShot(True)
         self._sync_timer.setInterval(0)
@@ -123,9 +136,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self._commands_running = 0                # Analysis-menu commands half-way (no redraws)
         self._build_left()
         self._build_right()
+        # the image pane and, right of it, the plugins' panels (shown while one is visible: the
+        # image narrows then). A fixed share of the window's width rather than a third splitter
+        # pane or a QDockWidget: MATLAB's panels sit at x 0.75, 0.25 of the figure wide, and the
+        # user cannot float, move or resize them
+        self.rightArea = QtWidgets.QWidget()
+        self.panelColumn = PanelColumn(self.rightArea)
+        ra = QtWidgets.QHBoxLayout(self.rightArea)
+        ra.setContentsMargins(0, 0, 0, 0)
+        ra.setSpacing(0)
+        ra.addWidget(self.right, 1)
+        ra.addWidget(self.panelColumn, 0)
+        self.panelColumn.hide()               # (until one of its panels is visible)
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         splitter.addWidget(self.left)
-        splitter.addWidget(self.right)
+        splitter.addWidget(self.rightArea)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([LEFT_WIDTH, 900])
@@ -137,6 +162,7 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QApplication.instance().aboutToQuit.connect(self._stop_jobs)
         self.statusBar()                      # created now, so the image area doesn't jump later
         self.resize(1180, 820)
+        self.panelColumn.fit_width(self.width())
 
     # ======================================================================================
     # left column
@@ -334,16 +360,18 @@ class MainWindow(QtWidgets.QMainWindow):
         act = self._act
 
         f = menu(mb, "File")
+        # File > Base anatomy and File > ROI: the window's Load and Save items (their Qt file
+        # dialogs) around the registry's section (plugins/registry.py '/File/Base anatomy': Use
+        # current scan, Export surface, the imports and what plugins add -- mlrAnatomy's Make
+        # plane; '/File/ROI': Load from volume directory, Import and what plugins add --
+        # mlrAnatomy's Import Freesurfer Label)
         b = menu(f, "Base anatomy")
         act(b, "Load", self._load_anat)
         act(b, "Load from volume directory", lambda: self._load_anat(volume_dir=True))
-        act(b, "Use current scan")
-        act(b, "Export surface", sep=True)
-        act(b, "Import flat", lambda: self._import_command(SURF.import_flat), sep=True)
-        act(b, "Import surface", lambda: self._import_command(SURF.import_surface))
-        act(b, "Import FreeSurfer subject...", lambda: self._import_command(SURF.import_freesurfer))
+        self._add_registry_items(b, "/File/Base anatomy")
         act(b, "Save", lambda: self._file_command(FS.save_base, "Saved base anatomy"), sep=True)
         act(b, "Save As...", self._save_base_as)
+        b.aboutToShow.connect(self._update_registered_actions)
         a = menu(f, "Analysis")
         act(a, "Load", self._load_analysis)
         act(a, "Save", lambda: self._file_command(lambda v: FS.save_analysis(v, confirm=True), "Saved analysis"), sep=True)
@@ -354,11 +382,11 @@ class MainWindow(QtWidgets.QMainWindow):
         act(o, "Save All", lambda: self._file_command(lambda v: FS.save_all_overlays(v, confirm=True), "Saved all overlays"))
         r = menu(f, "ROI")
         act(r, "Load", self._load_roi)
-        act(r, "Load from volume directory")
-        act(r, "Import", sep=True)
+        self._add_registry_items(r, "/File/ROI")
         act(r, "Save selected ROI(s)", lambda: self._save_rois("selected"), sep=True)
         act(r, "Save Many", lambda: self._save_rois("many"))
         act(r, "Save All", lambda: self._save_rois("all"))
+        r.aboutToShow.connect(self._update_registered_actions)
         f.addSeparator()
         self._add_registry_submenu(f, "Import", "/File/Import")
         self._add_registry_submenu(f, "Export", "/File/Export")
@@ -435,7 +463,12 @@ class MainWindow(QtWidgets.QMainWindow):
         act(vw, "Remove All Analyses", lambda: self._roi_command(EO.remove_many, "analysis", "all"))
         act(vw, "Remove Overlay", lambda: self._remove("deleteOverlay", "curOverlay"), sep=True)
         act(vw, "Remove Many Overlays", lambda: self._roi_command(EO.remove_many, "overlay", "many"))
-        act(vw, "Remove All Overlays", lambda: self._roi_command(EO.remove_many, "overlay", "all"))
+        # the plugins' panels get their items after this one (mlrAdjustGUI addPanel: _dock_panel)
+        self._panel_menu_anchor = act(vw, "Remove All Overlays",
+                                      lambda: self._roi_command(EO.remove_many, "overlay", "all"))
+        self._view_menu = vw
+        self._panel_separator = QtGui.QAction(self)
+        self._panel_separator.setSeparator(True)
 
         ro = menu(mb, "ROI")
         cr = menu(ro, "Create")
@@ -553,16 +586,20 @@ class MainWindow(QtWidgets.QMainWindow):
     # ======================================================================================
     def open_view(self):
         """mrOpenWindow: install this window's user interface (gui/dialogs.py QtUI) as ``mlr.ui``,
-        create the view with this window as its figure and restore mrLastView."""
+        create the view with this window as its figure and restore mrLastView. The window follows
+        the panel model from now on (_panel_event): the plugins' installs, which mr_open_window
+        runs before the restore, add their panels to the view."""
         from ..core.lastview import mr_open_window
         from ..core.mlr import mlr
         from .dialogs import QtUI
         if self._ui is None:
             self._ui = QtUI(self)
             self._previous_ui = mlr.install_ui(self._ui)
+        CP.add_listener(self._panel_listener)
         self.v = mr_open_window(figure=self)
         if self.v is None:
             raise RuntimeError("could not open a view (no mrSession.mat?)")
+        self._adopt_panels()
         self.sync()
         self.refresh()
         self._sync_timer.stop()               # the restore already scheduled both
@@ -573,8 +610,9 @@ class MainWindow(QtWidgets.QMainWindow):
         Overwrite / Quit without saving / Cancel -- Cancel keeps the window open, untouched);
         then stop an analysis computing in the background (nothing of it is installed), save
         mrLastView.mat (unless --read-only; core/lastview.py fits it to the mrSession.mat on
-        disk), forget the session, and put back the user interface that was installed before the
-        window opened (e.g. when started from IPython: the no-GUI behaviour)."""
+        disk), stop following the panel model and drop the panels, forget the session, and put
+        back the user interface that was installed before the window opened (e.g. when started
+        from IPython: the no-GUI behaviour)."""
         from ..core.lastview import mr_save_view
         from ..core.mlr import close_session, confirm_quit, mlr
         try:
@@ -598,6 +636,7 @@ class MainWindow(QtWidgets.QMainWindow):
             except Exception as e:  # noqa: BLE001
                 report_error(e, "Could not save mrLastView.mat:", title="mrQuit")
         self.v = None
+        self._drop_panels()
         close_session()
         if self._ui is not None:
             if mlr.ui is self._ui:            # (unless something installed another one since)
@@ -628,6 +667,128 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def schedule_refresh(self):
         self._refresh_timer.start()
+
+    # -- the plugins' panels (core/panels.py, drawn by gui/paneldock.py) -------------------------
+    def resizeEvent(self, event):  # noqa: N802
+        """The panels' column keeps 0.25 of the window's width (MATLAB's normalized panels)."""
+        super().resizeEvent(event)
+        column = getattr(self, "panelColumn", None)
+        if column is not None:
+            column.fit_width(self.width())
+
+    def panel_frame(self, name):
+        """The frame that shows the view's panel called ``name`` (gui/paneldock.py PanelFrame:
+        ``widget(tag)`` gives a control's Qt widget), or None."""
+        return next((self.panelColumn.frame(p) for p in self.panelColumn.panels()
+                     if p.name == name), None)
+
+    def _owns_panel(self, panel) -> bool:
+        """A panel of this window's view: the view whose figure this window is (``self.v`` is not
+        set yet while mr_open_window runs the plugins' installs)."""
+        view = panel.view
+        return view is not None and (view is self.v or view.s.get("figure") is self)
+
+    def _panel_event(self, event):
+        """core/panels.py's listener (add_listener: every view's events reach every listener).
+        A panel of this window's view: added -> its frame and View menu item (with the controls
+        it has); a control added or changed -> its widget; shown or hidden -> the frame, the
+        column and the item's check; 'removed' (its view deleted, the session closed) -> both
+        dropped. Other views' panels are ignored. An error is reported, never raised into the
+        model (a plugin's install or callback is running)."""
+        try:
+            panel, kind = event.panel, event.kind
+            if kind == "removed":
+                self._undock_panel(panel)
+                return
+            frame = self.panelColumn.frame(panel)
+            if frame is None:
+                if self._owns_panel(panel):
+                    self._dock_panel(panel)     # (as the panel is now: its controls, visibility)
+                return
+            if kind == "control":
+                frame.add_control(event.control)
+            elif kind == "property":
+                frame.control_changed(event.control, event.prop)
+            elif kind == "visible":
+                self.panelColumn.panel_visibility(panel)
+                self._show_panel_check(panel)
+        except Exception as e:  # noqa: BLE001
+            report_error(e, "(mlrAdjustGUI) Could not show a change of a panel:")
+
+    def _adopt_panels(self):
+        """After mr_open_window: dock the view's panels not docked yet (one added before the
+        window listened; the installs mr_open_window runs reach _panel_event)."""
+        for panel in CP.view_panels(self.v):
+            if self.panelColumn.frame(panel) is None:
+                self._dock_panel(panel)
+
+    def _dock_panel(self, panel):
+        """mlrAdjustGUI's addPanel in the window: the panel's frame in the column and its
+        checkable item in the View menu."""
+        self.panelColumn.add_panel(panel)
+        a = QtGui.QAction(panel.name.replace("&", "&&"), self)
+        a.setCheckable(True)
+        a.triggered.connect(lambda checked=False, p=panel: self._toggle_panel(p))
+        self._panel_actions[panel] = a
+        self._place_panel_actions()
+        self._show_panel_check(panel)
+
+    def _undock_panel(self, panel):
+        """The panel is gone: its frame and its View menu item go."""
+        self.panelColumn.remove_panel(panel)
+        a = self._panel_actions.pop(panel, None)
+        if a is not None:
+            self._view_menu.removeAction(a)
+            a.deleteLater()
+            self._place_panel_actions()
+
+    def _drop_panels(self):
+        """The window closes: it stops following the panel model -- the listener list is global
+        and outlives the window (a closed window must get no events of a later session's
+        panels) -- and its panels go."""
+        CP.remove_listener(self._panel_listener)
+        try:
+            for panel in list(self._panel_actions):
+                self._undock_panel(panel)
+            self.panelColumn.clear()
+        except Exception as e:  # noqa: BLE001  (never leave the window half closed)
+            report_error(e, "(closing the panels)", quiet=True)
+
+    def _place_panel_actions(self):
+        """The panels' View menu items after Remove All Overlays, where MATLAB's mlrAdjustGUI
+        puts them: each panel's item directly below Remove All Overlays when the panel is added
+        (the newest first), a separator above the first panel's item."""
+        vw, anchor = self._view_menu, self._panel_menu_anchor
+        actions = list(self._panel_actions.values())     # (in the order the panels were added)
+        for a in actions + [self._panel_separator]:
+            vw.removeAction(a)
+        if not actions:
+            return
+        current = vw.actions()
+        i = next(k for k, a in enumerate(current) if a is anchor)
+        before = current[i + 1] if i + 1 < len(current) else None
+        for a in actions[:0:-1] + [self._panel_separator, actions[0]]:
+            if before is None:
+                vw.addAction(a)
+            else:
+                vw.insertAction(before, a)
+
+    def _show_panel_check(self, panel):
+        """The panel's View menu item is checked while the panel is visible."""
+        a = self._panel_actions.get(panel)
+        if a is not None and a.isChecked() != bool(panel.visible):
+            a.setChecked(bool(panel.visible))
+
+    def _toggle_panel(self, panel):
+        """View > <panel name> (mlrAdjustGUIPanel): hide the panel if it shows, else show it
+        (mlrGuiSet 'hidePanel' / 'dispPanel'). The check follows the panel's visibility, also
+        when there is no room to show it (MATLAB checks the item anyway)."""
+        if self.v is not None:
+            try:
+                (CP.hide_panel if panel.visible else CP.disp_panel)(self.v, panel.name)
+            except Exception as e:  # noqa: BLE001
+                report_error(e, title=panel.name)
+        self._show_panel_check(panel)
 
     # -- analyses in the background (core/jobs.py, gui/jobs.py) --------------------------------
     def _job_state(self, task, state, message):
@@ -1248,13 +1409,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _run_registered(self, name):
         """A registry menu item (plugins/registry.py; the Analysis, Plots and Overlays menus,
-        File > Import / Export, Edit > Scan, Select Plugins): run the registry's entry ``name``
-        on the view -- the command asks with its own dialogs -- then resync the controls and
-        redraw. The status bar says '<title> done' unless it was cancelled (or the entry's
-        ``done`` says otherwise); an exception opens the error dialog titled with the entry's
-        title (mrErrorDlg). Entries marked ``wait_cursor`` show the wait cursor while they run.
-        An item whose ``enable_if`` rule fails for the view (reached by its shortcut) does not
-        run.
+        File > Import / Export, the sections of File > Base anatomy and File > ROI, Edit > Scan,
+        Select Plugins): run the registry's entry ``name`` on the view -- the command asks with
+        its own dialogs -- then resync the controls and redraw. The status bar says '<title>
+        done' unless it was cancelled (or the entry's ``done`` says otherwise); an exception
+        opens the error dialog titled with the entry's title (mrErrorDlg). Entries marked
+        ``wait_cursor`` show the wait cursor while they run. An item whose ``enable_if`` rule
+        fails for the view (reached by its shortcut) does not run.
 
         Entries marked ``background`` (the analyses, and Recompute) get the window's job runner:
         after their dialog the computation runs in a worker thread and this returns at once; the
@@ -1313,22 +1474,6 @@ class MainWindow(QtWidgets.QMainWindow):
         for path, sub in sorted(self._registry_menus.items(), key=lambda kv: -len(kv[0])):
             sub.menuAction().setEnabled(any(a.isEnabled() for a in sub.actions()
                                             if not a.isSeparator()))
-
-    def _import_command(self, fn):
-        """File > Base anatomy imports (edit/surfaces.py): run with the view, then resync and
-        redraw -- the new base is the current one -- and name it in the status bar."""
-        if self.v is None:
-            return
-        self._cancel_tool()
-        try:
-            base = fn(self.v)
-        except Exception as e:  # noqa: BLE001   (mrErrorDlg)
-            report_error(e, title="Import")
-            base = None
-        self.schedule_sync()
-        self.schedule_refresh()
-        if base is not None:
-            self.show_message(f"Imported base anatomy: {base.name}")
 
     def _file_command(self, fn, done_message=None):
         """File-menu save commands: run, report the written file(s) in the status bar."""

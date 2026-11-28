@@ -219,11 +219,16 @@ def new_view(view_type: str = "Volume", home_dir=None) -> View | None:
 
 def delete_view(v):
     """deleteView: remove the view; closing the last view clears the global state. The memo
-    caches are emptied as well (they may hold the deleted view's arrays)."""
+    caches are emptied as well (they may hold the deleted view's arrays). The panels plugins
+    added to the view's window are taken out of ``mlr.panels`` first, each with a 'removed'
+    event to the panel listeners (core/panels.py remove_panels)."""
     n = v if isinstance(v, (int, np.integer)) else (v.view_num if isinstance(v, View) else None)
     if n is None or n < 1 or n > len(mlr.views) or mlr.views[n - 1] is None:
         mlr.warn(f"(deleteView) View number {n} does not exist.")
         return
+    if mlr.panels:
+        from .panels import remove_panels
+        remove_panels(int(n))
     mlr.views[n - 1] = None
     mlr.caches[n - 1] = None
     memo.clear_all()

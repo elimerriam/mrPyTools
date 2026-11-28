@@ -576,6 +576,12 @@ def confirm_quit() -> bool:
 
 def close_session():
     """mrQuit without saving / ``clear global MLR``. Also empties the memo caches
-    (core/memo.py), which would otherwise keep the closed session's arrays alive."""
+    (core/memo.py), which would otherwise keep the closed session's arrays alive. The panels
+    plugins added to the views' windows are taken out of ``mlr.panels`` first, each with a
+    'removed' event to the panel listeners (core/panels.py remove_panels), before ``mlr.reset()``
+    discards them."""
+    if mlr.panels:
+        from .panels import remove_panels
+        remove_panels()
     mlr.reset()
     memo.clear_all()

@@ -117,6 +117,11 @@ def test_matlab_text_conversions():
     assert P.sprintf_i(30.0) == "30" and P.sprintf_i(12.5) == "1.250000e+01"
     assert P.sprintf_i(-0.25) == "-2.500000e-01" and P.sprintf_i(np.array([[7.0]])) == "7"
     assert P.sprintf_i(np.nan) == "NaN" and P.sprintf_i(np.inf) == "Inf"
+    # they are mlab's (MATLAB-behaviour helpers live there), still importable from here
+    from mrpytools import mlab
+    from mrpytools.combine import mexpr
+    assert P.matlab_num2str is mlab.num2str is mexpr.num2str
+    assert P.sprintf_i is mlab.sprintf_i and P._g is mlab.sprintf_g
 
 
 # ----------------------------------------------------------------------------------------------
@@ -199,6 +204,72 @@ def test_panels_belong_to_their_view(view):
     assert c1.view is view and c2.view is w
     delete_view(w)
     assert c2.view is None
+
+
+def test_panels_are_removed_with_their_view_and_the_session(view, tmp_path, events, caplog):
+    """delete_view takes the view's panels out of mlr.panels, close_session (also open_session's)
+    all of them: each with PanelEvent('removed', panel, None, None, None) to the panel's own
+    listeners and the global ones, the view still there during the event; a listener that fails
+    is logged and the others still get it; then no event comes for that panel any more."""
+    a = _panel(view, "A", .4)
+    ca = P.adjust_gui(view, "add", "control", "ca", "panel", "A", "style", "edit")
+    w = new_view()
+    b = _panel(w, "B", .3)
+    cb = P.adjust_gui(w, "add", "control", "cb", "panel", "B", "style", "checkbox")
+    own_a, own_b, own_cb, seen_views = [], [], [], []
+    a.add_listener(own_a.append)
+    b.add_listener(own_b.append)
+    b.add_listener(lambda e: seen_views.append(e.panel.view))
+    cb.add_listener(own_cb.append)
+    events.clear()
+    delete_view(w)
+    removed_b = P.PanelEvent("removed", b, None, None, None)
+    assert mlr.panels == [a] and P.view_panels(w) == []
+    assert events == [removed_b] and own_b == [removed_b] and own_a == [] and own_cb == []
+    assert seen_views == [w] and b.view is None          # the view was there during the event
+    # the removed panel is still readable, and silent
+    assert b.name == "B" and b.controls["cb"] is cb and cb.get("Style") == "checkbox"
+    cb.set("Value", 1)
+    assert cb.get("Value") == 1.0 and events == [removed_b] and own_b == [removed_b]
+    assert own_cb == [] and b._listeners == [] and cb._listeners == []
+    # a listener that fails: logged, the others still get the event
+    def broken(e):
+        raise RuntimeError("the dock is gone")
+    a.add_listener(broken)
+    with caplog.at_level("ERROR", logger="mrpytools.panels"):
+        close_session()
+    removed_a = P.PanelEvent("removed", a)
+    assert events[-1] == removed_a and own_a == [removed_a] and mlr.panels is None
+    assert "the dock is gone" in caplog.text and "panel 'A'" in caplog.text
+    assert ca.view is None
+    # open_session closes the session it replaces, panels and all
+    open_session(str(tmp_path / "s"))
+    v = new_view()
+    c = _panel(v, "C")
+    events.clear()
+    open_session(str(tmp_path / "s"))
+    assert events == [P.PanelEvent("removed", c)] and mlr.panels is None
+    # nothing to remove: no event
+    assert P.remove_panels() == [] and P.remove_panels(1) == [] and events[-1].panel is c
+    # remove_panels by view number, as delete_view calls it
+    v = new_view()
+    d, e = _panel(v, "D"), _panel(v, "E", .2)
+    assert P.remove_panels(v.view_num) == [d, e] and events[-2:] == [
+        P.PanelEvent("removed", d), P.PanelEvent("removed", e)]
+
+
+def test_entries_in_matlabs_form_do_not_stop_the_removal(view, events):
+    """A script may put MATLAB's {name, handle, percentSize, visible} entries into mlr.panels
+    (viewGet 'panelHandle' reads them): delete_view and close_session leave them alone."""
+    a = _panel(view, "A")
+    w = new_view()
+    mlr.panels.append(("MATLAB panel", None, 0.2, True))
+    assert P.view_panels(view) == [a] and P.view_panels(w) == []
+    delete_view(w)
+    assert mlr.panels == [a, ("MATLAB panel", None, 0.2, True)]
+    events.clear()
+    close_session()
+    assert events == [P.PanelEvent("removed", a)] and mlr.panels is None
 
 
 # ----------------------------------------------------------------------------------------------

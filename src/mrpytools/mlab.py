@@ -15,6 +15,7 @@ float array. Struct values (MatStruct, MatStructArray) are recognised by their `
 ``size`` attributes, so this module does not need to import them.
 
 numbers     mround (round), mcolon (a:d:b), mlength (length)
+text        num2str, sprintf_g (sprintf('%.<n>g', x)), sprintf_i (sprintf('%i', x))
 statistics  hist ([counts, centers] = hist(y, n)), nanmean, prctile, iqr
 arrays      as_row, as_floats, drop_trailing_singletons (MATLAB size)
 cells       iscell, cell_items (c{:}), as_cell_items, cell_row ({a, b, c})
@@ -26,10 +27,10 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["mround", "mcolon", "mlength", "hist", "nanmean", "prctile", "iqr", "as_row",
-           "as_floats", "drop_trailing_singletons", "iscell", "cell_items", "as_cell_items",
-           "cell_row", "gray", "hot", "hsv", "jet", "cool", "pink", "bone", "copper", "flag",
-           "hsv2rgb", "rgb2hsv"]
+__all__ = ["mround", "mcolon", "mlength", "num2str", "sprintf_g", "sprintf_i", "hist", "nanmean",
+           "prctile", "iqr", "as_row", "as_floats", "drop_trailing_singletons", "iscell",
+           "cell_items", "as_cell_items", "cell_row", "gray", "hot", "hsv", "jet", "cool", "pink",
+           "bone", "copper", "flag", "hsv2rgb", "rgb2hsv"]
 
 _EPS = np.finfo(float).eps
 
@@ -116,6 +117,62 @@ def mlength(x) -> int:
         # (default=1: a 0-d array is a scalar)
         return 0 if x.size == 0 else int(max(x.shape, default=1))
     return 1
+
+
+# ----------------------------------------------------------------------------------------------
+# text
+# ----------------------------------------------------------------------------------------------
+def sprintf_g(x, digits: int) -> str:
+    """MATLAB ``sprintf('%.<digits>g', x)`` of a real scalar: C's %g, an exponent of at least
+    two digits ('1e-07', as MATLAB prints it on macOS and Linux), and MATLAB's 'NaN', 'Inf',
+    '-Inf'."""
+    x = float(x)
+    if np.isnan(x):
+        return "NaN"
+    if np.isinf(x):
+        return "Inf" if x > 0 else "-Inf"
+    s = f"{x:.{digits}g}"
+    if "e" in s:
+        mant, exp = s.split("e")
+        s = f"{mant}e{exp[0]}{exp[1:].lstrip('0').rjust(2, '0')}"
+    return s
+
+
+def num2str(x) -> str:
+    """MATLAB ``num2str`` of a real number or vector in num2str.m's default format: integer
+    values as they are ('%d'), any other values with max(floor(log10(max|x|)) + 5, 5)
+    significant digits ('0.33333', '123.456', '1e-07'); NaN, Inf, -Inf; the elements of a vector
+    two spaces apart ('1  2'); '' for an empty value. What a uicontrol's String becomes when it
+    is set to a number (core/panels.py) and how numbers are written into the expressions of
+    Combine/Transform Overlays (combine/mexpr.py). Not covered: matrices, num2str's format and
+    precision arguments, and its alignment of vector elements of different widths
+    (analysis/glm.py num2str_row has that)."""
+    a = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    if a.size == 0:
+        return ""
+    finite = a[np.isfinite(a)]
+    if np.all(finite == np.trunc(finite)):
+        parts = [("%d" % v) if np.isfinite(v) else sprintf_g(v, 5) for v in a]
+    else:
+        m = float(np.max(np.abs(finite)))
+        d = int(np.floor(np.log10(m))) if m > 0 else 0
+        digits = max(d + 5, 5)
+        parts = [sprintf_g(v, digits) for v in a]
+    return "  ".join(parts)
+
+
+def sprintf_i(x) -> str:
+    """MATLAB ``sprintf('%i', x)`` of a real scalar: the integer for an integer value; any other
+    value is printed with %e, as MATLAB overrides a conversion that does not fit the data
+    (``sprintf('%i', 12.5)`` = '1.250000e+01'); NaN, Inf, -Inf."""
+    x = float(np.ravel(np.asarray(x, dtype=float))[0])
+    if np.isnan(x):
+        return "NaN"
+    if np.isinf(x):
+        return "Inf" if x > 0 else "-Inf"
+    if x == np.trunc(x):
+        return "%d" % x
+    return "%e" % x
 
 
 # ----------------------------------------------------------------------------------------------

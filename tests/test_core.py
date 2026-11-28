@@ -23,6 +23,52 @@ def test_fix_bad_chars_clip():
     assert len(mlrutil.fix_bad_chars("a" * 100)) == 63
 
 
+@pytest.mark.parametrize("text,value", [
+    ("0.3", 0.3), (" 0.3 ", 0.3), ("-7.25", -7.25), (".5", 0.5), ("1e-3", 1e-3), ("+5", 5.0),
+    ("1/2", 0.5), ("pi/4", np.pi / 4), ("45+10", 55.0), ("45 + 10", 55.0), ("2*pi", 2 * np.pi),
+    ("sqrt(4)", 2.0), ("((1))", 1.0), ("nan", np.nan), ("-inf", -np.inf), ("Inf", np.inf),
+    ("1 2", [[1.0, 2.0]]), ("45 +10", [[45.0, 10.0]]), ("1,2", [[1.0, 2.0]]),
+    ("1;2", [[1.0], [2.0]]), ("[0 inf]", [[0.0, np.inf]]), ("1 < 2", 1.0),
+])
+def test_str2num_evaluates_as_matlab(text, value):
+    """MATLAB's str2num evaluates '[' text ']': numbers, MATLAB's matrix rules (a sign after a
+    space starts an element), arithmetic, constants and built-ins."""
+    got = mlrutil.str2num(text)
+    if np.ndim(value) == 0:
+        assert isinstance(got, float)
+        np.testing.assert_array_equal(got, value)
+    else:
+        assert isinstance(got, np.ndarray) and got.shape == np.shape(value)
+        np.testing.assert_array_equal(got, np.asarray(value, dtype=float))
+
+
+@pytest.mark.parametrize("text", [
+    "", "   ", "abc", "sixty", "1 % comment", "'a'", "1i", "@sin", "sqrt (4)", "rand",
+    # (refused rather than evaluated: arrays of a size given as a number, ranges)
+    "ones(1e5)", "zeros(3)", "NaN(1e6)", "Inf(2)", "1:1e10", "1:3",
+])
+def test_str2num_gives_none_where_matlab_gives_empty_or_mrpytools_refuses(text):
+    assert mlrutil.str2num(text) is None
+
+
+def test_mr_str2num_does_not_evaluate_function_names():
+    """mrStr2num: str2num unless a space-delimited word of the text -- lowered, with 'nan', 'inf'
+    and '-' taken out -- names a function: 'pi' alone is not a number, 'pi/4' (one word) is."""
+    m = mlrutil.mr_str2num
+    assert m("pi") is None and m("-pi") is None and m("eps") is None and m("true") is None
+    assert m("pi 2") is None and m("sqrt (4)") is None and m("x") is None
+    assert m("pi/4") == np.pi / 4 and m("2*pi") == 2 * np.pi and m("sqrt(4)") == 2.0
+    assert m("45+10") == 55.0 and m("30") == 30.0 and m("-7.25") == -7.25
+    assert np.isnan(m("NaN")) and m("-Inf") == -np.inf and m("") is None
+    np.testing.assert_array_equal(m("1 2"), [[1.0, 2.0]])
+    np.testing.assert_array_equal(m("[0 inf]"), [[0.0, np.inf]])
+    # str2num itself evaluates them
+    assert mlrutil.str2num("pi") == np.pi and mlrutil.str2num("true") == 1.0
+    # values that are not text pass through (analysis/reconcile.py's callers), and the old name
+    from mrpytools.analysis.reconcile import mr_str2num
+    assert mr_str2num is m and m(3.0) == 3.0 and m(None) is None
+
+
 def test_colormaps_shape_and_known_values():
     j = mlrutil.jet(256)
     assert j.shape == (256, 3) and np.allclose(j[0], [0, 0, 0.515625]) and np.allclose(j[-1], [0.5, 0, 0])

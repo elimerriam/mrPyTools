@@ -100,8 +100,8 @@ def get_base_surface(v, base_num) -> MatStruct:
     try:
         b2b = _vg(v, "base2base", base_num)
     except np.linalg.LinAlgError:
-        # viewGet base2base inverts this base's base2mag: a singular sform raises there, where
-        # MATLAB's inv warns and returns Inf -- base2base, and every vertex, non-finite
+        # viewGet base2base warns and returns Inf for a singular sform, as MATLAB's inv does
+        # (core/viewget_base_roi.py, since 2026-11-28): kept for a base2base that raises anyway
         b2b = np.full((4, 4), np.inf)
     if is_empty(b2b):
         from ..core.mlr import mlr

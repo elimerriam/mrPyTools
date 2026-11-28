@@ -367,13 +367,31 @@ def mlr_import_freesurfer_label(filename, left_surface_names=None, right_surface
 # ----------------------------------------------------------------------------------------------
 # File > ROI > Import Freesurfer Label
 # ----------------------------------------------------------------------------------------------
+def _installed_roi_num(before, after) -> int:
+    """The number of the ROI viewSet newROI has just installed, from the view's ROIs ``before``
+    and ``after`` the call: the last one when the list grew; after a 'replace' answer in newROI's
+    name dialog the list keeps its length and the new ROI takes the replaced one's place
+    (viewSet.m:2046-2061, as core/viewset_analysis.py does). newROI rebuilds the list from
+    shallow copies, so every other ROI keeps its field values (the same objects): the installed
+    one is the ROI whose values are not those of the ROI that was in its place."""
+    if len(after) != len(before):
+        return len(after)
+    for i, (old, new) in enumerate(zip(before, after), start=1):
+        if any(new.get(f) is not old[f] for f in old.keys()):
+            return i
+    return len(after)
+
+
 def import_freesurfer_label_command(v, filenames=None, *, fix_freesurfer_offset=None):
     """File > ROI > Import Freesurfer Label (added by the mlrAnatomy plugin; a deviation: MATLAB's
     item only prints 'Not yet implemented'): choose one or more .label files (starting in the
     volumeDirectory preference), import them (:func:`mlr_import_freesurfer_label`: one file as
     it does; several as its directory form -- the surfaces asked once, hsv colours) and install
-    each with viewSet 'newROI', selecting it as loadROI does; then redraw. Returns the names of
-    the ROIs installed (None if cancelled)."""
+    each with viewSet 'newROI', then select as loadROI does (loadROI.m:89-96: the last ROI, also
+    after a 'replace' answer in newROI's name dialog, which puts the new ROI in the replaced one's
+    place -- MATLAB's quirk, kept); then redraw. Returns the names of the ROIs installed, as they
+    were installed (renamed or replacing another in newROI's dialog), for the status bar; None if
+    cancelled."""
     from ..core.view import view_get, view_set, view_set_tf
     if filenames is None:
         filenames = mlr.ui.get_file("Choose one or more FreeSurfer label files (.label)",
@@ -404,13 +422,15 @@ def import_freesurfer_label_command(v, filenames=None, *, fix_freesurfer_offset=
             rois.append(roi)
     names = []
     for roi in rois:
-        before = [id(r) for r in as_list(v.s.ROIs)]
+        before = as_list(v.s.ROIs)
         _, ok = view_set_tf(v, "newROI", roi)
         if not ok:
             continue
-        new = [i for i, r in enumerate(as_list(v.s.ROIs), start=1) if id(r) not in before]
-        if new:
-            view_set(v, "currentROI", new[-1])
-            names.append(view_get(v, "roiName", new[-1]))
+        installed = _installed_roi_num(before, as_list(v.s.ROIs))
+        names.append(view_get(v, "roiName", installed))
+        # loadROI: select it -- numberofROIs, the last ROI
+        n = int(view_get(v, "numberofROIs") or 0)
+        if n > 0:
+            view_set(v, "currentROI", n)
     mlr.refresh_display(v.view_num)
     return names

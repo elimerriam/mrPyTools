@@ -45,11 +45,29 @@ def test_mlab_imports_only_the_standard_library_and_numpy():
 
 
 def test_colormaps_import_only_mlab():
-    for level, mod in _imports(cm.__file__):
-        top = mod.split(".")[0]
-        ok = (level == 0 and (top == "numpy" or top in sys.stdlib_module_names)) or \
-             (level == 2 and mod == "mlab")
-        assert ok, (level, mod)
+    """At module level core/colormaps.py imports numpy and mlab and nothing else of mrpytools
+    (any module can import it without an import cycle; the next test checks the modules loaded).
+    Only reading the colorNames preference -- pref_color_names, which color_names calls -- imports
+    core/prefs.py, core/mlrutil.py (fixBadChars), core/mlr.py (disp) and io/matfile.py, inside the
+    function, when it is called."""
+    tree = ast.parse(open(cm.__file__).read())
+    inner = {id(n) for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+             for n in ast.walk(f) if n is not f}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found = [(0, a.name) for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            found = [(node.level, node.module or "")]
+        else:
+            continue
+        for level, mod in found:
+            top = mod.split(".")[0]
+            ok = (level == 0 and (top == "numpy" or top in sys.stdlib_module_names)) or \
+                 (level == 2 and mod == "mlab")
+            if id(node) in inner:
+                ok = ok or (level == 1 and mod in ("prefs", "mlrutil", "mlr")) or \
+                    (level == 2 and mod == "io.matfile")
+            assert ok, (level, mod)
 
 
 def test_importing_colormaps_loads_no_other_mrpytools_module():
@@ -161,6 +179,24 @@ def test_mlength():
              (MatStruct(a=1), 1), (sa0, 0), (sa, 3), (MatOpaque("function_handle"), 1)]
     for x, n in cases:
         assert mlength(x) == n and type(mlength(x)) is int, x
+
+
+# ------------------------------------------------------------------------------- text
+def test_num2str_sprintf_g_and_sprintf_i():
+    """num2str's default format (num2str.m), sprintf('%.<n>g') and sprintf('%i') as MATLAB
+    prints them -- the helpers core/panels.py (a uicontrol's String) and combine/mexpr.py (the
+    expressions of Combine/Transform Overlays) share."""
+    n2s = mlab.num2str
+    assert [n2s(x) for x in (0.37, 1, 1 / 3, 12.5, 0.5, 1e-5, 123456.789, -2)] == \
+        ["0.37", "1", "0.33333", "12.5", "0.5", "1e-05", "123456.789", "-2"]
+    assert n2s(np.pi) == "3.1416" and n2s(-0.0) == "0" and n2s(True) == "1"
+    assert n2s([1, 2, 30]) == "1  2  30" and n2s([1.5, np.nan, -np.inf]) == "1.5  NaN  -Inf"
+    assert n2s([]) == "" and n2s(np.array([[2.0]])) == "2" and n2s(1e20) == "100000000000000000000"
+    assert mlab.sprintf_g(1e-7, 5) == "1e-07" and mlab.sprintf_g(1.5e100, 3) == "1.5e+100"
+    assert mlab.sprintf_g(np.nan, 5) == "NaN" and mlab.sprintf_g(-np.inf, 15) == "-Inf"
+    assert mlab.sprintf_g(0.1, 15) == "0.1" and mlab.sprintf_g(2 / 3, 15) == "0.666666666666667"
+    assert mlab.sprintf_i(30.0) == "30" and mlab.sprintf_i(12.5) == "1.250000e+01"
+    assert mlab.sprintf_i(np.array([[-7.0]])) == "-7" and mlab.sprintf_i(-np.inf) == "-Inf"
 
 
 def test_as_row_and_as_floats():

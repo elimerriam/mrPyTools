@@ -928,8 +928,11 @@ def recompute_done(result) -> Optional[str]:
 # ----------------------------------------------------------------------------------------------
 def check_registry() -> list:
     """Problems with the registrations, as messages (empty: none): references that do not import
-    or are not callable, and names an analysis uses (its reconcile/merge functions and
-    interrogators) that nothing registered. tests/test_plugins.py runs it on the built-ins."""
+    or are not callable -- the interrogators, the reconcile/merge functions, the entries'
+    functions and the plugins' view installs (:func:`register_view_install`, which would
+    otherwise fail only when a window opens) -- and names an analysis uses (its reconcile/merge
+    functions and interrogators) that nothing registered. tests/test_plugins.py runs it on the
+    built-ins."""
     problems = []
 
     def check(what, ref):
@@ -944,6 +947,8 @@ def check_registry() -> list:
     for table in (INTERROGATORS, FUNCTIONS):
         for name in table:
             check(f"{table.kind} {name!r}", table.ref(name))
+    for name, ref in _registry.view_installs.items():
+        check(f"view install {name!r}", ref)
     for e in _registry.entries.values():
         fields = ["run", "enable_if", "label_for"]
         if isinstance(e, AnalysisType):

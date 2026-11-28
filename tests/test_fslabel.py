@@ -13,9 +13,10 @@ import pytest
 
 from _session_factory import make_session
 from mrpytools.core.mlr import close_session, mlr
-from mrpytools.core.view import view_get
+from mrpytools.core.view import view_get, view_set
 from mrpytools.core.viewget_analysis import MatlabError
 from mrpytools.io import matfile
+from mrpytools.io.matfile import MatStruct
 from mrpytools.io.mlrimage import read_nifti_header
 from mrpytools.io.surface import load_surf_off, world2array
 from mrpytools.mlab import hsv, mcolon, mround
@@ -220,6 +221,74 @@ def test_label_import_matches_the_direct_computation(surfrelax, names, direct, t
         assert roi.coords.shape[1] > 5000
 
 
+def test_region_b_needs_no_fix(surfrelax, names, direct, tmp_path):
+    """Region B reaches 208 along the second dimension, beyond coordMap.dims(2) = 176 but within
+    the anatomy's 256: with the swapped dims (coordMap.dims([2 1 3]), MATLAB's) sub2ind succeeds,
+    so fix_out_of_range=False does not raise and gives the default result -- with the unswapped
+    dims it would raise here (the fallback of the default would hide that)."""
+    left, right = names
+    base = F.import_surface_off(None, params=left)
+    np.testing.assert_array_equal(np.ravel(base.coordMap.dims), [256, 176, 256])
+    c2 = np.maximum(direct["left", "WM"][:, 1], direct["left", "GM"][:, 1])
+    vno = region(direct, "left", int(np.argmax(c2)))
+    assert c2[vno].max() > 200
+    p = write_label(tmp_path / "lh.anatomyCheckB.label", vno, direct["left", "GM"][vno])
+    default = F.mlr_import_freesurfer_label(str(p), left_surface_names=left,
+                                            right_surface_names=right)
+    strict = F.mlr_import_freesurfer_label(str(p), left_surface_names=left,
+                                           right_surface_names=right, fix_out_of_range=False)
+    np.testing.assert_array_equal(strict.coords, default.coords)
+    assert default.coords[1].max() > 176
+    with pytest.raises(MatlabError, match="Out of range subscript"):
+        F.unique_coords(default.coords.T, [256, 176, 256], fix_out_of_range=False)
+
+
+def _synthetic_base(inner, outer, anatomy_dims):
+    """A surface base as importSurfaceOFF makes one, for an anatomy of ``anatomy_dims``:
+    coordMap.dims = hdr.dim([3 2 4]) (the first two swapped), the vertices' coordinates in the
+    anatomy's voxels (1 x n x 1 x 3)."""
+    d = [float(x) for x in anatomy_dims]
+    n = len(inner)
+    cm = MatStruct(dims=np.array([[d[1], d[0], d[2]]]), path="/nowhere",
+                   innerCoordsFileName="x_left_WM.off",
+                   innerVtcs=np.asarray(inner, float), outerVtcs=np.asarray(outer, float),
+                   innerCoords=np.asarray(inner, float).reshape(1, n, 1, 3),
+                   outerCoords=np.asarray(outer, float).reshape(1, n, 1, 3))
+    hdr = MatStruct(pixdim=np.array([[1.0, 2.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0]]),
+                    sform44=np.diag([2.0, 2.0, 3.0, 1.0]), sform_code=1.0, qform44=np.eye(4))
+    return MatStruct(coordMap=cm, hdr=hdr, name="x_left_WM")
+
+
+def test_roi_voxels_index_the_anatomy_not_coordmap_dims(monkeypatch):
+    """mlrMakeROIFromSurfaceVertices indexes with coordMap.dims([2 1 3]) -- the anatomy's size,
+    since importSurfaceOFF stores dims as hdr.dim([3 2 4]). For a 5 x 9 x 4 anatomy (coordMap.dims
+    [9 5 4]) vertices whose second coordinate is 6..9 lie inside the anatomy but beyond
+    coordMap.dims(2): with fix_out_of_range=False the import succeeds and gives the voxels in the
+    order of their linear index in the 5 x 9 x 4 array (third coordinate, then second, then
+    first) -- MATLAB's sub2ind/unique/ind2sub, transcribed. The unswapped dims raise."""
+    inner = np.array([[1.2, 8.6, 1.0], [4.6, 6.2, 3.8], [2.0, 9.0, 2.2], [5.0, 1.0, 4.0],
+                      [3.4, 7.7, 1.4]])
+    outer = np.array([[1.9, 8.9, 1.6], [4.9, 5.6, 3.1], [2.6, 8.2, 2.9], [4.2, 1.6, 3.4],
+                      [3.1, 6.4, 2.2]])
+    monkeypatch.setattr(F, "import_surface_off",
+                        lambda *a, **k: _synthetic_base(inner, outer, (5, 9, 4)))
+    vertex_nums = np.array([1, 1, 0, 1, 1])
+    roi = F.mlr_make_roi_from_surface_vertices(vertex_nums, MatStruct(path="/nowhere"),
+                                               fix_out_of_range=False)
+    sel = np.flatnonzero(vertex_nums)
+    expect = matlab_roi_coords(inner[sel], outer[sel], (5, 9, 4))
+    np.testing.assert_array_equal(roi.coords, expect)                    # the order too
+    assert expect[1].max() > 5                                           # beyond coordMap.dims(2)
+    coords = np.vstack([mround(d * inner[sel] + (1 - d) * outer[sel]) for d in F.CORTICAL_DEPTHS])
+    with pytest.raises(MatlabError, match="Out of range subscript"):
+        matlab_roi_coords(inner[sel], outer[sel], (9, 5, 4))             # the unswapped dims
+    with pytest.raises(MatlabError, match="Out of range subscript"):
+        F.unique_coords(coords, (9, 5, 4), fix_out_of_range=False)
+    # voxelSize and xform the anatomy's (sform: its code is not 0)
+    np.testing.assert_array_equal(roi.voxelSize, [[2.0, 2.0, 3.0]])
+    np.testing.assert_array_equal(roi.xform, np.diag([2.0, 2.0, 3.0, 1.0]))
+
+
 def test_label_import_crashes_fixed(surfrelax, names, direct, tmp_path, headless_ui):
     left, right = names
     # one vertex (MATLAB's squeeze makes its coordinates a column and fails)
@@ -327,5 +396,68 @@ def test_import_command_installs_the_rois(surfrelax, direct, tmp_path, headless_
         assert view_get(v, "roiNames") == ["lh.a.label", "rh.b.label"]
         assert view_get(v, "currentROI") == 2
         np.testing.assert_array_equal(view_get(v, "roiColor", 2), hsv(2)[1:2])
+    finally:
+        close_session()
+
+
+def test_import_command_selects_as_loadroi_and_names_the_installed_roi(tmp_path, headless_ui,
+                                                                      monkeypatch):
+    """loadROI's rule (loadROI.m:89-96): after each successful viewSet newROI the last ROI is
+    selected -- also after a 'replace' answer in newROI's name dialog, which puts the new ROI in
+    the replaced one's place (MATLAB quirk, kept). The names returned (the status bar's) are
+    those of the ROIs actually installed: renamed, or the one replaced."""
+    v = make_session(str(tmp_path / "s"), [np.zeros((4, 4, 3, 5), np.float32)])
+    try:
+        made = {}
+        monkeypatch.setattr(F, "mlr_import_freesurfer_label",
+                            lambda f, **k: made[os.path.basename(f)])
+
+        def label(name, voxel):
+            made[name] = MatStruct(name=name, voxelSize=np.array([[1.0, 1.0, 1.0]]),
+                                   xform=np.eye(4), coords=np.array([voxel], dtype=float).T,
+                                   createdBy="mlrMakeROIFromSurfaceVertices")
+            return [str(tmp_path / name)]
+
+        def answer(**changes):
+            def ask_params(title, info, default):
+                asked.append(title)
+                return None if changes.get("cancel") else dict(default, **changes)
+            monkeypatch.setattr(mlr.ui, "ask_params", ask_params)
+
+        asked = []
+        assert F.import_freesurfer_label_command(v, label("lh.a.label", [1, 1, 1])) == \
+            ["lh.a.label"]
+        assert F.import_freesurfer_label_command(v, label("rh.b.label", [2, 2, 2])) == \
+            ["rh.b.label"]
+        assert view_get(v, "roiNames") == ["lh.a.label", "rh.b.label"]
+        assert view_get(v, "currentROI") == 2
+        # the same name again, 'replace' ticked: ROI 1 is replaced in its place, and the last ROI
+        # is selected all the same
+        view_set(v, "currentROI", 1)
+        answer(replace=1)
+        assert F.import_freesurfer_label_command(v, label("lh.a.label", [3, 3, 3])) == \
+            ["lh.a.label"]
+        assert view_get(v, "roiNames") == ["lh.a.label", "rh.b.label"]
+        np.testing.assert_array_equal(view_get(v, "roiCoords", 1)[:3, 0], [3, 3, 3])
+        assert view_get(v, "currentROI") == 2
+        assert asked == ["Non unique ROI name, please change"]
+        # renamed in the dialog: added under the new name
+        answer(roiName="lh.a2.label")
+        assert F.import_freesurfer_label_command(v, label("lh.a.label", [4, 4, 4])) == \
+            ["lh.a2.label"]
+        assert view_get(v, "roiNames") == ["lh.a.label", "rh.b.label", "lh.a2.label"]
+        assert view_get(v, "currentROI") == 3
+        # renamed to another ROI's name, 'replace' ticked: that ROI is replaced
+        answer(roiName="rh.b.label", replace=1)
+        assert F.import_freesurfer_label_command(v, label("lh.a.label", [1, 2, 3])) == \
+            ["rh.b.label"]
+        assert view_get(v, "roiNames") == ["lh.a.label", "rh.b.label", "lh.a2.label"]
+        np.testing.assert_array_equal(view_get(v, "roiCoords", 2)[:3, 0], [1, 2, 3])
+        np.testing.assert_array_equal(view_get(v, "roiCoords", 1)[:3, 0], [3, 3, 3])
+        assert view_get(v, "currentROI") == 3
+        # cancelled: nothing installed, no name
+        answer(cancel=True)
+        assert F.import_freesurfer_label_command(v, label("lh.a.label", [2, 2, 2])) == []
+        assert view_get(v, "roiNames") == ["lh.a.label", "rh.b.label", "lh.a2.label"]
     finally:
         close_session()

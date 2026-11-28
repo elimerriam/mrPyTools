@@ -1,6 +1,7 @@
-"""plugins/mlrAnatomy.py's Make plane and roi/fslabel.py's label import against MATLAB, using
-validation/reference_anatomy.mat (suite 'anatomy': validation/anatomy_check.m, its sections A and
-D; sections B and C belong to tests/test_multibase_reference.py).
+"""plugins/mlrAnatomy.py's Make plane, roi/fslabel.py's label import and core/panels.py's
+uicontrol defaults against MATLAB, using validation/reference_anatomy.mat (suite 'anatomy':
+validation/anatomy_check.m, its sections A, D and E; sections B and C belong to
+tests/test_multibase_reference.py).
 
 Run ``anatomy_check`` in MATLAB first; every test here skips while the reference file is absent.
 The view is anatomy_check's, built in the same order: the session opened read-only, load_anat of
@@ -16,13 +17,20 @@ A. ref.plane: the plane base made from anat01_mr_0050 (320 x 320 x 224) at its d
 D. ref.label: mlrGetSurfaceNames('surfPath', <surfRelax>/0017b_left_GM.off), and
    mlrImportFreesurferLabel of the two label files anatomy_check writes (the left GM vertices
    within 10 mm of a vertex): the ROI's coordinates exactly, in MATLAB's order, its voxelSize,
-   xform, name, createdBy, colour and field names. anatomy_check expects MATLAB to fail on region
-   B (mlrMakeROIFromSurfaceVertices' sub2ind on coordMap.dims([2 1 3])); when the reference
-   records an error the port must reproduce it with ``fix_out_of_range=False`` and give the
-   intended voxels -- every distinct rounded blend, in the order MATLAB's index sorts them --
-   by default. (importSurfaceOFF stores coordMap.dims = hdr.dim([3 2 4]) = [256 176 256] for
-   this anatomy, so the swap gives the anatomy's own [176 256 256]: the port's own reading of
-   the code expects no error for either region; the test follows what the file says.)
+   xform, name, createdBy, colour and field names. No error is expected for either region:
+   importSurfaceOFF stores coordMap.dims = hdr.dim([3 2 4]) = [256 176 256] for this anatomy,
+   so mlrMakeROIFromSurfaceVertices' dims = coordMap.dims([2 1 3]) is the anatomy's own [176
+   256 256], and region B, whose second coordinate reaches 208, lies inside it (anatomy_check.m
+   and docs/differences.md say the same). Should the file record an error all the same, the
+   port must reproduce it with ``fix_out_of_range=False`` and give the intended voxels -- every
+   distinct rounded blend, in the order MATLAB's index sorts them -- by default.
+E. ref.uicontrol: uicontrols made in an invisible figure as mlrAdjustGUI's addControl makes them:
+   the String an edit box returns after set(h,'String',x) for eight numbers -- the panel model
+   stores num2str's text (core/panels.py matlab_num2str) -- and num2str itself; the properties
+   of a control just made and of mlrAnatomy's popups (the Overlay popup made without a Value),
+   radio button, checkbox, sliders, edit box and text, against the model's defaults
+   (core/panels.py PROPERTIES, add_control). A case MATLAB recorded an error for is skipped;
+   these tests skip for a reference file made before section E existed.
 """
 
 import os
@@ -286,3 +294,113 @@ def test_label_import(ref, tmp_path):
         assert roi.createdBy == str(S.createdBy)
         assert roi.color == str(S.color)
         assert is_empty(S.vertexNums) and "surface" not in roi     # isroi removed roi.surface
+
+
+# ----------------------------------------------------------------------------------------------
+# E. uicontrols as mlrAdjustGUI makes them
+# ----------------------------------------------------------------------------------------------
+def _callback(*args):
+    pass
+
+
+# section E's controls: the property pairs anatomy_check sets on each, in its order (those of
+# mlrAnatomyPlugin.m:28-76; 'created' is a control with none)
+E_CONTROLS = {
+    "created": [],
+    "overlayPopup": ["style", "popup", "position", [0.22, 0.68, 0.72, 0.07],
+                     "String", ["none", "yellow", "magenta"], "Callback", _callback],
+    "listboxPopup": ["style", "popupmenu", "position", [0.01, 0.92, 0.98, 0.07],
+                     "Callback", _callback, "String", ["empty"], "Value", 1],
+    "radio": ["style", "radio", "position", [0.22, 0.52, 0.15, 0.07], "String", "X",
+              "Callback", _callback, "Visible", "off"],
+    "checkbox": ["style", "checkbox", "position", [0.01, 0.84, 0.48, 0.07],
+                 "String", "MultiDisplay", "Callback", (_callback, "base")],
+    "slider": ["style", "slider", "position", [0.22, 0.76, 0.57, 0.07], "String", "Alpha",
+               "SliderStep", [0.1, 0.25], "Callback", _callback],
+    "rotateSlider": ["style", "slider", "position", [0.22, 0.44, 0.57, 0.07], "String", "Rotate",
+                     "SliderStep", np.array([1.0, 15.0]) / 360, "Callback", _callback,
+                     "Max", 360, "Min", 0, "Visible", "off"],
+    "centerSlider": ["style", "slider", "position", [0.22, 0.28, 0.57, 0.07], "String", "Rotate",
+                     "SliderStep", np.array([1.0, 10.0]) / 200, "Callback", _callback,
+                     "Max", 100, "Min", -100, "Visible", "off"],
+    "edit": ["style", "edit", "position", [0.8, 0.76, 0.19, 0.07], "Callback", _callback],
+    "text": ["style", "text", "position", [0.01, 0.76, 0.2, 0.07], "String", "Alpha"],
+}
+
+
+def _uicontrols(ref):
+    U = ref.get("uicontrol")
+    if U is None:
+        pytest.skip("validation/reference_anatomy.mat was made before anatomy_check's section E: "
+                    "run anatomy_check again")
+    if not is_empty(U.get("error")):
+        pytest.skip(f"anatomy_check's section E failed in MATLAB: {U.error}")
+    return U
+
+
+def _text(x) -> str:
+    return "" if is_empty(x) else str(x)
+
+
+def _value(x):
+    """A uicontrol's Value as the model keeps it: a float, a tuple of floats, None for []."""
+    if is_empty(x):
+        return None
+    a = _row(x)
+    return float(a[0]) if a.size == 1 else tuple(float(t) for t in a)
+
+
+def test_a_number_set_as_an_edit_boxs_string(ref):
+    """set(h,'String',x) on an edit box: the panel model stores num2str's text (core/panels.py,
+    an assumption until measured) -- what get(h,'String') returns, of class char."""
+    from mrpytools import mlab
+    from mrpytools.core import panels as P
+    U = _uicontrols(ref)
+    values = _row(U.editValues)
+    strings, classes, errors = _cells(U.editString), _cells(U.editClass), _cells(U.editError)
+    assert len(values) == len(strings) == len(classes) == len(errors) == 8
+    edit = P.add_control(P.Panel(1, "anatomy_check E", 0.5), "edit", "style", "edit")
+    compared = 0
+    for x, s, cls, err in zip(values, strings, classes, errors):
+        if not is_empty(err):
+            continue                # (MATLAB refused the number: nothing to compare)
+        what = f"set(h,'String',{float(x)!r}) in MATLAB {U.matlabVersion}"
+        assert _text(cls) == "char", f"{what}: get(h,'String') is a {_text(cls)}, not text"
+        edit.set("String", x)
+        assert edit.get("String") == _text(s) == P.matlab_num2str(x), what
+        compared += 1
+    assert compared, "MATLAB refused every number: the model's num2str text is unverified"
+    # num2str itself (mlab.num2str is the model's)
+    for x, s in zip(_row(U.num2strValues), _cells(U.num2str)):
+        assert mlab.num2str(x) == _text(s), f"num2str({float(x)!r})"
+
+
+def test_uicontrol_defaults_are_the_panel_models(ref):
+    """Each control made as mlrAdjustGUI makes it, with the same property pairs, in the panel
+    model (core/panels.py add_control): Style, Value (a popup made without one), Min, Max,
+    SliderStep, String, HorizontalAlignment, Units, Visible and Enable as MATLAB's get returns
+    them."""
+    from mrpytools.core import panels as P
+    U = _uicontrols(ref)
+    assert _text(U.createdBeforeUnits.Units) != "normalized"     # (addControl's set makes it so)
+    panel = P.Panel(1, "anatomy_check E", 0.5)
+    compared = []
+    for name, props in E_CONTROLS.items():
+        M = U[name]
+        if not is_empty(M.get("error")):
+            continue                # (MATLAB could not make it: nothing to compare)
+        c = P.add_control(panel, name, *props)
+        warned = "" if is_empty(M.warning) else f"; MATLAB warned: {_text(M.warning)}"
+        what = f"{name} (MATLAB {U.matlabVersion}{warned})"
+        got = {p: c.get(p) for p in ("Style", "Value", "Min", "Max", "SliderStep", "String",
+                                     "HorizontalAlignment", "Units", "Visible", "Enable")}
+        string = _cellstr(M.String) if _text(M.StringClass) == "cell" else _text(M.String)
+        if c.get("Style") in ("popupmenu", "listbox") and isinstance(string, str):
+            string = [string] if string else []
+        want = {"Style": _text(M.Style), "Value": _value(M.Value), "Min": _num(M.Min),
+                "Max": _num(M.Max), "SliderStep": tuple(float(t) for t in _row(M.SliderStep)),
+                "String": string, "HorizontalAlignment": _text(M.HorizontalAlignment).lower(),
+                "Units": _text(M.Units), "Visible": _text(M.Visible), "Enable": _text(M.Enable)}
+        assert got == want, what
+        compared.append(name)
+    assert "overlayPopup" in compared and "created" in compared, compared
