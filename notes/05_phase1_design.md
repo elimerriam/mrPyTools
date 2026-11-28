@@ -302,9 +302,11 @@ it unless `show=False` (plot/plots.py).
 ## A 3-D view is a scene
 
 The 3-D counterpart of a FigureSpec (plot/scene3d.py): a viewer builds a `Scene` -- all numbers
-computed Qt-free -- and shows it with `mlr.ui.show_scene`; gui/scenewindow.py draws it with vispy.
-plot/viewers.py (mrSurfViewer, mrFlatViewer) and plot/render3d.py (renderIn3D, Plots > 3D Viewer)
-are the patterns.
+computed Qt-free -- and shows it with `mlr.ui.show_scene`; gui/sceneview.py draws a scene -- in
+a scene window (gui/scenewindow.py) or in the main window (its surface display and the
+multi-axis display's 3-D panel are gui/mainscene.py scenes: last bullet below).
+plot/viewers.py (mrSurfViewer, mrFlatViewer) and plot/render3d.py (renderIn3D, Plots > 3D
+Viewer) are the patterns.
 
 * `Scene(name, items, camera, title, status, bgcolor, xdir/ydir/zdir, aspect, on_click, on_key,
   on_move, on_camera, limits)`: `name` the window title; `title` MATLAB's `title` (a label above
@@ -323,20 +325,31 @@ are the patterns.
   (translucent meshes themselves are drawn back to front by their centres); `polygon_offset`:
   lines lying on its faces are drawn in front (renderIn3D's opaque ROI faces under their edges,
   one patch in MATLAB);
-  `Lines(points, color, width, connect='strip'|'segments')`; `Points(points, colors, color, size,
-  on_top)`; `ImagePlane(rgb, transform)` -- an RGB image (build it with figure.image_rgb8, or 0-1
-  floats) placed by a 4 x 4 taking MATLAB's image axes coordinates (x = column, y = row, pixel
-  centres at integers) to data coordinates (`plane_transform(origin, x_axis, y_axis)`;
-  renderIn3D's base slices).
+  `Lines(points, color, width, connect='strip'|'segments', tag, on_top)` -- `on_top`: drawn
+  over everything, last and without a depth test (the surface ROI tool's path in the main
+  window); `Points(points, colors, color, size, on_top, tag, pickable, toward_viewer)` --
+  `pickable`: a click or move over the dots reports the nearest one; `toward_viewer` (pixels,
+  for dots not on top): each dot is drawn that much nearer the viewer along its line of sight,
+  so that the surface around the vertex it marks does not cut it while the far side still hides
+  it (searchForVoxel's mark on a surface); `ImagePlane(rgb, transform, tag, pickable,
+  polygon_offset)` -- an RGB image (build it with figure.image_rgb8, or 0-1 floats) placed by a
+  4 x 4 taking MATLAB's image axes coordinates (x = column, y = row, pixel centres at integers)
+  to data coordinates (`plane_transform(origin, x_axis, y_axis)`; renderIn3D's base slices);
+  `polygon_offset`: lines lying on the plane are drawn in front of it (the multi-axis 3-D
+  panel's ROI lines on its slices).
 * How the window draws each item -- draw order, depth test, depth writes, polygon offset -- is
   decided Qt-free too: `draw_states(scene)` gives a `DrawState` per item (opaque items first, then
-  the translucent meshes back to front, points on top last). The window sets *every* setting on
-  every visual at every redraw: OpenGL keeps such state (glDepthMask, polygon offset fill) until
-  something sets it again, so a visual that leaves one out inherits the previous visual's -- a
-  translucent mesh's depth writes off made the next frames keep their old depth, since glClear
-  does not clear depth while writes are off (the canvas also turns them on before it clears).
-  vispy caches its draw order until the scene graph changes: a visual whose order changes is
-  re-parented.
+  the translucent meshes back to front, points and lines on top last). The window sets *every*
+  setting on every visual at every redraw: OpenGL keeps such state (glDepthMask, polygon offset
+  fill) until something sets it again, so a visual that leaves one out inherits the previous
+  visual's -- a translucent mesh's depth writes off made the next frames keep their old depth,
+  since glClear does not clear depth while writes are off (the canvas also turns them on before
+  it clears). vispy draws a view's visuals sorted by their order -- those of equal order in the
+  order they were added -- and keeps that sequence until its scene graph changes: when an order
+  changes the window makes it sort again without touching a visual (an empty node added and
+  taken away), and adds a visual to the scene graph again only when it is out of the scene's
+  order among the visuals of its own order (an item inserted before a kept one): re-adding a
+  visual re-links its program (its clipping filter is detached and attached again).
 * Lighting is computed into the colours, Qt-free (the window draws those meshes unlit):
   `Lighting(ambient, diffuse, specular, exponent, color_reflectance)` -- a MATLAB patch's
   AmbientStrength... (defaults MATLAB's), `camlight_direction(camera, az, el)` (MATLAB's
@@ -357,15 +370,37 @@ are the patterns.
 * Handlers return a new Scene or None: `on_click(hit, modifiers)`, `on_move(hit)` (~30 a second;
   hit None over nothing), `on_key(key)`. A `Hit` has the `item` index and the 0-based `vertex`
   of a mesh (the front-most face's nearest vertex, as the main window picks) or of pickable
-  points, or the image coordinates `x`, `y` on an image plane.
-* Redrawing: the window keeps the items that are the very objects it shows, recolours a mesh
-  whose `vertices` and `faces` are the same arrays as before (it keeps the visual and its
-  picking arrays; vispy's MeshVisual still uploads the face-indexed vertices and colours again,
-  ~24 MB for a 281k-face hemisphere, so a recolour is cheaper than a new mesh but not free),
-  and moves the camera only when the scene's `Camera` changes -- a turn by the user counts as
-  the last camera, so asking for the view from before the turn moves it back -- so keep item
-  objects (and the centred vertex arrays) across scenes that do not change them, and never
-  modify an item shown.
+  points, or the image coordinates `x`, `y` on an image plane. A click is a press and a release
+  without the pointer going more than a few pixels from the press in between: a drag that comes
+  back near its start is a turn of the camera, not a click.
+* Redrawing: the window keeps the items that are the very objects it shows; a mesh whose
+  `vertices` are the same array as those of the shown mesh with the same tag (untagged: the one
+  at the same place; `scene3d.same_vertices`) keeps its visual, its vertex buffer and its
+  picking arrays, and gets only what differs -- new colours (n x 4 floats into its colour
+  buffer: 2.25 MB for a 140k-vertex hemisphere) and/or new faces (its index buffer: a
+  translucent mesh re-ordered for a turned view). The vertex positions of one array are
+  uploaded once, into one buffer that every mesh drawn with that array shares (a surface and its
+  ROI patches), and only a pickable mesh keeps them for picking (with its faces' screen boxes,
+  while the camera stays). The camera moves only when the scene's `Camera` changes -- a turn by
+  the user counts as the last camera, so asking for the view from before the turn moves it
+  back. So keep item objects (and the centred vertex arrays) across scenes that do not change
+  them, and never modify an item shown.
+* The safety valve: `MRPY_SCENE_MESH=vispy` in the environment (read once, at import:
+  gui/sceneview.py `SCENE_MESH`) draws every Mesh with vispy's own MeshVisual instead of the
+  window's indexed mesh -- for a machine whose OpenGL cannot draw that one (vispy logs and
+  swallows an error in its draw loop: every 3-D view would stay blank). The same pictures, but
+  any change of a mesh's colours uploads its face-indexed positions and colours again (~24 MB
+  for a 281k-face hemisphere), new faces make a new visual, and nothing is shared.
+* The main window's 3-D views are scenes too, built by gui/mainscene.py (its docstring is the
+  API) from refresh_display's output at every redraw: `surface_scene(v, out, extra_items, ...)`
+  for a surface base, `multi_axis_scene(v, out, ...)` for the multi-axis display's 3-D panel
+  (its 2-D panels are drawn by gui/multiview.py). Items that did not change are the very
+  objects, so a redraw uploads only what changed. The window passes `interactive=False` while
+  Interrogate Overlay is on (mrInterrogator turns rotate3d off), its marks and the surface ROI
+  tool's feedback as `extra_items`, and turns a Hit on item 0 -- the current surface, the only
+  pickable item -- into the vertex under the pointer; the Rotate / Tilt sliders and a turn with
+  the mouse change only the camera (`scene_with_view`, `scene_with_camera`; the scene's
+  on_camera sets rotate and tilt, as mlrSetRotate3d's callback).
 
 ```python
 handle = mlr.ui.show_scene(scene, name="renderIn3D")   # one window per name (none: a new one)

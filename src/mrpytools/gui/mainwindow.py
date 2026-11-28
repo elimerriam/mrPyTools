@@ -842,7 +842,9 @@ class MainWindow(QtWidgets.QMainWindow):
         screen: the scene shown is seen from the new camera instead (gui/mainscene.py
         scene_with_view / scene_with_camera: the same items, a translucent surface's faces
         re-ordered for the view), and the renderer uploads nothing else. Returns False when the
-        display is not a surface on screen, so the caller falls back to a normal redraw.
+        display is not a surface on screen, so the caller falls back to a normal redraw -- and
+        when seeing it from the new camera failed (reported), so that the redraw shows the new
+        angle all the same.
         """
         from ..core.view import view_get
         from . import mainscene as MS
@@ -856,22 +858,17 @@ class MainWindow(QtWidgets.QMainWindow):
                 new = MS.scene_with_view(self.v, scene)
             else:
                 new = MS.scene_with_camera(scene, self._view_camera(rotate, tilt, scene.camera.interactive))
+            self.imageView.show_surface_scene(new)
         except Exception as e:  # noqa: BLE001
             report_error(e, "(setMLRViewAngle)")
             return False
-        self.imageView.show_surface_scene(new)
         return True
 
     def _view_camera(self, rotate=None, tilt=None, interactive=True):
-        """setMLRViewAngle's camera (gui/mainscene.py view_camera) with ``rotate`` / ``tilt`` in
-        place of the view's rotateSurface / baseTilt (None: the view's)."""
-        from ..core.view import view_get
-        from ..plot.scene3d import Camera
-        from .multiaxis import view_angles
-        rot = _first(view_get(self.v, "rotateSurface")) if rotate is None else float(rotate)
-        tl = _first(view_get(self.v, "baseTilt")) if tilt is None else float(tilt)
-        az, el, up_z = view_angles(rot, tl)
-        return Camera(az, el, (0.0, 0.0, -1.0 if up_z < 0 else 1.0), interactive=bool(interactive))
+        """setMLRViewAngle's camera with ``rotate`` / ``tilt`` in place of the view's
+        rotateSurface / baseTilt (None: the view's): gui/mainscene.py view_camera."""
+        from . import mainscene as MS
+        return MS.view_camera(self.v, interactive, rotate=rotate, tilt=tilt)
 
     def _set_angle(self, which, value):
         """Rotate/Tilt slider released or typed: store the angle, then move the camera (surfaces)

@@ -28,7 +28,7 @@ in the main window's views). The functions::
                      set_view=True, interactive=None) -> Scene
     scene_with_view(v, scene) -> Scene              # the Rotate / Tilt sliders
     scene_with_camera(scene, camera) -> Scene       # any other camera, the same items
-    view_camera(v, interactive=True) -> Camera      # setMLRViewAngle
+    view_camera(v, interactive=True, *, rotate=None, tilt=None) -> Camera   # setMLRViewAngle
     rotate_tilt_from_camera(azimuth, elevation, up=(0, 0, 1)) -> (rotate, tilt)
 
 and, used by those and public for the window and tests: :func:`surface_faces`,
@@ -101,7 +101,8 @@ when given, and returns the scene to show: the same items with the turned camera
 surfaces re-ordered). The next refresh builds the camera from the rounded values again, as
 MATLAB's next setMLRViewAngle does. (``set_view=False``: no viewSet, only ``on_turn``.)
 
-**What stays identical** (so that the window keeps its visuals: scene3d.same_geometry): the
+**What stays identical** (so that the window keeps its visuals: scene3d.same_vertices -- a mesh
+with the same vertex array keeps its visual and gets only its new colours and/or faces): the
 current surface's ``vertices`` are the very array viewGet 'baseSurface' returns (memoised
 there) and its ``faces`` the 0-based copy of the stored tris, made once per tris array
 (:func:`surface_faces`); an alt base's vertices are getBaseSurface's memoised array; an ROI
@@ -110,7 +111,8 @@ did not change since the last call for the same view is the very same object -- 
 too, while its ROI, colour and surface stay -- and a recolour gives a new Mesh with the same
 vertex and face arrays. A translucent surface (alpha < 1) gets new faces whenever the view
 direction changes (back to front for it: :func:`ordered_faces`), which the window has to upload
-again.
+again -- only them: the new Mesh keeps the colour array -- and :func:`scene_with_camera`'s
+turned Mesh is the one the next scene for that view has.
 
 **Drawing**: every Mesh is unlit (refreshMLRDisplay creates no light). The surfaces --
 current and alt -- have ``polygon_offset``: lines, dots and ROI patches lying on them
@@ -181,12 +183,15 @@ def _num(x, default=None):
 # ----------------------------------------------------------------------------------------------
 # the camera
 # ----------------------------------------------------------------------------------------------
-def view_camera(v, interactive=True) -> Camera:
+def view_camera(v, interactive=True, *, rotate=None, tilt=None) -> Camera:
     """setMLRViewAngle (GUI/setMLRViewAngle.m) as a scene Camera: ``view(360 - rotateSurface,
     -baseTilt)`` with the tilt nudged 0.1 off +-90 (rem(tilt,180) in [-90 90]) and ``camup``
-    [0 0 -1] when cos(tilt) < 0 (gui/multiaxis.py view_angles); ``interactive``: rotate3d."""
-    az, el, up_z = view_angles(_num(_vg(v, "rotateSurface"), 0.0),
-                               _num(_vg(v, "baseTilt"), 0.0))
+    [0 0 -1] when cos(tilt) < 0 (gui/multiaxis.py view_angles); ``interactive``: rotate3d.
+    ``rotate`` / ``tilt`` in place of the view's rotateSurface / baseTilt (None: the view's) --
+    the value under a Rotate or Tilt slider's thumb while it is dragged."""
+    rot = _num(_vg(v, "rotateSurface"), 0.0) if rotate is None else float(rotate)
+    tl = _num(_vg(v, "baseTilt"), 0.0) if tilt is None else float(tilt)
+    az, el, up_z = view_angles(rot, tl)
     return Camera(az, el, (0.0, 0.0, -1.0 if up_z < 0 else 1.0), interactive=bool(interactive))
 
 
@@ -225,8 +230,8 @@ def _rotate3d(base_type, multi_axis, interactive) -> bool:
 # ----------------------------------------------------------------------------------------------
 def surface_faces(tris) -> np.ndarray:
     """The 0-based faces (int64, m x 3) of a stored 1-based ``coordMap.tris``, made once per tris
-    array (memoised on its identity, as gui/mainwindow.py's _surf_tris0): the same array object
-    at every call, so that a window can recolour the mesh instead of uploading it again."""
+    array (memoised on its identity): the same array object at every call, so that a window can
+    recolour the mesh instead of uploading it again."""
     hit = _FACES_CACHE.get(id(tris))
     if hit is not None and hit[0] is tris:
         return hit[1]
@@ -291,7 +296,10 @@ def ordered_faces(vertices, faces, camera: Camera, signs) -> np.ndarray:
     centre of each face along the view direction in the window's coordinates (data times
     ``signs``, scene3d.axis_signs) -- so that a translucent mesh blends right (notes/05; as
     plot/render3d.py orders its translucent surfaces). Memoised on the arrays' identity and the
-    view direction: the same array object while neither changes."""
+    view direction: the same array object while neither changes. ``faces`` already ordered by
+    this function (for another view) are ordered from the faces they were made from instead
+    (:func:`_unordered_faces`), so that every way of reaching a view gives the same array."""
+    faces = _unordered_faces(vertices, faces)
     sig = tuple(float(s) for s in np.ravel(signs))
     key = (id(vertices), id(faces), float(camera.azimuth), float(camera.elevation), sig)
     hit = _ORDER_CACHE.get(key)
@@ -304,6 +312,15 @@ def ordered_faces(vertices, faces, camera: Camera, signs) -> np.ndarray:
         f = f[np.argsort(depth, kind="stable")]
     _ORDER_CACHE.put(key, (vertices, faces, f))
     return f
+
+
+def _unordered_faces(vertices, faces) -> np.ndarray:
+    """The faces :func:`ordered_faces` made ``faces`` from (for ``vertices``), or ``faces`` itself
+    when they are not such an ordering -- or no longer in its cache."""
+    for hv, hf, f in _ORDER_CACHE.values():
+        if f is faces and hv is vertices and hf is not faces:
+            return hf
+    return faces
 
 
 def _needs_order(mesh: Mesh) -> bool:
@@ -321,17 +338,20 @@ def _mesh(view_num, role, vertices, faces, colors, alpha, camera, signs, *, tag,
           polygon_offset=False) -> Mesh:
     """A Mesh coloured per vertex for ``role`` in this view's scene -- the very object of the
     last call when its vertex and face arrays, colours, alpha (and, if translucent, view
-    direction) are the same."""
+    direction) are the same; when only the view direction changed, a new Mesh with the colour
+    array of the last one (the window then uploads the faces alone)."""
     alpha = float(alpha)
     shown = ordered_faces(vertices, faces, camera, signs) if alpha < 1 else faces
     key = ("mesh", view_num, role)
     hit = _ITEMS_CACHE.get(key)
     if hit is not None:
         hv, hf, hc, mesh = hit
-        if hv is vertices and hf is shown and float(mesh.alpha) == alpha and \
-                mesh.tag == tag and mesh.pickable == pickable and \
-                mesh.polygon_offset == polygon_offset and _same_colors(hc, colors):
-            return mesh
+        if hv is vertices and float(mesh.alpha) == alpha and mesh.tag == tag and \
+                mesh.pickable == pickable and mesh.polygon_offset == polygon_offset and \
+                _same_colors(hc, colors):
+            if hf is shown:
+                return mesh
+            colors = hc
     mesh = Mesh(vertices, shown, colors=colors, alpha=alpha, lighting=False, tag=tag,
                 pickable=pickable, polygon_offset=polygon_offset)
     _ITEMS_CACHE.put(key, (vertices, shown, colors, mesh))
@@ -569,11 +589,11 @@ def multi_axis_scene(v, out, extra_items=(), *, name="mrLoadRet", bgcolor=WINDOW
     :func:`slice_plane_transform`); XDir 'reverse'; the camera of setMLRViewAngle; the view
     centred on ``dims([2 1 3])/2`` (camtarget). ``interactive``: rotate3d -- None for MATLAB's
     rule (on in the 3-D-only mode 2, off in mode 1), False while the interrogator is on. The
-    data aspect scales each axis by its own dimension's voxel size (X by voxel size 2), as
-    gui/multiaxis.py's world frame and the window always have -- MATLAB's ``daspect(1./
-    baseVoxelSize)`` gives axis X (dim 2) the voxel size of dim 1 (docs/differences.md, "Fixed
-    on purpose"). ``line_width``: the ROI lines' (default the roiContourWidth preference).
-    Nothing is pickable (mlrGetMouseCoords reads only the slice axes)."""
+    data aspect scales each axis by its own dimension's voxel size (X by voxel size 2), as the
+    window always has -- MATLAB's ``daspect(1./baseVoxelSize)`` gives axis X (dim 2) the voxel
+    size of dim 1 (docs/differences.md, "Fixed on purpose"). ``line_width``: the ROI lines'
+    (default the roiContourWidth preference). Nothing is pickable (mlrGetMouseCoords reads only
+    the slice axes)."""
     from ..core.prefs import get_pref
     base_num = _vg(v, "currentBase")
     parts = out.get("parts") if out is not None else None
@@ -617,19 +637,34 @@ def scene_with_camera(scene: Scene, camera: Camera) -> Scene:
     same vertex array and colours; a single-colour mesh -- an ROI patch -- blends alike in any
     order and stays) -- and the same handlers. What the Rotate / Tilt sliders, a turn by the
     user and switching rotate3d need (no refresh_display: the colours do not depend on the
-    view)."""
+    view). The faces are ordered from the mesh's original faces (:func:`ordered_faces`), and the
+    new Mesh is the one the next :func:`surface_scene` / :func:`multi_axis_scene` returns for
+    that view while nothing else changed -- the very object, so the window uploads nothing
+    again."""
     signs = axis_signs(scene)
     items = []
     for it in scene.items:
         if isinstance(it, Mesh) and _needs_order(it):
             faces = ordered_faces(it.vertices, it.faces, camera, signs)
             if faces is not it.faces:
-                it = dataclasses.replace(it, faces=faces)
+                turned = dataclasses.replace(it, faces=faces)
+                _recache_mesh(it, turned)
+                it = turned
         items.append(it)
     new = dataclasses.replace(scene, items=items, camera=camera)
     if isinstance(scene.on_camera, _Turned):
         scene.on_camera.scene = new
     return new
+
+
+def _recache_mesh(old: Mesh, new: Mesh):
+    """``new`` -- ``old`` with its faces re-ordered for another view -- becomes the Mesh that
+    :func:`_mesh` keeps for ``old``'s role (if it keeps ``old``): the next scene built for that
+    view, with the same colours, has ``new`` itself."""
+    for key, value in list(_ITEMS_CACHE.items()):
+        if isinstance(key, tuple) and key and key[0] == "mesh" and value[3] is old:
+            _ITEMS_CACHE.put(key, (value[0], new.faces, value[2], new))
+            return
 
 
 def scene_with_view(v, scene: Scene) -> Scene:

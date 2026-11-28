@@ -36,38 +36,6 @@ def test_mouse_base_coords_follow_mlrgetmousecoords():
     assert M.mouse_base_coords(1, (NR, NC), 1, NR + 1, CUR) is None
 
 
-@pytest.mark.parametrize("k", [1, 2, 3])
-def test_plane_matrix_places_pixels_at_their_base_voxel(k):
-    """Pixel (r, c) (1-based) has centre (u, v) = (c - 0.5, r - 0.5) in the Image visual; it must land
-    on the base voxel mlrGetMouseCoords reports for that pixel, in the world frame
-    X = -vox2*dim2, Y = vox1*dim1, Z = vox3*dim3."""
-    W = M.world_matrix(VOX)
-    for r, c in ((1, 1), (3, 5), (NR, NC)):
-        p = M.plane_matrix(k, CUR, VOX) @ [c - 0.5, r - 0.5, 0, 1]
-        dims = np.linalg.solve(W, p)[:3]                         # (dim1, dim2, dim3)
-        expect = {1: [4, r, c], 2: [r, 6, c], 3: [r, c, 8]}[k]
-        np.testing.assert_allclose(dims, expect)
-
-
-@pytest.mark.parametrize("k", [1, 2, 3])
-def test_plane_matrix_is_invertible(k):
-    """vispy's MatrixTransform inverts the matrix as soon as it is set, so a singular one raised
-    LinAlgError in the 3-D panel (the GUI tests caught it on 2026-11-24). The image's local z
-    (always 0) maps onto the plane's normal, which keeps every pixel where it was."""
-    m = M.plane_matrix(k, CUR, VOX)
-    assert abs(np.linalg.det(m)) > 1e-9
-    np.testing.assert_allclose(np.linalg.inv(m) @ m, np.eye(4), atol=1e-12)
-
-
-@pytest.mark.parametrize("k", [1, 2, 3])
-def test_roi_line_points_agree_with_plane(k):
-    # a line point at (row r, column c) in axis units is the centre of pixel (r, c)
-    r, c = 3.0, 5.0
-    pt = M.world_points(k, CUR, VOX, [r], [c])[:, 0]
-    pix = M.plane_matrix(k, CUR, VOX) @ [c - 0.5, r - 0.5, 0, 1]
-    np.testing.assert_allclose(pt, pix[:3])
-
-
 def _part(roi_lines=None):
     img = np.arange(NR * NC * 3, dtype=float).reshape(NR, NC, 3)
     rois = None
@@ -105,22 +73,6 @@ def test_view_angles_matches_setmlrviewangle():
 
 def test_layout_positions():
     assert M.PANEL_LAYOUT == {2: (0, 0), 1: (0, 1), 3: (1, 0), "3d": (1, 1)}
-
-
-def test_plane_3d_segments_are_paired():
-    part = _part(([3.0, 4.0], [2.0, 2.0]))
-    # two segments; lines.x/y are 2 x n: row 0 = first end points, row 1 = second end points
-    part.roi[0].lines.x = np.array([[3.0, 1.0], [4.0, 1.0]])          # columns
-    part.roi[0].lines.y = np.array([[2.0, 5.0], [2.0, 6.0]])          # rows
-    pl = M.plane_3d(part, 3, CUR, VOX)
-    (pos, color), = pl.lines
-    assert pos.shape == (4, 3) and color == (1.0, 0.0, 0.0)
-    W = M.world_matrix(VOX)
-    # segment 1 runs from (row 2, col 3) to (row 2, col 4); axial: dims (row, col, curCoords(3))
-    np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[0], 1])[:3], [2, 3, 8])
-    np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[1], 1])[:3], [2, 4, 8])
-    np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[2], 1])[:3], [5, 1, 8])
-    np.testing.assert_allclose(np.linalg.solve(W, np.r_[pos[3], 1])[:3], [6, 1, 8])
 
 
 # ----------------------------------------------------------------------------------------------

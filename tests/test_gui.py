@@ -2318,7 +2318,8 @@ def test_surface_display_draws_a_multidisplayed_surface_translucent(win, qtbot):
     settings): the surface display is gui/mainscene.py's scene drawn by the scene renderer -- two
     surface meshes, the current one opaque, pickable and pushed back for what lies on it, the other
     translucent (its colours' alpha 0.5), drawn after the opaque items without writing depth --
-    and the canvas shows it, frame after frame."""
+    and the canvas shows it, frame after frame: the current surface itself (drawn with the other
+    one hidden, and under the middle of the view), and the translucent one over it."""
     from mrpytools.core.view import view_get, view_set
     from mrpytools.gui.sceneview import SurfaceMesh, visual_gl_states
     view_set(win.v, "baseMultiDisplay", 1, 2)
@@ -2336,10 +2337,24 @@ def test_surface_display_draws_a_multidisplayed_surface_translucent(win, qtbot):
     assert all(not d.item.pickable for d in drawer._drawn[1:] if hasattr(d.item, "pickable"))
     canvas = win.imageView.surface.canvas
     bg = np.asarray(win.imageView.bgcolor, float) * 255
+
+    def drawn(img):
+        return np.any(np.abs(img[..., :3].astype(float) - bg) > 12, axis=-1)
     for _ in range(2):                                 # (frame after frame: the depth buffer clears)
         img = canvas.render()
-        drawn = np.any(np.abs(img[..., :3].astype(float) - bg) > 12, axis=-1)
-        assert drawn.mean() > 0.05, drawn.mean()
+        assert drawn(img).mean() > 0.05, drawn(img).mean()
+    alt.visual.visible = False                         # the current surface alone
+    try:
+        alone = canvas.render()
+    finally:
+        alt.visual.visible = True
+    assert drawn(alone).mean() > 0.05, drawn(alone).mean()
+    hh, ww = alone.shape[:2]
+    assert drawn(alone)[hh // 2, ww // 2]              # (the view is centred on mean(vtcs))
+    native = canvas.native
+    hit = drawer.hit_at((native.width() / 2, native.height() / 2))
+    assert hit is not None and hit.item == 0
+    assert not np.array_equal(alone, img)              # the translucent surface over it
 
 
 @pytest.mark.session
@@ -2829,3 +2844,300 @@ def test_a_closed_window_gets_no_panel_events(anat_win, session_dir):
         assert w.panelColumn.frames() == [] and _panel_items(w) == []
     finally:
         close_session()
+
+
+# ------------------- the scene renderer's mouse, picking and uploads: review fixes (2026-11-28)
+def _send_mouse(native, kind, pos, button, buttons):
+    """A Qt mouse event of ``kind`` at canvas position ``pos`` sent to the canvas widget as the
+    window system would: through its event filters (the scene renderer) to vispy (its camera)."""
+    from PySide6 import QtCore, QtGui, QtWidgets
+    p = QtCore.QPointF(float(pos[0]), float(pos[1]))
+    QtWidgets.QApplication.sendEvent(native, QtGui.QMouseEvent(
+        kind, p, p, button, buttons, QtCore.Qt.KeyboardModifier.NoModifier))
+
+
+def _drag(qtbot, native, points):
+    """A press at ``points[0]``, moves with the left button held to the others and the release
+    at the last one (a click when there is one point). vispy drops a move that comes within
+    10 ms of the last one: the events are 30 ms apart."""
+    from PySide6 import QtCore
+    E, B = QtCore.QEvent.Type, QtCore.Qt.MouseButton
+    _send_mouse(native, E.MouseButtonPress, points[0], B.LeftButton, B.LeftButton)
+    qtbot.wait(30)
+    for p in points[1:]:
+        _send_mouse(native, E.MouseMove, p, B.NoButton, B.LeftButton)
+        qtbot.wait(30)
+    _send_mouse(native, E.MouseButtonRelease, points[-1], B.LeftButton, B.NoButton)
+    qtbot.wait(50)
+
+
+def _send_wheel(native, pos, steps=1):
+    from PySide6 import QtCore, QtGui, QtWidgets
+    p = QtCore.QPointF(float(pos[0]), float(pos[1]))
+    QtWidgets.QApplication.sendEvent(native, QtGui.QWheelEvent(
+        p, p, QtCore.QPoint(0, 0), QtCore.QPoint(0, 120 * steps), QtCore.Qt.MouseButton.NoButton,
+        QtCore.Qt.KeyboardModifier.NoModifier, QtCore.Qt.ScrollPhase.NoScrollPhase, False))
+
+
+def _record_turns(win, monkeypatch):
+    """The (rotate, tilt) of every turn the 3-D views report (the scenes' on_turn: the window's
+    _scene_turned, which still moves the sliders). Before the scene is built."""
+    turns, real = [], win._scene_turned
+    monkeypatch.setattr(win, "_scene_turned", lambda r, t: (turns.append((r, t)), real(r, t)))
+    return turns
+
+
+@pytest.mark.session
+def test_surface_display_mouse_click_drag_and_wheel(win, qtbot, monkeypatch):
+    """Real mouse events on the surface display's canvas (sent to the canvas widget): with
+    Interrogate Overlay on, a press and release in place runs the interrogator on the vertex
+    under the pointer, and the wheel does not zoom (rotate3d off: the view stays). Off, the
+    wheel zooms; a 20 px drag turns the camera -- no click, and the turn sets Rotate / Tilt
+    (mlrSetRotate3d) --; a drag that comes back to where it started is a turn too, not a click
+    (it used to count as one: the surface ROI tool got a vertex, the turn was lost)."""
+    from mrpytools.core.view import view_get
+    turns = _record_turns(win, monkeypatch)
+    drawer = _show_surface(win, qtbot)
+    native = win.imageView.surface.canvas.native
+    x, y = native.width() // 2, native.height() // 2
+    vertex = win.imageView.pick_surface_vertex((x, y))
+    assert vertex >= 0
+    seen, presses = [], []
+    monkeypatch.setattr(win, "_interrogate_coords", lambda c: seen.append(c))
+    win.imageView.surface_pointer.connect(
+        lambda kind, vx, button: presses.append(vx) if kind == "press" else None)
+    win._interrogate_action.trigger()                  # Interrogate Overlay on
+    assert not drawer.cam.interactive
+    _drag(qtbot, native, [(x, y)])                     # a click
+    assert presses == [vertex] and seen and seen[-1]["vertex"] == vertex
+    zoom = drawer.cam.scale_factor
+    _send_wheel(native, (x, y))
+    qtbot.wait(50)
+    assert drawer.cam.scale_factor == zoom             # swallowed: a fixed view does not zoom
+    win._interrogate_action.trigger()                  # off: rotate3d again
+    assert drawer.cam.interactive
+    _send_wheel(native, (x, y))
+    qtbot.wait(50)
+    assert drawer.cam.scale_factor != zoom             # (the same wheel zooms a turning view)
+    presses.clear()
+    az, el = drawer.cam.azimuth, drawer.cam.elevation
+    _drag(qtbot, native, [(x, y), (x + 10, y), (x + 20, y)])
+    assert presses == [] and turns                     # no click; the turn reported
+    assert abs((drawer.cam.azimuth - az + 180.0) % 360.0 - 180.0) > 5.0   # (vispy: 0.5 deg/px)
+    assert drawer.cam.elevation == pytest.approx(el)
+    rot, tilt = turns[-1]
+    assert float(view_get(win.v, "rotateSurface")) == rot and float(view_get(win.v, "baseTilt")) == tilt
+    assert win.rotateSE.value() == rot and win.tiltSE.value() == tilt
+    n = len(turns)
+    _drag(qtbot, native, [(x, y), (x + 20, y), (x + 1, y)])      # out and back: a turn
+    assert presses == [] and len(turns) == n + 1
+    _drag(qtbot, native, [(x, y), (x + 2, y + 1)])               # within the slop: a click
+    assert len(presses) == 1
+
+
+@pytest.mark.session
+def test_surface_roi_tool_preview_and_a_double_click(win, qtbot, monkeypatch):
+    """The surface ROI tool on real mouse events: a double click on the surface adds one vertex
+    (its second click is not another); the tool's feedback -- the clicked vertices (tag
+    'roiPreview:vertices') and the path between them ('roiPreview') -- are items the scene
+    renderer draws, and Escape takes them away. The ROI patch shown (lV1) keeps its visual
+    throughout and is never taken off the scene graph (re-adding a visual re-links its
+    program), and it draws from the surface's own vertex buffer."""
+    from PySide6 import QtCore
+    from mrpytools.gui.surfpick import PREVIEW_TAG
+    monkeypatch.setattr(win, "_tool_modifiers", lambda: (False, False))   # (see the ROI test)
+    drawer = _show_surface(win, qtbot)
+    native = win.imageView.surface.canvas.native
+    x, y = native.width() // 2, native.height() // 2
+    vertex = win.imageView.pick_surface_vertex((x, y))
+    assert vertex >= 0
+    patches = [d for d in drawer._drawn if getattr(d.item, "tag", "").startswith("roiPatch:")]
+    assert patches, "the restored view shows ROI lV1 on the surface"
+    surface = drawer._drawn[0]
+    assert all(d.visual.shared_vertices is surface.visual.shared_vertices and d.points is None
+               for d in patches)
+    readded = []
+    for d in patches:
+        d.visual.events.parent_change.connect(lambda e: readded.append(e))
+    win._start_tool("polygon", 1)                      # ROI > Add > Polygon on lV1 (current)
+    assert win._tool is not None and win._tool.descriptor == "surface polygon"
+    E, B = QtCore.QEvent.Type, QtCore.Qt.MouseButton
+    for kind, button, buttons in ((E.MouseButtonPress, B.LeftButton, B.LeftButton),
+                                  (E.MouseButtonRelease, B.LeftButton, B.NoButton),
+                                  (E.MouseButtonDblClick, B.LeftButton, B.LeftButton),
+                                  (E.MouseButtonRelease, B.LeftButton, B.NoButton)):
+        _send_mouse(native, kind, (x, y), button, buttons)
+    qtbot.wait(50)
+    assert win._tool.vertices == [vertex]
+
+    def tags():
+        return [getattr(d.item, "tag", "") for d in drawer._drawn]
+    qtbot.waitUntil(lambda: PREVIEW_TAG + ":vertices" in tags(), timeout=5000)
+    win._surface_pointer("press", vertex + 1, 1)       # a second vertex: a path to it
+    qtbot.waitUntil(lambda: PREVIEW_TAG in tags(), timeout=5000)
+    dots = next(d for d in drawer._drawn if getattr(d.item, "tag", "") == PREVIEW_TAG + ":vertices")
+    assert len(dots.item.points) == 2 and dots.item.on_top
+    assert all(any(d is p for d in drawer._drawn) for p in patches) and not readded
+    win._tool_key("escape")
+    assert win._tool is None
+    qtbot.waitUntil(lambda: not [t for t in tags() if t.startswith(PREVIEW_TAG)], timeout=5000)
+    assert not readded
+
+
+@pytest.mark.session
+def test_multi_axis_panels_map_the_pointer_to_their_slice(win, qtbot):
+    """The multi-axis display's 2-D panels: the middle of each panel's ViewBox, in the canvas's
+    coordinates, is a pixel of that panel's slice orientation (1 sagittal, 2 coronal, 3 axial;
+    over the 3-D panel none), and a hover there shows that voxel in the readout."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.gui import logic as L
+    win.basePopup.setCurrentIndex(4)
+    win.basePopup.activated.emit(4)                    # tseries volume
+    qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+    win._do_set("baseMultiAxis", 1)
+    iv = win.imageView
+    qtbot.waitUntil(lambda: iv.multi_scene() is not None, timeout=20000)
+    qtbot.wait(100)                                    # (the grid laid out)
+    mv = iv.multi
+    centres = {}
+    for key, vb in mv._views.items():
+        cx, cy = (float(c) for c in
+                  mv.canvas.scene.node_transform(vb).imap([vb.size[0] / 2, vb.size[1] / 2])[:2])
+        centres[key] = (cx, cy)
+        k, row, col = mv._pixel((cx, cy))
+        if key == "3d":
+            assert (k, row, col) == (0, 0, 0) and mv._inside(vb, (cx, cy))
+        else:
+            assert k == key and row >= 1 and col >= 1, (key, k, row, col)
+    k, row, col = mv._pixel(centres[3])
+    expect = L.format_coords(L.multi_mouse_coords(win.v, 3, win._multi_shapes[3], row, col))
+    win._show_coords(None)
+    QtWidgets.QApplication.sendEvent(mv.canvas.native, _mouse(QtCore.QEvent.Type.MouseMove, centres[3]))
+    assert win._readouts["base"][1].text() == expect["base"] != ""
+    win._do_set("baseMultiAxis", 0)
+    qtbot.waitUntil(lambda: iv.stack.currentIndex() == 0, timeout=10000)
+
+
+@pytest.mark.session
+def test_multi_axis_translucent_surface_frames(win, qtbot):
+    """A translucent multiDisplay surface (baseAlpha 0.5) in the multi-axis display: frame after
+    frame the same picture (the depth buffer clears although the surface writes no depth), and
+    the surface changes the bottom-right (3-D) panel only."""
+    from mrpytools.core.view import view_set
+    from mrpytools.gui.sceneview import visual_gl_states
+    view_set(win.v, "baseMultiDisplay", 1, 1)
+    view_set(win.v, "baseAlpha", 0.5, 1)
+    win.basePopup.setCurrentIndex(4)
+    win.basePopup.activated.emit(4)                    # tseries volume
+    qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+    win._do_set("baseMultiAxis", 1)
+    iv = win.imageView
+    qtbot.waitUntil(lambda: iv.multi_scene() is not None, timeout=20000)
+    qtbot.wait(100)
+    mv = iv.multi
+    alt = next(d for d in mv.drawer._drawn if getattr(d.item, "tag", "") == "altBase:0017b_left_WM")
+    assert alt.item.translucent and visual_gl_states(alt.visual)[0]["depth_mask"] is False
+    a, b = mv.canvas.render(), mv.canvas.render()
+    assert np.array_equal(a, b)
+    alt.visual.visible = False
+    try:
+        c = mv.canvas.render()
+    finally:
+        alt.visual.visible = True
+    hh, ww = a.shape[0] // 2, a.shape[1] // 2
+    quads = {"TL": np.s_[:hh, :ww], "TR": np.s_[:hh, ww:], "BL": np.s_[hh:, :ww],
+             "BR": np.s_[hh:, ww:]}
+    changed = {q: int(np.any(a[s] != c[s], axis=-1).sum()) for q, s in quads.items()}
+    assert changed["BR"] > 0 and changed["TL"] == changed["TR"] == changed["BL"] == 0, changed
+    win._do_set("baseMultiAxis", 0)
+    qtbot.waitUntil(lambda: iv.stack.currentIndex() == 0, timeout=10000)
+
+
+@pytest.mark.session
+def test_multi_axis_3d_only_drag_back_reports_the_turn(win, qtbot, monkeypatch):
+    """The 3-D-only multi-axis display (rotate3d on): a drag that comes back near where it
+    started is a turn -- reported (Rotate / Tilt set) -- as any other drag."""
+    from mrpytools.core.view import view_get
+    turns = _record_turns(win, monkeypatch)
+    win.basePopup.setCurrentIndex(4)
+    win.basePopup.activated.emit(4)                    # tseries volume
+    qtbot.waitUntil(lambda: win.stackA.currentIndex() == 0, timeout=5000)
+    win._do_set("baseMultiAxis", 2)
+    iv = win.imageView
+    qtbot.waitUntil(lambda: iv.multi_scene() is not None and iv.multi.drawer.cam.interactive,
+                    timeout=20000)
+    qtbot.wait(100)
+    native = iv.multi.canvas.native
+    x, y = native.width() // 2, native.height() // 2
+    _drag(qtbot, native, [(x, y), (x + 20, y), (x + 1, y)])
+    assert turns
+    assert float(view_get(win.v, "rotateSurface")) == turns[-1][0]
+    assert float(view_get(win.v, "baseTilt")) == turns[-1][1]
+    win._do_set("baseMultiAxis", 0)
+    qtbot.waitUntil(lambda: iv.stack.currentIndex() == 0, timeout=10000)
+
+
+@pytest.mark.session
+def test_scene_window_drag_back_is_a_turn_not_a_click(win, qtbot):
+    """A scene window (the viewers, the 3D Viewer) on real mouse events: a drag out and back to
+    its start turns the camera and reports it (on_camera), no click; a press and release in
+    place is a click."""
+    from mrpytools.plot.scene3d import Camera, Mesh, Scene
+    v = np.array([[-10.0, 0, -10], [10, 0, -10], [10, 0, 10], [-10, 0, 10]])
+    clicks, turns = [], []
+    scene = Scene("drag test", [Mesh(v, [[0, 1, 2], [0, 2, 3]])],
+                  camera=Camera(0, 0, interactive=True),
+                  on_click=lambda hit, mods: clicks.append(hit),
+                  on_camera=lambda az, el, up: turns.append((az, el)))
+    win._ui.show_scene(scene, name="drag test")
+    h, w = _scene_window(win, "drag test")
+    qtbot.waitUntil(w.isVisible, timeout=10000)
+    qtbot.wait(100)
+    native = w.canvas.native
+    x, y = native.width() // 2, native.height() // 2
+    _drag(qtbot, native, [(x, y), (x + 20, y), (x + 1, y)])
+    assert not clicks and len(turns) == 1
+    _drag(qtbot, native, [(x, y)])
+    assert len(clicks) == 1 and len(turns) == 1
+    w.close()
+    assert h.closed
+
+
+@pytest.mark.session
+def test_scene_mesh_vispy_draws_with_vispys_mesh(win, qtbot, monkeypatch):
+    """The safety valve MRPY_SCENE_MESH=vispy (gui/sceneview.py SCENE_MESH, set here on the
+    module): the surface display draws every mesh -- the surface, the translucent multiDisplay
+    surface, the ROI patch -- with vispy's own MeshVisual, and the canvas shows the surface;
+    picking still finds its vertices, a recolour keeps the visual, a turn of the translucent
+    surface (new faces) draws it anew."""
+    from vispy import scene as vscene
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.gui import sceneview
+    from mrpytools.plot.scene3d import Mesh
+    monkeypatch.setattr(sceneview, "SCENE_MESH", "vispy")
+    view_set(win.v, "baseMultiDisplay", 1, 2)
+    view_set(win.v, "baseAlpha", 0.5, 2)
+    drawer = _show_surface(win, qtbot)
+    meshes = [d for d in drawer._drawn if isinstance(d.item, Mesh)]
+    assert len(meshes) >= 2 and all(type(d.visual) is vscene.visuals.Mesh for d in meshes)
+    assert not any(isinstance(d.visual, sceneview.SurfaceMesh) for d in drawer._drawn)
+    canvas = win.imageView.surface.canvas
+    img = canvas.render()
+    bg = np.asarray(win.imageView.bgcolor, float) * 255
+    assert np.any(np.abs(img[..., :3].astype(float) - bg) > 12, axis=-1).mean() > 0.05
+    native = canvas.native
+    centre = (native.width() / 2, native.height() / 2)
+    assert win.imageView.pick_surface_vertex(centre) >= 0
+    surface = drawer._drawn[0]
+    visual = surface.visual
+    clip = np.ravel(np.asarray(view_get(win.v, "overlayClip"), dtype=float))
+    view_set(win.v, "overlayMax", (clip[0] + clip[1]) / 2)
+    win.refresh()
+    assert drawer._drawn[0].visual is visual             # recoloured (vispy uploads it again)
+    alt = next(d for d in drawer._drawn if getattr(d.item, "tag", "") == "altBase:0017b_right_WM")
+    old = alt.visual
+    turned = (float(view_get(win.v, "rotateSurface")) + 90.0) % 360.0
+    win.rotateSE.committed.emit(turned, False)           # the translucent surface's faces
+    assert next(d for d in drawer._drawn
+                if getattr(d.item, "tag", "") == "altBase:0017b_right_WM").visual is not old
+    assert drawer._drawn[0].visual is visual

@@ -73,6 +73,19 @@ def test_view_camera_is_setmlrviewangle(view3):
     assert MS.view_camera(v).up == (0.0, 0.0, -1.0)
 
 
+def test_view_camera_takes_a_dragged_slider_value(view3):
+    """While a Rotate or Tilt thumb is dragged the camera shows the value under it, the other
+    angle the view's (the window's live slider: setMLRViewAngle in this one place)."""
+    v = view3                                                 # Rotate 215, Tilt 23
+    assert MS.view_camera(v, rotate=150.0) == S3.Camera(210.0, -23.0, interactive=True)
+    assert MS.view_camera(v, False, tilt=120.0) == \
+        S3.Camera(145.0, -120.0, (0.0, 0.0, -1.0), interactive=False)
+    c = MS.view_camera(v, rotate=0.0, tilt=90.0)             # the pole: nudged as the view's
+    assert (c.azimuth, c.up) == (360.0, (0.0, 0.0, 1.0)) and c.elevation == pytest.approx(-89.9)
+    assert MS.view_camera(v, rotate=None, tilt=None) == MS.view_camera(v)
+    assert float(view_get(v, "rotateSurface")) == 215.0      # (the view is not changed)
+
+
 @pytest.mark.parametrize("rot, tilt", [(215, 23), (90, 300), (10, 45), (359, 1), (180, 330)])
 def test_rotate_tilt_round_trip_through_the_camera(rot, tilt):
     """A view set from the sliders and reported back unchanged gives the sliders' values."""
@@ -328,6 +341,56 @@ def test_translucent_surface_faces_back_to_front(view3):
         m2.faces
 
 
+def test_a_slider_turn_gives_the_mesh_the_next_redraw_builds(view3):
+    """The Rotate / Tilt sliders turn a translucent surface with scene_with_camera, which orders
+    the faces from the stored ones -- not from the order the last view gave them --, so the next
+    refresh's scene for that view has the very same face array, and the very same Mesh: the
+    window uploads neither faces nor colours again (it used to get a differently ordered array
+    and a new colour array). Turning twice gives what turning once to the second view gives."""
+    v = view3
+    view_set(v, "baseAlpha", 0.5, 2)
+    view_set(v, "baseMultiDisplay", 1, 3)
+    view_set(v, "baseAlpha", 0.5, 3)                          # a translucent alt surface too
+    sc = MS.surface_scene(v, refresh_display(v))
+    faces = MS.surface_faces(view_get(v, "baseSurface").tris)
+    view_set(v, "rotate", 100)
+    view_set(v, "tilt", 10)
+    turned = MS.scene_with_view(v, sc)
+    nxt = MS.surface_scene(v, refresh_display(v))
+    assert nxt.camera == turned.camera
+    for k in (0, 1):                                          # the surface, the alt surface
+        assert turned.items[k].faces is not sc.items[k].faces
+        assert nxt.items[k].faces is turned.items[k].faces
+        assert nxt.items[k] is turned.items[k]
+    signs = S3.axis_signs(sc)
+    assert nxt.items[0].faces is MS.ordered_faces(sc.items[0].vertices, faces, nxt.camera, signs)
+    # two turns in a row: ordered from the stored faces each time
+    view_set(v, "rotate", 40)
+    twice = MS.scene_with_view(v, MS.scene_with_view(v, turned))
+    once = MS.scene_with_view(v, sc)
+    assert twice.items[0].faces is once.items[0].faces
+    # back to the first view with new colours: the faces of that view again, the new colours
+    view_set(v, "rotate", 215)
+    view_set(v, "tilt", 23)
+    view_set(v, "baseMin", 0.2)
+    back = MS.surface_scene(v, refresh_display(v))
+    assert back.items[0].faces is sc.items[0].faces
+    assert not np.array_equal(back.items[0].colors, sc.items[0].colors)
+
+
+def test_a_new_view_keeps_the_colour_array_of_a_translucent_surface(view3):
+    """Only the view direction changed (the Rotate slider, then a redraw for another reason): the
+    new Mesh has new faces and the very colour array of the last one, so the window uploads the
+    faces alone."""
+    v = view3
+    view_set(v, "baseAlpha", 0.5, 2)
+    a = MS.surface_scene(v, refresh_display(v))
+    view_set(v, "rotate", 300)
+    b = MS.surface_scene(v, refresh_display(v))
+    assert b.items[0] is not a.items[0] and b.items[0].faces is not a.items[0].faces
+    assert b.items[0].colors is a.items[0].colors and S3.same_vertices(a.items[0], b.items[0])
+
+
 def test_on_camera_is_mlrsetrotate3ds_callback(view3):
     v = view3
     turns = []
@@ -477,17 +540,19 @@ def test_multi_axis_planes_draw_their_roi_lines_in_front(view3):
     assert all(it.polygon_offset for it in sc.items if isinstance(it, S3.ImagePlane))
 
 
-def test_multi_axis_scene_scales_like_the_window_world_frame(view3):
-    """The window's world frame (gui/multiaxis.py world_matrix: X = -vox2*dim2, Y = vox1*dim1,
-    Z = vox3*dim3) is what the scene's data coordinates become once mirrored and scaled
-    (scene3d.mirror_points): each dimension by its own voxel size."""
+def test_multi_axis_scene_scales_each_axis_by_its_voxel_size(view3):
+    """The 3-D panel's frame as the window draws it -- the scene's data coordinates mirrored and
+    scaled (scene3d.mirror_points) --: X = -vox2*dim2 (XDir reverse), Y = vox1*dim1, Z =
+    vox3*dim3, each dimension by its own voxel size (docs/differences.md: MATLAB's daspect
+    gives X the voxel size of dim 1)."""
     v = view3
     sc = MS.multi_axis_scene(v, _multi_out(v, rois=False))
     vox = np.ravel(view_get(v, "baseVoxelSize"))
     assert sc.aspect == pytest.approx((1 / vox[1], 1 / vox[0], 1 / vox[2]))
     dims_pts = np.array([[3.0, 5.0, 7.0], [10.0, 2.0, 1.0]])           # (dim1, dim2, dim3)
     data = dims_pts[:, [1, 0, 2]]                                      # (X, Y, Z)
-    world = (M.world_matrix(vox) @ np.column_stack([dims_pts, np.ones(2)]).T)[:3].T
+    world = np.column_stack([-vox[1] * dims_pts[:, 1], vox[0] * dims_pts[:, 0],
+                             vox[2] * dims_pts[:, 2]])
     np.testing.assert_allclose(S3.mirror_points(sc, data), world)
 
 

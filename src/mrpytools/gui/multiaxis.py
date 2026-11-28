@@ -9,11 +9,10 @@ columns = the second in-plane base dimension (dims {1,2,3} minus k).
 ``view(-90,90)`` and ``YDir reverse``: screen right = image row, screen up = image column, which
 is ``rot90(img, 1)`` (same as single-axis display at rotate = 90).
 
-3-D panel (:94-146): three textured planes at ``curCoords`` in a world frame ``X = base dim 2,
-Y = base dim 1, Z = dim 3`` with XDir reversed, each axis scaled by its own dimension's voxel
-size -- MATLAB's ``daspect(1./baseVoxelSize)`` scales axis X (dim 2) by the voxel size of dim 1
-and Y by that of dim 2, a stretch where the two differ (docs/differences.md, "Fixed on purpose";
-gui/mainscene.py's multi_axis_scene draws the same frame).
+3-D panel (:94-146): three textured planes at ``curCoords`` -- a plot/scene3d.py Scene that
+gui/mainscene.py's multi_axis_scene builds (axes X = base dim 2, Y = dim 1, Z = dim 3, XDir
+reversed, each axis scaled by its own dimension's voxel size: docs/differences.md, "Fixed on
+purpose") with the camera of setMLRViewAngle (:func:`view_angles`).
 
 Surface contours (displaySurfaceOnVolume, render/surfcontours.py) are drawn on the 2-D panels
 only, as in MATLAB (dispBase draws them into each slice axes; the 3-D panel shows none).
@@ -25,11 +24,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..io.matfile import is_empty
-
-__all__ = ["PANEL_LAYOUT", "Panel2D", "Plane3D", "panel_2d", "plane_3d", "display_to_image",
-           "image_to_display", "mouse_base_coords", "plane_matrix", "world_points", "view_angles",
-           "world_matrix"]
+__all__ = ["PANEL_LAYOUT", "Panel2D", "panel_2d", "display_to_image", "image_to_display",
+           "mouse_base_coords", "view_angles"]
 
 # (grid row, grid column) of each slice orientation in the 2x2 layout (mlrGuiSet.m:376-440):
 # coronal top-left, sagittal top-right, axial bottom-left, 3-D bottom-right.
@@ -48,14 +44,6 @@ class Panel2D:
     # [(x (k,), y (k,), rgb)]: surface contours, polylines (connected in order) in displayed pixel
     # units, transformed as the ROI lines; MATLAB draws them with line's default width (0.5 pt)
     contours: list = field(default_factory=list)
-
-
-@dataclass
-class Plane3D:
-    slice_index: int
-    img: np.ndarray                    # unrotated image (rows x cols x 3)
-    matrix: np.ndarray                 # 4x4, local pixel-edge coords (col, row, 0, 1) -> world
-    lines: list = field(default_factory=list)  # [(world segment end points (2n x 3), rgb)]
 
 
 def display_to_image(slice_shape, row, col):
@@ -123,65 +111,6 @@ def panel_2d(part, slice_index, base_vox, base_dims=None) -> Panel2D:
         drow, dcol = image_to_display((nr, nc), c[:, 1], c[:, 0])
         p.contours.append((dcol, drow, tuple(float(x) for x in np.ravel(rgb)[:3])))
     return p
-
-
-def world_matrix(base_vox):
-    """World frame of the 3-D panel from base dims: X = -vox2*dim2 (XDir reverse), Y = vox1*dim1,
-    Z = vox3*dim3 (each dimension by its own voxel size: module docstring). 4x4, columns are
-    (dim1, dim2, dim3, 1)."""
-    v = np.ravel(base_vox).astype(float)
-    m = np.zeros((4, 4))
-    m[0, 1] = -v[1]
-    m[1, 0] = v[0]
-    m[2, 2] = v[2]
-    m[3, 3] = 1
-    return m
-
-
-def plane_matrix(slice_index, cur_coords, base_vox):
-    """4x4 (column-vector convention) from an Image visual's local coordinates (u = column edge
-    position, v = row edge position, 0, 1) to the 3-D panel's world frame."""
-    c = np.ravel(cur_coords).astype(float)
-    a = np.zeros((4, 4))
-    a[3, 3] = 1
-    r_dim, c_dim = (d - 1 for d in _INPLANE[slice_index])
-    a[r_dim, 1] = 1                      # dim_row = v + 0.5
-    a[r_dim, 3] = 0.5
-    a[c_dim, 0] = 1                      # dim_col = u + 0.5
-    a[c_dim, 3] = 0.5
-    fixed = slice_index - 1
-    a[fixed, 3] = c[fixed]               # the plane sits at curCoords(slice_index)
-    # The image's local z (always 0, so this moves nothing) along the plane's normal: without it
-    # the matrix is singular, and vispy's MatrixTransform inverts it when it is set
-    # (LinAlgError in the 3-D panel, found by the GUI tests on 2026-11-24).
-    a[fixed, 2] = 1
-    return world_matrix(base_vox) @ a
-
-
-def world_points(slice_index, cur_coords, base_vox, rows, cols):
-    """3 x n world coordinates of ROI line points given in a part's (row, column) axis units."""
-    c = np.ravel(cur_coords).astype(float)
-    rows, cols = np.asarray(rows, float).ravel(), np.asarray(cols, float).ravel()
-    dims = np.empty((4, rows.size))
-    dims[3] = 1
-    r_dim, c_dim = (d - 1 for d in _INPLANE[slice_index])
-    dims[r_dim], dims[c_dim], dims[slice_index - 1] = rows, cols, c[slice_index - 1]
-    return (world_matrix(base_vox) @ dims)[:3]
-
-
-def plane_3d(part, slice_index, cur_coords, base_vox) -> Plane3D:
-    pl = Plane3D(slice_index, np.asarray(part.img), plane_matrix(slice_index, cur_coords, base_vox))
-    for roi in (part.roi or []):
-        ln = _lines_of(roi)
-        if ln is None:
-            continue
-        cols, rows = ln                                   # 2 x nSegments (segment end points)
-        n = cols.shape[1] if cols.ndim == 2 else cols.size // 2
-        pts = world_points(slice_index, cur_coords, base_vox, rows, cols)      # 3 x (2n), end 0 then end 1
-        pos = np.empty((2 * n, 3))
-        pos[0::2], pos[1::2] = pts[:, :n].T, pts[:, n:].T                       # connect='segments'
-        pl.lines.append((pos, tuple(float(c) for c in np.ravel(roi.color)[:3])))
-    return pl
 
 
 def view_angles(rotate_surface, base_tilt):

@@ -21,20 +21,36 @@ keys over its view to the scene's handlers:
   points and lines ``on_top`` last) and is set on every visual at every redraw: OpenGL keeps such
   state until it is set again, and the canvas turns depth writes back on before it clears the
   depth buffer (glClear does not clear depth while writes are off: :class:`_Canvas`; a canvas
-  that hosts a drawer must be one). Visuals of equal draw order are drawn in the scene's order.
-  Reversed axes and the data aspect are applied to the coordinates uploaded. Dots with
-  ``toward_viewer`` are placed nearer the viewer for the camera as it is (plot/mainimage.py
-  toward_viewer), again whenever the camera moves.
+  that hosts a drawer must be one). Visuals of equal draw order are drawn in the scene's order:
+  vispy draws a view's visuals sorted by their ``order``, those of equal order in the order they
+  were added to it, and keeps that sequence until its scene graph changes. When an order
+  changes the drawer makes it sort again (an empty node added and taken away: no visual is
+  touched), and it adds a visual to the scene graph again only when the visual is out of the
+  scene's order among those of its own order (an item inserted before a kept one of the same
+  order: rare) -- re-adding a visual detaches and attaches its clipping filter, which re-links
+  its program. Reversed axes and the data aspect are applied to the coordinates uploaded. Dots
+  with ``toward_viewer`` are placed nearer the viewer for the camera as it is
+  (plot/mainimage.py toward_viewer), again whenever the camera moves.
 * what a redraw uploads: items that are the very objects shown are kept as they are; a mesh
   whose ``vertices`` are the same array as those of the mesh it replaces -- the shown mesh with
   the same tag (untagged: the one at the same place; scene3d.same_vertices) -- keeps its visual,
   its vertex positions on the GPU and its picking arrays, and gets only what differs: new colours
   (n x 4 float32 into the colour buffer it has: 2.25 MB for a 140k-vertex hemisphere) and/or
-  new faces (the index buffer: a translucent mesh re-ordered for a turned view). vispy's own
-  MeshVisual cannot do that: it draws face-indexed arrays, so any change of its data re-indexes
-  and uploads the vertex positions and the colours of every face corner (24 MB for a 281k-face
-  hemisphere), in a new colour buffer, and gives its shader a new colour function (a recompile).
-  A camera change uploads nothing.
+  new faces (the index buffer: a translucent mesh re-ordered for a turned view). The vertex
+  positions of one vertex array are uploaded once, into one buffer that every mesh drawn with
+  that array shares (:class:`SharedVertices`: the main window's surface and each of its ROI
+  patches; 1.7 MB for a 140k-vertex hemisphere), and only a pickable mesh keeps them for picking.
+  vispy's own MeshVisual cannot do that: it draws face-indexed arrays, so any change of its data
+  re-indexes and uploads the vertex positions and the colours of every face corner (24 MB for a
+  281k-face hemisphere), in a new colour buffer, and gives its shader a new colour function (a
+  recompile). A camera change uploads nothing.
+* the safety valve: ``MRPY_SCENE_MESH=vispy`` in the environment -- read once, when this module
+  is imported (:data:`SCENE_MESH`) -- draws every Mesh with vispy's own MeshVisual (shaded only
+  with ``lighting``) instead of a SurfaceMesh, for a machine whose OpenGL cannot draw a
+  SurfaceMesh (vispy logs and swallows an error in its draw loop: every surface, the multi-axis
+  3-D panel, the viewers, the 3D Viewer and the import previews would stay blank). Everything
+  else is the same, only slower and bigger: a recolour uploads the face-indexed data above
+  again, new faces (a translucent surface turned) make a new visual, nothing is shared.
 * the camera: a vispy TurntableCamera, orthographic, set from MATLAB's view(az, el) and camup
   (scene3d.turntable_angles; vispy's angles are MATLAB's) only when the scene's Camera changes,
   so that a turn of an interactive camera by the user stays. When the scene's extent (its
@@ -45,20 +61,25 @@ keys over its view to the scene's handlers:
   ``on_camera`` when the button is released, in MATLAB's terms (scene3d.camera_from_turntable);
   a camera that is not interactive neither turns nor zooms.
 * events (the host forwards its canvas widget's Qt events, :meth:`SceneDrawer.handle_event`): a
-  click (press and release without moving) goes to the scene's ``on_click`` with a
-  :class:`~mrpytools.plot.scene3d.Hit` -- the vertex of a mesh under the pointer
-  (gui/surfpick.py: the front-most face; the vertices' screen positions are kept while the
-  camera does not move), the image coordinates on an image plane (the pointer's ray met with the
-  plane), the nearest of a pickable set of points --, mouse moves without a button to
-  ``on_move`` (at most ~30 a second, the last position; Qt hover events, which macOS delivers
-  where vispy's do not), leaving the view to ``on_move(None)``, keys to ``on_key``. The handlers
-  run through the drawer's ``handle`` -- a scene window's QtSceneHandle (core/ui.py
-  SceneHandle) -- or, without one (the main window), directly on the scene shown, whose returned
-  scene is drawn. A redraw asked for while a handler runs is made just after it.
+  click -- a press and a release without the pointer going more than CLICK_SLOP pixels from the
+  press in between (a drag that comes back near its start turns the camera: no click) -- goes
+  to the scene's ``on_click`` with a :class:`~mrpytools.plot.scene3d.Hit` -- the vertex of a
+  mesh under the pointer (gui/surfpick.py: the front-most face; the vertices' screen positions
+  and each face's screen box are kept while the camera and the view's size stay), the image
+  coordinates on an image plane (the pointer's ray met with the plane), the nearest of a
+  pickable set of points --, mouse moves without a button to ``on_move`` (at most ~30 a second,
+  the last position; Qt hover events, which macOS delivers where vispy's do not), leaving the
+  view to ``on_move(None)``, keys to ``on_key``. The handlers -- and the picking for them -- run
+  through the drawer's ``handle`` -- a scene window's QtSceneHandle (core/ui.py SceneHandle) --
+  or, without one (the main window), directly on the scene shown, whose returned scene is drawn;
+  an error in either is reported (core/ui.py report_error). A redraw asked for while a handler
+  runs is made just after it.
 """
 
 from __future__ import annotations
 
+import logging
+import os
 import time
 
 import numpy as np
@@ -80,16 +101,33 @@ from ..plot.scene3d import (MATLAB_FIGURE_COLOR, Camera, Hit, ImagePlane, Lines,
                             dispatch_click, dispatch_key, dispatch_move, draw_states,
                             same_vertices, scene_bounds, scene_data_bounds, turntable_angles)
 
-__all__ = ["SceneDrawer", "SceneView", "SurfaceMesh", "SurfaceMeshVisual", "MeshArrays",
-           "scene_key_name", "gl_state_of", "visual_gl_states", "MOVE_INTERVAL", "CLICK_SLOP",
-           "POINT_PICK", "POLYGON_OFFSET", "FRONT_IS_MIN"]
+__all__ = ["SceneDrawer", "SceneView", "SurfaceMesh", "SurfaceMeshVisual", "SharedVertices",
+           "MeshArrays", "scene_key_name", "gl_state_of", "visual_gl_states", "SCENE_MESH",
+           "MOVE_INTERVAL", "CLICK_SLOP", "POINT_PICK", "POLYGON_OFFSET", "FRONT_IS_MIN"]
+
+log = logging.getLogger("mrpytools.gui")
 
 MOVE_INTERVAL = 1 / 30          # seconds between two on_move calls
-CLICK_SLOP = 3                  # pixels the mouse may move between press and release of a click
+CLICK_SLOP = 3                  # pixels the pointer may go from the press, before the release, in
+#                                 a click
 POINT_PICK = 6                  # pixels: how near a pickable point must be
 POLYGON_OFFSET = (1.0, 1.0)     # glPolygonOffset(factor, units) of a mesh with polygon_offset
 FRONT_IS_MIN = True             # the nearer of two points has the smaller canvas depth (vispy's
 #                                 TurntableCamera, orthographic)
+
+
+def _scene_mesh_setting(value) -> str:
+    """'vispy' for MRPY_SCENE_MESH=vispy (any case, spaces around), else 'surface'."""
+    return "vispy" if str(value or "").strip().lower() == "vispy" else "surface"
+
+
+#: How a scene3d Mesh is drawn: ``'surface'`` -- a :class:`SurfaceMesh` (vispy's MeshVisual for a
+#: mesh with ``lighting``) -- or ``'vispy'``: vispy's MeshVisual for every mesh, the safety valve
+#: of the module docstring. ``MRPY_SCENE_MESH=vispy`` in the environment, read once when the
+#: module is imported; the drawer reads this attribute whenever it makes a mesh's visual (tests
+#: set it).
+SCENE_MESH = _scene_mesh_setting(os.environ.get("MRPY_SCENE_MESH"))
+_ANNOUNCED = []                 # (the vispy setting is logged once, when it is first used)
 
 _KEYS = {QtCore.Qt.Key.Key_Left: "left", QtCore.Qt.Key.Key_Right: "right",
          QtCore.Qt.Key.Key_Up: "up", QtCore.Qt.Key.Key_Down: "down",
@@ -222,6 +260,35 @@ class MeshArrays:
         return self.color
 
 
+class SharedVertices:
+    """Vertex positions on the GPU, uploaded once for every :class:`SurfaceMesh` drawn with them
+    -- the main window's surface and each of its ROI patches, all with the surface's vertex
+    array: one 1.7 MB buffer for a 140k-vertex hemisphere instead of one per mesh. ``vertices``
+    n x 3 float32 (the window's coordinates: data times scene3d.axis_signs), ``buffer`` their
+    gloo VertexBuffer (made when a SurfaceMesh first asks for it; vispy's MeshVisual draws from
+    ``vertices`` alone), ``bounds`` their finite extent per axis (None: no finite vertex),
+    ``source`` the array they were made from (the drawer's identity check: an entry holds it, so
+    its id cannot be reused). Never modified once made."""
+
+    __slots__ = ("vertices", "bounds", "source", "_buffer")
+
+    def __init__(self, vertices, source=None):
+        v = np.ascontiguousarray(vertices, dtype=np.float32).reshape(-1, 3)
+        self.vertices = v
+        self.source = source
+        finite = v[np.all(np.isfinite(v), axis=1)] if len(v) else v
+        self.bounds = ([(float(finite[:, k].min()), float(finite[:, k].max()))
+                        for k in range(3)] if len(finite) else None)
+        self._buffer = None
+
+    @property
+    def buffer(self):
+        """The VertexBuffer holding :attr:`vertices` (the same object for the positions' life)."""
+        if self._buffer is None:
+            self._buffer = gloo.VertexBuffer(self.vertices)
+        return self._buffer
+
+
 class SurfaceMeshVisual(Visual):
     """A triangle mesh drawn with an index buffer (glDrawElements): the vertex positions (n x 3),
     their colours (n x 4, interpolated across the faces: MATLAB's 'FaceVertexCData' with
@@ -229,11 +296,13 @@ class SurfaceMeshVisual(Visual):
     -- which draws three vertices per face (glDrawArrays), so that a change of its data uploads the
     positions and colours of every face corner again, in a new buffer, and recompiles its shader
     -- each part is replaced alone, in the buffer it has (:meth:`set_colors`, :meth:`set_color`,
-    :meth:`set_faces`); the shader is that of vispy's GL lines. ``colors`` given: per-vertex
-    colours, for the visual's life (else ``color``). :attr:`mesh_data` holds what was uploaded."""
+    :meth:`set_faces`); the shader is that of vispy's GL lines. ``vertices``: an n x 3 array, or
+    a :class:`SharedVertices` whose buffer other meshes draw too (nothing uploaded for them).
+    ``colors`` given: per-vertex colours, for the visual's life (else ``color``).
+    :attr:`mesh_data` holds what was uploaded."""
 
     def __init__(self, vertices, faces, colors=None, color=(0.7, 0.7, 0.7, 1.0)):
-        self._pos_vbo = gloo.VertexBuffer()
+        self._shared = None
         self._color_vbo = gloo.VertexBuffer()
         self._faces_ibo = gloo.IndexBuffer()
         self._bounds = None
@@ -257,15 +326,20 @@ class SurfaceMeshVisual(Visual):
         """What was uploaded (:class:`MeshArrays`): the same object for the visual's life."""
         return self._data
 
+    @property
+    def shared_vertices(self) -> SharedVertices:
+        """The :class:`SharedVertices` the mesh is drawn with."""
+        return self._shared
+
     def set_vertices(self, vertices):
-        """The vertex positions (n x 3): a mesh's geometry, uploaded when it is made."""
-        v = np.ascontiguousarray(vertices, dtype=np.float32).reshape(-1, 3)
-        self._pos_vbo.set_data(v)
-        self.shared_program.vert["position"] = self._pos_vbo
-        self._data.vertices = v
-        finite = v[np.all(np.isfinite(v), axis=1)] if len(v) else v
-        self._bounds = ([(float(finite[:, k].min()), float(finite[:, k].max()))
-                         for k in range(3)] if len(finite) else None)
+        """The vertex positions -- an n x 3 array (uploaded) or a :class:`SharedVertices` (its
+        buffer, uploaded once for every mesh that draws it) --: a mesh's geometry, set when it is
+        made."""
+        shared = vertices if isinstance(vertices, SharedVertices) else SharedVertices(vertices)
+        self._shared = shared
+        self.shared_program.vert["position"] = shared.buffer
+        self._data.vertices = shared.vertices
+        self._bounds = shared.bounds
         self.update()
 
     def set_faces(self, faces):
@@ -326,16 +400,20 @@ SurfaceMesh = create_visual_node(SurfaceMeshVisual)
 # ----------------------------------------------------------------------------------------------
 class _Drawn:
     """One item on the canvas: the scene item, its visual, what picking needs (the uploaded
-    points, the faces, their screen positions for the camera as it was: ``screen`` = (token,
-    xy, depth)), how dots are drawn (``style`` = (colours, size); ``placed``: where they are
-    drawn now -- toward the viewer for Points.toward_viewer) and the draw state applied
-    (scene3d.DrawState)."""
-    __slots__ = ("item", "visual", "points", "faces", "state", "screen", "style", "placed")
+    points -- of a mesh only when it is pickable --, the faces, their screen positions for the
+    camera as it was: ``screen`` = (token, xy, depth), and the faces' screen boxes: ``boxes`` =
+    (token, faces, boxes)), the :class:`SharedVertices` a mesh is drawn with (``shared``), how
+    dots are drawn (``style`` = (colours, size); ``placed``: where they are drawn now -- toward
+    the viewer for Points.toward_viewer) and the draw state applied (scene3d.DrawState)."""
+    __slots__ = ("item", "visual", "points", "faces", "state", "screen", "boxes", "shared",
+                 "style", "placed")
 
-    def __init__(self, item, visual, points=None, faces=None):
+    def __init__(self, item, visual, points=None, faces=None, shared=None):
         self.item, self.visual, self.points, self.faces = item, visual, points, faces
+        self.shared = shared
         self.state = None
         self.screen = None
+        self.boxes = None
         self.style = None
         self.placed = None
 
@@ -415,6 +493,8 @@ class SceneDrawer:
         self._pending_move = None
         self._last_move = float("-inf")
         self._press = None                   # (pos, button, modifiers) of the button pressed
+        self._dragged = False                # the pointer went beyond CLICK_SLOP since the press
+        self._shared = {}                    # (id(vertices), signs) -> SharedVertices drawn
         self.view.events.resize.connect(self._view_resized)
 
     # -- drawing ----------------------------------------------------------------------------
@@ -422,6 +502,11 @@ class SceneDrawer:
     def scene(self):
         """The newest scene: the one waiting to be drawn after a handler, else the one shown."""
         return self._pending[0] if self._pending is not None else self.spec
+
+    @property
+    def pressing(self) -> bool:
+        """True from a press over the view until its release (a click or a drag)."""
+        return self._press is not None
 
     def show_scene(self, spec, raise_window=False) -> bool:
         """Draw ``spec`` (only what changed: module docstring). Asked for while a handler runs,
@@ -443,7 +528,9 @@ class SceneDrawer:
         """The host goes: no drawing or handler call any more."""
         self._closed = True
         self._pending = self._pending_move = self._press = None
+        self._dragged = False
         self.handle = None
+        self._shared = {}
         for timer in (self._draw_timer, self._move_timer):
             try:
                 timer.stop()
@@ -491,6 +578,10 @@ class SceneDrawer:
                 o.visual.parent = None
         self._drawn = new
         self.spec = spec
+        # the shared vertex positions that no drawn mesh uses any more go (their buffers with
+        # the last visual that drew them)
+        used = {id(d.shared) for d in new if d.shared is not None}
+        self._shared = {k: sv for k, sv in self._shared.items() if id(sv) in used}
         moved = self._apply_states(spec)
         self._attach_in_order(moved)
         self._apply_camera(spec, old_signs)
@@ -521,39 +612,44 @@ class SceneDrawer:
     def _update_mesh(self, d, item) -> bool:
         """Show mesh ``item`` -- the same vertex array as ``d.item`` -- with ``d``'s visual,
         uploading only what differs: the faces into the index buffer, the colours into the colour
-        buffer (scene3d.same_vertices). False if it cannot (``d`` is then dropped and ``item``
+        buffer (scene3d.same_vertices); vispy's MeshVisual (a lit mesh, or any with
+        :data:`SCENE_MESH` 'vispy') is recoloured -- vispy uploads its face-indexed data again
+        -- and cannot take new faces. False if it cannot (``d`` is then dropped and ``item``
         drawn anew)."""
         old, vis = d.item, d.visual
+        new_alpha = float(item.alpha) != float(old.alpha)
+        new_color = tuple(item.color[:3]) != tuple(old.color[:3]) or new_alpha
         try:
             if isinstance(vis, SurfaceMesh):
                 if item.faces is not old.faces:
                     vis.set_faces(item.faces)
-                    d.faces = np.asarray(item.faces, dtype=np.int64)
                 if item.colors is not None:
-                    if item.colors is not old.colors or float(item.alpha) != float(old.alpha):
+                    if item.colors is not old.colors or new_alpha:
                         vis.set_colors(_rgba(item.colors, item.alpha, len(item.vertices)))
-                elif tuple(item.color[:3]) != tuple(old.color[:3]) or \
-                        float(item.alpha) != float(old.alpha):
+                elif new_color:
                     vis.set_color(tuple(item.color[:3]) + (float(item.alpha),))
-            elif isinstance(vis, vscene.visuals.Mesh) and item.faces is old.faces \
-                    and item.colors is not None:
-                # a lit mesh (vispy's MeshVisual, shaded): recoloured; vispy uploads its
-                # face-indexed data again
-                vis.mesh_data.set_vertex_colors(_rgba(item.colors, item.alpha,
-                                                      len(item.vertices)))
-                vis.mesh_data_changed()
+            elif isinstance(vis, vscene.visuals.Mesh):
+                if item.faces is not old.faces:
+                    return False                     # (it would re-index everything anyway)
+                if item.colors is not None:
+                    if item.colors is not old.colors or new_alpha:
+                        vis.mesh_data.set_vertex_colors(_rgba(item.colors, item.alpha,
+                                                              len(item.vertices)))
+                        vis.mesh_data_changed()
+                elif new_color:
+                    vis.color = tuple(item.color[:3]) + (float(item.alpha),)
             else:
                 return False
         except Exception:  # noqa: BLE001  (another vispy: upload it again)
             return False
         d.item = item
+        d.faces = item.faces
+        d.points = d.shared.vertices if (item.pickable and d.shared is not None) else None
         return True
 
     def _apply_states(self, spec) -> set:
         """Each visual's OpenGL state and draw order from scene3d.draw_states; the ids of the
-        visuals whose order changed (:meth:`_attach_in_order` puts them back in the scene graph:
-        vispy caches the order it draws in until the scene graph changes -- SceneCanvas.
-        _draw_order; a new ``order`` alone does not clear it)."""
+        visuals whose order changed (:meth:`_attach_in_order` makes vispy sort them again)."""
         moved = set()
         for d, state in zip(self._drawn, draw_states(spec)):
             d.visual.set_gl_state("translucent", **gl_state_of(state))
@@ -564,25 +660,75 @@ class SceneDrawer:
         return moved
 
     def _attach_in_order(self, moved=()):
-        """Keep the visuals in the scene graph in the scene's order -- vispy draws children of
-        equal ``order`` in the order they were added (on-top dots after on-top lines, as the scene
-        lists them) -- and put back those whose order changed: from the first visual out of
-        place (or moved) on, the visuals are taken off and added again in order. (Re-adding a
-        visual uploads nothing; its clipping filter is attached again.)"""
+        """Have vispy draw the visuals in their draw order and, among those of equal order, in the
+        scene's order (on-top dots after on-top lines, as the scene lists them). vispy sorts a
+        view's children by ``order`` -- stably: those of equal order in the order they were
+        added -- and keeps that sequence until the scene graph changes (SceneCanvas._draw_order;
+        a new ``order`` alone does not clear it). Adding a visual to the scene graph again would
+        re-link its program (its clipping filter is detached and attached again), so only the
+        visuals out of the scene's order among those of their own order (an item inserted before
+        a kept one of the same order) are added again, from the first one out of place in that
+        group on; when orders changed (``moved``) and nothing was added again, the cached
+        sequence is dropped instead (:meth:`_resort`)."""
         parent = self.view.scene
         want = [d.visual for d in self._drawn]
         ids = {id(v) for v in want}
         have = [c for c in parent.children if id(c) in ids]
-        k = 0
-        while k < len(want) and k < len(have) and have[k] is want[k] \
-                and id(want[k]) not in moved:
-            k += 1
-        if k == len(want) and len(have) == len(want):
-            return
-        for vis in want[k:]:
+        wanted, held = {}, {}
+        for vis in want:
+            wanted.setdefault(vis.order, []).append(vis)
+        for vis in have:
+            held.setdefault(vis.order, []).append(vis)
+        again = []
+        for order, seq in wanted.items():
+            got = held.get(order, [])
+            k = 0
+            while k < len(seq) and k < len(got) and got[k] is seq[k]:
+                k += 1
+            if k < len(seq):
+                again += seq[k:]
+        for vis in again:
             vis.parent = None
-        for vis in want[k:]:
+        for vis in again:
             vis.parent = parent
+        if moved and not again:
+            self._resort()
+
+    def _resort(self):
+        """Make the canvas sort its visuals again at the next frame: vispy keeps its drawing
+        sequence until the scene graph changes, and an empty node added to the view and taken
+        away again is such a change -- which, unlike re-adding a visual, re-links no program."""
+        vscene.Node(parent=self.view.scene).parent = None
+
+    def _vertices_of(self, item, signs) -> SharedVertices:
+        """The :class:`SharedVertices` of ``item.vertices`` times ``signs`` (scene3d.axis_signs):
+        made once per vertex array and drawn by every mesh with that array (a surface and its ROI
+        patches), kept while a drawn mesh uses it."""
+        key = (id(item.vertices), tuple(float(s) for s in np.ravel(signs)))
+        sv = self._shared.get(key)
+        if sv is None or sv.source is not item.vertices:
+            sv = SharedVertices(np.asarray(item.vertices, dtype=float) * signs,
+                                source=item.vertices)
+            self._shared[key] = sv
+        return sv
+
+    @staticmethod
+    def _vispy_mesh(item, shared, parent):
+        """vispy's MeshVisual for ``item`` (positions from ``shared``), smoothly shaded only when
+        the item has ``lighting``: what a lit mesh is drawn with, and every mesh when
+        :data:`SCENE_MESH` is 'vispy'."""
+        if SCENE_MESH == "vispy" and not _ANNOUNCED:
+            _ANNOUNCED.append(True)
+            log.info("MRPY_SCENE_MESH=vispy: scene meshes are drawn with vispy's MeshVisual")
+        kw = {}
+        if item.colors is not None:
+            kw["vertex_colors"] = _rgba(item.colors, item.alpha, len(shared.vertices))
+        else:
+            kw["color"] = tuple(item.color[:3]) + (float(item.alpha),)
+        return vscene.visuals.Mesh(vertices=shared.vertices,
+                                   faces=np.asarray(item.faces, np.uint32),
+                                   shading="smooth" if item.lighting else None, parent=parent,
+                                   **kw)
 
     def _make(self, item, signs) -> _Drawn:
         """A visual for ``item`` (its gl state and order: :meth:`_apply_states`)."""
@@ -591,23 +737,18 @@ class SceneDrawer:
             return _Drawn(item, vscene.visuals.Markers(parent=parent),
                           np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64))
         if isinstance(item, Mesh):
-            vt = (item.vertices * signs).astype(np.float32)
-            faces = np.asarray(item.faces, np.int64)
-            if item.lighting:                          # (vispy's shading filter)
-                kw = {}
-                if item.colors is not None:
-                    kw["vertex_colors"] = _rgba(item.colors, item.alpha, len(vt))
-                else:
-                    kw["color"] = tuple(item.color[:3]) + (float(item.alpha),)
-                vis = vscene.visuals.Mesh(vertices=vt, faces=np.asarray(faces, np.uint32),
-                                          shading="smooth", parent=parent, **kw)
+            shared = self._vertices_of(item, signs)
+            faces = item.faces                       # (0-based int64: scene3d.Mesh)
+            if item.lighting or SCENE_MESH == "vispy":
+                vis = self._vispy_mesh(item, shared, parent)
             elif item.colors is not None:
-                vis = SurfaceMesh(vt, faces, colors=_rgba(item.colors, item.alpha, len(vt)),
+                vis = SurfaceMesh(shared, faces,
+                                  colors=_rgba(item.colors, item.alpha, len(shared.vertices)),
                                   parent=parent)
             else:
-                vis = SurfaceMesh(vt, faces, color=tuple(item.color[:3]) + (float(item.alpha),),
+                vis = SurfaceMesh(shared, faces, color=tuple(item.color[:3]) + (float(item.alpha),),
                                   parent=parent)
-            return _Drawn(item, vis, vt, faces)
+            return _Drawn(item, vis, shared.vertices if item.pickable else None, faces, shared)
         if isinstance(item, Lines):
             pts = (item.points * signs).astype(np.float32)
             if len(pts) < 2:                         # (nothing to draw)
@@ -737,6 +878,20 @@ class SceneDrawer:
         d.screen = (token, xy, depth) if token is not None else None
         return xy, depth
 
+    @staticmethod
+    def _boxes(d, xy):
+        """The screen box of each of ``d``'s faces (gui/surfpick.py face_boxes) for the screen
+        positions ``xy`` :meth:`_screen` just gave: kept with them while the faces stay the same
+        array (a hover then tests the pointer against the boxes, not every face's corners)."""
+        from .surfpick import face_boxes
+        token = d.screen[0] if d.screen is not None else None
+        kept = d.boxes
+        if token is not None and kept is not None and kept[0] == token and kept[1] is d.faces:
+            return kept[2]
+        boxes = face_boxes(xy, d.faces)
+        d.boxes = (token, d.faces, boxes) if token is not None else None
+        return boxes
+
     def hit_at(self, pos):
         """The :class:`Hit` under canvas position ``pos`` (logical pixels), or None: the
         front-most vertex of a pickable mesh, else the image plane, else the nearest pickable
@@ -748,7 +903,7 @@ class SceneDrawer:
                     and len(d.faces) and d.points is not None and len(d.points):
                 xy, depth = self._screen(d)
                 k = pick_vertex(xy, d.faces, (float(pos[0]), float(pos[1])), depth,
-                                front_is_min=FRONT_IS_MIN)
+                                front_is_min=FRONT_IS_MIN, boxes=self._boxes(d, xy))
                 if k is not None:
                     z = float(depth[k])
                     if best is None or z < best[0]:
@@ -816,21 +971,25 @@ class SceneDrawer:
     def handle_event(self, event) -> bool:
         """A Qt event on the canvas widget, over the drawer's view (the host's event filter
         passes it on): presses and releases make clicks (and the end of a turn of the camera),
-        moves without a button the hover, a leave ``on_move(None)``, keys ``on_key``. True: the
-        event is used up (a key the scene took, the wheel over a view that does not zoom);
-        otherwise vispy gets it too (its camera turns and zooms)."""
+        moves without a button the hover, a leave ``on_move(None)``, keys ``on_key``. A press and
+        its release are a click only if the pointer stayed within CLICK_SLOP pixels of the press
+        all along (moves with the button held are followed: a drag that comes back near its
+        start is not a click). True: the event is used up (a key the scene took, the wheel over a
+        view that does not zoom); otherwise vispy gets it too (its camera turns and zooms)."""
         t = event.type()
         E = QtCore.QEvent.Type
         if t == E.MouseButtonPress:
             p = event.position()
             self._press = ((p.x(), p.y()), event.button(), event.modifiers())
+            self._dragged = False
         elif t == E.MouseButtonRelease:
             if self._press is None:
                 return False
             (x0, y0), button, mods = self._press
-            self._press = None
             p = event.position()
-            if abs(p.x() - x0) <= CLICK_SLOP and abs(p.y() - y0) <= CLICK_SLOP:
+            dragged = self._dragged or not self._near((p.x(), p.y()), (x0, y0))
+            self._press, self._dragged = None, False
+            if not dragged:
                 self._clicked((p.x(), p.y()), button, mods)
             elif self._camera is not None and self._camera.interactive:
                 self._camera_released()
@@ -839,7 +998,10 @@ class SceneDrawer:
             self._clicked((p.x(), p.y()), event.button(), event.modifiers(), double=True)
         elif t == E.MouseMove:
             p = event.position()
-            if self._handler("on_move") is not None and not event.buttons():
+            if self._press is not None and event.buttons():
+                if not self._dragged and not self._near((p.x(), p.y()), self._press[0]):
+                    self._dragged = True             # (a drag: no click at the release)
+            elif self._handler("on_move") is not None and not event.buttons():
                 self._pending_move = (p.x(), p.y())
                 if not self._move_timer.isActive():
                     wait = MOVE_INTERVAL - (time.monotonic() - self._last_move)
@@ -852,6 +1014,11 @@ class SceneDrawer:
             return True                      # (a fixed view does not zoom)
         return False
 
+    @staticmethod
+    def _near(pos, press) -> bool:
+        """Is ``pos`` within CLICK_SLOP pixels of ``press`` on both axes?"""
+        return abs(pos[0] - press[0]) <= CLICK_SLOP and abs(pos[1] - press[1]) <= CLICK_SLOP
+
     def leave(self):
         """The pointer left the view: ``on_move(None)``."""
         self._pending_move = None
@@ -861,12 +1028,13 @@ class SceneDrawer:
         self._dispatch(lambda: h.move(None), quiet=True, context=f"({self._title()} on_move)")
 
     def _clicked(self, pos, button, mods, double=False):
+        """A click at canvas position ``pos``: the scene's on_click with what is under it --
+        picked inside the dispatch, so that a picking error is reported as a handler's is."""
         if self._handler("on_click") is None:
             return
         h = self._dispatcher()
-        hit = self.hit_at(pos)
         names = _modifiers(mods, button, double)
-        self._dispatch(lambda: h.click(hit, names))
+        self._dispatch(lambda: h.click(self.hit_at(pos), names))
 
     def _deliver_move(self):
         pos, self._pending_move = self._pending_move, None
@@ -883,7 +1051,10 @@ class SceneDrawer:
         asking for the view it had before the turn (a typed angle, a reset) moves it back, while
         one returning the turned camera (renderIn3D's relighting) leaves it where the mouse put
         it. (A scene without on_camera is not told, and its next redraws leave the turn alone.)"""
-        self._place_points()
+        try:
+            self._place_points()
+        except Exception as e:  # noqa: BLE001  (in the Qt event filter: reported, not raised)
+            report_error(e, title=self._title())
         az, el, up = camera_from_turntable(self.cam.azimuth, self.cam.elevation, self.cam.up)
         if self._handler("on_camera") is None:
             return

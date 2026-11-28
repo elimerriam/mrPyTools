@@ -177,10 +177,13 @@ class MultiView(QtWidgets.QWidget):
 
     def _for_drawer(self, event) -> bool:
         """Does the 3-D panel's drawer get ``event``: a press, double click, wheel or move over
-        the panel, any release (the end of a drag it saw start, or nothing), the pointer leaving,
-        a key."""
+        the panel, a move anywhere while a press it saw is held (a drag leaving the panel and
+        coming back is still no click), any release (the end of a drag it saw start, or
+        nothing), the pointer leaving, a key."""
         E = QtCore.QEvent.Type
         t = event.type()
+        if t == E.MouseMove and self.drawer is not None and self.drawer.pressing:
+            return True
         if t in (E.MouseButtonPress, E.MouseButtonDblClick, E.Wheel, E.MouseMove):
             p = event.position()
             return "3d" in self._views and self._inside(self._views["3d"], (p.x(), p.y()))
