@@ -42,7 +42,8 @@ QMainWindow  (title "<session dir>: <scan description>", as mlrGuiSet 'scan')
        └─ StatusLine    [Interrogator ▾][function]  Scan [x y z]  Base [x y z]  Magnet [x y z]  <overlay> [value]
                         (the interrogator pair only while Interrogate Overlay is on)
    (RightPane and, beside it, the PanelColumn: plugin panels -- core/panels.py, mlrAnatomy's Multiple
-    base display -- 0.25 of the window's width, panels stacked from the top as mlrGuiSet's dispPanel
+    base display -- 0.25 of the window's width as its preferred width (it narrows to 200 pixels before
+    the window widens), panels stacked from the top as mlrGuiSet's dispPanel
     places them, shown while one of its panels is visible; gui/paneldock.py, gui/panellayout.py)
 ```
 

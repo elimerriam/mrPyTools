@@ -12,11 +12,13 @@ widgets, forwards user actions and applies ``logic.widget_state`` back to the wi
 
 The panels plugins add to the view (core/panels.py; mlrAnatomy's 'Multiple base display') are
 drawn in a column right of the image (gui/paneldock.py PanelColumn: MATLAB's x 0.75, width 0.25
-of the figure, panels stacked from the top), shown while one of them is visible -- the image area
+of the figure -- its preferred width: it narrows, to 200 pixels at least, before the window
+widens --, panels stacked from the top), shown while one of them is visible -- the image area
 narrows then, as mlrGuiSet 'dispPanel' narrows MATLAB's image axes. The window follows the panel
 model's events (core/panels.py add_listener, from open_view until the window closes) and puts a
 checked item per panel into the View menu after Remove All Overlays (MATLAB's mlrAdjustGUI
-addPanel), which hides and shows it.
+addPanel), which hides and shows it. A panel's control, like every command, first ends an ROI
+tool or getpts in progress (the column's before_edit hook: _cancel_tool).
 """
 
 from __future__ import annotations
@@ -137,11 +139,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_left()
         self._build_right()
         # the image pane and, right of it, the plugins' panels (shown while one is visible: the
-        # image narrows then). A fixed share of the window's width rather than a third splitter
-        # pane or a QDockWidget: MATLAB's panels sit at x 0.75, 0.25 of the figure wide, and the
-        # user cannot float, move or resize them
+        # image narrows then). A share of the window's width rather than a third splitter pane or
+        # a QDockWidget: MATLAB's panels sit at x 0.75, 0.25 of the figure wide, and the user
+        # cannot float, move or resize them. The share is the column's preferred (and largest)
+        # width, not a fixed one: in a window too narrow for it and the image pane's least width
+        # the column narrows (down to 200 pixels) before the window widens -- a fixed share would
+        # make Qt widen the window to fit, which widens the column, and so on
         self.rightArea = QtWidgets.QWidget()
         self.panelColumn = PanelColumn(self.rightArea)
+        # a panel's control ends an ROI tool or getpts in progress, as every other command does
+        self.panelColumn.before_edit = self._cancel_tool
         ra = QtWidgets.QHBoxLayout(self.rightArea)
         ra.setContentsMargins(0, 0, 0, 0)
         ra.setSpacing(0)
@@ -332,12 +339,22 @@ class MainWindow(QtWidgets.QMainWindow):
         sl.addWidget(self.interrogatorPopup)
         sl.addWidget(self.interrogatorEdit)
         self._readouts = {}
+        # the readouts share the row's width (stretch) instead of claiming their text's: a
+        # QLabel's least width is its text's, so a long coordinate made the image pane's least
+        # width -- and the window -- wider (with the panels' column showing, again and again). A
+        # value keeps the room of a short scan coordinate; a longer one is cut off only in a
+        # window too narrow for it (with the panel and the interrogator's popup and box showing,
+        # the window's least width stays below its default 1180 pixels)
+        least = self.fontMetrics().horizontalAdvance("[00 00 00]") + 4
         for key, title in (("scan", "Scan"), ("base", "Base"), ("third", "Magnet"), ("overlay", "")):
             box = QtWidgets.QVBoxLayout()
             t = QtWidgets.QLabel(title)
             val = QtWidgets.QLabel("")
             for lab in (t, val):
                 lab.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                lab.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
+                                  QtWidgets.QSizePolicy.Policy.Preferred)
+            val.setMinimumWidth(least)
             box.addWidget(t)
             box.addWidget(val)
             sl.addLayout(box, 2 if key == "overlay" else 1)
@@ -670,7 +687,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # -- the plugins' panels (core/panels.py, drawn by gui/paneldock.py) -------------------------
     def resizeEvent(self, event):  # noqa: N802
-        """The panels' column keeps 0.25 of the window's width (MATLAB's normalized panels)."""
+        """The panels' column would keep 0.25 of the window's width (MATLAB's normalized panels):
+        its preferred width follows the window's (gui/paneldock.py PanelColumn.fit_width)."""
         super().resizeEvent(event)
         column = getattr(self, "panelColumn", None)
         if column is not None:

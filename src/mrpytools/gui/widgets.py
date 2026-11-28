@@ -6,7 +6,7 @@ import contextlib
 
 from PySide6 import QtCore, QtWidgets
 
-__all__ = ["blocked", "SliderEdit", "MultiSelectList", "row"]
+__all__ = ["blocked", "WheelFocusSlider", "SliderEdit", "MultiSelectList", "row"]
 
 
 @contextlib.contextmanager
@@ -20,9 +20,10 @@ def blocked(*widgets):
             w.blockSignals(o)
 
 
-class _Slider(QtWidgets.QSlider):
+class WheelFocusSlider(QtWidgets.QSlider):
     """A slider that ignores the scroll wheel unless it has focus (scrolling the left column
-    must not change scan/slice/clip values)."""
+    must not change scan/slice/clip values, nor scrolling over a plugin's panel its sliders);
+    it takes the focus by a click or Tab (StrongFocus)."""
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -51,7 +52,7 @@ class SliderEdit(QtWidgets.QWidget):
         super().__init__(parent)
         self._lo, self._hi, self._integer, self._wrap = float(lo), float(hi), integer, wrap
         self._value = float(lo)
-        self.slider = _Slider(QtCore.Qt.Orientation.Horizontal)
+        self.slider = WheelFocusSlider(QtCore.Qt.Orientation.Horizontal)
         self.edit = QtWidgets.QLineEdit()
         self.edit.setFixedWidth(edit_width)
         self.edit.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)

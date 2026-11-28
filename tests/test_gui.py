@@ -3141,3 +3141,236 @@ def test_scene_mesh_vispy_draws_with_vispys_mesh(win, qtbot, monkeypatch):
     assert next(d for d in drawer._drawn
                 if getattr(d.item, "tag", "") == "altBase:0017b_right_WM").visual is not old
     assert drawer._drawn[0].visual is visual
+
+
+# --------------------- the plugin panel's widgets and layout: review fixes (2026-11-28, later)
+def _make_plane(w, qtbot, monkeypatch):
+    """File > Base anatomy > Make plane on the tseries volume (one volume base: no dialog), then
+    the plane chosen in the panel's popup, which shows its controls (X selected, 0 degrees).
+    Returns the panel's frame and a function giving the plane base."""
+    from mrpytools.core.view import view_get
+    frame = _panel_shown(w, qtbot)
+    monkeypatch.setattr(w._ui, "params_dialog", lambda *a, **k: None)
+    w._update_registered_actions()
+    w._registered_actions["mlrAnatomyMakePlaneBase"].trigger()
+    name = "tseries-180216-092303Plane"
+    num = int(view_get(w.v, "baseNum", name))
+    combo = frame.widget("multiBaseListbox")
+    i = combo.findText(name)
+    combo.setCurrentIndex(i)
+    combo.activated.emit(i)
+    qtbot.waitUntil(lambda: frame.widget("mlrAnatomyRotateAroundSlider").isVisible(),
+                    timeout=5000)
+    return frame, (lambda: view_get(w.v, "base", num))
+
+
+def _count_callbacks(w, tags):
+    """Wrap the Callback of the view's controls ``tags`` (core/panels.py Control.set): returns
+    the list each run of one of them appends its tag to."""
+    from mrpytools.core import panels as P
+    runs = []
+    for tag in tags:
+        c = P.find_control(w.v, tag)
+        cb = c.get("Callback")
+        fn, extra = (cb[0], tuple(cb[1:])) if isinstance(cb, tuple) else (cb, ())
+
+        def wrapped(v, control, *ex, _fn=fn, _tag=tag):
+            runs.append(_tag)
+            return _fn(v, control, *ex)
+        c.set("Callback", (wrapped,) + extra)
+    return runs
+
+
+def _slider_handle(sl):
+    """The rectangle of a slider's thumb, as its style draws it (in the slider's pixels)."""
+    from PySide6 import QtWidgets
+    opt = QtWidgets.QStyleOptionSlider()
+    sl.initStyleOption(opt)
+    return sl.style().subControlRect(QtWidgets.QStyle.ComplexControl.CC_Slider, opt,
+                                     QtWidgets.QStyle.SubControl.SC_SliderHandle, sl)
+
+
+@pytest.mark.session
+def test_panel_slider_mouse_clicks_step_as_matlab(anat_win, qtbot, monkeypatch):
+    """The rotate slider under real mouse clicks: a left click in the trough away from the thumb
+    moves it by MATLAB's SliderStep(2) -- 15 degrees of 0..360 -- on every platform (macOS's
+    own style would put the thumb under the click: the panel's sliders have PanelSliderStyle),
+    also a click beside the thin bar; a press and release on the thumb's centre, or above it,
+    changes nothing. Each click runs the callback once, a press without a move never (Qt
+    reported a style's absolute-set click twice, and a click on the thumb as a move)."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.gui.paneldock import PanelSliderStyle
+    w = anat_win
+    frame, base = _make_plane(w, qtbot, monkeypatch)
+    sl = frame.widget("mlrAnatomyRotateAroundSlider")
+    st = sl.style()
+    assert isinstance(st, PanelSliderStyle)
+    hint = QtWidgets.QStyle.StyleHint
+    assert st.styleHint(hint.SH_Slider_AbsoluteSetButtons) == 0
+    assert st.styleHint(hint.SH_Slider_PageSetButtons) == QtCore.Qt.MouseButton.LeftButton.value
+    runs = _count_callbacks(w, ["mlrAnatomyRotateAroundSlider"])
+    assert base().plane.xRot == 0.0 and sl.value() == 0
+    left = QtCore.Qt.MouseButton.LeftButton
+    handle = _slider_handle(sl)
+    x = sl.width() - 6
+    assert x > handle.right() + 10                       # (the thumb is at the left end)
+    qtbot.mouseClick(sl, left, pos=QtCore.QPoint(x, sl.height() // 2))
+    assert base().plane.xRot == 15.0 and len(runs) == 1
+    assert sl.value() == sl.maximum() * 15 // 360
+    qtbot.mouseClick(sl, left, pos=QtCore.QPoint(x, 1))  # beside the thin bar: the trough too
+    assert base().plane.xRot == 30.0 and len(runs) == 2
+    handle = _slider_handle(sl)
+    qtbot.mouseClick(sl, left, pos=handle.center())      # the thumb: a drag that never moved
+    assert base().plane.xRot == 30.0 and len(runs) == 2
+    qtbot.mouseClick(sl, left, pos=QtCore.QPoint(handle.center().x(), 1))     # above it
+    assert base().plane.xRot == 30.0 and len(runs) == 2
+    assert sl.value() == sl.maximum() * 30 // 360
+    assert handle.left() >= 4
+    qtbot.mouseClick(sl, left, pos=QtCore.QPoint(handle.left() // 2, sl.height() // 2))
+    assert base().plane.xRot == 15.0 and len(runs) == 3  # (left of the thumb: a step back)
+    qtbot.mouseClick(sl, QtCore.Qt.MouseButton.MiddleButton, pos=QtCore.QPoint(x, 1))
+    assert base().plane.xRot == 15.0 and len(runs) == 3  # (no button sets the value directly)
+
+
+@pytest.mark.session
+def test_panel_controls_run_their_callback_once_per_action(anat_win, qtbot, monkeypatch):
+    """Each of the user's actions on a panel control runs its callback once: Return in an edit
+    box (also with the text unchanged, as MATLAB), leaving the box after typing -- and nothing
+    when it is left unchanged --, Page Up and an arrow key on the slider, a drag of the thumb
+    (on the release: nothing while it moves), a click on a radio button and on a checkbox."""
+    from PySide6 import QtCore, QtGui, QtWidgets
+    w = anat_win
+    frame, base = _make_plane(w, qtbot, monkeypatch)
+    edit_tag, slider_tag = "mlrAnatomyRotateAroundEdit", "mlrAnatomyRotateAroundSlider"
+    runs = _count_callbacks(w, [edit_tag, slider_tag, "mlrAnatomyRotateAroundX",
+                                "mlrAnatomyRotateAroundY", "multiBaseCheckbox"])
+    K = QtCore.Qt.Key
+    edit = frame.widget(edit_tag)
+    edit.setText("30")
+    qtbot.keyClick(edit, K.Key_Return)
+    assert runs == [edit_tag] and base().plane.xRot == 30.0 and edit.text() == "30.0"
+    qtbot.keyClick(edit, K.Key_Return)                   # unchanged: MATLAB runs it again
+    assert runs == [edit_tag] * 2 and base().plane.xRot == 30.0
+
+    def focus_out():
+        QtWidgets.QApplication.sendEvent(edit, QtGui.QFocusEvent(
+            QtCore.QEvent.Type.FocusOut, QtCore.Qt.FocusReason.TabFocusReason))
+    runs.clear()
+    edit.selectAll()
+    qtbot.keyClicks(edit, "45")
+    assert runs == [] and edit.text() == "45"            # (typing edits nothing yet)
+    focus_out()
+    assert runs == [edit_tag] and base().plane.xRot == 45.0 and edit.text() == "45.0"
+    focus_out()                                          # left again, unchanged: nothing
+    assert runs == [edit_tag]
+    runs.clear()
+    sl = frame.widget(slider_tag)
+    qtbot.keyClick(sl, K.Key_PageUp)
+    assert runs == [slider_tag] and base().plane.xRot == 60.0
+    qtbot.keyClick(sl, K.Key_Right)
+    assert runs == [slider_tag] * 2 and base().plane.xRot == 61.0
+    runs.clear()
+    handle = _slider_handle(sl)
+    x0, y = handle.center().x(), handle.center().y()
+    _drag(qtbot, sl, [(x0, y), (x0 + 15, y), (x0 + 30, y)])
+    assert runs == [slider_tag] and base().plane.xRot > 61.0
+    runs.clear()
+    frame.widget("mlrAnatomyRotateAroundY").click()
+    assert runs == ["mlrAnatomyRotateAroundY"]           # (the plugin's set of X's Value: none)
+    frame.widget("multiBaseCheckbox").click()
+    assert runs == ["mlrAnatomyRotateAroundY", "multiBaseCheckbox"]
+
+
+@pytest.mark.session
+def test_a_panel_control_ends_an_roi_tool_and_getpts(anat_win, qtbot):
+    """A panel's control is a command like the others: operating it ends an ROI tool being drawn
+    and getpts' point picking (pick_points returns None) before its callback runs (the column's
+    before_edit hook: the window's _cancel_tool)."""
+    from PySide6 import QtCore
+    w = anat_win
+    frame = _panel_shown(w, qtbot)
+    box = frame.widget("multiBaseCheckbox")
+    w._start_tool("rectangle", 1)                        # ROI > Add > Rectangle on lV1
+    assert w._tool is not None and w.imageView.tool_active
+    box.click()
+    assert w._tool is None and not w.imageView.tool_active
+    seen = []
+
+    def click():
+        seen.append(w._picking is not None)
+        box.click()
+        seen.append(w._tool is None)
+    QtCore.QTimer.singleShot(0, click)
+    guard = QtCore.QTimer(w)                             # (a safety net: never wait for ever)
+    guard.setSingleShot(True)
+    guard.timeout.connect(w._cancel_tool)
+    guard.start(10000)
+    try:
+        assert w.pick_points("Pick points") is None
+    finally:
+        guard.stop()
+    assert seen == [True, True] and w._picking is None and w._tool is None
+
+
+@pytest.mark.session
+def test_import_group_cancelled_keeps_the_panel(anat_win, qtbot, monkeypatch, session_dir):
+    """File > Import > Group reads the chosen session before its dialog (here the example session
+    itself: reading only); cancelling the dialog leaves the panel as it was -- its frame docked,
+    its View menu item checked, the window still following it (closing the session it read
+    used to remove the open session's panels: the column and the item went for good)."""
+    from mrpytools.core import panels as P
+    w = anat_win
+    frame = _panel_shown(w, qtbot)
+    (panel,) = P.view_panels(w.v)
+    asked = []
+    monkeypatch.setattr(w._ui, "get_directory", lambda *a, **k: str(session_dir))
+    monkeypatch.setattr(w._ui, "params_dialog",
+                        lambda title, *a, **k: asked.append(title))      # (None: Cancel)
+    w._update_registered_actions()
+    w._registered_actions["importGroupMenuItem"].trigger()
+    assert asked == ["Set parameters"]
+    assert w.panel_frame(PANEL) is frame and frame.isVisible() and w.panelColumn.isVisible()
+    (item,) = [a for a in _panel_items(w) if not a.isSeparator()]
+    assert item.text() == PANEL and item.isChecked()
+    assert not panel._removed and P.view_panels(w.v) == [panel]
+    P.hide_panel(w.v, PANEL)                             # the window still follows the model
+    assert not item.isChecked() and not w.panelColumn.isVisible()
+    P.disp_panel(w.v, PANEL)
+    assert item.isChecked() and w.panelColumn.isVisible() and frame.isVisible()
+
+
+@pytest.mark.session
+def test_the_window_does_not_grow_with_the_panel_column(anat_win, qtbot):
+    """The column's 0.25 of the window is a preferred width, not a fixed one, and the readouts
+    take the room the row gives them: with Interrogate Overlay on and long readouts the window
+    keeps its width and its least width stays the same -- also after a resize -- while the
+    column narrows if it must (to 200 pixels at least); a wider window widens the column back to
+    0.25 of it. (A fixed share made Qt widen the window to fit, which widened the column, and so
+    on: the window only ever grew.)"""
+    from mrpytools.gui import panellayout as PL
+    w = anat_win
+    _panel_shown(w, qtbot)
+    col = w.panelColumn
+    width = w.width()                                    # (1180: MainWindow's default)
+    w._interrogate_action.trigger()                      # Plots > Interrogate Overlay: popup, edit
+    assert w._interrogate and w.interrogatorPopup.isVisible()
+    qtbot.wait(100)
+    least = w.minimumSizeHint().width()
+    assert w.width() == width, (width, w.width(), least)
+    long_text = "[-1234.5678 -1234.5678 -1234.5678]"
+    for key in ("scan", "base", "third", "overlay"):
+        w._readouts[key][1].setText(long_text)
+    w._readouts["overlay"][0].setText("a very long overlay name, longer than its readout")
+    for _ in range(5):                                   # (layout requests are posted events)
+        qtbot.wait(30)
+    assert w.width() == width and w.minimumSizeHint().width() == least
+    assert PL.COLUMN_MIN_WIDTH <= col.width() <= PL.column_width(w.width())
+    w.resize(width + 300, w.height())
+    qtbot.waitUntil(lambda: col.width() == PL.column_width(w.width()), timeout=5000)
+    assert w.minimumSizeHint().width() == least
+    w.resize(width, w.height())
+    qtbot.waitUntil(lambda: w.width() == width, timeout=5000)
+    qtbot.wait(100)
+    assert w.width() == width and w.minimumSizeHint().width() == least
+    assert PL.COLUMN_MIN_WIDTH <= col.width() <= PL.column_width(w.width())
+    w._interrogate_action.trigger()

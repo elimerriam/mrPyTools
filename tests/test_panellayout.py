@@ -1,7 +1,9 @@
 """Tests for gui/panellayout.py (no Qt): where the plugins' panels and their controls go in the main
-window (MATLAB's mlrGuiSet dispPanel / hidePanel and normalized uicontrol positions), and the
-mapping of MATLAB's continuous slider Value onto a QSlider's integer positions."""
+window (MATLAB's mlrGuiSet dispPanel / hidePanel and normalized uicontrol positions), what a
+control's widget shows and when an edit box edits, and the mapping of MATLAB's continuous slider
+Value onto a QSlider's integer positions."""
 
+import logging
 import math
 
 import pytest
@@ -13,6 +15,8 @@ from mrpytools.gui import panellayout as PL
 # the column
 # ----------------------------------------------------------------------------------------------
 def test_column_width_is_a_quarter_of_the_window():
+    # (the preferred and largest width: the window's layout may give the column less, down to
+    # COLUMN_MIN_WIDTH, before the window gets wider)
     assert PL.column_width(1180) == 295                  # MATLAB: x 0.75, width 0.25
     assert PL.column_width(2000) == 500
     assert PL.column_width(600) == PL.COLUMN_MIN_WIDTH == 200     # a narrow window
@@ -58,6 +62,70 @@ def test_control_rect_in_pixels_and_degenerate_sizes():
     assert PL.control_rect((10, 20, 50, 30), 280, 390, units="pixels") == (10, 340, 50, 30)
     assert PL.control_rect((0, 0, 0, 0), 280, 390) == (0, 390, 0, 0)
     assert PL.control_rect((0.5, 0.5, -0.1, -0.1), 100, 100)[2:] == (0, 0)     # never negative
+
+
+def test_control_rect_warns_about_units_it_does_not_have(monkeypatch, caplog):
+    """MATLAB's 'characters', 'points', 'inches' and 'centimeters' are placed as normalized --
+    not silently: a warning in the log, once per unit (control_rect runs at every resize)."""
+    monkeypatch.setattr(PL, "_WARNED_UNITS", set())
+    with caplog.at_level(logging.WARNING, logger="mrpytools.gui"):
+        for units in ("normalized", "pixels"):
+            PL.control_rect((0.1, 0.1, 0.5, 0.5), 200, 100, units=units)
+        assert caplog.records == []
+        r = PL.control_rect((0.1, 0.1, 0.5, 0.5), 200, 100, units="points")
+        assert r == PL.control_rect((0.1, 0.1, 0.5, 0.5), 200, 100)
+        PL.control_rect((0.2, 0.1, 0.5, 0.5), 300, 100, units="points")
+        PL.control_rect((0.2, 0.1, 0.5, 0.5), 300, 100, units="characters")
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert len(messages) == 2 and all(rec.levelno == logging.WARNING for rec in caplog.records)
+    assert "'points'" in messages[0] and "'characters'" in messages[1]
+    assert "normalized" in messages[0]
+
+
+# ----------------------------------------------------------------------------------------------
+# what a control's widget shows; when an edit box edits
+# ----------------------------------------------------------------------------------------------
+def test_popup_and_listbox_items_and_selection():
+    assert PL.control_items(["a", "b"]) == ["a", "b"]
+    assert PL.control_items("a|b|c") == ["a", "b", "c"]          # MATLAB's 'a|b|c'
+    assert PL.control_items("") == [] and PL.control_items(None) == []
+    assert PL.control_items(("x", 3)) == ["x", "3"]
+    # a popup's Value: the 1-based item; none for a Value beyond the list (a plugin sets the new
+    # String before the Value), not whole, empty or several
+    assert PL.popup_index(1.0, 3) == 0 and PL.popup_index(3, 3) == 2
+    for bad in (0.0, 4.0, 1.5, float("nan"), float("inf"), None, (1.0, 2.0), "x"):
+        assert PL.popup_index(bad, 3) == -1, bad
+    assert PL.popup_index(1.0, 0) == -1
+    # a listbox: one row or several; Max - Min > 1 selects several (MATLAB)
+    assert PL.listbox_rows(2.0) == {1} and PL.listbox_rows((1.0, 3.0)) == {0, 2}
+    assert PL.listbox_rows(None) == set() and PL.listbox_rows(0.0) == set()
+    assert PL.listbox_rows((1.0, 2.5, float("nan"))) == {0}
+    assert PL.listbox_value([3]) == 3 and PL.listbox_value([3, 1]) == (1, 3)
+    assert PL.listbox_value([]) is None
+    assert PL.listbox_multiple(0, 2) and not PL.listbox_multiple(0, 1)
+
+
+def test_texts_numbers_and_checks():
+    assert PL.control_text("Alpha") == "Alpha" and PL.control_text(None) == ""
+    assert PL.control_text(["one", "two"]) == "one"               # an edit box, a button
+    assert PL.control_text(["one", "two"], multiline=True) == "one\ntwo"     # a text control
+    assert PL.control_text([]) == ""
+    assert PL.value_number(0.5, 1.0) == 0.5 and PL.value_number(None, -100) == -100.0
+    assert PL.value_number((1.0, 2.0), 3) == 3.0
+    assert PL.is_checked(1.0, 1.0) and not PL.is_checked(0.0, 1.0)
+    assert PL.is_checked(5.0, 5) and not PL.is_checked(None, 1.0)
+    assert not PL.is_checked((1.0, 1.0), 1.0)
+
+
+def test_edit_box_commits_on_return_or_after_a_change():
+    """MATLAB runs an edit box's Callback on Return -- also with the text unchanged -- and when
+    the box loses the focus after a change."""
+    assert PL.edit_commits("0.5", "0.5", returned=True)
+    assert PL.edit_commits("0.7", "0.5", returned=True)
+    assert PL.edit_commits("0.7", "0.5", returned=False)
+    assert not PL.edit_commits("0.5", "0.5", returned=False)
+    assert not PL.edit_commits("a", ["a", "b"], returned=False)    # (a String list: its first)
+    assert PL.edit_commits("", None, returned=True) and not PL.edit_commits("", None, False)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -220,3 +288,26 @@ def test_slider_scale_with_values_that_are_not_numbers():
     assert bad.positions == 1000 and bad.single_step() == 1 and bad.page_step() == 1
     assert bad.stepped(0.5, "minor+") == 0.5               # a step that is not a number: none
     assert bad.stepped(0.5, "major-") == 1.0               # (a negative step goes the other way)
+    # several items (a plugin set a vector) count as Min, as None does
+    assert sc.position((0.5, 0.7)) == 0 and sc.stepped((0.5, 0.7), "major+") == 0.25
+
+
+def test_a_move_that_goes_nowhere_is_not_an_edit():
+    """SliderScale.moved -- QSlider's SliderMove while the thumb is not down (the wheel, a style's
+    absolute-set click): an edit with the position's value, except when the position is the one
+    that shows the control's Value. QSlider's mousePressEvent with an absolute-set button
+    (macOS's style: the left button) sets the position -- a move -- and then triggers a second
+    move at the same position: one callback, not two; the wheel at either end goes nowhere."""
+    rot = PL.SliderScale(0, 360, (1 / 360, 15 / 360))
+    assert rot.moved(540, 0.0) == 180.0                    # the click's move: an edit ...
+    assert rot.moved(540, 180.0) is None                   # ... and Qt's second one: none
+    assert rot.moved(0, 0.0) is None and rot.moved(1080, 360.0) is None     # the wheel at an end
+    assert rot.moved(3, 0.0) == 1.0 and rot.moved(1077, 360.0) == 359.0
+    # a Value between positions (12.5 typed in the edit box: shown at round(37.5) = 38)
+    assert rot.moved(38, 12.5) is None and rot.moved(39, 12.5) == 13.0
+    # None (MATLAB's []), several items or NaN are shown at Min; a Value beyond the range at its end
+    for v in (None, (1.0, 2.0), float("nan"), -5.0):
+        assert rot.moved(0, v) is None and rot.moved(45, v) == 15.0
+    assert rot.moved(1080, 400.0) is None
+    flat = PL.SliderScale(1, 1)                            # no range: no move changes anything
+    assert flat.moved(0, 1.0) is None and flat.moved(7, 1.0) is None

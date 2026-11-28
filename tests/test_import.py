@@ -600,3 +600,46 @@ def test_switched_session_restores_everything_even_after_an_error(two_sessions):
     after = vars(mlr)
     assert set(after) == set(before) and all(after[k] is before[k] for k in before)
     assert view_get(vb, "nScans") == 1
+
+
+def test_switched_session_keeps_the_open_sessions_panels(two_sessions):
+    """File > Import > Group reads the other session in switched_session (also when the dialog
+    that follows is cancelled). The open session's panels -- mlrAnatomy's, installed on a view
+    with a window -- stay as they are: no 'removed' event (the window would drop the panel's
+    column and View menu item for good, while mrLastView.mat still records it visible), still in
+    mlr.panels, still followed by the listeners. A panel added to the other session in the block
+    goes with a 'removed' event when the block ends, as when a session closes."""
+    import mrpytools.plugins.mlrAnatomy as A
+    from mrpytools.core import panels as P
+    vb, a, b = two_sessions
+    A.register()
+    vb.s.figure = object()                        # (a window: the plugin installs its panel)
+    A.install(vb)
+    (panel,) = P.view_panels(vb)
+    panels = mlr.panels
+    events, own = [], []
+    listener = P.add_listener(lambda e: events.append((e.kind, e.panel.name, e.prop)))
+    panel.add_listener(lambda e: own.append(e.kind))
+    try:
+        with I.switched_session(str(a)):
+            assert mlr.home_dir == str(a) and mlr.panels is None
+            other = new_view()
+            other.s.figure = object()
+            late = P.add_panel(other, "Other session's panel", 0.25)
+        assert ("removed", "Other session's panel", None) in events and late._removed
+        assert [e for e in events if e[1] == panel.name] == [] and own == []
+        assert not panel._removed and panel.visible
+        assert mlr.panels is panels and P.view_panels(vb) == [panel]
+        assert mlr.home_dir == str(b)
+        events.clear()
+        P.find_control(vb, "multiBaseAlphaEdit").set("String", "0.7")
+        P.hide_panel(vb, panel.name)
+        assert events == [("property", panel.name, "String"), ("visible", panel.name, None)]
+        assert own == ["property", "visible"] and not panel.visible
+        # an error in the block: the same
+        with pytest.raises(RuntimeError):
+            with I.switched_session(str(a)):
+                raise RuntimeError("boom")
+        assert mlr.panels is panels and not panel._removed and P.view_panels(vb) == [panel]
+    finally:
+        P.remove_listener(listener)

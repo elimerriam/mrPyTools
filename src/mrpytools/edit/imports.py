@@ -444,19 +444,32 @@ def switched_session(path):
     (its own views: ``new_view()`` makes one), afterwards the session it held before, untouched
     -- its views, stamp and all. Nothing in the block may ask the user or let the GUI run
     (views of the open session are not valid in it), so only reading goes in it. The memo
-    caches are emptied on the way in and out (they key on arrays of either session)."""
+    caches are emptied on the way in and out (they key on arrays of either session).
+
+    The open session's panels (core/panels.py) are not closed: they leave ``mlr.panels`` for the
+    block -- open_session's close_session would otherwise take them out with a 'removed' event,
+    the window would drop their column and View menu items, and the Panels put back afterwards
+    would be dead ones (marked removed, without listeners) -- and come back as they were. Panels
+    added in the block, to the other session's views, go with a 'removed' event when it ends, as
+    when a session closes."""
     from ..core.mlr import open_session
     saved = {k: val for k, val in vars(mlr).items() if k not in _KEEP}
+    mlr.panels = None                       # (saved above: back, untouched, in the finally)
     try:
         open_session(path)
         yield mlr
     finally:
-        for k in [k for k in vars(mlr) if k not in _KEEP]:
-            if k not in saved:
-                delattr(mlr, k)
-        for k, val in saved.items():
-            setattr(mlr, k, val)
-        memo.clear_all()
+        try:
+            if mlr.panels:
+                from ..core.panels import remove_panels
+                remove_panels()
+        finally:
+            for k in [k for k in vars(mlr) if k not in _KEEP]:
+                if k not in saved:
+                    delattr(mlr, k)
+            for k, val in saved.items():
+                setattr(mlr, k, val)
+            memo.clear_all()
 
 
 def _aux_names(aux) -> list:
