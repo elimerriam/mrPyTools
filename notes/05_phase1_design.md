@@ -24,7 +24,7 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `disp(...)` informational | `mlr.disp(msg)` (`mlr.ui.disp`: logged at INFO) |
 | `mrErrorDlg` | raise (`MatlabError` in viewGet/viewSet); a GUI handler that catches it calls `core.ui.report_error(e)` |
 | `mlrGuiSet(view, p, val)` | `mlr.gui_set(v, p, val)` (keep the call where MATLAB has it) |
-| `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)`, `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`) |
+| `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)`, `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`). MATLAB's params structs (mrParamsDefault, mrParamsGet, mrParamsCopyFields, mrParamsRemoveField) are core/paramsinfo.py's `mr_params_*`; how the last modal dialog ended (OK / Cancel / the window's close button) is `paramsinfo.last_dialog_end()` |
 | `selectGraphWin` / `newGraphWin` / `mlrSmartfig(name)` + `plot`/`image`/`subplot`... | build a `plot.figure.FigureSpec` and `handle = mlr.ui.show_figure(spec)` (`name=` for a persistent named window, `new=True` for selectGraphWin's 'make new'); `handle.update(spec)`, `handle.close()`, `handle.on_close(fn)` -- section "A plot is a FigureSpec" |
 | `getpts` on the main axes / `msgbox` | `mlr.ui.get_points(view, prompt)` (n x 2 axes coordinates, x = column, y = row; None if cancelled) / `mlr.ui.info_dialog(text, title=...)` |
 | `mrWaitBar` | `with mlr.ui.progress(text) as p: p.update(fraction)` (old style: `mlr.progress(text, fraction)`); an analysis' compute stage reports through its `progress(fraction, text)` argument instead (next-to-last section) |
@@ -38,7 +38,7 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `color2RGB` (with no argument: `color_names()`, the colorNames preference's too), mrTools' colormapFunctions, colormaps by name | `mrpytools.core.colormaps` |
 | `fixBadChars`, `datestr(now)`, `str2num`, `mrStr2num` | `mrpytools.core.mlrutil` |
 | `feval(analysis.reconcileFunction/mergeFunction, ...)`, `which(interrogator)` | `analysis.reconcile.feval`, `plot.interrogators.find_interrogator` (tables in `plugins/registry.py`) |
-| Analysis, Plots, Overlays, File > Import / Export, File > Base anatomy / ROI, Edit > Scan menu items, mlrAdjustGUI 'add','menu'/'interrogator' | `plugins.register_analysis` / `register_command` / `register_interrogator`, `plugins.load_plugins` (see below) |
+| Analysis, Plots, Overlays, File > Import / Export, File > Base anatomy / ROI, the ROI menu, Edit > Scan menu items, mlrAdjustGUI 'add','menu'/'interrogator' | `plugins.register_analysis` / `register_command` / `register_interrogator`, `plugins.load_plugins` (see below) |
 | `<Name>Plugin('install', v)` (what a plugin adds to each view's window) | `plugins.register_view_install` (see below) |
 | mlrAdjustGUI 'add','panel' / 'add','control' / 'get' / 'set', mlrGuiSet 'dispPanel' / 'hidePanel', a uicontrol's `get`/`set` | `core.panels.adjust_gui(v, ...)` (MATLAB's arguments), `disp_panel` / `hide_panel`, `control.get(prop)` / `control.set(prop, value)` -- section "A plugin's panel" |
 | `[]` | `None` (`is_empty()` from `mrpytools.io.matfile` = MATLAB `isempty`) |
@@ -101,7 +101,9 @@ registry (`src/mrpytools/plugins/registry.py`); the built-in ones are all in
 and what plugins add to Edit, between the window's Edit > ROI submenu and Preferences), and the
 /File/Base anatomy and /File/ROI sections (Use current scan, Export surface, the imports and what
 plugins add there, such as mlrAnatomy's Make plane; Load from volume directory, Import, and
-mlrAnatomy's Import Freesurfer Label); an item belongs to the longest of these its menu path
+mlrAnatomy's Import Freesurfer Label), and the /ROI section (GLM_v2's Transform and what plugins
+add to the ROI menu, between the window's Combine and its Restrict submenu); an item belongs to
+the longest of these its menu path
 starts with, and submenus of them are made by their first item ('/Plots/Mean Time Series'). The
 window keeps hard-coded only the items that need the window itself -- a check state it keeps
 (Plots > Interrogate Overlay, which heads the Plots menu above the registry's items; the ROI
@@ -109,7 +111,8 @@ Show modes), a Qt file dialog (the Load / Save items: in File > Base anatomy its
 from volume directory come before the registry's section and its Save and Save As... after it;
 in File > ROI its Load comes before, its Save selected ROI(s), Save Many and Save All after), the
 ROI drawing tools, Quit, Close Window, New Window -- and the submenus listed in `WINDOW_MENUS`
-(Edit > Group, Base Anatomy, Analysis, Overlay, ROI), into which nothing can be registered. A new
+(Edit > Group, Base Anatomy, Analysis, Overlay, ROI; the ROI menu's Create, Add, Subtract,
+Restrict, Remove, Convert, Show), into which nothing can be registered. A new
 view-level command goes into the registry, not into mainwindow.py.
 
 ```python

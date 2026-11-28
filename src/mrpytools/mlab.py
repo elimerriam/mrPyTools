@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["mround", "mcolon", "mlength", "num2str", "sprintf_g", "sprintf_i", "hist", "nanmean",
+__all__ = ["mround", "mrem", "mcolon", "mlength", "num2str", "sprintf_g", "sprintf_i", "hist", "nanmean",
            "prctile", "iqr", "as_row", "as_floats", "drop_trailing_singletons", "iscell",
            "cell_items", "as_cell_items", "cell_row", "gray", "hot", "hsv", "jet", "cool", "pink",
            "bone", "copper", "flag", "hsv2rgb", "rgb2hsv"]
@@ -61,6 +61,24 @@ def mround(x):
     r = np.floor(a)
     with np.errstate(invalid="ignore"):   # +-Inf: Inf - Inf is NaN, and NaN >= 0.5 is false
         return np.sign(x) * (r + ((a - r) >= 0.5))
+
+
+def mrem(x, y):
+    """MATLAB ``rem(x, y)`` of real scalars: ``x - fix(x/y)*y`` computed exactly (C's fmod), with
+    MATLAB's rule that when y is not an integer and the quotient ``x/y`` is within roundoff error
+    of an integer, the result is 0 (``rem(0.3, 0.1)`` is 0, where fmod gives 0.09999999999999998;
+    the tolerance taken here is one spacing of the quotient). ``rem(x, 0)`` is NaN."""
+    x, y = float(x), float(y)
+    if y == 0 or np.isnan(x) or np.isnan(y) or np.isinf(x):
+        return float("nan")
+    if np.isinf(y):
+        return x
+    r = float(np.fmod(x, y))
+    if y != np.trunc(y):
+        q = x / y
+        if abs(q - np.round(q)) <= np.spacing(abs(q)):
+            r = 0.0
+    return r
 
 
 def mcolon(a, d, b) -> np.ndarray:

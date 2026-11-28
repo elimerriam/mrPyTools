@@ -1,0 +1,362 @@
+"""GLM_v2's interrogators against MATLAB, using validation/reference_glmv2plots.mat.
+
+Run ``glmv2plots_check`` in MATLAB first (validation/glmv2plots_check.m: the interrogators of
+Plugin/GLM_v2/interrogatorFunctions called as mrInterrogator calls them, on the example sessions
+and on synthetic analyses it saves, read-only); every test here skips while the reference file is
+absent (suite 'glmv2plots' of tests/_reference.py).
+
+The ports run with ``matlab=True`` where they fix a MATLAB data error, so that MATLAB's numbers
+are compared; where MATLAB stops with an error, its message is checked and the port is checked to
+run (docs/differences.md, "GLM_v2 interrogators").
+"""
+
+import os
+
+import numpy as np
+import pytest
+
+from _reference import reference
+from mrpytools.core import prefs
+from mrpytools.core.mlr import close_session, mlr, open_session
+from mrpytools.core.validate import isanalysis, isoverlay
+from mrpytools.core.view import new_view, view_get, view_set
+from mrpytools.io import matfile
+from mrpytools.io.matfile import MatStruct, as_list, is_empty
+from mrpytools.mlab import cell_row
+from mrpytools.plot import glmv2_interrogators as G
+from mrpytools.plot import hdrsinglevalue as H
+from mrpytools.plot import roibaseoverlay as RB
+from mrpytools.plot import roiconfidence as RC
+
+pytestmark = pytest.mark.matlab_reference("glmv2plots")
+
+TOL = 1e-10
+
+
+@pytest.fixture(scope="module")
+def ref():
+    return reference("glmv2plots")
+
+
+def _vec(x):
+    return np.ravel(np.asarray(x, dtype=float))
+
+
+def _text(x) -> str:
+    """A string MATLAB returned (evalc's text, a title): one Python string; a cell of lines (a
+    multi-line title) joined with newlines."""
+    if x is None or (isinstance(x, np.ndarray) and x.size == 0):
+        return ""
+    if isinstance(x, str):
+        return x.replace("\r", "")
+    return "\n".join(str(e) for e in np.ravel(np.asarray(x, dtype=object))).replace("\r", "")
+
+
+def _case(ref, *path):
+    """A case of the reference; skips when MATLAB stopped with an error there."""
+    x = ref
+    for p in path:
+        x = x[p]
+    err = _text(x.get("error")) if isinstance(x, MatStruct) else ""
+    if err:
+        pytest.skip(f"glmv2plots_check's {'.'.join(path)} failed in MATLAB: {err}")
+    return x
+
+
+def _axes(fig):
+    return [a for a in as_list(fig)] if not isinstance(fig, MatStruct) else [fig]
+
+
+def _children(ax, kind=None, visible_only=True):
+    out = []
+    for c in as_list(ax.children) if not is_empty(ax.get("children")) else []:
+        if kind is not None and str(c.type) != kind:
+            continue
+        if visible_only and str(c.get("visible", "on")) != "on":
+            continue
+        out.append(c)
+    return out
+
+
+def _close(got, want, what, tol=TOL):
+    got, want = _vec(got), _vec(want)
+    assert got.shape == want.shape, f"{what}: {got.shape} != {want.shape}"
+    assert np.array_equal(np.isnan(got), np.isnan(want)), f"{what}: NaNs differ"
+    scale = max(1.0, float(np.nanmax(np.abs(want)))) if want.size else 1.0
+    err = float(np.nanmax(np.abs(got - want))) if want.size else 0.0
+    assert err <= tol * scale, f"{what}: max difference {err:.3e}"
+
+
+@pytest.fixture
+def mview(ref, session_dir, monkeypatch):
+    """The view glmv2plots_check builds: Averages scan 1, its corAnal (in memory), lV1 of
+    mrLastView.mat, base 5 of mrLastView.mat."""
+    from mrpytools.io.session import load_analysis_file
+    for name, value in ref.prefs.items():
+        if not is_empty(value) and name != "graphWindow":
+            prefs.set_pref(name, value)
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    open_session(session_dir)
+    monkeypatch.chdir(session_dir)
+    v = new_view()
+    view_set(v, "curGroup", "Averages")
+    view_set(v, "curScan", 1)
+    view_set(v, "newAnalysis", load_analysis_file(os.path.join(session_dir, "Averages", "corAnal",
+                                                               "corAnal.mat")))
+    view_set(v, "curOverlay", 1)
+    lv = matfile.loadmat(os.path.join(session_dir, "mrLastView.mat"), variable_names=["view"])
+    view_set(v, "newROI", as_list(lv["view"].ROIs)[0])
+    view_set(v, "currentROI", 1)
+    view_set(v, "showROIs", "all")
+    view_set(v, "newBase", as_list(lv["view"].baseVolumes)[4])
+    del lv
+    assert view_get(v, "baseName") == str(ref.baseName)
+    click = [int(c) for c in _vec(ref.click)]
+    yield v, click, [view_get(v, "roi", 1)]
+    close_session()
+
+
+# ==============================================================================================
+# A. the stored data
+# ==============================================================================================
+def _hist_counts(ax):
+    """hist's bar heights from the figure: a Bar's YData, or the tops of a 'hist' patch."""
+    for c in _children(ax):
+        if str(c.type) == "bar":
+            return _vec(c.YData)
+        if str(c.type) == "patch":
+            y = np.asarray(c.YData, dtype=float)
+            return y.max(axis=0) if y.ndim == 2 else y
+    return None
+
+
+def test_roi_histogram(ref, mview):
+    v, click, roi = mview
+    for case, rois in (("roiHistogram", roi), ("roiHistogramOutside", [])):
+        want = _case(ref, "A", case)
+        (fig,) = as_list(want.figures)
+        (ax,) = _axes(fig)
+        spec = G.roi_histogram(v, 1, 1, *(click if rois else [1, 1, 1]), rois)
+        (p,) = spec.panels
+        assert p.title == _text(ax.title) and p.xlabel == _text(ax.xlabel)
+        counts = _hist_counts(ax)
+        if counts is not None:
+            np.testing.assert_array_equal(p.traces[0].y, counts)
+
+
+def test_find_max_roi_text(ref, mview):
+    v, click, roi = mview
+    for case, ov in (("findMaxRoi", 1), ("findMaxRoiTwo", [1, 3])):
+        want = _case(ref, "A", case)
+        rep = G.find_max_roi(v, ov, 1, *click, roi, matlab=True, show=False)
+        assert rep.text == _text(want.text)
+
+
+def test_compute_temporal_snr_text(ref, mview):
+    v, click, roi = mview
+    want = _case(ref, "A", "computeTemporalSNR")
+    rep = G.compute_temporal_snr(v, 1, 1, *click, roi, roi_list=[1], scan_list=[1], show=False)
+    assert rep.text == _text(want.text)
+
+
+def test_roi_base_overlay_scatter(ref, mview):
+    v, click, roi = mview
+    want = _case(ref, "A", "roiBaseOverlayPlot")
+    (fig,) = as_list(want.figures)
+    assert _text(as_list(want.figureNames)[0]) == "ROI anatomy: lV1"
+    (spec,) = RB.roi_base_overlay_plot(v, [1, 3], 1, *click, roi, matlab=True, show=False)
+    matlab_axes = [a for a in _axes(fig) if _children(a, "scatter")]
+    assert len(matlab_axes) == len(spec.panels) == 3
+    for ax in matlab_axes:
+        title = _text(ax.title)
+        panel = next(p for p in spec.panels if p.title == title)     # the same numbers
+        (sc,) = _children(ax, "scatter")
+        np.testing.assert_allclose(np.sort(_vec(panel.traces[0].x)), np.sort(_vec(sc.XData)),
+                                   rtol=1e-10)
+        np.testing.assert_allclose(np.sort(_vec(panel.traces[0].y)), np.sort(_vec(sc.YData)),
+                                   rtol=1e-10)
+        assert panel.xlabel == _text(ax.xlabel) and panel.ylabel == _text(ax.ylabel)
+        assert (len(panel.traces) == 2) == bool(_children(ax, "line"))   # the line when p < .05
+
+
+def test_roi_base_overlay_box_plot_errors_in_matlab(ref, mview):
+    """MATLAB stops at meanAndRange (undefined); the port draws the box plot."""
+    v, click, roi = mview
+    want = ref.A.roiBaseOverlayPlotBox
+    assert "meanAndRange" in _text(want.error)
+    base = view_get(v, "base", view_get(v, "currentBase")).copy(deep=False)
+    data = np.asarray(base.data, dtype=float)
+    base.data = (data > np.median(data)).astype(float)
+    base.name = str(ref.A.veinBase)
+    base.clip = np.array([[0.0, 1.0]])
+    base.range = np.array([[0.0, 1.0]])
+    view_set(v, "newBase", base)
+    (spec,) = RB.roi_base_overlay_plot(v, 1, 1, *click, roi, show=False)
+    assert spec.panels[0].tag == "box" and spec.panels[0].xlabel.startswith("Veins: ")
+
+
+def test_dummy_fraction(ref, mview):
+    v, click, roi = mview
+    rep = G.dummy(v, 1, 1, *click, roi, matlab=True, show=False)
+    assert rep.values["co"] == pytest.approx(float(ref.A.dummyFraction), rel=1e-12)
+    assert rep.text.startswith(f"{_text(ref.A.dummyName)}: co: values less than .05: ")
+
+
+# ==============================================================================================
+# B. the synthetic analyses
+# ==============================================================================================
+def _install(v, ref, name, kind, box_ehdr, params, with_scm):
+    """The analysis glmv2plots_check made (makeAnalysis), from the arrays it saved."""
+    B = ref.B
+    box = np.asarray(ref.box, dtype=float).astype(int)
+    dims = [int(d) for d in _vec(view_get(v, "scanDims", 1))]
+    e = np.asarray(box_ehdr, dtype=float)
+    e = e.reshape(e.shape + (1,) * (5 - e.ndim))
+    ehdr = np.full(dims + list(e.shape[3:]), np.nan)
+    ehdr[box[0, 0] - 1:box[0, 1], box[1, 0] - 1:box[1, 1], box[2, 0] - 1:box[2, 1]] = e
+    d = MatStruct(ehdr=ehdr, stimvol=B.stimvol, stimNames=B.stimNames, tr=float(B.tr))
+    if with_scm:
+        d.scm = np.zeros((int(B.nFrames), 6))
+        d.nhdr, d.hdrlen = 2.0, 3.0
+    ov = isoverlay(MatStruct(name="r2", groupName="Averages", function="glmv2plots_check",
+                             reconcileFunction="defaultReconcileParams",
+                             mergeFunction="defaultMergeParams", data=cell_row([np.zeros(dims)]),
+                             params=MatStruct(), range=np.array([[0.0, 1.0]]),
+                             clip=np.array([[0.0, 1.0]])))[1]
+    an = isanalysis(MatStruct(name=name, type=kind, groupName="Averages",
+                              function="glmv2plots_check",
+                              reconcileFunction="defaultReconcileParams",
+                              mergeFunction="defaultMergeParams", guiFunction="glmv2plots_check",
+                              params=params, overlays=ov, curOverlay=1.0, d=cell_row([d])))[1]
+    view_set(v, "newAnalysis", an)
+    return box
+
+
+def test_get_overlay_from_glm_analysis(ref, mview):
+    v, click, roi = mview
+    box = _install(v, ref, "glmv2plotsEr", "erAnal", ref.B.erBoxEhdr,
+                   MatStruct(applyFiltering=0.0, groupName="Averages"), True)
+    cases = np.asarray(ref.B.overlayCases, dtype=object)
+    for k in range(cases.shape[0]):
+        value_type, sample_range = str(cases[k, 0]), str(cases[k, 1])
+        want = _case(ref, "B", f"hdrSingleValue_{value_type}")
+        names = H.get_overlay_from_glm_analysis(
+            v, params={"valueType": value_type, "sampleRange": sample_range}, scan_list=[1],
+            matlab=True)
+        mats = as_list(want.overlays)
+        assert names == [str(m.name) for m in mats]
+        for m in mats:
+            o = view_get(v, "overlayNum", str(m.name))
+            data = np.asarray(view_get(v, "overlayData", 1, o), dtype=float)
+            got = data[box[0, 0] - 1:box[0, 1], box[1, 0] - 1:box[1, 1], box[2, 0] - 1:box[2, 1]]
+            _close(got, m.boxData, f"{m.name}", tol=1e-9 if value_type == "er2beta" else 1e-12)
+            _close(view_get(v, "overlayRange", o), m.range, f"{m.name} range", tol=1e-9)
+            _close(view_get(v, "overlayClip", o), m.clip, f"{m.name} clip", tol=1e-9)
+
+
+def test_get_max_roi_hrf(ref, mview):
+    v, click, roi = mview
+    assert "hrfParams" in _text(ref.B.getMaxRoiHrfErAnal.error)          # MATLAB's error
+    _install(v, ref, "glmv2plotsEr", "erAnal", ref.B.erBoxEhdr,
+             MatStruct(applyFiltering=0.0, groupName="Averages"), True)
+    with pytest.raises(KeyError, match="hrfParams"):
+        G.get_max_roi_hrf(v, 1, 1, *click, roi, matlab=True, show=False)
+    want = _case(ref, "B", "getMaxRoiHrf")
+    _install(v, ref, "glmv2plotsGlm", "glmAnalStats", ref.B.glmBoxEhdr,
+             MatStruct(hrfModel="hrfDoubleGamma", hrfParams=ref.B.glmHrfParams,
+                       groupName="Averages"), False)
+    rep = G.get_max_roi_hrf(v, 1, 1, *click, roi, matlab=True, show=False)
+    assert rep.text == _text(want.text)
+    (fig,) = as_list(want.figures)
+    (ax,) = _axes(fig)
+    lines = _children(ax, "line")
+    assert len(lines) == len(rep.spec.panels[0].traces)
+    for ln, tr in zip(lines, rep.spec.panels[0].traces):
+        _close(tr.x, ln.XData, "time")
+        _close(tr.y, ln.YData, "response", tol=1e-12)
+
+
+# ==============================================================================================
+# C. plotConfidenceIntervals
+# ==============================================================================================
+def _ci_plot(ref, mode):
+    C = ref.C
+    labels = [[_text(x) for x in as_list(a)] for a in as_list(C.axesLabels)]
+    return RC.ConfidenceIntervalsPlot(C.actualValue, C.bootstrapMean, C.lowerErrorBar,
+                                      C.upperErrorBar, None, [str(n) for n in as_list(C.axesNames)],
+                                      [_vec(a) for a in as_list(C.axesValues)],
+                                      [str(u) for u in as_list(C.axesUnits)], labels,
+                                      plot_mode=mode)
+
+
+def _data_axes(ref, field):
+    """The plots of plotConfidenceIntervals' figure (its legend axes are invisible); skips when
+    drawPlots failed in MATLAB (an error in a CreateFcn is printed, not raised)."""
+    out = _case(ref, "C", field)
+    printed = _text(out.get("text"))
+    if "Error" in printed:
+        pytest.skip(f"plotConfidenceIntervals' drawPlots failed in MATLAB: {printed.strip()}")
+    return [a for a in as_list(out.axes) if str(a.visible) == "on"]
+
+
+def test_plot_confidence_intervals_curves(ref):
+    """'Estimate Curves': each plot's curves (one per component) and their error bars, from
+    bootstrapMean - lowerErrorBar to bootstrapMean + upperErrorBar."""
+    axes = _data_axes(ref, "EstimateCurves")
+    spec = _ci_plot(ref, "Estimate Curves").spec()
+    assert len(axes) == len(spec.panels)
+    for ax, p in zip(axes, spec.panels):             # both top left first, row by row
+        assert p.title == _text(ax.title) and p.ylabel == _text(ax.ylabel)
+        assert p.xlabel == _text(ax.xlabel)
+        curves = [t for t in p.traces if t.style == "line" and np.isfinite(_vec(t.y)).all()]
+        lines = [c for c in _children(ax, "line") if _vec(c.YData).size == _vec(curves[0].y).size]
+        assert len(lines) == len(curves)
+        for ln, tr in zip(lines, curves):
+            _close(tr.y, ln.YData, "estimate curve")
+        for eb in _children(ax, "errorbar"):
+            y = _vec(eb.YData)
+            k = next(i for i, t in enumerate(p.traces)
+                     if t.style == "points" and np.allclose(_vec(t.y), y, rtol=1e-12))
+            ys = _vec(p.traces[k - 1].y)                 # its line: mean-lower, mean+upper, NaN
+            _close(ys[0::3], y - _vec(eb.LData), "error bar bottoms")
+            _close(ys[1::3], y + _vec(eb.UData), "error bar tops")
+
+
+def test_plot_confidence_intervals_histograms(ref):
+    axes = _data_axes(ref, "EstimateHistograms")
+    spec = _ci_plot(ref, "Estimate Histograms").spec()
+    assert len(axes) == len(spec.panels)
+    for ax, p in zip(axes, spec.panels):
+        bars = _children(ax, "bar")
+        ours = [t for t in p.traces if t.style == "bars"]
+        assert len(bars) == len(ours)
+        for b, t in zip(bars, ours):
+            _close(t.y, b.YData, "bar heights")
+            if "XEndPoints" in b and not is_empty(b.XEndPoints):
+                _close(t.x, b.XEndPoints, "bar positions", tol=1e-6)
+
+
+# ==============================================================================================
+# D. the event-related session
+# ==============================================================================================
+def test_7t_snr_texts(ref, er_session_dir):
+    if "computeTemporalSNR" not in ref.D:
+        pytest.skip("glmv2plots_check was run without the event-related session")
+    from mrpytools.roi.ops import load_roi
+    open_session(er_session_dir)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", "Raw")
+        view_set(v, "curScan", 1)
+        for f in ("lMT", "rMT_oriActivation"):
+            load_roi(v, [os.path.join(er_session_dir, "ROIs", f + ".mat")])
+        want = _case(ref, "D", "computeTemporalSNR")
+        rep = G.compute_temporal_snr(v, [], 1, 1, 1, 1, [], roi_list=[1, 2], scan_list=[1, 2],
+                                     show=False)
+        assert rep.text == _text(want.text)
+        want = _case(ref, "D", "computeImageSNR")
+        rep = G.compute_image_snr(v, [], 1, 1, 1, 1, [], white=2, grey=1, scan_list=[1, 2],
+                                  show=False)
+        assert rep.text == _text(want.text)
+    finally:
+        close_session()

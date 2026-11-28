@@ -20,7 +20,7 @@ import numpy as np
 
 from ..core.mlr import mlr
 from ..io.matfile import MatStruct, is_empty
-from ..mlab import as_cell_items, iscell, mround
+from ..mlab import as_cell_items, iscell, mrem, mround
 
 __all__ = ["get_stimvol", "get_stimvol_from_varname", "get_task_parameters",
            "get_var_from_parameters", "get_task_varnames", "num2str"]
@@ -722,10 +722,36 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
 
     var = stim_variable if isinstance(stim_variable, MatStruct) else MatStruct(varname=stim_variable)
     d.varname = var
-    for field in ("supersamplingMode", "stimDurationMode"):
-        if field in var and not is_empty(var[field]):
-            raise NotImplementedError(f"(getStimvol) {field} is not ported")
+    tr = _scalar(d.tr)
+    mode = var.get("supersamplingMode") if "supersamplingMode" in var else None
+    duration_mode = var.get("stimDurationMode") if "stimDurationMode" in var else None
     stim_duration = var.get("stimDuration") if "stimDuration" in var else None
+    if mode == "Automatic":
+        if "stimDuration" in var and "stimDurationMode" in var:
+            if duration_mode == "From file":
+                stim_duration = tr
+            else:
+                if isinstance(stim_duration, str):
+                    from ..core.mlrutil import str2num
+                    stim_duration = str2num(stim_duration)
+                if not is_empty(stim_duration) and mrem(_scalar(stim_duration), tr):
+                    stim_duration = tr * mrem(_scalar(stim_duration), tr)   # getStimvol.m:181 quirk
+        else:
+            stim_duration = tr
+        design_ss = estimation_ss = 1.0
+    elif mode == "Set value":
+        estimation_ss = _scalar(var.estimationSupersampling)
+        if "designSupersampling" in var and not is_empty(var.designSupersampling):
+            design_ss = _scalar(var.designSupersampling)
+        else:
+            mlr.disp("(getStimvol) supersampleMode is Set value but no designSupersampling field. "
+                     "Recomputing old GLM result?")
+            design_ss = 1.0
+    else:
+        design_ss = estimation_ss = 1.0
+    if design_ss != 1:
+        raise ValueError("(getStimvol) TR supersampling and/or durations that are not multiples "
+                         "of the TR are not supported for mgl or afni files.")
 
     junk = d.get("junkFrames") if "junkFrames" in d else None
     junk = np.zeros(len(stimfiles)) if is_empty(junk) else _vec(junk)
@@ -750,10 +776,24 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
             ratio = _scalar(vol_trig_ratio[i])
             stimvol = [s * ratio - (ratio - 1) for s in stimvol]
 
-        if stim_duration is not None and not is_empty(stim_duration):
+        if duration_mode == "Block":
+            run_length = (int(_vec(d.dim)[-1]) * int(design_ss) if is_empty(concat) else
+                          int(np.diff(np.atleast_2d(np.asarray(concat.runTransition,
+                                                               dtype=float))[i])[0])
+                          * int(design_ss) + 1)
+            rows = max([run_length] + [int(np.max(s)) for s in stimvol if np.size(s)])
+            stim = np.zeros((rows, len(stimvol)), dtype=bool)
+            for k, s in enumerate(stimvol):
+                stim[np.asarray(s, dtype=np.int64) - 1, k] = True
+            onsets = np.flatnonzero(stim.any(axis=1))
+            all_durations = np.zeros(rows)
+            all_durations[onsets] = np.diff(np.append(onsets, run_length))
+            durations = [all_durations[stim[:, k]] for k in range(len(stimvol))]
+        elif stim_duration is not None and not is_empty(stim_duration):
             # getStimvol.m:337 max(1,round(stimDuration/tr*designSupersampling)) with MATLAB's
             # round: Python's round sends halves to the even neighbour (2.5 TRs -> 2, MATLAB 3)
-            durations = [np.full(np.size(s), max(1, int(mround(_scalar(stim_duration) / d.tr))))
+            durations = [np.full(np.size(s), max(1, int(mround(_scalar(stim_duration) / d.tr
+                                                                * design_ss))))
                          for s in stimvol]
         else:
             durations = [np.ones(np.size(s)) for s in stimvol]
@@ -799,7 +839,10 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
                 d.stimvol[idx] = np.append(d.stimvol[idx], stimvol[k] + offset)
                 d.stimDurations[idx] = np.append(d.stimDurations[idx], durations[k])
 
-    d.estimationSupersampling = 1.0
-    d.designSupersampling = 1.0
+    d.estimationSupersampling = float(estimation_ss)
+    d.designSupersampling = float(design_ss)
+    if "designSupersampling" in var and not is_empty(var.designSupersampling) \
+            and design_ss != _scalar(var.designSupersampling):
+        mlr.warn(f"(getStimvol) Design super-sampling changed to {int(design_ss)}")
     d.stimNames = to_cell(list(d.stimNames))
     return d.stimvol if return_only_stimvol else d

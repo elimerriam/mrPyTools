@@ -1,8 +1,8 @@
 """Analyses, menu commands and plugins.
 
 ``registry`` defines the records and the registry they go in (the menus that hold view-level
-commands -- Analysis, Plots, Overlays, File > Import / Export, the sections of File > Base anatomy
-and File > ROI, Edit > Scan, Edit's Select Plugins section: ``REGISTRY_MENUS`` -- View/Modify
+commands -- Analysis, Plots, Overlays, File > Import / Export, the sections of File > Base anatomy,
+File > ROI and the ROI menu, Edit > Scan, Edit's Select Plugins section: ``REGISTRY_MENUS`` -- View/Modify
 Params & Recompute, the interrogator and reconcile/merge function tables are built from it),
 ``builtin`` registers everything the port has, and a plugin is a module
 ``mrpytools.plugins.<name>`` that :func:`load_plugins` imports, which registers its own::

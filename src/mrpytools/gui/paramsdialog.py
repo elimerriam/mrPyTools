@@ -4,16 +4,38 @@
 Modal (``exec``) it returns the values on OK. Modeless with a ``callback`` it applies edits
 immediately -- ``callback(values)`` / ``callback(values, arg)`` after every committed edit, like
 mrParamsDialog -- and calls ``cancel_callback()`` on Cancel/close, ``ok_callback(values)`` on OK.
+
+The kinds of rows, as MATLAB draws them: a checkbox, a popup (a contingent one switches its
+entries with the parameter it depends on), a push button, static text, a text or number field --
+with arrow buttons ('incdec': '▼'/'▲'; '−'/'+' stacked at its right for 'incdecType=plusMinus',
+each disabled when a step would leave 'minmax') --, an array -- a grid of number fields of the
+array's shape, each with its own buttons (the contrasts matrix, a restriction matrix) -- and a
+string array -- a row of text fields (EVnames). 'editable=0' shows text instead of a field (a
+number or text field: a greyed one); 'enable=0' greys the row out; 'visible=0' leaves it out; a
+row 'contingent' on another is enabled only while that one is not 0. The logic is
+core/paramsinfo.py's (Qt-free, tested there): enabled_fields, popup_options, parse_field,
+step_field, arrows_enabled.
+
+How the dialog ended is noted (core/paramsinfo.py note_dialog_end): OK, Cancel / Esc, or the
+window's close button -- MATLAB's mrParamsDialog returns ``[]`` for Cancel and ``zeros(0,1)`` for
+the close button, and GLM_v2's dialogs go back one step for the one and give up for the other.
+A dialog taller than the screen scrolls.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..core.paramsinfo import defaults_of, format_value, parse_params_info, parse_value
+from ..core.paramsinfo import (DIALOG_CANCEL, DIALOG_CLOSED, DIALOG_OK, array_value,
+                               arrows_enabled, defaults_of, enabled_fields, format_value,
+                               note_dialog_end, number_text, parse_field, parse_params_info,
+                               parse_value, popup_options, step_field, string_grid, string_value)
 
 __all__ = ["ParamsDialog"]
+
+#: the share of the screen's height a dialog may take before it scrolls
+MAX_HEIGHT_SHARE = 0.85
 
 
 class ParamsDialog(QtWidgets.QDialog):
@@ -30,7 +52,10 @@ class ParamsDialog(QtWidgets.QDialog):
         self._callback, self._callback_arg = callback, callback_arg
         self._ok_callback, self._cancel_callback = ok_callback, cancel_callback
         self._setters, self._rows, self._silent = {}, {}, False
+        self._arrows = {}                 # name -> [(index, dec button, inc button)]
+        self._popups = {}                 # name -> its QComboBox (contingent popups)
         self._finished = False
+        self._closing = False             # closed with the window's close button
         form = QtWidgets.QFormLayout()
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for p in self._params:
@@ -39,15 +64,13 @@ class ParamsDialog(QtWidgets.QDialog):
             w = self._make_widget(p)
             if p.kind == "pushbutton":
                 form.addRow(w)
-            elif p.kind == "statictext":
-                form.addRow(QtWidgets.QLabel(p.name), w)
             else:
                 form.addRow(QtWidgets.QLabel(p.name), w)
             if p.description:
                 w.setToolTip(p.description)
             self._rows[p.name] = w
         lay = QtWidgets.QVBoxLayout(self)
-        lay.addLayout(form)
+        self._add_form(lay, form)
         if buttons:
             bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
                                             | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
@@ -55,6 +78,28 @@ class ParamsDialog(QtWidgets.QDialog):
             bb.rejected.connect(self.reject)
             lay.addWidget(bb)
         self._update_contingents()
+        for name in self._arrows:
+            self._update_arrows(name)
+
+    def _add_form(self, lay, form):
+        """The rows -- in a scroll area when they are taller than most of the screen (a big
+        contrasts matrix; MATLAB spreads such a dialog over several columns)."""
+        body = QtWidgets.QWidget()
+        form.setContentsMargins(0, 0, 0, 0)
+        body.setLayout(form)
+        screen = QtGui.QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen is not None else None
+        hint = body.sizeHint()
+        if avail is not None and hint.height() > MAX_HEIGHT_SHARE * avail.height():
+            area = QtWidgets.QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+            area.setWidget(body)
+            area.setMinimumHeight(int(0.75 * avail.height()))
+            area.setMinimumWidth(min(hint.width() + 30, int(0.9 * avail.width())))
+            lay.addWidget(area)
+        else:
+            lay.addWidget(body)
 
     # -- widgets ----------------------------------------------------------------------------
     def _make_widget(self, p):
@@ -73,31 +118,141 @@ class ParamsDialog(QtWidgets.QDialog):
             return w
         if p.kind == "popupmenu":
             w = QtWidgets.QComboBox()
-            w.addItems(p.options)
+            options = popup_options(p, self._vals)
+            w.addItems(options)
             cur = str(self._vals[name])
-            if cur in p.options:
-                w.setCurrentIndex(p.options.index(cur))
+            if cur in options:
+                w.setCurrentIndex(options.index(cur))
+            elif options:
+                self._vals[name] = options[0]
             w.activated.connect(lambda i, n=name, w=w: self._set(n, w.itemText(i)))
             self._setters[name] = lambda v, w=w: w.setCurrentIndex(max(0, w.findText(str(v))))
+            if p.all_values:
+                self._popups[name] = w
             return w
+        if p.kind == "array":
+            return self._make_array(p)
+        if p.kind == "stringarray":
+            return self._make_string_array(p)
         edit = QtWidgets.QLineEdit(format_value(p, self._vals[name]))
         edit.setEnabled(p.editable)
         edit.editingFinished.connect(lambda n=name, e=edit, p=p: self._edited(p, e))
         self._setters[name] = lambda v, e=edit, p=p: e.setText(format_value(p, v))
-        if p.incdec and p.kind == "numeric":
+        if p.incdec and p.kind == "numeric" and p.enable:
             box = QtWidgets.QWidget()
             h = QtWidgets.QHBoxLayout(box)
             h.setContentsMargins(0, 0, 0, 0)
             h.addWidget(edit, 1)
-            for text, step in (("▼", p.incdec[0]), ("▲", p.incdec[1])):
-                b = QtWidgets.QToolButton()
-                b.setText(text)
-                b.clicked.connect(lambda checked=False, p=p, e=edit, s=step: self._step(p, e, s))
-                h.addWidget(b)
+            dec, inc = self._incdec_buttons(p, h, lambda s, p=p, e=edit: self._step(p, e, s))
+            self._arrows[name] = [((), dec, inc)]
             box.setToolTip(p.description)
             return box
         return edit
 
+    def _incdec_buttons(self, p, layout, step):
+        """The increment / decrement buttons of a field, added to ``layout``: '▼' '▲' to its
+        right, or for 'incdecType=plusMinus' '+' above '−' (MATLAB's buttons on the Mac).
+        ``step(s)`` runs on a click. Returns (dec, inc)."""
+        def button(text, s):
+            b = QtWidgets.QToolButton()
+            b.setText(text)
+            b.clicked.connect(lambda checked=False, s=s: step(s))
+            return b
+        if p.incdec_type == "plusMinus":
+            col = QtWidgets.QVBoxLayout()
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(0)
+            inc, dec = button("+", p.incdec[1]), button("−", p.incdec[0])
+            for b in (inc, dec):
+                b.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,
+                                QtWidgets.QSizePolicy.Policy.Ignored)
+                col.addWidget(b)
+            layout.addLayout(col)
+            return dec, inc
+        dec, inc = button("▼", p.incdec[0]), button("▲", p.incdec[1])
+        layout.addWidget(dec)
+        layout.addWidget(inc)
+        return dec, inc
+
+    def _make_array(self, p):
+        """An array: a grid of number fields of its shape (text for 'editable=0'), each with its
+        own buttons when the row has 'incdec'."""
+        name = p.name
+        grid_w = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(grid_w)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(2)
+        a = array_value(self._vals[name])
+        self._vals[name] = a.copy()
+        cells = {}
+        self._arrows[name] = []
+        for (r, c), x in np.ndenumerate(a):
+            if p.editable:
+                field = QtWidgets.QLineEdit(number_text(x))
+                field.editingFinished.connect(
+                    lambda p=p, idx=(r, c), f=field: self._cell_edited(p, idx, f))
+            else:
+                field = QtWidgets.QLabel(number_text(x))
+                field.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            if p.incdec and p.enable:
+                box = QtWidgets.QWidget()
+                h = QtWidgets.QHBoxLayout(box)
+                h.setContentsMargins(0, 0, 0, 0)
+                h.setSpacing(1)
+                h.addWidget(field, 1)
+                dec, inc = self._incdec_buttons(
+                    p, h, lambda s, p=p, idx=(r, c), f=field: self._cell_step(p, idx, f, s))
+                self._arrows[name].append(((r, c), dec, inc))
+                grid.addWidget(box, r, c)
+            else:
+                grid.addWidget(field, r, c)
+            cells[(r, c)] = field
+        if not self._arrows[name]:
+            del self._arrows[name]
+
+        def set_cells(v, cells=cells, name=name):
+            arr = array_value(v)
+            for idx, f in cells.items():
+                if idx[0] < arr.shape[0] and idx[1] < arr.shape[1]:
+                    f.setText(number_text(arr[idx]))
+            if name in self._arrows:
+                self._update_arrows(name)
+        self._setters[name] = set_cells
+        return grid_w
+
+    def _make_string_array(self, p):
+        """A string array: a text field per string (text for 'editable=0'), in the cell's
+        shape."""
+        name = p.name
+        grid_w = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(grid_w)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        rows = string_grid(self._vals[name])
+        self._vals[name] = string_value(rows)
+        cells = {}
+        for r, row in enumerate(rows):
+            for c, text in enumerate(row):
+                if p.editable:
+                    field = QtWidgets.QLineEdit(text)
+                    field.editingFinished.connect(
+                        lambda p=p, idx=(r, c), f=field: self._string_edited(p, idx, f))
+                else:
+                    field = QtWidgets.QLabel(text)
+                    field.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                grid.addWidget(field, r, c)
+                cells[(r, c)] = field
+
+        def set_cells(v, cells=cells):
+            new_rows = string_grid(v)
+            for (r, c), f in cells.items():
+                if r < len(new_rows) and c < len(new_rows[r]):
+                    f.setText(new_rows[r][c])
+        self._setters[name] = set_cells
+        return grid_w
+
+    # -- edits ------------------------------------------------------------------------------
     def _step(self, p, edit, step):
         cur = parse_value(p, edit.text(), self._vals[p.name])
         edit.setText(format_value(p, float(np.ravel(cur)[0]) + step))
@@ -108,6 +263,44 @@ class ParamsDialog(QtWidgets.QDialog):
         edit.setText(format_value(p, new))             # invalid text goes back; numbers are normalised
         self._set(p.name, new)
 
+    def _cell_edited(self, p, idx, field):
+        """A field of an array was edited: the number it holds (the old one back if it is no
+        number or leaves 'minmax', as MATLAB's buttonHandler does)."""
+        arr = array_value(self._vals[p.name])
+        new = parse_field(p, field.text(), float(arr[idx]))
+        field.setText(number_text(new))
+        self._set_cell(p, idx, new)
+
+    def _cell_step(self, p, idx, field, step):
+        arr = array_value(self._vals[p.name])
+        new = step_field(p, field.text(), step, float(arr[idx]))
+        field.setText(number_text(new))
+        self._set_cell(p, idx, new)
+
+    def _set_cell(self, p, idx, value):
+        arr = array_value(self._vals[p.name]).copy()       # (never change a value in place)
+        arr[idx] = value
+        self._set(p.name, arr)
+        if p.name in self._arrows:
+            self._update_arrows(p.name)
+
+    def _string_edited(self, p, idx, field):
+        rows = string_grid(self._vals[p.name])
+        r, c = idx
+        if r < len(rows) and c < len(rows[r]):
+            rows[r][c] = field.text()
+        self._set(p.name, string_value(rows))
+
+    def _update_arrows(self, name):
+        """Each field's buttons enabled unless a step would leave 'minmax' (enableArrows)."""
+        p = next(q for q in self._params if q.name == name)
+        value = self._vals.get(name)
+        for idx, dec, inc in self._arrows.get(name, []):
+            x = array_value(value)[idx] if idx else value
+            dec_on, inc_on = arrows_enabled(p, x)
+            dec.setEnabled(dec_on)
+            inc.setEnabled(inc_on)
+
     def _set(self, name, value):
         if not self._silent:
             same = False
@@ -117,6 +310,8 @@ class ParamsDialog(QtWidgets.QDialog):
                 pass
             self._vals[name] = value
             self._update_contingents()
+            if name in self._arrows and not isinstance(value, np.ndarray):
+                self._update_arrows(name)
             if not same:
                 self._call_back()
 
@@ -128,9 +323,23 @@ class ParamsDialog(QtWidgets.QDialog):
                 self._callback(self.values())
 
     def _update_contingents(self):
+        """Rows enabled as core/paramsinfo.py enabled_fields says (contingent, 'enable=0');
+        contingent popups switch their entries to the controlling value's (MATLAB then selects
+        the first)."""
+        enabled = enabled_fields(self._params, self._vals)
         for p in self._params:
-            if p.contingent and p.name in self._rows:
-                self._rows[p.name].setEnabled(bool(self._vals.get(p.contingent)))
+            if p.name in self._rows and (p.contingent or not p.enable):
+                self._rows[p.name].setEnabled(enabled.get(p.name, True))
+            w = self._popups.get(p.name)
+            if w is not None:
+                options = popup_options(p, self._vals)
+                if [w.itemText(i) for i in range(w.count())] != options:
+                    w.blockSignals(True)
+                    w.clear()
+                    w.addItems(options)
+                    w.setCurrentIndex(0)
+                    w.blockSignals(False)
+                    self._vals[p.name] = options[0] if options else ""
 
     def _push(self, p):
         fn = p.callback
@@ -158,10 +367,13 @@ class ParamsDialog(QtWidgets.QDialog):
         finally:
             self._silent = False
         self._update_contingents()
+        for name in self._arrows:
+            self._update_arrows(name)
 
     def accept(self):
         if not self._finished:
             self._finished = True
+            note_dialog_end(DIALOG_OK)
             if self._ok_callback is not None:
                 self._ok_callback(self.values())
         super().accept()
@@ -169,11 +381,13 @@ class ParamsDialog(QtWidgets.QDialog):
     def reject(self):
         if not self._finished:
             self._finished = True
+            note_dialog_end(DIALOG_CLOSED if self._closing else DIALOG_CANCEL)
             if self._cancel_callback is not None:
                 self._cancel_callback()
         super().reject()
 
     def closeEvent(self, event):  # noqa: N802
         if not self._finished:
+            self._closing = True          # the window's close button (MATLAB's altCloseHandler)
             self.reject()
         event.accept()

@@ -35,7 +35,9 @@ submenu, before Preferences; the /File/Base anatomy section -- Use current scan,
 the imports, and what plugins add there (mlrAnatomy's Make plane) -- comes after the window's
 Load and Load from volume directory, before its Save and Save As...; the /File/ROI section --
 Load from volume directory, Import, and what plugins add (Import Freesurfer Label) -- after the
-window's Load, before its Save selected ROI(s), Save Many and Save All).
+window's Load, before its Save selected ROI(s), Save Many and Save All; the /ROI section --
+GLM_v2's Transform and what plugins add to the ROI menu -- after the window's Combine, before its
+Restrict submenu).
 
 A plugin's per-view part -- MATLAB's ``<Name>Plugin('install', v)``, which mlrPlugin runs for
 every view whose window opens: the panels and controls it adds to the window (core/panels.py) and
@@ -82,13 +84,15 @@ ANALYSIS_MENU = "/Analysis"
 #: between the window's ROI submenu and Preferences (MATLAB's Select Plugins is there);
 #: '/File/Base anatomy' the section of that submenu between the window's Load from volume
 #: directory and Save, '/File/ROI' the section of File > ROI between the window's Load and Save
-#: selected ROI(s) (the window's items there open its file dialogs).
+#: selected ROI(s) (the window's items there open its file dialogs); '/ROI' the section of the
+#: ROI menu between the window's Combine and its Restrict submenu (GLM_v2's Transform).
 REGISTRY_MENUS = (ANALYSIS_MENU, "/Plots", "/Overlays", "/File/Import", "/File/Export",
-                  "/Edit/Scan", "/Edit", "/File/Base anatomy", "/File/ROI")
+                  "/Edit/Scan", "/Edit", "/File/Base anatomy", "/File/ROI", "/ROI")
 #: Submenus inside a registry section that the window builds itself (they hold window-level
-#: items); nothing can be registered into them.
+#: items: the ROI drawing tools, the Show modes, ...); nothing can be registered into them.
 WINDOW_MENUS = ("/Edit/Group", "/Edit/Base Anatomy", "/Edit/Analysis", "/Edit/Overlay",
-                "/Edit/ROI")
+                "/Edit/ROI", "/ROI/Create", "/ROI/Add", "/ROI/Subtract", "/ROI/Restrict",
+                "/ROI/Remove", "/ROI/Convert", "/ROI/Show")
 
 FunctionRef = Union[Callable[..., Any], str]
 
@@ -593,8 +597,8 @@ def register_analysis(analysis: AnalysisType, *, replace: bool = False) -> Analy
 
 def register_command(command: MenuCommand, *, replace: bool = False) -> MenuCommand:
     """Register a menu command -- in the Analysis, Plots or Overlays menu, File > Import /
-    Export, Edit > Scan, the Edit section or the sections of File > Base anatomy and File > ROI
-    (:data:`REGISTRY_MENUS`) -- with the same rules as
+    Export, Edit > Scan, the Edit section, the sections of File > Base anatomy and File > ROI or
+    the ROI menu's section (:data:`REGISTRY_MENUS`) -- with the same rules as
     :func:`register_analysis`: registering the name or the menu path of a placeholder replaces
     it in place (that is how a later port enables a disabled item)."""
     if not isinstance(command, MenuCommand):

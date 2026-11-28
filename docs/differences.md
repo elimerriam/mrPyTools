@@ -227,7 +227,7 @@ Found in code that is **not ported yet** -- fix these when porting:
 | GLM_v2/combineTransformOverlayFunctions/coherenceToP.m:19 | applies the one-regressor correlation t-test to a coherence fitted with two regressors (cos and sin); without detrending the null is F(2, n-3) on C^2, and corAnal's default 'Highpass' detrending removes of the order of nCycles more denominator degrees of freedom | p about 10x too small near usual thresholds (160 frames, 10 cycles, Highpass, C = 0.25: 7.2e-4 instead of 8.6e-3); 28% of white-noise voxels below 0.05 | Combine/Transform Overlays -- **ported and fixed 2026-11-25**: p = (1-C^2)^((n-3)/2) with n corAnal's effective number of frames (150.6 for 160 frames, 10 cycles, Highpass; the dialog proposes it; `matlab=True` reproduces MATLAB; "Combine/Transform Overlays" below) |
 | combineTransformOverlayFunctions/rmHotellingT2.m:67 vs 70, 77-79 | mean vector from nanmean per variable, but N and the covariance from complete samples only | only when the variables' NaN masks differ | rarely -- **ported and fixed 2026-11-25** (with the chi-square approximation MATLAB uses from 50 pairs on, also fixed; `matlab=True` reproduces both; a negative T2 from collinear pairs gives P = 1 in both, as MATLAB's cdfs) |
 | Plot/mlrSpikeDetector.m:121-126,147,156 | with useMedian, the interquartile range is used as if it were the SD | reported z is 0.74x a Gaussian z; the threshold is 1.35x stricter than stated | non-default useMedian box |
-| getGlmStatistics.m:962 | in 'Or' mode the "T" overlay is sqrt(F) with more than one numerator degree of freedom, so it is not t-distributed (its p-values are right) | mislabelled statistic | 'Or' contrasts |
+| getGlmStatistics.m:962 | in 'Or' mode the "T" overlay is sqrt(F) with more than one numerator degree of freedom, so it is not t-distributed (its p-values are right) | mislabelled statistic | 'Or' contrasts -- **ported and fixed 2026-11-28**: the T with the F-test's two-sided p (`or_t_statistic='sqrtF'` reproduces MATLAB; "GLM_v2 analysis: design, HRFs and statistics") |
 
 Not reachable in MATLAB (they error first or are switched off), so nothing to port as-is:
 roisConfidenceInterval.m:103,354; makeCorrelationMap.m:16 (a syntax error, which also makes
@@ -1338,3 +1338,344 @@ compares whatever the file records (a recorded error must be reproduced with
 vertices, 142,274 triangles), a rotation or shift ~10 ms, the plane's redraw ~20 ms (1 ms
 memoised). The label import reads four surfaces and the curvature (as File > Base anatomy >
 Import surface does).
+
+## GLM_v2 analysis: design, HRFs and statistics (2026-11-28)
+
+The computational core of Plugin/GLM_v2/newGlmAnalysis is analysis/glmv2/ (API only until the
+driver, glmAnalysis's prepare / compute / install, is written on it): hrf.py (hrfDoubleGamma with
+getModelHrf and dispModelHRF, hrfBoxcar, hrfDeconvolution, their dialogs, `feval_hrf`,
+`HRF_MODELS`), design.py (makeDesignMatrix, stimCell2Mat, testDesignMatrix, makeContrastNames,
+computeNormalEquations, convertOldGlmParams), statistics.py (getGlmStatistics' ordinary least
+squares path with T2p / F2p), adjust.py (transformStatistic: convertStatistic, fdrAdjust,
+linearStepUpFdr; fweAdjust; estimateNumberTrueH0), estimates.py (getEstimates), numerics.py
+(mrTools' mrDownsample; MATLAB's rem, rank, pinv, inv, mldivide / mrdivide with MATLAB's
+tolerances and choices). Line by line, MATLAB's code layout kept (slices, rows of y, the
+60-voxel chunks of the F-tests, the bootstrap loop's single pass) so that the parts not ported
+yet slot in where MATLAB has them; compute-stage safe (no mlr, view_get, prefs or Qt when the
+`disp` / `warn` callables and getGlmStatistics' `precision` are passed). Asking for a part not
+ported -- covCorrection with a method other than 'none', spatialSmoothing, the saturation
+(nonLinearityCorrection with an HRF that reports maxModelHrf), bootstrapTests /
+bootstrapFweAdjustment / bootstrapIntervals, TFCE, hrfFslFlobs -- raises NotImplementedError
+naming the option ("... not ported yet"). (MATLAB's own permutation tests error: computeRandP is
+undefined.)
+
+Validated against MATLAB's own analysis in the 7T session (tests/test_glmv2_statistics.py,
+read in pieces from Concatenation/erAnal/erAnal.mat, which eventRelated made): GLM_v2's
+hrfDeconvolution design for its stimulus volumes (25 s at 1.5 s: 17 lags per condition, the
+concatenation's hipass filter applied) is MATLAB's eventRelated design matrix to 5.6e-16, and
+getGlmStatistics' estimates and r2 on a 12 x 8 x 2 box are MATLAB's to within half an ulp of the
+single precision MATLAB stored them in; the standard errors differ by sqrt((n-p)/(n-p-1)) exactly
+(getr2 divides by n-p, getGlmStatistics by n-p-1: below). Synthetic data check the estimates, s2,
+r2, contrasts, T-tests (all three sides) and F-tests against least squares and nested models
+computed independently and the p values against exact finite series in 60-digit decimals
+(1e-9); literal transcriptions of the MATLAB code check mrDownsample, getModelHrf, stimCell2Mat,
+makeDesignMatrix, and every FDR / FWE / true-nulls method. validation/glmv2_check.m runs
+glmAnalysis end to end for 14 configurations; tests/test_glmv2_reference.py compares the HRFs,
+the stimulus volumes and durations, the design, the statistics and every overlay's values, and
+getEstimates (it skips until reference_glmv2.mat is made).
+
+| MATLAB behaviour | mrPyTools | where |
+|---|---|---|
+| FIX (statistic): in 'Or' mode with more than one HRF component tested, every contrast becomes an F-test of as many numerator degrees of freedom as components, and the "T (...)" statistic overlay holds sqrt(F) (getGlmStatistics.m:962) -- not t-distributed, so it does not mean what a T means (its p values, from F, are right). Simulated, 20,000 null voxels, 120 frames: with 2 components (hrfDoubleGamma with its derivative, 115 df) 2.2% of the voxels exceed the two-sided 5% t value 1.98 (theory P(F(2,115) > 1.98^2) = 2.25%); with 8 (a 12 s deconvolution) 0.035% (0.044%), median sqrt(F) 0.96. A "T = 2" read off the overlay is p = 0.05 to a scientist, p = 0.02 or 1e-5 in fact | the T with the F-test's two-sided p (`t_equivalent_of_f`: F's upper tail without cancellation, then the t quantile by Newton's method on specfun's t tail; finite down to p = 2.2e-308): 4.8% / 5.3% of the null voxels above 1.98, and the overlay's T and P agree. Names, colour ranges and the P/Z overlays unchanged. `get_glm_statistics(..., or_t_statistic='sqrtF')` reproduces MATLAB | statistics.py |
+| FIX (plot numbers): getEstimates reshapes the contrast standard errors computed from s2 twice (getEstimates.m:199 and 208): with componentsCombination 'Or', two or more components and two or more contrasts the second reshape interleaves them -- contrast 1 gets contrast 2's standard errors (2 contrasts x 2 components: the error bars of [c1k1 c2k1 c1k2 c2k2] become [c1k1 c1k2 c2k1 c2k2] read row-wise). 'Or' is the statistics dialog's default; glmPlot draws these error bars on the contrast estimates | reshaped once (checked against the standard errors computed per contrast and component); `get_estimates(..., fix_contrast_ste_order=False)` reproduces MATLAB | estimates.py |
+| FIX (crash): stimCell2Mat clamps floored non-integer onsets to `runTransitions(iRun,:)` although they are run-relative (stimCell2Mat.m:194-195): every onset of a later run lands on that run's absolute first sample, past the end of its matrix, and the copy into the whole matrix errors (the first run is unaffected) | clamped to [1, run length]; `stim_cell2mat(..., fix_rounding_clamp=False)` (also make_design_matrix's) reproduces MATLAB's error | design.py |
+| FIX (crash): fdrAdjust 'Adaptive Step-up' with trueNullsEstimationMethod 'Lowest Slope' when the slope estimates never increase (every test very significant): estimateNumberTrueH0 returns [] and `p*...*[]` errors | the number of tests (no adaptation), as fweAdjust does with an empty estimate; `fdr_adjust(..., fix_empty_estimate=False)` raises MATLAB's error | adjust.py |
+| Crashes avoided where MATLAB errors on params it never gets from its dialogs: getGlmStatistics reading params.spatialSmoothing / TFCE without a default, using params.numberContrasts (not its own count) for the 'Or' conversion, getEstimates' betaSte undefined without s2 and with mismatching ehdrste, makeDesignMatrix with fewer hipassfilter cells than runs | missing switches are off; the count of the contrasts given; NaN standard errors; no filter for that run | statistics.py, estimates.py, design.py |
+| Kept: rdf = nFrames - nRegressors - 1 ("SHOULD BE nFrames-size(scm,2)", getGlmStatistics.m:172) | the comment is wrong, the -1 right: the time series' mean is removed and the design's columns have zero mean, so the residual projector's trace is n-p-1. For a concatenation the runs' detrending and high-pass filtering are not counted; simulated with the 7T session's own filters (white noise through concatTSeries' detrend, filter and percent-signal steps, 3000 voxels) the canonical design's T-tests reject 4.7-5.5% at p < 0.05 and the 17-component F-tests 3.6-4.4%: no excess of false positives | statistics.py |
+| Kept: p = 1 - cdf in double, floored at 1e-16 (T2p / F2p), and Z = norminv(1-p) with negative Z set to 0 (convertStatistic) -- p is quantized near 1e-16 and Z capped at 8.2095 | as MATLAB, unlike PtoZ (Combine/Transform, -norminv(p)): here p >= 1e-16 always (no infinities), the cap is documented in the advanced dialog's help, and glmAnalysis sets the Z overlays' range and clip to norminv(1-1e-16) = 8.2095 -- a Z without MATLAB's rounding of 1-p would reach 8.2221 and fall outside the clip, hiding the strongest voxels | statistics.py, adjust.py |
+| Kept, checked by simulation: every FDR method ('Step-up', 'Adaptive Step-up', 'Two-stage Step-up', 'Multiple-stage Step-down' / 'Step-up'), every FWE method and true-nulls estimate, independent tests, m = 2000, 300-3000 replications: FDR / FWER at or below 0.05 within the Monte-Carlo error in every scenario (the default overlay's 'Adaptive Step-up' with 'Least Squares': 0.0482 +- 0.0017, 0.0495 +- 0.0004, 0.0486 +- 0.0002 with 5%, 10% and 30% alternatives). 'Two-stage Step-up' adjusts its second stage at q, not Benjamini-Krieger-Yekutieli's q/(1+q): its simulated FDR stays below q (0.046-0.048) | as MATLAB | adjust.py |
+| Kept (visible quirks): 'Multiple-stage Step-up' returns corrected p, not adjusted p (the raw p of the rejected hypotheses, 1 for the others: "I'll leave it for now"), and when every hypothesis passes the last is set to 1 as well; hrfDoubleGamma rebuilds its params from the dialog before getModelHrf, so a `tmax` or `shift` field never applies (get_model_hrf honours them when called directly; a shift drops one sample fewer than shift/0.05: `modelHrf(ceil(shift/dt):end)`); with empty EV components d.ehdr becomes double whatever the precision (`nan(...)`); getEstimates sets estimates exactly 0 to NaN; in 'Or' mode d.mdf loses the contrasts' entries only with outputStatistic; makeContrastNames names an all-zero contrast 'Averag)'; the HRF parameters' paramInfo is kept (its callback a function handle, written as []) | as MATLAB | hrf.py, statistics.py, estimates.py, design.py, adjust.py |
+| `[params] = hrfDoubleGamma(...)` with one output returns before getModelHrf, so no maxModelHrf (glmAnalysisGUI's call) | `nargout=1` (keyword of the three models and feval_hrf) returns (params, None) | hrf.py |
+| getGlmStatistics' alloc asks (askuser) when the bytes held pass the maxBlocksize preference -- at every allocation after that | only through an `ask(question) -> bool` callable with `max_blocksize` (None: no question; a compute stage cannot ask, so its prepare stage should check the size) | statistics.py |
+| gampdf (Statistics Toolbox; for a shape >= 1 it may go through poisspdf's saddle-point form) | analysis/glm.py's gampdf, which MATLAB's hrfDiffGamma shares (validated there to 4.7e-16); a negative shape gives NaN, 0 gives 0 (NaN at t = 0), as MATLAB | hrf.py |
+| mldivide of X'X (symmetric with a positive diagonal: MATLAB factorizes by Cholesky), mrdivide of the F-tests' small matrices, rank and pinv with MATLAB's tolerances (max(size)*eps(max(s)), numpy's are larger), X'X made exactly symmetric (MATLAB's syrk); the derivative's orthogonalization coefficient `d/h` as (d.h)/(h.h) (MATLAB solves it by QR) | the same algorithms; the last bits differ with the BLAS / LAPACK / FFT libraries (1e-15 relative: the design matrices agree to 5.6e-16, the estimates to the single precision MATLAB stores) | numerics.py, design.py |
+| Single precision (the defaultPrecision preference, or getNumSlicesAtATime): MATLAB computes the products with single data in single and the adjustments of single p maps in single | the data products in single as well (double matrices cast to single); the F-tests' small solves and the FDR / FWE adjustments in double, stored in single -- within an ulp of single | statistics.py, adjust.py |
+| Hommel's adjustment (fweAdjust.m's quadratic loop) and 'Multiple-stage Step-up''s stopping index (a quadratic while loop) | combine/functions.py's O(n log n) Hommel, equal to the loop bit for bit; the stopping index by bisection on each p's first passing step with the same floating-point thresholds, exactly the loop's (checked against it, ties included) | adjust.py |
+| getStimvol takes the scan params' GLM_v2 fields (supersamplingMode, stimDurationMode, the supersampling factors) | analysis/stimvol.py does not yet (see "GLM_v2 analysis: dialogs"); the tests transcribe getStimvol.m:133-342 for mgl stimfiles (supersampling 1, durations max(1,round(stimDuration/tr)), 'Block' durations to the next event of the run) | tests/test_glmv2_reference.py |
+
+## GLM_v2 analysis: dialogs (2026-11-28)
+
+newGlmAnalysis/glmAnalysisGUI.m, getGlmScanParamsGUI.m (with tryPreProcess),
+getGlmEVParamsGUI.m (with convertStimToEVmatrix and plotExperimentalDesign, the design dialog's
+Show Design button), getGlmTestParamsGUI.m and getGlmAdvancedStatisticParamsGUI.m are
+analysis/glmv2/dialogs.py, line by line (`glm_analysis_gui(v, params, group_name=, scan_list=,
+default_params=)` and one function per dialog); plotStims.m (with plotFrame) and mrUtilities'
+randomColors are analysis/glmv2/plotstims.py. API only until the driver (glmAnalysis) and its
+menu item are registered. The dialogs talk through `mlr.ui` and turn each answer into the struct
+MATLAB's own mrParamsDialog returns -- core/paramsinfo.py now has mrParamsParse, mrParamsDefault,
+mrParamsGet, mrParamsCopyFields and mrParamsRemoveField (`mr_params_*`): contingent fields whose
+control is off are `[]`, numbers are read back from the text MATLAB shows (6 decimals), a string
+array's empty fields are dropped -- and combine them with mrParamsCopyFields, so the params carry
+MATLAB's `paramInfo` (the fields and their entries as MATLAB's params have them; a saved analysis'
+params round-trip). The parameter dialog (gui/paramsdialog.py) gained the rows these dialogs need:
+string arrays (a text field per string: EVnames), arrays of any shape (a grid of fields:
+the contrasts matrix, the restriction matrices), 'editable=0' for both (text instead of fields),
+'enable=0' (greyed; mrParamsGet's `[]`), 'incdecType=plusMinus' ('+' above '−' at a field's right;
+each field of an array has its own buttons, greyed when a step would leave 'minmax', MATLAB's
+enableArrows), popups contingent on another popup that switch their entries with it (phaseNum by
+taskNum), cells of numbers as popups answering numbers; a dialog taller than the screen scrolls.
+Validation: validation/glmv2_check.m records every glmAnalysisGUI call (ref.defaultParams) and the
+params of its runs; tests/test_glmv2_params_reference.py compares every field, the warnings and a
+Recompute of each stored analysis' params; tests/test_glmv2_dialogs.py drives the dialogs with
+scripted answers on the 7T session.
+
+| MATLAB behaviour | mrPyTools | where |
+|---|---|---|
+| Back and cancel: Cancel in a dialog goes back one step, the window's close button abandons the analysis (mrParamsDialog's `[]` vs `zeros(0,1)`) | the same: the dialog notes how it ended (core/paramsinfo.py `last_dialog_end`, set by gui/paramsdialog.py); a sub-dialog returns None for Cancel and `dialogs.CLOSED` for the close button. Not yet for the scan list: QtUI's select_from_list does not say how it was closed, so its close button goes back like Cancel | analysis/glmv2/dialogs.py, gui/paramsdialog.py |
+| Increasing numberEVs in 'Set design parameters': getGlmEVParamsGUI.m:121 loops from `size(params.EVnames)+1` -- a vector; MATLAB before R2025a took its first element (2) and blanked every EV name but the first; R2025a and later stop with "Colon operands must be real scalars" | FIX: the new EVs get empty names, the others keep theirs | dialogs.py get_glm_ev_params_gui |
+| With defaultParams (scripts, glmAnalysis's defaultParams) a check that fails makes MATLAB ask the same mrParamsDefault answer again -- for ever: glmAnalysisGUI.m:155-159's checks, and every "go back" (a failed check of the test dialog -- a one-sided T-test with 'Or' on several components, a restriction matrix whose contrasts are not orthogonal -- returns `[]`, glmAnalysisGUI goes back to the design dialog, which gives the same answer, and so on); also getGlmAdvancedStatisticParamsGUI when its menu is not shown and its checks fail | FIX: glmAnalysisGUI returns None (cancelled) after the warning; the advanced menu not shown goes back to the statistics menu, where it can be asked for. Without a GUI (UserInterface answers every dialog with its defaults) the same | dialogs.py |
+| The options not ported (covCorrection, spatialSmoothing > 0, nonLinearityCorrection, hrfFslFlobs, bootstrap and permutation tests, resample-based FWE adjustments, bootstrapIntervals, TFCE) | their fields and rows are MATLAB's; choosing one warns "... is not ported yet" and shows the dialog again with it reset (hrfFslFlobs back to the model before), as MATLAB's own checks bring a dialog back; in script mode (defaultParams, or no GUI) params that ask for one raise NotImplementedError -- resetting would compute another analysis | dialogs.py `NOT_PORTED` |
+| An EV name left empty before the last one: mrParamsGet leaves `[]` in the cell and the next check (`sort`) errors; an empty EV (no stimulus feeds it) beyond the names left errors indexing EVnames | "Please enter a name for all the EVs" and the dialog again; the message names it '' | dialogs.py |
+| mrParamsRemoveField of tseriesFile errors when the params have no paramInfo | the field is removed | core/paramsinfo.py |
+| getStimvol with the scan params' GLM_v2 timing fields (supersamplingMode, stimDurationMode, the supersampling factors) | analysis/stimvol.py does not have them yet: the dialogs retry without them, which gives the same conditions, names, volumes and (for 'Event-related' and 'Set value') durations for mgl and stimvol stimfiles (supersampling 1); Show Design refuses 'Block' and 'From file' (NotImplementedError) until it is ported | dialogs.py `_get_stimvol` |
+| eventRelatedPreProcess runs a MATLAB function named by the preprocess string | cannot: NotImplementedError (the preprocess field's own check, tryPreProcess, warns); 'stimvolShift=n' and 'tr=x' are ported | dialogs.py event_related_pre_process |
+| selectInList has no no-GUI branch | without a GUI the scan list answers with the scans it preselects | dialogs.py `_select_scans` |
+| plotExperimentalDesign draws filled patches (diagonal stripes for simultaneous stimuli), rotated column labels and axes resized to each scan's duration | two FigureSpecs, 'plotExperimentalDesign' and 'plotDesignMatrix' (show_figure, new windows); FigureSpec has no filled patches: each EV's patches are their outlines in its colour (plotstims.py `StimsPlot.patches` keeps the polygons); labels not rotated; widths by a 20-column grid | analysis/glmv2/plotstims.py, dialogs.py |
+| mrParamsDialog shows a number that is not an integer with '%.6f' and spreads a long dialog over several columns | numeric fields keep the dialog's '%.6g' (mrParamsGet's values are read back as MATLAB's, 6 decimals); a field of an array puts the old value back when the new one leaves minmax, as MATLAB (a lone number field still clamps, as before); a tall dialog scrolls | gui/paramsdialog.py |
+| paramInfo keeps the callbacks' function handles and, for the preprocess field, the loadScan `d` with all the stimfiles | function handles are placeholders written as `[]`; no `d` | core/paramsinfo.py stored_params_info |
+| Kept (visible quirks): a saveName given (Recompute) is replaced by the current analysis' name (glmAnalysisGUI.m:40: '' without one); 'covariance estimation ROI mask None is not loaded' when a stored mask 'None' meets a view without ROIs; the scans that take the first scan's parameters get the description 'GLM analysis of CConcatenation: 2' (description(1:groupNameLoc(1)) keeps the group name's first letter) and their bare description as `scan`; projectOutGlobalComponent's default is highpassDesign's; the frame-period check between scans reads the current group; Show Design's titles are the current group's scan descriptions; a design without contrasts or F-tests turns defaultParams on for the rest of glmAnalysisGUI (glmAnalysisGUI.m:280); getGlmScanParamsGUI.m:219's `if a && b any(...)` tests `a && b` only (covCorrection with a subset box: not reachable, covCorrection is refused) | as MATLAB | dialogs.py |
+
+## GLM_v2 interrogators (2026-11-28)
+
+The nine files of Plugin/GLM_v2/interrogatorFunctions, which GLM_v2Plugin.m:274-287 adds to the
+interrogator popup (plugins/builtin.py, after glmContrastPlot, in MATLAB's dir order):
+computeImageSNR, computeTemporalSNR, dummy, findMaxRoi, getMaxRoiHrf, getOverlayFromGlmAnalysis,
+roiBaseOverlayPlot, roiHistogram, roisConfidenceInterval. Code: plot/glmv2_interrogators.py,
+plot/roibaseoverlay.py, plot/hdrsinglevalue.py, plot/roiconfidence.py; tests:
+tests/test_glmv2_interrogators.py (synthetic sessions whose every statistic is computed again
+independently, and the example sessions read only); MATLAB check: validation/glmv2plots_check.m
+(suite 'glmv2plots'). Three files run a function named otherwise (dummy.m:
+dummyInterrogator, getMaxRoiHrf.m: findMaxRoi, getOverlayFromGlmAnalysis.m: hdrSingleValue);
+MATLAB runs a file by its name, so do these.
+
+**How they show what they compute.** MATLAB prints findMaxRoi's, getMaxRoiHrf's and the SNRs'
+results in its command window: here the same text opens in a text window (`mlr.ui.text_window`)
+and goes to the log; with `show=False` they return it with the numbers (a `Report`). MATLAB's
+`figure` (getMaxRoiHrf, roiBaseOverlayPlot: one per ROI) is a new graph window
+(`show_figure(..., new=True)`), selectGraphWin (roiHistogram, roisConfidenceInterval) the
+current one. getOverlayFromGlmAnalysis and roisConfidenceInterval are registered with
+`background=True`: their dialogs, then their computation in the GUI's job runner (progress bar,
+Cancel), then the overlays installed / the figures shown.
+
+### Fixed on purpose (`matlab=True` reproduces MATLAB)
+
+| MATLAB | here | example |
+|---|---|---|
+| findMaxRoi.m:254,262,270 gives the Talairach coordinates as `round(scan2tal*base_coordinates)`, where scan2tal = base2tal/base2scan takes *scan* coordinates: the scan-to-base transform is applied twice | `base2tal*base_coordinates` (= scan2tal times the scan coordinates) | a 3 mm scan on a 1 mm base (base2scan ~ diag(1/3)): scan voxel (30,30,20) is base voxel (90,90,60), and MATLAB prints the Talairach coordinates of base voxel (270,270,180) -- 180 mm off on each axis; the synthetic test's 1.5 mm base is tens of mm off |
+| getMaxRoiHrf.m:39-40,47: the latency of the maximum is `dt*maxSample` and the curves are plotted against `dt*(1:n)`, but the HRF's first sample is at time 0 (hrfDoubleGamma: `t = 0:dt:tmax`, sampleDelay 0, mrDownsample factor 1 keeps it) | `(maxSample-1)*dt`, the curves from 0 | the default double gamma peaks at 5.00 s; MATLAB prints 5.05 |
+| getOverlayFromGlmAnalysis.m:138: `for iScan = 1:size(singleValue,1)` over a 1 x nScans cell: the overlays' range and clip are scan 1's minimum and maximum (empty when scan 1 is not chosen) | the minimum and maximum over every scan chosen | scan 1's values in [-1, 2], scan 2's in [-3, 5]: MATLAB's clip [-1 2] hides every voxel of scan 2 above 2 or below -1 |
+| roiBaseOverlayPlot.m:305: corrcoef's p with n = the number of *base* voxels, for two overlays resampled from the scan into the base (each scan value fills ~27 base voxels of a 3 mm scan on a 1 mm base); boxplot's notches, median +- 1.57 IQR/sqrt(n), likewise | for two overlays and for the notches, the effective number of independent observations of the interpolated samples, n_eff = trace(C)^2/trace(C^2), C = W*W', W the interpolation weights on the scan voxels (the scan voxels' number for samples that share them evenly); an overlay against the base anatomy keeps MATLAB's n (the anatomy's voxels are the observations: exact for an anatomy whose voxels are independent); r, the line and the titles' counts unchanged; the title gives `[n=...]` where n_eff is used | null simulation, 216 scan voxels sampled at 4096 base voxels with linear interpolation, 1000 runs: two independent white-noise overlays had p < .05 in 71% of the runs with MATLAB's n, 4.3% with n_eff (159); the notch covered the median 34% / 82% (90% with 'nearest'); an overlay against an independent anatomy: 4.0% with MATLAB's n (n_eff would make it 0%: not used there) |
+| roiBaseOverlayPlot.m:288: the box plot's title '<roi> (%d voxels, %.2f %% veins)' prints the number of *tissue* voxels where the reading is the total | the ROI's number of voxels with a value | 150 voxels, 30 of them veins: MATLAB '(120 voxels, 20.00 % veins)', here '(150 voxels, 20.00 % veins)' |
+| roisConfidenceInterval.m:329: for k events every "combination" is `ehdr(1:k,...)`, the first k events -- the combinations drawn are never used, so each k's interval is the bootstrap of one fixed subset | each combination's own events (the intent the code states at :376); with all combinations enumerated (fewer than 20 events) the actual value is then the mean of all events for every k | 10 events with values 0, 1, 4, ..., 81: MATLAB's actual value for k = 3 is 1.67 (the first three), here 28.5 (the mean of all ten) |
+| roisConfidenceInterval.m:317-320: totalNRand is split among the combinations, `nBootstrap = round(totalNRand/nCombinations)`, and each combination's percentile interval is taken from its own few resamples, then averaged | the resamples of every combination pooled as deviations from their combination's mean; the interval is their lower `round(alpha/2*N)`-th and upper `round((1-alpha/2)*N)`-th of N = nCombinations*nBootstrap -- the same budget; exactly MATLAB's interval when there is one combination | 40 events per type (1000 random combinations, 1 resample each): every MATLAB interval has width 0; here 1.70, 1.27, ..., 0.60 for k = 4, 8, ..., 40 (the bootstrap's 2*1.96*sd/sqrt(k)). 10 events: MATLAB 1.52, 1.61, 1.31, 1.00, 0.95, 1.05, 1.15, 1.51, 1.40 for k = 2 ... 10 (4 resamples each at k = 5: the range of 4 values, a ~60% interval), here 2.86, 2.02, ..., 1.40 |
+| roisConfidenceInterval.m:187 samples the GLM's HRF from time 0 (sampleDelay 0), where glmAnalysis -- whose parameters 'From current Analysis' are -- samples it from the scan's acquisitionDelay (default tr/2, which makeDesignMatrix also assumes) | the scan's acquisitionDelay | the single-event estimates of the analysis' own model |
+| roiHistogram.m:44-55: "Voxel outside an ROI, using all visible ROIs" (so its help, too) but every loaded ROI is used; and getROICoordinates leaves the union struct 'All ROIs' added to the view (viewSet newROI) | the visible ROIs; nothing is added to the view. ROIs of different frames (xform or voxel size) are united in the scan's voxels -- MATLAB unites their stored coordinates in the first ROI's frame ("here should check that ROIs are compatible") | with showROIs 'selected' and one of three ROIs selected, MATLAB's histogram holds all three |
+| dummy.m:20 reports the fraction of the overlay's values below .05 for scan 1 (`overlay.data{1}`) whatever the scan clicked | the scan clicked | |
+
+### MATLAB errors fixed (the intent is evident)
+
+* **roisConfidenceInterval, GLM.** Written for an older GLM_v2: `params.scanNum(1)` (:103,
+  `params` is undefined: the analysis' params are meant) and `analysisParams.testParams.*`
+  (:99,129,184: convertOldGlmParams and glmAnalysisGUI keep contrasts, restrictions -- the
+  F-tests -- and tTestSide at the top level) error at once; then makeDesignMatrix's stimCell2Mat
+  errors ("stimulus onsets and durations are not compatible"): the single events get their own
+  onsets but their durations stay grouped by event type -- here they are split too, and a scan's
+  stimToEVmatrix (made for the event types) is not applied to the single events; makeDesignMatrix
+  is given scan 1's parameters for every scan (:226,244, its 4th argument is the scan): the
+  scan's here. `matlab=True` reaches stimCell2Mat's error.
+* **roisConfidenceInterval, Deconvolution** runs in MATLAB until the figure's component labels
+  (:467: `mat2cell` of `sprintf('Component %2.d', times)` cut every 12 characters, which fails
+  when the times `((1:n)-.5)*tr` are not whole seconds -- a 1.5 s TR): 'Component 0.75', ...
+  here. With exactly two events of a type MATLAB's event numbers are empty (`rem(0,0)` is NaN)
+  and it errors: here k = 2. The figure's name is the analysed scan's description (MATLAB: the
+  current scan's, and the names accumulate over the scans).
+* **getMaxRoiHrf** on a deconvolution errors: an erAnal's params (convertOldGlmParams makes them
+  hrfDeconvolution) have no hrfParams ('Unrecognized field name "hrfParams"'), a deconvAnal's
+  identity HRF at 0.05 s does not have the betas' number of components. Here a deconvolution's
+  betas are the response, at getEstimates' times `rem(acquisitionDelay,tr) + tr*(0:n-1)` (tr/2
+  + tr*k for an erAnal, gethdr's times). `matlab=True` raises MATLAB's errors.
+* **getOverlayFromGlmAnalysis.** 'er2beta' fits the design (`size(d.scm,1)` volumes, after the
+  junk frames) to loadTSeries' whole series: with junk frames the matrix sizes differ and MATLAB
+  errors -- the junk frames are left out (and the series demeaned over the frames fitted).
+  'dotProduct' of one condition assigns a vector to one value: 1 here (a response projected on
+  itself). An analysis whose `d` is shorter than the group (an erAnal grows it only to its last
+  scan) errors at `analysis.d{iScan}`: missing scans are not analysed. For one condition
+  `mean(data)` of `squeeze(ehdr(x,y,z,:,range))` averages the *samples* (a column), so 'er2beta'
+  convolves the design with one number: here with that condition's response (`matlab=True`:
+  MATLAB's number).
+* **roiBaseOverlayPlot**: `meanAndRange` (:294,297) exists nowhere in mrTools, so every box plot
+  errors. Written as its name and use say: `[string, mean] = meanAndRange(values)`, the string
+  '<mean> [<min> <max>]' (%.3g) printed after MATLAB's 'Veins: n/N voxels\t' and put under the
+  box plot. An ROI with no voxel in the base is skipped (MATLAB reuses the previous ROI's
+  indices under its name, or errors for the first); no visible ROI: a warning (MATLAB: 'rois'
+  undefined).
+* **computeTemporalSNR / computeImageSNR**: cancelling the scan list goes back to the ROI list,
+  and MATLAB then carries on with an empty scan list and errors (`runs` undefined): here the scan
+  list is asked again. MATLAB's `nanstd(x,0)` takes the first non-singleton dimension, so for a
+  one-voxel white matter ROI its "spatial" standard deviation is the one over time: here always
+  across voxels (0 for one voxel: an image SNR of Inf). MATLAB tells a closed list window (abort)
+  from Cancel (back one step); `mlr.ui.select_from_list` has one answer for both: back one step.
+* **dummy** stops in the debugger (`keyboard`): a stopped GUI would freeze, so it does not stop;
+  the arguments and the overlay are kept in `plot.glmv2_interrogators.DUMMY_LAST` and passed to
+  `keyboard=` (a function) for a console. Several selected overlays (a struct array without one
+  `.name`) error in MATLAB: a line each.
+
+### MATLAB errors kept (raised with the reason)
+
+* roisConfidenceInterval with **'Residuals'** bootstrapping: `[boot_d, dump, T, F] =
+  getGlmStatistics(...)` (:354) wants the bootstrap T and F statistics of an older
+  getGlmStatistics that resampled residuals; the current one returns `[d, out]` ("Too many output
+  arguments") and resamples nothing, and what the old resampling did is not in the code. Raised
+  before any data are read.
+* roiBaseOverlayPlot on a **flat or surface base**: MATLAB indexes a flat map's image with volume
+  coordinates (wrong values, or an index error) and getBaseSpaceOverlay is not implemented for
+  surfaces.
+* getOverlayFromGlmAnalysis 'delay' and 'diffGammaDelay': MATLAB's own "not yet implemented".
+
+### Other differences
+
+* roiBaseOverlayPlot samples the overlays at the ROI's base voxels (the values MATLAB's whole
+  getBaseSpaceOverlay holds there: a voxel inside the overlay lies in a base slice that is
+  resampled, one outside gets NaN either way) instead of resampling the whole base (183 MB per
+  overlay on a 0.7 mm anatomy). The box plot is drawn from its numbers (prctile's quartiles,
+  whiskers at the extreme values within 1.5 IQR, outliers, notch); the whiskers are solid, the
+  outliers drawn with the graph window's marker for '+'.
+* roisConfidenceInterval's figure: plotConfidenceIntervals' uicontrols are a modeless dialog
+  beside it (the popups rebuild it when the dimension they offer change); a change redraws at
+  once (MATLAB's 'Redraw Plots' button is not needed); MATLAB's text under the figure (the
+  numbers of combinations and resamples) is a read-only row of the dialog; the asymmetric error
+  bars are lines from mean - lower to mean + upper with an x at the mean. The statistical
+  threshold lines are not drawn (only the 'Residuals' path, which MATLAB cannot run, makes
+  thresholds). MATLAB's glmAnalysisGUI is called with 'useDefault', which it does not read (its
+  argument is defaultParams), so its dialogs open even for 'From current Analysis': so here.
+  The resampling uses numpy's random numbers (`seed=`): MATLAB's resamples cannot be reproduced.
+* Tick labels ('0', 'pi/2', ... of a 'ph' histogram; 'Veins', 'Tissue') need a Panel.xticklabels
+  the figure model does not have yet: until then the ticks show their values.
+* getMaxRoiHrf's amplitudes are MATLAB's: the HRF normalised to a sum of 1 at 0.05 s, i.e. the
+  response to a 50 ms event; glmPlot's curves, at the design's sampling, are larger by its sample
+  duration / 0.05 (30 for a 1.5 s TR).
+* getOverlayFromGlmAnalysis' `sampleRange` (text MATLAB evals) takes numbers, `a:b`, `a:s:b` and
+  brackets. Its overlays are installed in memory, as MATLAB's viewSet 'newoverlay' (save the
+  analysis to keep them).
+* Numbers printed as MATLAB prints them: NaN, Inf (sprintf), num2str's widths for integer
+  vectors.
+
+## ROI > Transform and Apply MotionComp Transforms (2026-11-28)
+
+GLM_v2's ROI > Transform (Plugin/GLM_v2/transformROIs.m with transformROIFunctions/expandROI.m and
+divideROI.m; roi/transform.py) and Analysis > Motion Compensation > Apply MotionComp Transforms
+(applyMotionCompTransform.m; analysis/applymotioncomp.py). Validated against literal
+transcriptions of the MATLAB code (tests/test_roi_transform.py, tests/test_applymotioncomp.py),
+against MATLAB's own motion compensation of the 7T session -- the transforms beside each
+MotionComp scan, applied to its Raw scan, give that scan bit for bit (frames 1, 2, 100 and 168 of
+Raw scan 3: 0 of 722,208 values differ; the test checks frames 1-3) -- and by
+validation/glmv2tools_check.m (suite 'glmv2tools', to run).
+
+**The menus.** The ROI menu has a registry section now (plugins/registry.py REGISTRY_MENUS
+'/ROI', between the window's Combine and its Restrict submenu, which is where GLM_v2Plugin.m:265
+puts Transform; the window's submenus there -- Create, Add, Subtract, Restrict, Remove, Convert,
+Show -- are WINDOW_MENUS: nothing can be registered into them). Transform is the registry item
+'transformRoiMenuItem'; Apply MotionComp Transforms is the placeholder 'applyMotionCompTransform'
+given its driver.
+
+**ROI > Transform -- transform functions.** MATLAB lists the .m files of transformROIFunctions and
+of the folders of the 'roiTransformPaths' preference and evals the one chosen ('User Defined':
+any function name typed). Here the functions are Python: expandROI and divideROI are registered,
+a plugin registers more (roi/transform.py ``register_transform_function``: one registration), and
+'User Defined' names a registered function. In a 'roiTransformPaths' folder ``name.py`` defining
+a function ``name`` is loaded and called; ``name.m`` is listed as MATLAB lists it, and choosing
+it gives the warning of MATLAB's catch, saying that MATLAB code cannot run (as the
+'overlayCombineTransformPaths' folders of Combine/Transform Overlays). Duplicate names are listed
+once (MATLAB lists a name found twice twice).
+
+**ROI > Transform -- additional arguments.** MATLAB splits the text at commas (strtok: a vector is
+written with spaces, '[2 1 1]'), passes each piece that str2num can read as code -- evaluated in
+the function call -- and quotes the others. The code is evaluated here by Combine/Transform's
+expression evaluator (combine/mexpr.py): numbers, MATLAB expressions of them and quoted text, as
+in MATLAB. MATLAB's str2num evaluates any word that names a MATLAB function, by calling it:
+``2,sphere`` gives expandROI the matrix sphere returns and fails (a warning, no ROI), while
+``2,cube`` works (no function cube); here a word the evaluator does not know is text, so
+``2,sphere`` works as ``2,'sphere'``. A piece str2num reads but the call cannot ('1 2') fails as
+in MATLAB.
+
+**ROI > Transform -- the dialogs.** Cancel in the ROI list ends the command (MATLAB asks for the
+function again, its popup then holding only the function chosen before; with no ROI loaded
+MATLAB asks again and again until the function dialog is cancelled). A script calls
+``transform_rois(v, params, roi_list)`` without dialogs (any 'Current Base (...)' is the current
+base; MATLAB compares the text with the current base's name). The help button shows MATLAB's help
+text (and what mrPyTools does differently) in a text window. The ROIs a function returns are
+installed with viewSet 'newROI' -- its dialog asks for another name, or whether to replace, when
+the name is taken (expandROI keeps the ROI's name); the current ROI does not change, as in
+MATLAB. An error in the function is MATLAB's warning (naming the arguments, as MATLAB's message
+does), and the command stops there; MATLAB then skips its redraw although ROIs installed before
+the error stay -- the window redraws after every command.
+
+**expandROI.** Fixed by default (``expand_roi(..., matlab=True)`` reproduces MATLAB):
+
+| MATLAB | mrPyTools |
+|---|---|
+| the cube and square kernels are ``ones(2*margin)``, an even width: convn's 'same' takes the central part from floor(size/2), so a cube of half-side m adds m voxels below the ROI and m-1 above -- the expanded ROI is shifted by half a voxel (a cube of margin 1 grows towards lower x, y and z only; trimming removes the upper layer only) | 2m+1 wide, centred: m voxels on every side |
+| a disc or square has the margin [m m 0], and the sign check ``diff(margin>0,2)`` sees the 0 as not positive: every positive margin is refused ("All elements of margin must have the same sign"), so discs and squares only trim | the sign of the two in-plane elements is checked |
+| a 3-element margin of a disc or square becomes ``margin(1:2)`` after the warning 'Ignoring third element of margin', and the box computation fails (expandROI.m:67, 3 coordinates against 2 margins) | the third element is ignored (set to 0), as the warning says |
+
+Kept: a sphere or disc of radius m is the voxels at a normalized distance strictly smaller than 1
+-- a margin of 1 adds nothing, a margin of m adds m-1 voxels along the axes (strel('sphere',m)
+would include the distance m); a margin of 0 empties the ROI (the kernel is all zeros); a
+2-element margin of a sphere or cube, more than 3 elements, mixed signs or a 0 in a sphere's or
+cube's margin are refused with MATLAB's warnings; an ROI without coordinates, a margin that is not
+a whole number of voxels and several ROIs at once ('All ROIs at once') fail as in MATLAB (a
+warning in transformROIs). The new coordinates are 3 x N in the order of MATLAB's find over the
+box (x fastest).
+
+**divideROI.** MATLAB's ``reshape(roisCoords,[3 ...])`` (divideROI.m:52) cannot cut the 4-row
+coordinates of an ROI in its native space into 3 rows: in MATLAB divideROI works only with
+'Current scan' or 'Current base', whose converted coordinates have 3 rows. Fixed: the first three
+rows are used (unique's order is the same); ``divide_roi(..., matlab=True)`` raises as MATLAB
+does. Kept: matchNumberVoxels defaults to 1, as its code (its help says 0), dropping the first
+voxels in x, y, z order; with 0 the voxels duplicated are drawn with numpy's legacy global
+generator, the Mersenne twister of MATLAB's rand (``rand=`` takes another; MATLAB's
+``rng(s,'twister')`` is ``np.random.RandomState(s).random_sample`` for s > 0), but not from
+MATLAB's state, so a run differs from MATLAB's run as two MATLAB runs do.
+
+**Apply MotionComp Transforms -- three stages.** MATLAB loads each target scan and warps it in one
+function (a waitbar per scan), holding the scan twice as double -- 2 GB for a 120 x 120 x 52 x 168
+run -- and saves it before the next. Here prepare reads every pair's transforms, motion
+compensation params and scan params and says MATLAB's warnings (a pair is skipped when the
+motion-compensated scan has no transforms, when their number is not the target's number of
+frames, or when the two scans' sforms differ); compute warps the frames in the background with
+Cancel (one progress bar for all the scans, its text naming the scan), reading a few frames at a
+time and writing each warped frame as float32 (saveNewTSeries' single, the same rounding) into a
+temporary .npy file per scan in the system's temporary folder (504 MB for such a run); install
+creates the destination group if needed and saves the scans (saveNewTSeries: the NIfTI file,
+viewSet newScan, mrSession.mat) with their .mat files, after all are warped. Cancel writes
+nothing into the session; a job cancelled after compute had finished removes its temporary files
+when it is dropped. What MATLAB meets half-way -- after saving the scans before it -- is found in
+prepare, before anything is written: a sliceTimeString that is none of the three (mrErrorDlg
+'Invalid slice times'), a motion compensation base scan that is not a scan of the target group
+(MATLAB fails in cbiSetNiftiQform after warping), a 'cubic' or 'spline' motion compensation (not
+ported, as in motion compensation). The session guard asks first (check_session_file), as the
+motion compensation commands do.
+
+**Apply MotionComp Transforms -- fixed.** A motion-compensated scan whose .mat file has no motion
+compensation params (baseScan, sliceTimeCorrection, interpMethod) -- e.g. a scan made by this
+command, whose .mat file holds applyMotionCompTransform's own params -- makes MATLAB fail at
+``motionParams.baseScan``, losing the scans not yet done; here it is skipped with a warning. The
+new scan's originalFileName and originalGroupName are the target scan alone: MATLAB's
+``scanParams.originalFileName{1} = ...`` (applyMotionCompTransform.m:192) keeps a target's other
+originals -- an average's or a concatenation's -- after the new first one, so the new scan would
+name scans it was not made from (mrPyTools' motion compensation does the same, analysis/
+motioncomp.py).
+
+**Apply MotionComp Transforms -- not in MATLAB / kept.** 'nearest' interpolation with slice-time
+correction is warpAffineInterp3's interpn 'nearest' in MATLAB; analysis/registration.py ports
+only 'linear', so it is computed here with interp3's rule (the nearest sample, ties up; badVal
+outside [1, n] on any axis) -- glmv2tools_check section C compares it with MATLAB. With params
+given there is no dialog (MATLAB shows its dialogs, preset with the params, even when called
+with them; ``ask=True``). Cancel in a scan list ends the command (MATLAB's Cancel button, and an
+OK with nothing chosen, return to the group dialog; closing the list cancels). Kept: 'motion
+compensation cancelled' is mrMsgBox's (a message box when the verbose preference is 'Yes', else
+the log); the base scan's qform and sform come from the *target* group, by the motion
+compensation's baseScan number (the corresponding scan); the destination group defaults to the
+first group (often Raw); the new scans are named 'Full Motion compensation of <group> scan <n>:
+<description>'; their .mat file holds evalstr, applyMotionCompTransform's params (with
+paramInfo after the dialog), the transforms and tseriesFileName.

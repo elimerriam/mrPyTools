@@ -3,7 +3,8 @@
 Left column (same controls and rows as MATLAB, Qt layouts), image view + colorbar + an always
 visible coordinate status line on the right, mrLoadRet's menu tree. The menus that hold
 view-level commands -- Analysis, Plots, Overlays, File > Import / Export, the sections of File >
-Base anatomy and File > ROI between the window's Load and Save items, Edit > Scan and Edit's
+Base anatomy and File > ROI between the window's Load and Save items, the ROI menu's section
+after Combine, Edit > Scan and Edit's
 Select Plugins section -- are built from the analysis registry (plugins/registry.py
 REGISTRY_MENUS; items not ported yet are its disabled placeholders); the items that need the
 window itself (file dialogs, Interrogate Overlay, the ROI tools, Quit, ...) are built here. All
@@ -507,7 +508,10 @@ class MainWindow(QtWidgets.QMainWindow):
                              ("Single Voxels", "single voxels", "Ctrl+U")):
             act(su, text, lambda checked=False, d=d: self._start_tool(d, 0), shortcut=key)
         act(ro, "Combine", lambda: self._roi_command(RC.cmd_combine))
-        act(ro, "Transform")
+        # the registry's ROI section (plugins/registry.py '/ROI': GLM_v2's Transform, and what
+        # plugins add to the ROI menu), between the window's Combine and Restrict
+        self._add_registry_items(ro, "/ROI")
+        ro.aboutToShow.connect(self._update_registered_actions)
         rs = menu(ro, "Restrict")
         act(rs, "Selected ROI(s)", lambda: self._roi_command(self._restrict, False), shortcut="Ctrl+X")
         act(rs, "All", lambda: self._roi_command(self._restrict, True))

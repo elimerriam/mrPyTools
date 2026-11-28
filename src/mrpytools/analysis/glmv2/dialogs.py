@@ -1,0 +1,2084 @@
+"""GLM_v2's parameter dialogs (Plugin/GLM_v2/newGlmAnalysis), line by line:
+``glmAnalysisGUI.m`` (the whole dialog loop), ``getGlmScanParamsGUI.m`` (with tryPreProcess),
+``getGlmEVParamsGUI.m`` (with convertStimToEVmatrix and plotExperimentalDesign, the Show Design
+button), ``getGlmTestParamsGUI.m`` and ``getGlmAdvancedStatisticParamsGUI.m``.
+
+What the driver (glmAnalysis) and View/Modify Params & Recompute call::
+
+    params = glm_analysis_gui(v, params=None, group_name=None, scan_list=None,
+                              default_params=False)
+
+MATLAB's ``params = glmAnalysisGUI('thisView',v,'params',params,'groupName',groupName,
+'scanList',scanList,'defaultParams',defaultParams)``: the analysis' params struct (a MatStruct
+with MATLAB's fields -- groupName, saveName, hrfModel, analysisVolume, spatialSmoothing, ...,
+hrfParams, scanNum, scanParams (a 1 x nScans cell: an object ndarray, None for the scans not
+analysed), numberEVs, EVnames, contrasts, restrictions (an n x 1 cell), fTestNames, the test and
+advanced-statistics fields, paramInfo -- exactly the fields MATLAB's params get), or None when the
+user cancels. ``default_params``: no dialog, every one answered with its defaults (mrParamsDefault)
+-- scripts, and glmAnalysis's ``defaultParams``. ``params``: the params to start from (a saved
+analysis' for Recompute: old ones are brought up to date by convertOldGlmParams).
+
+The dialogs go through ``mlr.ui`` (params_dialog, select_from_list, warn, info_dialog,
+show_figure); nothing here imports Qt. Each answer is turned into the struct MATLAB's own
+mrParamsDialog returns (core/paramsinfo.py mr_params_get: disabled fields ``[]``, numbers as the
+fields show them, a string array's empty names dropped) and the structs are combined with
+mrParamsCopyFields, so the params carry MATLAB's ``paramInfo`` too.
+
+MATLAB's back/cancel semantics: Cancel (or Esc) in a dialog goes back one step -- to the dialog
+before it -- and the window's close button abandons the whole analysis (MATLAB's mrParamsDialog
+returns ``[]`` for the one and ``zeros(0,1)`` for the other; here a sub-dialog returns None for the
+one and :data:`CLOSED` for the other, and gui/paramsdialog.py notes which happened:
+core/paramsinfo.py last_dialog_end). The main dialog's Cancel and close both cancel.
+
+Not ported -- correlated-noise correction (covCorrection), spatial smoothing, the saturation
+(non-linearity) correction, bootstrap and permutation tests, resample-based FWE adjustments,
+bootstrap confidence intervals, TFCE, and the FSL FLOBS HRF model (hrfFslFlobs): their fields and
+rows stay MATLAB's (params round-trip with MATLAB's), but choosing one in a dialog warns "... is not
+ported yet" and shows the dialog again with the choice reset, as MATLAB's own checks bring a
+dialog back (glmAnalysisGUI.m:155-161); in script mode (``default_params``, or no GUI to ask) a
+params struct that asks for one raises NotImplementedError instead -- the analysis would silently
+be another one.
+
+Script mode: MATLAB's loops ask again whenever a check fails; with the defaults as the answer
+(``default_params``, or no GUI: core/ui.py's UserInterface answers every dialog with its defaults)
+the answer never changes, so where MATLAB would ask again -- or, in glmAnalysisGUI, go back to a
+dialog that cannot change -- and hang, the port returns None (cancelled) after the warning.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import re
+
+import numpy as np
+
+from ...core.mlr import mlr
+from ...core.mlrutil import fix_bad_chars, str2num
+from ...core.paramsinfo import (DIALOG_CLOSED, last_dialog_end, mr_params_copy_fields,
+                                mr_params_default, mr_params_get, mr_params_remove_field,
+                                reset_dialog_end)
+from ...core.prefs import get_pref
+from ...core.view import view_get
+from ...io.matfile import MatStruct, MatStructArray, is_empty
+from ...mlab import as_cell_items, cell_items, cell_row, iscell, mround, num2str
+
+__all__ = ["glm_analysis_gui", "get_glm_scan_params_gui", "get_glm_ev_params_gui",
+           "get_glm_test_params_gui", "get_glm_advanced_statistic_params_gui",
+           "convert_stim_to_ev_matrix", "plot_experimental_design", "try_pre_process",
+           "event_related_pre_process", "CLOSED", "HRF_MODEL_MENU", "NOT_PORTED"]
+
+
+class _Closed:
+    """MATLAB's ``zeros(0,1)``: a dialog closed with its window's close button (empty, like
+    ``[]``, but ``size(x,2)`` is 1: the caller gives up instead of going back)."""
+
+    def __bool__(self):
+        return False
+
+    def __repr__(self):
+        return "CLOSED"
+
+
+#: What a sub-dialog returns when its window's close button was pressed (MATLAB's zeros(0,1));
+#: None is MATLAB's [] -- Cancel: go back one step.
+CLOSED = _Closed()
+
+#: glmAnalysisGUI's HRF model menu (glmAnalysisGUI.m:97); hrfFslFlobs is not ported.
+HRF_MODEL_MENU = ["hrfDoubleGamma", "hrfFslFlobs", "hrfDeconvolution", "hrfBoxcar"]
+
+#: The options a dialog refuses, by field: (what the warning calls it, the value it is reset to).
+NOT_PORTED = {
+    "covCorrection": ("Correlated-noise correction (covCorrection)", 0.0),
+    "spatialSmoothing": ("Spatial smoothing (spatialSmoothing > 0)", 0.0),
+    "nonLinearityCorrection": ("The saturation (non-linearity) correction "
+                               "(nonLinearityCorrection)", 0.0),
+    "bootstrapTests": ("Bootstrap tests (bootstrapTests)", 0.0),
+    "permutationTests": ("Permutation tests (permutationTests)", 0.0),
+    "bootstrapFweAdjustment": ("Bootstrap-based FWE adjustment (bootstrapFweAdjustment)", 0.0),
+    "permutationFweAdjustment": ("Permutation-based FWE adjustment (permutationFweAdjustment)",
+                                 0.0),
+    "bootstrapIntervals": ("Bootstrap confidence intervals (bootstrapIntervals)", 0.0),
+    "TFCE": ("Threshold-free cluster enhancement (TFCE)", 0.0),
+}
+_MAIN_REFUSED = ("covCorrection", "spatialSmoothing", "nonLinearityCorrection")
+_ADVANCED_REFUSED = ("covCorrection", "bootstrapTests", "permutationTests", "bootstrapFweAdjustment",
+                     "permutationFweAdjustment", "bootstrapIntervals", "TFCE")
+
+
+# ==============================================================================================
+# MATLAB helpers
+# ==============================================================================================
+def _not_defined(s, name) -> bool:
+    """fieldIsNotDefined(s, name): the field is missing or empty."""
+    return not isinstance(s, MatStruct) or name not in s or is_empty(s[name])
+
+
+def _struct(s) -> MatStruct:
+    """A struct to change: a shallow copy of ``s`` (MATLAB passes structs by value), a new one
+    for [] (MATLAB creates a struct by assigning a field)."""
+    if isinstance(s, MatStruct):
+        return s.copy(deep=False)
+    if isinstance(s, MatStructArray) and s.size == 1:
+        return s[0].copy(deep=False)
+    if isinstance(s, dict):
+        return MatStruct(dict(s))
+    return MatStruct()
+
+
+def _copy_fields(s1, s2) -> MatStruct:
+    """copyFields(struct1, struct2): every field of struct1 into a copy of struct2."""
+    out = _struct(s2)
+    for k, val in s1.items():
+        out[k] = val
+    return out
+
+
+def _put_on_top(top, lst) -> list:
+    """putOnTopOfList(topVal, inList): ``top`` first, then the other entries (isequal)."""
+    items = [] if lst is None or (not isinstance(lst, str) and is_empty(lst)) else \
+        as_cell_items(lst)
+    if top is None or (isinstance(top, (str, np.ndarray, list, tuple)) and is_empty(top)):
+        return list(items)
+    return [top] + [x for x in items if not _isequal(x, top)]
+
+
+def _isequal(a, b) -> bool:
+    if isinstance(a, str) or isinstance(b, str):
+        return isinstance(a, str) and isinstance(b, str) and a == b
+    try:
+        return bool(np.array_equal(np.asarray(a, dtype=float), np.asarray(b, dtype=float),
+                                   equal_nan=True))
+    except (TypeError, ValueError):
+        return a == b
+
+
+def _num(x) -> float:
+    if isinstance(x, (bool, np.bool_)):
+        return float(x)
+    return float(np.ravel(np.asarray(x, dtype=float))[0])
+
+
+def _true(x) -> bool:
+    """A MATLAB condition on a scalar field (empty is false)."""
+    if x is None or (not isinstance(x, (int, float, bool, np.generic)) and is_empty(x)):
+        return False
+    if isinstance(x, str):
+        return True
+    return bool(np.all(np.asarray(x, dtype=float) != 0))
+
+
+def _scans(x) -> list:
+    """params.scanNum as 1-based ints."""
+    if x is None or is_empty(x):
+        return []
+    return [int(round(v)) for v in np.ravel(np.asarray(x, dtype=float))]
+
+
+def _row(scans):
+    """Scan numbers as MATLAB holds them: a double for one (as a MAT file reads back), else a
+    1 x n row."""
+    a = np.asarray(list(scans), dtype=float).reshape(1, -1)
+    return float(a[0, 0]) if a.size == 1 else a
+
+
+def _cell_list(c) -> list:
+    """A cell (scanParams, stimNames ...) as a Python list (copy)."""
+    if c is None or (isinstance(c, str) and c == ""):
+        return []
+    if isinstance(c, np.ndarray) and c.dtype != object:
+        return [] if c.size == 0 else [c]
+    return list(cell_items(c)) if iscell(c) else [c]
+
+
+def _cellstr(c) -> list:
+    return [str(x) for x in _cell_list(c)]
+
+
+def _numel(x) -> int:
+    if x is None:
+        return 0
+    if isinstance(x, str):
+        return len(x)
+    if iscell(x):
+        return len(cell_items(x))
+    return int(np.size(x))
+
+
+def _shape(x) -> tuple:
+    """MATLAB size of a numeric value (2-D)."""
+    if x is None or (isinstance(x, str) and x == ""):
+        return (0, 0)
+    if isinstance(x, str):
+        return (1, len(x))
+    a = np.asarray(x)
+    if a.ndim == 0:
+        return (1, 1)
+    if a.ndim == 1:
+        return (1, a.shape[0])
+    return a.shape[:2]
+
+
+def _matrix(x) -> np.ndarray:
+    """A numeric value as a 2-D float array (a scalar 1x1, [] 0x0, a vector a row)."""
+    if x is None or (isinstance(x, str) and x == ""):
+        return np.zeros((0, 0))
+    a = np.asarray(x, dtype=float)
+    if a.ndim == 0:
+        return a.reshape(1, 1)
+    if a.ndim == 1:
+        return a.reshape(1, -1)
+    return a
+
+
+def _isnumeric(x) -> bool:
+    if x is None:
+        return True                                   # [] is numeric
+    if isinstance(x, (bool, np.bool_, str)):
+        return False
+    if isinstance(x, (int, float, np.integer, np.floating)):
+        return True
+    return isinstance(x, np.ndarray) and x.dtype.kind in "biuf"
+
+
+def _scan_params_list(params, n_scans=None) -> list:
+    """params.scanParams as a list (a cell; None for the empty entries)."""
+    sp = params.get("scanParams") if isinstance(params, MatStruct) else None
+    out = [None if (x is None or (not isinstance(x, MatStruct) and is_empty(x))) else x
+           for x in _cell_list(sp)]
+    if n_scans is not None and len(out) < n_scans:
+        out += [None] * (n_scans - len(out))
+    return out
+
+
+def _interactive() -> bool:
+    """Whether ``mlr.ui`` asks someone: a GUI's dialogs (or a test's scripted answers) rather
+    than core/ui.py's UserInterface, which answers every dialog with its defaults -- then a
+    dialog asked again gives the same answer, and MATLAB's loops would never end."""
+    from ...core.ui import UserInterface
+    fn = getattr(mlr.ui, "params_dialog", None)
+    return getattr(fn, "__func__", None) is not UserInterface.params_dialog
+
+
+def _ask(params_info, title, use_default):
+    """``if useDefault, mrParamsDefault(paramsInfo), else mrParamsDialog(paramsInfo, title)``:
+    MATLAB's struct (with paramInfo), None for Cancel, :data:`CLOSED` for the close button."""
+    if use_default:
+        return mr_params_default(params_info)
+    reset_dialog_end()
+    values = mlr.ui.params_dialog(title, params_info, None, modal=True)
+    if values is None:
+        return CLOSED if last_dialog_end() == DIALOG_CLOSED else None
+    return mr_params_get(params_info, dict(values))
+
+
+def _empty(x) -> bool:
+    """MATLAB isempty of a dialog's answer: None (Cancel) or CLOSED."""
+    return x is None or x is CLOSED
+
+
+def _refuse(names, params, where, raises):
+    """The options of ``names`` that ``params`` asks for and that are not ported: NotImplementedError
+    if ``raises`` (script mode: a params struct asked for them); otherwise a warning each and
+    ``params`` with them reset (the caller shows its dialog again). Returns (params, refused)."""
+    asked = [n for n in names if n in params and _true(params[n])]
+    if not asked:
+        return params, False
+    if raises:
+        raise NotImplementedError(f"({where}) " + "; ".join(f"{NOT_PORTED[n][0]} is not ported yet"
+                                                         for n in asked))
+    params = _struct(params)
+    for n in asked:
+        mlr.warn(f"({where}) {NOT_PORTED[n][0]} is not ported yet")
+        params[n] = NOT_PORTED[n][1]
+    return params, True
+
+
+def _feval_hrf(name, hrf_params, sample_duration, sample_delay, default_params, nargout):
+    """``feval(params.hrfModel, params.hrfParams, sampleDuration, sampleDelay, defaultParams)``
+    through the core's HRF models (analysis/glmv2/hrf.py feval_hrf): (params, hrf), (None, None)
+    when the model's dialog is cancelled."""
+    from .hrf import feval_hrf
+    kwargs = {}
+    if "nargout" in inspect.signature(feval_hrf).parameters:
+        kwargs["nargout"] = nargout
+    p, hrf = feval_hrf(name, hrf_params, sample_duration, sample_delay, default_params, **kwargs)
+    if nargout == 1 and p is not None and "maxModelHrf" in p and "nargout" not in kwargs:
+        # a one-output call returns before getModelHrf adds maxModelHrf (hrfDoubleGamma.m:62)
+        p = _struct(p)
+        p.rmfield("maxModelHrf")
+    return p, hrf
+
+
+def _task_list(task) -> list:
+    """``cellArray(stimfile{1}.task, 2)``: the tasks, each a list of its phases."""
+    items = as_cell_items(task)
+    if items and iscell(items[0]):
+        return [as_cell_items(t) for t in items]
+    return [items]
+
+
+def _cell_literal_text(varname) -> str:
+    """getGlmScanParamsGUI.m:156-170: a cell varname as the text of a MATLAB cell literal
+    ({'a','b'} / {{'a','b'},'c'})."""
+    text = "{"
+    for item in cell_items(varname):
+        if iscell(item):
+            text += "{"
+            for sub in cell_items(item):
+                text += "'" + str(sub) + "',"
+            text = text[:-1] + "},"
+        else:
+            text += "'" + str(item) + "',"
+    return text[:-1] + "}"
+
+
+def _eval_cell_literal(text):
+    """``eval(varname)`` of a cell literal of strings ({'a','b'}, {{'a','b'},'c'}): nested lists
+    of str. Anything else raises ValueError, as MATLAB's eval of it would error (or give
+    numbers, which no varname is)."""
+    pos = 0
+
+    def skip():
+        nonlocal pos
+        while pos < len(text) and text[pos] in " \t,":
+            pos += 1
+
+    def parse():
+        nonlocal pos
+        skip()
+        if pos >= len(text):
+            raise ValueError(f"(getGlmScanParamsGUI) cannot evaluate varname {text!r}")
+        if text[pos] == "{":
+            pos += 1
+            out = []
+            while True:
+                skip()
+                if pos >= len(text):
+                    raise ValueError(f"(getGlmScanParamsGUI) cannot evaluate varname {text!r}")
+                if text[pos] == "}":
+                    pos += 1
+                    return out
+                out.append(parse())
+        if text[pos] == "'":
+            pos += 1
+            s = ""
+            while True:
+                if pos >= len(text):
+                    raise ValueError(f"(getGlmScanParamsGUI) cannot evaluate varname {text!r}")
+                if text[pos] == "'":
+                    if pos + 1 < len(text) and text[pos + 1] == "'":
+                        s += "'"
+                        pos += 2
+                        continue
+                    pos += 1
+                    return s
+                s += text[pos]
+                pos += 1
+        raise ValueError(f"(getGlmScanParamsGUI) cannot evaluate varname {text!r}")
+
+    value = parse()
+    skip()
+    if pos != len(text):
+        raise ValueError(f"(getGlmScanParamsGUI) cannot evaluate varname {text!r}")
+    return value
+
+
+def _subset_box_text(dims) -> str:
+    """``['[1 ' num2str(dims(1)) ';1 ' num2str(dims(2)) ';1 ' num2str(dims(3)) ']']``."""
+    d = np.ravel(np.asarray(dims, dtype=float))
+    return "[1 " + num2str(d[0]) + ";1 " + num2str(d[1]) + ";1 " + num2str(d[2]) + "]"
+
+
+# ==============================================================================================
+# getStimvol / eventRelatedPreProcess for the dialogs
+# ==============================================================================================
+_GLM_TIMING = ("supersamplingMode", "designSupersampling", "estimationSupersampling",
+               "stimDurationMode")
+
+
+def _get_stimvol(d, var, need_durations=True):
+    """``d = getStimvol(d, scanParams)`` (analysis/stimvol.py). Until that port has getStimvol's
+    GLM_v2 timing fields (supersamplingMode, stimDurationMode, the supersampling factors:
+    getStimvol.m:132-208, 304-331) a scan's params holding them are retried without them: for mgl
+    and stimvol stimfiles -- supersampling 1, durations of whole frames -- the conditions, their
+    names and volumes are the same, and so are the durations in 'Event-related' and 'Set value'
+    mode; 'Block' (and 'From file') durations would differ: they raise, unless
+    ``need_durations`` is False (the design dialog only counts and names the conditions)."""
+    from ..stimvol import get_stimvol
+    if var is None:
+        var = MatStruct()
+    try:
+        return get_stimvol(d, var)
+    except NotImplementedError as e:
+        msg = str(e)
+        if not isinstance(var, MatStruct) or not any(f in var for f in _GLM_TIMING) \
+                or not any(f in msg for f in _GLM_TIMING):
+            raise
+    mode = var.get("stimDurationMode")
+    if need_durations and isinstance(mode, str) and mode in ("Block", "From file"):
+        raise NotImplementedError(f"(getStimvol) stimDurationMode '{mode}' is not ported yet")
+    design = _num(var.designSupersampling) if not _not_defined(var, "designSupersampling") else 1.0
+    if design != 1:
+        # getStimvol.m:213-219 for the stimfiles this port reads (mgl, stimvol)
+        raise ValueError("(getStimvol) TR supersampling and/or durations that are not multiples "
+                         "of the TR are not supported for mgl or afni files.")
+    stripped = var.copy(deep=False)
+    for f in _GLM_TIMING:
+        stripped.rmfield(f)
+    out = get_stimvol(d, stripped)
+    out.varname = var
+    if isinstance(var.get("supersamplingMode"), str) and var.supersamplingMode == "Set value" \
+            and not _not_defined(var, "estimationSupersampling"):
+        out.estimationSupersampling = _num(var.estimationSupersampling)
+    return out
+
+
+def event_related_pre_process(d, type_, verbose=True):
+    """``[d, failure] = eventRelatedPreProcess(d, type, verbose)`` (Analysis/EventRelated): an
+    empty ``type`` does nothing; 'stimvolShift=n' shifts every stimvol by n volumes, 'tr=x' sets
+    d.tr. MATLAB also runs a MATLAB function named by ``type`` (or 'run=fun(args)') on d: that
+    cannot run here and raises NotImplementedError; any other text warns "Could not run pre process
+    function" and fails (``failure`` 1), as MATLAB does for a name it cannot find. Returns
+    ``(d, failure)``; the caller's d is not changed."""
+    if type_ is None or (isinstance(type_, str) and type_ == "") or is_empty(type_):
+        return d, 0
+    type_ = str(type_)
+    failure = 0
+    is_run_function_name = True
+    d = d.copy(deep=False)
+
+    def fieldstr(name):
+        k = type_.find(name + "=")
+        if k < 0:
+            return ""
+        val = type_[k:]
+        val = val[val.find("=") + 1:]
+        if " " in val:
+            val = val[:val.find(" ")]
+        return val
+
+    shift = str2num(fieldstr("stimvolShift")) if fieldstr("stimvolShift") else None
+    if shift is not None:
+        mlr.disp("Shifting by %i volumes" % int(_num(shift)))
+        d.stimvol = [np.asarray(s, dtype=float) + _num(shift) for s in _cell_list(d.stimvol)]
+        is_run_function_name = False
+    tr = str2num(fieldstr("tr")) if fieldstr("tr") else None
+    if tr is not None:
+        mlr.disp("Setting TR to %0.2f" % _num(tr))
+        d.tr = _num(tr)
+        is_run_function_name = False
+    run_name = fieldstr("run")
+    if not run_name and re.fullmatch(r"[A-Za-z]\w*(\.m)?", type_.strip()):
+        run_name = type_.strip()                    # `exist(type,'file')`: a MATLAB function
+    if is_run_function_name and not run_name:
+        mlr.warn(f"(eventRelatedPreProcess) Could not run pre process function {type_}")
+        failure = 1
+    if run_name:
+        raise NotImplementedError(f"(eventRelatedPreProcess) running the MATLAB pre-processing "
+                                  f"function '{run_name}' is not ported")
+    return d, failure
+
+
+def try_pre_process(scan_params, d):
+    """``preprocess = tryPreProcess(scanParams, d)`` (getGlmScanParamsGUI.m:283-295), the scan
+    dialog's callback for its preprocess field: runs getStimvol and the pre-processing on ``d``
+    with the dialog's current params and warns if that fails (then returns None, MATLAB's [];
+    otherwise nothing, as MATLAB leaves the output unset)."""
+    failure = 0
+    if not _not_defined(scan_params, "preprocess"):
+        try:
+            d = _get_stimvol(d, scan_params)
+            d, failure = event_related_pre_process(d, scan_params.preprocess)
+        except (NotImplementedError, ValueError) as e:
+            mlr.warn(f"(getScanParamsGUI) {e}")
+            failure = 1
+    if failure:
+        mlr.warn("(getScanParamsGUI) There was a problem running pre-processing function "
+                 f"{scan_params.preprocess}")
+        return None
+    return None
+
+
+def _preprocess_callback(params_info_ref, d, values):
+    """The preprocess field's callback: MATLAB calls tryPreProcess(mrParamsGet(vars), d)."""
+    try_pre_process(mr_params_get(params_info_ref[0], values), d)
+
+
+# ==============================================================================================
+# glmAnalysisGUI.m
+# ==============================================================================================
+def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
+                     default_params=False):
+    """``params = glmAnalysisGUI('thisView',v,'params',params,'groupName',groupName,
+    'scanList',scanList,'defaultParams',defaultParams)``: the GLM analysis' parameters, asked in
+    MATLAB's order -- the analysis dialog 'GLM parameters', the HRF model's own dialog, the scans
+    (selectInList, when the group has several and ``scan_list`` is not given), 'Set Scan
+    Parameters' per scan, 'Set design parameters', the statistics menu and, if asked for there,
+    the advanced statistics menu. Returns the params (module docstring) or None (cancelled)."""
+    from ...core.view import new_view
+    from .design import convert_old_glm_params
+
+    default_params = bool(default_params)                               # glmAnalysisGUI.m:14
+    if v is None:
+        v = new_view()                                                  # :15
+    if params is None or (not isinstance(params, (MatStruct, MatStructArray, dict))
+                          and is_empty(params)):
+        params = MatStruct()                                            # :16
+    params = _struct(params)
+    if group_name is None or is_empty(group_name):
+        group_name = view_get(v, "groupName")                           # :17
+    scan_list = None if scan_list is None or is_empty(scan_list) else _scans(scan_list)
+
+    params = convert_old_glm_params(params)                             # :20
+    params = _struct(params)
+    if "tseriesFile" in params:                                         # :23-25
+        params = mr_params_remove_field(params, "tseriesFile")
+
+    if "hrfParams" not in params:                                       # :28-30
+        params.hrfParams = MatStruct()
+    if _not_defined(params, "groupName"):                               # :31-33
+        params.groupName = group_name
+    if _not_defined(params, "scanNum"):                                 # :34-36
+        params.scanNum = None
+    if _not_defined(params, "saveName"):                                # :37-41
+        params.saveName = "GLM"
+    else:
+        # MATLAB quirk kept: a saveName given is replaced by the current analysis' name
+        params.saveName = view_get(v, "analysisName")
+    if _not_defined(params, "hrfModel"):                                # :42-44
+        params.hrfModel = "hrfDoubleGamma"
+    n_rois = int(view_get(v, "numberOfRois") or 0)                      # :45
+    n_visible_rois = len(_cell_list(view_get(v, "visibleRois")))        # :46
+    if _not_defined(params, "analysisVolume"):                          # :47-62
+        params.analysisVolume = "Whole volume"
+    else:
+        if params.analysisVolume == "Loaded ROI(s)" and not n_rois:
+            mlr.warn("(glmAnalysisGUI) No ROI loaded, switching to Whole Volume")
+            params.analysisVolume = "Whole volume"
+        if params.analysisVolume == "Visible ROI(s)" and not n_visible_rois:
+            mlr.warn("(glmAnalysisGUI) No ROI is visible, switching to Whole Volume")
+            params.analysisVolume = "Whole volume"
+    if _not_defined(params, "spatialSmoothing"):                        # :63-68
+        params.spatialSmoothing = 0.0
+    if _not_defined(params, "smoothingPlane"):
+        params.smoothingPlane = "Axial"
+    if _not_defined(params, "covCorrection"):                           # :70-75
+        params.covCorrection = 0.0
+    if _not_defined(params, "covEstimationAreaSize"):
+        params.covEstimationAreaSize = 20.0
+    roi_names = _cellstr(view_get(v, "roinames"))                       # :76
+    if _not_defined(params, "covEstimationPlane"):                      # :77-79
+        params.covEstimationPlane = "Axial"
+    if _not_defined(params, "covEstimationBrainMask"):                  # :80-85
+        params.covEstimationBrainMask = "None"
+    elif str(params.covEstimationBrainMask) not in roi_names:
+        # (MATLAB quirk kept: also says so for 'None', which is not an ROI name)
+        mlr.warn("(glmAnalysisGUI) covariance estimation ROI mask "
+                 f"{params.covEstimationBrainMask} is not loaded, switching to no brain mask")
+        params.covEstimationBrainMask = "None"
+    if _not_defined(params, "nonLinearityCorrection"):                  # :87-92
+        params.nonLinearityCorrection = 0.0
+    if _not_defined(params, "saturationThreshold"):
+        params.saturationThreshold = 2.0
+
+    ask_for_params = True                                               # :94
+    group_names = _put_on_top(params.groupName, view_get(v, "groupNames"))          # :96
+    hrf_model_menu = _put_on_top(params.hrfModel, HRF_MODEL_MENU)                   # :97
+    analysis_volume_menu = ["Whole volume"]                                         # :98-106
+    if n_rois:
+        analysis_volume_menu.append("Loaded ROI(s)")
+    if n_visible_rois:
+        analysis_volume_menu.append("Visible ROI(s)")
+    analysis_volume_menu.append("Subset box")
+    analysis_volume_menu = _put_on_top(params.analysisVolume, analysis_volume_menu)
+    smoothing_plane_menu = _put_on_top(params.smoothingPlane, ["Sagittal", "Axial", "Coronal", "3D"])
+    cov_plane_menu = _put_on_top(params.covEstimationPlane, ["Sagittal", "Axial", "Coronal"])
+    cov_mask_menu = _put_on_top(params.covEstimationBrainMask, ["None"] + roi_names)
+
+    def script_mode():
+        """MATLAB's loops would ask again with the same answer (or hang): give up instead."""
+        return default_params or not _interactive()
+
+    # the options not ported raise (rather than being reset) when the caller asked for the
+    # defaults -- a script's params -- or there is nobody to ask
+    strict = default_params or not _interactive()
+
+    while ask_for_params:                                               # :112
+        params_info = [                                                 # :114-127
+            ["groupName", list(group_names), "type=popupmenu",
+             "Name of the group of scans on which to perform the analysis"],
+            ["saveName", params.saveName, "File name to try to save the analysis as"],
+            ["hrfModel", list(hrf_model_menu), "type=popupmenu",
+             "Name of the function that defines the Hemodynamic Response Function model that "
+             "will be convolved with the design matrix"],
+            ["analysisVolume", list(analysis_volume_menu), "type=popupmenu",
+             "The analysis can be performed either on the whole scan volume, or only in the ROIs "
+             "currently loaded/visible in the view, or only in a cubic subset of voxels, the "
+             "coordinates of which will have to be specified in the scan parameter menu."],
+            ["spatialSmoothing", params.spatialSmoothing, "minmax=[0 inf]",
+             "Width at half-maximum in voxels of a 2D/3D gaussian kernel that will be convolved "
+             "with each slice at each time-point. If 0, no spatial smoothing is applied"],
+            ["smoothingPlane", list(smoothing_plane_menu),
+             "Plane in which to perform 2D spatial smoothing. If '3D', a 3D Gaussian kernel is "
+             "used."],
+            ["covCorrection", params.covCorrection, "type=checkbox",
+             "(EXPERIMENTAL) Correction for temporally-correlated noise. Correcting for noise "
+             "correlation is important for single-subject level statistics but significantly "
+             "increases analysis time. Uncorrected correlated noise biases statistical "
+             "significance of contrasts/F-tests but should not affect parameter estimates "
+             "(contrasts values)."],
+            ["covEstimationAreaSize", params.covEstimationAreaSize, "minmax=[1 inf]",
+             "contingent=covCorrection", "round=1",
+             "For correlated-noise correction: dimensions in voxels of a square spatial window "
+             "around each voxel on which the noise covariance is estimated"],
+            ["covEstimationPlane", list(cov_plane_menu), "contingent=covCorrection",
+             "Plane in which voxel timeseries are averaged for covariance estimation."],
+            ["covEstimationBrainMask", list(cov_mask_menu), "contingent=covCorrection",
+             "For correlated-noise correction: voxels outside this ROI mask will be excluded "
+             "from noise covariance estimation."],
+            ["nonLinearityCorrection", params.nonLinearityCorrection, "visible=0", "type=checkbox",
+             "Correction for non linearity. if Yes, the response saturates when it reaches some "
+             "value defined below"],
+            ["saturationThreshold", params.saturationThreshold, "visible=0", "minmax=[1 inf]",
+             "contingent=nonLinearityCorrection",
+             "Saturation threshold, expressed in terms of the maximum amplitude of the model HRF "
+             "(e.g. 2 means that the response saturates when it reaches twice the maximum of the "
+             "model HRF "],
+        ]
+        temp = _ask(params_info, "GLM parameters", default_params)     # :130-134
+        if _empty(temp):                                                # :137-140
+            return None
+
+        previous_model = params.hrfModel
+        previous_description = params.hrfParams.get("description") \
+            if isinstance(params.hrfParams, MatStruct) else None
+        hrf_model_menu = _put_on_top(temp.hrfModel, hrf_model_menu)     # :143-146
+        analysis_volume_menu = _put_on_top(temp.analysisVolume, analysis_volume_menu)
+        smoothing_plane_menu = _put_on_top(temp.smoothingPlane, smoothing_plane_menu)
+        cov_plane_menu = _put_on_top(temp.covEstimationPlane, cov_plane_menu)
+        if params.hrfModel != temp.hrfModel:                            # :149-151
+            hp = _struct(params.hrfParams)
+            hp.description = ""
+            params.hrfParams = hp
+        params = _copy_fields(temp, params)                             # :152
+
+        # the options not ported: warn and show the dialog again with the choice reset
+        refused = False
+        if params.hrfModel == "hrfFslFlobs":
+            if strict:
+                raise NotImplementedError("(glmAnalysisGUI) hrfFslFlobs is not ported yet")
+            mlr.warn("(glmAnalysisGUI) The HRF model hrfFslFlobs (FSL's FLOBS) is not ported yet")
+            back = previous_model if previous_model != "hrfFslFlobs" else "hrfDoubleGamma"
+            params.hrfModel = back
+            hrf_model_menu = _put_on_top(back, hrf_model_menu)
+            if back == previous_model and isinstance(params.hrfParams, MatStruct):
+                hp = _struct(params.hrfParams)
+                if previous_description is None:
+                    hp.rmfield("description")
+                else:
+                    hp.description = previous_description
+                params.hrfParams = hp
+            refused = True
+        params, refused_options = _refuse(_MAIN_REFUSED, params, "glmAnalysisGUI", strict)
+        refused = refused or refused_options
+
+        in_rois = params.analysisVolume in ("Loaded ROI(s)", "Visible ROI(s)")
+        if refused:
+            pass                                                        # (the dialog again)
+        elif _true(params.covCorrection) and params.covEstimationBrainMask != "None" \
+                and not in_rois:                                        # :155-156
+            mlr.warn("(glmAnalysisGUI) Noise covariance estimation mask can only be used with "
+                     "ROI(s) analysis")
+            if script_mode():
+                return None                         # (MATLAB asks again, for ever, by default)
+        elif not in_rois and ((_true(params.spatialSmoothing) and params.smoothingPlane != "Axial")
+                              or (_true(params.covCorrection)
+                                  and params.covEstimationPlane != "Axial")):        # :157-159
+            mlr.warn("(glmAnalysisGUI) Smoothing or covariance estimation planes other than "
+                     "'Axial' can only be used with ROI(s) analysis")
+            if script_mode():
+                return None
+        else:
+            while ask_for_params:                   # :163 get hrf model parameters
+                # the first chosen scan's frame period (or the group's first scan's), and the
+                # acquisition at half the frame period
+                scan_num = _scans(params.scanNum)[0] if not _not_defined(params, "scanNum") else 1
+                frame_period = _num(view_get(v, "framePeriod", scan_num,
+                                             view_get(v, "groupNum", params.groupName)))
+                reset_dialog_end()
+                hrf_params, _ = _feval_hrf(params.hrfModel, params.hrfParams, frame_period,
+                                           frame_period / 2, default_params, nargout=1)  # :174
+                if hrf_params is None:                                  # :176-183
+                    if last_dialog_end() == DIALOG_CLOSED:
+                        return None                 # the window's close button
+                    break                           # Cancel: back to the analysis dialog
+                params.hrfParams = hrf_params                           # :184-187
+                if "description" not in params.hrfParams:
+                    hp = _struct(params.hrfParams)
+                    hp.description = params.hrfModel
+                    params.hrfParams = hp
+
+                while ask_for_params:               # :189 get the scan numbers
+                    group_num = view_get(v, "groupnum", params.groupName)
+                    n_scans = int(view_get(v, "nScans", group_num))
+                    if n_scans == 1:
+                        params.scanNum = _row([1])
+                    elif scan_list is not None:
+                        params.scanNum = _row(scan_list)
+                    elif default_params:
+                        params.scanNum = _row(range(1, n_scans + 1))
+                    elif n_scans > 1:                                   # :198
+                        if _not_defined(params, "scanNum"):
+                            if group_num == view_get(v, "curGroup"):
+                                params.scanNum = _row([_num(view_get(v, "curscan"))])
+                            else:
+                                params.scanNum = _row([_num(view_get(v, "groupScanNum",
+                                                                     group_num))])
+                        scan_nums = _select_scans(v, "Select scans to analyse",
+                                                  _scans(params.scanNum), group_num)    # :206
+                        if _empty(scan_nums) or (isinstance(scan_nums, list) and not scan_nums):
+                            if scan_nums is CLOSED:     # the top close button
+                                return None
+                            ask_for_params = True
+                            break
+                        params.scanNum = _row(scan_nums)
+
+                    scans = _scans(params.scanNum)
+                    frame_period = _num(view_get(v, "framePeriod", scans[0], group_num))    # :220
+                    stimfile = view_get(v, "stimfile", scans[0], group_num)
+                    if is_empty(stimfile):                                  # :222-226
+                        mlr.warn("(glmAnalysisGUI) No stim file linked to scan.")
+                        return None
+                    # check that all stim files are identical within a (concatenated) scan
+                    stimfiles = _cell_list(stimfile)
+                    stimfile_type = str(stimfiles[0].filetype)
+                    for sf in stimfiles[1:]:                                # :229-235
+                        if str(sf.filetype) != stimfile_type:
+                            mlr.warn("(glmAnalysisGUI) All stim file types must be the same type "
+                                     "within a concatenated scan.")
+                            return None
+                    for i_scan in scans[1:]:                                # :236-252
+                        # MATLAB quirk kept: the frame period of scan iScan of the *current*
+                        # group (no group argument)
+                        fp = view_get(v, "framePeriod", i_scan)
+                        if fp is not None and not is_empty(fp) and _num(fp) != frame_period:
+                            mlr.warn("(glmAnalysisGUI) GLM analysis cannot be performed on scans "
+                                     "with different frame periods. Copy scans in different "
+                                     "groups.")
+                            return None
+                        for sf in _cell_list(view_get(v, "stimfile", i_scan, group_num)):
+                            if str(sf.filetype) != stimfile_type:
+                                mlr.warn("(glmAnalysisGUI) GLM analysis cannot be performed on "
+                                         "scans with different stim file types")
+                                return None
+
+                    while ask_for_params:           # :254 the parameters of each scan
+                        scan_params, params = get_glm_scan_params_gui(v, params, default_params)
+                        if _empty(scan_params):
+                            if scan_params is CLOSED or script_mode():
+                                return None         # (by default MATLAB would loop for ever)
+                            ask_for_params = True
+                            break
+                        params.scanParams = scan_params                     # :265
+
+                        while ask_for_params:       # :268 the stim to EV matrices of each scan
+                            scan_params, params = get_glm_ev_params_gui(v, params, default_params)
+                            if _empty(scan_params):
+                                if scan_params is CLOSED or script_mode():
+                                    return None
+                                ask_for_params = True
+                                break
+                            params.scanParams = scan_params                 # :279
+                            if not _true(params.numberContrasts) and not _true(params.numberFtests):
+                                default_params = True                       # :280-282 (sticky)
+
+                            while ask_for_params:   # :284 the test params
+                                temp_params = get_glm_test_params_gui(v, params, default_params,
+                                                                      refuse_raises=strict)
+                                if _empty(temp_params):
+                                    if temp_params is CLOSED or script_mode():
+                                        return None
+                                    ask_for_params = True
+                                    break
+                                params = temp_params                        # :296-300
+                                params.numberContrasts = float(_shape(params.contrasts)[0]) \
+                                    if not is_empty(params.contrasts) else 0.0
+                                params.numberFtests = float(_numel(params.restrictions))
+                                ask_for_params = False
+                    if n_scans == 1 or scan_list is not None or default_params:     # :305-307
+                        break
+
+    # set the scan number                                               # :313-316
+    scan_params = _scan_params_list(params)
+    for s in _scans(params.scanNum):
+        sp = _struct(scan_params[s - 1])
+        sp.scanNum = float(s)
+        scan_params[s - 1] = sp
+    params.scanParams = cell_row(scan_params)
+    return params
+
+
+def _select_scans(v, title, preselected, group_num):
+    """``selectInList(thisView,'scans',title,preselected,groupNum)``: '<n>:<description>
+    (<tseries file>)' for every scan of the group, 'All' last when there are several, the
+    preselected scans ticked (none unless all of them are numbers > 0: ``if ~nnz(~preselected)``).
+    The scans chosen ('All': every scan), [] when OK was pressed with none, None for Cancel,
+    :data:`CLOSED` for the window's close button. Without a GUI: the preselected scans."""
+    n = int(view_get(v, "nScans", group_num) or 0)
+    names = ["%i:%s (%s)" % (i, view_get(v, "description", i, group_num),
+                             view_get(v, "tSeriesFile", i, group_num)) for i in range(1, n + 1)]
+    if n == 0:
+        mlr.warn("(selectInList) No Scans found!")
+        return None
+    if n > 1:
+        names.append("All")
+    pre = [int(p) for p in preselected] if preselected and all(p for p in preselected) else []
+    pre = [p for p in pre if 1 <= p <= len(names)]
+    reset_dialog_end()
+    chosen = mlr.ui.select_from_list(title, names, pre, default=pre)
+    if chosen is None:
+        return CLOSED if last_dialog_end() == DIALOG_CLOSED else None
+    chosen = sorted({int(c) for c in chosen})
+    if n > 1 and (n + 1) in chosen:
+        return list(range(1, n + 1))
+    return [c for c in chosen if 1 <= c <= n]
+
+
+# ==============================================================================================
+# getGlmScanParamsGUI.m
+# ==============================================================================================
+def get_glm_scan_params_gui(v, params, use_default=False):
+    """``[scanParams, params] = getGlmScanParamsGUI(thisView, params, useDefault)``: the dialog
+    'Set Scan Parameters' for each scan of ``params.scanNum`` -- description, preprocess, the
+    subset box (hidden for an ROI analysis, read-only for the whole volume), for mgl stimfiles
+    the task, phase, segment and variable(s) to analyse, for a concatenation the high-pass and
+    projection options, and 'Use the same parameters for all scans'. Returns the scan params (a
+    list as long as the group: a MatStruct per scan analysed) -- None for Cancel or when a scan
+    has no stimfile, :data:`CLOSED` for the window's close button -- and ``params``."""
+    from ..eventrelated import load_scan
+    from ..stimvol import get_task_varnames
+
+    use_default = bool(use_default)
+    script_mode = use_default or not _interactive()
+    keep_asking = True
+    params = _struct(params)
+    group_num = view_get(v, "groupNum", params.groupName)                  # :13
+    n_scans = int(view_get(v, "nScans", group_num))
+    if _not_defined(params, "scanNum"):                                     # :15-17
+        params.scanNum = _row(range(1, n_scans + 1))
+    if "scanParams" in params:                                              # :18-28
+        sp_all = _scan_params_list(params)
+        scan_params = sp_all[:n_scans] if len(sp_all) >= n_scans else sp_all + [None] * (n_scans - len(sp_all))
+    else:
+        scan_params = [None] * n_scans
+    scans = _scans(params.scanNum)
+
+    while keep_asking:                                                      # :30
+        for i_scan in scans:                                                # :33
+            sp = _struct(scan_params[i_scan - 1])
+            if "scan" not in sp:                                            # :35-57
+                sp.scan = "%i: %s" % (i_scan, view_get(v, "description", i_scan, group_num))
+            if "description" not in sp:
+                sp.description = "GLM analysis of %s: %i" % (params.groupName, i_scan)
+            if "preprocess" not in sp:
+                sp.preprocess = ""
+            if "subsetBox" not in sp or params.analysisVolume != "Subset box":
+                sp.subsetBox = _subset_box_text(view_get(v, "dims", i_scan, group_num))
+            if "sameForNextScans" not in sp or is_empty(sp.sameForNextScans):
+                sp.sameForNextScans = i_scan == scans[0]
+            if _not_defined(sp, "highpassDesign"):
+                sp.highpassDesign = 1.0
+            if _not_defined(sp, "projectOutGlobalComponent"):
+                sp.projectOutGlobalComponent = 1.0
+            scan_params[i_scan - 1] = sp
+
+            subset_visible, subset_editable = "visible=1", "editable=1"     # :60-66
+            if params.analysisVolume in ("Loaded ROI(s)", "Visible ROI(s)"):
+                subset_visible = "visible=0"
+            elif params.analysisVolume == "Whole volume":
+                subset_editable = "editable=0"
+            subset_help = ("Subset of voxels on which to perform the analysis, in the form "
+                           "[X1 X2;Y1 Y2;Z1 Z2] (Zs are optional).")
+            if _true(params.covCorrection):                                 # :68-70
+                subset_help = ("%s In order to estimate the noise covariance matrix for voxels of "
+                               "interest, this box should also include margins of %d voxels of no "
+                               "interest on both sides of the X and Y dimensions." %
+                               (subset_help, int(np.floor(_num(params.covEstimationAreaSize) / 2))))
+
+            d = load_scan(v, i_scan, group_num, 0)                          # :72
+            info_ref = [None]
+            params_info = [                                                 # :74-80
+                ["scan", sp.scan, "type=statictext",
+                 "Description of scan to set parameters for (not editable)"],
+                ["description", sp.description, "Event related analysis of [x...x]",
+                 "Description of the analysis"],
+                ["preprocess", sp.preprocess,
+                 "String of extra commands for preprocessing. Normally you will not need to set "
+                 "anything here, but this allows you to do corrections to the stimvols that are "
+                 "calculated so that you can modify the analysis. (see wiki for details)",
+                 "callback", functools.partial(_preprocess_callback, info_ref, d), "passParams=1"],
+                ["subsetBox", sp.subsetBox, subset_visible, subset_editable, subset_help],
+            ]
+
+            stimfile = view_get(v, "stimfile", i_scan, group_num)          # :83-89
+            if is_empty(stimfile):
+                mlr.ui.info_dialog("No associated stimfile with scan %i in group %s"
+                                   % (i_scan, params.groupName))
+                return None, params
+            sf = _cell_list(stimfile)[0]
+
+            if "mgl" in str(sf.filetype):                                   # :94
+                task = _task_list(sf.task)
+                if "traces" in sf.myscreen and "segmentTrace" not in task[0][0]:
+                    # the old style: the trace number of the stimulus (getStimvolFromTraces)
+                    traces = np.atleast_2d(np.asarray(sf.myscreen.traces))
+                    stimtrace = _num(sf.myscreen.stimtrace)
+                    params_info.append(["stimtrace", stimtrace,
+                                        "the trace number that contains the stimulus",
+                                        "incdec=[-1 1]", "incdecType=plusMinus",
+                                        "minmax=[%i %i]" % (int(stimtrace), traces.shape[0])])
+                else:
+                    varnames, varnames_str = get_task_varnames(sf.task)     # :108
+                    task_num_list = [float(k) for k in range(1, len(task) + 1)]
+                    if "taskNum" in sp:
+                        task_num_list = _put_on_top(sp.taskNum, task_num_list)
+                    if len(task) > 1:
+                        params_info.append(["taskNum", cell_row(task_num_list),
+                                            "The task you want to use"])
+                    max_phase_num, max_seg_num = 0, 0                       # :119-130
+                    phase_num_list = []
+                    for t in task:
+                        phase_num_list.append([float(k) for k in range(1, len(t) + 1)])
+                        max_phase_num = max(max_phase_num, len(t))
+                        for ph in t:
+                            max_seg_num = max(max_seg_num, int(np.size(ph.segmin)))
+                    if max_phase_num > 1:                                   # :131-141
+                        first_task = int(_num(task_num_list[0]))
+                        if "phaseNum" not in sp:
+                            sp.phaseNum = phase_num_list[first_task - 1][0]
+                        phase_num_list[first_task - 1] = _put_on_top(sp.phaseNum,
+                                                                     phase_num_list[first_task - 1])
+                        if len(task) == 1:
+                            params_info.append(["phaseNum", cell_row(phase_num_list[0]),
+                                                "The phase of the task you want to use"])
+                        else:
+                            params_info.append(["phaseNum",
+                                                cell_row([cell_row(x) for x in phase_num_list]),
+                                                "The phase of the task you want to use",
+                                                "contingent=taskNum"])
+                    if max_seg_num > 1:                                     # :145-150
+                        if "segmentNum" not in sp:
+                            sp.segmentNum = 1.0
+                        params_info.append(["segmentNum", sp.segmentNum,
+                                            "The segment of the task you want to use",
+                                            "incdec=[-1 1]", "incdecType=plusMinus"])
+                    if "varname" not in sp:                                 # :153-155
+                        if not varnames:
+                            raise ValueError("(getGlmScanParamsGUI) No varnames found in stimfile")
+                        sp.varname = varnames[0]
+                    varname = _cell_literal_text(sp.varname) if iscell(sp.varname) \
+                        else sp.varname                                     # :156-173
+                    params_info.append(["varname", varname,
+                                        "Analysis variables: %s" % varnames_str])
+                scan_params[i_scan - 1] = sp
+
+            ci = d.get("concatInfo") if "concatInfo" in d else None         # :178-194
+            if isinstance(ci, MatStruct):
+                hp = ci.get("hipassfilter") if "hipassfilter" in ci else None
+                if hp is not None and _cell_list(hp) and not is_empty(_cell_list(hp)[0]):
+                    params_info.append(["highpassDesign", sp.highpassDesign, "type=checkbox",
+                                        "For concatenated scans, applies to the design matrix the "
+                                        "high-pass filter that has been applied to the individual "
+                                        "scans."])
+                pr = ci.get("projection") if "projection" in ci else None
+                if pr is not None and _cell_list(pr) and not is_empty(_cell_list(pr)[0]):
+                    # MATLAB quirk kept: its default is highpassDesign's
+                    params_info.append(["projectOutGlobalComponent", sp.highpassDesign,
+                                        "type=checkbox",
+                                        "For concatenated scans, projects out the global activity "
+                                        "estimated on an ROI from the design matrix."])
+            if i_scan != scans[-1] and len(scans) > 1:                      # :197-199
+                params_info.append(["sameForNextScans", sp.sameForNextScans, "type=checkbox",
+                                    "Use the same parameters for all scans"])
+            info_ref[0] = params_info
+
+            temp = _ask(params_info, "Set Scan Parameters", use_default)    # :203-207
+            if _empty(temp):                                                # :210-213
+                return temp, params
+
+            subset_box = str2num(str(temp.subsetBox))                       # :216 eval
+            if subset_box is None:
+                raise ValueError(f"(getGlmScanParamsGUI) cannot evaluate subsetBox "
+                                 f"{temp.subsetBox!r}")
+
+            # MATLAB parses `if a && b any(...)` as the condition `a && b` and `any(...)` as the
+            # first statement of the branch (getGlmScanParamsGUI.m:219)
+            if _true(params.covCorrection) and params.analysisVolume == "Subset box":
+                mlr.warn("(getScanParamsGUI) subset box size is too small for covariance "
+                         "estimation area size")
+                scan_params[i_scan - 1] = None
+            else:
+                keep_asking = False
+                if "varname" in temp and isinstance(temp.varname, str) and len(temp.varname) > 1 \
+                        and temp.varname[0] == "{":                         # :228-233
+                    temp = _struct(temp)
+                    temp.varname = _eval_cell_literal(temp.varname)
+                scan_params[i_scan - 1] = mr_params_copy_fields(temp, scan_params[i_scan - 1])
+                if "sameForNextScans" in temp and _true(temp.sameForNextScans):     # :238-251
+                    later = [s for s in scans if s > i_scan]
+                    for j_scan in later:
+                        sj = mr_params_copy_fields(temp, scan_params[j_scan - 1])
+                        sj.scan = view_get(v, "description", j_scan, group_num)
+                        description = scan_params[i_scan - 1].description
+                        loc = description.find(str(params.groupName))
+                        if loc >= 0:
+                            # MATLAB quirk kept: description(1:groupNameLoc(1)) keeps the group
+                            # name's first letter ('GLM analysis of CConcatenation: 2')
+                            description = "%s%s: %i" % (description[:loc + 1], params.groupName,
+                                                        j_scan)
+                        sj.description = description
+                        scan_params[j_scan - 1] = sj
+                    break
+                elif i_scan != scans[-1]:                                   # :253-260
+                    next_scan = [s for s in scans if s > i_scan][0]
+                    if scan_params[next_scan - 1] is None or is_empty(scan_params[next_scan - 1]):
+                        nxt = scan_params[i_scan - 1]
+                        nxt = mr_params_remove_field(nxt, "scan")
+                        nxt = mr_params_remove_field(nxt, "description")
+                        scan_params[next_scan - 1] = nxt
+
+            if keep_asking and script_mode:     # :264-267 (no GUI: the answer cannot change)
+                return None, params
+
+        if params.analysisVolume != "Subset box":                           # :271-276
+            for i_scan in scans:
+                sp = _struct(scan_params[i_scan - 1])
+                sp.subsetBox = _subset_box_text(view_get(v, "dims", i_scan, group_num))
+                scan_params[i_scan - 1] = sp
+    return scan_params, params
+
+
+# ==============================================================================================
+# getGlmEVParamsGUI.m
+# ==============================================================================================
+def _setdiff_stable(a, b):
+    """``[c, ia] = setdiff(a, b)`` for cellstrs: the sorted unique names of ``a`` not in ``b``
+    and the index (0-based) of each one's first occurrence in ``a``."""
+    first = {}
+    for k, name in enumerate(a):
+        if name not in b and name not in first:
+            first[name] = k
+    names = sorted(first)
+    return names, [first[n] for n in names]
+
+
+def get_glm_ev_params_gui(v, params, use_default=False):
+    """``[scanParams, params] = getGlmEVParamsGUI(thisView, params, useDefault)``: the dialog
+    'Set design parameters' -- the number and names of the EVs, how much each stimulus type
+    contributes to each EV (one row of numbers per stimulus: the stimToEVmatrix), the stimulus
+    duration, the supersampling and acquisition delay, a Show Design button
+    (:func:`plot_experimental_design`), the numbers of contrasts and F-tests, and whether to
+    output the estimates. Asked again when the number of EVs changes or a check fails. Returns
+    the scan params with stimToEVmatrix, stimNames and the timing fields (None for Cancel or when
+    a scan has no stimulus, :data:`CLOSED` for the window's close button) and ``params`` with
+    numberEVs, EVnames, numberContrasts, computeTtests, numberFtests, outputEstimatesAsOverlays."""
+    from ..eventrelated import load_scan
+
+    use_default = bool(use_default)
+    script_mode = use_default or not _interactive()
+    keep_asking = True
+    params = _struct(params)
+    group_num = view_get(v, "groupNum", params.groupName)                  # :13
+    n_scans = int(view_get(v, "nScans", group_num))
+    if _not_defined(params, "scanNum"):                                     # :15-17
+        params.scanNum = _row(range(1, n_scans + 1))
+    scans = _scans(params.scanNum)
+    sp_all = _scan_params_list(params)
+    if "scanParams" in params and len(sp_all) == n_scans:                   # :18-23
+        scan_params = list(sp_all)
+    else:
+        scan_params = [None] * n_scans
+
+    n_stims = np.zeros(n_scans, dtype=int)                                  # :25-35
+    stim_names = [None] * n_scans
+    for i_scan in scans:
+        mlr.disp("Getting number of conditions from scan %d" % i_scan)
+        d = load_scan(v, i_scan, group_num, 0)
+        d = _get_stimvol(d, scan_params[i_scan - 1], need_durations=False)
+        sp = scan_params[i_scan - 1]
+        d, _ = event_related_pre_process(d, sp.get("preprocess") if isinstance(sp, MatStruct)
+                                         else None)
+        n_stims[i_scan - 1] = len(_cell_list(d.stimvol))
+        mlr.disp("%d conditions found" % n_stims[i_scan - 1])
+        stim_names[i_scan - 1] = _cellstr(d.stimNames)
+    if not np.all(n_stims[[s - 1 for s in scans]]):                          # :36-42
+        for i_scan in scans:
+            mlr.warn("No stimulus found for scan %d" % i_scan)
+        return None, params
+    min_stims = int(np.min(n_stims[[s - 1 for s in scans]]))
+
+    if _not_defined(params, "numberEVs"):                                   # :44-46
+        params.numberEVs = float(min_stims)
+    if _not_defined(params, "numberContrasts"):                             # :48-56
+        if "contrasts" in params:
+            params.numberContrasts = float(_shape(params.contrasts)[0])
+        elif params.hrfModel == "hrfDeconvolution":
+            params.numberContrasts = 0.0
+        else:
+            params.numberContrasts = params.numberEVs
+    if _not_defined(params, "computeTtests"):                               # :57-59
+        params.computeTtests = 0.0
+    if _not_defined(params, "numberFtests"):                                # :60-66
+        # (MATLAB looks for a field 'params', the old analyses' params)
+        if "params" in params and "restrictions" in params:
+            params.numberFtests = float(_numel(params.restrictions))
+        else:
+            params.numberFtests = 0.0
+    if _not_defined(params, "outputEstimatesAsOverlays"):                   # :67-69
+        params.outputEstimatesAsOverlays = 0.0
+
+    while keep_asking:                                                      # :71
+        if _num(params.numberEVs) > min_stims:                              # :74-77
+            params.numberEVs = float(min_stims)
+            mlr.warn("(getGlmEVParamsGUI) Number of EV cannot be greater the number of stimuli "
+                     "in the stim file (%d)" % min_stims)
+        number_evs = int(_num(params.numberEVs))
+        # the stimToEV matrix of each scan, and one matrix with unique stim names  :79-102
+        stim_to_ev = None
+        unique_stim_names = []
+        this_stim_to_ev = None
+        for i_scan in scans:
+            sp = scan_params[i_scan - 1]
+            if _not_defined(sp, "stimToEVmatrix"):
+                this_stim_to_ev = np.eye(n_stims[i_scan - 1], number_evs)
+            else:
+                this_stim_to_ev = _matrix(sp.stimToEVmatrix)
+            n = n_stims[i_scan - 1]
+            if n > this_stim_to_ev.shape[0]:            # the number of stim names has changed
+                this_stim_to_ev = np.vstack([this_stim_to_ev,
+                                             np.zeros((n - this_stim_to_ev.shape[0],
+                                                       this_stim_to_ev.shape[1]))])
+            elif n < this_stim_to_ev.shape[0]:
+                this_stim_to_ev = this_stim_to_ev[:n, :]
+            if i_scan == scans[0]:
+                unique_stim_names = list(stim_names[scans[0] - 1])
+                stim_to_ev = this_stim_to_ev
+            else:
+                additional, indices = _setdiff_stable(stim_names[i_scan - 1], unique_stim_names)
+                unique_stim_names = unique_stim_names + additional
+                stim_to_ev = np.vstack([stim_to_ev, this_stim_to_ev[indices, :]])
+        n_unique = len(unique_stim_names)
+
+        if _not_defined(params, "EVnames"):                                 # :105-112
+            ev_names = [" "] * number_evs
+            if number_evs <= n_unique:
+                ev_names = list(unique_stim_names[:number_evs])
+            else:
+                ev_names[:n_unique] = unique_stim_names
+            params.EVnames = ev_names
+
+        # if the number of EVs has changed                                   :115-126
+        if number_evs > this_stim_to_ev.shape[1]:
+            # (MATLAB pads the last scan's matrix, with rows counted from the combined one:
+            # the same for one scan)
+            stim_to_ev = np.hstack([this_stim_to_ev, np.zeros((stim_to_ev.shape[0],
+                                                               number_evs - stim_to_ev.shape[1]))])
+        elif number_evs < this_stim_to_ev.shape[1]:
+            stim_to_ev = stim_to_ev[:, :number_evs]
+        ev_names = list(_cell_list(params.EVnames))
+        if number_evs > len(ev_names):
+            # FIX: MATLAB's loop starts at size(params.EVnames)+1 -- a vector, whose first element
+            # (2) older MATLABs used, blanking every name but the first; R2025a and later stop
+            # with "Colon operands must be real scalars" -- the new EVs get empty names
+            ev_names += [""] * (number_evs - len(ev_names))
+        elif number_evs < len(ev_names):
+            ev_names = ev_names[:number_evs]
+        params.EVnames = ev_names
+
+        params_info = [                                                     # :128-135
+            ["numberEVs", float(number_evs), "minmax=[0 inf]", "incdec=[-1 1]",
+             "incdecType=plusMinus",
+             "Number of Explanatory Variables in the model = number of columns in the design "
+             "matrix. If modifying the number of F-tests, press OK to redraw the dialog with the "
+             "new number of F-tests"],
+            ["EVnames", list(ev_names), "type=stringarray",
+             "Name of the Explanatory Variables to be estimated. EVs that are set to 0 in all "
+             "rows will be removed from the model."],
+        ]
+        for i_event in range(n_unique):
+            name = fix_bad_chars(unique_stim_names[i_event])
+            row = stim_to_ev[i_event, :]
+            params_info.append([name, float(row[0]) if row.size == 1 else row.reshape(1, -1).copy(),
+                                "incdec=[-1 1]", "incdecType=plusMinus", "minmax=[0 inf]",
+                                "How much stimulus " + name + " contributes to each EV."])
+
+        # timing parameters from the scan parameters                         :138-171
+        frame_period = _num(view_get(v, "framePeriod", scans[0], group_num))
+        supersampling_mode = "Set value"
+        design_supersampling = 1.0
+        estimation_supersampling = 1.0
+        acquisition_delay = frame_period / 2
+        stim_duration = None
+        stim_duration_mode = "Event-related"
+        duration_from_file = True
+        stimfile = []
+        for i_scan in scans:
+            sp = scan_params[i_scan - 1]
+            if not _not_defined(sp, "supersamplingMode"):
+                supersampling_mode = sp.supersamplingMode
+            if not _not_defined(sp, "designSupersampling"):
+                design_supersampling = _num(sp.designSupersampling)
+            if not _not_defined(sp, "estimationSupersampling"):
+                estimation_supersampling = _num(sp.estimationSupersampling)
+            if not _not_defined(sp, "acquisitionDelay"):
+                acquisition_delay = _num(sp.acquisitionDelay)
+            if not _not_defined(sp, "stimDurationMode"):
+                stim_duration_mode = sp.stimDurationMode
+            if not _not_defined(sp, "stimDuration"):
+                stim_duration = _num(sp.stimDuration)
+            # (MATLAB looks at the first scan's first stimfile only)
+            stimfile = _cell_list(view_get(v, "stimfile", scans[0], group_num))
+            for _sf in stimfile:
+                first = stimfile[0]
+                if str(first.filetype) != "eventtimes" or "mylog" not in first \
+                        or "stimdurations_s" not in first.mylog:
+                    duration_from_file = False
+        if duration_from_file:                                              # :172-180
+            stim_duration_mode_menu = ["Event-related", "Block", "Set value", "From file"]
+        else:
+            stim_duration_mode_menu = ["Event-related", "Block", "Set value"]
+            if stim_duration_mode == "From file":
+                stim_duration_mode = "Event-related"
+        stim_duration_mode_menu = _put_on_top(stim_duration_mode, stim_duration_mode_menu)
+
+        eventtimes = bool(stimfile) and str(stimfile[0].filetype) == "eventtimes"
+        if params.hrfModel == "hrfDeconvolution":                           # :182-204
+            canonical_visible = "visible=0"
+            design_supersampling_option = "visible=0"
+            if eventtimes:
+                deconvolution_visible = "visible=1"
+            else:
+                estimation_supersampling = 1.0
+                deconvolution_visible = "visible=0"
+            design_supersampling = estimation_supersampling
+            supersampling_mode_menu = ["Set value"]
+        else:
+            estimation_supersampling = 1.0
+            canonical_visible = "visible=1"
+            deconvolution_visible = "visible=0"
+            if eventtimes:
+                design_supersampling_option = "visible=1"
+            else:
+                design_supersampling_option = "visible=0"
+                design_supersampling = 1.0
+            supersampling_mode_menu = ["Set value", "Automatic"]
+        if not eventtimes and stim_duration is not None:                    # :205-207
+            # round the duration to a multiple of the frame period
+            stim_duration = max(frame_period, frame_period * float(mround(stim_duration / frame_period)))
+        if params.hrfModel != "hrfDeconvolution" and eventtimes:            # :208-212
+            super_sampling_option = "visible=1"
+        else:
+            super_sampling_option = "visible=0"
+        if supersampling_mode in supersampling_mode_menu:                   # :213-215
+            supersampling_mode_menu = _put_on_top(supersampling_mode, supersampling_mode_menu)
+
+        info_ref = [None]
+        show_design = functools.partial(_show_design_callback, info_ref, params,
+                                        list(scan_params), v, list(unique_stim_names),
+                                        [list(s) if s is not None else None for s in stim_names],
+                                        frame_period)
+        params_info += [                                                    # :217-230
+            ["stimDurationMode", list(stim_duration_mode_menu), canonical_visible,
+             "How the duration of each stimulation is specified in the design matrix: "
+             "'Event-related': each event has the minimum possible duration given the chosen "
+             "supersampling (generally 1 TR); 'Block': each event lasts until an event of a "
+             "different type is found; 'Set value': uses  the value specified in stimDuration "
+             "parameter. 'From file': the stimulus durations are read from the stim files (only "
+             "mylog file type)."],
+            ["stimDuration", stim_duration, canonical_visible, "type=numeric",
+             "incdec=[-%f %f]" % (frame_period, frame_period), "minmax=[.05 inf]",
+             "incdecType=plusMinus",
+             "Duration of the boxcar function that will be convolved with the HRF model at each "
+             "stimulation event (in sec, resolution=0.05s). This is only used if StimDurationMode "
+             "is set to 'Set value'. For MGL/AFNI files, the duration will be rounded to the "
+             "closest multiple of the frame period (TR), excluding 0."],
+            ["supersamplingMode", list(supersampling_mode_menu), super_sampling_option,
+             "How the design matrix super-sampling is determined. 'Set value': supersampling "
+             "value is set manually in the edit box below, usually to 1 (no super-sampling); "
+             "'Automatic': supersampling is automatically chosen to accomodate the fine temporal "
+             "resolution specified in the stim file (with a 20 Hz resolution limit)."],
+            ["estimationSupersampling", estimation_supersampling, deconvolution_visible,
+             "incdec=[-1 1]", "incdecType=plusMinus", "minmax=[1 inf]",
+             "Supersampling factor of the deconvolution HRF model. Set this to more than 1 in "
+             "order to resolve the estimated HDR at a temporal resolution that is less than the "
+             "frame rate. This is only required if both the design and the acquisition have been "
+             "designed to achieve subsample HDR estimation, and is not supported for MGL/AFNI "
+             "stim files."],
+            ["designSupersampling", design_supersampling, design_supersampling_option,
+             "incdec=[-1 1]", "incdecType=plusMinus", "minmax=[1 inf]",
+             "Supersampling factor of the GLM model. Set this to more than one in order to take "
+             "into account stimulus times and duration that do not coincide with the frame "
+             "period, or to round stimulus presentation times to the nearest sample onset. This "
+             "is not supported for MGL/AFNI stim files."],
+            ["acquisitionDelay", acquisition_delay, "minmax=[0 %f]" % (frame_period - 0.05),
+             "Time (in sec) at which the signal is actually acquired, on average across slices. "
+             "This is normally set to half the frame period. If slice motion correction has been "
+             "used, change to reference slice acquisition time. You might also need to change "
+             "this value for sparse imaging designs."],
+            ["showDesign", 0, "type=pushbutton", "buttonString=Show Design",
+             "Shows the experimental design (before convolution with an HRF model) and the design "
+             "matrix.", "callback", show_design, "passParams=1"],
+            ["numberContrasts", params.numberContrasts, "minmax=[0 inf]", "incdec=[-1 1]",
+             "incdecType=plusMinus",
+             "Number of contrasts on which to perform a T-test. Both contrast values and "
+             "inference test outcomes will be ouput as overlays."],
+            ["computeTtests", params.computeTtests, "type=checkbox", "visible=0",
+             "Whether contrasts are tested for significance using T-tests"],
+            ["numberFtests", params.numberFtests, "minmax=[0 inf]", "incdec=[-1 1]",
+             "incdecType=plusMinus",
+             "Number of F-tests to be computed and output as overlays. An F-test tests the overall "
+             "significance of a collection of contrasts. A collection of contrast is defined by a "
+             "restriction matrix (one contrast per row) "],
+            ["outputEstimatesAsOverlays", params.outputEstimatesAsOverlays, "type=checkbox",
+             "If this is checked, all model parameter estimates will be output as overlays in "
+             "addition to any contrast estimate."],
+        ]
+        info_ref[0] = params_info
+
+        temp = _ask(params_info, "Set design parameters", use_default)    # :233-237
+        if _empty(temp):                                                    # :240-243
+            return temp, params
+
+        current_number_evs = _num(params.numberEVs)                         # :245
+        params, scan_params = convert_stim_to_ev_matrix(params, temp, scan_params,
+                                                        unique_stim_names, stim_names,
+                                                        frame_period)       # :247
+        first_sp = scan_params[scans[0] - 1]
+        temp_names = _cell_list(temp.EVnames) if temp.get("EVnames") is not None else []
+        if _num(temp.numberEVs) != current_number_evs:                      # :249-261
+            params.numberEVs = _num(temp.numberEVs)
+            mlr.disp("User changed the number of EVs")
+        elif first_sp.stimDurationMode == "Set value" and is_empty(first_sp.stimDuration):
+            mlr.warn("Please set a stim duration value")
+        elif len(temp_names) != _num(temp.numberEVs) or any(x is None for x in temp_names):
+            # (a name left empty before the last one leaves [] in MATLAB's cell, on which its
+            # next check, sort, errors: the same warning here)
+            mlr.warn("Please enter a name for all the EVs")
+        elif sorted(temp_names) != sorted(set(temp_names)):
+            mlr.warn("All the EV names must be different")
+        else:
+            keep_asking = False
+
+        if keep_asking and script_mode:     # :263-266 (no GUI: the answer cannot change)
+            return None, params
+    return scan_params, params
+
+
+def _show_design_callback(info_ref, params, scan_params, v, unique_stim_names, stim_names,
+                          frame_period, values):
+    """The Show Design button: ``plotExperimentalDesign(mrParamsGet(vars), params, scanParams,
+    thisView, uniqueStimNames, stimNames, framePeriod)`` -- params and scanParams as they were
+    when the dialog was made (MATLAB puts them into the button's callback)."""
+    return plot_experimental_design(mr_params_get(info_ref[0], values), params, scan_params, v,
+                                    unique_stim_names, stim_names, frame_period)
+
+
+def convert_stim_to_ev_matrix(params, temp_params, scan_params, unique_stim_names, stim_names,
+                              frame_period):
+    """``[params, scanParams] = convertStimToEVmatrix(params, tempParams, scanParams,
+    uniqueStimNames, stimNames, framePeriod)`` (getGlmEVParamsGUI.m:273-327): the design
+    dialog's answer into the stimToEVmatrix (one row per stimulus, from its field), EVs that no
+    stimulus feeds removed, the stimulus duration set from its mode, computeTtests from the number
+    of contrasts; each scan's params get its rows of the matrix, its stimNames and the timing
+    fields, ``params`` the rest. The inputs are not changed."""
+    params = _struct(params)
+    temp = _struct(temp_params)
+    scan_params = list(scan_params)
+    number_evs = int(_num(params.numberEVs))
+    # form stimToEV matrix from fields                                     :275-279
+    stim_to_ev = np.zeros((len(unique_stim_names), number_evs))
+    for i_event, name in enumerate(unique_stim_names):
+        field = fix_bad_chars(name)
+        value = temp[field]
+        if value is None or isinstance(value, str):     # (an empty row: '' in MATLAB)
+            value = np.zeros((1, 0))
+        stim_to_ev[i_event, :] = np.ravel(np.asarray(value, dtype=float))
+        temp = mr_params_remove_field(temp, field)
+    evs_to_remove = [k for k in range(stim_to_ev.shape[1]) if not np.any(stim_to_ev[:, k])]
+    names = list(_cell_list(temp.EVnames)) if temp.get("EVnames") is not None else []
+    for k in evs_to_remove:                                                 # :281-283
+        name = names[k] if k < len(names) and names[k] is not None else ""
+        mlr.disp("(getGlmEVParamsGUI) Removing EV '%s' because it is empty" % name)
+    keep = [k for k in range(stim_to_ev.shape[1]) if k not in evs_to_remove]
+    stim_to_ev = stim_to_ev[:, keep]                                        # :284-287
+    temp.EVnames = [x for k, x in enumerate(names) if k not in evs_to_remove]
+    temp.numberEVs = float(stim_to_ev.shape[1])
+
+    if params.hrfModel == "hrfDeconvolution":                               # :289-291
+        temp.designSupersampling = temp.estimationSupersampling
+    design = _num(temp.designSupersampling)
+    if params.hrfModel == "hrfDeconvolution" or (temp.stimDurationMode == "Event-related"
+                                                 and temp.supersamplingMode != "Automatic"):
+        temp.stimDuration = frame_period / design                           # :292-294
+    elif temp.stimDurationMode in ("From file", "Block"):
+        temp.stimDuration = None
+    elif temp.stimDurationMode == "Set value":
+        # round the duration to a multiple of the supersampled frame period  :297-299
+        if temp.stimDuration is not None and not is_empty(temp.stimDuration):
+            temp.stimDuration = max(frame_period / design,
+                                    frame_period / design
+                                    * float(mround(_num(temp.stimDuration) / frame_period * design)))
+
+    temp.computeTtests = 1.0 if _true(temp.numberContrasts) else 0.0       # :302-306
+
+    for i_scan in _scans(params.scanNum):                                   # :309-317
+        names_scan = list(stim_names[i_scan - 1])
+        which = [unique_stim_names.index(n) for n in names_scan]
+        rows = stim_to_ev[which, :]
+        new_params = mr_params_default([
+            ["stimToEVmatrix", float(rows[0, 0]) if rows.size == 1 else (
+                rows if rows.size else np.zeros((0, 0))),
+             "Matrix forming EVs from combinations of stimulus types"],
+            ["stimNames", cell_row(names_scan), "type=stringArray", "Names of stimulus types"]])
+        sp = mr_params_copy_fields(new_params, scan_params[i_scan - 1])
+        sp = mr_params_copy_fields(temp, sp, ["stimDurationMode", "stimDuration",
+                                              "supersamplingMode", "designSupersampling",
+                                              "estimationSupersampling", "acquisitionDelay"])
+        scan_params[i_scan - 1] = sp
+
+    for f in ("stimDurationMode", "stimDuration", "supersamplingMode", "designSupersampling",
+              "estimationSupersampling", "acquisitionDelay", "showDesign"):    # :319-325
+        temp = mr_params_remove_field(temp, f)
+    params = mr_params_copy_fields(temp, params)                            # :327
+    return params, scan_params
+
+
+def plot_experimental_design(this_scan_params, params, scan_params, v, unique_stim_names,
+                             stim_names, frame_period, *, show=True):
+    """``plotExperimentalDesign(thisScanParams, params, scanParams, thisView, uniqueStimNames,
+    stimNames, framePeriod)`` (getGlmEVParamsGUI.m:333-460), the design dialog's Show Design
+    button: the design dialog's current values turned into the scans' params
+    (convertStimToEVmatrix), then for each scan the stimuli of each EV over time
+    (:func:`~mrpytools.analysis.glmv2.plotstims.plot_stims`, unused stimuli as a grey 'Not used'
+    EV) and the design matrix (an image, its columns labelled 'EV - Component j', the run
+    transitions as dashed red lines), in two new figures, 'plotExperimentalDesign' (a row per
+    scan) and 'plotDesignMatrix' (a column per scan). Returns ``(design_spec, matrix_spec)`` --
+    shown with ``mlr.ui.show_figure(spec, new=True)`` unless ``show`` is False -- or None when the
+    stimulus duration is missing (after a warning)."""
+    from ...plot.figure import RED, Colorbar, FigureSpec, Image, Panel, Text, Trace
+    from ..eventrelated import load_scan
+    from .design import make_design_matrix, test_design_matrix
+    from .plotstims import plot_stims, random_colors, stims_panel
+
+    params, scan_params = convert_stim_to_ev_matrix(params, this_scan_params, scan_params,
+                                                    unique_stim_names, stim_names, frame_period)
+    scans = _scans(params.scanNum)
+    first = scan_params[scans[0] - 1]
+    if first.stimDurationMode == "Set value" and is_empty(first.stimDuration):     # :338-341
+        mlr.warn("Please set a stim duration value")
+        return None
+
+    n_scans = len(scans)
+    params = _struct(params)
+    all_scan_params = _scan_params_list(params, max(scans))
+    ev_names_all = list(params.EVnames)
+    group_num = view_get(v, "groupNum", params.groupName)
+    design_panels, matrix_panels, axis_length = [], [], []
+    for c_scan, i_scan in enumerate(scans, start=1):                        # :351
+        sp = _copy_fields(scan_params[i_scan - 1], all_scan_params[i_scan - 1])   # copyFields
+        colors = random_colors(len(ev_names_all))
+        stim_to_ev = _matrix(sp.stimToEVmatrix)
+        unused = ~np.any(stim_to_ev, axis=1) if stim_to_ev.size else np.zeros(0, dtype=bool)
+        if np.any(unused):                  # replace all unused stimuli by one EV   :355-359
+            stim_to_ev = np.hstack([stim_to_ev, unused.reshape(-1, 1).astype(float)])
+            sp.stimToEVmatrix = stim_to_ev
+            ev_names_all.append("Not used")
+            colors = np.vstack([colors, [.85, .85, .85]])       # last color for unused stims
+        all_scan_params[i_scan - 1] = sp
+        params.scanParams = list(all_scan_params)
+        params.EVnames = list(ev_names_all)
+
+        d = load_scan(v, i_scan, group_num, 0)                              # :361
+        d = _get_stimvol(d, sp)
+        design = _num(d.designSupersampling) if "designSupersampling" in d else 1.0
+        hrf_params, hrf = _feval_hrf(params.hrfModel, params.hrfParams, _num(d.tr) / design,
+                                     _num(sp.acquisitionDelay), True, nargout=2)
+        params.hrfParams = hrf_params
+        d = d.copy(deep=False)
+        d.hrf = hrf
+        d, _ = event_related_pre_process(d, sp.get("preprocess"))
+        d = make_design_matrix(d, params, 1, i_scan)                        # :365
+        n_hrf = int(_num(d.nHrfComponents))
+        if ev_names_all[-1] == "Not used":                                  # :366-374
+            scm = None if d.scm is None else np.asarray(d.scm)[:, :np.asarray(d.scm).shape[1] - n_hrf]
+            ev_names = ev_names_all[:-1]
+            n_hdr = int(_num(d.nhdr)) - 1
+        else:
+            scm = None if d.scm is None else np.asarray(d.scm)
+            ev_names = list(ev_names_all)
+            n_hdr = int(_num(d.nhdr))
+        test_design_matrix(scm, n_hdr, n_hrf, ev_names)                     # :375
+
+        description = view_get(v, "description", i_scan)    # (the current group, as MATLAB)
+        full_scm = None if d.scm is None else np.asarray(d.scm)
+        if full_scm is not None and full_scm.size and \
+                full_scm.shape[1] == len(ev_names_all) * n_hrf:             # :379
+            ev_matrix = np.asarray(d.EVmatrix)
+            axis_length.append(ev_matrix.shape[0] / design * _num(d.tr))
+            rt = None if is_empty(d.get("runTransitions")) else \
+                np.atleast_2d(np.asarray(d.runTransitions, dtype=float))
+            sp_plot = plot_stims(ev_matrix, d.get("stimDurations"), _num(d.tr) / design, colors,
+                                 (0.0, 1.0), rt)                            # :385
+            design_panels.append(stims_panel(sp_plot, c_scan - 1, 0, title=str(description),
+                                             legend=ev_names_all,
+                                             transition_label="Run Transitions",
+                                             tag=f"design{i_scan}"))
+            # the design matrix                                              :399-442
+            m = scm if scm is not None else np.zeros((0, 0))
+            lo, hi = min(0.0, float(np.min(m))) if m.size else 0.0, \
+                max(0.0, float(np.max(m))) if m.size else 1.0    # (pcolor's padding row of 0s)
+            labels = []
+            for i, name in enumerate(ev_names):
+                for j in range(1, n_hrf + 1):
+                    labels.append(f"{name} - Component {j}")
+            texts = [Text(float(k + 1), m.shape[0] + 0.5, lab, halign="right", valign="top")
+                     for k, lab in enumerate(labels)]
+            hlines, traces = [], []
+            if rt is not None:
+                for i_run in range(1, rt.shape[0]):
+                    hlines.append((float(rt[i_run, 0]) / design, RED, "--"))
+            last = i_scan == scans[-1]
+            legend = bool(last and rt is not None and rt.shape[0] > 1)
+            if legend:
+                traces.append(Trace(np.array([np.nan]), np.array([np.nan]), "line", RED,
+                                    label="Run transitions"))
+            matrix_panels.append(Panel(0, c_scan - 1, ylabel="Scans", traces=traces,
+                                       image=Image(m, cmap="gray", clim=(lo, hi) if hi > lo else None),
+                                       ydir="reverse", texts=texts, hlines=hlines,
+                                       xticks=list(range(1, m.shape[1] + 1)),
+                                       colorbar=Colorbar("eastoutside") if last else None,
+                                       legend=legend, tag=f"matrix{i_scan}"))
+        else:                                                               # :444-449
+            axis_length.append(0.0)
+            design_panels.append(Panel(c_scan - 1, 0, axis_off=True, xlim=(0.0, 1.0),
+                                       ylim=(0.0, 1.0),
+                                       texts=[Text(.5, .5, "%s\nNumber of EVs does not match\n"
+                                                   "Change the stimToEV matrix for this scan"
+                                                   % description, halign="center")],
+                                       tag=f"design{i_scan}"))
+
+    # resize the axes according to the length of each sequence              :452-460
+    max_len = max(axis_length) if axis_length else 0.0
+    ncols = 1
+    if n_scans > 1 and max_len > 0 and len({round(x, 9) for x in axis_length if x}) > 1:
+        ncols = 20
+        resized = []
+        for p, length in zip(design_panels, axis_length):
+            span = max(1, int(round(ncols * length / max_len))) if length else ncols
+            import dataclasses
+            resized.append(dataclasses.replace(p, colspan=span))
+        design_panels = resized
+    design_spec = FigureSpec("plotExperimentalDesign", n_scans, ncols, design_panels)
+    matrix_spec = FigureSpec("plotDesignMatrix", 1, n_scans, matrix_panels)
+    if show:
+        mlr.ui.show_figure(design_spec, new=True)
+        mlr.ui.show_figure(matrix_spec, new=True)
+    return design_spec, matrix_spec
+
+
+# ==============================================================================================
+# getGlmTestParamsGUI.m
+# ==============================================================================================
+def _ftest_name(k) -> str:
+    """``sprintf('fTest%2d', k)``."""
+    return "fTest%2d" % k
+
+
+def _column_cell(items) -> np.ndarray:
+    """MATLAB's ``restrictions{k,1} = ...``: an n x 1 cell ({} when empty)."""
+    out = np.empty((len(items), 1) if items else (0, 0), dtype=object)
+    for k, x in enumerate(items):
+        out[k, 0] = x
+    return out
+
+
+def _off_diagonal_nonzero(m) -> bool:
+    """``dotProducts = m*m'; any(dotProducts(~diag(ones(length(dotProducts),1))))``."""
+    m = _matrix(m)
+    if m.size == 0:
+        return False
+    dots = m @ m.T
+    off = ~np.eye(dots.shape[0], dtype=bool)
+    return bool(np.any(dots[off]))
+
+
+def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None):
+    """``params = getGlmTestParamsGUI(thisView, params, useDefault)``: the dialog 'Statistics Menu
+    (Contrasts, parametricT-tests and F-tests)' -- the contrasts matrix (a row per contrast, a
+    column per EV), the T-tests' side, each F-test's name and restriction matrix, the HRF
+    components to test and how to combine them, FDR / FWE adjustments, the contrast overlays'
+    alpha, the threshold and whether to show the advanced menu; then
+    :func:`get_glm_advanced_statistic_params_gui` (``refuse_raises`` goes to it). Empty contrasts
+    and F-tests are discarded (with a warning). Returns the params, None for Cancel (or a failed
+    check in script mode), :data:`CLOSED` for a window's close button."""
+    use_default = bool(use_default)
+    script_mode = use_default or not _interactive()
+    keep_asking = True
+    params = _struct(params)
+
+    while keep_asking:                                                      # :14
+        number_evs = int(_num(params.numberEVs))
+        if "contrasts" in params and isinstance(params.contrasts, str) and params.contrasts == "all":
+            params.numberContrasts = params.numberEVs                       # :16-18
+        number_contrasts = int(_num(params.numberContrasts))
+        if _not_defined(params, "contrasts") or not _isnumeric(params.contrasts) or \
+                _shape(params.contrasts)[1] != number_evs:                  # :19-22
+            params.contrasts = np.eye(number_contrasts, number_evs)
+        contrasts = _matrix(params.contrasts)
+        if number_contrasts > contrasts.shape[0]:                           # :24-28
+            contrasts = np.vstack([contrasts, np.zeros((number_contrasts - contrasts.shape[0],
+                                                        contrasts.shape[1]))])
+        elif number_contrasts < contrasts.shape[0]:
+            contrasts = contrasts[:number_contrasts, :]
+        params.contrasts = contrasts
+        if _not_defined(params, "tTestSide"):                               # :29-31
+            params.tTestSide = "Both"
+
+        number_ftests = int(_num(params.numberFtests))
+        if _not_defined(params, "fTestNames") or _numel(params.fTestNames) != number_ftests:
+            params.fTestNames = [_ftest_name(k) for k in range(1, number_ftests + 1)]   # :33-39
+        restrictions = _cell_list(params.restrictions) if "restrictions" in params else []
+        if _not_defined(params, "restrictions") or len(restrictions) != number_ftests or \
+                _shape(restrictions[0])[1] != number_evs:                   # :40-46
+            params.restrictions = [np.zeros((number_evs - 1, number_evs))
+                                   for _ in range(number_ftests)]
+
+        # the model HRF, for the number of components per EV (all scans are assumed to have the
+        # same sampling: needed for the deconvolution case)                 :48-53
+        scans = _scans(params.scanNum)
+        frame_period = _num(view_get(v, "framePeriod", scans[0],
+                                     view_get(v, "groupNum", params.groupName)))
+        sp_first = _scan_params_list(params)[scans[0] - 1]
+        _hp, hrf = _feval_hrf(params.hrfModel, params.hrfParams,
+                              frame_period / _num(sp_first.estimationSupersampling), None, True,
+                              nargout=2)
+        n_components = int(np.atleast_2d(np.asarray(hrf, dtype=float)).shape[1]) \
+            if np.ndim(hrf) >= 2 else (1 if np.size(hrf) else 0)
+        if _not_defined(params, "componentsToTest") or \
+                _numel(params.componentsToTest) != n_components:            # :54-56
+            params.componentsToTest = np.ones((1, n_components))
+        if _not_defined(params, "componentsCombination"):                   # :57-74
+            params.componentsCombination = "Or"
+        if _not_defined(params, "fweAdjustment"):
+            params.fweAdjustment = 0.0
+        if _not_defined(params, "fdrAdjustment"):
+            params.fdrAdjustment = 1.0
+        if _not_defined(params, "alphaContrastOverlay"):
+            params.alphaContrastOverlay = "FDR"
+        if _not_defined(params, "statisticalThreshold"):
+            params.statisticalThreshold = .05
+        if _not_defined(params, "showAdvancedStatisticMenu"):
+            params.showAdvancedStatisticMenu = 0.0
+
+        t_test_side_menu = _put_on_top(params.tTestSide, ["Both", "Right", "Left"])      # :76-78
+        combination_menu = _put_on_top(params.componentsCombination, ["Add", "Or"])
+        alpha_menu = _put_on_top(params.alphaContrastOverlay, ["FDR", "FWE", "Uncorrected", "None"])
+
+        contrast_visible = "visible=1" if number_contrasts else "visible=0"  # :80-99
+        t_test_visible = "visible=1" if _true(params.computeTtests) else "visible=0"
+        f_test_visible = "visible=1" if number_ftests else "visible=0"
+        test_visible = "visible=1" if (_true(params.computeTtests) or number_ftests) else "visible=0"
+        component_visible = "visible=1" if ((_true(params.computeTtests) or number_ftests)
+                                            and n_components > 1) else "visible=0"
+
+        ftest_names = list(_cell_list(params.fTestNames))
+        restrictions = list(_cell_list(params.restrictions))
+        params_info = [                                                     # :101-107
+            ["EVnames", list(_cellstr(params.EVnames)), "type=stringarray", "editable=0",
+             "Name of the EVs"],
+            ["contrasts", _value_for_dialog(params.contrasts), contrast_visible, "incdec=[-1 1]",
+             "incdecType=plusMinus",
+             "Each row is a linear combination of EVs that defines a contrast of interest. Each "
+             "contrast will be output as an overlay."],
+            ["tTestSide", list(t_test_side_menu), t_test_visible, "type=popupmenu",
+             "Sidedness of contrast T-tests (Both = two-sided, Right = one-sided positive, Left = "
+             "one-sided negative)"],
+        ]
+        for k in range(1, number_ftests + 1):                               # :108-113
+            params_info.append([fix_bad_chars(_ftest_name(k)), ftest_names[k - 1], f_test_visible,
+                                "Name of F-test " + num2str(k)])
+            params_info.append([fix_bad_chars("restriction%2d" % k),
+                                _value_for_dialog(restrictions[k - 1]), f_test_visible,
+                                "incdec=[-1 1]", "incdecType=plusMinus",
+                                "Restriction matrix defining F-test " + num2str(k) + "."])
+        params_info += [                                                    # :114-123
+            ["componentsToTest", _value_for_dialog(params.componentsToTest), component_visible,
+             "Vector defining which HRF component of each EV are tested for significance. Put "
+             "zeros to exclude components or a non-zero weight to include them. "],
+            ["componentsCombination", list(combination_menu), component_visible, "type=popupmenu",
+             "How to combine EV components. 'Add' adds the weighted components into a single EV "
+             "for contrasts/F-test. 'Or' ignores the weights and tests contrasts/F-tests at any "
+             "component that is not 0. Note that 'Or' is not compatible with one-sided T-tests"],
+            ["fdrAdjustment", params.fdrAdjustment, test_visible, "type=checkbox",
+             "Adjusts test outcomes for false discovery rate control (see advanced menu to change "
+             "the method; default is the adaptive step-up method)"],
+            ["fweAdjustment", params.fweAdjustment, test_visible, "type=checkbox",
+             "Adjusts test outcomes for familywise error rate control by Bonferroni-type methods "
+             "(see advanced menu to change the method; default is the adaptive step-down method)"],
+            ["alphaContrastOverlay", list(alpha_menu), test_visible, "type=popupmenu",
+             "Sets alpha overlay of contrast overlay(s) to one of the computed significance "
+             "values."],
+            ["statisticalThreshold", params.statisticalThreshold, test_visible, "minmax=[0 1]",
+             "Threshold (expressed as a p-value) that will be applied to the statistical maps. "
+             "The threshold is not applied to the data themselves but to the range property of "
+             "the overlay and can therefore be modified after running the analysis. The "
+             "threshold p-value is automatically converted to the corresponding Z or -log10(P) "
+             "value."],
+            ["showAdvancedStatisticMenu", params.showAdvancedStatisticMenu, test_visible,
+             "type=checkbox",
+             "Advanced settings for correlated noise correction, test outputs, FDR/FWE "
+             "corrections, bootstrap/permutation tests and confidence intervals."],
+        ]
+
+        temp = _ask(params_info, "Statistics Menu (Contrasts, parametricT-tests and F-tests)",
+                    use_default)                                            # :125-129
+        if _empty(temp):                                                    # :132-135
+            return temp
+
+        params = mr_params_copy_fields(temp, params)                        # :137
+        # check that contrasts are not empty                                 :139-153
+        actual_contrasts = 0
+        if is_empty(params.contrasts):
+            params.contrasts = None         # (mrParamsDialog returns '' for an empty array)
+        else:
+            c = _matrix(params.contrasts)
+            kept = []
+            for k in range(number_contrasts):
+                if not np.any(c[k, :]):
+                    mlr.warn("(getGlmTestParamsGUI) Discarding empty contrast")
+                else:
+                    actual_contrasts += 1
+                    kept.append(c[k, :])
+            params.contrasts = np.vstack(kept) if kept else np.zeros((0, c.shape[1]))
+        params.numberContrasts = float(actual_contrasts)
+        if not actual_contrasts:                                            # :154-156
+            params.computeTtests = 0.0
+
+        all_contrasts = _matrix(params.contrasts)                           # :158-163
+        if _off_diagonal_nonzero(all_contrasts):
+            mlr.warn("(getGlmTestParamsGUI) Contrasts are not pairwise orthogonal.")
+
+        # check that F-tests are not empty                                   :166-181
+        kept_restrictions, kept_names = [], []
+        actual_ftests = 0
+        for k in range(1, number_ftests + 1):
+            rname = fix_bad_chars("restriction%2d" % k)
+            this = params[rname]
+            params = mr_params_remove_field(params, rname)
+            m = None if (this is None or isinstance(this, str)) else _matrix(this)
+            if m is None or not np.any(m):
+                mlr.warn("(getGlmTestParamsGUI) Discarding F-test with empty restriction matrix.")
+            else:
+                actual_ftests += 1
+                kept_names.append(params[fix_bad_chars(_ftest_name(k))])
+                kept_restrictions.append(m)
+                all_contrasts = m if all_contrasts.size == 0 else np.vstack([all_contrasts, m])
+            params = mr_params_remove_field(params, fix_bad_chars(_ftest_name(k)))
+        restrictions_cell = _column_cell(kept_restrictions)
+        names_cell = cell_row(kept_names, empty=(0, 0))       # ({} when there is none)
+        params = mr_params_copy_fields(mr_params_default([                  # :182-187
+            ["fTestNames", names_cell, "Self-explanatory"],
+            ["restrictions", restrictions_cell,
+             "Restrictions matrix defining F-tests. Each line of each matrix defines a contrast "
+             "of EVs."]]), params)
+        params.restrictions = restrictions_cell   # (mrParamsDefault changed these two values)
+        params.fTestNames = names_cell
+
+        orthogonal = True                                                   # :190-197
+        for k, r in enumerate(kept_restrictions, start=1):
+            if _off_diagonal_nonzero(r):
+                mlr.warn("(getGlmTestParamsGUI) Contrasts for restriction matrix %i are not "
+                         "pairwise orthogonal." % k)
+                orthogonal = False
+
+        # the correction (FDR or FWE) of the chosen alpha overlay            :200-207
+        if _true(params.computeTtests) and params.alphaContrastOverlay == "FDR" \
+                and not _true(params.fdrAdjustment):
+            params.fdrAdjustment = 1.0
+            mlr.warn("(getTestParamsGUI) setting params.fdrAdjustment to Yes because it is the "
+                     "selected contrast overlay alpha")
+        if _true(params.computeTtests) and params.alphaContrastOverlay == "FWE" \
+                and not _true(params.fweAdjustment):
+            params.fweAdjustment = 1.0
+            mlr.warn("(getTestParamsGUI) setting params.fweAdjustment to Yes because it is the "
+                     "selected contrast overlay alpha")
+
+        # consistency of parameters                                          :210-230
+        if _true(params.numberContrasts) and _true(params.computeTtests) and \
+                params.tTestSide != "Both" and \
+                int(np.count_nonzero(np.asarray(params.componentsToTest, dtype=float))) > 1 and \
+                params.componentsCombination == "Or":
+            mlr.warn("(getTestParamsGUI) One-sided T-tests on several EV components with 'Or' "
+                     "combination are not implemented")
+        elif not orthogonal:
+            pass
+        else:
+            params.numberFtests = float(actual_ftests)
+            params.numberContrasts = float(actual_contrasts)
+            temp = get_glm_advanced_statistic_params_gui(v, params, use_default,
+                                                         refuse_raises=refuse_raises)
+            if _empty(temp):                    # Cancel: this dialog again
+                if temp is CLOSED:
+                    return temp
+                keep_asking = True
+            else:
+                params = temp
+                keep_asking = False
+        if keep_asking and script_mode:         # :231-234
+            return None
+    return params
+
+
+def _value_for_dialog(x):
+    """A numeric default for a paramsInfo row as MATLAB passes it: a number for a scalar, a 2-D
+    array otherwise, an empty array (which the dialog shows as an empty string)."""
+    if x is None or (isinstance(x, str) and x == ""):
+        return np.zeros((0, 0))
+    if isinstance(x, str):
+        return x
+    a = _matrix(x)
+    if a.size == 1:
+        return float(a[0, 0])
+    return a.copy()
+
+
+# ==============================================================================================
+# getGlmAdvancedStatisticParamsGUI.m
+# ==============================================================================================
+def get_glm_advanced_statistic_params_gui(v, params, use_default=False, *, refuse_raises=None):
+    """``params = getGlmAdvancedStatisticParamsGUI(thisView, params, useDefault)``: the dialog
+    'Advanced Statistics Menu' -- noise-correlation correction, the test output (P, Z or
+    -log10(P): the 'statisticalTestOutput' preference by default), parametric tests, the FWE and
+    FDR methods, true-null estimation, the bootstrap/permutation options and TFCE (disabled when
+    the 'fslPath' preference says FSL is not installed) -- shown only when
+    ``params.showAdvancedStatisticMenu`` is set; otherwise its defaults are taken. Returns the
+    params, None for Cancel (or a failed check in script mode, or when the menu was not shown:
+    MATLAB would then ask again with the same answer for ever -- the statistics menu comes back),
+    :data:`CLOSED` for the window's close button. Options that are not ported are refused: with a
+    warning and reset, or with NotImplementedError when ``refuse_raises`` (default: ``use_default``
+    or no GUI to ask)."""
+    use_default = bool(use_default)
+    if refuse_raises is None:
+        refuse_raises = use_default or not _interactive()
+    keep_asking = True
+    params = _struct(params)
+
+    while keep_asking:                                                      # :14
+        defaults = (("covCorrectionMethod", "generalizedLeastSquares"),     # :16-86
+                    ("covEstimation", "singleTukeyTapers"), ("covFactorization", "Cholesky"),
+                    ("outputStatistic", 0.0), ("testOutput", None), ("bootstrapIntervals", 0.0),
+                    ("alphaConfidenceIntervals", 0.05), ("TFCE", 0.0), ("parametricTests", 1.0),
+                    ("bootstrapTests", 0.0), ("permutationTests", 0.0), ("nResamples", 10000.0),
+                    ("bootstrapFweAdjustment", 0.0), ("permutationFweAdjustment", 0.0),
+                    ("resampleFweMethod", "Adaptive Step-down"), ("fweAdjustment", 0.0),
+                    ("fweMethod", "Adaptive Step-down"), ("fdrAdjustment", 0.0),
+                    ("fdrAssumption", "Independence/Positive dependence"),
+                    ("fdrMethod", "Adaptive Step-up"), ("trueNullsEstimationMethod", "Least Squares"),
+                    ("trueNullsEstimationThreshold", .05), ("noDoubleBootstrap", 0.0))
+        for name, value in defaults:
+            if _not_defined(params, name):
+                params[name] = get_pref("statisticalTestOutput") if name == "testOutput" else value
+
+        if str(get_pref("fslPath")) == "FSL not installed":                 # :88-93
+            params.TFCE = 0.0
+            tfce_option = "enable=0"
+        else:
+            tfce_option = "visible=1"
+
+        cov_method_menu = _put_on_top(params.covCorrectionMethod,           # :95-103
+                                      ["varianceCorrection", "preWhitening",
+                                       "generalizedLeastSquares"])
+        cov_estimation_menu = _put_on_top(params.covEstimation,
+                                          ["singleTukeyTapers", "dampenedOscillator"])
+        cov_factorization_menu = _put_on_top(params.covFactorization, ["Cholesky"])
+        test_output_menu = _put_on_top(params.testOutput, ["P value", "Z value", "-log10(P) value"])
+        resample_fwe_menu = _put_on_top(params.resampleFweMethod,
+                                        ["Single-step", "Adaptive Single-step", "Step-down",
+                                         "Adaptive Step-down"])
+        fdr_assumption_menu = _put_on_top(params.fdrAssumption,
+                                          ["Independence/Positive dependence", "None"])
+        fwe_method_menu = _put_on_top(params.fweMethod,
+                                      ["Single-step (Bonferroni)", "Adaptive Single-step",
+                                       "Step-down (Holm)", "Adaptive Step-down",
+                                       "Step-up (Hochberg)", "Hommel"])
+        fdr_method_menu = _put_on_top(params.fdrMethod,
+                                      ["Step-up", "Adaptive Step-up", "Two-stage Step-up",
+                                       "Multiple-stage Step-down", "Multiple-stage Step-up"])
+        true_nulls_menu = _put_on_top(params.trueNullsEstimationMethod,
+                                      ["Lowest Slope", "Raw P-values Cut-off", "Least Squares"])
+
+        params_info = [                                                     # :105-130
+            ["covCorrection", params.covCorrection, "type=checkbox",
+             "(EXPERIMENTAL) Correction for temporally-correlated noise. Correcting for noise "
+             "correlation is important for single-subject level statistics but significantly "
+             "increases analysis time. Uncorrected correlated noise biases statistical "
+             "significance of contrasts/F-tests but should not affect parameter estimates "
+             "(contrasts values)."],
+            ["covCorrectionMethod", list(cov_method_menu), "type=popupmenu",
+             "contingent=covCorrection",
+             "Type of noise correlation correction. Generalized least square is the preferred "
+             "method, but pre-whitening gives identical results and is more efficient in "
+             "conjunction with bootstrap/permutation statistics. Variance correction is less "
+             "conservative but faster (see Wiki for the different algorithms and computing time "
+             "comparison)."],
+            ["covEstimation", list(cov_estimation_menu), "visible=0", "type=popupmenu",
+             "contingent=covCorrection", "Type of Estimation of the noise covariance matrix"],
+            ["covFactorization", list(cov_factorization_menu), "visible=0", "type=popupmenu",
+             "contingent=covCorrection",
+             "Type of factorization of the covariance matrix for the computation of the "
+             "pre-whitening filter"],
+            ["outputStatistic", params.outputStatistic, "type=checkbox",
+             "Outputs the statistic (T/F) as an overlay in addition to the Z-transform/P value"],
+            ["testOutput", list(test_output_menu), "type=popupmenu",
+             "Type of statistics for output overlay.  P: outputs the probability value associated "
+             "with the T/F statistic. Z: outputs standard normal values associated with "
+             "probability p. Default output can be set using mrSetPref. P-values less than 1e-16 "
+             "will be replaced by 0, corresponding Z values by +/-8.209536145151493, and "
+             "corresponding -10log(P) values by 15.653559774527022"],
+            ["parametricTests", params.parametricTests, "type=checkbox",
+             "Performs parametric T-tests on contrasts and parametric F-tests. Disable this if you "
+             "only want bootstrap or permutation-based T/F-tests."],
+            ["fweAdjustment", params.fweAdjustment, "type=checkbox",
+             "Whether to perform adjustments for Bonferroni-type familywise error rate (FWER) "
+             "control"],
+            ["fweMethod", list(fwe_method_menu), "contingent=fweAdjustment", "type=popupmenu",
+             "Bonferroni-type FWER control method. Hommel method is the most powerful of "
+             "non-adaptive methods. Adaptive methods estimate the number of true Null hypotheses "
+             "from the raw p-values, making the procedure more powerful, but are only implemented "
+             "for single-step and step-up methods."],
+            ["fdrAdjustment", params.fdrAdjustment, "type=checkbox",
+             "Whether to perform adjustments for false discovery rate (FDR) control"],
+            ["fdrAssumption", list(fdr_assumption_menu), "contingent=fdrAdjustment",
+             "type=popupmenu",
+             "Distributional assumption for the FDR adjustment methods. Most FDR methods assume "
+             "that tests are independent or positively correlated, although some have a "
+             "correcting factor in case no such assumption is made"],
+            ["fdrMethod", list(fdr_method_menu), "contingent=fdrAdjustment", "type=popupmenu",
+             "Type of FDR control adjustment method. The multistep adaptive method is supposedly "
+             "the most powerful"],
+            ["trueNullsEstimationMethod", list(true_nulls_menu), "type=popupmenu",
+             "Method to estimate the number of true null outcomes for adaptive adjustment "
+             "methods"],
+            ["trueNullsEstimationThreshold", params.trueNullsEstimationThreshold,
+             "Raw p-values cutoff for true nulls estimation"],
+            ["bootstrapTests", params.bootstrapTests, "type=checkbox",
+             "(EXPERIMENTAL) Performs non-parametric residual bootstrap tests on T/F values. "
+             "Bootstrapping consists in resampling the residuals with replacement after OLS/GLS "
+             "fit, using these bootstrapped residuals as the new time-series for OLS/GLS fitting "
+             "and estimating the null-hypothesis distributions for nResamples resamplings."],
+            ["permutationTests", params.permutationTests, "type=checkbox",
+             "(EXPERIMENTAL) Performs non-parametric permutation tests on contrasts/F values. "
+             "Permutations constist in shuffling stimulus event labels, re-fitting the GLM using "
+             "OLS/GLS and estimating the null-hypothesis distribution for each statistic for "
+             "nResamples permutations."],
+            ["nResamples", params.nResamples, "minmax=[10 inf]",
+             "Number of iterations for bootstrap/permutation tests."],
+            ["bootstrapIntervals", params.bootstrapIntervals, "type=checkbox",
+             "(EXPERIMENTAL) Whether to compute bootstrap confidence intervals for contrasts and "
+             "parameter estimates"],
+            ["alphaConfidenceIntervals", params.alphaConfidenceIntervals,
+             "contingent=bootstrapIntervals", "minmax=[0 1]",
+             "Confidence Intervals will be computed as quantiles [alpha/2 1-alpha/2] of the "
+             "bootstrap-estimated null distribution"],
+            ["bootstrapFweAdjustment", params.bootstrapFweAdjustment, "type=checkbox",
+             "(EXPERIMENTAL) Adjusts P-values for familywise error rate control by residuals "
+             "bootstrapping."],
+            ["permutationFweAdjustment", params.permutationFweAdjustment, "type=checkbox",
+             "(EXPERIMENTAL) Adjusts P-values for familywise error rate control by permutations."],
+            ["resampleFweMethod", list(resample_fwe_menu), "type=popupmenu",
+             "Bootstrap/permutation-based family-wise error control method. Adaptive methods "
+             "estimate the number of true Null hypotheses form the raw p-values. Adaptive "
+             "Step-down is the most powerful"],
+            ["noDoubleBootstrap", params.noDoubleBootstrap, "type=checkbox",
+             "Prevents boostrap-based FWER control adjustment on bootstrap P-value to spare "
+             "memory"],
+            ["TFCE", params.TFCE, tfce_option, "type=checkbox",
+             "Performs Threshold Free Cluster Enhancement on T/F maps using fslmaths. This option "
+             "is only enabled if a path is specified for FSL by running "
+             "mrSetPref('fslPath','yourpath'). In addition it can only be used in conjonction "
+             "with bootstrap/permutation tests or resample-based FWER control adjustment."],
+        ]
+
+        dialog_shown = _true(params.showAdvancedStatisticMenu) and not use_default
+        temp = _ask(params_info, "Advanced Statistics Menu", not dialog_shown)   # :132-136
+        if _empty(temp):                                                    # :139-142
+            return temp
+        # no dialog shown (or nobody to ask): asking again gives the same answer
+        script_mode = not dialog_shown or not _interactive()
+
+        params = mr_params_copy_fields(temp, params)                        # :144
+        if is_empty(params.TFCE):           # (mrParamsGet empties disabled fields)  :146-148
+            params.TFCE = 0.0
+
+        params, refused = _refuse(_ADVANCED_REFUSED, params, "getGlmAdvancedStatisticParamsGUI",
+                                  refuse_raises)
+        in_rois = params.analysisVolume in ("Loaded ROI(s)", "Visible ROI(s)")
+        any_tests = _true(params.computeTtests) or _true(params.numberFtests)
+        resample_fwe = _true(params.bootstrapFweAdjustment) or \
+            _true(params.permutationFweAdjustment)
+        first_sp = _scan_params_list(params)[_scans(params.scanNum)[0] - 1]
+        if refused:
+            continue                                # the dialog again, with the choices reset
+        elif any_tests and _true(params.permutationTests) and \
+                first_sp.stimDurationMode in ("From file", "Block"):        # :151-152
+            mlr.warn("(getTestParamsGUI) Permutation tests are not compatible with stimulus "
+                     "duration from log file or block mode")
+        elif _true(params.TFCE) and _true(params.parametricTests) and resample_fwe and \
+                params.resampleFweMethod in ("Step-down", "Adaptive Step-down"):
+            mlr.warn("(getTestParamsGUI) Step-down resample-based FWE adjustment is not "
+                     "implemented for TFCE-transformed data")
+        elif _true(params.TFCE) and _true(params.parametricTests) and resample_fwe and \
+                params.resampleFweMethod == "Adaptive Single-step":
+            mlr.warn("(getTestParamsGUI) Adaptive resample-based FWE adjustment is not "
+                     "implemented for TFCE-transformed data")
+        elif _true(params.fdrAdjustment) and params.fdrAssumption == "None" and \
+                params.fdrMethod in ("Adaptive Step-down", "Multiple-stage Adaptive Step-up"):
+            mlr.warn("(getTestParamsGUI) Multi-stage and Step-down adaptive FDR adjustments "
+                     "require the assumption that voxel are independent or positively correlated")
+        elif _true(params.bootstrapTests) and not in_rois:
+            mlr.warn("(getTestParamsGUI) Bootstrap tests are currently only allowed for ROI(s) "
+                     "analyses")
+        elif _true(params.bootstrapFweAdjustment) and _true(params.bootstrapTests) and not in_rois:
+            mlr.warn("(getTestParamsGUI) Resampled-based FWE adjustments are currently only "
+                     "allowed for ROI(s) analyses")
+        elif _true(params.permutationTests):
+            # MATLAB's check reads allContrasts, which getGlmTestParamsGUI does not pass here:
+            # "Undefined function or variable" (permutation tests are refused above anyway)
+            raise NameError("Undefined function or variable 'allContrasts'.")
+        elif _true(params.TFCE) and not (_true(params.bootstrapTests) or resample_fwe
+                                          or _true(params.permutationTests)):
+            mlr.warn("(getTestParamsGUI) TFCE requires resampling tests (bootstrap, permutation "
+                     "or resample-based FWE control)")
+        elif _true(params.permutationTests) and _true(params.permutationFweAdjustment) and \
+                not _true(params.parametricTests):
+            mlr.warn("(getTestParamsGUI) permutation-based adjustment for permutation tests is "
+                     "not implemented")
+        elif _true(params.bootstrapFweAdjustment) and not (_true(params.bootstrapTests)
+                                                           or _true(params.parametricTests)):
+            mlr.warn("(getTestParamsGUI) bootstrap-based FWE adjustments must be performed on "
+                     "bootsrap or parametric tests")
+        elif _true(params.permutationFweAdjustment) and not (_true(params.permutationTests)
+                                                             or _true(params.parametricTests)):
+            mlr.warn("(getTestParamsGUI) permutation-based FWE adjustments must be performed on "
+                     "permutation or parametric tests")
+        elif (_true(params.fweAdjustment) or _true(params.fdrAdjustment)) and \
+                not (_true(params.permutationTests) or _true(params.parametricTests)
+                     or _true(params.bootstrapTests)):
+            mlr.warn("(getTestParamsGUI) FWE/FDR adjustments must be performed on "
+                     "bootstrap/permutation/parametric tests")
+        else:
+            keep_asking = False
+        if keep_asking and (use_default or script_mode):   # :178-181
+            return None
+    return params

@@ -328,7 +328,12 @@ def test_gui_logic_interrogator_helpers(sess):
     from mrpytools.gui import logic as L
     assert L.interrogator_choices() == ["timecoursePlot", "makeFlat", "searchForVoxel",
                                         "corAnalPlot", "timeSeriesStatsPlot",
-                                        "eventRelatedPlot", "glmContrastPlot"]
+                                        "eventRelatedPlot", "glmContrastPlot",
+                                        # GLM_v2's interrogatorFunctions, in dir's order
+                                        "computeImageSNR", "computeTemporalSNR", "dummy",
+                                        "findMaxRoi", "getMaxRoiHrf",
+                                        "getOverlayFromGlmAnalysis", "roiBaseOverlayPlot",
+                                        "roiHistogram", "roisConfidenceInterval"]
     assert L.check_interrogator(" timecoursePlot ", "corAnalPlot") == "timecoursePlot"
     assert L.check_interrogator("nonexistent", "corAnalPlot") == "corAnalPlot"   # reverts
     v, _ = sess

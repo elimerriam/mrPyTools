@@ -62,6 +62,9 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | export | export_check.m | `export_check('~/data/s001720171026')` | test_export_reference.py |
 | render3d | render3d_check.m | `render3d_check('~/data/s001720171026')` | test_render3d_reference.py |
 | anatomy | anatomy_check.m | `anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_anatomy_reference.py, test_multibase_reference.py |
+| glmv2 | glmv2_check.m | `glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2_reference.py, test_glmv2_params_reference.py |
+| glmv2plots | glmv2plots_check.m | `glmv2plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2plots_reference.py |
+| glmv2tools | glmv2tools_check.m | `glmv2tools_check('~/data/s001720171026')` | test_glmv2tools_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -391,3 +394,75 @@ as a whole when MATLAB cannot make a figure). A reference file made before secti
 still compares sections A-D; the section E tests skip until anatomy_check is run again. Nothing is
 saved into the session or the surfRelax folder; section E's figure is deleted at the end (also
 when an error stops the script).
+
+## GLM_v2 analysis validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
+glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+```
+
+builds the parameters of GLM_v2's Analysis > GLM analysis (v2) without its dialogs (glmAnalysisGUI
+with defaultParams on a view without a window, the settings a user would choose preset) and runs
+glmAnalysis itself, end to end, on the 7T session's Concatenation scan (location_x_orientation, 4
+conditions): 12 configurations on a box of 30 x 40 x 3 voxels around the stored erAnal's best voxel
+([61 90; 1 40; 22 24]; its y = 1 column is NaN in the data) -- hrfDoubleGamma with T- and F-tests and
+the default FDR/FWE adjustments; with its derivative ('Or'; 'Add' with weights and 'Right'; one
+component and 'Left'); hrfBoxcar; hrfDeconvolution; the Z and -log10(P) outputs and other
+adjustment methods; 'Block' and 'Set value' durations, another acquisition delay, no design
+high-pass, EVs combining conditions -- and two on ROIs made in memory ('Loaded ROI(s)', 'Visible
+ROI(s)'). It records each installed analysis (d and every overlay, cropped to the voxels analysed)
+and getEstimates on a few voxels, the HRF models alone, dialog-only cases in which glmAnalysisGUI's
+checks change or refuse settings, and transformStatistic / estimateNumberTrueH0 for every FDR and
+FWE method on one run's raw p-values, into `validation/reference_glmv2.mat` for
+`pytest tests/test_glmv2_reference.py tests/test_glmv2_params_reference.py -s`. glmAnalysis saves
+unconditionally: for the run a saveAnalysis that only records the call (and an mrErrorDlg that
+raises instead of stopping in the debugger) is put first on the path from a folder of tempname and
+removed at the end, also after an error; no run is made unless MATLAB finds that stand-in. Nothing
+is written into the session (its listing is compared before and after: ref.sessionChanges).
+Errors are recorded per configuration and the script goes on. Each run reads the whole 5 GB time
+series once: about 3-5 minutes in all; the file is about 10-20 MB. A maxBlocksize preference below
+250e6 is raised in memory for the run (not saved).
+
+## GLM_v2 interrogators validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+glmv2plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+```
+
+calls GLM_v2's interrogators (Plugin/GLM_v2/interrogatorFunctions) as mrInterrogator does, on views
+without a window: on the example session (Averages scan 1 with its corAnal in memory, lV1, the
+tseries base) roiHistogram inside and outside lV1, findMaxRoi, computeTemporalSNR and
+roiBaseOverlayPlot -- also its box plots, which fail in MATLAB (meanAndRange does not exist: the error
+is recorded) -- and dummy; getOverlayFromGlmAnalysis (average, max, dotProduct, er2beta) and
+getMaxRoiHrf on two synthetic analyses the script builds and saves into the reference (an erAnal and
+an hrfDoubleGamma GLM); plotConfidenceIntervals on synthetic arrays; on the 7T session both SNR
+interrogators for Raw scans 1-2 with its lMT and rMT_oriActivation ROIs. It records what each prints
+and what its figures hold (or MATLAB's error) into `validation/reference_glmv2plots.mat` for
+`pytest tests/test_glmv2plots_reference.py -s`. The interrogators' dialogs are answered by
+stand-ins written to a temporary folder and removed afterwards; nothing is saved into either
+session; the figures are deleted. er2beta reads every slice of the Averages scan: allow a few
+minutes. roisConfidenceInterval itself is not run in MATLAB (this version errors on most of its
+paths): its statistics are tested against independent computations.
+
+## ROI > Transform and Apply MotionComp Transforms validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+glmv2tools_check('~/data/s001720171026')
+```
+
+writes `validation/reference_glmv2tools.mat` for `pytest tests/test_glmv2tools_reference.py -s`:
+(A) expandROI and divideROI on a synthetic ROI; (B) on the example session (read only: Averages scan
+1, lV1 of mrLastView.mat, anat01_mr_0050) getROICoordinates as transformROIs calls it and
+transformROIs in eight cases, its dialogs answered by stand-ins; (C) applyMotionCompTransform on a
+session the script makes in a temporary folder (motionComp on two scans, four settings, then onto the
+other two). Nothing is saved into the example session; ~/.mrDefaults.mat (motionComp saves
+motionCompDefaultParams) is put back as it was.

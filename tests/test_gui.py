@@ -280,7 +280,7 @@ def test_analysis_menu_matches_the_registry(win):
     assert _outline(analysis[0].actions()) == menu_outline(menu_description("/Analysis"))
     names = set()
     for m in ("/Analysis", "/Plots", "/Overlays", "/File/Import", "/File/Export", "/Edit/Scan",
-              "/Edit", "/File/Base anatomy", "/File/ROI"):
+              "/Edit", "/File/Base anatomy", "/File/ROI", "/ROI"):
         names |= set(_registered_names(menu_description(m)))
     assert set(win._registered_actions) == names
 
@@ -807,8 +807,9 @@ def test_make_flat_is_refused_while_a_job_runs_and_can_be_cancelled(win, qtbot, 
 @pytest.mark.session
 def test_registry_menus_match_the_registry(win):
     """Plots (after the window's Interrogate Overlay), Overlays, File > Import / Export, Edit >
-    Scan, Edit's Select Plugins section and the sections of File > Base anatomy and File > ROI
-    (between the window's Load and Save items) are built from the registry: the same rows as
+    Scan, Edit's Select Plugins section, the sections of File > Base anatomy and File > ROI
+    (between the window's Load and Save items) and the ROI menu's (between Combine and Restrict)
+    are built from the registry: the same rows as
     menu_outline, in MATLAB's order, with the placeholders disabled; a window-built submenu that
     the registry fills (File > Import, File > Export) is enabled exactly when one of its items
     is (disabled while it held placeholders only, before step 3a ported them)."""
@@ -838,6 +839,14 @@ def test_registry_menus_match_the_registry(win):
     j = next(k for k, a in enumerate(acts) if a.text() == "Preferences")
     assert _outline(acts[i + 1:j - 1]) == menu_outline(menu_description("/Edit"))
     assert acts[j - 1].isSeparator()
+    # the ROI menu's section, between the window's Combine and its Restrict submenu: GLM_v2's
+    # Transform (roi/transform.py), enabled
+    roi_acts = _top_menu(win, "ROI").actions()
+    c = next(k for k, a in enumerate(roi_acts) if a.menu() is None and a.text() == "Combine")
+    r = next(k for k, a in enumerate(roi_acts) if a.menu() is not None and a.text() == "Restrict")
+    assert [a.text() for a in roi_acts[:c]] == ["Create", "Add", "Subtract"]
+    assert _outline(roi_acts[c + 1:r]) == menu_outline(menu_description("/ROI")) == \
+        [(0, "item", "Transform", True, "")]
 
 
 @pytest.mark.session
@@ -1449,7 +1458,7 @@ def test_a_job_end_waits_for_point_picking_and_commands(win):
 def test_menu_labels_ampersand_motion_compensation_and_roi_info(win):
     """An '&' in a label is shown (not taken as a mnemonic), also after the labels are applied
     again; Analysis > Motion Compensation reads as MATLAB's (with GLM_v2's Apply MotionComp
-    Transforms, a placeholder); Edit > ROI > Info has its separator."""
+    Transforms, ported: analysis/applymotioncomp.py); Edit > ROI > Info has its separator."""
     a = win._registered_actions["recomputeAnalysis"]
     assert a.text() == "View/Modify Params && Recompute"
     win._update_registered_actions()
@@ -1457,7 +1466,7 @@ def test_menu_labels_ampersand_motion_compensation_and_roi_info(win):
     mc = _submenu(_top_menu(win, "Analysis"), "Motion Compensation").actions()
     assert [x.text() for x in mc] == ["Full Motion Comp", "Within Scans", "Between Scans",
                                       "Slice Time Correction (only)", "Apply MotionComp Transforms"]
-    assert not mc[-1].isEnabled() and all(x.isEnabled() for x in mc[:-1])
+    assert all(x.isEnabled() for x in mc)
     roi = _submenu(_top_menu(win, "Edit"), "ROI").actions()
     i = next(k for k, x in enumerate(roi) if x.text() == "Info")
     assert roi[i - 1].isSeparator()
@@ -3374,3 +3383,242 @@ def test_the_window_does_not_grow_with_the_panel_column(anat_win, qtbot):
     assert w.width() == width and w.minimumSizeHint().width() == least
     assert PL.COLUMN_MIN_WIDTH <= col.width() <= PL.column_width(w.width())
     w._interrogate_action.trigger()
+
+
+# ------------------------------------------- GLM_v2's dialogs: new kinds of rows (2026-11-28)
+def _glmv2_dialog(qtbot, info, title="GLM_v2 rows", **kwargs):
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    dlg = ParamsDialog(title, info, modal=False, **kwargs)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    return dlg
+
+
+def _grid_field(dlg, name, r, c):
+    """The text field (or label) at row r, column c of an array / string array row."""
+    from PySide6 import QtWidgets
+    w = dlg._rows[name].layout().itemAtPosition(r, c).widget()
+    if isinstance(w, (QtWidgets.QLineEdit, QtWidgets.QLabel)):
+        return w
+    return w.findChild(QtWidgets.QLineEdit) or w.findChild(QtWidgets.QLabel)
+
+
+def _grid_button(dlg, name, r, c, text):
+    from PySide6 import QtWidgets
+    box = dlg._rows[name].layout().itemAtPosition(r, c).widget()
+    return [b for b in box.findChildren(QtWidgets.QToolButton) if b.text() == text][0]
+
+
+def test_params_dialog_array_is_a_grid_with_plus_minus_buttons(qtbot):
+    """An array row (the contrasts matrix) is a grid of fields of the array's shape, each with
+    '+' above '−' ('incdecType=plusMinus'); a field takes a number, puts the old one back for
+    text or a number outside minmax (MATLAB does not clamp), and its buttons step it and grey out
+    at the limits."""
+    import numpy as np
+    from PySide6 import QtWidgets
+    dlg = _glmv2_dialog(qtbot, [["contrasts", np.array([[1.0, 0.0, 0.0], [0.0, 1.0, -1.0]]),
+                                 "incdec=[-1 1]", "incdecType=plusMinus", "minmax=[-1 1]"]])
+    grid = dlg._rows["contrasts"].layout()
+    assert isinstance(grid, QtWidgets.QGridLayout) and grid.rowCount() == 2 and grid.columnCount() == 3
+    f = _grid_field(dlg, "contrasts", 1, 2)
+    assert f.text() == "-1"
+    f.setText("0.5")
+    f.editingFinished.emit()
+    assert dlg.values()["contrasts"].tolist() == [[1, 0, 0], [0, 1, 0.5]]
+    f.setText("7")
+    f.editingFinished.emit()
+    assert f.text() == "0.5" and dlg.values()["contrasts"][1, 2] == 0.5
+    plus, minus = _grid_button(dlg, "contrasts", 1, 2, "+"), _grid_button(dlg, "contrasts", 1, 2, "−")
+    assert not plus.isEnabled() and minus.isEnabled()        # 0.5 + 1 > 1
+    minus.click()
+    assert dlg.values()["contrasts"][1, 2] == -0.5 and f.text() == "-0.5"
+    assert not minus.isEnabled() and plus.isEnabled()
+    first = _grid_field(dlg, "contrasts", 0, 0)
+    assert not _grid_button(dlg, "contrasts", 0, 0, "+").isEnabled()     # 1 is the max
+    first.setText("x")
+    first.editingFinished.emit()
+    assert first.text() == "1"
+    dlg.set_values({"contrasts": np.zeros((2, 3))})
+    assert first.text() == "0" and _grid_button(dlg, "contrasts", 0, 0, "+").isEnabled()
+
+
+def test_params_dialog_string_array_and_editable_0(qtbot):
+    """A string array (EVnames) is a row of text fields; with 'editable=0' (the statistics menu's
+    EVnames) the names are labels."""
+    from PySide6 import QtWidgets
+    dlg = _glmv2_dialog(qtbot, [["EVnames", ["left", "right"], "type=stringarray"],
+                                ["shown", ["a", "b", "c"], "type=stringarray", "editable=0"]])
+    f = _grid_field(dlg, "EVnames", 0, 1)
+    assert isinstance(f, QtWidgets.QLineEdit) and f.text() == "right"
+    f.setText("both")
+    f.editingFinished.emit()
+    assert dlg.values()["EVnames"] == ["left", "both"]
+    labels = [_grid_field(dlg, "shown", 0, c) for c in range(3)]
+    assert all(isinstance(w, QtWidgets.QLabel) for w in labels)
+    assert [w.text() for w in labels] == ["a", "b", "c"]
+    dlg.set_values({"EVnames": ["p", "q"]})
+    assert _grid_field(dlg, "EVnames", 0, 0).text() == "p"
+
+
+def test_params_dialog_enable_contingent_and_popup_lists(qtbot):
+    """'enable=0' greys a row out (TFCE without FSL); a row contingent on a checkbox follows it;
+    a popup contingent on another switches its entries with it (phaseNum by taskNum); a number
+    field's '+' / '−' buttons ('incdecType=plusMinus') grey out at minmax."""
+    import numpy as np
+    from PySide6 import QtWidgets
+    phases = np.array([np.array([1.0], dtype=object), np.array([1.0, 2.0, 3.0], dtype=object)],
+                      dtype=object)
+    dlg = _glmv2_dialog(qtbot, [["TFCE", 0, "enable=0", "type=checkbox"],
+                                ["covCorrection", 0, "type=checkbox"],
+                                ["covEstimationAreaSize", 20.0, "contingent=covCorrection"],
+                                ["taskNum", np.array([1.0, 2.0], dtype=object)],
+                                ["phaseNum", phases, "contingent=taskNum"],
+                                ["numberEVs", 4.0, "minmax=[0 4]", "incdec=[-1 1]",
+                                 "incdecType=plusMinus"]])
+    assert not dlg._rows["TFCE"].isEnabled()
+    assert not dlg._rows["covEstimationAreaSize"].isEnabled()
+    dlg._rows["covCorrection"].setChecked(True)
+    assert dlg._rows["covEstimationAreaSize"].isEnabled()
+    task, phase = dlg._rows["taskNum"], dlg._rows["phaseNum"]
+    assert [phase.itemText(i) for i in range(phase.count())] == ["1"]
+    task.setCurrentIndex(1)
+    task.activated.emit(1)
+    assert [phase.itemText(i) for i in range(phase.count())] == ["1", "2", "3"]
+    assert dlg.values()["taskNum"] == "2" and dlg.values()["phaseNum"] == "1"
+    buttons = {b.text(): b for b in dlg._rows["numberEVs"].findChildren(QtWidgets.QToolButton)}
+    assert set(buttons) == {"+", "−"} and not buttons["+"].isEnabled()
+    buttons["−"].click()
+    assert dlg.values()["numberEVs"] == 3.0 and buttons["+"].isEnabled()
+
+
+def test_params_dialog_notes_how_it_ended(qtbot):
+    """OK, Cancel (or Esc) and the window's close button are told apart (MATLAB's mrParamsDialog:
+    params, [] and zeros(0,1)): core/paramsinfo.py last_dialog_end."""
+    from PySide6 import QtCore
+    from mrpytools.core import paramsinfo as P
+    for how, end in (("accept", "ok"), ("reject", "cancel"), ("close", "window"), ("esc", "cancel")):
+        dlg = _glmv2_dialog(qtbot, [["a", 1.0]], title=f"end {how}")
+        P.reset_dialog_end()
+        if how == "esc":
+            qtbot.keyClick(dlg, QtCore.Qt.Key.Key_Escape)
+        else:
+            getattr(dlg, how)()
+        assert P.last_dialog_end() == end, how
+
+
+def test_params_dialog_scrolls_when_taller_than_the_screen(qtbot):
+    """A dialog taller than most of the screen (a big contrasts matrix) scrolls; a small one
+    does not."""
+    import numpy as np
+    from PySide6 import QtWidgets
+    big = _glmv2_dialog(qtbot, [["contrasts", np.zeros((150, 4))]], title="big")
+    assert big.findChild(QtWidgets.QScrollArea) is not None
+    small = _glmv2_dialog(qtbot, [["contrasts", np.zeros((2, 4))]], title="small")
+    assert small.findChild(QtWidgets.QScrollArea) is None
+
+
+def _close_dialog_soon(title, how):
+    """Close (or cancel, or OK) the visible parameter dialog titled ``title`` once it is up."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.gui.paramsdialog import ParamsDialog
+
+    def act():
+        for w in QtWidgets.QApplication.topLevelWidgets():
+            if isinstance(w, ParamsDialog) and w.isVisible() and w.windowTitle() == title:
+                getattr(w, how)()
+                return
+        QtCore.QTimer.singleShot(20, act)
+    QtCore.QTimer.singleShot(0, act)
+
+
+def test_qtui_modal_dialog_close_button_is_not_cancel(qtbot):
+    """Through QtUI: a modal dialog closed with its window's close button answers None and notes
+    'window' (GLM_v2's dialogs then abandon the analysis: analysis/glmv2/dialogs.py CLOSED);
+    Cancel notes 'cancel' (they go back one step); OK gives the values."""
+    from mrpytools.analysis.glmv2 import dialogs as D
+    from mrpytools.core import paramsinfo as P
+    from mrpytools.core.ui import use_ui
+    ui = QtUI(None)
+    info = [["x", 2.0], ["names", ["a", "b"], "type=stringarray"]]
+    with use_ui(ui):
+        _close_dialog_soon("closed", "close")
+        assert ui.params_dialog("closed", info) is None and P.last_dialog_end() == "window"
+        _close_dialog_soon("cancelled", "reject")
+        assert ui.params_dialog("cancelled", info) is None and P.last_dialog_end() == "cancel"
+        _close_dialog_soon("ok", "accept")
+        assert ui.params_dialog("ok", info)["names"] == ["a", "b"]
+        _close_dialog_soon("ask", "close")
+        assert D._ask(info, "ask", False) is D.CLOSED
+        _close_dialog_soon("ask", "reject")
+        assert D._ask(info, "ask", False) is None
+        _close_dialog_soon("ask", "accept")
+        assert D._ask(info, "ask", False).names == ["a", "b"]
+
+
+@pytest.mark.session
+def test_glm_analysis_dialogs_in_qt(qtbot, er_session_dir):
+    """GLM_v2's whole dialog sequence on the 7T session with the real dialogs (OK pressed on
+    each; the statistics menu asks for the advanced one): the titles in MATLAB's order, the
+    design dialog's rows (EV names as text fields, a row of numbers per condition with '+' /
+    '−'), the statistics menu's contrasts grid and non-editable EV names, TFCE disabled; and the
+    params they give are those of the defaults."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.analysis.glmv2 import dialogs as D
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.ui import use_ui
+    from mrpytools.core.view import new_view, view_get, view_set
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    open_session(er_session_dir)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", view_get(v, "groupNum", "Concatenation"))
+        seen, handled, problems = [], set(), []
+
+        def check(ok, what):
+            if not ok:
+                problems.append(what)
+
+        def robot():
+            for w in QtWidgets.QApplication.topLevelWidgets():
+                if isinstance(w, ParamsDialog) and w.isVisible() and id(w) not in handled:
+                    handled.add(id(w))
+                    title = w.windowTitle()
+                    seen.append((title, w))          # (kept: no id is reused)
+                    try:
+                        if title.startswith("Statistics Menu"):
+                            w._rows["showAdvancedStatisticMenu"].setChecked(True)
+                            check(isinstance(_grid_field(w, "EVnames", 0, 0), QtWidgets.QLabel),
+                                  "EVnames not labels")
+                            check(w._rows["contrasts"].layout().rowCount() == 2,
+                                  "contrasts not 2 rows")
+                        if title == "Set design parameters":
+                            check(isinstance(_grid_field(w, "EVnames", 0, 1), QtWidgets.QLineEdit),
+                                  "EVnames not fields")
+                            check(w._rows["location_eq__9"].layout().columnCount() == 2,
+                                  "condition row not 2 wide")
+                            check(any(b.text() == "+" for b in w._rows["location_eq__9"]
+                                      .findChildren(QtWidgets.QToolButton)), "no '+' buttons")
+                        if title == "Advanced Statistics Menu":
+                            check(not w._rows["TFCE"].isEnabled(), "TFCE enabled")
+                    except Exception as e:  # noqa: BLE001  (never leave a dialog open)
+                        problems.append(f"{title}: {type(e).__name__}: {e}")
+                    w.accept()
+                    break
+        timer = QtCore.QTimer()
+        timer.timeout.connect(robot)
+        timer.start(50)
+        try:
+            with use_ui(QtUI(None)):
+                p = D.glm_analysis_gui(v)
+        finally:
+            timer.stop()
+        assert [t for t, _ in seen] == ["GLM parameters", "Set model HRF parameters",
+                                        "Set Scan Parameters", "Set design parameters",
+                                        "Statistics Menu (Contrasts, parametricT-tests and "
+                                        "F-tests)", "Advanced Statistics Menu"]
+        want = D.glm_analysis_gui(v, default_params=True)
+        assert p.EVnames == want.EVnames and p.numberEVs == want.numberEVs
+        assert p.contrasts.tolist() == want.contrasts.tolist() and p.fweMethod is None
+        assert p.showAdvancedStatisticMenu == 1.0 and not problems, problems
+    finally:
+        close_session()

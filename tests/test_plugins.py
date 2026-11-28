@@ -27,8 +27,8 @@ from test_interrogators import sess  # noqa: F401
 
 # The Analysis menu: mrLoadRetGUI.fig's labels, order and separators -- the Motion Compensation
 # submenu as MATLAB labels it (Full Motion Comp, Within Scans, Between Scans, Slice Time
-# Correction (only), no separator) with GLM_v2Plugin.m:235's Apply MotionComp Transforms (a
-# disabled placeholder) --, the disabled GLM_v2 placeholder, no shortcuts.
+# Correction (only), no separator) with GLM_v2Plugin.m:235's Apply MotionComp Transforms
+# (analysis/applymotioncomp.py) --, the disabled GLM_v2 placeholder, no shortcuts.
 # Rows are menu_outline's (depth, kind, label, enabled, shortcut).
 OLD_ANALYSIS_MENU = [
     (0, "menu", "Motion Compensation", True, ""),
@@ -36,7 +36,7 @@ OLD_ANALYSIS_MENU = [
     (1, "item", "Within Scans", True, ""),
     (1, "item", "Between Scans", True, ""),
     (1, "item", "Slice Time Correction (only)", True, ""),
-    (1, "item", "Apply MotionComp Transforms", False, ""),
+    (1, "item", "Apply MotionComp Transforms", True, ""),
     (0, "item", "Average Time Series", True, ""),
     (0, "item", "Concatenate Time Series", True, ""),
     (0, "separator", "", True, ""),
@@ -107,7 +107,15 @@ def test_builtin_items_run_the_old_functions(monkeypatch):
         assert e.title == title and e.wait_cursor is wait, label
         assert e.done_text("params") == f"{title} done" and e.done_text(None) is None, label
     assert R.entry_by_label("GLM analysis (v2)").run is None
-    assert R.entry_by_label("Apply MotionComp Transforms").run is None
+    # GLM_v2's Apply MotionComp Transforms: its driver, given the GUI's job runner (background)
+    from mrpytools.analysis import applymotioncomp as AMC
+    calls = []
+    monkeypatch.setattr(AMC, "apply_motion_comp_transform",
+                        lambda v, **k: calls.append((v, k)) or "params")
+    e = R.entry_by_label("Apply MotionComp Transforms")
+    assert e.call("view", runner="r") == "params" and calls == [("view", {"runner": "r"})]
+    assert e.background and e.title == "Apply motion compensation transforms"
+    assert e.done_text("params") == "Apply motion compensation transforms done"
     assert R.menu_entry("applyMotionCompTransform").path == \
         "/Analysis/Motion Compensation/Apply MotionComp Transforms"
     assert R.entry_by_path("/Analysis/View/Modify Params & Recompute").name == "recomputeAnalysis"
@@ -133,8 +141,13 @@ def test_builtin_registrations_resolve_and_name_existing_hooks():
 def test_old_tables_are_views_onto_the_registry():
     assert I.INTERROGATORS is R.INTERROGATORS and rc.RECONCILE_FUNCTIONS is R.FUNCTIONS
     assert L.interrogator_choices() == ["timecoursePlot", "makeFlat", "searchForVoxel",
-                                        "corAnalPlot", "timeSeriesStatsPlot", "eventRelatedPlot",
-                                        "glmContrastPlot"]
+                                        "corAnalPlot", "timeSeriesStatsPlot",
+                                        "eventRelatedPlot", "glmContrastPlot",
+                                        # GLM_v2's interrogatorFunctions, in dir's order
+                                        "computeImageSNR", "computeTemporalSNR", "dummy",
+                                        "findMaxRoi", "getMaxRoiHrf",
+                                        "getOverlayFromGlmAnalysis", "roiBaseOverlayPlot",
+                                        "roiHistogram", "roisConfidenceInterval"]
     assert I.find_interrogator("glmContrastPlot") is I.glm_contrast_plot
     assert I.INTERROGATORS["timecoursePlot"] is I.time_course_plot
     assert dict(rc.RECONCILE_FUNCTIONS) == {
@@ -465,6 +478,8 @@ REGISTRY_OUTLINES = {
         (0, "item", "Import FreeSurfer subject...", True, "")],
     "/File/ROI": [(0, "item", "Load from volume directory", False, ""),
                   (0, "separator", "", True, ""), (0, "item", "Import", False, "")],
+    # GLM_v2Plugin.m:265's Transform, after the window's Combine
+    "/ROI": [(0, "item", "Transform", True, "")],
 }
 
 
@@ -486,6 +501,18 @@ def test_registry_menu_sections():
     assert R.menu_section("/File") is None and R.menu_section("/File/Export") == "/File/Export"
     assert R.menu_section("/File/Base anatomy") == "/File/Base anatomy"
     assert R.menu_section("/File/ROI") == "/File/ROI" and R.menu_section("/File/Analysis") is None
+    # the ROI menu's section: its window-built submenus (the drawing tools, Restrict, Remove,
+    # Convert, Show) take no registration
+    assert R.menu_section("/ROI") == "/ROI" and R.menu_section("/ROI/My Tools") == "/ROI"
+    for sub in ("Create", "Add", "Subtract", "Restrict", "Remove", "Convert", "Show"):
+        assert R.menu_section(f"/ROI/{sub}") is None, sub
+        with pytest.raises(ValueError, match=f"the window builds '/ROI/{sub}' itself"):
+            R.register_command(MenuCommand(name="x", label="X", run=_run, menu=f"/ROI/{sub}"))
+        with pytest.raises(ValueError, match="is a menu of the window"):
+            R.register_command(MenuCommand(name="x", label=sub, run=_run, menu="/ROI"))
+    assert [e.name for e in R.menu_entries("/ROI")] == ["transformRoiMenuItem"]
+    R.register_command(MenuCommand(name="myRoiTool", label="My ROI Tool", menu="/ROI", run=_run))
+    assert [n.label for n in R.menu_description("/ROI")] == ["Transform", "My ROI Tool"]
     assert [e.name for e in R.menu_entries("/Edit")] == ["selectPluginMenuItem"]
     assert "infoScanMenuItem" in [e.name for e in R.menu_entries("/Edit/Scan")]
     # a plugin's items: in the /Edit section after Select Plugins, in a submenu of Edit > Scan,

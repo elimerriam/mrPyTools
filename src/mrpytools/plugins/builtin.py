@@ -8,7 +8,8 @@ here, or in a plugin module ``mrpytools.plugins.<name>`` -- and nothing in the G
 The menus built from the registry (registry.REGISTRY_MENUS) are the Analysis menu, the Plots
 menu (after the window's own Interrogate Overlay), the Overlays menu, File > Import and Export,
 the sections of File > Base anatomy and File > ROI between the window's Load and Save items,
-Edit > Scan and the Edit section (Select Plugins). Items not ported yet are disabled placeholders
+the ROI menu's section between Combine and Restrict, Edit > Scan and the Edit section (Select
+Plugins). Items not ported yet are disabled placeholders
 (``run=None``) with MATLAB's labels, order, separators and shortcuts: a later port enables one by
 giving its placeholder a ``run`` here, or a plugin by registering the same name or menu path,
 which replaces the placeholder in place. Outside the Analysis menu an entry's name is the Tag of
@@ -98,6 +99,26 @@ register_interrogator("corAnalPlot", _I + "cor_anal_plot")
 register_interrogator("timeSeriesStatsPlot", _I + "time_series_stats_plot")
 register_interrogator("eventRelatedPlot", _I + "event_related_plot")
 register_interrogator("glmContrastPlot", _I + "glm_contrast_plot")
+# -- GLM_v2's interrogators: GLM_v2Plugin.m:274-287 adds every file of Plugin/GLM_v2/
+#    interrogatorFunctions, in the order MATLAB's dir lists them, with mlrAdjustGUI 'add',
+#    'interrogator' (MLR.defaultInterrogators: after the default interrogators and the overlay's
+#    own in the popup). getOverlayFromGlmAnalysis and roisConfidenceInterval act: they compute
+#    in the background (the GUI's job runner), then install overlays / show their figures. The
+#    others return their figure (roiHistogram), show their own windows (getMaxRoiHrf,
+#    roiBaseOverlayPlot: MATLAB's figure) or print into a text window (findMaxRoi, the SNRs, dummy)
+_G2 = "mrpytools.plot.glmv2_interrogators:"
+register_interrogator("computeImageSNR", _G2 + "compute_image_snr")
+register_interrogator("computeTemporalSNR", _G2 + "compute_temporal_snr")
+register_interrogator("dummy", _G2 + "dummy")
+register_interrogator("findMaxRoi", _G2 + "find_max_roi")
+register_interrogator("getMaxRoiHrf", _G2 + "get_max_roi_hrf")
+register_interrogator("getOverlayFromGlmAnalysis",
+                      "mrpytools.plot.hdrsinglevalue:get_overlay_from_glm_analysis",
+                      background=True)
+register_interrogator("roiBaseOverlayPlot", "mrpytools.plot.roibaseoverlay:roi_base_overlay_plot")
+register_interrogator("roiHistogram", _G2 + "roi_histogram")
+register_interrogator("roisConfidenceInterval",
+                      "mrpytools.plot.roiconfidence:rois_confidence_interval", background=True)
 
 # ==============================================================================================
 # the Analysis menu, top to bottom. ``title`` is the name in the status bar ('<title> done') and
@@ -120,8 +141,10 @@ register_command(MenuCommand(
 register_command(MenuCommand(
     name="sliceTimeCorrect", label="Slice Time Correction (only)", menu=_MC,
     title="Slice time correction", run=_A + "motioncomp:slice_time_correct", wait_cursor=True))
-register_command(MenuCommand(               # GLM_v2Plugin.m:235 -> applyMotionCompTransform
-    name="applyMotionCompTransform", label="Apply MotionComp Transforms", menu=_MC))
+register_command(MenuCommand(               # GLM_v2Plugin.m:235 -> applyMotionCompTransform: its
+    name="applyMotionCompTransform", label="Apply MotionComp Transforms", menu=_MC,   # dialogs,
+    title="Apply motion compensation transforms",       # then the warps in the background
+    run=_A + "applymotioncomp:apply_motion_comp_transform", background=True))
 register_command(MenuCommand(
     name="averageTSeries", label="Average Time Series", title="Average time series",
     run=_A + "average:average_tseries", wait_cursor=True))
@@ -229,6 +252,17 @@ register_command(MenuCommand(               # -> combineTransformOverlays (edit/
     run=_E + "combine:combine_transform_overlays_command",
     done=lambda names: None if not names else
     f"Installed {len(names)} overlay{'' if len(names) == 1 else 's'}: {', '.join(names)}"))
+
+# ==============================================================================================
+# the ROI menu's section, between the window's Combine and its Restrict submenu (GLM_v2Plugin.m:265
+# adds Transform after Combine; the window keeps the drawing tools, Combine, Restrict, Undo,
+# Remove, Convert and Show)
+# ==============================================================================================
+register_command(MenuCommand(               # GLM_v2Plugin.m:265 -> transformROIs (roi/transform.py)
+    name="transformRoiMenuItem", label="Transform", menu="/ROI", title="Transform ROIs",
+    run="mrpytools.roi.transform:transform_rois_command",
+    done=lambda names: None if not names else
+    f"Installed ROI{'' if len(names) == 1 else 's'}: {', '.join(names)}"))
 
 # ==============================================================================================
 # File > Base anatomy and File > ROI: the sections between the window's own items (Base anatomy:
