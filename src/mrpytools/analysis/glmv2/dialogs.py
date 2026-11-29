@@ -66,6 +66,7 @@ from ...core.paramsinfo import (DIALOG_CLOSED, last_dialog_end, mr_params_copy_f
                                 mr_params_default, mr_params_get, mr_params_remove_field,
                                 reset_dialog_end)
 from ...core.prefs import get_pref
+from ...core.selectinlist import PRESELECTED, select_in_list
 from ...core.view import view_get
 from ...io.matfile import MatStruct, MatStructArray, is_empty
 from ...mlab import as_cell_items, cell_items, cell_row, iscell, mround, num2str
@@ -799,29 +800,14 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
 
 
 def _select_scans(v, title, preselected, group_num):
-    """``selectInList(thisView,'scans',title,preselected,groupNum)``: '<n>:<description>
-    (<tseries file>)' for every scan of the group, 'All' last when there are several, the
-    preselected scans ticked (none unless all of them are numbers > 0: ``if ~nnz(~preselected)``).
-    The scans chosen ('All': every scan), [] when OK was pressed with none, None for Cancel,
-    :data:`CLOSED` for the window's close button. Without a GUI: the preselected scans."""
-    n = int(view_get(v, "nScans", group_num) or 0)
-    names = ["%i:%s (%s)" % (i, view_get(v, "description", i, group_num),
-                             view_get(v, "tSeriesFile", i, group_num)) for i in range(1, n + 1)]
-    if n == 0:
-        mlr.warn("(selectInList) No Scans found!")
-        return None
-    if n > 1:
-        names.append("All")
-    pre = [int(p) for p in preselected] if preselected and all(p for p in preselected) else []
-    pre = [p for p in pre if 1 <= p <= len(names)]
-    reset_dialog_end()
-    chosen = mlr.ui.select_from_list(title, names, pre, default=pre)
-    if chosen is None:
-        return CLOSED if last_dialog_end() == DIALOG_CLOSED else None
-    chosen = sorted({int(c) for c in chosen})
-    if n > 1 and (n + 1) in chosen:
-        return list(range(1, n + 1))
-    return [c for c in chosen if 1 <= c <= n]
+    """``selectInList(thisView,'scans',title,preselected,groupNum)`` (core/selectinlist.py):
+    '<n>:<description> (<tseries file>)' for every scan of the group, 'All' last when there are
+    several, the preselected scans ticked (none unless all of them are numbers > 0: ``if
+    ~nnz(~preselected)``). The scans chosen ('All': every scan), [] when OK was pressed with
+    none, None for Cancel, :data:`CLOSED` for the window's close button. Without a GUI: the
+    preselected scans."""
+    return select_in_list(v, "scans", title, list(preselected or []), group_num,
+                          default=PRESELECTED, closed=CLOSED)
 
 
 # ==============================================================================================
@@ -1522,8 +1508,8 @@ def plot_experimental_design(this_scan_params, params, scan_params, v, unique_st
             for i, name in enumerate(ev_names):
                 for j in range(1, n_hrf + 1):
                     labels.append(f"{name} - Component {j}")
-            texts = [Text(float(k + 1), m.shape[0] + 0.5, lab, halign="right", valign="top")
-                     for k, lab in enumerate(labels)]
+            texts = [Text(float(k + 1), m.shape[0] + 0.5, lab, halign="right", valign="top",
+                          rotation=45) for k, lab in enumerate(labels)]
             hlines, traces = [], []
             if rt is not None:
                 for i_run in range(1, rt.shape[0]):

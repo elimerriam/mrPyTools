@@ -24,7 +24,7 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `disp(...)` informational | `mlr.disp(msg)` (`mlr.ui.disp`: logged at INFO) |
 | `mrErrorDlg` | raise (`MatlabError` in viewGet/viewSet); a GUI handler that catches it calls `core.ui.report_error(e)` |
 | `mlrGuiSet(view, p, val)` | `mlr.gui_set(v, p, val)` (keep the call where MATLAB has it) |
-| `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)`, `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`). MATLAB's params structs (mrParamsDefault, mrParamsGet, mrParamsCopyFields, mrParamsRemoveField) are core/paramsinfo.py's `mr_params_*`; how the last modal dialog ended (OK / Cancel / the window's close button) is `paramsinfo.last_dialog_end()` (noted by the parameter dialog and by QtUI's select_from_list) |
+| `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)` (MATLAB's selectInList of scans, ROIs, overlays ... with its 'All' entry and preselection: `core.selectinlist.select_in_list(v, kind, title)`), `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`). MATLAB's params structs (mrParamsDefault, mrParamsGet, mrParamsCopyFields, mrParamsRemoveField) are core/paramsinfo.py's `mr_params_*`; how the last modal dialog ended (OK / Cancel / the window's close button) is `paramsinfo.last_dialog_end()` (noted by the parameter dialog and by QtUI's select_from_list) |
 | `selectGraphWin` / `newGraphWin` / `mlrSmartfig(name)` + `plot`/`image`/`subplot`... | build a `plot.figure.FigureSpec` and `handle = mlr.ui.show_figure(spec)` (`name=` for a persistent named window, `new=True` for selectGraphWin's 'make new'); `handle.update(spec)`, `handle.close()`, `handle.on_close(fn)` -- section "A plot is a FigureSpec" |
 | `getpts` on the main axes / `msgbox` | `mlr.ui.get_points(view, prompt)` (n x 2 axes coordinates, x = column, y = row; None if cancelled) / `mlr.ui.info_dialog(text, title=...)` |
 | `mrWaitBar` | `with mlr.ui.progress(text) as p: p.update(fraction)` (old style: `mlr.progress(text, fraction)`); an analysis' compute stage reports through its `progress(fraction, text)` argument instead (next-to-last section) |
@@ -126,6 +126,8 @@ register_analysis(AnalysisType(
     reconcile_function="corAnalReconcileParams", merge_function="corAnalMergeParams",
     functions={"corAnalReconcileParams": "...:coranal_reconcile_params", ...},  # or just names
     interrogators=("corAnalPlot",),  # or {name: function}; default_interrogator = the first
+    # recomputes=("eventRelatedGUI",)  # gui functions whose analyses this type recomputes
+    #                                    (GLM_v2: erAnal and eventRelatedGlm analyses -> glmAnalysis)
     ui_dialog="coranal_dialog"))    # the mlr.ui hook that may replace its dialog (optional)
 
 register_command(MenuCommand(       # mrLoadRetGUI.m's plotMeanTseriesCurrentSelect_Callback
@@ -233,8 +235,10 @@ The pieces (plot/figure.py):
   `colorbar` of the panel's image ('eastoutside' by default; `colorbar_scale(img)` gives its
   range and colours), drawn inside the panel's cell; `cursors` are Traces drawn on top that
   follow the mouse or the keys (MATLAB's lines moved with `set(h,'XData',...)`).
-* `Trace(x, y, style, color, width, err, symbol, label)`: styles 'line', 'points',
-  'linepoints' ('k.-'), 'circles' ('ro'), 'bars'; `MATLAB_COLORS['c']` etc. for line specs.
+* `Trace(x, y, style, color, width, err, symbol, label, alpha, edgecolor, linestyle)`: styles 'line', 'points',
+  'linepoints' ('k.-'), 'circles' ('ro'), 'bars', 'fill' (NaN-separated closed polygons filled
+  with `color` at `alpha`, an `edgecolor` outline or none: MATLAB's fill/patch; `fill_polygons`);
+  `linestyle` '-' '--' ':' '-.'; `MATLAB_COLORS['c']` etc. for line specs.
   NaNs break a line, so one trace can hold many boxes (plot/spikes.py `box_trace`).
 * `Image(data, cmap='gray', clim=None, direct=False, xdata=None, ydata=None)`: rows x cols
   values (or rows x cols x 3 true colour). Scaled like `imagesc` with `clim` (`caxis`), or
@@ -243,7 +247,8 @@ The pieces (plot/figure.py):
   `image_rgb8(img)` the same as uint8 through a lookup table, block by block (what a window
   draws: 3 bytes a pixel), `image_extent(img)` its extent (pixel centres at 1..n). Lines drawn
   on the panel use the image's coordinates (x = column, y = row), as `hold on; plot(...)`.
-* `Text(x, y, text, color, halign, valign, parts)`: MATLAB's `text`; `parts=[(string, color),
+* `Text(x, y, text, color, halign, valign, parts, rotation)`: MATLAB's `text` (unclipped, as MATLAB's;
+  `rotation` in degrees counter-clockwise, MATLAB's 'Rotation'); `parts=[(string, color),
   ...]` is one line in several colours (a row of `text` calls placed by their extents).
 
 Interaction: `on_click(panel_index, x, y, modifiers)` (data coordinates of that panel -- MATLAB's

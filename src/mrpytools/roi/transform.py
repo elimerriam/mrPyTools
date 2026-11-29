@@ -687,25 +687,11 @@ def _current_base_string(v) -> str:
 
 
 def _select_rois(v):
-    """selectInList(thisView,'rois'): the ROIs chosen ('All' when there are several), the current
-    ROI(s) ticked; None when cancelled or nothing was chosen (or there is no ROI)."""
-    from ..core.view import view_get
-    names = list(view_get(v, "roiNames") or [])
-    n = len(names)
-    if n == 0:
-        mlr.warn("(selectInList) No ROIs found!")
-        return None
-    items = names + (["All"] if n > 1 else [])
-    cur = view_get(v, "currentROI")
-    pre = [] if is_empty(cur) else [int(x) for x in np.ravel(cur)]
-    pre = [p for p in pre if 1 <= p <= n] if all(pre) else []
-    chosen = mlr.ui.select_from_list("Choose ROIs", items, pre)
-    chosen = [int(c) for c in np.ravel(chosen)] if chosen is not None else []
-    if not chosen:
-        return None
-    if n > 1 and (n + 1) in chosen:
-        return list(range(1, n + 1))
-    return sorted(c for c in chosen if 1 <= c <= n)
+    """selectInList(thisView,'rois') (core/selectinlist.py): the ROIs chosen ('All' when there
+    are several), the current ROI(s) ticked; None when cancelled or nothing was chosen (or there
+    is no ROI: MATLAB's warning)."""
+    from ..core.selectinlist import select_in_list
+    return select_in_list(v, "rois") or None
 
 
 def _ask(v):

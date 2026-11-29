@@ -28,7 +28,8 @@ from test_interrogators import sess  # noqa: F401
 # The Analysis menu: mrLoadRetGUI.fig's labels, order and separators -- the Motion Compensation
 # submenu as MATLAB labels it (Full Motion Comp, Within Scans, Between Scans, Slice Time
 # Correction (only), no separator) with GLM_v2Plugin.m:235's Apply MotionComp Transforms
-# (analysis/applymotioncomp.py) --, the disabled GLM_v2 placeholder, no shortcuts.
+# (analysis/applymotioncomp.py) --, GLM_v2's GLM analysis (v2) after mrLoadRet's GLM Analysis
+# (both kept: the user's decision, 2026-11-28), no shortcuts.
 # Rows are menu_outline's (depth, kind, label, enabled, shortcut).
 OLD_ANALYSIS_MENU = [
     (0, "menu", "Motion Compensation", True, ""),
@@ -44,7 +45,7 @@ OLD_ANALYSIS_MENU = [
     (0, "item", "Correlation Analysis", True, ""),
     (0, "item", "Event Related Analysis", True, ""),
     (0, "item", "GLM Analysis", True, ""),
-    (0, "item", "GLM analysis (v2)", False, ""),
+    (0, "item", "GLM analysis (v2)", True, ""),
     (0, "separator", "", True, ""),
     (0, "item", "View/Modify Params & Recompute", True, ""),
 ]
@@ -106,7 +107,11 @@ def test_builtin_items_run_the_old_functions(monkeypatch):
         assert e.call("view") == "params" and calls == ["view"], label   # looked up when run
         assert e.title == title and e.wait_cursor is wait, label
         assert e.done_text("params") == f"{title} done" and e.done_text(None) is None, label
-    assert R.entry_by_label("GLM analysis (v2)").run is None
+    # GLM_v2's glmAnalysis: its driver, given the GUI's job runner (background)
+    from mrpytools.analysis.glmv2 import analysis as GA
+    glm = R.entry_by_label("GLM analysis (v2)")
+    assert R.resolve(glm.run) is GA.glm_analysis and glm.background
+    assert glm.done_text("params") == "GLM analysis (v2) done"
     # GLM_v2's Apply MotionComp Transforms: its driver, given the GUI's job runner (background)
     from mrpytools.analysis import applymotioncomp as AMC
     calls = []
@@ -132,7 +137,9 @@ def test_builtin_registrations_resolve_and_name_existing_hooks():
         ("eventRelated", ("erAnal",), "eventRelatedGUI", "defaultReconcileParams",
          "defaultMergeParams", "eventRelatedPlot"),
         ("eventRelatedGlm", ("glmAnal", "glmcAnal"), "eventRelatedGlmGUI",
-         "defaultReconcileParams", "defaultMergeParams", "glmContrastPlot")]
+         "defaultReconcileParams", "defaultMergeParams", "glmContrastPlot"),
+        ("glmAnalysis", ("glmAnalStats", "glmAnal", "deconvAnal"), "glmAnalysisGUI",
+         "defaultReconcileParams", "defaultMergeParams", "glmPlot")]
     for a in R.analysis_types():
         if a.ui_dialog is not None:          # the mlr.ui hook the driver reads exists
             assert hasattr(UserInterface, a.ui_dialog) and getattr(mlr, a.ui_dialog) is None
@@ -147,7 +154,9 @@ def test_old_tables_are_views_onto_the_registry():
                                         "computeImageSNR", "computeTemporalSNR", "dummy",
                                         "findMaxRoi", "getMaxRoiHrf",
                                         "getOverlayFromGlmAnalysis", "roiBaseOverlayPlot",
-                                        "roiHistogram", "roisConfidenceInterval"]
+                                        "roiHistogram", "roisConfidenceInterval",
+                                        # glmAnalysis' own
+                                        "glmPlot"]
     assert I.find_interrogator("glmContrastPlot") is I.glm_contrast_plot
     assert I.INTERROGATORS["timecoursePlot"] is I.time_course_plot
     assert dict(rc.RECONCILE_FUNCTIONS) == {
@@ -188,24 +197,31 @@ def test_recompute_finds_the_analysis_by_its_gui_function(sess, monkeypatch):  #
     calls = []
     monkeypatch.setattr(importlib.import_module("mrpytools.analysis.coranal"), "cor_anal",
                         lambda v: calls.append("corAnal") or "params")
-    monkeypatch.setattr(importlib.import_module("mrpytools.analysis.glm"), "event_related_glm",
-                        lambda v: calls.append("glm"))                     # cancelled: None
+    monkeypatch.setattr(importlib.import_module("mrpytools.analysis.glmv2.analysis"),
+                        "recompute_glm_analysis",
+                        lambda v, a, **k: calls.append(("glmv2", a.guiFunction)))   # cancelled
     out = R.recompute_analysis(v)          # the fixture's corAnal has no guiFunction: its type
     assert out.analysis_type is R.analysis_type("corAnal") and out.result == "params"
     assert calls == ["corAnal"] and R.recompute_done(out) == "Correlation analysis done"
+    # GLM_v2's Recompute (GLM_v2Plugin.m:633-637) takes over eventRelatedGlm's analyses
     _install(v, name="glmc", type="glmcAnal", guiFunction="eventRelatedGlmGUI")
     out = R.recompute_analysis(v)
-    assert calls[-1] == "glm" and out.result is None and R.recompute_done(out) is None
-    # GLM_v2 makes 'glmAnal' analyses too, with its own guiFunction: not eventRelatedGlm's
+    assert out.analysis_type is R.analysis_type("glmAnalysis")
+    assert calls[-1] == ("glmv2", "eventRelatedGlmGUI") and out.result is None
+    assert R.recompute_done(out) is None
+    # GLM_v2 makes 'glmAnal' analyses too, with its own guiFunction: recomputed as GLM_v2's
     _install(v, name="v2", type="glmAnal", guiFunction="glmAnalysisGUI")
-    with pytest.raises(RuntimeError, match="'glmAnal' analyses made by glmAnalysisGUI is not "
+    R.recompute_analysis(v)
+    assert calls[-1] == ("glmv2", "glmAnalysisGUI")
+    _install(v, name="other", type="glmAnal", guiFunction="otherGlmGUI")
+    with pytest.raises(RuntimeError, match="'glmAnal' analyses made by otherGlmGUI is not "
                                            "available"):
         R.recompute_analysis(v)
     _install(v, name="prf", type="pRFAnal", guiFunction="pRFGUI")
     with pytest.raises(RuntimeError) as e:
         R.recompute_analysis(v)
     assert str(e.value) == ("Recomputing 'pRFAnal' analyses is not available (only corAnal, "
-                            "erAnal and glmAnal are ported)")       # the old message
+                            "erAnal, glmAnal and glmAnalStats are ported)")
     _install(v, name="ts", type="timeSeriesStats", guiFunction="timeSeriesStatsGUI")
     with pytest.raises(RuntimeError, match="Recomputing 'timeSeriesStats' analyses is not "):
         R.recompute_analysis(v)
@@ -213,7 +229,7 @@ def test_recompute_finds_the_analysis_by_its_gui_function(sess, monkeypatch):  #
         view_set(v, "deleteAnalysis", 1)
     with pytest.raises(RuntimeError, match="No current analysis"):
         R.recompute_analysis(v)
-    assert calls == ["corAnal", "glm"]
+    assert calls == ["corAnal", ("glmv2", "eventRelatedGlmGUI"), ("glmv2", "glmAnalysisGUI")]
 
 
 # ------------------------------------------------------------------ a plugin, end to end
@@ -333,19 +349,14 @@ def test_menu_placement(caplog):
 
 
 def test_placeholder_is_replaced_in_place():
-    assert not R.entry_enabled("glmAnalysis")
-    at = R.register_analysis(AnalysisType(
-        name="glmAnalysis", type="glmAnal", other_types=("glmAnalStats", "deconvAnal"),
-        label="GLM analysis (v2)", run=lambda v: "ok", gui_function="glmAnalysisGUI"))
-    assert R.menu_outline(R.menu_description()) == (
-        OLD_ANALYSIS_MENU[:13] + [(0, "item", "GLM analysis (v2)", True, "")]
-        + OLD_ANALYSIS_MENU[14:])
-    assert R.menu_entry("glmAnalysis") is at and R.entry_enabled("glmAnalysis")
-    # 'glmAnal' is shared with eventRelatedGlm: the guiFunction tells them apart
-    assert R.analysis_by_type("glmAnal").name == "eventRelatedGlm"
-    assert R.analysis_type_of(MatStruct(type="glmAnal", guiFunction="glmAnalysisGUI")) is at
-    assert R.analysis_type_of(MatStruct(type="glmAnal", guiFunction=None)).name == \
-        "eventRelatedGlm"
+    assert not R.entry_enabled("editStimfileMenuItem")
+    before = R.menu_outline(R.menu_description("/Edit/Scan"))
+    cmd = R.register_command(MenuCommand(name="editStimfileMenuItem", label="Edit Stimfile",
+                                         menu="/Edit/Scan", run=lambda v: "ok"))
+    assert R.menu_outline(R.menu_description("/Edit/Scan")) == [
+        (d, k, label, True if label == "Edit Stimfile" else on, s)
+        for d, k, label, on, s in before]
+    assert R.menu_entry("editStimfileMenuItem") is cmd and R.entry_enabled("editStimfileMenuItem")
 
 
 def test_conflicting_registrations_are_refused():
@@ -419,7 +430,7 @@ def test_enable_if_rules():
                                    enable_if=lambda v: 1 / 0))
     assert not R.entry_enabled("needsView", None) and R.entry_enabled("needsView", "a view")
     assert R.entry_enabled("broken", "a view")             # a failing rule leaves it enabled
-    assert not R.entry_enabled("glmAnalysis") and not R.entry_enabled("noSuchEntry")
+    assert not R.entry_enabled("editStimfileMenuItem") and not R.entry_enabled("noSuchEntry")
     rows = R.menu_outline(R.menu_description())
     assert (0, "item", "Needs View", True, "") in rows   # the static description: enabled
 

@@ -643,7 +643,7 @@ def test_a_second_analysis_is_refused_while_one_runs(win, qtbot, monkeypatch):
     win._jobs.cancel()
     qtbot.waitUntil(lambda: not win._jobs.busy, timeout=10000)
     enabled = {n: a.isEnabled() for n, a in win._registered_actions.items()}
-    assert enabled["corAnal"] and enabled["motionComp"] and not enabled["glmAnalysis"]
+    assert enabled["corAnal"] and enabled["motionComp"] and enabled["glmAnalysis"] and not enabled["editStimfileMenuItem"]
     win._run_registered("corAnal")
     assert calls == [1]
 
@@ -3763,3 +3763,275 @@ def test_qtui_select_from_list_close_button_is_not_cancel(qtbot):
             _list_dialog_soon(how, rows)
             assert ui.select_from_list("Select scans to analyse", items, [2]) == want, how
             assert P.last_dialog_end() == end, how
+
+
+# ------------------------------------- filled polygons and rotated text in graph windows (GLM_v2)
+@pytest.fixture
+def bare_ui(qtbot, monkeypatch):
+    """A QtUI without a main window (graph windows need no session), installed as mlr.ui; its
+    error dialogs are recorded -- a test that leaves any fails -- and its windows closed."""
+    from mrpytools.core.ui import use_ui
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(),
+                                                          box.detailedText())))
+    ui = QtUI(None)
+    with use_ui(ui):
+        try:
+            yield ui
+        finally:
+            for w in ui.figure_windows():
+                w.close()
+    if dialogs:
+        pytest.fail("error dialog(s) shown during the test:\n\n"
+                    + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
+
+
+def _shown_rgb(w, plot, x, y):
+    """The colour (r, g, b) the graph window ``w`` shows at the data point (x, y) of ``plot``."""
+    from PySide6 import QtCore
+    view = w.layout_widget
+    img = view.grab().toImage()
+    at = view.viewport().mapTo(view, view.mapFromScene(
+        plot.getViewBox().mapViewToScene(QtCore.QPointF(x, y))))
+    r = img.devicePixelRatio()
+    c = img.pixelColor(int(round(at.x() * r)), int(round(at.y() * r)))
+    return c.red(), c.green(), c.blue()
+
+
+def _near(rgb, want, tol=4):
+    return all(abs(a - b) <= tol for a, b in zip(rgb, want))
+
+
+def test_graph_window_fill_traces(bare_ui, qtbot):
+    """Trace(style='fill') -- MATLAB's fill / patch -- drawn as a FillItem: the NaN-separated
+    polygons in one path, each closed (given with or without the first vertex repeated), filled
+    with the non-zero winding rule after turning them the same way: two overlapping polygons
+    fill their union once (not a hole, as the even-odd rule leaves, nor a darker overlap); the
+    face at the trace's alpha, the edge (edgecolor, width pixels) opaque or none; in the
+    traces' order under a later (dashed: linestyle '--') line; a filled box as the legend entry;
+    a translucent line; a fill as a cursor replaced in place."""
+    import pyqtgraph as pg
+    from PySide6 import QtCore
+    from mrpytools.gui.graphwindow import FillItem, FillSample
+    from mrpytools.plot.figure import FigureSpec, Panel, Trace, with_cursors
+    nan = np.nan
+    boxes = Trace(np.array([1, 3, 3, 1, 1, nan, 5, 7, 7, 5, nan, 6, 6, 8, 8], float),     # 3rd:
+                  np.array([1, 1, 3, 3, 1, nan, 1, 1, 3, 3, nan, 2, 4, 4, 2], float),     # (CW)
+                  "fill", (1, 0, 0), alpha=0.5, label="A")
+    tri = Trace(np.array([1.0, 4.0, 2.5]), np.array([6.0, 6.0, 9.0]), "fill", (0, 0, 1),
+                width=3.0, edgecolor=(0, 0, 0), label="B")
+    line = Trace(np.array([0.0, 10.0]), np.array([5.0, 5.0]), "line", (0, 0, 0), label="C",
+                 linestyle="--")
+    faint = Trace(np.array([0.0, 10.0]), np.array([0.5, 0.5]), "line", (0, 1, 0), alpha=0.5)
+    panel = Panel(0, 0, xlim=(0.0, 10.0), ylim=(0.0, 10.0), traces=[boxes, tri, line, faint],
+                  legend=True)
+    h = bare_ui.show_figure(FigureSpec("fills", 1, 1, [panel]), name="fillTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    qtbot.wait(200)                                       # (the layout settles)
+    plot = w.plots[0]
+    fills = [it for it in plot.items if isinstance(it, FillItem)]
+    assert len(fills) == 2
+    polys = fills[0].path().toSubpathPolygons()
+    assert len(polys) == 3 and all(p.isClosed() for p in polys)
+    assert fills[0].path().fillRule() == QtCore.Qt.FillRule.WindingFill
+    assert fills[0].brush.color().getRgb() == (255, 0, 0, 128) and fills[0].pen is None
+    assert fills[1].brush.color().getRgb() == (0, 0, 255, 255)
+    assert fills[1].pen.color().getRgb() == (0, 0, 0, 255) and fills[1].pen.widthF() == 3.0
+    assert fills[1].pen.isCosmetic()
+    assert fills[0].dataBounds(0) == (1.0, 8.0) and fills[0].dataBounds(1) == (1.0, 4.0)
+    lines = [it for it in plot.items if isinstance(it, pg.PlotDataItem)]
+    assert plot.items.index(fills[0]) < plot.items.index(fills[1]) < plot.items.index(lines[0])
+    assert lines[1].opts["pen"].color().getRgb() == (0, 255, 0, 128)
+    assert lines[0].opts["pen"].style() == QtCore.Qt.PenStyle.DashLine          # '--'
+    assert lines[1].opts["pen"].style() == QtCore.Qt.PenStyle.SolidLine
+    entries = [(type(s).__name__, label.text) for s, label in plot.legend.items]
+    assert entries == [("FillSample", "A"), ("FillSample", "B"), ("ItemSample", "C")]
+    assert plot.legend.items[0][0].item is fills[0]
+    assert isinstance(plot.legend.items[1][0], FillSample)
+    # what the window shows: red at alpha .5 over white, the overlap filled once, the gaps white
+    half = (255, 128, 128)
+    assert _near(_shown_rgb(w, plot, 2.0, 2.0), half)                # the first box
+    assert _near(_shown_rgb(w, plot, 6.5, 2.5), half)                # boxes 2 and 3 overlap
+    assert _near(_shown_rgb(w, plot, 7.5, 3.5), half)                # only the (clockwise) 3rd
+    assert _near(_shown_rgb(w, plot, 4.0, 2.0), (255, 255, 255))     # between the boxes
+    assert _near(_shown_rgb(w, plot, 2.5, 7.0), (0, 0, 255))         # the opaque triangle
+    # a fill as a cursor: replaced in place, the panel not redrawn
+    cursor = Trace(np.array([8.0, 9.0, 9.0, 8.0]), np.array([6.0, 6.0, 7.0, 7.0]), "fill",
+                   (0, 1, 0))
+    base = with_cursors(panel, [])
+    h.update(FigureSpec("fills", 1, 1, [base]))
+    kept = w.plots[0]
+    h.update(FigureSpec("fills", 1, 1, [with_cursors(base, [cursor])]))
+    (first,) = w._cursor_items[0]
+    assert w.plots[0] is kept and isinstance(first, FillItem) and first in kept.items
+    h.update(FigureSpec("fills", 1, 1, [with_cursors(base, [cursor])]))
+    assert w.plots[0] is kept and first not in kept.items and len(w._cursor_items[0]) == 1
+    h.close()
+
+
+def test_graph_window_rotated_text_is_not_clipped(bare_ui, qtbot):
+    """Text(rotation=45, halign='right', valign='top') as getGlmEVParamsGUI labels the design
+    matrix' columns: a TextItem turned 45 degrees counter-clockwise about (x, y), its top right
+    corner there -- it hangs down to the left, below the axes, where MATLAB draws it (text has
+    Clipping 'off'); the ViewBox clips its children, so the text is the PlotItem's child (still
+    one of its items) and follows (x, y) when the window is resized."""
+    import pyqtgraph as pg
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.plot.figure import FigureSpec, Image, Panel, Text
+    labels = [Text(float(k), 3.5, f"EV{k} - Component 1", halign="right", valign="top",
+                   rotation=45) for k in range(1, 5)]
+    panel = Panel(0, 0, image=Image(np.arange(12.0).reshape(3, 4), cmap="gray"), texts=labels,
+                  xticks=[1, 2, 3, 4], xticklabels=[""] * 4)
+    h = bare_ui.show_figure(FigureSpec("labels", 2, 1, [panel]), name="rotatedTextTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    qtbot.wait(200)
+    plot = w.plots[0]
+    vb = plot.getViewBox()
+    texts = [it for it in plot.items if isinstance(it, pg.TextItem)]
+    assert len(texts) == 4 and all(t.angle == 45.0 for t in texts)
+    assert texts[0].toPlainText() == "EV1 - Component 1"
+    flag = QtWidgets.QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape
+    assert all(t.parentItem() is plot for t in texts) and not plot.flags() & flag
+    assert vb.flags() & flag                              # (why: the ViewBox clips)
+
+    def where(t):
+        p = vb.mapSceneToView(t.scenePos())
+        return p.x(), p.y()
+    for k, t in enumerate(texts, start=1):
+        assert abs(where(t)[0] - k) < 1e-3 and abs(where(t)[1] - 3.5) < 1e-3
+    a, r = texts[0].scenePos(), texts[0].sceneBoundingRect()
+    assert r.top() >= a.y() - 2 and r.bottom() > a.y() + 10       # hangs down from (x, y)
+    assert a.x() - r.left() > 3 * (r.right() - a.x())             # to the left
+    assert r.bottom() > vb.sceneBoundingRect().bottom() + 5       # below the axes
+    w.resize(w.width() - 150, w.height() - 100)
+    qtbot.wait(300)
+    for k, t in enumerate(texts, start=1):
+        assert abs(where(t)[0] - k) < 1e-3 and abs(where(t)[1] - 3.5) < 1e-3
+    h.close()
+
+
+def test_graph_window_draws_plotstims_filled(bare_ui, qtbot):
+    """plotStims' patches in a window (analysis/glmv2/plotstims.py stims_panel): one opaque,
+    edgeless FillItem per stimulus drawn, in its colour; the legend has a filled box per
+    stimulus, then 'Run Transitions'; inside a box its colour, between boxes white."""
+    from mrpytools.analysis.glmv2.plotstims import plot_stims, stims_panel
+    from mrpytools.gui.graphwindow import FillItem, FillSample
+    from mrpytools.plot.figure import FigureSpec
+    m = np.zeros((20, 3))
+    m[2:6, 0] = 1
+    m[10:14, 1] = 1
+    colors = np.array([[1.0, 0, 0], [0, 0, 1.0], [0, 1.0, 0]])
+    sp = plot_stims(m, None, 1.0, colors, (0.0, 1.0), np.array([[1, 10], [11, 20]]))
+    panel = stims_panel(sp, legend=["A", "B", "C"])
+    h = bare_ui.show_figure(FigureSpec("plotExperimentalDesign", 1, 1, [panel]), name="stimsTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    qtbot.wait(200)
+    plot = w.plots[0]
+    fills = [it for it in plot.items if isinstance(it, FillItem)]
+    assert [f.brush.color().getRgb() for f in fills] == [(255, 0, 0, 255), (0, 0, 255, 255)]
+    assert all(f.pen is None for f in fills)
+    entries = [(isinstance(s, FillSample), label.text) for s, label in plot.legend.items]
+    assert entries == [(True, "A"), (True, "B"), (False, "Run Transitions")]
+    assert _near(_shown_rgb(w, plot, 4.0, 0.5), (255, 0, 0))          # frames 3-6: 2 .. 6 s
+    assert _near(_shown_rgb(w, plot, 12.0, 0.5), (0, 0, 255))
+    assert _near(_shown_rgb(w, plot, 8.0, 0.5), (255, 255, 255))
+    h.close()
+
+
+# ---------------------------------------------- GLM_v2's GLM analysis: Analysis > GLM analysis (v2)
+@pytest.fixture
+def glm_win(qtbot, tmp_path, monkeypatch):
+    """A window on a synthetic session in tmp_path (GLM_v2's analysis saves its file there): two
+    scans of 4 x 5 x 3 voxels, 40 frames after a junk frame, linked to a stimvol stimfile with
+    two conditions (A, B)."""
+    from _session_factory import make_session
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_set
+    from mrpytools.gui.mainwindow import MainWindow
+    from mrpytools.io import matfile
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(),
+                                                          box.detailedText())))
+    rng = np.random.default_rng(3)
+    v = make_session(str(tmp_path), [(1000 + rng.normal(0, 2, (4, 5, 3, 41))).astype(np.float32)
+                                     for _ in range(2)], junk=1, monkeypatch=monkeypatch)
+    stimvol = np.empty((1, 2), dtype=object)
+    stimvol[0, 0] = np.array([[3.0, 13.0, 23.0, 33.0]])
+    stimvol[0, 1] = np.array([[8.0, 18.0, 28.0, 38.0]])
+    names = np.empty((1, 2), dtype=object)
+    names[0, 0], names[0, 1] = "A", "B"
+    (tmp_path / "Etc").mkdir(exist_ok=True)
+    matfile.savemat(str(tmp_path / "Etc" / "stim.mat"), {"stimvol": stimvol, "stimNames": names})
+    for s in (1, 2):
+        view_set(v, "curScan", s)
+        view_set(v, "stimfilename", "stim.mat")
+    w = MainWindow(read_only=True)
+    qtbot.addWidget(w)
+    w.show()
+    w.open_view()
+    yield w, tmp_path
+    w.v = None
+    mlr.reset()
+    if dialogs:
+        pytest.fail("error dialog(s) shown during the test:\n\n"
+                    + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
+
+
+def test_glm_analysis_v2_menu_item_installs_the_analysis(glm_win, qtbot, monkeypatch):
+    """Analysis > GLM analysis (v2) is GLM_v2's glmAnalysis -- next to mrLoadRet's GLM Analysis,
+    both enabled -- and runs in the background: the dialogs (answered here with their defaults:
+    the analysis dialog, the HRF model's, the scans, the scan, design and statistics dialogs)
+    in the GUI thread, then the computation; the analysis is installed and saved, the status
+    bar says so. View/Modify Params & Recompute reruns it through the same dialogs."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.paramsinfo import defaults_of, note_dialog_end, parse_params_info
+    from mrpytools.core.view import view_get
+    from mrpytools.plugins import registry as R
+    w, root = glm_win
+    rows = _outline(_top_menu(w, "Analysis").actions())
+    i = rows.index((0, "item", "GLM Analysis", True, ""))
+    assert rows[i + 1] == (0, "item", "GLM analysis (v2)", True, "")
+    w._update_registered_actions()
+    act = w._registered_actions["glmAnalysis"]
+    assert act.isEnabled() and act.text().replace("&&", "&") == "GLM analysis (v2)"
+    titles = []
+
+    def params_dialog(title, params_info, defaults=None, **kwargs):
+        titles.append(title)
+        values = defaults_of(parse_params_info(params_info))
+        values.update(defaults or {})
+        note_dialog_end("ok")
+        return values
+
+    def select_from_list(title, items, preselected=None, **kwargs):
+        titles.append(title)
+        note_dialog_end("ok")
+        return [1, 2]
+    monkeypatch.setattr(mlr.ui, "params_dialog", params_dialog)
+    monkeypatch.setattr(mlr.ui, "select_from_list", select_from_list)
+    act.trigger()
+    assert titles[:3] == ["GLM parameters", "Set model HRF parameters", "Select scans to analyse"]
+    assert "Statistics Menu (Contrasts, parametricT-tests and F-tests)" in titles
+    qtbot.waitUntil(lambda: not w._jobs.busy, timeout=60000)
+    assert w.statusBar().currentMessage() == "GLM analysis (v2) done"
+    a = view_get(w.v, "analysis")
+    assert (a.name, a.type, a.function, a.guiFunction) == \
+        ("GLM", "glmAnalStats", "glmAnalysis", "glmAnalysisGUI")
+    assert R.check_analysis_struct(a) == []
+    assert [o.name for o in a.overlays][:3] == ["r2", "A", "B"]
+    assert (root / "Raw" / "glmAnalStats" / "GLM.mat").is_file()
+    assert np.isfinite(np.asarray(a.overlays[0].data[0, 1], dtype=float)).all()
+    # View/Modify Params & Recompute: GLM_v2's, through the registry, in the background too
+    titles.clear()
+    w._update_registered_actions()
+    w._registered_actions["recomputeAnalysis"].trigger()
+    assert titles[0] == "GLM parameters"
+    qtbot.waitUntil(lambda: not w._jobs.busy, timeout=60000)
+    assert w.statusBar().currentMessage() == "GLM analysis (v2) done"
+    assert view_get(w.v, "numberofAnalyses") == 1
+    assert view_get(w.v, "analysis").function == "glmAnalysis"

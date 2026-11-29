@@ -87,13 +87,23 @@ def test_remove_and_save_commands(rv, monkeypatch):  # noqa: F811
         draw.draw_roi(v, "rectangle", 1, region=[(1, 1), (2, 2)])
     files = C.cmd_save_rois(v, "selected")
     assert [os.path.basename(f) for f in files] == ["ROI4.mat"]
-    Ask(monkeypatch, {"selectInList": lambda q, c, d: [1, 3]})
+    lists = []
+
+    def answer(pick):                     # selectInList's dialog (core/selectinlist.py)
+        def select(title, items, pre=None, **k):
+            lists.append((title, list(items), list(pre or [])))
+            return pick
+        monkeypatch.setattr(mlr.ui, "select_from_list", select)
+    answer([1, 3])
     assert sorted(os.path.basename(f) for f in C.cmd_save_rois(v, "many")) == ["ROI1.mat", "ROI3.mat"]
-    Ask(monkeypatch, {"selectInList": lambda q, c, d: [2]})
+    # selectInList(view,'rois','Select ROI(s) to save'): 'All', the current ROI ticked
+    assert lists[-1] == ("Select ROI(s) to save", ["ROI1", "ROI2", "ROI3", "ROI4", "All"], [4])
+    answer([2])
     assert C.cmd_remove_rois(v, "many") and view_get(v, "roiNames") == ["ROI1", "ROI3", "ROI4"]
+    assert lists[-1][0] == "Select ROIs to remove" and lists[-1][1][-1] == "All"
     assert C.cmd_remove_rois(v, "selected") and view_get(v, "nROIs") == 2
     assert C.cmd_save_rois(v, "all") == []                              # files exist: asks, default answer No
-    Ask(monkeypatch, {"selectInList": None})
+    answer(None)
     assert not C.cmd_remove_rois(v, "many")
     assert C.cmd_remove_rois(v, "all") and view_get(v, "nROIs") == 0
     assert not C.cmd_remove_rois(v, "selected")

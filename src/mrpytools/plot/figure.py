@@ -47,9 +47,10 @@ import numpy as np
 
 __all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "Colorbar", "MODIFIERS", "KEYS",
            "BLACK", "RED", "GREEN", "GRAY", "CYAN", "MATLAB_COLORS", "COLORBAR_LOCATIONS",
-           "colormap", "image_rgb", "image_rgb8", "image_extent", "panel_ydir", "colorbar_scale",
-           "same_layout", "with_cursors", "cursors_only", "normalize_modifiers",
-           "dispatch_click", "dispatch_key", "dispatch_move"]
+           "TRACE_STYLES", "LINE_STYLES", "colormap", "image_rgb", "image_rgb8", "image_extent",
+           "panel_ydir", "colorbar_scale", "fill_polygons", "same_layout", "with_cursors",
+           "cursors_only", "normalize_modifiers", "dispatch_click", "dispatch_key",
+           "dispatch_move"]
 
 #: The modifier names a click handler may get: keys held (Qt's Control is the Command key on
 #: macOS, Meta the Control key), the right mouse button, a double click.
@@ -65,15 +66,38 @@ MATLAB_COLORS = {"k": (0.0, 0.0, 0.0), "r": (1.0, 0.0, 0.0), "g": (0.0, 1.0, 0.0
                  "y": (1.0, 1.0, 0.0), "w": (1.0, 1.0, 1.0)}
 
 
+#: The styles a :class:`Trace` may have.
+TRACE_STYLES = ("line", "points", "linepoints", "circles", "bars", "fill")
+#: MATLAB's line styles (LineStyle): solid, dashed, dotted, dash-dot.
+LINE_STYLES = ("-", "--", ":", "-.")
+
+
 # ----------------------------------------------------------------------------------------------
 # the description
 # ----------------------------------------------------------------------------------------------
 @dataclass
 class Trace:
     """One plotted series. ``style``: 'line' | 'points' | 'linepoints' ('k.-') | 'circles'
-    ('ro', 'go') | 'bars'; ``color`` an RGB tuple 0-1; ``err`` optional symmetric error-bar half
-    height; ``symbol`` a MATLAB marker character ('o', 'v', '^', 's', ...); ``label`` its legend
-    entry. For 'bars', ``width`` is the bar width in x units."""
+    ('ro', 'go') | 'bars' | 'fill'; ``color`` an RGB tuple 0-1; ``err`` optional symmetric
+    error-bar half height; ``symbol`` a MATLAB marker character ('o', 'v', '^', 's', ...);
+    ``label`` its legend entry. For 'bars', ``width`` is the bar width in x units.
+
+    'fill' is MATLAB's ``fill`` / ``patch``: ``x`` / ``y`` are the vertices of one or more
+    polygons, NaN-separated (as several boxes in one 'line' trace, plot/spikes.py
+    ``box_trace``), each closed whether or not its first vertex is repeated at its end
+    (:func:`fill_polygons` gives them). The polygons are filled in ``color`` -- the polygons of
+    one trace as one shape, their union -- and drawn in the trace's order with the other traces
+    (MATLAB's 'childorder': a later trace on top). ``edgecolor`` is MATLAB's EdgeColor: None
+    (the default) draws no edge -- 'EdgeColor','none', what plotStims' patches have -- an RGB
+    tuple outlines each polygon, ``width`` pixels wide (MATLAB's LineWidth) and opaque (its
+    EdgeAlpha 1). A port of a plain ``fill(x, y, c)`` gives ``edgecolor=BLACK``, MATLAB's
+    default. ``err`` and ``symbol`` do not apply to it.
+
+    ``alpha`` (0-1, default 1) is the opacity of what the trace draws in ``color``: a 'fill'
+    trace's face (MATLAB's FaceAlpha) or a 'bars' trace's bars (their black edges stay opaque),
+    the lines, markers and error bars of the other styles. ``linestyle`` is MATLAB's LineStyle
+    ('-', '--', ':', '-.'; :data:`LINE_STYLES`) of a 'line' or 'linepoints' trace's line and of
+    a 'fill' trace's edge ('--r' is ``Trace(x, y, 'line', RED, linestyle='--')``)."""
     x: np.ndarray
     y: np.ndarray
     style: str = "line"
@@ -82,6 +106,33 @@ class Trace:
     err: np.ndarray | None = None
     symbol: str | None = None
     label: str = ""
+    alpha: float = 1.0
+    edgecolor: tuple | None = None
+    linestyle: str = "-"
+
+    def __post_init__(self):
+        try:
+            alpha = float(self.alpha)
+        except (TypeError, ValueError):
+            raise ValueError(f"a trace's alpha is a number from 0 to 1, got {self.alpha!r}") \
+                from None
+        if not 0.0 <= alpha <= 1.0:                # (NaN fails the test too)
+            raise ValueError(f"a trace's alpha is a number from 0 to 1, got {self.alpha!r}")
+        self.alpha = alpha
+        if self.linestyle not in LINE_STYLES:
+            raise ValueError(f"a trace's linestyle is one of {LINE_STYLES}, got "
+                             f"{self.linestyle!r}")
+        if self.edgecolor is not None:
+            c = tuple(float(v) for v in np.ravel(np.asarray(self.edgecolor, dtype=float)))
+            if len(c) != 3:
+                raise ValueError(f"edgecolor is None or an RGB triple, got {self.edgecolor!r}")
+            self.edgecolor = c
+        if self.style == "fill":
+            if np.shape(np.ravel(self.x)) != np.shape(np.ravel(self.y)):
+                raise ValueError(f"a 'fill' trace has as many x as y values, got "
+                                 f"{np.size(self.x)} and {np.size(self.y)}")
+            if self.err is not None:
+                raise ValueError("a 'fill' trace has no error bars")
 
 
 @dataclass
@@ -110,7 +161,14 @@ class Image:
 @dataclass
 class Text:
     """MATLAB ``text(x, y, string)`` in a panel's data coordinates (MATLAB's defaults:
-    horizontally left-aligned, vertically centred on y).
+    horizontally left-aligned, vertically centred on y). As MATLAB's text (Clipping 'off'), it
+    is not clipped to the axes: a text may reach beyond them (getGlmEVParamsGUI's design-matrix
+    labels hang below the axes).
+
+    ``rotation``: degrees counter-clockwise (MATLAB's Rotation), about (x, y); ``halign`` and
+    ``valign`` place the text's own box on (x, y) before it turns, as MATLAB's
+    HorizontalAlignment / VerticalAlignment do -- ``Text(x, y, s, halign='right', valign='top',
+    rotation=45)`` hangs down to the left of (x, y), its top right corner on it.
 
     ``parts``: ``[(string, color), ...]`` -- one line in several colours, drawn one after the
     other from (x, y) (what a row of MATLAB ``text`` calls placed side by side by their extents
@@ -123,12 +181,21 @@ class Text:
     halign: str = "left"            # 'left' | 'center' | 'right'
     valign: str = "middle"          # 'top' | 'middle' | 'bottom'
     parts: list = field(default_factory=list)
+    rotation: float = 0.0           # degrees, counter-clockwise (MATLAB's Rotation)
 
     def __post_init__(self):
         if self.parts:
             self.parts = [(str(s), tuple(c)) for s, c in self.parts]
             if not self.text:
                 self.text = "".join(s for s, _ in self.parts)
+        try:
+            rotation = float(self.rotation)
+        except (TypeError, ValueError):
+            raise ValueError(f"a text's rotation is a number of degrees, got "
+                             f"{self.rotation!r}") from None
+        if not np.isfinite(rotation):
+            raise ValueError(f"a text's rotation is a number of degrees, got {self.rotation!r}")
+        self.rotation = rotation
 
 
 #: Where MATLAB's ``colorbar(..., 'location', loc)`` may put a colorbar (the outside ones).
@@ -408,6 +475,41 @@ def colorbar_scale(img: Image) -> tuple:
     if not hi > lo:
         hi = lo + 1.0
     return lo, hi, cmap
+
+
+# ----------------------------------------------------------------------------------------------
+# filled polygons
+# ----------------------------------------------------------------------------------------------
+def fill_polygons(trace: Trace, *, counterclockwise: bool = False) -> list:
+    """The polygons a 'fill' :class:`Trace` fills: its vertices split where x or y is not finite
+    (NaN), as ``(x, y)`` pairs of float arrays in the trace's order. A polygon whose last vertex
+    repeats its first loses that repeat (a window closes every polygon, as MATLAB's patch closes
+    its faces); a run of fewer than two vertices is no polygon. ``counterclockwise``: each
+    polygon's vertices in counter-clockwise order (y up; reversed when its signed area is
+    negative) -- all turning the same way, they fill their union under the non-zero winding
+    rule, the way a window fills the polygons of one trace."""
+    x = np.ravel(np.asarray(trace.x, dtype=float))
+    y = np.ravel(np.asarray(trace.y, dtype=float))
+    if x.shape != y.shape:
+        raise ValueError(f"a 'fill' trace has as many x as y values, got {x.size} and {y.size}")
+    breaks = np.flatnonzero(~(np.isfinite(x) & np.isfinite(y)))
+    out = []
+    for start, stop in zip(np.r_[0, breaks + 1], np.r_[breaks, x.size]):
+        px, py = x[start:stop], y[start:stop]
+        if px.size > 2 and px[-1] == px[0] and py[-1] == py[0]:
+            px, py = px[:-1], py[:-1]              # the closing repeat of the first vertex
+        if px.size < 2:
+            continue
+        if counterclockwise and _signed_area(px, py) < 0:
+            px, py = px[::-1], py[::-1]
+        out.append((px.copy(), py.copy()))
+    return out
+
+
+def _signed_area(x, y) -> float:
+    """The shoelace area of the polygon (x, y): positive when its vertices turn
+    counter-clockwise (y up)."""
+    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y))
 
 
 def same_layout(a: FigureSpec, b: FigureSpec) -> bool:

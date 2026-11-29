@@ -333,7 +333,9 @@ def test_gui_logic_interrogator_helpers(sess):
                                         "computeImageSNR", "computeTemporalSNR", "dummy",
                                         "findMaxRoi", "getMaxRoiHrf",
                                         "getOverlayFromGlmAnalysis", "roiBaseOverlayPlot",
-                                        "roiHistogram", "roisConfidenceInterval"]
+                                        "roiHistogram", "roisConfidenceInterval",
+                                        # glmAnalysis' own
+                                        "glmPlot"]
     assert L.check_interrogator(" timecoursePlot ", "corAnalPlot") == "timecoursePlot"
     assert L.check_interrogator("nonexistent", "corAnalPlot") == "corAnalPlot"   # reverts
     v, _ = sess

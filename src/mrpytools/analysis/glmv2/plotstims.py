@@ -15,17 +15,20 @@ for several at once (plotFrame); the run transitions are dotted black lines at t
 run but the last; the x axis is 'Time (s)' from 0 to the matrix' length in seconds, the y limits
 widen by a fifth of their range on each side.
 
-A FigureSpec has no filled patches: each stimulus' patches are drawn as the outlines of the same
-polygons, NaN-separated in one 'line' :class:`~mrpytools.plot.figure.Trace` in its colour (as
-plot/spikes.py's box_trace draws its squares) -- the polygons themselves are kept in
-``StimsPlot.patches`` (MATLAB's drawing order) for a back end that can fill them; the run
+Each stimulus' patches are one 'fill' :class:`~mrpytools.plot.figure.Trace` in its colour:
+its polygons NaN-separated (each closed by repeating its first vertex), filled without edges
+and opaque -- plotFrame's ``patch(..., 'edgecolor','none', 'facecolor', color)``, its
+'faceAlpha',.5 commented out -- so a window draws MATLAB's filled boxes and stripes (the
+patches of different stimuli never overlap: their order does not show). The polygons
+themselves are also kept in ``StimsPlot.patches`` in MATLAB's drawing order; the run
 transitions are the panel's dotted vertical lines (``StimsPlot.vlines``). :func:`stims_panel`
 puts it all into a :class:`~mrpytools.plot.figure.Panel`, with MATLAB's legend (the stimuli
-drawn, then 'Run Transitions').
+drawn -- a filled box each, as MATLAB's legend shows a patch --, then 'Run Transitions').
 """
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -88,10 +91,10 @@ def plot_frame(left, right, bottom, top, colors) -> list:
 class StimsPlot:
     """What :func:`plot_stims` draws.
 
-    * ``traces``: one 'line' Trace per stimulus drawn (stimulus order), the outlines of its
-      patches, NaN-separated; ``stim_traces[k]`` is stimulus k's Trace (None when it never
-      appears) and ``drawn[k]`` whether it appears -- MATLAB's ``hStims > 0``, which picks the
-      legend's entries;
+    * ``traces``: one 'fill' Trace per stimulus drawn (stimulus order), its patches filled in
+      its colour, without edges, NaN-separated; ``stim_traces[k]`` is stimulus k's Trace (None
+      when it never appears) and ``drawn[k]`` whether it appears -- MATLAB's ``hStims > 0``,
+      which picks the legend's entries;
     * ``patches``: ``(x, y, color, stimulus)`` per patch (closed polygons, 0-based stimulus
       index), in MATLAB's drawing order (later on top);
     * ``transitions``: the run transitions' times (s) -- MATLAB's ``hTransitions`` is empty when
@@ -191,9 +194,10 @@ def plot_stims(stim_onsets, stim_durations=None, frame_period=None, colors=None,
         mine = [(x, y) for x, y, _c, s in patches if s == k]
         if not mine:
             continue
+        # plotFrame's patches: 'edgecolor','none', the face opaque ('faceAlpha' commented out)
         xs = np.concatenate([np.r_[x, x[0], np.nan] for x, _ in mine])[:-1]
         ys = np.concatenate([np.r_[y, y[0], np.nan] for _, y in mine])[:-1]
-        t = Trace(xs, ys, "line", tuple(float(v) for v in colors[k]))
+        t = Trace(xs, ys, "fill", tuple(float(v) for v in colors[k]), alpha=1.0, edgecolor=None)
         stim_traces[k], drawn[k] = t, True
         traces.append(t)
 
@@ -208,19 +212,20 @@ def plot_stims(stim_onsets, stim_durations=None, frame_period=None, colors=None,
 
 def stims_panel(sp: StimsPlot, row=0, col=0, *, title="", legend=None,
                 transition_label="Run Transitions", **kwargs) -> Panel:
-    """A :class:`~mrpytools.plot.figure.Panel` showing ``sp``: its traces, the run transitions as
-    dotted black vertical lines, MATLAB's limits and x label. ``legend``: one label per stimulus
-    (plotExperimentalDesign's EVnames); the stimuli drawn get theirs (``legendStrings =
-    EVnames(h>0)``) and, when there are run transitions, a black entry ``transition_label``
-    follows. Other keyword arguments go to the Panel (rowspan, colspan, tag, ...)."""
+    """A :class:`~mrpytools.plot.figure.Panel` showing ``sp``: its filled patches, the run
+    transitions as dotted black vertical lines, MATLAB's limits and x label. ``legend``: one
+    label per stimulus (plotExperimentalDesign's EVnames); the stimuli drawn get theirs
+    (``legendStrings = EVnames(h>0)``) and, when there are run transitions, a black entry
+    ``transition_label`` follows. Other keyword arguments go to the Panel (rowspan, colspan,
+    tag, ...)."""
     traces = []
     for k, t in enumerate(sp.stim_traces):
         if t is None:
             continue
         label = str(legend[k]) if legend is not None and k < len(legend) else ""
-        traces.append(Trace(t.x, t.y, t.style, t.color, t.width, label=label))
+        traces.append(dataclasses.replace(t, label=label))
     if legend is not None and sp.transitions:
         traces.append(Trace(np.array([np.nan]), np.array([np.nan]), "line", BLACK,
-                            label=transition_label))
+                            label=transition_label, linestyle=":"))     # plotStims' ':k'
     return Panel(row, col, title=title, xlabel=sp.xlabel, traces=traces, xlim=sp.xlim,
                  ylim=sp.ylim, vlines=list(sp.vlines), legend=legend is not None, **kwargs)

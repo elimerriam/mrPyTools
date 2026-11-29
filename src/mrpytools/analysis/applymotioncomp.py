@@ -65,6 +65,7 @@ import numpy as np
 from ..core.jobs import Job, Task, check_cancelled, old_style_progress, run_task
 from ..core.mlr import SessionChangedError, check_session_file, mlr
 from ..core.prefs import get_pref
+from ..core.selectinlist import select_in_list
 from ..core.view import delete_view, new_view, view_get, view_set
 from ..io import matfile
 from ..io import nifti
@@ -118,27 +119,11 @@ def _defined(params, name) -> bool:
 # the dialogs
 # ==============================================================================================
 def _select_scans(v, title, preselected, group_num):
-    """selectInList(thisView,'scans',title,preselected,groupNum): '<n>:<description> (<tseries
-    file>)' for the group's scans, plus 'All' when there are several, ``preselected`` ticked
-    (when it holds no 0). The scan numbers chosen, or None (cancelled, nothing chosen, or no
-    scan in the group: MATLAB's warning)."""
-    n = int(view_get(v, "nScans", group_num) or 0)
-    if n == 0:
-        mlr.warn("(selectInList) No Scans found!")
-        return None
-    names = ["%i:%s (%s)" % (i, _text(view_get(v, "description", i, group_num)),
-                             _text(view_get(v, "tSeriesFile", i, group_num)))
-             for i in range(1, n + 1)]
-    if n > 1:
-        names.append("All")
-    pre = [p for p in preselected if 1 <= p <= n] if all(preselected) else []
-    chosen = mlr.ui.select_from_list(title, names, pre)
-    chosen = [] if chosen is None else [int(c) for c in np.ravel(chosen)]
-    if not chosen:
-        return None
-    if n > 1 and (n + 1) in chosen:
-        return list(range(1, n + 1))
-    return sorted(c for c in chosen if 1 <= c <= n)
+    """selectInList(thisView,'scans',title,preselected,groupNum) (core/selectinlist.py):
+    '<n>:<description> (<tseries file>)' for the group's scans, plus 'All' when there are
+    several, ``preselected`` ticked (when it holds no 0). The scan numbers chosen, or None
+    (cancelled, closed, nothing chosen, or no scan in the group: MATLAB's warning)."""
+    return select_in_list(v, "scans", title, list(preselected), group_num) or None
 
 
 def _text(x) -> str:

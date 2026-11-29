@@ -230,3 +230,110 @@ def test_same_layout_lets_a_window_redraw_only_new_panels():
     assert not F.same_layout(s1, F.FigureSpec("y", 2, 2, [a]))
     assert not F.same_layout(s1, F.FigureSpec("y", 2, 2, [a, b], font_size=14))
     assert not F.same_layout(None, s1)
+
+
+# --------------------------------------------- filled polygons, rotated text (GLM_v2's plots)
+def test_fill_trace_fields_and_validation():
+    """Trace(style='fill'): MATLAB's fill / patch -- the face colour, its opacity (FaceAlpha),
+    the edge colour (None: 'EdgeColor','none', the default); a translucent colour for the other
+    styles too. Bad values are refused when the spec is built, not when a window draws it."""
+    t = F.Trace(np.array([0.0, 1.0, 1.0]), np.array([0.0, 0.0, 1.0]), "fill", (1, 0, 0), alpha=.25)
+    assert t.alpha == 0.25 and t.edgecolor is None and "fill" in F.TRACE_STYLES
+    assert F.Trace(np.zeros(2), np.zeros(2)).alpha == 1.0          # every style: opaque default
+    e = F.Trace(np.zeros(3), np.zeros(3), "fill", edgecolor=np.array([0, 0, 1]), width=2.0)
+    assert e.edgecolor == (0.0, 0.0, 1.0) and isinstance(e.edgecolor[0], float)
+    assert F.Trace(np.zeros(2), np.zeros(2), "line", alpha=np.float64(.5)).alpha == 0.5
+    for bad in (-0.1, 1.5, float("nan"), "half", None):
+        with pytest.raises(ValueError, match="alpha"):
+            F.Trace(np.zeros(2), np.zeros(2), "fill", alpha=bad)
+    with pytest.raises(ValueError, match="edgecolor"):
+        F.Trace(np.zeros(2), np.zeros(2), "fill", edgecolor=(0, 0))
+    with pytest.raises(ValueError, match="as many x as y"):
+        F.Trace(np.zeros(3), np.zeros(2), "fill")
+    with pytest.raises(ValueError, match="no error bars"):
+        F.Trace(np.zeros(2), np.zeros(2), "fill", err=np.ones(2))
+    # MATLAB's LineStyle ('--r': the model time series of glmPlot)
+    assert F.Trace(np.zeros(2), np.zeros(2)).linestyle == "-"
+    assert F.Trace(np.zeros(2), np.zeros(2), "line", F.RED, linestyle="--").linestyle == "--"
+    assert set(F.LINE_STYLES) == {"-", "--", ":", "-."}
+    with pytest.raises(ValueError, match="linestyle"):
+        F.Trace(np.zeros(2), np.zeros(2), "line", linestyle="dashed")
+    # positional fields keep their places (x, y, style, color, width, err, symbol, label)
+    p = F.Trace(np.zeros(2), np.ones(2), "bars", (0, 1, 0), 0.8, None, None, "b")
+    assert (p.width, p.label, p.alpha, p.edgecolor) == (0.8, "b", 1.0, None)
+
+
+def test_fill_polygons_split_at_nans_and_close():
+    """The polygons of a 'fill' trace: split where x or y is not finite, a closing repeat of
+    the first vertex dropped (a window closes every polygon), runs of fewer than two vertices
+    dropped; counterclockwise=True turns every polygon the same way (positive shoelace area),
+    so that the non-zero winding rule fills their union."""
+    nan = np.nan
+    x = np.array([nan, 0, 2, 2, 0, 0, nan, nan, 5, 6, 6, nan, 9, nan, 3, np.inf, 4, 4, 3])
+    y = np.array([nan, 0, 0, 1, 1, 0, nan, nan, 0, 1, 0, nan, 9, nan, 3, 3.0, 3, 4, 4])
+    t = F.Trace(x, y, "fill")
+    polys = F.fill_polygons(t)
+    assert [p[0].tolist() for p in polys] == [[0, 2, 2, 0], [5, 6, 6], [4, 4, 3]]
+    assert [p[1].tolist() for p in polys] == [[0, 0, 1, 1], [0, 1, 0], [3, 4, 4]]
+    ccw = F.fill_polygons(t, counterclockwise=True)
+    assert [p[0].tolist() for p in ccw] == [[0, 2, 2, 0], [6, 6, 5], [4, 4, 3]]   # 2nd: was CW
+    assert all(F._signed_area(px, py) > 0 for px, py in ccw)
+    assert F._signed_area(np.array([0.0, 0, 1]), np.array([0.0, 1, 0])) == -0.5    # clockwise
+    two = F.fill_polygons(F.Trace(np.array([1.0, 2.0, 1.0]), np.array([1.0, 2.0, 1.0]), "fill"))
+    assert [p[0].tolist() for p in two] == [[1.0, 2.0]]          # a segment: an edge, no face
+    assert F.fill_polygons(F.Trace(np.array([nan, 1.0]), np.array([nan, 2.0]), "fill")) == []
+    assert F.fill_polygons(F.Trace(np.zeros(0), np.zeros(0), "fill")) == []
+    # 2-D input is taken in order (column vectors as MATLAB's fill gets them)
+    col = F.fill_polygons(F.Trace(np.array([[0.0], [1.0], [1.0]]), np.array([[0.0], [0.0], [1.0]]),
+                                  "fill"))
+    assert col[0][0].tolist() == [0.0, 1.0, 1.0]
+    # the arrays returned are copies: changing them does not change the trace
+    polys[0][0][0] = 99.0
+    assert t.x[1] == 0
+
+
+def test_text_rotation():
+    """Text(..., rotation=degrees): MATLAB's Rotation (counter-clockwise, about (x, y), the
+    alignment applied in the text's own frame); 0 by default; a number or nothing."""
+    assert F.Text(1, 2, "a").rotation == 0.0
+    t = F.Text(1, 2, "EV - Component 1", halign="right", valign="top", rotation=45)
+    assert t.rotation == 45.0 and isinstance(t.rotation, float)
+    assert F.Text(1, 2, rotation=np.float32(-90)).rotation == -90.0
+    for bad in ("steep", float("inf"), None):
+        with pytest.raises(ValueError, match="rotation"):
+            F.Text(1, 2, "a", rotation=bad)
+
+
+def test_plot_stims_fills_its_patches_as_matlabs_plotframe():
+    """plotStims (analysis/glmv2/plotstims.py) through the fill contract: one opaque 'fill'
+    trace per stimulus, no edges (plotFrame's 'edgecolor','none', 'faceAlpha' commented out),
+    in the stimulus' colour, whose polygons are the patches plotFrame draws -- the boxes of a
+    lone stimulus and the diagonal stripes of several at once."""
+    from mrpytools.analysis.glmv2.plotstims import plot_stims, stims_panel
+    m = np.zeros((8, 3))
+    m[1:3, 0] = 1                                    # a box of stimulus 1
+    m[4, :2] = 1                                     # stimuli 1 and 2 together: stripes
+    m[6, 1] = 1
+    colors = np.array([[1, 0, 0], [0, 0, 1], [0, 1, 0]], dtype=float)
+    sp = plot_stims(m, None, 2.0, colors, (0.0, 1.0))
+    assert [t.style for t in sp.traces] == ["fill", "fill"] and sp.stim_traces[2] is None
+    for k, t in enumerate(sp.stim_traces[:2]):
+        assert t.color == tuple(colors[k]) and t.alpha == 1.0 and t.edgecolor is None
+        mine = [(x, y) for x, y, _c, s in sp.patches if s == k]
+        got = F.fill_polygons(t)
+        assert len(got) == len(mine)
+        for (gx, gy), (px, py) in zip(got, mine):
+            np.testing.assert_array_equal(gx, px)
+            np.testing.assert_array_equal(gy, py)
+    # stimulus 1: its box (frames 2-3: 2 s .. 6 s, from bottom -1 to top 2) and two stripes
+    first = F.fill_polygons(sp.stim_traces[0])
+    assert first[0][0].tolist() == [2.0, 6.0, 6.0, 2.0] and first[0][1].tolist() == [2, 2, -1, -1]
+    assert len(first) == 3
+    panel = stims_panel(sp, legend=["A", "B", "C"])
+    assert [(t.style, t.label, t.color) for t in panel.traces] == [
+        ("fill", "A", (1.0, 0.0, 0.0)), ("fill", "B", (0.0, 0.0, 1.0))]
+    # with run transitions: their legend entry is plotStims' dotted black line (':k')
+    sp = plot_stims(m, None, 2.0, colors, (0.0, 1.0), np.array([[1, 4], [5, 8]]))
+    last = stims_panel(sp, legend=["A", "B", "C"]).traces[-1]
+    assert (last.label, last.style, last.linestyle, last.color) == ("Run Transitions", "line",
+                                                                    ":", F.BLACK)

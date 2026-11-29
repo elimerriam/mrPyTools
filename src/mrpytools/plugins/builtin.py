@@ -20,7 +20,7 @@ mrLoadRetGUI.m is what it ports.
 Functions are named as 'module:attribute' strings, so no analysis module is imported until it is
 used. Each analysis driver still writes its MATLAB names (type, function, guiFunction,
 reconcileFunction, mergeFunction, the overlays' interrogator) into the analysis struct itself;
-the tests check that they match the registrations here. The four analyses run in three stages
+the tests check that they match the registrations here. The five analyses run in three stages
 (core/jobs.py), named by their ``prepare``/``compute``/``install``; ``background=True`` lets the
 GUI compute them in a worker thread with a Cancel button.
 """
@@ -179,9 +179,18 @@ register_analysis(AnalysisType(
     interrogators=("glmContrastPlot",), ui_dialog="glm_dialog",
     background=True, **_stages("glm", "event_related_glm")))
 
-# GLM_v2's glmAnalysis is not ported: a disabled placeholder, which a plugin registering the name
-# 'glmAnalysis' or this menu item replaces in place
-register_command(MenuCommand(name="glmAnalysis", label="GLM analysis (v2)"))
+# GLM_v2's glmAnalysis (analysis/glmv2/analysis.py). In MATLAB with GLM_v2, GLM_v2Plugin.m:237-238
+# relabels mrLoadRet's glmMenuItem 'GLM analysis (v2)' and points it at glmAnalysis, so
+# eventRelatedGlm has no item there; both items are kept here (the user's decision, 2026-11-28).
+# Its Recompute (GLM_v2Plugin.m:623-658) also takes over the analyses eventRelated and
+# eventRelatedGlm made, which MATLAB with GLM_v2 recomputes with glmAnalysisGUI / glmAnalysis
+register_analysis(AnalysisType(
+    name="glmAnalysis", type="glmAnalStats", other_types=("glmAnal", "deconvAnal"),
+    label="GLM analysis (v2)", title="GLM analysis (v2)", run=_A + "glmv2.analysis:glm_analysis",
+    gui_function="glmAnalysisGUI", interrogators={"glmPlot": "mrpytools.plot.glmplot:glm_plot"},
+    recompute=_A + "glmv2.analysis:recompute_glm_analysis",
+    recomputes=("eventRelatedGUI", "eventRelatedGlmGUI"),
+    background=True, **_stages("glmv2.analysis", "glm_analysis")))
 
 register_command(MenuCommand(
     name="recomputeAnalysis", label="View/Modify Params & Recompute", separator=True,

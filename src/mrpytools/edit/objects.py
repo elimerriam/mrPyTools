@@ -306,7 +306,9 @@ def remove_many(v, kind: str, which: str = "many"):
     if which == "all":
         nums = list(range(1, len(names) + 1))
     else:
-        nums = select_in_list(f"Select {kind}s to remove", names) or []
+        # mrLoadRetGUI.m:1921/1943/1977: "Select bases / analyses / overlays to remove"
+        plural = {"base": "bases", "analysis": "analyses", "overlay": "overlays"}[kind]
+        nums = select_in_list(f"Select {plural} to remove", names) or []
     if not nums:
         return False
     view_set(v, setter[kind], nums)

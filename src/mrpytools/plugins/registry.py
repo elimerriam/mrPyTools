@@ -66,7 +66,8 @@ __all__ = ["ANALYSIS_MENU", "REGISTRY_MENUS", "WINDOW_MENUS", "AnalysisType", "M
            "MenuEntry", "MenuNode", "FunctionTable", "Recomputed", "INTERROGATORS", "FUNCTIONS",
            "register_analysis", "register_command", "register_interrogator",
            "register_function", "menu_entry", "analysis_type", "analysis_types", "commands",
-           "analysis_by_type", "analysis_by_gui_function", "analysis_type_of", "entry_by_label",
+           "analysis_by_type", "analysis_by_gui_function", "analysis_type_of",
+           "recompute_type_of", "entry_by_label",
            "entry_by_path", "find_interrogator", "interrogator_names", "interrogator_acts",
            "get_function", "has_function", "menu_description", "menu_outline", "menu_section",
            "menu_entries", "entry_enabled", "entry_label", "recompute_analysis",
@@ -346,7 +347,13 @@ class AnalysisType(MenuEntry):
     * ``ui_dialog``: the ``mlr.ui`` hook (core/ui.py) through which a user interface may replace
       the analysis' own parameter dialog, e.g. 'coranal_dialog'; the driver reads it.
     * ``recompute``: View/Modify Params & Recompute -- True: ``run(view)`` (the driver asks with
-      its dialog); False: not available; a function: called as ``recompute(view, analysis)``.
+      its dialog); False: not available; a function: called as ``recompute(view, analysis)``
+      -- with ``runner=`` (the GUI's job runner) too when the registration is ``background``.
+    * ``recomputes``: the guiFunctions of analyses made by *other* registrations whose View/
+      Modify Params & Recompute this one takes over -- its ``recompute`` gets those analyses
+      (GLM_v2's recomputeAnalysisCallback, GLM_v2Plugin.m:633-637, recomputes eventRelated's
+      and eventRelatedGlm's -- guiFunction eventRelatedGUI / eventRelatedGlmGUI -- with
+      glmAnalysisGUI and glmAnalysis). A guiFunction is taken over by one registration at most.
     * ``prepare`` / ``compute`` / ``install``: the analysis' three stages (core/jobs.py; notes/05
       "An analysis runs in three stages"), which ``run`` calls after its dialog:
       ``prepare(view, params, **options) -> job`` reads what the computation needs from the view
@@ -365,6 +372,7 @@ class AnalysisType(MenuEntry):
     default_interrogator: Optional[str] = None
     ui_dialog: Optional[str] = None
     recompute: Any = True
+    recomputes: tuple = ()
     prepare: Optional[FunctionRef] = None
     compute: Optional[FunctionRef] = None
     install: Optional[FunctionRef] = None
@@ -381,6 +389,12 @@ class AnalysisType(MenuEntry):
         if not all(isinstance(t, str) and t for t in others):
             raise ValueError(f"{what}: other_types must be strings")
         object.__setattr__(self, "other_types", others)
+        taken = (self.recomputes,) if isinstance(self.recomputes, str) else tuple(self.recomputes)
+        if not all(isinstance(g, str) and g.isidentifier() for g in taken):
+            raise ValueError(f"{what}: recomputes must be guiFunction names")
+        if self.gui_function is not None and self.gui_function in taken:
+            raise ValueError(f"{what}: recomputes names its own guiFunction")
+        object.__setattr__(self, "recomputes", taken)
         for f in ("gui_function", "reconcile_function", "merge_function",
                   "default_interrogator", "ui_dialog"):
             val = getattr(self, f)
@@ -528,12 +542,18 @@ def _check_menu(entry, others):
 def _check_analysis(entry, others, replace):
     # Types may be shared (GLM_v2's glmAnalysis also installs 'glmAnal' analyses, like
     # eventRelatedGlm): View/Modify Params & Recompute tells them apart by their guiFunction,
-    # which must therefore be unique.
+    # which must therefore be unique -- and so must the guiFunctions whose Recompute an analysis
+    # takes over (``recomputes``).
     for e in others:
         if (isinstance(e, AnalysisType) and entry.gui_function is not None
                 and entry.gui_function == e.gui_function):
             raise ValueError(f"(register) {entry.name!r}: guiFunction {entry.gui_function!r} "
                              f"is already registered by {e.name!r}")
+        if isinstance(e, AnalysisType):
+            for gui in entry.recomputes:
+                if gui in e.recomputes:
+                    raise ValueError(f"(register) {entry.name!r}: the Recompute of {gui!r} "
+                                     f"analyses is already taken over by {e.name!r}")
     for table, items in ((FUNCTIONS, entry.functions), (INTERROGATORS, entry.interrogators)):
         for name, fn in items.items():
             if (fn is not None and name in table and not replace
@@ -662,13 +682,25 @@ def _str_field(s, name):
 def analysis_type_of(analysis) -> Optional[AnalysisType]:
     """The registration of an installed analysis struct: found by its ``guiFunction`` -- the
     function MATLAB's View/Modify Params & Recompute evals -- or, for an analysis without one,
-    by its ``type``. None if nothing registered matches (e.g. a GLM_v2 analysis: type 'glmAnal',
-    guiFunction 'glmAnalysisGUI', not ported)."""
+    by its ``type``. None if nothing registered matches (e.g. a pRF analysis: guiFunction
+    'pRFGUI', not ported)."""
     gui = _str_field(analysis, "guiFunction")
     if gui is not None:
         return analysis_by_gui_function(gui)
     t = _str_field(analysis, "type")
     return None if t is None else analysis_by_type(t)
+
+
+def recompute_type_of(analysis) -> Optional[AnalysisType]:
+    """The registration whose View/Modify Params & Recompute runs for an installed analysis
+    struct: the one whose ``recomputes`` names the analysis' guiFunction (GLM_v2's glmAnalysis
+    for eventRelated's and eventRelatedGlm's analyses), otherwise :func:`analysis_type_of`."""
+    gui = _str_field(analysis, "guiFunction")
+    if gui is not None:
+        taker = next((a for a in analysis_types() if gui in a.recomputes), None)
+        if taker is not None:
+            return taker
+    return analysis_type_of(analysis)
 
 
 def find_interrogator(name):
@@ -897,24 +929,30 @@ def _not_recomputable(analysis) -> str:
 
 def recompute_analysis(v, runner=None) -> Recomputed:
     """Analysis > View/Modify Params & Recompute (mrLoadRetGUI's
-    recomputeAnalysisMenuItem_Callback): run the current analysis again through its own
-    parameter dialog. MATLAB evals the analysis' guiFunction with its params, then its function
-    with the result; here the registration is found by the guiFunction (by the type for an
-    analysis without one) and its ``recompute`` runs: by default the driver, which asks with its
-    dialog -- and gets ``runner`` (a job runner, core/jobs.py; the GUI passes its own) when it can
+    recomputeAnalysisMenuItem_Callback, as GLM_v2Plugin.m:239 replaces it with its
+    recomputeAnalysisCallback): run the current analysis again through its own parameter
+    dialog. MATLAB evals the analysis' guiFunction with its params, then its function with the
+    result -- GLM_v2's callback maps the guiFunctions eventRelatedGUI and eventRelatedGlmGUI to
+    glmAnalysisGUI / glmAnalysis first; here the registration is found by
+    :func:`recompute_type_of` (the one that takes the guiFunction over -- ``recomputes`` --, else
+    the guiFunction's own, by the type for an analysis without one) and its ``recompute`` runs:
+    by default the driver, which asks with its dialog; a function gets the view and the analysis.
+    Either gets ``runner`` (a job runner, core/jobs.py; the GUI passes its own) when it can
     compute in the background (``background``). Raises RuntimeError when there is no analysis or
     nothing registered can recompute it."""
     from ..core.view import view_get
     a = view_get(v, "analysis")
     if a is None:
         raise RuntimeError("No current analysis")
-    at = analysis_type_of(a)
+    at = recompute_type_of(a)
     if at is None or at.recompute is False:
         raise RuntimeError(_not_recomputable(a))
     if at.recompute is True:
         if runner is not None and at.background:
             return Recomputed(at, at.call(v, runner=runner))
         return Recomputed(at, at.call(v))
+    if runner is not None and at.background:
+        return Recomputed(at, resolve(at.recompute)(v, a, runner=runner))
     return Recomputed(at, resolve(at.recompute)(v, a))
 
 

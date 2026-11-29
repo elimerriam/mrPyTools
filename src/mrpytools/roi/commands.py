@@ -13,6 +13,7 @@ import numpy as np
 from ..core.mlr import mlr
 from ..core.mlrutil import COLOR_NAMES, fix_bad_chars
 from ..core.mrinit import put_on_top_of_list
+from ..core.selectinlist import select_in_list as core_select_in_list
 from ..core.view import view_get, view_set
 from ..io.matfile import is_empty
 from . import ops
@@ -26,7 +27,10 @@ def _color_name(c):
 
 
 def select_in_list(title, items, preselected=None):
-    """selectInList: numbers (1-based) of the chosen items, or None if cancelled/none chosen."""
+    """A plain list dialog through ``mlr.ask``: the numbers (1-based) of the chosen ``items``, or
+    None if cancelled / none chosen. Not MATLAB's selectInList -- no 'All' entry, no warning
+    when the list is empty, no current item ticked: that is core/selectinlist.py's
+    ``select_in_list(v, kind, ...)``, which the ROI commands below use."""
     ans = mlr.ask(title, {"dialog": "selectInList", "items": list(items),
                           "preselected": list(preselected or [])}, None)
     if ans is None or len(ans) == 0:
@@ -141,13 +145,15 @@ def cmd_combine(v):
 
 
 def cmd_remove_rois(v, which="selected"):
-    """ROI > Remove > Selected ROI(s) / Many / All."""
+    """ROI > Remove > Selected ROI(s) / Many / All. Many: removeManyROIMenuItem_Callback's
+    ``selectInList(thisView,'rois','Select ROIs to remove')`` -- 'All' when there are several,
+    the current ROI(s) ticked."""
     n = int(view_get(v, "numberofROIs") or 0)
     if which == "selected":
         cur = view_get(v, "currentROI")
         nums = [] if is_empty(cur) else [int(x) for x in np.ravel(cur)]
     elif which == "many":
-        nums = select_in_list("Select ROIs to remove", view_get(v, "roiNames") or []) or []
+        nums = core_select_in_list(v, "rois", "Select ROIs to remove") or []
     else:
         nums = list(range(n, 0, -1))
     if not nums:
@@ -158,13 +164,14 @@ def cmd_remove_rois(v, which="selected"):
 
 def cmd_save_rois(v, which="selected"):
     """File > ROI > Save selected ROI(s) / Save Many / Save All (confirm before overwriting).
-    Returns the list of files written."""
+    Save Many: saveManyROIsMenuItem_Callback's ``selectInList(view,'rois','Select ROI(s) to
+    save')``. Returns the list of files written."""
     n = int(view_get(v, "numberofROIs") or 0)
     if which == "selected":
         cur = view_get(v, "currentROI")
         nums = [] if is_empty(cur) else [int(x) for x in np.ravel(cur)]
     elif which == "many":
-        nums = select_in_list("Select ROI(s) to save", view_get(v, "roiNames") or []) or []
+        nums = core_select_in_list(v, "rois", "Select ROI(s) to save") or []
     else:
         nums = list(range(1, n + 1))
     out = []

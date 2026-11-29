@@ -62,7 +62,7 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | export | export_check.m | `export_check('~/data/s001720171026')` | test_export_reference.py |
 | render3d | render3d_check.m | `render3d_check('~/data/s001720171026')` | test_render3d_reference.py |
 | anatomy | anatomy_check.m | `anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_anatomy_reference.py, test_multibase_reference.py |
-| glmv2 | glmv2_check.m | `glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2_reference.py, test_glmv2_params_reference.py |
+| glmv2 | glmv2_check.m | `glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2_reference.py, test_glmv2_params_reference.py, test_glmv2_analysis_reference.py, test_glmplot_reference.py |
 | glmv2plots | glmv2plots_check.m | `glmv2plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2plots_reference.py |
 | glmv2tools | glmv2tools_check.m | `glmv2tools_check('~/data/s001720171026')` | test_glmv2tools_reference.py |
 
@@ -418,7 +418,12 @@ and getEstimates on a few voxels, the HRF models alone, dialog-only cases in whi
 checks change settings, getGlmTestParamsGUI alone for two settings it refuses (glmAnalysisGUI with
 defaultParams would ask again for ever), and transformStatistic / estimateNumberTrueH0 for every FDR and
 FWE method on one run's raw p-values, into `validation/reference_glmv2.mat` for
-`pytest tests/test_glmv2_reference.py tests/test_glmv2_params_reference.py -s`. glmAnalysis saves
+`pytest tests/test_glmv2_reference.py tests/test_glmv2_params_reference.py
+tests/test_glmv2_analysis_reference.py tests/test_glmplot_reference.py -s`
+(test_glmv2_analysis_reference.py runs mrPyTools' own glm_analysis, save=False, with each run's
+params on the same voxels and compares the installed analysis with MATLAB's; section F calls
+glmPlot on three of the runs, made again -- a voxel, two ROIs, its controls -- into ref.glmPlot for
+tests/test_glmplot_reference.py: 1-2 minutes more). glmAnalysis saves
 unconditionally: for the run a saveAnalysis that only records the call (and an mrErrorDlg that
 raises instead of stopping in the debugger, and mrTools' mrParamsDefault copied behind a counter
 that ends a dialog loop with an error after 60 calls) is put first on the path from a folder of tempname and

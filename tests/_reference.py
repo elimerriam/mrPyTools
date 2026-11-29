@@ -172,11 +172,12 @@ SUITES: dict = {s.name: s for s in (
                 "a temporary folder; section E opens an invisible figure"),
     Suite("glmv2", "reference_glmv2.mat", "glmv2_check.m",
           "glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')",
-          ("tests/test_glmv2_reference.py", "tests/test_glmv2_params_reference.py"),
+          ("tests/test_glmv2_reference.py", "tests/test_glmv2_params_reference.py",
+           "tests/test_glmv2_analysis_reference.py", "tests/test_glmplot_reference.py"),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) and "
                 "addpath(genpath('~/proj/mgl')) first; runs GLM_v2's glmAnalysis on a few slices "
                 "with saveAnalysis replaced by a temporary stub: nothing is written into the "
-                "session"),
+                "session; section F calls glmPlot with invisible figures, deleted after each case"),
     Suite("glmv2plots", "reference_glmv2plots.mat", "glmv2plots_check.m",
           "glmv2plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')",
           ("tests/test_glmv2plots_reference.py",),

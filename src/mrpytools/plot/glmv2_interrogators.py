@@ -20,9 +20,9 @@ With ``show=False`` the printing ones return what they computed (a :class:`Repor
 the numbers) instead of showing it -- for scripts and tests. MATLAB's data errors are fixed by
 default, each with a switch that reproduces MATLAB (``matlab=True``); its crashes are fixed where
 the intent is evident (docs/differences.md, "GLM_v2 interrogators"). Shared pieces: maskOverlay
-over a whole scan (:func:`mask_overlay`), selectInList (:func:`select_in_list`); GLM_v2's
-getRoisBox / loadScanRois are analysis/glmv2/rois.py's :func:`get_rois_box` and
-:func:`load_scan_rois` (imported here).
+over a whole scan (:func:`mask_overlay`), selectInList (:func:`select_in_list`, core/
+selectinlist.py's); GLM_v2's getRoisBox / loadScanRois are analysis/glmv2/rois.py's
+:func:`get_rois_box` and :func:`load_scan_rois` (imported here).
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from .. import mlab
 from ..analysis.glmv2.rois import get_rois_box, load_scan_rois
 from ..core import memo
 from ..core.mlr import mlr
+from ..core.selectinlist import select_in_list as _select_in_list
 from ..core.view import view_get
 from ..io.matfile import MatStruct, as_list, is_empty
 from .figure import FigureSpec, Panel, Trace
@@ -181,63 +182,11 @@ def mask_overlay(v, overlays, scan, scan_dims=None):
 # ==============================================================================================
 # selectInList
 # ==============================================================================================
-_UNSET = object()
-
-
-def select_in_list(v, kind, title=None, preselected=_UNSET, group_num=None):
-    """``numberList = selectInList(thisView, type, title, preselected, groupNum)`` (mrUtilities):
-    a list of the view's scans ('<n>:<description> (<file>)'), overlays, analyses, bases, ROIs or
-    groups, with 'All' added when there is more than one, in ``mlr.ui.select_from_list``.
-
-    ``preselected``: the numbers ticked at first -- left out, the current scan / overlay / ...;
-    given (even empty), as given, and only if none of them is 0 (selectInList.m:95). Returns the
-    chosen numbers ('All' gives every one), [] when OK was pressed with nothing chosen, or None
-    when the dialog was cancelled (MATLAB's 0x0 and closed-window answers both). None also when
-    there is nothing to choose from (after MATLAB's warning)."""
-    k = str(kind).lower()
-    if k in ("scans", "scan"):
-        label = "Scans"
-        if group_num is None:
-            group_num = view_get(v, "currentGroup")
-        n = int(view_get(v, "nScans", group_num) or 0)
-        names = ["%i:%s (%s)" % (i, view_get(v, "description", i, group_num),
-                                 view_get(v, "tSeriesFile", i, group_num))
-                 for i in range(1, n + 1)]
-        current = "currentScan"
-    elif k in ("overlays", "overlay"):
-        label, names, current = "Overlays", view_get(v, "overlayNames"), "currentOverlay"
-    elif k in ("analyses", "analysis"):
-        label, names, current = "Analysis", view_get(v, "analysisNames"), "currentAnalysis"
-    elif k in ("bases", "base"):
-        label, names, current = "Bases", view_get(v, "baseNames"), "currentBase"
-    elif k in ("rois", "roi"):
-        label, names, current = "ROIs", view_get(v, "roiNames"), "currentROI"
-    elif k in ("groups", "group"):
-        label, names, current = "Groups", view_get(v, "groupNames"), "currentGroup"
-    else:
-        mlr.warn(f"(selectInList) Unknown type '{kind}'")
-        return None
-    names = [] if is_empty(names) else [str(s) for s in names]
-    if not names:
-        mlr.warn(f"(selectInList) No {label} found!")
-        return None
-    if title is None:
-        title = "Choose " + label
-    if preselected is _UNSET:
-        preselected = view_get(v, current)
-    pre = _ints(preselected)
-    n = len(names)
-    items = names + (["All"] if n > 1 else [])
-    # selectInList.m:95: preselection only if no preselected number is 0
-    ticked = pre if (pre and all(p != 0 for p in pre)) else []
-    ticked = [p for p in ticked if 1 <= p <= len(items)]
-    chosen = mlr.ui.select_from_list(title, items, ticked)
-    if chosen is None:
-        return None
-    chosen = sorted({int(c) for c in chosen})
-    if n > 1 and (n + 1) in chosen:              # 'All'
-        return list(range(1, n + 1))
-    return [c for c in chosen if 1 <= c <= n]
+#: ``numberList = selectInList(thisView, type, title, preselected, groupNum)`` (mrLoadRet/GUI):
+#: core/selectinlist.py's port, used here as MATLAB's interrogators call it -- the numbers
+#: chosen ('All' gives every one), [] when OK was pressed with nothing chosen, None when
+#: cancelled or when there is nothing to choose from (after MATLAB's warning).
+select_in_list = _select_in_list
 
 
 # ==============================================================================================

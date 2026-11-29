@@ -1,0 +1,830 @@
+"""Tests for analysis/glmv2/analysis.py -- GLM_v2's glmAnalysis as prepare / compute / install,
+its registration (Analysis > GLM analysis (v2)) and GLM_v2's View/Modify Params & Recompute -- on
+synthetic sessions in tmp (tests/_session_factory.py): two scans of 4 x 5 x 3 voxels and 60
+frames (after a junk frame) with stimvol stimfiles, the responses to two conditions in two voxels,
+and their concatenation (concatTSeries: detrended, high-pass filtered, percent signal).
+
+* Known answers: the installed estimates, r2, s2, contrasts, T, F and p are the least-squares
+  answers computed here independently (lstsq on the percent-signal series, Student's t and F
+  tails), in the box, NaN outside; the overlays' names, colormaps, ranges, clips and alpha
+  overlays as glmAnalysis.m builds them; d's fields.
+* The analysis volumes: a subset box, loaded and visible ROIs (several batches of loads) give the
+  whole-volume values on their voxels.
+* The stages: a single call, the stages run separately (compute in a thread with mlr and the view
+  swapped out) and run_stages install the same analysis bit for bit; Cancel after the first
+  block leaves view and session unchanged; refused options are refused before anything is read.
+* The statistics switch (``matlab``), its record, merging with a saved analysis, Recompute (also
+  of an erAnal, which becomes a GLM_v2 analysis as in MATLAB with GLM_v2) and the menu entries.
+Nothing here touches the example data (the 7T session is in test_glmv2_analysis_reference.py).
+"""
+
+import contextlib
+import copy
+import importlib.util
+import os
+
+import numpy as np
+import pytest
+
+from _session_factory import make_session
+from mrpytools import specfun
+from mrpytools.analysis import eventrelated as ER
+from mrpytools.analysis.concat import concat_tseries
+from mrpytools.analysis.glmv2 import analysis as GA
+from mrpytools.analysis.glmv2 import rois as GR
+from mrpytools.analysis.glmv2.adjust import transform_statistic
+from mrpytools.analysis.glmv2.dialogs import glm_analysis_gui
+from mrpytools.core import prefs
+from mrpytools.core.jobs import Cancelled, never_cancelled
+from mrpytools.core.mlr import close_session, mlr
+from mrpytools.core.validate import isroi
+from mrpytools.core.view import view_get, view_set
+from mrpytools.io import matfile
+from mrpytools.io import tseries as TSIO
+from mrpytools.io.matfile import MatStruct, as_list
+from mrpytools.mlab import cell_row, hot, jet
+from mrpytools.plugins import registry as R
+
+DIMS = (4, 5, 3)
+NF, JUNK, TR = 60, 1, 1.5
+ONSETS_A = np.array([3.0, 13.0, 23.0, 33.0, 43.0])
+ONSETS_B = np.array([8.0, 18.0, 28.0, 38.0, 48.0])
+VOX_A, VOX_B = (1, 2, 1), (2, 3, 2)          # 0-based voxels responding to A and to B
+
+
+# =============================================================================== sessions
+class _Ses:
+    def __init__(self, v, root, data):
+        self.v, self.root, self.data = v, root, data
+
+
+def _cells(*items):
+    c = np.empty((1, len(items)), dtype=object)
+    for k, x in enumerate(items):
+        c[0, k] = x
+    return c
+
+
+def _write_stimfile(root, name, onsets=(ONSETS_A, ONSETS_B), names=("A", "B")):
+    etc = os.path.join(root, "Etc")
+    os.makedirs(etc, exist_ok=True)
+    matfile.savemat(os.path.join(etc, name),
+                    {"stimvol": _cells(*[np.asarray(o, dtype=float).reshape(1, -1)
+                                         for o in onsets]),
+                     "stimNames": _cells(*names)})
+
+
+def _series(rng, k):
+    """A scan: baseline 1000 (+ a slope per voxel), noise, a response to A in VOX_A and to B in
+    VOX_B; one junk frame far off."""
+    d = 1000.0 + rng.standard_normal(DIMS + (NF + JUNK,)) * 2.0
+    d += 0.02 * np.arange(NF + JUNK) * rng.random(DIMS)[..., None]
+    resp = np.array([0.0, 1.0, 4.0, 6.0, 5.0, 3.0, 1.0, 0.3])     # (peaks ~5 s after onset)
+    for onsets, vox, amp in ((ONSETS_A, VOX_A, 3.0 + k), (ONSETS_B, VOX_B, 2.0)):
+        for on in onsets:
+            for lag, r in enumerate(resp):
+                t = int(on) - JUNK - 1 + lag         # (the stimfile counts the junk frames)
+                if t < NF:
+                    d[vox + (JUNK + t,)] += amp * r
+    d[..., :JUNK] += 300.0
+    return d.astype(np.float32)
+
+
+@pytest.fixture
+def ses(tmp_path, monkeypatch):
+    """Group Raw: two scans with their stimfiles. The view is on Raw, scan 1."""
+    rng = np.random.default_rng(7)
+    root = str(tmp_path / "s")
+    data = [_series(rng, 0), _series(rng, 1)]
+    v = make_session(root, data, junk=JUNK, tr=TR, monkeypatch=monkeypatch)
+    _write_stimfile(root, "stim1.mat")
+    _write_stimfile(root, "stim2.mat")
+    for s, name in ((1, "stim1.mat"), (2, "stim2.mat")):
+        view_set(v, "curScan", s)
+        view_set(v, "stimfilename", name)
+    view_set(v, "curScan", 1)
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    yield _Ses(v, root, data)
+    close_session()
+
+
+@pytest.fixture
+def cses(ses):
+    """``ses`` with group Concatenation: the two scans concatenated with concatTSeries' defaults
+    (their hipass filters in concatInfo). The view is back on Raw."""
+    v = ses.v
+    concat_tseries(v, concat_tseries(v, just_get_params=True, default_params=True))
+    view_set(v, "curGroup", 1)
+    assert view_get(v, "groupNames") == ["Raw", "Concatenation"]
+    return ses
+
+
+def _params(v, group="Raw", scans=None, **fields):
+    """glmAnalysisGUI's defaults (two EVs A and B, contrasts eye(2), FDR on), then ``fields``."""
+    p = glm_analysis_gui(v, default_params=True, group_name=group, scan_list=scans)
+    assert p is not None
+    for k, val in fields.items():
+        p[k] = val
+    return p
+
+
+def _with_ftests(p, *restrictions, names=None):
+    p.restrictions = np.empty((len(restrictions), 1), dtype=object)
+    p.fTestNames = np.empty((len(restrictions), 1), dtype=object)
+    for k, r in enumerate(restrictions):
+        p.restrictions[k, 0] = np.atleast_2d(np.asarray(r, dtype=float))
+        p.fTestNames[k, 0] = (names or [f"F{k + 1}" for k in range(len(restrictions))])[k]
+    p.numberFtests = float(len(restrictions))
+    return p
+
+
+def _set_scan_params(p, scan, **fields):
+    sps = list(p.scanParams.ravel(order="F"))
+    sp = sps[scan - 1].copy(deep=False)
+    for k, val in fields.items():
+        sp[k] = val
+    sps[scan - 1] = sp
+    p.scanParams = cell_row(sps)
+    return p
+
+
+def _overlays(v):
+    return {o.name: o for o in as_list(view_get(v, "analysis").overlays)}
+
+
+def _scan_roi(v, voxels, name, color="red"):
+    c = np.array([[float(p[i]) for p in voxels] for i in range(3)] + [[1.0] * len(voxels)])
+    return isroi(MatStruct(name=name, voxelSize=np.asarray(view_get(v, "scanVoxelSize"),
+                                                             float).reshape(1, 3),
+                           xform=np.asarray(view_get(v, "scanXform"), float), coords=c,
+                           color=color, sformCode=1.0))[1]
+
+
+def _registry_problems():
+    """check_registry() -- less glmPlot's while plot/glmplot.py (another port) is not there."""
+    problems = R.check_registry()
+    if importlib.util.find_spec("mrpytools.plot.glmplot") is None:
+        problems = [p for p in problems if "mrpytools.plot.glmplot" not in p]
+    return problems
+
+
+# =========================================================================== known answers
+def _ols(data, scm):
+    """The least-squares answer for one scan, computed independently: the percent-signal series
+    (100 (y - mean)/mean, junk frames dropped), lstsq with the zero-mean design."""
+    y = np.asarray(data, dtype=float)[..., JUNK:]
+    flat = y.reshape(-1, y.shape[3], order="F")              # voxels in MATLAB's order
+    m = flat.mean(axis=1, keepdims=True)
+    ts = (100 * (flat - m) / m).T                              # frames x voxels
+    b, *_ = np.linalg.lstsq(scm, ts, rcond=None)
+    res = ts - scm @ b
+    rss = (res ** 2).sum(axis=0)
+    tss = (ts ** 2).sum(axis=0)
+    n, p = scm.shape
+    return dict(b=b, rss=rss, r2=1 - rss / tss, s2=rss / (n - p - 1), rdf=n - p - 1,
+                inv=np.linalg.inv(scm.T @ scm))
+
+
+def _vol(x):
+    return np.asarray(x, dtype=float).reshape(DIMS, order="F")
+
+
+def test_known_answers_on_the_whole_volume(ses):
+    """Two contrasts and an F-test of both EVs, the statistics output, FDR and FWE: every
+    installed number is the least-squares answer; the overlays are glmAnalysis.m's."""
+    v = ses.v
+    p = _with_ftests(_params(v, outputStatistic=1.0, fweAdjustment=1.0, fweMethod="Hommel"),
+                     np.eye(2), names=["any"])
+    out = GA.glm_analysis(v, p, save=False)
+    a = view_get(v, "analysis")
+    assert R.check_analysis_struct(a) == []
+    assert out is not None and out.mrpytoolsStatistics == "corrected"
+    assert (a.name, a.type, a.function, a.guiFunction, a.groupName) == \
+        ("GLM", "glmAnalStats", "glmAnalysis", "glmAnalysisGUI", "Raw")
+    ov = _overlays(v)
+    names = [o.name for o in as_list(a.overlays)]
+    assert names == ["r2", "A", "B", "T (A)", "T (B)", "F (any)", "P [T (A)]", "P [T (B)]",
+                     "P [F (any)]", "FDR-adjusted P [T (A)]", "FDR-adjusted P [T (B)]",
+                     "FDR-adjusted P [F (any)]", "FWE-adjusted P [T (A)]",
+                     "FWE-adjusted P [T (B)]", "FWE-adjusted P [F (any)]"]
+    for scan in (1, 2):
+        d = a.d[0, scan - 1]
+        want = _ols(ses.data[scan - 1], np.asarray(d.scm))
+        rdf = want["rdf"]
+        assert float(d.rdf) == rdf and "noiseModel" not in d        # not a concatenation
+        for ev in range(2):
+            np.testing.assert_allclose(d.ehdr[:, :, :, ev, 0], _vol(want["b"][ev]),
+                                       rtol=1e-9, atol=1e-11)
+            np.testing.assert_allclose(ov["AB"[ev]].data[0, scan - 1], _vol(want["b"][ev]),
+                                       rtol=1e-9, atol=1e-11)
+        np.testing.assert_allclose(d.s2, _vol(want["s2"]), rtol=1e-9)
+        np.testing.assert_allclose(ov["r2"].data[0, scan - 1], _vol(want["r2"]), rtol=1e-9,
+                                   atol=1e-12)
+        p_raw = []
+        for ev in range(2):
+            t = want["b"][ev] / np.sqrt(want["s2"] * want["inv"][ev, ev])
+            np.testing.assert_allclose(ov["T (" + "AB"[ev] + ")"].data[0, scan - 1],
+                                       _vol(np.abs(t)), rtol=1e-8)
+            pt = np.maximum(2 * np.asarray(specfun.t_upper_tail(np.abs(t), rdf)), 1e-16)
+            p_raw.append(_vol(pt))
+            np.testing.assert_allclose(ov["P [T (" + "AB"[ev] + ")]"].data[0, scan - 1],
+                                       _vol(pt), rtol=1e-8, atol=1e-15)
+        b = want["b"]
+        f = np.einsum("iv,ij,jv->v", b, np.linalg.inv(want["inv"]), b) / 2 / want["s2"]
+        np.testing.assert_allclose(ov["F (any)"].data[0, scan - 1], _vol(f), rtol=1e-8)
+        pf = np.maximum(np.asarray(specfun.fcdf(f, 2, rdf, "upper")), 1e-16)
+        p_raw.append(_vol(pf))
+        np.testing.assert_allclose(ov["P [F (any)]"].data[0, scan - 1], _vol(pf), rtol=1e-8,
+                                   atol=1e-15)
+        # the adjustments are the core's on this scan's whole p maps (tested in the core's tests)
+        _, fdr, fwe = transform_statistic(np.stack(p_raw, axis=3), "double", a.params)
+        for k, t in enumerate(("T (A)", "T (B)", "F (any)")):
+            np.testing.assert_allclose(ov[f"FDR-adjusted P [{t}]"].data[0, scan - 1],
+                                       fdr[..., k], rtol=1e-8, atol=1e-14)
+            np.testing.assert_allclose(ov[f"FWE-adjusted P [{t}]"].data[0, scan - 1],
+                                       fwe[..., k], rtol=1e-8, atol=1e-14)
+    # the response voxels stand out
+    assert ov["P [T (A)]"].data[0, 0][VOX_A] < 1e-8 and ov["P [T (B)]"].data[0, 0][VOX_B] < 1e-6
+
+
+def test_overlay_fields_as_glmanalysis_builds_them(ses):
+    v = ses.v
+    p = _with_ftests(_params(v, outputStatistic=1.0, fweAdjustment=1.0, fweMethod="Hommel",
+                             alphaContrastOverlay="FWE"), np.eye(2), names=["any"])
+    GA.glm_analysis(v, p, save=False)
+    ov = _overlays(v)
+    r2 = ov["r2"]
+    assert r2.colormapType == "setRangeToMax" and np.array_equal(r2.colormap, hot(312)[-256:])
+    assert np.array_equal(r2.range, [[0.0, 1.0]]) and np.array_equal(r2.clip, [[0.0, 1.0]])
+    for o in ov.values():
+        assert o.function == "glmAnalysis" and o.interrogator == "glmPlot"
+        assert o.groupName == "Raw" and o.reconcileFunction == "defaultReconcileParams"
+        assert o.mergeFunction == "defaultMergeParams" and float(o.alpha) == 1.0
+        assert [float(sp.scanNum) for sp in o.params.ravel()] == [1.0, 2.0]
+    # the contrast estimates: jet, range +-95th percentile of |beta|, clip [min max], their
+    # alpha overlay the FWE-adjusted P of their T-test with exponent -1 (P values)
+    vals = np.concatenate([np.ravel(ov[n].data[0, s]) for n in "AB" for s in (0, 1)])
+    srt = np.sort(np.abs(vals))
+    p95 = srt[int(np.floor(srt.size * .95 + .5)) - 1]
+    for n in "AB":
+        o = ov[n]
+        assert np.array_equal(o.colormap, jet(256)) and o.colormapType == "normal"
+        assert np.array_equal(o.range, [[-p95, p95]])
+        assert np.array_equal(o.clip, [[vals.min(), vals.max()]])
+        assert o.alphaOverlay == f"FWE-adjusted P [T ({n})]" and o.alphaOverlayExponent == -1
+    stat = np.concatenate([np.ravel(ov[f"T ({n})"].data[0, s]) for n in "AB" for s in (0, 1)])
+    for n in "AB":
+        assert np.array_equal(ov[f"T ({n})"].range, [[-stat.max(), stat.max()]])
+        assert np.array_equal(ov[f"T ({n})"].clip, ov[f"T ({n})"].range)
+    f = np.concatenate([np.ravel(ov["F (any)"].data[0, s]) for s in (0, 1)])
+    assert np.array_equal(ov["F (any)"].range, [[f.min(), f.max()]])
+    assert np.array_equal(ov["F (any)"].colormap, hot(312)[-256:])
+    from mrpytools.core.colormaps import stats_color_map
+    for name in ("P [T (A)]", "FDR-adjusted P [F (any)]"):
+        assert np.array_equal(ov[name].colormap, stats_color_map(256))
+        assert np.array_equal(ov[name].range, [[0.0, 1.0]])
+        assert np.array_equal(ov[name].clip, [[0.0, 0.05]])
+        assert ov[name].alphaOverlay == "" and ov[name].alphaOverlayExponent == 1
+
+
+@pytest.mark.parametrize("output", ["Z value", "-log10(P) value"])
+def test_z_and_log10_outputs(ses, output):
+    v = ses.v
+    p = _params(v, testOutput=output, alphaContrastOverlay="Uncorrected",
+                statisticalThreshold=0.01)
+    GA.glm_analysis(v, p, save=False)
+    ov = _overlays(v)
+    top = float(np.asarray(specfun.norminv(1 - 1e-16)))
+    if output == "Z value":
+        name, rng, clip = "Z [T (A)]", [0.0, top], [float(np.asarray(specfun.norminv(0.99))), top]
+    else:
+        name, rng, clip = "-log10(P) [T (A)]", [0.0, 16.0], [2.0, 16.0]
+    o = ov[name]
+    np.testing.assert_allclose(o.range, [rng], rtol=1e-15)
+    np.testing.assert_allclose(o.clip, [clip], rtol=1e-15)
+    assert np.array_equal(o.colormap, hot(312)[-256:])
+    fdr = "FDR-adjusted " + name if output == "Z value" else "-log10(FDR-adjusted P) [T (A)]"
+    assert fdr in ov
+    # the alpha overlay of a contrast: its uncorrected test, exponent .5 (Z and -log10(P))
+    assert ov["A"].alphaOverlay == name and ov["A"].alphaOverlayExponent == .5
+
+
+def test_estimates_as_overlays_and_d(ses):
+    """outputEstimatesAsOverlays: one overlay per EV (and component), the full d volumes; d's
+    fields as glmAnalysis keeps them. (A one-EV contrast is named as its EV: installed after the
+    estimate of that name it replaces it, as viewSet newOverlay does in MATLAB -- hence another
+    contrast here.)"""
+    v = ses.v
+    p = _params(v, outputEstimatesAsOverlays=1.0, contrasts=np.array([[1.0, -1.0]]),
+                numberContrasts=1.0)
+    GA.glm_analysis(v, p, save=False)
+    a = view_get(v, "analysis")
+    names = [o.name for o in as_list(a.overlays)]
+    assert names == ["r2", "A", "B", "A VS B", "P [T (A VS B)]", "FDR-adjusted P [T (A VS B)]"]
+    d = a.d[0, 0]
+    assert np.array_equal(as_list(a.overlays)[1].data[0, 0], d.ehdr[:, :, :, 0, 0])
+    assert "stimfile" not in d and "paramInfo" not in d.varname
+    assert [list(np.ravel(x)) for x in d.stimvol.ravel()] == [list(ONSETS_A - JUNK),
+                                                               list(ONSETS_B - JUNK)]
+    np.testing.assert_array_equal(d.dim, [[4, 5, 3, NF]])
+    assert d.actualhrf.shape[1] == 1 and np.array_equal(d.hrf, d.actualhrf)  # (no supersampling)
+    assert float(d.acquisitionDelay) == TR / 2 and list(d.EVnames) == ["A", "B"]
+    assert np.array_equal(d.contrasts, [[1.0, -1.0]]) and "restrictions" not in d
+    assert d.ehdr.shape == DIMS + (2, 1) and d.s2.shape == DIMS
+    assert a.d.shape == (1, 2) and a.params.hrfParams.get("maxModelHrf") is not None
+    est = as_list(a.overlays)[1]
+    assert np.array_equal(est.colormap, jet(256)) and np.isnan(est.data[0, 0]).sum() == 0
+    both = np.concatenate([np.ravel(a.d[0, s].ehdr) for s in (0, 1)])
+    assert np.array_equal(est.clip, [[both.min(), both.max()]])
+
+
+def test_one_ev_contrasts_replace_the_estimates_of_their_name(ses):
+    v = ses.v
+    GA.glm_analysis(v, _params(v, outputEstimatesAsOverlays=1.0), save=False)
+    a = view_get(v, "analysis")
+    o = as_list(a.overlays)
+    assert [x.name for x in o][:3] == ["r2", "A", "B"] and len(o) == 7
+    assert np.array_equal(o[1].colormap, jet(256)) and o[1].alphaOverlay == \
+        "FDR-adjusted P [T (A)]"                         # the contrast, at the estimate's place
+
+
+def test_glmanal_type_without_tests_and_deconvolution(ses):
+    v = ses.v
+    p = _params(v, computeTtests=0.0)
+    GA.glm_analysis(v, p, save=False)
+    a = view_get(v, "analysis")
+    assert a.type == "glmAnal" and [o.name for o in as_list(a.overlays)] == ["r2", "A", "B"]
+    assert R.check_analysis_struct(a) == []
+    p = _with_ftests(_params(v, hrfModel="hrfDeconvolution",
+                             hrfParams=MatStruct(hdrlenS=6.0, description="Deconvolution"),
+                             contrasts=np.zeros((0, 0)), numberContrasts=0.0,
+                             componentsToTest=np.ones((1, 4))),
+                     np.eye(2), names=["all"])
+    GA.glm_analysis(v, p, save=False)
+    a = view_get(v, "analysis")
+    assert a.type == "deconvAnal" and R.check_analysis_struct(a) == []
+    assert a.d[0, 0].ehdr.shape == DIMS + (2, 4)               # 6 s at 1.5 s: 4 components
+    assert [o.name for o in as_list(a.overlays)][:2] == ["r2", "P [F (all)]"]
+
+
+# =========================================================================== analysis volumes
+def _run_values(v, p):
+    GA.glm_analysis(v, p, save=False)
+    a = view_get(v, "analysis")
+    return a, _overlays(v)
+
+
+def test_subset_box_is_the_whole_volume_in_the_box(ses):
+    v = ses.v
+    _, whole = _run_values(v, _params(v))
+    p = _params(v, analysisVolume="Subset box")
+    p = _set_scan_params(p, 1, subsetBox="[2 4;2 4;1 2]")
+    p = _set_scan_params(p, 2, subsetBox="[1 4;3 5]")           # (no Z: the scan's slices)
+    a, box = _run_values(v, p)
+    assert a.d[0, 0].ehdr.dtype == np.float64
+    for scan, (xs, ys, zs) in ((1, (slice(1, 4), slice(1, 4), slice(0, 2))),
+                               (2, (slice(0, 4), slice(2, 5), slice(0, 3)))):
+        for name in ("r2", "A", "P [T (B)]"):
+            got, want = box[name].data[0, scan - 1], whole[name].data[0, scan - 1]
+            inside = np.zeros(DIMS, dtype=bool)
+            inside[xs, ys, zs] = True
+            assert np.isnan(got[~inside]).all(), name
+            if name.startswith("P"):
+                continue                     # (FDR over the box: other p maps; uncorrected below)
+            np.testing.assert_allclose(got[inside], want[inside], rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(box["P [T (A)]"].data[0, scan - 1][xs, ys, zs],
+                                   whole["P [T (A)]"].data[0, scan - 1][xs, ys, zs], rtol=1e-11)
+        assert np.isnan(a.d[0, scan - 1].ehdr[~inside]).all()
+
+
+def test_a_box_two_voxels_wide_is_computed_in_single_precision(ses, headless_ui):
+    """MATLAB quirk kept: getNumSlicesAtATime switches to single precision when it would do two
+    rows at a time -- also when the box is two voxels wide in x and fits (numRowsAtATime is
+    then dims(1) = 2) --, and glmAnalysis keeps that precision for the later scans."""
+    v = ses.v
+    mlr.disp = headless_ui.disp
+    p = _set_scan_params(_params(v, analysisVolume="Subset box"), 1, subsetBox="[2 3;1 5;1 3]")
+    GA.glm_analysis(v, p, save=False)
+    a = view_get(v, "analysis")
+    assert a.d[0, 0].ehdr.dtype == np.float32 and a.d[0, 1].ehdr.dtype == np.float32
+    assert any("Switching to single precision" in m for m in headless_ui.messages)
+
+
+@pytest.mark.parametrize("small_blocks", [False, True])
+def test_roi_volumes_are_the_whole_volume_on_their_voxels(ses, small_blocks):
+    """'Loaded ROI(s)' (two ROIs) and 'Visible ROI(s)' (the current one, showROIs 'selected'):
+    their voxels' values are the whole volume's, NaN elsewhere; with a small maxBlocksize the
+    box is read in several loads and batches."""
+    v = ses.v
+    _, whole = _run_values(v, _params(v))
+    # (each ROI box at least 3 voxels wide in x: two would switch to single precision)
+    rois = {"r1": [(1, 1, 1), (2, 3, 2), (3, 2, 2)], "r2": [(4, 5, 3), (2, 4, 3)]}
+    view_set(v, "newROI", _scan_roi(v, rois["r1"], "r1"))
+    view_set(v, "newROI", _scan_roi(v, rois["r2"], "r2", "blue"))
+    if small_blocks:
+        prefs.set_pref("maxBlocksize", 8 * NF * 20)       # one slice of the box, 20 voxels a batch
+    for volume, names in (("Loaded ROI(s)", ("r1", "r2")), ("Visible ROI(s)", ("r1",))):
+        view_set(v, "showROIs", "selected")
+        view_set(v, "currentROI", 1)
+        a, roi = _run_values(v, _params(v, analysisVolume=volume))
+        mask = np.zeros(DIMS, dtype=bool)
+        for n in names:
+            for x, y, z in rois[n]:
+                mask[x - 1, y - 1, z - 1] = True
+        for scan in (1, 2):
+            for name in ("r2", "A", "B", "P [T (A)]"):
+                got, want = roi[name].data[0, scan - 1], whole[name].data[0, scan - 1]
+                assert np.isnan(got[~mask]).all(), (volume, name)
+                np.testing.assert_allclose(got[mask], want[mask], rtol=1e-11, atol=1e-14)
+            np.testing.assert_allclose(a.d[0, scan - 1].s2[mask],
+                                       view_get(v, "analysis").d[0, scan - 1].s2[mask])
+
+
+def test_roi_batches_follow_glmanalysis(ses):
+    """The batches of loads of glmAnalysis.m:220-236 (with its counting quirk) for an ROI box
+    of 3 slices read one slice a load."""
+    v = ses.v
+    view_set(v, "newROI", _scan_roi(v, [(1, 1, 1), (4, 5, 3), (2, 2, 2)], "r"))
+    prefs.set_pref("maxBlocksize", 8 * NF * 4 * 5)          # one slice of the box per load
+    job = GA.prepare_glm_analysis(v, _params(v, analysisVolume="Loaded ROI(s)"), save=False)
+    s = job.scans[0]
+    assert s.loads == [(1, 1), (2, 2), (3, 3)] and s.roi
+    assert sum(len(b) for b in s.batches) == 3 and [b[0] for b in s.batches][0] == 0
+    np.testing.assert_array_equal(s.box, [[1, 4], [1, 5], [1, 3]])
+    assert int(s.used_voxels.sum()) == 3
+
+
+# ============================================================================ the three stages
+def _snapshot(v):
+    return {k: copy.deepcopy(v.s[k]) for k in v.s.fieldnames}
+
+
+def _restore(v, snap):
+    for k in list(v.s.fieldnames):
+        if k not in snap:
+            delattr(v.s, k)
+    for k, val in snap.items():
+        v.s[k] = copy.deepcopy(val)
+
+
+def _capture(v, run):
+    said, progress = [], []
+    mlr.warn = lambda m: said.append(("warn", m))
+    mlr.disp = lambda m: said.append(("disp", m))
+    out = run(lambda text, fraction: progress.append((text, fraction)))
+    return {"out": copy.deepcopy(out), "group": view_get(v, "curGroup"),
+            "analyses": copy.deepcopy(list(v.s.analyses or [])),
+            "said": sorted(said, key=repr), "progress": progress}
+
+
+def _compare(v, runs):
+    """Each run from the same view state; all captures the same (test_jobs._same, bit for bit;
+    the function-handle placeholders of the HRF dialog's paramInfo compared by what they hold)."""
+    from test_jobs import _same
+    from mrpytools.io.matfile import MatOpaque
+    snap = _snapshot(v)
+    caps = []
+    for run in runs:
+        _restore(v, snap)
+        caps.append(_capture(v, run))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(MatOpaque, "__eq__", lambda a, b: type(a) is type(b) and repr(a) == repr(b),
+                   raising=False)
+        for i, c in enumerate(caps[1:], start=2):
+            _same(caps[0], c, f"run {i}")
+    return caps
+
+
+@contextlib.contextmanager
+def _swapped_out():
+    """test_jobs' _mlr_swapped_out, and the names through which this analysis' modules reach mlr
+    or the view replaced by test_jobs._Forbidden."""
+    from test_jobs import _Forbidden, _mlr_swapped_out
+    from mrpytools.analysis import stimvol as SV
+    from mrpytools.analysis.glmv2 import design as GD, statistics as GS
+    with _mlr_swapped_out(), pytest.MonkeyPatch.context() as mp:
+        for mod in (GA, GR, GS, GD, SV, ER, TSIO):
+            for name in ("mlr", "view_get", "view_set", "get_pref", "load_scan", "load_tseries"):
+                if hasattr(mod, name):
+                    mp.setattr(mod, name, _Forbidden(f"{mod.__name__}.{name}"))
+        yield
+
+
+@pytest.mark.parametrize("volume", ["Whole volume", "Loaded ROI(s)"])
+def test_stages_install_what_the_single_call_installs(cses, volume):
+    """On the concatenation (the noise model, the design's filters), in several blocks: the
+    driver, the stages with compute in a thread with mlr and the view swapped out, and
+    run_stages install the same analysis, return the same params and say the same, bit for bit
+    (dates aside)."""
+    from test_jobs import _in_thread
+    v = cses.v
+    view_set(v, "newROI", _scan_roi(v, [(1, 2, 1), (2, 3, 2), (4, 5, 3)], "r"))
+    prefs.set_pref("maxBlocksize", 8 * NF * 2 * 20)          # 1 slice a block
+    params = _with_ftests(_params(v, "Concatenation", analysisVolume=volume, outputStatistic=1.0,
+                                  outputEstimatesAsOverlays=1.0), [[1, -1]], names=["diff"])
+
+    def staged(pr):
+        job = GA.prepare_glm_analysis(v, params.copy(deep=False), save=False)
+        with _swapped_out():
+            result = _in_thread(GA.compute_glm_analysis, job, lambda f, t: pr(t, f),
+                                never_cancelled)
+        job.messages.replay()
+        return GA.install_glm_analysis(v, result)
+    at = R.analysis_type("glmAnalysis")
+    caps = _compare(v, [
+        lambda pr: GA.glm_analysis(v, params.copy(deep=False), save=False, progress=pr),
+        staged,
+        lambda pr: at.run_stages(v, params.copy(deep=False), save=False,
+                                 progress=lambda f, t: pr(t, f))])
+    a = caps[0]["analyses"][-1]
+    assert a.d[0, 0].get("noiseModel") is not None and caps[0]["group"] == 2
+    if volume == "Whole volume":
+        assert [f for _, f in caps[0]["progress"]] == [1 / 3, 2 / 3, 1.0]
+    assert R.check_analysis_struct(a) == []
+
+
+def test_cancel_after_the_first_block_changes_nothing(ses):
+    v = ses.v
+    prefs.set_pref("maxBlocksize", 8 * NF * 20)              # 1 slice a block
+    snap = _snapshot(v)
+    job = GA.prepare_glm_analysis(v, _params(v), save=True)
+    from test_jobs import _same
+    _same(_snapshot(v), snap)                                # prepare changed nothing
+    assert [s.loads for s in job.scans] == [[(1, 1), (2, 2), (3, 3)]] * 2
+    reported = []
+    with pytest.raises(Cancelled):
+        GA.compute_glm_analysis(job, lambda f, t: reported.append(f), lambda: bool(reported))
+    assert reported == [pytest.approx(1 / 6)]                # the first block ran, no other
+    _same(_snapshot(v), snap)
+    assert not os.path.exists(os.path.join(ses.root, "Raw", "glmAnalStats"))
+
+
+@pytest.mark.parametrize("field,value,what", [
+    ("permutationTests", 1.0, "permutation tests"),
+    ("permutationFweAdjustment", 1.0, "permutation tests"),
+    ("bootstrapTests", 1.0, "bootstrap tests"),
+    ("bootstrapFweAdjustment", 1.0, "bootstrap-based FWE"),
+    ("bootstrapIntervals", 1.0, "bootstrap confidence intervals"),
+    ("TFCE", 1.0, "TFCE"),
+    ("covCorrection", 1.0, "covCorrection"),
+    ("spatialSmoothing", 2.0, "spatial smoothing"),
+    ("nonLinearityCorrection", 1.0, "nonLinearityCorrection"),
+    ("hrfModel", "hrfFslFlobs", "hrfFslFlobs")])
+def test_options_not_ported_are_refused_before_anything_is_read(ses, monkeypatch, field, value,
+                                                                what):
+    v = ses.v
+    p = _params(v, **{field: value})
+    monkeypatch.setattr(TSIO, "read_tseries",
+                        lambda *a, **k: pytest.fail("a time series was read"))
+    snap = _snapshot(v)
+    with pytest.raises(NotImplementedError, match=what):
+        GA.glm_analysis(v, p, save=False)
+    from test_jobs import _same
+    _same(_snapshot(v), snap)
+
+
+def test_nonlinearity_correction_is_ignored_for_models_without_maximum(ses):
+    """MATLAB saturates only for a model that reports maxModelHrf (hrfDoubleGamma)."""
+    v = ses.v
+    p = _params(v, nonLinearityCorrection=1.0, hrfModel="hrfBoxcar",
+                hrfParams=MatStruct(delayS=1.5, durationS=4.5, description="Boxcar"))
+    GA.glm_analysis(v, p, save=False)
+    assert view_get(v, "analysis").d[0, 0].hrf.shape == (4, 1)
+
+
+def test_no_stim_volumes_gives_up_and_changes_nothing(ses, headless_ui):
+    """A stimfile without any condition (getStimvol's {}): "No stim volumes found", nothing
+    computed or installed."""
+    v = ses.v
+    p = _params(v)
+    _write_stimfile(ses.root, "stim2.mat", onsets=(), names=())
+    snap = _snapshot(v)
+    mlr.warn = headless_ui.warn
+    with pytest.warns(UserWarning, match="No stim volumes found"):
+        assert GA.glm_analysis(v, p, save=False) is None
+    assert headless_ui.warnings[-1] == "No stim volumes found"
+    from test_jobs import _same
+    _same(_snapshot(v), snap)
+
+
+def test_or_mode_on_two_components(ses):
+    """hrfDoubleGamma with its derivative, 'Or' on both components: the contrasts are F-tests,
+    no contrast-estimate overlay, the "T" statistic overlays the T with the F-test's p (MATLAB:
+    sqrt(F), matlab=True) -- the P overlays the same in both modes (a scan that is not a
+    concatenation has MATLAB's degrees of freedom)."""
+    v = ses.v
+    hrf = MatStruct(description="Double Gamma Function", x=6.0, y=16.0, z=6.0,
+                    includeDerivative=1.0, displayHRF=0.0)
+    p = _params(v, hrfParams=hrf, componentsToTest=np.ones((1, 2)), componentsCombination="Or",
+                outputStatistic=1.0, alphaContrastOverlay="Uncorrected")
+    runs = []
+    for matlab in (False, True):
+        GA.glm_analysis(v, p.copy(deep=False), save=False, matlab=matlab)
+        runs.append(_overlays(v))
+        a = view_get(v, "analysis")
+        assert a.d[0, 0].ehdr.shape == DIMS + (2, 2)
+    assert list(runs[0]) == ["r2", "T (A)", "T (B)", "P [T (A)]", "P [T (B)]",
+                             "FDR-adjusted P [T (A)]", "FDR-adjusted P [T (B)]"]
+    t_eq, sqrt_f = runs[0]["T (A)"].data[0, 0], runs[1]["T (A)"].data[0, 0]
+    assert not np.allclose(t_eq, sqrt_f)
+    np.testing.assert_allclose(runs[0]["P [T (A)]"].data[0, 0], runs[1]["P [T (A)]"].data[0, 0],
+                               rtol=1e-12)
+    # the T equivalent's two-sided p is the F-test's p
+    rdf = float(view_get(v, "analysis").d[0, 0].rdf)
+    p_t = np.maximum(2 * np.asarray(specfun.t_upper_tail(t_eq, rdf)), 1e-16)
+    np.testing.assert_allclose(p_t, runs[0]["P [T (A)]"].data[0, 0], rtol=1e-9)
+
+
+def test_memory_question_is_asked_in_prepare(ses, monkeypatch, headless_ui):
+    """A block needing more than maxBlocksize: getGlmStatistics' question, asked once before
+    computing; No gives up."""
+    v = ses.v
+    prefs.set_pref("maxBlocksize", 8 * NF * 20 * 3 // 2)       # the data fit, not the arrays
+    asked = []
+    monkeypatch.setattr(headless_ui, "ask_question",
+                        lambda q, choices, default=None: asked.append(q) or "No")
+    assert GA.glm_analysis(v, _params(v), save=False) is None
+    assert len(asked) == 1 and asked[0].startswith("(getGlmStatistics) This analysis requires")
+    assert view_get(v, "numberofAnalyses") in (0, None)
+    monkeypatch.setattr(headless_ui, "ask_question", lambda q, choices, default=None: "Yes")
+    assert GA.glm_analysis(v, _params(v), save=False) is not None
+
+
+def test_single_precision(ses):
+    v = ses.v
+    prefs.set_pref("defaultPrecision", "single")
+    GA.glm_analysis(v, _params(v, outputStatistic=1.0), save=False)
+    a = view_get(v, "analysis")
+    assert a.d[0, 0].ehdr.dtype == np.float32 and a.d[0, 0].s2.dtype == np.float32
+    for o in as_list(a.overlays):
+        assert o.data[0, 0].dtype == np.float32, o.name
+    assert _overlays(v)["P [T (A)]"].clip.dtype == np.float32      # makeOverlay's precision
+
+
+# ============================================================================ statistics switch
+def test_matlab_switch_and_its_record(cses):
+    """On a concatenation the default statistics use the effective degrees of freedom, MATLAB's
+    (matlab=True) n - p - 1; the estimates and r2 are the same; the record says which, and a
+    record given in the params is replaced."""
+    v = cses.v
+    p = _with_ftests(_params(v, "Concatenation", outputStatistic=1.0), np.eye(2))
+    p.mrpytoolsStatistics = "matlab"                           # a stale record
+    out = GA.glm_analysis(v, p.copy(deep=False), save=False)
+    a1 = view_get(v, "analysis")
+    o1 = _overlays(v)
+    assert out.mrpytoolsStatistics == "corrected" == a1.params.mrpytoolsStatistics
+    assert not GA.is_matlab_statistics(a1.params)
+    d1 = a1.d[0, 0]
+    n, k = np.asarray(d1.scm).shape
+    assert float(d1.rdf) != n - k - 1 and float(d1.noiseModel.rdfMatlab) == n - k - 1
+    out = GA.glm_analysis(v, p.copy(deep=False), save=False, matlab=True)
+    a2 = view_get(v, "analysis")
+    o2 = _overlays(v)
+    assert out.mrpytoolsStatistics == "matlab" and GA.is_matlab_statistics(a2.params)
+    d2 = a2.d[0, 0]
+    assert float(d2.rdf) == n - k - 1 and "noiseModel" not in d2
+    assert np.array_equal(d1.ehdr, d2.ehdr, equal_nan=True)
+    for name in ("r2", "A", "B"):
+        assert np.array_equal(o1[name].data[0, 0], o2[name].data[0, 0], equal_nan=True)
+    assert not np.allclose(o1["T (A)"].data[0, 0], o2["T (A)"].data[0, 0], equal_nan=True)
+    assert GA.statistics_switches(True)["rdf_mode"] == "matlab"
+    assert GA.statistics_switches(False) == {
+        "rdf_mode": "effective", "or_t_statistic": "equivalent", "multistage_step_up": "adjusted",
+        "fix_run_spill": True, "fix_contingent_popups": True, "fix_contrast_ste_order": True}
+
+
+def test_the_switch_reaches_the_core(ses, monkeypatch):
+    """matlab=True passes MATLAB's arithmetic to every switch of the core the driver calls."""
+    from mrpytools.analysis.glmv2 import adjust as GJ, design as GD, statistics as GS
+    seen = {}
+    for mod, name, keys in ((GD, "make_design_matrix", ("fix_run_spill",)),
+                            (GS, "get_glm_statistics", ("or_t_statistic", "rdf_mode")),
+                            (GJ, "transform_statistic", ("multistage_step_up",))):
+        real = getattr(mod, name)
+
+        def spy(*a, _real=real, _name=name, _keys=keys, **k):
+            seen[_name] = {key: k.get(key) for key in _keys}
+            return _real(*a, **k)
+        monkeypatch.setattr(mod, name, spy)
+    v = ses.v
+    GA.glm_analysis(v, _params(v), save=False, matlab=True)
+    assert seen == {"make_design_matrix": {"fix_run_spill": False},
+                    "get_glm_statistics": {"or_t_statistic": "sqrtF", "rdf_mode": "matlab"},
+                    "transform_statistic": {"multistage_step_up": "matlab"}}
+
+
+# ============================================================================ saving and merging
+def test_saved_and_merged_with_the_analysis_of_the_same_name(ses):
+    """Scan 1, then scan 2 under the same name: saveAnalysis merges (overwritePolicy's default
+    answer), the view and the file hold both scans."""
+    v = ses.v
+    GA.glm_analysis(v, _params(v, scans=[1]))
+    path = os.path.join(ses.root, "Raw", "glmAnalStats", "GLM.mat")
+    assert os.path.isfile(path)
+    first = matfile.loadmat(path)["GLM"]
+    assert first.d.ravel()[0] is not None
+    GA.glm_analysis(v, _params(v, scans=[2]))
+    a = view_get(v, "analysis")
+    r2 = _overlays(v)["r2"]
+    assert r2.data[0, 0] is not None and r2.data[0, 1] is not None
+    assert a.d[0, 0] is not None and a.d[0, 1] is not None
+    saved = matfile.loadmat(path)["GLM"]
+    assert [x is not None and np.size(x) > 0 for x in saved.d.ravel()] == [True, True]
+    assert np.array_equal(np.ravel(saved.params.scanNum), [2.0, 1.0])     # merged: new first
+    assert view_get(v, "numberofAnalyses") == 1
+
+
+# =============================================================================== Recompute
+def test_recompute_reruns_the_glm_analysis_with_its_params(ses):
+    """Without a GUI glmAnalysisGUI answers with the analysis' params: the same analysis."""
+    v = ses.v
+    GA.glm_analysis(v, _with_ftests(_params(v, outputStatistic=1.0), np.eye(2)), save=False)
+    before = copy.deepcopy(view_get(v, "analysis"))
+    out = R.recompute_analysis(v)
+    assert out.analysis_type is R.analysis_type("glmAnalysis")
+    assert R.recompute_done(out) == "GLM analysis (v2) done"
+    after = view_get(v, "analysis")
+    assert [o.name for o in as_list(after.overlays)] == [o.name for o in as_list(before.overlays)]
+    for o1, o2 in zip(as_list(before.overlays), as_list(after.overlays)):
+        for s in (0, 1):
+            assert np.array_equal(o1.data[0, s], o2.data[0, s], equal_nan=True), o1.name
+    os.path.isfile(os.path.join(ses.root, "Raw", "glmAnalStats", "GLM.mat"))
+
+
+def test_recompute_hands_the_runner_on(ses, monkeypatch):
+    v = ses.v
+    GA.glm_analysis(v, _params(v), save=False)
+    calls = []
+    monkeypatch.setattr(GA, "glm_analysis", lambda v, p, **k: calls.append(k) or "job")
+    out = R.recompute_analysis(v, runner="the runner")
+    assert out.result == "job" and calls == [{"runner": "the runner"}]
+
+
+def test_recompute_of_an_eranal_makes_a_glm_v2_analysis(ses):
+    """GLM_v2's recomputeAnalysisCallback maps eventRelatedGUI to glmAnalysisGUI / glmAnalysis:
+    the erAnal's params become an hrfDeconvolution GLM (convertOldGlmParams), named as the
+    erAnal (glmAnalysisGUI takes the current analysis' name) -- it replaces it, as in MATLAB with
+    GLM_v2."""
+    v = ses.v
+    er = ER.default_eventrelated_params(v, "Raw", scan_list=[1, 2], hdrlen=6.0, save_name="er")
+    ER.event_related(v, er, save=False)
+    assert view_get(v, "analysisType") == "erAnal"
+    assert R.recompute_type_of(view_get(v, "analysis")).name == "glmAnalysis"
+    assert R.analysis_type_of(view_get(v, "analysis")).name == "eventRelated"
+    out = R.recompute_analysis(v)
+    assert out.analysis_type.name == "glmAnalysis"
+    a = view_get(v, "analysis")
+    assert (a.name, a.type, a.function, a.guiFunction) == \
+        ("er", "deconvAnal", "glmAnalysis", "glmAnalysisGUI")
+    assert view_get(v, "numberofAnalyses") == 1 and R.check_analysis_struct(a) == []
+    assert a.params.hrfModel == "hrfDeconvolution"
+
+
+def test_recompute_of_a_cancelled_dialog(ses, monkeypatch, headless_ui):
+    v = ses.v
+    GA.glm_analysis(v, _params(v), save=False)
+    from mrpytools.analysis.glmv2 import dialogs as D
+    monkeypatch.setattr(D, "glm_analysis_gui", lambda *a, **k: None)
+    mlr.disp = headless_ui.disp
+    out = R.recompute_analysis(v)
+    assert out.result is None and headless_ui.messages[-1] == "(glmAnalysis) Analysis cancelled"
+
+
+# ============================================================================== registration
+def test_the_registration_and_the_menu_entries():
+    at = R.analysis_type("glmAnalysis")
+    assert at.types == ("glmAnalStats", "glmAnal", "deconvAnal")
+    assert (at.label, at.title, at.gui_function, at.default_interrogator, at.background) == \
+        ("GLM analysis (v2)", "GLM analysis (v2)", "glmAnalysisGUI", "glmPlot", True)
+    assert at.recomputes == ("eventRelatedGUI", "eventRelatedGlmGUI")
+    assert R.resolve(at.run) is GA.glm_analysis
+    assert R.resolve(at.recompute) is GA.recompute_glm_analysis
+    for stage in ("prepare", "compute", "install"):
+        assert R.resolve(getattr(at, stage)) is getattr(GA, f"{stage}_glm_analysis")
+    assert R.INTERROGATORS.ref("glmPlot") == "mrpytools.plot.glmplot:glm_plot"
+    # both GLM items, enabled, next to each other (GLM_v2 relabels mrLoadRet's in MATLAB)
+    rows = R.menu_outline(R.menu_description())
+    assert (0, "item", "GLM Analysis", True, "") in rows
+    i = rows.index((0, "item", "GLM Analysis", True, ""))
+    assert rows[i + 1] == (0, "item", "GLM analysis (v2)", True, "")
+    assert R.entry_by_path("/Analysis/GLM analysis (v2)") is at
+    assert R.entry_by_path("/Analysis/GLM Analysis").name == "eventRelatedGlm"
+    # 'glmAnal' is shared with eventRelatedGlm: the guiFunction tells them apart
+    assert R.analysis_by_type("glmAnal").name == "eventRelatedGlm"
+    assert R.analysis_type_of(MatStruct(type="glmAnal", guiFunction="glmAnalysisGUI")) is at
+    for gui in ("eventRelatedGUI", "eventRelatedGlmGUI", "glmAnalysisGUI"):
+        assert R.recompute_type_of(MatStruct(type="x", guiFunction=gui)) is at
+    assert R.recompute_type_of(MatStruct(type="corAnal", guiFunction="corAnalGUI")).name == \
+        "corAnal"
+    assert _registry_problems() == []
+
+
+def test_recomputes_is_one_registration_per_gui_function():
+    with pytest.raises(ValueError, match="already taken over by 'glmAnalysis'"):
+        R.register_analysis(R.AnalysisType(name="x", type="x", label="X", run="m:f",
+                                           recomputes=("eventRelatedGUI",)))
+    with pytest.raises(ValueError, match="its own guiFunction"):
+        R.AnalysisType(name="x", type="x", label="X", run="m:f", gui_function="xGUI",
+                       recomputes=("xGUI",))
+    with pytest.raises(ValueError, match="guiFunction names"):
+        R.AnalysisType(name="x", type="x", label="X", run="m:f", recomputes=("not a name",))

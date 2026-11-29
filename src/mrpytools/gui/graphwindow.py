@@ -19,29 +19,47 @@ a click or a key is being handled -- inside pyqtgraph's own event dispatch, whos
 remove -- is made just after it (a zero-delay timer); a key held down is ignored until that
 redraw is done (MATLAB's BusyAction 'cancel'), and mouse moves reach ``on_move`` at most ~30
 times a second, the last position always.
+
+A 'fill' trace (MATLAB's fill / patch) is a :class:`FillItem`: its polygons (plot/figure.py
+``fill_polygons``) in one QPainterPath, filled with the non-zero winding rule -- their union --
+and outlined when the trace has an ``edgecolor``; its legend entry is a filled box
+(:class:`FillSample`), as MATLAB's legend shows a patch. A text is a pyqtgraph TextItem turned by
+its ``rotation`` (TextItem's angle: counter-clockwise, about the anchor, which sits in the text's
+own frame -- MATLAB's alignment and Rotation); it is drawn as a child of the panel's PlotItem,
+not of its ViewBox, which clips its children to the axes: MATLAB does not clip text.
 """
 
 from __future__ import annotations
 
 import html
 import time
+import weakref
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.ui import report_error
 from ..plot.figure import (FigureSpec, Panel, Text, Trace, colorbar_scale, cursors_only,
-                           image_extent, image_rgb8, panel_ydir, same_layout)
+                           fill_polygons, image_extent, image_rgb8, panel_ydir, same_layout)
 
-__all__ = ["GraphWindow", "draw_figure", "key_name", "modifier_names", "empty_cells"]
+__all__ = ["GraphWindow", "FillItem", "FillSample", "draw_figure", "key_name", "modifier_names",
+           "empty_cells"]
 
 MOVE_INTERVAL = 1 / 30          # seconds between two on_move calls
 COLORBAR_SIZE = 50              # pixels: a horizontal colorbar's height, a vertical one's width
+TEXT_Z = 1.0                    # a text's z among its PlotItem's children (axes: 0.5)
 
 
 def _rgb(c):
     return tuple(int(round(255 * float(x))) for x in c[:3])
+
+
+def _rgba(c, alpha=1.0):
+    """``c`` as 0-255 integers, with the opacity ``alpha`` (0-1) as a fourth when below 1."""
+    rgb = _rgb(c)
+    alpha = float(alpha)
+    return rgb if alpha >= 1.0 else rgb + (int(round(255 * alpha)),)
 
 
 # MATLAB marker characters (getsymbol's 'xov^sd<>ph', boxplot's '+') -> pyqtgraph symbols
@@ -55,11 +73,113 @@ _VALIGN = {"top": 0.0, "middle": 0.5, "bottom": 1.0}
 _EXPANDING = QtWidgets.QSizePolicy.Policy.Expanding
 
 
+class FillItem(pg.GraphicsObject):
+    """MATLAB's ``fill`` / ``patch``: the polygons of a 'fill' Trace -- ``polygons`` as
+    plot/figure.py ``fill_polygons(trace, counterclockwise=True)`` gives them -- in one
+    QPainterPath, each subpath closed, filled with ``brush`` under the non-zero winding rule
+    (the union of the polygons: all turn the same way) and, when ``pen`` is not None, outlined
+    with it (a cosmetic pen: its width is in pixels). Its data bounds -- the vertices' range --
+    are what pyqtgraph's data items report to the ViewBox's automatic range."""
+
+    def __init__(self, polygons, brush, pen=None):
+        super().__init__()
+        self.brush = QtGui.QBrush(brush)
+        self.pen = None if pen is None else QtGui.QPen(pen)
+        self._antialias = bool(pg.getConfigOption("antialias"))
+        path = QtGui.QPainterPath()
+        path.setFillRule(QtCore.Qt.FillRule.WindingFill)
+        for px, py in polygons:
+            path.addPolygon(QtGui.QPolygonF([QtCore.QPointF(float(a), float(b))
+                                             for a, b in zip(px, py)]))
+            path.closeSubpath()
+        self._path = path
+        if polygons:
+            xs = np.concatenate([np.asarray(px, float) for px, _ in polygons])
+            ys = np.concatenate([np.asarray(py, float) for _, py in polygons])
+            self._bounds = ((float(xs.min()), float(xs.max())), (float(ys.min()), float(ys.max())))
+        else:
+            self._bounds = ((None, None), (None, None))
+        self._rect = None
+
+    def path(self) -> QtGui.QPainterPath:
+        """The polygons, as drawn (one closed subpath each)."""
+        return QtGui.QPainterPath(self._path)
+
+    def dataBounds(self, ax, frac=1.0, orthoRange=None):  # noqa: N802  (pyqtgraph's API)
+        return self._bounds[ax]
+
+    def pixelPadding(self):  # noqa: N802
+        """Half the edge's width (in pixels) around the polygons; nothing without an edge."""
+        pen = self.pen
+        if pen is None or pen.style() == QtCore.Qt.PenStyle.NoPen:
+            return 0.0
+        return pen.widthF() * 0.7072
+
+    def boundingRect(self):  # noqa: N802
+        if self._rect is None:
+            (x0, x1), (y0, y1) = self._bounds
+            if x0 is None:
+                return QtCore.QRectF()
+            px = py = 0.0
+            pad = self.pixelPadding()
+            if pad > 0:                     # the edge's half width, in data units
+                vx, vy = self.pixelVectors()
+                try:
+                    px = 0.0 if vx is None else vx.length() * pad
+                except OverflowError:
+                    px = 0.0
+                try:
+                    py = 0.0 if vy is None else vy.length() * pad
+                except OverflowError:
+                    py = 0.0
+            self._rect = QtCore.QRectF(x0 - px, y0 - py, (x1 - x0) + 2 * px, (y1 - y0) + 2 * py)
+        return self._rect
+
+    def viewTransformChanged(self):  # noqa: N802
+        self._rect = None
+        self.prepareGeometryChange()
+
+    def paint(self, p, *args):
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, self._antialias)
+        p.fillPath(self._path, self.brush)
+        if self.pen is not None:
+            p.strokePath(self._path, self.pen)
+
+
+class FillSample(pg.ItemSample):
+    """The legend entry of a 'fill' trace (a :class:`FillItem`): a box filled and outlined as
+    the polygons are -- MATLAB's legend shows a patch so -- instead of pyqtgraph's line sample.
+    A click hides and shows the trace, as pyqtgraph's samples do."""
+
+    def paint(self, p, *args):
+        item = self.item
+        if not item.isVisible():
+            return
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        p.setBrush(item.brush)
+        p.setPen(item.pen if item.pen is not None else QtGui.QPen(QtCore.Qt.PenStyle.NoPen))
+        p.drawRect(QtCore.QRectF(2.0, 4.0, 16.0, 12.0))
+
+
+def _fill_item(t: Trace) -> FillItem:
+    """The :class:`FillItem` of the 'fill' trace ``t``: face ``color`` at ``alpha``, the edge
+    (``edgecolor``, ``width`` pixels, ``linestyle``, opaque) or none."""
+    pen = None if t.edgecolor is None else pg.mkPen(_rgb(t.edgecolor), width=t.width,
+                                                    style=_line_style(t))
+    return FillItem(fill_polygons(t, counterclockwise=True), pg.mkBrush(_rgba(t.color, t.alpha)),
+                    pen)
+
+
+def _line_style(t: Trace):
+    """The Qt pen style of the trace's MATLAB LineStyle (solid for anything else)."""
+    return _LINESTYLES.get(getattr(t, "linestyle", "-"), QtCore.Qt.PenStyle.SolidLine)
+
+
 def _draw_trace(plot: pg.PlotItem, t: Trace, *, ignore_bounds=False) -> list:
     """Draw ``t`` into ``plot``; returns the graphics items added. ``ignore_bounds``: they do not
     widen the automatic range (cursors)."""
     x, y = np.asarray(t.x, float), np.asarray(t.y, float)
-    col = _rgb(t.color)
+    col = _rgba(t.color, getattr(t, "alpha", 1.0))
     name = t.label or None
     items = []
 
@@ -69,19 +189,26 @@ def _draw_trace(plot: pg.PlotItem, t: Trace, *, ignore_bounds=False) -> list:
         else:
             plot.addItem(item)
         items.append(item)
+    if t.style == "fill":                              # MATLAB fill / patch
+        item = _fill_item(t)
+        add(item)
+        if name is not None and plot.legend is not None:   # (not a plotData item: by hand)
+            plot.legend.addItem(FillSample(item), name)
+        return items
     # NaN breaks a line, as in MATLAB (several boxes in one trace, separated by NaNs)
     gaps = {} if (np.all(np.isfinite(x)) and np.all(np.isfinite(y))) else {"connect": "finite"}
     if t.err is not None:
         e = np.asarray(t.err, float)
         add(pg.ErrorBarItem(x=x, y=y, top=e, bottom=e, beam=0, pen=pg.mkPen(col, width=t.width)))
     sym = _SYMBOLS.get(t.symbol or "", "o")
+    line_pen = pg.mkPen(col, width=t.width, style=_line_style(t))
     if t.style == "bars":                              # MATLAB bar()
         add(pg.BarGraphItem(x=x, height=y, width=t.width, brush=col,
                             pen=pg.mkPen((0, 0, 0), width=1)))
     elif t.style == "line":
-        add(pg.PlotDataItem(x, y, pen=pg.mkPen(col, width=t.width), name=name, **gaps))
+        add(pg.PlotDataItem(x, y, pen=line_pen, name=name, **gaps))
     elif t.style == "linepoints":                      # MATLAB 'k.-'
-        add(pg.PlotDataItem(x, y, pen=pg.mkPen(col, width=t.width), symbol=sym,
+        add(pg.PlotDataItem(x, y, pen=line_pen, symbol=sym,
                             symbolSize=8 if t.symbol else 4, symbolBrush=col, symbolPen=col,
                             name=name, **gaps))
     elif t.style == "points":
@@ -112,15 +239,47 @@ def _draw_image(plot, p: Panel):
 
 
 def _draw_text(plot, t: Text):
+    """A TextItem for ``t``: anchored by its alignment in its own frame, turned by its rotation
+    (degrees counter-clockwise on the screen, about the anchor: MATLAB's Rotation), not clipped
+    to the axes (:func:`_unclipped`)."""
     anchor = (_HALIGN.get(t.halign, 0.0), _VALIGN.get(t.valign, 0.5))
+    angle = float(getattr(t, "rotation", 0.0))
     if t.parts:                     # one line in several colours
         spans = "".join('<span style="color: rgb(%d, %d, %d)">%s</span>'
                         % (*_rgb(c), html.escape(s).replace(" ", "&nbsp;")) for s, c in t.parts)
-        item = pg.TextItem(html=spans, anchor=anchor)
+        item = pg.TextItem(html=spans, anchor=anchor, angle=angle)
     else:
-        item = pg.TextItem(t.text, color=_rgb(t.color), anchor=anchor)
-    item.setPos(float(t.x), float(t.y))
+        item = pg.TextItem(t.text, color=_rgb(t.color), anchor=anchor, angle=angle)
     plot.addItem(item, ignoreBounds=True)
+    _unclipped(plot, item, float(t.x), float(t.y))
+    return item
+
+
+def _unclipped(plot: pg.PlotItem, item, x: float, y: float):
+    """Draw ``item`` -- one of ``plot``'s items, added with ``addItem`` -- unclipped at the data
+    point (x, y): MATLAB's text has Clipping 'off', but the ViewBox clips everything inside it to
+    the axes. The item becomes a child of the PlotItem instead of the ViewBox (it stays in the
+    PlotItem's items, so it goes with them), above the axes (z ``TEXT_Z``), and is moved to the
+    place (x, y) maps to whenever the view's transform (its range, its size) or the ViewBox's
+    place in the PlotItem changes. The connections hold the items weakly: a panel taken away is
+    not kept alive by them."""
+    vb = plot.getViewBox()
+    point = QtCore.QPointF(x, y)
+    refs = (weakref.ref(plot), weakref.ref(vb), weakref.ref(item))
+
+    def place(*_):
+        p, v, it = (r() for r in refs)
+        if p is None or v is None or it is None:
+            return
+        try:
+            it.setPos(p.mapFromItem(v, v.mapFromView(point)))
+        except RuntimeError:            # (a deleted C++ object: the panel is going away)
+            pass
+    item.setParentItem(plot)
+    item.setZValue(TEXT_Z)
+    vb.sigTransformChanged.connect(place)
+    vb.geometryChanged.connect(place)
+    place()
 
 
 def _static(plot: pg.PlotItem):

@@ -239,6 +239,43 @@ function glmv2_check(sessionDir)
 %    ref.sessionChanges    differences in the session folder's listing after the runs (a cell of
 %                          'path|bytes|datenum' lines; {} expected)
 %    ref.seconds           the whole script's time
+%    ref.glmPlot           section F (for tests/test_glmplot_reference.py): glmPlot, the
+%                          interrogator of these analyses, called as mrInterrogator calls it
+%                          (overlay 1, scan 1, a voxel, ROI structs) on three of the runs made again
+%                          with the same presets -- doubleGamma; deconvolution, loaded beside it
+%                          (doubleGamma's analysis renamed 'GLM canonical' first, as glmAnalysis
+%                          replaces an analysis of the same name), so that glmPlot draws the
+%                          deconvolution's responses, hidden, under the GLM's; derivOr, two HRF
+%                          components, where MATLAB's plotBetas stores two error bar objects into
+%                          four slots -- with every figure invisible (DefaultFigureVisible 'off'
+%                          during the section) and deleted after each case (not with
+%                          closeGraphWin, which would keep its position in mrDEFAULTS), every case
+%                          in try/catch. Fields: runs (1 x 3 struct array: name, params,
+%                          analysisName, analysis -- cropped to ref.box as ref.runs' are --, log,
+%                          error, seconds); cases (1 x 7 struct array: name ('voxel', 'roiA',
+%                          'roisClip', 'roiEmpty', 'deconvolution', 'withDeconvolution', 'derivOr'),
+%                          analysisName, analysisType, voxel, roiNums (of ref.rois), roiNames,
+%                          clip (the r2 overlay's: clip(1) raised to 0.1 for roisClip and to 0.99
+%                          for roiEmpty, put back after), log, error, figureNames, main (the
+%                          figure: name; axes, uicontrols, legends and uipanels in the order they
+%                          were made -- the figure's Children reversed --; each axes' title, labels,
+%                          XLim, YLim, XTick, ColorOrder, Visible and its children in the order
+%                          made with their type, Visible and data and look (XData, YData,
+%                          YNegativeDelta, YPositiveDelta, XEndPoints, BarWidth, Color, FaceColor,
+%                          EdgeColor, LineStyle, LineWidth, Marker, MarkerSize, MarkerFaceColor,
+%                          MarkerEdgeColor, SeriesIndex where the object has them); each
+%                          uicontrol's style, String, Value, Visible, the name of its callback and,
+%                          for changeScale's edits, 'max' or 'min'; each legend's String), actions
+%                          (a cell, one struct per control operated -- the error-bar popups of the
+%                          voxel and of an ROI set to each entry, the voxel's HDR scale edits, the
+%                          'Show deconvoluted HDR' and 'Hide estimated HDR' buttons -- name, the
+%                          value set, error ('' if none) and the figure's state after it: the
+%                          Visible of every child of every axes, every axes' YLim, the buttons'
+%                          String), tseries (a cell, one struct per 'Plot the time series for ...'
+%                          button pressed: button (its String), error (the callback's), figure (as
+%                          main), actions (the EV checkboxes -- if the callback made them -- and
+%                          'Subtract unchecked EVs from actual timeseries' toggled, each with the
+%                          YData of the lines of both axes after it))); error
 %
 %  Not covered (outside the agreed scope, or not offered for this session): covCorrection,
 %  spatial smoothing, nonLinearityCorrection, bootstrap and permutation tests, resampling-based
@@ -248,11 +285,12 @@ function glmv2_check(sessionDir)
 %  (mgl stimfiles: getStimvol refuses supersampling; 'From file' needs eventtimes stimfiles);
 %  several scans (the group has one); a 'Whole volume' run (120 x 120 x 52 x 1680 would take many
 %  minutes; the dialogs' output for it is recorded); the Show Design button (plotStims); the
-%  interrogators (suite glmv2plots).
+%  other interrogators (suite glmv2plots).
 %
 %  Run time: each run reads the whole 5 GB time series once (cbiReadNifti reads whole volumes
 %  when x or y is restricted), about 5-15 s; with the 31 glmAnalysisGUI calls and the 2
-%  getGlmTestParamsGUI calls about 3-5 minutes in all. The file is about 10-20 MB. Needs mrTools
+%  getGlmTestParamsGUI calls about 3-5 minutes in all, and about 1-2 minutes more for section F
+%  (three runs, the time series of a voxel and an ROI). The file is about 10-25 MB. Needs mrTools
 %  (with Plugin/GLM_v2) and mgl on the path,
 %  the Statistics and Machine Learning Toolbox, and mrLoadRet not running. ref.meta
 %  (referenceMeta.m) records the MATLAB version, the mrTools commit, the date and the arguments.
@@ -697,6 +735,29 @@ if isempty(roiError)
     setFields(pRoi, 'analysisVolume', 'Visible ROI(s)'), 'Visible ROI(s)', SCAN, [], ...
     viewGet(v, 'visibleRois'), ROI_VOXELS, false);
 end
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% F. glmPlot, the interrogator of these analyses, on three runs made again (ref.glmPlot)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+fprintf('(glmv2_check) F. glmPlot on doubleGamma, deconvolution and derivOr, made again\n');
+gpPresets = {
+  'doubleGamma',   setFields(tests, 'fweAdjustment', 1)
+  'deconvolution', setFields(base, 'hrfModel', 'hrfDeconvolution', ...
+                             'hrfParams', struct('hdrlenS', 25), 'numberFtests', 2, ...
+                             'restrictions', {[1 0 0 0], eye(4)}, ...
+                             'fTestNames', {'response to condition 1', 'any response'}, ...
+                             'fweAdjustment', 1, 'outputStatistic', 1)
+  'derivOr',       setFields(base, 'hrfParams', deriv, 'componentsCombination', 'Or', ...
+                             'componentsToTest', [1 1], ...
+                             'contrasts', [1 0 0 0; 1 -1 0 0; 1 -1 1 -1], 'numberFtests', 1, ...
+                             'restrictions', {[1 -1 0 0; 0 0 1 -1]}, ...
+                             'fTestNames', {'orientation within location'}, ...
+                             'fweAdjustment', 1, 'outputStatistic', 1, ...
+                             'outputEstimatesAsOverlays', 1)
+  };
+ref.glmPlot = glmPlotSection(viewNum, stubDir, gpPresets, BOX, roiError);
+fprintf('(glmv2_check) F. %i glmPlot cases done%s\n', numel(ref.glmPlot.cases), ...
+        errorNote(ref.glmPlot.error));
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % the record
@@ -1513,4 +1574,522 @@ end
 function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'
   p = fullfile(getenv('HOME'), p(2:end));
+end
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% section F: glmPlot
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function P = glmPlotSection(viewNum, stubDir, presets, runBox, roiError)
+% section F (header, ref.glmPlot): the runs of presets made again -- glmAnalysis with the
+% stand-ins in place, so nothing is saved -- and glmPlot's cases on them. The figures are
+% invisible during the section (DefaultFigureVisible, put back by onCleanup) and each case
+% deletes the figures it made. Every run and case is recorded with its error, never fatal
+global MLR
+P = struct;
+P.runs = {};
+P.cases = {};
+P.error = '';
+oldVisible = get(0, 'DefaultFigureVisible');
+restoreVisible = onCleanup(@() set(0, 'DefaultFigureVisible', oldVisible)); %#ok<NASGU>
+set(0, 'DefaultFigureVisible', 'off');
+if exist('glmPlot', 'file') ~= 2
+  P.error = 'glmPlot is not on the MATLAB path';
+  P.runs = [];
+  P.cases = [];
+  return
+end
+try
+  removeAnalyses(viewNum);
+  v = viewGet(viewNum, 'view');
+  roiNums = [];
+  if isempty(roiError)
+    roiNums = 1:viewGet(v, 'numberOfROIs');
+  end
+  firstRoi = roiNums(1:min(1, numel(roiNums)));
+  % the canonical GLM alone
+  [R, anDG] = glmPlotRun(viewNum, stubDir, presets{1, 1}, presets{1, 2}, runBox);
+  if ~isempty(anDG)
+    % glmAnalysis replaces an analysis of the same name ('GLM'): this one is kept as another
+    MLR.views{viewNum}.analyses{anDG}.name = 'GLM canonical';
+    R.analysisName = 'GLM canonical';
+    if isstruct(R.analysis), R.analysis.name = 'GLM canonical'; end
+  end
+  P.runs{end+1} = R;
+  if ~isempty(anDG)
+    P.cases{end+1} = glmPlotCase(viewNum, 'voxel', anDG, [82 34 22], [], [], ...
+                                 {'voxelPopup', 'scale', 'tseries'});
+    if ~isempty(roiNums)
+      P.cases{end+1} = glmPlotCase(viewNum, 'roiA', anDG, [82 34 22], firstRoi, [], ...
+                                   {'roiPopup', 'tseries'});
+      P.cases{end+1} = glmPlotCase(viewNum, 'roisClip', anDG, [73 23 24], roiNums, 0.1, {});
+      P.cases{end+1} = glmPlotCase(viewNum, 'roiEmpty', anDG, [73 23 24], roiNums(end), ...
+                                   0.99, {});
+    end
+  end
+  % the deconvolution, loaded beside it: alone, then under the canonical GLM's responses
+  [R, anDC] = glmPlotRun(viewNum, stubDir, presets{2, 1}, presets{2, 2}, runBox);
+  P.runs{end+1} = R;
+  if ~isempty(anDC)
+    P.cases{end+1} = glmPlotCase(viewNum, 'deconvolution', anDC, [82 34 22], firstRoi, [], ...
+                                 {'tseries'});
+    if ~isempty(anDG)
+      P.cases{end+1} = glmPlotCase(viewNum, 'withDeconvolution', anDG, [82 34 22], firstRoi, ...
+                                   [], {'deconvButtons'});
+    end
+  end
+  removeAnalyses(viewNum);
+  % two HRF components ('Or')
+  [R, anDO] = glmPlotRun(viewNum, stubDir, presets{3, 1}, presets{3, 2}, runBox);
+  P.runs{end+1} = R;
+  if ~isempty(anDO)
+    P.cases{end+1} = glmPlotCase(viewNum, 'derivOr', anDO, [82 34 22], [], [], {});
+  end
+  removeAnalyses(viewNum);
+catch e
+  P.error = ['the script failed here: ' errorText(e)];
+  fprintf('(glmv2_check) F: %s\n', P.error);
+  removeAnalyses(viewNum);
+end
+P.runs = catStructs(P.runs, 'glmPlot.runs');
+P.cases = catStructs(P.cases, 'glmPlot.cases');
+
+function [R, analysisNum] = glmPlotRun(viewNum, stubDir, name, preset, runBox)
+% a run of section F: glmAnalysisGUI's params (defaultParams) and glmAnalysis on them, checked
+% as runCaseBody checks them; the analysis it installed is left in the view (its number is
+% returned; [] when the run failed)
+R = struct('name', name, 'params', [], 'analysisName', '', 'analysis', [], 'log', '', ...
+           'error', '', 'seconds', NaN);
+analysisNum = [];
+try
+  [G, params] = guiCase(viewNum, ['glmPlot:' name], preset, name);
+  R.params = G.output;
+  if ~isempty(G.error)
+    R.error = ['not run: glmAnalysisGUI failed: ' G.error];
+  else
+    problem = checkParams(params, 'Subset box', 1, runBox);
+    if isempty(problem) && ~(stubActive('saveAnalysis', stubDir) && ...
+                             stubActive('mrErrorDlg', stubDir))
+      problem = sprintf('saveAnalysis is %s, not the stand-in: glmAnalysis would save', ...
+                        which('saveAnalysis'));
+    end
+    if ~isempty(problem)
+      R.error = ['not run: ' problem];
+    else
+      v = viewGet(viewNum, 'view');
+      h = @callGlmAnalysis;
+      v2 = []; pOut = []; err = []; %#ok<NASGU>
+      t0 = tic;
+      R.log = evalc('[v2, pOut, err] = h(v, params);');
+      R.seconds = toc(t0);
+      clear v2 pOut
+      if ~isempty(err)
+        R.error = errorText(err);
+      else
+        v = viewGet(viewNum, 'view');
+        n = viewGet(v, 'currentAnalysis');
+        if isempty(n) || n < 1
+          R.error = 'glmAnalysis installed no analysis';
+        else
+          analysisNum = n;
+          an = viewGet(v, 'analysis', n);
+          R.analysisName = an.name;
+          scanDims = viewGet(v, 'scanDims', 1);
+          R.analysis = sanitize(an, scanDims(1:3), runBox);
+          clear an
+        end
+      end
+    end
+  end
+catch e
+  R.error = ['the script failed here: ' errorText(e)];
+  analysisNum = [];
+end
+fprintf('(glmv2_check) F. run %s%s\n', name, errorNote(R.error));
+
+function C = glmPlotCase(viewNum, name, analysisNum, voxel, roiNums, clipMin, actions)
+% one glmPlot call on the analysis analysisNum, as mrInterrogator makes it (overlay 1, scan 1,
+% the voxel, the ROI structs of roiNums), the r2 overlay's clip(1) set to clipMin first (put
+% back after); the figure it made recorded (harvestGlmPlot), then the actions done on its
+% controls ('voxelPopup', 'roiPopup', 'scale', 'tseries', 'deconvButtons'), each recorded; the
+% figures the case made deleted at the end. Errors are recorded (C.error, the actions'), never
+% fatal
+global MLR
+C = emptyGlmPlotCase;
+C.name = name;
+C.voxel = voxel;
+C.roiNums = roiNums;
+before = findall(0, 'Type', 'figure');
+oldClip = [];
+try
+  v = viewSet(viewGet(viewNum, 'view'), 'curAnalysis', analysisNum);
+  C.analysisName = viewGet(v, 'analysisName', analysisNum);
+  C.analysisType = viewGet(v, 'analysisType', analysisNum);
+  oldClip = MLR.views{viewNum}.analyses{analysisNum}.overlays(1).clip;
+  if ~isempty(clipMin)
+    MLR.views{viewNum}.analyses{analysisNum}.overlays(1).clip(1) = clipMin;
+  end
+  v = viewGet(viewNum, 'view');
+  C.clip = viewGet(v, 'overlayClip', 1);
+  rois = cell(1, numel(roiNums));
+  names = cell(1, numel(roiNums));
+  for r = 1:numel(roiNums)
+    rois{r} = viewGet(v, 'roi', roiNums(r));
+    names{r} = rois{r}.name;
+  end
+  C.roiNames = names;
+  h = @glmPlot;
+  x = voxel(1); y = voxel(2); s = voxel(3); %#ok<NASGU>
+  C.log = evalc('h(v, 1, 1, x, y, s, rois)');
+catch e
+  C.error = errorText(e);
+end
+figs = setdiff(findall(0, 'Type', 'figure'), before);
+C.figureNames = cell(1, numel(figs));
+main = [];
+for i = 1:numel(figs)
+  C.figureNames{i} = get(figs(i), 'Name');
+  if strncmp(C.figureNames{i}, 'glmPlot', 7)
+    main = figs(i);
+  end
+end
+if ~isempty(main)
+  try
+    C.main = harvestGlmPlot(main);
+  catch e
+    C.error = [C.error ' (harvest: ' errorText(e) ')'];
+  end
+  for a = 1:numel(actions)
+    try
+      switch actions{a}
+        case 'voxelPopup'
+          C.actions = [C.actions popupActions(main, 1, 'voxelPopup')];
+        case 'roiPopup'
+          C.actions = [C.actions popupActions(main, 2, 'roiPopup')];
+        case 'scale'
+          C.actions = [C.actions scaleActions(main, 'scale')];
+        case 'deconvButtons'
+          C.actions = [C.actions deconvActions(main)];
+        case 'tseries'
+          C.tseries = tseriesActions(main);
+      end
+    catch e
+      A = struct;
+      A.name = actions{a};
+      A.value = [];
+      A.error = ['the script failed here: ' errorText(e)];
+      A.state = [];
+      C.actions{end+1} = A;
+    end
+  end
+end
+try
+  if ~isempty(oldClip)
+    MLR.views{viewNum}.analyses{analysisNum}.overlays(1).clip = oldClip;
+  end
+catch
+end
+deleteGlmPlotFigures(setdiff(findall(0, 'Type', 'figure'), before));
+fprintf('(glmv2_check)   glmPlot %-18s %i figure(s)%s\n', name, numel(figs), errorNote(C.error));
+
+function C = emptyGlmPlotCase
+% every glmPlot case's fields, in one order (so that the cases make a struct array)
+C = struct;
+C.name = '';
+C.analysisName = '';
+C.analysisType = '';
+C.voxel = [];
+C.roiNums = [];
+C.roiNames = {};
+C.clip = [];
+C.log = '';
+C.error = '';
+C.figureNames = {};
+C.main = [];
+C.actions = {};
+C.tseries = {};
+
+function A = popupActions(fig, which, name)
+% the which-th error-bar popup set to each of its entries after the first, then back to the
+% first, its callback (makeVisible) called each time as MATLAB calls it
+A = {};
+pops = creationOrder(findobj(fig, 'Type', 'uicontrol', 'Style', 'popupmenu'));
+if numel(pops) < which
+  return
+end
+p = pops(which);
+strs = get(p, 'String');
+for val = [2:numel(strs) 1]
+  set(p, 'Value', val);
+  a = struct;
+  a.name = name;
+  a.value = val;
+  a.error = invokeCallback(p);
+  a.state = figureState(fig);
+  A{end+1} = a; %#ok<AGROW>
+end
+
+function A = scaleActions(fig, name)
+% the voxel's HDR axes (YLabel 'Scaled HRF') scale edits: max set to '2.5', then min to '-1',
+% changeScale called each time
+A = {};
+ax = [];
+axs = creationOrder(findobj(fig, 'Type', 'axes'));
+for i = 1:numel(axs)
+  yl = get(get(axs(i), 'YLabel'), 'String');
+  if iscell(yl) && ~isempty(yl) && strcmp(yl{1}, 'Scaled HRF')
+    ax = axs(i);
+    break
+  end
+end
+if isempty(ax)
+  return
+end
+edits = creationOrder(findobj(fig, 'Type', 'uicontrol', 'Style', 'edit'));
+texts = {'max', '2.5'; 'min', '-1'};
+for t = 1:size(texts, 1)
+  for i = 1:numel(edits)
+    cb = get(edits(i), 'Callback');
+    if iscell(cb) && numel(cb) >= 3 && isequal(cb{2}, ax) && strcmp(cb{3}, texts{t, 1})
+      set(edits(i), 'String', texts{t, 2});
+      a = struct;
+      a.name = [name ':' texts{t, 1}];
+      a.value = texts{t, 2};
+      a.error = invokeCallback(edits(i));
+      a.state = figureState(fig);
+      A{end+1} = a; %#ok<AGROW>
+    end
+  end
+end
+
+function A = deconvActions(fig)
+% 'Show deconvoluted HDR' and 'Hide estimated HDR' (makeVisible), each pressed twice
+A = {};
+btns = creationOrder(findobj(fig, 'Type', 'uicontrol', 'Style', 'pushbutton'));
+for i = 1:numel(btns)
+  if any(strcmp(get(btns(i), 'String'), {'Show deconvoluted HDR', 'Hide estimated HDR'}))
+    for rep = 1:2
+      a = struct;
+      a.name = get(btns(i), 'String');
+      a.value = rep;
+      a.error = invokeCallback(btns(i));
+      a.state = figureState(fig);
+      A{end+1} = a; %#ok<AGROW>
+    end
+  end
+end
+
+function T = tseriesActions(fig)
+% every 'Plot the time series for ...' button pressed (eventRelatedPlotTSeries): the figure it
+% opened, then its EV checkboxes (in its uipanel, if the callback made them) and 'Subtract
+% unchecked EVs from actual timeseries' set to 0 then 1, plotModelTSeries called each time;
+% each time-series figure deleted before the next button
+T = {};
+btns = creationOrder(findobj(fig, 'Type', 'uicontrol', 'Style', 'pushbutton'));
+for i = 1:numel(btns)
+  str = get(btns(i), 'String');
+  if ~strncmp(str, 'Plot the time series', 20)
+    continue
+  end
+  t = struct;
+  t.button = str;
+  t.error = '';
+  t.figure = [];
+  t.actions = {};
+  before = findall(0, 'Type', 'figure');
+  t.error = invokeCallback(btns(i));
+  new = setdiff(findall(0, 'Type', 'figure'), before);
+  tsFig = [];
+  for k = 1:numel(new)
+    if ~isempty(findobj(new(k), 'Type', 'axes'))
+      tsFig = new(k);
+    end
+  end
+  if ~isempty(tsFig)
+    t.figure = harvestGlmPlot(tsFig);
+    panel = findobj(tsFig, 'Type', 'uipanel');
+    evChecks = [];
+    if ~isempty(panel)
+      evChecks = creationOrder(findobj(panel(1), 'Type', 'uicontrol', 'Style', 'checkbox'));
+    end
+    subtract = creationOrder(findobj(tsFig, '-depth', 1, 'Type', 'uicontrol', ...
+                                     'Style', 'checkbox'));
+    checks = [evChecks(:); subtract(:)];
+    for k = 1:numel(checks)
+      for val = [0 1]
+        set(checks(k), 'Value', val);
+        a = struct;
+        a.name = get(checks(k), 'String');
+        a.value = val;
+        a.error = invokeCallback(checks(k));
+        a.lines = lineState(tsFig);
+        t.actions{end+1} = a;
+      end
+    end
+  end
+  T{end+1} = t; %#ok<AGROW>
+  deleteGlmPlotFigures(new);
+end
+
+function err = invokeCallback(h)
+% a uicontrol's Callback as MATLAB calls it when the control is operated ('' or the error)
+err = '';
+cb = get(h, 'Callback'); %#ok<NASGU>
+try
+  evalc(['if iscell(cb), feval(cb{1}, h, [], cb{2:end}); ' ...
+         'elseif isa(cb, ''function_handle''), cb(h, []); ' ...
+         'elseif ischar(cb) && ~isempty(cb), evalin(''base'', cb); end']);
+catch e
+  err = errorText(e);
+end
+
+function H = harvestGlmPlot(fig)
+% what a glmPlot figure holds (header, ref.glmPlot): its name; its axes, uicontrols, legends
+% and uipanels in the order they were made (the figure's Children reversed)
+H = struct;
+H.name = get(fig, 'Name');
+H.axes = {};
+H.uicontrols = {};
+H.legends = {};
+H.uipanels = {};
+kids = creationOrder(get(fig, 'Children'));
+for i = 1:numel(kids)
+  k = kids(i);
+  switch get(k, 'Type')
+    case 'axes'
+      H.axes{end+1} = harvestGlmAxes(k);
+    case 'uicontrol'
+      H.uicontrols{end+1} = harvestGlmControl(k);
+    case 'legend'
+      L = struct;
+      L.string = get(k, 'String');
+      L.visible = char(get(k, 'Visible'));
+      H.legends{end+1} = L;
+    case 'uipanel'
+      U = struct;
+      U.controls = {};
+      pk = creationOrder(get(k, 'Children'));
+      for j = 1:numel(pk)
+        if strcmp(get(pk(j), 'Type'), 'uicontrol')
+          U.controls{end+1} = harvestGlmControl(pk(j));
+        end
+      end
+      H.uipanels{end+1} = U;
+  end
+end
+
+function A = harvestGlmAxes(ax)
+% an axes' title, labels, limits, ticks, colour order and its children in the order made
+A = struct;
+A.title = get(get(ax, 'Title'), 'String');
+A.xlabel = get(get(ax, 'XLabel'), 'String');
+A.ylabel = get(get(ax, 'YLabel'), 'String');
+A.xlim = get(ax, 'XLim');
+A.ylim = get(ax, 'YLim');
+A.xtick = get(ax, 'XTick');
+A.visible = char(get(ax, 'Visible'));
+A.colorOrder = get(ax, 'ColorOrder');
+kids = creationOrder(get(ax, 'Children'));
+A.children = cell(1, numel(kids));
+for j = 1:numel(kids)
+  A.children{j} = harvestGlmObject(kids(j));
+end
+
+function o = harvestGlmObject(h)
+% a graphics object's type, Visible and the data and look properties it has
+o = struct;
+o.type = get(h, 'Type');
+o.visible = char(get(h, 'Visible'));
+props = {'XData', 'YData', 'YNegativeDelta', 'YPositiveDelta', 'XEndPoints', 'BarWidth', ...
+         'Color', 'FaceColor', 'EdgeColor', 'LineStyle', 'LineWidth', 'Marker', 'MarkerSize', ...
+         'MarkerFaceColor', 'MarkerEdgeColor', 'SeriesIndex'};
+for p = props
+  if isprop(h, p{1})
+    val = get(h, p{1});
+    if isa(val, 'matlab.lang.OnOffSwitchState') || isstring(val)
+      val = char(val);
+    end
+    o.(p{1}) = val;
+  end
+end
+
+function c = harvestGlmControl(h)
+% a uicontrol's style, String, Value, Visible, Enable, the name of its callback and, for
+% changeScale's edits, its 'max' / 'min'
+c = struct;
+c.style = get(h, 'Style');
+c.string = get(h, 'String');
+c.value = get(h, 'Value');
+c.visible = char(get(h, 'Visible'));
+c.enable = char(get(h, 'Enable'));
+cb = get(h, 'Callback');
+c.callback = '';
+c.target = '';
+if iscell(cb) && ~isempty(cb) && isa(cb{1}, 'function_handle')
+  c.callback = func2str(cb{1});
+  if numel(cb) >= 3 && ischar(cb{end})
+    c.target = cb{end};
+  end
+elseif isa(cb, 'function_handle')
+  c.callback = func2str(cb);
+elseif ischar(cb)
+  c.callback = cb;
+end
+
+function S = figureState(fig)
+% after an action: the Visible of every child of every axes (in the order made), every axes'
+% YLim and every pushbutton's String
+S = struct;
+axs = creationOrder(findobj(fig, 'Type', 'axes'));
+S.visible = cell(1, numel(axs));
+S.ylim = zeros(numel(axs), 2);
+for i = 1:numel(axs)
+  kids = creationOrder(get(axs(i), 'Children'));
+  vis = false(1, numel(kids));
+  for k = 1:numel(kids)
+    vis(k) = strcmp(char(get(kids(k), 'Visible')), 'on');
+  end
+  S.visible{i} = vis;
+  S.ylim(i, :) = get(axs(i), 'YLim');
+end
+btns = creationOrder(findobj(fig, 'Type', 'uicontrol', 'Style', 'pushbutton'));
+S.buttons = cell(1, numel(btns));
+for i = 1:numel(btns)
+  S.buttons{i} = get(btns(i), 'String');
+end
+
+function L = lineState(fig)
+% the YData of every line of every axes (axes and lines in the order made)
+axs = creationOrder(findobj(fig, 'Type', 'axes'));
+L = cell(1, numel(axs));
+for i = 1:numel(axs)
+  kids = creationOrder(findobj(axs(i), '-depth', 1, 'Type', 'line'));
+  ys = cell(1, numel(kids));
+  for k = 1:numel(kids)
+    ys{k} = get(kids(k), 'YData');
+  end
+  L{i} = ys;
+end
+
+function h = creationOrder(h)
+% graphics children in the order they were made (MATLAB lists the newest first)
+h = flipud(h(:));
+
+function deleteGlmPlotFigures(figs)
+% the figures go -- not through closeGraphWin, which would keep their position in mrDEFAULTS
+global MLR
+for i = 1:numel(figs)
+  f = figs(i);
+  try
+    if isfield(MLR, 'graphFigure') && ~isempty(MLR.graphFigure)
+      MLR.graphFigure = MLR.graphFigure(MLR.graphFigure ~= f);
+    end
+  catch
+  end
+  try
+    if ishghandle(f)
+      set(f, 'CloseRequestFcn', 'closereq');
+      delete(f);
+    end
+  catch
+  end
 end
