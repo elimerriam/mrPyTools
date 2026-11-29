@@ -191,7 +191,10 @@ def test_num2str_sprintf_g_and_sprintf_i():
         ["0.37", "1", "0.33333", "12.5", "0.5", "1e-05", "123456.789", "-2"]
     assert n2s(np.pi) == "3.1416" and n2s(-0.0) == "0" and n2s(True) == "1"
     assert n2s(np.finfo(float).eps) == "2.2204e-16"            # MATLAB's num2str help page
-    assert n2s([]) == "" and n2s(np.array([[2.0]])) == "2" and n2s(1e20) == "100000000000000000000"
+    # a scalar goes through num2str's %g branch: whole numbers exactly up to 16 digits, and
+    # num2str(1e20) is '1e+20' (MATLAB R2025b, glmv2plots_check.m section N)
+    assert n2s([]) == "" and n2s(np.array([[2.0]])) == "2" and n2s(1e20) == "1e+20"
+    assert n2s(2.0 ** 53) == "9007199254740992"
     # at most 16 significant digits (MATLAB R2025b: num2str(1e15/3), anatomy_check section E)
     assert n2s(1e15 / 3) == "333333333333333.3" and n2s(123456789.123) == "123456789.123"
     assert n2s(-0.001234567) == "-0.0012346"
@@ -239,9 +242,10 @@ def test_num2str_follows_num2str_m():
     assert n2s([1.5, 2]) == "1.5" + " " * 11 + "2"
     assert n2s([0.5, 0.5, -1]) == "0.5" + " " * 9 + "0.5" + " " * 10 + "-1"
     assert n2s([np.pi, 1e-7]) == "3.1416" + " " * 7 + "1e-07"
-    # an Inf among them makes the digits min(12, Inf) + 4 = 16 (NaN is ignored, as by max)
-    assert n2s([1.5, np.nan, -np.inf]) == "1.5" + " " * 20 + "NaN" + " " * 19 + "-Inf"
-    assert n2s([0.123456789, np.nan]) == "0.12346" + " " * 9 + "NaN"
+    # NaN and Inf count as 314 here too: d = 3 + 4 = 7 (MATLAB R2025b, glmv2plots_check.m
+    # section N: '1.5           NaN          -Inf', '0.1234568           NaN')
+    assert n2s([1.5, np.nan, -np.inf]) == "1.5" + " " * 11 + "NaN" + " " * 10 + "-Inf"
+    assert n2s([0.123456789, np.nan]) == "0.1234568" + " " * 11 + "NaN"
     # a matrix: its rows (MATLAB's char matrix), the blank columns common to all rows trimmed
     assert n2s(np.array([[1, 2], [-3, 40]])) == " 1   2\n-3  40"
     assert n2s(np.array([[1.0], [2.0]])) == "1\n2"

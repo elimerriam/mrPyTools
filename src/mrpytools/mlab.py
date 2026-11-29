@@ -191,17 +191,21 @@ def num2str(x) -> str:
     """MATLAB ``num2str(x)`` of a real number, vector or matrix in num2str.m's default format
     (no precision or format argument):
 
-    * every element an integer (NaN and +-Inf count, ``isequaln(x, fix(x))``): num2str returns
-      ``int2str(x)`` -- a scalar as ``%.0f``; an array with every element right-aligned in a field
-      of ``floor(log10(m)) + 3`` characters, m the largest magnitude with NaN and +-Inf counted as
+    * an array of several elements, every one an integer (NaN and +-Inf count, ``isequaln(x,
+      fix(x))``): num2str returns ``int2str(x)`` -- every element right-aligned in a field of
+      ``floor(log10(m)) + 3`` characters, m the largest magnitude with NaN and +-Inf counted as
       314 (int2str.m; 3 when m is 0), so the digits of the largest magnitude plus two, **no column
       for a minus sign**: ``[-24 -121 -77]`` gives '-24 -121  -77' (MATLAB R2025b,
       validation/glmv2plots_check.m), ``1:16`` '1   2 ...   9  10 ...  16';
-    * otherwise every element ``sprintf('%<d+7>.<d>g')`` -- a field of d + 7 characters, the
-      longest a ``%.<d>g`` number can be -- with d = min(12, max(1, floor(log10(m)) + 1)) + 4
-      significant digits, m = max(abs(x(:))) (NaN ignored, as max does; an Inf makes d 16):
-      '0.33333', '123.456', '1e-07', '333333333333333.3'; ``[0.5 0.25]`` '0.5        0.25'
-      (num2str.m's handleNumericPrecision / convertUsingRecycledSprintf);
+    * a scalar, and any other array: every element ``sprintf('%<d+7>.<d>g')`` -- a field of
+      d + 7 characters, the longest a ``%.<d>g`` number can be -- with d = min(12, max(1,
+      floor(log10(m)) + 1)) + 4 significant digits (1 when m is 0), m the largest magnitude with
+      NaN and +-Inf counted as 314 here too: '0.33333', '123.456', '1e-07', '333333333333333.3';
+      ``[0.5 0.25]`` '0.5        0.25'; ``[1.5 NaN -Inf]`` '1.5           NaN          -Inf' and
+      ``[0.123456789 NaN]`` '0.1234568           NaN' (d = 7: NaN as 314); a whole-number scalar
+      prints exactly up to 16 digits and ``num2str(1e20)`` is '1e+20' (all MATLAB R2025b,
+      glmv2plots_check.m section N -- which also probes large whole numbers in arrays, where this
+      keeps int2str's exact digits);
     * then the blank columns common to all rows go (a scalar or a row: its leading blanks).
 
     NaN, Inf, -Inf as MATLAB writes them; -0 as '0'; '' for an empty value. A matrix of several
@@ -216,19 +220,18 @@ def num2str(x) -> str:
     rows = _num2str_rows(a)
     flat = np.concatenate(rows)
     finite = np.isfinite(flat)
-    if np.all(np.isnan(flat) | (flat == np.trunc(flat))):        # int2str
+    # the largest magnitude, NaN and +-Inf counted as 314 (int2str.m's rule; R2025b's num2str
+    # gives a non-integer array with NaN or Inf the same d: [0.123456789 NaN] '0.1234568 ...')
+    m = float(np.max(np.abs(np.where(finite, flat, 314.0))))
+    if flat.size > 1 and np.all(np.isnan(flat) | (flat == np.trunc(flat))):     # int2str
         def text(v):
             return sprintf_g(v, 5) if not np.isfinite(v) else "%.0f" % v
-        if flat.size == 1:
-            return text(flat[0])
-        m = float(np.max(np.abs(np.where(finite, flat, 314.0))))
         width = 3 if m == 0 else int(np.floor(np.log10(m))) + 3
         return _trim_columns(["".join(text(v).rjust(width) for v in r) for r in rows])
-    m = float(np.nanmax(np.abs(flat)))
-    if np.isfinite(m):
-        d = min(NUM2STR_MAX_DIGITS - 4, max(1, int(np.floor(np.log10(m))) + 1)) + 4
+    if m == 0:
+        d = 1
     else:
-        d = NUM2STR_MAX_DIGITS                                   # min(12, Inf) + 4
+        d = min(NUM2STR_MAX_DIGITS - 4, max(1, int(np.floor(np.log10(m))) + 1)) + 4
     width = d + 7
     return _trim_columns(["".join(sprintf_g(v, d).rjust(width) for v in r) for r in rows])
 

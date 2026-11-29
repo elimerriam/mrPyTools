@@ -534,10 +534,15 @@ def test_num2str_matches_matlab(ref):
     if "N" not in ref:
         pytest.skip("reference made before glmv2plots_check recorded num2str (section N): run "
                     "glmv2plots_check again")
+    wrong = []
     for x, rows in zip(as_list(ref.N.inputs), as_list(ref.N.outputs)):
         want = "\n".join(_text(r) for r in as_list(rows))
         a = np.asarray(x, dtype=float)
-        assert mlab.num2str(a) == want, f"num2str({a.tolist()!r})"
+        got = mlab.num2str(a)
+        if got != want:
+            wrong.append(f"num2str({a.tolist()!r}): MATLAB {want!r}, port {got!r}")
+    assert not wrong, f"{len(wrong)} of {len(as_list(ref.N.inputs))} probes differ:\n" + \
+        "\n".join(wrong)
 
 
 # ==============================================================================================

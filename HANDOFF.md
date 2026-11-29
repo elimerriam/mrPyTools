@@ -41,7 +41,7 @@ glmv2_check and glmv2plots_check) and the fixes it called for.
    `... s-s`, `... t-z` as eleven separate shell commands (`<mnt>` is the sandbox's mount point,
    /sessions/<id>/mnt, where the connected folders appear under their own names; each part takes
    20-110 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the limit).
-   On 2026-11-29: 2233 passed, 39 skipped, with the three data folders and ~/proj connected and
+   On 2026-11-29: 2234 passed, 38 skipped, with the three data folders and ~/proj connected and
    the eleven MATLAB reference files of the work Mac. A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
@@ -152,18 +152,22 @@ the click-through and the three MATLAB check scripts are Open items 1 and "MATLA
 
 ### Awaiting the user
 
-1. **GLM_v2 on the Mac (session 10).** His run of 2026-11-29 (GUI tests, suite, glmv2_check and
-   glmv2plots_check; his pytest cache): of the GUI tests two failed --
-   test_params_dialog_scrolls_when_taller_than_the_screen (the test: its 150-row matrix is past
-   the maxArrayHeightForParamsDialog preference, so the dialog shows MATLAB's 'Array too large
-   to display'; fixed) and test_graph_window_draws_glm_plot_markers_and_legends (the cache holds
-   no traceback, and its Qt-free half checks out in the sandbox: **if it fails again, paste its
-   output**: `python -m pytest -m gui tests/test_gui.py -rs -k glm_plot_markers`) --; every
-   reference failure is fixed ("MATLAB-side validation"). Pull, run the two MATLAB scripts listed
-   there, then `python -m pytest -m gui tests/test_gui.py -rs` and the whole suite (expected:
-   about 2352 passed -- the sandbox's 2233, its 5 scipy cross-checks, the 114 GUI tests -- and 33
-   skipped: the four missing suites' 22, glmv2tools' 7 and 4 of glmv2plots until the scripts have
-   run; then 3, the confidence-interval figures MATLAB cannot draw). Then the click-through:
+1. **GLM_v2 on the Mac (session 10).** His runs of 2026-11-29 (his pytest cache): first the GUI
+   tests, the suite, glmv2_check and glmv2plots_check -- every reference failure fixed then
+   ("MATLAB-side validation"); the scroll GUI test was the test's (its 150-row matrix is past the
+   maxArrayHeightForParamsDialog preference: MATLAB's 'Array too large to display'). Second run
+   (glmv2plots_check again, its tests, the GUI tests): num2str differed from MATLAB on 3 of the
+   33 probes (fixed: NaN/Inf count as 314 in the '%g' branch too; scalars take that branch, so
+   num2str(1e20) is '1e+20'); test_graph_window_draws_glm_plot_markers_and_legends failed again:
+   QtUI without a main window (the tests' bare_ui) crashed in gui_set when the test's session
+   changed the view -- guarded since (gui/dialogs.py); glmv2tools_check made no file again --
+   **paste what MATLAB printed** (the cache's entries for test_glmv2_params_reference and
+   test_glmplot_reference are the first run's: those files were not run again, and they pass in
+   the sandbox with his reference file -- run them once to clear them). Then `python -m pytest
+   -m gui tests/test_gui.py -rs` and the whole suite (expected: about 2353 passed -- the
+   sandbox's 2234, its 5 scipy cross-checks, the 114 GUI tests -- and 32 skipped: the four
+   missing suites' 22, glmv2tools' 7, the 3 roisConfidenceInterval comparisons MATLAB itself fails: its figures and its deconvolution path).
+   Then the click-through:
    Viewing only, `python -m mrpytools.gui ~/data/s001720171026 --read-only`:
    1. ROI menu: Create, Add, Subtract, Combine, Transform, Restrict, ... Transform → expandROI,
       additionalArgs `2,cube` → the ROI list ('All' last, lV1 ticked) → a name (lV1_big): a larger
@@ -393,15 +397,17 @@ manifest).
   now saves char(...)) and one port bug -- mlab.num2str padded a column for a minus sign that
   MATLAB's int2str does not ('-24 -121  -77'; it also renamed eventRelatedGlm's contrast
   overlays: 'c 1 -1' now, as MATLAB, was 'c 1  -1').
-- **To run (2026-11-29)**, with mrLoadRet not running, after `addpath(genpath('~/proj/mrTools'));
+- glmv2plots_check made again on 2026-11-29 (09:59, recorded): the Visible fix works; its
+  section N (num2str of 33 probes) showed the two num2str rules above, fixed.
+- **To run**, with mrLoadRet not running, after `addpath(genpath('~/proj/mrTools'));
   addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation`:
+  `glmv2tools_check('~/data/s001720171026')` -- it made no file in either run of 2026-11-29:
+  paste what it prints (mrTools' mrErrorDlg, which stops in the debugger when the verbose
+  preference is 'No', now raises an error the script records instead) -- and, optionally,
   `glmv2plots_check('~/data/s001720171026',
-  '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` again (the
-  Visible fix and a new section N: num2str of 33 probes, which test_mlab's rules are compared
-  with) and `glmv2tools_check('~/data/s001720171026')` (it made no file on 2026-11-29: if it stops
-  again, paste its output; mrTools' mrErrorDlg -- which stops in the debugger when the verbose
-  preference is 'No' -- now raises an error the script records instead); then `python
-  tools/reference_manifest.py --update glmv2plots glmv2tools` and `python -m pytest
+  '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` once more
+  (section N gained 15 probes: large whole numbers in arrays, non-integer arrays with Inf); then
+  `python tools/reference_manifest.py --update glmv2tools glmv2plots` and `python -m pytest
   tests/test_glmv2plots_reference.py tests/test_glmv2tools_reference.py tests/test_mlab.py
   --require-reference -rs`.
 - Done 2026-11-28 on the work Mac (R2025b Update 7, mrTools 987169c094): anatomy_check (the
@@ -636,10 +642,10 @@ python -m pytest tests/test_plots_reference.py --require-reference -rs   # one M
 
 (`--require-reference` fails a missing or unrecorded reference: use it per suite, since phase0,
 phase4, phase5 and motion are missing everywhere.) Expected on the work Mac now, derived from the
-sandbox's run of 2026-11-29: about 2352 passed (2233, the 5 scipy cross-checks, the 114 GUI
-tests), 33 skipped -- the four missing suites' 22 tests, glmv2tools' 7 and 4 of glmv2plots, which
-run once their MATLAB scripts have (Open items, "MATLAB-side validation"), but for the 3
-confidence-interval figures MATLAB cannot draw.
+sandbox's run of 2026-11-29: about 2353 passed (2234, the 5 scipy cross-checks, the 114 GUI
+tests), 32 skipped -- the four missing suites' 22 tests, glmv2tools' 7 (until its MATLAB script
+has run: Open items, "MATLAB-side validation") and the 3 roisConfidenceInterval comparisons
+MATLAB itself fails (its figures, its deconvolution path).
 
 The tests find the data in the places above by default. Elsewhere set `MRPY_TEST_SESSION`,
 `MRPY_TEST_ER_SESSION`, `MRPY_TEST_SURFRELAX` (.../s0017b/surfRelax) and `MRPY_TEST_FREESURFER`
@@ -656,10 +662,10 @@ exceptiongroup from the same venv or ~/proj/mrtools-python's, into /tmp/pp-<uid>
 `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... q-r`, `... s-s`, `...
 t-z` as eleven separate commands (20-110 s each; any letter range works, g1-g4 are file lists in
 the script; give parallel runs their own TMPDIR), or `... tests/test_x.py -k name -x` (the script
-already passes -q). Expected on 2026-11-29: 256 + 315 + 89 + 76 + 170 + 126 + 355 + 165 + 255 +
-247 + 179 = 2233 passed, 39 skipped (33 for the missing MATLAB reference suites and checks --
-phase0, phase4, phase5, motion, glmv2tools, four of glmv2plots --, 5 scipy cross-checks,
-test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
+already passes -q). Expected on 2026-11-29: 256 + 315 + 89 + 76 + 170 + 127 + 355 + 165 + 255 +
+247 + 179 = 2234 passed, 38 skipped (32 for the missing MATLAB reference suites and checks --
+phase0, phase4, phase5, motion, glmv2tools, glmv2plots' three roisConfidenceInterval comparisons MATLAB fails --, 5
+scipy cross-checks, test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
 split its letter range. pytest's short summary shows only the first line of an assertion message:
 re-run a failing test with `-x`.
 

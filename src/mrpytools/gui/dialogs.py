@@ -316,11 +316,14 @@ class QtUI(UserInterface):
         return QtProgress(self, text, cancellable=cancellable, background=background)
 
     def gui_set(self, view, param=None, value=None, *args):
-        """mlrGuiSet: the window re-reads the whole view (debounced)."""
-        self.window.schedule_sync()
+        """mlrGuiSet: the window re-reads the whole view (debounced). Without a main window (a
+        QtUI that only shows graph windows, as tests/test_gui.py's bare_ui) nothing to update."""
+        if self.window is not None:
+            self.window.schedule_sync()
 
     def refresh_display(self, view_num=None):
-        self.window.schedule_refresh()
+        if self.window is not None:
+            self.window.schedule_refresh()
 
     def drawnow(self):
         """MATLAB's drawnow: paint what is pending now (the picked line), processing no user
@@ -340,7 +343,8 @@ class QtUI(UserInterface):
             QtWidgets.QApplication.restoreOverrideCursor()
 
     def update_interrogator(self, view_num, name):
-        self.window._update_interrogator(view_num, name)
+        if self.window is not None:
+            self.window._update_interrogator(view_num, name)
 
     # -- figures, points on the image, messages ------------------------------------------------
     def _new_figure(self, spec, name, reuse):

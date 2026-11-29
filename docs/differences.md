@@ -1660,9 +1660,15 @@ drawing at :324 ("MATLAB errors fixed" below).
   (mlab.num2str, num2str.m and int2str.m): integer vectors right-aligned in fields of the largest
   magnitude's digits plus two, with no column for a minus sign -- findMaxRoi's Talairach rows
   '-24 -121  -77' (MATLAB's run; the first port added a sign column: '-24  -121   -77') --, other
-  values in '%<d+7>.<d>g' fields. glmv2plots_check's section N records num2str of integer vectors
-  with NaN or Inf, of powers of ten, of other values and of matrices, which the tests compare with
-  mlab.num2str (test_num2str_matches_matlab) once the reference file has it.
+  values in '%<d+7>.<d>g' fields. glmv2plots_check's section N records num2str of 33 probes
+  (integer vectors with NaN or Inf, powers of ten, other values, matrices; test_num2str_matches_
+  matlab compares them all): its first run (2026-11-29) showed two more rules, now mlab.num2str's
+  -- NaN and Inf count as 314 for the digits of a non-integer array too ('1.5           NaN
+  -Inf', '0.1234568           NaN'; the port had taken max ignoring NaN, an Inf as 16 digits),
+  and a scalar goes through the '%g' branch (num2str(1e20) is '1e+20', not int2str's 21 digits;
+  whole numbers up to 16 digits print exactly either way). Section N now also probes large whole
+  numbers in arrays ([1e20 1], [2^53 1], ...), which keep int2str's exact digits here until
+  MATLAB's answer is recorded.
 
 ## ROI > Transform and Apply MotionComp Transforms (2026-11-28)
 
