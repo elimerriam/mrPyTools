@@ -345,6 +345,36 @@ def test_without_trace_names(tmp_path):
     assert seg.traces == [] and seg.ylim == (0.0, 1.0)   # (MATLAB errors)
 
 
+def test_segment_numbers_when_the_time_vector_is_longer(tmp_path, headless_ui):
+    """editStimfile.m:385 takes a segment number's time from the trace,
+    extra.time(find(trace == 1)), whenever as many ticks are 1 as events have data 1 -- also
+    when the time vector is longer than the trace (a spoofed event's NaN tick past
+    myscreen.tick grows it, makeTraces.m:80). Here tick 1 holds two events (10 and 10.05 s: the
+    time axis starts at the second), the segment trace is 1 at tick 4 only (12.6 s): MATLAB's
+    number sits at 2.55 s; the events' times (:388) would put it at 2.6."""
+    pad = lambda v: np.array([v], dtype=float)            # noqa: E731
+    nan = float("nan")
+    ms = MatStruct(tick=6.0, time=10.0, endtimeSecs=15.0, framesPerSecond=60.0, volnum=2.0,
+                   starttime="28-Feb-2024 15:55:22", endtime="28-Feb-2024 16:03:17",
+                   traceNames=mlab.cell_row(["volume", "other", "segment", "x"]),
+                   events=MatStruct(n=6.0, tracenum=pad([1, 3, 2, 1, 2, 3]),
+                                    data=pad([1, 0, 3, 1, 1, 1]),
+                                    ticknum=pad([1, 1, 3, 4, 4, nan]),
+                                    volnum=pad([0, 0, 0, 1, 1, 2]),
+                                    time=pad([10.0, 10.05, 11.0, 12.5, 12.6, 15.5]),
+                                    force=pad([1, 0, 0, 1, 1, 0])))
+    p = str(tmp_path / "spoofed.mat")
+    savemat(p, {"myscreen": ms, "task": tiny_task()})
+    ed = edit_stimfile(p, show=False)
+    made = ed.stimfile[0].myscreen
+    assert made.traces.shape == (3, 6) and made.time.size == 4 + 174   # (tick 178)
+    np.testing.assert_array_equal(made.traces[1], [0, 0, 3, 1, 3, 3])
+    seg = ed.spec().panels[1]
+    assert [t.text for t in seg.texts] == ["1"]
+    assert seg.texts[0].x == pytest.approx(2.55, abs=1e-12)
+    assert seg.traces[0].x.size == 6                       # (drawn to the trace's length)
+
+
 # ==============================================================================================
 # Export and Save (copies in tmp_path)
 # ==============================================================================================
@@ -434,6 +464,323 @@ def test_save_without_the_original(tmp_path, headless_ui):
     assert out["backup"] is None and os.path.isfile(out["path"])
     assert "(editStimfile) Could not find original %s to make backup of" % out["path"] \
         in headless_ui.messages
+
+
+def test_save_backup_is_a_link_made_before_the_replace(tmp_path, headless_ui, monkeypatch):
+    """The backup is a hard link to the original, made under a name no file has (os.link fails
+    on an existing name); the new file then replaces the stimfile (os.replace): the stimfile has
+    its name all along. A backup name taken meanwhile gets the next number."""
+    ed = _editor(tmp_path).show()
+    path = str(tmp_path / "tiny_stim01.mat")
+    before = open(path, "rb").read()
+    inode = os.stat(path).st_ino
+    now = dt.datetime(2026, 11, 29, 1, 2, 3)
+    stem = str(tmp_path / "tiny_stim01_backup_2026_11_29_01_02_03")
+    taken = []
+    link = os.link
+
+    def link_after_a_race(src, dst):                    # the first name appears just before
+        if not taken:
+            taken.append(dst)
+            with open(dst, "wb") as fh:
+                fh.write(b"someone else's")
+        return link(src, dst)
+
+    monkeypatch.setattr(os, "link", link_after_a_race)
+    ed.volnum = 2.0
+    ed.delete_volume()
+    out = ed.save(confirm=True, now=now)
+    assert taken == [stem + ".mat"] and open(stem + ".mat", "rb").read() == b"someone else's"
+    assert out["backup"] == stem + "_2.mat"
+    st = os.stat(out["backup"])
+    assert st.st_ino == inode and st.st_nlink == 1        # the original's own file
+    assert open(out["backup"], "rb").read() == before
+    assert os.stat(path).st_ino != inode and loadmat(path)["myscreen"].volnum == 1.0
+    assert "(editStimfile) Making backup of tiny_stim01.mat to " \
+           "tiny_stim01_backup_2026_11_29_01_02_03_2.mat" in headless_ui.messages
+
+
+def test_save_where_hard_links_fail_copies_exclusively(tmp_path, monkeypatch):
+    """Without hard links (EPERM, ENOTSUP: some network and cloud file systems) the backup is a
+    copy into a file opened exclusively ('xb'): the bytes, the original's permissions and times
+    (shutil.copystat); an existing name is skipped as with a link."""
+    ed = _editor(tmp_path).show()
+    path = str(tmp_path / "tiny_stim01.mat")
+    os.chmod(path, 0o640)
+    os.utime(path, (1_000_000_000, 1_000_000_000))
+    before = open(path, "rb").read()
+
+    def no_links(src, dst):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", no_links)
+    now = dt.datetime(2026, 11, 29, 1, 2, 3)
+    first = tmp_path / "tiny_stim01_backup_2026_11_29_01_02_03.mat"
+    ed.volnum = 2.0
+    ed.delete_volume()
+    out = ed.save(confirm=True, now=now)
+    assert out["backup"] == str(first)
+    assert open(first, "rb").read() == before
+    assert os.stat(first).st_mode & 0o777 == 0o640 and os.stat(first).st_mtime == 1_000_000_000
+    out2 = ed.save(confirm=True, now=now)                 # the same second: '_2', copied
+    assert out2["backup"].endswith("_2.mat") and open(first, "rb").read() == before
+    assert not [f for f in os.listdir(tmp_path) if f.startswith(".")]
+
+
+def test_save_failures_leave_the_stimfile_as_it_was(tmp_path, headless_ui, monkeypatch):
+    """A failure anywhere in Save leaves the stimfile under its name with its bytes, no backup
+    and no temporary file: the final os.replace failing (the backup just made is removed: the
+    original still has its name), and the splice refusing the file (here: it changed on disk
+    into one whose myscreen is a struct array) before a backup is made. The edit stays shown,
+    so Save can be tried again."""
+    ed = _editor(tmp_path).show()
+    path = str(tmp_path / "tiny_stim01.mat")
+    before = open(path, "rb").read()
+    ed.volnum = 2.0
+    ed.delete_volume()
+    replace = os.replace
+
+    def failing_replace(src, dst):
+        if os.path.abspath(dst) == os.path.abspath(path):
+            raise OSError(5, "Input/output error")
+        return replace(src, dst)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", failing_replace)
+        with pytest.raises(OSError, match="Input/output error"):
+            ed.save(confirm=True, now=dt.datetime(2026, 11, 29, 1, 2, 3))
+    assert sorted(os.listdir(tmp_path)) == ["tiny_stim01.mat"]
+    assert open(path, "rb").read() == before
+    assert ed.stimfile[0].myscreen.volnum == 1.0          # the edit is still there
+    from mrpytools.io.matfile import MatFileError, MatStructArray
+    savemat(path, {"myscreen": MatStructArray([tiny_myscreen(), tiny_myscreen()],
+                                              None, (1, 2))}, compress=False)
+    changed = open(path, "rb").read()
+    with pytest.raises(MatFileError, match="struct array"):
+        ed.save(confirm=True)
+    assert sorted(os.listdir(tmp_path)) == ["tiny_stim01.mat"]
+    assert open(path, "rb").read() == changed
+    savemat(path, {"myscreen": tiny_myscreen()}, compress=False)
+    out = ed.save(confirm=True)                           # and once the file is a stimfile again
+    assert loadmat(path)["myscreen"].volnum == 1.0 and os.path.isfile(out["backup"])
+
+
+def test_drop_backup_keeps_a_lone_original(tmp_path):
+    """_drop_backup removes a backup only when the stimfile still holds the original: never
+    the last copy of it."""
+    a, b = tmp_path / "a.mat", tmp_path / "b.mat"
+    a.write_bytes(b"original")
+    os.link(a, b)
+    ES._drop_backup(str(a), str(b), True)                 # a link of the untouched original
+    assert not b.exists() and a.read_bytes() == b"original"
+    b.write_bytes(b"original")
+    ES._drop_backup(str(a), str(b), False)                # an identical copy
+    assert not b.exists()
+    b.write_bytes(b"original")
+    a.write_bytes(b"new")                                 # the stimfile already replaced
+    ES._drop_backup(str(a), str(b), False)
+    assert b.read_bytes() == b"original"
+    os.remove(a)                                          # the stimfile gone
+    ES._drop_backup(str(a), str(b), True)
+    assert b.read_bytes() == b"original"
+
+
+# ==============================================================================================
+# a stimfile whose myscreen makeTraces made before (myscreen.makeTraces = 1, or MATLAB's Save)
+# ==============================================================================================
+def made_source():
+    """Eight ticks from 10 s to 17 s: volume 1 at tick 1 (10 s), trace 2 = 3 from tick 3
+    (11 s), volume 2 alone at tick 5 (12.5 s), trace 2 = 1 from tick 6 (13.4 s); the ticks 7
+    and 8 after the last event. makeTraces from the start time 10 (worked out by hand): the ramp
+    10:7/6:17 over ticks 2-8, then 10:0.5:11 over 1-3, 11:0.75:12.5 over 3-5, 12.5:0.9:13.4
+    over 5-6; minus 10: [0 .5 1 1.75 2.5 3.4 5.8333 7]."""
+    pad = lambda v: np.array([v + [0.0]], dtype=float)    # noqa: E731
+    return MatStruct(tick=8.0, time=10.0, endtimeSecs=17.0, framesPerSecond=60.0, volnum=2.0,
+                     starttime="28-Feb-2024 15:55:22", endtime="28-Feb-2024 16:03:17",
+                     traceNames=mlab.cell_row(["volume", "other", "segment"]),
+                     events=MatStruct(n=4.0, tracenum=pad([1, 2, 1, 2]),
+                                      data=pad([1, 3, 1, 1]), ticknum=pad([1, 3, 5, 6]),
+                                      volnum=pad([0, 0, 1, 1]),
+                                      time=pad([10.0, 11.0, 12.5, 13.4]),
+                                      force=np.array([[1.0, 0, 1, 0]])))
+
+
+MADE_TIME = [0, 0.5, 1, 1.75, 2.5, 3.4, 35 / 6, 7]
+#: deleting volume 2, from the start time: 11:0.8:13.4 over ticks 3-6; ticks 7-8 as before
+DELETED_TIME = [0, 0.5, 1, 1.8, 2.6, 3.4, 35 / 6, 7]
+#: MATLAB: makeTraces on the made vector starts its ramp at 0 -- tick 7 gets 17*5/6 - 10
+MATLAB_TICK7 = 17 * 5 / 6 - 10
+
+
+def write_made(path, traces=True):
+    """The stimfile as mgl saves it with myscreen.makeTraces = 1 (endScreen.m:56-57): myscreen
+    made -- its time the tick-time vector, its traces, its events cut to n."""
+    made = make_traces(made_source())
+    if not traces:
+        made.rmfield("traces")
+    savemat(str(path), {"myscreen": made, "task": tiny_task()}, compress=False)
+    return str(path)
+
+
+def test_file_tick_times():
+    """The tick times of a made myscreen: its vector plus the time of tick 1 (from the last
+    event); None for the start time mgl saves and for a vector that disagrees with the events."""
+    made = make_traces(made_source())
+    np.testing.assert_allclose(made.time, [MADE_TIME], atol=1e-12)
+    t = ES.file_tick_times(made)
+    np.testing.assert_allclose(t, 10 + np.array(MADE_TIME), atol=1e-12)
+    assert ES.file_tick_times(made_source()) is None      # a start time
+    bad = made.copy(deep=False)
+    bad.time = np.linspace(0, 7, 8).reshape(1, -1)        # not makeTraces' times of these events
+    assert ES.file_tick_times(bad) is None
+    short = made.copy(deep=False)
+    short.time = np.asarray(made.time)[:, :5]             # the last event's tick past its end
+    assert ES.file_tick_times(short) is None
+    # makeTraces again over these tick times gives the file's own vector back
+    again = make_traces(made, tick_times=t)
+    np.testing.assert_allclose(again.time, made.time, atol=1e-12)
+    np.testing.assert_array_equal(again.traces, made.traces)
+
+
+@pytest.mark.parametrize("matlab", [False, True])
+def test_a_made_stimfile_loaded_edited_and_saved(tmp_path, headless_ui, matlab):
+    """A stimfile whose myscreen makeTraces made before (time a tick-time vector, traces). At
+    loading, MATLAB runs makeTraces on that vector, whose ramp then starts at 0 (makeTraces.m:33):
+    the ticks after the last event get wrong times (tick 7: 4.17 s for 5.83); the port uses the
+    file's tick times. Delete volume 2 makes the times between its neighbours again (11:0.8:13.4)
+    and the traces from the edited events; Save writes those traces and times with the events
+    and volnum -- not the stale traces that still hold the deleted pulse, which MATLAB's
+    getStimvol (getStimvolFromTraces) and getTaskParameters (tracesAll) read. matlab=True: the
+    times MATLAB's makeTraces gives, saved with its whole made struct."""
+    path = write_made(tmp_path / "made_stim01.mat")
+    ed = edit_stimfile(path, show=False, matlab=matlab)
+    ms = ed.stimfile[0].myscreen
+    want = list(MADE_TIME)
+    if matlab:
+        want[6] = MATLAB_TICK7
+        assert ed.tick_times == [None]
+    np.testing.assert_allclose(ms.time, [want], atol=1e-12)
+    ed.volnum = 2.0
+    assert ed.delete_volume()
+    want = list(DELETED_TIME)
+    if matlab:
+        want[6] = MATLAB_TICK7
+    ms = ed.stimfile[0].myscreen
+    np.testing.assert_allclose(ms.time, [want], atol=1e-12)
+    np.testing.assert_array_equal(ms.traces, [[1, 0, 0, 0, 0, 0, 0, 0],
+                                              [0, 0, 3, 3, 3, 1, 1, 1]])
+    fields = ed.saved_fields()
+    assert set(fields) == {"events", "volnum", "traces", "time"}
+    out = ed.save(confirm=True, now=dt.datetime(2026, 11, 29, 1, 2, 3))
+    saved = loadmat(path)["myscreen"]
+    orig = loadmat(out["backup"])["myscreen"]
+    assert int(orig.traces[0].sum()) == 2                 # the file: two volume pulses
+    assert int(saved.traces[0].sum()) == 1 and saved.volnum == 1.0     # one volume, as events
+    np.testing.assert_array_equal(saved.traces, ms.traces)
+    np.testing.assert_allclose(saved.time, [want], atol=1e-12)
+    assert saved.events.n == 3 and list(saved.keys()) == list(orig.keys())
+    for k in orig.keys():
+        if k not in ("events", "volnum", "traces", "time"):
+            assert not __import__("mrpytools.io.matfile", fromlist=["x"]).mat_diff(
+                orig[k], saved[k]), k
+    # read again: the saved times and traces are what the port shows
+    again = edit_stimfile(path, show=False, matlab=matlab).stimfile[0].myscreen
+    np.testing.assert_array_equal(again.traces, saved.traces)
+    if not matlab:
+        np.testing.assert_allclose(again.time, saved.time, atol=1e-12)
+        # the same as a recording without the spurious pulse, from the start time
+        src = made_source()
+        src.events = delete_event(make_traces(src).events, 3)
+        src.volnum = 1.0
+        fresh = make_traces(src)
+        np.testing.assert_array_equal(saved.traces, fresh.traces)
+        np.testing.assert_allclose(saved.time, fresh.time, atol=1e-12)
+
+
+def test_saved_traces_follow_the_events_whatever_the_time(tmp_path):
+    """A stimfile with traces but its time the start time (one number): Save writes the traces
+    made again and leaves the start time; one with a tick-time vector but no traces: Save writes
+    the times made again and adds no traces; one whose vector disagrees with its events: the
+    vector stays as it is (MATLAB's makeTraces is run on it for the figure), the traces are
+    written."""
+    p = str(tmp_path / "t1.mat")
+    ms = tiny_myscreen()
+    ms.traces = make_traces(tiny_myscreen()).traces           # 2 x 6, volume pulses at 1 and 4
+    savemat(p, {"myscreen": ms, "task": tiny_task()}, compress=False)
+    ed = edit_stimfile(p, show=False)
+    ed.volnum = 2.0
+    ed.delete_volume()
+    assert set(ed.saved_fields()) == {"events", "volnum", "traces"}
+    ed.save(confirm=True, now=dt.datetime(2026, 1, 1))
+    saved = loadmat(p)["myscreen"]
+    assert saved.time == 10.0
+    np.testing.assert_array_equal(saved.traces, [[1, 0, 0, 0, 0, 0], [0, 0, 3, 1, 1, 1]])
+    p2 = write_made(tmp_path / "t2.mat", traces=False)
+    ed = edit_stimfile(p2, show=False)
+    ed.volnum = 2.0
+    ed.delete_volume()
+    assert set(ed.saved_fields()) == {"events", "volnum", "time"}
+    ed.save(confirm=True, now=dt.datetime(2026, 1, 1))
+    saved = loadmat(p2)["myscreen"]
+    assert "traces" not in saved
+    np.testing.assert_allclose(saved.time, [DELETED_TIME], atol=1e-12)
+    p3 = str(tmp_path / "t3.mat")
+    made = make_traces(made_source())
+    made.time = np.linspace(0, 7, 8).reshape(1, -1)
+    savemat(p3, {"myscreen": made, "task": tiny_task()}, compress=False)
+    ed = edit_stimfile(p3, show=False)
+    assert ed.tick_times == [None]
+    ed.volnum = 2.0
+    ed.delete_volume()
+    assert set(ed.saved_fields()) == {"events", "volnum", "traces"}
+
+
+# ==============================================================================================
+# loading and showing
+# ==============================================================================================
+def test_load_reports_a_file_it_cannot_read(tmp_path, headless_ui):
+    """A damaged or a v7.3 (HDF5) stimfile: MATLAB's load errors; here a message and nothing
+    shown."""
+    bad = tmp_path / "bad.mat"
+    bad.write_bytes(b"not a MAT file at all")
+    assert edit_stimfile([str(bad)], show=False) is None
+    assert any(m.startswith("(editStimfile) Could not read stimfile %s: " % bad)
+               for m in headless_ui.messages)
+    h5 = tmp_path / "v73.mat"
+    h5.write_bytes(b"MATLAB 7.3 MAT-file, Platform: MACI64".ljust(128, b" "))
+    assert edit_stimfile([str(h5)], show=False) is None
+    assert "MAT v7.3 (HDF5) files are not supported" in headless_ui.messages[-2]
+    assert headless_ui.messages[-1] == "(editStimfile) Unable to load all stimfiles"
+    good = write_tiny(tmp_path / "good.mat")
+    trunc = tmp_path / "trunc.mat"
+    trunc.write_bytes(open(good, "rb").read()[:300])
+    assert edit_stimfile([str(trunc)], show=False) is None
+
+
+def test_show_twice_keeps_one_working_editor(tmp_path, headless_ui):
+    """show() on an editor already shown draws it again (MATLAB has one editor); it neither
+    closes the editor nor leaves a figure behind. A closed editor shown again works anew."""
+    ed = _editor(tmp_path)
+    ed.show()
+    h = ed.handle
+    ed.show()
+    assert not ed.closed and ed.handle is h and not h.closed and ES._OPEN is ed
+    ed.dialog_callback({"stimFilename": "tiny_stim01", "volnum": 2.0})
+    assert ed.volnum == 2.0
+    np.testing.assert_allclose(ed.handle.spec.panels[0].traces[1].x, [2.5, 2.5])
+    ed.close()
+    assert ed.closed and h.closed
+    ed.show()
+    assert not ed.closed and ed.handle is not None and not ed.handle.closed
+    ed.dialog_callback({"stimFilename": "tiny_stim01", "volnum": 1.0})
+    assert ed.volnum == 1.0
+    # a figure shown in the window again (here: drawn anew while the old one is open) replaces
+    # the old one, whose going does not end the editor
+    old = ed.handle
+    ed._show_figure(ed.spec())
+    assert old.closed and not ed.closed and not ed.handle.closed
+    ed.handle.close()                                     # the window closed: the editor ends
+    assert ed.closed and ES._OPEN is None
 
 
 def test_buttons_report_errors(tmp_path, headless_ui, monkeypatch):
@@ -538,18 +885,32 @@ def write_car(path, ns=3000, nch=17):
         fh.write(np.mod(raw, 65536).astype(">u2").T.tobytes())
 
 
-PROCPAR = ("pss 1 1 1e+18 -1e+18 0 2 1 8 1 64\n3 -1.5 0 1.5\n0\n"
+#: The procpar of write_fid, consistent with write_car's 19 acquisition pulses: one slice, a
+#: one-shot EPI petable (epi64alt1k: one pulse per volume), 2 steady-state volumes and 17 image
+#: entries -- a reference (0) and 16 images: 2 + 17 = 19 volumes of one pulse.
+PROCPAR = ("pss 1 1 1e+18 -1e+18 0 2 1 8 1 64\n1 0\n0\n"
            "ss 7 1 32767 -32768 1 2 1 0 1 64\n1 2\n0\n"
-           "image 7 1 32767 -32768 1 2 1 0 1 64\n9 0 1 1 1 1 1 1 1 1\n0\n"
-           "petable 2 2 1 0 0 2 1 0 1 64\n1 \"epi64alt4k\"\n0\n"
+           "image 7 1 32767 -32768 1 2 1 0 1 64\n17 0" + " 1" * 16 + "\n0\n"
+           "petable 2 2 1 0 0 2 1 0 1 64\n1 \"epi64alt1k\"\n0\n"
            "numshots 7 1 32767 -32768 1 2 1 0 1 64\n1 1\n0\n")
+#: A procpar that does not fit write_car's pulses: 3 slices of a 4-shot petable (epi64alt4k) is
+#: 12 pulses per volume, and ss + numel(image) = 11 volumes would need 132; with 19 pulses
+#: MATLAB's editStimfile errors drawing the acquisition row (editStimfile.m:429,
+#: acqTriggers((3-1)*12+1) = acqTriggers(25) of 19: 'Index exceeds the number of array
+#: elements'). For the readers' test (several values a field) and the port's guard.
+PROCPAR_12_PER_VOLUME = (
+    "pss 1 1 1e+18 -1e+18 0 2 1 8 1 64\n3 -1.5 0 1.5\n0\n"
+    "ss 7 1 32767 -32768 1 2 1 0 1 64\n1 2\n0\n"
+    "image 7 1 32767 -32768 1 2 1 0 1 64\n9 0 1 1 1 1 1 1 1 1\n0\n"
+    "petable 2 2 1 0 0 2 1 0 1 64\n1 \"epi64alt4k\"\n0\n"
+    "numshots 7 1 32767 -32768 1 2 1 0 1 64\n1 1\n0\n")
 
 
-def write_fid(fid):
+def write_fid(fid, procpar=PROCPAR):
     os.makedirs(fid, exist_ok=True)
     write_car(os.path.join(fid, "run01.car"))
     with open(os.path.join(fid, "procpar"), "w") as fh:
-        fh.write(PROCPAR)
+        fh.write(procpar)
     for name, pat in (("acq", [0x01, 0x10]), ("cardio", [0x11, 0x01]), ("respir", [0x01, 0x00])):
         with open(os.path.join(fid, f"{name}.peak.bit"), "wb") as fh:
             fh.write(bytes(pat * 50))
@@ -558,7 +919,7 @@ def write_fid(fid):
 def test_readers(tmp_path, headless_ui):
     from mrpytools.io.varian import readbit, readcar, readprocpar
     fid = str(tmp_path / "run01.fid")
-    write_fid(fid)
+    write_fid(fid, PROCPAR_12_PER_VOLUME)
     car = readcar(os.path.join(fid, "run01"))             # '.car' added
     assert (car.carVersion, car.numChannels) == (2.0, 17.0)
     assert car.channels.shape == (14, 3000) and car.acq.shape == (1, 30000)
@@ -569,6 +930,10 @@ def test_readers(tmp_path, headless_ui):
     assert pp.ss == 2.0 and pp.pss.tolist() == [[-1.5, 0, 1.5]] and pp.petable == ["epi64alt4k"]
     assert pp.numshots == 4.0                             # from the petable's name
     assert (pp.accfactor, pp.tSenseAccfactor, pp.navecho, pp.navechoes) == (1.0, 1.0, 1.0, 4.0)
+    write_fid(fid)                                        # the procpar the car tests use
+    pp = readprocpar(str(tmp_path / "run01"))
+    assert np.ravel(pp.pss).tolist() == [0.0] and pp.petable == ["epi64alt1k"]
+    assert pp.numshots == 1.0 and np.ravel(pp.image).tolist() == [0.0] + [1.0] * 16
     assert readprocpar(str(tmp_path / "none")) is None
     assert "(readprocpar) ERROR: Could not open %s/none.fid/procpar" % tmp_path \
         in headless_ui.messages
@@ -594,10 +959,10 @@ def test_car_rows(tmp_path, headless_ui):
     tt = car.triggerTimes.ravel()
     assert tt.size == 38 and tt[0] == pytest.approx(0, abs=1e-12) and tt[2] == pytest.approx(1.5)
     assert car.acqTriggers.ravel()[:2] == pytest.approx([-0.01, 1.49])
-    assert car.acqTriggerName == ["-2", "-1", "0", "1", "2", "3", "4", "5", "6", "7", "8"]
-    assert (car.acqTriggersPerVol, car.acqVols) == (12.0, pytest.approx(19 / 12))
+    assert car.acqTriggerName == ["-2", "-1", "0"] + [str(k) for k in range(1, 17)]
+    assert (car.acqTriggersPerVol, car.acqVols) == (1.0, 19.0)
     assert car.bit.heartrate == pytest.approx(60 * 150 / 5.2)
-    assert ed.car_acq_dispstr == ["Acq (19, nVols=-1.4 + ss=2 + nRef=1, nSlices=3, nShots=4)"]
+    assert ed.car_acq_dispstr == ["Acq (19, nVols=16.0 + ss=2 + nRef=1, nSlices=1, nShots=1)"]
     assert ed.car_cardio_dispstr == ["Cardio (heart rate: 1730.8 beats/min)"]
     assert ed.car_respir_dispstr == ["Respir (respiration rate: 576.9 breaths/min, 0.10 "
                                      "sec/breath)"]
@@ -610,13 +975,37 @@ def test_car_rows(tmp_path, headless_ui):
     assert trig.ylim == (0.0, 6000.0) and [t.text for t in trig.texts] == ["1", "10", "20",
                                                                          "30", "38"]
     assert all(t.valign == "bottom" and t.y == 3000 for t in trig.texts)
-    assert acq.ylim == (-0.1, 2.0) and [t.text for t in acq.texts] == ["-2", "-1"]
+    # unique([find(type<=0) first(find(type>0)):10:acqVols acqVols]) = [1 2 3 4 14 19] (:427):
+    # acquisition pulses 1, 2, 3, 4, 14 and 19, named by acqTriggerName
+    assert acq.ylim == (-0.1, 2.0) and [t.text for t in acq.texts] == ["-2", "-1", "0", "1",
+                                                                       "11", "16"]
+    np.testing.assert_allclose([t.x for t in acq.texts],
+                               car.acqTriggers.ravel()[[0, 1, 2, 3, 13, 18]])
     assert buttons.title == "Button1: 4 Button2: 5" and len(buttons.traces) == 2
     assert cardio.xlabel == "Time (sec)" and resp.traces[0].color == (0.0, 0.0, 1.0)
     assert {p.xlim for p in spec.panels} == {ed.full_xlim()}
     assert ed.params_info()[1] == ["carFilename", "run01.car", "editable=0"]
     assert ed.defaults()["carFilename"] == "run01.car"
     assert "car" in ed.exported()
+
+
+def test_car_procpar_that_does_not_fit_the_pulses(tmp_path, headless_ui):
+    """A procpar of 12 pulses per volume (3 slices, 4 shots) with the car file's 19 pulses:
+    acqVols = 19/12; MATLAB labels pulses 1 and 13 ('-2', '-1') and then errors at
+    editStimfile.m:429 -- acqTriggers(25) of 19 ('Index exceeds the number of array elements.
+    Index must not exceed 19.') -- so its figure stops there and the dialog never opens. The
+    port writes the labels it can and draws the rest."""
+    fid = str(tmp_path / "run01.fid")
+    write_fid(fid, PROCPAR_12_PER_VOLUME)
+    p = write_tiny(tmp_path / "tiny.mat")
+    ed = edit_stimfile([p], car_filename=[os.path.join(fid, "run01.car")], show=False)
+    car = ed.car[0]
+    assert (car.acqTriggersPerVol, car.acqVols) == (12.0, pytest.approx(19 / 12))
+    assert car.acqTriggerName == ["-2", "-1", "0", "1", "2", "3", "4", "5", "6", "7", "8"]
+    assert ed.car_acq_dispstr == ["Acq (19, nVols=-1.4 + ss=2 + nRef=1, nSlices=3, nShots=4)"]
+    acq = ed.spec().panels[3]
+    assert [t.text for t in acq.texts] == ["-2", "-1"]
+    np.testing.assert_allclose([t.x for t in acq.texts], car.acqTriggers.ravel()[[0, 12]])
 
 
 def test_car_files_it_cannot_use(tmp_path, headless_ui):
@@ -647,11 +1036,16 @@ def test_real_stimfiles(er_session_dir, headless_ui, tmp_path):
                              "nVols: 168 (28-Feb-2024 15:55:22 -> 28-Feb-2024 16:03:17) tr=1.500")
     ms = ed.stimfile[0].myscreen
     assert ms.traces.shape == (13, 15986) and int(ms.traces[0].sum()) == 168
-    # every event's tick has the event's time (or that of a later event at the same tick)
+    # every event's tick has the time of the last event at that tick (makeTraces.m:70-80), on
+    # an axis whose 0 is tick 1's last event -- 36 ms after the first event, which the red line
+    # and the segment numbers' fallback times count from (a kept quirk)
     tk = ms.events.ticknum.ravel().astype(int)
-    t_ev = ms.events.time.ravel() - ms.events.time.ravel()[0]
-    t_tick = ms.time.ravel()[tk - 1] + (ms.events.time.ravel()[0] - ms.events.time.ravel()[0])
-    assert np.all(t_tick + 1e-9 >= t_ev - 0.04)
+    t_ev = ms.events.time.ravel()
+    ticks, first_from_end = np.unique(tk[::-1], return_index=True)
+    last = tk.size - 1 - first_from_end                   # the last event at each tick
+    t0 = t_ev[np.flatnonzero(tk == 1)[-1]]
+    assert t0 - t_ev[0] == pytest.approx(0.0362, abs=5e-4)
+    np.testing.assert_allclose(ms.time.ravel()[ticks - 1], t_ev[last] - t0, rtol=0, atol=1e-9)
     assert ed.segment_trace_nums() == [1, 7, 11]          # 'segmentTime' matches too (MATLAB)
     e = ed.extra[0]
     assert e["triggerTimes"].size == 168 and e["triggerTimes"][1] == pytest.approx(1.5, abs=0.01)

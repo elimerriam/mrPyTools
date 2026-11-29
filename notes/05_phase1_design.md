@@ -24,7 +24,7 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `disp(...)` informational | `mlr.disp(msg)` (`mlr.ui.disp`: logged at INFO) |
 | `mrErrorDlg` | raise (`MatlabError` in viewGet/viewSet); a GUI handler that catches it calls `core.ui.report_error(e)` |
 | `mlrGuiSet(view, p, val)` | `mlr.gui_set(v, p, val)` (keep the call where MATLAB has it) |
-| `view.figure`, several mrLoadRet windows (Window > New Window), `guidata(view.figure)` | core/windows.py: a view's `mlr.gui_set` / `mlr.refresh_display(viewNum)` / `mlr.update_interrogator` / `mlr.ui.get_points(v)` reach the window its `figure` field holds (nothing for a view without one); viewGet's GUI branches read `mlr.ui.view_gui_state(v)` (never `mlr.ui.gui_state`: that is one window's); dialogs go to `mlr.ui.window`, the window whose command asks. Never assume one window or one view |
+| `view.figure`, several mrLoadRet windows (Window > New Window), `guidata(view.figure)` | core/windows.py: a view's `mlr.gui_set` / `mlr.refresh_display(viewNum)` / `mlr.update_interrogator` / `mlr.ui.get_points(v)` reach the window its `figure` field holds (nothing for a view without one); viewGet's GUI branches read `mlr.ui.view_gui_state(v)` (never `mlr.ui.gui_state`: the interface's own dict, read only while no window is open); dialogs go to `mlr.ui.window`, the window whose command asks (a window suspended in a nested event loop is skipped). A new MainWindow entry point that changes the session calls `self._wait_for_others()` first (it refuses while another window is busy). Never assume one window or one view |
 | `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)` (MATLAB's selectInList of scans, ROIs, overlays ... with its 'All' entry and preselection: `core.selectinlist.select_in_list(v, kind, title)`), `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`). MATLAB's params structs (mrParamsDefault, mrParamsGet, mrParamsCopyFields, mrParamsRemoveField) are core/paramsinfo.py's `mr_params_*`; how the last modal dialog ended (OK / Cancel / the window's close button) is `paramsinfo.last_dialog_end()` (noted by the parameter dialog and by QtUI's select_from_list) |
 | `selectGraphWin` / `newGraphWin` / `mlrSmartfig(name)` + `plot`/`image`/`subplot`... | build a `plot.figure.FigureSpec` and `handle = mlr.ui.show_figure(spec)` (`name=` for a persistent named window, `new=True` for selectGraphWin's 'make new'); `handle.update(spec)`, `handle.close()`, `handle.on_close(fn)` -- section "A plot is a FigureSpec" |
 | `getpts` on the main axes / `msgbox` | `mlr.ui.get_points(view, prompt)` (n x 2 axes coordinates, x = column, y = row; None if cancelled) / `mlr.ui.info_dialog(text, title=...)` |
@@ -318,7 +318,10 @@ the dialog's one callback, which compares the values with the last ones to see w
 mrParamsSet is `dialog.set_values` (the dialog is None without a GUI, so guard it); from a push
 button's or a field's callback of a *modal* dialog, which has no handle to it, mrParamsSet is
 `mlr.ui.params_set(values)` -- QtUI sets the dialog whose callback runs (gui/paramsdialog.py
-`active_dialog`; ROI > Show > Set Group, roi/groups.py). A movie is
+`active_dialog`; ROI > Show > Set Group, roi/groups.py). A modeless dialog has no key
+handler, as MATLAB's (mrParamsDialog.m:434): Return in a text field applies the value and keeps
+the dialog open, Esc closes nothing; a callback tells an arrow press from typing by the dialog's
+`stepping` attribute (plot/mlrvol.py). A movie is
 MATLAB's loop: draw with `handle.update(spec, drawnow=True)` -- which processes events, so the
 dialog's buttons work during it -- and stop when a flag is set or `update` returns False (the
 window closed); `pause` is an attribute tests replace. A dialog rebuilt in place (MATLAB calls

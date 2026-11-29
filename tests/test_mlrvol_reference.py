@@ -346,10 +346,15 @@ def _two(g, matlab):
                      verbose=0, matlab=matlab)
 
 
-def _compare_two(disp, r, what):
+def _compare_two(disp, r, what, matlab=False):
     v2 = disp.vols[1]
     np.testing.assert_allclose(v2.xform, r.xform, atol=1e-9, err_msg=what)
     assert disp.vols[0].coord[:3] == list(_vec(r.coord1)[:3]), what
+    if matlab:                             # (setTetheredCoord's coordinate takeover on a hit)
+        for mine, theirs in ((v2.coord, r.coord2), (v2.cur_coord, r.curCoord2)):
+            a, b = np.asarray(mine, dtype=float), _vec(theirs)
+            n = min(a.size, b.size)
+            assert np.array_equal(a[:n], b[:n], equal_nan=True), f"{what} coord2 {a} {b}"
     for k, (a, b) in enumerate(zip(v2.disp_slice, _cells(r.dispSlice))):
         assert np.array_equal(np.asarray(a, dtype=float), np.asarray(b, dtype=float),
                               equal_nan=True), f"{what} slice {k + 1}"
@@ -369,17 +374,17 @@ def test_g_two_volumes(ref):
     g = _section(ref, "g")
     for matlab in (True, False):
         disp = _two(g, matlab)
-        _compare_two(disp, g.first, "first")
+        _compare_two(disp, g.first, "first", matlab)
         disp._text_handler([float(x) for x in _vec(g.r1.coord1)[:3]])
-        _compare_two(disp, g.r1, "R1")
+        _compare_two(disp, g.r1, "R1", matlab)
         disp._text_handler(list(_vec(g.m0)))
         if matlab:                         # MATLAB's cache: R1's slices for m0
-            _compare_two(disp, g.backToM0, "back to m0")
+            _compare_two(disp, g.backToM0, "back to m0", matlab)
         disp.close(save_prefs=False)
         disp = _two(g, matlab)
         disp._text_handler(list(_vec(g.m0)))
         if matlab:                         # MATLAB's 'already updated' test: R0's slices kept
-            _compare_two(disp, g.straightToM0, "straight to m0")
+            _compare_two(disp, g.straightToM0, "straight to m0", matlab)
         disp.close(save_prefs=False)
 
 
@@ -418,7 +423,7 @@ def test_g_alignment_controls_and_correlation(ref):
                 else:
                     d.adjust_alignment(name, values)
         if not st.error:
-            _compare_two(disp, st.two, what)
+            _compare_two(disp, st.two, what, True)
             assert disp.overlay_toggle_state == int(st.toggleState), what
             assert disp.overlay_alpha == float(st.overlayAlpha), what
     if "correlationTitle" in g:

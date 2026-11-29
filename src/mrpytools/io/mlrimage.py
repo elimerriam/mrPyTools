@@ -16,7 +16,9 @@ MATLAB                             Python
 ``mlrImageXform(d, h, ...)``       :func:`image_xform` (:func:`xform_plan`: the same without
                                    the data -- the header, and the operations on each frame)
 ``mlrImageOrient`` without data    :func:`orient_plan`
-``mlrImageSave(filename, d, h)``   :func:`image_save` (NIfTI; also frame by frame)
+``mlrImageSave(filename, d, h)``   :func:`image_save` (NIfTI; also frame by frame; into a
+                                   temporary folder, moved onto the target when complete);
+                                   :func:`save_targets`: the files it writes
 ``mlrImageHeaderDisp(h)``          :func:`header_disp_text`
 ``mlrImageHeaderEdit(h)``          :func:`header_edit` (and its ``setXform``: :func:`set_xform`)
 ``mlrImageArgFilename(arg)``       :func:`arg_filename`
@@ -65,7 +67,7 @@ __all__ = ["header_load", "image_load", "is_header", "get_axis_labels", "image_o
            "matlab_size", "loaded_header", "is_image", "get_all_filenames",
            "mlrnum2str", "make_rot_matrix_3d", "FrameOp", "XformPlan", "xform_plan",
            "image_xform", "orient_plan", "apply_frame_ops", "header_disp_text", "header_edit",
-           "set_xform", "image_save", "arg_filename", "nifti_frame_shape"]
+           "set_xform", "image_save", "save_targets", "arg_filename", "nifti_frame_shape"]
 
 _HEADER_FIELDS = ("dim", "nDim", "pixdim", "qform", "sform", "vol2mag", "vol2tal", "base", "hdr",
                   "ext", "type", "filename", "talInfo")
@@ -1567,17 +1569,15 @@ def nifti_frame_shape(hdr) -> list:
 SAVE_WHOLE_BYTES = 256 * 2 ** 20
 
 
-def image_save(filename, data, h, *, shape=None, frames=None):
-    """``mlrImageSave(filename, data, h)``: write the image as NIfTI (.hdr/.img pair or .nii; a
-    name without an extension takes the niftiFileExtension preference; '.gz' compresses), with
-    the header mlrImageHeaderSave makes (:func:`get_nifti_header`: the file's own datatype and
-    pixdim when the header came from a NIfTI file) -- and, when the header has a ``base``,
-    ``<name>.mat`` holding it with the header's vol2mag and vol2tal (mlrImageHeaderSave's
-    associated MATLAB header). ``data`` an array; or ``data=None`` with ``shape`` (the MATLAB
-    size) and ``frames`` (a callable giving 3-D frame k = 1, 2, ...) for an image written frame
-    by frame (float types; an integer-typed one is written whole, up to
-    :data:`SAVE_WHOLE_BYTES`). Returns the file written, or None (MATLAB's message) when the
-    header is not valid or the format is not NIfTI."""
+def _save_names(filename):
+    """mlrImageSave's names: ``(nifti_name, ext, compress)`` -- the name cbiWriteNifti writes
+    (for a '.gz' name the .nii that is then compressed) and its extension. A name without an
+    extension takes the niftiFileExtension preference. A '.gz' name is a compressed .nii, as
+    MATLAB's (``ext = getext(stripext(filename))``, empty -> 'nii', mlrImageSave.m:27-40:
+    'x.nii.gz', 'x.img.gz' and 'x.gz' are all written as x.nii.gz); the inner extension is
+    read from the name itself here, not from the whole path (MATLAB's getext also finds a dot in
+    a folder's name, '/a.b/x' -> 'b/x', and would refuse the extension), and a name such as
+    'x.v2.nii.gz' is written (MATLAB: unknown extension 'v2')."""
     from ..core.prefs import get_pref
     filename = os.fspath(filename)
     ext = getext(filename)
@@ -1589,13 +1589,68 @@ def image_save(filename, data, h, *, shape=None, frames=None):
     compress = False
     if ext == "gz":
         compress = True
-        if os.path.isfile(filename):
-            os.remove(filename)
         filename = stripext(filename)
-        ext = getext(filename)
-        if not ext:
-            ext = "nii"
-            filename = setext(filename, ext)
+        inner = os.path.splitext(os.path.basename(filename))[1].lstrip(".")
+        if inner in ("", "img", "hdr"):
+            filename = setext(filename, "nii") if inner else filename + ".nii"
+            inner = "nii"
+        ext = inner
+    return filename, ext, compress
+
+
+def save_targets(filename, with_mat=False):
+    """The files :func:`image_save` writes (or replaces) for ``filename``: the .hdr and .img of a
+    pair, a .nii, or the .nii.gz of a '.gz' name -- and with ``with_mat`` (a header with a
+    ``base``) the associated ``<name>.mat`` (mlrImageHeaderSave's, named after the uncompressed
+    name). None when the extension is not one image_save writes (it says so itself)."""
+    name, ext, compress = _save_names(filename)
+    if ext not in ("hdr", "img", "nii"):
+        return None
+    if compress:
+        files = [name + ".gz"]
+    else:
+        single, hdr_name, img_name = nifti_io.nifti_paths(name)
+        files = [hdr_name] if single else [img_name, hdr_name]
+    if with_mat:
+        files.append(setext(name, "mat"))
+    return files
+
+
+def _replace_into(written):
+    """Move each finished temporary file onto its target (``[(temp, target), ...]``, in that
+    order): ``os.replace`` -- atomic per file -- through a symbolic link to the file it names, the
+    target's permission bits kept."""
+    for tmp, target in written:
+        if os.path.islink(target):
+            target = os.path.realpath(target)
+        if os.path.isfile(target):
+            try:
+                shutil.copymode(target, tmp)
+            except OSError:
+                pass
+        os.replace(tmp, target)
+
+
+def image_save(filename, data, h, *, shape=None, frames=None):
+    """``mlrImageSave(filename, data, h)``: write the image as NIfTI (.hdr/.img pair or .nii; a
+    name without an extension takes the niftiFileExtension preference; '.gz' compresses: always a
+    .nii.gz, :func:`_save_names`), with the header mlrImageHeaderSave makes
+    (:func:`get_nifti_header`: the file's own datatype and pixdim when the header came from a
+    NIfTI file) -- and, when the header has a ``base``, ``<name>.mat`` holding it with the
+    header's vol2mag and vol2tal (mlrImageHeaderSave's associated MATLAB header). ``data`` an
+    array; or ``data=None`` with ``shape`` (the MATLAB size) and ``frames`` (a callable giving
+    3-D frame k = 1, 2, ...) for an image written frame by frame (float types; an integer-typed
+    one is written whole, up to :data:`SAVE_WHOLE_BYTES`). Returns the file written, or None
+    (MATLAB's message) when the header is not valid or the format is not NIfTI.
+
+    Every file is written into a temporary folder beside the target and moved onto it when all
+    are complete (:func:`_replace_into`): a save that fails -- a full disk, a frame that cannot
+    be read -- leaves the files that were there as they were. MATLAB writes in place: it deletes
+    an old .gz first (mlrImageSave.m:30), writes ``<name>.mat`` before the image and, for a
+    '.gz' name, writes and then gzips ``<name>.nii`` beside it (an existing x.nii next to the
+    x.nii.gz is overwritten and removed); here nothing beside the targets is touched."""
+    filename = os.fspath(filename)
+    name, ext, compress = _save_names(filename)
     tf, h = is_header(h)
     if not tf:
         mlr.disp("(mlrImageSave) Invalid header")
@@ -1621,36 +1676,56 @@ def image_save(filename, data, h, *, shape=None, frames=None):
                                       "ported")
         mlr.disp("(mlrImageSave) Unknown extension type: %s" % ext)
         return None
-    # mlrImageHeaderSave's associated MATLAB header
-    if not is_empty(h.get("base")):
-        base = h.base.copy(deep=False) if isinstance(h.base, MatStruct) else h.base
-        if isinstance(base, MatStruct):
-            base.vol2mag = h.vol2mag
-            base.vol2tal = h.vol2tal
-        matfile.savemat(setext(filename, "mat"), {"base": base})
-    s = _size3(size)
-    md = str(hdr.get("matlab_datatype") or nifti_io.NIFTI_TO_MATLAB.get(int(hdr.datatype), ""))
-    if a is not None:
-        nifti_io.write_nifti(filename, a, hdr)
-    elif md in ("float32", "double"):
-        n_frames = int(np.prod(s[3:])) if len(s) > 3 else 1
-        with nifti_io.NiftiFrameWriter(filename, tuple(s[:3]) + ((n_frames,) if len(s) > 3
-                                                                  else ()), hdr, md) as w:
-            for k in range(1, n_frames + 1):
-                w.write(np.asarray(frames(k)))
-    else:
-        nbytes = 8 * int(np.prod(s))
-        if nbytes > SAVE_WHOLE_BYTES:
-            raise ValueError(f"(mlrImageSave) a {md} image of {nbytes // 2**20} MB is written in "
-                             "one piece (an integer type is scaled by the maximum of all the "
-                             "data): too large here -- save it as .nii with a float header")
-        n_frames = int(np.prod(s[3:])) if len(s) > 3 else 1
-        whole = np.stack([np.asarray(frames(k)) for k in range(1, n_frames + 1)], axis=3)
-        whole = whole.reshape(tuple(s), order="F")
-        nifti_io.write_nifti(filename, drop_trailing_singletons(whole), hdr)
-    if compress:
-        with open(filename, "rb") as fi, gzip.open(filename + ".gz", "wb") as fo:
-            shutil.copyfileobj(fi, fo)
-        os.remove(filename)
-        filename = filename + ".gz"
-    return filename
+    with_mat = not is_empty(h.get("base"))
+    final = name + ".gz" if compress else name
+    single, hdr_final, img_final = nifti_io.nifti_paths(name)
+    first = final if compress else img_final
+    real = os.path.realpath(first) if os.path.islink(first) else os.path.abspath(first)
+    tmpdir = tempfile.mkdtemp(prefix=".mrpytools-save-", dir=os.path.dirname(real))
+    try:
+        tmp_name = os.path.join(tmpdir, os.path.basename(name))
+        written = []
+        s = _size3(size)
+        md = str(hdr.get("matlab_datatype") or nifti_io.NIFTI_TO_MATLAB.get(int(hdr.datatype),
+                                                                           ""))
+        if a is not None:
+            nifti_io.write_nifti(tmp_name, a, hdr)
+        elif md in ("float32", "double"):
+            n_frames = int(np.prod(s[3:])) if len(s) > 3 else 1
+            with nifti_io.NiftiFrameWriter(tmp_name, tuple(s[:3]) + ((n_frames,) if len(s) > 3
+                                                                     else ()), hdr, md) as w:
+                for k in range(1, n_frames + 1):
+                    w.write(np.asarray(frames(k)))
+        else:
+            nbytes = 8 * int(np.prod(s))
+            if nbytes > SAVE_WHOLE_BYTES:
+                raise ValueError(f"(mlrImageSave) a {md} image of {nbytes // 2**20} MB is written "
+                                 "in one piece (an integer type is scaled by the maximum of all "
+                                 "the data): too large here -- save it as .nii with a float "
+                                 "header")
+            n_frames = int(np.prod(s[3:])) if len(s) > 3 else 1
+            whole = np.stack([np.asarray(frames(k)) for k in range(1, n_frames + 1)], axis=3)
+            whole = whole.reshape(tuple(s), order="F")
+            nifti_io.write_nifti(tmp_name, drop_trailing_singletons(whole), hdr)
+        _, hdr_tmp, img_tmp = nifti_io.nifti_paths(tmp_name)
+        if compress:
+            with open(tmp_name, "rb") as fi, gzip.open(tmp_name + ".gz", "wb") as fo:
+                shutil.copyfileobj(fi, fo)
+            os.remove(tmp_name)
+            written.append((tmp_name + ".gz", final))
+        elif single:
+            written.append((tmp_name, final))
+        else:                             # (the data first, then the header that describes it)
+            written += [(img_tmp, img_final), (hdr_tmp, hdr_final)]
+        if with_mat:
+            # mlrImageHeaderSave's associated MATLAB header
+            base = h.base.copy(deep=False) if isinstance(h.base, MatStruct) else h.base
+            if isinstance(base, MatStruct):
+                base.vol2mag = h.vol2mag
+                base.vol2tal = h.vol2tal
+            matfile.savemat(setext(tmp_name, "mat"), {"base": base})
+            written.append((setext(tmp_name, "mat"), setext(name, "mat")))
+        _replace_into(written)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return final

@@ -3,8 +3,10 @@
 
 ``mlrVol(v)`` shows the current scan's time series -- or ``mlrVol(filename)``, ``mlrVol(data)``,
 ``mlrVol(data, h)`` any image -- in three orthogonal views (sagittal, coronal, axial, chosen
-from the qform so that each is shown in its radiological orientation, the axes labelled
-'left <- X -> right' ...; ``imageOrientation=1``: the array's own order, axes X, Y, Z), each
+from the qform and each shown in the neurological convention, as MATLAB's: the sagittal view
+with the nose to the right, the coronal and axial views with the left hemisphere on the left;
+the axes labelled 'left <- X -> right' ...; ``imageOrientation=1``: the array's own order, axes
+X, Y, Z), each
 slice clipped where fewer than ``clipPercent`` per cent of its voxels lie (a 1000-bin
 histogram), scaled to 256 grey levels. A click moves the cursor (the three slices through the
 voxel clicked), the mouse over a view shows the voxel's coordinates and value, the coordinate
@@ -33,14 +35,19 @@ whole series as doubles (10 GB for the 7T concatenation).
 MATLAB errors fixed (``matlab=True`` reproduces each; docs/differences.md, "View in mlrVol"):
 the extra coordinates follow the header as it is transformed or edited (MATLAB keeps the
 xforms of the header loaded, so after a flip or swap they give another voxel's coordinates);
-'Canonical magnet' is the sform's coordinates (MATLAB applies the canonical volume's vol2mag
-to the image's voxels); shiftY and shiftZ shift Y and Z (MATLAB's call shiftX with shiftX's
-value: nothing happens); every press of a transform button transforms (MATLAB's first press
-reads the button's initial value 0 and does nothing); a coordinate typed out of range restores
-that field (MATLAB writes the last coordinate into the X field); the overlay slices are cached
-under the primary volume's coordinate (MATLAB stores them under the second volume's, so going
-back to a voxel can show the slices of another); the complex display applies to every volume;
-and mlrImageXform's errors (io/mlrimage.py ``xform_plan``).
+'Canonical magnet' is the sform's coordinates, and not offered without an sform (MATLAB applies
+the canonical volume's vol2mag to the image's voxels); shiftY and shiftZ shift Y and Z (MATLAB's
+call shiftX with shiftX's value: nothing happens); every press of a transform button transforms
+(MATLAB's first press after the Controls open reads the button's initial value 0 and does
+nothing); a coordinate typed out of range restores that field (MATLAB writes the last
+coordinate into the X field); the overlay slices are cached under the primary volume's
+coordinate (MATLAB stores them under the second volume's, so going back to a voxel can show the
+slices of another, and after a cache hit gives the second volume the first's coordinate); the
+complex display applies to every volume; and mlrImageXform's errors (io/mlrimage.py
+``xform_plan``). Not MATLAB's either way: a transformation stops an animation (MATLAB's loop
+goes on with its own copy of the coordinate); Save volume / Save alignment never write over a
+file an open display reads, and replace a file only once the new one is complete (MATLAB holds
+the data in memory and writes in place).
 """
 
 from __future__ import annotations
@@ -490,7 +497,8 @@ class MlrVol:
     (core/ui.py FigureHandle), ``coord_dialog`` / ``controls_dialog`` the two dialogs (None
     without a GUI). Tests and scripts call the callbacks: :meth:`click` (mouseDownHandler),
     :meth:`move` (mouseMoveHandler), :meth:`set_coordinate` / :meth:`set_extra_coordinate`
-    (textHandler, incdecHandler), :meth:`animate` (buttonHandler), :meth:`display_controls`,
+    (textHandler), :meth:`incdec` (incdecHandler), :meth:`animate` (buttonHandler),
+    :meth:`display_controls`,
     the Controls' :meth:`adjust_vol`, :meth:`set_clip_percent`, :meth:`orient_vol`,
     :meth:`save_vol`, :meth:`disp_vol_header`, :meth:`edit_vol_header`, :meth:`change_alt_coord`,
     :meth:`disp_complex`, the alignment's :meth:`adjust_alignment` and the rest, and
@@ -509,8 +517,8 @@ class MlrVol:
         self.controls_up = False
         self.animating = 0
         interp = get_pref("interpMethod")
-        self.interp_method = (interp[0] if isinstance(interp, (list, tuple)) else interp) \
-            or "nearest"
+        self.interp_method = _ported_interp(
+            (interp[0] if isinstance(interp, (list, tuple)) else interp) or "nearest")
         alpha = get_pref("mlrVolOverlayAlpha")
         self.overlay_alpha = float(0.8 if alpha is None or is_empty(alpha) else _num(alpha))
         if showControls is None or is_empty(showControls):
@@ -627,19 +635,20 @@ class MlrVol:
 
     def _alt_xforms(self, h) -> AltXforms:
         """loadVolume's altXforms: 'Talairach' (with vol2tal, vol2mag and an sform:
-        ``vol2tal*inv(vol2mag)*sform*shiftOriginXform``), 'Canonical magnet' (with vol2mag: the
-        sform's coordinates, ``sform*shiftOriginXform`` -- MATLAB, and matlab=True:
-        ``vol2mag*shiftOriginXform``), 'Qform' (``qform*shiftOriginXform``); both of the last
-        two titled 'Mag'."""
+        ``vol2tal*inv(vol2mag)*sform*shiftOriginXform``), 'Canonical magnet' (with vol2mag and an
+        sform: the sform's coordinates, ``sform*shiftOriginXform``; without an sform the image's
+        canonical coordinates are not known and there is no entry -- MATLAB, and matlab=True:
+        ``vol2mag*shiftOriginXform`` with or without one, mlrVol.m:1941-1946), 'Qform'
+        (``qform*shiftOriginXform``); both of the last two titled 'Mag'."""
         alt = AltXforms()
         s = shift_origin_xform()
         if not is_empty(h.vol2tal) and not is_empty(h.vol2mag) and not is_empty(h.sform):
             alt.add("Talairach", "Tal", np.asarray(h.vol2tal, float) @ _minv(h.vol2mag)
                     @ np.asarray(h.sform, float) @ s)
         if not is_empty(h.vol2mag):
-            if self.matlab or is_empty(h.sform):
+            if self.matlab:
                 alt.add("Canonical magnet", "Mag", np.asarray(h.vol2mag, float) @ s)
-            else:
+            elif not is_empty(h.sform):
                 alt.add("Canonical magnet", "Mag", np.asarray(h.sform, float) @ s)
         if not is_empty(h.qform):
             alt.add("Qform", "Mag", np.asarray(h.qform, float) @ s)
@@ -665,8 +674,10 @@ class MlrVol:
 
     def _update_vol_axis_info(self, vol, h):
         """updateVolAxisInfo: which image axis each view shows (from the qform's directions,
-        unless imageOrientation), the transposes and flips that put each view in radiological
-        order (sagittal nose right, coronal and axial left on the left), the axis labels."""
+        unless imageOrientation), the transposes and flips that put each view in the
+        neurological convention (sagittal nose right, coronal and axial left on the left:
+        updateVolAxisInfo's 'left is left, right is right', mlrVol.m:2083-2086), the axis
+        labels."""
         if not is_empty(h.qform) and not self.image_orientation:
             labels = mi.get_axis_labels(h.qform)
             vol.axis_dir_labels = [list(d) for d in labels.dirLabels]
@@ -844,7 +855,8 @@ class MlrVol:
         interpMethod preference, NaN outside) on the slice grids of the volume it is tethered
         to, through ``applyOriginXform(inv(vol.xform))``; kept in a cache (mrCache, 2*max dim
         entries) under the first volume's coordinate and this volume's frame -- MATLAB stores
-        them under this volume's own coordinate (matlab=True)."""
+        them under this volume's own coordinate and, after a cache hit, gives this volume the
+        first volume's coordinate (matlab=True)."""
         vol, ref = self.vols[i_vol - 1], self.vols[i_ref - 1]
         coord = list(ref.coord)
         own = list(vol.coord)
@@ -859,7 +871,8 @@ class MlrVol:
         elif vol.slices_key == key_look:
             return
         cached = vol.cache.get(key_look) if vol.cache is not None else None
-        if cached is not None:
+        hit = cached is not None
+        if hit:
             if not self.matlab:           # (MATLAB's 'find' drops the cache it updates)
                 vol.cache.move_to_end(key_look)
             vol.disp_slice = list(cached)
@@ -892,7 +905,11 @@ class MlrVol:
             while len(vol.cache) > max(1, vol.cache_n):
                 vol.cache.popitem(last=False)
         vol.slices_key = key_look
-        vol.coord = own                    # MATLAB's 'set the coordinate': its own (a no-op)
+        # MATLAB's 'set the coordinate so that we update correctly' (mlrVol.m:788) assigns
+        # ``coord``, which only the interpolation branch reassigns to this volume's own
+        # coordinate (:779): after a cache hit this volume takes the first volume's coordinate,
+        # frame included (matlab=True); here it keeps its own
+        vol.coord = list(coord) if (self.matlab and hit) else own
 
     # ==========================================================================================
     # the figure and the coordinate dialog
@@ -900,6 +917,12 @@ class MlrVol:
     def window_title(self) -> str:
         name = self.vols[0].name if self.vols else ""
         return f"{self.window_prefix}: {name}" if name else self.window_prefix
+
+    def dialog_title(self, title) -> str:
+        """A dialog's title with the image's file name ('mlrVol Controls: <file>'), so that the
+        dialogs of two displays can be told apart (MATLAB has one parameter dialog at a time)."""
+        name = self.vols[0].name if self.vols else ""
+        return f"{title}: {name}" if name else title
 
     def spec(self) -> FigureSpec:
         """The figure: a row of three views per volume, with the click and move handlers."""
@@ -1073,7 +1096,7 @@ class MlrVol:
         values = defaults_of(parse_params_info(info))
         self._coord_shown = dict(values)
         self.coord_dialog = mlr.ui.params_dialog(
-            "mlrVol coordinates", info, values,
+            self.dialog_title("mlrVol coordinates"), info, values,
             callback=lambda p, g=gen: self._coord_callback(g, p),
             ok_callback=lambda p=None, g=gen: self._coord_end(g),
             cancel_callback=lambda g=gen: self._coord_end(g), replace=replace)
@@ -1101,27 +1124,66 @@ class MlrVol:
 
     def _coord_callback(self, gen, values):
         """An edit in the coordinate dialog: textHandler (a coordinate field, or an extra one:
-        setCoordToExtra first). The fields not edited count as the coordinate's -- what
-        MATLAB's fields hold when the mouse is not over a view."""
+        setCoordToExtra first) -- or, for a field's arrow button (the dialog's ``stepping``),
+        incdecHandler. The fields not edited count as the coordinate's -- what MATLAB's fields
+        hold when the mouse is not over a view."""
         if gen != self._coord_generation or self.closed:
             return None
         vol = self.vol
         edited = [k for k, v in values.items()
                   if k != "Value" and not _same(v, self._coord_shown.get(k))]
+        before = dict(self._coord_shown)
         self._coord_shown.update(values)
+        step = getattr(self.coord_dialog, "stepping", None)
         names = [_coord_name(i) for i in range(vol.n_dim)]
         short = vol.alt.short_names[vol.alt.current - 1] if vol.alt.current else None
         extras = [f"{short} {a}" for a in "XYZ"] if short is not None else []
         for k in edited:
+            arrow = step is not None and step[0] == k and _is_number(before.get(k))
             if k in names:
+                if arrow:
+                    return self.incdec(names.index(k) + 1, step[1], shown=before[k])
                 return self.set_coordinate(names.index(k) + 1, values[k])
             if k in extras:
+                if arrow:
+                    return self.incdec(-(extras.index(k) + 1), step[1], shown=before[k])
                 return self.set_extra_coordinate(extras.index(k) + 1, values[k])
         return None
 
+    def incdec(self, axis, step, *, shown=None):
+        """incdecHandler (a coordinate field's < > buttons): ``axis`` 1-based, negative for the
+        extra field -``axis``; the number the field shows (``shown``; default what the dialog
+        shows) plus ``step``. A coordinate field: within the volume the coordinate moves there
+        (textHandler); outside it nothing happens and the field keeps its number -- MATLAB
+        checks the range before it sets the field and never calls textHandler then
+        (mlrVol.m:189-218). An extra field: set, then textHandler(-1) (setCoordToExtra), always.
+        Returns the new figure, or None."""
+        if self.closed or not self.vols:
+            return None
+        self.animating = 0
+        vol = self.vol
+        axis = int(axis)
+        if axis > 0:
+            name = _coord_name(axis - 1)
+            old = self._coord_shown.get(name) if shown is None else shown
+            old = float(vol.coord[axis - 1]) if not _is_number(old) else float(old)
+            val = old + float(step)
+            if 1 <= val <= vol.dim[axis - 1]:
+                return self.set_coordinate(axis, val)
+            self._set_coord_dialog({name: old})       # (the dialog shows the step: put it back)
+            return None
+        extra = self._extra_values(vol.coord)
+        if extra is None:
+            return None
+        i = -axis - 1
+        short = vol.alt.short_names[vol.alt.current - 1]
+        old = self._coord_shown.get(f"{short} {'XYZ'[i]}") if shown is None else shown
+        old = float(extra[i]) if not _is_number(old) else float(old)
+        return self.set_extra_coordinate(i + 1, old + float(step))
+
     def set_coordinate(self, axis, value):
-        """textHandler for coordinate field ``axis`` (1-based; also its < > buttons,
-        incdecHandler): the field set to ``value`` and the others to the coordinate, rounded;
+        """textHandler for coordinate field ``axis`` (1-based; its < > buttons are
+        :meth:`incdec`): the field set to ``value`` and the others to the coordinate, rounded;
         within the volume the coordinate moves there (the value shown, the views redrawn), out
         of it the field goes back. Returns the new figure, or None."""
         boxes = [float(c) for c in self.vol.coord[:self.vol.n_dim]]
@@ -1171,8 +1233,12 @@ class MlrVol:
         """buttonHandler: step coordinate ``axis`` (1-based) round and round -- forward, or
         backward along a spatial axis that runs the other way (axisDir -1), so that the views
         move the same way on the screen -- redrawing each step with drawnow, until the button is
-        pressed again, another axis's button (which takes over), a click, an edit, or the window
-        closes. No pause between frames (MATLAB's loop has none; ``pause`` is a hook)."""
+        pressed again, another axis's button (which takes over), a click, an edit, a
+        transformation of the volume, or the window closes. Each step starts from the volume's
+        coordinate as it is (MATLAB's loop keeps its own copy of the coordinate and of the
+        volume: after a transformation in the Controls its cursor jumps back, and a crop leaves
+        the copy's coordinate outside the volume -- an IndexError here). No pause between frames
+        (MATLAB's loop has none; ``pause`` is a hook)."""
         if self.closed or not self.vols:
             return None
         axis = int(axis)
@@ -1184,12 +1250,14 @@ class MlrVol:
             return None
         vol = self.vol
         self.animating = axis
-        coord = [float(c) for c in vol.coord]
         steps = 0
         try:
             while self.animating and not self.closed:
                 k = self.animating
                 dim = vol.dim
+                coord = [float(c) for c in vol.coord]
+                if k > len(dim):
+                    break
                 if k > 3 or vol.axis_dir[k - 1] == 1:
                     coord[k - 1] += 1
                     if coord[k - 1] > dim[k - 1]:
@@ -1199,6 +1267,7 @@ class MlrVol:
                     if coord[k - 1] < 1:
                         coord[k - 1] = float(dim[k - 1])
                 self.set_vol_coord(1, coord)
+                coord = [float(c) for c in vol.coord]
                 values = {_coord_name(i): float(coord[i]) for i in range(vol.n_dim)}
                 values["Value"] = self._value_text(coord)
                 self._set_coord_dialog(values)
@@ -1332,19 +1401,22 @@ class MlrVol:
     def display_controls(self):
         """displayControls: the modeless 'mlrVol Controls' dialog (opened again in place when it
         is open). Its OK is controlsCallback (the controls do not come up with the next mlrVol);
-        Cancel or its close button leave the preference that brings them up."""
+        Cancel or its close button leave the preference that brings them up. Each dialog starts
+        with its push buttons' values at 0, as each mrParamsDialog's (matlab=True: the first
+        press of a transform button after the Controls open does nothing again)."""
         if self.closed:
             return None
         from ..core.paramsinfo import defaults_of, parse_params_info
         self.controls_up = True
         self._controls_generation += 1
+        self._button_values = {}
         gen = self._controls_generation
         info = self.controls_params_info()
         values = defaults_of(parse_params_info(info))
         self._controls_shown = dict(values)
         old = self.controls_dialog
         self.controls_dialog = mlr.ui.params_dialog(
-            "mlrVol Controls", info, values,
+            self.dialog_title("mlrVol Controls"), info, values,
             callback=lambda p, g=gen: self._controls_callback(g, p),
             ok_callback=lambda p=None, g=gen: self._controls_ok(g),
             cancel_callback=lambda g=gen: self._controls_cancel(g), replace=old)
@@ -1420,6 +1492,7 @@ class MlrVol:
         button's initial value 0 and does nothing: matlab=True)."""
         if self.closed:
             return None
+        self.animating = 0                # (a transformation stops an animation)
         params = dict(params or {})
         if command in _BUTTONS:
             value = self._button_values.get(command, 0) if self.matlab else 1
@@ -1469,6 +1542,7 @@ class MlrVol:
         match; the coordinate keeps its numbers (as MATLAB's). Nothing without a qform."""
         if self.closed:
             return None
+        self.animating = 0                # (a transformation stops an animation)
         vol = self.vol
         labels = mi.get_axis_labels(vol.h.qform)
         if labels is None:
@@ -1493,56 +1567,85 @@ class MlrVol:
         self.refresh_display()
         return xform
 
-    def _source_files(self, vol) -> set:
-        """The files a volume's frames are read from (a NIfTI pair counts both)."""
-        out = set()
-        f = vol.data
-        while f is not None:
+    @staticmethod
+    def _volume_files(vol) -> list:
+        """The files of a volume that a save must not replace, as ``(file, image)`` pairs: those
+        its frames are read from (a NIfTI pair counts both; a .nii.gz's decompressed copy) and
+        the associated header ``<name>.mat`` beside the image file shown (mlrImageHeaderLoad
+        reads the base from it) -- ``image`` the image file it belongs to."""
+        from ..io.nifti import nifti_paths
+        out = []
+        todo = [vol.data, vol.complex_data]
+        while todo:
+            f = todo.pop()
+            if f is None:
+                continue
             if isinstance(f, NiftiFrames):
-                from ..io.nifti import nifti_paths
                 _, hdr_name, img_name = nifti_paths(f.path)
-                out |= {os.path.realpath(hdr_name), os.path.realpath(img_name),
-                        os.path.realpath(f.path)}
-            f = getattr(f, "base", None)
-        if vol.complex_data is not None:
-            out |= self._source_files(_Wrap(vol.complex_data))
+                out += [(hdr_name, f.path), (img_name, f.path), (f.path, f.path)]
+            todo.append(getattr(f, "base", None))
+        names = [p for p, _ in out]
+        if vol.h is not None and vol.h.get("filename"):
+            names.append(str(vol.h.filename))
+        for p in names:
+            mat = mi.setext(p, "mat")
+            if os.path.isfile(mat):
+                out.append((mat, p))
         return out
 
-    def _refuses(self, path, vol) -> bool:
-        """True (after a warning) when ``path`` -- or its NIfTI pair -- is a file the volume is
-        read from: the port reads frames from it while writing (MATLAB holds the data in
-        memory and overwrites)."""
-        from ..io.nifti import nifti_paths
-        p = os.fspath(path)
-        if not mi.getext(p):
-            pref = get_pref("niftiFileExtension")
-            pref = pref[0] if isinstance(pref, (list, tuple)) else pref
-            p = mi.setext(p, pref or ".img")
-        if mi.getext(p) == "gz":
-            p = mi.stripext(p)
-        try:
-            _, hdr_name, img_name = nifti_paths(p)
-            targets = {os.path.realpath(hdr_name), os.path.realpath(img_name)}
-        except Exception:  # noqa: BLE001  (not a NIfTI name: image_save refuses it itself)
-            targets = {os.path.realpath(p)}
-        if targets & self._source_files(vol):
-            mlr.warn("(mlrVol) %s is the file shown: mlrVol reads it frame by frame and cannot "
-                     "write over it -- choose another name" % os.path.basename(p))
+    def _refuses(self, path, vol, h, *, own=None) -> bool:
+        """True (after a warning) when saving the header ``h`` to ``path`` would replace a file
+        that an open mlrVol display shows -- one its frames are read from, or the .mat holding
+        an image's header: the files image_save writes (io/mlrimage.py save_targets: the pair,
+        the .nii or .nii.gz, the .mat when ``h`` has a base) that exist are compared with the
+        files of every volume of every open display by identity (device and inode: a case
+        variant of the name on a case-insensitive disk, a hard link, a symbolic link are the
+        same file). The port reads frames from the file while the display is open (MATLAB holds
+        the data in memory and writes over the file). ``own``: a volume whose own files may be
+        replaced (Save alignment's second volume, read again afterwards)."""
+        targets = mi.save_targets(path, with_mat=not is_empty(h.get("base")))
+        if not targets:
+            return False                  # (image_save refuses the name itself)
+        shown = {}
+        for d in [self] + [x for x in open_displays() if x is not self]:
+            for v in d.vols:
+                if d is self and v is own:
+                    continue
+                for p, image in self._volume_files(v):
+                    key = _file_key(p)
+                    if key is not None and key not in shown:
+                        shown[key] = (p, image, d)
+        for t in targets:
+            key = _file_key(t)
+            if key is None or key not in shown:
+                continue
+            p, image, d = shown[key]
+            where = "this mlrVol display" if d is self else \
+                "another mlrVol display (%s)" % d.window_title()
+            if p != image:
+                mlr.warn("(mlrVol) Not saved: %s is the header file (.mat) of %s, shown in %s "
+                         "-- choose another name or folder" % (t, image, where))
+            else:
+                mlr.warn("(mlrVol) Not saved: %s is the file shown (%s, in %s): mlrVol reads it "
+                         "frame by frame and cannot write over it -- choose another name"
+                         % (t, p, where))
             return True
         return False
 
     def save_vol(self, *args, path=None):
         """saveVol ('Save volume'): asks for a file (uiputfile, starting at the volume's file)
         and writes the volume as it is now with its header (mlrImageSave: NIfTI, frame by frame;
-        the header's base, if any, as <name>.mat). Returns the file written, or None. The file
-        shown cannot be written over (the port reads it while writing)."""
+        the header's base, if any, as <name>.mat). Returns the file written, or None. No file
+        an open display shows -- nor its .mat -- is written over (:meth:`_refuses`: the port
+        reads it while writing); the files are replaced only once complete
+        (io/mlrimage.py image_save)."""
         if self.closed:
             return None
         vol = self.vol
         if path is None:
             path = mlr.ui.put_file("Save volume", start_path=str(vol.h.filename or "") or None,
                                    filterspec=_SAVE_FILTERS)
-        if not path or self._refuses(path, vol):
+        if not path or self._refuses(path, vol, vol.h):
             return None
         return mi.image_save(path, None, vol.h, shape=vol.data.shape,
                              frames=vol.data.frame_by_number)
@@ -1581,6 +1684,7 @@ class MlrVol:
         first, its dialog being the only one: here they stay open.)"""
         if self.closed:
             return None
+        self.animating = 0                # (the axes may change: an animation stops)
         k = int(np.ravel(vol_num)[0])
         vol = self.vols[k - 1]
         vol.h = mi.header_edit(vol.h)
@@ -1820,15 +1924,24 @@ class MlrVol:
         """saveAlignment: asks for a file (starting at the second volume's), then the sform to
         save -- the first volume's qform (or a qform from its voxel sizes, or the identity) times
         the alignment -- whether to save it as qform and / or sform, and writes the second volume
-        with it (mlrImageSave). Returns the file written, or None."""
+        with it (mlrImageSave). Returns the file written, or None. The second volume's own file
+        -- where the dialog starts, as MATLAB's -- may be written over when its frames are read
+        straight from it (no load-time transformation, not complex): the file is replaced once
+        complete and the display reads it again (its header shown unchanged, as MATLAB's
+        display keeps its own); no other file an open display shows is written over
+        (:meth:`_refuses`)."""
         if self.n < 2:
             return None
         v1, v2 = self.vols[0], self.vols[1]
         if path is None:
             path = mlr.ui.put_file("Save volume", start_path=str(v2.h.filename or "") or None,
                                    filterspec=_SAVE_FILTERS)
-        if not path or self._refuses(path, v2):
+        own = v2 if type(v2.data) is NiftiFrames and v2.complex_data is None else None
+        if not path or self._refuses(path, v2, v2.h, own=own):
             return None
+        targets = mi.save_targets(path, with_mat=not is_empty(v2.h.get("base"))) or []
+        own_keys = {_file_key(p) for p, _ in self._volume_files(v2)} - {None} if own else set()
+        rereads = any(_file_key(t) in own_keys for t in targets)
         q = v1.h.qform
         if is_empty(q):
             self._disp("(mlrVol:saveAlignment) !!! %s does not have qform set !!!" % v1.h.filename)
@@ -1859,8 +1972,16 @@ class MlrVol:
             h.qform = np.asarray(params["sform"], dtype=float)
         if params.get("saveAsSform"):
             h.sform = np.asarray(params["sform"], dtype=float)
-        return mi.image_save(path, None, h, shape=v2.data.shape,
-                             frames=v2.data.frame_by_number)
+        out = mi.image_save(path, None, h, shape=v2.data.shape, frames=v2.data.frame_by_number)
+        if out is not None and rereads and not self.closed:
+            # the file the frames were read from was replaced: read it again (its new header:
+            # the datatype's scaling may differ) and recompute the overlay slices
+            v2.data = NiftiFrames(v2.data.path)
+            v2.cache = collections.OrderedDict()
+            v2.slices_key = None
+            v2.cur_coord[:3] = [np.nan] * 3
+            self.refresh_display()
+        return out
 
     def disp_alignment(self, *args):
         """dispAlignment: the manual alignment steps -- a summary from the last starting point
@@ -1923,9 +2044,15 @@ class MlrVol:
 # ==============================================================================================
 # helpers
 # ==============================================================================================
-class _Wrap:
-    def __init__(self, data):
-        self.data, self.complex_data = data, None
+def _file_key(path):
+    """The identity of an existing file -- os.stat's (device, inode), through symbolic links:
+    equal for two names of one file (a case variant on a case-insensitive disk, a hard link) --
+    or None when there is no such file."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino)
 
 
 _BUTTON_TEXT = (("swapXY", "Swap XY"), ("swapXZ", "Swap XZ"), ("swapYZ", "Swap YZ"),
@@ -1954,6 +2081,19 @@ def _coord_name(i) -> str:
     return COORD_NAMES[i] if i < len(COORD_NAMES) else f"dim {i + 1}"
 
 
+def _ported_interp(method) -> str:
+    """An interpolation method interp3 has here ('nearest', 'linear'); the interpMethod
+    preference's other choices ('spline', 'cubic', which MATLAB's interp3 and interpn have) are
+    not ported: 'linear' instead, with a message -- the shifts, rotations and the alignment
+    overlay would raise NotImplementedError (and a second volume could not even be shown)."""
+    m = str(method)
+    if m.lower().lstrip("*") in ("nearest", "linear"):
+        return m
+    mlr.disp("(mlrVol) The interpolation method %r is not ported (only 'nearest' and "
+             "'linear'): using 'linear'" % m)
+    return "linear"
+
+
 def _frame_key(coord) -> tuple:
     c = list(coord) + [1, 1, 1, 1, 1]
     return (float(c[3]), float(c[4]))
@@ -1964,6 +2104,15 @@ def _elapsed(seconds) -> str:
     if seconds < 60:
         return "%0.2f secs" % seconds
     return "%i min %0.2f secs" % (seconds // 60, seconds % 60)
+
+
+def _is_number(x) -> bool:
+    """A finite or infinite real number (a field's value), not None, text or NaN."""
+    try:
+        return isinstance(x, (int, float, np.integer, np.floating)) and \
+            not isinstance(x, bool) and not math.isnan(float(x))
+    except (TypeError, ValueError):
+        return False
 
 
 def _same(a, b) -> bool:
@@ -2284,6 +2433,9 @@ def _load_image(arg, verbose=1):
         commands = {k: v for k, v in alt.items()
                     if k in _ALT_ARGS and k not in ("rescale", "orient")}
         if commands:
+            # mlrImageLoad's own default interpMethod is 'linear' (mlrImageLoad.m:39, passed to
+            # mlrImageXform at :195), not the interpMethod preference mlrImageXform falls back on
+            commands["interpMethod"] = _ported_interp(commands.get("interpMethod") or "linear")
             plan = mi.xform_plan(h, frames.shape, verbose=0, **commands)
             if plan.ops:
                 frames = OpFrames.then(frames, plan.ops, plan.shape)

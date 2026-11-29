@@ -257,6 +257,28 @@ def test_export_and_save(ref, editor, tmp_path):
     assert list(port2.keys()) == mfields
 
 
+def test_reading_the_stimfile_matlab_saved(ref, er_session_dir, tmp_path):
+    """The stimfile MATLAB's Save wrote in section B holds makeTraces' traces and tick-time
+    vector (with the stray tail of its Delete volume). The port takes that vector as the ticks'
+    times (editstimfile.file_tick_times agrees with MATLAB's arithmetic to 1e-6 s) and makes the
+    same traces and times from it. (So does MATLAB's makeTraces at loading that file again: its
+    ramp from 0 puts the tail where it put it before -- a stray tail stays as it is; on a
+    stimfile recorded with myscreen.makeTraces = 1 the ramp from 0 makes one,
+    tests/test_editstimfile.py test_a_made_stimfile_loaded_edited_and_saved.)"""
+    b = _section(ref, "b")
+    saved = b.saved.myscreen
+    ms = loadmat(_copy(er_session_dir, tmp_path, "m"))["myscreen"]
+    for f in ("volnum", "events", "time", "traces"):
+        ms[f] = saved[f]
+    t = ES.file_tick_times(ms)
+    assert t is not None
+    m = make_traces(ms, tick_times=t)
+    np.testing.assert_array_equal(m.traces, saved.traces)
+    np.testing.assert_allclose(_vec(m.time), _vec(saved.time), rtol=0, atol=1e-9)
+    again = make_traces(ms)                               # MATLAB's makeTraces on that file
+    np.testing.assert_allclose(_vec(again.time), _vec(saved.time), rtol=0, atol=1e-9)
+
+
 # ==============================================================================================
 # C. the car rows
 # ==============================================================================================

@@ -1136,3 +1136,445 @@ def test_menu_command_on_a_synthetic_session(tmp_path, monkeypatch):
     view_set(v, "curGroup", "Empty")
     assert M.view_in_mlrvol_command(v) == "(mlrImageParseArgs) Could not find tSeries in view"
     close_session()
+
+
+# ==============================================================================================
+# review fixes (2026-11-29): the save guard and atomic saves, a transformation during an
+# animation, matlab=True's cache hit, button values and arrows, Canonical magnet, the load-time
+# interpolation, unported interpolation methods, the dialogs' titles; checks of mlrImageXform
+# and of the alignment that use neither interp3 nor makeRotMatrix3D
+# ==============================================================================================
+def _nifti_file(path, d, q=None, base=None):
+    """A NIfTI file (pair or .nii) of ``d`` as float32 with qform ``q``; with ``base`` its
+    associated <name>.mat (an mlrImage base struct, as mlrImageHeaderSave writes it)."""
+    d = np.asarray(d, dtype=np.float32)
+    hdr = nifti.create_header(None, d)
+    if q is not None:
+        nifti.set_qform(hdr, q)
+        hdr.qform_code = 1.0
+    nifti.write_nifti(str(path), d, hdr)
+    if base is not None:
+        from mrpytools.io import matfile
+        matfile.savemat(mi.setext(str(path), "mat"), {"base": base})
+    return str(path)
+
+
+def _base(name="scan"):
+    b = MatStruct()
+    b.name, b.data, b.hdr, b.permutationMatrix = name, None, None, np.eye(3)
+    b.vol2mag, b.vol2tal = np.eye(4), None
+    return b
+
+
+def _snapshot(folder):
+    """Every entry under ``folder``: a file's bytes and modification time (a folder: None)."""
+    out = {}
+    for root, dirs, files in os.walk(folder):
+        for f in dirs:
+            out[os.path.relpath(os.path.join(root, f), folder)] = None
+        for f in files:
+            p = os.path.join(root, f)
+            with open(p, "rb") as fh:
+                out[os.path.relpath(p, folder)] = (fh.read(), os.lstat(p).st_mtime_ns)
+    return out
+
+
+def test_save_guard_compares_files_not_names(tmp_path, headless_ui, monkeypatch):
+    """Save volume never writes over a file an open display reads, whatever name it is given: a
+    hard link of the shown pair, a symbolic link, a case variant of its name (a case-insensitive
+    disk -- the Mac's -- simulated: a name's identity is that of the file whose name matches it
+    without regard to case); nor the .mat beside it holding the image's header (saving scan.hdr
+    as scan.nii would rewrite scan.mat); nor a file another display shows. Each is refused with a
+    warning and nothing in the folders changes. (Before: the realpath strings were compared, the
+    writer opened the shown pair for writing -- emptying it -- and its clean-up deleted it.)"""
+    d = _volume((8, 7, 5, 3), ints=False)
+    src = _nifti_file(tmp_path / "scan.hdr", d, QFORMS["axial"], base=_base())
+    os.link(tmp_path / "scan.hdr", tmp_path / "link.hdr")
+    os.link(tmp_path / "scan.img", tmp_path / "link.img")
+    os.symlink(tmp_path / "scan.hdr", tmp_path / "sym.hdr")
+    os.symlink(tmp_path / "scan.img", tmp_path / "sym.img")
+    other = tmp_path / "other"
+    other.mkdir()
+    shown2 = _nifti_file(other / "b.nii", d[..., 0], QFORMS["ras"])
+    disp = M.mlr_vol(src, verbose=0)
+    assert disp.vol.h.base is not None and isinstance(disp.vol.data, M.NiftiFrames)
+    disp.adjust_vol("flipY", {})
+    second = M.mlr_vol(shown2, verbose=0)
+    before = _snapshot(tmp_path)
+    targets = [tmp_path / "link.hdr", tmp_path / "link.img", tmp_path / "sym.img",
+               tmp_path / "scan.nii", other / "b.nii", tmp_path / "scan.hdr"]
+    for target in targets:
+        n = len(headless_ui.warnings)
+        assert disp.save_vol(path=str(target)) is None, target
+        assert len(headless_ui.warnings) == n + 1 and "Not saved" in headless_ui.warnings[-1]
+    assert "header file" in headless_ui.warnings[-3]                   # scan.nii: scan.mat
+    assert "another mlrVol display" in headless_ui.warnings[-2]        # b.nii
+    real_key = M._file_key
+
+    def case_insensitive(path):
+        folder, name = os.path.split(os.fspath(path))
+        try:
+            same = [f for f in os.listdir(folder) if f.lower() == name.lower()]
+        except OSError:
+            same = []
+        return real_key(os.path.join(folder, same[0])) if same else None
+    monkeypatch.setattr(M, "_file_key", case_insensitive)
+    assert disp.save_vol(path=str(tmp_path / "SCAN.hdr")) is None
+    assert second.save_vol(path=str(tmp_path / "Scan.img")) is None   # (another display's)
+    monkeypatch.setattr(M, "_file_key", real_key)
+    assert _snapshot(tmp_path) == before
+    # a name of its own is written, with the .mat (the header has a base) beside it
+    out = disp.save_vol(path=str(other / "flipped.nii"))
+    data, _ = nifti.read_nifti(out)
+    assert np.array_equal(data, d.astype(np.float32).astype(float)[:, ::-1])
+    assert os.path.isfile(other / "flipped.mat")
+    disp.close()
+    assert second.save_vol(path=str(tmp_path / "scan.nii")) == str(tmp_path / "scan.nii")
+
+
+def test_a_failed_save_leaves_the_target_as_it_was(tmp_path, headless_ui):
+    """A save that fails midway -- a frame that cannot be read -- leaves an existing target and
+    the folder as they were, no temporary file behind: every file is written into a temporary
+    folder beside the target and moved onto it once complete (io/mlrimage.py image_save). MATLAB
+    writes in place (and deletes an old .gz first, mlrImageSave.m:30)."""
+    d = _volume((8, 7, 5, 3), ints=False)
+    disp = _open(d, _header([8, 7, 5, 3], QFORMS["axial"], None, pixdim=[2, 2, 3, 1]))
+    frames = disp.vol.data.frame_by_number
+
+    def broken(k):
+        if k == 2:
+            raise OSError("(test) frame 2 could not be read")
+        return frames(k)
+    for name in ("out.nii", "out.hdr", "out.nii.gz"):
+        target = tmp_path / name
+        assert disp.save_vol(path=str(target)) == str(target)
+        before = _snapshot(tmp_path)
+        disp.vol.data.frame_by_number = broken
+        try:
+            with pytest.raises(OSError, match="frame 2"):
+                disp.save_vol(path=str(target))
+        finally:
+            del disp.vol.data.frame_by_number
+        assert _snapshot(tmp_path) == before, name
+
+
+def test_gz_save_names_and_files_beside(tmp_path):
+    """A '.gz' name is a compressed .nii (mlrImageSave.m:27-40: 'x.img.gz', 'x.gz' too); an
+    unrelated x.nii beside x.nii.gz is left alone (MATLAB writes x.nii there and gzips it, which
+    removes it). save_targets names the files a save writes."""
+    d = _volume((6, 5, 4), ints=False).astype(np.float32).astype(float)
+    h = _header([6, 5, 4], QFORMS["axial"], None, pixdim=[2, 2, 3])
+    beside = _nifti_file(tmp_path / "x.nii", np.zeros((3, 3, 3)))
+    with open(beside, "rb") as fh:
+        kept = fh.read()
+    assert mi.image_save(str(tmp_path / "x.nii.gz"), d, h) == str(tmp_path / "x.nii.gz")
+    with open(beside, "rb") as fh:
+        assert fh.read() == kept
+    assert mi.image_save(str(tmp_path / "y.img.gz"), d, h) == str(tmp_path / "y.nii.gz")
+    data, _ = mi.image_load(str(tmp_path / "y.nii.gz"))
+    assert np.array_equal(data, d)
+    assert sorted(os.listdir(tmp_path)) == ["x.nii", "x.nii.gz", "y.nii.gz"]
+    p = str(tmp_path / "a")
+    assert mi.save_targets(p + ".hdr") == [p + ".img", p + ".hdr"]
+    assert mi.save_targets(p + ".nii", with_mat=True) == [p + ".nii", p + ".mat"]
+    assert mi.save_targets(p + ".nii.gz", with_mat=True) == [p + ".nii.gz", p + ".mat"]
+    assert mi.save_targets(p + ".img.gz") == [p + ".nii.gz"]
+    assert mi.save_targets("/x.y/a.gz") == ["/x.y/a.nii.gz"]           # (a dot in a folder)
+    assert mi.save_targets(p + ".sdt") is None and mi.save_targets(p + ".txt") is None
+
+
+def test_save_alignment_into_the_second_volumes_own_file(tmp_path, headless_ui):
+    """Save alignment's dialog starts at the second volume's file (as MATLAB's): the port writes
+    over it when the frames are read straight from it -- replaced once complete, then read again
+    (the overlay the same) -- but not over the first volume's file, nor over a second volume read
+    through a load-time transformation (its frames are the transformed file's)."""
+    d1 = _volume((12, 11, 7), seed=21, ints=False)
+    d2 = _volume((10, 9, 6), seed=22, ints=False)
+    f1 = _nifti_file(tmp_path / "a.nii", d1, QFORMS["axial"])
+    q2 = np.array([[-2.2, 0, 0, 12], [0, 2.1, 0, -19], [0, 0, 3.2, -31], [0, 0, 0, 1]])
+    f2 = _nifti_file(tmp_path / "b.hdr", d2, q2)
+    disp = M.mlr_vol(f1, f2, verbose=0)
+    v1, v2 = disp.vols
+    sform = v1.h.qform @ v2.xform
+    reader = v2.data
+    shown = [np.array(s, copy=True) for s in v2.disp_slice]
+    params = {"saveAsQform": 0, "saveAsSform": 1, "sform": sform}
+    assert disp.save_alignment(path=f2, params=params) == f2
+    data, hdr = nifti.read_nifti(f2)
+    assert np.array_equal(data, d2.astype(np.float32).astype(float))
+    np.testing.assert_allclose(hdr.sform44, sform, atol=1e-4)
+    assert v2.data is not reader and isinstance(v2.data, M.NiftiFrames)
+    assert all(np.array_equal(a, b, equal_nan=True) for a, b in zip(shown, v2.disp_slice))
+    n = len(headless_ui.warnings)
+    assert disp.save_alignment(path=f1, params=params) is None         # the first volume's
+    assert len(headless_ui.warnings) == n + 1
+    flipped = M.mlr_vol(f1, f2, "flipX=1", verbose=0)
+    assert isinstance(flipped.vols[1].data, M.OpFrames)
+    assert flipped.save_alignment(path=f2, params=params) is None
+    assert len(headless_ui.warnings) == n + 2
+
+
+def test_a_transformation_stops_an_animation(monkeypatch):
+    """A Controls edit, Convert to LPI or Edit header while an animation runs: the animation
+    stops, the coordinate the transformed one, within the volume. MATLAB's loop goes on with its
+    own copy of the coordinate and of the volume (mlrVol.m:248-275): after a crop that copy lay
+    outside the volume (an IndexError here before), after Swap XZ the cursor jumped back."""
+    d = _volume((10, 12, 6, 4))
+    h = _header([10, 12, 6, 4], QFORMS["sagittal"], None, pixdim=[2, 2, 3, 1])
+
+    def modal(title, info, *a, **k):      # (the modeless coordinate dialog: none, no GUI)
+        if k.get("callback") is not None:
+            return None
+        if title == "Choose desired orientation":
+            return {"desiredOrientation": "LPI"}
+        return {r[0]: r[1] for r in info}
+    monkeypatch.setattr(mlr.ui, "params_dialog", modal)
+    actions = [lambda disp: disp.adjust_vol("zMax", {"zMax": 2}),
+               lambda disp: disp.adjust_vol("swapXZ", {}),
+               lambda disp: disp.adjust_vol("shiftX", {"shiftX": 1.0}),
+               lambda disp: disp.orient_vol(),
+               lambda disp: disp.edit_vol_header(1)]
+    for i, act in enumerate(actions):
+        for axis in (4, 3):
+            disp = _open(d, h)
+            disp.max_animation_steps = 40
+            seen = []
+
+            def pause(disp=disp, seen=seen, act=act):
+                seen.append(list(disp.vol.coord))
+                if len(seen) == 2:
+                    act(disp)
+                    seen.append(list(disp.vol.coord))
+            disp.pause = pause
+            disp.animate(axis)
+            assert disp.animating == 0 and len(seen) == 3, (i, axis)
+            assert disp.vol.coord == seen[-1], (i, axis)
+            dim = disp.vol.dim
+            assert all(1 <= c <= dim[k] for k, c in enumerate(disp.vol.coord[:len(dim)]))
+            disp.max_animation_steps = 3                  # and a new animation runs
+            disp.pause = None
+            disp.animate(axis)
+
+
+def test_matlab_cache_hit_takes_the_first_volumes_coordinate():
+    """setTetheredCoord after a cache hit, matlab=True: MATLAB assigns ``coord`` -- the first
+    volume's coordinate, which only the interpolation branch replaces by the second volume's own
+    (mlrVol.m:752-788) -- to the second volume, frame included, and the next redraw at that
+    coordinate skips the interpolation; the default keeps the second volume's own. (With
+    displayInterpolated, getMatchingSlice does not set it again.) The hit: the first redraw
+    cached the slices under the second volume's own [5 5 3 1 1]; the first volume moves there."""
+    for matlab in (False, True):
+        disp = _two(matlab=matlab)[0]
+        v1, v2 = disp.vols
+        disp.set_display_interpolated({"displayInterpolated": 1})
+        assert all(math.isnan(c) for c in v2.coord[:3])
+        disp.set_vol_coord(1, [5.0, 5.0, 3.0, 1.0, 1.0])
+        disp.refresh_display()
+        if matlab:
+            assert v2.coord == v1.coord == [5.0, 5.0, 3.0, 1.0, 1.0]
+            assert v2.cur_coord == v1.coord               # (the next redraw skips)
+        else:
+            assert all(math.isnan(c) for c in v2.coord[:3]) and v2.coord[3:] == [1.0, 1.0]
+
+
+def test_matlab_button_values_start_at_zero_in_each_controls_dialog(headless_ui):
+    """mrParamsDialog keeps a push button's value in its own varinfo (mrParamsDialog.m:527-548):
+    with matlab=True the first press of Swap XY after the Controls open does nothing -- again
+    after they are opened anew (the values were kept across dialogs before)."""
+    d = _volume((10, 12, 6))
+    m = _open(d, _header([10, 12, 6], QFORMS["coronal"], None, pixdim=[2, 2, 3]), matlab=True)
+    for _ in range(2):
+        m.display_controls()
+        shape = list(m.vol.data.shape)
+        m.adjust_vol("swapXY", {})
+        assert m.vol.data.shape == shape                 # the button's 0: nothing
+        m.adjust_vol("swapXY", {})
+        assert m.vol.data.shape == [shape[1], shape[0], shape[2]]
+
+
+def test_arrows_check_the_range_as_incdec_handler(headless_ui):
+    """incdecHandler (mlrVol.m:189-218): an arrow that would leave the volume does nothing -- the
+    field keeps its number -- also with matlab=True (the arrows went through textHandler before,
+    which with matlab=True writes the last coordinate into the X field); in range, an arrow moves
+    the coordinate as a typed number. The coordinate dialog's arrow buttons reach incdec (the
+    dialog's ``stepping``, gui/paramsdialog.py), typing reaches textHandler."""
+    d = _volume((10, 12, 6, 4))
+    h = _header([10, 12, 6, 4], QFORMS["axial"], None, pixdim=[2, 2, 3, 1])
+
+    class Dialog:                         # what the Qt dialog tells while an arrow runs
+        stepping = None
+
+        def set_values(self, values):
+            pass
+
+        def close(self):
+            pass
+    for matlab in (False, True):
+        m = _open(d, h, matlab=matlab)
+        m.set_coordinate(1, 10)
+        m.incdec(1, 1)                                     # beyond X = 10: nothing
+        assert m.vol.coord[0] == 10.0 and m._coord_shown["X"] == 10.0
+        m.incdec(1, -1)
+        assert m.vol.coord[0] == 9.0 and m._coord_shown["X"] == 9.0
+        m.incdec(4, -5)                                    # frame 2 - 5: nothing
+        assert m.vol.coord[3] == 2.0 and m._coord_shown["Volume"] == 2.0
+        m.incdec(4, 2)
+        assert m.vol.coord[3] == 4.0
+        dlg = m.coord_dialog = Dialog()
+        g = m._coord_generation
+        m.set_coordinate(1, 10)
+        dlg.stepping = ("X", 1.0)                          # the arrow: the dialog shows 11
+        m._coord_callback(g, {**m._coord_shown, "X": 11.0})
+        assert m.vol.coord[0] == 10.0 and m._coord_shown["X"] == 10.0
+        dlg.stepping = None                                # typed 11: textHandler
+        m._coord_callback(g, {**m._coord_shown, "X": 11.0})
+        assert m.vol.coord[0] == 10.0
+        assert m._coord_shown["X"] == (m.vol.coord[3] if matlab else 10.0)
+        # the extra fields' arrows: setCoordToExtra, as typing (no range check)
+        m.set_coordinate(1, 5)
+        x0 = m._coord_shown["Mag X"]
+        dlg.stepping = ("Mag X", -2.0)
+        m._coord_callback(g, {**m._coord_shown, "Mag X": x0 - 2.0})
+        assert m.vol.coord[0] == 6.0                     # 2 mm along -x: one voxel (axisDir -1)
+
+
+def test_canonical_magnet_needs_an_sform(monkeypatch):
+    """'Canonical magnet' needs an sform (the image's canonical coordinates); without one there is
+    no such entry -- MATLAB's vol2mag*shiftOriginXform (mlrVol.m:1941-1946) is the canonical
+    volume's own xform applied to this image's voxels (matlab=True keeps it). An sform set in Edit
+    header brings the entry."""
+    v2m = np.array([[1, 0, 0, -88.], [0, 1, 0, -100], [0, 0, 1, -150], [0, 0, 0, 1]])
+    d = _volume((10, 12, 6))
+    h = _header([10, 12, 6], QFORMS["axial"], None, pixdim=[2, 2, 3], vol2mag=v2m)
+    disp = _open(d, h)
+    assert disp.vol.alt.names == ["Qform"]
+    m = _open(d, h, matlab=True)
+    assert m.vol.alt.names == ["Canonical magnet", "Qform"]
+    np.testing.assert_array_equal(m.vol.alt.xforms[0], v2m @ shift_origin_xform())
+    h0 = _header([10, 12, 6], None, None, pixdim=[2, 2, 3], vol2mag=v2m)
+    bare = _open(d, h0)
+    assert bare.vol.alt.n == 0 and not any(r[0].endswith(" X") for r in bare.coord_params_info())
+
+    def dialog(title, info, defaults=None, **kw):
+        if kw.get("callback") is not None:
+            return None                   # (the modeless coordinate dialog rebuilt: no GUI)
+        vals = {r[0]: r[1] for r in info}
+        vals["sform"] = QFORMS["oblique"]
+        return vals
+    monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
+    disp.edit_vol_header(1)
+    assert disp.vol.alt.names == ["Canonical magnet", "Qform"]
+    np.testing.assert_allclose(disp.vol.alt.xforms[0], QFORMS["oblique"] @ shift_origin_xform())
+
+
+def test_load_time_shift_interpolates_linearly(tmp_path):
+    """A shift given with the file name (mlrVol('x.nii', 'shiftX=0.5')) uses mlrImageLoad's own
+    interpMethod 'linear' (mlrImageLoad.m:39, :195), whatever the interpMethod preference (here
+    'nearest'): each voxel the mean of two neighbours, the last NaN."""
+    from mrpytools.core.prefs import get_pref, set_pref
+    d = _volume((6, 5, 4), ints=False)
+    f = _nifti_file(tmp_path / "x.nii", d, QFORMS["ras"])
+    old = get_pref("interpMethod")
+    set_pref("interpMethod", "nearest")
+    try:
+        disp = M.mlr_vol(f, "shiftX=0.5", verbose=0)
+    finally:
+        set_pref("interpMethod", old)
+    out = disp.vol.data.frame(1, 1)
+    d32 = d.astype(np.float32).astype(float)
+    np.testing.assert_allclose(out[:-1], (d32[:-1] + d32[1:]) / 2, rtol=0, atol=1e-9)
+    assert np.all(np.isnan(out[-1]))
+
+
+def test_unported_interp_method_falls_back_to_linear(headless_ui):
+    """The interpMethod preference 'cubic' or 'spline' (MATLAB's interp3 has them; not ported):
+    'linear' with a message -- the two-volume display opens (it raised NotImplementedError while
+    loading), the shifts and the alignment interpolate."""
+    from mrpytools.core.prefs import get_pref, set_pref
+    old = get_pref("interpMethod")
+    try:
+        for method in ("cubic", "spline"):
+            set_pref("interpMethod", method)
+            disp, d1, d2, h1, h2 = _two()
+            assert disp.interp_method == "linear" and disp.handle is not None
+            assert any("%r is not ported" % method in t for t in headless_ui.messages)
+            disp.adjust_alignment("shiftX", {"shiftX": 1.0, "shiftY": 0.0, "shiftZ": 0.0,
+                                             "rotateXY": 0.0, "rotateXZ": 0.0, "rotateYZ": 0.0})
+            one = _open(d1, h1)
+            one.adjust_vol("shiftX", {"shiftX": 0.5})
+            assert np.isnan(one.vol.data.frame(1, 1)[-1]).all()
+    finally:
+        set_pref("interpMethod", old)
+
+
+def test_dialog_titles_name_the_file(tmp_path, headless_ui):
+    """The coordinate dialog and the Controls are titled with the image's file name, so that two
+    displays' dialogs can be told apart (MATLAB has one parameter dialog at a time); data passed
+    in keep the plain titles."""
+    f = _nifti_file(tmp_path / "scan.nii", _volume((6, 5, 4), ints=False), QFORMS["ras"])
+    disp = M.mlr_vol(f, verbose=0)
+    disp.display_controls()
+    titles = [c.args[0] for c in headless_ui.calls_to("params_dialog")]
+    assert titles[-2:] == ["mlrVol coordinates: scan.nii", "mlrVol Controls: scan.nii"]
+    plain = _open(np.ones((3, 3, 3)), _header([3, 3, 3]))
+    assert plain.dialog_title("mlrVol Controls") == "mlrVol Controls"
+
+
+def test_image_xform_ties_and_quarter_turn_by_index():
+    """mlrImageXform checked by indexing alone (neither interp3 nor makeRotMatrix3D):
+    shiftY = -1.5 samples y - 1.5, a tie for 'nearest' at every voxel -- MATLAB's interp3 rounds
+    ties up (HANDOFF, phase 2's primitives), so out(:, j) = d(:, j-1) -- and 'linear' averages
+    the two neighbours; the first two columns fall outside (NaN). rotateXY = 90 on an n x n slice
+    turns about voxel n/2 (1-based): out(x, y) = d(n - y, x), the last column outside."""
+    d = _volume((7, 8, 3), seed=12, ints=False)
+    h = _header([7, 8, 3], QFORMS["ras"], None, pixdim=[2, 2, 3])
+    out, _, _ = mi.image_xform(d, h, shiftY=-1.5, interpMethod="nearest", verbose=0)
+    assert np.all(np.isnan(out[:, :2]))
+    np.testing.assert_array_equal(out[:, 2:], d[:, 1:-1])
+    out, _, _ = mi.image_xform(d, h, shiftY=-1.5, interpMethod="linear", verbose=0)
+    assert np.all(np.isnan(out[:, :2]))
+    np.testing.assert_allclose(out[:, 2:], (d[:, :-2] + d[:, 1:-1]) / 2, rtol=0, atol=1e-12)
+    n = 8
+    sq = _volume((n, n, 3), seed=13, ints=False)
+    hq = _header([n, n, 3], QFORMS["ras"], None, pixdim=[2, 2, 3])
+    out, _, _ = mi.image_xform(sq, hq, rotateXY=90, interpMethod="nearest", verbose=0)
+    want = np.full(sq.shape, np.nan)
+    for i in range(n):
+        for j in range(n - 1):
+            want[i, j] = sq[n - 2 - j, i]
+    np.testing.assert_array_equal(out, want)
+
+
+def test_alignment_shift_and_quarter_turn_by_index():
+    """adjustAlignment checked by indexing alone: two volumes on one grid (the same sform: the
+    identity alignment). shiftX of one voxel size (mm) moves the overlay one voxel -- xformRight
+    is a translation by shiftX/voxelSize voxels (mlrVol.m:1534-1541) -- the axial slice is the
+    second volume's one voxel over; rotateXY = 90 about the second volume's centre turns it a
+    quarter, np.rot90(slice, -1): xformRight = c + R(-90)(q - c), so the slice is sampled at
+    c + R(90)(p - c). (Samples on the volume's edge may fall outside by a rounding error of the
+    composed matrix -- NaN, as MATLAB's interp3 gives them.)"""
+    n, nz = 8, 5
+    rng = np.random.default_rng(31)
+    d1 = np.round(rng.normal(300, 40, (n, n, nz)))
+    d2 = np.round(rng.normal(200, 30, (n, n, nz)))
+    s = np.array([[2., 0, 0, -8], [0, 2, 0, -8], [0, 0, 3, -6], [0, 0, 0, 1]])
+    h = _header([n, n, nz], s, s, pixdim=[2, 2, 3])
+    disp = M.mlr_vol(d1, h, d2, h, verbose=0)
+    v1, v2 = disp.vols
+    np.testing.assert_allclose(v2.xform, np.eye(4), atol=1e-12)
+    k = v1.view_dim.index(3)                                 # the view of an x-y plane
+    z = int(v1.coord[2])
+    np.testing.assert_allclose(v2.disp_slice[k], d2[:, :, z - 1], rtol=0, atol=1e-9)
+    zero = {"shiftX": 0.0, "shiftY": 0.0, "shiftZ": 0.0, "rotateXY": 0.0, "rotateXZ": 0.0,
+            "rotateYZ": 0.0}
+    disp.adjust_alignment("shiftX", {**zero, "shiftX": 2.0})
+    a = np.asarray(v2.disp_slice[k])
+    assert np.all(np.isnan(a[0]))
+    np.testing.assert_allclose(a[1:], d2[:-1, :, z - 1], rtol=0, atol=1e-9)
+    disp.adjust_alignment("vol2vol", {"vol2vol": np.eye(4)})
+    disp.adjust_alignment("rotateXY", {**zero, "rotateXY": 90.0})
+    a = np.asarray(v2.disp_slice[k])
+    want = np.rot90(d2[:, :, z - 1], -1)
+    inside = ~np.isnan(a)
+    assert inside[1:-1, 1:-1].all() and inside.sum() > 0.75 * a.size
+    np.testing.assert_allclose(a[inside], want[inside], rtol=0, atol=1e-9)

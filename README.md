@@ -561,12 +561,14 @@ editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_
 
 writes `validation/reference_editstimfile.mat` for `pytest tests/test_editstimfile_reference.py -s`:
 (A) makeTraces and getedges on a copy of the 7T session's 240228_stim17.mat; (B) mgl's editStimfile
-on that copy (figure at 560 x 420), its figure, dialog and global harvested by a timer while the
-dialog waits, then volnum 5, Delete volume, Export and Save through the dialog's own callbacks
-(askuser answered Yes by a stand-in), the saved file and its backup; (C) the same with a synthetic
-RIKEN .car file, procpar and peak files (needs gru/riken's readcar; it and jgMatlab are added from
-~/proj when found); (D) getSmoothColor and datenum. Only a temporary folder is written; the session
-is read; ~/.mrDefaults.mat (figure positions) is put back as it was.
+on that copy (figure at 560 x 420, undocked for the run), its figure, dialog and global harvested by
+a timer that polls until the dialog is up, then volnum 5, Delete volume, Export and Save through the
+dialog's own callbacks (askuser answered Yes by a stand-in), the saved file and its backup; (C) the
+same with a synthetic RIKEN .car file, a procpar that fits its 19 pulses (one slice, epi64alt1k)
+and peak files (needs gru/riken's readcar; it and jgMatlab are added from ~/proj when found); (D)
+getSmoothColor and datenum. Only a temporary folder is written; the session is read; a base-
+workspace variable `stimfile` is put back; ~/.mrDefaults.mat (figure positions) is put back as it
+was.
 
 ## Edit > Scan > View in mlrVol validation against MATLAB
 

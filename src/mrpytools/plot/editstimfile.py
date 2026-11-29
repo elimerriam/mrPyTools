@@ -27,27 +27,34 @@ shift every later trial by a volume -- exports the stimfile, and saves it after 
   :func:`disp_str` (the figure's title, makeDispStr).
 
 What is fixed or changed on purpose (docs/differences.md, "Edit > Scan > Edit Stimfile"; ``matlab=
-True`` reproduces the two data errors): Delete volume makes the traces again from the file's own
-time base, where MATLAB runs makeTraces on the time vector it already made -- the refreshes after
-the run's last event then get times from a ramp that starts at 0, and the segment row draws a
-stray line back over the last half minute; Save writes only the fields an edit changes
-(``myscreen.events`` and ``myscreen.volnum``) into the file and keeps every other byte, where
-MATLAB saves the whole struct with makeTraces' ``traces`` and time vector (with which the same
-stray tail comes back when the file is edited again). Save asks before it writes -- No
-preselected --, names the backup and the file in its question, renames the original only after
-the new file is written and checked, and never overwrites an earlier backup. There is no MATLAB
-workspace: Export keeps the struct in :data:`workspace` and saves it as a MAT file of the
-variable ``stimfile`` where the user chooses. MATLAB's crashes (a volume number that is not a
-whole number, the last volume deleted, two stimfiles of the same name, the save question closed,
-a segment trace that never changed, a stimfile without traceNames) are fixed.
+True`` reproduces the data errors): MATLAB runs makeTraces on a time vector makeTraces already made
+-- at Delete volume, and at loading a stimfile saved with its traces (myscreen.makeTraces = 1, or
+saved by MATLAB's editStimfile) --, whose ramp then starts at 0: the refreshes after the run's last
+event get wrong times (240228_stim17's segment row draws a line back over its last half minute;
+2 to 81 ticks, 1.5 to 127 s back, in the 7T session's ten runs), and when no event is at tick 1
+every time after tick 1 becomes seconds since the stimulus computer started; the port makes the
+traces from the file's own time base (its start time, or the time of every tick:
+:func:`file_tick_times`). Save writes only the fields an edit changes (``myscreen.events`` and
+``myscreen.volnum`` -- and the stimfile's own ``traces`` and tick-time vector made again when it
+holds them) into the file and keeps every other byte, where MATLAB saves the whole struct with
+makeTraces' ``traces`` and time vector. Save asks before it writes -- No preselected --, names the
+backup and the file in its question, makes the backup as a hard link (or an exclusive copy) only
+after the new file is written and checked, never overwrites an earlier backup, and moves the new
+file over the stimfile, which keeps its name throughout. There is no MATLAB workspace: Export keeps
+the struct in :data:`workspace` and saves it as a MAT file of the variable ``stimfile`` where the
+user chooses. MATLAB's crashes (a volume number that is not a whole number, the last volume
+deleted, two stimfiles of the same name, the save question closed, a segment trace that never
+changed, a stimfile without traceNames, a stimfile load cannot read) are fixed.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
+import filecmp
 import hashlib
 import os
 import re
+import shutil
 import tempfile
 
 import numpy as np
@@ -60,7 +67,8 @@ from .figure import BLACK, RED, FigureSpec, Panel, Text, Trace
 
 __all__ = ["edit_stimfile", "edit_stimfile_command", "EditStimfile", "make_traces", "get_edges",
            "get_smooth_color", "get_vol_event", "trigger_extra", "disp_str", "task_filenames",
-           "delete_event", "datenum", "auto_limits", "workspace", "WINDOW", "DIALOG_TITLE"]
+           "delete_event", "datenum", "auto_limits", "file_tick_times", "workspace", "WINDOW",
+           "DIALOG_TITLE"]
 
 #: mlrSmartfig('editStimfile'): the named window.
 WINDOW = "editStimfile"
@@ -236,7 +244,22 @@ def _assign(arr, lo, hi, values, what):
     return arr
 
 
-def make_traces(myscreen, *, verbose=False, disp=None) -> MatStruct:
+def _fixed_ticknum(ticknum_all, ev_time, n, fps, i) -> float:
+    """makeTraces.m:47-57: the tick number of event ``i`` (0-based) -- a NaN one (a volume spoofed
+    after the end of the original stimfile) worked out from the last event of the run that has
+    one: its tick plus the time between them in frames."""
+    ticknum = ticknum_all[i]
+    if not np.isnan(ticknum):
+        return float(ticknum)
+    good = np.flatnonzero(~np.isnan(ticknum_all[:n]))
+    if good.size == 0:
+        raise ValueError("(makeTraces) every event's tick number is NaN")
+    last_good = good[-1]
+    return float(ticknum_all[last_good] + float(mlab.mround(
+        (ev_time[i] - ev_time[last_good]) * fps)))
+
+
+def make_traces(myscreen, *, verbose=False, disp=None, tick_times=None) -> MatStruct:
     """mgl's ``myscreen = makeTraces(myscreen)``: a copy of ``myscreen`` (the original is not
     changed) with ``traces`` -- one row per trace number, the value each trace held at every
     screen refresh (tick): an event sets its trace from its tick on, or only at its tick when
@@ -245,7 +268,12 @@ def make_traces(myscreen, *, verbose=False, disp=None) -> MatStruct:
     the next one's; finally made to start at 0. The event arrays are cut to ``events.n``. A NaN
     tick number (spoofed volumes) is worked out from the last event that has one, as MATLAB
     does (from the last such event of the run, after the message). ``endtimeSecs`` missing:
-    MATLAB's ``datenum(myscreen.endtime)`` (days, not seconds -- kept)."""
+    MATLAB's ``datenum(myscreen.endtime)`` (days, not seconds -- kept).
+
+    ``tick_times`` (not MATLAB's): the time of every tick, already known -- :func:`file_tick_times`
+    of a stimfile whose ``time`` makeTraces made before --, taken in place of the ramp
+    (makeTraces.m:33); the events still set the times from tick 1 to the last event's tick, and
+    the ticks after the last event keep theirs."""
     disp = disp or mlr.disp
     ms = myscreen.copy(deep=False)
     if "endtimeSecs" not in ms:
@@ -254,11 +282,14 @@ def make_traces(myscreen, *, verbose=False, disp=None) -> MatStruct:
         return ms
     ev = ms.events.copy(deep=False)
     maxtick = int(_num(ms.tick))
-    time = _vec(ms.time).copy()
-    end = _num(ms.endtimeSecs)
-    if maxtick > 2:
-        ramp = mlab.mcolon(time[0], (end - time[0]) / (maxtick - 2), end)
-        time = _assign(time, 2, maxtick, ramp, "myscreen.time(2:maxtick)")
+    if tick_times is not None:
+        time = _vec(tick_times).copy()
+    else:
+        time = _vec(ms.time).copy()
+        end = _num(ms.endtimeSecs)
+        if maxtick > 2:
+            ramp = mlab.mcolon(time[0], (end - time[0]) / (maxtick - 2), end)
+            time = _assign(time, 2, maxtick, ramp, "myscreen.time(2:maxtick)")
     n = int(_num(ev.n))
     tracenum_all = _vec(ev.tracenum)
     tracenum = tracenum_all[:n]
@@ -273,12 +304,7 @@ def make_traces(myscreen, *, verbose=False, disp=None) -> MatStruct:
     for i in range(n):
         ticknum = ticknum_all[i]
         if np.isnan(ticknum):
-            good = np.flatnonzero(~np.isnan(ticknum_all[:n]))
-            if good.size == 0:
-                raise ValueError("(makeTraces) every event's tick number is NaN")
-            last_good = good[-1]
-            ticknum = ticknum_all[last_good] + float(mlab.mround(
-                (ev_time[i] - ev_time[last_good]) * fps))
+            ticknum = _fixed_ticknum(ticknum_all, ev_time, n, fps, i)
             disp("(makeTraces) Fixing bad ticknum for event %i: %s"
                  % (i + 1, mlab.sprintf_i(ticknum)))
         ticknum = int(ticknum)
@@ -316,6 +342,49 @@ def make_traces(myscreen, *, verbose=False, disp=None) -> MatStruct:
     ms.traces = traces
     ms.time = _row(time - time[0])
     return ms
+
+
+def file_tick_times(myscreen, *, tol=1e-6):
+    """The time of every tick of a stimfile whose ``myscreen.time`` makeTraces made before -- one
+    recorded with ``myscreen.makeTraces = 1`` (endTask.m:25 -> endScreen.m:56-57) or saved by
+    MATLAB's editStimfile (editStimfile.m:194) --: that vector, which starts at 0
+    (makeTraces.m:92), plus the time of tick 1. makeTraces gives the tick of every event the
+    time of the last event at that tick, so the time of tick 1 is the last event's time less the
+    vector's value at its tick. For :func:`make_traces`' ``tick_times``: makeTraces run again on
+    the vector itself starts its ramp at 0 instead of the run's start (makeTraces.m:33).
+
+    None for a stimfile whose ``time`` is one number (the start time mgl saves, from which
+    makeTraces works) and for a vector that does not agree with the events: shorter than
+    ``myscreen.tick`` ticks (makeTraces' ramp covers them all), the time at an event's tick --
+    the event the last at its tick -- more than ``tol`` seconds from the event's own time, or an
+    event past the vector's end."""
+    t = _vec(myscreen.get("time"))
+    if t.size < 2 or "events" not in myscreen:
+        return None
+    ev = myscreen.events
+    try:
+        if "tick" in myscreen and t.size < int(_num(myscreen.tick)):
+            return None
+        n = int(_num(ev.n))
+        ticknum_all = _vec(ev.ticknum)
+        ev_time = _vec(ev.time)[:n]
+        fps = _num(myscreen.framesPerSecond) if "framesPerSecond" in myscreen else float("nan")
+        ticks = np.array([_fixed_ticknum(ticknum_all, ev_time, n, fps, i) for i in range(n)])
+    except (AttributeError, KeyError, ValueError, IndexError, TypeError):
+        return None
+    if n < 1 or ev_time.size != n or not np.all(np.isfinite(ticks)):
+        return None
+    ticks = ticks.astype(np.int64)
+    if ticks.min() < 1 or ticks.max() > t.size:
+        return None
+    _, first_from_end = np.unique(ticks[::-1], return_index=True)
+    last = n - 1 - first_from_end                         # the last event at each tick
+    t0 = ev_time[n - 1] - t[ticks[n - 1] - 1]
+    with np.errstate(invalid="ignore"):
+        off = np.abs(ev_time[last] - t0 - t[ticks[last] - 1])
+    if not np.isfinite(t0) or not np.all(off <= tol):
+        return None
+    return t + t0
 
 
 # ==============================================================================================
@@ -440,11 +509,14 @@ class EditStimfile:
     opens the figure and the dialog. Per stimfile: ``stimfile[i]`` the variables as loaded with
     ``myscreen`` made by makeTraces (what MATLAB keeps, edits and exports), ``base[i]`` the
     loaded ``myscreen`` with the edits but not made (what the port makes the traces from and
-    saves), ``extra[i]`` (:func:`trigger_extra`), ``dispstr[i]``, ``short[i]``.
+    saves), ``tick_times[i]`` the time of every tick when the file's ``myscreen.time`` was made
+    before (:func:`file_tick_times`; None for the start time mgl saves, and with ``matlab``),
+    ``extra[i]`` (:func:`trigger_extra`), ``dispstr[i]``, ``short[i]``.
 
-    ``matlab=True`` reproduces MATLAB's two data errors (Delete volume's traces made again on
-    the time vector, Save of the whole made struct); ``keep_zoom=True`` keeps the zoomed time
-    range when the figure is drawn again (MATLAB redraws the whole run after every edit)."""
+    ``matlab=True`` reproduces MATLAB's data errors (the traces made again on a time vector
+    makeTraces already made -- at Delete volume, and at loading a stimfile saved with its traces
+    --, Save of the whole made struct); ``keep_zoom=True`` keeps the zoomed time range when the
+    figure is drawn again (MATLAB redraws the whole run after every edit)."""
 
     def __init__(self, stim_filenames, car_filenames=None, *, matlab=False, keep_zoom=False):
         self.stim_filenames = [str(s) for s in stim_filenames]
@@ -455,7 +527,7 @@ class EditStimfile:
         self.index = 0                    # 0-based (MATLAB's gEditStimfile.index - 1)
         self.volnum = 1.0
         self.n_loaded = 0
-        self.stimfile, self.base, self.extra = [], [], []
+        self.stimfile, self.base, self.extra, self.tick_times = [], [], [], []
         self.dispstr, self.short, self.digest = [], [], []
         self.car, self.car_short = [], []
         self.car_trig_dispstr, self.car_acq_dispstr = [], []
@@ -469,10 +541,11 @@ class EditStimfile:
 
     # -- loading (editStimfileLoadFiles) --------------------------------------------------------
     def load(self) -> int:
-        """Read the stimfiles in order, stopping at the first that is missing, lacks a
-        ``myscreen`` variable or cannot be made into traces (after MATLAB's message); then their
-        car files (the first one missing turns them all off). Returns the number loaded
-        (``n_loaded``; MATLAB's caller gives up unless it is ``n``)."""
+        """Read the stimfiles in order, stopping at the first that is missing, cannot be read as
+        a MAT file (MATLAB's load errors: a damaged or a v7.3 file), lacks a ``myscreen``
+        variable or cannot be made into traces (after a message); then their car files (the
+        first one missing turns them all off). Returns the number loaded (``n_loaded``; MATLAB's
+        caller gives up unless it is ``n``)."""
         self.n_loaded = 0
         for i, name in enumerate(self.stim_filenames):
             filename = setext(name, "mat")
@@ -480,22 +553,28 @@ class EditStimfile:
                 mlr.disp("(editStimfile) Could not find stimfile: %s" % filename)
                 return self.n_loaded
             mlr.disp("(editStimfile) Loading stimfile %s" % filename)
-            with open(filename, "rb") as fh:
-                raw = fh.read()
-            variables = loadmat(raw)
+            try:
+                with open(filename, "rb") as fh:
+                    raw = fh.read()
+                variables = loadmat(raw)
+            except Exception as e:  # noqa: BLE001   (MATLAB's load stops with an error)
+                mlr.disp("(editStimfile) Could not read stimfile %s: %s" % (filename, e))
+                return self.n_loaded
             if "myscreen" not in variables:
                 mlr.disp("(editStimfile) Stimfile %s is missing myscreen variable" % filename)
                 return self.n_loaded
             stimfile = MatStruct(variables)
             base = stimfile.myscreen
             try:
-                stimfile.myscreen = make_traces(base)
+                tick_times = None if self.matlab else file_tick_times(base)
+                stimfile.myscreen = make_traces(base, tick_times=tick_times)
                 extra = trigger_extra(stimfile.myscreen)
             except Exception as e:  # noqa: BLE001   (MATLAB stops with an error here)
                 mlr.disp("(editStimfile) Could not make the traces of %s: %s" % (filename, e))
                 return self.n_loaded
             self.stimfile.append(stimfile)
             self.base.append(base)
+            self.tick_times.append(tick_times)
             self.extra.append(extra)
             self.digest.append(hashlib.sha1(raw).hexdigest())
             self.short.append(stripext(get_last_dir(name)))
@@ -587,7 +666,8 @@ class EditStimfile:
     def delete_volume(self):
         """editStimfileDeleteVolume: take the selected volume's event out of the shown
         stimfile (:func:`delete_event`), one volume fewer, the traces made again -- from the
-        file's time base (``matlab``: from the time vector already made, as MATLAB) --, the
+        file's time base: its start time, or the time of every tick when the file's time vector
+        was made before (``matlab``: from the time vector already made, as MATLAB) --, the
         pulse times computed again (the axis range kept, as MATLAB), the title remade and the
         figure drawn. A volume that does not exist changes nothing but the message. Returns
         True when a volume was deleted."""
@@ -610,7 +690,7 @@ class EditStimfile:
                 m2.volnum = _num(msc.volnum) - 1
                 made = make_traces(m2)
             else:
-                made = make_traces(base)
+                made = make_traces(base, tick_times=self.tick_times[i])
             sf = self.stimfile[i].copy(deep=False)
             sf.myscreen = made
             self.stimfile[i] = sf
@@ -653,60 +733,80 @@ class EditStimfile:
                          "were written as [] in %s" % (dropped, path))
         return sf
 
+    def _backup_stem(self, filename, now=None) -> str:
+        now = now or _dt.datetime.now()
+        return os.path.join(os.path.dirname(filename), "%s_backup_%s" % (
+            self.short[self.index], now.strftime("%Y_%m_%d_%H_%M_%S")))
+
     def backup_name(self, filename, now=None) -> str:
         """editStimfileSave's backup: '<stimfile>_backup_<YYYY_mm_DD_HH_MM_SS>.mat' beside the
         stimfile -- with _2, _3, ... appended when that file exists (MATLAB's movefile would
-        replace it)."""
-        now = now or _dt.datetime.now()
-        short = self.short[self.index]
-        base = os.path.join(os.path.dirname(filename), "%s_backup_%s" % (
-            short, now.strftime("%Y_%m_%d_%H_%M_%S")))
-        name, k = base + ".mat", 1
+        replace it). This is the name Save's question shows; Save makes the backup under the
+        first of these names still free when it writes (:func:`_make_backup`)."""
+        stem = self._backup_stem(filename, now)
+        name, k = stem + ".mat", 1
         while os.path.exists(name):
             k += 1
-            name = "%s_%d.mat" % (base, k)
+            name = "%s_%d.mat" % (stem, k)
         return name
 
     def saved_fields(self) -> dict:
-        """The ``myscreen`` fields Save writes into the stimfile: the edited ``events`` and
-        ``volnum`` -- with ``matlab``, also makeTraces' ``time`` vector and ``traces`` (and the
-        ``endtimeSecs`` it added), as MATLAB saves its whole made struct."""
+        """The ``myscreen`` fields Save writes into the stimfile: the edited ``events`` (cut to
+        ``events.n``) and ``volnum``; and, when the file holds makeTraces' ``traces`` (a stimfile
+        recorded with ``myscreen.makeTraces = 1``, endTask.m:25 -> endScreen.m:56-57, or saved by
+        MATLAB's editStimfile, :194), those made again from the edited events -- MATLAB's
+        getStimvol reads the volumes and the stimulus from them (getStimvolFromTraces,
+        getStimvol.m:459-479), getTaskParameters copies them (tracesAll, :322-331) --, and when
+        its ``time`` is makeTraces' tick-time vector, that made again (:func:`file_tick_times`).
+        With ``matlab``: the made ``events``, ``volnum``, ``time`` vector and ``traces`` (and the
+        ``endtimeSecs`` makeTraces added), as MATLAB saves its whole made struct."""
         i = self.index
         base = self.base[i]
-        fields = {"events": base.events, "volnum": base.volnum}
+        made = self.stimfile[i].myscreen
         if self.matlab:
-            made = self.stimfile[i].myscreen
             fields = {"events": made.events, "volnum": made.volnum, "time": made.time}
             if "endtimeSecs" not in base:
                 fields["endtimeSecs"] = made.endtimeSecs
             fields["traces"] = made.traces
-        else:
-            fields["events"] = MatStruct({k: v for k, v in base.events.items()})
+            return fields
+        fields = {"events": MatStruct({k: v for k, v in base.events.items()}),
+                  "volnum": base.volnum}
+        if "traces" in base:
+            fields["traces"] = made.traces
+        if self.tick_times[i] is not None:
+            fields["time"] = made.time
         return fields
 
     def save(self, *, confirm=None, now=None):
         """editStimfileSave: after a question naming the files -- "Make backup of original and
         save this version as <stimfile>"; No preselected, and No when the question is closed or
-        there is no GUI (``confirm`` answers it for a script) -- the stimfile on disk is renamed
-        to its backup and the shown stimfile written in its place: the file's variables as they
+        there is no GUI (``confirm`` answers it for a script) -- the stimfile on disk is kept as
+        its backup and the shown stimfile written in its place: the file's variables as they
         are, its ``myscreen`` with :meth:`saved_fields` replaced (io/matsplice.py; every other
-        byte kept). The new file is written and read back before the original is renamed; the
-        question says so when the file changed on disk since it was loaded. Returns ``{'path':
-        ..., 'backup': ...}`` (backup None when there was no original), or None."""
+        byte kept). The new file is written to a temporary file and read back first; then the
+        backup is made -- a hard link to the stimfile, or where hard links fail an exclusive
+        copy, under a name no file has (:func:`_make_backup`) -- and the new file moved over the
+        stimfile (os.replace): the stimfile has its name all along, and a failure leaves it as it
+        was (the backup just made removed). The question says when the file changed on disk
+        since it was loaded. Returns ``{'path': ..., 'backup': ...}`` (backup None when there was
+        no original), or None."""
         i = self.index
         short = self.short[i]
         path = setext(self.stim_filenames[i], "mat")
         exists = os.path.isfile(path)
+        fields = self.saved_fields()
+        stem = self._backup_stem(path, now)
         backup = self.backup_name(path, now) if exists else None
         if confirm is None:
             q = "(editStimfile) Make backup of original and save this version as %s" % short
             if backup is not None:
-                q += "\n\nThe original %s is renamed to %s, then the edited stimfile is " \
-                     "written to %s." % (path, os.path.basename(backup), path)
+                q += "\n\nThe original %s is kept as %s, and the edited stimfile is written " \
+                     "to %s." % (path, os.path.basename(backup), path)
                 if self._digest(path) != self.digest[i]:
-                    q += "\n\n%s changed on disk after Edit Stimfile read it: its " \
-                         "myscreen.events and myscreen.volnum would be replaced by the ones " \
-                         "shown here." % os.path.basename(path)
+                    q += "\n\n%s changed on disk after Edit Stimfile read it: its %s would be " \
+                         "replaced by the ones shown here." % (
+                             os.path.basename(path),
+                             _and_list(["myscreen.%s" % f for f in fields]))
             else:
                 q += "\n\n%s does not exist any more: it is written anew." % path
             confirm = mlr.ui.ask_question(q, ["Yes", "No"], "No") == "Yes"
@@ -717,22 +817,32 @@ class EditStimfile:
             from ..io.matsplice import replace_struct_fields
             fd, tmp = tempfile.mkstemp(prefix=".%s_mrpy_" % short, suffix=".mat", dir=directory)
             os.close(fd)
+            backup = linked = None
+            replaced = False
             try:
-                replace_struct_fields(path, tmp, "myscreen", self.saved_fields())
+                replace_struct_fields(path, tmp, "myscreen", fields)
                 os.chmod(tmp, os.stat(path).st_mode & 0o7777)    # (mkstemp made it 0600)
+                backup, linked = _make_backup(path, stem)
                 mlr.disp("(editStimfile) Making backup of %s to %s"
                          % (get_last_dir(path), get_last_dir(backup)))
-                os.rename(path, backup)
                 os.replace(tmp, path)
+                replaced = True
             except BaseException:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
+                if backup is not None and not replaced:
+                    _drop_backup(path, backup, linked)
                 raise
         else:
             from ..io.matfile import savemat
             mlr.disp("(editStimfile) Could not find original %s to make backup of" % path)
             sf = self.stimfile[i].copy(deep=False)
-            ms = self.base[i].copy(deep=False) if not self.matlab else sf.myscreen
+            if self.matlab:
+                ms = sf.myscreen
+            else:
+                ms = self.base[i].copy(deep=False)
+                for k, val in fields.items():
+                    ms[k] = val
             sf.myscreen = ms
             dropped = savemat(path, dict(sf.items()))
             if dropped:
@@ -812,8 +922,12 @@ class EditStimfile:
             idx = np.flatnonzero(tracenum == num)
             idx = idx[data[idx] == 1]
             vn = volnums[idx]
-            when = t[y == 1] if y.size == t.size else np.zeros(0)
-            if when.size != vn.size:
+            # extra.time(find(msc.traces(k,:) == 1)) (:385): the time vector may be longer than
+            # the trace (a spoofed volume's tick past myscreen.tick); shorter, MATLAB's index
+            # would exceed it: then the events' times, as for a count that differs (:387-388)
+            ones = np.flatnonzero(y == 1)
+            when = t[ones] if (ones.size == 0 or ones[-1] < t.size) else None
+            if when is None or when.size != vn.size:
                 when = ev_time[idx] - ev_time[0] - extra["firstTriggerTime"]
             texts += [Text(float(when[j]), 1.5, mlab.sprintf_i(vn[j]), c, halign="center")
                       for j in range(vn.size)]
@@ -863,24 +977,36 @@ class EditStimfile:
             self.xlim = None
         spec = self.spec()
         if self.handle is None or self.handle.closed:
-            self.handle = mlr.ui.show_figure(spec, name=WINDOW)
-            self.handle.on_close(self._figure_closed)
+            self._show_figure(spec)
             return True
         return self.handle.update(spec)
+
+    def _show_figure(self, spec):
+        """The figure in the window 'editStimfile', its closing tied to this showing of the
+        editor (a figure an earlier showing left, replaced in its window, does not close it)."""
+        gen = self._gen
+        self.handle = None                     # (the figure the window may replace is not ours)
+        handle = mlr.ui.show_figure(spec, name=WINDOW)
+        self.handle = handle
+        handle.on_close(lambda g=gen, h=handle: self._if_current(g, self._figure_closed, h))
 
     def show(self):
         """Open the figure ('editStimfile', mlrSmartfig) and the dialog (modeless; MATLAB's is
         modal and closes the figure when it ends). One editor at a time: an open one is closed
-        first (MATLAB's single global). Returns self."""
+        first (MATLAB's single global). An editor already shown is drawn again (its dialog
+        stays); a closed one opens anew. Returns self."""
         global _OPEN
+        if not self.closed and self.handle is not None and not self.handle.closed:
+            self.redraw()
+            return self
         previous, _OPEN = _OPEN, self
         if previous is not None and previous is not self:
             previous.close()
-        self.params = self.defaults()
-        self.handle = mlr.ui.show_figure(self.spec(), name=WINDOW)
-        self.handle.on_close(self._figure_closed)
+        self.closed = False
         self._gen += 1
         gen = self._gen
+        self.params = self.defaults()
+        self._show_figure(self.spec())
         self.dialog = mlr.ui.params_dialog(
             DIALOG_TITLE, self.params_info(), self.params,
             callback=lambda p, g=gen: self._if_current(g, self.dialog_callback, p),
@@ -893,9 +1019,11 @@ class EditStimfile:
             return None
         return fn(*args)
 
-    def _figure_closed(self):
+    def _figure_closed(self, handle=None):
         """The figure went (closed by the user, or replaced): the dialog goes too (MATLAB's
         closes at its next edit, mrParamsClose)."""
+        if handle is not None and handle is not self.handle:
+            return
         self.handle = None
         if not self.closed:
             self.close()
@@ -919,6 +1047,65 @@ class EditStimfile:
                 d.close()
             except RuntimeError:
                 pass
+
+
+# ==============================================================================================
+# Save's backup
+# ==============================================================================================
+def _and_list(names) -> str:
+    """'a', 'a and b', 'a, b and c'."""
+    names = list(names)
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _make_backup(path, stem) -> tuple:
+    """The backup of ``path`` under '<stem>.mat' -- '<stem>_2.mat', '_3', ... when that name is
+    taken --, made so that an existing file is never replaced and ``path`` keeps its name: a
+    hard link (os.link fails on an existing name: the check and the act are one), or, where the
+    file system has no hard links, a copy into a file opened with O_EXCL ('xb'; the bytes, then
+    shutil.copystat: shutil.copy2 with an exclusive create). Returns ``(backup, linked)``."""
+    k = 1
+    while True:
+        name = stem + ".mat" if k == 1 else "%s_%d.mat" % (stem, k)
+        try:
+            os.link(path, name)
+            return name, True
+        except FileExistsError:
+            k += 1
+            continue
+        except OSError:
+            pass                          # (no hard links here, e.g. EPERM / ENOTSUP: a copy)
+        try:
+            dst = open(name, "xb")
+        except FileExistsError:
+            k += 1
+            continue
+        try:
+            with open(path, "rb") as src, dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+                dst.flush()
+                os.fsync(dst.fileno())
+            shutil.copystat(path, name)
+        except BaseException:
+            try:
+                os.unlink(name)
+            except OSError:
+                pass
+            raise
+        return name, False
+
+
+def _drop_backup(path, backup, linked):
+    """Save failed before the new file replaced ``path``: remove the backup just made -- only
+    when ``path`` still holds the original (the same file as a link, the same bytes as a copy),
+    so that the original never loses its last name."""
+    try:
+        same = os.path.samefile(path, backup) if linked else filecmp.cmp(path, backup,
+                                                                          shallow=False)
+        if same:
+            os.unlink(backup)
+    except OSError:
+        pass
 
 
 # ==============================================================================================

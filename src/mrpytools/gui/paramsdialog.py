@@ -28,9 +28,14 @@ arrows_enabled.
 How the dialog ended is noted (core/paramsinfo.py note_dialog_end): OK, Cancel / Esc, or the
 window's close button -- MATLAB's mrParamsDialog returns ``[]`` for Cancel and ``zeros(0,1)`` for
 the close button, and GLM_v2's dialogs go back one step for the one and give up for the other.
-Return is OK (Qt's default button; MATLAB's figure KeyPressFcn), except in a text field with a
-callback of its own, where it commits the text, runs the callback and leaves the dialog open, as
-MATLAB's edit box does (:class:`_LiveLineEdit`).
+In a modal dialog Return is OK (Qt's default button; MATLAB's figure KeyPressFcn) and Esc is
+Cancel, except that Return in a text field with a callback of its own commits the text, runs the
+callback and leaves the dialog open, as MATLAB's edit box does (:class:`_LiveLineEdit`). A
+modeless dialog (``modal=False``: one driving a figure, MATLAB's mrParamsDialog with a callback)
+has no key handler at all, as MATLAB's (mrParamsDialog.m:434-435 returns before the KeyPressFcn
+is set, :466-469): Return in any of its text fields -- a lone field, a cell of an array or of a
+string array -- commits the text and runs the callback, and neither Return elsewhere nor Esc
+closes the dialog (:meth:`ParamsDialog.keyPressEvent`).
 A dialog taller than the screen scrolls.
 
 While one of its callbacks runs -- a push button's, a field's (core/ui.py FieldCallbacks) or the
@@ -67,14 +72,17 @@ def active_dialog():
 
 
 class _LiveLineEdit(QtWidgets.QLineEdit):
-    """The text field of a row with a callback of its own (core/ui.py FieldCallbacks: ROI > Show
-    > Set Group's 'begins' and 'contains'): Return commits the text -- editingFinished, so the
-    callback runs -- and the dialog stays open, as MATLAB's edit box does (the figure's
-    KeyPressFcn, Return = OK, does not see a key typed into an edit box). A plain QLineEdit
-    emits returnPressed and editingFinished on Return and then ignores the key event, which goes
-    on to its parent widgets: QDialog's keyPressEvent clicks the default button, OK, and the
-    dialog would be accepted with the callback's result. Here the event is accepted once the
-    line edit has handled it. Every other row keeps Return = OK."""
+    """A text field where Return commits the text -- editingFinished, so the callback runs --
+    and the dialog stays open, as MATLAB's edit box does (the figure's KeyPressFcn, Return = OK,
+    does not see a key typed into an edit box): every text field of a modeless dialog (a lone
+    field, an array's or a string array's cell), and in a modal one the field of a row with a
+    callback of its own (core/ui.py FieldCallbacks: ROI > Show > Set Group's 'begins' and
+    'contains'). A plain QLineEdit emits returnPressed and editingFinished on Return and then
+    ignores the key event, which goes on to its parent widgets: QDialog's keyPressEvent clicks
+    the default button, OK, and the dialog would be accepted -- a modeless one closed, with what
+    its OK callback does (mlrVol's coordinate dialog closed the viewer). Here the event is
+    accepted once the line edit has handled it. The other fields of a modal dialog keep
+    Return = OK."""
 
     def keyPressEvent(self, event):  # noqa: N802
         super().keyPressEvent(event)
@@ -88,6 +96,9 @@ class ParamsDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle(str(title) or "Set parameters")
         self.setModal(bool(modal))
+        # (as asked, not Qt's modality: a modal dialog with field callbacks is shown non-modal
+        #  beside its preview, gui/dialogs.py _exec_floating, and keeps Return = OK)
+        self._modeless = not modal
         self._params = parse_params_info(params_info)
         self._vals = defaults_of(self._params)
         given = {k: v for k, v in (defaults or {}).items() if k in self._vals}
@@ -106,6 +117,8 @@ class ParamsDialog(QtWidgets.QDialog):
         self._fixed_off = set()           # rows that are a field greyed for 'editable=0'
         self._finished = False
         self._closing = False             # closed with the window's close button
+        #: (name, step) while an arrow button's edit runs its callbacks, else None (_step)
+        self.stepping = None
         form = QtWidgets.QFormLayout()
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for p in self._params:
@@ -193,7 +206,9 @@ class ParamsDialog(QtWidgets.QDialog):
             self._fixed_off.add(name)
             self._setters[name] = lambda v: None
             return edit
-        live = callable(p.callback)       # (a field's own callback: Return keeps the dialog)
+        # (Return keeps the dialog: every field of a modeless dialog, a field with its own
+        #  callback in a modal one)
+        live = self._modeless or callable(p.callback)
         edit = (_LiveLineEdit if live else QtWidgets.QLineEdit)(format_value(p, self._vals[name]))
         edit.setEnabled(p.editable)
         edit.editingFinished.connect(lambda n=name, e=edit, p=p: self._edited(p, e))
@@ -210,6 +225,10 @@ class ParamsDialog(QtWidgets.QDialog):
         if not p.editable:
             self._fixed_off.add(name)     # (the row is the field: a contingent row stays greyed)
         return edit
+
+    def _line_edit(self, text):
+        """A text field of an array or string array: Return keeps a modeless dialog open."""
+        return (_LiveLineEdit if self._modeless else QtWidgets.QLineEdit)(text)
 
     def _incdec_buttons(self, p, layout, step):
         """The increment / decrement buttons of a field, added to ``layout``: '▼' '▲' to its
@@ -251,7 +270,7 @@ class ParamsDialog(QtWidgets.QDialog):
         self._arrows[name] = []
         for (r, c), x in np.ndenumerate(a):
             if p.editable:
-                field = QtWidgets.QLineEdit(number_text(x))
+                field = self._line_edit(number_text(x))
                 field.editingFinished.connect(
                     lambda p=p, idx=(r, c), f=field: self._cell_edited(p, idx, f))
             else:
@@ -297,7 +316,7 @@ class ParamsDialog(QtWidgets.QDialog):
         for r, row in enumerate(rows):
             for c, text in enumerate(row):
                 if p.editable:
-                    field = QtWidgets.QLineEdit(text)
+                    field = self._line_edit(text)
                     field.editingFinished.connect(
                         lambda p=p, idx=(r, c), f=field: self._string_edited(p, idx, f))
                 else:
@@ -317,12 +336,18 @@ class ParamsDialog(QtWidgets.QDialog):
     # -- edits ------------------------------------------------------------------------------
     def _step(self, p, edit, step):
         """A number field's '▲' / '▼' (or '+' / '−'): the number it shows plus the step, read
-        back as an edit; nothing when it holds no number (MATLAB: [] + incdec is [])."""
+        back as an edit; nothing when it holds no number (MATLAB: [] + incdec is []). While its
+        callbacks run, :attr:`stepping` is ``(name, step)``: a callback that handles the arrows
+        as MATLAB's own buttons do can tell them from typing (mlrVol's incdecHandler)."""
         text = step_text(p, edit.text(), step)
         if text is None:
             return
         edit.setText(text)
-        self._edited(p, edit)
+        self.stepping = (p.name, float(step))
+        try:
+            self._edited(p, edit)
+        finally:
+            self.stepping = None
 
     def _edited(self, p, edit):
         new = parse_value(p, edit.text(), self._vals[p.name])
@@ -341,7 +366,11 @@ class ParamsDialog(QtWidgets.QDialog):
         arr = array_value(self._vals[p.name])
         new = step_field(p, field.text(), step, float(arr[idx]))
         field.setText(number_text(new))
-        self._set_cell(p, idx, new)
+        self.stepping = (p.name, float(step))
+        try:
+            self._set_cell(p, idx, new)
+        finally:
+            self.stepping = None
 
     def _set_cell(self, p, idx, value):
         arr = array_value(self._vals[p.name]).copy()       # (never change a value in place)
@@ -481,6 +510,21 @@ class ParamsDialog(QtWidgets.QDialog):
             if self._cancel_callback is not None:
                 self._cancel_callback()
         super().reject()
+
+    def keyPressEvent(self, event):  # noqa: N802
+        """A modeless dialog has no key handler, as MATLAB's (mrParamsDialog.m:434-435 returns
+        before :466-469 set mrParamsKeyPressFcn): Return / Enter that reaches the dialog (the
+        focus on a checkbox, a popup, the dialog itself) does not click OK, and Esc (Cmd-. on
+        macOS) does not close it -- a modeless dialog's OK and Cancel end what it drives (mlrVol's
+        coordinate dialog closes the viewer). A push button with the focus still takes Return
+        itself. A modal dialog: QDialog's Return = OK, Esc = Cancel."""
+        if self._modeless and (
+                event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter,
+                                QtCore.Qt.Key.Key_Escape)
+                or event.matches(QtGui.QKeySequence.StandardKey.Cancel)):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event):  # noqa: N802
         if not self._finished:

@@ -740,13 +740,32 @@ def _basemultiaxis(v, param, args):
     return _base_field(v, args, "multiAxis")
 
 
+#: viewGet 'baseSurfaceDims' (viewGet.m:1910-1920) swaps coordMap.dims' first two entries for
+#: every type-2 base: right for a surface, whose importSurfaceOFF stores hdr.dim([3 2 4])
+#: (importSurfaceOFF.m:174) -- the swap gives back the anatomy's size, the volume its coordinates
+#: index --, wrong for a plane base (mlrAnatomy's Make plane), whose coordMap.dims is the canonical
+#: volume's size as it is (mlrAnatomyPlugin.m:557) and indexes its coordinates (calcPlaneCoords):
+#: a 4 x 5 x 3 canonical gives [5 4 3]. MATLAB's callers -- drawSurfaceROI.m:155,
+#: searchForVoxel.m:372, mlrGetMouseCoords.m:106 -- assign it and never read it (they read
+#: coordMap.coords at the picked vertex), as do the port's (gui/logic.py surface_mouse_coords,
+#: plot/searchvoxel.py nearest_vertex, roi/surface.py): nothing shown depends on it. FIX: a plane
+#: base's dims as they are; True reproduces MATLAB's swap for it (docs/differences.md, "ROI >
+#: Convert and Show > Set Group", the baseSurfaceDims row).
+MATLAB_PLANE_SURFACE_DIMS = False
+
+
 @getter("basesurfacedims")
 def _basesurfacedims(v, param, args):
-    """dims = viewGet(view,'baseSurfaceDims',[baseNum])  (coordMap.dims([2 1 3]) for surfaces)"""
+    """dims = viewGet(view,'baseSurfaceDims',[baseNum])  (coordMap.dims([2 1 3]) for surfaces:
+    the size of the volume whose array coordinates the coordMap holds; a plane base's coordMap.dims
+    as it is -- MATLAB swaps it too, :data:`MATLAB_PLANE_SURFACE_DIMS`)"""
     b = get_base_num(v, args)
     base_type = view_get(v, "baseType", b)
     if base_type is not None and base_type == 2:
-        d = np.asarray(_base(v, b).coordMap.dims, dtype=float).ravel(order="F")
+        base = _base(v, b)
+        d = np.asarray(base.coordMap.dims, dtype=float).ravel(order="F")
+        if not MATLAB_PLANE_SURFACE_DIMS and not is_empty(base.get("plane")):
+            return as_row(d[:3])
         return as_row([d[1], d[0], d[2]])
     return None
 

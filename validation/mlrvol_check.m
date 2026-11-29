@@ -18,7 +18,8 @@ function mlrvol_check(sessionDir)
 %              image's shift, a crop without a qform, a rotation with applyToData=0;
 %           C. mlrImageOrient to LPI, RAS and ASL for each kind of qform;
 %           D. mlrnum2str probes; mlrImageHeaderDisp's text (evalc), with -0 entries;
-%           E. mlrVol(v) on the session's Averages scan 1 -- what View in mlrVol shows: what it
+%           E. mlrVol(v, 'showControls=0') on the session's Averages scan 1 -- what View in mlrVol
+%              shows (without the Controls, whatever the mlrVolDisplayControls preference): what it
 %              prints, gVol's header and state ('Canonical magnet' from the scan's base .mat), the
 %              images of the middle voxel and of voxel [60 120 30] of frame 5, the Value and the
 %              extra fields;
@@ -250,7 +251,10 @@ try
   v = viewSet(v, 'curScan', 1);
   e.tseries = viewGet(v, 'tseriesPathStr');
   before = length(gVol);
-  e.printed = evalc('mlrVol(v);');
+  % (showControls=0: with the mlrVolDisplayControls preference on -- closeHandler saves it,
+  % mrPyTools' viewer too, whenever a viewer is closed with its Controls open -- mlrVol would
+  % open the Controls, a modal mrParamsDialog, and evalc would wait for it for ever)
+  e.printed = evalc('mlrVol(v, ''showControls=0'');');
   s = length(gVol);
   if s == before, error('(mlrvol_check) mlrVol(v) opened nothing'); end
   vol = gVol{s}.vols(1);
@@ -486,30 +490,50 @@ end
 function r = runWithControls(s, steps, harvester)
 % opens the Controls (mlrVol(5,-2,s): the Controls button) -- mrParamsDialog waits in uiwait --
 % while a timer runs ``steps`` through the dialog's own callbacks, harvests after each with
-% ``harvester`` and then presses OK (mrParamsClose(1): okHandler, controlsCallback, closeHandler)
+% ``harvester`` and then presses OK (mrParamsClose(1): okHandler, controlsCallback, closeHandler).
+% The timer ticks every 0.2 s (up to 30 s) until the dialog waits (controlsReady), then stops and
+% runs the steps: a tick that comes while mrParamsDialog is still making the dialog returns at
+% once, so that the set-up can go on (MATLAB runs one callback at a time: a callback that waited
+% there with pause would wait for ever)
 global gMlrvolCheck
 gMlrvolCheck = struct('s', s, 'harvester', harvester, 'error', '');
 gMlrvolCheck.steps = steps;
 gMlrvolCheck.out = {};
 gMlrvolCheck.names = {};
-t = timer('StartDelay', 1, 'TimerFcn', @controlsTimer, 'ExecutionMode', 'singleShot');
+t = timer('StartDelay', 1, 'Period', 0.2, 'ExecutionMode', 'fixedSpacing', ...
+          'TasksToExecute', 150, 'TimerFcn', @controlsTimer);
 start(t);
 mlrVol(5, -2, s);
 try, stop(t); delete(t); catch, end
 r = gMlrvolCheck;
 clear global gMlrvolCheck
 
-function controlsTimer(varargin)
+function tf = controlsReady
+% whether the Controls dialog is made and waiting: its OK button exists and its KeyPressFcn is
+% set -- the last thing mrParamsDialog does before uiwait (mrParamsDialog.m:466-472)
+global gParams
+tf = false;
+if isempty(gParams) || ~isfield(gParams, 'varinfo') || ~isfield(gParams, 'okButton') || ...
+    ~isfield(gParams, 'fignum')
+  return
+end
+if ~ishandle(gParams.okButton) || ~ishandle(gParams.fignum(1))
+  return
+end
+tf = ~isempty(get(gParams.fignum(1), 'KeyPressFcn'));
+
+function controlsTimer(t, varargin)
 global gMlrvolCheck
 global gParams
-% (the dialog may still be being drawn: wait for it, up to 20 s)
-for w = 1:100
-  if ~isempty(gParams) && isfield(gParams, 'varinfo') && isfield(gParams, 'okButton') && ...
-      ishandle(gParams.okButton)
-    break
+if ~controlsReady
+  % (not made yet -- perhaps this tick came inside mrParamsDialog's own figure() calls: come
+  % back at the next tick rather than wait here, which would block the set-up)
+  if get(t, 'TasksExecuted') >= get(t, 'TasksToExecute')
+    gMlrvolCheck.error = '(mlrvol_check) the Controls dialog did not come up within 30 s';
   end
-  pause(0.2);
+  return
 end
+stop(t);
 try
   gMlrvolCheck.names = cellfun(@(x) x.name, gParams.varinfo, 'UniformOutput', false);
   for k = 1:length(gMlrvolCheck.steps)

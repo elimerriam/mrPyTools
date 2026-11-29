@@ -11,9 +11,9 @@ too (the function handles among them).
 
 The result is written to a temporary file next to the destination, read back and compared with
 what was meant (the new fields as given, every other variable and field as in the source file),
-and only then renamed into place. A big-endian file, a struct array, an object or a field that
-would hold a placeholder raise :class:`~mrpytools.io.matfile.MatFileError` before anything is
-written.
+and only then renamed into place. A big-endian file, a struct array, an object, a field that
+would hold a placeholder or an added field whose name MATLAB would refuse raise
+:class:`~mrpytools.io.matfile.MatFileError` before anything is written.
 """
 
 from __future__ import annotations
@@ -24,8 +24,9 @@ import tempfile
 import time
 import zlib
 
-from .matfile import (MatFileError, MatOpaque, _Reader, _read_header, _Writer, loadmat,
-                      mat_diff, miCOMPRESSED, miINT8, miINT32, miMATRIX, mxSTRUCT)
+from .matfile import (MatFileError, MatOpaque, _Reader, _read_header, _valid_varname, _Writer,
+                      loadmat, mat_diff, miCOMPRESSED, miINT8, miINT32, miMATRIX, mxOPAQUE,
+                      mxSTRUCT)
 
 __all__ = ["replace_struct_fields", "top_level_elements"]
 
@@ -38,7 +39,8 @@ def _contains_opaque(v) -> bool:
 def top_level_elements(buf: bytes, reader: _Reader) -> list:
     """The file's top-level data elements as ``(start, next, mdtype, name)``: ``name`` is the
     variable's name, or None for the subsystem data (the element the header's subsystem offset
-    points to)."""
+    points to). (An opaque variable -- an MCOS object such as a graphics handle -- has its name
+    right after its flags, without dimensions: read as io/matfile.py's read_matrix reads it.)"""
     out = []
     pos, n = 128, len(buf)
     subsys = reader.subsys_offset()
@@ -57,8 +59,9 @@ def top_level_elements(buf: bytes, reader: _Reader) -> list:
             data, start = buf, ds
         else:
             raise MatFileError(f"unexpected top-level data type {mdtype}")
-        _, p = reader.read_numeric(data, start)            # array flags
-        _, p = reader.read_numeric(data, p)                # dimensions
+        flags, p = reader.read_numeric(data, start)        # array flags
+        if int(flags[0]) & 0xFF != mxOPAQUE:
+            _, p = reader.read_numeric(data, p)            # dimensions
         _, name_b, _ = reader.read_raw(data, p)
         out.append((pos, nxt, mdtype, name_b.decode("latin-1").rstrip("\x00")))
         pos = nxt
@@ -168,6 +171,10 @@ def replace_struct_fields(src_path, dst_path, var_name: str, fields: dict, *,
             new_fields.append((f, raw))
     for f, value in fields.items():
         if f not in dict(old):
+            if not _valid_varname(f):
+                raise MatFileError(f"{f!r} cannot be a field of {var_name!r}: a MATLAB field "
+                                   f"name starts with a letter and has at most 63 letters, "
+                                   f"digits and underscores")
             new_fields.append((f, _encode_field(f, value)))
             added.append(f)
     element = _struct_element(head, new_fields)

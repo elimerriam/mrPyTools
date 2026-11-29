@@ -3510,17 +3510,79 @@ def test_params_dialog_enable_contingent_and_popup_lists(qtbot):
 
 def test_params_dialog_notes_how_it_ended(qtbot):
     """OK, Cancel (or Esc) and the window's close button are told apart (MATLAB's mrParamsDialog:
-    params, [] and zeros(0,1)): core/paramsinfo.py last_dialog_end."""
+    params, [] and zeros(0,1)): core/paramsinfo.py last_dialog_end. (Esc cancels a modal dialog
+    only: a modeless one has no key handler, test_params_dialog_modeless_keeps_return_and_esc.)"""
     from PySide6 import QtCore
     from mrpytools.core import paramsinfo as P
+    from mrpytools.gui.paramsdialog import ParamsDialog
     for how, end in (("accept", "ok"), ("reject", "cancel"), ("close", "window"), ("esc", "cancel")):
-        dlg = _glmv2_dialog(qtbot, [["a", 1.0]], title=f"end {how}")
+        if how == "esc":
+            dlg = ParamsDialog(f"end {how}", [["a", 1.0]], modal=True)
+            qtbot.addWidget(dlg)
+            dlg.show()                                   # (modal, without exec's loop)
+        else:
+            dlg = _glmv2_dialog(qtbot, [["a", 1.0]], title=f"end {how}")
         P.reset_dialog_end()
         if how == "esc":
             qtbot.keyClick(dlg, QtCore.Qt.Key.Key_Escape)
         else:
             getattr(dlg, how)()
         assert P.last_dialog_end() == end, how
+
+
+def test_params_dialog_modeless_keeps_return_and_esc(qtbot):
+    """A modeless dialog has no key handler, as MATLAB's (mrParamsDialog.m:434-435): Return in
+    any text field -- a lone number field (with arrows), a string field, an array's cell, a
+    string array's cell -- commits the text and runs the callback, and the dialog stays open
+    (neither OK nor its callback); Return with the focus on a checkbox and Esc do not close it
+    either. A modal dialog keeps Return = OK in a plain field (and Esc = Cancel, above)."""
+    import numpy as np
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    K = QtCore.Qt.Key
+    seen, ended = [], []
+    info = [["x", 3.0, "incdec=[-1 1]"], ["name", "a", "type=string"],
+            ["m", np.array([[1.0, 2.0]])], ["names", ["p", "q"], "type=stringarray"],
+            ["flag", 0, "type=checkbox"]]
+    dlg = ParamsDialog("modeless keys", info, modal=False, callback=lambda v: seen.append(v),
+                       ok_callback=lambda v=None: ended.append("ok"),
+                       cancel_callback=lambda: ended.append("cancel"))
+    qtbot.addWidget(dlg)
+    dlg.show()
+    qtbot.waitUntil(dlg.isVisible, timeout=5000)
+
+    def open_():
+        return dlg.isVisible() and not dlg._finished and not ended
+    x = dlg._rows["x"].findChild(QtWidgets.QLineEdit)
+    x.selectAll()
+    qtbot.keyClicks(x, "7")
+    qtbot.keyClick(x, K.Key_Return)
+    assert open_() and seen and seen[-1]["x"] == 7.0
+    name = dlg._rows["name"]
+    name.selectAll()
+    qtbot.keyClicks(name, "b")
+    qtbot.keyClick(name, K.Key_Return)
+    assert open_() and seen[-1]["name"] == "b"
+    cell = _grid_field(dlg, "m", 0, 1)
+    cell.selectAll()
+    qtbot.keyClicks(cell, "5")
+    qtbot.keyClick(cell, K.Key_Enter)
+    assert open_() and np.array_equal(seen[-1]["m"], [[1.0, 5.0]])
+    word = _grid_field(dlg, "names", 0, 0)
+    word.selectAll()
+    qtbot.keyClicks(word, "r")
+    qtbot.keyClick(word, K.Key_Return)
+    assert open_() and seen[-1]["names"][0] == "r"
+    for target in (x, dlg._rows["flag"], dlg):
+        qtbot.keyClick(target, K.Key_Escape)
+        qtbot.keyClick(target, K.Key_Return)
+        assert open_(), target
+    # a modal dialog: Return in a plain field is still OK
+    modal = ParamsDialog("modal keys", [["x", 3.0]], modal=True)
+    qtbot.addWidget(modal)
+    modal.show()
+    qtbot.keyClick(modal._rows["x"], K.Key_Return)
+    assert modal._finished and modal.result() == QtWidgets.QDialog.DialogCode.Accepted
 
 
 def test_params_dialog_scrolls_when_taller_than_the_screen(qtbot):
@@ -5589,13 +5651,15 @@ def test_edit_stimfile_ok_closes_and_no_stimfile_message(scan_win, qtbot):
 # Edit > Scan > View in mlrVol (plot/mlrvol.py; agent C2)
 # ==============================================================================================
 def _mlrvol_dialog(parent, title):
-    """The visible parameter dialog titled ``title`` (parented to ``parent``, or any top-level
-    one when ``parent`` is None)."""
+    """The visible parameter dialog titled ``title`` -- or ``title: <file>``, as the viewer's
+    dialogs are named after the image -- (parented to ``parent``, or any top-level one when
+    ``parent`` is None)."""
     from PySide6 import QtWidgets
     from mrpytools.gui.paramsdialog import ParamsDialog
     pool = parent.findChildren(ParamsDialog) if parent is not None else [
         w for w in QtWidgets.QApplication.topLevelWidgets() if isinstance(w, ParamsDialog)]
-    found = [d for d in pool if d.isVisible() and d.windowTitle() == title]
+    found = [d for d in pool if d.isVisible() and (d.windowTitle() == title
+                                                   or d.windowTitle().startswith(title + ": "))]
     return found[0] if found else None
 
 
@@ -5637,6 +5701,7 @@ def test_view_in_mlrvol_item(win, qtbot, monkeypatch):
         "left <- X -> right", "inferior <- Y -> superior"]
     dlg = _mlrvol_dialog(win, "mlrVol coordinates")
     assert dlg is not None and dlg is disp.coord_dialog
+    assert dlg.windowTitle() == "mlrVol coordinates: tseries-180216-092303.img"
     assert [_field(dlg, n).text() for n in ("X", "Y", "Z", "Volume")] == ["84", "102", "27", "80"]
     assert _field(dlg, "Value").text() == "" and not _field(dlg, "Value").isEnabled()
     assert "Mag X" in dlg._rows and dlg._rows["animateVolume"].text() == "Animate Volume"
@@ -5736,3 +5801,71 @@ def test_mlrvol_two_volumes_window(bare_ui, qtbot):
     assert disp.overlay_toggle_state == 0
     disp.close()
     assert disp.handle is None and _mlrvol_dialog(None, "mlrVol Controls") is None
+
+
+def test_mlrvol_keys_and_arrows_in_its_dialogs(bare_ui, qtbot, tmp_path):
+    """Real key presses in the viewer's modeless dialogs (MATLAB: Return in an edit box runs its
+    callback only; a modeless mrParamsDialog has no key handler, mrParamsDialog.m:434-435): a
+    coordinate typed into X with Return moves the cursor and the viewer stays open (Return used
+    to click the dialog's OK, which closes the viewer); Esc in the field or on the dialog closes
+    nothing; in 'mlrVol Controls' a clipPercent typed with Return applies and the Controls stay
+    (Esc too). The X field's '▲' at the edge of the volume does nothing and the field keeps its
+    number (incdecHandler's range check, mlrVol.m:213), also with matlab=True; '▼' steps. Two
+    displays' dialogs are titled with their files."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.io import nifti
+    from mrpytools.plot import mlrvol as MV
+    K = QtCore.Qt.Key
+    d = np.random.default_rng(5).normal(500, 60, (10, 12, 6)).astype(np.float32)
+    q = np.array([[-2., 0, 0, 10], [0, 2, 0, -20], [0, 0, 3, -30], [0, 0, 0, 1]])
+    paths = []
+    for name in ("first.nii", "second.nii"):
+        hdr = nifti.create_header(None, d)
+        nifti.set_qform(hdr, q)
+        hdr.qform_code = 1.0
+        nifti.write_nifti(str(tmp_path / name), d, hdr)
+        paths.append(str(tmp_path / name))
+
+    def arrow(dlg, text):
+        return [b for b in dlg._rows["X"].findChildren(QtWidgets.QToolButton)
+                if b.text() == text][0]
+    for matlab in (False, True):
+        disp = MV.mlr_vol(paths[0], verbose=0, showControls=0, matlab=matlab)
+        qtbot.waitUntil(disp.handle.window.isVisible, timeout=10000)
+        dlg = disp.coord_dialog
+        assert dlg.windowTitle() == "mlrVol coordinates: first.nii"
+        x = _field(dlg, "X")
+        x.selectAll()
+        qtbot.keyClicks(x, "3")
+        qtbot.keyClick(x, K.Key_Return)
+        assert not disp.closed and dlg.isVisible() and disp.vol.coord[0] == 3.0, matlab
+        for target in (x, dlg):
+            qtbot.keyClick(target, K.Key_Escape)
+            qtbot.keyClick(target, K.Key_Return)
+            assert not disp.closed and dlg.isVisible(), (matlab, target)
+        disp.set_coordinate(1, 10)
+        arrow(dlg, "▲").click()                            # beyond X = 10: nothing
+        assert disp.vol.coord[0] == 10.0 and x.text() == "10", matlab
+        arrow(dlg, "▼").click()
+        assert disp.vol.coord[0] == 9.0 and x.text() == "9", matlab
+        dlg._rows["controls"].click()
+        ctl = disp.controls_dialog
+        assert ctl.windowTitle() == "mlrVol Controls: first.nii" and ctl.isVisible()
+        clip = _field(ctl, "clipPercent")
+        clip.selectAll()
+        qtbot.keyClicks(clip, "2")
+        qtbot.keyClick(clip, K.Key_Return)
+        assert disp.clip_percent == 2.0 and ctl.isVisible() and disp.controls_up, matlab
+        qtbot.keyClick(ctl, K.Key_Escape)
+        assert ctl.isVisible() and disp.controls_dialog is ctl and not disp.closed
+        disp.close()
+        assert disp.closed and _mlrvol_dialog(None, "mlrVol coordinates") is None
+        assert _mlrvol_dialog(None, "mlrVol Controls") is None
+    a = MV.mlr_vol(paths[0], verbose=0, showControls=1)
+    b = MV.mlr_vol(paths[1], verbose=0, showControls=1)
+    titles = sorted(w.windowTitle() for w in (a.coord_dialog, a.controls_dialog,
+                                              b.coord_dialog, b.controls_dialog))
+    assert titles == ["mlrVol Controls: first.nii", "mlrVol Controls: second.nii",
+                      "mlrVol coordinates: first.nii", "mlrVol coordinates: second.nii"]
+    a.close()
+    b.close()

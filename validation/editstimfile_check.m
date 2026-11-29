@@ -10,25 +10,31 @@ function editstimfile_check(erSessionDir)
 %              on a copy of the 7T session's stimfile Etc/240228_stim17.mat: the traces, the time
 %              of every tick, the events, the volume trace's edges;
 %           B. editStimfile on that copy, its figure and dialog harvested by a timer while the
-%              dialog waits (mrParamsDialog is modal): the figure's position, every axes' limits,
-%              title and labels, lines (data and colour) and texts (string, position, colour,
-%              alignment), gEditStimfile's short names, title and times (extra), the dialog's rows;
-%              then -- through the callbacks the dialog holds -- volnum 5, Delete volume (5),
-%              Export (the base workspace's 'stimfile') and Save (askuser answered Yes by a
-%              stand-in): the figure again, gEditStimfile's myscreen after the deletion, the saved
-%              file's variables and myscreen, the backup's name; the timer then ends the dialog as
-%              its OK button does;
+%              dialog waits (mrParamsDialog is modal; the timer polls until gEditStimfile.fig,
+%              gParams and the 'Edit Stimfile' dialog with its OK button exist): the figure's
+%              position, every axes' limits, title and labels, lines (data and colour) and texts
+%              (string, position, colour, alignment), gEditStimfile's short names, title and
+%              times (extra), the dialog's rows; then -- through the callbacks the dialog holds --
+%              volnum 5, Delete volume (5), Export (the base workspace's 'stimfile') and Save
+%              (askuser answered Yes by a stand-in): the figure again, gEditStimfile's myscreen
+%              after the deletion, the saved file's variables and myscreen, the backup's name; the
+%              timer then ends the dialog as its OK button does;
 %           C. the same with a physiology .car file, a procpar and peak files the script writes
-%              (the generator of tests/test_editstimfile.py: integer formulas, the same bytes) --
-%              when gru/riken's readcar is on the path or found beside mgl (~/proj/gru/riken):
-%              the seven axes, gEditStimfile.car{1} and the car rows' titles;
+%              (the generator of tests/test_editstimfile.py: integer formulas, the same bytes; the
+%              procpar fits the car file's 19 acquisition pulses: one slice, a one-shot petable,
+%              2 steady-state volumes and 17 image entries) -- when gru/riken's readcar is on the
+%              path or found beside mgl (~/proj/gru/riken): the seven axes, gEditStimfile.car{1}
+%              and the car rows' titles;
 %           D. getSmoothColor(k, n, 'hsv') for n = 1..4 and datenum of a datestr(clock) string.
-%           The figure opens at 560 x 420 pixels (its saved position is set in memory first), so
-%           that the segment row's automatic y limits can be compared with the port's model.
+%           The figure opens at 560 x 420 pixels (its saved position is set in memory first, and
+%           figures open undocked for the run: R2025a and later dock them by default), so that
+%           the segment row's automatic y limits can be compared with the port's model.
 %           Writes only into a temporary folder (deleted at the end): the session is only read.
 %           mlrSmartfig and mrParamsDialog save their figures' positions in ~/.mrDefaults.mat,
 %           which is put back as it was (deleted if the check made it), and the preferences in
-%           memory are cleared. Every section is in try/catch: one that fails records its error.
+%           memory are cleared; the default figure window style and a variable 'stimfile' in the
+%           base workspace (Export assigns it) are put back too. Every section is in try/catch:
+%           one that fails records its error.
 %           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit and the date
 %           for validation/reference_manifest.json. Run it with mrLoadRet not running.
 %
@@ -65,13 +71,25 @@ for d = {fullfile(projDir, 'jgMatlab'), fullfile(projDir, 'gru', 'riken')}
 end
 tmpDir = tempname;
 mkdir(tmpDir);
-oldFigs = findall(0, 'Type', 'figure');
-prefsFile = mrDefaultsFilename;
-prefsExisted = isfile(prefsFile);
-prefsBytes = readBytesIfFile(prefsFile);
+st = struct;
+st.origDir = origDir;
+st.tmpDir = tmpDir;
+st.oldFigs = findall(0, 'Type', 'figure');
+st.prefsFile = mrDefaultsFilename;
+st.prefsExisted = isfile(st.prefsFile);
+st.prefsBytes = readBytesIfFile(st.prefsFile);
+st.addedPaths = addedPaths;
+% figures undocked for the run (R2025a and later dock new figures by default)
+st.figureStyle = get(groot, 'DefaultFigureWindowStyle');
+set(groot, 'DefaultFigureWindowStyle', 'normal');
+% the base workspace's 'stimfile', which section B clears and Export replaces
+st.baseHadStimfile = evalin('base', 'exist(''stimfile'', ''var'') == 1');
+st.baseStimfile = [];
+if st.baseHadStimfile
+  st.baseStimfile = evalin('base', 'stimfile');
+end
 % (one onCleanup object: overwriting it would run the first one at once)
-cleanupObj = onCleanup(@() cleanUp(origDir, tmpDir, oldFigs, prefsFile, prefsExisted, ...
-                                   prefsBytes, addedPaths));
+cleanupObj = onCleanup(@() cleanUp(st));
 ref.matlabVersion = version;
 ref.date = datestr(now);
 ref.hasGetedges = exist('getedges', 'file') == 2;
@@ -185,11 +203,15 @@ disp(sprintf('(editstimfile_check) wrote %s', outName));
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 function runEditStimfile(stimfile, args)
-% editStimfile with a timer that harvests its figure and dialog and then ends the dialog, and a
-% second one that ends it anyway after a minute (so that a failing harvest cannot hang the run)
+% editStimfile with a timer that polls (every 0.25 s) until its figure and its dialog are up,
+% then harvests them and ends the dialog, and a second one that ends the dialog anyway after two
+% minutes (so that a failing harvest cannot hang the run). editStimfile erring before its dialog
+% opens (the error recorded) leaves the first timer polling until it is stopped here.
 global gEditStimfileCheck
-t = timer('StartDelay', 2, 'ExecutionMode', 'singleShot', 'TimerFcn', @harvest);
-safety = timer('StartDelay', 60, 'ExecutionMode', 'singleShot', 'TimerFcn', @endDialog);
+t = timer('Tag', 'editstimfile_check', 'StartDelay', 0.25, 'Period', 0.25, ...
+          'ExecutionMode', 'fixedSpacing', 'BusyMode', 'drop', 'TimerFcn', @pollHarvest);
+safety = timer('Tag', 'editstimfile_check', 'StartDelay', 120, 'ExecutionMode', 'singleShot', ...
+               'TimerFcn', @endDialog);
 start(t);
 start(safety);
 try
@@ -199,6 +221,25 @@ catch err
 end
 stop([t safety]);
 delete([t safety]);
+
+function pollHarvest(t, varargin)
+% the dialog is up once mrParamsDialog made its OK button (mrParamsDialog.m:429, the last control
+% before its uiwait, :472) in the 'Edit Stimfile' figure, after editStimfile opened its figure
+global gEditStimfile gParams
+ready = false;
+try
+  ready = isstruct(gEditStimfile) && isfield(gEditStimfile, 'fig') && ...
+          ~isempty(gEditStimfile.fig) && ishandle(gEditStimfile.fig) && ...
+          isstruct(gParams) && isfield(gParams, 'fignum') && ~isempty(gParams.fignum) && ...
+          ishandle(gParams.fignum(1)) && strcmp(get(gParams.fignum(1), 'Name'), 'Edit Stimfile') && ...
+          isfield(gParams, 'okButton') && ishandle(gParams.okButton);
+catch
+end
+if ~ready
+  return
+end
+stop(t);
+harvest;
 
 function endDialog(varargin)
 % mrParamsDialog's OK: gParams.ok = 1 and uiresume of its figure (also of the current figure, in
@@ -238,7 +279,8 @@ try
     feval(dialogCallback(gParams, 'remove'));
     drawnow;
     out.afterDelete = struct('figure', harvestFigure(fig), 'g', harvestGlobal(gEditStimfile));
-    % Export
+    % Export (into the base workspace: the user's own 'stimfile' there was kept at the start
+    % and is put back by cleanUp)
     evalin('base', 'clear stimfile');
     feval(dialogCallback(gParams, 'export'));
     ex = evalin('base', 'stimfile');
@@ -402,11 +444,14 @@ fwrite(fid, mod(raw(:), 65536), 'uint16');
 fclose(fid);
 
 function t = procparText
+% tests/test_editstimfile.py PROCPAR: fits writeCar's 19 acquisition pulses -- one slice (pss),
+% a one-shot EPI petable (epi64alt1k: one pulse per volume), ss = 2 and 17 image entries (a
+% reference and 16 images): editStimfile labels pulses 1 2 3 4 14 19 (:427-429)
 nl = char(10);
-t = ['pss 1 1 1e+18 -1e+18 0 2 1 8 1 64' nl '3 -1.5 0 1.5' nl '0' nl ...
+t = ['pss 1 1 1e+18 -1e+18 0 2 1 8 1 64' nl '1 0' nl '0' nl ...
      'ss 7 1 32767 -32768 1 2 1 0 1 64' nl '1 2' nl '0' nl ...
-     'image 7 1 32767 -32768 1 2 1 0 1 64' nl '9 0 1 1 1 1 1 1 1 1' nl '0' nl ...
-     'petable 2 2 1 0 0 2 1 0 1 64' nl '1 "epi64alt4k"' nl '0' nl ...
+     'image 7 1 32767 -32768 1 2 1 0 1 64' nl '17 0' repmat(' 1', 1, 16) nl '0' nl ...
+     'petable 2 2 1 0 0 2 1 0 1 64' nl '1 "epi64alt1k"' nl '0' nl ...
      'numshots 7 1 32767 -32768 1 2 1 0 1 64' nl '1 1' nl '0' nl];
 
 function v = fieldOr(s, name)
@@ -480,27 +525,45 @@ for i = 1:length(newFigs)
   end
 end
 
-function cleanUp(origDir, tmpDir, oldFigs, prefsFile, prefsExisted, prefsBytes, addedPaths)
-cd(origDir);
-removeStandIns(fullfile(tmpDir, 'standins'));
-closeNewFigures(oldFigs);
-timers = timerfindall;
+function restoreBaseStimfile(had, value)
+% the base workspace's 'stimfile' as it was before the script (section B clears it, Export
+% assigns MATLAB's struct)
+try
+  if had
+    assignin('base', 'stimfile', value);
+    disp('(editstimfile_check) Put back the base workspace''s variable stimfile');
+  elseif evalin('base', 'exist(''stimfile'', ''var'') == 1')
+    evalin('base', 'clear stimfile');
+  end
+catch err
+  warning('(editstimfile_check) Could not restore the base workspace''s stimfile: %s', ...
+          err.message);
+end
+
+function cleanUp(st)
+cd(st.origDir);
+removeStandIns(fullfile(st.tmpDir, 'standins'));
+timers = timerfindall('Tag', 'editstimfile_check');
 for i = 1:numel(timers)
   try
-    if any(strcmp(func2str(timers(i).TimerFcn), {'harvest', 'endDialog'}))
-      stop(timers(i));
-      delete(timers(i));
-    end
+    stop(timers(i));
+    delete(timers(i));
   catch
   end
 end
-restorePrefs(prefsFile, prefsExisted, prefsBytes);
+closeNewFigures(st.oldFigs);
+try
+  set(groot, 'DefaultFigureWindowStyle', st.figureStyle);
+catch
+end
+restoreBaseStimfile(st.baseHadStimfile, st.baseStimfile);
+restorePrefs(st.prefsFile, st.prefsExisted, st.prefsBytes);
 clear global mrDEFAULTS
 clear global gEditStimfile
 clear global gEditStimfileCheck
-for i = 1:numel(addedPaths)
-  if ~isempty(strfind(path, addedPaths{i})), rmpath(addedPaths{i}); end
+for i = 1:numel(st.addedPaths)
+  if ~isempty(strfind(path, st.addedPaths{i})), rmpath(st.addedPaths{i}); end
 end
-if exist(tmpDir, 'dir')
-  rmdir(tmpDir, 's');
+if exist(st.tmpDir, 'dir')
+  rmdir(st.tmpDir, 's');
 end
