@@ -1,4 +1,10 @@
-"""Start the mrLoadRet window: ``python -m mrpytools.gui [session] [--read-only]``."""
+"""Start the mrLoadRet window: ``python -m mrpytools.gui [session] [--read-only]``.
+
+The first window restores mrLastView.mat; Window > New Window opens more windows on the same
+session (gui/mainwindow.py MainWindow._new_window, each with a view of its own, sharing one
+user interface: core/windows.py). The application ends when the last window closes -- closing
+it, or File > Quit in any window, is mrQuit (mrLastView.mat saved unless --read-only).
+"""
 
 from __future__ import annotations
 
@@ -33,7 +39,8 @@ def main(argv=None) -> int:
                                 description="mrLoadRet main window (mrpytools)")
     p.add_argument("session", nargs="?", default=".", help="session directory (with mrSession.mat)")
     p.add_argument("--read-only", action="store_true",
-                   help="do not save mrLastView.mat when the window is closed")
+                   help="do not save mrLastView.mat when the last window is closed (or File > "
+                        "Quit); the windows Window > New Window opens are read-only too")
     args = p.parse_args(argv)
     home = os.path.abspath(os.path.expanduser(args.session))
     if not os.path.isfile(os.path.join(home, "mrSession.mat")):

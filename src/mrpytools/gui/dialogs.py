@@ -1,15 +1,22 @@
-"""The main window's user interface: core/ui.py's :class:`UserInterface` for Qt.
+"""The main windows' user interface: core/ui.py's :class:`UserInterface` for Qt.
 
 questdlg, selectInList, uigetfile/uiputfile, mrParamsDialog (gui/paramsdialog.py), corAnalGUI
-(gui/coranaldialog.py), msgbox and mrWaitBar are Qt dialogs parented to the window (mrWaitBar
-with a Cancel button for an analysis computing in the background, gui/jobs.py); mlrGuiSet and
-refreshMLRDisplay schedule the window's (debounced) resync and redraw; warnings go to the status
-bar; errors open a dialog with the full traceback under Details, and their one-line text goes to
-the status bar. Figures (``show_figure``) are drawn in graph windows (gui/graphwindow.py), each
-bound to a :class:`QtFigureHandle`, and 3-D scenes (``show_scene``) in scene windows
-(gui/scenewindow.py, vispy), each bound to a :class:`QtSceneHandle`; ``get_points`` (getpts) is a
-point-picking mode on the main image. ``MainWindow.open_view`` installs a :class:`QtUI` as
-``mlr.ui`` and ``MainWindow.closeEvent`` puts back the interface that was there before.
+(gui/coranaldialog.py), msgbox and mrWaitBar are Qt dialogs parented to the asking window
+(mrWaitBar with a Cancel button for an analysis computing in the background, gui/jobs.py);
+mlrGuiSet and refreshMLRDisplay schedule the (debounced) resync and redraw of the window that
+shows the view; warnings go to the status bar; errors open a dialog with the full traceback
+under Details, and their one-line text goes to the status bar. Figures (``show_figure``) are
+drawn in graph windows (gui/graphwindow.py), each bound to a :class:`QtFigureHandle`, and 3-D
+scenes (``show_scene``) in scene windows (gui/scenewindow.py, vispy), each bound to a
+:class:`QtSceneHandle`; ``get_points`` (getpts) is a point-picking mode on the view's main image.
+
+One :class:`QtUI` serves every main window open on the session (Window > New Window): which
+window a call goes to is core/windows.py's :class:`~mrpytools.core.windows.WindowsUI` -- a view's
+calls to the window that shows it, dialogs to the asking window (the one whose command, redraw or
+job end runs, else the active one) --; the graph and scene windows, the error dialog and the job
+runner (one analysis at a time) are shared, as MATLAB's MLR.graphFigure is. The first window's
+``MainWindow.open_view`` installs it as ``mlr.ui``, the others join it, and the last window's
+``closeEvent`` puts back the interface that was there before.
 """
 
 from __future__ import annotations
@@ -20,8 +27,9 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.paramsinfo import DIALOG_CANCEL, DIALOG_CLOSED, DIALOG_OK, note_dialog_end
-from ..core.ui import (FieldCallbacks, FigureHandle, ProgressHandle, SceneHandle, UserInterface,
-                       _echo, log_file_path, report_error)
+from ..core.ui import (FieldCallbacks, FigureHandle, ProgressHandle, SceneHandle, _echo,
+                       log_file_path, report_error)
+from ..core.windows import WindowsUI
 from .paramsdialog import ParamsDialog
 
 __all__ = ["QtUI", "QtProgress", "QtFigureHandle", "QtSceneHandle", "ParamsDialog"]
@@ -126,14 +134,67 @@ class QtSceneHandle(SceneHandle):
             w.close()
 
 
-class QtUI(UserInterface):
-    """The user interface of a :class:`~mrpytools.gui.mainwindow.MainWindow` (``window``)."""
+class QtUI(WindowsUI):
+    """The user interface of the session's main windows (gui/mainwindow.py MainWindow), made
+    with the first one (``window``; None: an interface that only shows graph windows, as
+    tests/test_gui.py's bare_ui). :attr:`window` is the asking window (core/windows.py), which
+    dialogs are parented to; ``gui_state`` is this interface's own widget values, used only
+    while it has no window (each window keeps its view's). :attr:`jobs` is the job runner the
+    windows share."""
 
     def __init__(self, window):
-        super().__init__()
-        self.window = window
-        self.gui_state = {}                 # the window's widget values (logic.update_gui_state)
+        super().__init__(window)
+        self.gui_state = {}                 # (no window: logic.update_gui_state keeps it)
         self._error_dialog_open = False
+        self._jobs = None
+
+    def _active_window(self):
+        """The main window that is active -- or whose dialog is -- in the window system, or
+        None (no window of this application active, or a graph window: it has no parent)."""
+        w = QtWidgets.QApplication.activeWindow()
+        while w is not None:
+            if w in self.windows:
+                return w
+            w = w.parentWidget()
+        return None
+
+    # -- the job runner the windows share (gui/jobs.py) ----------------------------------------
+    @property
+    def jobs(self):
+        """The windows' job runner (core/jobs.py, gui/jobs.py): one analysis at a time,
+        whichever window started it (MATLAB runs one thing at a time). Made at first use, in
+        the GUI thread; the last window to close shuts it down (MainWindow._stop_jobs)."""
+        if self._jobs is None:
+            from .jobs import QtJobRunner
+            self._jobs = QtJobRunner(on_state=self._job_state, can_end=self._job_can_end,
+                                     context=self._job_context)
+        return self._jobs
+
+    def _job_window(self, task):
+        """The window of the view a job computes for (else the asking one)."""
+        w = self.windows.window_of(task.view)
+        return w if w is not None else self.window
+
+    def _job_state(self, task, state, message):
+        """The runner's news (core/jobs.py JobRunner on_state) to every window: each sets its
+        menus' enabling (one analysis at a time); the job's window shows the message and, when
+        the job ended, resyncs and redraws -- the others resync (a job may add scans to a
+        group they show)."""
+        own = self._job_window(task)
+        for w in self.windows:
+            try:
+                w._job_state(task, state, message if w is own else None, own=w is own)
+            except Exception as e:  # noqa: BLE001  (one window's trouble must not stop the rest)
+                report_error(e, f"({task.name} job: {state})")
+
+    def _job_can_end(self) -> bool:
+        """A job's end -- install, which changes views and the session -- waits while any window
+        is half-way through a command or picks points (MainWindow._job_can_end)."""
+        return all(w._job_can_end() for w in self.windows)
+
+    def _job_context(self, task):
+        """The job's end runs as its view's window's code: its dialogs and messages go there."""
+        return self.windows.acting(self._job_window(task))
 
     # -- messages: UserInterface logs them (to stderr and the log file once configured) --------
     def _show_info(self, msg):
@@ -325,15 +386,8 @@ class QtUI(UserInterface):
     def progress(self, text, *, cancellable=False, background=False):
         return QtProgress(self, text, cancellable=cancellable, background=background)
 
-    def gui_set(self, view, param=None, value=None, *args):
-        """mlrGuiSet: the window re-reads the whole view (debounced). Without a main window (a
-        QtUI that only shows graph windows, as tests/test_gui.py's bare_ui) nothing to update."""
-        if self.window is not None:
-            self.window.schedule_sync()
-
-    def refresh_display(self, view_num=None):
-        if self.window is not None:
-            self.window.schedule_refresh()
+    # (gui_set, refresh_display, update_interrogator, get_points: core/windows.py WindowsUI --
+    #  the window of the view; nothing without one)
 
     def drawnow(self):
         """MATLAB's drawnow: paint what is pending now (the picked line), processing no user
@@ -351,10 +405,6 @@ class QtUI(UserInterface):
                 QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         else:
             QtWidgets.QApplication.restoreOverrideCursor()
-
-    def update_interrogator(self, view_num, name):
-        if self.window is not None:
-            self.window._update_interrogator(view_num, name)
 
     # -- figures, points on the image, messages ------------------------------------------------
     def _new_figure(self, spec, name, reuse):
@@ -412,12 +462,6 @@ class QtUI(UserInterface):
         """The windows of the scenes open now."""
         return [h.window for h in self._scenes
                 if not h.closed and getattr(h, "window", None) is not None]
-
-    def get_points(self, view, prompt="", *, default=None):
-        """getpts: the window's point-picking mode on the main image (MainWindow.pick_points)."""
-        self._record("get_points", prompt, default=default)
-        pts = self.window.pick_points(prompt)
-        return None if pts is None else np.asarray(pts, dtype=float).reshape(-1, 2)
 
     def _show_info_dialog(self, title, text):
         """msgbox: an information message box (its text selectable)."""

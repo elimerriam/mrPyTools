@@ -199,6 +199,12 @@ SUITES: dict = {s.name: s for s in (
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs no "
                 "session: readdicomheader, Use current scan, dicomInfo, importROI, Copy/Paste "
                 "sform and mlrExportOFF on data it makes in a temporary folder"),
+    Suite("mrprint", "reference_mrprint.mat", "mrprint_check.m",
+          "mrprint_check('~/data/s001720171026')", ("tests/test_mrprint_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
+                "Image Processing Toolbox; opens mrLoadRet's window from a temporary folder "
+                "(deleted without mrQuit) and mrPrint's figures (closed): nothing is saved "
+                "into the session"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

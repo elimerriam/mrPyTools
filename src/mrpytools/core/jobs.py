@@ -362,6 +362,26 @@ class JobRunner:
                         job.task.title, timeout)
         return done
 
+    def stop(self, timeout=None) -> bool:
+        """Cancel the running job and wait (at most ``timeout`` seconds) for its worker thread,
+        as :meth:`shutdown` does, but keep the runner for later jobs: the window whose view the
+        job computes for closes while the session's other windows stay open (Window > New
+        Window). Nothing is installed; the job's end is told as 'cancelled'. True if no worker
+        is left running (one that outlives the wait has its result discarded)."""
+        job, bar = self.job, self._bar
+        if job is None:
+            return True
+        self.job = self._bar = None
+        if bar is not None:
+            bar.close()
+        job.cancel()
+        done = job.wait(timeout)
+        if not done:
+            log.warning("(JobRunner) %s did not stop within %s s; its result will be discarded",
+                        job.task.title, timeout)
+        self._state(job.task, "cancelled", f"{job.task.title} cancelled")
+        return done
+
     # -- hooks for a GUI ----------------------------------------------------------------------
     def _can_end(self) -> bool:
         """Whether a job's end can be handled now (gui/jobs.py: not while a modal dialog runs its

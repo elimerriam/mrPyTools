@@ -615,7 +615,7 @@ def _set_curoverlay(v, param, val, args):
                 and bool(np.any((on > 0) & (on <= num_overlays)))):
             _set_analysis_field(v, analysis_num, "curOverlay", _store_idx(overlay_num))
             mlr.gui_set(v, "overlay", overlay_num)
-            gs = mlr.ui.gui_state
+            gs = mlr.ui.view_gui_state(v)          # (guidata(view.figure))
             has_list = (not is_empty(view_get(v, "fignum")) and isinstance(gs, dict)
                         and "clippingOverlaysListbox" in gs)
             if not has_list:

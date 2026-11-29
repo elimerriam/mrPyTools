@@ -24,6 +24,7 @@ confused with core/registry.py, the viewGet/viewSet handler registry: the *analy
 | `disp(...)` informational | `mlr.disp(msg)` (`mlr.ui.disp`: logged at INFO) |
 | `mrErrorDlg` | raise (`MatlabError` in viewGet/viewSet); a GUI handler that catches it calls `core.ui.report_error(e)` |
 | `mlrGuiSet(view, p, val)` | `mlr.gui_set(v, p, val)` (keep the call where MATLAB has it) |
+| `view.figure`, several mrLoadRet windows (Window > New Window), `guidata(view.figure)` | core/windows.py: a view's `mlr.gui_set` / `mlr.refresh_display(viewNum)` / `mlr.update_interrogator` / `mlr.ui.get_points(v)` reach the window its `figure` field holds (nothing for a view without one); viewGet's GUI branches read `mlr.ui.view_gui_state(v)` (never `mlr.ui.gui_state`: that is one window's); dialogs go to `mlr.ui.window`, the window whose command asks. Never assume one window or one view |
 | `questdlg` / `selectInList` / `uigetfile` / `uiputfile` / `mrParamsDialog` | new code: `mlr.ui.ask_question(q, choices, default)`, `mlr.ui.select_from_list(title, items, preselected)` (MATLAB's selectInList of scans, ROIs, overlays ... with its 'All' entry and preselection: `core.selectinlist.select_in_list(v, kind, title)`), `mlr.ui.get_file(...)` / `put_file(...)`, `mlr.ui.params_dialog(title, paramsInfo, defaults)`; without a GUI they return the default MATLAB's dialog would preselect. The old `mlr.ask(question, choices, default)` still works (dispatches on the type of `choices`). MATLAB's params structs (mrParamsDefault, mrParamsGet, mrParamsCopyFields, mrParamsRemoveField) are core/paramsinfo.py's `mr_params_*`; how the last modal dialog ended (OK / Cancel / the window's close button) is `paramsinfo.last_dialog_end()` (noted by the parameter dialog and by QtUI's select_from_list) |
 | `selectGraphWin` / `newGraphWin` / `mlrSmartfig(name)` + `plot`/`image`/`subplot`... | build a `plot.figure.FigureSpec` and `handle = mlr.ui.show_figure(spec)` (`name=` for a persistent named window, `new=True` for selectGraphWin's 'make new'); `handle.update(spec)`, `handle.close()`, `handle.on_close(fn)` -- section "A plot is a FigureSpec" |
 | `getpts` on the main axes / `msgbox` | `mlr.ui.get_points(view, prompt)` (n x 2 axes coordinates, x = column, y = row; None if cancelled) / `mlr.ui.info_dialog(text, title=...)` |
@@ -227,8 +228,9 @@ numbers computed Qt-free, so tested without a window -- and shows it with `mlr.u
 The pieces (plot/figure.py):
 
 * `FigureSpec(name, nrows, ncols, panels, font_size=None, on_click=None, on_key=None,
-  on_move=None)`: `name` is the window title (MATLAB's figure 'name'); the panels sit in an
-  `nrows x ncols` grid.
+  on_move=None, bgcolor=None)`: `name` is the window title (MATLAB's figure 'name'); the panels
+  sit in an `nrows x ncols` grid; `bgcolor` the figure's colour (MATLAB's `set(f,'color',c)`;
+  None: white), which a printout or a saved file has too.
 * `Panel(row, col, rowspan=1, colspan=1, title, xlabel, ylabel, traces, xlim, ylim, xticks,
   xgrid, vlines, hlines, legend, image, ydir, equal, axis_off, texts, tag, colorbar, cursors)`:
   `row`/`col` 0-based (MATLAB's `subplot(m,n,p)` is row `(p-1)//n`, column `(p-1)%n`;
@@ -238,7 +240,11 @@ The pieces (plot/figure.py):
   `axis_off` = `axis off`; `tag` names the panel for handlers; a title or label with '\n' has
   several lines (MATLAB's cell of lines); `colorbar=Colorbar('southoutside', label)` is MATLAB's
   `colorbar` of the panel's image ('eastoutside' by default; `colorbar_scale(img)` gives its
-  range and colours), drawn inside the panel's cell; `cursors` are Traces drawn on top that
+  range and colours), drawn inside the panel's cell -- or, with `cmap=` (and `limits=`, (0, 1)
+  by default), MATLAB's `colormap(cmap); colorbar` beside a true-colour image; `ticks` /
+  `ticklabels`, `title` / `title_size` and `color` are its Ticks / TickLabels, Title and Color
+  (`colorbar_colors(panel)` gives what it shows); `title_color` is the title's colour;
+  `cursors` are Traces drawn on top that
   follow the mouse or the keys (MATLAB's lines moved with `set(h,'XData',...)`).
 * `Trace(x, y, style, color, width, err, symbol, label, alpha, edgecolor, linestyle, markerfacecolor)`:
   styles 'line', 'points',
@@ -255,9 +261,12 @@ The pieces (plot/figure.py):
   `image_rgb8(img)` the same as uint8 through a lookup table, block by block (what a window
   draws: 3 bytes a pixel), `image_extent(img)` its extent (pixel centres at 1..n). Lines drawn
   on the panel use the image's coordinates (x = column, y = row), as `hold on; plot(...)`.
-* `Text(x, y, text, color, halign, valign, parts, rotation)`: MATLAB's `text` (unclipped, as MATLAB's;
+* `Text(x, y, text, color, halign, valign, parts, rotation, edgecolor, backgroundcolor,
+  fontsize)`: MATLAB's `text` (unclipped, as MATLAB's;
   `rotation` in degrees counter-clockwise, MATLAB's 'Rotation'); `parts=[(string, color),
-  ...]` is one line in several colours (a row of `text` calls placed by their extents).
+  ...]` is one line in several colours (a row of `text` calls placed by their extents);
+  `edgecolor` / `backgroundcolor` box it (MATLAB's EdgeColor / BackgroundColor), `fontsize` in
+  points (mrPrint's ROI labels).
 
 Interaction: `on_click(panel_index, x, y, modifiers)` (data coordinates of that panel -- MATLAB's
 `CurrentPoint`; `modifiers` a frozenset of 'shift', 'control', 'alt', 'meta', 'right', 'double'),
@@ -281,6 +290,11 @@ brought to the front last is the one 'Replace' reuses (`FigureHandle.window_acti
 command that draws on the main window and then computes in the GUI thread calls
 `mlr.ui.drawnow()` (MATLAB's drawnow: calcDist's picked line) and puts the computation -- never a
 dialog or point picking -- in `with mlr.ui.wait_cursor():`; both do nothing without a GUI.
+Every graph window has a MATLAB figure's File menu: Save As... (`GraphWindow.save_figure(path)`:
+PDF / SVG as vectors, PNG / TIFF / JPEG at twice the window's pixels), Print... (Qt's print
+dialog; on macOS also Save as PDF) and Close Window; a script writes a FigureSpec to a file
+without showing a window with gui/graphwindow.py `save_figure(spec, path)` (File > Print...,
+plot/mrprint.py, builds such a print-ready figure).
 
 ```python
 handle = mlr.ui.show_figure(spec)                  # selectGraphWin ('Replace' reuses the window)

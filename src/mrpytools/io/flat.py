@@ -66,8 +66,8 @@ from .surface import (_base_field, _with_ext, freesurfer_offset, is_freesurfer_s
 
 __all__ = ["import_flat_off", "flat_viewer_choices", "flat_viewer_params", "flat_base_name",
            "flat_params_info", "delaunay", "GridInterpolator", "griddata_linear", "blur",
-           "blur_pyrtools", "nanmedian", "distortion_values", "header_origin_offset",
-           "correct_header_origin", "BASE_VALUES", "DISTORTION_CLIP"]
+           "blur_pyrtools", "up_blur", "up_sample", "nanmedian", "distortion_values",
+           "header_origin_offset", "correct_header_origin", "BASE_VALUES", "DISTORTION_CLIP"]
 
 
 # ==============================================================================================
@@ -590,11 +590,12 @@ def _corr_dn(im, filt, axis, step):
     return np.moveaxis(out, 0, axis)
 
 
-def _up_conv(im, filt, axis, step, stop=None):
-    """upConv(im, filt, 'reflect1', step, [1 1], stop) for a 1-D filter along ``axis``
+def _up_conv(im, filt, axis, step, stop=None, edges="reflect1"):
+    """upConv(im, filt, edges, step, [1 1], stop) for a 1-D filter along ``axis``
     (internal_expand): each input pixel, placed every ``step`` pixels of the result, adds
     ``value * filt`` around it, in input order, as in INPROD2. The result is ``stop`` long
-    (default ``step`` times the input, upConv's default)."""
+    (default ``step`` times the input, upConv's default). ``edges``: 'reflect1' or 'zero'
+    (edges.c's zero(): the filter's part beyond the edge dropped -- upSample's)."""
     a = np.moveaxis(np.asarray(im, dtype=float), axis, 0)
     m = a.shape[0]
     r = step * m if stop is None else int(stop)
@@ -602,14 +603,74 @@ def _up_conv(im, filt, axis, step, stop=None):
         raise ValueError("(upConv) Image sizes and upsampling args are incompatible!")
     if len(filt) > r:
         raise ValueError("(upConv) FILTER dimensions larger than RESULT dimensions.")
+    if edges not in ("reflect1", "zero"):
+        raise ValueError(f"(upConv) edges {edges!r} not ported (reflect1, zero)")
     plan = _edge_plan(m, filt, r, step)
     out = np.zeros((r,) + a.shape[1:])
     for k, (corner, pos) in enumerate(plan):
-        temp = filt if pos == 0 else _reflect1(filt, pos, True)
+        if pos == 0:
+            temp = filt
+        elif edges == "zero":
+            temp = _zero_edges(filt, pos)
+        else:
+            temp = _reflect1(filt, pos, True)
         val = a[k]
         for j, c in enumerate(temp):
             out[corner + j] += val * c
     return np.moveaxis(out, 0, axis)
+
+
+def _zero_edges(filt, pos):
+    """edges.c zero() for a 1-D filter: the filter moved by its overhang (``pos`` as convolve.c
+    passes it), the coefficients that fall outside it dropped -- zeros outside the image."""
+    n = len(filt)
+    res = [0.0] * n
+    start = pos - 1 if pos > 0 else (pos + 1 if pos < 0 else 0)
+    for x_filt in range(n):
+        x_res = x_filt + start
+        if 0 <= x_res < n:
+            res[x_res] = filt[x_filt]
+    return res
+
+
+def up_blur(im, levels=1, filt="binom5"):
+    """``res = upBlur(im, levels, filt)`` (mrTools' and matlabPyrTools' upBlur.m, the same
+    code): upsample by 2 and blur with the 1-D filter ('binom5': sqrt(2) times the binomial
+    coefficients) along dim 1, then dim 2 -- upConv with 'reflect1' edges -- ``levels`` times;
+    a vector along its length. As the MEX computes it (:func:`_up_conv`)."""
+    if isinstance(filt, str):
+        filt = _named_filter(filt)
+    filt = [float(c) for c in np.ravel(filt)]
+    im = np.asarray(im, dtype=float)
+    if im.ndim != 2:
+        raise ValueError("(upBlur) a 2-D image or a vector is needed")
+    for _ in range(int(levels)):
+        if 1 in im.shape:
+            im = _up_conv(im, filt, 1 if im.shape[0] == 1 else 0, 2)
+        else:
+            im = _up_conv(_up_conv(im, filt, 0, 2), filt, 1, 2)
+    return im
+
+
+def up_sample(im, levels):
+    """``out = upSample(im, nLevels)`` (mrTools' mrUtilities/ImageProcessing/upSample.m, which
+    matlabPyrTools does not have): upsample by 2 and blur with [.125 .5 .75 .5 .125] (sqrt(2)
+    times namedFilter('binom5')) along dim 1, then dim 2, with zeros beyond the edges
+    (upConv's 'zero'), ``levels`` times -- the MEX's arithmetic (:func:`_up_conv`). mrPrint
+    enlarges its image with it."""
+    lv = float(levels)
+    if lv != np.trunc(lv):
+        raise ValueError("nLevels must be an integer!!!")
+    filt = [math.sqrt(2.0) * c for c in _named_filter("binom5")]
+    im = np.asarray(im, dtype=float)
+    if im.ndim != 2:
+        raise ValueError("(upSample) a 2-D image or a vector is needed")
+    for _ in range(int(lv)):
+        if 1 in im.shape:
+            im = _up_conv(im, filt, 1 if im.shape[0] == 1 else 0, 2, edges="zero")
+        else:
+            im = _up_conv(_up_conv(im, filt, 0, 2, edges="zero"), filt, 1, 2, edges="zero")
+    return im
 
 
 def blur(im, levels=1, filt="binom5"):

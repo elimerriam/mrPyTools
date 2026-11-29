@@ -14,7 +14,8 @@ from ..mlab import gray as matlab_gray
 from ..mlab import mround
 
 __all__ = ["mround", "interp2", "interp3", "mr_im_rotate", "conv2_same", "gaussian_kernel_2d",
-           "rescale2rgb", "matlab_gray"]
+           "rescale2rgb", "matlab_gray", "strel_disk", "strel_disk_lines", "strel_square",
+           "imdilate", "imerode", "imfill_holes", "bwperim"]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -288,3 +289,223 @@ def edge_sobel(bw) -> np.ndarray:
     horiz = (bx >= by - tol) & (b >= pb[1:-1, :-2]) & (b > pb[1:-1, 2:])
     vert = (by >= bx - tol) & (b >= pb[:-2, 1:-1]) & (b > pb[2:, 1:-1])
     return (b > cutoff) & (horiz | vert)
+
+
+# ----------------------------------------------------------------------------------------------
+# binary morphology (Image Processing Toolbox): strel, imdilate, imerode, imfill, bwperim -- what
+# mrPrint's smoothed ROI outlines use (plot/mrprint.py roi_perimeter_rgb)
+# ----------------------------------------------------------------------------------------------
+# A structuring element is given as MATLAB's decomposition (getsequence): a list of components,
+# each a k x 2 int array of (row, column) offsets from the origin -- the origin being element
+# floor((size(nhood)+1)/2) of the component's neighbourhood. Dilating by the list is dilating by
+# each component in turn, which is dilating by their Minkowski sum (getnhood).
+
+def _offsets(nhood) -> np.ndarray:
+    """The (row, column) offsets of the true elements of ``nhood`` from its origin,
+    ``floor((size(nhood)+1)/2)`` (1-based: MATLAB's strel origin, also for an even size)."""
+    nh = np.asarray(nhood, dtype=bool)
+    if nh.size == 0:
+        return np.zeros((0, 2), dtype=np.int64)
+    rows, cols = np.nonzero(nh)
+    o = (np.array(nh.shape) + 1) // 2 - 1
+    return np.column_stack([rows - o[0], cols - o[1]]).astype(np.int64)
+
+
+def strel_square(width) -> list:
+    """``strel('square', W)``: one component, a W x W square whose origin is element
+    floor((W+1)/2) -- for an even W the square reaches one pixel further down and right
+    (strel('square', 2): offsets 0 and 1). W = 0: an empty element (dilating by it gives
+    nothing). A W that is not a whole number >= 0: ValueError, as strel's validation."""
+    w = float(width)
+    if not np.isfinite(w) or w < 0 or w != np.trunc(w):
+        raise ValueError(f"(strel) Expected W to be a nonnegative integer, got {width!r}")
+    w = int(w)
+    return [_offsets(np.ones((w, w), dtype=bool))]
+
+
+def _line_offsets(length, degrees) -> np.ndarray:
+    """``strel('line', LEN, DEG)`` for DEG 0 (horizontal) or 90 (vertical) -- the only lines
+    strel's disk adds: LEN pixels centred on the origin (LEN odd here)."""
+    half = int(round((int(length) - 1) / 2))
+    t = np.arange(-half, half + 1, dtype=np.int64)
+    zero = np.zeros_like(t)
+    return np.column_stack([zero, t]) if degrees == 0 else np.column_stack([t, zero])
+
+
+def strel_disk_lines(radius, n=4) -> list:
+    """``getsequence(strel('disk', R, N))``: the components of MATLAB's disk (strel.m
+    MakeDiskStrel, N = 4 by default). R < 3 (or N = 0): one component, the Euclidean disk
+    ``x^2 + y^2 <= R^2``. Otherwise the radial decomposition into periodic lines (Adams 1993;
+    Jones and Soille 1996): N lines along the basis offsets ([1 0; 1 1; 0 1; -1 1] for N = 4),
+    each of 2*rp+1 points with ``rp = floor(k / norm(v))``, ``k = 2R / (cot(pi/(2N)) +
+    1/sin(pi/(2N)))``; then, since that disk comes out a little small, a horizontal and a
+    vertical line of ``len = 2*(R - r - 1) + 1`` pixels when len >= 3 (r: the radius the lines
+    reach). strel('disk', 32) is an octagon of radius 31: lines of 25, 19, 25 and 19 points and
+    two of 3."""
+    r = float(radius)
+    if not np.isfinite(r) or r < 0 or r != np.trunc(r):
+        raise ValueError(f"(strel) Expected R to be a nonnegative integer, got {radius!r}")
+    r = int(r)
+    n = int(n)
+    if r < 3:
+        n = 0
+    if n == 0:
+        xx, yy = np.meshgrid(np.arange(-r, r + 1), np.arange(-r, r + 1))
+        return [_offsets(xx ** 2 + yy ** 2 <= r ** 2)]
+    basis = {4: [(1, 0), (1, 1), (0, 1), (-1, 1)],
+             6: [(1, 0), (1, 2), (2, 1), (0, 1), (-1, 2), (-2, 1)],
+             8: [(1, 0), (2, 1), (1, 1), (1, 2), (0, 1), (-1, 2), (-1, 1), (-2, 1)]}
+    if n not in basis:
+        raise ValueError(f"(strel) N must be 0, 4, 6 or 8, got {n}")
+    theta = np.pi / (2 * n)
+    k = 2 * r / (1.0 / np.tan(theta) + 1.0 / np.sin(theta))
+    seq = []
+    for vr, vc in basis[n]:
+        rp = int(np.floor(k / np.hypot(vr, vc)))
+        t = np.arange(-rp, rp + 1, dtype=np.int64)
+        seq.append(np.column_stack([t * vr, t * vc]))
+    reach = int(sum(np.abs(c[:, 0]).max() for c in seq))   # max(rd) of imdilate(1, se, 'full')
+    length = 2 * (r - reach - 1) + 1
+    if length >= 3:
+        seq.append(_line_offsets(length, 0))
+        seq.append(_line_offsets(length, 90))
+    return seq
+
+
+def strel_disk(radius, n=4) -> np.ndarray:
+    """``getnhood(strel('disk', R, N))``: the neighbourhood of the whole decomposition
+    (:func:`strel_disk_lines`), a (2h+1) x (2h+1) bool array centred on the origin, h the
+    radius the components reach together (31 for R = 32: 63 x 63)."""
+    seq = strel_disk_lines(radius, n)
+    hr, hc = _reach(seq)
+    one = np.zeros((2 * hr + 1, 2 * hc + 1), dtype=bool)
+    one[hr, hc] = True
+    return imdilate(one, seq)
+
+
+def _reach(seq) -> tuple:
+    """``(rows, columns)``: the farthest the components of ``seq`` move a point together, along
+    each axis (pixels): the padding a dilation or erosion by them needs."""
+    rows = sum(int(np.abs(c[:, 0]).max()) for c in seq if len(c))
+    cols = sum(int(np.abs(c[:, 1]).max()) for c in seq if len(c))
+    return int(rows), int(cols)
+
+
+def _dilate_step(a, offsets) -> np.ndarray:
+    """One component: ``out(z) = any(a(z - b))`` over its offsets b (false beyond ``a``)."""
+    m, n = a.shape
+    out = np.zeros_like(a)
+    for dr, dc in np.asarray(offsets, dtype=np.int64).reshape(-1, 2):
+        r0, r1, c0, c1 = max(0, dr), min(m, m + dr), max(0, dc), min(n, n + dc)
+        if r0 < r1 and c0 < c1:
+            out[r0:r1, c0:c1] |= a[r0 - dr:r1 - dr, c0 - dc:c1 - dc]
+    return out
+
+
+def _erode_step(a, offsets) -> np.ndarray:
+    """One component: ``out(z) = all(a(z + b))`` over its offsets b (true beyond ``a``)."""
+    m, n = a.shape
+    out = np.ones_like(a)
+    for dr, dc in np.asarray(offsets, dtype=np.int64).reshape(-1, 2):
+        sr, sc = -dr, -dc
+        r0, r1, c0, c1 = max(0, sr), min(m, m + sr), max(0, sc), min(n, n + sc)
+        if r0 < r1 and c0 < c1:
+            out[r0:r1, c0:c1] &= a[r0 - sr:r1 - sr, c0 - sc:c1 - sc]
+    return out
+
+
+def imdilate(bw, seq) -> np.ndarray:
+    """``imdilate(logical(BW), se)`` for a binary image and a structuring element given as its
+    components (``strel_*``): pixel z is set when ``z - b`` is set for some offset b of the
+    element -- the Minkowski sum, which for an even-sized square reaches down and right --,
+    nothing beyond the image (MATLAB pads a binary dilation with 0). The components are
+    applied in turn inside an image padded by their total reach, so the result is that of the
+    whole neighbourhood, as MATLAB's morphop gives. Returns a bool array."""
+    a = np.asarray(bw) != 0
+    seq = [np.asarray(c, dtype=np.int64).reshape(-1, 2) for c in seq]
+    if any(len(c) == 0 for c in seq):
+        return np.zeros(a.shape, dtype=bool)
+    pr, pc = _reach(seq)
+    x = np.pad(a, ((pr, pr), (pc, pc)), mode="constant", constant_values=False)
+    for c in seq:
+        x = _dilate_step(x, c)
+    return x[pr:pr + a.shape[0], pc:pc + a.shape[1]]
+
+
+def imerode(bw, seq) -> np.ndarray:
+    """``imerode(logical(BW), se)``: pixel z stays set when ``z + b`` is set for every offset b
+    of the element, the pixels beyond the image counting as set (MATLAB pads a binary erosion
+    with 1); components in turn inside an image padded by their total reach, as
+    :func:`imdilate`. Returns a bool array."""
+    a = np.asarray(bw) != 0
+    seq = [np.asarray(c, dtype=np.int64).reshape(-1, 2) for c in seq]
+    if any(len(c) == 0 for c in seq):
+        return np.ones(a.shape, dtype=bool)
+    pr, pc = _reach(seq)
+    x = np.pad(a, ((pr, pr), (pc, pc)), mode="constant", constant_values=True)
+    for c in seq:
+        x = _erode_step(x, c)
+    return x[pr:pr + a.shape[0], pc:pc + a.shape[1]]
+
+
+def imfill_holes(bw) -> np.ndarray:
+    """``imfill(BW, 'holes')`` with its 2-D default connectivity 4: the background pixels that
+    cannot be reached from the image's edge through 4-connected background pixels are set. The
+    background is labelled by runs, row by row (union-find), so a large image costs a loop
+    over its runs, not over its pixels. Returns a bool array."""
+    b = np.asarray(bw) != 0
+    m, n = b.shape
+    if m == 0 or n == 0:
+        return b.copy()
+    parent: list = []
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    border: set = set()
+    rows = []                                    # per row: (starts, ends, first run id)
+    prev = None
+    for r in range(m):
+        bg = np.concatenate([[False], ~b[r], [False]]).astype(np.int8)
+        d = np.diff(bg)
+        starts = np.flatnonzero(d == 1)
+        ends = np.flatnonzero(d == -1) - 1
+        first = len(parent)
+        parent.extend(range(first, first + len(starts)))
+        for k in range(len(starts)):
+            if r == 0 or r == m - 1 or starts[k] == 0 or ends[k] == n - 1:
+                border.add(first + k)
+        if prev is not None:                     # runs overlapping in columns: 4-connected
+            ps, pe, pfirst = prev
+            i = j = 0
+            while i < len(starts) and j < len(ps):
+                if starts[i] <= pe[j] and ps[j] <= ends[i]:
+                    a_, b_ = find(first + i), find(pfirst + j)
+                    if a_ != b_:
+                        parent[a_] = b_
+                if ends[i] < pe[j]:
+                    i += 1
+                else:
+                    j += 1
+        rows.append((starts, ends, first))
+        prev = (starts, ends, first)
+    open_roots = {find(i) for i in border}
+    out = b.copy()
+    for r, (starts, ends, first) in enumerate(rows):
+        for k in range(len(starts)):
+            if find(first + k) not in open_roots:
+                out[r, starts[k]:ends[k] + 1] = True
+    return out
+
+
+def bwperim(bw) -> np.ndarray:
+    """``bwperim(BW)`` with its 2-D default connectivity 4: the set pixels with at least one
+    unset pixel among their four neighbours, pixels beyond the image counting as unset (so the
+    set pixels on the image's edge are perimeter). Returns a bool array."""
+    b = np.asarray(bw) != 0
+    p = np.pad(b, 1, mode="constant", constant_values=False)
+    inner = p[1:-1, 1:-1] & p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:]
+    return b & ~inner

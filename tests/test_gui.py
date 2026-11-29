@@ -4223,6 +4223,201 @@ def test_roi_menu_set_group(win, qtbot):
     assert not pending and view_get(win.v, "showROIs") == "all"
 
 
+# --------------------------------------- Window > New Window: several windows on one session
+def _new_window_from_menu(win):
+    """Window > New Window in ``win``: the window it opened (not registered with qtbot: it is
+    deleted when it closes -- WA_DeleteOnClose --, which pytest-qt's own close would trip on)."""
+    before = list(win._ui.windows)
+    item = next(a for a in _top_menu(win, "Window").actions() if a.text() == "New Window")
+    assert item.isEnabled()
+    item.trigger()
+    (w2,) = [w for w in win._ui.windows if all(w is not b for b in before)]
+    return w2
+
+
+@pytest.fixture
+def win2(win):
+    """The win fixture's window and the one its Window > New Window opened. At the test's end
+    pytest-qt closes ``win`` first -- one of two windows: its view deleted --, then this closes
+    the new window if the test did not (the last: the session closes, mlr.ui is put back)."""
+    from shiboken6 import isValid
+    w2 = _new_window_from_menu(win)
+    yield win, w2
+    if isValid(w2) and not w2._closed:
+        w2.close()
+
+
+@pytest.mark.session
+def test_new_window_opens_a_second_view_of_the_session(win2, qtbot):
+    """Window > New Window is mrOpenWindow('',[]) (mrLoadRetGUI.m:1777): a second window with a
+    view of its own on the same session -- the first Anatomy/*.img (the left WM surface), the
+    last group (Retinotopy), no analyses or ROIs -- sharing the first window's user interface,
+    job runner and --read-only; the first window's view is untouched. A view's mlrGuiSet and
+    refreshMLRDisplay reach its own window, dialogs belong to the window whose command asks, and
+    each window keeps its own widget values for viewGet's GUI branches."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    from mrpytools.gui import logic as L
+    win, w2 = win2
+    v1, v2 = win.v, w2.v
+    assert w2 is not win and w2.isVisible() and w2.read_only
+    assert mlr.ui is win._ui and w2._ui is win._ui and list(win._ui.windows) == [win, w2]
+    assert w2._jobs is win._jobs and w2.gui_state is not win.gui_state
+    assert v2 is not v1 and v2.s.figure is w2 and v2.view_num == len(mlr.views) > v1.view_num
+    assert view_get(v2, "baseNames") == ["0017b_left_WM"]
+    assert view_get(v2, "groupName") == "Retinotopy" == w2.groupPopup.currentText()
+    assert view_get(v2, "numberofAnalyses") == 0 and view_get(v2, "numberofROIs") == 0
+    assert w2.overlayList.count() == 0 and w2.roiList.count() == 0
+    qtbot.waitUntil(lambda: w2.imageView.surface_scene() is not None, timeout=20000)
+    assert win.groupPopup.currentText() == "Averages" and win.imageView._shape == (361, 361)
+    assert [win.overlayList.item(i).text() for i in range(win.overlayList.count())] == \
+        ["co", "amp", "ph"]
+    # a view's calls reach its own window
+    for w in (win, w2):
+        w._sync_timer.stop()
+        w._refresh_timer.stop()
+    mlr.gui_set(v2, "nScans", 1)
+    mlr.refresh_display(v1.view_num)
+    assert w2._sync_timer.isActive() and not win._sync_timer.isActive()
+    assert win._refresh_timer.isActive() and not w2._refresh_timer.isActive()
+    assert mlr.ui.view_gui_state(v1) is win.gui_state
+    assert mlr.ui.view_gui_state(v2) is w2.gui_state
+    # each window's commands act on its view, with that window asking; the other follows
+    seen = []
+    w2._roi_command(lambda v: seen.append((v, mlr.ui.window)))
+    win._roi_command(lambda v: seen.append((v, mlr.ui.window)))
+    assert seen == [(v2, w2), (v1, win)]
+    w2._do(L.on_group, 3)                                # the second window to Averages
+    assert view_get(v2, "groupName") == "Averages" and view_get(v1, "groupName") == "Averages"
+    w2._do(L.on_group, 4)
+    assert view_get(v2, "groupName") == "Retinotopy" and view_get(v1, "groupName") == "Averages"
+    win._interrogate_action.trigger()                    # Interrogate Overlay: the first only
+    assert win._interrogate and not w2._interrogate
+    assert v1.view_num in mlr.interrogator and v2.view_num not in mlr.interrogator
+    win._interrogate_action.trigger()
+    win.sync()
+    w2.sync()
+    assert win.gui_state.get("clippingOverlaysListbox")             # (co, amp, ph: its own)
+    assert w2.gui_state.get("clippingOverlaysListbox", []) == []
+
+
+@pytest.mark.session
+def test_closing_one_of_two_windows_deletes_only_its_view(win2, qtbot):
+    """Closing one of two windows (Close Window, its close button) is MATLAB's figure DeleteFcn
+    (deleteView): its view goes, the session and the other window stay -- mlr.ui is still their
+    QtUI --, nothing is saved, it follows the panel model no more, and a dialog it parented goes
+    on with the other window."""
+    from PySide6 import QtWidgets
+    from shiboken6 import isValid
+    from mrpytools.core import panels as P
+    from mrpytools.core.mlr import mlr
+    win, w2 = win2
+    n2, listener = w2.v.view_num, w2._panel_listener
+    with w2._acting():
+        w2._ui.text_window("one line", title="Handed over")
+    (dlg,) = [d for d in w2.findChildren(QtWidgets.QDialog) if d.windowTitle() == "Handed over"]
+    assert listener in P._LISTENERS
+    item = next(a for a in _top_menu(w2, "Window").actions() if a.text() == "Close Window")
+    item.trigger()
+    assert mlr.is_open and mlr.views[n2 - 1] is None and win.v is not None
+    assert list(win._ui.windows) == [win] and mlr.ui is win._ui
+    assert listener not in P._LISTENERS
+    assert isValid(dlg) and dlg.isVisible() and dlg.parent() is win
+    dlg.close()
+    win.sync()
+    win.refresh()
+    assert win.groupPopup.currentText() == "Averages" and win.imageView._shape == (361, 361)
+    assert not win.error_dialogs
+
+
+@pytest.mark.session
+def test_one_analysis_at_a_time_across_windows(win2, qtbot, monkeypatch):
+    """The windows share the job runner: while the first window's analysis computes, the second
+    window's Analysis items are disabled and refuse; closing the first window -- one of two --
+    cancels its job (its view goes; nothing installed or saved), and the second window's items
+    come back."""
+    import threading
+    from mrpytools.core.mlr import mlr
+    win, w2 = win2
+    started = threading.Event()
+    saved, _, _ = _background_tsstats(win, monkeypatch, compute=_polling_compute(started))
+    win._registered_actions["timeSeriesStats"].trigger()
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    job = win._jobs.job
+    assert w2._jobs is win._jobs and w2._jobs.busy and job.task.view is win.v
+    assert not w2._registered_actions["timeSeriesStats"].isEnabled()
+    assert not w2._registered_actions["corAnal"].isEnabled()
+    w2._run_registered("corAnal")
+    assert "is still running" in w2.statusBar().currentMessage()
+    win.close()
+    assert job.cancel_requested and not job.running and job.outcome == "cancelled"
+    assert saved == [] and not w2._jobs.busy and mlr.is_open and w2.v is not None
+    assert w2._registered_actions["timeSeriesStats"].isEnabled()
+    qtbot.wait(100)                                      # what the worker posted is ignored
+
+
+def test_quit_in_one_window_saves_its_view_and_closes_every_window(qtbot, tmp_path, monkeypatch):
+    """File > Quit is mrQuit(1,v) with the window's own view (mrLoadRetGUI.m:1012-1017): the
+    other window closes too, mrLastView.mat holds the view of the window whose Quit was chosen,
+    and the session closes. On a synthetic session (no anatomy: New Window's view stays on group
+    1, as mrOpenWindow's loadAnatomy changes the group only with an anatomy). A group added in
+    one window shows in the other's popup (viewSet's mlrGuiSet for every view)."""
+    from _session_factory import make_session
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.io import session as session_io
+    dialogs = []
+    _record_error_dialogs(monkeypatch, dialogs)
+    rng = np.random.default_rng(0)
+    v = make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)
+                                     for _ in range(2)], monkeypatch=monkeypatch)
+    view_set(v, "newGroup", "Averages")
+    open_session(str(tmp_path))                          # (no view)
+    w = _new_window(qtbot, read_only=False)              # (a synthetic session: writes allowed)
+    view_set(w.v, "curGroup", 2)
+    w2 = w._new_window()
+    assert w2 is not None and not w2.read_only and w2.v.view_num == 2
+    assert view_get(w2.v, "curGroup") == 1
+    view_set(w2.v, "curScan", 2)
+    w._roi_command(lambda v: view_set(v, "newGroup", "Concatenation"))
+    w2.sync()
+    assert [w2.groupPopup.itemText(i) for i in range(w2.groupPopup.count())] == \
+        ["Raw", "Averages", "Concatenation"]
+    assert w2._refresh_timer.isActive()                  # (the other window follows a command)
+    item = next(a for a in _top_menu(w2, "File").actions() if a.text() == "Quit")
+    item.trigger()
+    assert not mlr.is_open and w._closed and not w.isVisible() and w2._closed
+    assert not isinstance(mlr.ui, QtUI)
+    saved, _ = session_io.load_last_view(str(tmp_path))
+    assert saved.viewNum == 2.0 and saved.curGroup == 1.0 and saved.curScan == 2.0
+    assert not dialogs, dialogs
+
+
+@pytest.mark.session
+def test_new_window_has_its_own_plugin_panel(anat_win, qtbot):
+    """The plugins install their part for each window's view (mlrPlugin from mrOpenWindow):
+    the new window has its own 'Multiple base display' panel and View menu item, the first
+    window's stays its own, and closing the new window takes only its panel away."""
+    from shiboken6 import isValid
+    from mrpytools.core import panels as P
+    w = anat_win
+    w2 = _new_window_from_menu(w)
+    try:
+        (p1,) = P.view_panels(w.v)
+        (p2,) = P.view_panels(w2.v)
+        assert p1 is not p2 and p1.name == p2.name == PANEL
+        assert w.panelColumn.frame(p1) is not None and w2.panelColumn.frame(p2) is not None
+        assert w.panelColumn.frame(p2) is None and w2.panelColumn.frame(p1) is None
+        assert [a.text() for a in _panel_items(w2) if not a.isSeparator()] == [PANEL]
+        assert [a.text() for a in _panel_items(w) if not a.isSeparator()] == [PANEL]
+        w2.close()
+        assert P.view_panels(w.v) == [p1] and not any(p is p2 for p in P.mlr.panels)
+        assert w.panelColumn.frame(p1) is not None and w.panelColumn.isVisible()
+    finally:
+        if isValid(w2) and not w2._closed:
+            w2.close()
+
+
 def test_glm_analysis_v2_menu_item_installs_the_analysis(glm_win, qtbot, monkeypatch):
     """Analysis > GLM analysis (v2) is GLM_v2's glmAnalysis -- next to mrLoadRet's GLM Analysis,
     both enabled -- and runs in the background: the dialogs (answered here with their defaults:
@@ -4497,3 +4692,162 @@ def test_copy_and_paste_sform_items(win):
     title, text, details = win.error_dialogs[0]
     assert "Clipboard does not contain a valid transformation matrix" in text + details
     win.error_dialogs.clear()
+
+
+# ------------------------------------- File > Print... (mrPrint) and printing / saving figures
+def _print_like_figure():
+    """A figure as mrPrint builds it: a true-colour image (axis equal, off), a horizontal colour
+    bar with a colormap of its own over 0..1, its own ticks and labels, a title above it, white
+    on a black figure; a boxed label; one ROI line."""
+    from mrpytools.plot.figure import Colorbar, FigureSpec, Image, Panel, Text, Trace
+    img = np.zeros((40, 60, 3))
+    img[:, :30, 0] = 1.0                                   # red left half, blue right half
+    img[:, 30:, 2] = 1.0
+    cb = Colorbar("southoutside", cmap=np.linspace(0, 1, 30).reshape(10, 3), limits=(0, 1),
+                  ticks=[0, 0.5, 1, 1.5], ticklabels=["0", "3.14", "6.28", "out"],
+                  title="ph", title_size=14, color=(1, 1, 1))
+    label = Text(20, 15, "lV1", color=(1, 1, 1), halign="center", edgecolor=(1, 1, 0),
+                 backgroundcolor=(0, 0, 0), fontsize=10)
+    line = Trace(np.array([5.5, 5.5, np.nan, 5.5, 15.5]), np.array([5.5, 15.5, np.nan, 15.5, 15.5]),
+                 "line", (1, 1, 0), width=2)
+    panel = Panel(0, 0, title="s0017: print", title_color=(1, 1, 1), image=Image(img),
+                  equal=True, axis_off=True, traces=[line], texts=[label], colorbar=cb)
+    return FigureSpec("Print figure", 1, 1, [panel], font_size=16, bgcolor=(0, 0, 0))
+
+
+def test_graph_window_draws_the_print_figure_and_saves_it(bare_ui, qtbot, tmp_path):
+    """The print figure's pieces in a graph window: the figure's colour as the background, the
+    title in its colour, the colour bar's own colormap, ticks (one beyond the bar not drawn),
+    title and colour, the boxed label; the window's File menu (Save As..., Print..., Close
+    Window); Save As as PDF, SVG and PNG (twice the window's pixels, the figure's colour)."""
+    import pyqtgraph as pg
+    from PySide6 import QtGui
+    spec = _print_like_figure()
+    h = bare_ui.show_figure(spec)
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    qtbot.wait(200)
+    assert w.layout_widget.backgroundBrush().color().getRgb()[:3] == (0, 0, 0)
+    plot = w.plots[0]
+    assert plot.titleLabel.text == "s0017: print"
+    assert plot.titleLabel.opts["color"] == (255, 255, 255)
+    bars = [it for it in w._items[0].items if isinstance(it, pg.PlotItem) and it is not plot]
+    assert len(bars) == 1
+    bar = bars[0]
+    assert bar.titleLabel.text == "ph"
+    ticks = bar.getAxis("bottom")._tickLevels
+    assert [lab for _, lab in ticks[0]] == ["0", "3.14", "6.28"]          # 1.5 is off the bar
+    assert bar.getAxis("bottom").textPen().color().getRgb()[:3] == (255, 255, 255)
+    texts = [it for it in plot.items if isinstance(it, pg.TextItem)]
+    assert len(texts) == 1
+    t = texts[0]
+    assert t.border.color().getRgb()[:3] == (255, 255, 0)
+    assert t.fill.color().getRgb()[:3] == (0, 0, 0)
+    assert t.textItem.font().pointSizeF() == 10.0
+    # the File menu
+    menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "File")
+    assert [a.text() for a in menu.actions() if not a.isSeparator()] == \
+        ["Save As...", "Print...", "Close Window"]
+    assert w.print_action.shortcut() == QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Print)
+    # saving
+    pdf = w.save_figure(str(tmp_path / "fig.pdf"))
+    assert open(pdf, "rb").read(5) == b"%PDF-"
+    svg = w.save_figure(str(tmp_path / "fig.svg"))
+    assert "<svg" in open(svg, encoding="utf-8", errors="replace").read()
+    png = w.save_figure(str(tmp_path / "fig.png"))
+    img = QtGui.QImage(png)
+    vw, vh = w.layout_widget.width(), w.layout_widget.height()
+    assert (img.width(), img.height()) == (2 * vw, 2 * vh)
+    assert img.pixelColor(2, 2).getRgb()[:3] == (0, 0, 0)               # the figure's colour
+    with pytest.raises(ValueError):
+        w.save_figure(str(tmp_path / "fig.xyz"))
+    h.close()
+
+
+def test_graph_window_print_and_save_dialogs(bare_ui, qtbot, tmp_path, monkeypatch):
+    """File > Print...: Qt's print dialog (replaced here by one that accepts, printing to a PDF
+    file), then the figure on the page; Cancel prints nothing. File > Save As...: the file
+    dialog (replaced), a name without an extension takes the chosen type's, and the next dialog
+    starts in that folder."""
+    from PySide6 import QtPrintSupport, QtWidgets
+    from mrpytools.gui import graphwindow as G
+    h = bare_ui.show_figure(_print_like_figure())
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    out = tmp_path / "printed.pdf"
+    answers = []
+
+    class FakePrintDialog:
+        def __init__(self, printer, parent=None):
+            self.printer = printer
+
+        def setWindowTitle(self, title):  # noqa: N802
+            answers.append(title)
+
+        def exec(self):
+            if len(answers) > 1:
+                return QtWidgets.QDialog.DialogCode.Rejected
+            self.printer.setOutputFormat(QtPrintSupport.QPrinter.OutputFormat.PdfFormat)
+            self.printer.setOutputFileName(str(out))
+            return QtWidgets.QDialog.DialogCode.Accepted
+    monkeypatch.setattr(QtPrintSupport, "QPrintDialog", FakePrintDialog)
+    assert w.print_dialog() is True and answers == ["Print figure"]
+    assert out.exists() and open(out, "rb").read(5) == b"%PDF-"
+    assert w.print_dialog() is False                      # (the dialog cancelled)
+    monkeypatch.setattr(G.GraphWindow, "last_save_dir", None)
+    starts = []
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getSaveFileName",
+                        lambda parent, title, start, filters: (
+                            starts.append(start), (str(tmp_path / "saved"), "PNG image (*.png)"))[1])
+    path = w.save_dialog()
+    assert path == str(tmp_path / "saved.png") and os.path.isfile(path)
+    assert starts[0].endswith("Print figure.pdf")
+    w.save_dialog()
+    assert os.path.dirname(starts[1]) == str(tmp_path)
+    h.close()
+
+
+def test_save_figure_without_a_window(bare_ui, tmp_path):
+    """gui/graphwindow.py save_figure: a FigureSpec drawn in a window that is never shown, and
+    a shown figure's handle through its window."""
+    from PySide6 import QtGui
+    from mrpytools.gui.graphwindow import save_figure
+    path = save_figure(_print_like_figure(), str(tmp_path / "off.png"), size=(400, 300))
+    img = QtGui.QImage(path)
+    assert img.width() == 800 and 500 < img.height() <= 600      # (a menu bar off macOS)
+    h = bare_ui.show_figure(_print_like_figure())
+    assert open(save_figure(h, str(tmp_path / "h.pdf")), "rb").read(5) == b"%PDF-"
+    h.close()
+    with pytest.raises(TypeError):
+        save_figure(object(), str(tmp_path / "x.png"))
+
+
+@pytest.mark.session
+def test_file_print_item(win, qtbot, monkeypatch):
+    """File > Print... (no shortcut: Cmd-P is ROI > Create > Polygon): mrPrint's dialog -- its
+    rows for the flat map --, then the 'Print figure' in a graph window, a status message;
+    Cancel shows nothing."""
+    from mrpytools.core.paramsinfo import mr_params_default
+    from mrpytools.plot import mrprint as MP
+    file_menu = _top_menu(win, "File")
+    act = next(a for a in file_menu.actions() if a.text() == "Print...")
+    assert act.isEnabled() and act.shortcut().isEmpty()
+    seen = []
+
+    def dialog(title, info, defaults=None, **kw):
+        seen.append((title, [r[0] for r in info]))
+        return None if len(seen) > 1 else mr_params_default(info)
+    monkeypatch.setattr(win._ui, "params_dialog", dialog)
+    MP.reset_print_warning()
+    act.trigger()
+    qtbot.waitUntil(lambda: win._graph_win is not None and win._graph_win.isVisible(),
+                    timeout=10000)
+    assert seen[0][0] == "Print figure options" and "maskType" in seen[0][1]
+    g = win._graph_win
+    assert g.windowTitle() == "Print figure"
+    assert g.spec.panels[0].image.data.shape == (361, 361, 3)
+    assert win.statusBar().currentMessage().startswith("Print figure:")
+    first = g.spec
+    act.trigger()                                          # Cancel: nothing new
+    assert win._graph_win.spec is first
+    g.close()

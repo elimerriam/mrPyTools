@@ -48,9 +48,9 @@ import numpy as np
 __all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "Colorbar", "MODIFIERS", "KEYS",
            "BLACK", "RED", "GREEN", "GRAY", "CYAN", "MATLAB_COLORS", "COLORBAR_LOCATIONS",
            "TRACE_STYLES", "LINE_STYLES", "colormap", "image_rgb", "image_rgb8", "image_extent",
-           "panel_ydir", "colorbar_scale", "fill_polygons", "same_layout", "with_cursors",
-           "cursors_only", "normalize_modifiers", "dispatch_click", "dispatch_key",
-           "dispatch_move"]
+           "panel_ydir", "colorbar_scale", "colorbar_colors", "fill_polygons", "same_layout",
+           "with_cursors", "cursors_only", "normalize_modifiers", "dispatch_click",
+           "dispatch_key", "dispatch_move"]
 
 #: The modifier names a click handler may get: keys held (Qt's Control is the Command key on
 #: macOS, Meta the Control key), the right mouse button, a double click.
@@ -183,7 +183,12 @@ class Text:
     ``parts``: ``[(string, color), ...]`` -- one line in several colours, drawn one after the
     other from (x, y) (what a row of MATLAB ``text`` calls placed side by side by their extents
     draws, e.g. mlrSpikeDetector's coloured slice numbers); ``text`` is then their
-    concatenation (filled in when left empty) and ``color`` is unused."""
+    concatenation (filled in when left empty) and ``color`` is unused.
+
+    ``edgecolor`` / ``backgroundcolor``: MATLAB's EdgeColor and BackgroundColor -- a box
+    around the text, outlined and filled in these colours (None: no outline / no fill, MATLAB's
+    'none'); ``fontsize``: MATLAB's FontSize in points (None: the window's default). mrPrint's
+    ROI labels are boxed so (plot/mrprint.py)."""
     x: float
     y: float
     text: str = ""
@@ -192,6 +197,9 @@ class Text:
     valign: str = "middle"          # 'top' | 'middle' | 'bottom'
     parts: list = field(default_factory=list)
     rotation: float = 0.0           # degrees, counter-clockwise (MATLAB's Rotation)
+    edgecolor: tuple | None = None
+    backgroundcolor: tuple | None = None
+    fontsize: float | None = None
 
     def __post_init__(self):
         if self.parts:
@@ -206,6 +214,24 @@ class Text:
         if not np.isfinite(rotation):
             raise ValueError(f"a text's rotation is a number of degrees, got {self.rotation!r}")
         self.rotation = rotation
+        for name in ("edgecolor", "backgroundcolor"):
+            setattr(self, name, _rgb_or_none(getattr(self, name), name))
+        if self.fontsize is not None:
+            size = float(self.fontsize)
+            if not (np.isfinite(size) and size > 0):
+                raise ValueError(f"a text's fontsize is a positive number, got "
+                                 f"{self.fontsize!r}")
+            self.fontsize = size
+
+
+def _rgb_or_none(value, name):
+    """``value`` as an RGB tuple of floats, or None; ValueError for anything else."""
+    if value is None:
+        return None
+    c = tuple(float(v) for v in np.ravel(np.asarray(value, dtype=float)))
+    if len(c) != 3:
+        raise ValueError(f"{name} is None or an RGB triple, got {value!r}")
+    return c
 
 
 #: Where MATLAB's ``colorbar(..., 'location', loc)`` may put a colorbar (the outside ones).
@@ -219,14 +245,47 @@ class Colorbar:
 
     * ``location``: 'eastoutside' (MATLAB's default: a vertical bar to the right of the axes),
       'westoutside', 'southoutside' (a horizontal bar under them) or 'northoutside';
-    * ``label``: its label (``set(get(h,'XLabel'),'string',...)``, ``h.Label.String``)."""
+    * ``label``: its label (``set(get(h,'XLabel'),'string',...)``, ``h.Label.String``).
+
+    A colorbar may also show a colormap of its own -- MATLAB's ``colormap(cmap); colorbar`` on
+    an axes whose image is true colour (mrPrint's): ``cmap`` an N x 3 array (or a colormap name)
+    over the value range ``limits`` (default (0, 1): the CLim of such an axes); without
+    ``cmap`` the bar shows the panel image's colormap and range. ``ticks`` (positions in the
+    bar's values) with ``ticklabels`` (strings; None: the positions) replace the automatic
+    ticks -- a tick outside the range is not drawn, as in MATLAB; [] draws none. ``title``:
+    MATLAB's colorbar Title (a text above the bar), ``title_size`` its FontSize in points;
+    ``color``: MATLAB's Color (XColor/YColor) -- the bar's outline, ticks and tick labels, its
+    label and title (None: the window's default, black)."""
     location: str = "eastoutside"
     label: str = ""
+    cmap: Any = None
+    limits: tuple | None = None
+    ticks: list | None = None
+    ticklabels: list | None = None
+    title: str = ""
+    title_size: float | None = None
+    color: tuple | None = None
 
     def __post_init__(self):
         if self.location not in COLORBAR_LOCATIONS:
             raise ValueError(f"colorbar location: one of {COLORBAR_LOCATIONS}, "
                              f"got {self.location!r}")
+        self.color = _rgb_or_none(self.color, "a colorbar's color")
+        if self.limits is not None:
+            lo, hi = (float(v) for v in np.ravel(np.asarray(self.limits, dtype=float)))
+            if not (np.isfinite(lo) and np.isfinite(hi) and hi > lo):
+                raise ValueError(f"a colorbar's limits are (lo, hi) with lo < hi, got "
+                                 f"{self.limits!r}")
+            self.limits = (lo, hi)
+        if self.ticks is not None:
+            self.ticks = [float(t) for t in np.ravel(np.asarray(self.ticks, dtype=float))]
+            if self.ticklabels is not None:
+                self.ticklabels = [str(s) for s in self.ticklabels]
+                if len(self.ticklabels) != len(self.ticks):
+                    raise ValueError(f"a colorbar has a label per tick: {len(self.ticks)} "
+                                     f"ticks, {len(self.ticklabels)} labels")
+        elif self.ticklabels is not None:
+            raise ValueError("a colorbar's ticklabels need its ticks")
 
 
 @dataclass
@@ -254,6 +313,7 @@ class Panel:
       the keys (MATLAB's lines moved with ``set(h,'XData',...)``: mlrSpikeDetector's time-series
       cursor and magenta box). Give a panel new cursors with :func:`with_cursors`: a window then
       moves them in place instead of redrawing the panel.
+    * ``title_color``: the title's colour (MATLAB's ``set(title(...),'Color',c)``; None: black).
     """
     row: int
     col: int
@@ -279,6 +339,7 @@ class Panel:
     colorbar: Optional[Colorbar] = None
     cursors: list = field(default_factory=list)
     xticklabels: list | None = None    # MATLAB's XTickLabel, one per xtick (None: the values)
+    title_color: tuple | None = None
     # the panel this one was made from by with_cursors (everything but the cursors shared)
     _shared: Any = field(default=None, init=False, repr=False, compare=False)
 
@@ -308,7 +369,8 @@ class FigureSpec:
     grid of :class:`Panel` s, ``font_size`` for the titles (None: the window's default), and
     optional handlers (see the module docstring): ``on_click(panel_index, x, y, modifiers)``,
     ``on_key(key)`` and ``on_move(panel_index, x, y)``, each returning a new FigureSpec or None
-    (unchanged)."""
+    (unchanged). ``bgcolor``: the figure's colour (MATLAB's ``set(f,'color',c)``; None: white),
+    which a printout or a saved file has too."""
     name: str
     nrows: int
     ncols: int
@@ -317,6 +379,10 @@ class FigureSpec:
     on_click: Optional[Callable] = None
     on_key: Optional[Callable] = None
     on_move: Optional[Callable] = None
+    bgcolor: tuple | None = None
+
+    def __post_init__(self):
+        self.bgcolor = _rgb_or_none(self.bgcolor, "a figure's bgcolor")
 
     @property
     def interactive(self) -> bool:
@@ -485,6 +551,20 @@ def colorbar_scale(img: Image) -> tuple:
     if not hi > lo:
         hi = lo + 1.0
     return lo, hi, cmap
+
+
+def colorbar_colors(panel: Panel) -> tuple:
+    """``(lo, hi, colors)`` the colorbar of ``panel`` shows: its own ``cmap`` over its
+    ``limits`` ((0, 1) by default) when it has one, otherwise the panel image's
+    :func:`colorbar_scale`. ValueError when there is neither (a true-colour image and a
+    colorbar without a colormap)."""
+    cb = panel.colorbar
+    if cb is not None and cb.cmap is not None:
+        lo, hi = cb.limits if cb.limits is not None else (0.0, 1.0)
+        return float(lo), float(hi), colormap(cb.cmap)
+    if panel.image is None:
+        raise ValueError("a colorbar needs a colormap or an image")
+    return colorbar_scale(panel.image)
 
 
 # ----------------------------------------------------------------------------------------------

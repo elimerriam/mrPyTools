@@ -27,11 +27,22 @@ and outlined when the trace has an ``edgecolor``; its legend entry is a filled b
 its ``rotation`` (TextItem's angle: counter-clockwise, about the anchor, which sits in the text's
 own frame -- MATLAB's alignment and Rotation); it is drawn as a child of the panel's PlotItem,
 not of its ViewBox, which clips its children to the axes: MATLAB does not clip text.
+
+Printing and saving, as a MATLAB figure's File menu does: every graph window has a File menu
+(its own menu bar -- on macOS the screen's while the window is in front) with Save As...
+(:meth:`GraphWindow.save_figure`: PDF and SVG with lines and text as vectors and images at their
+own resolution, page = the window's size in points; PNG, TIFF, JPEG with twice the window's
+pixels), Print... (:meth:`GraphWindow.print_dialog`: Qt's print dialog -- macOS's, whose PDF
+button also saves a PDF -- then the figure fitted to the page) and Close Window. The figure is
+drawn on its colour (``FigureSpec.bgcolor``) by :func:`render_view`, which a file and a printout
+share with each other; :func:`save_figure` writes a FigureSpec without a window being shown
+(scripts: mrPrint's figure, plot/mrprint.py).
 """
 
 from __future__ import annotations
 
 import html
+import os
 import time
 import weakref
 
@@ -40,15 +51,22 @@ import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.ui import report_error
-from ..plot.figure import (FigureSpec, Panel, Text, Trace, colorbar_scale, cursors_only,
+from ..plot.figure import (FigureSpec, Panel, Text, Trace, colorbar_colors, cursors_only,
                            fill_polygons, image_extent, image_rgb8, panel_ydir, same_layout)
 
 __all__ = ["GraphWindow", "FillItem", "FillSample", "draw_figure", "key_name", "modifier_names",
-           "empty_cells"]
+           "empty_cells", "render_view", "save_view", "save_figure", "SAVE_FILTERS",
+           "RASTER_SCALE"]
 
 MOVE_INTERVAL = 1 / 30          # seconds between two on_move calls
 COLORBAR_SIZE = 50              # pixels: a horizontal colorbar's height, a vertical one's width
 TEXT_Z = 1.0                    # a text's z among its PlotItem's children (axes: 0.5)
+#: the file types Save As... writes (by the name's extension)
+SAVE_FILTERS = ("PDF (*.pdf);;SVG (*.svg);;PNG image (*.png);;TIFF image (*.tif *.tiff);;"
+                "JPEG image (*.jpg *.jpeg)")
+RASTER_SCALE = 2                # a saved PNG/TIFF/JPEG has twice the window's pixels
+_RASTER = {".png": "PNG", ".tif": "TIFF", ".tiff": "TIFF", ".jpg": "JPEG", ".jpeg": "JPEG",
+           ".bmp": "BMP"}
 
 
 def _rgb(c):
@@ -273,15 +291,24 @@ def _draw_image(plot, p: Panel):
 def _draw_text(plot, t: Text):
     """A TextItem for ``t``: anchored by its alignment in its own frame, turned by its rotation
     (degrees counter-clockwise on the screen, about the anchor: MATLAB's Rotation), not clipped
-    to the axes (:func:`_unclipped`)."""
+    to the axes (:func:`_unclipped`); boxed when it has an ``edgecolor`` / ``backgroundcolor``
+    (MATLAB's EdgeColor / BackgroundColor), at its ``fontsize`` in points."""
     anchor = (_HALIGN.get(t.halign, 0.0), _VALIGN.get(t.valign, 0.5))
     angle = float(getattr(t, "rotation", 0.0))
+    edge, fill = getattr(t, "edgecolor", None), getattr(t, "backgroundcolor", None)
+    box = dict(border=None if edge is None else pg.mkPen(_rgb(edge), width=1),
+               fill=None if fill is None else pg.mkBrush(_rgb(fill)))
     if t.parts:                     # one line in several colours
         spans = "".join('<span style="color: rgb(%d, %d, %d)">%s</span>'
                         % (*_rgb(c), html.escape(s).replace(" ", "&nbsp;")) for s, c in t.parts)
-        item = pg.TextItem(html=spans, anchor=anchor, angle=angle)
+        item = pg.TextItem(html=spans, anchor=anchor, angle=angle, **box)
     else:
-        item = pg.TextItem(t.text, color=_rgb(t.color), anchor=anchor, angle=angle)
+        item = pg.TextItem(t.text, color=_rgb(t.color), anchor=anchor, angle=angle, **box)
+    size = getattr(t, "fontsize", None)
+    if size is not None:
+        font = QtGui.QFont(item.textItem.font())
+        font.setPointSizeF(float(size))
+        item.setFont(font)
     plot.addItem(item, ignoreBounds=True)
     _unclipped(plot, item, float(t.x), float(t.y))
     return item
@@ -324,10 +351,14 @@ def _static(plot: pg.PlotItem):
 
 def _draw_colorbar(bar: pg.PlotItem, p: Panel):
     """MATLAB's colorbar of the panel's image in the PlotItem ``bar``: the colormap as a strip
-    over the value range (plot/figure.py colorbar_scale), ticks on the outer axis, the label."""
-    lo, hi, cmap = colorbar_scale(p.image)
-    strip = np.round(255 * np.asarray(cmap, float)).astype(np.uint8)
-    horizontal = p.colorbar.location in ("southoutside", "northoutside")
+    over the value range (plot/figure.py colorbar_colors: the image's colormap, or the bar's
+    own ``cmap`` over its ``limits``), ticks on the outer axis -- the bar's ``ticks`` and
+    ``ticklabels`` when it has them (one outside the range is not drawn) --, the label, the
+    ``title`` above the bar, and the bar's ``color`` for its outline, ticks and texts."""
+    cb = p.colorbar
+    lo, hi, cmap = colorbar_colors(p)
+    strip = np.round(255 * np.clip(np.asarray(cmap, float), 0.0, 1.0)).astype(np.uint8)
+    horizontal = cb.location in ("southoutside", "northoutside")
     item = pg.ImageItem(axisOrder="row-major")
     if horizontal:
         item.setImage(np.ascontiguousarray(strip[None, :, :]), autoLevels=False, levels=(0, 255))
@@ -337,26 +368,48 @@ def _draw_colorbar(bar: pg.PlotItem, p: Panel):
         item.setRect(QtCore.QRectF(0.0, lo, 1.0, hi - lo))
     bar.addItem(item)
     _static(bar)
+    color = getattr(cb, "color", None)
+    if color is not None:           # MATLAB's colorbar box: an outline in its Color
+        x = [lo, hi, hi, lo, lo] if horizontal else [0.0, 1.0, 1.0, 0.0, 0.0]
+        y = [0.0, 0.0, 1.0, 1.0, 0.0] if horizontal else [lo, lo, hi, hi, lo]
+        bar.addItem(pg.PlotDataItem(x, y, pen=pg.mkPen(_rgb(color), width=1)))
     if horizontal:
         bar.hideAxis("left")
-        side = "bottom" if p.colorbar.location == "southoutside" else "top"
+        side = "bottom" if cb.location == "southoutside" else "top"
         if side == "top":
             bar.hideAxis("bottom")
             bar.showAxis("top")
         bar.setXRange(lo, hi, padding=0)
         bar.setYRange(0.0, 1.0, padding=0)
-        bar.setLabel(side, p.colorbar.label)
-        bar.setMaximumHeight(COLORBAR_SIZE + (18 if p.colorbar.label else 0))
     else:
         bar.hideAxis("bottom")
-        side = "right" if p.colorbar.location == "eastoutside" else "left"
+        side = "right" if cb.location == "eastoutside" else "left"
         if side == "right":
             bar.hideAxis("left")
             bar.showAxis("right")
         bar.setYRange(lo, hi, padding=0)
         bar.setXRange(0.0, 1.0, padding=0)
-        bar.setLabel(side, p.colorbar.label)
-        bar.setMaximumWidth(COLORBAR_SIZE + (18 if p.colorbar.label else 0))
+    axis = bar.getAxis(side)
+    ticks = getattr(cb, "ticks", None)
+    if ticks is not None:
+        labels = cb.ticklabels if cb.ticklabels is not None else [f"{t:g}" for t in ticks]
+        axis.setTicks([[(float(t), str(s)) for t, s in zip(ticks, labels) if lo <= t <= hi], []])
+    if color is not None:
+        axis.setPen(pg.mkPen(_rgb(color)))
+        axis.setTextPen(pg.mkPen(_rgb(color)))
+    label_args = {} if color is None else {"color": "#%02x%02x%02x" % _rgb(color)}
+    bar.setLabel(side, cb.label, **label_args)
+    extra = 18 if cb.label else 0
+    title = getattr(cb, "title", "")
+    if title:
+        size = getattr(cb, "title_size", None)
+        bar.setTitle(html.escape(title), size=f"{size}pt" if size else "11pt",
+                     color=_rgb(color) if color is not None else "k")
+        extra += 30                 # (the PlotItem's title row)
+    if horizontal:
+        bar.setMaximumHeight(COLORBAR_SIZE + extra)
+    else:
+        bar.setMaximumWidth(COLORBAR_SIZE + (18 if cb.label else 0))
 
 
 def _draw_cursors(plot: pg.PlotItem, p: Panel) -> list:
@@ -383,7 +436,9 @@ def _fill_panel(plot: pg.PlotItem, p: Panel, font_pt) -> list:
         _draw_text(plot, t)
     if p.title:
         txt = "<br>".join(html.escape(line) for line in p.title.split("\n"))
-        plot.setTitle(txt, size=f"{font_pt}pt" if font_pt else "11pt", color="k")
+        title_color = getattr(p, "title_color", None)
+        plot.setTitle(txt, size=f"{font_pt}pt" if font_pt else "11pt",
+                      color=_rgb(title_color) if title_color is not None else "k")
     if p.xlabel:
         plot.setLabel("bottom", "<br>".join(html.escape(x) for x in p.xlabel.split("\n")))
     else:
@@ -490,6 +545,167 @@ def draw_figure(layout: pg.GraphicsLayoutWidget, spec: FigureSpec):
     return _draw_all(layout, spec)[1]
 
 
+# -- printing and saving (a MATLAB figure's File > Print... / Save As...) ----------------------
+def _qcolor(c) -> QtGui.QColor:
+    """An RGB triple (0-1) as a QColor; None: white (a figure's default colour)."""
+    return QtGui.QColor(255, 255, 255) if c is None else QtGui.QColor(*_rgb(c))
+
+
+def _export_mode(view, on: bool, opts=None):
+    """pyqtgraph's export mode on every item of the view's scene (what its exporters do around
+    a render: items drop hover decorations, scatter symbols follow ``resolutionScale``)."""
+    for item in view.scene().items():
+        if hasattr(item, "setExportMode"):
+            try:
+                item.setExportMode(on, dict(opts or {}))
+            except Exception:  # noqa: BLE001  (an item that cannot: drawn as it is)
+                pass
+
+
+def render_view(view, painter: QtGui.QPainter, target, bgcolor=None, *, scale=1.0):
+    """Paint the figure the view ``view`` (a GraphicsLayoutWidget) shows into the rectangle
+    ``target`` (QRectF, in the painter's device units): the figure's colour ``bgcolor`` (RGB
+    0-1; None: white) over all of it, then the scene, scaled to fit and centred, its
+    proportions kept. On a vector device (PDF, SVG, a printer) lines and text stay vectors and
+    images keep their own pixels, drawn unsmoothed (as MATLAB prints an image). ``scale``: the
+    raster's pixels per window pixel (pyqtgraph's resolutionScale for scatter symbols)."""
+    target = QtCore.QRectF(target)
+    painter.fillRect(target, _qcolor(bgcolor))
+    hint = QtGui.QPainter.RenderHint
+    painter.setRenderHint(hint.Antialiasing, True)
+    painter.setRenderHint(hint.TextAntialiasing, True)
+    painter.setRenderHint(hint.SmoothPixmapTransform, False)
+    _export_mode(view, True, {"antialias": True, "painter": painter,
+                              "background": _qcolor(bgcolor), "resolutionScale": float(scale)})
+    try:
+        view.scene().render(painter, target, QtCore.QRectF(view.viewRect()),
+                            QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+    finally:
+        _export_mode(view, False)
+
+
+def _view_size(view) -> tuple:
+    """The view's size in logical pixels (= points on macOS: 72 per inch), at least 1 x 1."""
+    s = view.size()
+    return max(1, int(s.width())), max(1, int(s.height()))
+
+
+def save_view(view, path, bgcolor=None, *, title="", scale=RASTER_SCALE) -> str:
+    """Write the figure the view ``view`` shows to ``path``, its type by the extension: '.pdf'
+    -- a page the size of the window in points (one window pixel a point), lines and text as
+    vectors, images at their own resolution --, '.svg' (the same, as SVG), or a raster
+    ('.png', '.tif', '.tiff', '.jpg', '.jpeg', '.bmp') with ``scale`` x the window's pixels.
+    ``bgcolor``: the figure's colour; ``title``: the document's title. Returns the path;
+    ValueError for another extension, OSError when the file cannot be written."""
+    path = os.fspath(path)
+    ext = os.path.splitext(path)[1].lower()
+    w, h = _view_size(view)
+    target = QtCore.QRectF(0, 0, w, h)
+    painter = QtGui.QPainter()
+    if ext == ".pdf":
+        writer = QtGui.QPdfWriter(path)
+        writer.setResolution(72)
+        writer.setPageSize(QtGui.QPageSize(QtCore.QSizeF(w, h), QtGui.QPageSize.Unit.Point,
+                                           "", QtGui.QPageSize.SizeMatchPolicy.ExactMatch))
+        writer.setPageMargins(QtCore.QMarginsF(0, 0, 0, 0), QtGui.QPageLayout.Unit.Point)
+        writer.setTitle(str(title))
+        writer.setCreator("mrPyTools")
+        if not painter.begin(writer):
+            raise OSError(f"cannot write {path}")
+        try:
+            render_view(view, painter, target, bgcolor)
+        finally:
+            painter.end()
+        return path
+    if ext == ".svg":
+        from PySide6 import QtSvg
+        gen = QtSvg.QSvgGenerator()
+        gen.setFileName(path)
+        gen.setSize(QtCore.QSize(w, h))
+        gen.setViewBox(QtCore.QRect(0, 0, w, h))
+        gen.setResolution(72)
+        gen.setTitle(str(title))
+        if not painter.begin(gen):
+            raise OSError(f"cannot write {path}")
+        try:
+            render_view(view, painter, target, bgcolor)
+        finally:
+            painter.end()
+        return path
+    fmt = _RASTER.get(ext)
+    if fmt is None:
+        raise ValueError(f"cannot save a figure as '{ext or path}': use .pdf, .svg, .png, .tif, "
+                         ".jpg or .bmp")
+    s = float(scale)
+    img = QtGui.QImage(int(round(w * s)), int(round(h * s)), QtGui.QImage.Format.Format_RGB32)
+    img.setDevicePixelRatio(s)          # (the painter works in window pixels, lines scale too)
+    img.fill(_qcolor(bgcolor))
+    if not painter.begin(img):
+        raise OSError(f"cannot draw the figure for {path}")
+    try:
+        render_view(view, painter, target, bgcolor, scale=s)
+    finally:
+        painter.end()
+    if not img.save(path, fmt):
+        raise OSError(f"cannot write {path} (no {fmt} writer, or the folder is not writable)")
+    return path
+
+
+def _fit(page: QtCore.QRectF, w: float, h: float) -> QtCore.QRectF:
+    """The largest rectangle of proportions w x h centred in ``page``."""
+    k = min(page.width() / w, page.height() / h)
+    fw, fh = w * k, h * k
+    return QtCore.QRectF(page.x() + (page.width() - fw) / 2, page.y() + (page.height() - fh) / 2,
+                         fw, fh)
+
+
+def print_view(view, printer, bgcolor=None):
+    """Print the figure the view ``view`` shows on ``printer`` (a QPrinter the print dialog set
+    up): fitted to the printable area of the page, centred, at 72 device pixels per inch so
+    that a line one window pixel wide prints one point wide (pyqtgraph's lines are cosmetic:
+    device pixels) -- lines and text stay vectors, images keep their pixels."""
+    from PySide6 import QtPrintSupport
+    printer.setResolution(72)
+    painter = QtGui.QPainter()
+    if not painter.begin(printer):
+        raise OSError("cannot start printing (the printer refused the job)")
+    try:
+        page = printer.pageRect(QtPrintSupport.QPrinter.Unit.DevicePixel)
+        w, h = _view_size(view)
+        render_view(view, painter, _fit(QtCore.QRectF(0, 0, page.width(), page.height()), w, h),
+                    bgcolor)
+    finally:
+        painter.end()
+
+
+def save_figure(figure, path, *, size=(900, 650), scale=RASTER_SCALE) -> str:
+    """Write ``figure`` -- a :class:`~mrpytools.plot.figure.FigureSpec`, or the handle of a
+    figure shown in a graph window -- to ``path`` as Save As... does (:func:`save_view`; the
+    type by the extension: .pdf, .svg, .png, .tif, .jpg). A FigureSpec is drawn in a graph
+    window of ``size`` pixels that is never shown, so a script can save mrPrint's figure
+    (``save_figure(mr_print(v, use_default=True, show=False), 'flat.pdf')``). Needs a
+    QApplication (made here if there is none; without a display set QT_QPA_PLATFORM=offscreen).
+    Returns the path."""
+    window = getattr(figure, "window", None)
+    if isinstance(window, GraphWindow):
+        return window.save_figure(path, scale=scale)
+    if not isinstance(figure, FigureSpec):
+        raise TypeError(f"save_figure takes a FigureSpec or a figure handle, got "
+                        f"{type(figure).__name__}")
+    if QtWidgets.QApplication.instance() is None:
+        save_figure._app = QtWidgets.QApplication([])      # (kept: Qt needs it alive)
+    w = GraphWindow()
+    try:
+        w.setAttribute(QtCore.Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        w.resize(int(size[0]), int(size[1]))
+        w.show()
+        w.show_figure(figure, raise_window=False)
+        QtWidgets.QApplication.processEvents()
+        return w.save_figure(path, scale=scale)
+    finally:
+        w.close()
+
+
 # -- events -> the names plot/figure.py uses ----------------------------------------------------
 _KEYS = {QtCore.Qt.Key.Key_Left: "left", QtCore.Qt.Key.Key_Right: "right",
          QtCore.Qt.Key.Key_Up: "up", QtCore.Qt.Key.Key_Down: "down",
@@ -576,6 +792,28 @@ class GraphWindow(QtWidgets.QMainWindow):
         scene = self.layout_widget.scene()
         scene.sigMouseClicked.connect(self._clicked)
         scene.sigMouseMoved.connect(self._moved)
+        self._build_menu()
+
+    def _build_menu(self):
+        """The window's File menu, a MATLAB figure's: Save As... (Shift-Cmd-S), Print...
+        (Cmd-P), Close Window (Cmd-W). On macOS the window's menu bar is the screen's while the
+        window is in front."""
+        m = self.menuBar().addMenu("File")
+
+        def add(text, slot, key):
+            a = QtGui.QAction(text, self)
+            a.setShortcut(QtGui.QKeySequence(key))
+            a.setMenuRole(QtGui.QAction.MenuRole.NoRole)
+            a.triggered.connect(slot)
+            m.addAction(a)
+            return a
+        self.save_action = add("Save As...", lambda checked=False: self.save_dialog(),
+                               QtGui.QKeySequence.StandardKey.SaveAs)
+        self.print_action = add("Print...", lambda checked=False: self.print_dialog(),
+                                QtGui.QKeySequence.StandardKey.Print)
+        m.addSeparator()
+        self.close_action = add("Close Window", lambda checked=False: self.close(),
+                                QtGui.QKeySequence.StandardKey.Close)
 
     # -- drawing ----------------------------------------------------------------------------
     def show_figure(self, spec: FigureSpec, raise_window: bool = True):
@@ -610,6 +848,8 @@ class GraphWindow(QtWidgets.QMainWindow):
         old = self.spec
         partial = (old is not None and len(self._items) == len(old.panels)
                    and same_layout(old, spec))
+        bg = getattr(spec, "bgcolor", None)
+        self.layout_widget.setBackground(_rgb(bg) if bg is not None else "w")
         try:
             state = None
             if partial:
@@ -661,6 +901,77 @@ class GraphWindow(QtWidgets.QMainWindow):
         self._items = []
         self._cursor_items = []
         self.spec = None
+
+    # -- printing and saving -----------------------------------------------------------------
+    #: the folder Save As... offers first: the last one a figure was saved into (shared by the
+    #: graph windows of a session), else the home folder -- not the session's own folder
+    last_save_dir = None
+
+    def _bgcolor(self):
+        return getattr(self.spec, "bgcolor", None) if self.spec is not None else None
+
+    def _flush(self):
+        """Draw a redraw still waiting (a click's or key's), so that what is saved or printed
+        is the figure the handle shows."""
+        if self._pending is not None and not self._dispatching:
+            self._draw_timer.stop()
+            self._draw_pending()
+
+    def save_figure(self, path, *, scale=RASTER_SCALE) -> str:
+        """Save the figure shown to ``path`` -- PDF, SVG, PNG, TIFF or JPEG by the extension
+        (:func:`save_view`). Returns the path."""
+        self._flush()
+        title = self.spec.name if self.spec is not None else self.windowTitle()
+        return save_view(self.layout_widget, path, self._bgcolor(), title=title, scale=scale)
+
+    def save_dialog(self):
+        """File > Save As...: a file dialog (PDF, SVG, PNG, TIFF, JPEG; a name without an
+        extension takes the chosen type's), then :meth:`save_figure`. Returns the path written,
+        or None if cancelled; an error goes to an error dialog."""
+        start_dir = GraphWindow.last_save_dir or os.path.expanduser("~")
+        name = "".join(c if (c.isalnum() or c in " -_.") else "_" for c in self.windowTitle())
+        start = os.path.join(start_dir, (name.strip() or "figure") + ".pdf")
+        path, chosen = QtWidgets.QFileDialog.getSaveFileName(self, "Save figure as", start,
+                                                             SAVE_FILTERS)
+        if not path:
+            return None
+        if not os.path.splitext(path)[1]:
+            ext = chosen.split("*")[1].split(")")[0].split()[0] if "*" in chosen else ".pdf"
+            path += ext
+        try:
+            self.save_figure(path)
+        except Exception as e:  # noqa: BLE001
+            report_error(e, title="Save figure")
+            return None
+        GraphWindow.last_save_dir = os.path.dirname(path)
+        return path
+
+    def print_to(self, printer):
+        """Print the figure shown on ``printer`` (a QPrinter, set up): :func:`print_view`."""
+        self._flush()
+        print_view(self.layout_widget, printer, self._bgcolor())
+
+    def print_dialog(self) -> bool:
+        """File > Print...: Qt's print dialog (macOS's own, whose PDF button saves a PDF too;
+        a figure wider than tall starts in landscape), then the figure fitted to the page
+        (:meth:`print_to`). Returns True when printed, False if cancelled; an error goes to
+        an error dialog."""
+        from PySide6 import QtPrintSupport
+        printer = QtPrintSupport.QPrinter(QtPrintSupport.QPrinter.PrinterMode.HighResolution)
+        printer.setDocName(self.windowTitle())
+        w, h = _view_size(self.layout_widget)
+        if w > h:
+            printer.setPageOrientation(QtGui.QPageLayout.Orientation.Landscape)
+        dlg = QtPrintSupport.QPrintDialog(printer, self)
+        dlg.setWindowTitle("Print figure")
+        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return False
+        try:
+            self.print_to(printer)
+        except Exception as e:  # noqa: BLE001
+            report_error(e, title="Print figure")
+            return False
+        return True
 
     # -- events ------------------------------------------------------------------------------
     def panel_at(self, scene_pos):

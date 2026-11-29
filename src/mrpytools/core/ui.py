@@ -13,8 +13,9 @@ the one in use is ``mlr.ui`` (core/mlr.py):
   ``warnings.warn``, disp messages go nowhere but the log, figures are kept but not drawn);
 * :class:`HeadlessUI` is the same and records every call, for tests (tests/conftest.py gives
   every test a fresh one);
-* ``gui.dialogs.QtUI`` is the main window's: Qt dialogs, the window's sync/redraw, error dialogs,
-  graph windows.
+* ``gui.dialogs.QtUI`` is the main windows': Qt dialogs, the windows' sync/redraw, error dialogs,
+  graph windows -- one for every window open on the session (Window > New Window), its
+  Qt-free part core/windows.py ``WindowsUI``: a view's calls go to its own window.
 
 Install one with ``mlr.install_ui(ui)`` (which returns the previous one) or ``with use_ui(ui):``.
 The old hooks ``mlr.warn``, ``mlr.disp``, ``mlr.ask``, ``mlr.params_dialog``, ``mlr.progress``,
@@ -416,7 +417,8 @@ class UserInterface:
         #: figure's handles): 'clippingOverlaysListbox', 'clippingOverlaysValue',
         #: 'clipAcrossOverlays', 'alphaSlider', 'overlayMinSlider', 'overlayMaxSlider',
         #: 'colorBlendingPopup' (core/viewget_analysis.py). None = no GUI: MATLAB's no-GUI
-        #: branches. The main window keeps it current (gui/logic.py update_gui_state).
+        #: branches. The main window keeps it current (gui/logic.py update_gui_state); with
+        #: windows, each window keeps its view's (view_gui_state, core/windows.py).
         self.gui_state = None
         self._graph_figures: list = []        # open graph-window figures (MLR.graphFigure)
         self._named_figures: dict = {}        # name -> the open figure of a named window
@@ -736,6 +738,15 @@ class UserInterface:
     def refresh_display(self, view_num=None):
         """refreshMLRDisplay(viewNum): redraw that view's window. Nothing without a GUI."""
         self._record("refresh_display", view_num)
+
+    def view_gui_state(self, view, create=False):
+        """The widget values viewGet's GUI branches read for ``view`` -- MATLAB's
+        ``guidata(view.figure)`` --: here :attr:`gui_state`, the same for every view (None without
+        a GUI; ``create``: an empty dict made first). A GUI with several windows gives each
+        view its window's (core/windows.py WindowsUI)."""
+        if self.gui_state is None and create:
+            self.gui_state = {}
+        return self.gui_state
 
     def drawnow(self):
         """MATLAB's ``drawnow`` in the middle of a command: what was drawn so far is painted now

@@ -95,12 +95,13 @@ def clipping_labels(v, overlay_list) -> list[str]:
 
 
 def update_gui_state(v, clip_across: bool, clipping_value: int, alpha=None, omin=None, omax=None):
-    """Keep ``mlr.ui.gui_state`` (read by viewGet's GUI branches: clippingOverlayList,
-    curClippingOverlay, alpha, overlayMin/Max) consistent with the widgets."""
-    gs = mlr.ui.gui_state
+    """Keep the widget values of ``v``'s window (``mlr.ui.view_gui_state(v)``: read by viewGet's
+    GUI branches -- clippingOverlayList, curClippingOverlay, alpha, overlayMin/Max) consistent
+    with the widgets. Returns them (an empty dict, kept nowhere, for a view without a window
+    while windows are open)."""
+    gs = mlr.ui.view_gui_state(v, create=True)
     if gs is None:
         gs = {}
-        mlr.ui.gui_state = gs
     gs["clipAcrossOverlays"] = bool(clip_across)
     lst = _ints(_vg(v, "clippingOverlayList"))
     gs["clippingOverlaysListbox"] = clipping_labels(v, lst) if lst else []

@@ -1670,6 +1670,63 @@ drawing at :324 ("MATLAB errors fixed" below).
   numbers in arrays ([1e20 1], [2^53 1], ...), which keep int2str's exact digits here until
   MATLAB's answer is recorded.
 
+## File > Print... (mrPrint) and printing figures (2026-11-29)
+
+File > Print... (mrLoadRetGUI.m:1003 printMenuItem_Callback -> GUI/mrPrint.m) is
+plot/mrprint.py ``mr_print``: refreshMLRDisplay's image (render/display.py), the dialog 'Print
+figure options' with mrPrint's rows (``print_params_info``), then the 'Print figure' -- a
+FigureSpec, Qt-free -- in the graph window: the image (flat maps masked by maskType, upsampled
+with mrTools' upSample/upBlur -- io/flat.py, the MEX upConv's arithmetic, 'zero' edges for
+upSample --, the smoothed ROI outlines painted in by getROIPerimeterRGB -- ``roi_perimeter_rgb``:
+blur, then the Image Processing Toolbox's strel('disk',32) closing, imfill 'holes', bwperim and
+strel('square',2*width), render/imgproc.py), the ROI lines and their boxed name labels, the colour
+bar (the main window's colormap, colorbarTitle, the foreground colour) and the title, on a white
+or black figure. A surface base prints as an image too: ``render_surface`` rasterises MATLAB's
+unlit 'interp' patches (the bases shown with it, the ROI patches at roiAlpha) seen from
+setMLRViewAngle's camera. Scripts: ``mr_print(v, use_default=True)`` (mrPrint(v,'useDefault=1'),
+mlrAnatDBPut's call), ``params={...}`` instead of the dialog, ``show=False``; the figure is
+written to a file with gui/graphwindow.py ``save_figure(spec, 'flat.pdf')``. The morphology is
+checked against MATLAB's published neighbourhoods (strel('disk',5): 69 in 9 x 9, 6 strels of 18;
+strel('disk',8): 185, 4 strels of 24) and brute-force definitions, getROIPerimeterRGB against a
+statement-by-statement transcription (tests/test_mrprint.py), and everything against MATLAB by
+validation/mrprint_check.m (suite 'mrprint', not run yet: the morphology on fixed images,
+getROIPerimeterRGB itself on synthetic ROIs, and mrPrint's own figures harvested from mrLoadRet's
+window for the flat map and the volume base, default and given options).
+
+**Printing and saving.** MATLAB's mrPrint leaves printing to the figure (its printdlg and
+printpreview are commented out, mrPrint.m:451-452): the user prints from the figure's File menu.
+Every graph window here has a File menu (on macOS the screen's menu bar while the window is in
+front, as MATLAB figures have theirs): Save As... (Shift-Cmd-S; PDF and SVG keep lines and text
+as vectors and images at their own pixels, on a page the size of the window, one window pixel a
+point; PNG, TIFF, JPEG with twice the window's pixels), Print... (Cmd-P; Qt's print dialog --
+macOS's own, whose PDF button saves a PDF too --, the figure fitted to the page, printed at 72
+device pixels an inch so that a 1-pixel line prints 1 point wide) and Close Window (Cmd-W).
+Both carry the figure's colour. Save As... starts in the home folder (then the last folder used),
+not in the session's.
+
+| MATLAB | mrPyTools | |
+|---|---|---|
+| the ROI labels: the outlines are refreshMLRDisplay's ROIs in ROI-number order (mrPrint.m:32-38), named with `viewGet(v,'roiName',visibleROIs(rnum))` (:389), and visibleROIs puts the selected ROI last (viewGet.m:2335): with several ROIs and the selected one not the last, the names land on the wrong outlines (ROIs 1, 2 with 1 selected: ROI 1's outline is labelled with ROI 2's name and the reverse) | each outline carries its own ROI's name | Fixed (`matlab=True`) |
+| the colour bar: `colormap(cmap); colorbar` on an axes showing a true-colour image spans 0 to 1 (its CLim), and gets the main window's tick positions linspace(0.5, 256.5, 5) -- pixel positions of the window's colour-bar image -- with its five labels (:336-344): only the first, the lowest value, falls on the bar, at its middle (as far as the code shows: mrprint_check records what R2025b draws) | the five labels at 0, 1/4, 1/2, 3/4 and 1 of the bar, where those values are | Fixed (`matlab=True`) |
+| upsampling divides the blurred mask by its maximum (:170): with nothing masked -- maskType 'None' is not, but 'Circular' or 'Remove black' finding no black pixel, as on every flat makeFlat makes (NaN outside the patch) -- 0/0 makes the mask NaN and then the whole image (:211) | the mask stays 0 | Fixed (`matlab=True`) |
+| whichROIisMask: its mask comes from getROIPerimeterRGB, which runs only with roiSmooth on a flat map; otherwise `dataMask` is undefined and mrPrint errors (:198-206); a number beyond the ROIs gives [] and an error; with upsampling the mask has the twice-upsampled canvas' size and on a non-square image the transposed one, and the base's RGB the original size: errors | the mask is made whenever it is asked for (also without roiSmooth), at the image's size, the base upsampled as the image; a number beyond the ROIs is ignored with a warning | Fixed (`matlab=True` raises) |
+| getROIPerimeterRGB's canvas is imageSize rows x columns but indexed (column, row) (:480, :535, :542) and painted back transposed (:187-194): on a non-square flat map the ROI pixels in the columns beyond the image's height are dropped -- no outline there | the canvas is columns x rows: every pixel reachable (a square image -- makeFlat's flats are square -- is unchanged) | Fixed (`matlab=True`) |
+| roiLineWidth 0 ("Set to 0 if you don't want to display ROIs") with roiSmooth: filledPerimeter 0 grows the ROI by a disk of radius 0, i.e. not at all, and subtracts it (:574-576): the ROI's pixels get minus their colour, black once clipped (:216); a fractional width with filledPerimeter makes strel('square', 2*width) fail (:567) | width 0 draws no ROI; strel('square', round(2*width)) | Fixed (`matlab=True`) |
+| the multi-axis display: refreshMLRDisplay returns a cell of images and of ROI lists, and `image(img)` errors (:273) | the single-axis image of the current slice orientation (disp_base), with a message | Fixed (`matlab=True` raises) |
+| a surface shown with others (multiDisplay): drawn at viewGet 'baseSurface', its own coordinates (:238; refreshMLRDisplay converts them into the current base's frame with getBaseSurface), and with the current base's ROI colours, whatever its vertices (:265-267) | where the main window draws it (refresh_display's altBases), with its own ROIs | Fixed (`matlab=True`) |
+| mrPrint takes the colours from the main window's colour-bar image (:99-104): a base whose colour bar the window hides (a base overlay) leaves an old image there -- another overlay's colours -- or none, and then mrPrint errors | no colour bar, with a message | Not reproduced |
+| the one-time warning (:446-450) points to the figure's File/Export Setup and eps | the same advice for this window's menus: "...try saving the figure as a PDF or SVG (File > Save As... in its window) and printing that" | Changed text |
+| a surface is an OpenGL patch in the figure's axes, framed by camva 9 about the last base's mean vertex (:258-263) | an image of `surface_size` pixels (800) on its long side, framed tightly about the surfaces' projection; an ROI patch shows on the faces where it is in front (MATLAB's coplanar patches can z-fight) | Visible difference (framing) |
+| 'Circular' / 'Remove black' look for base pixels <= 0 (:122-149); NaN is not <= 0, so on makeFlat's flats (NaN outside the patch) neither masks anything: the outside shows baseNaNsColor (black by default) | kept (a visible quirk); `mr_print(..., mask_nan=True)` lets the masks see NaN as black -- a clean disk or patch on the figure's colour | Kept; his call |
+| getROIPerimeterRGB is given the size of the already upsampled image and multiplies it again (:185, :480): its canvas holds 4 times the upsampled image's pixels at upSampleFactor 1, 16 at 2 | the same outlines, computed only where the image reaches plus a margin wider than every step's reach (the median counts the zeros left out; tests compare with the whole canvas) | Same result |
+| `blur` is the first on the path: matlabPyrTools' on the owner's (as for flats); upSample's upConv with 'zero' edges is the MEX's -- an Apple Silicon MATLAB without a compiled upConv runs upConv.m, which reflects at the edges ('Using REFLECT1') | matlabPyrTools' blur (`blur_toolbox='mrTools'` the other); the MEX's arithmetic (mrprint_check records which ran) | Same as the owner's MATLAB |
+
+Pieces mrPrint added to the figures (plot/figure.py, drawn by gui/graphwindow.py): a figure's
+colour (`FigureSpec.bgcolor`), a title's colour (`Panel.title_color`), a colour bar with a
+colormap of its own over given limits, its own ticks and labels, a title and a colour
+(`Colorbar.cmap/limits/ticks/ticklabels/title/title_size/color`), and boxed text
+(`Text.edgecolor/backgroundcolor/fontsize`).
+
 ## ROI > Convert and Show > Set Group (2026-11-29)
 
 ROI > Convert > Convert cortical depth (ROI/convertROICorticalDepth.m), ROI > Convert > Convert
@@ -1911,6 +1968,43 @@ value (the erAnal's count).
 | FIX (data; the main session's call 2026-11-28, open to the user's veto): saveAnalysis' Merge (saveAnalysis.m:77-150) merges the analysis with the file's when their type and group match, whatever function made them -- otherwise "(saveAnalysis) Merge failed. Save analysis aborted." and nothing is written. Types are shared between functions: eventRelatedGlm and GLM_v2's glmAnalysis both make 'glmAnal' (and GLM_v2 recomputes eventRelatedGlm's analyses under their own name), PluginAlt's modelCoranalFromGlm makes 'corAnal' -- the file then holds scans of two models under one analysis, its params and d mixed | an existing analysis made by another function (both `function` fields set and different) takes MATLAB's mismatch path: "Merge failed", the message names both functions and the file; the file is unchanged and the new analysis stays installed, unsaved (File > Analysis > Save asks Merge / Rename / Overwrite). A file without a function field merges as before. `save_analysis(..., fix_function_mismatch=False)` merges as MATLAB (by type and group alone). Every merge the port makes on its own is between analyses of one function (corAnal, eventRelated -- eventRelatedMultiple writes 'eventRelated' too --, eventRelatedGlm, timeSeriesStats, glmAnalysis; the example sessions' corAnal and erAnal files) | edit/filesave.py `save_analysis` |
 | loadScan's d.dicom (kept in the analysis' d) | not there (viewGet 'dicom' is ported since 2026-11-29; load_scan does not set it); d.noiseModel (the effective statistics' numbers, glmPlot's standard errors) with the default statistics | analysis.py |
 | Kept (visible quirks): getNumSlicesAtATime switches to single precision whenever it would do two rows at a time -- also for a box (or an ROI box) two voxels wide in x, which fits ("Maximum blocksize ... reached. Switching to single precision."), and glmAnalysis keeps the precision for the later scans, while the overlays' NaN volumes take the precision after the loop; reshapeToRoiBox makes ROI analyses' maps double (`NaN(...)`), so their p maps are adjusted in double whatever the precision; a one-EV contrast is named as its EV, and with outputEstimatesAsOverlays it replaces that EV's estimate overlay at install (viewSet newOverlay replaces an overlay of the same name); glmAnalysis' batching of ROI loads counts a load's voxels on the slices from its batch's start (it only groups the loads); the T overlays' range in the statistic's class, the F overlays' in double (`range(2) = min(max(...))` is the maximum); glmAnal.d is 1 x max(scanNum) until viewSet newAnalysis reconciles it; a deconvAnal gets clipAcrossOverlays 1 (isanalysis knows glmAnal and glmAnalStats only); two redraws, before and after saving | as MATLAB | analysis.py |
+
+## Window > New Window: several windows on one session (2026-11-29)
+
+Window > New Window (mrLoadRetGUI.m:1777 newWindowMenuItem_Callback, `mrOpenWindow('',[])`)
+opens another mrLoadRet window on the session: gui/mainwindow.py `MainWindow._new_window`, with
+core/lastview.py `mr_open_window(last_view=None, figure=window)` for the view. MATLAB keeps a
+figure per view (`view.figure`; mlrGuiSet, refreshMLRDisplay, viewGet's GUI branches and getpts
+act on the view's own figure; the session, the graph window, the clipboard and the panel list
+are shared); here one user interface serves every main window (gui/dialogs.py QtUI, installed as
+`mlr.ui` by the first window, joined by the others, put back by the last), and its Qt-free part,
+core/windows.py `WindowsUI`, routes a view's `gui_set` / `refresh_display` /
+`update_interrogator` / `get_points` / `view_gui_state` to the window its `figure` field holds
+(nothing for a view without one: a script's, a deleted one, File > Import > Group's temporary
+view) and parents dialogs to the window whose command, redraw or job end runs (else the active
+window). viewGet's GUI branches (alpha, overlayMin/Max, curClippingOverlay, clippingOverlayList,
+colorBlending) read the view's window's widget values (`mlr.ui.view_gui_state(v)`; with one
+window, or none, the same as before). The job runner (core/jobs.py, gui/jobs.py) is shared:
+`JobRunner.stop` cancels the job of a closing window's view and keeps the runner for the others.
+Tests: tests/test_windows.py (Qt-free: routing, the asking window, the GUI branches, New
+Window's view, closing, the runner's stop) and tests/test_gui.py (two windows on the example
+session and on a synthetic one: the menu item, routing, Close Window, one analysis at a time,
+File > Quit, the plugin panel per window).
+
+| MATLAB | mrPyTools | |
+|---|---|---|
+| New Window: newView (the next view number; a deleted view's number is not reused), a mrLoadRetGUI figure, mlrPlugin's installs for the view, then loadAnatomy -- mrLastView.mat is not read: the first `Anatomy/*.img` (a volume coronal at its middle slice; on the example session the left WM surface, 0017b_left_WM), the last group (only when an anatomy loaded), no analyses or ROIs, ROIs 'all perimeter' with labels (mrOpenWindow.m:19-25, 74-75, 101, 211-245) | the same; Interrogate Overlay off and the arrow keys off in the new window (each window has its own), its --read-only the asking window's | Kept |
+| every mrLoadRet figure opens where mrSetFigLoc saved the last one's position (mrOpenWindow.m:30-35): the new window covers the old one exactly | the asking window's size, 30 pixels right of and below it (the port saves no window position) | Deviation (placement) |
+| per view: the bases, group and scan, analyses and loaded analyses, ROIs, display settings, MLR.interrogator{viewNum}, the plugins' panel controls; shared: MLR.session and MLR.groups, MLR.graphFigure (and named figures), MLR.clipboard, the preferences | the same (the 3-D viewers and scene windows are shared too) | Kept |
+| viewSet's session-level cases call mlrGuiSet for every live view (a group added, renamed or deleted; scans added or deleted for the views on that group: viewSet.m:225-230, 263-268, 306-330, 640-650, 686-692) but refreshMLRDisplay only for the calling view: another window keeps its old picture -- a group deleted in one window moves another window's view to the next group (deleteGroup's loop) without redrawing it, an analysis reconciled after a scan was deleted shows its old overlays -- until something redraws it | the same mlrGuiSet calls reach each view's window; besides, after every menu command run in one window (and after Preferences, which every window draws with) the other windows resync and redraw | Deviation (display only; nothing computed or saved changes) |
+| dialogs (questdlg, mrParamsDialog, uigetfile, mrWaitBar ...) belong to no figure; mrWarnDlg prints in the command window | parented to the window whose command asks (a modal sheet on macOS), its status bar shows the warning; a modeless dialog of a window that closes goes on with another window | Deviation (GUI) |
+| the window's close button runs mrQuit on every mrLoadRet window (mrOpenWindow.m:24 sets each figure's CloseRequestFcn to @mrQuit): all of them close, MLR is cleared, and mrLastView.mat gets the view of the window opened last (mrQuit.m:40-58: 'Multiple open views found. Using last view opened for mrLastView') -- not necessarily the one clicked or worked in: after New Window, closing the new window with its close button saves its view (the first anatomy, no analyses, no ROIs) as mrLastView.mat, and the next start opens there | the close button and Window > Close Window (Cmd-W, the port's own item) close only that window while others are open, as MATLAB's figure DeleteFcn does (mrLoadRetGUI.m:173-178: deleteView): its view is deleted (its panels with it), an analysis computing for its view is cancelled (nothing installed; another window's goes on), its interrogator ends (searchForVoxel's continuous mode), nothing is saved. Closing the last window is mrQuit: the unsaved-changes question (the port's guard), its view saved as mrLastView.mat (unless --read-only), the graph and scene windows closed, the session closed | Deviation (his call: MATLAB's close-all is a small change) |
+| File > Quit: `mrQuit(1,v)` with the window's own view (mrLoadRetGUI.m:1012-1017): mrLastView.mat of that view, every window closed, MLR cleared | the same: one unsaved-changes question for the session, the other windows close first (their views deleted, nothing saved), mrLastView.mat is the Quit window's view (unless --read-only). A window waiting for the answer of a dialog it floats refuses to close and stops the quit | Kept |
+| mrSaveView writes MLR.panels -- every window's panels -- as viewSettings.panels, and mrOpenWindow hides a panel by name for each entry whose visible flag is off: with two windows, a panel hidden in either window comes back hidden | the saved view's own panels (as with one window, "mlrAnatomy plugin" above) | Deviation (as before) |
+| one thing at a time (MATLAB's one thread: an analysis blocks every window) | one analysis at a time across the windows: while one computes -- started from either window -- every window's Analysis items are disabled (the plots stay enabled), and its end waits while any window is half-way through a command or picks points | Kept (generalised) |
+| a plugin's install registers its viewSet callbacks again for every window (MLR.callbacks appends): mlrAnatomy's baseChange / curBaseChange then run once per window opened at every base change of any view (each refreshes that view's own panel) | the same | Kept |
+| each window's title is '<session>: <scan description>', without a number (NumberTitle off) | the same (with the session's path) | Kept |
+| MLR.interrogator{viewNum} stays after deleteView | goes with the window's view | Deviation (clean-up) |
 
 ## File and Edit menu items: Use current scan, Export surface, Load from volume directory, Import ROI, Dicom Info, Copy/Paste sform (2026-11-29)
 

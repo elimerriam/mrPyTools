@@ -13,9 +13,11 @@ Conventions (see notes/05_phase1_design.md):
   (``val = analysis.overlays([1 2]).clip``) only the *first* element is assigned; the same is
   done here (``# MATLAB quirk: cs-list``).
 * GUI branches: ``alpha``, ``overlaymin``, ``overlaymax``, ``colorblending``,
-  ``curclippingoverlay`` and ``clippingoverlaylist`` read the widget values the installed user
-  interface holds, ``mlr.ui.gui_state`` (a dict, or None without a GUI; the main window keeps
-  it current). Keys used (all optional):
+  ``curclippingoverlay`` and ``clippingoverlaylist`` read the widget values of the view's window
+  -- MATLAB's ``guidata(view.figure)`` -- that the installed user interface gives,
+  ``mlr.ui.view_gui_state(v)`` (``mlr.ui.gui_state`` without windows; each window's own with
+  several, core/windows.py): a dict, or None without a GUI (the main window keeps it current).
+  Keys used (all optional):
 
   ``'alphaSlider'``            value of the alpha slider (only used when ``view.figure`` is set)
   ``'overlayMinSlider'``       value of the overlay-min slider (ditto)
@@ -109,8 +111,11 @@ def _elem(sa, k: int):
     return lst[k - 1]
 
 
-def _gui_state():
-    gs = mlr.ui.gui_state
+def _gui_state(v=None):
+    """The widget values of ``v``'s window -- MATLAB's ``guidata(view.figure)`` --
+    (``mlr.ui.view_gui_state``: one dict without windows, each window's own with several), or
+    None (no GUI, or a view without a window)."""
+    gs = mlr.ui.view_gui_state(v)
     return gs if isinstance(gs, dict) else None
 
 
@@ -386,8 +391,9 @@ def _curoverlay(v, param, args):
 def _curclippingoverlay(v, param, args):
     """curclippingoverlay = viewGet(view,'curclippingoverlay')
 
-    No GUI (or no ``'clippingOverlaysListbox'`` in ``mlr.ui.gui_state``): the current overlay."""
-    gs = _gui_state()
+    No GUI (or no ``'clippingOverlaysListbox'`` in the view's window's widget values,
+    ``mlr.ui.view_gui_state(v)``): the current overlay."""
+    gs = _gui_state(v)
     if gs is None or "clippingOverlaysListbox" not in gs:
         return _curoverlay(v, "currentoverlay", ())
     strings = gs.get("clippingOverlaysListbox")
@@ -406,9 +412,9 @@ def _curclippingoverlay(v, param, args):
 def _clippingoverlaylist(v, param, args):
     """clippingOverlayList = viewGet(view,'clippingOverlayList')  -> (1,n) row array or None
 
-    Without GUI (``mlr.ui.gui_state['clipAcrossOverlays']`` absent/false): the current overlay(s)
+    Without GUI (``view_gui_state(v)['clipAcrossOverlays']`` absent/false): the current overlay(s)
     followed by their alpha overlays, unique in first-occurrence order."""
-    gs = _gui_state()
+    gs = _gui_state(v)
     if gs is not None and "clipAcrossOverlays" in gs and gs["clipAcrossOverlays"]:
         nov = _noverlays(v, "noverlays", ())
         lst = list(range(1, int(nov or 0) + 1))
@@ -963,7 +969,7 @@ def _stored_overlay(v, o):
 def _alpha(v, param, args):
     """alpha = viewGet(view,'alpha',[overlaynum])
 
-    GUI branch (figure set, no overlaynum): ``mlr.ui.gui_state['alphaSlider']`` if present;
+    GUI branch (figure set, no overlaynum): ``view_gui_state(v)['alphaSlider']`` if present;
     otherwise the stored overlay alpha (1 if there is no overlay)."""
     if len(args) == 0 or is_empty(args[0]):
         fig = _has_fig(v)
@@ -971,7 +977,7 @@ def _alpha(v, param, args):
     else:
         fig = False
         o = args[0]
-    gs = _gui_state()
+    gs = _gui_state(v)
     if fig and gs is not None and "alphaSlider" in gs:
         return gs["alphaSlider"]
     ov = _stored_overlay(v, o)
@@ -979,7 +985,7 @@ def _alpha(v, param, args):
 
 
 def _overlay_minmax(v, args, which):
-    gs = _gui_state()
+    gs = _gui_state(v)
     key = "overlayMinSlider" if which == 0 else "overlayMaxSlider"
     if _has_fig(v) and gs is not None and key in gs:
         return gs[key]
@@ -1054,7 +1060,7 @@ def _colorblending(v, param, args):
 
     MATLAB reads the GUI popup; without GUI the value is 'Alpha blend' (not the pref)."""
     val = "Alpha blend"
-    gs = _gui_state()
+    gs = _gui_state(v)
     if gs is not None and not is_empty(gs.get("colorBlendingPopup")):
         val = gs["colorBlendingPopup"]
     return val

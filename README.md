@@ -67,6 +67,7 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | glmv2tools | glmv2tools_check.m | `glmv2tools_check('~/data/s001720171026')` | test_glmv2tools_reference.py |
 | roimenu | roimenu_check.m | `roimenu_check('~/data/s001720171026')` | test_roimenu_reference.py |
 | filemenu | filemenu_check.m | `filemenu_check` | test_filemenu_reference.py |
+| mrprint | mrprint_check.m | `mrprint_check('~/data/s001720171026')` | test_mrprint_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -519,3 +520,25 @@ callbacks) on four bases; (C) every mlrExportOFF .obj / .stl file of a small sur
 baseSurface of a surface base. No session is needed and nothing is written outside the temporary
 folder; ~/.mrDefaults.mat (importROI saves importROIPath) is put back as it was and MATLAB's
 preferences in memory (the global mrDEFAULTS) are cleared.
+
+## File > Print... validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+mrprint_check('~/data/s001720171026')
+```
+
+writes `validation/reference_mrprint.mat` for `pytest tests/test_mrprint_reference.py -s`:
+(A) strel('disk',R) / strel('square',W) (neighbourhoods and decompositions), imdilate, imerode,
+imfill 'holes' and bwperim on fixed images, upSample / upBlur / blur, and which blur and upConv
+MATLAB runs; (B) mrPrint's subfunction getROIPerimeterRGB, copied into a temporary function
+file, on synthetic ROIs over the left flat base (11 cases: upsampling, line widths,
+filledPerimeter, an ROI as mask, non-square images); (C) mrPrint itself in mrLoadRet's window
+(opened by mrOpenWindow from a temporary folder, deleted without mrQuit) on the example session
+(Averages scan 1, the corAnal in memory, overlay ph, lV1 and its half) -- the left flat base and
+anat01_mr_0050, the defaults and options through a stand-in mrParamsDialog -- each 'Print
+figure' harvested (image, lines, labels, title, colour bar). Needs the Image Processing Toolbox.
+Nothing is saved into the session; ~/.mrDefaults.mat (mrOpenWindow saves it) is put back as it
+was; the figures are closed.

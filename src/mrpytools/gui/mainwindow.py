@@ -20,10 +20,19 @@ model's events (core/panels.py add_listener, from open_view until the window clo
 checked item per panel into the View menu after Remove All Overlays (MATLAB's mlrAdjustGUI
 addPanel), which hides and shows it. A panel's control, like every command, first ends an ROI
 tool or getpts in progress (the column's before_edit hook: _cancel_tool).
+
+A window shows one view (MATLAB's figure per view). Window > New Window opens another on the same
+session (mrOpenWindow('',[]): a view of its own, opened without mrLastView.mat); one QtUI serves
+every window (core/windows.py routes a view's mlrGuiSet / refreshMLRDisplay to its window,
+dialogs to the window that asked) and the windows share the graph windows and the job runner.
+Closing one of several windows deletes its view (deleteView); closing the last, or File > Quit
+in any (mrQuit), saves its mrLastView.mat and closes the session (closeEvent, _quit).
 """
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import os
 
 import numpy as np
@@ -52,6 +61,19 @@ __all__ = ["MainWindow"]
 
 LEFT_WIDTH = 270
 JOB_SHUTDOWN_SECONDS = 60       # closing waits this long for a cancelled analysis' worker thread
+NEW_WINDOW_OFFSET = 30          # Window > New Window opens this many pixels right of and below
+
+
+def _in_window(method):
+    """Run ``method`` as its window's code: dialogs, warnings and errors on the way belong to
+    that window (core/windows.py WindowSet.acting) -- with several windows open, the one whose
+    command, redraw or callback this is. Only for methods called with explicit arguments (a Qt
+    signal connected to the wrapper would pass its own)."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self._acting():
+            return method(self, *args, **kwargs)
+    return run
 
 
 def _bold(text):
@@ -105,8 +127,14 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.v = None
         self.read_only = read_only
-        self._ui = None                           # our QtUI while installed as mlr.ui (open_view)
-        self._previous_ui = None                  # the interface it replaced (back on close)
+        # the QtUI of the session's windows (installed as mlr.ui by the first, joined by the
+        # others: open_view; core/windows.py routes a view's calls to its window), until closed
+        self._ui = None
+        #: the widget values viewGet's GUI branches read for this window's view -- MATLAB's
+        #: guidata(view.figure) (core/windows.py WindowsUI.view_gui_state; logic.update_gui_state)
+        self.gui_state = {}
+        self._quit_confirmed = False              # File > Quit asked already (_quit)
+        self._closed = False                      # closeEvent accepted (until open_view again)
         self._state = {}
         self._clip_sel = 1
         self._interrogate = False
@@ -129,13 +157,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_timer.setSingleShot(True)
         self._refresh_timer.setInterval(0)
         self._refresh_timer.timeout.connect(self.refresh)
-        # analyses compute in a worker thread (core/jobs.py, gui/jobs.py), one at a time. A job's
-        # end -- install, which may switch the group -- waits while a command runs (its progress
-        # bar or drawnow processes events) or getpts picks points in its local event loop
-        # (pick_points), as it waits for a modal dialog
-        from .jobs import QtJobRunner
-        self._jobs = QtJobRunner(on_state=self._job_state, can_end=lambda: (
-            self._picking is None and not self._commands_running))
+        # analyses compute in a worker thread (core/jobs.py, gui/jobs.py), one at a time for the
+        # session's windows: _jobs is the job runner their QtUI keeps (set by open_view; None
+        # before). A job's end -- install, which may switch the group -- waits while a command
+        # runs in any window (its progress bar or drawnow processes events) or getpts picks
+        # points in its local event loop (pick_points), as it waits for a modal dialog
+        # (_job_can_end)
+        self._jobs = None
         self._commands_running = 0                # Analysis-menu commands half-way (no redraws)
         self._build_left()
         self._build_right()
@@ -410,8 +438,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._add_registry_submenu(f, "Export", "/File/Export")
         act(f, "Write Readme.txt", lambda: self._file_command(self._write_readme, "Wrote Readme.txt"), sep=True)
         act(f, "Save mrSession", self._save_session)
-        act(f, "Print...", sep=True)
-        act(f, "Quit", self.close, QtGui.QKeySequence.StandardKey.Quit, sep=True,
+        act(f, "Print...", self._print_figure, sep=True)   # mrPrint (plot/mrprint.py)
+        act(f, "Quit", self._quit, QtGui.QKeySequence.StandardKey.Quit, sep=True,
             role=QtGui.QAction.MenuRole.QuitRole)
         f.aboutToShow.connect(self._update_registered_actions)
 
@@ -460,7 +488,9 @@ class MainWindow(QtWidgets.QMainWindow):
         ed.aboutToShow.connect(self._update_registered_actions)
 
         wm = menu(mb, "Window")
-        act(wm, "New Window")
+        # New Window: newWindowMenuItem_Callback (mrLoadRetGUI.m:1777), mrOpenWindow('',[]);
+        # Close Window is the port's own (Cmd-W: notes/06 section 5)
+        act(wm, "New Window", self._new_window)
         act(wm, "New Graph Window", self._new_graph_window)
         act(wm, "Close Window", self.close, QtGui.QKeySequence.StandardKey.Close, sep=True)
 
@@ -622,21 +652,35 @@ class MainWindow(QtWidgets.QMainWindow):
     # ======================================================================================
     # session / view
     # ======================================================================================
-    def open_view(self):
-        """mrOpenWindow: install this window's user interface (gui/dialogs.py QtUI) as ``mlr.ui``,
-        create the view with this window as its figure and restore mrLastView. The window follows
-        the panel model from now on (_panel_event): the plugins' installs, which mr_open_window
-        runs before the restore, add their panels to the view."""
+    def open_view(self, last_view="mrLastView.mat"):
+        """mrOpenWindow(viewType, mrLastView): join the user interface of the session's windows
+        already open -- the first window makes it (gui/dialogs.py QtUI) and installs it as
+        ``mlr.ui`` --, create the view with this window as its figure and restore
+        ``last_view`` (mrLastView.mat; None: Window > New Window's ``mrOpenWindow('',[])`` -- the
+        first anatomy, coronal at its middle slice, the last group, no analyses or ROIs:
+        core/lastview.py load_first_anatomy). The window follows the panel model from now on
+        (_panel_event): the plugins' installs, which mr_open_window runs before the restore, add
+        their panels to the view."""
         from ..core.lastview import mr_open_window
         from ..core.mlr import mlr
         from .dialogs import QtUI
+        self._closed = False
         if self._ui is None:
-            self._ui = QtUI(self)
-            self._previous_ui = mlr.install_ui(self._ui)
+            ui = mlr.ui
+            if isinstance(ui, QtUI) and ui.windows:     # the session's windows: share their UI
+                ui.add_window(self)
+            else:
+                ui = QtUI(self)
+                ui.previous_ui = mlr.install_ui(ui)
+            self._ui = ui
+        self._jobs = self._ui.jobs              # (the windows' runner: one analysis at a time)
         CP.add_listener(self._panel_listener)
-        self.v = mr_open_window(figure=self)
+        with self._acting():
+            self.v = mr_open_window(figure=self, last_view=last_view)
         if self.v is None:
             raise RuntimeError("could not open a view (no mrSession.mat?)")
+        if self.isActiveWindow():               # (activated before it joined: changeEvent)
+            self._ui.windows.activated(self)
         self._adopt_panels()
         self.sync()
         self.refresh()
@@ -644,43 +688,217 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_timer.stop()
 
     def closeEvent(self, event):  # noqa: N802
-        """mrQuit: if a save of mrSession.mat was declined, ask first (core/mlr.py confirm_quit:
-        Overwrite / Quit without saving / Cancel -- Cancel keeps the window open, untouched);
-        then stop an analysis computing in the background (nothing of it is installed), save
-        mrLastView.mat (unless --read-only; core/lastview.py fits it to the mrSession.mat on
-        disk), stop following the panel model and drop the panels, forget the session, and put
-        back the user interface that was installed before the window opened (e.g. when started
-        from IPython: the no-GUI behaviour)."""
+        """Closing the window. While other windows are open on the session it goes alone --
+        MATLAB's figure DeleteFcn (mrLoadRetGUI.m:173-178: deleteView): an analysis computing for
+        its view is cancelled (nothing of it installed; another window's goes on), its
+        interrogator ends, the dialogs it parents go on with another window, it stops following
+        the panel model, its view is deleted (its panels with it: core/view.py delete_view), and
+        nothing is saved (mrLastView.mat is the last window's).
+
+        The last window is mrQuit: if a save of mrSession.mat was declined, ask first
+        (core/mlr.py confirm_quit: Overwrite / Quit without saving / Cancel -- Cancel keeps the
+        window open, untouched; File > Quit with several windows has asked already); then stop an
+        analysis computing in the background (nothing of it is installed), close the graph,
+        scene and viewer windows, save mrLastView.mat (unless --read-only; core/lastview.py fits
+        it to the mrSession.mat on disk), stop following the panel model and drop the panels,
+        forget the session, and put back the user interface that was installed before the first
+        window opened (e.g. when started from IPython: the no-GUI behaviour)."""
         from ..core.lastview import mr_save_view
-        from ..core.mlr import close_session, confirm_quit, mlr
-        try:
-            go_on = confirm_quit()
-        except Exception as e:  # noqa: BLE001  (never leave the window half closed)
-            report_error(e, "Could not check for unsaved changes:", title="mrQuit")
-            go_on = True
-        if not go_on:
-            event.ignore()
+        from ..core.mlr import close_session, confirm_quit
+        from ..core.view import delete_view
+        if self._closed:                        # (closed already: Qt may ask again; nothing to do)
+            event.accept()
             return
+        ui = self._ui
+        heir = (ui.windows.heir(self, ui._active_window()) if ui is not None
+                else self._session_window())
+        last = heir is None
+        if last and not self._quit_confirmed:
+            with self._acting():
+                try:
+                    go_on = confirm_quit()
+                except Exception as e:  # noqa: BLE001  (never leave the window half closed)
+                    report_error(e, "Could not check for unsaved changes:", title="mrQuit")
+                    go_on = True
+            if not go_on:
+                event.ignore()
+                return
         self._sync_timer.stop()
         self._refresh_timer.stop()
-        self._stop_jobs()
+        self._stop_jobs(everything=last)
         self._cancel_tool()
         QtWidgets.QApplication.instance().removeEventFilter(self)
-        if self._ui is not None:
-            self._ui.close_figures()
-        if self.v is not None and not self.read_only:
-            try:
-                mr_save_view(self.v)
-            except Exception as e:  # noqa: BLE001
-                report_error(e, "Could not save mrLastView.mat:", title="mrQuit")
+        self._end_interrogator()
+        if last:
+            if ui is not None:
+                ui.close_figures()
+            if self.v is not None and not self.read_only:
+                with self._acting():
+                    try:
+                        mr_save_view(self.v)
+                    except Exception as e:  # noqa: BLE001
+                        report_error(e, "Could not save mrLastView.mat:", title="mrQuit")
+        else:
+            self._hand_over_dialogs(heir)
         self.v = None
         self._drop_panels()
-        close_session()
-        if self._ui is not None:
-            if mlr.ui is self._ui:            # (unless something installed another one since)
-                mlr.install_ui(self._previous_ui)
-            self._ui = self._previous_ui = None
+        if last:
+            close_session()
+        else:
+            for view in self._window_views():
+                try:
+                    delete_view(view)
+                except Exception as e:  # noqa: BLE001  (the window closes anyway)
+                    report_error(e, "(deleteView)", quiet=True)
+        self._leave_ui()
+        self._closed = True
         event.accept()
+
+    def _session_window(self):
+        """Another window open on the session, for a window that never joined its user interface
+        (closed before open_view ran, or after it failed): its closing must not end the session.
+        None when no window is open."""
+        from ..core.mlr import mlr
+        from .dialogs import QtUI
+        ui = mlr.ui
+        if isinstance(ui, QtUI):
+            return next((w for w in ui.windows if w is not self), None)
+        return None
+
+    def _quit(self):
+        """File > Quit (quitMenuItem_Callback, mrLoadRetGUI.m:1012-1017: ``mrQuit(1,v)`` with this
+        window's view). The only window: the same as closing it (closeEvent). With others open:
+        the question about unsaved changes once (core/mlr.py confirm_quit; Cancel quits nothing),
+        then the other windows close -- their views deleted, nothing saved -- and this one last:
+        mrLastView.mat is this window's view (unless --read-only, as MATLAB's mrQuit saves the
+        view it is given), and the session closes. A window that refuses to close (it waits for
+        the answer of a dialog it floats) stops the quit there."""
+        from ..core.mlr import confirm_quit
+        ui = self._ui
+        others = ui.windows.others(self) if ui is not None else []
+        if others:
+            with self._acting():
+                try:
+                    go_on = confirm_quit()
+                except Exception as e:  # noqa: BLE001
+                    report_error(e, "Could not check for unsaved changes:", title="mrQuit")
+                    go_on = True
+            if not go_on:
+                return
+            for w in others:
+                w.close()
+            if any(w in ui.windows for w in others):
+                self.show_message("Quit stopped: another window is waiting for the answer to a "
+                                  "dialog")
+                return
+            self._quit_confirmed = True
+        try:
+            self.close()
+        finally:
+            self._quit_confirmed = False
+
+    def _new_window(self):
+        """Window > New Window (newWindowMenuItem_Callback, mrLoadRetGUI.m:1777:
+        ``mrOpenWindow('',[])``): another mrLoadRet window on the session with a view of its own
+        (newView: the next view number), opened without mrLastView.mat -- the first anatomy
+        (Anatomy/*.img), coronal at its middle slice, the last group, no analyses or ROIs; the
+        plugins' panels for it; Interrogate Overlay off. It shares this window's user interface
+        (core/windows.py), graph windows and job runner, and its --read-only. It opens with this
+        window's size, a little right of and below it (MATLAB opens every mrLoadRet window where
+        the last one's position was saved: on top of this one). Returns the new window, or None
+        if it could not open (the error dialog says why)."""
+        if self.v is None or self._ui is None:
+            return None
+        self._cancel_tool()
+        w = type(self)(read_only=self.read_only)
+        w.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        w.resize(self.size())
+        w.move(self.pos() + QtCore.QPoint(NEW_WINDOW_OFFSET, NEW_WINDOW_OFFSET))
+        w.show()
+        try:
+            w.open_view(last_view=None)
+        except Exception as e:  # noqa: BLE001  (mrErrorDlg)
+            with self._acting():
+                report_error(e, "Could not open a new window:", title="New Window")
+            w.close()
+            return None
+        return w
+
+    def _acting(self):
+        """``with self._acting():`` -- dialogs, warnings and errors of the block belong to this
+        window (core/windows.py WindowSet.acting); before open_view, nothing to say."""
+        ui = self._ui
+        return ui.windows.acting(self) if ui is not None else contextlib.nullcontext()
+
+    def changeEvent(self, event):  # noqa: N802
+        """The window became the active one: it is the window that asks when no command says
+        which (core/windows.py WindowSet.current)."""
+        super().changeEvent(event)
+        if (event.type() == QtCore.QEvent.Type.ActivationChange and self._ui is not None
+                and self.isActiveWindow()):
+            self._ui.windows.activated(self)
+
+    def _others_follow(self):
+        """After a menu command: the session's other windows resync and redraw -- a command may
+        change what they show (a group added, renamed or deleted, scans added or deleted, their
+        analyses reconciled with them), where MATLAB redraws only the window whose command ran."""
+        ui = self._ui
+        if ui is None:
+            return
+        for w in ui.windows.others(self):
+            w.schedule_sync()
+            w.schedule_refresh()
+
+    def _window_views(self) -> list:
+        """The live views whose figure this window is: its own -- and one mr_open_window made
+        before it failed."""
+        from ..core.mlr import mlr
+        return [v for v in mlr.live_views() if v.s.get("figure") is self]
+
+    def _end_interrogator(self):
+        """The window closes: mouse functions an interrogator installed for its view end
+        (searchForVoxel's continuous mode closes its window: plot/mainimage.py
+        end_mouse_functions) and the view's MLR.interrogator entry goes."""
+        from ..core.mlr import mlr
+        from ..plot.mainimage import end_mouse_functions
+        if self.v is None:
+            return
+        try:
+            end_mouse_functions(self.v)
+        except Exception as e:  # noqa: BLE001  (the window closes anyway)
+            report_error(e, "(mrInterrogator)", quiet=True)
+        if isinstance(mlr.interrogator, dict):
+            mlr.interrogator.pop(self.v.view_num, None)
+
+    def _hand_over_dialogs(self, heir):
+        """The dialogs this window parents that are still open -- modeless parameter dialogs (a
+        viewer's, glmPlot's controls), text windows -- go on with ``heir`` as their parent, where
+        they are: MATLAB's dialogs belong to no figure, and Qt would close them with this one."""
+        for child in self.children():
+            if not (isinstance(child, QtWidgets.QWidget) and child.isWindow()
+                    and child.isVisible()):
+                continue
+            try:
+                pos = child.pos()
+                child.setParent(heir, child.windowFlags())
+                child.move(pos)
+                child.show()
+            except Exception as e:  # noqa: BLE001  (the window closes anyway)
+                report_error(e, "(handing a dialog to another window)", quiet=True)
+
+    def _leave_ui(self):
+        """The window leaves the session's user interface: calls for its view reach nothing any
+        more. The last window to leave puts back the interface the first one replaced as
+        ``mlr.ui`` (unless something installed another one since)."""
+        from ..core.mlr import mlr
+        ui, self._ui = self._ui, None
+        if ui is None:
+            return
+        ui.remove_window(self)
+        if not ui.windows:
+            previous, ui.previous_ui = ui.previous_ui, None
+            if mlr.ui is ui and previous is not None:
+                mlr.install_ui(previous)
 
     def eventFilter(self, obj, event):  # noqa: N802
         """Arrow-key navigation (when enabled): left/right slice, up/down scan -- not while a text field,
@@ -818,6 +1036,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if a is not None and a.isChecked() != bool(panel.visible):
             a.setChecked(bool(panel.visible))
 
+    @_in_window
     def _toggle_panel(self, panel):
         """View > <panel name> (mlrAdjustGUIPanel): hide the panel if it shows, else show it
         (mlrGuiSet 'hidePanel' / 'dispPanel'). The check follows the panel's visibility, also
@@ -830,32 +1049,53 @@ class MainWindow(QtWidgets.QMainWindow):
         self._show_panel_check(panel)
 
     # -- analyses in the background (core/jobs.py, gui/jobs.py) --------------------------------
-    def _job_state(self, task, state, message):
-        """The job runner's news, in the GUI thread: a job 'started' (the Analysis menu's items
-        are disabled until it ends: one analysis at a time), is 'cancelling', or ended --
-        'finished' (installed), 'failed' (the error dialog is up) or 'cancelled' (nothing
-        installed) -- after which the window resyncs and redraws as after any menu command."""
+    def _job_state(self, task, state, message, own=True):
+        """The job runner's news, in the GUI thread (QtUI._job_state tells every window): a job
+        'started' (the Analysis menu's items are disabled until it ends: one analysis at a time,
+        in every window), is 'cancelling', or ended -- 'finished' (installed), 'failed' (the
+        error dialog is up) or 'cancelled' (nothing installed) -- after which the window
+        resyncs; the window of the job's view (``own``, which gets the status-bar ``message``)
+        also redraws, as after any menu command."""
         self._update_registered_actions()
         if message:
             self.show_message(message)
         if state in ("finished", "failed", "cancelled"):
             self.schedule_sync()
-            self.schedule_refresh()
+            if own:
+                self.schedule_refresh()
 
-    def _stop_jobs(self):
-        """The window closes (or the application quits) while an analysis computes: cancel it
-        and wait for its worker thread, which stops before its next slice block (a few seconds
-        at most for the 7T data); nothing is installed. A worker still running after
-        JOB_SHUTDOWN_SECONDS is left to finish on its own and its result is discarded."""
-        if not self._jobs.busy:
-            self._jobs.shutdown(0)
+    def _job_can_end(self) -> bool:
+        """Whether a job's end may be handled now as far as this window goes: no command half-way
+        (its progress bar or drawnow processes events), no getpts in its local event loop."""
+        return self._picking is None and not self._commands_running
+
+    def _stop_jobs(self, everything=True):
+        """An analysis computing in the background is cancelled and its worker thread waited for
+        -- it stops before its next slice block (a few seconds at most for the 7T data); nothing
+        is installed. ``everything`` (the last window closes, or the application quits): any
+        job, and the runner is shut down; otherwise (one of several windows closes) only a job
+        computing for this window's view -- another window's goes on. A worker still running
+        after JOB_SHUTDOWN_SECONDS is left to finish on its own and its result is discarded."""
+        jobs = self._jobs
+        if jobs is None:
+            return
+        if not everything:
+            job = jobs.job
+            if job is None or self.v is None or job.task.view is not self.v:
+                return
+        elif not jobs.busy:
+            jobs.shutdown(0)
             return
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
         try:
-            self._jobs.shutdown(JOB_SHUTDOWN_SECONDS)
+            if everything:
+                jobs.shutdown(JOB_SHUTDOWN_SECONDS)
+            else:
+                jobs.stop(JOB_SHUTDOWN_SECONDS)
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
 
+    @_in_window
     def _do(self, fn, *args):
         """Run a logic callback on the view, then resync the controls and redraw."""
         if self.v is None:
@@ -909,6 +1149,7 @@ class MainWindow(QtWidgets.QMainWindow):
         from . import mainscene as MS
         return MS.view_camera(self.v, interactive, rotate=rotate, tilt=tilt)
 
+    @_in_window
     def _set_angle(self, which, value):
         """Rotate/Tilt slider released or typed: store the angle, then move the camera (surfaces)
         or redraw (flats and volumes, where rotate really does change the image; the multi-axis
@@ -953,6 +1194,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ======================================================================================
     # model -> widgets (mlrGuiSet)
     # ======================================================================================
+    @_in_window
     def sync(self):
         if self.v is None:
             return
@@ -1033,6 +1275,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ======================================================================================
     # drawing (refreshMLRDisplay)
     # ======================================================================================
+    @_in_window
     def refresh(self):
         if self.v is None:
             return
@@ -1273,6 +1516,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._interrogate_coords(c)
 
+    @_in_window
     def _interrogate_coords(self, c):
         """Call the interrogator for the clicked coordinates. One that plots gets its figure
         shown in a graph window (mlr.ui.show_figure: selectGraphWin). One that acts (makeFlat,
@@ -1284,13 +1528,16 @@ class MainWindow(QtWidgets.QMainWindow):
         from ..plot.figure import FigureSpec
         shift = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
         acts = L.interrogator_acts(self._interrogator)
-        if acts and self._jobs.busy:
-            self.show_message(f"{self._jobs.job.task.title} is still running: wait for it to "
+        jobs = self._jobs
+        if self.v is None or jobs is None:
+            return
+        if acts and jobs.busy:
+            self.show_message(f"{jobs.job.task.title} is still running: wait for it to "
                               "finish, or cancel it, before starting another")
             return
         try:
             spec = L.interrogate_coords(self.v, c, self._interrogator, shift,
-                                        runner=self._jobs if acts else None)
+                                        runner=jobs if acts else None)
             if isinstance(spec, FigureSpec):
                 self._ui.show_figure(spec)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
@@ -1409,6 +1656,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ======================================================================================
     # ROI commands and drawing tools (Phase 4; roi/commands.py, roi/tools.py)
     # ======================================================================================
+    @_in_window
     def _roi_command(self, fn, *args):
         """Run a Qt-free ROI command on the view, then resync the controls and redraw."""
         if self.v is None:
@@ -1420,6 +1668,7 @@ class MainWindow(QtWidgets.QMainWindow):
             report_error(e, title="ROI")
         self.schedule_sync()
         self.schedule_refresh()
+        self._others_follow()
 
     def _restrict(self, v, all_rois):
         from ..core.view import view_get
@@ -1432,6 +1681,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for r in nums:
             ROPS.restrict_roi(v, r, scan)
 
+    @_in_window
     def _save_rois(self, which):
         if self.v is None:
             return
@@ -1443,6 +1693,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if files:
             self.show_message("Saved " + ", ".join(os.path.basename(f) for f in files))
 
+    @_in_window
     def _run_registered(self, name):
         """A registry menu item (plugins/registry.py; the Analysis, Plots and Overlays menus,
         File > Import / Export, the sections of File > Base anatomy and File > ROI, Edit > Scan,
@@ -1453,19 +1704,21 @@ class MainWindow(QtWidgets.QMainWindow):
         ``wait_cursor`` show the wait cursor while they run. An item whose ``enable_if`` rule
         fails for the view (reached by its shortcut) does not run.
 
-        Entries marked ``background`` (the analyses, and Recompute) get the window's job runner:
-        after their dialog the computation runs in a worker thread and this returns at once; the
-        runner reports the end (gui/jobs.py, _job_state). One analysis at a time: while a job
-        runs the menus' items are disabled -- except those marked ``concurrent`` (the plots) --
-        and this refuses with a status-bar message. While an entry runs here the window does
-        not resync or redraw -- a synchronous command's progress bar processes events, and the
-        zero-delay timers would read a half-updated view."""
+        Entries marked ``background`` (the analyses, and Recompute) get the job runner the
+        session's windows share: after their dialog the computation runs in a worker thread and
+        this returns at once; the runner reports the end (gui/jobs.py, _job_state). One analysis
+        at a time, in every window: while a job runs the menus' items are disabled -- except
+        those marked ``concurrent`` (the plots) -- and this refuses with a status-bar message.
+        While an entry runs here the window does not resync or redraw -- a synchronous command's
+        progress bar processes events, and the zero-delay timers would read a half-updated view.
+        Afterwards the session's other windows resync and redraw too (_others_follow)."""
         from ..plugins.registry import entry_enabled, entry_label, menu_entry
         entry = menu_entry(name)
         if self.v is None or entry is None or entry.run is None:
             return
-        if self._jobs.busy and not entry.concurrent:
-            self.show_message(f"{self._jobs.job.task.title} is still running: wait for it to "
+        jobs = self._jobs
+        if jobs.busy and not entry.concurrent:
+            self.show_message(f"{jobs.job.task.title} is still running: wait for it to "
                               f"finish, or cancel it, before starting {entry_label(entry, self.v)}")
             return
         if entry.enable_if is not None and not entry_enabled(entry, self.v):
@@ -1477,7 +1730,7 @@ class MainWindow(QtWidgets.QMainWindow):
         out = error = None
         self._commands_running += 1
         try:
-            out = entry.call(self.v, runner=self._jobs) if entry.background else entry.call(self.v)
+            out = entry.call(self.v, runner=jobs) if entry.background else entry.call(self.v)
         except Exception as e:  # noqa: BLE001   (mrErrorDlg)
             error = e
         finally:
@@ -1492,6 +1745,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.show_message(message)
         self.schedule_sync()
         self.schedule_refresh()
+        self._others_follow()
 
     def _update_registered_actions(self):
         """A menu with registry items is about to open, or a background job started or ended:
@@ -1500,7 +1754,8 @@ class MainWindow(QtWidgets.QMainWindow):
         while a job runs (one analysis at a time), and disable a registry submenu none of whose
         items is enabled (MATLAB disables Calculate Distance for a volume or surface base).
         Placeholders stay disabled. (The rules: gui/logic.py registry_actions_state.)"""
-        state = L.registry_actions_state(self.v, list(self._registered_actions), self._jobs.busy)
+        state = L.registry_actions_state(self.v, list(self._registered_actions),
+                                         self._jobs is not None and self._jobs.busy)
         for name, (enabled, text) in state.items():
             action = self._registered_actions[name]
             action.setEnabled(enabled)
@@ -1511,6 +1766,7 @@ class MainWindow(QtWidgets.QMainWindow):
             sub.menuAction().setEnabled(any(a.isEnabled() for a in sub.actions()
                                             if not a.isSeparator()))
 
+    @_in_window
     def _file_command(self, fn, done_message=None):
         """File-menu save commands: run, report the written file(s) in the status bar."""
         if self.v is None:
@@ -1551,14 +1807,16 @@ class MainWindow(QtWidgets.QMainWindow):
         return mr_readme(mlr.session, mlr.groups, mlr.home_dir)
 
     def _edit_prefs(self):
-        try:
-            changed = EPREFS.edit_prefs()
-        except Exception as e:  # noqa: BLE001
-            report_error(e, title="Preferences")
-            return
+        with self._acting():
+            try:
+                changed = EPREFS.edit_prefs()
+            except Exception as e:  # noqa: BLE001
+                report_error(e, title="Preferences")
+                return
         if changed:
             self.show_message("Saved preferences: " + ", ".join(changed))
             self.schedule_refresh()
+            self._others_follow()              # (every window draws with the preferences)
 
     def _build_tool_shortcuts(self):
         """Keys the tools use (Enter finishes, Esc cancels, Backspace removes the last point); only
@@ -1571,6 +1829,7 @@ class MainWindow(QtWidgets.QMainWindow):
             sc.activated.connect(lambda n=name: self._tool_key(n))
             self._tool_shortcuts.append(sc)
 
+    @_in_window
     def _start_tool(self, descriptor, sgn, create=False):
         """ROI > Create/Add/Subtract > <tool>: (create: new ROI first), then wait for the mouse."""
         from ..core.view import view_get
@@ -1725,6 +1984,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._end_tool()
             self.statusBar().clearMessage()
 
+    @_in_window
     def _finish_tool(self):
         t = self._tool
         self._end_tool()
@@ -1746,11 +2006,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _save_session(self):
         from ..core.mlr import save_session
-        try:
-            save_session()
-            self.show_message("mrSession.mat saved")
-        except Exception as e:  # noqa: BLE001
-            report_error(e, title="Save mrSession")
+        with self._acting():
+            try:
+                save_session()
+                self.show_message("mrSession.mat saved")
+            except Exception as e:  # noqa: BLE001
+                report_error(e, title="Save mrSession")
 
     def _remove(self, setter, getter):
         from ..core.view import view_get, view_set
@@ -1758,3 +2019,23 @@ class MainWindow(QtWidgets.QMainWindow):
         if is_empty(cur):
             return
         self._do(lambda v: (view_set(v, setter, cur), True)[1])
+
+    # -- File > Print... (mrLoadRetGUI.m:1003 printMenuItem_Callback -> mrPrint) ---------------
+    def _print_figure(self):
+        """File > Print...: mrPrint (plot/mrprint.py) -- its 'Print figure options' dialog, then
+        the print-ready figure in the graph window ('Print figure'), whose own File menu prints
+        it (Print...: Qt's print dialog, on macOS also Save as PDF) and saves it (Save As...:
+        PDF, SVG, PNG, TIFF, JPEG). It only reads the view, so it runs while an analysis
+        computes too. A tool in progress (ROI drawing, point picking) ends first."""
+        from ..plot.mrprint import mr_print
+        if self.v is None:
+            return
+        self._cancel_tool()
+        try:
+            spec = mr_print(self.v)
+        except Exception as e:  # noqa: BLE001   (mrErrorDlg)
+            report_error(e, title="Print")
+            return
+        if spec is not None:
+            self.show_message("Print figure: its window's File > Print... prints it, "
+                              "File > Save As... saves it as PDF, SVG or PNG")
