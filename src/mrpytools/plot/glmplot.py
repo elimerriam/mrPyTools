@@ -28,10 +28,12 @@ cycles from one plot to the next since R2014b (ColorOrderIndex), and in R2020a a
 object's SeriesIndex -- its order of creation in the axes, an explicitly coloured object counted
 too -- picks its colour: the dashed black baseline drawn first (glmPlot.m:277) takes SeriesIndex
 1, so each EV's HDR line takes the colour after its EV's. A visible quirk of MATLAB as the user
-runs it (R2025b), kept: no number changes, and the legends show each line as drawn (its colour,
-its marker's face in the EV's colour, a black edge: glmPlot.m:403, 711), so each curve is
-identified from its legend as in MATLAB; ``consistent_colors=True`` gives each line and error
-bar its EV's colour.
+runs it (R2025b: section F of validation/glmv2_check.m recorded every object's SeriesIndex and
+colours), kept: no number changes, and the legends show each line as drawn (its colour, its
+marker's face in the EV's colour, a black edge: glmPlot.m:403, 711), so each curve is identified
+from its legend as in MATLAB; ``consistent_colors=True`` gives each line and error bar its EV's
+colour. The bars' x limits are MATLAB's automatic ones (:func:`matlab_auto_limits`, a model of its
+tick spacing fitted to section F's figures).
 
 The statistics come from the analysis' estimates (analysis/glmv2/estimates.py get_estimates:
 with the analysis' noise model when it has one, the effective degrees of freedom of the core).
@@ -43,9 +45,10 @@ percent of the ROI's mean over other voxels than those of the model (``fix_tseri
 frequencies one bin off (``fix_fft_frequencies``), the error bars of several HRF components at
 the EVs' x (MATLAB errors unless there are as many components as EVs,
 ``fix_errorbar_positions``); and the crashes MATLAB has with several components, an ROI without
-a voxel in the scan or in the r2 clip, params without componentsCombination (an erAnal, an
-eventRelatedGlm analysis with a derivative: taken as GLM_v2's 'Or'), the error-bar popup of the
-voxel column and the EV checkboxes of the time-series figure (R2014b and later).
+voxels or without a voxel in the r2 clip (the column then says it is the voxel), params without
+componentsCombination (an erAnal, an eventRelatedGlm analysis with a derivative: taken as
+GLM_v2's 'Or'), the error-bar popup of the voxel column and the time-series figure's legend and EV
+checkboxes (R2014b and later: none).
 """
 
 from __future__ import annotations
@@ -64,7 +67,8 @@ from .figure import BLACK, GRAY, LINE_STYLES, RED, FigureSpec, Panel, Trace
 
 __all__ = ["glm_plot", "GlmPlot", "TSeriesPlot", "GObject", "GAxes", "Column",
            "figure_color_order", "plot_ehdr", "plot_betas", "scale_limits", "roi_estimates",
-           "tseries_data", "GLM_PLOT_TYPES", "NO_ERROR_BARS", "VOXEL_STE", "ROI_STES",
+           "tseries_data", "axes_width", "matlab_tick_step", "matlab_auto_limits", "bar_extent",
+           "TICK_CHARS", "GLM_PLOT_TYPES", "NO_ERROR_BARS", "VOXEL_STE", "ROI_STES",
            "BOOTSTRAP_STE", "ROI_BOOTSTRAP_STE", "SUBTRACT", "LINE_WIDTH", "FONT_SIZE"]
 
 #: the analysis types glmPlot.m:27 accepts
@@ -99,6 +103,22 @@ _COLOR_ORDER_NAMES = ("orange", "green", "blue", "purple", "red", "cyan", "magen
 #: tenths, subplotYgrid [.8 .6 1 1] in fifths); the uicontrol rows (.1 .1) are the dialog
 _X_UNITS = dict(voxel=11, roi=10, gap=1, legend=4)
 _Y_UNITS = dict(betas=4, contrasts=3, hdr=5, contrastHdr=5)
+#: getSubplotPosition's grid widths (glmPlot.m:120: [1.1 ones(1,nROIs) .1 .4]) and its xMargin
+#: (:122), which an axes' OuterPosition width loses: (grid(X) - xMargin) / sum(grid)
+_GRID_WIDTHS = dict(voxel=1.1, roi=1.0, gap=.1, legend=.4)
+_X_MARGIN = .05
+#: MATLAB's automatic tick spacing, modelled (:func:`matlab_tick_step`): the tick labels ('%g')
+#: must fit along the axes, each with one character's gap -- sum(len(label) + 1) <= TICK_CHARS
+#: times the axes' share of the figure's width. One constant fitted to the figures glmv2_check's
+#: section F recorded (R2025b, the graph window as selectGraphWin opens it, initializeFigure's
+#: 15-point font): it gives all 18 of their automatic limits and tick lists -- the bars' x limits
+#: aligned to ticks 1, 2 and 5 apart in figures of one, two and three columns, the HDR axes' ticks
+#: 10 and 20 apart, an empty column's 0..60 (every value from 38.5 to 39.5 does).
+TICK_CHARS = 39.0
+#: the bars' padding: plotBetas' bars at 1..n (BarWidth 0.8) leave the axes' x limits at
+#: [1 - 1.2, n + 1.2] (get(betaAxes,'Xlim') at glmPlot.m:372, the baseline's XData: [-0.2 5.2]
+#: and [-0.2 6.2] for 4 and 5 bars in every figure of section F)
+_BAR_PAD = 1.2
 #: the axes of a column, top to bottom (glmPlot.m:263-284)
 AXES_KINDS = ("betas", "contrasts", "hdr", "contrastHdr")
 #: the dialog's labels of the axes (their scale edits)
@@ -227,6 +247,70 @@ def figure_color_order(number_colors) -> np.ndarray:
 
 
 # ==============================================================================================
+# MATLAB's automatic limits: the bars' x axes, an empty column's axes
+# ==============================================================================================
+def axes_width(i_plot, n_rois) -> float:
+    """The share of the figure's width of column ``i_plot``'s axes (0: the voxel's, 1..: the
+    ROIs'): getSubplotPosition's OuterPosition width, (grid(X) - xMargin) / sum(grid) for the grid
+    [1.1 ones(1,nROIs) .1 .4] (glmPlot.m:120-130)."""
+    g = _GRID_WIDTHS
+    total = g["voxel"] + g["roi"] * int(n_rois) + g["gap"] + g["legend"]
+    return ((g["voxel"] if i_plot == 0 else g["roi"]) - _X_MARGIN) / total
+
+
+def _tick_labels_width(ticks) -> int:
+    """The characters of the ticks' '%g' labels, one more each for the gap."""
+    return sum(len("%g" % (round(float(t), 10) + 0.0)) + 1 for t in ticks)
+
+
+def matlab_tick_step(lo, hi, width, *, tick_aligned=True):
+    """The step of MATLAB's automatic ticks from ``lo`` to ``hi`` on an axes ``width`` (its share
+    of the figure's width) wide, modelled: the smallest of 1, 2 and 5 times a power of ten whose
+    '%g' labels fit, each with a character's gap, in :data:`TICK_CHARS` x ``width`` characters.
+    ``tick_aligned``: the ticks of the limits rounded outward to the step (MATLAB's automatic
+    limits, XLimitMethod 'tickaligned', the default since R2021a); else those within [lo, hi] (the
+    axes' limits set). Returns (step, ticks), or None for no range."""
+    lo, hi = float(lo), float(hi)
+    if not (np.isfinite(lo) and np.isfinite(hi) and hi > lo):
+        return None
+    room = TICK_CHARS * float(width)
+    k = math.floor(math.log10(hi - lo)) - 2
+    for _ in range(60):
+        for m in (1.0, 2.0, 5.0):
+            step = m * 10.0 ** k
+            if tick_aligned:
+                a, b = math.floor(lo / step + 1e-9), math.ceil(hi / step - 1e-9)
+            else:
+                a, b = math.ceil(lo / step - 1e-9), math.floor(hi / step + 1e-9)
+            ticks = [n * step for n in range(a, b + 1)]
+            if _tick_labels_width(ticks) <= room:
+                return step, ticks
+        k += 1
+    return None
+
+
+def matlab_auto_limits(lo, hi, width) -> tuple:
+    """MATLAB's automatic limits of data from ``lo`` to ``hi`` on an axes ``width`` wide (R2021a
+    and later: rounded outward to the ticks, :func:`matlab_tick_step`); data of no range, v to v:
+    [v-1, v+1] (a flat line at 0: [-1, 1])."""
+    lo, hi = float(lo), float(hi)
+    hit = matlab_tick_step(lo, hi, width)
+    if hit is None:
+        return (lo - 1.0, hi + 1.0)
+    ticks = hit[1]
+    return (float(round(ticks[0], 10)) + 0.0, float(round(ticks[-1], 10)) + 0.0)
+
+
+def bar_extent(n) -> tuple:
+    """The x limits plotBetas leaves around its bars at 1..n (one bar per EV, or a group per
+    component): [1 - 1.2, n + 1.2] -- what glmPlot.m:372 draws the baseline across, after which
+    the axes' limits are MATLAB's automatic ones around it (:func:`matlab_auto_limits`). In every
+    figure of section F (4 and 5 bars; R2025b); no recorded figure has grouped bars (several
+    components: MATLAB errors before, glmPlot.m:292), given the same padding."""
+    return (1.0 - _BAR_PAD, float(n) + _BAR_PAD)
+
+
+# ==============================================================================================
 # a model of the graphics objects glmPlot draws
 # ==============================================================================================
 @dataclass(eq=False)
@@ -236,7 +320,9 @@ class GObject:
     groups' x and heights); ``color`` a line's or error bar's Color, a bar's FaceColor;
     ``series_index`` its SeriesIndex (the order of creation in the axes); ``err`` an error bar's
     YNegativeDelta = YPositiveDelta; ``marker`` / ``marker_face`` / ``marker_edge`` a line's
-    Marker, MarkerFaceColor, MarkerEdgeColor (None: 'none'); ``line_style``; ``width`` its
+    Marker, MarkerFaceColor, MarkerEdgeColor (None: 'none') -- the marker as glmPlot sets it,
+    getsymbol's code, which is also the figure's drawing code ('s', 'd', 'p', 'h' read back from
+    MATLAB as 'square', 'diamond', 'pentagram', 'hexagram'); ``line_style``; ``width`` its
     LineWidth (a bar's BarWidth); ``x_end`` a bar object's XEndPoints (the centres of its bars);
     ``reference``: a baseline across the axes (drawn as the panel's horizontal line)."""
     kind: str
@@ -258,16 +344,19 @@ class GObject:
 
 class GAxes:
     """An axes of the figure: its objects in the order MATLAB creates them, its colour order (the
-    figure's), title, labels, limits and ticks. ``plot`` / ``errorbar`` / ``bar`` are MATLAB's
-    with ``hold on``: each object takes the next SeriesIndex, and a line or error bar without a
-    colour of its own takes ``ColorOrder(mod(SeriesIndex-1, n)+1)``. ``version`` changes with
-    every change, so that the figure redraws only the axes that changed."""
+    figure's), title, labels, limits and ticks, and ``width``, its share of the figure's width
+    (:func:`axes_width`: MATLAB's automatic limits depend on it). ``plot`` / ``errorbar`` /
+    ``bar`` are MATLAB's with ``hold on``: each object takes the next SeriesIndex, and a line or
+    error bar without a colour of its own takes ``ColorOrder(mod(SeriesIndex-1, n)+1)``.
+    ``version`` changes with every change, so that the figure redraws only the axes that
+    changed."""
 
-    def __init__(self, kind, column, color_order, *, consistent_colors=False):
+    def __init__(self, kind, column, color_order, *, consistent_colors=False, width=1.0):
         self.kind = kind
         self.column = column
         self.color_order = np.asarray(color_order, dtype=float).reshape(-1, 3)
         self.consistent_colors = bool(consistent_colors)
+        self.width = float(width)
         self.objects: list = []
         self.next_series = 1
         self.title = ""
@@ -390,7 +479,9 @@ def plot_betas(ax: GAxes, econt, econtste=None, ste_only=False, *, fix_positions
     a bar per EV at x = 1..nEV, no x ticks; with several, grouped bars (a group per component at
     x = 1..nComponents, a bar per EV; ticks at the groups; one EV: one series, a bar of width 0.8
     at each of 1..nComponents, as ``bar`` draws a vector) -- hidden when ``ste_only``, and black
-    error bars. Returns (bar objects, error bar objects; one per EV).
+    error bars. The axes' x limits are left where the bars put them, :func:`bar_extent` (the
+    column's finalization draws the baseline across them, then makes them MATLAB's automatic
+    ones). Returns (bar objects, error bar objects; one per EV).
 
     MATLAB's error bars are ``errorbar((1:nEV)', econt, econtste)``: with several components an
     object per component at x = 1..nEV -- not at the grouped bars --, which glmPlot stores into
@@ -406,14 +497,14 @@ def plot_betas(ax: GAxes, econt, econtste=None, ste_only=False, *, fix_positions
         for i in range(n_ev):
             h.append(ax.bar(i + 1, econt[i, 0], co[i]))
         ax.xticks = []                         # set(hAxes,'xTickLabel',{}); set(hAxes,'xTick',[])
-        ax.xlim = (0.0, n_ev + 1.0)            # the bars' extent [0.6, nEV+0.4], tick-aligned
+        ax.xlim = bar_extent(n_ev)             # get(hAxes,'Xlim') now: [-0.2, nEV+1.2]
     else:
         positions, width = _group_positions(n_ev, n_comp)
         for i in range(n_ev):
             h.append(ax.bar(np.arange(1, n_comp + 1), econt[i, :], co[i], x_end=positions[i],
                             draw_width=width))
         ax.xticks = list(range(1, n_comp + 1))
-        ax.xlim = (0.0, n_comp + 1.0)
+        ax.xlim = bar_extent(n_comp)
         # (xlabel('EV components') labels the current axes -- the column's last, whose 'Time
         # (sec)' then replaces it: MATLAB never shows it)
     if ste_only:
@@ -539,7 +630,9 @@ class Column:
     ``axes`` its GAxes by kind, ``scale_text`` the scale edits' strings by (kind, 'max'|'min'),
     ``button`` the time-series button's label, ``target`` [x, y, s] or the ROI struct,
     ``estimates`` what was plotted, ``n_voxels`` / ``n_total`` (an ROI's voxels in the clip with
-    an estimate / in the scan), ``volume_indices`` the voxels' linear indices."""
+    an estimate / in the scan), ``volume_indices`` the voxels' linear indices, ``handles``
+    MATLAB's hEhdrSte (EVs + contrasts x plotBetaWeights + 1 x max(3, choices), the error bar
+    objects where glmPlot stores them, None where it leaves 0)."""
     kind: str
     title: list
     options: list
@@ -554,6 +647,21 @@ class Column:
     n_total: int = 1
     volume_indices: object = None
     label: str = ""
+    handles: object = None
+
+
+def _store(handles, first, last, column, i_ste, objs):
+    """``hEhdrSte(first+1:last, column+1, iSte) = h``: one error bar object fills every slot
+    (MATLAB's scalar expansion: plotBetas' single object for all the EVs), else one each."""
+    n = last - first
+    if not objs or n <= 0:
+        return
+    if len(objs) == 1:
+        for r in range(first, last):
+            handles[r, column, i_ste - 1] = objs[0]
+    else:
+        for r, o in zip(range(first, last), objs):
+            handles[r, column, i_ste - 1] = o
 
 
 class GlmPlot:
@@ -637,6 +745,7 @@ class GlmPlot:
         self.show_deconvolution = False
         self.show_estimated = True
         rois = list(roi or [])
+        self.n_rois = len(rois)
         title, buttons = None, None
         for i_plot in range(len(rois) + 1):
             col, title, buttons = self._column(i_plot, rois, title, buttons)
@@ -729,6 +838,12 @@ class GlmPlot:
             kind, label = "roi", f"ROI {r.name}"
             from .glmv2_interrogators import roi_scan_coords
             coords = roi_scan_coords(v, r, self.scan)
+            if coords is None and self.matlab:
+                # getROICoordinates' [] (an ROI without voxels, or without a transform to the
+                # scan): glmPlot.m:173 indexes it (scanCoords(1,:)). An ROI whose voxels all lie
+                # outside the scan gives 3 x 0 coordinates instead: no voxel, no error (below)
+                raise MatlabError("Index in position 1 exceeds array bounds. Index must not "
+                                  "exceed 0.")
             if coords is None or np.size(coords) == 0:
                 lin = np.zeros(0, dtype=np.int64)
             else:
@@ -739,17 +854,11 @@ class GlmPlot:
             with np.errstate(invalid="ignore"):
                 in_clip = (vals > self.r2clip[0]) & (vals < self.r2clip[1])
             n_total = int(in_clip.size)
-            if lin.size == 0 and self.matlab:
-                # getROICoordinates gives [] (no voxel in the scan): getEstimates warns 'Wrong
-                # voxel indices format' and returns nothing, which glmPlot then reads
-                raise MatlabError('Output argument "estimates" (and possibly others) not '
-                                  'assigned a value in the execution with "getEstimates" '
-                                  'function.')
             if np.any(in_clip):
                 f, volume_indices = self._get_estimates(d, self.est_params, lin[in_clip])
             else:
-                # (getEstimates of no voxel: nothing to estimate -- the core's reshapes of the
-                # contrasts need a voxel)
+                # getEstimates of no voxel returns estimates of no voxel (section F, roiEmpty:
+                # MATLAB draws the column without an error)
                 f, volume_indices = None, np.zeros(0, dtype=np.int64)
             n_voxels = 0 if volume_indices is None else int(np.size(volume_indices))
             if n_voxels:
@@ -764,7 +873,7 @@ class GlmPlot:
                 empty = True
                 if not self.matlab:
                     # MATLAB keeps the previous column's title and error-bar names (the column
-                    # then says it is the voxel)
+                    # then says it is the voxel: section F, roiEmpty)
                     title = ["ROI %s (n=0/%i)" % (r.name, n_total),
                              "%s<r2<%s" % (sprintf_f(self.r2clip[0]), sprintf_f(self.r2clip[1]))]
         options = [] if empty and not self.matlab else list(buttons)
@@ -796,6 +905,11 @@ class GlmPlot:
         ste_objects = {}
         n_ste = 0 if empty else ste["betaSte"].shape[2]
         with_contrasts = bool(nc) and not empty and e.contrastBetas is not None
+        # hEhdrSte = zeros(numberEVs+numberContrasts, plotBetaWeights+1, maxNumberSte) (:156), the
+        # error bars stored as glmPlot.m:292-309 stores them (None: MATLAB's 0) -- makeVisible
+        # walks it with matlab=True
+        n_ev = self.number_evs
+        handles = np.full((n_ev + nc, int(pbw) + 1, max(3, n_ste)), None, dtype=object)
         for i_ste in range(1, n_ste + 1):
             objs = []
             only = i_ste != 1
@@ -805,6 +919,7 @@ class GlmPlot:
                                      only, fix_positions=self.fix_errorbar_positions,
                                      matlab_errors=self.matlab)
                 objs += h
+                _store(handles, 0, n_ev, 0, i_ste, h)
                 if first:
                     self.legend_objects["betas"] = bars
                 if with_contrasts:
@@ -813,11 +928,13 @@ class GlmPlot:
                                          fix_positions=self.fix_errorbar_positions,
                                          matlab_errors=self.matlab)
                     objs += h
+                    _store(handles, n_ev, n_ev + nc, 0, i_ste, h)
                     if first:
                         self.legend_objects["contrasts"] = bars
             lines, h = plot_ehdr(axes["hdr"], e.time, e.hdr, ste["hdrSte"][:, :, i_ste - 1],
                                  ste_only=only)
             objs += h
+            _store(handles, 0, n_ev, int(pbw), i_ste, h)
             if i_ste == 1:
                 self.ehdr_lines += lines
             if first:
@@ -826,6 +943,7 @@ class GlmPlot:
                 lines, h = plot_ehdr(axes["contrastHdr"], e.time, e.contrastHdr,
                                      ste["contrastHdrSte"][:, :, i_ste - 1], ste_only=only)
                 objs += h
+                _store(handles, n_ev, n_ev + nc, int(pbw), i_ste, h)
                 if i_ste == 1:
                     self.ehdr_lines += lines
                 if first:
@@ -866,13 +984,17 @@ class GlmPlot:
                 self.legends_made = True
             if pbw:
                 a = axes["betas"]
+                # the baseline across get(betaAxes,'Xlim') (:372), the bars' extent; the axes'
+                # limits then MATLAB's automatic ones (rounded out to its ticks: section F)
                 a.plot(a.xlim, [0.0, 0.0], "--", BLACK, 1.0, reference=True)
+                a.xlim = matlab_auto_limits(a.xlim[0], a.xlim[1], a.width)
                 self._scale(a, e.betas, _nanmax3(ste["betaSte"]), scale_text)
                 if i_plot == 0:
                     a.ylabel = "Beta\nEstimates"
                 if with_contrasts:
                     a = axes["contrasts"]
                     a.plot(a.xlim, [0.0, 0.0], "--", BLACK, 1.0, reference=True)
+                    a.xlim = matlab_auto_limits(a.xlim[0], a.xlim[1], a.width)
                     self._scale(a, e.contrastBetas, _nanmax3(ste["contrastBetaSte"]), scale_text,
                                 zero_if_all_nan=True)
                     if i_plot == 0:
@@ -896,15 +1018,27 @@ class GlmPlot:
                 a.xlabel = "Time (sec)"
             else:
                 axes["hdr"].xlabel = "Time (sec)"
+        else:
+            # no estimate: the finalization is skipped (:369) and the axes keep MATLAB's
+            # automatic limits -- [0 1] for an empty axes, around the baseline for an HDR axes
+            # holding only that (section F, roiEmpty: 0..60 and -1..1); an axes with the
+            # deconvolution's responses keeps the window's
+            for a in axes.values():
+                if not a.objects:
+                    a.xlim, a.ylim = (0.0, 1.0), (0.0, 1.0)
+                elif all(o.reference for o in a.objects):
+                    a.xlim = matlab_auto_limits(base_x[0], base_x[1], a.width)
+                    a.ylim = (-1.0, 1.0)
         col = Column(kind=kind, title=list(title), options=options, value=1,
                      ste_objects=ste_objects, axes=axes, scale_text=scale_text,
                      button="Plot the time series for " + title[0], target=target, estimates=e,
                      n_voxels=n_voxels, n_total=n_total, volume_indices=volume_indices,
-                     label=label)
+                     label=label, handles=handles)
         return col, title, buttons
 
     def _axes(self, kind, column) -> GAxes:
-        return GAxes(kind, column, self.color_order, consistent_colors=self.consistent_colors)
+        return GAxes(kind, column, self.color_order, consistent_colors=self.consistent_colors,
+                     width=axes_width(column, self.n_rois))
 
     def _scale(self, ax, values, ste, scale_text, *, zero_if_all_nan=False):
         """makeScaleEditButton: the axes' YLim and the two edits' strings (num2str)."""
@@ -1089,7 +1223,10 @@ class GlmPlot:
         for col in self.columns:
             name = self._popup_name(col)
             if name in values and values[name] != old.get(name) and values[name] in col.options:
-                self.make_visible(col, col.options.index(values[name]) + 1)
+                try:
+                    self.make_visible(col, col.options.index(values[name]) + 1)
+                except MatlabError as err:      # (matlab=True: MATLAB's callback error)
+                    mlr.warn(f"(glmPlot) {err}")
                 changed = True
             for (kind, which) in list(col.scale_text):
                 name = self._scale_name(col, kind, which)
@@ -1107,20 +1244,41 @@ class GlmPlot:
 
     def make_visible(self, col, value):
         """makeVisible for a popup: every error bar of the column hidden, then those of choice
-        ``value`` (1-based) shown unless it is 'No error bars'. (MATLAB's call fails for the
-        voxel column: its handle array holds zeros where the ROI choices would be, and setting
-        'visible' on handle 0 -- the root -- errors; here it works.)"""
+        ``value`` (1-based) shown unless it is 'No error bars'. MATLAB's handle array holds zeros
+        where nothing was stored -- the voxel column's, where the ROIs' other choices would be --
+        and setting 'visible' on handle 0, the root, errors: its call hides the error bars stored
+        before the first zero (all of the voxel's), then stops, so they cannot be shown again
+        (section F). Fixed here; ``matlab=True`` does as MATLAB and raises its error."""
         if isinstance(col, int):
             col = self.columns[col]
         col.value = int(value)
-        for objs in col.ste_objects.values():
-            for o in objs:
-                o.visible = False
-        if col.value != len(col.options):
-            for o in col.ste_objects.get(col.value, []):
+        try:
+            if self.matlab and col.handles is not None:
+                self._matlab_make_visible(col)
+                return
+            for objs in col.ste_objects.values():
+                for o in objs:
+                    o.visible = False
+            if col.value != len(col.options):
+                for o in col.ste_objects.get(col.value, []):
+                    o.visible = True
+        finally:
+            for ax in col.axes.values():
+                ax.changed()
+
+    def _matlab_make_visible(self, col):
+        """``set(hAxes,'visible','off')``, then ``set(hAxes(:,:,handleNum),'visible','on')``
+        unless 'No error bars': the handles in MATLAB's (column-major) order, a 0 an error."""
+        root = "Unrecognized property visible for class Root."
+        for o in col.handles.ravel(order="F"):
+            if o is None:
+                raise MatlabError(root)
+            o.visible = False
+        if col.value != len(col.options) and col.value <= col.handles.shape[2]:
+            for o in col.handles[:, :, col.value - 1].ravel(order="F"):
+                if o is None:
+                    raise MatlabError(root)
                 o.visible = True
-        for ax in col.axes.values():
-            ax.changed()
 
     def change_scale(self, col, kind, which, text) -> bool:
         """changeScale: the axes' y min or max set to ``str2num`` of the edit's text (an
@@ -1484,14 +1642,40 @@ def tseries_data(v, d, target, scan, group, *, fix_tseries=True):
                 n_voxels=int(ts.shape[0]))
 
 
+def _hstims_are_objects(sp) -> bool:
+    """Whether plotStims' hStims is a graphics array (glmPlot.m:560 then picks no EV): its first
+    assignment (plotStims.m:68) makes it -- plotFrame's single patch, from the block's top to its
+    bottom (:89-92), when the first stimulus pattern drawn holds one stimulus; its zeros(1,n) of
+    stripes, the first ending above the bottom (:94-103), when it holds several. ``sp`` the
+    :class:`StimsPlot` (its patches in MATLAB's drawing order)."""
+    if not sp.patches:
+        return False
+    y = np.asarray(sp.patches[0][1], dtype=float)
+    return bool(np.isclose(float(np.min(y)), float(sp.bottom)))
+
+
 class TSeriesPlot:
     """eventRelatedPlotTSeries' figure (a new window: the time series with the stimuli, the
     model, the run transitions; the FFTs; the legend) and its controls (plotModelTSeries: a
     checkbox per EV drawn, 'Subtract unchecked EVs from actual timeseries'). Build it with
-    :meth:`make`."""
+    :meth:`make`.
 
-    def __init__(self, data, d, *, fix_fft_frequencies=True):
+    MATLAB's legend lists the EVs ``legendString(h>0)`` picks (glmPlot.m:560), h plotStims'
+    hStims, which its first assignment makes (plotStims.m:68): a Patch when the first stimulus
+    pattern drawn holds one EV -- and ``h>0`` on graphics objects is false in R2025b (no error):
+    no EV in the legend, as in every figure of section F -- or a double array of handles when it
+    holds several (the EVs drawn). Either way no EV checkbox exists since R2014b: their loop
+    (:618-622) places each with ``findobj(legend,'string',name)``, which finds nothing in a
+    legend without text children -- with EVs in the legend the callback errors there, after
+    drawing. 'Subtract unchecked EVs' then reads no checkbox (whichEVs = []): the model of every
+    EV is drawn and, when it is checked, subtracted. Fixed: every EV drawn in the legend with a
+    checkbox, plotModelTSeries as written (``matlab=True``: MATLAB's legend, no checkbox, its
+    'Subtract'; ``matlab_error`` the callback's error, if any)."""
+
+    def __init__(self, data, d, *, fix_fft_frequencies=True, matlab=False):
         from ..analysis.glmv2.plotstims import plot_stims, stims_panel
+        self.matlab = bool(matlab)
+        self.matlab_error = None
         self.title = data["title"]
         self.n_voxels = data["n_voxels"]
         actual = np.asarray(data["actual"], dtype=float)
@@ -1530,10 +1714,20 @@ class TSeriesPlot:
                                 run_transitions)
         self._stims_panel = stims_panel(self.stims)
         drawn = [k for k, on in enumerate(self.stims.drawn) if on]
-        self.drawn = drawn                                    # legendString(h > 0)
+        self.drawn = drawn                                    # hStims > 0 as handles
+        if not self.matlab:
+            self.legend_evs = drawn
+            self.box_evs = drawn
+        else:
+            self.legend_evs = [] if _hstims_are_objects(self.stims) else drawn
+            self.box_evs = []
+            if self.legend_evs:
+                # thisPosition(1) of get(findobj(...),'position') -- found nothing (:619-620)
+                self.matlab_error = ("Index exceeds the number of array elements. Index must "
+                                     "not exceed 0.")
         self.ev_labels = _unique_labels([legend[k] if k < len(legend) else str(k + 1)
-                                         for k in drawn])
-        self.legend_strings = [legend[k] if k < len(legend) else "" for k in drawn] + \
+                                         for k in self.box_evs])
+        self.legend_strings = [legend[k] if k < len(legend) else "" for k in self.legend_evs] + \
             ["Actual Time Series", "Model Time Series"] + \
             (["Run transitions"] if self.stims.transitions else [])
         self.ylim = self.stims.ylim
@@ -1554,7 +1748,7 @@ class TSeriesPlot:
                          f"{n}: not drawn")
                 self.has_model = False
                 self.model0 = None
-        self.checked = [True] * len(drawn)
+        self.checked = [True] * len(self.box_evs)
         self.subtract = True
         self.actual = self.actual0
         self.model = self.model0
@@ -1573,30 +1767,40 @@ class TSeriesPlot:
             data = tseries_data(v, d, target, scan, group, fix_tseries=fix_tseries)
         if data is None:
             return None
-        return cls(data, d, fix_fft_frequencies=fix_fft_frequencies)
+        return cls(data, d, fix_fft_frequencies=fix_fft_frequencies, matlab=matlab)
 
     # -- plotModelTSeries ------------------------------------------------------------------------
     def which_evs(self):
         """The EVs (rows of ehdr) checked: those without a checkbox (never on) count as checked.
         (MATLAB pairs the k-th checkbox with the k-th EV, drawn or not.)"""
         out = np.ones(self.ehdr.shape[0], dtype=bool)
-        for k, on in zip(self.drawn, self.checked):
+        for k, on in zip(self.box_evs, self.checked):
             out[k] = bool(on)
         return out
+
+    def _masks(self):
+        """(the EVs in the model, the EVs whose model 'Subtract' takes from the series)."""
+        if self.matlab and not self.box_evs:
+            # MATLAB's whichEVs is get([],'value') = []: evHdr(~whichEVs,:) = 0 and
+            # ehdr(whichEVs,:) = 0 zero nothing -- the whole model, drawn and subtracted
+            every = np.ones(self.ehdr.shape[0], dtype=bool)
+            return every, every
+        which = self.which_evs()
+        return which, ~which
 
     def plot_model_tseries(self):
         """plotModelTSeries: the model of the EVs checked, and -- with 'Subtract' -- the actual
         time series minus the model of the EVs unchecked; the FFTs follow."""
-        which = self.which_evs()
+        in_model, subtracted = self._masks()
         keep = [k for k in range(self.ehdr.size) if k not in set(self.empty)]
         if not self.has_model:
             return
         ev = self.ehdr.copy()
-        ev[~which, :] = 0
+        ev[~in_model, :] = 0
         self.model = self.scm @ ev.reshape(-1)[keep]
         if self.subtract:
             eh = self.ehdr.copy()
-            eh[which, :] = 0
+            eh[~subtracted, :] = 0
             self.actual = self.actual0 - self.scm @ eh.reshape(-1)[keep]
         else:
             self.actual = self.actual0
@@ -1625,7 +1829,7 @@ class TSeriesPlot:
                     xlim=(0.0, 1 / self.tr / 2), tag="fft")
         if self._legend is None:
             entries = [(lab, "fill", tuple(self.color_order[k]), None)
-                       for lab, k in zip(self.legend_strings, self.drawn)]
+                       for lab, k in zip(self.legend_strings, self.legend_evs)]
             entries.append(("Actual Time Series", "linepoints", BLACK, None))       # 'k.-'
             entries.append(("Model Time Series", "line", RED, None,                 # '--r'
                             dict(linestyle="--")))

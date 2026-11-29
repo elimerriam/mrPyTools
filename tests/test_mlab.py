@@ -190,7 +190,7 @@ def test_num2str_sprintf_g_and_sprintf_i():
     assert [n2s(x) for x in (0.37, 1, 1 / 3, 12.5, 0.5, 1e-5, 123456.789, -2)] == \
         ["0.37", "1", "0.33333", "12.5", "0.5", "1e-05", "123456.789", "-2"]
     assert n2s(np.pi) == "3.1416" and n2s(-0.0) == "0" and n2s(True) == "1"
-    assert n2s([1, 2, 30]) == "1  2  30" and n2s([1.5, np.nan, -np.inf]) == "1.5  NaN  -Inf"
+    assert n2s(np.finfo(float).eps) == "2.2204e-16"            # MATLAB's num2str help page
     assert n2s([]) == "" and n2s(np.array([[2.0]])) == "2" and n2s(1e20) == "100000000000000000000"
     # at most 16 significant digits (MATLAB R2025b: num2str(1e15/3), anatomy_check section E)
     assert n2s(1e15 / 3) == "333333333333333.3" and n2s(123456789.123) == "123456789.123"
@@ -200,6 +200,52 @@ def test_num2str_sprintf_g_and_sprintf_i():
     assert mlab.sprintf_g(0.1, 15) == "0.1" and mlab.sprintf_g(2 / 3, 15) == "0.666666666666667"
     assert mlab.sprintf_i(30.0) == "30" and mlab.sprintf_i(12.5) == "1.250000e+01"
     assert mlab.sprintf_i(np.array([[-7.0]])) == "-7" and mlab.sprintf_i(-np.inf) == "-Inf"
+
+
+def test_num2str_integer_vectors_as_matlab_wrote_them():
+    """num2str of integer vectors as MATLAB wrote them: every element right-aligned in a field of
+    the largest magnitude's digits plus two, with no column for a minus sign (int2str.m's
+    floor(log10(m)) + 3), leading blanks trimmed. MATLAB R2025b's findMaxRoi printout
+    (validation/glmv2plots_check.m, sections A and A2) and averageTSeries' scan descriptions in
+    the example session (num2str(scanList), written by MATLAB)."""
+    n2s = mlab.num2str
+    recorded = {(-24, -121, -77): "-24 -121  -77", (-22, -112, -65): "-22 -112  -65",
+                (-21, -118, -70): "-21 -118  -70", (-19, -127, -71): "-19 -127  -71",
+                (-10, -119, -82): "-10 -119  -82", (-20, -117, -70): "-20 -117  -70",
+                (91, 83, 44): "91  83  44", (102, 82, 47): "102   82   47",
+                (67, 8, 82): "67   8  82", (105, 47, 131): "105   47  131",
+                (90, 43, 131): "90   43  131", (1, 2, 5, 6): "1  2  5  6", (3, 4): "3  4",
+                tuple(range(1, 17)): "1   2   3   4   5   6   7   8   9  10  11  12  13  14  15"
+                                     "  16"}
+    for x, s in recorded.items():
+        assert n2s(np.array(x, dtype=float)) == s, x
+        assert n2s(np.array([x], dtype=float)) == s, x               # a 1 x n row, as MATLAB's
+
+
+def test_num2str_follows_num2str_m():
+    """The rest of num2str.m / int2str.m's rules (to be compared with MATLAB R2025b's own text
+    once validation/glmv2plots_check.m has recorded its num2str probes:
+    tests/test_glmv2plots_reference.py test_num2str_matches_matlab)."""
+    n2s = mlab.num2str
+    # integers: floor(log10(m)) + 3 wide -- a power of ten counts its digits; 0 gives 3
+    assert n2s([1, -1]) == "1 -1" and n2s([1, 0, -1]) == "1  0 -1" and n2s([-5, 10]) == "-5  10"
+    assert n2s(np.arange(1, 11)) == "1   2   3   4   5   6   7   8   9  10"
+    assert n2s([100, 5]) == "100    5" and n2s([0, 0, 0]) == "0  0  0"
+    # NaN and Inf in an integer array count as 314 for the width (int2str.m)
+    assert n2s([1, np.nan, 3]) == "1  NaN    3" and n2s([1, np.inf, -np.inf]) == "1  Inf -Inf"
+    assert n2s([np.nan, np.nan]) == "NaN  NaN" and n2s(np.nan) == "NaN" and n2s(-np.inf) == "-Inf"
+    # other values: '%<d+7>.<d>g' fields (d + 7: the longest a %.<d>g number can be)
+    assert n2s([0.5, 0.25]) == "0.5" + " " * 8 + "0.25"
+    assert n2s([1.5, 2]) == "1.5" + " " * 11 + "2"
+    assert n2s([0.5, 0.5, -1]) == "0.5" + " " * 9 + "0.5" + " " * 10 + "-1"
+    assert n2s([np.pi, 1e-7]) == "3.1416" + " " * 7 + "1e-07"
+    # an Inf among them makes the digits min(12, Inf) + 4 = 16 (NaN is ignored, as by max)
+    assert n2s([1.5, np.nan, -np.inf]) == "1.5" + " " * 20 + "NaN" + " " * 19 + "-Inf"
+    assert n2s([0.123456789, np.nan]) == "0.12346" + " " * 9 + "NaN"
+    # a matrix: its rows (MATLAB's char matrix), the blank columns common to all rows trimmed
+    assert n2s(np.array([[1, 2], [-3, 40]])) == " 1   2\n-3  40"
+    assert n2s(np.array([[1.0], [2.0]])) == "1\n2"
+    assert n2s(np.array([[0.5, 1], [2, 0.25]])) == "0.5" + " " * 11 + "1\n  2" + " " * 8 + "0.25"
 
 
 def test_as_row_and_as_floats():

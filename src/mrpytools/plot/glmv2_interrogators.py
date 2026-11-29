@@ -89,24 +89,12 @@ def nanstd(x, axis=None):
 
 
 def num2str_row(x) -> str:
-    """MATLAB's ``num2str`` of a row vector. Integers: every element right-aligned in a field of
-    the largest magnitude's digits, plus one for a minus sign if any element is negative, plus
-    two (num2str.m's ``%<d+2>d``), the result stripped -- ``num2str([81 133 37])`` is
-    '81  133   37'. Other values: num2str's significant digits for the largest magnitude, each
-    element two spaces after the last (mlab.num2str). NaN/Inf as MATLAB writes them."""
-    a = np.ravel(np.asarray(x, dtype=float))
-    if a.size == 0:
-        return ""
-    finite = a[np.isfinite(a)]
-    if finite.size and not np.all(finite == np.trunc(finite)):
-        return mlab.num2str(a)
-    xmax = float(np.max(np.abs(finite))) if finite.size else 0.0
-    d = 1 if xmax == 0 else int(math.floor(math.log10(xmax))) + 1
-    if np.any(a < 0):
-        d += 1
-    width = d + 2
-    parts = [("%d" % v if np.isfinite(v) else mlab.sprintf_g(v, 5)).rjust(width) for v in a]
-    return "".join(parts).strip()
+    """MATLAB's ``num2str`` of a row vector (any array is taken as a row): mlab.num2str. Integers
+    right-aligned in fields of the largest magnitude's digits plus two -- no column for a minus
+    sign: ``num2str([-24 -121 -77])`` is '-24 -121  -77' (MATLAB R2025b, findMaxRoi's Talairach
+    coordinates), ``num2str([81 133 37])`` '81  133   37' --, other values in '%<d+7>.<d>g'
+    fields; leading blanks trimmed; NaN/Inf as MATLAB writes them."""
+    return mlab.num2str(np.ravel(np.asarray(x, dtype=float)))
 
 
 def sprintf_f(x, precision) -> str:

@@ -112,11 +112,17 @@ def _vox(voxels):
 # the shared pieces
 # ==============================================================================================
 def test_num2str_row_is_matlabs():
+    """num2str of a row (mlab.num2str): fields of the largest magnitude's digits plus two and no
+    column for a minus sign -- MATLAB R2025b's findMaxRoi printed '-24 -121  -77'
+    (validation/glmv2plots_check.m, section A2)."""
     assert G.num2str_row([81, 133, 37]) == "81  133   37"
-    assert G.num2str_row([-5, 10]) == "-5   10"           # a sign column: %5d
-    assert G.num2str_row([-20, -85, 3]) == "-20  -85    3"
+    assert G.num2str_row([-24, -121, -77]) == "-24 -121  -77"
+    assert G.num2str_row([-5, 10]) == "-5  10"
+    assert G.num2str_row([-20, -85, 3]) == "-20 -85   3"
     assert G.num2str_row([0, 0, 0]) == "0  0  0"
-    assert G.num2str_row([1.5, 2.0]) == "1.5  2"
+    assert G.num2str_row(np.array([[102.0], [82.0], [47.0]])) == "102   82   47"   # as a row
+    assert G.num2str_row([1.5, 2.0]) == "1.5" + " " * 11 + "2"            # '%12.5g' fields
+    assert G.num2str_row([]) == ""
 
 
 def test_nanstd_is_the_statistics_toolboxs():

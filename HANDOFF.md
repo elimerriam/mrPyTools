@@ -9,8 +9,8 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-28, end of the tenth working session (2026-11-28: the GLM_v2 port), before
-the user's Mac run of it (GUI tests, whole suite, the three GLM_v2 MATLAB check scripts).
+Last updated: 2026-11-29, after the user's Mac run of the GLM_v2 port (GUI tests, whole suite,
+glmv2_check and glmv2plots_check) and the fixes it called for.
 
 ## Start here (a fresh session)
 
@@ -23,7 +23,7 @@ the user's Mac run of it (GUI tests, whole suite, the three GLM_v2 MATLAB check 
 2. Ask the user what to work on and suggest from "Open items" (his pending checks are items 1-4
    there -- the GLM_v2 GUI check and its questions first --, and the three GLM_v2 scripts under
    "MATLAB-side validation"). On a computer other than the work Mac also ask: has he pulled the
-   latest commit (the newest should be the one after 5920fe1 that updated this file); is the venv
+   latest commit (the newest should be "GLM_v2 against MATLAB (his run of 2026-11-29) ...", or a later one that updated this file); is the venv
    current (after a pull that changed pyproject.toml: `pip install -e '.[test,gui]'`); where are
    the example data and the MATLAB reference files ("Setting up another machine"); is MATLAB
    R2025b with mrTools there.
@@ -37,12 +37,13 @@ the user's Mac run of it (GUI tests, whole suite, the three GLM_v2 MATLAB check 
    sandbox's file share for good), and never `/home/...`: the user's home is `/Users/merriamep`,
    and /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
-   `... a-d`, `... e-f`, `... g-g`, `... h-m`, `... n-p`, `... q-r`, `... s-s`, `... t-z` as eight
-   separate shell commands (`<mnt>` is the sandbox's mount point, /sessions/<id>/mnt, where the
-   connected folders appear under their own names; each part takes 20-100 s). At the end of
-   session 10: 2124 passed, 141 skipped, with the three data folders and ~/proj connected and the
-   nine MATLAB reference files of the work Mac. A part cut off by the ~180 s limit (exit status
-   124, no summary line) has to be split into smaller letter ranges. A
+   `... a-d`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... q-r`,
+   `... s-s`, `... t-z` as eleven separate shell commands (`<mnt>` is the sandbox's mount point,
+   /sessions/<id>/mnt, where the connected folders appear under their own names; each part takes
+   20-110 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the limit).
+   On 2026-11-29: 2233 passed, 39 skipped, with the three data folders and ~/proj connected and
+   the eleven MATLAB reference files of the work Mac. A part cut off by the ~180 s limit (exit
+   status 124, no summary line) has to be split into smaller letter ranges or file lists. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
    pytest from the repository's `.venv` (the Mac's venv: the sandbox has no pytest) and, for the
    sandbox's Python 3.10, tomli and exceptiongroup from the same `.venv` or from
@@ -124,7 +125,7 @@ the click-through and the three MATLAB check scripts are Open items 1 and "MATLA
   the interrogators; glmv2tools_check.m ROI > Transform and Apply MotionComp Transforms on data in
   memory or a temporary folder. Until they run, the ports are checked against literal
   transcriptions of the MATLAB code inside the tests and against the 7T session's stored erAnal.
-- **Infrastructure**: tools/sandbox_tests.sh runs in eight parts; notes/05 documents
+- **Infrastructure**: tools/sandbox_tests.sh runs in eleven parts (g1-g4 since 2026-11-29); notes/05 documents
   AnalysisType.recomputes, the /ROI registry section, paramsinfo's mr_params_* and the new Trace /
   Text fields.
 
@@ -138,8 +139,8 @@ the click-through and the three MATLAB check scripts are Open items 1 and "MATLA
 | 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. With session 8's menus, plot windows and 3-D windows, the 72 tests of tests/test_gui.py pass on the work Mac (2026-11-27). Session 9: the main window's 3-D views on the scene renderer (gui/sceneview.py, also under the viewers and the 3D Viewer) and the plugin panel; tests/test_gui.py had 97 tests, all passing on the work Mac (2026-11-28). Session 10 (GLM_v2): 114 tests, the 17 new ones not yet run; **the check by hand of sessions 8 to 10 is pending** (Open items 1 and 3) |
 | 4 — ROIs | written and in daily GUI use; Qt-free parts tested; phase4_check **never run** |
 | 5 — flats and surfaces | display, imports, makeFlat with three flattening methods; Flat / Surface Viewer and the import dialogs' 3-D previews (session 8: GUI tests pass, check by hand pending); several surfaces drawn together, with transparency, and surface contours on volume slices (session 9); phase5_check **never run** |
-| 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries, motion compensation (~1e-13); GLM_v2's glmAnalysis (session 10: Analysis > GLM analysis (v2) -- double-gamma, boxcar and deconvolution HRFs, OLS, T and F tests, FDR/FWE; Recompute; glmv2_check not yet run); Apply MotionComp Transforms (session 10); background with Cancel for corAnal, event-related, GLM, GLM_v2, timeSeriesStats, spike detection, Apply MotionComp Transforms |
-| interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot; GLM_v2's glmPlot, roisConfidenceInterval, roiBaseOverlayPlot, findMaxRoi, getMaxRoiHrf, roiHistogram, computeTemporalSNR, computeImageSNR, getOverlayFromGlmAnalysis, dummy (session 10; glmv2_check section F and glmv2plots_check not yet run) |
+| 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries, motion compensation (~1e-13); GLM_v2's glmAnalysis (session 10: Analysis > GLM analysis (v2) -- double-gamma, boxcar and deconvolution HRFs, OLS, T and F tests, FDR/FWE; Recompute; validated end to end against MATLAB, glmv2_check 2026-11-29); Apply MotionComp Transforms (session 10); background with Cancel for corAnal, event-related, GLM, GLM_v2, timeSeriesStats, spike detection, Apply MotionComp Transforms |
+| interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot; GLM_v2's glmPlot, roisConfidenceInterval, roiBaseOverlayPlot, findMaxRoi, getMaxRoiHrf, roiHistogram, computeTemporalSNR, computeImageSNR, getOverlayFromGlmAnalysis, dummy (session 10; validated against MATLAB 2026-11-29: glmv2_check section F, glmv2plots_check) |
 | Plots menu | complete (session 8) |
 | File / Edit / Overlays / ROI menus | Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8); File > Base anatomy and File > ROI built from the registry (session 9); ROI > Transform, Edit > Overlay > Copy overlay(s)... / Paste Overlay as GLM_v2's, selectInList's lists for View > Remove Many, ROI > Remove > Many, File > ROI > Save Many, Set many overlays (session 10) |
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
@@ -151,12 +152,18 @@ the click-through and the three MATLAB check scripts are Open items 1 and "MATLA
 
 ### Awaiting the user
 
-1. **GLM_v2 on the Mac (session 10).** Pull, then `python -m pytest -m gui tests/test_gui.py -rs`
-   (114 tests; the 17 new ones -- the GLM_v2 dialogs, Analysis > GLM analysis (v2) installing its
-   overlays, glmPlot's markers and legends, filled and rotated figures, the seam test, Show
-   Design -- were written without Qt) and the whole suite (expected: about 2129 + 114 passed --
-   the sandbox's 2124, its 5 scipy cross-checks, the GUI tests --, 135 skipped until the three
-   GLM_v2 scripts have run, 22 after). Then the click-through:
+1. **GLM_v2 on the Mac (session 10).** His run of 2026-11-29 (GUI tests, suite, glmv2_check and
+   glmv2plots_check; his pytest cache): of the GUI tests two failed --
+   test_params_dialog_scrolls_when_taller_than_the_screen (the test: its 150-row matrix is past
+   the maxArrayHeightForParamsDialog preference, so the dialog shows MATLAB's 'Array too large
+   to display'; fixed) and test_graph_window_draws_glm_plot_markers_and_legends (the cache holds
+   no traceback, and its Qt-free half checks out in the sandbox: **if it fails again, paste its
+   output**: `python -m pytest -m gui tests/test_gui.py -rs -k glm_plot_markers`) --; every
+   reference failure is fixed ("MATLAB-side validation"). Pull, run the two MATLAB scripts listed
+   there, then `python -m pytest -m gui tests/test_gui.py -rs` and the whole suite (expected:
+   about 2352 passed -- the sandbox's 2233, its 5 scipy cross-checks, the 114 GUI tests -- and 33
+   skipped: the four missing suites' 22, glmv2tools' 7 and 4 of glmv2plots until the scripts have
+   run; then 3, the confidence-interval figures MATLAB cannot draw). Then the click-through:
    Viewing only, `python -m mrpytools.gui ~/data/s001720171026 --read-only`:
    1. ROI menu: Create, Add, Subtract, Combine, Transform, Restrict, ... Transform → expandROI,
       additionalArgs `2,cube` → the ROI list ('All' last, lV1 ticked) → a name (lV1_big): a larger
@@ -209,9 +216,10 @@ the click-through and the three MATLAB check scripts are Open items 1 and "MATLA
    **His questions** (answers change one default or add an option each; docs/differences.md
    has the details):
    - glmPlot's HDR line colours: MATLAB draws each EV's line in the next EV's colour (the black
-     baseline takes the first SeriesIndex), while its markers and bars use the EV's own colour.
-     Kept as MATLAB's (a visible quirk; the legend now shows both colours). The wave-2 reviewer
-     recommends `consistent_colors=True` as the default (line = markers = bars).
+     baseline takes the first SeriesIndex), while its markers and bars use the EV's own colour
+     -- confirmed by his MATLAB run (section F). Kept as MATLAB's (a visible quirk; the legend
+     shows both colours). The wave-2 reviewer recommends `consistent_colors=True` as the default
+     (line = markers = bars).
    - glmPlot's ROI time series averages every ROI voxel that has an estimate, as MATLAB, not only
      the r2-clipped voxels the column's bars use (the button says "n=6/7"): change?
    - glmPlot's ROI standard error: add MATLAB's commented-out "option 4" (a GLM of the ROI's mean
@@ -365,25 +373,37 @@ manifest).
 
 - First: `addpath ~/proj/mrPyTools/validation; m = referenceMeta('test', {'x'})` -- mrToolsCommit
   should be 40 hex characters (empty: git is not on MATLAB's PATH).
-- **To run (session 10, GLM_v2)**, after `addpath(genpath('~/proj/mrTools'));
+- **Done 2026-11-29 on the work Mac** (R2025b Update 7, mrTools 987169c094): glmv2_check and
+  glmv2plots_check, recorded in the manifest. glmv2: everything agrees -- glmAnalysis end to end
+  (30 tests: the 12 box configurations, the ROI runs, and since then the same runs forced into
+  three slice blocks and three ROI batches), the core functions, the dialogs' params (3 tests,
+  after two test-side fixes: MATLAB's ROI state per case, Recompute's stored stimDuration default)
+  and glmPlot (13 tests) once the port followed what section F recorded: the bars' x limits are
+  MATLAB's automatic ones (tick-aligned, they depend on the column's width: a one-constant model
+  of MATLAB's tick spacing, fitted at section F's window size); plotStims widens the y limits
+  one side after the other (the top by 24%); R2025b reads markers back as 'square'/'diamond';
+  the HDR line colours are shifted as modelled (each EV's line in the next EV's colour, its
+  markers in its own); getEstimates of an ROI with no voxel in the clip does not error (the
+  column keeps the voxel's title); `legendString(h>0)` (glmPlot.m:560) does not error but picks
+  no EV on graphics handles, so MATLAB's time-series legend and checkboxes have no EV (`matlab=
+  True` reproduces it; Show Design's identical line, getGlmEVParamsGUI.m:388, presumably the
+  same: the port names the EVs, docs/differences.md). glmv2plots: the numbers agree; the
+  failures were the test (loadScan's command-window lines in MATLAB's text), the recording
+  (R2025b's Visible is an OnOffSwitchState object, which the MAT reader cannot decode: the script
+  now saves char(...)) and one port bug -- mlab.num2str padded a column for a minus sign that
+  MATLAB's int2str does not ('-24 -121  -77'; it also renamed eventRelatedGlm's contrast
+  overlays: 'c 1 -1' now, as MATLAB, was 'c 1  -1').
+- **To run (2026-11-29)**, with mrLoadRet not running, after `addpath(genpath('~/proj/mrTools'));
   addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation`:
-  `glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')`
-  (glmAnalysis end to end on the Concatenation scan with saveAnalysis stubbed -- nothing is written
-  into the session --, the dialogs' params in script mode, section F: glmPlot's figures, invisible
-  and deleted; about 5 minutes), `glmv2plots_check('~/data/s001720171026',
-  '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` (the
-  interrogators) and `glmv2tools_check('~/data/s001720171026')` (ROI > Transform, Apply
-  MotionComp Transforms in a temporary folder); then `python tools/reference_manifest.py --update
-  glmv2 glmv2plots glmv2tools` and `python -m pytest tests/test_glmv2_reference.py
-  tests/test_glmv2_params_reference.py tests/test_glmv2_analysis_reference.py
-  tests/test_glmplot_reference.py tests/test_glmv2plots_reference.py
-  tests/test_glmv2tools_reference.py --require-reference -rs`. Section F will also settle what was
-  guessed without MATLAB: the HDR line colours (the SeriesIndex shift), the bars' x limits,
-  whether getEstimates errors for an ROI with no voxel in the clip, and whether
-  `legendString(h>0)` (glmPlot.m:560, the time-series button; also getGlmEVParamsGUI.m:388, Show
-  Design) errors in R2025b when plotStims' handles are graphics objects -- then MATLAB's own
-  figure would crash there, and the port's working one is a crash fix to document. Paste the
-  output of any failure.
+  `glmv2plots_check('~/data/s001720171026',
+  '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` again (the
+  Visible fix and a new section N: num2str of 33 probes, which test_mlab's rules are compared
+  with) and `glmv2tools_check('~/data/s001720171026')` (it made no file on 2026-11-29: if it stops
+  again, paste its output; mrTools' mrErrorDlg -- which stops in the debugger when the verbose
+  preference is 'No' -- now raises an error the script records instead); then `python
+  tools/reference_manifest.py --update glmv2plots glmv2tools` and `python -m pytest
+  tests/test_glmv2plots_reference.py tests/test_glmv2tools_reference.py tests/test_mlab.py
+  --require-reference -rs`.
 - Done 2026-11-28 on the work Mac (R2025b Update 7, mrTools 987169c094): anatomy_check (the
   mlrAnatomy port; `anatomy_check('~/data/s001720171026',
   '~/dataLocal/freesurfer/s0017b/surfRelax')`), recorded in the manifest. All 56 contour sets
@@ -616,9 +636,10 @@ python -m pytest tests/test_plots_reference.py --require-reference -rs   # one M
 
 (`--require-reference` fails a missing or unrecorded reference: use it per suite, since phase0,
 phase4, phase5 and motion are missing everywhere.) Expected on the work Mac now, derived from the
-sandbox's run at the end of session 10: about 2243 passed (2124, the 5 scipy cross-checks, the 114
-GUI tests), 135 skipped -- the four missing suites' 22 tests and the three GLM_v2 suites' 113,
-which run once their MATLAB scripts have (Open items, "MATLAB-side validation").
+sandbox's run of 2026-11-29: about 2352 passed (2233, the 5 scipy cross-checks, the 114 GUI
+tests), 33 skipped -- the four missing suites' 22 tests, glmv2tools' 7 and 4 of glmv2plots, which
+run once their MATLAB scripts have (Open items, "MATLAB-side validation"), but for the 3
+confidence-interval figures MATLAB cannot draw.
 
 The tests find the data in the places above by default. Elsewhere set `MRPY_TEST_SESSION`,
 `MRPY_TEST_ER_SESSION`, `MRPY_TEST_SURFRELAX` (.../s0017b/surfRelax) and `MRPY_TEST_FREESURFER`
@@ -632,12 +653,13 @@ example session, the 7T session or the two FreeSurfer subjects (s0017b, CBPatien
 In the Claude sandbox (Ubuntu VM, Python 3.10, no pytest, no PyPI): `bash <mnt>/mrPyTools/
 tools/sandbox_tests.sh setup` once per VM boot (it copies pytest from the Mac's venv, and tomli/
 exceptiongroup from the same venv or ~/proj/mrtools-python's, into /tmp/pp-<uid>), then `... a-d`,
-`... e-f`, `... g-g`, `... h-m`, `... n-p`, `... q-r`, `... s-s`, `... t-z` as eight separate
-commands (20-100 s each; any letter range works; give parallel runs their own TMPDIR), or `...
-tests/test_x.py -k name -x` (the script already passes -q). Expected at the end of session 10:
-256 + 315 + 354 + 353 + 165 + 255 + 247 + 179 = 2124 passed, 141 skipped (135 for the seven
-missing MATLAB reference suites -- phase0, phase4, phase5, motion, glmv2, glmv2plots, glmv2tools
---, 5 scipy cross-checks, test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
+`... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... q-r`, `... s-s`, `...
+t-z` as eleven separate commands (20-110 s each; any letter range works, g1-g4 are file lists in
+the script; give parallel runs their own TMPDIR), or `... tests/test_x.py -k name -x` (the script
+already passes -q). Expected on 2026-11-29: 256 + 315 + 89 + 76 + 170 + 126 + 355 + 165 + 255 +
+247 + 179 = 2233 passed, 39 skipped (33 for the missing MATLAB reference suites and checks --
+phase0, phase4, phase5, motion, glmv2tools, four of glmv2plots --, 5 scipy cross-checks,
+test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
 split its letter range. pytest's short summary shows only the first line of an assertion message:
 re-run a failing test with `-x`.
 
@@ -682,9 +704,9 @@ recorded ones.
    rsync -a $FS/CBPatient4_7T/surf $FS/CBPatient4_7T/surfRelax ~/dataLocal/freesurfer/CBPatient4_7T/
    rsync -a $FS/CBPatient4_7T/mri/T1.mgz ~/dataLocal/freesurfer/CBPatient4_7T/mri/
    ```
-5. MATLAB reference files (git-ignored, about 140 MB): the work Mac has nine,
-   `validation/reference_{phase1,phase2,glm,plots,spikes,combine,export,render3d,anatomy}.mat`
-   (glmv2, glmv2plots and glmv2tools once their scripts have run), and
+5. MATLAB reference files (git-ignored, about 160 MB): the work Mac has eleven,
+   `validation/reference_{phase1,phase2,glm,plots,spikes,combine,export,render3d,anatomy,glmv2,
+   glmv2plots}.mat` (glmv2tools once its script has run), and
    `validation/out/mrinit/` (48 kB, written by phase1_check, needed by test_phase1_reference's
    mrInit test). Copy them into ~/proj/mrPyTools/validation/ (validation/reference_manifest.json
    records the files' SHA-256, so `python tools/reference_manifest.py` confirms the copies), or
@@ -768,7 +790,7 @@ recorded ones.
 | Flat / Surface Viewer | the stored bases | coordinates equal the bases' coordMaps |
 | mlrAnatomy: Make plane, surface contours, getBaseSurface, the label import, uicontrol defaults (session 9) | anatomy_check.m (2026-11-28); before it, literal transcriptions of the MATLAB code inside the tests and the real surfRelax files (lh.V1_exvivo.label: 9,786 voxels, as an independent computation) | 11 tests: plane vertices and resliced data, the installed plane base, the label ROIs' voxels in MATLAB's order, all 56 contour sets bit for bit, the multiDisplay surface's vertices, the controls' defaults; a number as a uicontrol's String and num2str's 16-digit cap fixed after the first run |
 | SurfaceMesh, the scene renderer's mesh (session 9) | vispy's own MeshVisual, both drawn on Mesa in the sandbox (tools/sandbox_gl) | 0 of 307,200 pixels differ on 0017b_left_WM |
-| GLM_v2: the core, dialogs' params, glmAnalysis, glmPlot, the interrogators, ROI > Transform, Apply MotionComp Transforms (session 10) | literal transcriptions of the MATLAB code inside the tests; the 7T session's stored erAnal and MATLAB's own motion compensation of it; glmv2_check / glmv2plots_check / glmv2tools_check written, **not yet run** | Apply MotionComp Transforms: the transforms MATLAB stored beside each MotionComp scan, applied to its Raw scan, give that scan -- 1 of 377.4 million values differs, by one float32 step (a halfway case) |
+| GLM_v2: the core, dialogs' params, glmAnalysis, glmPlot, the interrogators, ROI > Transform, Apply MotionComp Transforms (session 10) | glmv2_check and glmv2plots_check (2026-11-29: glmAnalysis end to end in 12 configurations, ROI runs, three-block and three-batch runs, the dialogs' params, glmPlot's figures and controls; the interrogators' texts and figures); before them literal transcriptions of the MATLAB code inside the tests, the 7T session's stored erAnal and MATLAB's own motion compensation of it; glmv2tools_check **not yet run** | Apply MotionComp Transforms: the transforms MATLAB stored beside each MotionComp scan, applied to its Raw scan, give that scan -- 1 of 377.4 million values differs, by one float32 step (a halfway case) |
 | GLM_v2 statistics fixes (session 10) | null simulations: tools/glmv2_null_simulation.py (the 7T design through concatTSeries' preprocessing, 200,000 voxels), tools/roibaseoverlay_null_simulation.py (4000 runs per condition) | effective df: every T and F test 4.9-5.1% at p < .05 (MATLAB's n-p-1: 5.2-8.8%); roiBaseOverlayPlot's modified t-test 3.0-5.2% (MATLAB's p: 52-89% for smooth images) |
 
 ## Archive: notes from sessions 1–9

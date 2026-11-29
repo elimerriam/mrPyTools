@@ -187,7 +187,11 @@ def test_voxel_column_numbers_colours_and_labels(ses):
     assert [o.color for o in bars] == [ORANGE, GREEN, BLUE]
     (eb,) = [o for o in a.objects if o.kind == "errorbar"]
     np.testing.assert_allclose(eb.err, se, rtol=1e-10)
-    assert eb.color == (0, 0, 0) and a.xticks == [] and a.xlim == (0.0, 4.0)
+    assert eb.color == (0, 0, 0) and a.xticks == []
+    # the baseline across the bars' extent (get(XLim) after plotBetas), then MATLAB's automatic
+    # limits, rounded out to its ticks -- 1 apart in a figure of one column (section F)
+    (base,) = [o for o in a.objects if o.reference]
+    assert tuple(base.x) == pytest.approx((-0.2, 4.2)) and a.xlim == (-1.0, 5.0)
     assert a.title == "Voxel (2,3,2)\nr2=%.3f" % ses["r2"][1, 2, 1]
     assert a.ylabel == "Beta\nEstimates"
     assert a.ylim == pytest.approx(_limits(b, se))
@@ -325,6 +329,36 @@ def test_scale_limits_widen_in_sequence():
         pytest.approx((0.0, 2.0 + .02 * (2.0 - 0.98)), rel=1e-14)
 
 
+def test_matlab_automatic_limits_as_section_f_recorded():
+    """MATLAB's automatic limits and ticks, modelled (GP.matlab_tick_step: the '%g' labels and a
+    character's gap each must fit, GP.TICK_CHARS per figure width), give every automatic limit
+    and tick list of the figures section F recorded (glmv2_check.m, R2025b): the bars' baseline
+    across [-0.2, n+1.2], their x limits rounded out to ticks 1, 2 or 5 apart in figures of one,
+    two and three columns; the HDR axes' ticks (limits [0 48]: 10 apart, 20 with three columns;
+    [0 25.5]: 10 apart); an empty column's HDR axes around its baseline [0 49.5]: [0 60]."""
+    assert GP.bar_extent(4) == pytest.approx((-0.2, 5.2))
+    assert GP.axes_width(0, 0) == pytest.approx(1.05 / 1.6)       # getSubplotPosition, xMargin
+    assert GP.axes_width(1, 2) == pytest.approx(0.95 / 3.6)
+    # (ROI columns, column, bars, MATLAB's XLim)
+    for n_rois, col, n, want in [(0, 0, 4, (-1, 6)), (0, 0, 5, (-1, 7)), (1, 0, 4, (-2, 6)),
+                                 (1, 0, 5, (-2, 8)), (1, 1, 4, (-2, 6)), (1, 1, 5, (-2, 8)),
+                                 (2, 0, 4, (-2, 6)), (2, 0, 5, (-5, 10)), (2, 1, 4, (-5, 10)),
+                                 (2, 2, 5, (-5, 10))]:
+        lo, hi = GP.bar_extent(n)
+        assert GP.matlab_auto_limits(lo, hi, GP.axes_width(col, n_rois)) == want, (n_rois, col)
+    # (ROI columns, column, the XLim set [0 hi], MATLAB's XTick)
+    for n_rois, col, hi, want in [(0, 0, 48.0, [0, 10, 20, 30, 40]),
+                                  (1, 0, 48.0, [0, 10, 20, 30, 40]),
+                                  (1, 1, 48.0, [0, 10, 20, 30, 40]), (2, 0, 48.0, [0, 20, 40]),
+                                  (2, 1, 48.0, [0, 20, 40]), (1, 0, 25.5, [0, 10, 20]),
+                                  (1, 1, 25.5, [0, 10, 20])]:
+        _step, ticks = GP.matlab_tick_step(0.0, hi, GP.axes_width(col, n_rois),
+                                           tick_aligned=False)
+        assert ticks == pytest.approx(want), (n_rois, col, hi)
+    assert GP.matlab_auto_limits(0.0, 49.5, GP.axes_width(1, 1)) == (0.0, 60.0)
+    assert GP.matlab_auto_limits(0.0, 0.0, 0.3) == (-1.0, 1.0)     # a flat line at 0
+
+
 def test_legends_show_the_voxel_columns_objects(ses):
     """Four EVs worth of names on five contrasts: the contrasts take five colours; each legend
     entry is its voxel-column object as drawn -- with MATLAB's colours (each line one colour on
@@ -414,9 +448,13 @@ def test_roi_column_estimates_and_standard_errors(ses):
 
 def test_roi_without_voxel_in_the_clip_or_outside(ses):
     """An ROI with no voxel in the clip: MATLAB's loop draws nothing, keeps the previous column's
-    title (the voxel's) and error-bar names; the port titles it 'ROI name (n=0/N)'. An ROI
-    whose voxels have no estimate is the same; a voxel outside the analysis leaves its column
-    empty, as MATLAB's (its loop over the error-bar choices runs no time)."""
+    title (the voxel's) and error-bar names (section F, without an error); the port titles it
+    'ROI name (n=0/N)'. Its axes keep MATLAB's automatic limits: [0 1] for an empty axes, around
+    the baseline for an HDR axes. An ROI whose voxels have no estimate is the same; one whose
+    voxels all lie outside the scan too (3 x 0 coordinates, no error in MATLAB); an ROI without
+    voxels -- getROICoordinates' [] -- makes MATLAB's glmPlot.m:173 fail (matlab=True raises).
+    A voxel outside the analysis leaves its column empty, as MATLAB's (its loop over the
+    error-bar choices runs no time)."""
     v = ses["v"]
     view_set(v, "overlayMin", 0.999, 1)
     gp = GP.glm_plot(v, 1, 1, 2, 2, 2, [_roi(v, "single")], show=False)
@@ -424,10 +462,27 @@ def test_roi_without_voxel_in_the_clip_or_outside(ses):
     assert col.n_voxels == 0 and col.n_total == 1
     assert col.title[0] == "ROI single (n=0/1)" and col.options == [GP.NO_ERROR_BARS]
     assert not [o for a in col.axes.values() for o in a.objects if not o.reference]
+    assert col.axes["betas"].xlim == col.axes["betas"].ylim == (0.0, 1.0)
+    (base,) = col.axes["hdr"].objects                               # the baseline alone
+    base_end = float(base.x[1])
+    assert col.axes["hdr"].xlim == GP.matlab_auto_limits(0.0, base_end, col.axes["hdr"].width)
+    assert col.axes["hdr"].ylim == (-1.0, 1.0) and col.axes["hdr"].xlim[1] >= base_end
     gpm = GP.glm_plot(v, 1, 1, 2, 2, 2, [_roi(v, "single")], show=False, matlab=True)
     assert gpm.columns[1].title == gpm.columns[0].title            # MATLAB's stale title
     assert gpm.columns[1].button == "Plot the time series for Voxel (2,2,2)"
+    assert gpm.columns[1].options == [GP.VOXEL_STE, GP.NO_ERROR_BARS]
+    with pytest.raises(GP.MatlabError, match="Root"):            # makeVisible: all zeros
+        gpm.make_visible(1, 1)
     view_set(v, "overlayMin", 0.0, 1)
+    view_set(v, "newROI", _scan_roi(v, [(9, 9, 9)], "outside"))
+    for matlab in (False, True):
+        gpo = GP.glm_plot(v, 1, 1, 2, 2, 2, [_roi(v, "outside")], show=False, matlab=matlab)
+        assert gpo.columns[1].n_voxels == gpo.columns[1].n_total == 0
+    view_set(v, "newROI", _scan_roi(v, [], "nothing"))
+    gpn = GP.glm_plot(v, 1, 1, 2, 2, 2, [_roi(v, "nothing")], show=False)
+    assert gpn.columns[1].title[0] == "ROI nothing (n=0/0)"
+    with pytest.raises(GP.MatlabError, match="Index in position 1"):
+        GP.glm_plot(v, 1, 1, 2, 2, 2, [_roi(v, "nothing")], show=False, matlab=True)
     gp = GP.glm_plot(v, 1, 1, 6, 5, 3, [], show=False)              # NaN s2: no estimate
     col = gp.columns[0]
     assert col.options == [GP.NO_ERROR_BARS] and col.title[1] == "r2=NaN"
@@ -452,6 +507,22 @@ def test_error_bar_popup_scale_edits_and_dialog(ses, headless_ui):
     # the voxel's popup works (MATLAB's errors on the zeros of its handle array)
     gp.make_visible(0, 2)
     assert not any(o.visible for o in gp.columns[0].ste_objects[1])
+    gp.make_visible(0, 1)
+    assert all(o.visible for o in gp.columns[0].ste_objects[1])
+    # matlab=True: makeVisible walks hEhdrSte, hiding the voxel's error bars, and errors on its
+    # first 0 (the root) before showing any -- they cannot come back (section F); an ROI's
+    # array is full: its popup works
+    gpm = GP.glm_plot(v, 1, 1, 2, 2, 2, [_roi(v, "ball")], show=False, matlab=True)
+    assert gpm.columns[0].handles.shape == (5, 2, 3)               # EVs + contrasts, 2, 3
+    for value in (2, 1):
+        with pytest.raises(GP.MatlabError, match="for class Root"):
+            gpm.make_visible(0, value)
+        assert not any(o.visible for o in gpm.columns[0].ste_objects[1])
+    gpm.make_visible(1, 3)
+    roi_ebs = gpm.columns[1].ste_objects
+    assert all(o.visible for o in roi_ebs[3])
+    assert not any(o.visible for o in roi_ebs[1] + roi_ebs[2])
+    gp.make_visible(0, 2)
     # changeScale
     a = gp.columns[0].axes["hdr"]
     lo = a.ylim[0]
@@ -505,7 +576,9 @@ def test_time_series_figure_of_a_voxel(ses, headless_ui):
     ts = spec.panel("tseries")
     assert ts.xlim == (0.0, float(math.ceil(_time(NFR)[-1] + 1)))
     lo, hi = p.min(), p.max()
-    assert ts.ylim == pytest.approx((lo - .2 * (hi - lo), hi + .2 * (hi - lo)))
+    # plotStims.m:46-47: the bottom lowered by a fifth of the range, then the top raised by a
+    # fifth of the range from that bottom (section F's figures: +24% of the series' range)
+    assert ts.ylim == pytest.approx((lo - .2 * (hi - lo), hi + .24 * (hi - lo)))
     assert [t.style for t in ts.traces][:3] == ["fill"] * 3
     assert spec.panel("fft").xlim == (0.0, 1 / TR / 2)
     # an EV unchecked: the model without it, the actual series without its model
@@ -609,6 +682,42 @@ def test_time_series_checkboxes_go_with_the_evs_drawn_and_legend_styles():
     assert model and model[-1].linestyle == "--"                    # drawn '--r' too
 
 
+def test_time_series_matlab_legend_and_no_checkbox():
+    """matlab=True: legendString(h>0) (glmPlot.m:560) on plotStims' hStims picks no EV when they
+    are graphics objects -- its first pattern drawn holding one EV (section F: no error, no EV
+    in the legend) -- and the EVs drawn when it holds several (a double array of handles), the
+    callback then failing where it places the EV checkboxes (:619-620). No EV checkbox either
+    way, so 'Subtract' takes the whole model (whichEVs = []). Fixed: every EV drawn in the
+    legend, with its checkbox."""
+    n, tr = 60, 2.0
+    rng = np.random.default_rng(3)
+    scm = rng.standard_normal((n, 3))
+    ehdr = np.array([[2.0], [5.0], [-1.0]])
+    actual = scm @ ehdr[:, 0] + rng.standard_normal(n)
+    data = dict(title="t", n_voxels=1, actual=actual, ehdr=ehdr)
+    d = MatStruct(tr=tr, nhdr=3.0, stimvol=[np.array([6.0, 20.0]), np.zeros(0),
+                                            np.array([31.0, 45.0])],
+                  stimNames=["a", "b", "c"], scm=scm, runTransitions=np.array([[1, 30], [31, 60]]))
+    tp = GP.TSeriesPlot(data, d, matlab=True)            # patterns [0 0 1] (c alone), [1 0 0]
+    assert tp.drawn == [0, 2] and tp.ev_labels == [] and tp.matlab_error is None
+    assert tp.legend_strings == ["Actual Time Series", "Model Time Series", "Run transitions"]
+    assert [t.label for t in tp.spec().panel("legend").traces] == tp.legend_strings
+    assert [r[0] for r in tp.params_info()] == [GP.SUBTRACT]
+    tp.callback({GP.SUBTRACT: 0})
+    np.testing.assert_allclose(tp.actual, actual, rtol=1e-12)
+    np.testing.assert_allclose(tp.model, scm @ ehdr[:, 0], rtol=1e-12)
+    tp.callback({GP.SUBTRACT: 1})
+    np.testing.assert_allclose(tp.actual, actual - scm @ ehdr[:, 0], rtol=1e-12, atol=1e-12)
+    d2 = d.copy(deep=False)                               # b with c first: [0 1 1], [1 0 0]
+    d2.stimvol = [np.array([6.0, 20.0]), np.array([31.0, 45.0]), np.array([31.0, 45.0])]
+    tp2 = GP.TSeriesPlot(data, d2, matlab=True)
+    assert tp2.legend_strings[:3] == ["a", "b", "c"] and tp2.ev_labels == []
+    assert tp2.matlab_error.startswith("Index exceeds")
+    fixed = GP.TSeriesPlot(data, d2)
+    assert fixed.ev_labels == ["a", "b", "c"] and fixed.matlab_error is None
+    assert GP.TSeriesPlot(data, d).legend_strings[:2] == ["a", "c"]
+
+
 # ==============================================================================================
 # the deconvolution under the responses
 # ==============================================================================================
@@ -687,7 +796,7 @@ def test_two_components_error_bars_at_the_bars(ses):
     gp = GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False)
     a = gp.columns[0].axes["betas"]
     bars = [o for o in a.objects if o.kind == "bar" and o.visible]
-    assert len(bars) == 3 and a.xticks == [1, 2] and a.xlim == (0.0, 3.0)
+    assert len(bars) == 3 and a.xticks == [1, 2] and a.xlim == (-1.0, 4.0)
     gw = min(0.8, 3 / 4.5)
     for k, o in enumerate(bars):
         np.testing.assert_allclose(o.x_end, np.array([1.0, 2.0]) + (k + 1 - 2) * gw / 3)
@@ -845,7 +954,8 @@ def test_old_analysis_without_ev_names(ses):
     view_set(v, "newAnalysis", isanalysis(an)[1])
     gp = GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False)
     assert gp.ev_names == ["1: a", "2: b", "3: c"]
-    assert gp.contrast_names == ["1  -1   0", "0  0  1"]
+    # num2str of each row (glmPlot.m:48): int2str's fields of floor(log10(max))+3 characters
+    assert gp.contrast_names == ["1 -1  0", "0  0  1"]
 
 
 def test_returns_where_matlab_returns(ses, headless_ui):

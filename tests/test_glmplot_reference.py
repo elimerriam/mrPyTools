@@ -9,13 +9,23 @@ Each case installs the analysis MATLAB made -- recorded cropped to the subset bo
 with NaN to the scan's size, as glmAnalysis leaves the voxels outside the box -- into a view on
 the session (read only: nothing is saved) with MATLAB's ROIs and r2 clip, runs the port with
 ``matlab=True`` (MATLAB's numbers where the port fixes them: the ROI standard error without its
-1/n, the time series' percent conversion and voxels, the FFT's frequencies) and compares, axes by
-axes in the order MATLAB made them, every object's data and look (XData, YData, error-bar deltas,
-colours -- MATLAB's SeriesIndex colours --, markers, visibility), the titles, labels, limits and
-ticks, the uicontrols' strings and the legends; then the controls: the error-bar popups, the
-scale edits, the deconvolution toggles and the time-series figure with its 'Subtract unchecked
-EVs' checkbox. Where MATLAB fails (an error recorded by the script) the port's fix is checked to
-run instead (docs/differences.md, "GLM_v2: glmPlot").
+1/n, the time series' percent conversion and voxels, the FFT's frequencies; MATLAB's errors where
+it fails) and compares, axes by axes in the order MATLAB made them, every object's data and look
+(XData, YData, error-bar deltas, colours -- MATLAB's SeriesIndex colours --, markers, visibility),
+the titles, labels, limits and ticks, the uicontrols' strings and the legends; then the controls,
+replayed in the script's order on the same figure: the error-bar popups, the scale edits, the
+deconvolution toggles and the time-series figure with its 'Subtract unchecked EVs' checkbox.
+Where MATLAB fails (an error recorded by the script) the port with ``matlab=True`` raises it and
+its fix is checked to run instead (docs/differences.md, "GLM_v2: glmPlot").
+
+Section F (R2025b Update 7, 2026-11-29) settled what the port had guessed: the HDR lines' colours
+shifted by the SeriesIndex of the baseline drawn first (each line in the next EV's colour, its
+markers and bars in its own); the bars' x limits MATLAB's automatic ones around their padded
+extent (figures of one, two and three columns: plot/glmplot.py ``bar_extent``,
+``matlab_auto_limits``); getEstimates of an ROI without voxel in the clip returns nothing to plot,
+without an error (the column keeps the voxel's title); ``legendString(h>0)`` (glmPlot.m:560) does
+not error but picks no EV when plotStims' handles are graphics objects (no EV in the time
+series' legend, no EV checkbox).
 
 Tolerances: the plotted numbers come from the same stored estimates; in double ~1e-9 relative
 (BLAS order), in single (the defaultPrecision MATLAB stored them in) 1e-5 relative plus 1e-6 of
@@ -37,6 +47,9 @@ SCAN_DIMS = (120, 120, 52)
 CASE_RUNS = {"voxel": ["doubleGamma"], "roiA": ["doubleGamma"], "roisClip": ["doubleGamma"],
              "roiEmpty": ["doubleGamma"], "deconvolution": ["doubleGamma", "deconvolution"],
              "withDeconvolution": ["doubleGamma", "deconvolution"], "derivOr": ["derivOr"]}
+#: get(h,'Marker') reads a marker set as 's', 'd', 'p' or 'h' back by its name (R2025b); the port
+#: keeps getsymbol's codes, which are its figure's drawing codes too
+MARKER_CODES = {"square": "s", "diamond": "d", "pentagram": "p", "hexagram": "h"}
 
 
 # ----------------------------------------------------------------------------------- helpers
@@ -223,7 +236,8 @@ def _compare_object(o, m, what, single):
             _close(o.width, m.BarWidth, f"{what} BarWidth")
     else:
         np.testing.assert_allclose(o.color, _color(m.Color), atol=1e-12, err_msg=what)
-        assert (o.marker or "none") == _text(m.Marker), f"{what}: marker"
+        marker = _text(m.Marker)
+        assert (o.marker or "none") == MARKER_CODES.get(marker, marker), f"{what}: marker"
         if o.marker:
             # plotEhdr's MarkerFaceColor (the EV's colour) and MarkerEdgeColor ('k'); 'none' for
             # the deconvolution's lines (glmPlot.m:444) -- what the legends show as well
@@ -297,14 +311,37 @@ def _compare_main(gp, main, single):
         assert [t.label for t in p.traces] == [str(s) for s in _items(m.string)]
 
 
-def _state(gp, state, what, single):
+def _state(gp, state, what, single, order=None):
     """MATLAB's figure state after an action against the port's: every object's visibility,
-    every axes' YLim."""
-    for a, vis, ylim in zip(_axes_list(gp), _items(state.visible), np.atleast_2d(_num(state.ylim))):
+    every axes' YLim -- the axes in figureState's order (``order``: the port's axes listed so;
+    default the order they were made)."""
+    axes = _axes_list(gp) if order is None else order
+    m_vis = _items(state.visible)
+    assert len(axes) == len(m_vis), f"{what}: {len(axes)} axes, MATLAB {len(m_vis)}"
+    for a, vis, ylim in zip(axes, m_vis, np.atleast_2d(_num(state.ylim))):
         got = [o.visible for o in a.objects]
         assert got == [bool(x) for x in np.ravel(np.asarray(vis))], f"{what}: {a.tag} visible"
         if a.ylim is not None:
             _close(a.ylim, ylim, f"{what}: {a.tag} YLim", single)
+
+
+def _restack(order, ax):
+    """changeScale's ``axes(axisHandle)`` puts its axes first among the figure's Children, which
+    figureState lists in reverse (creationOrder): that axes comes last from then on."""
+    order.remove(ax)
+    order.append(ax)
+
+
+def _replay_popup(gp, col, a):
+    """An error-bar popup action as the script made it: makeVisible -- with ``matlab=True`` the
+    port raises MATLAB's error where the script recorded one, having done what MATLAB did
+    before it."""
+    value = int(_num(a.value).ravel()[0])
+    if _text(a.error):
+        with pytest.raises(GP.MatlabError, match="visible"):
+            gp.make_visible(col, value)
+    else:
+        gp.make_visible(col, value)
 
 
 # ==============================================================================================
@@ -321,17 +358,21 @@ def test_glm_plot_figure_matches_matlab(ref, view, name):
 
 
 def test_roi_without_voxel_in_the_clip(ref, view):
-    """MATLAB either draws the column with the voxel's stale title (its loop never runs) or
-    errors in getEstimates' reshape of no voxel; the port titles it 'ROI name (n=0/N)'."""
+    """An ROI with no voxel in the r2 clip: getEstimates of no voxel returns estimates of no
+    voxel -- section F: MATLAB draws the column without an error -- and glmPlot's loop over the
+    error-bar choices never runs, so the column keeps the voxel's title and error-bar names and
+    its axes MATLAB's automatic limits; as ``matlab=True`` draws it. Fixed: titled
+    'ROI name (n=0/N)', only 'No error bars' (docs/differences.md, "GLM_v2: glmPlot")."""
     case = _case(ref, "roiEmpty")
+    assert not _text(case.error) and case.get("main") is not None, \
+        f"MATLAB's glmPlot failed on an ROI without voxel in the clip: {_text(case.error)}"
     gp, single = _plot(ref, view, case)
-    if _text(case.error) or case.get("main") is None:
-        assert gp.columns[1].n_voxels == 0
-    else:
-        _compare_main(gp, case.main, single)
+    assert gp.columns[1].n_voxels == 0
+    _compare_main(gp, case.main, single)
     fixed = GP.glm_plot(view, 1, 1, *[int(t) for t in np.ravel(_num(case.voxel))],
                         _rois(view, case), show=False)
     assert fixed.columns[1].title[0].endswith("(n=0/%i)" % fixed.columns[1].n_total)
+    assert fixed.columns[1].options == [GP.NO_ERROR_BARS]
 
 
 def test_two_components_fail_in_matlab_and_draw_here(ref, view):
@@ -359,32 +400,52 @@ def _actions(case, prefix):
 
 
 def test_error_bar_popups(ref, view):
-    """An ROI's popup shows each choice's error bars (makeVisible); the voxel's fails in MATLAB
-    (its handle array holds zeros) -- the port's works."""
+    """An ROI's popup shows each choice's error bars (makeVisible). The voxel's fails in MATLAB:
+    its handle array holds zeros where the ROIs' other choices would be, and makeVisible hides
+    the error bars stored before the first zero -- all of the voxel's -- then errors on handle 0,
+    the root, before showing any: ``matlab=True`` does the same (section F). The fixed popup
+    shows and hides them (docs/differences.md, "GLM_v2: glmPlot")."""
     case = _case(ref, "roiA")
     gp, single = _plot(ref, view, case)
     acts = _actions(case, "roiPopup")
     assert acts, "no popup action recorded"
     for a in acts:
         assert not _text(a.error), _text(a.error)
-        gp.make_visible(1, int(_num(a.value).ravel()[0]))
+        _replay_popup(gp, 1, a)
         _state(gp, a.state, f"roi popup {int(_num(a.value).ravel()[0])}", single)
     vcase = _case(ref, "voxel")
     vacts = _actions(vcase, "voxelPopup")
-    if vacts and _text(vacts[0].error):
-        gpv, _ = _plot(ref, view, vcase)
-        gpv.make_visible(0, 2)                          # 'No error bars'
-        assert not any(o.visible for o in gpv.columns[0].ste_objects[1])
+    assert vacts, "no voxel popup action recorded"
+    gpv, vsingle = _plot(ref, view, vcase)
+    for a in vacts:
+        _replay_popup(gpv, 0, a)
+        _state(gpv, a.state, f"voxel popup {int(_num(a.value).ravel()[0])}", vsingle)
+    fixed = GP.glm_plot(view, 1, 1, *[int(t) for t in np.ravel(_num(vcase.voxel))], [],
+                        show=False)
+    fixed.make_visible(0, 2)                            # 'No error bars'
+    assert not any(o.visible for o in fixed.columns[0].ste_objects[1])
+    fixed.make_visible(0, 1)                            # 'estimate std error'
+    assert all(o.visible for o in fixed.columns[0].ste_objects[1])
 
 
 def test_scale_edits(ref, view):
+    """changeScale on the voxel's HDR axes ('2.5' as its max, then '-1' as its min), replayed on
+    the figure as the script made the edits: after the voxel popup's two choices, whose failed
+    makeVisible left the voxel's error bars hidden (test_error_bar_popups) -- they stay hidden.
+    Each edit's axes is listed last from then on (``_restack``)."""
     case = _case(ref, "voxel")
     gp, single = _plot(ref, view, case)
-    for a in _actions(case, "scale"):
+    edits = _actions(case, "scale")
+    assert edits, "no scale action recorded"
+    for a in _actions(case, "voxelPopup"):
+        _replay_popup(gp, 0, a)
+    order = _axes_list(gp)
+    for a in edits:
         assert not _text(a.error), _text(a.error)
         which = _text(a.name).split(":")[1]
         assert gp.change_scale(0, "hdr", which, _text(a.value))
-        _state(gp, a.state, _text(a.name), single)
+        _restack(order, gp.columns[0].axes["hdr"])
+        _state(gp, a.state, _text(a.name), single, order)
 
 
 def test_deconvolution_toggles(ref, view):
@@ -414,14 +475,15 @@ def test_deconvolution_toggles(ref, view):
 @pytest.mark.parametrize("name", ["voxel", "roiA", "deconvolution"])
 def test_time_series_figure(ref, view, name):
     """eventRelatedPlotTSeries: the actual time series (MATLAB's percent conversion with every
-    frame, the percent of the ROI's mean series over its voxels with data), the stimuli, the
-    model, the FFTs (MATLAB's frequencies one bin on), the legend. MATLAB (R2014b and later) then
-    fails to make the EV checkboxes (findobj on the legend finds no text): its 'Subtract' box
-    unchecked shows the series, checked the residuals of the whole model; the port's EV
-    checkboxes are checked in test_glmplot.py. Should MATLAB's callback stop earlier -- e.g. at
-    ``legendString(h>0)`` (glmPlot.m:560), which needs plotStims' hStims to be a double array,
-    while plotStims creates it from its first patch (a Patch: a graphics array) unless that
-    pattern holds several EVs -- what it drew is compared, the port's figure is checked to draw,
+    frame, the percent of the ROI's mean series over its voxels with data), the stimuli and
+    plotStims' y limits, the model, the FFTs (MATLAB's frequencies one bin on), the legend, the
+    EV checkboxes and 'Subtract unchecked EVs'. Section F: ``legendString(h>0)`` (glmPlot.m:560)
+    picks no EV -- plotStims' hStims are graphics objects here, its first pattern holding one EV
+    -- so the legend has no EV and no EV checkbox is made; 'Subtract' then reads none
+    (whichEVs = []): unchecked the series, checked the residuals of the whole model.
+    ``matlab=True`` draws that; the fixed figure's EV legend and checkboxes are checked in
+    test_glmplot.py (docs/differences.md, "GLM_v2: glmPlot"). Should MATLAB's callback stop
+    before drawing the series, what it drew is compared, the port's figure is checked to draw,
     and MATLAB's error is reported (a skip when no figure got past it)."""
     case = _case(ref, name)
     gp, single = _plot(ref, view, case)
@@ -444,14 +506,18 @@ def test_time_series_figure(ref, view, name):
         lines = [o for o in _items(ts_ax.children) if _text(o.type) == "line"]
         patches = [o for o in _items(ts_ax.children) if _text(o.type) == "patch"]
         assert len(patches) == len(tp.stims.patches)
+        for j, (o, (x, y, c, _s)) in enumerate(zip(patches, tp.stims.patches)):
+            _close(o.XData, x, f"patch {j + 1} XData")
+            _close(o.YData, y, f"patch {j + 1} YData", single=True)
+            np.testing.assert_allclose(_color(o.FaceColor), c, atol=1e-12,
+                                       err_msg=f"patch {j + 1} FaceColor")
         # the run transitions (dotted), the baseline, the actual series, the model
         n_tr = len(tp.stims.transitions)
         _close([float(_num(o.XData).ravel()[0]) for o in lines[:n_tr]], tp.stims.transitions,
                "run transitions")
         legends = _items(fig.legends)
         if len(lines) < n_tr + 2 or not legends:
-            # MATLAB stopped after plotStims -- e.g. at legendString(h>0) (glmPlot.m:560), which
-            # needs hStims to be a double array -- before the series or the legend: what it drew
+            # MATLAB stopped after plotStims, before the series or the legend: what it drew
             # (patches, transitions) is compared, the port draws the rest
             assert err, (f"{_text(t.button)}: MATLAB drew {len(lines)} lines and "
                          f"{len(legends)} legends and recorded no error")
@@ -464,29 +530,41 @@ def test_time_series_figure(ref, view, name):
         _close(actual.YData, tp.actual, "actual time series", single=True)
         if tp.has_model:
             _close(lines[n_tr + 2].YData, tp.model, "model time series", single)
-        _close(ts_ax.xlim, tp.xlim, "time-series XLim")
-        _close(ts_ax.ylim, tp.ylim, "time-series YLim", single=True)
+        _close(tp.xlim, ts_ax.xlim, "time-series XLim")
+        _close(tp.ylim, ts_ax.ylim, "time-series YLim", single=True)
         f_lines = [o for o in _items(fft_ax.children) if _text(o.type) == "line"]
         _close(f_lines[0].XData, tp.frequencies, "FFT frequencies")
-        _close(f_lines[0].YData, tp.fft_half(tp.actual), "actual FFT", single=True)
+        if tp.has_model and len(f_lines) == 1 and _text(f_lines[0].LineStyle) == "--":
+            # The script's artifact (case voxel, whose button was pressed after the scale edits):
+            # the FFT axes holds only the model's FFT -- glmPlot.m:529's hold on, which acts on
+            # the current figure, did not hold the new axes (most likely: changeScale's
+            # axes(axisHandle) had made the invisible glmPlot figure current again), so the
+            # model's plot replaced the actual FFT's line, and plotModelTSeries stops on the
+            # deleted line (:658). roiA's figure of the same voxel holds both lines: here the
+            # model's is compared
+            assert all("deleted" in _text(a.error) for a in _items(t.actions)), \
+                "MATLAB's FFT axes holds only the model's line"
+            _close(f_lines[0].YData, tp.fft_half(tp.model), "model FFT", single=True)
+        else:
+            _close(f_lines[0].YData, tp.fft_half(tp.actual), "actual FFT", single=True)
+            if tp.has_model:
+                _close(f_lines[1].YData, tp.fft_half(tp.model), "model FFT", single=True)
         assert [str(s) for s in _items(legends[0].string)] == tp.legend_strings
-        # the callback's error and what its controls did
+        # the callback's error, the EV checkboxes and what 'Subtract' did
+        assert bool(err) == bool(tp.matlab_error), (err, tp.matlab_error)
         panels = _items(fig.uipanels)
         ev_boxes = _items(panels[0].controls) if panels else []
-        if _text(t.error):
-            assert not ev_boxes
+        assert len(ev_boxes) == len(tp.ev_labels)
         for a in _items(t.actions):
             if _text(a.name) != GP.SUBTRACT:
                 continue
-            ys = _items(_items(a.lines)[0])
-            got = ys[n_tr + 1]
-            on = bool(_num(a.value).ravel()[0])
-            if not on or ev_boxes:
-                tp.callback({lab: 1 for lab in tp.ev_labels} | {GP.SUBTRACT: int(on)})
-                _close(got, tp.actual, f"Subtract {int(on)}", single=True)
-            else:
-                # no EV checkbox: MATLAB's plotModelTSeries subtracts the whole model
-                _close(got, tp.actual0 - tp.model0, "Subtract 1 without EV checkboxes",
+            got = _items(_items(a.lines)[0])[n_tr + 1]
+            on = int(_num(a.value).ravel()[0])
+            tp.callback({lab: 1 for lab in tp.ev_labels} | {GP.SUBTRACT: on})
+            _close(got, tp.actual, f"Subtract {on}", single=True)
+            if not ev_boxes and on and tp.has_model:
+                # (no EV checkbox: the whole model subtracted)
+                _close(tp.actual, tp.actual0 - tp.model0, "Subtract 1, no EV checkbox",
                        single=True)
     if stopped and len(stopped) == len(tss):
         # (the port's figures were checked to draw; nothing of MATLAB's series to compare)

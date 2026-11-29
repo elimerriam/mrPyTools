@@ -13,7 +13,8 @@ seconds, from far below to far above the axes' y limits (their range below and a
 filled in the stimulus' colour for a lone stimulus, in diagonal stripes of each stimulus' colour
 for several at once (plotFrame); the run transitions are dotted black lines at the end of each
 run but the last; the x axis is 'Time (s)' from 0 to the matrix' length in seconds, the y limits
-widen by a fifth of their range on each side.
+widen by a fifth of their range below, then by a fifth of the widened range above
+(plotStims.m:46-47, one after the other).
 
 Each stimulus' patches are one 'fill' :class:`~mrpytools.plot.figure.Trace` in its colour:
 its polygons NaN-separated (each closed by repeating its first vertex), filled without edges
@@ -104,7 +105,9 @@ class StimsPlot:
     * ``transitions``: the run transitions' times (s) -- MATLAB's ``hTransitions`` is empty when
       there are none -- drawn as ``vlines`` (dotted black);
     * ``xlim`` = (0, rows * framePeriod), ``ylim`` the given limits widened by a fifth of their
-      range on each side, ``bottom`` / ``top`` how far the patches reach, ``xlabel`` 'Time (s)'.
+      range below, then by a fifth of the widened range above (plotStims.m:46-47: the top gains
+      24% of the original range), ``bottom`` / ``top`` how far the patches reach, ``xlabel``
+      'Time (s)'.
     """
     traces: list
     stim_traces: list
@@ -170,7 +173,10 @@ def plot_stims(stim_onsets, stim_durations=None, frame_period=None, colors=None,
     y0, y1 = (float(ylim[0]), float(ylim[1])) if ylim is not None else (0.0, 1.0)
     span = y1 - y0
     bottom, top = y0 - span, y1 + span
-    new_ylim = (y0 - .2 * span, y1 + .2 * span)
+    # the bottom lowered by a fifth of the range, then the top raised by a fifth of the range
+    # from that lowered bottom (plotStims.m:46-47, one after the other: 24% of the original)
+    lo = y0 - .2 * span
+    new_ylim = (lo, y1 + .2 * (y1 - lo))
 
     on = onsets != 0                                     # logical(stimOnsets)
     patches = []

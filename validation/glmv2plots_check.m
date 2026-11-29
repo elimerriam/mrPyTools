@@ -27,15 +27,25 @@ function glmv2plots_check(sessionDir, erSessionDir)
 %              and a synthetic canonical-HRF GLM analysis (glmAnalStats, hrfDoubleGamma) for
 %              getMaxRoiHrf; the analyses' arrays are saved so that the tests rebuild them;
 %           C. plotConfidenceIntervals (roisConfidenceInterval's figure) on synthetic arrays, in
-%              'Estimate Curves' and 'Estimate Histograms' modes;
+%              'Estimate Curves' and 'Estimate Histograms' modes (R2025b: drawPlots stops at
+%              plotConfidenceIntervals.m:324 in its first panel, printed as a CreateFcn error);
 %           E. roisConfidenceInterval's Deconvolution path ('Single-trial Estimates') on
 %              Averages scan 1 and lV1, with an erAnal-like analysis in memory whose preprocess
 %              'tr=2' makes the components' times whole seconds (MATLAB's labels fail for a
 %              1.5 s TR); getStimvol and plotConfidenceIntervals are stand-ins for this run (the
 %              first gives fixed events, the second keeps the arrays and axes it is given). Its
-%              GLM paths error before computing (docs/differences.md).
+%              GLM paths error before computing (docs/differences.md); R2025b stops this path
+%              too, at roisConfidenceInterval.m:250 (getGlmStatistics.m:165 reads
+%              d.emptyEVcomponents, which only glmAnalysis sets).
+%           N. num2str of integer vectors (negative numbers, powers of ten, NaN, Inf), of other
+%              values and of matrices: the text the interrogators print and name with
+%              (mlab.num2str); each output kept as its rows.
 %           On the event-related session (erSessionDir, optional): D. computeTemporalSNR and
 %           computeImageSNR on Raw scans 1 and 2 with the ROI files lMT and rMT_oriActivation.
+%
+%           A figure's Visible properties are kept as text (char): R2025b returns
+%           matlab.lang.OnOffSwitchState objects, which a MAT file holds as opaque MCOS values
+%           (files made before 2026-11-29 have them, and the Python tests cannot read them).
 %
 %           The dialogs these interrogators open (selectInList, mrParamsDialog) are answered by
 %           temporary stand-ins, written to a folder of tempname and on the path for the run
@@ -309,6 +319,25 @@ ref.E = E;
 fprintf('(glmv2plots_check) E done\n');
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% N. num2str, which writes the numbers of the interrogators' printouts and names (mlab.num2str):
+%    integer vectors with negative numbers, powers of ten, NaN and Inf; other values; matrices
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+N = struct;
+N.inputs = {[-24 -121 -77], [1 -1], [1 0 -1], [-5 10], [-20 -85 3], 1:10, [100 5], [0 0 0], ...
+            [1 NaN 3], [NaN NaN], [1 Inf -Inf], [-Inf 5], ...
+            [0.5 0.25], [1.5 2], [0.5 0.5 -1], [pi 1e-7], [1.5 NaN -Inf], [0.123456789 NaN], ...
+            [1e15/3 1], [0.5 -0.25 100.125], ...
+            [1 2; -3 40], [1; 2], [0.5 1; 2 0.25], ...
+            -0, 1e20, -2.5, 1e-5, 123456.789, NaN, -Inf, pi, eps, 1/3};
+N.outputs = cell(size(N.inputs));
+for k = 1:numel(N.inputs)
+  s = num2str(N.inputs{k});
+  N.outputs{k} = num2cell(s, 2)';                            % its rows as they are (untrimmed)
+end
+ref.N = N;
+fprintf('(glmv2plots_check) N done\n');
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % D. the event-related session: temporal and image SNR
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 D = struct;
@@ -370,7 +399,7 @@ for i = order'
   a = ax(i);
   s = struct;
   s.position = get(a, 'Position');
-  s.visible = get(a, 'Visible');
+  s.visible = char(get(a, 'Visible'));        % (R2025b returns an OnOffSwitchState object)
   s.title = get(get(a, 'Title'), 'String');
   s.xlabel = get(get(a, 'XLabel'), 'String');
   s.ylabel = get(get(a, 'YLabel'), 'String');
@@ -382,7 +411,7 @@ for i = order'
   s.children = {};
   for j = length(ch):-1:1                                    % in the order they were drawn
     h = ch(j);
-    t = struct('type', get(h, 'Type'), 'visible', get(h, 'Visible'));
+    t = struct('type', get(h, 'Type'), 'visible', char(get(h, 'Visible')));
     for p = {'XData', 'YData', 'LData', 'UData', 'XEndPoints', 'YEndPoints', 'BarWidth', ...
              'Color', 'FaceColor', 'LineStyle', 'Marker', 'DisplayName', 'SizeData'}
       if isprop(h, p{1})

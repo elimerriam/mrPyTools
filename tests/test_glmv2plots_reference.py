@@ -11,17 +11,19 @@ run (docs/differences.md, "GLM_v2 interrogators").
 """
 
 import os
+import re
 
 import numpy as np
 import pytest
 
 from _reference import reference
+from mrpytools import mlab
 from mrpytools.core import prefs
 from mrpytools.core.mlr import close_session, mlr, open_session
 from mrpytools.core.validate import isanalysis, isoverlay
 from mrpytools.core.view import new_view, view_get, view_set
 from mrpytools.io import matfile
-from mrpytools.io.matfile import MatStruct, as_list, is_empty
+from mrpytools.io.matfile import MatOpaque, MatStruct, as_list, is_empty
 from mrpytools.mlab import cell_row
 from mrpytools.plot import glmv2_interrogators as G
 from mrpytools.plot import hdrsinglevalue as H
@@ -63,16 +65,41 @@ def _case(ref, *path):
     return x
 
 
+def _report(x) -> str:
+    """What a printing interrogator itself prints, from MATLAB's command-window text (evalc):
+    without the lines loadScan prints while loadScanRois reads the ROIs' box -- '(loadScan) 3D
+    sequence. TR is 1.50' and '(loadScan) Loading scan 1 from group: Averages slices=21:50 of 54
+    x=84:105 of 168 y=67:94 of 204' (loadScan.m:64,68-94, unconditional). MATLAB's command window
+    shows them before the report; the port's text window holds the interrogator's lines only (it
+    reads the ROIs' voxels without loadScan: docs/differences.md, GLM_v2 interrogators)."""
+    lines = _text(x).splitlines(keepends=True)
+    return "".join(s for s in lines if not s.startswith("(loadScan) "))
+
+
 def _axes(fig):
     return [a for a in as_list(fig)] if not isinstance(fig, MatStruct) else [fig]
 
 
+def _visible(x):
+    """A harvested Visible: True for 'on', False for 'off', None when the file cannot tell --
+    glmv2plots_check.m stored get(h, 'Visible') as it came until 2026-11-29, and R2025b returns a
+    matlab.lang.OnOffSwitchState object, which the MAT file holds as an opaque MCOS value
+    (MatOpaque) that this reader does not decode; the script now stores char(get(h, 'Visible'))."""
+    v = x.get("visible", "on") if isinstance(x, MatStruct) else x
+    if isinstance(v, MatOpaque):
+        return None
+    return _text(v) == "on"
+
+
 def _children(ax, kind=None, visible_only=True):
+    """The axes' children (of a type), in the order drawn. visible_only drops the hidden ones;
+    where the file cannot tell (an OnOffSwitchState, see _visible) a child is kept: the
+    interrogators these tests compare with hide none of their graphics objects."""
     out = []
     for c in as_list(ax.children) if not is_empty(ax.get("children")) else []:
         if kind is not None and str(c.type) != kind:
             continue
-        if visible_only and str(c.get("visible", "on")) != "on":
+        if visible_only and _visible(c) is False:
             continue
         out.append(c)
     return out
@@ -140,8 +167,8 @@ def test_roi_histogram(ref, mview):
         (p,) = spec.panels
         assert p.title == _text(ax.title) and p.xlabel == _text(ax.xlabel)
         counts = _hist_counts(ax)
-        if counts is not None:
-            np.testing.assert_array_equal(p.traces[0].y, counts)
+        assert counts is not None, f"{case}: no histogram bars in MATLAB's figure"
+        np.testing.assert_array_equal(p.traces[0].y, counts)
 
 
 def test_find_max_roi_text(ref, mview):
@@ -156,7 +183,7 @@ def test_compute_temporal_snr_text(ref, mview):
     v, click, roi = mview
     want = _case(ref, "A", "computeTemporalSNR")
     rep = G.compute_temporal_snr(v, 1, 1, *click, roi, roi_list=[1], scan_list=[1], show=False)
-    assert rep.text == _text(want.text)
+    assert rep.text == _report(want.text)
 
 
 def test_roi_base_overlay_scatter(ref, mview):
@@ -344,12 +371,22 @@ def _ci_plot(ref, mode):
 
 def _data_axes(ref, field):
     """The plots of plotConfidenceIntervals' figure (its legend axes are invisible); skips when
-    drawPlots failed in MATLAB (an error in a CreateFcn is printed, not raised)."""
+    drawPlots failed in MATLAB (an error in a CreateFcn is printed, not raised: R2025b stops at
+    plotConfidenceIntervals.m:324, the bars' Children -- patches before R2014b -- being empty,
+    docs/differences.md)."""
     out = _case(ref, "C", field)
     printed = _text(out.get("text"))
     if "Error" in printed:
-        pytest.skip(f"plotConfidenceIntervals' drawPlots failed in MATLAB: {printed.strip()}")
-    return [a for a in as_list(out.axes) if str(a.visible) == "on"]
+        text = re.sub(r'<a href="[^"]*"[^>]*>|</a>', "", printed)   # (evalc keeps the links)
+        errors = dict.fromkeys(" ".join(e.split()) for e in re.findall(r"\{(.*?)\}", text, re.S))
+        pytest.skip("plotConfidenceIntervals' drawPlots failed in MATLAB: "
+                    + ("; ".join(errors) or " ".join(text.split()))[:400])
+    axes = as_list(out.axes)
+    if any(_visible(a) is None for a in axes):
+        pytest.skip("reference_glmv2plots.mat holds the axes' Visible as OnOffSwitchState objects "
+                    "this reader cannot decode (glmv2plots_check.m before 2026-11-29): run "
+                    "glmv2plots_check again")
+    return [a for a in axes if _visible(a)]
 
 
 def test_plot_confidence_intervals_curves(ref):
@@ -389,23 +426,33 @@ def test_plot_confidence_intervals_histograms(ref):
                 _close(t.x, b.XEndPoints, "bar positions", tol=1e-6)
 
 
+def test_plot_confidence_intervals_errors_in_matlab(ref):
+    """MATLAB R2025b's drawPlots stops in its first panel at plotConfidenceIntervals.m:324 (the
+    error bars' place comes from the bars' Children, the patches of the graphics before R2014b:
+    a NaN position, and errorbar returns several objects for one slot), printed as an error of
+    the Redraw button's CreateFcn; its curves and bars stay hidden. The port draws every panel
+    in both modes (docs/differences.md, GLM_v2 interrogators: MATLAB errors fixed)."""
+    for field, mode in (("EstimateCurves", "Estimate Curves"),
+                        ("EstimateHistograms", "Estimate Histograms")):
+        printed = _text(_case(ref, "C", field).get("text"))
+        if "Error" not in printed:
+            pytest.skip("MATLAB drew plotConfidenceIntervals' figure: compared in "
+                        "test_plot_confidence_intervals_curves / _histograms")
+        assert "line 324" in printed and "Unable to perform assignment" in printed
+        spec = _ci_plot(ref, mode).spec()
+        C = ref.C
+        n_plots = np.asarray(C.actualValue).shape[2] * np.asarray(C.actualValue).shape[3]
+        drawn = [p for p in spec.panels if p.traces]
+        assert len(drawn) == n_plots                 # runs x ROIs panels, each with its data
+
+
 # ==============================================================================================
 # E. roisConfidenceInterval's Deconvolution path
 # ==============================================================================================
-def test_rois_confidence_interval_deconvolution(ref, mview, monkeypatch):
-    """MATLAB's Deconvolution path on Averages scan 1 and lV1 (events fixed by
-    glmv2plots_check's getStimvol stand-in; preprocess 'tr=2' makes the components' times whole
-    seconds, so MATLAB's labels work). With matlab=True every 'combination' of k events is the
-    first k events, so the actual values are deterministic: compared, with the numbers of
-    combinations and resamples, the axes and the figure's name. The bootstrap intervals are
-    random in both (MATLAB's bootstrp, numpy's generator): only checked to be finite."""
-    if "E" not in ref:
-        pytest.skip("reference made before glmv2plots_check had section E")
-    _case(ref, "E", "run")
+def _ci_setup(ref, v, monkeypatch):
+    """glmv2plots_check's section E in the port: its erAnal-like analysis (preprocess 'tr=2'),
+    the getStimvol stand-in's fixed events; returns the 'Bootstrap parameters' answer."""
     E = ref.E
-    ci = E.ci
-    v, click, roi = mview
-    ap = E.analysisParams
     dims = [int(d) for d in _vec(view_get(v, "scanDims", 1))]
     ov = isoverlay(MatStruct(name="r2", groupName="Averages", function="glmv2plots_check",
                              reconcileFunction="defaultReconcileParams",
@@ -416,7 +463,7 @@ def test_rois_confidence_interval_deconvolution(ref, mview, monkeypatch):
                               function="glmv2plots_check",
                               reconcileFunction="defaultReconcileParams",
                               mergeFunction="defaultMergeParams", guiFunction="glmv2plots_check",
-                              params=ap, overlays=ov, curOverlay=1.0,
+                              params=E.analysisParams, overlays=ov, curOverlay=1.0,
                               d=cell_row([MatStruct(ehdr=None)])))[1]
     view_set(v, "newAnalysis", an)
 
@@ -427,7 +474,23 @@ def test_rois_confidence_interval_deconvolution(ref, mview, monkeypatch):
         d.stimDurations = [np.ones_like(x) for x in d.stimvol]
         return d
     monkeypatch.setattr(RC, "_get_stimvol", fixed_events)
-    bp = {k: E.bootstrapParams[k] for k in E.bootstrapParams.keys()}
+    return {k: E.bootstrapParams[k] for k in E.bootstrapParams.keys()}
+
+
+def test_rois_confidence_interval_deconvolution(ref, mview, monkeypatch):
+    """MATLAB's Deconvolution path on Averages scan 1 and lV1 (events fixed by
+    glmv2plots_check's getStimvol stand-in; preprocess 'tr=2' makes the components' times whole
+    seconds, so MATLAB's labels work). With matlab=True every 'combination' of k events is the
+    first k events, so the actual values are deterministic: compared, with the numbers of
+    combinations and resamples, the axes and the figure's name. The bootstrap intervals are
+    random in both (MATLAB's bootstrp, numpy's generator): only checked to be finite. (MATLAB
+    R2025b stops this path at roisConfidenceInterval.m:250: the next test.)"""
+    if "E" not in ref:
+        pytest.skip("reference made before glmv2plots_check had section E")
+    _case(ref, "E", "run")
+    ci = ref.E.ci
+    v, click, roi = mview
+    bp = _ci_setup(ref, v, monkeypatch)
     (p,) = RC.rois_confidence_interval(v, bootstrap_params=bp, matlab=True, seed=1)
     _close(p.actual, ci.actualValue, "actual values", tol=1e-9)
     assert np.all(np.isfinite(p.boot_mean)) and np.all(np.isfinite(p.lower + p.upper))
@@ -438,6 +501,43 @@ def test_rois_confidence_interval_deconvolution(ref, mview, monkeypatch):
         assert [str(x) for x in got] == [_text(w) for w in as_list(want)]
     assert p.plot_mode == str(ci.plotMode) and p.name == _text(ci.figureName)
     assert p.info == [_text(t) for t in as_list(ci.text)]
+
+
+def test_rois_confidence_interval_deconvolution_errors_in_matlab(ref, mview, monkeypatch):
+    """MATLAB R2025b stops the Deconvolution path at roisConfidenceInterval.m:250:
+    getGlmStatistics.m:165 reads d.emptyEVcomponents, which only glmAnalysis sets
+    (glmAnalysis.m:373) -- 'Unrecognized field name "emptyEVcomponents"', before any figure.
+    The port computes it (docs/differences.md, GLM_v2 interrogators: MATLAB errors fixed)."""
+    if "E" not in ref:
+        pytest.skip("reference made before glmv2plots_check had section E")
+    err = _text(ref.E.run.get("error"))
+    if not err:
+        pytest.skip("MATLAB ran roisConfidenceInterval's Deconvolution path: compared in "
+                    "test_rois_confidence_interval_deconvolution")
+    assert "emptyEVcomponents" in err and _text(ref.E.run.get("errorId")) == \
+        "MATLAB:nonExistentField"
+    v, click, roi = mview
+    bp = _ci_setup(ref, v, monkeypatch)
+    for matlab in (True, False):
+        (p,) = RC.rois_confidence_interval(v, bootstrap_params=bp, matlab=matlab, seed=1)
+        assert np.asarray(p.actual).size and np.all(np.isfinite(p.actual))
+
+
+# ==============================================================================================
+# N. num2str
+# ==============================================================================================
+def test_num2str_matches_matlab(ref):
+    """mlab.num2str -- the text of findMaxRoi's coordinates, glmPlot's contrast names,
+    Combine/Transform's names, ... -- against MATLAB's num2str of glmv2plots_check's probes:
+    integer vectors with negative numbers, powers of ten, NaN and Inf; other values in
+    '%<d+7>.<d>g' fields; matrices (MATLAB's char matrix: its rows)."""
+    if "N" not in ref:
+        pytest.skip("reference made before glmv2plots_check recorded num2str (section N): run "
+                    "glmv2plots_check again")
+    for x, rows in zip(as_list(ref.N.inputs), as_list(ref.N.outputs)):
+        want = "\n".join(_text(r) for r in as_list(rows))
+        a = np.asarray(x, dtype=float)
+        assert mlab.num2str(a) == want, f"num2str({a.tolist()!r})"
 
 
 # ==============================================================================================
@@ -457,10 +557,10 @@ def test_7t_snr_texts(ref, er_session_dir):
         want = _case(ref, "D", "computeTemporalSNR")
         rep = G.compute_temporal_snr(v, [], 1, 1, 1, 1, [], roi_list=[1, 2], scan_list=[1, 2],
                                      show=False)
-        assert rep.text == _text(want.text)
+        assert rep.text == _report(want.text)
         want = _case(ref, "D", "computeImageSNR")
         rep = G.compute_image_snr(v, [], 1, 1, 1, 1, [], white=2, grey=1, scan_list=[1, 2],
                                   show=False)
-        assert rep.text == _text(want.text)
+        assert rep.text == _report(want.text)
     finally:
         close_session()

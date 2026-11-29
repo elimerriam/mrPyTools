@@ -3508,11 +3508,19 @@ def test_params_dialog_notes_how_it_ended(qtbot):
 
 def test_params_dialog_scrolls_when_taller_than_the_screen(qtbot):
     """A dialog taller than most of the screen (a big contrasts matrix) scrolls; a small one
-    does not."""
+    does not. (An array taller than the maxArrayHeightForParamsDialog preference -- 50 rows by
+    default -- is shown as the text 'Array too large to display', as mrParamsParse.m does, so
+    the preference is raised for the big one.)"""
     import numpy as np
     from PySide6 import QtWidgets
-    big = _glmv2_dialog(qtbot, [["contrasts", np.zeros((150, 4))]], title="big")
-    assert big.findChild(QtWidgets.QScrollArea) is not None
+    from mrpytools.core.prefs import get_pref, set_pref
+    old = get_pref("maxArrayHeightForParamsDialog")
+    set_pref("maxArrayHeightForParamsDialog", 200)
+    try:
+        big = _glmv2_dialog(qtbot, [["contrasts", np.zeros((150, 4))]], title="big")
+        assert big.findChild(QtWidgets.QScrollArea) is not None
+    finally:
+        set_pref("maxArrayHeightForParamsDialog", old)
     small = _glmv2_dialog(qtbot, [["contrasts", np.zeros((2, 4))]], title="small")
     assert small.findChild(QtWidgets.QScrollArea) is None
 

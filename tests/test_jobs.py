@@ -273,7 +273,7 @@ def test_glm_split_matches_the_old_driver(two_groups, monkeypatch, group, scans,
          lambda pr: G.event_related_glm(v, _glm_params(group, scans, contrast), stimvol=stim,
                                         progress=pr))])
     names = [o.name for o in as_list(old[0]["analyses"][0].overlays)]
-    assert names == {"None": ["r2"], "All": ["r2c", "1", "2"], "[1 -1]": ["r2c", "c 1  -1"]}[contrast]
+    assert names == {"None": ["r2"], "All": ["r2c", "1", "2"], "[1 -1]": ["r2c", "c 1 -1"]}[contrast]
 
 
 def test_time_series_stats_split_matches_the_old_driver(two_groups):

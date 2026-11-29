@@ -84,6 +84,15 @@ end
 
 standInDir = fullfile(tmpDir, 'standins');
 writeStandIns(standInDir);
+% mrTools' mrErrorDlg stops in the debugger (keyboard) when the verbose preference is 'No', and
+% no try/catch catches that: a stand-in that raises the error instead is on the path for the
+% whole script, so that a case mrErrorDlg ends is recorded with its message and the rest runs
+errorStubDir = fullfile(tmpDir, 'errorstub');
+writeErrorStub(errorStubDir);
+addpath(errorStubDir);
+clear mrErrorDlg
+fprintf('(glmv2tools_check) mrErrorDlg raises an error during this script (stand-in in %s)\n', ...
+        errorStubDir);
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % A. expandROI and divideROI on a synthetic ROI
@@ -441,6 +450,16 @@ fprintf(fid, '%% glmv2tools_check''s stand-in: the view has no window to draw in
 fprintf(fid, 'img = []; base = []; roi = []; overlays = []; altBase = [];\n');
 fclose(fid);
 
+function writeErrorStub(d)
+% mrErrorDlg's stand-in: raises the error (recorded by the case's try/catch)
+mkdir(d);
+fid = fopen(fullfile(d, 'mrErrorDlg.m'), 'w');
+fprintf(fid, 'function mrErrorDlg(errstr)\n');
+fprintf(fid, '%% glmv2tools_check''s stand-in: an error the case''s try/catch records (mrTools''\n');
+fprintf(fid, '%% own mrErrorDlg stops in the debugger when the verbose preference is ''No'')\n');
+fprintf(fid, 'error(''glmv2tools_check:mrErrorDlg'', ''%%s'', errstr);\n');
+fclose(fid);
+
 function removeStandIns(d)
 if ~isempty(strfind(path, d))
   rmpath(d);
@@ -513,6 +532,11 @@ end
 function cleanUp(origDir, tmpDir, oldFigs, sessionDir, sessionBefore, prefsFile, prefsBytes)
 cd(origDir);
 removeStandIns(fullfile(tmpDir, 'standins'));
+errorStubDir = fullfile(tmpDir, 'errorstub');
+if ~isempty(strfind(path, errorStubDir))
+  rmpath(errorStubDir);
+end
+clear mrErrorDlg
 closeNewFigures(oldFigs);
 removeNewEmptyDirs(sessionDir, sessionBefore);
 restorePrefs(prefsFile, prefsBytes);

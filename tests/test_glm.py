@@ -221,12 +221,14 @@ def test_glm_saves_a_loadable_analysis(syn_view, tmp_path):  # noqa: F811
 
 # ------------------------------------------------- behaviours fixed after the MATLAB review
 def test_num2str_row_pads_like_matlab():
-    """num2str([1 0 -1]) is '1   0  -1': fields are padded to the widest plus two spaces.
+    """num2str([1 0 -1]) is '1  0 -1': int2str's fields are the largest magnitude's digits plus
+    two, with no column for a minus sign (MATLAB R2025b: num2str([-24 -121 -77]) is
+    '-24 -121  -77', validation/glmv2plots_check.m).
 
     These strings become contrast overlay names, so the spacing has to match."""
     from mrpytools.analysis.glm import num2str_row
-    assert num2str_row([1, 0, -1]) == "1   0  -1"
-    assert num2str_row([1, -1, 1, -1]) == "1  -1   1  -1"
+    assert num2str_row([1, 0, -1]) == "1  0 -1"
+    assert num2str_row([1, -1, 1, -1]) == "1 -1  1 -1"
     assert num2str_row([1]) == "1"
     assert num2str_row([]) == ""
 

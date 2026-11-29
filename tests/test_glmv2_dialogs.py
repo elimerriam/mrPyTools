@@ -200,7 +200,7 @@ def test_plot_stims_draws_blocks_and_run_transitions():
     m[8, 2] = 1
     sp = plot_stims(m, None, 1.5, None, (0.0, 1.0), np.array([[1, 5], [6, 10]]))
     assert sp.drawn == [True, True, True, False] and sp.stim_traces[3] is None
-    assert sp.xlim == (0.0, 15.0) and sp.ylim == pytest.approx((-0.2, 1.2))
+    assert sp.xlim == (0.0, 15.0) and sp.ylim == pytest.approx((-0.2, 1.24))  # plotStims.m:46-47
     assert sp.transitions == [7.5] and sp.vlines == [(7.5, (0, 0, 0), ":")]
     blocks0 = [(x.min(), x.max()) for x, _y, _c, k in sp.patches if k == 0]
     assert (1.5, 4.5) in blocks0                         # frames 2-3 (rows 1, 2): 1.5 s .. 4.5 s

@@ -614,19 +614,17 @@ def event_related_glm(v, params=None, *, just_get_params=False, default_params=F
 
 
 def num2str_row(row) -> str:
-    """``num2str(rowVector)``: fixed-width, right-aligned fields, outer blanks trimmed.
-
-    ``num2str([1 0 -1])`` is ``'1   0  -1'``, not ``'1 0 -1'`` -- MATLAB pads every element to
-    the widest one plus two separating spaces. These strings become contrast overlay names, so
-    they have to match character for character.
-    """
-    from .stimvol import num2str
+    """``num2str(rowVector)`` (mlab.num2str: num2str.m's int2str for whole numbers -- every field
+    the digits of the largest magnitude plus two, no column for a minus sign -- outer blanks
+    trimmed). ``num2str([1 0 -1])`` is ``'1  0 -1'``: these strings become the contrast overlays'
+    names ('c ' num2str(contrast), eventRelatedGlm.m:96), so they match MATLAB character for
+    character (MATLAB R2025b's num2str of [-24 -121 -77] is '-24 -121  -77', recorded by
+    validation/glmv2plots_check.m; the port padded for the sign before 2026-11-29)."""
+    from ..mlab import num2str
     vals = np.ravel(np.asarray(row, dtype=float))
     if vals.size == 0:
         return ""
-    texts = [num2str(x) for x in vals]
-    width = max(len(t) for t in texts) + 2
-    return "".join(t.rjust(width) for t in texts).strip()
+    return num2str(vals)
 
 
 # -------------------------------------------------------------------- eventRelatedGlmGUI.m

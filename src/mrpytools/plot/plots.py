@@ -20,6 +20,7 @@ from ..analysis.signalproc import _index_list, _set_group, mean_tseries, tseries
 from ..core.mlr import mlr
 from ..core.view import view_get
 from ..io.matfile import as_list, is_empty
+from ..mlab import num2str
 from .figure import BLACK, GRAY, RED, FigureSpec, Panel, Trace, MATLAB_COLORS
 
 __all__ = ["select_scans", "plot_mean_tseries", "plot_mean_fourier_amp", "disp_fourier_amp",
@@ -163,7 +164,7 @@ def disp_fourier_amp(ffts, nframes, frame_period, group_name, scan_num, ncycles,
     if nc > 0 and nc + 1 <= n:              # (beyond the spectrum MATLAB errors; no signal here)
         signal_freq = float(frequencies[nc])
         signal_amp = float(meanfft[nc])
-    scan_str = " ".join(str(int(s)) for s in np.ravel(scan_num))      # num2str of the scan(s)
+    scan_str = num2str(np.ravel(np.asarray(scan_num, dtype=float)))  # num2str: '1  2' for two
     header = "%s group: %s scan: %s roi: %s" % (description, group_name, scan_str, roi_name)
     traces = [Trace(frequencies, meanfft, "linepoints", BLACK, 1.0),
               Trace(noise_freqs, noise_amp, "circles", GRAY)]

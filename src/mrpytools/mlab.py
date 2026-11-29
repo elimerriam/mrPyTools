@@ -158,31 +158,79 @@ def sprintf_g(x, digits: int) -> str:
 
 #: num2str's most significant digits for a value that is not an integer: MATLAB R2025b gives
 #: num2str(1e15/3) = '333333333333333.3' (validation/anatomy_check.m section E), 16 digits where
-#: floor(log10)+5 would give 19
+#: floor(log10)+5 would give 19 -- num2str.m's min(maxFieldWidth=12, ...) + floatWidthOffset=4
 NUM2STR_MAX_DIGITS = 16
 
 
+def _num2str_rows(a) -> list:
+    """num2str's input as rows: a scalar or 1-D array is one row; a 2-D array its rows; more
+    dimensions MATLAB's ``size(x)`` with two outputs -- the trailing dimensions run along the row
+    (column-major)."""
+    a = np.asarray(a, dtype=float) + 0.0                 # 0+x: no negative zero (num2str.m)
+    if a.ndim <= 1:
+        return [a.reshape(-1)]
+    a = a.reshape(a.shape[0], -1, order="F")
+    return [a[i] for i in range(a.shape[0])]
+
+
+def _trim_columns(rows: list) -> str:
+    """The rows of a char matrix with the blank columns common to all rows removed on the left
+    and right (strtrim of a char array; one row: its leading and trailing blanks); several rows
+    joined with newlines."""
+    if len(rows) == 1:
+        return rows[0].strip(" ")
+    width = max(len(r) for r in rows)
+    rows = [r.rjust(width) for r in rows]                 # (every field right-aligned)
+    used = [j for j in range(width) if any(r[j] != " " for r in rows)]
+    if not used:
+        return "\n".join("" for _ in rows)
+    return "\n".join(r[used[0]:used[-1] + 1] for r in rows)
+
+
 def num2str(x) -> str:
-    """MATLAB ``num2str`` of a real number or vector in num2str.m's default format: integer
-    values as they are ('%d'), any other values with min(max(floor(log10(max|x|)) + 5, 5), 16)
-    significant digits ('0.33333', '123.456', '1e-07', '333333333333333.3'); NaN, Inf, -Inf; the
-    elements of a vector two spaces apart ('1  2'); '' for an empty value. How numbers are
-    written into the expressions of Combine/Transform Overlays (combine/mexpr.py). (A uicontrol
-    given a number as its String writes it with '%g' instead: core/panels.py, measured.) Not
-    covered: matrices, num2str's format and precision arguments, and its alignment of vector
-    elements of different widths (analysis/glm.py num2str_row has that)."""
-    a = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
+    """MATLAB ``num2str(x)`` of a real number, vector or matrix in num2str.m's default format
+    (no precision or format argument):
+
+    * every element an integer (NaN and +-Inf count, ``isequaln(x, fix(x))``): num2str returns
+      ``int2str(x)`` -- a scalar as ``%.0f``; an array with every element right-aligned in a field
+      of ``floor(log10(m)) + 3`` characters, m the largest magnitude with NaN and +-Inf counted as
+      314 (int2str.m; 3 when m is 0), so the digits of the largest magnitude plus two, **no column
+      for a minus sign**: ``[-24 -121 -77]`` gives '-24 -121  -77' (MATLAB R2025b,
+      validation/glmv2plots_check.m), ``1:16`` '1   2 ...   9  10 ...  16';
+    * otherwise every element ``sprintf('%<d+7>.<d>g')`` -- a field of d + 7 characters, the
+      longest a ``%.<d>g`` number can be -- with d = min(12, max(1, floor(log10(m)) + 1)) + 4
+      significant digits, m = max(abs(x(:))) (NaN ignored, as max does; an Inf makes d 16):
+      '0.33333', '123.456', '1e-07', '333333333333333.3'; ``[0.5 0.25]`` '0.5        0.25'
+      (num2str.m's handleNumericPrecision / convertUsingRecycledSprintf);
+    * then the blank columns common to all rows go (a scalar or a row: its leading blanks).
+
+    NaN, Inf, -Inf as MATLAB writes them; -0 as '0'; '' for an empty value. A matrix of several
+    rows -- MATLAB's char matrix -- comes back as its rows joined with newlines. How numbers are
+    written into MATLAB's names, titles and printouts (findMaxRoi's coordinates, Combine/Transform
+    Overlays' expressions and names: combine/mexpr.py, glmPlot's contrast names, ...). (A
+    uicontrol given a number as its String writes it with '%g' instead: core/panels.py,
+    measured.) Not covered: num2str's precision and format arguments, complex values."""
+    a = np.asarray(x, dtype=float)
     if a.size == 0:
         return ""
-    finite = a[np.isfinite(a)]
-    if np.all(finite == np.trunc(finite)):
-        parts = [("%d" % v) if np.isfinite(v) else sprintf_g(v, 5) for v in a]
+    rows = _num2str_rows(a)
+    flat = np.concatenate(rows)
+    finite = np.isfinite(flat)
+    if np.all(np.isnan(flat) | (flat == np.trunc(flat))):        # int2str
+        def text(v):
+            return sprintf_g(v, 5) if not np.isfinite(v) else "%.0f" % v
+        if flat.size == 1:
+            return text(flat[0])
+        m = float(np.max(np.abs(np.where(finite, flat, 314.0))))
+        width = 3 if m == 0 else int(np.floor(np.log10(m))) + 3
+        return _trim_columns(["".join(text(v).rjust(width) for v in r) for r in rows])
+    m = float(np.nanmax(np.abs(flat)))
+    if np.isfinite(m):
+        d = min(NUM2STR_MAX_DIGITS - 4, max(1, int(np.floor(np.log10(m))) + 1)) + 4
     else:
-        m = float(np.max(np.abs(finite)))
-        d = int(np.floor(np.log10(m))) if m > 0 else 0
-        digits = min(max(d + 5, 5), NUM2STR_MAX_DIGITS)
-        parts = [sprintf_g(v, digits) for v in a]
-    return "  ".join(parts)
+        d = NUM2STR_MAX_DIGITS                                   # min(12, Inf) + 4
+    width = d + 7
+    return _trim_columns(["".join(sprintf_g(v, d).rjust(width) for v in r) for r in rows])
 
 
 def sprintf_i(x) -> str:

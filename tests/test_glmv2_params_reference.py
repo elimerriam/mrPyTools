@@ -181,9 +181,35 @@ def _install_rois(ref, v, case_name):
 
 
 def _needs_rois(case) -> bool:
-    preset = case.preset if isinstance(case.preset, MatStruct) else MatStruct()
-    return case.name in ("visibleRoiWithoutSelection", "roiLoaded", "roiVisible") or \
-        str(preset.get("analysisVolume")) in ROI_VOLUMES
+    """Whether MATLAB's view had the script's two ROIs for the case: the number of ROIs its
+    glmAnalysisGUI listed -- the covEstimationBrainMask menu is [{'None'} roiNames]
+    (glmAnalysisGUI.m:106) --, or, for a case without such an output (the refusals), the cases
+    the script ran after making them. (The preset's analysisVolume says nothing: the case
+    'loadedRoiWithoutRois' asks for 'Loaded ROI(s)' with no ROI loaded.)"""
+    n = _matlab_roi_count(case)
+    if n is not None:
+        return n > 0
+    return str(case.name) in ("visibleRoiWithoutSelection", "roiLoaded", "roiVisible")
+
+
+def _matlab_roi_count(case):
+    """How many ROIs MATLAB's glmAnalysisGUI saw, from its output's covEstimationBrainMask menu;
+    None when the output has no paramInfo (MATLAB refused the settings)."""
+    out = case.get("output")
+    if not isinstance(out, MatStruct) or "paramInfo" not in out:
+        return None
+    for entry in _items(out.paramInfo):
+        e = _items(entry)
+        if e and _text(e[0]) == "covEstimationBrainMask":
+            return len(_items(e[1])) - 1
+    return None
+
+
+def _remove_rois(v):
+    """No ROI in the view (MATLAB's state before the script made its two)."""
+    n = int(view_get(v, "numberOfRois") or 0)
+    if n:
+        view_set(v, "deleteROI", list(range(1, n + 1)))
 
 
 def _warnings_of(log) -> list:
@@ -240,6 +266,8 @@ def test_default_params_match_matlab(ref, ref_view, headless_ui):
         name = str(case.name)
         if _needs_rois(case):
             _install_rois(ref, ref_view, name)
+        else:
+            _remove_rois(ref_view)
         n_warnings = len(headless_ui.warnings)
         got = _run_case(ref_view, case)
         warned = headless_ui.warnings[n_warnings:]
@@ -273,6 +301,39 @@ def test_default_params_match_matlab(ref, ref_view, headless_ui):
     assert not failures, "\n".join(failures)
 
 
+def _recompute_expected(run_params, stored_params, v):
+    """The params a Recompute of the run's stored analysis gives in MATLAB: the run's, but with
+    the EV dialog's stimDuration default taken from the stored scan params -- getGlmEVParamsGUI
+    starts the field at [] and takes a stored stimDuration (getGlmEVParamsGUI.m:162-163), rounded
+    to the frame period for a stimfile not of the 'eventtimes' type (:205-207), and the driver
+    stored one where the EV dialog computed it (:292-294: a deconvolution, or 'Event-related'
+    with 'Set value' supersampling). So the run's own paramInfo has [] there and a Recompute's
+    has the stored value (the 'deconvolution' run: 1.5)."""
+    import copy
+    want = copy.deepcopy(run_params)
+    stored = [s for s in _items(stored_params.get("scanParams"))]
+    for k, sp in enumerate(_items(want.get("scanParams"))):
+        if not isinstance(sp, MatStruct) or "paramInfo" not in sp or k >= len(stored):
+            continue
+        st = stored[k]
+        if not isinstance(st, MatStruct) or _empty(st.get("stimDuration")):
+            continue
+        duration = float(np.ravel(np.asarray(st.stimDuration, dtype=float))[0])
+        scan = int(np.ravel(np.asarray(sp.get("scanNum", k + 1), dtype=float))[0])
+        stimfile = _items(view_get(v, "stimfile", scan))
+        filetype = _text(stimfile[0].get("filetype")) if stimfile and \
+            isinstance(stimfile[0], MatStruct) else ""
+        if filetype != "eventtimes":
+            fp = float(view_get(v, "framePeriod", scan))
+            duration = max(fp, fp * float(np.round(duration / fp)))
+        for entry in _items(sp.paramInfo):
+            e = entry if isinstance(entry, np.ndarray) else None
+            if e is not None and e.size > 1 and _text(e.ravel(order="F")[0]) == "stimDuration":
+                flat = e.reshape(-1, order="F")
+                flat[1] = duration
+    return want
+
+
 def test_recompute_of_matlabs_analyses(ref, ref_view, headless_ui):
     """Recompute: each run's stored analysis params (MATLAB-made: tseriesFile, hrfParams'
     maxModelHrf and the rest the driver added) through glmAnalysisGUI again give the params of
@@ -293,7 +354,7 @@ def test_recompute_of_matlabs_analyses(ref, ref_view, headless_ui):
             failures.append(f"{run.name}: Python returned no params")
             continue
         compared += 1
-        want = run.params.copy(deep=False)
+        want = _recompute_expected(run.params, analysis.params, ref_view)
         diffs = []
         for k in ("saveName", "paramInfo"):
             if k in want:
