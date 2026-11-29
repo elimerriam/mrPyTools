@@ -65,6 +65,8 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | glmv2 | glmv2_check.m | `glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2_reference.py, test_glmv2_params_reference.py, test_glmv2_analysis_reference.py, test_glmplot_reference.py |
 | glmv2plots | glmv2plots_check.m | `glmv2plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_glmv2plots_reference.py |
 | glmv2tools | glmv2tools_check.m | `glmv2tools_check('~/data/s001720171026')` | test_glmv2tools_reference.py |
+| roimenu | roimenu_check.m | `roimenu_check('~/data/s001720171026')` | test_roimenu_reference.py |
+| filemenu | filemenu_check.m | `filemenu_check` | test_filemenu_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -482,3 +484,38 @@ session the script makes in a temporary folder (motionComp on two scans, four se
 other two) and interpn's 'nearest' at ties. Nothing is saved into the example session; ~/.mrDefaults.mat (motionComp saves
 motionCompDefaultParams) is put back as it was, and MATLAB's preferences in memory (the global
 mrDEFAULTS) are cleared so that they are read from it again.
+
+## ROI > Convert and Show > Set Group validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+roimenu_check('~/data/s001720171026')
+```
+
+writes `validation/reference_roimenu.mat` for `pytest tests/test_roimenu_reference.py -s`:
+on the example session (read only: Averages scan 1, the five bases of mrLastView.mat, lV1)
+(A) convertROICorticalDepth with params in 24 cases, (B) its two dialogs, (C) convertROI with
+its dialog answered by a stand-in, (D) Set Group: setROIGroupMenuItem_Callback and its
+callbacks copied verbatim from mrLoadRetGUI.m into a temporary folder, driven by a stand-in
+dialog. Nothing is saved into the session; the stand-ins are on the path for this script only.
+
+## File and Edit menu items validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+filemenu_check
+```
+
+writes `validation/reference_filemenu.mat` for `pytest tests/test_filemenu_reference.py -s`:
+(A) readdicomheader on header dumps the script writes; (B) on a session it makes in a temporary
+folder (two scans, mrInit): Use current scan's loadAnat (frames 0 and 3), dicomInfo's rows in six
+cases (recorded by a stand-in mrParamsDialog) with viewGet dicom, dicomName, tr and 3d, importROI
+of old mrLoadRet ROI files it writes, and Copy / Paste sform (the lines of GLM_v2Plugin.m's
+callbacks) on four bases; (C) every mlrExportOFF .obj / .stl file of a small surface, and viewGet
+baseSurface of a surface base. No session is needed and nothing is written outside the temporary
+folder; ~/.mrDefaults.mat (importROI saves importROIPath) is put back as it was and MATLAB's
+preferences in memory (the global mrDEFAULTS) are cleared.

@@ -355,17 +355,49 @@ def save_roi(v, roi=None, confirm=None, path=None):
     return session_io.save_roi_file(r, directory)
 
 
-def load_roi(v, files, select=True, start_path=None, replace_duplicates=0):
-    """loadROI (file part): ``files`` = names or paths (without/with .mat). Returns the number of
-    ROIs added. Missing files give a warning."""
-    start = start_path if start_path is not None else view_get(v, "roiDir")
+def load_roi(v, files=None, select=True, start_path=None, replace_duplicates=0):
+    """``view = loadROI(view,[filename],[select],[startPath])``: ``files`` = names or paths
+    (without/with .mat), taken in ``start_path`` -- the session's ROI directory when it is empty
+    (MATLAB's ieNotDefined) --; without ``files`` the user picks one or more ROI files in a file
+    dialog opened there ('Choose one or more ROIs'; in the session directory if that is not a
+    folder: mlrGetPathStrDialog), None if cancelled. ROIs whose file names are already loaded
+    ask MATLAB's question first ('Some ROIs are already loaded': 'Replace all' replaces them --
+    replace_duplicates -- 'Deal with individually' lets viewSet newROI ask for each; Cancel loads
+    nothing: None). Each file's first variable is the ROI, named after it; the last one added becomes
+    the current ROI (``select``). Returns the number of ROIs added. Missing files give a
+    warning."""
+    start = start_path if not is_empty(start_path) else view_get(v, "roiDir")
+    start = os.fspath(start) if not is_empty(start) else ""
+    if is_empty(files):
+        directory = start if start and os.path.isdir(start) else \
+            (mlr.home_dir if mlr.is_open and mlr.home_dir else os.getcwd())
+        files = mlr.ui.get_file("Choose one or more ROIs", start_path=directory,
+                                filterspec="*.mat", multi_select=True)
+        if is_empty(files):
+            return None
     if isinstance(files, (str, os.PathLike)):
         files = [files]
-    added = 0
+    paths = []
     for f in files:
         f = os.fspath(f)
         path = f if os.path.isabs(f) else os.path.join(start, f)
-        path = os.path.splitext(path)[0] + ".mat" if path.endswith(".mat") else path + ".mat"
+        paths.append(os.path.splitext(path)[0] + ".mat" if path.endswith(".mat") else path + ".mat")
+    # loadROI.m:61-82: the names already loaded, then one question for all of them
+    roi_names = list(view_get(v, "roiNames") or [])
+    collided = [n for n in (os.path.splitext(os.path.basename(p))[0] for p in paths)
+                if n in roi_names]
+    if collided:
+        names = "".join(f" '{n}'" for n in collided)
+        info = [["nameCollision", ["Replace all", "Deal with individually"], "type=popupmenu",
+                 f"ROIs {names} are already loaded. For these ROIs, you can either just replace "
+                 "with the new ones from disk, or be asked individually what to do about them."]]
+        params = mlr.ui.params_dialog("Some ROIs are already loaded", info)
+        if params is None:
+            return None
+        if params.get("nameCollision") == "Replace all":
+            replace_duplicates = 1
+    added = 0
+    for path in paths:
         if not os.path.isfile(path):
             mlr.warn(f"ROI {path} not found.")
             continue
@@ -377,4 +409,16 @@ def load_roi(v, files, select=True, start_path=None, replace_duplicates=0):
                 n = view_get(v, "numberofROIs")
                 if n:
                     view_set(v, "currentROI", int(n))
+    return added
+
+
+def load_roi_from_volume_directory(v):
+    """File > ROI > Load from volume directory (mrLoadRetGUI.m:862
+    loadFromVolumeDirectoryROIMenuItem_Callback): :func:`load_roi` with its file dialog opened in
+    the volumeDirectory preference (the session's ROI directory when that is empty: loadROI's
+    ieNotDefined), then the display refreshed. Returns the number of ROIs added (None if the
+    dialog was cancelled)."""
+    from ..core.prefs import get_pref
+    added = load_roi(v, None, 1, get_pref("volumeDirectory"))
+    mlr.refresh_display(view_get(v, "viewNum"))
     return added

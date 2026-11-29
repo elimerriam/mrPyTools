@@ -920,10 +920,160 @@ def _spikeinfo(v, param, args):
 
 _not_ported("eyepos")
 _not_ported("eyeposfilename")
-_not_ported("3d")
-_not_ported("tr")
-_not_ported("dicom")
-_not_ported("dicomname")
+
+
+def _isfield(x, name) -> bool:
+    """MATLAB ``isfield(x, name)``: false for anything that is not a struct."""
+    return isinstance(x, MatStruct) and name in x
+
+
+def _mat_empty(x) -> bool:
+    """MATLAB ``isempty`` of a value viewGet holds: [] (None), '' or an array without elements;
+    a struct, a logical or a number is not empty."""
+    if x is None:
+        return True
+    if isinstance(x, str):
+        return x == ""
+    if isinstance(x, (list, tuple)):
+        return len(x) == 0
+    if isinstance(x, np.ndarray):
+        return x.size == 0
+    return False
+
+
+def _number(x):
+    """A numeric scalar as a float, else None (text, structs, arrays of several values)."""
+    if isinstance(x, (bool, np.bool_)):
+        return float(x)
+    if isinstance(x, (int, float, np.integer, np.floating)):
+        return float(x)
+    if isinstance(x, np.ndarray) and x.dtype.kind in "biuf" and x.size == 1:
+        return float(x.ravel()[0])
+    return None
+
+
+@getter("3d")
+def _3d(v, param, args):
+    """is3d = viewGet(view,'3d',scanNum,[groupNum]);
+
+    Whether the scan's sequence is 3-D, from its dicom headers (viewGet 'dicom'): the
+    MRAcquisitionType of a dicomInfo struct as stored (the text '2D' or '3D', as MATLAB returns
+    it), or for a header dump (readdicomheader) whether its ACQ.MR_Acquisition_Type_ is '3D' (a
+    bool). MATLAB quirk kept: readdicomheader names that field MR_Acquisition_Type (no trailing
+    underscore), so a header dump never answers. Messages as MATLAB's for headers that disagree
+    or are missing. None without dicom information."""
+    s, g = get_scan_and_group(v, args, param)
+    dicom = view_get(v, "dicom", s, g)
+    val = None
+    if _mat_empty(dicom):
+        return val
+    missing = False
+    for d in dicom:
+        if _isfield(d, "MRAcquisitionType"):
+            thisval = d.MRAcquisitionType
+        elif _isfield(d, "ACQ") and _isfield(d.ACQ, "MR_Acquisition_Type_"):
+            thisval = d.ACQ.MR_Acquisition_Type_ == "3D"
+        else:
+            missing = True
+            thisval = None
+        if _mat_empty(val):
+            val = thisval
+        elif not _mat_empty(thisval) and not _isequal(val, thisval):
+            mlr.disp("(viewGet:3D) Data collected with both 3D and 2D sequence types")
+    if missing and not _mat_empty(val):
+        mlr.disp("(viewGet:3D) Missing dicom headers for some component scans. Assuming all "
+                 f"scans are {val}")
+    return val
+
+
+def _isequal(a, b) -> bool:
+    try:
+        return bool(np.array_equal(np.asarray(a), np.asarray(b)))
+    except Exception:  # noqa: BLE001
+        return a == b
+
+
+@getter("tr")
+def _tr(v, param, args):
+    """tr = viewGet(view,'tr',scanNum,[groupNum]);
+
+    The TR of the pulse sequence in seconds, from the scan's dicom headers (viewGet 'dicom'):
+    RepetitionTime / 1000 of a dicomInfo struct, or ACQ.Repetition_Time / 1000 of a header dump
+    -- the first header that has one; MATLAB's message when another header's differs. Not
+    necessarily the time between volumes (framePeriod). None without dicom information. (A value
+    that is not a number -- text MATLAB would divide character by character -- counts as
+    missing.)"""
+    s, g = get_scan_and_group(v, args, param)
+    dicom = view_get(v, "dicom", s, g)
+    val = None
+    if _mat_empty(dicom):
+        return val
+    for d in dicom:
+        thistr = None
+        if _isfield(d, "RepetitionTime"):
+            x = _number(d.RepetitionTime)
+            thistr = None if x is None else x / 1000
+        elif _isfield(d, "ACQ") and _isfield(d.ACQ, "Repetition_Time"):
+            x = _number(d.ACQ.Repetition_Time)
+            thistr = None if x is None else x / 1000
+        if thistr is not None:
+            if val is None:
+                val = thistr
+            elif val != thistr:
+                mlr.disp("(viewGet) Data collected with different TR: %0.2f vs %0.2f" % (val, thistr))
+    return val
+
+
+@getter("dicom")
+def _dicom(v, param, args):
+    """dicom = viewGet(view,'dicom',scanNum,[groupNum]);
+
+    The scan's dicom headers, a list (MATLAB's cellArray): its dicomInfo auxParam -- or, when it
+    has none, its original scans' (viewGet 'auxParam') --, else every header dump that viewGet
+    'dicomName' finds, read with readdicomheader (io/dicomheader.py). [] when there is neither
+    (MATLAB's {}). MATLAB quirk kept: a scan with original scans gets their auxParams, a list of
+    None where they have no dicomInfo, which is not empty -- so header dumps are read only for a
+    scan without originals (dicomName's own search of the originals never runs)."""
+    from ..io.dicomheader import read_dicom_header
+    s, g = get_scan_and_group(v, args, param)
+    val = view_get(v, "auxParam", "dicomInfo", s, g)
+    if _mat_empty(val):
+        val = [read_dicom_header(name) for name in view_get(v, "dicomName", s, g) or []]
+    if _mat_empty(val):
+        return []
+    if isinstance(val, list):                       # cellArray: a cell is passed back as it is
+        return val
+    if isinstance(val, np.ndarray) and val.dtype == object:
+        return list(val.ravel(order="F"))
+    return [val]
+
+
+@getter("dicomname")
+def _dicomname(v, param, args):
+    """dicomName = viewGet(view,'dicomName',scanNum,[groupNum]);
+
+    The dicom header dumps of the scan, a list of paths: ``<tseries name>-header.txt`` beside its
+    time series if that is a file, else those of its original scans (viewGet
+    'originalScanNum'), in their order; [] when none. (A scan that is its own original -- MATLAB
+    recurses until it fails -- is not followed twice.)"""
+    s, g = get_scan_and_group(v, args, param)
+    return _dicom_names(v, s, g, frozenset())
+
+
+def _dicom_names(v, s, g, seen) -> list:
+    path = view_get(v, "tseriesPath", s, g)
+    d, name, _ = _fileparts(str(path)) if not is_empty(path) else ("", "", "")
+    first = os.path.join(d, f"{name}-header.txt")
+    if os.path.isfile(first):
+        return [first]
+    names = []
+    seen = seen | {(s, g)}
+    osn, ogn = view_get(v, "originalScanNum", s, g)
+    for os_, og in zip(_idxlist(osn), _idxlist(ogn)):
+        if (os_, og) in seen:
+            continue
+        names.extend(_dicom_names(v, os_, og, seen))
+    return names
 
 
 def _tseries_mat(v, args, param):

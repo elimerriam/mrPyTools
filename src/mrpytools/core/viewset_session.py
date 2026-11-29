@@ -214,10 +214,25 @@ def _reconcile(v):
         f(v)
 
 
+#: viewSet 'baseSform' and 'scanSform' reset the header's pixdim(2:4) -- and a scan's voxelSize
+#: -- to the diagonal of R in ``[q r] = qr(sform)`` (viewSet.m:522-526, 1269-1272). LAPACK's
+#: Householder QR, MATLAB's and numpy's, gives that diagonal arbitrary signs: negative for an
+#: axis-aligned flip (the usual radiological sform's -0.9 in x stays -0.9) and for many oblique
+#: sforms (one whose first column has a positive x and other entries), so MATLAB stores negative
+#: voxel sizes, which viewGet baseVoxelSize / scanVoxelSize then return -- to new ROIs, the ROI
+#: transforms, the display and the headers saved (Edit > Base Anatomy > Transforms > Paste sform
+#: sets a base's sform this way). FIX: the magnitudes |diag(R)| -- the voxel sizes for an sform
+#: of a rotation and scaling --; True reproduces MATLAB's signs (docs/differences.md, "File and
+#: Edit menu items").
+MATLAB_PIXDIM_SIGNS = False
+
+
 def _qr_pixdim(val) -> np.ndarray:
-    """``[q r] = qr(val); pixdim = diag(r(1:3,1:3))`` (3x1 column)."""
+    """``[q r] = qr(val); pixdim = diag(r(1:3,1:3))`` (3x1 column) -- its magnitudes unless
+    :data:`MATLAB_PIXDIM_SIGNS`."""
     _, r = np.linalg.qr(np.asarray(val, dtype=float))
-    return np.diag(r[:3, :3]).reshape(3, 1).copy()
+    d = np.diag(r[:3, :3]).reshape(3, 1).copy()
+    return d if MATLAB_PIXDIM_SIGNS else np.abs(d)
 
 
 # mlrImageReadNiftiHeader (header of a tseries file, as stored in scanParams.niftiHdr) lives in

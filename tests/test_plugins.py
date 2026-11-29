@@ -477,18 +477,18 @@ REGISTRY_OUTLINES = {
         (0, "separator", "", True, ""), (0, "item", "Link Stimfile", True, ""),
         (0, "item", "Unlink Stimfile", True, ""), (0, "item", "Edit Stimfile", False, ""),
         (0, "separator", "", True, ""), (0, "item", "View in mlrVol", False, ""),
-        (0, "separator", "", True, ""), (0, "item", "Dicom Info", False, "Ctrl+D"),
+        (0, "separator", "", True, ""), (0, "item", "Dicom Info", True, "Ctrl+D"),
         (0, "item", "Info", True, "Ctrl+I")],
     "/Edit": [(0, "separator", "", True, ""), (0, "item", "Select Plugins", True, "")],
     # mrLoadRetGUI.fig's items of these sections, mrOpenWindow.m:96's Export surface, and
     # mrPyTools' own Import FreeSurfer subject... (the window's Load / Save items around them)
     "/File/Base anatomy": [
-        (0, "item", "Use current scan", False, ""), (0, "separator", "", True, ""),
-        (0, "item", "Export surface", False, ""), (0, "separator", "", True, ""),
+        (0, "item", "Use current scan", True, ""), (0, "separator", "", True, ""),
+        (0, "item", "Export surface", True, ""), (0, "separator", "", True, ""),
         (0, "item", "Import flat", True, ""), (0, "item", "Import surface", True, ""),
         (0, "item", "Import FreeSurfer subject...", True, "")],
-    "/File/ROI": [(0, "item", "Load from volume directory", False, ""),
-                  (0, "separator", "", True, ""), (0, "item", "Import", False, "")],
+    "/File/ROI": [(0, "item", "Load from volume directory", True, ""),
+                  (0, "separator", "", True, ""), (0, "item", "Import", True, "")],
     # GLM_v2Plugin.m:265's Transform, after the window's Combine
     "/ROI": [(0, "item", "Transform", True, "")],
 }
@@ -542,15 +542,14 @@ def test_registry_menu_sections():
 
 
 def test_a_placeholder_of_another_menu_is_replaced_in_place():
-    """Dicom Info, View in mlrVol, ...: a later port (or a plugin) registers the same name or
+    """Edit Stimfile, View in mlrVol, ...: a later port (or a plugin) registers the same name or
     menu path, and the item is enabled where it was."""
     before = R.menu_outline(R.menu_description("/Edit/Scan"))
-    R.register_command(MenuCommand(name="dicomInfoMenuItem", label="Dicom Info",
-                                   menu="/Edit/Scan", separator=True, shortcut="Ctrl+D",
-                                   run=_run))                                       # by name
+    R.register_command(MenuCommand(name="editStimfileMenuItem", label="Edit Stimfile",
+                                   menu="/Edit/Scan", run=_run))                    # by name
     after = R.menu_outline(R.menu_description("/Edit/Scan"))
-    i = before.index((0, "item", "Dicom Info", False, "Ctrl+D"))
-    assert after[i] == (0, "item", "Dicom Info", True, "Ctrl+D") and \
+    i = before.index((0, "item", "Edit Stimfile", False, ""))
+    assert after[i] == (0, "item", "Edit Stimfile", True, "") and \
         after[:i] + after[i + 1:] == before[:i] + before[i + 1:]
     before = R.menu_outline(R.menu_description("/Edit/Scan"))
     R.register_command(MenuCommand(name="viewInMlrVol", label="View in mlrVol",
@@ -569,7 +568,8 @@ def test_a_placeholder_of_another_menu_is_replaced_in_place():
 def test_file_base_anatomy_and_roi_sections(monkeypatch):
     """File > Base anatomy's imports run edit/surfaces.py's commands with the view (looked up when
     run) and name the new base in the status bar, as the window's _import_command did; Use
-    current scan, Export surface and File > ROI's two items are placeholders; a plugin's item put
+    current scan, Export surface and File > ROI's two items run their ports (edit/baseanatomy.py,
+    roi/ops.py, roi/importold.py), Export surface only for a surface base; a plugin's item put
     after Import surface (mlrAnatomy's Make plane) comes after mrPyTools' own Import FreeSurfer
     subject..., at the end of the imports."""
     from mrpytools.edit import surfaces as SURF
@@ -582,9 +582,28 @@ def test_file_base_anatomy_and_roi_sections(monkeypatch):
         out = e.call("view")
         assert calls == ["view"] and e.done_text(out) == "Imported base anatomy: b1", name
         assert e.done_text(None) is None and not e.concurrent and R.entry_enabled(e, None), name
-    for name in ("useCurrentScanMenuItem", "mlrExportSurface", "loadFromVolumeDirectoryROIMenuItem",
-                 "importROIMenuItem"):
-        assert R.menu_entry(name).run is None and not R.entry_enabled(name), name
+    from mrpytools.edit import baseanatomy as BA
+    from mrpytools.roi import importold as IO
+    from mrpytools.roi import ops as ROPS
+    for name, module, fn, result, text in (
+            ("useCurrentScanMenuItem", BA, "use_current_scan", "tseries-1",
+             "Loaded the current scan as base anatomy tseries-1"),
+            ("mlrExportSurface", BA, "mlr_export_surface", "/tmp/x/left.obj",
+             "Exported the surface to left.obj"),
+            ("loadFromVolumeDirectoryROIMenuItem", ROPS, "load_roi_from_volume_directory", 2,
+             "Loaded 2 ROIs"),
+            ("importROIMenuItem", IO, "import_roi_command", ["a", "b"], "Imported 2 ROIs: a, b")):
+        calls = []
+        monkeypatch.setattr(module, fn, lambda v, *a, _c=calls, _r=result: _c.append(v) or _r)
+        e = R.menu_entry(name)
+        assert e.done_text(e.call("view")) == text and calls == ["view"], name
+        assert e.done_text(None) is None, name
+    assert R.menu_entry("useCurrentScanMenuItem").wait_cursor
+    assert R.menu_entry("mlrExportSurface").concurrent      # (it only reads the view)
+    monkeypatch.setattr(BA, "surface_base", lambda v: v == "surface")
+    assert R.entry_enabled("mlrExportSurface", "surface")
+    assert not R.entry_enabled("mlrExportSurface", "flat")
+    assert R.entry_enabled("useCurrentScanMenuItem", "flat")
     assert R.menu_entry("importROIMenuItem").path == "/File/ROI/Import"
     R.register_command(MenuCommand(name="planeX", label="Plane X", menu="/File/Base anatomy",
                                    after="/File/Base anatomy/Import surface", separator=True,

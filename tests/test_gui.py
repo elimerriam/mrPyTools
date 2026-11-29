@@ -2698,9 +2698,11 @@ def test_file_menus_hold_the_registry_sections_with_the_plugins_items(anat_win, 
     """File > Base anatomy and File > ROI: the window's Load and Save items around the registry's
     sections, where the plugin's Make plane (after the imports, a separator above it) and Import
     Freesurfer Label (after Import) appear -- the window's former hard-coded items come from the
-    registry now (Use current scan, Export surface and File > ROI's two items still
-    placeholders); opening a submenu applies the registry's rules; Import Freesurfer Label runs
-    roi/fslabel.py's command with the view."""
+    registry now (Use current scan, Export surface -- enabled for a surface base only, as
+    MATLAB's viewSet curBase sets it -- and File > ROI's two items ported since); opening a
+    submenu applies the registry's rules; Import Freesurfer Label runs roi/fslabel.py's command
+    with the view."""
+    from mrpytools.core.view import view_get, view_set
     from mrpytools.plugins.registry import menu_description, menu_outline
     from mrpytools.roi import fslabel
     w = anat_win
@@ -2709,12 +2711,14 @@ def test_file_menus_hold_the_registry_sections_with_the_plugins_items(anat_win, 
     base_menu.aboutToShow.emit()
     roi_menu.aboutToShow.emit()
     sep = (0, "separator", "", True, "")
+    surface = view_get(w.v, "baseType") == 2
+    ruled = [r if r[2] != "Export surface" else r[:3] + (surface,) + r[4:]
+             for r in menu_outline(menu_description("/File/Base anatomy"))]
     base = _outline(base_menu.actions())
     assert base == [(0, "item", "Load", True, ""), (0, "item", "Load from volume directory", True, "")] \
-        + menu_outline(menu_description("/File/Base anatomy")) \
-        + [sep, (0, "item", "Save", True, ""), (0, "item", "Save As...", True, "")]
+        + ruled + [sep, (0, "item", "Save", True, ""), (0, "item", "Save As...", True, "")]
     assert [(r[2], r[3]) for r in base if r[1] == "item"][2:-2] == [
-        ("Use current scan", False), ("Export surface", False), ("Import flat", True),
+        ("Use current scan", True), ("Export surface", surface), ("Import flat", True),
         ("Import surface", True), ("Import FreeSurfer subject...", True), ("Make plane", True)]
     assert base[-5:-3] == [sep, (0, "item", "Make plane", True, "")]
     roi = _outline(roi_menu.actions())
@@ -2722,8 +2726,14 @@ def test_file_menus_hold_the_registry_sections_with_the_plugins_items(anat_win, 
         + [sep, (0, "item", "Save selected ROI(s)", True, ""), (0, "item", "Save Many", True, ""),
            (0, "item", "Save All", True, "")]
     assert [(r[2], r[3]) for r in roi if r[1] == "item"][1:-3] == [
-        ("Load from volume directory", False), ("Import", False),
+        ("Load from volume directory", True), ("Import", True),
         ("Import Freesurfer Label", True)]
+    # Export surface follows the base: on for a surface, off for a flat or a volume
+    types = [view_get(w.v, "baseType", b) for b in range(1, view_get(w.v, "numBase") + 1)]
+    for b, t in enumerate(types, start=1):
+        view_set(w.v, "curBase", b)
+        base_menu.aboutToShow.emit()
+        assert w._registered_actions["mlrExportSurface"].isEnabled() == (t == 2), (b, t)
     calls = []
     monkeypatch.setattr(fslabel, "import_freesurfer_label_command",
                         lambda v, *a, **k: calls.append(v))
@@ -4065,6 +4075,154 @@ def test_fill_items_leave_no_seam_between_them(qtbot):
         pg.setConfigOptions(antialias=old)
 
 
+# --------------------------- ROI > Convert and ROI > Show > Set Group (roi/convert.py, groups.py)
+def _answer_dialogs_soon(win, steps, tries=300):
+    """Answer the modal parameter dialogs titled as ``steps`` says, in turn: ``steps`` is a list
+    of (title, fn); each fn(dialog) is called once that dialog is up (and must close it). Gives
+    up after ``tries`` polls (30 ms apart); returns the steps not answered (a list emptied as they
+    are)."""
+    from PySide6 import QtCore
+    pending = list(steps)
+    left = [tries]
+
+    def poll():
+        if not pending or left[0] <= 0:
+            return
+        left[0] -= 1
+        title, fn = pending[0]
+        dialogs = _params_dialogs(win, title)
+        if dialogs:
+            pending.pop(0)
+            fn(dialogs[0])
+        QtCore.QTimer.singleShot(30, poll)
+    QtCore.QTimer.singleShot(0, poll)
+    return pending
+
+
+@pytest.mark.session
+def test_roi_menu_convert_cortical_depth(win, qtbot):
+    """ROI > Convert: Convert coordinates and Convert cortical depth, enabled -- the latter only
+    on a flat or surface (mlrGuiSet 'baseType': off on the tseries volume), set when the submenu
+    opens. Convert cortical depth: the dialog 'ROI cortical depth conversion' (reference depth
+    0.5, the restored base's), then the ROI list; OK with lV1 ticked projects lV1 through every
+    depth (1379 -> 3801 voxels); ROI > Undo puts it back."""
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.roi import convert as RCV
+    cv = _submenu(_top_menu(win, "ROI"), "Convert")
+    acts = {a.text(): a for a in cv.actions()}
+    assert list(acts) == ["Convert coordinates", "Convert cortical depth"]
+    cv.aboutToShow.emit()
+    assert acts["Convert coordinates"].isEnabled() and acts["Convert cortical depth"].isEnabled()
+    view_set(win.v, "curBase", 5)
+    cv.aboutToShow.emit()
+    assert acts["Convert coordinates"].isEnabled()
+    assert not acts["Convert cortical depth"].isEnabled()
+    view_set(win.v, "curBase", 1)                        # the left surface
+    cv.aboutToShow.emit()
+    assert acts["Convert cortical depth"].isEnabled()
+    view_set(win.v, "curBase", 3)
+    seen = {}
+
+    def first(dlg):
+        seen["values"] = dlg.values()
+        dlg.accept()
+
+    def rois(dlg):
+        seen["rows"] = sorted(dlg._rows)
+        dlg._rows["lV1"].setChecked(True)
+        dlg.accept()
+    pending = _answer_dialogs_soon(win, [(RCV.DEPTH_TITLE, first), (RCV.DEPTH_ROIS_TITLE, rois)])
+    acts["Convert cortical depth"].trigger()
+    assert not pending
+    assert seen["values"]["conversionType"] == "Project through depth"
+    assert (seen["values"]["referenceDepth"], seen["values"]["depthStep"]) == (0.5, 0.1)
+    assert seen["rows"] == ["all", "lV1"]
+    assert view_get(win.v, "roiCoords", 1).shape[1] == 3801
+    win._undo_action.trigger()
+    assert view_get(win.v, "roiCoords", 1).shape[1] == 1379
+
+
+@pytest.mark.session
+def test_roi_menu_convert_coordinates(win, qtbot, monkeypatch):
+    """ROI > Convert > Convert coordinates: 'Select ROIs to convert' -- destinationSpace lists
+    the five bases and 'current scan', lV1's space reads 'Current Base (x0017b_left_...)' as
+    greyed text --; OK with 'current scan' and lV1 ticked: a copy, named in newROI's dialog
+    (answered lV1_scan), in the scan's voxels."""
+    from mrpytools.core.roi_coords import get_roi_coordinates
+    from mrpytools.core.view import view_get
+    from mrpytools.roi import convert as RCV
+    monkeypatch.setattr(QtUI, "ask_params",
+                        lambda self, t, i, d=None: {"roiName": "lV1_scan", "replace": 0})
+    seen = {}
+
+    def answer(dlg):
+        combo = dlg._rows["destinationSpace"]
+        seen["spaces"] = [combo.itemText(i) for i in range(combo.count())]
+        seen["space"] = (dlg._rows["lV1_space"].text(), dlg._rows["lV1_space"].isEnabled())
+        _choose(dlg, "destinationSpace", "current scan")
+        dlg._rows["lV1"].setChecked(True)
+        dlg.accept()
+    pending = _answer_dialogs_soon(win, [(RCV.COORDINATES_TITLE, answer)])
+    act = next(a for a in _submenu(_top_menu(win, "ROI"), "Convert").actions()
+               if a.text() == "Convert coordinates")
+    act.trigger()
+    assert not pending
+    assert seen["spaces"] == view_get(win.v, "baseNames") + ["current scan"]
+    assert seen["space"] == ("Current Base (x0017b_left_WM_Flat_77_44_114_Rad45)", False)
+    assert view_get(win.v, "roiNames") == ["lV1", "lV1_scan"]
+    want, _ = get_roi_coordinates(win.v, 1, None)
+    np.testing.assert_array_equal(view_get(win.v, "roiCoords", 2)[:3], want)
+    np.testing.assert_array_equal(view_get(win.v, "roi", 2).xform, view_get(win.v, "scanXform"))
+    assert view_get(win.v, "currentROI") == 1
+
+
+@pytest.mark.session
+def test_roi_menu_set_group(win, qtbot):
+    """ROI > Show > Set Group: 'Choose ROIs in group' -- lV1's checkbox ticked (the restored
+    group), the buttons 'all' and 'none', the fields 'begins' and 'contains'. 'none' unticks lV1
+    and 'all' ticks it (the buttons' callbacks set the dialog: mlrParamsSet, QtUI.params_set);
+    'x' in 'contains' unticks it, 'lV' in 'begins' ticks it again; OK: the group is lV1, shown
+    as 'group perimeter' (it was 'all perimeter'), checked in the Show menu. Cancel changes
+    nothing."""
+    from PySide6 import QtWidgets
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.roi import groups as RGR
+    sh = _submenu(_top_menu(win, "ROI"), "Show")
+    item = next(a for a in sh.actions() if a.text() == "Set Group")
+    texts = [a.text() for a in sh.actions() if not a.isSeparator()]
+    assert texts.index("Set Group") == texts.index("Group") - 1 and item.isEnabled()
+    assert view_get(win.v, "showROIs") == "all perimeter"
+    seen = {}
+
+    def answer(dlg):
+        box = dlg._rows["lV1"]
+        seen["start"] = box.isChecked()
+        buttons = {b.text(): b for b in dlg.findChildren(QtWidgets.QPushButton)}
+        buttons["none"].click()
+        seen["none"] = box.isChecked()
+        buttons["all"].click()
+        seen["all"] = box.isChecked()
+        for name, text in (("contains", "x"), ("begins", "lV")):
+            edit = dlg._rows[name]
+            edit.setText(text)
+            edit.editingFinished.emit()
+            seen[name] = box.isChecked()
+        dlg.accept()
+    pending = _answer_dialogs_soon(win, [(RGR.TITLE, answer)])
+    item.trigger()
+    assert not pending
+    assert seen == {"start": True, "none": False, "all": True, "contains": False,
+                    "begins": True}
+    assert view_get(win.v, "roiGroupNames") == ["lV1"]
+    assert view_get(win.v, "showROIs") == "group perimeter"
+    win.sync()
+    assert win._roi_show_actions["group perimeter"].isChecked()
+    view_set(win.v, "showROIs", "all")
+    pending = _answer_dialogs_soon(win, [(RGR.TITLE, lambda dlg: dlg.reject())])
+    item.trigger()
+    assert not pending and view_get(win.v, "showROIs") == "all"
+
+
 def test_glm_analysis_v2_menu_item_installs_the_analysis(glm_win, qtbot, monkeypatch):
     """Analysis > GLM analysis (v2) is GLM_v2's glmAnalysis -- next to mrLoadRet's GLM Analysis,
     both enabled -- and runs in the background: the dialogs (answered here with their defaults:
@@ -4196,3 +4354,146 @@ def test_graph_window_draws_glm_plot_markers_and_legends(bare_ui, qtbot, tmp_pat
         assert it.scatter.opts["pen"].color().getRgb()[:3] == want
         assert it.scatter.opts["pen"].widthF() in (0.0, 1.0)          # (mkPen's default)
     h.close()
+
+
+# ------------------------- File > Base anatomy / ROI, Edit > Scan > Dicom Info, Copy / Paste sform
+@pytest.mark.session
+def test_use_current_scan_and_export_surface_items(win, qtbot, monkeypatch, tmp_path):
+    """File > Base anatomy > Use current scan: the frame dialog (answered: frame 1), then the
+    current scan's time series is a new current base; Export surface (enabled on the surface
+    base) writes the surface with its colours into the file the dialog gives (tmp_path)."""
+    from mrpytools.core.view import view_get, view_set
+    acts = win._registered_actions
+    asked = []
+    monkeypatch.setattr(win._ui, "ask_params", lambda title, info, default=None:
+                        asked.append(title) or {"frameNum": 1.0})
+    name = os.path.splitext(view_get(win.v, "tSeriesFile", view_get(win.v, "curScan")))[0]
+    n = view_get(win.v, "numBase")
+    acts["useCurrentScanMenuItem"].trigger()
+    assert asked == ["Choose which frame of 4D file. 0 for mean"]
+    assert view_get(win.v, "numBase") == n + 1 and view_get(win.v, "baseName") == name
+    assert win.statusBar().currentMessage() == f"Loaded the current scan as base anatomy {name}"
+    surf = next(b for b in range(1, n + 1) if view_get(win.v, "baseType", b) == 2)
+    view_set(win.v, "curBase", surf)
+    win._update_registered_actions()
+    assert acts["mlrExportSurface"].isEnabled()
+    monkeypatch.setattr(win._ui, "put_file", lambda *a, **k: str(tmp_path / "surf.obj"))
+    acts["mlrExportSurface"].trigger()
+    text = open(tmp_path / "surf.obj").read().splitlines()
+    nv = len(view_get(win.v, "baseSurface").vtcs)
+    assert sum(t.startswith("v ") for t in text) == nv and len(text[0].split()) == 7
+    assert win.statusBar().currentMessage() == "Exported the surface to surf.obj"
+
+
+@pytest.mark.session
+def test_load_from_volume_directory_and_import_roi_items(win, monkeypatch, tmp_path):
+    """File > ROI > Load from volume directory (the volumeDirectory preference, the file dialog
+    answered) and Import (an old mrLoadRet ROI, onto the current base): new current ROIs, the
+    status bar says so; nothing is written but the test's files in tmp_path."""
+    from mrpytools.core import prefs
+    from mrpytools.core.view import view_get
+    from mrpytools.io import matfile
+    from mrpytools.io.matfile import MatStruct
+    from mrpytools.io.session import save_roi_file
+    prefs.set_pref("verbose", "No")
+    prefs.set_pref("volumeDirectory", str(tmp_path))
+    roi = view_get(win.v, "roi", 1).copy()
+    roi.name = "lV1copy"
+    path = save_roi_file(roi, str(tmp_path))
+    starts = []
+    monkeypatch.setattr(win._ui, "get_file", lambda title, start_path=None, *a, **k:
+                        starts.append(start_path) or [path])
+    n = view_get(win.v, "numROIs")
+    win._registered_actions["loadFromVolumeDirectoryROIMenuItem"].trigger()
+    assert starts == [str(tmp_path)] and view_get(win.v, "numROIs") == n + 1
+    assert view_get(win.v, "roiName") == "lV1copy"
+    assert win.statusBar().currentMessage() == "Loaded 1 ROI"
+    old = MatStruct(name="oldROI", viewType="Inplane", color="g",
+                    coords=np.array([[10.0, 11.0], [20.0, 20.0], [5.0, 5.0]]))
+    matfile.savemat(str(tmp_path / "old.mat"), {"ROI": old})
+    monkeypatch.setattr(win._ui, "get_file", lambda *a, **k: [str(tmp_path / "old.mat")])
+    win._registered_actions["importROIMenuItem"].trigger()
+    assert view_get(win.v, "roiName") == "oldROI"
+    np.testing.assert_array_equal(view_get(win.v, "roiCoords")[:3],
+                                  [[20, 20], [10, 11], [5, 5]])
+    assert win.statusBar().currentMessage() == "Imported 1 ROI: oldROI"
+
+
+@pytest.mark.session
+def test_dicom_info_item(win, monkeypatch):
+    """Edit > Scan > Dicom Info (Ctrl-D): the averaged scan's header through its originals
+    (dicominfo's struct: Stanford's layout) in a read-only 'Dicom parameters' dialog; a group
+    without dicom information: MATLAB's message in the status bar, no dialog."""
+    from mrpytools.core.view import view_get, view_set
+    act = win._registered_actions["dicomInfoMenuItem"]
+    assert act.shortcut().toString() == "Ctrl+D" and act.isEnabled()
+    shown = []
+    monkeypatch.setattr(win._ui, "params_dialog",
+                        lambda title, info, defaults=None, **k: shown.append((title, info)))
+    act.trigger()
+    title, info = shown[-1]
+    assert title == "Dicom parameters"
+    rows = {r[0]: r for r in info}
+    assert rows["RepetitionTime"][1:] == ["1500", "editable=0"]
+    view_set(win.v, "curGroup", view_get(win.v, "groupNum", "Retinotopy"))
+    act.trigger()
+    assert len(shown) == 1
+    assert win.statusBar().currentMessage() == \
+        "(dicomInfo) No dicom info for scan: %i in group: Retinotopy" % view_get(win.v, "curScan")
+
+
+def test_dicom_info_dialog_switches_the_header_shown(qtbot):
+    """The header dump's rows (a value per header, contingent on dicomFileNum): the dialog shows
+    the first header's, the dicomFileNum arrow the second's, and back."""
+    from PySide6 import QtWidgets
+    from mrpytools.edit.dicominfo import dicom_info_display
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    from mrpytools.mlab import cell_row
+    opts = ["editable=0", "contingent=dicomFileNum", "type=string"]
+    info = [["dicomFileNum", 1, "round=1", "incdec=[-1 1]", "minmax=[1 2]"],
+            ["original", cell_row(["Raw: run01.nii", "Raw: run02.nii"]), *opts],
+            ["Repetition_Time", cell_row([1500.0, 2000.0]), *opts]]
+    dlg = ParamsDialog("Dicom parameters", dicom_info_display(info), {}, modal=False)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    edits = {n: w for n, w in dlg._rows.items() if isinstance(w, QtWidgets.QLineEdit)}
+    assert edits["original"].text() == "Raw: run01.nii" and edits["Repetition_Time"].text() == "1500"
+    assert not edits["Repetition_Time"].isEnabled()                 # (editable=0)
+    (_, dec, inc), = dlg._arrows["dicomFileNum"]
+    assert not dec.isEnabled() and inc.isEnabled()
+    inc.click()
+    assert edits["original"].text() == "Raw: run02.nii" and edits["Repetition_Time"].text() == "2000"
+    assert dlg.values()["dicomFileNum"] == 2 and not inc.isEnabled()
+    dec.click()
+    assert edits["Repetition_Time"].text() == "1500"
+    dlg.close()
+
+
+@pytest.mark.session
+def test_copy_and_paste_sform_items(win):
+    """Edit > Base Anatomy > Transforms: GLM_v2's Paste sform and Copy sform above sform and
+    base2scan; Copy sform on one base, Paste sform on another gives it that sform (in memory); a
+    clipboard without one: MATLAB's error in an error dialog."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get, view_set
+    xf = _submenu(_submenu(_top_menu(win, "Edit"), "Base Anatomy"), "Transforms")
+    by_text = {a.text(): a for a in xf.actions()}
+    assert [a.text() for a in xf.actions()] == ["Paste sform", "Copy sform", "sform", "base2scan"]
+    vols = [b for b in range(1, view_get(win.v, "numBase") + 1)
+            if view_get(win.v, "baseType", b) == 0]
+    view_set(win.v, "curBase", vols[0])
+    want = np.array(view_get(win.v, "baseSform"), dtype=float)
+    by_text["Copy sform"].trigger()
+    np.testing.assert_array_equal(mlr.clipboard[0], want)
+    other = next(b for b in range(1, view_get(win.v, "numBase") + 1)
+                 if b != vols[0] and not np.array_equal(view_get(win.v, "baseSform", b), want))
+    view_set(win.v, "curBase", other)
+    by_text["Paste sform"].trigger()
+    np.testing.assert_array_equal(view_get(win.v, "baseSform", other), want)
+    assert not win.error_dialogs
+    mlr.clipboard = []
+    by_text["Paste sform"].trigger()
+    assert len(win.error_dialogs) == 1
+    title, text, details = win.error_dialogs[0]
+    assert "Clipboard does not contain a valid transformation matrix" in text + details
+    win.error_dialogs.clear()

@@ -301,7 +301,10 @@ The interactive ports are the pattern for later ones (GLM_v2's and pRF's plots):
 guidata state with one method per MATLAB callback; `spec()` builds the figure from that state.
 MATLAB's per-parameter callbacks of a modeless mrParamsDialog (mlrDisplayEPIdeselectAll) run in
 the dialog's one callback, which compares the values with the last ones to see what was edited;
-mrParamsSet is `dialog.set_values` (the dialog is None without a GUI, so guard it). A movie is
+mrParamsSet is `dialog.set_values` (the dialog is None without a GUI, so guard it); from a push
+button's or a field's callback of a *modal* dialog, which has no handle to it, mrParamsSet is
+`mlr.ui.params_set(values)` -- QtUI sets the dialog whose callback runs (gui/paramsdialog.py
+`active_dialog`; ROI > Show > Set Group, roi/groups.py). A movie is
 MATLAB's loop: draw with `handle.update(spec, drawnow=True)` -- which processes events, so the
 dialog's buttons work during it -- and stop when a flag is set or `update` returns False (the
 window closed); `pause` is an attribute tests replace. A dialog rebuilt in place (MATLAB calls

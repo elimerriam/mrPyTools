@@ -8,8 +8,8 @@ For each recorded run (``ref.runs``) the driver runs headless on the same sessio
 glmAnalysis was given) -- for the ROI runs with the run's ROIs installed as MATLAB had them
 (``ref.rois``) -- and the analysis it installs is compared with MATLAB's
 (``ref.runs(k).analysis``, cropped to the run's box by the script): the analysis' fields and
-params, its clipAcrossOverlays (isanalysis'); d's fields (MATLAB's ``dicom`` aside: viewGet
-'dicom' is not ported) -- the design, HRFs, stimulus volumes and durations, the estimates and
+params, its clipAcrossOverlays (isanalysis'); d's fields (MATLAB's ``dicom`` aside: load_scan
+does not set it) -- the design, HRFs, stimulus volumes and durations, the estimates and
 residual variance in the box and their class, rdf, mdf, the tests' definitions --; every overlay
 in MATLAB's order with its name, data in the box, range and clip (and their classes), colormap,
 colormapType, alpha overlay and exponent, interrogator, its per-scan params and the other
@@ -51,8 +51,8 @@ from mrpytools.io.matfile import MatStruct, as_list, is_empty
 
 pytestmark = pytest.mark.matlab_reference("glmv2")
 
-#: d's fields MATLAB keeps that the port does not make: loadScan's dicom (viewGet 'dicom' is not
-#: ported); the port's noiseModel is made only with its default statistics (not here)
+#: d's fields MATLAB keeps that the port does not make: loadScan's dicom (load_scan does not set
+#: it); the port's noiseModel is made only with its default statistics (not here)
 D_ONLY_IN_MATLAB = {"dicom"}
 #: d's fields compared by value (the others by presence)
 D_NUMBERS = ("scm", "hrf", "actualhrf", "EVmatrix", "runTransitions", "nhdr", "hdrlen",

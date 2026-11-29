@@ -428,6 +428,10 @@ class MainWindow(QtWidgets.QMainWindow):
         act(bb, "Paste Base Anatomy", lambda: self._roi_command(EO.paste_base))
         act(bb, "Edit Base Anatomy", lambda: self._roi_command(EO.edit_base))
         bt = menu(bb, "Transforms")
+        # GLM_v2Plugin.m:225-226 adds Copy sform and then Paste sform, each at the top of the
+        # submenu: Paste sform above Copy sform, above mrLoadRet's sform and base2scan
+        act(bt, "Paste sform", lambda: self._roi_command(EO.paste_base_sform))
+        act(bt, "Copy sform", lambda: self._roi_command(EO.copy_base_sform))
         act(bt, "sform", lambda: self._roi_command(INFO.show_transform, "base sform"))
         act(bt, "base2scan", lambda: self._roi_command(INFO.show_transform, "base2scan"))
         act(bb, "Info", lambda: self._roi_command(INFO.base_info), sep=True)
@@ -522,8 +526,17 @@ class MainWindow(QtWidgets.QMainWindow):
         act(rm, "Many", lambda: self._roi_command(RC.cmd_remove_rois, "many"))
         act(rm, "All", lambda: self._roi_command(RC.cmd_remove_rois, "all"))
         cv = menu(ro, "Convert")
-        act(cv, "Convert coordinates")
-        act(cv, "Convert cortical depth")
+        # convertRoiCoordsMenuItem / convertCorticalDepthRoiMenuItem (roi/convert.py: convertROI,
+        # convertROICorticalDepth); Convert cortical depth only on a flat or surface base, as
+        # mlrGuiSet 'baseType' enables it (set when the submenu opens)
+        from ..roi import convert as RCV
+        from ..roi import groups as RGR
+        act(cv, "Convert coordinates", lambda: self._roi_command(RCV.convert_roi_command))
+        self._convert_depth_action = act(
+            cv, "Convert cortical depth",
+            lambda: self._roi_command(RCV.convert_roi_cortical_depth_command))
+        cv.aboutToShow.connect(lambda: self._convert_depth_action.setEnabled(
+            RCV.cortical_depth_enabled(self.v)))
         ro.addSeparator()
         sh = menu(ro, "Show")
         grp = QtGui.QActionGroup(self)
@@ -533,7 +546,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                 ("Hide", "hide", "Ctrl+Z")):
             if mode == "group":
                 sh.addSeparator()
-                act(sh, "Set Group")          # setROIGroupMenuItem, before Group as in the .fig
+                # setROIGroupMenuItem, before Group as in the .fig (roi/groups.py)
+                act(sh, "Set Group", lambda: self._roi_command(RGR.set_roi_group_command))
             elif mode == "hide":
                 sh.addSeparator()
             a = act(sh, text, lambda checked=False, m=mode: self._do_set("showROIs", m), shortcut=key, checkable=True)

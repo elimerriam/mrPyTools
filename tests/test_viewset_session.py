@@ -325,8 +325,10 @@ def test_scan_field_setters(tmp_path):
     view_set(v, "scanSform", M, 2)
     sp = mlr.groups[0].scanParams[1]
     _, r = np.linalg.qr(M)
-    np.testing.assert_allclose(sp.voxelSize, np.diag(r)[:3].reshape(1, 3))
-    np.testing.assert_allclose(sp.niftiHdr.pixdim[1:4, 0], np.diag(r)[:3])
+    # the implied voxel sizes |diag(R)| (MATLAB_PIXDIM_SIGNS: QR's signs, [-3 -2 4] here)
+    np.testing.assert_allclose(sp.voxelSize, np.abs(np.diag(r)[:3]).reshape(1, 3))
+    np.testing.assert_allclose(sp.niftiHdr.pixdim[1:4, 0], np.abs(np.diag(r)[:3]))
+    assert np.diag(r)[0] < 0
     assert sp.niftiHdr.pixdim.shape == (8, 1)
     view_set(v, "scanVoxelSize", np.array([[1.0, 2.0, 3.0]]), 1)
     np.testing.assert_array_equal(mlr.groups[0].scanParams[0].niftiHdr.pixdim[1:4, 0], [1, 2, 3])
@@ -644,7 +646,7 @@ def test_simple_base_setters(tmp_path, gui_log):
     assert v.s.baseVolumes[0].coordMap is None
 
 
-def test_base_sform_setters(tmp_path):
+def test_base_sform_setters(tmp_path, monkeypatch):
     v = _make_session(tmp_path)
     view_set(v, "newBase", _vol_base("a"))
     M = np.array([[0, 2, 0, 1], [3, 0, 0, 2], [0, 0, 4, 3], [0, 0, 0, 1.0]])
@@ -654,7 +656,14 @@ def test_base_sform_setters(tmp_path):
     assert h.sform_code == 3.0 and np.array_equal(h.sform44, M)
     np.testing.assert_array_equal(h.srow_y, M[1:2])
     _, r = np.linalg.qr(M)
-    np.testing.assert_allclose(h.pixdim[1:4, 0], np.diag(r)[:3])
+    np.testing.assert_allclose(h.pixdim[1:4, 0], np.abs(np.diag(r)[:3]))     # [3 2 4]
+    np.testing.assert_allclose(view_get(v, "baseVoxelSize"), [[3, 2, 4]])
+    # MATLAB's signs: R's diagonal as LAPACK's QR gives it, [-3 -2 4] for this sform
+    monkeypatch.setattr(viewset_session, "MATLAB_PIXDIM_SIGNS", True)
+    view_set(v, "baseSform", M)
+    np.testing.assert_allclose(v.s.baseVolumes[0].hdr.pixdim[1:4, 0], np.diag(r)[:3])
+    np.testing.assert_allclose(view_get(v, "baseVoxelSize"), [[-3, -2, 4]])
+    monkeypatch.setattr(viewset_session, "MATLAB_PIXDIM_SIGNS", False)
     view_set(v, "baseXform", 2 * M)
     h = v.s.baseVolumes[0].hdr
     assert h.sform_code == 1.0 and np.array_equal(h.sform44, 2 * M)

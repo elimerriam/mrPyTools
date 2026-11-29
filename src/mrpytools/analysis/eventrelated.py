@@ -224,7 +224,7 @@ def load_scan(v, scan=None, group=None, slice_num=None, precision="double", x=No
     """``d = loadScan(view,<scanNum>,<groupNum>,<sliceNum>,<precision>,<x>,<y>)``.
 
     ``slice_num`` is None for all slices, a ``[first, last]`` pair, or 0 to skip the data.
-    Junk frames are removed. ``d.dicom`` is not set (viewGet 'dicom' is not ported).
+    Junk frames are removed. ``d.dicom`` is not set (load_scan does not set it; viewGet 'dicom' is ported since 2026-11-29).
     """
     if scan is None:
         scan = view_get(v, "curScan")

@@ -189,6 +189,16 @@ SUITES: dict = {s.name: s for s in (
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; ROI > "
                 "Transform's functions and Apply MotionComp Transforms on data in memory or in a "
                 "temporary folder"),
+    Suite("roimenu", "reference_roimenu.mat", "roimenu_check.m",
+          "roimenu_check('~/data/s001720171026')", ("tests/test_roimenu_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; ROI > "
+                "Convert and ROI > Show > Set Group on views in memory (stand-in dialogs; "
+                "nothing is saved into the session)"),
+    Suite("filemenu", "reference_filemenu.mat", "filemenu_check.m", "filemenu_check",
+          ("tests/test_filemenu_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs no "
+                "session: readdicomheader, Use current scan, dicomInfo, importROI, Copy/Paste "
+                "sform and mlrExportOFF on data it makes in a temporary folder"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

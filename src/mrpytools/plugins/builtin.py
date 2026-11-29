@@ -290,10 +290,16 @@ def _base_imported(base):
 
 _BA = "/File/Base anatomy"
 _SU = "mrpytools.edit.surfaces:"
-register_command(MenuCommand(               # mrLoadRetGUI.m useCurrentScanMenuItem_Callback
-    name="useCurrentScanMenuItem", label="Use current scan", menu=_BA))
-register_command(MenuCommand(               # mrOpenWindow.m:96 -> mlrExportSurface
-    name="mlrExportSurface", label="Export surface", menu=_BA, separator=True))
+register_command(MenuCommand(               # mrLoadRetGUI.m:739 useCurrentScanMenuItem_Callback:
+    name="useCurrentScanMenuItem", label="Use current scan", menu=_BA,     # loadAnat of the
+    title="Use current scan", run=_E + "baseanatomy:use_current_scan",    # scan's time series
+    wait_cursor=True, done=lambda name: None if name is None else
+    f"Loaded the current scan as base anatomy {name}"))
+register_command(MenuCommand(               # mrOpenWindow.m:96 -> mlrExportSurface; enabled for a
+    name="mlrExportSurface", label="Export surface", menu=_BA, separator=True,    # surface base
+    title="Export surface", run=_E + "baseanatomy:mlr_export_surface",          # (viewSet.m:
+    enable_if=_E + "baseanatomy:surface_base", concurrent=True,                 # 853-866)
+    done=lambda path: _files("Exported the surface to", path)))
 register_command(MenuCommand(               # mrLoadRetGUI.m importFlatMenuItem_Callback
     name="importFlatMenuItem", label="Import flat", menu=_BA, separator=True,
     title="Import flat", run=_SU + "import_flat", done=_base_imported))
@@ -305,10 +311,15 @@ register_command(MenuCommand(               # mrPyTools' own
     after=_BA + "/Import surface", title="Import FreeSurfer subject",
     run=_SU + "import_freesurfer", done=_base_imported))
 _FR = "/File/ROI"
-register_command(MenuCommand(               # mrLoadRetGUI.m loadFromVolumeDirectoryROIMenuItem
-    name="loadFromVolumeDirectoryROIMenuItem", label="Load from volume directory", menu=_FR))
-register_command(MenuCommand(               # mrLoadRetGUI.m importROIMenuItem_Callback
-    name="importROIMenuItem", label="Import", menu=_FR, separator=True))
+register_command(MenuCommand(               # mrLoadRetGUI.m:862 loadFromVolumeDirectoryROIMenuItem:
+    name="loadFromVolumeDirectoryROIMenuItem", label="Load from volume directory",   # loadROI
+    menu=_FR, title="Load ROIs", run="mrpytools.roi.ops:load_roi_from_volume_directory",  # in
+    done=lambda n: None if not n else f"Loaded {_plural(n, 'ROI')}"))  # volumeDirectory
+register_command(MenuCommand(               # mrLoadRetGUI.m:876 importROIMenuItem_Callback ->
+    name="importROIMenuItem", label="Import", menu=_FR, separator=True,   # importROI: old
+    title="Import ROI", run="mrpytools.roi.importold:import_roi_command",  # mrLoadRet ROIs
+    done=lambda names: None if not names else
+    f"Imported {_plural(len(names), 'ROI')}: {', '.join(names)}"))
 
 # ==============================================================================================
 # File > Import and File > Export (mrLoadRetGUI.fig; mrOpenWindow.m:93 adds Export for Analysis
@@ -433,8 +444,10 @@ register_command(MenuCommand(               # GLM_v2Plugin.m:572 unlinkStimfileM
 register_command(MenuCommand(name="editStimfileMenuItem", label="Edit Stimfile", menu=_ES))
 register_command(MenuCommand(name="scanViewInMlrVolMenuItem", label="View in mlrVol", menu=_ES,
                              separator=True))
-register_command(MenuCommand(name="dicomInfoMenuItem", label="Dicom Info", menu=_ES,
-                             separator=True, shortcut="Ctrl+D"))
+register_command(MenuCommand(               # mrLoadRetGUI.m:1232 dicomInfoMenuItem_Callback ->
+    name="dicomInfoMenuItem", label="Dicom Info", menu=_ES, separator=True,     # dicomInfo (only
+    shortcut="Ctrl+D", title="Dicom info", run=_E + "dicominfo:dicom_info_command",  # reads; its
+    done=lambda text: text, concurrent=True))   # 'No dicom info' message in the status bar)
 register_command(MenuCommand(
     name="infoScanMenuItem", label="Info", menu=_ES, title="Scan info", shortcut="Ctrl+I",
     run=_E + "info:scan_info", done=_no_message, concurrent=True))

@@ -18,14 +18,22 @@ row out; 'visible=0' leaves it out; a row 'contingent' on another is enabled onl
 is not 0. A popup with a list per value of the parameter it depends on (phaseNum by taskNum)
 starts on the list of that parameter's value with its first entry selected and, when the user
 changes the parameter, keeps its selection for when that value comes back (MATLAB's
-buttonHandler: the selection is put on top of the list kept). The logic is core/paramsinfo.py's
+buttonHandler: the selection is put on top of the list kept); a text field with a value per value
+of the parameter it depends on (Dicom Info's header values by dicomFileNum) shows that value's.
+The logic is core/paramsinfo.py's
 (Qt-free, tested there): enabled_fields, start_contingent_popups / switch_contingent_popups,
-parse_field, step_field, step_text, arrows_enabled.
+start_contingent_values / switch_contingent_values, parse_field, step_field, step_text,
+arrows_enabled.
 
 How the dialog ended is noted (core/paramsinfo.py note_dialog_end): OK, Cancel / Esc, or the
 window's close button -- MATLAB's mrParamsDialog returns ``[]`` for Cancel and ``zeros(0,1)`` for
 the close button, and GLM_v2's dialogs go back one step for the one and give up for the other.
 A dialog taller than the screen scrolls.
+
+While one of its callbacks runs -- a push button's, a field's (core/ui.py FieldCallbacks) or the
+dialog's own -- the dialog is the :func:`active_dialog`: MATLAB's mrParamsSet sets the open
+dialog (gParams), so ``mlr.ui.params_set(values)`` from such a callback sets this one (QtUI;
+ROI > Show > Set Group's 'all' / 'none' / 'begins' / 'contains' buttons and fields).
 """
 
 from __future__ import annotations
@@ -36,13 +44,23 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..core.paramsinfo import (DIALOG_CANCEL, DIALOG_CLOSED, DIALOG_OK, array_value,
                                arrows_enabled, defaults_of, enabled_fields, format_value,
                                note_dialog_end, number_text, parse_field, parse_params_info,
-                               parse_value, popup_options, start_contingent_popups, step_field,
-                               step_text, string_grid, string_value, switch_contingent_popups)
+                               parse_value, popup_options, start_contingent_popups,
+                               start_contingent_values, step_field, step_text, string_grid,
+                               string_value, switch_contingent_popups, switch_contingent_values)
 
-__all__ = ["ParamsDialog"]
+__all__ = ["ParamsDialog", "active_dialog"]
 
 #: the share of the screen's height a dialog may take before it scrolls
 MAX_HEIGHT_SHARE = 0.85
+
+#: the dialogs whose callback is running, innermost last (active_dialog)
+_RUNNING: list = []
+
+
+def active_dialog():
+    """The parameter dialog whose callback is running (the innermost, if a callback opened
+    another dialog whose callback runs), or None: the dialog MATLAB's mrParamsSet would set."""
+    return _RUNNING[-1] if _RUNNING else None
 
 
 class ParamsDialog(QtWidgets.QDialog):
@@ -58,6 +76,9 @@ class ParamsDialog(QtWidgets.QDialog):
         # the popups with a list per value of another field, switched as MATLAB's start-up
         # buttonHandler switches them (to the list of that field's value, its first entry)
         self._popup_state = start_contingent_popups(self._params, self._vals, keep=given)
+        # the text fields with a value per value of another field (dicomInfo's header values by
+        # dicomFileNum), switched as MATLAB's start-up buttonHandler switches them
+        self._value_state = start_contingent_values(self._params, self._vals)
         self._callback, self._callback_arg = callback, callback_arg
         self._ok_callback, self._cancel_callback = ok_callback, cancel_callback
         self._setters, self._rows, self._silent = {}, {}, False
@@ -338,6 +359,7 @@ class ParamsDialog(QtWidgets.QDialog):
                 pass
             self._vals[name] = value
             self._switch_popups(name)
+            self._switch_values(name)
             self._update_enabled()
             if name in self._arrows and not isinstance(value, np.ndarray):
                 self._update_arrows(name)
@@ -346,10 +368,14 @@ class ParamsDialog(QtWidgets.QDialog):
 
     def _call_back(self):
         if self._callback is not None:
-            if self._callback_arg is not None:
-                self._callback(self.values(), self._callback_arg)
-            else:
-                self._callback(self.values())
+            _RUNNING.append(self)
+            try:
+                if self._callback_arg is not None:
+                    self._callback(self.values(), self._callback_arg)
+                else:
+                    self._callback(self.values())
+            finally:
+                _RUNNING.pop()
 
     def _switch_popups(self, control):
         """The popups with a list per value of ``control`` show the list of its new value, the
@@ -366,6 +392,16 @@ class ParamsDialog(QtWidgets.QDialog):
             w.setCurrentIndex(0)
             w.blockSignals(False)
 
+    def _switch_values(self, control):
+        """The text fields with a value per value of ``control`` show the entry of its new value;
+        what each showed is kept for the old one (core/paramsinfo.py switch_contingent_values,
+        MATLAB's buttonHandler)."""
+        for name, text in switch_contingent_values(self._value_state, control,
+                                                   self._vals).items():
+            setter = self._setters.get(name)
+            if setter is not None:        # (an invisible row: its value follows all the same)
+                setter(text)
+
     def _update_enabled(self):
         """Rows enabled as core/paramsinfo.py enabled_fields says (contingent, 'enable=0'); a
         field greyed for 'editable=0' stays so (MATLAB's text cannot be edited, whatever the
@@ -380,10 +416,14 @@ class ParamsDialog(QtWidgets.QDialog):
         fn = p.callback
         if fn is None:
             return
-        if p.pass_params:
-            out = fn(p.callback_arg, self.values()) if p.callback_arg is not None else fn(self.values())
-        else:
-            out = fn(p.callback_arg) if p.callback_arg is not None else fn()
+        _RUNNING.append(self)
+        try:
+            if p.pass_params:
+                out = fn(p.callback_arg, self.values()) if p.callback_arg is not None else fn(self.values())
+            else:
+                out = fn(p.callback_arg) if p.callback_arg is not None else fn()
+        finally:
+            _RUNNING.pop()
         return out
 
     # -- public -----------------------------------------------------------------------------

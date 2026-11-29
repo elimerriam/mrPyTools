@@ -1,6 +1,7 @@
 """Edit menu commands for sessions, groups, bases, analyses and overlays: ``editSessionGUI``,
 ``editGroupGUI``, ``editBaseGUI``, Edit Analysis, New Analysis, copy/paste of analyses, bases and
-overlays (GLM_v2's Copy overlay(s)... and Paste Overlay), New/Delete Group and the View > Remove
+overlays (GLM_v2's Copy overlay(s)... and Paste Overlay), GLM_v2's Copy / Paste sform of a base,
+New/Delete Group and the View > Remove
 many/all items. Qt-free (dialogs through ``mlr.params_dialog`` and core/selectinlist.py)."""
 
 from __future__ import annotations
@@ -18,8 +19,9 @@ from ..io.matfile import MatStruct, as_list, is_empty
 from ..mlab import cell_items, cell_row
 
 __all__ = ["edit_base", "default_base_clip", "edit_analysis", "new_analysis", "copy_analysis", "paste_analysis",
-           "copy_base", "paste_base", "copy_overlays", "paste_overlays", "edit_session", "edit_group", "new_group",
-           "delete_group", "remove_many"]
+           "copy_base", "paste_base", "copy_base_sform", "paste_base_sform", "copy_overlays",
+           "paste_overlays", "edit_session", "edit_group", "new_group", "delete_group",
+           "remove_many"]
 
 
 def _num(x):
@@ -184,6 +186,52 @@ def paste_base(v):
         raise RuntimeError("(paste base) Cannot paste. Clipboard does not contain a valid base anatomy. "
                            "Use Edit -> Base Anatomy -> Copy Base Anatomy.")
     view_set(v, "newBase", b)
+    return True
+
+
+def copy_base_sform(v):
+    """Edit > Base Anatomy > Transforms > Copy sform (GLM_v2Plugin.m:579 copyBaseSformCallBack):
+    ``MLR.clipboard = viewGet(thisView,'baseSform')`` -- the current base's sform as stored
+    (whatever its sform_code; eye(4) without a base, viewGet's placeholder), held in the clipboard
+    list as the other Copy items hold theirs. Returns the matrix."""
+    sform = view_get(v, "baseSform")
+    mlr.clipboard = [] if is_empty(sform) else [np.array(sform, dtype=float)]
+    return mlr.clipboard[0] if mlr.clipboard else None
+
+
+def _clipboard_sform():
+    """The clipboard's 4 x 4 matrix (Copy sform's), or None: MATLAB's test
+    ``all(size(MLR.clipboard)==4)``, here for a numeric 4 x 4 array -- the only value of that size
+    a Copy item puts there (MATLAB fails on a clipboard never set: no MLR.clipboard field)."""
+    clip = mlr.clipboard
+    items = list(clip) if isinstance(clip, (list, tuple)) else ([] if clip is None else [clip])
+    if len(items) != 1:
+        return None
+    m = items[0]
+    if isinstance(m, np.ndarray) and m.shape == (4, 4) and m.dtype.kind in "biuf":
+        return np.array(m, dtype=float)
+    return None
+
+
+def paste_base_sform(v):
+    """Edit > Base Anatomy > Transforms > Paste sform (GLM_v2Plugin.m:589 pasteBaseSformCallBack):
+    the clipboard's 4 x 4 matrix becomes the current base's sform (viewSet 'baseSform': its
+    header's sform44 and srow_x/y/z, the sform_code kept -- a base whose sform_code is 0 keeps
+    using its qform, as MATLAB --, the voxel size pixdim(2:4) reset from the matrix: core/
+    viewset_session.py), then the display is refreshed: MATLAB's error when the clipboard holds no
+    such matrix. Nothing is saved (File > Base anatomy > Save keeps the change). The redraw shows
+    the new alignment: MATLAB's refreshMLRDisplay serves the overlay and ROI images it cached
+    with the old sform (their cache keys do not hold the base's transform, and this callback,
+    unlike mrLoadRetGUI's sform dialog, does not clear the caches), so its overlays and ROIs stay
+    where they were until those caches are cleared -- the port has no such caches. Returns
+    True."""
+    sform = _clipboard_sform()
+    if sform is None:
+        raise RuntimeError("(paste base sform) Cannot paste. Clipboard does not contain a valid "
+                           "transformation matrix. Use Edit -> Base Anatomy -> Transforms -> Copy "
+                           "sform.")
+    view_set(v, "baseSform", sform)
+    mlr.refresh_display(view_get(v, "viewNum"))
     return True
 
 

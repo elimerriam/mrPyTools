@@ -296,6 +296,16 @@ class QtUI(UserInterface):
         out.update(dlg.values())
         return out
 
+    def params_set(self, values):
+        """mrParamsSet: show ``values`` in the parameter dialog whose callback is running (a push
+        button's, a field's or the dialog's own: gui/paramsdialog.py active_dialog), without
+        calling a callback; names it does not have are ignored. With no such dialog nothing
+        happens (MATLAB's mrParamsSet needs an open dialog)."""
+        from .paramsdialog import active_dialog
+        dlg = active_dialog()
+        if dlg is not None:
+            dlg.set_values(dict(values))
+
     def coranal_dialog(self, group_name, params):
         """corAnalGUI: the per-scan table; returns the reconciled params or None."""
         from ..core.view import view_get

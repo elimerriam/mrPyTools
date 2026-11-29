@@ -544,6 +544,17 @@ class UserInterface:
         self._record("ask_params", title, default)
         return default
 
+    def params_set(self, values):
+        """mrParamsSet(params): show ``values`` (field name -> value; names the dialog does not
+        have are ignored, as mrParamsSet's 'Could not find var') in the parameter dialog whose
+        callback is running -- a push button's or a field's callback of a modal dialog, which
+        has no other way to reach the dialog that called it (MATLAB's mrParamsSet sets the open
+        mrParamsDialog through its global gParams): ROI > Show > Set Group's 'all', 'none',
+        'begins' and 'contains' (roi/groups.py). No callback runs without a GUI, so nothing is
+        shown; HeadlessUI records the call. A modeless dialog a caller keeps is set with its
+        own ``set_values`` (notes/05)."""
+        self._record("params_set", dict(values))
+
     # ------------------------------------------------------------------------------ progress
     def progress(self, text, *, cancellable=False, background=False) -> ProgressHandle:
         """mrWaitBar: a new progress bar titled ``text`` (see :class:`ProgressHandle`): with a

@@ -18,7 +18,13 @@
   mrParamsParse's allValues, phaseNum by taskNum): it starts on the list of the controlling
   field's first value with that list's first entry selected (mrParamsDialog calls buttonHandler
   for every control at start-up), and a list left keeps its selection on top for when its value
-  comes back (:class:`ContingentPopup`). ``'type=stringarray'``: a cell of strings, one text field
+  comes back (:class:`ContingentPopup`). A text or number field (``type=string`` /
+  ``type=numeric``) whose default is a cell and that is ``contingent`` on another field shows the
+  cell's element of that field's value -- the first at first, a number as num2str writes it -- and
+  switches when the field changes, keeping what it showed for each value (mrParamsParse's
+  allValues for the other types: dicomInfo's header values, one per dicom file;
+  :class:`ContingentValue`; a ``group=`` field is left as it was). ``'type=stringarray'``: a cell
+  of strings, one text field
   each (GLM_v2's EVnames). An array wider than the maxArrayWidthForParamsDialog preference (25)
   or taller than maxArrayHeightForParamsDialog (50) is shown as the text 'Array too large to
   display', not editable, and answers with the array given (mrParamsParse.m:232-262:
@@ -39,7 +45,8 @@ Two layers:
 * the widget layer -- :func:`parse_params_info`, :func:`defaults_of`, :func:`format_value`,
   :func:`parse_value`, :func:`parse_field`, :func:`step_field`, :func:`step_text`,
   :func:`arrows_enabled`, :func:`enabled_fields`, :func:`popup_options`,
-  :func:`start_contingent_popups` / :func:`switch_contingent_popups` (:class:`ContingentPopup`) --
+  :func:`start_contingent_popups` / :func:`switch_contingent_popups` (:class:`ContingentPopup`),
+  :func:`start_contingent_values` / :func:`switch_contingent_values` (:class:`ContingentValue`) --
   what gui/paramsdialog.py draws and how its fields read and write numbers (the dialog answers
   with a dict of the fields' values);
 * MATLAB's params structs -- :func:`mr_params_parse` (mrParamsParse), :func:`mr_params_default`
@@ -71,7 +78,8 @@ from .mlrutil import fix_bad_chars, mr_str2num, str2num
 __all__ = ["Param", "parse_params_info", "defaults_of", "format_value", "parse_value",
            "parse_numbers", "number_text", "this_num2str", "parse_field", "step_field", "step_text",
            "arrows_enabled", "enabled_fields", "popup_options", "ContingentPopup",
-           "start_contingent_popups", "switch_contingent_popups", "array_value", "string_grid",
+           "start_contingent_popups", "switch_contingent_popups", "ContingentValue",
+           "start_contingent_values", "switch_contingent_values", "array_value", "string_grid",
            "string_value", "TOO_BIG_TEXT", "mr_params_parse", "mr_params_default", "mr_params_get",
            "mr_params_copy_fields", "mr_params_remove_field", "stored_params_info", "DIALOG_OK",
            "DIALOG_CANCEL", "DIALOG_CLOSED", "note_dialog_end", "last_dialog_end",
@@ -106,6 +114,8 @@ class Param:
     all_values: list | None = None                    # contingent popupmenu: a list per value
     contingent_not: bool = False                      # 'contingentNot=name'
     too_big_value: object = None                      # an array too large to display: the array
+    value_lists: list | None = None                   # contingent text/number: a value per value
+    grouped: bool = False                             # 'group=name' (not 'contingent=name')
 
 
 def parse_numbers(text) -> list:
@@ -228,6 +238,7 @@ def parse_params_info(info) -> list:
                     p.round = float(v) if isinstance(v, str) else float(np.ravel(v)[0])
                 elif k in ("contingent", "group"):
                     p.contingent = str(v)
+                    p.grouped = k == "group"
                 elif k == "contingentnot":
                     p.contingent, p.contingent_not = str(v), True
                 elif k in ("visible", "editable", "enable"):
@@ -240,6 +251,12 @@ def parse_params_info(info) -> list:
                     p.button_string = str(v)
                 elif k == "passparams":
                     p.pass_params = _flag(v)
+        if (p.contingent and not p.grouped and p.kind in ("string", "numeric")
+                and _ml_iscell(p.default) and not isinstance(p.default, str)):
+            # mrParamsParse.m:313-316: a field other than a popupmenu whose default is a cell,
+            # contingent on another, shows the cell's element of that field's value (allValues)
+            p.value_lists = [_value_text(x) for x in _cell_list(p.default)]
+            p.default = p.value_lists[0] if p.value_lists else ""
         if p.kind == "stringarray" and isinstance(p.default, str):
             p.default = [p.default] if p.default else []
         elif p.kind == "stringarray" and _is_empty_container(p.default):
@@ -315,6 +332,87 @@ def defaults_of(params) -> dict:
         else:
             out[p.name] = p.default
     start_contingent_popups(params, out)
+    start_contingent_values(params, out)
+    return out
+
+
+def _value_text(x) -> str:
+    """The text a field shows for one value of a contingent field's cell: text as it is, a number
+    as num2str writes it (mrParamsParse.m:318-320's rule for these values), anything else as
+    Python prints it."""
+    if isinstance(x, str):
+        return x
+    if x is None:
+        return ""
+    if isinstance(x, (bool, np.bool_)):
+        return num2str(float(x))
+    if _is_number(x) or (isinstance(x, np.ndarray) and x.dtype.kind in "biuf"):
+        return num2str(x)
+    return str(x)
+
+
+class ContingentValue:
+    """mrParamsDialog's state of a text or number field whose default is a cell and that is
+    contingent on another field (mrParamsParse's allValues for a type other than popupmenu --
+    dicomInfo's header values, one per dicom file): the text kept for each value of the control
+    (``values``) and the control value shown (``shown_for``, MATLAB's oldControlVal; 0 before the
+    first switch)."""
+
+    def __init__(self, p: Param):
+        self.name = p.name
+        self.control = p.contingent
+        self.values = list(p.value_lists)
+        self.shown_for = 0
+
+    def switch(self, control_value, current):
+        """buttonHandler's switch when the control is set to ``control_value`` (mrParamsDialog.m:
+        627-684): the text the field shows (``current``) is kept for the value it was shown for,
+        then a value from 1 to the number of values shows that one. Returns the text now shown,
+        or None when it does not change (0, or a value without an entry)."""
+        if self.shown_for and current is not None:
+            self.values[self.shown_for - 1] = current
+        v = control_value
+        if v is None or not np.isfinite(v) or v != int(v) or not 1 <= v <= len(self.values):
+            return None
+        self.shown_for = int(v)
+        return self.values[self.shown_for - 1]
+
+
+def start_contingent_values(params, values) -> dict:
+    """mrParamsDialog's start-up for the text and number fields with a value per value of the
+    field they are contingent on (:attr:`Param.value_lists`): each shows the entry of its
+    control's value in ``values`` (updated in place). Returns ``{name: ContingentValue}``."""
+    states = {p.name: ContingentValue(p) for p in params
+              if p.value_lists is not None and p.contingent}
+    if not states:
+        return states
+    for ctrl in params:
+        for state in states.values():
+            if state.control != ctrl.name:
+                continue
+            shown = state.switch(_control_value(values.get(ctrl.name)), values.get(state.name))
+            if shown is not None:
+                values[state.name] = shown
+    return states
+
+
+def switch_contingent_values(states, control, values) -> dict:
+    """buttonHandler after the user set the field ``control``: each field of ``states``
+    (:func:`start_contingent_values`) contingent on it keeps the text it showed for the old value
+    and shows the entry of the new one -- ``values`` updated in place. A control that holds no
+    number switches nothing. Returns ``{name: text now shown}`` for the fields that changed."""
+    out = {}
+    targets = [state for state in states.values() if state.control == control]
+    if not targets:
+        return out
+    v = _control_value(values.get(control))
+    if v is None:
+        return out
+    for state in targets:
+        shown = state.switch(v, values.get(state.name))
+        if shown is not None:
+            values[state.name] = shown
+            out[state.name] = shown
     return out
 
 
