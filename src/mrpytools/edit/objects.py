@@ -1,7 +1,7 @@
 """Edit menu commands for sessions, groups, bases, analyses and overlays: ``editSessionGUI``,
 ``editGroupGUI``, ``editBaseGUI``, Edit Analysis, New Analysis, copy/paste of analyses, bases and
-overlays, New/Delete Group and the View > Remove many/all items. Qt-free (dialogs through
-``mlr.params_dialog``)."""
+overlays (GLM_v2's Copy overlay(s)... and Paste Overlay), New/Delete Group and the View > Remove
+many/all items. Qt-free (dialogs through ``mlr.params_dialog`` and core/selectinlist.py)."""
 
 from __future__ import annotations
 
@@ -11,10 +11,11 @@ import numpy as np
 
 from ..core.mlr import mlr, save_session
 from ..core.mrinit import put_on_top_of_list
-from ..core.validate import isanalysis, isbase
+from ..core.selectinlist import select_in_list
+from ..core.validate import isanalysis, isbase, isoverlay
 from ..core.view import view_get, view_set, view_set_tf
 from ..io.matfile import MatStruct, as_list, is_empty
-from ..roi.commands import select_in_list
+from ..mlab import cell_items, cell_row
 
 __all__ = ["edit_base", "default_base_clip", "edit_analysis", "new_analysis", "copy_analysis", "paste_analysis",
            "copy_base", "paste_base", "copy_overlays", "paste_overlays", "edit_session", "edit_group", "new_group",
@@ -187,21 +188,122 @@ def paste_base(v):
 
 
 def copy_overlays(v):
-    """Edit > Overlay > Copy overlay(s)...: choose overlays (of the current analysis) to copy."""
-    chosen = select_in_list("Select overlays to copy", view_get(v, "overlayNames") or [],
-                            [int(x) for x in np.ravel(view_get(v, "curOverlay"))] if not is_empty(view_get(v, "curOverlay")) else [])
-    if not chosen:
+    """Edit > Overlay > Copy overlay(s)...: GLM_v2's copyOverlayCallback with copyOverlay.m. The
+    scans (selectInList(thisView,'scans'): 'Choose Scans', the current scan ticked; not asked
+    with one scan), then the overlays of the current analysis (selectInList(thisView,
+    'overlays'), not asked with one overlay) -- the overlay list's Cancel goes back to the scan
+    list, or ends with one scan; each overlay copied with its data of those scans only, and an
+    alpha overlay that was not chosen copied after it. The copies replace the clipboard when
+    there are any (else it is left as it was). Returns True when something was copied."""
+    while True:                                                     # copyOverlay.m:14-37
+        scan_list = list(range(1, _count(view_get(v, "nScans")) + 1))
+        if len(scan_list) > 1:
+            scan_list = select_in_list(v, "scans")
+        if not scan_list:
+            return False
+        overlay_list = list(range(1, _count(view_get(v, "nOverlays")) + 1))
+        if len(overlay_list) > 1:
+            overlay_list = select_in_list(v, "overlays")
+            if not overlay_list:
+                if _count(view_get(v, "nScans")) == 1:
+                    return False
+                continue                                            # (keepAsking = 1)
+        break
+    all_names = list(view_get(v, "overlayNames") or [])
+    names = [all_names[n - 1] for n in overlay_list]
+    overlays = []
+    for n in overlay_list:                                          # :42-54
+        overlays.append(_scans_of(view_get(v, "overlay", n), scan_list))
+        alpha = overlays[-1].get("alphaOverlay")
+        if not is_empty(alpha) and alpha not in names:
+            names.append(alpha)
+            num = view_get(v, "overlayNum", alpha)
+            if is_empty(num):        # (MATLAB's viewGet 'overlay' of [] copies the current one)
+                mlr.warn(f"(copyOverlay) There is no alpha overlay '{alpha}' to copy")
+                continue
+            overlays.append(_scans_of(view_get(v, "overlay", num), scan_list))
+            mlr.disp(f"(copyOverlay) Alpha overlay '{alpha}' will also be copied")
+    if not overlays:
+        mlr.disp("(copyOverlay) No overlay have been copied")
         return False
-    mlr.clipboard = [copy.deepcopy(view_get(v, "overlay", n)) for n in chosen]
+    mlr.disp("(copyOverlay) %i overlays from %i scans have been copied"
+             % (len(overlays), len(scan_list)))
+    mlr.clipboard = overlays
     return True
 
 
+def _count(x) -> int:
+    return 0 if is_empty(x) else int(np.ravel(x)[0])
+
+
+def _scans_of(overlay, scan_list):
+    """A copy of ``overlay`` whose data are those of ``scan_list`` (``data(scanList)``)."""
+    o = copy.deepcopy(overlay)
+    data = cell_items(o.data)
+    o.data = cell_row([data[s - 1] for s in scan_list])
+    return o
+
+
 def paste_overlays(v):
+    """Edit > Overlay > Paste Overlay: GLM_v2's pasteOverlayCallback with pasteOverlay.m. The
+    overlays copied (Copy overlay(s)...) go into the current analysis: their scans are the
+    current group's first ones when as many, else the scans chosen in selectInList(thisView,
+    'scans') -- asked again until as many are chosen; Cancel ends --; resampled into the group's
+    scan space (getNewSpaceOverlay with viewGet scan2scan of the first scans) when it is not the
+    space of their own group, the other scans' data empty; named '<name> (from <their group>)'
+    (their alpha overlay's name too), with defaultReconcileParams and no params. Returns True
+    when they were installed."""
     clip = list(mlr.clipboard or [])
-    if not clip or not all(isinstance(o, MatStruct) and "colormap" in o and "clip" in o for o in clip):
-        raise RuntimeError("(paste overlay) Cannot paste. Clipboard does not contain overlays. "
-                           "Use Edit -> Overlay -> Copy overlay(s).")
-    view_set(v, "newOverlay", [copy.deepcopy(o) for o in clip])
+    if not clip:                                     # isfield(MLR,'clipboard')
+        mlr.warn("(pasteOverlayCallback) There is no overlay to paste.")
+        return False
+    if not isanalysis(view_get(v, "analysis"))[0]:
+        mlr.warn("(pasteOverlay) Overlays must be pasted into an analysis. Use Edit -> "
+                 "Analysis -> New Analysis.")
+        return False
+    n_scans = _count(view_get(v, "nScans"))
+    if n_scans == 0:
+        mlr.warn("(pasteOverlay) Could not paste overlay because the group is empty (no scan)")
+        return False
+    checked = [isoverlay(o) for o in clip]
+    if not all(ok for ok, _ in checked):             # (MATLAB first errors on overlays(1).data)
+        raise RuntimeError("(pasteOverlay) Cannot paste. Clipboard does not contain a valid "
+                           "overlay. Use Edit -> Overlay -> Copy Overlay.")
+    scan_list = list(range(1, n_scans + 1))
+    n_copied = len(cell_items(checked[0][1].data))                 # length(overlays(1).data)
+    while len(scan_list) != n_copied:                               # pasteOverlay.m:21-26
+        scan_list = select_in_list(v, "scans")
+        if not scan_list:
+            return False
+    cur_group_name = view_get(v, "groupName")
+    cur_group_num = view_get(v, "groupNum", cur_group_name)
+    pasted = []
+    for i, (o, (_, this)) in enumerate(zip(clip, checked), start=1):
+        new = copy.deepcopy(o)
+        from_group_num = view_get(v, "groupNum", this.groupName)
+        scan2scan = view_get(v, "scan2scan", 1, cur_group_num, 1, from_group_num)
+        scandims = [int(d) for d in np.ravel(view_get(v, "scandims", 1))[:3]]
+        source = cell_items(this.data)
+        data = [None] * n_scans
+        if not np.all(np.abs(np.asarray(scan2scan, dtype=float) - np.eye(4)) < 1e-6):
+            from ..render.basespace import get_new_space_overlay
+            # [Ycoords,Xcoords,Zcoords] = meshgrid(1:scandims(2),1:scandims(1),1:scandims(3))
+            xs, ys, zs = np.meshgrid(*(np.arange(1.0, d + 1) for d in scandims), indexing="ij")
+            for k, s in enumerate(scan_list):
+                mlr.disp(f"Overlay {i}, Scan {k + 1}")
+                data[s - 1] = get_new_space_overlay(source[k], scan2scan, xs, ys, zs)
+        else:
+            for k, s in enumerate(scan_list):
+                data[s - 1] = source[k]
+        new.data = cell_row(data)
+        new.groupName = cur_group_name
+        new.name = f"{new.name} (from {this.groupName})"
+        if "alphaOverlay" in new and not is_empty(new.alphaOverlay):
+            new.alphaOverlay = f"{new.alphaOverlay} (from {this.groupName})"
+        new.reconcileFunction = "defaultReconcileParams"
+        new.params = None
+        pasted.append(new)
+    view_set(v, "newOverlay", pasted)
     return True
 
 
@@ -299,17 +401,30 @@ def delete_group(v):
 
 # ---------------------------------------------------------------------------------------------- remove many/all
 def remove_many(v, kind: str, which: str = "many"):
-    """View > Remove Many / All Base Anatomies | Analyses | Overlays (``kind`` 'base' | 'analysis' | 'overlay')."""
+    """View > Remove Many / All Base Anatomies | Analyses | Overlays (``kind`` 'base' |
+    'analysis' | 'overlay'): mrLoadRetGUI.m's deleteMany* / deleteAll* callbacks. Many:
+    selectInList(view, 'bases' | 'analyses' | 'overlays', 'Select <bases | analyses | overlays>
+    to remove') (mrLoadRetGUI.m:1921/1943/1977; core/selectinlist.py: 'All' when there are
+    several, the current one ticked). The bases are deleted one at a time from the last
+    (``for baseNum = fliplr(numBases)``, :1911, :1923: viewSet deleteBase takes one), the
+    analyses and overlays at once; Remove All Analyses also forgets the analyses kept for the
+    other groups (viewSet loadedAnalyses [] for every group, :1958-1960). Returns True when
+    something was removed."""
     names_of = {"base": "baseNames", "analysis": "analysisNames", "overlay": "overlayNames"}
     setter = {"base": "deleteBase", "analysis": "deleteAnalysis", "overlay": "deleteOverlay"}
+    plural = {"base": "bases", "analysis": "analyses", "overlay": "overlays"}[kind]
     names = view_get(v, names_of[kind]) or []
     if which == "all":
         nums = list(range(1, len(names) + 1))
     else:
-        # mrLoadRetGUI.m:1921/1943/1977: "Select bases / analyses / overlays to remove"
-        plural = {"base": "bases", "analysis": "analyses", "overlay": "overlays"}[kind]
-        nums = select_in_list(f"Select {plural} to remove", names) or []
-    if not nums:
-        return False
-    view_set(v, setter[kind], nums)
-    return True
+        nums = select_in_list(v, plural, f"Select {plural} to remove")
+    if nums:
+        if kind == "base":
+            for b in sorted(nums, reverse=True):
+                view_set(v, setter[kind], b)
+        else:
+            view_set(v, setter[kind], list(nums))
+    if which == "all" and kind == "analysis":
+        for g in range(1, _count(view_get(v, "numGroups")) + 1):
+            view_set(v, "loadedAnalyses", None, g)
+    return bool(nums)

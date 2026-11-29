@@ -973,8 +973,8 @@ def check_registry() -> list:
     or are not callable -- the interrogators, the reconcile/merge functions, the entries'
     functions and the plugins' view installs (:func:`register_view_install`, which would
     otherwise fail only when a window opens) -- and names an analysis uses (its reconcile/merge
-    functions and interrogators) that nothing registered. tests/test_plugins.py runs it on the
-    built-ins."""
+    functions and interrogators, and the guiFunctions it ``recomputes``) that nothing
+    registered. tests/test_plugins.py runs it on the built-ins."""
     problems = []
 
     def check(what, ref):
@@ -1010,6 +1010,9 @@ def check_registry() -> list:
             for name in (*e.interrogators, e.default_interrogator):
                 if name is not None and name not in INTERROGATORS:
                     problems.append(f"{e.name}: interrogator {name!r} is not registered")
+            for gui in e.recomputes:
+                if analysis_by_gui_function(gui) is None:
+                    problems.append(f"{e.name}: recomputed guiFunction {gui!r} is not registered")
     return problems
 
 

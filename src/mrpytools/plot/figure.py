@@ -97,7 +97,14 @@ class Trace:
     trace's face (MATLAB's FaceAlpha) or a 'bars' trace's bars (their black edges stay opaque),
     the lines, markers and error bars of the other styles. ``linestyle`` is MATLAB's LineStyle
     ('-', '--', ':', '-.'; :data:`LINE_STYLES`) of a 'line' or 'linepoints' trace's line and of
-    a 'fill' trace's edge ('--r' is ``Trace(x, y, 'line', RED, linestyle='--')``)."""
+    a 'fill' trace's edge ('--r' is ``Trace(x, y, 'line', RED, linestyle='--')``).
+
+    The markers of a 'points' or 'linepoints' trace are filled and outlined in ``color``
+    unless ``markerfacecolor`` (MATLAB's MarkerFaceColor) or ``edgecolor`` (its MarkerEdgeColor,
+    the outline ``width`` pixels wide: MATLAB's LineWidth draws a line's marker edges too) gives
+    an RGB triple: a line with ``'Marker','o','MarkerFaceColor',c,'MarkerEdgeColor','k'`` is
+    ``Trace(x, y, 'linepoints', color, symbol='o', markerfacecolor=c, edgecolor=BLACK)``, and
+    its legend entry shows the line and the marker so."""
     x: np.ndarray
     y: np.ndarray
     style: str = "line"
@@ -109,6 +116,7 @@ class Trace:
     alpha: float = 1.0
     edgecolor: tuple | None = None
     linestyle: str = "-"
+    markerfacecolor: tuple | None = None
 
     def __post_init__(self):
         try:
@@ -122,11 +130,13 @@ class Trace:
         if self.linestyle not in LINE_STYLES:
             raise ValueError(f"a trace's linestyle is one of {LINE_STYLES}, got "
                              f"{self.linestyle!r}")
-        if self.edgecolor is not None:
-            c = tuple(float(v) for v in np.ravel(np.asarray(self.edgecolor, dtype=float)))
-            if len(c) != 3:
-                raise ValueError(f"edgecolor is None or an RGB triple, got {self.edgecolor!r}")
-            self.edgecolor = c
+        for name in ("edgecolor", "markerfacecolor"):
+            value = getattr(self, name)
+            if value is not None:
+                c = tuple(float(v) for v in np.ravel(np.asarray(value, dtype=float)))
+                if len(c) != 3:
+                    raise ValueError(f"{name} is None or an RGB triple, got {value!r}")
+                setattr(self, name, c)
         if self.style == "fill":
             if np.shape(np.ravel(self.x)) != np.shape(np.ravel(self.y)):
                 raise ValueError(f"a 'fill' trace has as many x as y values, got "

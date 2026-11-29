@@ -517,8 +517,14 @@ def test_several_scans_through_the_scan_list(er_view, headless_ui):
 @pytest.mark.session
 def test_show_design_builds_the_two_figures(er_view, headless_ui):
     """The design dialog's Show Design button (plotExperimentalDesign): 'plotExperimentalDesign'
-    with each EV's stimuli over time (and the run transitions) and 'plotDesignMatrix' with the
-    design matrix as an image, its columns labelled, the run transitions as dashed red lines."""
+    with each EV's stimuli over time (and the run transitions) in the left seven eighths and
+    their legend in a panel of its own in the eighth right of them (getSubplotPosition's [7 1];
+    the legend was inside the axes, over the boxes), and 'plotDesignMatrix' with the design
+    matrix as an image in the top seven rows of eight, its tick labels blank and its columns
+    labelled by rotated text hanging into the eighth row (the ticks showed '1'..'4' under the
+    labels, which had no room), the run transitions as dashed red lines, their dashed legend
+    under the colour bar."""
+    from mrpytools.plot.figure import BLACK, RED
     s = Script(headless_ui, [(GLM, {}), (HRF, {}), (SCAN, {"varname": "location_x_orientation"}),
                              (DESIGN, {}), (STATS, {})])
     D.glm_analysis_gui(er_view, group_name="Concatenation")
@@ -527,14 +533,79 @@ def test_show_design_builds_the_two_figures(er_view, headless_ui):
     callback = row[row.index("callback") + 1]
     design, matrix = callback(defaults_of(parse_params_info(info)))
     assert [f.spec.name for f in headless_ui.figures] == ["plotExperimentalDesign", "plotDesignMatrix"]
-    assert design.nrows == 1 and len(design.panels) == 1
-    panel = design.panels[0]
-    assert [t.label for t in panel.traces][-1] == "Run Transitions" and len(panel.traces) == 5
+    assert (design.nrows, design.ncols) == (1, 8) and len(design.panels) == 2
+    panel, legend = design.panels
+    assert (panel.row, panel.col, panel.colspan) == (0, 0, 7) and not panel.legend
+    assert len(panel.traces) == 4 and all(t.style == "fill" for t in panel.traces)
     assert panel.xlim == (0.0, 2520.0) and len(panel.vlines) == 9      # 10 runs of 168 frames
-    m = matrix.panels[0]
+    assert (legend.row, legend.col, legend.colspan) == (0, 7, 1)
+    assert legend.legend and legend.axis_off and not legend.title
+    labels = [t.label for t in legend.traces]
+    assert len(labels) == 5 and labels[0] == "location=-9 and orientation=45" and \
+        labels[-1] == "Run Transitions"
+    assert [t.style for t in legend.traces] == ["fill"] * 4 + ["line"]
+    assert [t.color for t in legend.traces[:4]] == [t.color for t in panel.traces]
+    assert (legend.traces[-1].linestyle, legend.traces[-1].color) == (":", BLACK)
+    # the entries are drawn outside the legend panel's limits: only the legend shows
+    assert all(np.nanmax(t.x) < legend.xlim[0] for t in legend.traces)
+    assert (matrix.nrows, matrix.ncols) == (8, 1) and len(matrix.panels) == 2
+    m, matrix_legend = matrix.panels
+    assert (m.row, m.col, m.rowspan) == (0, 0, 7) and not m.legend and not m.traces
     assert m.image.data.shape == (1680, 4) and m.ylabel == "Scans" and m.colorbar is not None
+    assert m.xticks == [1, 2, 3, 4] and m.xticklabels == [""] * 4
     assert m.texts[0].text == "location=-9 and orientation=45 - Component 1"
-    assert len(m.hlines) == 9 and m.hlines[0][2] == "--"
+    assert all(t.rotation == 45 and t.y == 1680.5 for t in m.texts) and len(m.texts) == 4
+    assert len(m.hlines) == 9 and m.hlines[0][2] == "--" and m.hlines[0][1] == RED
+    assert (matrix_legend.row, matrix_legend.col) == (7, 0) and matrix_legend.legend
+    assert [(t.label, t.style, t.linestyle, t.color) for t in matrix_legend.traces] == \
+        [("Run transitions", "line", "--", RED)]                   # MATLAB's '--r'
+
+
+def test_show_design_axes_follow_the_scans_lengths(tmp_path, monkeypatch, headless_ui):
+    """plotExperimentalDesign shortens each scan's axes from its left edge by its length over
+    the longest's (getGlmEVParamsGUI.m:452-460): scans of 60 and 30 frames -- in the grid of
+    eighths cut in three, the axes span 21 and 11 (10.5 rounded) of the seven eighths' 21
+    columns, each legend the last eighth (3 columns from column 21). A scan without run
+    transitions has no 'Run Transitions' entry; the design matrix figure has a column per scan,
+    no run-transitions legend."""
+    import os
+    from _session_factory import make_session
+    from mrpytools.core.mlr import mlr
+    from mrpytools.io import matfile
+    from mrpytools.mlab import cell_row
+    rng = np.random.default_rng(1)
+    datas = [1000 + rng.standard_normal((4, 5, 3, 61)).astype(np.float32),
+             1000 + rng.standard_normal((4, 5, 3, 31)).astype(np.float32)]
+    root = str(tmp_path / "s")
+    v = make_session(root, datas, junk=1, tr=1.5, monkeypatch=monkeypatch)
+    mlr.groups[0].scanParams[1].nFrames = 30.0      # (make_session gives every scan the first's)
+    try:
+        os.makedirs(os.path.join(root, "Etc"), exist_ok=True)
+        for s, n in ((1, 60), (2, 30)):
+            name = f"stim{s}.mat"
+            onsets = [np.arange(3.0, n, 10.0).reshape(1, -1), np.arange(8.0, n, 10.0).reshape(1, -1)]
+            matfile.savemat(os.path.join(root, "Etc", name),
+                            {"stimvol": cell_row(onsets), "stimNames": cell_row(["A", "B"])})
+            view_set(v, "curScan", s)
+            view_set(v, "stimfilename", name)
+        s = Script(headless_ui, [(GLM, {}), (HRF, {}), (SCAN, {}), (DESIGN, {}), (STATS, {})],
+                   scans=[[1, 2]])
+        D.glm_analysis_gui(v)
+        info = s.info(DESIGN)
+        row = _rows(info)["showDesign"]
+        callback = row[row.index("callback") + 1]
+        design, matrix = callback(defaults_of(parse_params_info(info)))
+    finally:
+        close_session()
+    assert (design.nrows, design.ncols) == (2, 24)
+    axes = [p for p in design.panels if p.tag.startswith("design")]
+    legends = [p for p in design.panels if p.tag.startswith("legend")]
+    assert [(p.row, p.col, p.colspan) for p in axes] == [(0, 0, 21), (1, 0, 11)]
+    assert [(p.row, p.col, p.colspan) for p in legends] == [(0, 21, 3), (1, 21, 3)]
+    assert [[t.label for t in p.traces] for p in legends] == [["A", "B"], ["A", "B"]]
+    assert (matrix.nrows, matrix.ncols) == (8, 2)
+    assert [(p.row, p.col, p.rowspan, p.colorbar is not None) for p in matrix.panels] == \
+        [(0, 0, 7, False), (0, 1, 7, True)]
 
 
 @pytest.mark.session
@@ -778,6 +849,42 @@ def test_the_phase_popup_starts_on_the_stored_task_and_phase(er_view, headless_u
     assert sps[0].taskNum == 2.0 and sps[0].phaseNum == 2.0
     sps, _ = D.get_glm_scan_params_gui(er_view, params, use_default=True)
     assert sps[0].taskNum == 2.0 and sps[0].phaseNum == 2.0
+    # MATLAB's mrParamsDefault: the first entry of the first list (task 1's), phase 1
+    sps, _ = D.get_glm_scan_params_gui(er_view, params, use_default=True,
+                                       fix_contingent_popups=False)
+    assert sps[0].taskNum == 2.0 and sps[0].phaseNum == 1.0
+
+
+@pytest.mark.session
+@pytest.mark.parametrize("matlab,phase", [(False, 2.0), (True, 1.0)])
+def test_the_statistics_switch_reaches_the_phase_popup(er_view, headless_ui, monkeypatch,
+                                                       matlab, phase):
+    """glmAnalysis(..., 'justGetParams=1', 'defaultParams=1') on params of task 2, phase 2 (a
+    stimfile of two tasks of two phases each): the default analyses the stored phase, matlab=True
+    phase 1, as MATLAB's mrParamsDefault (docs/differences.md) -- glmAnalysisGUI gets the switch
+    and every dialog's mrParamsDefault with it (the port dropped it: phase 2 both ways)."""
+    from mrpytools.analysis.glmv2 import analysis as GA
+    from mrpytools.mlab import cell_row
+    g = view_get(er_view, "groupNum", "Concatenation")
+    real = view_get
+    sf = D._cell_list(real(er_view, "stimfile", 1, g))[0].copy(deep=False)
+    main = D._task_list(sf.task)[0]                  # (task 1 is the experiment, 2 the fixation)
+    sf.task = cell_row([cell_row([main[0], main[0]]), cell_row([main[0], main[0]])])
+
+    def two_tasks(v, param, *args):
+        return [sf] if str(param).lower() == "stimfile" else real(v, param, *args)
+    monkeypatch.setattr(D, "view_get", two_tasks)
+    real_stimvol = D.get_stimvol
+
+    def first_phase(d, var):            # (the stim volumes of the real stimfile's task 1)
+        var = var.copy(deep=False)
+        var.taskNum, var.phaseNum = 1.0, 1.0
+        return real_stimvol(d, var)
+    monkeypatch.setattr(D, "get_stimvol", first_phase)
+    params = MatStruct(groupName="Concatenation", scanNum=1.0,
+                       scanParams=[MatStruct(taskNum=2.0, phaseNum=2.0, varname="location")])
+    p = GA.glm_analysis(er_view, params, just_get_params=True, default_params=True, matlab=matlab)
+    assert p is not None and _sp(p).taskNum == 2.0 and _sp(p).phaseNum == phase
 
 
 @pytest.mark.session

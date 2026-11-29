@@ -15,10 +15,10 @@ from ..core.colormaps import BUILTIN_COLORMAPS, TWO_ARG_COLORMAPS, make_colormap
 from ..core.mlr import mlr
 from ..core.mrinit import put_on_top_of_list
 from ..core.prefs import get_pref
+from ..core.selectinlist import select_in_list
 from ..core.view import view_get, view_set
 from ..io.matfile import is_empty
 from ..mlab import as_row
-from ..roi.commands import select_in_list
 
 __all__ = ["edit_overlay", "apply_overlay_params", "check_cmap_params", "set_many_overlays", "COLORMAP_TYPES"]
 
@@ -89,10 +89,14 @@ def apply_overlay_params(v, params, original_colormap):
 
 
 def set_many_overlays(v):
-    """'Set many overlays': copy the display settings of the current overlay to chosen overlays."""
+    """'Set many overlays' (editOverlayGUImrParams.m:342-373, mrCmapSetManyOverlaysCallback):
+    the display settings of the current overlay (COPIED_FIELDS) copied to the overlays chosen in
+    selectInList(thisView,'overlays','Select overlays to modify') -- 'All' when there are
+    several, the current overlay ticked (core/selectinlist.py) --, then the current overlay set
+    back. Returns True when overlays were changed."""
     cur_name = view_get(v, "overlayname", view_get(v, "curOverlay"))
     cur = view_get(v, "overlay", view_get(v, "curOverlay"))
-    chosen = select_in_list("Select overlays to modify", view_get(v, "overlayNames") or [])
+    chosen = select_in_list(v, "overlays", "Select overlays to modify")
     if not chosen:
         return False
     changed = []

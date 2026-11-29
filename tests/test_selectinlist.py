@@ -81,10 +81,11 @@ class Answers:
 # ---------------------------------------------------------------------------------------------
 def test_scans_list_title_preselection_and_all(sv, monkeypatch):
     """'scans': sprintf('%i:%s (%s)', i, description, tSeriesFile) for each scan, 'All' last,
-    the current scan ticked, title 'Choose Scans'; the numbers chosen come back ascending and
-    once each, 'All' gives every scan."""
+    the current scan ticked, title 'Choose Scans' -- also for a title given as '' or [] (empty:
+    ieNotDefined takes it as not given; computeImageSNR and computeTemporalSNR pass []); the
+    numbers chosen come back ascending and once each, 'All' gives every scan."""
     v = sv
-    ask = Answers(monkeypatch, [1, 3], [3, 1, 3], [4], [2, 4], [2])
+    ask = Answers(monkeypatch, [1, 3], [3, 1, 3], [4], [2, 4], [2], [1], [1])
     assert S.select_in_list(v, "scans") == [1, 3]
     title, items, pre, default = ask.seen[-1]
     assert title == "Choose Scans" and default is None
@@ -97,6 +98,10 @@ def test_scans_list_title_preselection_and_all(sv, monkeypatch):
     assert ask.seen[-1][0] == "Select scans to analyse"
     assert S.select_in_list(v, "scans", group_num=1) == [2]       # the group given
     assert ask.seen[-1][1][:3] == items[:3]
+    assert S.select_in_list(v, "scans", [], [1, 2, 3]) == [1]      # selectInList(v,'scans',[],..)
+    assert ask.seen[-1][:3] == ("Choose Scans", items, [1, 2, 3])  # (not the title '[]')
+    assert S.select_in_list(v, "overlays", np.zeros((0, 0))) == [1]
+    assert ask.seen[-1][0] == "Choose Overlays"
 
 
 def test_the_other_kinds(sv, monkeypatch):
@@ -122,8 +127,9 @@ def test_the_other_kinds(sv, monkeypatch):
 
 def test_preselection_rules(sv, monkeypatch):
     """preselected given -- even empty -- replaces the current one; nothing is ticked when one
-    of the numbers is 0 (``if ~nnz(~preselected)``); numbers beyond the list or not integers are
-    not ticked (MATLAB would grow its vector past the list, or fail); 'All' can be ticked."""
+    of the numbers is 0 (``if ~nnz(~preselected)``); numbers beyond the list are not ticked, as
+    in MATLAB (buttondlg reads only as many defaults as there are entries); numbers that are not
+    positive integers (2.5, NaN) are not ticked, where MATLAB fails; 'All' can be ticked."""
     v = sv
     cases = [([], []), ([1, 0], []), ([3, 1], [3, 1]), ([5, 2], [2]), ([4], [4]),
              (np.array([[1.0, 2.0]]), [1, 2]), (2.5, []), (np.nan, []), (2, [2])]
@@ -283,14 +289,16 @@ def test_random_cases_against_matlabs_code(tmp_path, monkeypatch, headless_ui):
 def test_glmv2_callers(sv, monkeypatch, headless_ui):
     """GLM_v2's interrogators use the core function itself; glmAnalysisGUI's scan list
     (dialogs._select_scans) answers CLOSED for the close button, None for Cancel, [] for OK
-    with nothing chosen and, without a GUI, the scans it preselects; Apply MotionComp
-    Transforms' scan lists (applymotioncomp._select_scans) give None for all three."""
+    with nothing chosen and, without a GUI, the scans it preselects; so do Apply MotionComp
+    Transforms' scan lists (applymotioncomp._select_scans, its own CLOSED), which answer None
+    without a GUI."""
     from mrpytools.analysis import applymotioncomp as AMC
     from mrpytools.analysis.glmv2 import dialogs as D
     from mrpytools.plot import glmv2_interrogators as G
     v = sv
     assert G.select_in_list is S.select_in_list
     assert D._select_scans(v, "Select scans to analyse", [1, 2], 1) == [1, 2]   # (no GUI)
+    assert AMC._select_scans(v, "Select target scans", [1, 2], 1) is None       # (no GUI)
     ask = Answers(monkeypatch, ("none", "window"), ("none", "cancel"), ("none", "ok"), [4],
                   ("none", "window"), ("none", "cancel"), ("none", "ok"), [3, 1])
     assert D._select_scans(v, "Select scans to analyse", [2], 1) is D.CLOSED
@@ -300,10 +308,12 @@ def test_glmv2_callers(sv, monkeypatch, headless_ui):
     assert ask.seen[-1][:3] == ("Select scans to analyse", ["1:scan1 (run01.nii)",
                                 "2:scan2 (run02.nii)", "3:scan3 (run03.nii)", "All"], [2])
     assert ask.seen[-1][3] == [2]                                  # (the no-GUI answer)
-    for _ in range(3):
-        assert AMC._select_scans(v, "Select target scans", [1, 2, 3], 1) is None
+    assert AMC._select_scans(v, "Select target scans", [1, 2, 3], 1) is AMC.CLOSED
+    assert AMC._select_scans(v, "Select target scans", [1, 2, 3], 1) is None
+    assert AMC._select_scans(v, "Select target scans", [1, 2, 3], 1) == []
     assert AMC._select_scans(v, "Select target scans", [1, 2, 3], 1) == [1, 3]
     assert ask.seen[-1][:3] == ("Select target scans", ask.seen[-2][1], [1, 2, 3])
+    assert ask.seen[-1][3] is None                                 # (no GUI: nothing)
     assert AMC._select_scans(v, "Select target scans", [1], 2) is None   # no scans in Other
     assert headless_ui.warnings[-1] == "(selectInList) No Scans found!"
 

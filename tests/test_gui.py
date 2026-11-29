@@ -3872,19 +3872,25 @@ def test_graph_window_fill_traces(bare_ui, qtbot):
 
 
 def test_graph_window_rotated_text_is_not_clipped(bare_ui, qtbot):
-    """Text(rotation=45, halign='right', valign='top') as getGlmEVParamsGUI labels the design
-    matrix' columns: a TextItem turned 45 degrees counter-clockwise about (x, y), its top right
-    corner there -- it hangs down to the left, below the axes, where MATLAB draws it (text has
-    Clipping 'off'); the ViewBox clips its children, so the text is the PlotItem's child (still
-    one of its items) and follows (x, y) when the window is resized."""
+    """Show Design's design-matrix figure as dialogs.py builds it (design_matrix_panel,
+    design_matrix_legend, design_matrix_figure; getGlmEVParamsGUI.m:398-441). Its column labels
+    are Text(rotation=45, halign='right', valign='top'): a TextItem turned 45 degrees
+    counter-clockwise about (x, y), its top right corner there -- it hangs down to the left,
+    below the axes, where MATLAB draws it (text has Clipping 'off'); the ViewBox clips its
+    children, so the text is the PlotItem's child (still one of its items) and follows (x, y)
+    when the window is resized. The ticks' own labels are blank (MATLAB's XTickLabel ''), the
+    axes take the top seven rows of eight -- the eighth is left for the labels -- and the run
+    transitions' legend, a dashed red line, sits in that eighth row in a panel of its own."""
     import pyqtgraph as pg
     from PySide6 import QtCore, QtWidgets
-    from mrpytools.plot.figure import FigureSpec, Image, Panel, Text
-    labels = [Text(float(k), 3.5, f"EV{k} - Component 1", halign="right", valign="top",
-                   rotation=45) for k in range(1, 5)]
-    panel = Panel(0, 0, image=Image(np.arange(12.0).reshape(3, 4), cmap="gray"), texts=labels,
-                  xticks=[1, 2, 3, 4], xticklabels=[""] * 4)
-    h = bare_ui.show_figure(FigureSpec("labels", 2, 1, [panel]), name="rotatedTextTest")
+    from mrpytools.analysis.glmv2.dialogs import (design_matrix_figure, design_matrix_legend,
+                                                  design_matrix_panel)
+    panel = design_matrix_panel(np.arange(12.0).reshape(3, 4), ["EV1", "EV2", "EV3", "EV4"], 1,
+                                np.array([[1.0, 2.0], [3.0, 3.0]]), 1.0, 0, colorbar=True,
+                                tag="matrix1")
+    spec = design_matrix_figure([panel, design_matrix_legend(0)], 1)
+    assert (spec.nrows, spec.ncols, panel.rowspan) == (8, 1, 7)
+    h = bare_ui.show_figure(spec, name="rotatedTextTest")
     w = h.window
     qtbot.waitUntil(w.isVisible, timeout=5000)
     qtbot.wait(200)
@@ -3906,6 +3912,17 @@ def test_graph_window_rotated_text_is_not_clipped(bare_ui, qtbot):
     assert r.top() >= a.y() - 2 and r.bottom() > a.y() + 10       # hangs down from (x, y)
     assert a.x() - r.left() > 3 * (r.right() - a.x())             # to the left
     assert r.bottom() > vb.sceneBoundingRect().bottom() + 5       # below the axes
+    # the ticks at the columns, their own labels blank (MATLAB's set(...,'XTickLabel',''))
+    ticks = plot.getAxis("bottom")._tickLevels[0]
+    assert [v for v, _ in ticks] == [1, 2, 3, 4] and [s for _, s in ticks] == [""] * 4
+    # the axes in the top seven rows of eight; the legend panel in the eighth, below them
+    whole = w.layout_widget.ci.sceneBoundingRect()
+    assert whole.bottom() - plot.sceneBoundingRect().bottom() > 0.05 * whole.height()
+    legend_plot = w.plots[1]
+    assert legend_plot.sceneBoundingRect().top() >= plot.sceneBoundingRect().bottom() - 2
+    entries = legend_plot.legend.items
+    assert [label.text for _, label in entries] == ["Run transitions"]
+    assert entries[0][0].item.opts["pen"].style() == QtCore.Qt.PenStyle.DashLine   # '--r'
     w.resize(w.width() - 150, w.height() - 100)
     qtbot.wait(300)
     for k, t in enumerate(texts, start=1):
@@ -3982,6 +3999,64 @@ def glm_win(qtbot, tmp_path, monkeypatch):
                     + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
 
 
+def test_fill_items_leave_no_seam_between_them(qtbot):
+    """gui/graphwindow.py FillItem fills an opaque face antialiased, then once more aliased:
+    where two items share an edge -- plotStims' diagonal stripes and its abutting boxes of
+    different stimuli, one item per stimulus -- no background shows between them (antialiasing
+    alone composited each edge pixel with its coverage: up to a quarter of the white showed
+    through as a light seam, which MATLAB does not draw). The faces are pure red and pure blue,
+    so a pixel's green is background showing through: none in the pixels inside the square the
+    two triangles tile, nor in the rectangle the two boxes tile (a scale and offset that put no
+    pixel centre on an edge). A translucent face is filled once (its inside at half the colour,
+    not three quarters); the legend box (FillSample) is drawn as the face."""
+    import pyqtgraph as pg
+    from PySide6 import QtGui
+    from mrpytools.gui.graphwindow import FillItem, FillSample
+    old = pg.getConfigOption("antialias")
+    pg.setConfigOptions(antialias=True)              # (as every graph window sets it)
+    try:
+        def item(xs, ys, rgba):
+            return FillItem([(np.array(xs, float), np.array(ys, float))], pg.mkBrush(rgba))
+        red, blue = (255, 0, 0), (0, 0, 255)
+        items = [item([0, 10, 0], [0, 0, 10], red), item([10, 10, 0], [0, 10, 10], blue),
+                 item([0, 4.4, 4.4, 0], [12, 12, 20, 20], red),
+                 item([4.4, 10, 10, 4.4], [12, 12, 20, 20], blue),
+                 item([0, 10, 10, 0], [22, 22, 26, 26], (255, 0, 0, 128))]
+        img = QtGui.QImage(64, 150, QtGui.QImage.Format.Format_RGB32)
+        img.fill(QtGui.QColor(255, 255, 255))
+        scale, ox, oy = 5.37, 3.21, 2.87                 # pixel = scale * data + offset
+        p = QtGui.QPainter(img)
+        p.setTransform(QtGui.QTransform(scale, 0, 0, scale, ox, oy))
+        for it in items:
+            it.paint(p)
+        p.end()
+
+        def pixels_inside(y_lo, y_hi):
+            """(col, row) of the pixels whose square lies inside data [0, 10] x [y_lo, y_hi]."""
+            cols = range(int(np.ceil(ox)), int(np.floor(ox + 10 * scale)))
+            rows = range(int(np.ceil(oy + y_lo * scale)), int(np.floor(oy + y_hi * scale)))
+            return [(c, r) for r in rows for c in cols]
+        for (y_lo, y_hi), what in (((0, 10), "stripes"), ((12, 20), "boxes")):
+            inside = pixels_inside(y_lo, y_hi)
+            seam = [(c, r, img.pixelColor(c, r).green()) for c, r in inside
+                    if img.pixelColor(c, r).green() > 0]
+            assert len(inside) > 1000 and not seam, f"background between the {what}: {seam[:5]}"
+            # (the edges did cross pixels: some are a blend of both faces)
+            assert any(0 < img.pixelColor(c, r).red() < 255 for c, r in inside), what
+        half = img.pixelColor(int(ox + 5 * scale), int(oy + 24 * scale))
+        assert half.red() == 255 and abs(half.green() - 128) <= 2, half.getRgb()
+        sample = FillSample(items[0])
+        box = QtGui.QImage(20, 20, QtGui.QImage.Format.Format_RGB32)
+        box.fill(QtGui.QColor(255, 255, 255))
+        p = QtGui.QPainter(box)
+        sample.paint(p)
+        p.end()
+        assert box.pixelColor(10, 10).getRgb()[:3] == red
+        assert box.pixelColor(10, 2).getRgb()[:3] == (255, 255, 255)
+    finally:
+        pg.setConfigOptions(antialias=old)
+
+
 def test_glm_analysis_v2_menu_item_installs_the_analysis(glm_win, qtbot, monkeypatch):
     """Analysis > GLM analysis (v2) is GLM_v2's glmAnalysis -- next to mrLoadRet's GLM Analysis,
     both enabled -- and runs in the background: the dialogs (answered here with their defaults:
@@ -4035,3 +4110,81 @@ def test_glm_analysis_v2_menu_item_installs_the_analysis(glm_win, qtbot, monkeyp
     assert w.statusBar().currentMessage() == "GLM analysis (v2) done"
     assert view_get(w.v, "numberofAnalyses") == 1
     assert view_get(w.v, "analysis").function == "glmAnalysis"
+
+
+# ------------------------------------------------- glmPlot in a graph window (GLM_v2's interrogator)
+def test_graph_window_draws_glm_plot_markers_and_legends(bare_ui, qtbot, tmp_path, monkeypatch):
+    """glmPlot's figure (plot/glmplot.py) in a graph window: each HDR line one PlotDataItem with
+    its markers -- the line in its colour (MATLAB's SeriesIndex colour), 2 px wide, the markers
+    filled in the EV's colour and outlined in black, 2 px (Trace.markerfacecolor / edgecolor:
+    plotEhdr's MarkerFaceColor / MarkerEdgeColor) -- and the legend's samples painted from
+    items that look the same (pyqtgraph's ItemSample paints its item's pen and its scatter's
+    pen and brush), so legend and curves agree; a marked trace without those fields keeps its
+    colour for line, face and edge, as every other figure draws it."""
+    import pyqtgraph as pg
+    import test_glmplot as TG
+    from _session_factory import make_session
+    from mrpytools.core.mlr import close_session
+    from mrpytools.plot import glmplot as GP
+    from mrpytools.plot.figure import FigureSpec, Panel, Trace
+
+    def rgb(c):
+        return tuple(int(round(255 * float(x))) for x in c)
+    rng = np.random.default_rng(7)
+    _, hrf = TG.hrf_double_gamma(None, TG.TR, TG.TR / 2, True)
+    dm = TG._design(hrf)
+    x = np.asarray(dm.scm)
+    betas = rng.uniform(-2, 3, TG.DIMS + (3,))
+    base = 100 + 40 * rng.random(TG.DIMS)
+    y = np.einsum("tk,xyzk->xyzt", x, betas) + 0.6 * rng.standard_normal(TG.DIMS + (TG.NFR,))
+    series = np.concatenate([base[..., None] + 500 + rng.random(TG.DIMS + (TG.JUNK,)),
+                             base[..., None] * (1 + y / 100)], axis=3).astype(np.float32)
+    try:
+        v = make_session(str(tmp_path / "s"), [series], junk=TG.JUNK, tr=TG.TR,
+                         monkeypatch=monkeypatch)
+        TG._analysis(v, dm, np.asarray(series[..., TG.JUNK:], dtype=float), TG._params())
+        gp = GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False)
+        spec = gp.spec()
+        h = bare_ui.show_figure(spec, name="glmPlotTest")
+        w = h.window
+        qtbot.waitUntil(w.isVisible, timeout=5000)
+        qtbot.wait(200)
+        tags = [p.tag for p in spec.panels]
+        hdr = w.plots[tags.index("hdr:0")]
+        marked = [it for it in hdr.items
+                  if isinstance(it, pg.PlotDataItem) and it.opts["symbol"] is not None]
+        lines = [o for o in gp.columns[0].axes["hdr"].objects
+                 if o.kind == "line" and not o.reference]
+        assert len(marked) == len(lines) == 3
+        for it, o in zip(marked, lines):
+            assert it.opts["pen"].color().getRgb()[:3] == rgb(o.color)
+            assert it.opts["pen"].widthF() == GP.LINE_WIDTH
+            scatter = it.scatter.opts
+            assert scatter["brush"].color().getRgb()[:3] == rgb(o.marker_face)
+            assert scatter["pen"].color().getRgb()[:3] == (0, 0, 0)
+            assert scatter["pen"].widthF() == GP.LINE_WIDTH
+        assert [rgb(o.color) for o in lines] != [rgb(o.marker_face) for o in lines]  # (shifted)
+        leg = w.plots[tags.index("legend:hdr")]
+        samples = [(s.item, label.text) for s, label in leg.legend.items]
+        assert [t for _, t in samples] == gp.ev_names
+        for (item, _), o in zip(samples, lines):
+            assert item.opts["pen"].color().getRgb()[:3] == rgb(o.color)
+            assert item.scatter.opts["brush"].color().getRgb()[:3] == rgb(o.marker_face)
+            assert item.scatter.opts["pen"].color().getRgb()[:3] == (0, 0, 0)
+        h.close()
+    finally:
+        close_session()
+    # a marked trace without face and edge colours (every other figure): its colour for all
+    plain = Trace(np.arange(3.0), np.array([1.0, 2.0, 1.0]), "linepoints", (0, 0, 1), symbol="s",
+                  label="plain")
+    dots = Trace(np.arange(3.0), np.array([2.0, 3.0, 2.0]), "points", (1, 0, 0), label="dots")
+    h = bare_ui.show_figure(FigureSpec("plain", 1, 1, [Panel(0, 0, traces=[plain, dots],
+                                                             legend=True)]), name="plainTest")
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    items = [it for it in w.plots[0].items if isinstance(it, pg.PlotDataItem)]
+    for it, want in zip(items, [(0, 0, 255), (255, 0, 0)]):
+        assert it.scatter.opts["brush"].color().getRgb()[:3] == want
+        assert it.scatter.opts["pen"].color().getRgb()[:3] == want
+        assert it.scatter.opts["pen"].widthF() in (0.0, 1.0)          # (mkPen's default)
+    h.close()

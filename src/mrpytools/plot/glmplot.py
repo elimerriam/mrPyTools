@@ -23,10 +23,15 @@ markers, visibility, limits), from which the panels are made; the controls chang
 MATLAB's callbacks change the objects, and the figure is redrawn (only the panels that changed).
 MATLAB's colours: the figure's colour order (initializeFigure: orange, green, blue, purple, red,
 cyan, magenta, yellow, then randomColors), bars and markers given their EV's colour explicitly;
-lines and error bars take the colour of their SeriesIndex (R2020a and later: every object created
-in the axes counts, an explicitly coloured one too -- so the dashed baseline drawn first shifts
-the HDR lines one colour along: a visible quirk of MATLAB as the user runs it, kept;
-``consistent_colors=True`` gives each line and error bar its EV's colour).
+lines and error bars take the next colour of the axes' colour order. With ``hold on`` the order
+cycles from one plot to the next since R2014b (ColorOrderIndex), and in R2020a and later each
+object's SeriesIndex -- its order of creation in the axes, an explicitly coloured object counted
+too -- picks its colour: the dashed black baseline drawn first (glmPlot.m:277) takes SeriesIndex
+1, so each EV's HDR line takes the colour after its EV's. A visible quirk of MATLAB as the user
+runs it (R2025b), kept: no number changes, and the legends show each line as drawn (its colour,
+its marker's face in the EV's colour, a black edge: glmPlot.m:403, 711), so each curve is
+identified from its legend as in MATLAB; ``consistent_colors=True`` gives each line and error
+bar its EV's colour.
 
 The statistics come from the analysis' estimates (analysis/glmv2/estimates.py get_estimates:
 with the analysis' noise model when it has one, the effective degrees of freedom of the core).
@@ -38,13 +43,13 @@ percent of the ROI's mean over other voxels than those of the model (``fix_tseri
 frequencies one bin off (``fix_fft_frequencies``), the error bars of several HRF components at
 the EVs' x (MATLAB errors unless there are as many components as EVs,
 ``fix_errorbar_positions``); and the crashes MATLAB has with several components, an ROI without
-a voxel in the scan or in the r2 clip, an erAnal, the error-bar popup of the voxel column and the
-EV checkboxes of the time-series figure (R2014b and later).
+a voxel in the scan or in the r2 clip, params without componentsCombination (an erAnal, an
+eventRelatedGlm analysis with a derivative: taken as GLM_v2's 'Or'), the error-bar popup of the
+voxel column and the EV checkboxes of the time-series figure (R2014b and later).
 """
 
 from __future__ import annotations
 
-import dataclasses
 import math
 from dataclasses import dataclass
 from typing import Optional
@@ -55,7 +60,7 @@ from .. import mlab
 from ..core.mlr import mlr
 from ..core.view import view_get
 from ..io.matfile import MatStruct, is_empty
-from .figure import BLACK, GRAY, RED, FigureSpec, Panel, Trace
+from .figure import BLACK, GRAY, LINE_STYLES, RED, FigureSpec, Panel, Trace
 
 __all__ = ["glm_plot", "GlmPlot", "TSeriesPlot", "GObject", "GAxes", "Column",
            "figure_color_order", "plot_ehdr", "plot_betas", "scale_limits", "roi_estimates",
@@ -98,8 +103,6 @@ _Y_UNITS = dict(betas=4, contrasts=3, hdr=5, contrastHdr=5)
 AXES_KINDS = ("betas", "contrasts", "hdr", "contrastHdr")
 #: the dialog's labels of the axes (their scale edits)
 _AXES_LABELS = dict(betas="Beta", contrasts="Contrast", hdr="HDR", contrastHdr="Contrast HDR")
-
-_TRACE_FIELDS = {f.name for f in dataclasses.fields(Trace)}
 
 
 # ==============================================================================================
@@ -367,12 +370,16 @@ def plot_ehdr(ax: GAxes, time, ehdr, ehdr_ste=None, ste_only=False, draw_symbols
 
 # --------------------------------------------------------------------------------- plotBetas
 def _group_positions(n_series, n_groups):
-    """MATLAB's grouped bar geometry: the centres of the bars (XEndPoints), groups at 1..n_groups,
-    the group width min(0.8, n/(n+1.5)) shared by the n series; a bar's drawn width 0.8 of its
-    share."""
+    """MATLAB's bar geometry for ``bar(Y)``, Y n_groups x n_series: the centres of the bars
+    (XEndPoints) and their drawn width. Several series: grouped bars, groups at 1..n_groups, the
+    group width min(0.8, n/(n+1.5)) shared by the n series, a bar's drawn width 0.8 of its share.
+    One series (one EV: ``bar(econt')`` of a vector is not grouped): a bar at each of 1..n_groups,
+    BarWidth 0.8."""
+    groups = np.arange(1, n_groups + 1, dtype=float)
+    if n_series == 1:
+        return [groups], 0.8
     gw = min(0.8, n_series / (n_series + 1.5))
     offsets = (np.arange(1, n_series + 1) - (n_series + 1) / 2.0) * gw / n_series
-    groups = np.arange(1, n_groups + 1, dtype=float)
     return [groups + off for off in offsets], 0.8 * gw / n_series
 
 
@@ -381,7 +388,8 @@ def plot_betas(ax: GAxes, econt, econtste=None, ste_only=False, *, fix_positions
     """``[h, hSte] = plotBetas(hAxes, econt, econtste, steOnly)``: bars of the estimates
     (``econt`` EVs x components) in the EVs' colours ``colorOrder(iEv,:)`` -- with one component
     a bar per EV at x = 1..nEV, no x ticks; with several, grouped bars (a group per component at
-    x = 1..nComponents, a bar per EV; ticks at the groups) -- hidden when ``ste_only``, and black
+    x = 1..nComponents, a bar per EV; ticks at the groups; one EV: one series, a bar of width 0.8
+    at each of 1..nComponents, as ``bar`` draws a vector) -- hidden when ``ste_only``, and black
     error bars. Returns (bar objects, error bar objects; one per EV).
 
     MATLAB's error bars are ``errorbar((1:nEV)', econt, econtste)``: with several components an
@@ -431,10 +439,12 @@ def plot_betas(ax: GAxes, econt, econtste=None, ste_only=False, *, fix_positions
 # ------------------------------------------------------------------------ makeScaleEditButton
 def scale_limits(values, ste, *, zero_if_all_nan=False):
     """makeScaleEditButton's limits for an axes of ``values`` with error bars ``ste`` (the
-    largest of the error-bar choices): ``[nanmin(values - ste), nanmax(values + ste)]``, each
-    widened by 2% of the range, the lower at most 0. ``zero_if_all_nan``: the contrast axes'
-    ``if isnan(maxSte), maxSte = 0`` (when every one is NaN). None where MATLAB's YLim would be
-    invalid (no finite value, or a range of 0 at or below 0: MATLAB errors)."""
+    largest of the error-bar choices): ``[nanmin(values - ste), nanmax(values + ste)]`` widened
+    as glmPlot.m:772-773 does it, one after the other -- the minimum lowered by 2% of the range,
+    then the maximum raised by 2% of the range from that lowered minimum -- and the lower at most
+    0 (:775). ``zero_if_all_nan``: the contrast axes' ``if isnan(maxSte), maxSte = 0`` (when
+    every one is NaN). None where MATLAB's YLim would be invalid (no finite value, or a range of
+    0 at or below 0: MATLAB errors)."""
     values = np.asarray(values, dtype=float)
     ste = np.asarray(ste, dtype=float)
     if zero_if_all_nan and ste.size and np.all(np.isnan(ste)):
@@ -446,8 +456,8 @@ def scale_limits(values, ste, *, zero_if_all_nan=False):
         return None
     lo = float(np.nanmin(lo_v))
     hi = float(np.nanmax(hi_v))
-    span = hi - lo
-    lo, hi = lo - .02 * span, hi + .02 * span
+    lo = lo - .02 * (hi - lo)                  # minMaxData(1) = minMaxData(1)-.02*diff(minMaxData)
+    hi = hi + .02 * (hi - lo)                  # minMaxData(2) = minMaxData(2)+.02*diff(minMaxData)
     lo = min(lo, 0.0)
     if not hi > lo:
         return None
@@ -458,18 +468,34 @@ def scale_limits(values, ste, *, zero_if_all_nan=False):
 # the estimates of a column
 # ==============================================================================================
 def _estimate_params(params, d, matlab):
-    """The params getEstimates is given. An erAnal's (eventRelated's deconvolution: params
-    without componentsCombination, its lags as d.ehdr's components) makes getEstimates reshape
-    nhdr x hdrlen betas into nhdr values -- MATLAB errors (getEstimates.m:69). Fixed: such an
-    analysis' lags are GLM_v2's components ('Add', every one tested), so its responses are its
-    estimates at their lags, their standard errors its ehdrste."""
-    if matlab or params is None or "componentsCombination" in params:
+    """The params getEstimates is given. Params without componentsCombination (an erAnal --
+    eventRelated's deconvolution, its lags as d.ehdr's components -- or mrLoadRet's
+    eventRelatedGlm analyses, glmAnal / glmcAnal, whose components are an HRF and its
+    derivative; convertOldGlmParams adds no componentsCombination) make getEstimates reshape
+    nhdr x nComponents betas into nhdr values when there are several components -- MATLAB errors
+    (getEstimates.m:69). Fixed: such an analysis' components are GLM_v2's, combined 'Or' with
+    each tested (componentsToTest ones: getGlmTestParamsGUI.m:54-58's defaults; eventRelatedGlm
+    too takes a contrast at each HRF component, eventRelatedGlm.m:164-169, never their sum), so
+    its responses are hrf x betas -- an erAnal's its estimates at their lags, their standard
+    errors its ehdrste -- and a contrast is estimated at each component. An eventRelatedGlm
+    analysis' 'contrast' -- 'None', 'All' or a vector, which convertOldGlmParams makes
+    params.contrasts -- is dropped when it is text: getEstimates would read the characters' codes
+    as a contrast (glmPlot draws contrasts only from d.contrasts, which such an analysis does not
+    have)."""
+    if params is None or "componentsCombination" in params:
         return params
+    p = params
+    if "contrasts" in params and isinstance(params["contrasts"], str):
+        p = params.copy(deep=False) if isinstance(params, MatStruct) else MatStruct(dict(params))
+        p.rmfield("contrasts")
+    if matlab:
+        return p
     n_comp = _five_d(d.ehdr).shape[4] if _has(d, "ehdr") else 1
     if n_comp <= 1:
-        return params
-    p = params.copy(deep=False) if isinstance(params, MatStruct) else MatStruct(dict(params))
-    p.componentsCombination = "Add"
+        return p
+    if p is params:
+        p = params.copy(deep=False) if isinstance(params, MatStruct) else MatStruct(dict(params))
+    p.componentsCombination = "Or"
     p.componentsToTest = np.ones((1, n_comp))
     return p
 
@@ -603,6 +629,11 @@ class GlmPlot:
         self.columns: list = []
         self.ehdr_lines: list = []          # hEhdr: the estimated HDR lines (both HDR axes)
         self.deconv_lines: list = []        # hDeconv
+        # hBeta, hContrastBeta, hHdr, hContrastHdr: the voxel column's first bars and lines, which
+        # its legends show (glmPlot.m:293, 298, 307, 310); the legends are made only when the
+        # voxel column is finalized (:369-423: the voxel has an estimate)
+        self.legend_objects: dict = {}
+        self.legends_made = False
         self.show_deconvolution = False
         self.show_estimated = True
         rois = list(roi or [])
@@ -768,28 +799,37 @@ class GlmPlot:
         for i_ste in range(1, n_ste + 1):
             objs = []
             only = i_ste != 1
+            first = i_ste == 1 and i_plot == 0          # hBeta, hContrastBeta, hHdr, hContrastHdr
             if pbw:
-                _, h = plot_betas(axes["betas"], e.betas, ste["betaSte"][:, :, i_ste - 1], only,
-                                  fix_positions=self.fix_errorbar_positions,
-                                  matlab_errors=self.matlab)
+                bars, h = plot_betas(axes["betas"], e.betas, ste["betaSte"][:, :, i_ste - 1],
+                                     only, fix_positions=self.fix_errorbar_positions,
+                                     matlab_errors=self.matlab)
                 objs += h
+                if first:
+                    self.legend_objects["betas"] = bars
                 if with_contrasts:
-                    _, h = plot_betas(axes["contrasts"], e.contrastBetas,
-                                      ste["contrastBetaSte"][:, :, i_ste - 1], only,
-                                      fix_positions=self.fix_errorbar_positions,
-                                      matlab_errors=self.matlab)
+                    bars, h = plot_betas(axes["contrasts"], e.contrastBetas,
+                                         ste["contrastBetaSte"][:, :, i_ste - 1], only,
+                                         fix_positions=self.fix_errorbar_positions,
+                                         matlab_errors=self.matlab)
                     objs += h
+                    if first:
+                        self.legend_objects["contrasts"] = bars
             lines, h = plot_ehdr(axes["hdr"], e.time, e.hdr, ste["hdrSte"][:, :, i_ste - 1],
                                  ste_only=only)
             objs += h
             if i_ste == 1:
                 self.ehdr_lines += lines
+            if first:
+                self.legend_objects["hdr"] = lines
             if with_contrasts:
                 lines, h = plot_ehdr(axes["contrastHdr"], e.time, e.contrastHdr,
                                      ste["contrastHdrSte"][:, :, i_ste - 1], ste_only=only)
                 objs += h
                 if i_ste == 1:
                     self.ehdr_lines += lines
+                if first:
+                    self.legend_objects["contrastHdr"] = lines
             if only:                            # set(hEhdrSte(:,:,iSte),'visible','off')
                 for o in objs:
                     o.visible = False
@@ -822,6 +862,8 @@ class GlmPlot:
         # ------------------------------------------------------------------- finalize axes
         scale_text = {}
         if not empty and np.size(e.betas):
+            if i_plot == 0:                     # legend(hBeta, EVnames, ...) etc. (:376-418)
+                self.legends_made = True
             if pbw:
                 a = axes["betas"]
                 a.plot(a.xlim, [0.0, 0.0], "--", BLACK, 1.0, reference=True)
@@ -960,43 +1002,28 @@ class GlmPlot:
         return FigureSpec(self.name, nrows, ncols, panels, font_size=FONT_SIZE)
 
     def _legends(self, rows, legend_col):
-        """glmPlot.m:378, 392, 403, 416: the legends of the voxel column's bars and lines, in the
-        legend column (a panel without axes holding only the legend)."""
+        """glmPlot.m:378, 392, 403, 416: the legends of the voxel column's first bars and lines
+        (hBeta, hContrastBeta, hHdr, hContrastHdr), each entry looking as the object is drawn --
+        a bar's face colour; a line's colour and width with its marker, the marker's face in the
+        EV's colour and its black edge (plotEhdr, glmPlot.m:711) -- in the legend column (panels
+        without axes holding only the legend). None when the voxel column has no estimate:
+        MATLAB makes the legends while finalizing its axes, which it skips then (:369)."""
         hit = self._panels.get("legends")
         if hit is not None:
             return hit[1]
-        span = _X_UNITS["legend"]
         out = []
-        co = self.color_order
-        hdr_colors = self._line_colors(self.number_evs)
-        if self.plot_beta_weights:
-            entries = [(n, "fill", tuple(co[i]), None) for i, n in enumerate(self.ev_names)
-                       if i < self.number_evs]
-            out.append(_legend_panel(entries, rows["betas"], legend_col, span, "legend:betas"))
-            if self.number_contrasts:
-                entries = [(n, "fill", tuple(co[i]), None)
-                           for i, n in enumerate(self.contrast_names)]
-                out.append(_legend_panel(entries, rows["contrasts"], legend_col, span,
-                                         "legend:contrasts"))
-        from .interrogators import getsymbol
-        entries = [(n, "linepoints", hdr_colors[i], getsymbol(i + 1))
-                   for i, n in enumerate(self.ev_names) if i < self.number_evs]
-        out.append(_legend_panel(entries, rows["hdr"], legend_col, span, "legend:hdr"))
-        if self.number_contrasts:
-            colors = self._line_colors(self.number_contrasts)
-            entries = [(n, "linepoints", colors[i], getsymbol(i + 1))
-                       for i, n in enumerate(self.contrast_names)]
-            out.append(_legend_panel(entries, rows["contrastHdr"], legend_col, span,
-                                     "legend:contrastHdr"))
+        if self.legends_made:
+            span = _X_UNITS["legend"]
+            objs = self.legend_objects
+            for kind, names in (("betas", self.ev_names), ("contrasts", self.contrast_names),
+                                ("hdr", self.ev_names), ("contrastHdr", self.contrast_names)):
+                if not objs.get(kind) or kind not in rows:
+                    continue
+                entries = [_legend_entry(n, o) for n, o in zip(names, objs[kind])]
+                out.append(_legend_panel(entries, rows[kind], legend_col, span,
+                                         "legend:" + kind))
         self._panels["legends"] = (0, out)
         return out
-
-    def _line_colors(self, n):
-        """The colours of the voxel column's HDR lines (the baseline took SeriesIndex 1)."""
-        co = self.color_order
-        if self.consistent_colors:
-            return [tuple(co[i % co.shape[0]]) for i in range(n)]
-        return [tuple(co[(i + 1) % co.shape[0]]) for i in range(n)]
 
     # -- the controls --------------------------------------------------------------------------
     def params_info(self) -> list:
@@ -1253,12 +1280,10 @@ class _Cancelled(Exception):
 # GAxes -> Panel
 # ==============================================================================================
 def _trace(x, y, style, color, **kw):
-    extra = {k: kw.pop(k) for k in list(kw) if k in ("linestyle", "alpha")}
-    t = Trace(np.asarray(x, dtype=float), np.asarray(y, dtype=float), style, tuple(color), **kw)
-    for k, val in extra.items():           # (fields a newer plot/figure.py may have)
-        if k in _TRACE_FIELDS:
-            setattr(t, k, val)
-    return t
+    """A :class:`Trace` (its fields as keywords: width, symbol, label, linestyle, alpha,
+    markerfacecolor, edgecolor)."""
+    return Trace(np.asarray(x, dtype=float), np.asarray(y, dtype=float), style, tuple(color),
+                 **kw)
 
 
 def _errorbar_trace(o: GObject, xlim):
@@ -1279,6 +1304,23 @@ def _errorbar_trace(o: GObject, xlim):
     return _trace(xs, ys, "line", o.color, width=1.0)
 
 
+def _line_trace(o: GObject):
+    """A line object as one trace: its colour, width and line style, and -- when its marker has
+    a face or an edge (plotEhdr: getsymbol's marker, MarkerFaceColor the EV's colour,
+    MarkerEdgeColor 'k') -- its markers on it, filled and outlined so; the deconvolution's lines
+    (face and edge 'none', glmPlot.m:444) without markers. None: nothing to draw."""
+    if o.marker and (o.marker_face is not None or o.marker_edge is not None):
+        if o.line_style == "none":
+            return _trace(o.x, o.y, "points", o.color, width=o.width, symbol=o.marker,
+                          markerfacecolor=o.marker_face, edgecolor=o.marker_edge)
+        return _trace(o.x, o.y, "linepoints", o.color, width=o.width, symbol=o.marker,
+                      linestyle=o.line_style, markerfacecolor=o.marker_face,
+                      edgecolor=o.marker_edge)
+    if o.line_style == "none":
+        return None
+    return _trace(o.x, o.y, "line", o.color, width=o.width, linestyle=o.line_style)
+
+
 def _axes_panel(ax: GAxes, row, col, rowspan, colspan) -> Panel:
     traces, hlines = [], []
     for o in ax.objects:
@@ -1288,11 +1330,9 @@ def _axes_panel(ax: GAxes, row, col, rowspan, colspan) -> Panel:
             if o.reference:
                 hlines.append((float(o.y[0]), o.color, o.line_style))
                 continue
-            if o.line_style != "none":
-                traces.append(_trace(o.x, o.y, "line", o.color, width=o.width,
-                                     linestyle=o.line_style))
-            if o.marker and o.marker_face is not None:
-                traces.append(_trace(o.x, o.y, "points", o.marker_face, symbol=o.marker))
+            t = _line_trace(o)
+            if t is not None:
+                traces.append(t)
         elif o.kind == "errorbar":
             traces.append(_errorbar_trace(o, ax.xlim))
         elif o.kind == "bar":
@@ -1306,18 +1346,36 @@ def _axes_panel(ax: GAxes, row, col, rowspan, colspan) -> Panel:
                  hlines=hlines, tag=ax.tag)
 
 
+def _legend_entry(label, o: GObject):
+    """The legend entry of a graphics object (MATLAB's legend shows it as drawn): a bar's face
+    colour as a filled box; a line with its width, line style and markers."""
+    if o.kind == "bar":
+        return (label, "fill", o.color, None)
+    style = o.line_style if o.line_style in LINE_STYLES else "-"
+    if o.marker and (o.marker_face is not None or o.marker_edge is not None):
+        return (label, "linepoints", o.color, o.marker,
+                dict(width=o.width, linestyle=style, markerfacecolor=o.marker_face,
+                     edgecolor=o.marker_edge))
+    return (label, "line", o.color, None, dict(width=o.width, linestyle=style))
+
+
 def _legend_panel(entries, rows, col, colspan, tag) -> Panel:
     """A panel without axes that holds only a legend (MATLAB's legend placed beside the axes):
     one item per entry, outside the panel's limits, carrying the entry's label and look -- a bar's
-    or a patch's ('fill': a filled box, as MATLAB's legend shows them), a line's, a marker's."""
+    or a patch's ('fill': a filled box, as MATLAB's legend shows them), a line's, a marker's.
+    An entry is ``(label, style, color, symbol)`` or ``(label, style, color, symbol, fields)``,
+    ``fields`` more of the Trace's (linestyle, width, markerfacecolor, edgecolor)."""
     row, rowspan = rows
     traces = []
-    for label, style, color, symbol in entries:
+    for entry in entries:
+        label, style, color, symbol = entry[:4]
+        fields = dict(entry[4]) if len(entry) > 4 else {}
         if style == "fill":
             traces.append(_trace([-10.0, -9.0, -9.0, -10.0], [-10.0, -10.0, -9.0, -9.0], "fill",
-                                 color, label=str(label)))
+                                 color, label=str(label), **fields))
         else:
-            traces.append(_trace([-10.0], [-10.0], style, color, symbol=symbol, label=str(label)))
+            traces.append(_trace([-10.0], [-10.0], style, color, symbol=symbol, label=str(label),
+                                 **fields))
     return Panel(row, col, rowspan=rowspan, colspan=colspan, traces=traces, legend=True,
                  axis_off=True, xlim=(0.0, 1.0), ylim=(0.0, 1.0), tag=tag)
 
@@ -1359,7 +1417,9 @@ def tseries_data(v, d, target, scan, group, *, fix_tseries=True):
     as the GLM fits them) of the voxels that have one (nanmean). Fixed (``fix_tseries``): the
     analysed frames, each voxel in percent of its own mean, averaged over the voxels with an
     estimate -- exactly the series the model was fitted to, so 'Subtract unchecked EVs' leaves
-    the residuals of the EVs checked."""
+    the residuals of the EVs checked -- and the title says how many voxels that is ('ROI name
+    Time Series (n=7)'). As MATLAB's, an ROI's series is not restricted to the r2 clip of its
+    column (the column's button names that column's voxels: 'ROI name (n=6/7)')."""
     from ..io.tseries import load_tseries
     junk = int(_scalar(view_get(v, "junkFrames", scan, group), 0))
     n_frames = int(_scalar(view_get(v, "nFrames", scan, group)))
@@ -1414,8 +1474,14 @@ def tseries_data(v, d, target, scan, group, *, fix_tseries=True):
         actual = actual[junk:junk + n_frames]
     ehdr = _nanmean(ehdr_vox, 0) if ehdr_vox.shape[0] else \
         np.full(ehdr_vol.shape[3:], np.nan)
-    return dict(title=f"ROI {roi.name} Time Series", actual=np.asarray(actual, dtype=float),
-                ehdr=ehdr, n_voxels=int(ts.shape[0]))
+    title = f"ROI {roi.name} Time Series"
+    if fix_tseries:
+        # the voxels averaged: every voxel of the ROI with a time series and an estimate -- not
+        # only the column's (those in the r2 clip, whose number the button that opens this
+        # figure shows: "(n=6/7)"), as MATLAB's figure, whose title says neither
+        title += " (n=%i)" % int(ts.shape[0])
+    return dict(title=title, actual=np.asarray(actual, dtype=float), ehdr=ehdr,
+                n_voxels=int(ts.shape[0]))
 
 
 class TSeriesPlot:
@@ -1560,10 +1626,12 @@ class TSeriesPlot:
         if self._legend is None:
             entries = [(lab, "fill", tuple(self.color_order[k]), None)
                        for lab, k in zip(self.legend_strings, self.drawn)]
-            entries.append(("Actual Time Series", "linepoints", BLACK, None))
-            entries.append(("Model Time Series", "line", RED, None))
+            entries.append(("Actual Time Series", "linepoints", BLACK, None))       # 'k.-'
+            entries.append(("Model Time Series", "line", RED, None,                 # '--r'
+                            dict(linestyle="--")))
             if self.stims.transitions:
-                entries.append(("Run transitions", "line", BLACK, None))
+                entries.append(("Run transitions", "line", BLACK, None,             # plotStims'
+                                dict(linestyle=":")))                               # ':k'
             self._legend = _legend_panel(entries, (1, 1), 1, 1, "legend")
         return FigureSpec(self.title, 2, 6, [ts, self._legend, fft], font_size=FONT_SIZE)
 

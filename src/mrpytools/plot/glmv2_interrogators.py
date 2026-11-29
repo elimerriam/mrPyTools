@@ -803,12 +803,16 @@ def _display_image(a1, s1, a2, s2, snr, snr_std) -> str:
 
 def _ask_white_grey_scans(v):
     """computeImageSNR.m:17-51: one white matter ROI, one grey matter ROI, then (several scans)
-    the scans; 'Please select only one ROI' while more than one is chosen; cancelling the grey
-    matter list goes back to the white matter one, cancelling the scans back to the grey matter
-    one. Returns ``(white, grey, scan_list)`` or None (the white matter list cancelled). As in
-    computeTemporalSNR, MATLAB does not ask for the scans again after a cancelled scan list (its
-    printout then has no numbers): here it does."""
+    the scans; 'Please select only one ROI' while more than one is chosen. The white matter
+    list's Cancel, close button or empty answer ends the command (:23-25); the grey matter
+    list's close button ends it too (:33-34: buttondlg's 0 x 1), its Cancel -- or OK with
+    nothing chosen -- goes back to the white matter list (:35-36); the scan list's Cancel, close
+    button or empty answer goes back to the grey matter list (:44-45 -- MATLAB's test for the
+    close button, :42, looks at greyRoiNum, never empty there: kept). Returns ``(white, grey,
+    scan_list)`` or None. As in computeTemporalSNR, MATLAB does not ask for the scans again
+    after a cancelled scan list (its printout then has no numbers): here it does."""
     all_scans = list(range(1, int(view_get(v, "numscans") or 0) + 1))
+    closed = object()                                  # the grey matter list's close button
     white, grey = [], []
     while True:
         white = select_in_list(v, "rois", "Select White Matter ROI", white)
@@ -818,10 +822,12 @@ def _ask_white_grey_scans(v):
         if not white:
             return None
         while True:
-            grey = select_in_list(v, "rois", "Select Grey Matter ROI", grey)
-            while grey is not None and len(grey) > 1:
+            grey = select_in_list(v, "rois", "Select Grey Matter ROI", grey, closed=closed)
+            while isinstance(grey, list) and len(grey) > 1:
                 mlr.warn("(computeImageSNR) Please select only one ROI")
-                grey = select_in_list(v, "rois", "Select Grey Matter ROI", grey)
+                grey = select_in_list(v, "rois", "Select Grey Matter ROI", grey, closed=closed)
+            if grey is closed:
+                return None                            # the close button: abort
             if not grey:
                 grey = []
                 break                                  # back to the white matter ROI

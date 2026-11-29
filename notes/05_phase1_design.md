@@ -127,7 +127,12 @@ register_analysis(AnalysisType(
     functions={"corAnalReconcileParams": "...:coranal_reconcile_params", ...},  # or just names
     interrogators=("corAnalPlot",),  # or {name: function}; default_interrogator = the first
     # recomputes=("eventRelatedGUI",)  # gui functions whose analyses this type recomputes
-    #                                    (GLM_v2: erAnal and eventRelatedGlm analyses -> glmAnalysis)
+    #                                    (GLM_v2: erAnal and eventRelatedGlm analyses -> glmAnalysis;
+    #                                    check_registry() reports one that nothing registers)
+    # recompute="...:recompute_x"      # View/Modify Params & Recompute as a function (default
+    #                                    True: run(view)): recompute(view, analysis), and with
+    #                                    runner= (the GUI's job runner) when background=True -- a
+    #                                    recompute(v, a) without that keyword raises TypeError there
     ui_dialog="coranal_dialog"))    # the mlr.ui hook that may replace its dialog (optional)
 
 register_command(MenuCommand(       # mrLoadRetGUI.m's plotMeanTseriesCurrentSelect_Callback
@@ -235,10 +240,13 @@ The pieces (plot/figure.py):
   `colorbar` of the panel's image ('eastoutside' by default; `colorbar_scale(img)` gives its
   range and colours), drawn inside the panel's cell; `cursors` are Traces drawn on top that
   follow the mouse or the keys (MATLAB's lines moved with `set(h,'XData',...)`).
-* `Trace(x, y, style, color, width, err, symbol, label, alpha, edgecolor, linestyle)`: styles 'line', 'points',
+* `Trace(x, y, style, color, width, err, symbol, label, alpha, edgecolor, linestyle, markerfacecolor)`:
+  styles 'line', 'points',
   'linepoints' ('k.-'), 'circles' ('ro'), 'bars', 'fill' (NaN-separated closed polygons filled
   with `color` at `alpha`, an `edgecolor` outline or none: MATLAB's fill/patch; `fill_polygons`);
-  `linestyle` '-' '--' ':' '-.'; `MATLAB_COLORS['c']` etc. for line specs.
+  `linestyle` '-' '--' ':' '-.'; a marked line's markers take its colour unless
+  `markerfacecolor` / `edgecolor` give MATLAB's MarkerFaceColor / MarkerEdgeColor (the edge as
+  wide as the line); `MATLAB_COLORS['c']` etc. for line specs.
   NaNs break a line, so one trace can hold many boxes (plot/spikes.py `box_trace`).
 * `Image(data, cmap='gray', clim=None, direct=False, xdata=None, ydata=None)`: rows x cols
   values (or rows x cols x 3 true colour). Scaled like `imagesc` with `clim` (`caxis`), or

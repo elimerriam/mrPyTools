@@ -651,6 +651,23 @@ def test_check_registry_resolves_the_view_installs():
         problems[2]
 
 
+def test_check_registry_names_a_recomputed_gui_function_nothing_registers():
+    """``recomputes`` names guiFunctions of other registrations; one that no registration has
+    (a typo, or the registration it meant is gone) is reported with the other unregistered
+    names. recompute_type_of is part of the package's API (mrpytools.plugins)."""
+    import mrpytools.plugins as P
+    assert P.recompute_type_of is R.recompute_type_of and "recompute_type_of" in P.__all__
+    assert R.check_registry() == []
+    R.register_analysis(AnalysisType(name="takeOver", type="takeOverAnal", label="Take over",
+                                     run="mrpytools.analysis.coranal:cor_anal",
+                                     gui_function="takeOverGUI",
+                                     recomputes=("corAnalGUI", "eventRelatedGLMGUI")))
+    assert R.check_registry() == ["takeOver: recomputed guiFunction 'eventRelatedGLMGUI' is not "
+                                  "registered"]
+    assert P.recompute_type_of(MatStruct(type="corAnal", guiFunction="corAnalGUI")).name == \
+        "takeOver"
+
+
 def test_args_concurrent_and_call():
     calls = []
 

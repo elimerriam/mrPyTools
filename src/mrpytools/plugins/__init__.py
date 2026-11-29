@@ -30,9 +30,9 @@ from .registry import (ANALYSIS_MENU, FUNCTIONS, INTERROGATORS, REGISTRY_MENUS, 
                        check_analysis_struct, check_registry, commands, entry_by_label,
                        entry_by_path, entry_label, find_interrogator, interrogator_acts,
                        load_plugins, menu_description, menu_entries, menu_entry, menu_outline,
-                       menu_section, recompute_analysis, register_analysis, register_command,
-                       register_function, register_interrogator, register_view_install,
-                       run_view_installs, view_installs)
+                       menu_section, recompute_analysis, recompute_type_of, register_analysis,
+                       register_command, register_function, register_interrogator,
+                       register_view_install, run_view_installs, view_installs)
 
 __all__ = ["ANALYSIS_MENU", "FUNCTIONS", "INTERROGATORS", "REGISTRY_MENUS", "WINDOW_MENUS",
            "AnalysisType", "MenuCommand", "MenuNode", "analysis_by_gui_function",
@@ -40,6 +40,6 @@ __all__ = ["ANALYSIS_MENU", "FUNCTIONS", "INTERROGATORS", "REGISTRY_MENUS", "WIN
            "check_analysis_struct", "check_registry", "commands", "entry_by_label",
            "entry_by_path", "entry_label", "find_interrogator", "interrogator_acts",
            "load_plugins", "menu_description", "menu_entries", "menu_entry", "menu_outline",
-           "menu_section", "recompute_analysis", "register_analysis", "register_command",
-           "register_function", "register_interrogator", "register_view_install",
-           "run_view_installs", "view_installs"]
+           "menu_section", "recompute_analysis", "recompute_type_of", "register_analysis",
+           "register_command", "register_function", "register_interrogator",
+           "register_view_install", "run_view_installs", "view_installs"]

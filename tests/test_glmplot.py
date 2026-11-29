@@ -157,10 +157,13 @@ def _time(n):
 
 
 def _limits(values, ste):
-    lo = np.nanmin(values - ste)
-    hi = np.nanmax(values + ste)
-    lo, hi = lo - .02 * (hi - lo), hi + .02 * (hi - lo)
-    return min(lo, 0.0), hi
+    """makeScaleEditButton's YLim, glmPlot.m:375 and 772-775 transcribed: the second line's diff
+    sees the minimum the first line lowered."""
+    min_max = [np.nanmin(np.nanmin(values - ste)), np.nanmax(np.nanmax(values + ste))]
+    min_max[0] = min_max[0] - .02 * np.diff(min_max)[0]
+    min_max[1] = min_max[1] + .02 * np.diff(min_max)[0]
+    min_max[0] = min(min_max[0], 0)
+    return tuple(min_max)
 
 
 # ==============================================================================================
@@ -257,9 +260,25 @@ def test_figure_layout_and_legends(ses):
     names = make_contrast_names(CONTRASTS, EVNAMES)
     assert names == ["a VS b", "c"]
     assert [t.label for t in leg["legend:contrastHdr"].traces] == names
-    assert [t.color for t in leg["legend:hdr"].traces] == [GREEN, BLUE, ORANGE]
     assert all(p.axis_off for p in leg.values())
     assert spec.font_size == GP.FONT_SIZE
+    # each entry shows its object as the voxel column draws it (MATLAB's legend(hHdr, EVnames)):
+    # the line's colour and width, its marker with the EV's colour as face and a black edge
+    for kind in ("hdr", "contrastHdr"):
+        drawn = [t for t in spec.panel(kind + ":0").traces if t.style == "linepoints"]
+        entries = leg["legend:" + kind].traces
+        assert len(entries) == len(drawn) == (3 if kind == "hdr" else 2)
+        for e, t in zip(entries, drawn):
+            assert (e.style, e.color, e.width, e.symbol, e.markerfacecolor, e.edgecolor,
+                    e.linestyle) == ("linepoints", t.color, t.width, t.symbol, t.markerfacecolor,
+                                     t.edgecolor, t.linestyle)
+    entries = leg["legend:hdr"].traces
+    assert [e.color for e in entries] == [GREEN, BLUE, ORANGE]          # the lines' colours
+    assert [e.markerfacecolor for e in entries] == [ORANGE, GREEN, BLUE]   # the EVs' (markers)
+    assert all(e.edgecolor == (0, 0, 0) and e.width == GP.LINE_WIDTH for e in entries)
+    assert [e.symbol for e in entries] == ["o", "v", "^"]
+    bars = [t for t in spec.panel("betas:0").traces if t.style == "bars"]
+    assert [e.color for e in leg["legend:betas"].traces] == [t.color for t in bars]
 
 
 def test_figure_panels_show_the_objects(ses):
@@ -268,15 +287,75 @@ def test_figure_panels_show_the_objects(ses):
     spec = gp.spec()
     p = spec.panel("hdr:0")
     assert p.hlines == [(0.0, (0, 0, 0), "--")]
-    # three lines and three marker sets, three error bars (segments with caps)
+    # three lines with their markers (one trace each, as MATLAB's line objects: the line's
+    # colour and width, the marker's face in the EV's colour, a black edge) and three error bars
+    # (segments with caps)
     styles = [t.style for t in p.traces]
-    assert styles.count("points") == 3 and styles.count("line") == 6
+    assert styles.count("linepoints") == 3 and styles.count("line") == 3
+    lines = [o for o in gp.columns[0].axes["hdr"].objects if o.kind == "line" and not o.reference]
+    drawn = [t for t in p.traces if t.style == "linepoints"]
+    for o, t in zip(lines, drawn):
+        assert (t.color, t.width, t.symbol, t.markerfacecolor, t.edgecolor) == \
+            (o.color, GP.LINE_WIDTH, o.marker, o.marker_face, (0, 0, 0))
+        np.testing.assert_array_equal(t.y, o.y)
+    assert [t.markerfacecolor for t in drawn] == [ORANGE, GREEN, BLUE]
     bars = spec.panel("betas:0")
     assert [t.style for t in bars.traces] == ["bars"] * 3 + ["line"]
     assert bars.ylim == gp.columns[0].axes["betas"].ylim and bars.xticks == []
     # a second spec reuses every panel
     spec2 = gp.spec()
     assert all(a is b for a, b in zip(spec.panels, spec2.panels))
+
+
+def test_scale_limits_widen_in_sequence():
+    """glmPlot.m:772-773 lower the minimum by 2% of the range, then raise the maximum by 2% of
+    the range from that lowered minimum; :775 keeps the minimum at most 0."""
+    # [1, 3]: 1 - .02*2 = 0.96, then 3 + .02*(3 - 0.96) = 3.0408 (not 3.04); the minimum 0
+    assert GP.scale_limits(np.array([1.0, 3.0]), np.zeros(2)) == pytest.approx((0.0, 3.0408),
+                                                                               rel=1e-14)
+    # [-2, 1] (errors 0.5 and 0): -2.5 - .02*3.5 = -2.57, then 1 + .02*(1 + 2.57) = 1.0714
+    assert GP.scale_limits(np.array([-2.0, 1.0]), np.array([0.5, 0.0])) == \
+        pytest.approx((-2.57, 1.0714), rel=1e-14)
+    vals = np.array([[0.3, np.nan], [-1.2, 2.0]])
+    ste = np.array([[0.1, 0.2], [np.nan, 0.4]])
+    assert GP.scale_limits(vals, ste) == pytest.approx(_limits(vals, ste), rel=1e-14)
+    assert GP.scale_limits(np.full(2, np.nan), np.zeros(2)) is None    # (MATLAB's YLim errors)
+    # all error bars NaN on a contrast axes: maxSte = 0
+    assert GP.scale_limits(np.array([1.0, 2.0]), np.full(2, np.nan), zero_if_all_nan=True) == \
+        pytest.approx((0.0, 2.0 + .02 * (2.0 - 0.98)), rel=1e-14)
+
+
+def test_legends_show_the_voxel_columns_objects(ses):
+    """Four EVs worth of names on five contrasts: the contrasts take five colours; each legend
+    entry is its voxel-column object as drawn -- with MATLAB's colours (each line one colour on
+    from its markers) and with consistent colours; no legends when the voxel has no estimate
+    (MATLAB makes them while finalizing the voxel column, which it skips then), even with an ROI
+    column drawn."""
+    v = ses["v"]
+    contrasts = np.array([[1.0, 0, 0], [0, 2, 0], [1, -1, 0], [1, 1, 0], [1, -1, 1]])
+    _analysis(v, ses["dm"], ses["data"], _params(contrasts=contrasts, numberContrasts=5.0),
+              name="five", nan_voxels=[(6, 5, 3)])
+    co = GP.figure_color_order(5)
+    for consistent in (False, True):
+        gp = GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False, consistent_colors=consistent)
+        spec = gp.spec()
+        for kind, n in (("hdr", 3), ("contrastHdr", 5)):
+            lines = [o for o in gp.columns[0].axes[kind].objects
+                     if o.kind == "line" and not o.reference]
+            entries = spec.panel("legend:" + kind).traces
+            assert len(entries) == len(lines) == n
+            want = [tuple(co[k]) for k in range(n)] if consistent else \
+                [tuple(co[(k + 1) % 5]) for k in range(n)]
+            assert [e.color for e in entries] == [o.color for o in lines] == want
+            assert [e.markerfacecolor for e in entries] == [tuple(co[k]) for k in range(n)]
+            assert all(e.edgecolor == (0, 0, 0) and e.style == "linepoints" for e in entries)
+        assert [t.label for t in spec.panel("legend:contrasts").traces] == gp.contrast_names
+        assert [t.color for t in spec.panel("legend:contrasts").traces] == \
+            [tuple(co[k]) for k in range(5)]
+    for matlab in (False, True):
+        gp = GP.glm_plot(v, 1, 1, 6, 5, 3, [_roi(v, "ball")], show=False, matlab=matlab)
+        assert gp.columns[1].n_voxels and not gp.legends_made
+        assert not [p for p in gp.spec().panels if p.tag.startswith("legend")]
 
 
 # ==============================================================================================
@@ -315,11 +394,18 @@ def test_roi_column_estimates_and_standard_errors(ses):
     cse = np.sqrt(np.outer(np.einsum("ij,jk,ik->i", CONTRASTS, cov, CONTRASTS), s2))
     np.testing.assert_allclose(ebs[3][1].err, np.sqrt((cse ** 2).mean(axis=1) / n), rtol=1e-10)
     hrf = ses["hrf"][:, 0]
-    hdr_eb = [o for o in col.axes["hdr"].objects if o.kind == "errorbar"]
-    want = np.abs(hrf)[:, None] * se[0][None, :]
-    want[want == 0] = np.nan
-    np.testing.assert_allclose(hdr_eb[0].err, np.nanmean(want, axis=1) if False else
-                               want.mean(axis=1), rtol=1e-10)
+    hdr_eb = {k: [o for o in ebs[k] if o in col.axes["hdr"].objects] for k in (1, 2, 3)}
+    # the voxels' responses hrf * b and their standard errors |hrf| * se, exact zeros NaN
+    resp = hrf[:, None, None] * b[None, :, :]                       # samples x EVs x voxels
+    resp_se = np.abs(hrf)[:, None, None] * se[None, :, :]
+    resp[resp == 0] = np.nan
+    resp_se[resp_se == 0] = np.nan
+    for k in range(3):                                              # every EV, every choice
+        np.testing.assert_allclose(hdr_eb[1][k].err, resp_se[:, k].mean(axis=1), rtol=1e-10)
+        np.testing.assert_allclose(hdr_eb[2][k].err, resp[:, k].std(axis=1, ddof=1) / math.sqrt(n),
+                                   rtol=1e-10)
+        np.testing.assert_allclose(hdr_eb[3][k].err,
+                                   np.sqrt((resp_se[:, k] ** 2).mean(axis=1) / n), rtol=1e-10)
     # only the first choice is shown at first
     assert all(o.visible for o in ebs[1]) and not any(o.visible for o in ebs[2] + ebs[3])
     # the voxels' titles and labels: only the voxel column has y labels
@@ -466,7 +552,8 @@ def test_time_series_of_an_roi(ses):
     roi = _roi(v, "edge")
     gp = GP.glm_plot(v, 1, 1, 5, 4, 3, [roi], show=False)
     tp = gp.plot_time_series(1, show=False)
-    assert tp.title == "ROI edge Time Series" and tp.n_voxels == 2
+    # the title says how many voxels are averaged (MATLAB's says none)
+    assert tp.title == "ROI edge Time Series (n=2)" and tp.n_voxels == 2
     vox = [(5, 4, 3), (6, 4, 3)]
     ts = np.stack([ses["data"][x - 1, y - 1, z - 1] for x, y, z in vox], axis=1)
     b, _, _, res, p = _ols(ts, ses["x"])
@@ -474,11 +561,52 @@ def test_time_series_of_an_roi(ses):
     np.testing.assert_allclose(tp.actual0 - tp.model0, res.mean(axis=1), atol=1e-6)
     gpm = GP.glm_plot(v, 1, 1, 5, 4, 3, [roi], show=False, fix_tseries=False)
     tpm = gpm.plot_time_series(1, show=False)
+    assert tpm.title == "ROI edge Time Series"                     # MATLAB's
     allv = np.stack([np.asarray(ses["series"][x - 1, y - 1, z - 1], dtype=float)
                      for x, y, z in [(5, 4, 3), (6, 4, 3), (6, 5, 3)]], axis=0).mean(axis=0)
     want = (allv - allv.mean()) / allv.mean() * 100
     np.testing.assert_allclose(tpm.actual, want[JUNK:], rtol=1e-6, atol=1e-6)
     np.testing.assert_allclose(tpm.ehdr, tp.ehdr, rtol=1e-12)     # nanmean: the same voxels
+
+
+def test_time_series_checkboxes_go_with_the_evs_drawn_and_legend_styles():
+    """An EV without events has no patch, so no legend entry and no checkbox: the checkboxes are
+    those of the EVs drawn, the k-th checkbox the k-th EV drawn (MATLAB's plotModelTSeries pairs
+    the k-th checkbox with the k-th EV, drawn or not: unchecking 'c' would take EV b out); the
+    EV without a checkbox stays in the model. The legend's samples carry the lines' styles:
+    'k.-', '--r' and plotStims' ':k' run transitions."""
+    n, tr = 60, 2.0
+    rng = np.random.default_rng(5)
+    scm = np.zeros((n, 3))
+    for k, onsets in ((0, (6, 20)), (2, (31, 45))):
+        for o in onsets:
+            scm[o - 1:o + 3, k] = [0.2, 1.0, 0.6, 0.2]
+    scm[10:14, 1] = 0.5               # (EV b's column: not from its events -- it has none)
+    ehdr = np.array([[2.0], [5.0], [-1.0]])
+    d = MatStruct(tr=tr, nhdr=3.0, stimvol=[np.array([6.0, 20.0]), np.zeros(0),
+                                            np.array([31.0, 45.0])],
+                  stimNames=["a", "b", "c"], scm=scm, runTransitions=np.array([[1, 30], [31, 60]]))
+    actual = scm @ ehdr[:, 0] + rng.standard_normal(n)
+    tp = GP.TSeriesPlot(dict(title="t", n_voxels=1, actual=actual, ehdr=ehdr), d)
+    assert tp.drawn == [0, 2] and tp.ev_labels == ["a", "c"]
+    assert [r[0] for r in tp.params_info()] == ["a", "c", GP.SUBTRACT]
+    assert tp.legend_strings == ["a", "c", "Actual Time Series", "Model Time Series",
+                                 "Run transitions"]
+    tp.callback({"a": 1, "c": 0, GP.SUBTRACT: 1})                   # 'c' unchecked
+    assert list(tp.which_evs()) == [True, True, False]               # b: no checkbox, kept
+    np.testing.assert_allclose(tp.model, scm[:, :2] @ ehdr[:2, 0], rtol=1e-12)
+    np.testing.assert_allclose(tp.actual, actual - scm[:, 2] * ehdr[2, 0], rtol=1e-12)
+    tp.callback({"a": 0, "c": 1, GP.SUBTRACT: 0})
+    np.testing.assert_allclose(tp.model, scm[:, 1:] @ ehdr[1:, 0], rtol=1e-12)
+    np.testing.assert_allclose(tp.actual, actual, rtol=1e-12)
+    legend = tp.spec().panel("legend")
+    look = {t.label: (t.style, t.color, t.linestyle) for t in legend.traces}
+    assert look["Actual Time Series"] == ("linepoints", (0, 0, 0), "-")
+    assert look["Model Time Series"] == ("line", (1, 0, 0), "--")
+    assert look["Run transitions"] == ("line", (0, 0, 0), ":")
+    assert [look[k][0] for k in ("a", "c")] == ["fill", "fill"]
+    model = [t for t in tp.spec().panel("tseries").traces if t.style == "line"]
+    assert model and model[-1].linestyle == "--"                    # drawn '--r' too
 
 
 # ==============================================================================================
@@ -573,6 +701,115 @@ def test_two_components_error_bars_at_the_bars(ses):
     # 'Or' contrasts are per component as well
     c = gp.columns[0].axes["contrasts"]
     assert len([o for o in c.objects if o.kind == "bar" and o.visible]) == 2
+
+
+def test_one_ev_with_two_components_is_one_series(ses):
+    """One EV with an HRF and its derivative: plotBetas' ``bar(econt')`` of a vector draws one
+    ungrouped series -- a bar of width 0.8 at each component, 1 and 2 -- not grouped bars; the
+    error bars sit on the bars (MATLAB stores the two error bar objects into one slot: an
+    error)."""
+    v = ses["v"]
+    _, hrf = hrf_double_gamma(MatStruct(includeDerivative=1), TR, TR / 2, True)
+    dm = _design(hrf, n_ev=1)
+    params = _params(componentsToTest=np.ones((1, 2)), componentsCombination="Or",
+                     contrasts=np.array([[1.0]]), numberContrasts=1.0,
+                     EVnames=cell_row(["a"]))
+    _analysis(v, dm, ses["data"], params, name="oneEV")
+    gp = GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False)
+    a = gp.columns[0].axes["betas"]
+    (bar,) = [o for o in a.objects if o.kind == "bar" and o.visible]
+    np.testing.assert_array_equal(bar.x_end, [1.0, 2.0])
+    assert bar.bar_draw_width == 0.8 and a.xticks == [1, 2]
+    b, _, _, _, _ = _voxel_design(ses, np.asarray(dm.scm), 2, 3, 2)
+    np.testing.assert_allclose(bar.y, b, rtol=1e-10)
+    (eb,) = [o for o in a.objects if o.kind == "errorbar" and o.visible]
+    np.testing.assert_array_equal(eb.x, [1.0, 2.0])
+    (t,) = [t for t in gp.spec().panel("betas:0").traces if t.style == "bars"]
+    assert t.width == 0.8
+    with pytest.raises(GP.MatlabError):
+        GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False, matlab=True)
+
+
+def _voxel_design(ses, x, vx, vy, vz):
+    ts = ses["data"][vx - 1, vy - 1, vz - 1][:, None]
+    b, s2, cov, res, p = _ols(ts, x)
+    return b[:, 0], float(s2[0]), cov, res[:, 0], p[:, 0]
+
+
+def test_old_analyses_without_components_combination(ses):
+    """Params without componentsCombination (convertOldGlmParams never adds one) on an analysis
+    with an HRF and its derivative: MATLAB's getEstimates reshapes nhdr x 2 betas into nhdr
+    values (an error); the port takes the components as GLM_v2's, combined 'Or' with each
+    tested -- the statistics dialog's default, and eventRelatedGlm's contrast at each component
+    -- so a contrast is estimated at each component, not as the sum of the canonical and the
+    derivative betas ('Add'). eventRelatedGlm's text contrasts ('All') are dropped."""
+    v = ses["v"]
+    _, hrf = hrf_double_gamma(MatStruct(includeDerivative=1), TR, TR / 2, True)
+    dm = _design(hrf)
+    _analysis(v, dm, ses["data"], _params(componentsToTest=np.ones((1, 2)),
+                                          componentsCombination="Or"), name="deriv")
+    an = view_get(v, "analysis").copy(deep=False)
+    old = an.params.copy(deep=False)
+    old.rmfield("componentsCombination")
+    old.rmfield("componentsToTest")
+    an.params, an.name = old, "oldDeriv"
+    view_set(v, "newAnalysis", isanalysis(an)[1])
+    gp = GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False)
+    assert gp.est_params.componentsCombination == "Or"
+    np.testing.assert_array_equal(gp.est_params.componentsToTest, [[1.0, 1.0]])
+    b, _, _, _, _ = _voxel_design(ses, np.asarray(dm.scm), 2, 3, 2)
+    can, der = b[0::2], b[1::2]                       # (the design's columns: EV-major)
+    hrf = np.asarray(hrf, dtype=float)
+    lines = [o for o in gp.columns[0].axes["hdr"].objects if o.kind == "line" and not o.reference]
+    for k, line in enumerate(lines):
+        want = hrf @ np.array([can[k], der[k]])
+        want[want == 0] = np.nan
+        np.testing.assert_allclose(line.y, want, rtol=1e-9)
+    bars = [o for o in gp.columns[0].axes["contrasts"].objects if o.kind == "bar"]
+    assert len(bars) == 2                             # a series per contrast, a group per component
+    for i, bar in enumerate(bars):
+        np.testing.assert_allclose(bar.y, [CONTRASTS[i] @ can, CONTRASTS[i] @ der], rtol=1e-9)
+    with pytest.raises(ValueError):                   # MATLAB's reshape error
+        GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False, matlab=True)
+    # eventRelatedGlm's params: contrast 'All' (a popup's text), no d.contrasts
+    an = view_get(v, "analysis").copy(deep=False)
+    old = an.params.copy(deep=False)
+    old.rmfield("contrasts")
+    old.contrast = "All"
+    d = an.d[0].copy(deep=False) if isinstance(an.d, list) else \
+        np.ravel(an.d)[0].copy(deep=False)
+    d.rmfield("contrasts")
+    an.params, an.name, an.d = old, "eventRelatedGlm", cell_row([d])
+    view_set(v, "newAnalysis", isanalysis(an)[1])
+    for matlab in (False, True):
+        try:
+            gp = GP.glm_plot(v, 1, 1, 2, 3, 2, [], show=False, matlab=matlab)
+        except ValueError:
+            assert matlab                             # (the reshape of two components)
+            continue
+        assert gp.number_contrasts == 0 and "contrasts" not in gp.est_params
+        assert "contrasts" not in gp.columns[0].axes
+
+
+def test_get_estimates_of_no_voxel_with_contrasts(ses):
+    """getEstimates of no voxel with contrasts ('Add', and 'Or' with two components tested):
+    empty estimates of the right shapes (the reshapes' [] cannot be inferred from a size of 0)."""
+    from mrpytools.analysis.glmv2 import get_estimates
+    d = ses["d"]
+    e, idx = get_estimates(d, _params(), np.zeros(0))
+    assert idx.size == 0 and e.betas.shape == (3, 1, 0)
+    assert e.contrastBetas.shape == e.contrastBetaSte.shape == (2, 1, 0)
+    assert e.contrastHdr.shape[1:] == (2, 0)
+    _, hrf = hrf_double_gamma(MatStruct(includeDerivative=1), TR, TR / 2, True)
+    dm = _design(hrf)
+    params = _params(componentsToTest=np.ones((1, 2)), componentsCombination="Or")
+    d2, _ = _analysis(ses["v"], dm, ses["data"], params, name="deriv0")
+    for fix in (True, False):
+        e, idx = get_estimates(d2, params, np.zeros(0), fix_contrast_ste_order=fix)
+        assert e.betas.shape == (3, 2, 0)
+        assert e.contrastBetas.shape == e.contrastBetaSte.shape == (2, 2, 0)
+    e1, _ = get_estimates(d2, params, np.array([2 + 6 * 2 + 30 * 1]))   # (2, 3, 2): one voxel
+    assert e1.contrastBetas.shape == e1.contrastBetaSte.shape == (2, 2, 1)
 
 
 def test_bootstrap_intervals_half_width(ses):

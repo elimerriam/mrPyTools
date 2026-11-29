@@ -219,15 +219,28 @@ def _compare_object(o, m, what, single):
         np.testing.assert_allclose(o.color, _color(m.FaceColor), atol=1e-12, err_msg=what)
         if "XEndPoints" in m:
             _close(o.x_end, m.XEndPoints, f"{what} XEndPoints")
+        if "BarWidth" in m:                     # 0.8, grouped or not (one EV: one series)
+            _close(o.width, m.BarWidth, f"{what} BarWidth")
     else:
         np.testing.assert_allclose(o.color, _color(m.Color), atol=1e-12, err_msg=what)
         assert (o.marker or "none") == _text(m.Marker), f"{what}: marker"
         if o.marker:
-            face = _color(m.MarkerFaceColor)
-            if o.marker_face is None:
-                assert face == "none", f"{what}: MarkerFaceColor {face}"
-            else:
-                np.testing.assert_allclose(o.marker_face, face, atol=1e-12, err_msg=what)
+            # plotEhdr's MarkerFaceColor (the EV's colour) and MarkerEdgeColor ('k'); 'none' for
+            # the deconvolution's lines (glmPlot.m:444) -- what the legends show as well
+            for mine, prop in ((o.marker_face, "MarkerFaceColor"),
+                               (o.marker_edge, "MarkerEdgeColor")):
+                if prop not in m:
+                    continue
+                theirs = _color(m[prop])
+                if mine is None:
+                    assert theirs == "none", f"{what}: {prop} {theirs}"
+                else:
+                    np.testing.assert_allclose(mine, theirs, atol=1e-12,
+                                               err_msg=f"{what} {prop}")
+        if "LineWidth" in m:                    # 2 (DefaultLineLineWidth), the baselines 1
+            _close(o.width, m.LineWidth, f"{what} LineWidth")
+        if "LineStyle" in m:
+            assert o.line_style == _text(m.LineStyle), f"{what}: LineStyle"
     if "SeriesIndex" in m and not isinstance(m.SeriesIndex, str):
         assert o.series_index == int(_num(m.SeriesIndex).ravel()[0]), f"{what}: SeriesIndex"
 
@@ -405,15 +418,27 @@ def test_time_series_figure(ref, view, name):
     model, the FFTs (MATLAB's frequencies one bin on), the legend. MATLAB (R2014b and later) then
     fails to make the EV checkboxes (findobj on the legend finds no text): its 'Subtract' box
     unchecked shows the series, checked the residuals of the whole model; the port's EV
-    checkboxes are checked in test_glmplot.py."""
+    checkboxes are checked in test_glmplot.py. Should MATLAB's callback stop earlier -- e.g. at
+    ``legendString(h>0)`` (glmPlot.m:560), which needs plotStims' hStims to be a double array,
+    while plotStims creates it from its first patch (a Patch: a graphics array) unless that
+    pattern holds several EVs -- what it drew is compared, the port's figure is checked to draw,
+    and MATLAB's error is reported (a skip when no figure got past it)."""
     case = _case(ref, name)
     gp, single = _plot(ref, view, case)
     tss = _items(case.get("tseries"))
     assert tss, "no time-series figure recorded"
+    stopped = []
     for k, t in enumerate(tss):
         col = next(i for i, c in enumerate(gp.columns) if c.button == _text(t.button))
         tp = gp.plot_time_series(col, show=False)
+        err = _text(t.error)
         fig = t.figure
+        if fig is None or not _items(fig.get("axes")):
+            # MATLAB's callback stopped before making its axes (glmPlot.m:526): the port draws
+            assert err, f"{_text(t.button)}: MATLAB made no axes and recorded no error"
+            assert tp.actual.size and np.isfinite(tp.actual).any()
+            stopped.append(f"{_text(t.button)}: {err[:200]}")
+            continue
         assert tp.title == _text(fig.name)
         ts_ax, fft_ax = _items(fig.axes)[:2]
         lines = [o for o in _items(ts_ax.children) if _text(o.type) == "line"]
@@ -421,9 +446,19 @@ def test_time_series_figure(ref, view, name):
         assert len(patches) == len(tp.stims.patches)
         # the run transitions (dotted), the baseline, the actual series, the model
         n_tr = len(tp.stims.transitions)
-        trans, base, actual = lines[:n_tr], lines[n_tr], lines[n_tr + 1]
-        _close([float(_num(o.XData).ravel()[0]) for o in trans], tp.stims.transitions,
+        _close([float(_num(o.XData).ravel()[0]) for o in lines[:n_tr]], tp.stims.transitions,
                "run transitions")
+        legends = _items(fig.legends)
+        if len(lines) < n_tr + 2 or not legends:
+            # MATLAB stopped after plotStims -- e.g. at legendString(h>0) (glmPlot.m:560), which
+            # needs hStims to be a double array -- before the series or the legend: what it drew
+            # (patches, transitions) is compared, the port draws the rest
+            assert err, (f"{_text(t.button)}: MATLAB drew {len(lines)} lines and "
+                         f"{len(legends)} legends and recorded no error")
+            assert tp.actual.size and np.isfinite(tp.actual).any()
+            stopped.append(f"{_text(t.button)}: {err[:200]}")
+            continue
+        base, actual = lines[n_tr], lines[n_tr + 1]
         _close(base.YData, np.zeros(tp.time.size), "baseline")
         _close(actual.XData, tp.time, "time", single)
         _close(actual.YData, tp.actual, "actual time series", single=True)
@@ -434,7 +469,6 @@ def test_time_series_figure(ref, view, name):
         f_lines = [o for o in _items(fft_ax.children) if _text(o.type) == "line"]
         _close(f_lines[0].XData, tp.frequencies, "FFT frequencies")
         _close(f_lines[0].YData, tp.fft_half(tp.actual), "actual FFT", single=True)
-        legends = _items(fig.legends)
         assert [str(s) for s in _items(legends[0].string)] == tp.legend_strings
         # the callback's error and what its controls did
         panels = _items(fig.uipanels)
@@ -454,3 +488,7 @@ def test_time_series_figure(ref, view, name):
                 # no EV checkbox: MATLAB's plotModelTSeries subtracts the whole model
                 _close(got, tp.actual0 - tp.model0, "Subtract 1 without EV checkboxes",
                        single=True)
+    if stopped and len(stopped) == len(tss):
+        # (the port's figures were checked to draw; nothing of MATLAB's series to compare)
+        pytest.skip("MATLAB's time-series callback stopped before drawing the series: "
+                    + "; ".join(stopped))

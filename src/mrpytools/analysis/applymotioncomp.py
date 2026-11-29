@@ -39,8 +39,9 @@ interpolation needs). Deviations (docs/differences.md, "ROI > Transform and Appl
 Transforms"): the new scan's qform and sform are the motion-compensated scan's, not those of the
 motion compensation's baseScan in the target group (wrong for motionCompWithinScan, whose scans
 keep their own; ``matlab_header=True`` reproduces MATLAB); with params given there is no dialog
-(MATLAB shows its dialogs preset with them: ``ask=True``); Cancel in a scan list ends the command
-(MATLAB's Cancel button goes back to the group dialog, its close box cancels); what MATLAB meets
+(MATLAB shows its dialogs preset with them: ``ask=True``); without a GUI a scan list answers
+nothing and the command is cancelled (MATLAB's way back to the previous dialog would then ask
+the same for ever); what MATLAB meets
 half-way -- an invalid slice-time convention, a base scan missing from the target group (with
 ``matlab_header``), a 'cubic' or 'spline' motion compensation (not ported, as in
 analysis/motioncomp.py) -- is found before anything is written; a motion-compensated scan without
@@ -78,7 +79,7 @@ __all__ = ["apply_motion_comp_transform", "prepare_apply_motion_comp_transform",
            "compute_apply_motion_comp_transform", "install_apply_motion_comp_transform",
            "apply_motion_comp_transform_dialog", "warp_affine_interp3_frames",
            "ApplyMotionCompJob", "ApplyMotionCompScan", "ApplyMotionCompResult", "TITLE",
-           "EVALSTR"]
+           "EVALSTR", "CLOSED"]
 
 #: the dialog's title (applyMotionCompTransform.m:54)
 TITLE = "applyMotionCompTransform parameters"
@@ -118,12 +119,36 @@ def _defined(params, name) -> bool:
 # ==============================================================================================
 # the dialogs
 # ==============================================================================================
+class _Closed:
+    def __repr__(self):
+        return "CLOSED"
+
+
+#: what a scan list answers when its window's close button was pressed (buttondlg's 0 x 1)
+CLOSED = _Closed()
+
+
 def _select_scans(v, title, preselected, group_num):
     """selectInList(thisView,'scans',title,preselected,groupNum) (core/selectinlist.py):
     '<n>:<description> (<tseries file>)' for the group's scans, plus 'All' when there are
-    several, ``preselected`` ticked (when it holds no 0). The scan numbers chosen, or None
-    (cancelled, closed, nothing chosen, or no scan in the group: MATLAB's warning)."""
-    return select_in_list(v, "scans", title, list(preselected), group_num) or None
+    several, ``preselected`` ticked (when it holds no 0). The scan numbers chosen; [] for OK
+    with nothing chosen; None for Cancel (or no scan in the group: MATLAB's warning, no dialog);
+    :data:`CLOSED` for the window's close button."""
+    return select_in_list(v, "scans", title, list(preselected), group_num, closed=CLOSED)
+
+
+def _lists_ask_someone() -> bool:
+    """Whether ``mlr.ui``'s lists ask someone -- a GUI's, or a test's scripted answers --
+    rather than core/ui.py's UserInterface, which answers every list alike (nothing chosen):
+    then MATLAB's way back to the previous dialog would ask the same questions for ever."""
+    from ..core.ui import UserInterface
+    fn = getattr(mlr.ui, "select_from_list", None)
+    return getattr(fn, "__func__", None) is not UserInterface.select_from_list
+
+
+def _cancelled():
+    _mr_msg_box("motion compensation cancelled")
+    return None
 
 
 def _text(x) -> str:
@@ -183,47 +208,60 @@ def _copy_fields(temp, info, params):
 
 def apply_motion_comp_transform_dialog(v, params=None):
     """The dialog loop of applyMotionCompTransform (lines 17-100): the three groups, then the
-    motion-compensated scans and the target scans (asked again, after a warning, until there are
-    as many targets as motion-compensated scans). Returns the params (MATLAB's fields, with
-    paramInfo), or None -- after mrMsgBox('motion compensation cancelled') -- when cancelled."""
+    motion-compensated scans, then the target scans -- asked again, after a warning, until there
+    are as many targets as motion-compensated scans. As in MATLAB (lines 63-95), Cancel -- or OK
+    with nothing chosen -- in the motion-compensated list goes back to the group dialog (preset
+    with the groups just chosen), in the target list back to the motion-compensated list; the
+    close button of either list's window, or Cancel in the group dialog, cancels. Without a GUI
+    (the lists answer nothing) a list's Cancel cancels: going back would ask the same for ever.
+    Returns the params (MATLAB's fields, with paramInfo), or None -- after
+    mrMsgBox('motion compensation cancelled') -- when cancelled."""
     params, group_names = _default_params(v, params)
     mc_names = targets_names = destination_names = list(group_names)
-    mc_names = _top(params.motionCorrectedGroupName, mc_names)
-    targets_names = _top(params.targetsGroupName, targets_names)
-    destination_names = _top(params.destinationGroupName, destination_names)
-    info = _params_info(mc_names, targets_names, destination_names)
-    temp = mlr.ui.params_dialog(TITLE, info, None)
-    if temp is None:
-        _mr_msg_box("motion compensation cancelled")
-        return None
-    mc_num = _group_num(group_names, temp["motionCorrectedGroupName"])
-    if params.motionCorrectedGroupName != temp["motionCorrectedGroupName"]:
-        params.motionCorrectedScanList = _row(
-            range(1, int(view_get(v, "nScans", mc_num) or 0) + 1))
-    # (MATLAB: Cancel in a scan list goes back to the group dialog, closing it cancels -- the
-    # dialogs here cannot tell the two apart: either ends the command)
-    chosen = _select_scans(v, "Select Motion-compensated scans",
-                           _scan_list(params.motionCorrectedScanList), mc_num)
-    if chosen is None:
-        _mr_msg_box("motion compensation cancelled")
-        return None
-    params.motionCorrectedScanList = _row(chosen)
-    targets_num = _group_num(group_names, temp["targetsGroupName"])
-    if params.targetsGroupName != temp["targetsGroupName"]:
-        params.targetScanList = _row(range(1, int(view_get(v, "nScans", targets_num) or 0) + 1))
-    while True:
-        chosen = _select_scans(v, "Select target scans", _scan_list(params.targetScanList),
-                               targets_num)
-        if chosen is None:
-            _mr_msg_box("motion compensation cancelled")
-            return None
-        params.targetScanList = _row(chosen)
-        if len(chosen) != mlength(params.motionCorrectedScanList):
-            mlr.warn("(applyMotionCompTransform) the number of motion-compensated and target "
-                     "scans must be identical")
-        else:
-            break
-    return _copy_fields(temp, info, params)
+    asks = _lists_ask_someone()
+
+    def n_scans(group_num):
+        return int(view_get(v, "nScans", group_num) or 0)
+    while True:                                                     # :44 the groups
+        mc_names = _top(params.motionCorrectedGroupName, mc_names)
+        targets_names = _top(params.targetsGroupName, targets_names)
+        destination_names = _top(params.destinationGroupName, destination_names)
+        info = _params_info(mc_names, targets_names, destination_names)
+        temp = mlr.ui.params_dialog(TITLE, info, None)
+        if temp is None:
+            return _cancelled()
+        mc_num = _group_num(group_names, temp["motionCorrectedGroupName"])
+        if params.motionCorrectedGroupName != temp["motionCorrectedGroupName"]:
+            params.motionCorrectedScanList = _row(range(1, n_scans(mc_num) + 1))
+        done = False
+        while not done:                                    # :63 the motion-compensated scans
+            chosen = _select_scans(v, "Select Motion-compensated scans",
+                                   _scan_list(params.motionCorrectedScanList), mc_num)
+            if chosen is CLOSED or (not chosen and not asks):       # 0 x 1: the close button
+                return _cancelled()
+            if not chosen:                  # Cancel (0 x 0), OK with nothing (1 x 0): back to
+                break                       # the group dialog
+            params.motionCorrectedScanList = _row(chosen)
+            targets_num = _group_num(group_names, temp["targetsGroupName"])
+            if params.targetsGroupName != temp["targetsGroupName"]:
+                params.targetScanList = _row(range(1, n_scans(targets_num) + 1))
+            while True:                                             # :78 the target scans
+                chosen = _select_scans(v, "Select target scans",
+                                       _scan_list(params.targetScanList), targets_num)
+                if chosen is CLOSED or (not chosen and not asks):
+                    return _cancelled()
+                if not chosen:              # back to the motion-compensated scans (the break
+                    break                   # leaves only this loop)
+                params.targetScanList = _row(chosen)
+                if len(chosen) != mlength(params.motionCorrectedScanList):
+                    mlr.warn("(applyMotionCompTransform) the number of motion-compensated and "
+                             "target scans must be identical")
+                else:
+                    done = True                                     # (keepAsking = false)
+                    break
+        params = _copy_fields(temp, info, params)                   # :98, at every pass
+        if done:
+            return params
 
 
 def _top(item, items):

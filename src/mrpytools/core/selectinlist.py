@@ -12,35 +12,41 @@ ported line by line:
   Another kind warns "(selectInList) Unknown type '<kind>'" and returns None; nothing to choose
   from warns '(selectInList) No <Scans|Overlays|Analysis|Bases|ROIs|Groups> found!' and returns
   None, without a dialog (MATLAB's ``[]``).
-* ``title``: None or '' (ieNotDefined) is 'Choose <Scans|Overlays|Analysis|...>'.
+* ``title``: None or empty -- '' or ``[]``, which ieNotDefined takes as not given -- is
+  'Choose <Scans|Overlays|Analysis|...>'.
 * ``preselected``: left out, the current scan / overlay / analysis / base / ROI(s) / group
   (viewGet 'currentScan' & co. -- for scans the *current group's* current scan, whichever group
   is listed, as in MATLAB); given -- even empty -- as given. The entries ticked at first are
   those numbers, and only when none of them is 0 (``if ~nnz(~preselected)``); a number beyond
-  the list ('All' included) is not ticked (MATLAB would index past the list).
+  the list ('All' included) is not ticked, as in MATLAB (its preselection vector grows past the
+  list, but buttondlg reads only the first numel(names) of it: buttondlg.m:30-33, 113).
 * The answer: the numbers chosen, ascending; 'All' chosen gives every number; ``[]`` when OK was
   pressed with nothing chosen (buttondlg's 1 x 0); None for Cancel (its 0 x 0) -- and without a
   GUI, which answers ``default`` (None: nothing), or :data:`PRESELECTED` for the entries ticked
   --; ``closed`` (None unless given) when the dialog was closed with the window's close button
-  (buttondlg's 0 x 1, which glmAnalysisGUI and applyMotionCompTransform tell from Cancel).
+  (buttondlg's 0 x 1, which glmAnalysisGUI, applyMotionCompTransform and computeImageSNR's grey
+  matter list tell from Cancel).
   How the dialog ended is read from core/paramsinfo.py ``last_dialog_end`` (QtUI notes it).
 
 What differs from MATLAB on purpose:
 
 * A group without scans: MATLAB never defines ``names`` and fails at ``length(names)``; here it
   is the zero check MATLAB intends -- the warning '(selectInList) No Scans found!'.
-* A preselected number beyond the list or below 1 is not ticked (MATLAB grows its preselection
-  vector past the list, or fails for 0.5 or -1).
+* A preselected number that is not a positive integer (0.5, -1, NaN) is not ticked: MATLAB
+  fails at ``preselection(preselected) = 1`` (selectInList.m:96; at ``~preselected``, :95, for
+  NaN).
 
 Kept: a scan entry is MATLAB's ``sprintf('%i:%s (%s)', i, description, tSeriesFile)``: an empty
 description gives sprintf no value, so the file name takes the first %s and the text stops at
 the second -- '1:run01.nii (' (:func:`scan_entry`).
 
 The callers: analysis/glmv2/dialogs.py (``_select_scans``: the scan list of glmAnalysisGUI),
-analysis/applymotioncomp.py, roi/transform.py, roi/commands.py (Save Many, Remove Many), the
-GLM_v2 interrogators (plot/glmv2_interrogators.py ``select_in_list`` is this function). Not to
-be confused with roi/commands.py ``select_in_list(title, items, preselected)``: a plain list of
-items through ``mlr.ask``, without 'All' or warnings.
+analysis/applymotioncomp.py, roi/transform.py, roi/commands.py (Save Many, Remove Many),
+edit/objects.py (View > Remove Many, GLM_v2's Copy overlay(s)... and Paste Overlay),
+edit/overlay.py (Set many overlays), the GLM_v2 interrogators (plot/glmv2_interrogators.py
+``select_in_list`` is this function). Not to be confused with roi/commands.py
+``select_in_list(title, items, preselected)``: a plain list of items through ``mlr.ask``,
+without 'All' or warnings.
 """
 
 from __future__ import annotations
@@ -147,7 +153,7 @@ def select_in_list(v, kind, title=None, preselected=UNSET, group_num=None, *, de
     if n == 0:                                            # selectInList.m:52-57
         mlr.warn(f"(selectInList) No {label} found!")
         return None
-    if title is None or (isinstance(title, str) and not title):   # ieNotDefined('title')
+    if is_empty(title):                                   # ieNotDefined('title'): [] and '' too
         title = "Choose " + label
     if preselected is UNSET:                              # ~exist('preselected','var')
         preselected = view_get(v, current)

@@ -6,7 +6,7 @@ button), ``getGlmTestParamsGUI.m`` and ``getGlmAdvancedStatisticParamsGUI.m``.
 What the driver (glmAnalysis) and View/Modify Params & Recompute call::
 
     params = glm_analysis_gui(v, params=None, group_name=None, scan_list=None,
-                              default_params=False)
+                              default_params=False, fix_contingent_popups=True)
 
 MATLAB's ``params = glmAnalysisGUI('thisView',v,'params',params,'groupName',groupName,
 'scanList',scanList,'defaultParams',defaultParams)``: the analysis' params struct (a MatStruct
@@ -17,6 +17,9 @@ advanced-statistics fields, paramInfo -- exactly the fields MATLAB's params get)
 user cancels. ``default_params``: no dialog, every one answered with its defaults (mrParamsDefault)
 -- scripts, and glmAnalysis's ``defaultParams``. ``params``: the params to start from (a saved
 analysis' for Recompute: old ones are brought up to date by convertOldGlmParams).
+``fix_contingent_popups``: mrParamsDefault's handling of a popup contingent on another field
+(phaseNum by taskNum) -- the default answers as the dialog shows it, False as MATLAB's
+mrParamsDefault (glmAnalysis' ``matlab=True``; docs/differences.md).
 
 The dialogs go through ``mlr.ui`` (params_dialog, select_from_list, warn, info_dialog,
 show_figure); nothing here imports Qt. Each answer is turned into the struct MATLAB's own
@@ -74,7 +77,8 @@ from ..stimvol import get_stimvol
 
 __all__ = ["glm_analysis_gui", "get_glm_scan_params_gui", "get_glm_ev_params_gui",
            "get_glm_test_params_gui", "get_glm_advanced_statistic_params_gui",
-           "convert_stim_to_ev_matrix", "plot_experimental_design", "try_pre_process",
+           "convert_stim_to_ev_matrix", "plot_experimental_design", "design_matrix_panel",
+           "design_matrix_legend", "design_matrix_figure", "DESIGN_GRID", "try_pre_process",
            "event_related_pre_process", "CLOSED", "HRF_MODEL_MENU", "NOT_PORTED"]
 
 
@@ -269,12 +273,14 @@ def _interactive() -> bool:
     return getattr(fn, "__func__", None) is not UserInterface.params_dialog
 
 
-def _ask(params_info, title, use_default):
+def _ask(params_info, title, use_default, fix_contingent_popups=True):
     """``if useDefault, mrParamsDefault(paramsInfo), else mrParamsDialog(paramsInfo, title)``:
     MATLAB's struct (with paramInfo, the paramsInfo as given in both cases), None for Cancel,
-    :data:`CLOSED` for the close button."""
+    :data:`CLOSED` for the close button. ``fix_contingent_popups`` goes to mrParamsDefault
+    (core/paramsinfo.py: False is MATLAB's first entry of the first list); a dialog answers as
+    it shows itself, which is MATLAB's dialog either way."""
     if use_default:
-        return mr_params_default(params_info)
+        return mr_params_default(params_info, fix_contingent_popups=fix_contingent_popups)
     reset_dialog_end()
     values = mlr.ui.params_dialog(title, params_info, None, modal=True)
     if values is None:
@@ -487,17 +493,24 @@ def _preprocess_callback(params_info_ref, d, values):
 # glmAnalysisGUI.m
 # ==============================================================================================
 def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
-                     default_params=False):
+                     default_params=False, fix_contingent_popups=True):
     """``params = glmAnalysisGUI('thisView',v,'params',params,'groupName',groupName,
     'scanList',scanList,'defaultParams',defaultParams)``: the GLM analysis' parameters, asked in
     MATLAB's order -- the analysis dialog 'GLM parameters', the HRF model's own dialog, the scans
     (selectInList, when the group has several and ``scan_list`` is not given), 'Set Scan
     Parameters' per scan, 'Set design parameters', the statistics menu and, if asked for there,
-    the advanced statistics menu. Returns the params (module docstring) or None (cancelled)."""
+    the advanced statistics menu. Returns the params (module docstring) or None (cancelled).
+
+    ``fix_contingent_popups`` (passed to every dialog's mrParamsDefault, core/paramsinfo.py
+    mr_params_default): with ``default_params`` a popup contingent on another field -- the scan
+    dialog's phaseNum by taskNum -- answers as the dialog shows it, the first entry of its
+    control's list (the stored phase); False reproduces MATLAB's mrParamsDefault, the first
+    entry of the *first* list (docs/differences.md; glmAnalysis' ``matlab=True`` passes False)."""
     from ...core.view import new_view
     from .design import convert_old_glm_params
 
     default_params = bool(default_params)                               # glmAnalysisGUI.m:14
+    fix_popups = bool(fix_contingent_popups)
     if v is None:
         v = new_view()                                                  # :15
     if params is None or (not isinstance(params, (MatStruct, MatStructArray, dict))
@@ -623,7 +636,7 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
              "(e.g. 2 means that the response saturates when it reaches twice the maximum of the "
              "model HRF "],
         ]
-        temp = _ask(params_info, "GLM parameters", default_params)     # :130-134
+        temp = _ask(params_info, "GLM parameters", default_params, fix_popups)     # :130-134
         if _empty(temp):                                                # :137-140
             return None
 
@@ -751,7 +764,8 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
                                 return None
 
                     while ask_for_params:           # :254 the parameters of each scan
-                        scan_params, params = get_glm_scan_params_gui(v, params, default_params)
+                        scan_params, params = get_glm_scan_params_gui(
+                            v, params, default_params, fix_contingent_popups=fix_popups)
                         if _empty(scan_params):
                             if scan_params is CLOSED or script_mode():
                                 return None         # (by default MATLAB would loop for ever)
@@ -760,7 +774,8 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
                         params.scanParams = scan_params                     # :265
 
                         while ask_for_params:       # :268 the stim to EV matrices of each scan
-                            scan_params, params = get_glm_ev_params_gui(v, params, default_params)
+                            scan_params, params = get_glm_ev_params_gui(
+                                v, params, default_params, fix_contingent_popups=fix_popups)
                             if _empty(scan_params):
                                 if scan_params is CLOSED or script_mode():
                                     return None
@@ -775,7 +790,8 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
                                 # follows, and an option not ported must raise, not be reset)
                                 temp_params = get_glm_test_params_gui(
                                     v, params, default_params,
-                                    refuse_raises=strict or default_params)
+                                    refuse_raises=strict or default_params,
+                                    fix_contingent_popups=fix_popups)
                                 if _empty(temp_params):
                                     if temp_params is CLOSED or script_mode():
                                         return None
@@ -813,14 +829,15 @@ def _select_scans(v, title, preselected, group_num):
 # ==============================================================================================
 # getGlmScanParamsGUI.m
 # ==============================================================================================
-def get_glm_scan_params_gui(v, params, use_default=False):
+def get_glm_scan_params_gui(v, params, use_default=False, *, fix_contingent_popups=True):
     """``[scanParams, params] = getGlmScanParamsGUI(thisView, params, useDefault)``: the dialog
     'Set Scan Parameters' for each scan of ``params.scanNum`` -- description, preprocess, the
     subset box (hidden for an ROI analysis, read-only for the whole volume), for mgl stimfiles
     the task, phase, segment and variable(s) to analyse, for a concatenation the high-pass and
     projection options, and 'Use the same parameters for all scans'. Returns the scan params (a
     list as long as the group: a MatStruct per scan analysed) -- None for Cancel or when a scan
-    has no stimfile, :data:`CLOSED` for the window's close button -- and ``params``."""
+    has no stimfile, :data:`CLOSED` for the window's close button -- and ``params``.
+    ``fix_contingent_popups``: mrParamsDefault's (:func:`glm_analysis_gui`)."""
     from ..eventrelated import load_scan
     from ..stimvol import get_task_varnames
 
@@ -968,7 +985,8 @@ def get_glm_scan_params_gui(v, params, use_default=False):
                                     "Use the same parameters for all scans"])
             info_ref[0] = params_info
 
-            temp = _ask(params_info, "Set Scan Parameters", use_default)    # :203-207
+            temp = _ask(params_info, "Set Scan Parameters", use_default,
+                        fix_contingent_popups)                              # :203-207
             if _empty(temp):                                                # :210-213
                 return temp, params
 
@@ -1038,7 +1056,7 @@ def _setdiff_stable(a, b):
     return names, [first[n] for n in names]
 
 
-def get_glm_ev_params_gui(v, params, use_default=False):
+def get_glm_ev_params_gui(v, params, use_default=False, *, fix_contingent_popups=True):
     """``[scanParams, params] = getGlmEVParamsGUI(thisView, params, useDefault)``: the dialog
     'Set design parameters' -- the number and names of the EVs, how much each stimulus type
     contributes to each EV (one row of numbers per stimulus: the stimToEVmatrix), the stimulus
@@ -1047,7 +1065,8 @@ def get_glm_ev_params_gui(v, params, use_default=False):
     output the estimates. Asked again when the number of EVs changes or a check fails. Returns
     the scan params with stimToEVmatrix, stimNames and the timing fields (None for Cancel or when
     a scan has no stimulus, :data:`CLOSED` for the window's close button) and ``params`` with
-    numberEVs, EVnames, numberContrasts, computeTtests, numberFtests, outputEstimatesAsOverlays."""
+    numberEVs, EVnames, numberContrasts, computeTtests, numberFtests, outputEstimatesAsOverlays.
+    ``fix_contingent_popups``: mrParamsDefault's (:func:`glm_analysis_gui`)."""
     from ..eventrelated import load_scan
 
     use_default = bool(use_default)
@@ -1311,7 +1330,8 @@ def get_glm_ev_params_gui(v, params, use_default=False):
         ]
         info_ref[0] = params_info
 
-        temp = _ask(params_info, "Set design parameters", use_default)    # :233-237
+        temp = _ask(params_info, "Set design parameters", use_default,
+                    fix_contingent_popups)                                  # :233-237
         if _empty(temp):                                                    # :240-243
             return temp, params
 
@@ -1427,15 +1447,19 @@ def plot_experimental_design(this_scan_params, params, scan_params, v, unique_st
     button: the design dialog's current values turned into the scans' params
     (convertStimToEVmatrix), then for each scan the stimuli of each EV over time
     (:func:`~mrpytools.analysis.glmv2.plotstims.plot_stims`, unused stimuli as a grey 'Not used'
-    EV) and the design matrix (an image, its columns labelled 'EV - Component j', the run
-    transitions as dashed red lines), in two new figures, 'plotExperimentalDesign' (a row per
-    scan) and 'plotDesignMatrix' (a column per scan). Returns ``(design_spec, matrix_spec)`` --
-    shown with ``mlr.ui.show_figure(spec, new=True)`` unless ``show`` is False -- or None when the
-    stimulus duration is missing (after a warning)."""
-    from ...plot.figure import RED, Colorbar, FigureSpec, Image, Panel, Text, Trace
+    EV) and the design matrix (:func:`design_matrix_panel`), in two new figures,
+    'plotExperimentalDesign' (a row per scan: the axes in the left seven eighths, their legend in
+    the eighth right of them -- getSubplotPosition's [7 1] columns --, each axes as wide as its
+    scan is long) and 'plotDesignMatrix' (a column per scan, the axes in the top seven eighths,
+    the rotated column labels below them, the run transitions' legend under the colour bar).
+    Returns ``(design_spec, matrix_spec)`` -- shown with ``mlr.ui.show_figure(spec, new=True)``
+    unless ``show`` is False -- or None when the stimulus duration is missing (after a
+    warning)."""
+    import dataclasses
+    from ...plot.figure import FigureSpec, Panel, Text
     from ..eventrelated import load_scan
     from .design import make_design_matrix, test_design_matrix
-    from .plotstims import plot_stims, random_colors, stims_panel
+    from .plotstims import plot_stims, random_colors, stims_legend_panel, stims_panel
 
     params, scan_params = convert_stim_to_ev_matrix(params, this_scan_params, scan_params,
                                                     unique_stim_names, stim_names, frame_period)
@@ -1450,7 +1474,8 @@ def plot_experimental_design(this_scan_params, params, scan_params, v, unique_st
     all_scan_params = _scan_params_list(params, max(scans))
     ev_names_all = list(params.EVnames)
     group_num = view_get(v, "groupNum", params.groupName)
-    design_panels, matrix_panels, axis_length = [], [], []
+    axes_cols, legend_cols = DESIGN_GRID
+    design_panels, legend_panels, matrix_panels, axis_length = [], [], [], []
     for c_scan, i_scan in enumerate(scans, start=1):                        # :351
         sp = _copy_fields(scan_params[i_scan - 1], all_scan_params[i_scan - 1])   # copyFields
         colors = random_colors(len(ev_names_all))
@@ -1496,61 +1521,110 @@ def plot_experimental_design(this_scan_params, params, scan_params, v, unique_st
                 np.atleast_2d(np.asarray(d.runTransitions, dtype=float))
             sp_plot = plot_stims(ev_matrix, d.get("stimDurations"), _num(d.tr) / design, colors,
                                  (0.0, 1.0), rt)                            # :385
-            design_panels.append(stims_panel(sp_plot, c_scan - 1, 0, title=str(description),
-                                             legend=ev_names_all,
-                                             transition_label="Run Transitions",
-                                             tag=f"design{i_scan}"))
+            design_panels.append(stims_panel(sp_plot, c_scan - 1, 0, colspan=axes_cols,
+                                             title=str(description), tag=f"design{i_scan}"))
+            # its legend beside it, in the eighth of the width right of the axes   :388-396
+            legend_panels.append(stims_legend_panel(sp_plot, ev_names_all, c_scan - 1, axes_cols,
+                                                    colspan=legend_cols,
+                                                    transition_label="Run Transitions",
+                                                    tag=f"legend{i_scan}"))
             # the design matrix                                              :399-442
-            m = scm if scm is not None else np.zeros((0, 0))
-            lo, hi = min(0.0, float(np.min(m))) if m.size else 0.0, \
-                max(0.0, float(np.max(m))) if m.size else 1.0    # (pcolor's padding row of 0s)
-            labels = []
-            for i, name in enumerate(ev_names):
-                for j in range(1, n_hrf + 1):
-                    labels.append(f"{name} - Component {j}")
-            texts = [Text(float(k + 1), m.shape[0] + 0.5, lab, halign="right", valign="top",
-                          rotation=45) for k, lab in enumerate(labels)]
-            hlines, traces = [], []
-            if rt is not None:
-                for i_run in range(1, rt.shape[0]):
-                    hlines.append((float(rt[i_run, 0]) / design, RED, "--"))
             last = i_scan == scans[-1]
-            legend = bool(last and rt is not None and rt.shape[0] > 1)
-            if legend:
-                traces.append(Trace(np.array([np.nan]), np.array([np.nan]), "line", RED,
-                                    label="Run transitions"))
-            matrix_panels.append(Panel(0, c_scan - 1, ylabel="Scans", traces=traces,
-                                       image=Image(m, cmap="gray", clim=(lo, hi) if hi > lo else None),
-                                       ydir="reverse", texts=texts, hlines=hlines,
-                                       xticks=list(range(1, m.shape[1] + 1)),
-                                       colorbar=Colorbar("eastoutside") if last else None,
-                                       legend=legend, tag=f"matrix{i_scan}"))
+            matrix_panels.append(design_matrix_panel(scm, ev_names, n_hrf, rt, design, c_scan - 1,
+                                                     colorbar=last, tag=f"matrix{i_scan}"))
+            if last and rt is not None and rt.shape[0] > 1:
+                matrix_panels.append(design_matrix_legend(c_scan - 1))
         else:                                                               # :444-449
             axis_length.append(0.0)
-            design_panels.append(Panel(c_scan - 1, 0, axis_off=True, xlim=(0.0, 1.0),
-                                       ylim=(0.0, 1.0),
+            design_panels.append(Panel(c_scan - 1, 0, colspan=axes_cols, axis_off=True,
+                                       xlim=(0.0, 1.0), ylim=(0.0, 1.0),
                                        texts=[Text(.5, .5, "%s\nNumber of EVs does not match\n"
                                                    "Change the stimToEV matrix for this scan"
                                                    % description, halign="center")],
                                        tag=f"design{i_scan}"))
 
     # resize the axes according to the length of each sequence              :452-460
+    # (MATLAB shortens each axes from its left edge by its scan's length over the longest; here
+    # the grid is cut finer -- 3 columns an eighth -- and the axes span their share of the seven)
     max_len = max(axis_length) if axis_length else 0.0
-    ncols = 1
+    per_part = 1
     if n_scans > 1 and max_len > 0 and len({round(x, 9) for x in axis_length if x}) > 1:
-        ncols = 20
+        per_part = 3
         resized = []
         for p, length in zip(design_panels, axis_length):
-            span = max(1, int(round(ncols * length / max_len))) if length else ncols
-            import dataclasses
+            full = axes_cols * per_part
+            span = max(1, int(mround(full * length / max_len))) if length else full
             resized.append(dataclasses.replace(p, colspan=span))
         design_panels = resized
-    design_spec = FigureSpec("plotExperimentalDesign", n_scans, ncols, design_panels)
-    matrix_spec = FigureSpec("plotDesignMatrix", 1, n_scans, matrix_panels)
+        legend_panels = [dataclasses.replace(p, col=axes_cols * per_part,
+                                             colspan=legend_cols * per_part)
+                         for p in legend_panels]
+    design_spec = FigureSpec("plotExperimentalDesign", n_scans,
+                             (axes_cols + legend_cols) * per_part, design_panels + legend_panels)
+    matrix_spec = design_matrix_figure(matrix_panels, n_scans)
     if show:
         mlr.ui.show_figure(design_spec, new=True)
         mlr.ui.show_figure(matrix_spec, new=True)
     return design_spec, matrix_spec
+
+
+#: plotExperimentalDesign's grids: getSubplotPosition's ``[7 1]`` -- the design's axes take
+#: seven parts of the width and their legend the eighth (getGlmEVParamsGUI.m:385, :395); the
+#: design matrix' axes take seven parts of the height and the rotated column labels hang into
+#: the eighth below (:399)
+DESIGN_GRID = (7, 1)
+
+
+def design_matrix_panel(scm, ev_names, n_hrf, run_transitions=None, design_supersampling=1.0,
+                        col=0, *, colorbar=False, tag=""):
+    """One scan's axes of plotExperimentalDesign's 'plotDesignMatrix' figure
+    (getGlmEVParamsGUI.m:398-430), at column ``col`` of the figure's grid, in its top seven
+    rows of eight (``getSubplotPosition(cScan, 1, ones(nScans,1), [7 1], 0, .05)``): the design
+    matrix ``scm`` as a grey image (pcolor's padding row and column of zeros widen the colour
+    range to include 0), y reversed, 'Scans'; its columns labelled '<EV name> - Component <j>'
+    (``ev_names`` x ``n_hrf``) by text turned 45 degrees at the axes' bottom -- the ticks' own
+    labels blank (``set(designMatrixAxes(cScan),'XTickLabel','')``) -- which hangs into the
+    eighth row below; the run transitions (n x 2, first frames in column 1) as dashed red lines
+    ('--r') at their first frame over ``design_supersampling``; the colour bar for the last scan
+    (``colorbar``). Returns a :class:`~mrpytools.plot.figure.Panel`."""
+    from ...plot.figure import RED, Colorbar, Image, Panel, Text
+    m = np.zeros((0, 0)) if scm is None else np.asarray(scm, dtype=float)
+    lo, hi = min(0.0, float(np.min(m))) if m.size else 0.0, \
+        max(0.0, float(np.max(m))) if m.size else 1.0        # (pcolor's padding row of 0s)
+    labels = [f"{name} - Component {j}" for name in ev_names for j in range(1, int(n_hrf) + 1)]
+    texts = [Text(float(k + 1), m.shape[0] + 0.5, lab, halign="right", valign="top", rotation=45)
+             for k, lab in enumerate(labels)]
+    hlines = []
+    rt = None if run_transitions is None or np.size(run_transitions) == 0 else \
+        np.atleast_2d(np.asarray(run_transitions, dtype=float))
+    if rt is not None:
+        for i_run in range(1, rt.shape[0]):
+            hlines.append((float(rt[i_run, 0]) / float(design_supersampling), RED, "--"))
+    n_columns = m.shape[1] if m.ndim == 2 else 0
+    return Panel(0, col, rowspan=DESIGN_GRID[0], ylabel="Scans",
+                 image=Image(m, cmap="gray", clim=(lo, hi) if hi > lo else None),
+                 ydir="reverse", texts=texts, hlines=hlines,
+                 xticks=list(range(1, n_columns + 1)), xticklabels=[""] * n_columns,
+                 colorbar=Colorbar("eastoutside") if colorbar else None, tag=tag)
+
+
+def design_matrix_legend(col=0, tag="matrixLegend"):
+    """The design matrix' run-transitions legend (getGlmEVParamsGUI.m:431-441): its dashed red
+    line ('--r') labelled 'Run transitions', in a panel of its own in the eighth row, under the
+    column of the last scan -- MATLAB places it below the colour bar, 'box','off'."""
+    from ...plot.figure import RED, Trace
+    from .plotstims import legend_panel
+    return legend_panel([Trace(np.array([np.nan]), np.array([np.nan]), "line", RED,
+                               label="Run transitions", linestyle="--")],
+                        sum(DESIGN_GRID) - 1, col, tag=tag)
+
+
+def design_matrix_figure(panels, n_scans):
+    """The 'plotDesignMatrix' figure of :func:`design_matrix_panel` s (and
+    :func:`design_matrix_legend`): a column per scan, eight rows (the axes take the top seven:
+    the eighth, blank, is where the rotated labels hang)."""
+    from ...plot.figure import FigureSpec
+    return FigureSpec("plotDesignMatrix", sum(DESIGN_GRID), max(1, int(n_scans)), list(panels))
 
 
 # ==============================================================================================
@@ -1579,15 +1653,17 @@ def _off_diagonal_nonzero(m) -> bool:
     return bool(np.any(dots[off]))
 
 
-def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None):
+def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None,
+                            fix_contingent_popups=True):
     """``params = getGlmTestParamsGUI(thisView, params, useDefault)``: the dialog 'Statistics Menu
     (Contrasts, parametricT-tests and F-tests)' -- the contrasts matrix (a row per contrast, a
     column per EV), the T-tests' side, each F-test's name and restriction matrix, the HRF
     components to test and how to combine them, FDR / FWE adjustments, the contrast overlays'
     alpha, the threshold and whether to show the advanced menu; then
-    :func:`get_glm_advanced_statistic_params_gui` (``refuse_raises`` goes to it). Empty contrasts
-    and F-tests are discarded (with a warning). Returns the params, None for Cancel (or a failed
-    check in script mode), :data:`CLOSED` for a window's close button."""
+    :func:`get_glm_advanced_statistic_params_gui` (``refuse_raises`` and
+    ``fix_contingent_popups`` go to it). Empty contrasts and F-tests are discarded (with a
+    warning). Returns the params, None for Cancel (or a failed check in script mode),
+    :data:`CLOSED` for a window's close button."""
     use_default = bool(use_default)
     script_mode = use_default or not _interactive()
     keep_asking = True
@@ -1708,7 +1784,7 @@ def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None)
         ]
 
         temp = _ask(params_info, "Statistics Menu (Contrasts, parametricT-tests and F-tests)",
-                    use_default)                                            # :125-129
+                    use_default, fix_contingent_popups)                     # :125-129
         if _empty(temp):                                                    # :132-135
             return temp
 
@@ -1792,8 +1868,9 @@ def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None)
         else:
             params.numberFtests = float(actual_ftests)
             params.numberContrasts = float(actual_contrasts)
-            temp = get_glm_advanced_statistic_params_gui(v, params, use_default,
-                                                         refuse_raises=refuse_raises)
+            temp = get_glm_advanced_statistic_params_gui(
+                v, params, use_default, refuse_raises=refuse_raises,
+                fix_contingent_popups=fix_contingent_popups)
             if _empty(temp):                    # Cancel: this dialog again
                 if temp is CLOSED:
                     return temp
@@ -1822,7 +1899,8 @@ def _value_for_dialog(x):
 # ==============================================================================================
 # getGlmAdvancedStatisticParamsGUI.m
 # ==============================================================================================
-def get_glm_advanced_statistic_params_gui(v, params, use_default=False, *, refuse_raises=None):
+def get_glm_advanced_statistic_params_gui(v, params, use_default=False, *, refuse_raises=None,
+                                          fix_contingent_popups=True):
     """``params = getGlmAdvancedStatisticParamsGUI(thisView, params, useDefault)``: the dialog
     'Advanced Statistics Menu' -- noise-correlation correction, the test output (P, Z or
     -log10(P): the 'statisticalTestOutput' preference by default), parametric tests, the FWE and
@@ -1838,7 +1916,8 @@ def get_glm_advanced_statistic_params_gui(v, params, use_default=False, *, refus
     back with the choices reset: also when the statistics menu did not ask for it (params that
     ask for bootstrap tests with showAdvancedStatisticMenu off, a Recompute of a MATLAB analysis),
     so that the analysis never silently runs without an option the params ask for. Otherwise
-    (``use_default``, no GUI, or ``refuse_raises``) NotImplementedError."""
+    (``use_default``, no GUI, or ``refuse_raises``) NotImplementedError.
+    ``fix_contingent_popups``: mrParamsDefault's (:func:`glm_analysis_gui`)."""
     use_default = bool(use_default)
     refuse_raises = bool(refuse_raises) or use_default or not _interactive()
     show_anyway = False                     # (a refusal must be seen: the dialog is shown)
@@ -1982,7 +2061,8 @@ def get_glm_advanced_statistic_params_gui(v, params, use_default=False, *, refus
         ]
 
         dialog_shown = (_true(params.showAdvancedStatisticMenu) or show_anyway) and not use_default
-        temp = _ask(params_info, "Advanced Statistics Menu", not dialog_shown)   # :132-136
+        temp = _ask(params_info, "Advanced Statistics Menu", not dialog_shown,
+                    fix_contingent_popups)                                  # :132-136
         if _empty(temp):                                                    # :139-142
             return temp
         # no dialog shown (or nobody to ask): asking again gives the same answer

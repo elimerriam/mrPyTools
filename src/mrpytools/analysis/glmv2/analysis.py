@@ -33,10 +33,13 @@ Statistics (docs/differences.md, "GLM_v2 analysis: design, HRFs and statistics")
 default -- the effective degrees of freedom of a concatenation, the 'Or' T-equivalent, the
 adjusted 'Multiple-stage Step-up' p, events kept in their own run -- and ``matlab=True`` runs
 everything as MATLAB does (rdf n - p - 1, sqrt(F), MATLAB's 'Multiple-stage Step-up' map, events
-spilling into the next run, mrParamsDefault's contingent popups in script mode). The analysis'
-params record which: ``params.mrpytoolsStatistics`` 'corrected' or 'matlab' (as Combine/Transform
-Overlays records its overlays'; MATLAB ignores the field) -- a record, not a parameter: params given
-with it have it replaced; :func:`is_matlab_statistics` reads it (glmPlot's getEstimates switch).
+spilling into the next run, mrParamsDefault's contingent popups in script mode: glmAnalysisGUI's
+``fix_contingent_popups``). The analysis' params record which: ``params.mrpytoolsStatistics``
+'corrected' or 'matlab' (as Combine/Transform Overlays records its overlays'; MATLAB ignores the
+field) -- a record, not a parameter: params given with it have it replaced;
+:func:`is_matlab_statistics` reads it (glmPlot's getEstimates switch, and View/Modify Params &
+Recompute, which recomputes an analysis with the statistics it records -- the default ones for
+an analysis without the record, one MATLAB made).
 
 Not ported (refused before any computation, NotImplementedError naming the option): permutation
 tests and permutation-based FWE adjustment (MATLAB's own glmAnalysis errors on them: computeRandP
@@ -47,7 +50,6 @@ correlated-noise correction (covCorrection), spatial smoothing, the saturation c
 
 from __future__ import annotations
 
-import inspect
 import math
 from dataclasses import dataclass, field
 from typing import Any
@@ -295,15 +297,25 @@ def _roi_numbers(v, rois) -> list:
 
 
 def _percent_signal(v, scan, group_num) -> bool:
-    """concatTSeries' percentSignal, from the scan's .mat file (viewGet 'params'); 1 when the
-    scan has none (statistics.preprocessing_noise_model)."""
+    """concatTSeries' percentSignal for a concatenation, from the scan's .mat file (viewGet
+    'params'), which the noise model of the effective degrees of freedom needs
+    (statistics.preprocessing_noise_model). When it cannot be read -- the file does not load, or
+    holds no params.percentSignal -- a warning, and 1: concatTSeries' default (its dialog's and
+    concatTSeriesReconcileParams')."""
+    why = None
     try:
         mat = view_get(v, "params", scan, group_num)
-    except Exception:  # noqa: BLE001  (an unreadable .mat file: the default)
-        return True
-    p = mat.get("params") if isinstance(mat, MatStruct) else None
+    except Exception as e:  # noqa: BLE001  (an unreadable .mat file)
+        mat, why = None, f"its .mat file could not be read ({type(e).__name__}: {e})"
+    p = mat.get("params") if isinstance(mat, MatStruct) and "params" in mat else None
     if isinstance(p, MatStruct) and _defined(p, "percentSignal"):
         return _flag(p, "percentSignal")
+    if why is None:
+        why = "its .mat file holds no params.percentSignal" if isinstance(mat, MatStruct) \
+            else "it has no .mat file"
+    mlr.warn(f"(glmAnalysis) The concatTSeries parameters of scan {scan} are not known: {why}. "
+             "The effective degrees of freedom take its time series as converted to percent "
+             "signal (percentSignal 1, concatTSeries' default)")
     return True
 
 
@@ -485,9 +497,13 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
 
         # ---- the noise model of the preprocessing (the effective degrees of freedom)
         noise_model, rdf_mode = None, "matlab"
-        if switches["rdf_mode"] == "effective":
+        concat_info = d.get("concatInfo") if "concatInfo" in d else None
+        if switches["rdf_mode"] == "effective" and isinstance(concat_info, (MatStruct, dict)) \
+                and "runTransition" in concat_info and not is_empty(concat_info["runTransition"]):
+            # (concatTSeries' percentSignal is read only for a concatenation: a scan without its
+            # runTransition has MATLAB's n - p - 1, preprocessing_noise_model's None)
             noise_model = preprocessing_noise_model(
-                d.get("concatInfo"), percent_signal=_percent_signal(v, i_scan, group_num))
+                concat_info, percent_signal=_percent_signal(v, i_scan, group_num))
             if noise_model is not None:
                 rdf_mode = "effective"
 
@@ -1015,13 +1031,13 @@ def install_glm_analysis(v, result):
 
 # ============================================================================== the driver
 def _gui(v, params, *, group_name=None, scan_list=None, default_params=False, matlab=False):
-    """glmAnalysisGUI, passing the contingent-popups switch when the dialogs take it."""
+    """glmAnalysisGUI, with the contingent-popups switch of the statistics (``matlab``: MATLAB's
+    mrParamsDefault in script mode)."""
     from .dialogs import glm_analysis_gui
-    kwargs = dict(params=params, group_name=group_name, scan_list=scan_list,
-                  default_params=default_params)
-    if "fix_contingent_popups" in inspect.signature(glm_analysis_gui).parameters:
-        kwargs["fix_contingent_popups"] = statistics_switches(matlab)["fix_contingent_popups"]
-    return glm_analysis_gui(v, **kwargs)
+    return glm_analysis_gui(
+        v, params=params, group_name=group_name, scan_list=scan_list,
+        default_params=default_params,
+        fix_contingent_popups=statistics_switches(matlab)["fix_contingent_popups"])
 
 
 def glm_analysis(v, params=None, *, just_get_params=False, default_params=False, scan_list=None,
@@ -1037,7 +1053,8 @@ def glm_analysis(v, params=None, *, just_get_params=False, default_params=False,
 
     ``save=False``: install without saving (scripts, the reference comparison; MATLAB always
     saves). ``matlab=True``: MATLAB's statistics everywhere the port fixes them
-    (:func:`statistics_switches`), recorded as ``params.mrpytoolsStatistics`` 'matlab'."""
+    (:func:`statistics_switches`; the dialogs' mrParamsDefault too, with ``default_params``),
+    recorded as ``params.mrpytoolsStatistics`` 'matlab'."""
     progress = old_style_progress(progress)
     if params is None or just_get_params:                                # glmAnalysis.m:35-37
         params = _gui(v, params, scan_list=scan_list, default_params=default_params,
@@ -1055,21 +1072,29 @@ def glm_analysis(v, params=None, *, just_get_params=False, default_params=False,
 
 
 # ============================================================================== Recompute
-def recompute_glm_analysis(v, analysis, *, runner=None):
+def recompute_glm_analysis(v, analysis, *, runner=None, save=True):
     """GLM_v2's View/Modify Params & Recompute (GLM_v2Plugin.m:623-658 recomputeAnalysisCallback)
     for an analysis made by glmAnalysis -- and, as GLM_v2 maps them (:633-637), by eventRelated
     and eventRelatedGlm (their guiFunction eventRelatedGUI / eventRelatedGlmGUI): glmAnalysisGUI
     with the analysis' group and params (convertOldGlmParams brings old params up to date: an
     erAnal's become an hrfDeconvolution GLM, saved under the analysis' name, as MATLAB with
     GLM_v2 does), the tseriesFile field dropped when the group changed, then glmAnalysis with
-    ``runner`` (the GUI's job runner). Returns what glm_analysis returns; None when cancelled."""
+    ``runner`` (the GUI's job runner). Returns what glm_analysis returns; None when cancelled.
+
+    The statistics are those the analysis records (:func:`is_matlab_statistics`): an analysis
+    computed with MATLAB's (``matlab=True``) is recomputed with MATLAB's, dialogs included, one
+    computed with the port's -- or made by MATLAB, without the record -- with the port's; so
+    Recompute never switches an analysis to other statistics (merged with its saved file, the
+    file would hold scans computed both ways under one record).
+    ``save=False``: install without saving (a script; the menu saves, as MATLAB)."""
     group_name = analysis.get("groupName")                               # :630
     params = analysis.get("params")                                      # :638
-    params = _gui(v, params, group_name=group_name)                      # :640-641
+    matlab = is_matlab_statistics(params)
+    params = _gui(v, params, group_name=group_name, matlab=matlab)       # :640-641
     if params is None:                                                   # :643-645
         mlr.disp("(glmAnalysis) Analysis cancelled")
         return None
     if "groupName" in params and group_name != params.groupName and "tseriesFile" in params:
         params = params.copy(deep=False)                                 # :648-650
         params.rmfield("tseriesFile")
-    return glm_analysis(v, params, runner=runner)                        # :652-654
+    return glm_analysis(v, params, runner=runner, save=save, matlab=matlab)   # :652-654

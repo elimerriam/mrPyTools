@@ -4,6 +4,15 @@
 Saving over an existing file asks (Merge / Rename / Overwrite, following the 'overwritePolicy'
 preference) exactly as MATLAB does; ``method=`` skips the question. Merge reconciles old and new
 params/data with the analysis' own reconcile/merge functions and replaces the analysis in the view.
+
+FIX (data, docs/differences.md "GLM_v2 analysis: the driver and Recompute"): MATLAB merges two
+analyses of the same type and group (saveAnalysis.m:78) whatever function made them -- GLM_v2's
+glmAnalysis and eventRelatedGlm both make type 'glmAnal' (name 'glmAnal' when GLM_v2 recomputes
+an eventRelatedGlm analysis), so their scans, of two models, ended up in one file under one
+function. An existing analysis made by another function (both ``function`` fields present and
+different) takes MATLAB's own type-mismatch path: "Merge failed. Save analysis aborted.", the
+file untouched, the new analysis installed but not saved. ``fix_function_mismatch=False``
+reproduces MATLAB (merged by type and group alone).
 """
 
 from __future__ import annotations
@@ -55,12 +64,30 @@ def _analysis_index(v, analysis):
     return int(analysis)
 
 
-def _merge_analyses(v, analysis_num, old):
-    """Merge branch of saveAnalysis: returns the merged analysis or None (mismatch)."""
-    new = copy.deepcopy(view_get(v, "analysis", analysis_num))
-    if old.type != new.type or old.groupName != new.groupName:
+def _function_name(analysis):
+    """The analysis' ``function`` field, or None when it has none (old analyses)."""
+    get = getattr(analysis, "get", None)
+    name = get("function") if callable(get) else None
+    return name if isinstance(name, str) and name else None
+
+
+def _merge_analyses(v, analysis_num, old, filename="", *, fix_function_mismatch=True):
+    """Merge branch of saveAnalysis: returns the merged analysis or None (mismatch). The old
+    file's analysis must have the new one's type and group (saveAnalysis.m:78) -- and, unless
+    ``fix_function_mismatch`` is False (MATLAB), have been made by the same function."""
+    current = view_get(v, "analysis", analysis_num)
+    if old.type != current.type or old.groupName != current.groupName:
         mlr.warn("(saveAnalysis) Merge failed. Save analysis aborted.")
         return None
+    old_function, new_function = _function_name(old), _function_name(current)
+    if fix_function_mismatch and old_function and new_function and old_function != new_function:
+        mlr.warn(f"(saveAnalysis) Merge failed: {filename or 'the file'} holds a "
+                 f"'{current.type}' analysis made by {old_function}, this one was made by "
+                 f"{new_function}: merging would mix the two analyses' scans under one. Save "
+                 "analysis aborted (the file is unchanged; the analysis is kept in the view, "
+                 "File > Analysis > Save can save it under another name).")
+        return None
+    new = copy.deepcopy(current)
     if not has_function(new.get("mergeFunction")):
         # Deviation: MATLAB's feval errors on a missing function; ours passes unknown names
         # through, which here would keep only the new scans and silently drop the file's others
@@ -91,8 +118,10 @@ def _merge_analyses(v, analysis_num, old):
     return new
 
 
-def save_analysis(v, analysis=None, confirm=False, method=None):
-    """saveAnalysis: write ``<analysisDir>/<name>.mat``. Returns the path or None."""
+def save_analysis(v, analysis=None, confirm=False, method=None, *, fix_function_mismatch=True):
+    """saveAnalysis: write ``<analysisDir>/<name>.mat``. Returns the path or None.
+    ``fix_function_mismatch=False``: Merge as MATLAB, by type and group alone (module
+    docstring)."""
     num = _analysis_index(v, analysis)
     if num is None:
         raise RuntimeError(f"Bad analysis name: {analysis}")
@@ -106,7 +135,8 @@ def save_analysis(v, analysis=None, confirm=False, method=None):
         if m == "Merge":
             mlr.disp("(saveAnalysis) Merging with old analysis")
             old = session_io.load_analysis_file(os.path.join(directory, filename))
-            merged = _merge_analyses(v, num, old)
+            merged = _merge_analyses(v, num, old, filename,
+                                     fix_function_mismatch=fix_function_mismatch)
             if merged is None:
                 return None
             view_set(v, "deleteAnalysis", num)
@@ -125,9 +155,11 @@ def save_analysis(v, analysis=None, confirm=False, method=None):
     return session_io.save_analysis_file(a, os.path.join(directory, filename))
 
 
-def save_all_analyses(v, confirm=False, method=None):
+def save_all_analyses(v, confirm=False, method=None, *, fix_function_mismatch=True):
     n = int(view_get(v, "numberofAnalyses") or 0)
-    return [p for p in (save_analysis(v, i, confirm, method) for i in range(1, n + 1)) if p]
+    return [p for p in (save_analysis(v, i, confirm, method,
+                                      fix_function_mismatch=fix_function_mismatch)
+                        for i in range(1, n + 1)) if p]
 
 
 def _overlay_index(v, overlay, analysis_num):

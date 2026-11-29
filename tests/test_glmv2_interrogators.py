@@ -565,6 +565,44 @@ def test_compute_image_snr_dialogs(ses, monkeypatch, headless_ui):
     assert "ROI White Matter: other" in call.args[0] and "Scan 1:" in call.args[0]
 
 
+@pytest.mark.parametrize("answers, asked, shown", [
+    # the grey matter list's close button aborts (computeImageSNR.m:33-34) ...
+    ([[3], "window"], ["W", "G"], False),
+    # ... also when it closes the list asked again after 'Please select only one ROI'
+    ([[3], [1, 2], "window"], ["W", "G", "G"], False),
+    # its Cancel -- or OK with nothing chosen -- goes back to the white matter list (:35-36)
+    ([[3], "cancel", [3], "none", "window"], ["W", "G", "W", "G", "W"], False),
+    # the scan list's close button goes back to the grey matter list, as its Cancel (:42 tests
+    # greyRoiNum, never empty there: kept)
+    ([[3], [1], "window", [1], [2]], ["W", "G", "S", "G", "S"], True),
+], ids=["grey closed", "grey closed after the warning", "grey cancelled", "scans closed"])
+def test_compute_image_snr_close_button(ses, monkeypatch, headless_ui, answers, asked, shown):
+    """computeImageSNR tells the grey matter list's close button (buttondlg's 0 x 1: abort)
+    from its Cancel (0 x 0: back to the white matter list) as MATLAB does."""
+    from mrpytools.core import paramsinfo as P
+    v, _, _ = ses
+    seen = []
+    queue = list(answers)
+    short = {"Select White Matter ROI": "W", "Select Grey Matter ROI": "G", "Choose Scans": "S"}
+
+    def answer(title, items, pre=None, **kw):
+        seen.append(short[title])
+        a = queue.pop(0)
+        if isinstance(a, str):
+            P.note_dialog_end({"window": P.DIALOG_CLOSED, "cancel": P.DIALOG_CANCEL,
+                               "none": P.DIALOG_OK}[a])
+            return None
+        P.note_dialog_end(P.DIALOG_OK)
+        return list(a)
+    monkeypatch.setattr(mlr.ui, "select_from_list", answer)
+    assert G.compute_image_snr(v, [], 1, 1, 1, 1, []) is None
+    assert seen == asked and not queue
+    texts = headless_ui.calls_to("text_window")
+    assert bool(texts) == shown
+    if shown:
+        assert "Scan 2:" in texts[0].args[0] and "Scan 1:" not in texts[0].args[0]
+
+
 # ==============================================================================================
 # roiBaseOverlayPlot
 # ==============================================================================================

@@ -13,8 +13,12 @@ and their concatenation (concatTSeries: detrended, high-pass filtered, percent s
 * The stages: a single call, the stages run separately (compute in a thread with mlr and the view
   swapped out) and run_stages install the same analysis bit for bit; Cancel after the first
   block leaves view and session unchanged; refused options are refused before anything is read.
-* The statistics switch (``matlab``), its record, merging with a saved analysis, Recompute (also
-  of an erAnal, which becomes a GLM_v2 analysis as in MATLAB with GLM_v2) and the menu entries.
+* The statistics switch (``matlab``) -- to the dialogs and every switch of the core, both ways --,
+  its record (kept by Recompute), the percentSignal warning, merging with a saved analysis (and
+  the refusal to merge into a file another function made: eventRelatedGlm's recomputed),
+  Recompute (also of an erAnal, which becomes a GLM_v2 analysis as in MATLAB with GLM_v2), the
+  crash fixes (statistic ranges pooled over boxes that differ, all-NaN estimates) and the menu
+  entries.
 Nothing here touches the example data (the 7T session is in test_glmv2_analysis_reference.py).
 """
 
@@ -397,6 +401,64 @@ def test_subset_box_is_the_whole_volume_in_the_box(ses):
         assert np.isnan(a.d[0, scan - 1].ehdr[~inside]).all()
 
 
+def test_scans_with_different_boxes_pool_their_statistic_ranges(ses):
+    """Crash fix: with outputStatistic glmAnalysis.m:798-832 puts the scans' statistics side by
+    side (cell2mat), which errors when their boxes differ in x or z; here the T overlays' range
+    (and clip) is +- the largest |T| of both scans' boxes, the F overlay's [min max] of both."""
+    v = ses.v
+    p = _with_ftests(_params(v, analysisVolume="Subset box", outputStatistic=1.0), np.eye(2),
+                     names=["any"])
+    p = _set_scan_params(p, 1, subsetBox="[1 4;1 5;1 2]")
+    p = _set_scan_params(p, 2, subsetBox="[2 4;2 5;1 3]")        # (x and z differ)
+    GA.glm_analysis(v, p, save=False)
+    a = view_get(v, "analysis")
+    ov = _overlays(v)
+    assert np.isnan(ov["T (A)"].data[0, 0][:, :, 2]).all()        # (outside scan 1's box)
+    assert np.isnan(ov["T (A)"].data[0, 1][0]).all()              # (outside scan 2's box)
+    t = np.concatenate([np.ravel(ov[f"T ({n})"].data[0, s]) for n in "AB" for s in (0, 1)])
+    biggest = np.nanmax(np.abs(t))
+    assert biggest > np.nanmax(np.abs(np.concatenate(
+        [np.ravel(ov[f"T ({n})"].data[0, 0]) for n in "AB"]))) or biggest > np.nanmax(np.abs(
+            np.concatenate([np.ravel(ov[f"T ({n})"].data[0, 1]) for n in "AB"])))
+    for n in "AB":
+        assert np.array_equal(ov[f"T ({n})"].range, [[-biggest, biggest]])
+        assert np.array_equal(ov[f"T ({n})"].clip, [[-biggest, biggest]])
+    f = np.concatenate([np.ravel(ov["F (any)"].data[0, s]) for s in (0, 1)])
+    assert np.array_equal(ov["F (any)"].range, [[np.nanmin(f), np.nanmax(f)]])
+    assert a.d[0, 0].ehdr.shape == DIMS + (2, 1) and a.d[0, 1].ehdr.shape == DIMS + (2, 1)
+
+
+def test_estimates_without_any_value_get_range_and_clip_0_0(tmp_path, monkeypatch):
+    """Crash fix: glmAnalysis.m:722-733 / 757-770 take the 95th percentile of the estimates'
+    |values| by indexing the sorted values -- element 0 when there is none: boxes that hold only
+    voxels without signal (zeros: the percent conversion gives NaN) error in MATLAB; here the
+    estimate and contrast overlays (all NaN) get range and clip [0 0]."""
+    rng = np.random.default_rng(3)
+    data = [_series(rng, 0), _series(rng, 1)]
+    for d in data:
+        d[:3, :, 0, :] = 0.0                                     # (no signal in slice 1, x 1-3)
+    root = str(tmp_path / "s")
+    v = make_session(root, data, junk=JUNK, tr=TR, monkeypatch=monkeypatch)
+    try:
+        for s, name in ((1, "stim1.mat"), (2, "stim2.mat")):
+            _write_stimfile(root, name)
+            view_set(v, "curScan", s)
+            view_set(v, "stimfilename", name)
+        monkeypatch.setattr(mlr, "disp", lambda m: None)
+        p = _params(v, analysisVolume="Subset box", outputEstimatesAsOverlays=1.0,
+                    contrasts=np.array([[1.0, -1.0]]), numberContrasts=1.0)
+        for s in (1, 2):
+            p = _set_scan_params(p, s, subsetBox="[1 3;1 5;1 1]")
+        GA.glm_analysis(v, p, save=False)
+        ov = _overlays(v)
+        for name in ("A", "B", "A VS B"):
+            assert all(np.isnan(ov[name].data[0, s]).all() for s in (0, 1)), name
+            assert np.array_equal(ov[name].range, [[0.0, 0.0]]), name
+            assert np.array_equal(ov[name].clip, [[0.0, 0.0]]), name
+    finally:
+        close_session()
+
+
 def test_a_box_two_voxels_wide_is_computed_in_single_precision(ses, headless_ui):
     """MATLAB quirk kept: getNumSlicesAtATime switches to single precision when it would do two
     rows at a time -- also when the box is two voxels wide in x and fits (numRowsAtATime is
@@ -693,11 +755,44 @@ def test_matlab_switch_and_its_record(cses):
         "fix_run_spill": True, "fix_contingent_popups": True, "fix_contrast_ste_order": True}
 
 
-def test_the_switch_reaches_the_core(ses, monkeypatch):
-    """matlab=True passes MATLAB's arithmetic to every switch of the core the driver calls."""
-    from mrpytools.analysis.glmv2 import adjust as GJ, design as GD, statistics as GS
+def test_a_concatenation_whose_percent_signal_is_unknown_is_said(cses, headless_ui):
+    """The effective degrees of freedom need concatTSeries' percentSignal (the scan's .mat file):
+    when it cannot be read, a warning -- the port took 1 silently -- and concatTSeries' default
+    1; MATLAB's statistics (matlab=True) and a scan that is not a concatenation read nothing."""
+    v = cses.v
+    mlr.warn = headless_ui.warn
+    job = GA.prepare_glm_analysis(v, _params(v, "Concatenation"), save=False)
+    model = job.scans[0].noise_model
+    assert model is not None and headless_ui.warnings == []
+    path = os.path.splitext(view_get(v, "tseriesPathStr", 1, 2))[0] + ".mat"
+    mat = matfile.loadmat(path)
+    params = mat["params"].copy(deep=False)
+    params.rmfield("percentSignal")
+    mat["params"] = params
+    matfile.savemat(path, mat)                                 # (the session is in tmp)
+    with pytest.warns(UserWarning, match="percentSignal"):
+        job = GA.prepare_glm_analysis(v, _params(v, "Concatenation"), save=False)
+    assert headless_ui.warnings[-1].startswith("(glmAnalysis) The concatTSeries parameters of "
+                                               "scan 1 are not known: its .mat file holds no "
+                                               "params.percentSignal")
+    assert job.scans[0].noise_model is not None
+    assert job.scans[0].noise_model.percent_signal == model.percent_signal    # (1 again)
+    n = len(headless_ui.warnings)
+    GA.prepare_glm_analysis(v, _params(v, "Concatenation"), save=False, matlab=True)
+    GA.prepare_glm_analysis(v, _params(v, "Raw"), save=False)
+    assert len(headless_ui.warnings) == n
+
+
+@pytest.mark.parametrize("matlab", [False, True])
+def test_the_switch_reaches_the_dialogs_and_the_core(cses, monkeypatch, matlab):
+    """On a concatenation through the dialogs (defaultParams): the default passes every fix to
+    the dialogs (mrParamsDefault's contingent popups) and to every switch of the core the driver
+    calls, matlab=True MATLAB's arithmetic to all of them."""
+    from mrpytools.analysis.glmv2 import adjust as GJ, design as GD, dialogs as D, \
+        statistics as GS
     seen = {}
-    for mod, name, keys in ((GD, "make_design_matrix", ("fix_run_spill",)),
+    for mod, name, keys in ((D, "glm_analysis_gui", ("fix_contingent_popups",)),
+                            (GD, "make_design_matrix", ("fix_run_spill",)),
                             (GS, "get_glm_statistics", ("or_t_statistic", "rdf_mode")),
                             (GJ, "transform_statistic", ("multistage_step_up",))):
         real = getattr(mod, name)
@@ -706,11 +801,22 @@ def test_the_switch_reaches_the_core(ses, monkeypatch):
             seen[_name] = {key: k.get(key) for key in _keys}
             return _real(*a, **k)
         monkeypatch.setattr(mod, name, spy)
-    v = ses.v
-    GA.glm_analysis(v, _params(v), save=False, matlab=True)
-    assert seen == {"make_design_matrix": {"fix_run_spill": False},
-                    "get_glm_statistics": {"or_t_statistic": "sqrtF", "rdf_mode": "matlab"},
-                    "transform_statistic": {"multistage_step_up": "matlab"}}
+    v = cses.v
+    view_set(v, "curGroup", 2)                                  # (the dialogs' group)
+    out = GA.glm_analysis(v, None, default_params=True, save=False, matlab=matlab)
+    assert out is not None and out.groupName == "Concatenation"
+    assert out.mrpytoolsStatistics == ("matlab" if matlab else "corrected")
+    if matlab:
+        want = {"glm_analysis_gui": {"fix_contingent_popups": False},
+                "make_design_matrix": {"fix_run_spill": False},
+                "get_glm_statistics": {"or_t_statistic": "sqrtF", "rdf_mode": "matlab"},
+                "transform_statistic": {"multistage_step_up": "matlab"}}
+    else:
+        want = {"glm_analysis_gui": {"fix_contingent_popups": True},
+                "make_design_matrix": {"fix_run_spill": True},
+                "get_glm_statistics": {"or_t_statistic": "equivalent", "rdf_mode": "effective"},
+                "transform_statistic": {"multistage_step_up": "adjusted"}}
+    assert seen == want
 
 
 # ============================================================================ saving and merging
@@ -748,7 +854,45 @@ def test_recompute_reruns_the_glm_analysis_with_its_params(ses):
     for o1, o2 in zip(as_list(before.overlays), as_list(after.overlays)):
         for s in (0, 1):
             assert np.array_equal(o1.data[0, s], o2.data[0, s], equal_nan=True), o1.name
-    os.path.isfile(os.path.join(ses.root, "Raw", "glmAnalStats", "GLM.mat"))
+    assert os.path.isfile(os.path.join(ses.root, "Raw", "glmAnalStats", "GLM.mat"))
+
+
+@pytest.mark.parametrize("matlab", [False, True])
+def test_recompute_keeps_the_statistics_the_analysis_records(cses, monkeypatch, matlab):
+    """View/Modify Params & Recompute recomputes an analysis with the statistics it records -- the
+    dialogs' too -- and saves that record (the port switched every analysis to the default
+    statistics, and Merge then kept scans computed both ways under one record); an analysis
+    without the record (made by MATLAB) is recomputed with the default statistics."""
+    from mrpytools.analysis.glmv2 import dialogs as D
+    v = cses.v
+    p = _with_ftests(_params(v, "Concatenation", outputStatistic=1.0), np.eye(2))
+    GA.glm_analysis(v, p, save=False, matlab=matlab)
+    before = copy.deepcopy(view_get(v, "analysis"))
+    record = "matlab" if matlab else "corrected"
+    assert before.params.mrpytoolsStatistics == record
+    seen = []
+    real_gui = D.glm_analysis_gui
+    monkeypatch.setattr(D, "glm_analysis_gui",
+                        lambda *a, **k: seen.append(k["fix_contingent_popups"]) or real_gui(*a, **k))
+    out = R.recompute_analysis(v)                               # (saves, into the tmp session)
+    assert out.result.mrpytoolsStatistics == record and seen == [not matlab]
+    after = view_get(v, "analysis")
+    assert after.params.mrpytoolsStatistics == record
+    d = after.d[0, 0]
+    n, k = np.asarray(d.scm).shape
+    assert ("noiseModel" in d) is (not matlab) and (float(d.rdf) == n - k - 1) is matlab
+    for o1, o2 in zip(as_list(before.overlays), as_list(after.overlays)):
+        assert np.array_equal(o1.data[0, 0], o2.data[0, 0], equal_nan=True), o1.name
+    path = os.path.join(cses.root, "Concatenation", "glmAnalStats", "GLM.mat")
+    assert matfile.loadmat(path)["GLM"].params.mrpytoolsStatistics == record
+    # an analysis MATLAB made (no record): the default statistics; save=False writes nothing
+    made_by_matlab = copy.deepcopy(after)
+    made_by_matlab.params.rmfield(GA.STATISTICS_FIELD)
+    stamp = os.stat(path).st_mtime_ns
+    out = GA.recompute_glm_analysis(v, made_by_matlab, save=False)
+    assert out.mrpytoolsStatistics == "corrected" and seen[-1] is True
+    assert "noiseModel" in view_get(v, "analysis").d[0, 0]
+    assert os.stat(path).st_mtime_ns == stamp
 
 
 def test_recompute_hands_the_runner_on(ses, monkeypatch):
@@ -757,7 +901,8 @@ def test_recompute_hands_the_runner_on(ses, monkeypatch):
     calls = []
     monkeypatch.setattr(GA, "glm_analysis", lambda v, p, **k: calls.append(k) or "job")
     out = R.recompute_analysis(v, runner="the runner")
-    assert out.result == "job" and calls == [{"runner": "the runner"}]
+    assert out.result == "job" and calls == [{"runner": "the runner", "save": True,
+                                              "matlab": False}]
 
 
 def test_recompute_of_an_eranal_makes_a_glm_v2_analysis(ses):
@@ -778,6 +923,46 @@ def test_recompute_of_an_eranal_makes_a_glm_v2_analysis(ses):
         ("er", "deconvAnal", "glmAnalysis", "glmAnalysisGUI")
     assert view_get(v, "numberofAnalyses") == 1 and R.check_analysis_struct(a) == []
     assert a.params.hrfModel == "hrfDeconvolution"
+
+
+def test_an_eventrelatedglm_analysis_recomputed_is_not_merged_into_its_file(ses, monkeypatch,
+                                                                            headless_ui):
+    """GLM_v2 recomputes eventRelatedGlm's r2-only 'glmAnal' (name and type 'glmAnal' when no
+    test is asked for, glmAnalysisGUI.m:40): saved, it would merge into eventRelatedGlm's file
+    -- MATLAB merges by type and group (saveAnalysis.m:78), so its scans of the other model stay
+    there under function glmAnalysis. FIX: Merge failed, the file unchanged, the GLM_v2 analysis
+    installed unsaved; fix_function_mismatch=False shows MATLAB's mixed file."""
+    from mrpytools.analysis.glm import event_related_glm
+    from mrpytools.analysis.glmv2 import dialogs as D
+    from mrpytools.edit import filesave as FS
+    v = ses.v
+    event_related_glm(v, default_params=True, verbose=False)        # (saved, into tmp)
+    old = view_get(v, "analysis")
+    assert (old.name, old.type, old.function) == ("glmAnal", "glmAnal", "eventRelatedGlm")
+    path = os.path.join(ses.root, "Raw", "glmAnal", "glmAnal.mat")
+    before = open(path, "rb").read()
+    real_gui = D.glm_analysis_gui
+
+    def no_tests_scan_1(*a, **k):                    # (the user asks for no test, scan 1)
+        p = real_gui(*a, **k)
+        p.computeTtests, p.scanNum = 0.0, 1.0
+        return p
+    monkeypatch.setattr(D, "glm_analysis_gui", no_tests_scan_1)
+    mlr.warn = headless_ui.warn
+    with pytest.warns(UserWarning, match="Merge failed"):
+        out = R.recompute_analysis(v)
+    a = view_get(v, "analysis")
+    assert out.analysis_type.name == "glmAnalysis" and view_get(v, "numberofAnalyses") == 1
+    assert (a.name, a.type, a.function) == ("glmAnal", "glmAnal", "glmAnalysis")
+    assert open(path, "rb").read() == before                        # not merged
+    assert headless_ui.warnings[-1].startswith("(saveAnalysis) Merge failed: glmAnal.mat")
+    assert "made by eventRelatedGlm" in headless_ui.warnings[-1] and \
+        "made by glmAnalysis" in headless_ui.warnings[-1]
+    # MATLAB's merge: scan 1 GLM_v2's, scan 2 still eventRelatedGlm's d, under glmAnalysis
+    assert FS.save_analysis(v, method="Merge", fix_function_mismatch=False) == path
+    mixed = matfile.loadmat(path)["glmAnal"]
+    assert mixed.function == "glmAnalysis"
+    assert "nHrfComponents" in mixed.d[0, 0] and "nHrfComponents" not in mixed.d[0, 1]
 
 
 def test_recompute_of_a_cancelled_dialog(ses, monkeypatch, headless_ui):

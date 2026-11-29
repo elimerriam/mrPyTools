@@ -115,19 +115,28 @@ def test_cancel_restores_the_overlay(dlg):
 
 
 def test_set_many_overlays(dlg, monkeypatch):
+    """Set many overlays: selectInList(thisView,'overlays','Select overlays to modify')
+    (editOverlayGUImrParams.m:355) -- 'All' last, the current overlay ticked --; the current
+    overlay's display settings go to those chosen ('All': every one), the current overlay is
+    set back; Cancel changes nothing."""
     v, d = dlg
     prefs.set_pref("overlayRangeBehaviour", "Classic")
     EO.edit_overlay(v)
     d.edit(overlayCmap="hot", numColors=32.0, overlayClip=np.array([[0.3, 0.6]]))
-    monkeypatch.setattr(mlr, "ask", lambda q, choices=None, default=None: [1, 2])
+    seen, answers = [], [[4], None]
+
+    def select(title, items, preselected=None, *, default=None):
+        seen.append((title, list(items), list(preselected or [])))
+        return answers.pop(0)
+    monkeypatch.setattr(mlr.ui, "select_from_list", select)
     assert EO.set_many_overlays(v)
+    assert seen[-1] == ("Select overlays to modify", ["co", "amp", "ph", "All"], [3])
     for n in (1, 2, 3):
         o = view_get(v, "overlay", n)
         np.testing.assert_allclose(o.clip, [[0.3, 0.6]])
         assert o.colormap.shape == (32, 3)
     assert view_get(v, "curOverlay") == 3
-    monkeypatch.setattr(mlr, "ask", lambda q, choices=None, default=None: None)
-    assert not EO.set_many_overlays(v)
+    assert not EO.set_many_overlays(v) and len(seen) == 2
 
 
 def test_no_analysis_or_several_overlays(dlg, monkeypatch):

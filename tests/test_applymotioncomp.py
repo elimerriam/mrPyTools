@@ -485,12 +485,109 @@ def test_the_dialogs(sess, headless_ui, monkeypatch):
                                               "destinationGroupName"]
     assert cell_items(cell_items(pi[0])[1]) == ["Raw", "MotionComp"]
     assert view_get(v, "groupNames") == ["Raw", "MotionComp"]          # (only the params)
-    # cancelled: in the group dialog, in a scan list -- MATLAB's mrMsgBox (verbose 'No': disp)
-    monkeypatch.setattr(mlr.ui, "select_from_list", lambda *a, **k: None)
-    assert AMC.apply_motion_comp_transform(v) is None
+    # Cancel in the group dialog: MATLAB's mrMsgBox (verbose 'No': disp)
     monkeypatch.setattr(mlr.ui, "params_dialog", lambda *a, **k: None)
     assert AMC.apply_motion_comp_transform(v) is None
-    assert headless_ui.messages[-2:] == ["motion compensation cancelled"] * 2
+    assert headless_ui.messages[-1] == "motion compensation cancelled"
+
+
+class _Lists:
+    """``mlr.ui.select_from_list`` answering in turn: scan numbers (OK), 'cancel', 'none' (OK
+    with nothing chosen) or 'window' (the window's close button), each noted as QtUI notes it;
+    records (title, items, preselected). Runs out -- an IndexError -- rather than loop."""
+
+    def __init__(self, monkeypatch, *answers):
+        from mrpytools.core import paramsinfo as P
+        self._P = P
+        self.answers = list(answers)
+        self.seen = []
+        monkeypatch.setattr(mlr.ui, "select_from_list", self)
+
+    def __call__(self, title, items, preselected=None, *, default=None):
+        P = self._P
+        self.seen.append((title, list(items), list(preselected or [])))
+        a = self.answers.pop(0)
+        if isinstance(a, str):
+            P.note_dialog_end({"cancel": P.DIALOG_CANCEL, "none": P.DIALOG_OK,
+                               "window": P.DIALOG_CLOSED}[a])
+            return None
+        P.note_dialog_end(P.DIALOG_OK)
+        return list(a)
+
+
+class _Groups:
+    """The group dialog answering in turn (a dict of the three groups, or None: Cancel);
+    records each paramsInfo."""
+
+    def __init__(self, monkeypatch, *answers):
+        self.answers = list(answers)
+        self.infos = []
+        monkeypatch.setattr(mlr.ui, "params_dialog", self)
+
+    def __call__(self, title, info, defaults=None, **k):
+        self.infos.append(info)
+        return self.answers.pop(0)
+
+
+def test_the_dialogs_go_back_as_matlabs(sess, headless_ui, monkeypatch):
+    """applyMotionCompTransform.m:63-95: Cancel -- or OK with nothing chosen -- in the
+    motion-compensated list goes back to the group dialog, preset with the groups just chosen
+    (mrParamsCopyFields at every pass, :98) and keeping the motion-compensated scans when their
+    group stays; in the target list it goes back to the motion-compensated list (the break leaves
+    only the inner loop), preset with the scans chosen last; nothing is cancelled meanwhile."""
+    v, _ = sess
+    groups = {"motionCorrectedGroupName": "MotionComp", "targetsGroupName": "Raw",
+              "destinationGroupName": "MotionComp"}
+    dlg = _Groups(monkeypatch, groups, groups, groups)
+    lists = _Lists(monkeypatch, "cancel", "none", [2],          # MC list: back, back, [2]
+                   "cancel",                                    # targets: back to the MC list
+                   [1, 2], "none",                              # MC [1, 2]; targets: back
+                   [1, 2], [3], [3, 4])                         # MC; targets: warning, [3, 4]
+    params = AMC.apply_motion_comp_transform(v, just_get_params=True)
+    assert not lists.answers and not dlg.answers                # every answer used, in order
+    titles = [s[0] for s in lists.seen]
+    assert titles == ["Select Motion-compensated scans"] * 3 + ["Select target scans"] + \
+        ["Select Motion-compensated scans", "Select target scans"] + \
+        ["Select Motion-compensated scans"] + ["Select target scans"] * 2
+    assert [s[2] for s in lists.seen] == [[1, 2], [1, 2], [1, 2],   # MotionComp's scans
+                                          [1, 2, 3, 4],             # every target of Raw
+                                          [2],                      # the last choice
+                                          [1, 2, 3, 4], [1, 2], [1, 2, 3, 4], [3]]
+    # the group dialog at its 2nd and 3rd pass: the groups chosen at the 1st on top
+    assert [info[0][1][0] for info in dlg.infos] == ["Raw", "MotionComp", "MotionComp"]
+    assert [info[2][1][0] for info in dlg.infos] == ["Raw", "MotionComp", "MotionComp"]
+    np.testing.assert_array_equal(params.motionCorrectedScanList, [[1, 2]])
+    np.testing.assert_array_equal(params.targetScanList, [[3, 4]])
+    assert (params.motionCorrectedGroupName, params.destinationGroupName) == ("MotionComp",
+                                                                           "MotionComp")
+    assert headless_ui.warnings == ["(applyMotionCompTransform) the number of motion-compensated "
+                                    "and target scans must be identical"]
+    assert "motion compensation cancelled" not in headless_ui.messages
+
+
+@pytest.mark.parametrize("answers", [("window",), ([1, 2], "window"), ([1, 2], "cancel", "window")],
+                         ids=["motion-compensated list", "target list", "after going back"])
+def test_the_close_button_cancels(sess, headless_ui, monkeypatch, answers):
+    """applyMotionCompTransform.m:66-68, 81-83: closing a scan list's window (buttondlg's 0 x 1)
+    cancels -- mrMsgBox('motion compensation cancelled'), no params."""
+    v, _ = sess
+    groups = {"motionCorrectedGroupName": "MotionComp", "targetsGroupName": "Raw",
+              "destinationGroupName": "MotionComp"}
+    _Groups(monkeypatch, groups)
+    lists = _Lists(monkeypatch, *answers)
+    assert AMC.apply_motion_comp_transform(v, just_get_params=True) is None
+    assert not lists.answers and len(lists.seen) == len(answers)
+    assert headless_ui.messages[-1] == "motion compensation cancelled"
+
+
+def test_without_a_gui_a_scan_list_cancels(sess, headless_ui):
+    """Without a GUI the lists answer nothing: the command is cancelled at the first list
+    (MATLAB's way back to the group dialog would ask the same for ever)."""
+    v, _ = sess
+    assert AMC.apply_motion_comp_transform(v, just_get_params=True) is None
+    assert len(headless_ui.calls_to("select_from_list")) == 1
+    assert len(headless_ui.calls_to("params_dialog")) == 1
+    assert headless_ui.messages[-1] == "motion compensation cancelled"
 
 
 def test_defaults_without_a_dialog(sess, headless_ui):

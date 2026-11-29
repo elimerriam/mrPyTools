@@ -23,7 +23,10 @@ patches of different stimuli never overlap: their order does not show). The poly
 themselves are also kept in ``StimsPlot.patches`` in MATLAB's drawing order; the run
 transitions are the panel's dotted vertical lines (``StimsPlot.vlines``). :func:`stims_panel`
 puts it all into a :class:`~mrpytools.plot.figure.Panel`, with MATLAB's legend (the stimuli
-drawn -- a filled box each, as MATLAB's legend shows a patch --, then 'Run Transitions').
+drawn -- a filled box each, as MATLAB's legend shows a patch --, then 'Run Transitions') in the
+axes when asked; :func:`stims_legend_panel` puts that legend into a panel of its own instead
+(:func:`legend_panel`: no axes, only the legend), as plotExperimentalDesign places it beside the
+axes, in the eighth of the figure's width right of them (getGlmEVParamsGUI.m:395-396).
 """
 
 from __future__ import annotations
@@ -36,7 +39,8 @@ import numpy as np
 from ...mlab import cell_items, hsv, iscell, mround
 from ...plot.figure import BLACK, Panel, Trace
 
-__all__ = ["StimsPlot", "plot_stims", "plot_frame", "stims_panel", "random_colors"]
+__all__ = ["StimsPlot", "plot_stims", "plot_frame", "stims_panel", "stims_legend",
+           "stims_legend_panel", "legend_panel", "random_colors"]
 
 
 # ----------------------------------------------------------------------------- randomColors.m
@@ -210,22 +214,63 @@ def plot_stims(stim_onsets, stim_durations=None, frame_period=None, colors=None,
                      bottom=bottom, top=top, vlines=[(x, BLACK, ":") for x in transitions])
 
 
+def stims_legend(sp: StimsPlot, legend, transition_label="Run Transitions") -> list:
+    """The legend entries of ``sp`` as plotExperimentalDesign makes them
+    (getGlmEVParamsGUI.m:388-394): a Trace per stimulus drawn -- its fill, which a legend shows as
+    a filled box -- labelled with its ``legend`` name (``legendStrings = EVnames(h>0)``), then,
+    when there are run transitions, plotStims' dotted black line (':k') labelled
+    ``transition_label``."""
+    out = []
+    for k, t in enumerate(sp.stim_traces):
+        if t is None:
+            continue
+        label = str(legend[k]) if legend is not None and k < len(legend) else ""
+        out.append(dataclasses.replace(t, label=label))
+    if sp.transitions:
+        out.append(Trace(np.array([np.nan]), np.array([np.nan]), "line", BLACK,
+                         label=transition_label, linestyle=":"))     # plotStims' ':k'
+    return out
+
+
 def stims_panel(sp: StimsPlot, row=0, col=0, *, title="", legend=None,
                 transition_label="Run Transitions", **kwargs) -> Panel:
     """A :class:`~mrpytools.plot.figure.Panel` showing ``sp``: its filled patches, the run
     transitions as dotted black vertical lines, MATLAB's limits and x label. ``legend``: one
     label per stimulus (plotExperimentalDesign's EVnames); the stimuli drawn get theirs
     (``legendStrings = EVnames(h>0)``) and, when there are run transitions, a black entry
-    ``transition_label`` follows. Other keyword arguments go to the Panel (rowspan, colspan,
-    tag, ...)."""
-    traces = []
-    for k, t in enumerate(sp.stim_traces):
-        if t is None:
-            continue
-        label = str(legend[k]) if legend is not None and k < len(legend) else ""
-        traces.append(dataclasses.replace(t, label=label))
-    if legend is not None and sp.transitions:
-        traces.append(Trace(np.array([np.nan]), np.array([np.nan]), "line", BLACK,
-                            label=transition_label, linestyle=":"))     # plotStims' ':k'
+    ``transition_label`` follows -- a legend in the axes (:func:`stims_legend_panel` puts it
+    beside them, where plotExperimentalDesign does). Other keyword arguments go to the Panel
+    (rowspan, colspan, tag, ...)."""
+    if legend is None:
+        traces = [dataclasses.replace(t, label="") for t in sp.stim_traces if t is not None]
+    else:
+        traces = stims_legend(sp, legend, transition_label)
     return Panel(row, col, title=title, xlabel=sp.xlabel, traces=traces, xlim=sp.xlim,
                  ylim=sp.ylim, vlines=list(sp.vlines), legend=legend is not None, **kwargs)
+
+
+def legend_panel(entries, row=0, col=0, *, rowspan=1, colspan=1, tag="") -> Panel:
+    """A panel without axes that holds only a legend -- MATLAB's legend placed in a box of its
+    own beside the axes ('box','off'): one entry per Trace of ``entries``, with its label and
+    look (a 'fill' -- a filled box, as MATLAB's legend shows a patch --, a line with its line
+    style and colour, a marker), its data moved outside the panel's limits so that only the
+    legend shows."""
+    traces = []
+    for t in entries:
+        if t.style == "fill":
+            xy = dict(x=np.array([-10.0, -9.0, -9.0, -10.0]),
+                      y=np.array([-10.0, -10.0, -9.0, -9.0]))
+        else:
+            xy = dict(x=np.array([-10.0]), y=np.array([-10.0]))
+        traces.append(dataclasses.replace(t, err=None, **xy))
+    return Panel(row, col, rowspan=rowspan, colspan=colspan, traces=traces, legend=True,
+                 axis_off=True, xlim=(0.0, 1.0), ylim=(0.0, 1.0), tag=tag)
+
+
+def stims_legend_panel(sp: StimsPlot, legend, row=0, col=0, *, transition_label="Run Transitions",
+                       **kwargs) -> Panel:
+    """``sp``'s legend (:func:`stims_legend`) in a panel of its own (:func:`legend_panel`):
+    plotExperimentalDesign's ``legend(h, legendStrings, 'position', getSubplotPosition(2, cScan,
+    [7 1], ...))``, the column right of the axes. Other keyword arguments go to
+    :func:`legend_panel` (rowspan, colspan, tag)."""
+    return legend_panel(stims_legend(sp, legend, transition_label), row, col, **kwargs)

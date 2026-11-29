@@ -79,7 +79,22 @@ class FillItem(pg.GraphicsObject):
     QPainterPath, each subpath closed, filled with ``brush`` under the non-zero winding rule
     (the union of the polygons: all turn the same way) and, when ``pen`` is not None, outlined
     with it (a cosmetic pen: its width is in pixels). Its data bounds -- the vertices' range --
-    are what pyqtgraph's data items report to the ViewBox's automatic range."""
+    are what pyqtgraph's data items report to the ViewBox's automatic range.
+
+    An opaque face is filled twice, antialiased and then not (:meth:`draw_path`). Antialiasing
+    alone paints each pixel an edge crosses with the face's coverage of it, over what is already
+    there; where two items share an edge -- plotStims' diagonal stripes, its abutting boxes of
+    different stimuli: one item per stimulus -- the pixel gets c of the first and 1 - c of the
+    second over c(1 - c) of the background, up to a quarter of the white showing through as a
+    light seam (MATLAB's multisampled patches have none). The aliased fill paints every pixel
+    whose centre the face holds in its colour, so each pixel an edge crosses ends as a blend of
+    the two faces, never of the background; the antialiased ramp stays on pixels whose centre is
+    outside (a box against the background is drawn 0.25 pixel wider on average, a box narrower
+    than a pixel never vanishes -- antialiasing off would lose it and stair-step the stripes, an
+    outline in the face colour would widen every box by a pixel). A translucent face (or a
+    pattern) is filled once: filled twice it would be darker; its seams stay faint (at alpha .5
+    a seam shows 56% of the background where the faces show 50%). An edge (``pen``) is drawn
+    over the seam either way."""
 
     def __init__(self, polygons, brush, pen=None):
         super().__init__()
@@ -140,25 +155,35 @@ class FillItem(pg.GraphicsObject):
         self.prepareGeometryChange()
 
     def paint(self, p, *args):
-        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, self._antialias)
-        p.fillPath(self._path, self.brush)
+        self.draw_path(p, self._path)
+
+    def draw_path(self, p, path):
+        """Draw ``path`` with ``p`` as the item draws its polygons: the face antialiased (as the
+        'antialias' configuration option was when the item was made), an opaque face once more
+        without antialiasing (the class docstring: no seams between items), then the edge."""
+        hint = QtGui.QPainter.RenderHint.Antialiasing
+        p.setRenderHint(hint, self._antialias)
+        p.fillPath(path, self.brush)
+        if self._antialias and self.brush.isOpaque():
+            p.setRenderHint(hint, False)
+            p.fillPath(path, self.brush)
+            p.setRenderHint(hint, True)
         if self.pen is not None:
-            p.strokePath(self._path, self.pen)
+            p.strokePath(path, self.pen)
 
 
 class FillSample(pg.ItemSample):
     """The legend entry of a 'fill' trace (a :class:`FillItem`): a box filled and outlined as
-    the polygons are -- MATLAB's legend shows a patch so -- instead of pyqtgraph's line sample.
-    A click hides and shows the trace, as pyqtgraph's samples do."""
+    the polygons are (``FillItem.draw_path``) -- MATLAB's legend shows a patch so -- instead of
+    pyqtgraph's line sample. A click hides and shows the trace, as pyqtgraph's samples do."""
 
     def paint(self, p, *args):
         item = self.item
         if not item.isVisible():
             return
-        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
-        p.setBrush(item.brush)
-        p.setPen(item.pen if item.pen is not None else QtGui.QPen(QtCore.Qt.PenStyle.NoPen))
-        p.drawRect(QtCore.QRectF(2.0, 4.0, 16.0, 12.0))
+        box = QtGui.QPainterPath()
+        box.addRect(QtCore.QRectF(2.0, 4.0, 16.0, 12.0))
+        item.draw_path(p, box)
 
 
 def _fill_item(t: Trace) -> FillItem:
@@ -202,6 +227,13 @@ def _draw_trace(plot: pg.PlotItem, t: Trace, *, ignore_bounds=False) -> list:
         add(pg.ErrorBarItem(x=x, y=y, top=e, bottom=e, beam=0, pen=pg.mkPen(col, width=t.width)))
     sym = _SYMBOLS.get(t.symbol or "", "o")
     line_pen = pg.mkPen(col, width=t.width, style=_line_style(t))
+    # the markers: filled and outlined in the trace's colour, or in its markerfacecolor /
+    # edgecolor when given (MATLAB's MarkerFaceColor / MarkerEdgeColor; the edge as wide as the
+    # line, MATLAB's LineWidth); a legend entry (pyqtgraph's ItemSample) draws them so too
+    face, edge = getattr(t, "markerfacecolor", None), getattr(t, "edgecolor", None)
+    sym_brush = col if face is None else _rgba(face, getattr(t, "alpha", 1.0))
+    sym_pen = col if edge is None else pg.mkPen(_rgba(edge, getattr(t, "alpha", 1.0)),
+                                                width=t.width)
     if t.style == "bars":                              # MATLAB bar()
         add(pg.BarGraphItem(x=x, height=y, width=t.width, brush=col,
                             pen=pg.mkPen((0, 0, 0), width=1)))
@@ -209,11 +241,11 @@ def _draw_trace(plot: pg.PlotItem, t: Trace, *, ignore_bounds=False) -> list:
         add(pg.PlotDataItem(x, y, pen=line_pen, name=name, **gaps))
     elif t.style == "linepoints":                      # MATLAB 'k.-'
         add(pg.PlotDataItem(x, y, pen=line_pen, symbol=sym,
-                            symbolSize=8 if t.symbol else 4, symbolBrush=col, symbolPen=col,
-                            name=name, **gaps))
+                            symbolSize=8 if t.symbol else 4, symbolBrush=sym_brush,
+                            symbolPen=sym_pen, name=name, **gaps))
     elif t.style == "points":
         add(pg.PlotDataItem(x, y, pen=None, symbol=sym, symbolSize=8 if t.symbol else 4,
-                            symbolBrush=col, symbolPen=col, name=name))
+                            symbolBrush=sym_brush, symbolPen=sym_pen, name=name))
     elif t.style == "circles":                         # MATLAB 'ro' / 'go': open circles
         add(pg.PlotDataItem(x, y, pen=None, symbol="o", symbolSize=9, symbolBrush=None,
                             symbolPen=pg.mkPen(col, width=1.5), name=name))

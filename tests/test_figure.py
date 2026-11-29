@@ -263,6 +263,26 @@ def test_fill_trace_fields_and_validation():
     assert (p.width, p.label, p.alpha, p.edgecolor) == (0.8, "b", 1.0, None)
 
 
+def test_marker_face_and_edge_colours():
+    """A marked line's look (MATLAB's MarkerFaceColor and MarkerEdgeColor, glmPlot's plotEhdr):
+    ``markerfacecolor`` and ``edgecolor`` RGB triples (floats), None by default -- the markers
+    then take the trace's colour, as before; bad values refused when the spec is built."""
+    import dataclasses
+    t = F.Trace(np.arange(3.0), np.ones(3), "linepoints", (0, 1, 0), 2.0, symbol="o",
+                markerfacecolor=np.array([1, 165 / 255, 0]), edgecolor=F.BLACK)
+    assert t.markerfacecolor == (1.0, 165 / 255, 0.0) and isinstance(t.markerfacecolor[2], float)
+    assert t.edgecolor == (0.0, 0.0, 0.0) and t.color == (0, 1, 0) and t.width == 2.0
+    d = F.Trace(np.zeros(2), np.zeros(2), "points")
+    assert d.markerfacecolor is None and d.edgecolor is None
+    for bad in ((1, 0), (1, 0, 0, 1)):
+        with pytest.raises(ValueError, match="markerfacecolor"):
+            F.Trace(np.zeros(2), np.zeros(2), "points", markerfacecolor=bad)
+    # the new field comes last: the positional ones keep their places
+    names = [f.name for f in dataclasses.fields(F.Trace)]
+    assert names[-1] == "markerfacecolor" and names[:8] == ["x", "y", "style", "color", "width",
+                                                           "err", "symbol", "label"]
+
+
 def test_fill_polygons_split_at_nans_and_close():
     """The polygons of a 'fill' trace: split where x or y is not finite, a closing repeat of
     the first vertex dropped (a window closes every polygon), runs of fewer than two vertices
@@ -337,3 +357,41 @@ def test_plot_stims_fills_its_patches_as_matlabs_plotframe():
     last = stims_panel(sp, legend=["A", "B", "C"]).traces[-1]
     assert (last.label, last.style, last.linestyle, last.color) == ("Run Transitions", "line",
                                                                     ":", F.BLACK)
+
+
+def test_plot_stims_legend_in_a_panel_of_its_own():
+    """plotExperimentalDesign's legend sits beside the axes, in a box of its own
+    (getGlmEVParamsGUI.m:395-396): stims_legend_panel gives a panel without axes holding only
+    the legend -- a filled box per stimulus drawn, in its colour, then plotStims' ':k' 'Run
+    Transitions' --, its entries outside the panel's limits; stims_panel without a legend is as
+    before (glmPlot's), with one it still draws the legend in the axes."""
+    from mrpytools.analysis.glmv2.plotstims import (legend_panel, plot_stims, stims_legend,
+                                                    stims_legend_panel, stims_panel)
+    m = np.zeros((8, 3))
+    m[1:3, 0] = 1
+    m[6, 2] = 1
+    colors = np.array([[1, 0, 0], [0, 0, 1], [0, 1, 0]], dtype=float)
+    sp = plot_stims(m, None, 2.0, colors, (0.0, 1.0), np.array([[1, 4], [5, 8]]))
+    p = stims_legend_panel(sp, ["A", "B", "C"], 1, 7, colspan=1, tag="legend1")
+    assert (p.row, p.col, p.colspan, p.tag) == (1, 7, 1, "legend1")
+    assert p.legend and p.axis_off and p.xlim == (0.0, 1.0) and p.ylim == (0.0, 1.0)
+    assert [(t.label, t.style, t.color) for t in p.traces] == [
+        ("A", "fill", (1.0, 0.0, 0.0)), ("C", "fill", (0.0, 1.0, 0.0)),
+        ("Run Transitions", "line", F.BLACK)]                    # (B is never on: no entry)
+    assert p.traces[-1].linestyle == ":" and p.traces[0].alpha == 1.0 and \
+        p.traces[0].edgecolor is None
+    for t in p.traces:                               # (drawn where the panel does not show)
+        assert np.nanmax(np.asarray(t.x)) < 0 and np.nanmax(np.asarray(t.y)) < 0
+    assert len(F.fill_polygons(p.traces[0])) == 1                # (one box, not the patches)
+    assert [t.label for t in stims_legend(sp, ["A", "B", "C"])] == ["A", "C", "Run Transitions"]
+    # no run transitions: no 'Run Transitions' entry
+    sp2 = plot_stims(m, None, 2.0, colors, (0.0, 1.0))
+    assert [t.label for t in stims_legend_panel(sp2, ["A", "B", "C"]).traces] == ["A", "C"]
+    # stims_panel: no legend -- unlabelled fills, no legend; with one -- the legend in the axes
+    plain = stims_panel(sp)
+    assert not plain.legend and [t.label for t in plain.traces] == ["", ""]
+    assert stims_panel(sp, legend=["A", "B", "C"]).legend
+    # legend_panel takes any traces: a dashed red line keeps its line style
+    q = legend_panel([F.Trace(np.array([np.nan]), np.array([np.nan]), "line", F.RED,
+                              label="Run transitions", linestyle="--")], 7, 0)
+    assert (q.row, q.col) == (7, 0) and q.traces[0].linestyle == "--" and q.traces[0].color == F.RED

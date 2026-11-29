@@ -8,12 +8,18 @@ For each recorded run (``ref.runs``) the driver runs headless on the same sessio
 glmAnalysis was given) -- for the ROI runs with the run's ROIs installed as MATLAB had them
 (``ref.rois``) -- and the analysis it installs is compared with MATLAB's
 (``ref.runs(k).analysis``, cropped to the run's box by the script): the analysis' fields and
-params; d's fields (MATLAB's ``dicom`` aside: viewGet 'dicom' is not ported) -- the design,
-HRFs, stimulus volumes and durations, the estimates and residual variance in the box, rdf, mdf,
-the tests' definitions --; every overlay in MATLAB's order with its name, data in the box, range,
-clip, colormap, colormapType, alpha overlay and exponent, interrogator and the other fields;
-glmAnalysis' second output; and getEstimates on the driver's own d against MATLAB's
+params, its clipAcrossOverlays (isanalysis'); d's fields (MATLAB's ``dicom`` aside: viewGet
+'dicom' is not ported) -- the design, HRFs, stimulus volumes and durations, the estimates and
+residual variance in the box and their class, rdf, mdf, the tests' definitions --; every overlay
+in MATLAB's order with its name, data in the box, range and clip (and their classes), colormap,
+colormapType, alpha overlay and exponent, interrogator, its per-scan params and the other
+fields; glmAnalysis' second output; MATLAB's saveAnalysis call (the stand-in's record: one, with
+the analysis' name); and getEstimates on the driver's own d against MATLAB's
 (``ref.runs(k).estimates``).
+
+MATLAB's runs each fit in one block (its maxBlocksize is at least 250e6) and the ROI runs in one
+batch of loads: test_blocks_and_batches_match_matlab runs a box case and an ROI case again with a
+maxBlocksize that makes three of them, against the same record.
 
 ``matlab=True`` reproduces MATLAB's statistics (test_driver_matches_matlab). The port's default
 statistics (``matlab=False``: the effective degrees of freedom of the concatenation, the 'Or'
@@ -23,8 +29,9 @@ for every run whose design the run-spill fix leaves unchanged (test_default_stat
 
 Tolerances by the class MATLAB stored (``ref.prefs.defaultPrecision``), as in
 tests/test_glmv2_reference.py (whose helpers this module uses): double ~1e-9 relative (p values
-also a few 1e-16 absolutely, adjusted p 1e-12), single 1e-5 relative plus 1e-5 of the array's
-largest value (p maps 2e-3 relative); Z and -log10(P) compared through the p they stand for.
+also a few 1e-16 absolutely, adjusted p 1e-12; T and F 1e-8), single 1e-5 relative plus 1e-5 of
+the array's largest value (p maps 2e-3 relative); Z and -log10(P) compared through the p they
+stand for; an overlay's range and clip with its values' tolerance (the p maps' constants 1e-12).
 """
 
 import numpy as np
@@ -117,6 +124,15 @@ def _p_kind(name):
     return "P value"
 
 
+def _overlay_tols(name, want):
+    """(rtol, atol) of a statistic or estimate overlay's values -- also of its range and clip,
+    which are made from them (the T and F overlays' +-max and [min max], the estimates'
+    percentile and extremes)."""
+    if name.startswith(("T (", "F (")):
+        return max(_rtol(want), 1e-8), _atol(want, 1e-10)
+    return _rtol(want), _atol(want, 1e-12)
+
+
 def _overlay_values(got, want, name, what):
     """An overlay's data in the box: p overlays through the p they stand for, statistics and
     estimates with the tolerance of their class."""
@@ -125,10 +141,9 @@ def _overlay_values(got, want, name, what):
         adjusted = name.startswith(("FDR-", "FWE-")) or "-adjusted" in name
         rtol, atol = _p_tols(want, 1e-12 if adjusted else 3e-16)
         _close(_as_p(got, kind), _as_p(want, kind), what, rtol=rtol, atol=atol)
-    elif name.startswith(("T (", "F (")):
-        _close(got, want, what, rtol=max(_rtol(want), 1e-8), atol=_atol(want, 1e-10))
     else:
-        _close(got, want, what, rtol=_rtol(want), atol=_atol(want, 1e-12))
+        rtol, atol = _overlay_tols(name, want)
+        _close(got, want, what, rtol=rtol, atol=atol)
 
 
 def _numbers(got, want, what, rtol=1e-12, atol=1e-14):
@@ -140,20 +155,32 @@ def _numbers(got, want, what, rtol=1e-12, atol=1e-14):
 
 
 # ------------------------------------------------------------------------------- MATLAB mode
-@pytest.mark.parametrize("name", RUNS)
-def test_driver_matches_matlab(ref, session, name):
+def _matches_matlab(ref, v, name, what):
+    """Run ``name`` with MATLAB's statistics and compare everything the reference records about
+    it with what the driver installs (module docstring)."""
     r = _run(ref, name)
     _usable(r)
-    v = session
     out, a = _run_driver(v, ref, r, matlab=True)
     theirs = r.analysis
     box = _box(r)
-    what = f"run {name}"
     for f in ("name", "type", "groupName", "function", "reconcileFunction", "mergeFunction",
               "guiFunction"):
         assert a[f] == _text(theirs[f]), f"{what}: analysis.{f} {a[f]!r}, MATLAB {theirs[f]!r}"
     if "curOverlay" in theirs and not is_empty(theirs.curOverlay):
         assert _scalar(a.curOverlay) == _scalar(theirs.curOverlay), f"{what}: curOverlay"
+    # isanalysis' clipAcrossOverlays: 0 for glmAnal and glmAnalStats, 1 for the others -- a
+    # deconvAnal too (the quirk docs/differences.md keeps)
+    if "clipAcrossOverlays" in theirs and not is_empty(theirs.clipAcrossOverlays):
+        assert _scalar(a.clipAcrossOverlays) == _scalar(theirs.clipAcrossOverlays), \
+            f"{what}: clipAcrossOverlays {a.clipAcrossOverlays}, MATLAB {theirs.clipAcrossOverlays}"
+    if a.type == "deconvAnal":
+        assert _scalar(a.clipAcrossOverlays) == 1.0, f"{what}: a deconvAnal's clipAcrossOverlays"
+    # saveAnalysis: MATLAB's stand-in recorded one call, with the analysis' name -- the call the
+    # port's install makes (checked on a session in tmp by test_glmv2_analysis.py; nothing is
+    # saved here)
+    calls = r.get("saveCalls")
+    calls = [calls] if isinstance(calls, str) else [_text(x) for x in _items(calls)]
+    assert calls == [a.name], f"{what}: saveAnalysis calls {calls}, the analysis {a.name!r}"
     # the params stored, and glmAnalysis' second output (the port's record aside)
     assert a.params.mrpytoolsStatistics == "matlab" and out.mrpytoolsStatistics == "matlab"
     for label, mine, matlab in (("analysis.params", a.params, theirs.params),
@@ -195,6 +222,7 @@ def test_driver_matches_matlab(ref, session, name):
     _close(ehdr, dm.ehdr, f"{what}: d.ehdr", rtol=_rtol(dm.ehdr), atol=_atol(dm.ehdr, 1e-12))
     _close(_crop(d.s2, box), dm.s2, f"{what}: d.s2", rtol=_rtol(dm.s2), atol=_atol(dm.s2, 0.0))
     assert np.asarray(d.ehdr).dtype == np.asarray(dm.ehdr).dtype, f"{what}: d.ehdr's class"
+    assert np.asarray(d.s2).dtype == np.asarray(dm.s2).dtype, f"{what}: d.s2's class"
     if roi_mask is not None:
         assert np.isnan(_crop(d.s2, box)[~roi_mask.reshape(_crop(d.s2, box).shape)]).all()
 
@@ -206,8 +234,13 @@ def test_driver_matches_matlab(ref, session, name):
         want = _cell1(om.data)
         _overlay_values(_crop(o.data[0, 0], box), want, o.name, ow)
         assert np.asarray(o.data[0, 0]).dtype == np.asarray(want).dtype, f"{ow}: class"
+        # range and clip: the tolerance of the values they are made from (constants for p maps)
+        rtol, atol = (max(_rtol(want), 1e-12), 1e-15) if _is_p_overlay(o.name) else \
+            _overlay_tols(o.name, want)
         for f in ("range", "clip"):
-            _numbers(o[f], om[f], f"{ow}: {f}", rtol=max(_rtol(want), 1e-12), atol=1e-15)
+            _numbers(o[f], om[f], f"{ow}: {f}", rtol=rtol, atol=atol)
+            assert np.asarray(o[f]).dtype == np.asarray(om[f]).dtype, \
+                f"{ow}: {f}'s class {np.asarray(o[f]).dtype}, MATLAB {np.asarray(om[f]).dtype}"
         _numbers(o.colormap, om.colormap, f"{ow}: colormap", rtol=1e-15, atol=1e-15)
         for f in OVERLAY_FIELDS:
             assert o[f] == _text(om[f]), f"{ow}: {f} {o[f]!r}, MATLAB {om[f]!r}"
@@ -215,6 +248,11 @@ def test_driver_matches_matlab(ref, session, name):
         assert _scalar(o.alphaOverlayExponent) == _scalar(om.alphaOverlayExponent), \
             f"{ow}: alphaOverlayExponent"
         assert _scalar(o.alpha) == _scalar(om.alpha), f"{ow}: alpha"
+        # the overlay's params: the scan's params (scanParams{iScan}), as installed
+        if "params" in om:
+            problems = []
+            compare(o.params[0, 0], _cell1(om.params), f"{ow}: params{{1}}", problems)
+            assert not problems, "; ".join(problems[:8])
 
     # getEstimates on the driver's d, as glmPlot calls it, against MATLAB's on its own
     if not _text(r.get("estimatesError")) and "estimates" in r and not is_empty(r.estimates):
@@ -235,6 +273,54 @@ def test_driver_matches_matlab(ref, session, name):
                 continue
             _close(np.asarray(g, dtype=float).reshape(np.shape(w)) if np.size(g) == np.size(w)
                    else g, w, f"{what}: estimates.{k}", rtol=_rtol(w), atol=_atol(w, 1e-12))
+
+
+@pytest.mark.parametrize("name", RUNS)
+def test_driver_matches_matlab(ref, session, name):
+    _matches_matlab(ref, session, name, f"run {name}")
+
+
+#: the runs made again in three blocks (a box case) and three batches of loads (an ROI case)
+BLOCK_RUNS = ("doubleGamma", "roiVisible")
+
+
+def _three_block_size(ref, r):
+    """A maxBlocksize that makes the run's box three blocks of one slice each and, for an ROI
+    run, its loads three batches (MATLAB's runs, at maxBlocksize 250e6 or more, are one block
+    and one batch): room for one slice of the box -- 1.5 slices of a box, half a voxel more than
+    a slice of an ROI box, whose loads then go one to a batch when two of them hold more voxels
+    than that (as counted by glmAnalysis.m:220-236, from the batch's first slice)."""
+    box = _box(r)
+    area = int((box[0, 1] - box[0, 0] + 1) * (box[1, 1] - box[1, 0] + 1))
+    voxels = area + 0.5 if "roiBoxMask" in r and not is_empty(r.roiBoxMask) else 1.5 * area
+    nbytes = 4 if _precision(ref) == "single" else 8
+    return voxels * nbytes * int(_scalar(ref.session.nFrames))
+
+
+@pytest.mark.parametrize("name", BLOCK_RUNS)
+def test_blocks_and_batches_match_matlab(ref, session, name, monkeypatch):
+    """The block loop and the ROI batches against MATLAB: a box case and an ROI case run again
+    with a maxBlocksize (the preference getNumSlicesAtATime and glmAnalysis' batching read) that
+    makes three blocks of one slice -- for the ROI case three batches of one load -- must install
+    the analysis MATLAB made in one (the voxels' computations are independent); the memory
+    question this raises is answered Yes (headless)."""
+    from mrpytools.core.prefs import get_pref
+    r = _run(ref, name)
+    _usable(r)
+    jobs = []
+    real_compute = GA.compute_glm_analysis
+    monkeypatch.setattr(GA, "compute_glm_analysis",
+                        lambda job, *a, **k: jobs.append(job) or real_compute(job, *a, **k))
+    old = get_pref("maxBlocksize")
+    set_pref("maxBlocksize", _three_block_size(ref, r))
+    try:
+        _matches_matlab(ref, session, name, f"run {name} in three blocks")
+    finally:
+        set_pref("maxBlocksize", old)
+    s = jobs[-1].scans[0]
+    assert len(s.loads) == 3 and all(f == last for f, last in s.loads), \
+        f"run {name}: loads {s.loads}, not three of one slice"
+    assert len(s.batches) == 3, f"run {name}: batches {s.batches}, not three"
 
 
 # ------------------------------------------------------------------- the port's statistics

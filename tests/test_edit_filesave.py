@@ -74,6 +74,42 @@ def test_merge_with_an_unported_merge_function_is_refused(sess, monkeypatch):  #
     assert open(path, "rb").read() == before
 
 
+def test_merge_with_an_analysis_made_by_another_function_is_refused(sess, monkeypatch):  # noqa: F811
+    """FIX: an existing analysis of the same type and group made by another function (GLM_v2's
+    glmAnalysis and eventRelatedGlm both make 'glmAnal') takes MATLAB's type-mismatch path --
+    "Merge failed", the file unchanged, the analysis kept in the view; the message names both
+    functions. fix_function_mismatch=False merges as MATLAB (by type and group alone); a file
+    without a function field (old analyses) merges as before."""
+    v, _ = sess
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    v.s.analyses[0].function = "corAnal"          # (the fixture's analysis has an empty one)
+    path = FS.save_analysis(v)
+    old = session_io.load_analysis_file(path)
+    old.function = "modelCoranalFromGlm"          # (MATLAB's PluginAlt makes 'corAnal' analyses)
+    session_io.save_analysis_file(old, path)
+    before = open(path, "rb").read()
+    names_before = view_get(v, "overlayNames")
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    for method in ("Merge", None):                  # (None: the overwritePolicy, Merge)
+        assert FS.save_analysis(v, method=method) is None
+        assert warned[-1].startswith("(saveAnalysis) Merge failed")
+        assert "made by modelCoranalFromGlm" in warned[-1] and "made by corAnal" in warned[-1]
+        assert "corAnal.mat" in warned[-1] and "Save analysis aborted" in warned[-1]
+        assert open(path, "rb").read() == before
+        assert view_get(v, "analysisName") == "corAnal" and view_get(v, "overlayNames") == \
+            names_before and view_get(v, "analysis").function == "corAnal"
+    assert FS.save_all_analyses(v, method="Merge") == []
+    # MATLAB: merged (the new analysis' function in the file)
+    assert FS.save_analysis(v, method="Merge", fix_function_mismatch=False) == path
+    assert matfile.loadmat(path)["corAnal"].function == "corAnal"
+    # no function field in the file: merged
+    old = session_io.load_analysis_file(path)
+    old.rmfield("function")
+    session_io.save_analysis_file(old, path)
+    assert FS.save_analysis(v, method="Merge") == path
+
+
 def test_save_and_load_overlays(sess, monkeypatch, tmp_path):  # noqa: F811
     v, _ = sess
     p = FS.save_overlay(v)                                               # current overlay 'ph'

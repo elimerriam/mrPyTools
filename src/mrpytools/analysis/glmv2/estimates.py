@@ -271,8 +271,13 @@ def get_estimates(d, params=None, indices=None, *, warn=None, fix_contrast_ste_o
                                                               n_voxels), order="F")
 
             def per_contrast(x):          # permute(reshape(x,[],nContrasts,nVoxels),[2 1 3])
-                return np.transpose(np.asarray(x).reshape((-1, n_contrasts, n_voxels),
-                                                          order="F"), (1, 0, 2))
+                x = np.asarray(x)
+                # ([] cannot be inferred from a size of 0: of no voxel, the leading dimension is
+                # the rest of x's -- a contrast's rows, or its components when x is per
+                # contrast already -- over the contrasts)
+                lead = int(np.prod(x.shape[:-1])) // n_contrasts if n_voxels == 0 else -1
+                return np.transpose(x.reshape((lead, n_contrasts, n_voxels), order="F"),
+                                    (1, 0, 2))
 
             contrast_beta_ste = np.full(contrast_betas.shape, np.nan)
             contrast_hdr_ste = np.full(contrast_hdr.shape, np.nan)
