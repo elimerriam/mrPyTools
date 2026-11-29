@@ -1150,13 +1150,16 @@ def test_new_graph_window_becomes_the_current_one(win, qtbot):
 
 @pytest.mark.session
 def test_edit_scan_items_from_the_registry(win, monkeypatch):
-    """Edit > Scan > Info and Transforms > sform (ported before) now run as registry items."""
+    """Edit > Scan > Info and Transforms > sform run as registry items (the sform dialog is
+    MATLAB's editable 'scanSform', edit/transforms.py; cancelled here: nothing asked, nothing
+    saved)."""
     from mrpytools.core.mlr import mlr
     seen = []
     monkeypatch.setattr(mlr, "params_dialog", lambda title, info, defaults=None, **k: seen.append(title))
+    monkeypatch.setattr(mlr, "ask", lambda *a, **k: pytest.fail("no question after a Cancel"))
     win._registered_actions["infoScanMenuItem"].trigger()
     win._registered_actions["sformScanMenuItem"].trigger()
-    assert seen == ["Scan info", "Transform: scan sform"]
+    assert seen == ["Scan info", "scanSform"]
     assert win._registered_actions["infoScanMenuItem"].shortcut().toString() == "Ctrl+I"
 
 
@@ -4078,23 +4081,42 @@ def test_fill_items_leave_no_seam_between_them(qtbot):
 # --------------------------- ROI > Convert and ROI > Show > Set Group (roi/convert.py, groups.py)
 def _answer_dialogs_soon(win, steps, tries=300):
     """Answer the modal parameter dialogs titled as ``steps`` says, in turn: ``steps`` is a list
-    of (title, fn); each fn(dialog) is called once that dialog is up (and must close it). Gives
-    up after ``tries`` polls (30 ms apart); returns the steps not answered (a list emptied as they
-    are)."""
-    from PySide6 import QtCore
+    of (title, fn); each fn(dialog) is called once that dialog is up (and must close it, or open
+    another dialog whose step comes next: the polls go on in its event loop). ``win``: the main
+    window whose dialogs they are, or None for top-level dialogs (QtUI without a window). Gives
+    up after ``tries`` polls (30 ms apart) and then, for a while, cancels any parameter dialog
+    still open, so that the test fails instead of hanging; returns the steps not answered (a
+    list emptied as they are)."""
+    from PySide6 import QtCore, QtWidgets
+    from shiboken6 import isValid
+    from mrpytools.gui.paramsdialog import ParamsDialog
     pending = list(steps)
     left = [tries]
 
+    def dialogs_titled(title):
+        if win is not None:
+            if not isValid(win):
+                return []
+            found = win.findChildren(ParamsDialog)
+        else:
+            found = QtWidgets.QApplication.topLevelWidgets()
+        return [w for w in found if isinstance(w, ParamsDialog) and w.isVisible()
+                and (title is None or w.windowTitle() == title)]
+
     def poll():
-        if not pending or left[0] <= 0:
+        if not pending or left[0] <= -100 or (win is not None and not isValid(win)):
             return
         left[0] -= 1
+        QtCore.QTimer.singleShot(30, poll)       # (first: fn may open a dialog of its own)
+        if left[0] < 0:                          # (given up)
+            for dlg in dialogs_titled(None):
+                dlg.reject()
+            return
         title, fn = pending[0]
-        dialogs = _params_dialogs(win, title)
+        dialogs = dialogs_titled(title)
         if dialogs:
             pending.pop(0)
             fn(dialogs[0])
-        QtCore.QTimer.singleShot(30, poll)
     QtCore.QTimer.singleShot(0, poll)
     return pending
 
@@ -4104,8 +4126,10 @@ def test_roi_menu_convert_cortical_depth(win, qtbot):
     """ROI > Convert: Convert coordinates and Convert cortical depth, enabled -- the latter only
     on a flat or surface (mlrGuiSet 'baseType': off on the tseries volume), set when the submenu
     opens. Convert cortical depth: the dialog 'ROI cortical depth conversion' (reference depth
-    0.5, the restored base's), then the ROI list; OK with lV1 ticked projects lV1 through every
-    depth (1379 -> 3801 voxels); ROI > Undo puts it back."""
+    0.5, the restored base's) -- a real Return in its referenceDepth field, a row without a
+    callback of its own, is OK --, then the ROI list; OK with lV1 ticked projects lV1 through
+    every depth (1379 -> 3801 voxels); ROI > Undo puts it back."""
+    from PySide6 import QtCore, QtWidgets
     from mrpytools.core.view import view_get, view_set
     from mrpytools.roi import convert as RCV
     cv = _submenu(_top_menu(win, "ROI"), "Convert")
@@ -4125,7 +4149,11 @@ def test_roi_menu_convert_cortical_depth(win, qtbot):
 
     def first(dlg):
         seen["values"] = dlg.values()
-        dlg.accept()
+        edit = dlg._rows["referenceDepth"].findChild(QtWidgets.QLineEdit)
+        qtbot.keyClick(edit, QtCore.Qt.Key.Key_Return)
+        seen["accepted by Return"] = dlg._finished
+        if not dlg._finished:
+            dlg.accept()
 
     def rois(dlg):
         seen["rows"] = sorted(dlg._rows)
@@ -4134,6 +4162,7 @@ def test_roi_menu_convert_cortical_depth(win, qtbot):
     pending = _answer_dialogs_soon(win, [(RCV.DEPTH_TITLE, first), (RCV.DEPTH_ROIS_TITLE, rois)])
     acts["Convert cortical depth"].trigger()
     assert not pending
+    assert seen["accepted by Return"]
     assert seen["values"]["conversionType"] == "Project through depth"
     assert (seen["values"]["referenceDepth"], seen["values"]["depthStep"]) == (0.5, 0.1)
     assert seen["rows"] == ["all", "lV1"]
@@ -4181,10 +4210,12 @@ def test_roi_menu_set_group(win, qtbot):
     """ROI > Show > Set Group: 'Choose ROIs in group' -- lV1's checkbox ticked (the restored
     group), the buttons 'all' and 'none', the fields 'begins' and 'contains'. 'none' unticks lV1
     and 'all' ticks it (the buttons' callbacks set the dialog: mlrParamsSet, QtUI.params_set);
-    'x' in 'contains' unticks it, 'lV' in 'begins' ticks it again; OK: the group is lV1, shown
-    as 'group perimeter' (it was 'all perimeter'), checked in the Show menu. Cancel changes
+    'x' typed into 'contains' and Return unticks it, 'lV' into 'begins' and Return ticks it
+    again -- and the dialog stays open, as MATLAB's (a plain text field gives Return to the
+    default button, OK: gui/paramsdialog.py _LiveLineEdit); OK: the group is lV1, shown as
+    'group perimeter' (it was 'all perimeter'), checked in the Show menu. Cancel changes
     nothing."""
-    from PySide6 import QtWidgets
+    from PySide6 import QtCore, QtWidgets
     from mrpytools.core.view import view_get, view_set
     from mrpytools.roi import groups as RGR
     sh = _submenu(_top_menu(win, "ROI"), "Show")
@@ -4204,15 +4235,19 @@ def test_roi_menu_set_group(win, qtbot):
         seen["all"] = box.isChecked()
         for name, text in (("contains", "x"), ("begins", "lV")):
             edit = dlg._rows[name]
-            edit.setText(text)
-            edit.editingFinished.emit()
+            qtbot.keyClicks(edit, text)
+            seen[name, "typed"] = box.isChecked()        # (typing alone runs nothing)
+            qtbot.keyClick(edit, QtCore.Qt.Key.Key_Return)
             seen[name] = box.isChecked()
-        dlg.accept()
+            seen[name, "open"] = dlg.isVisible() and not dlg._finished
+        if not dlg._finished:
+            dlg.accept()
     pending = _answer_dialogs_soon(win, [(RGR.TITLE, answer)])
     item.trigger()
     assert not pending
-    assert seen == {"start": True, "none": False, "all": True, "contains": False,
-                    "begins": True}
+    assert seen == {"start": True, "none": False, "all": True,
+                    ("contains", "typed"): True, "contains": False, ("contains", "open"): True,
+                    ("begins", "typed"): False, "begins": True, ("begins", "open"): True}
     assert view_get(win.v, "roiGroupNames") == ["lV1"]
     assert view_get(win.v, "showROIs") == "group perimeter"
     win.sync()
@@ -4221,6 +4256,80 @@ def test_roi_menu_set_group(win, qtbot):
     pending = _answer_dialogs_soon(win, [(RGR.TITLE, lambda dlg: dlg.reject())])
     item.trigger()
     assert not pending and view_get(win.v, "showROIs") == "all"
+
+
+def test_params_set_reaches_the_dialog_whose_callback_runs(bare_ui, qtbot):
+    """mrParamsSet from a callback (QtUI.params_set) sets the dialog whose callback runs --
+    the innermost, when a callback of one dialog opens another (gui/paramsdialog.py
+    active_dialog): A's push button opens B; B's push button, and B's text field (its callback
+    run by a real Return, which leaves B open), set B's 'x', not A's; once B is closed, A's
+    callback, still running, sets A's 'x'. Outside the callbacks no dialog is active, and
+    mrParamsSet sets nothing."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core.mlr import mlr
+    from mrpytools.gui.paramsdialog import active_dialog
+    log, seen, dialogs = [], {}, {}
+
+    def buttons(dlg):
+        return {b.text(): b for b in dlg.findChildren(QtWidgets.QPushButton)}
+
+    def b_button(params):
+        log.append(("B button", active_dialog().windowTitle()))
+        mlr.ui.params_set({"x": "B button"})
+
+    def b_field(params):
+        log.append(("B field", active_dialog().windowTitle(), params["typed"]))
+        mlr.ui.params_set({"x": "B field " + params["typed"]})
+
+    def a_button(params):
+        answer = mlr.ui.params_dialog("B", [
+            ["x", "b0", "type=string"],
+            ["typed", "", "type=string", "callback", b_field, "passParams=1"],
+            ["set", 0, "type=pushbutton", "buttonString=set B", "callback", b_button,
+             "passParams=1"]])
+        log.append(("B answered", None if answer is None else answer["x"],
+                    active_dialog().windowTitle()))
+        mlr.ui.params_set({"x": "A after B"})
+        return 0
+
+    def open_b(dlg):
+        dialogs["A"] = dlg
+        seen["active outside"] = active_dialog()
+        buttons(dlg)["open B"].click()                   # (returns once B is closed)
+
+    def answer_b(dlg):
+        buttons(dlg)["set B"].click()
+        seen["B after its button"] = dlg.values()["x"]
+        edit = dlg._rows["typed"]
+        qtbot.keyClicks(edit, "q")
+        qtbot.keyClick(edit, QtCore.Qt.Key.Key_Return)
+        seen["B open after Return"] = dlg.isVisible() and not dlg._finished
+        seen["B after its field"] = dlg.values()["x"]
+        seen["A meanwhile"] = dialogs["A"].values()["x"]
+        dlg.accept()
+
+    def close_a(dlg):
+        if not any(entry[0] == "B answered" for entry in log):     # (B's loop not left yet)
+            QtCore.QTimer.singleShot(30, lambda: close_a(dlg))
+            return
+        seen["A shows"] = dlg._rows["x"].text()
+        dlg.accept()
+    # (A has a field callback of its own, as B: both float beside, as Set Group's dialog does,
+    # rather than one application-modal dialog blocking the other)
+    pending = _answer_dialogs_soon(None, [("A", open_b), ("B", answer_b), ("A", close_a)])
+    out = mlr.ui.params_dialog("A", [
+        ["x", "a0", "type=string"],
+        ["other", "", "type=string", "callback", lambda params: None, "passParams=1"],
+        ["open", 0, "type=pushbutton", "buttonString=open B", "callback", a_button,
+         "passParams=1"]])
+    assert not pending
+    assert out is not None and out["x"] == "A after B"
+    assert seen == {"active outside": None, "B after its button": "B button",
+                    "B open after Return": True, "B after its field": "B field q",
+                    "A meanwhile": "a0", "A shows": "A after B"}
+    assert log == [("B button", "B"), ("B field", "B", "q"), ("B answered", "B field q", "A")]
+    assert active_dialog() is None
+    mlr.ui.params_set({"x": "nowhere"})                   # (no dialog: nothing happens)
 
 
 # --------------------------------------- Window > New Window: several windows on one session
@@ -4665,12 +4774,19 @@ def test_dicom_info_dialog_switches_the_header_shown(qtbot):
 
 
 @pytest.mark.session
-def test_copy_and_paste_sform_items(win):
+def test_copy_and_paste_sform_items(win, qtbot, monkeypatch):
     """Edit > Base Anatomy > Transforms: GLM_v2's Paste sform and Copy sform above sform and
-    base2scan; Copy sform on one base, Paste sform on another gives it that sform (in memory); a
-    clipboard without one: MATLAB's error in an error dialog."""
+    base2scan; Copy sform on one base, Paste sform on another gives it that sform (in memory)
+    and the voxel size the matrix implies -- with a warning that it changed --, and the window
+    redraws with the new alignment: the overlay on the surface now comes from other scan voxels
+    (the display keeps no stale overlay images, as MATLAB's caches do); a clipboard without one:
+    MATLAB's error in an error dialog."""
     from mrpytools.core.mlr import mlr
     from mrpytools.core.view import view_get, view_set
+    from mrpytools.core.viewset_session import implied_voxel_size
+    from mrpytools.render.display import refresh_display
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)        # (the fixture silences warnings)
     xf = _submenu(_submenu(_top_menu(win, "Edit"), "Base Anatomy"), "Transforms")
     by_text = {a.text(): a for a in xf.actions()}
     assert [a.text() for a in xf.actions()] == ["Paste sform", "Copy sform", "sform", "base2scan"]
@@ -4683,8 +4799,20 @@ def test_copy_and_paste_sform_items(win):
     other = next(b for b in range(1, view_get(win.v, "numBase") + 1)
                  if b != vols[0] and not np.array_equal(view_get(win.v, "baseSform", b), want))
     view_set(win.v, "curBase", other)
+    assert view_get(win.v, "baseSformCode", other) == 1                 # (the sform is used)
+    before = np.asarray(refresh_display(win.v).img, dtype=float).copy()
+    win._refresh_timer.stop()
+    redraws = []
+    win._refresh_timer.timeout.connect(lambda: redraws.append(1))
     by_text["Paste sform"].trigger()
     np.testing.assert_array_equal(view_get(win.v, "baseSform", other), want)
+    np.testing.assert_allclose(np.ravel(view_get(win.v, "baseVoxelSize", other)),
+                               np.ravel(implied_voxel_size(want)))
+    assert warned and "the pasted sform implies voxels of" in warned[-1]
+    assert warned[-1].endswith("its voxel size is reset to the pasted sform's")
+    qtbot.waitUntil(lambda: bool(redraws), timeout=5000)
+    after = np.asarray(refresh_display(win.v).img, dtype=float)
+    assert after.shape == before.shape and not np.array_equal(after, before)
     assert not win.error_dialogs
     mlr.clipboard = []
     by_text["Paste sform"].trigger()
@@ -4692,6 +4820,157 @@ def test_copy_and_paste_sform_items(win):
     title, text, details = win.error_dialogs[0]
     assert "Clipboard does not contain a valid transformation matrix" in text + details
     win.error_dialogs.clear()
+
+
+def test_transforms_dialogs_items(scan_win, qtbot, monkeypatch):
+    """Edit > Base Anatomy > Transforms > sform / base2scan (the window's items) and Edit > Scan
+    > Transforms > sform / scan2base (the registry's): MATLAB's editable dialogs, answered here
+    -- 'No' to the question changes nothing; 'Yes' changes the transform, saves mrSession.mat
+    (the test session's, in tmp_path), says so in the status bar and redraws the window."""
+    from mrpytools.core.validate import isbase
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.edit import transforms as TR
+    from mrpytools.io.matfile import MatStruct
+    w, root = scan_win
+    s = np.diag([2.0, 2.0, 2.0, 1.0])
+    pd = np.ones((8, 1))
+    pd[1:4, 0] = 2.0
+    hdr = MatStruct(sform44=s, qform44=s.copy(), sform_code=1.0, qform_code=1.0, pixdim=pd,
+                    srow_x=s[0:1].copy(), srow_y=s[1:2].copy(), srow_z=s[2:3].copy())
+    view_set(w.v, "newBase", isbase(MatStruct(data=np.zeros((8, 10, 6)), hdr=hdr, name="vol",
+                                              permutationMatrix=np.eye(3), type=0.0))[1])
+    saved = []
+    real_save = TR.save_session
+    monkeypatch.setattr(TR, "save_session", lambda *a, **k: (saved.append(1), real_save())[1])
+    answers = {"answer": "Yes"}
+    titles = []
+
+    def dialog(title, info, defaults=None, **k):
+        titles.append(title)
+        values = {r[0]: r[1] for r in info}
+        values.update(answers.get(title, {}))
+        return values
+    monkeypatch.setattr(w._ui, "params_dialog", dialog)
+    monkeypatch.setattr(w._ui, "ask_question",
+                        lambda question, choices, default=None: answers["answer"])
+    xf = _submenu(_submenu(_top_menu(w, "Edit"), "Base Anatomy"), "Transforms")
+    by_text = {a.text(): a for a in xf.actions()}
+    new = np.diag([1.5, 1.5, 1.5, 1.0])
+    new[:3, 3] = [3, 2, 1]
+    answers["baseSform"] = {"sform": new}
+    answers["answer"] = "No"
+    by_text["sform"].trigger()
+    np.testing.assert_array_equal(view_get(w.v, "baseSform"), s)
+    assert not saved
+    answers["answer"] = "Yes"
+    w._refresh_timer.stop()
+    by_text["sform"].trigger()
+    np.testing.assert_array_equal(view_get(w.v, "baseSform"), new)
+    np.testing.assert_allclose(view_get(w.v, "baseVoxelSize"), [[1.5, 1.5, 1.5]])
+    assert w.statusBar().currentMessage().startswith("Changed the sform of vol (sform code 1; "
+                                                     "in memory: File > Base anatomy > Save")
+    assert saved == [1] and w._refresh_timer.isActive()
+    b2s = np.diag([0.5, 0.5, 0.5, 1.0])
+    answers["base2scan transformation"] = {"base2scan": b2s}
+    by_text["base2scan"].trigger()
+    np.testing.assert_allclose(view_get(w.v, "base2scan"), b2s, atol=1e-12)
+    acts = w._registered_actions
+    w._update_registered_actions()
+    assert acts["sformScanMenuItem"].isEnabled() and acts["scan2BaseMenuItem"].isEnabled()
+    ss = np.diag([3.0, 3.0, 3.0, 1.0])
+    answers["scanSform"] = {"sform": ss}
+    acts["sformScanMenuItem"].trigger()
+    np.testing.assert_array_equal(view_get(w.v, "scanSform"), ss)
+    np.testing.assert_allclose(view_get(w.v, "scanVoxelSize"), [[3.0, 3.0, 3.0]])
+    assert w.statusBar().currentMessage() == ("Changed the sform of scan 1 of Raw (sform code 1); "
+                                              "mrSession.mat saved")
+    s2b = np.diag([2.0, 2.0, 2.0, 1.0])
+    answers["scan2base transformation"] = {"scan2base": s2b}
+    acts["scan2BaseMenuItem"].trigger()
+    np.testing.assert_allclose(np.linalg.inv(view_get(w.v, "base2scan")), s2b, atol=1e-12)
+    assert titles == ["baseSform", "baseSform", "base2scan transformation", "scanSform",
+                      "scan2base transformation"]
+    assert saved == [1, 1, 1, 1]
+
+
+@pytest.mark.session
+def test_file_roi_load_item_goes_through_load_roi(win, monkeypatch, tmp_path):
+    """File > ROI > Load is MATLAB's loadROI (roi/ops.py load_roi): its file dialog ('Choose one
+    or more ROIs'); a file named like a loaded ROI asks 'Some ROIs are already loaded' ('Replace
+    all' here); the ROI loaded is current; the status bar says how many were loaded. Nothing is
+    written but the test's file."""
+    from mrpytools.core.view import view_get
+    from mrpytools.io.session import save_roi_file
+    path = save_roi_file(view_get(win.v, "roi", 1).copy(), str(tmp_path))        # lV1.mat
+    name = view_get(win.v, "roiName", 1)
+    asked, titles = [], []
+    monkeypatch.setattr(win._ui, "get_file", lambda title, *a, **k: titles.append(title) or [path])
+    monkeypatch.setattr(win._ui, "params_dialog", lambda title, info, defaults=None, **k:
+                        asked.append(title) or {"nameCollision": "Replace all"})
+    n = view_get(win.v, "numROIs")
+    load = next(a for a in _submenu(_top_menu(win, "File"), "ROI").actions() if a.text() == "Load")
+    load.trigger()
+    assert titles == ["Choose one or more ROIs"] and asked == ["Some ROIs are already loaded"]
+    assert view_get(win.v, "numROIs") == n and view_get(win.v, "roiName") == name
+    assert win.statusBar().currentMessage() == "Loaded 1 ROI"
+
+
+def test_put_file_adds_the_extension_of_the_filter(bare_ui, monkeypatch, tmp_path):
+    """uiputfile's dialog adds the chosen filter's extension to a name typed without one -- before
+    Qt's own dialog checks for a file to overwrite (Export surface writes '<name>.obj', which the
+    check on '<name>' would not have seen) --, and follows the filter the user picks."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.gui.dialogs import default_suffix
+    spec = "Wavefront obj (*.obj);;STL (*.stl)"
+    assert default_suffix(spec) == "obj" and default_suffix("*.mat") == "mat"
+    assert default_suffix("Nifti files (*.img *.nii)") == "img"
+    assert default_suffix("") == default_suffix("*") == default_suffix("*.*") == ""
+    app = QtCore.QCoreApplication
+    attr = QtCore.Qt.ApplicationAttribute.AA_DontUseNativeDialogs   # (Qt's own dialog: the case)
+    was = app.testAttribute(attr)
+    app.setAttribute(attr, True)
+    try:
+        dlg = bare_ui._save_dialog("Export surface to Wavefront obj file", str(tmp_path / "s.obj"),
+                                   spec)
+        assert dlg.defaultSuffix() == "obj"
+        assert dlg.acceptMode() == QtWidgets.QFileDialog.AcceptMode.AcceptSave
+        dlg.filterSelected.emit("STL (*.stl)")
+        assert dlg.defaultSuffix() == "stl"
+        dlg.deleteLater()
+        monkeypatch.setattr(type(bare_ui), "_exec_save_dialog",
+                            lambda self, d: (d.selectFile(str(tmp_path / "mysurf")), True)[1])
+        out = bare_ui.put_file("Export surface to Wavefront obj file", str(tmp_path / "s.obj"),
+                               spec)
+        assert os.path.realpath(out) == os.path.realpath(str(tmp_path / "mysurf.obj"))
+        monkeypatch.setattr(type(bare_ui), "_exec_save_dialog", lambda self, d: False)
+        assert bare_ui.put_file("Export", str(tmp_path), spec) is None          # (cancelled)
+    finally:
+        app.setAttribute(attr, was)
+
+
+@pytest.mark.session
+def test_import_roi_note_does_not_wait(win, qtbot, monkeypatch):
+    """File > ROI > Import with the verbose preference 'Yes': MATLAB's note in a message box that
+    stays up -- not modal, as mrMsgBox's msgbox -- while the import goes on to its file dialog
+    (cancelled here: 'No ROI selected')."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core import prefs
+    from mrpytools.roi import importold as IO
+    prefs.set_pref("verbose", "Yes")
+    seen = []
+
+    def get_file(*a, **k):
+        seen.append([b.informativeText() for b in getattr(win._ui, "_info_boxes", [])
+                     if b.isVisible()])
+        return None
+    monkeypatch.setattr(win._ui, "get_file", get_file)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec",
+                        lambda self: pytest.fail("the importROI note must not be modal"))
+    win._registered_actions["importROIMenuItem"].trigger()
+    assert seen == [[IO.IMPORT_NOTE]]
+    box = win._ui._info_boxes[-1]
+    assert box.windowModality() == QtCore.Qt.WindowModality.NonModal
+    box.close()
 
 
 # ------------------------------------- File > Print... (mrPrint) and printing / saving figures

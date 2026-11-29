@@ -216,14 +216,25 @@ def _reconcile(v):
 
 #: viewSet 'baseSform' and 'scanSform' reset the header's pixdim(2:4) -- and a scan's voxelSize
 #: -- to the diagonal of R in ``[q r] = qr(sform)`` (viewSet.m:522-526, 1269-1272). LAPACK's
-#: Householder QR, MATLAB's and numpy's, gives that diagonal arbitrary signs: negative for an
-#: axis-aligned flip (the usual radiological sform's -0.9 in x stays -0.9) and for many oblique
-#: sforms (one whose first column has a positive x and other entries), so MATLAB stores negative
-#: voxel sizes, which viewGet baseVoxelSize / scanVoxelSize then return -- to new ROIs, the ROI
-#: transforms, the display and the headers saved (Edit > Base Anatomy > Transforms > Paste sform
-#: sets a base's sform this way). FIX: the magnitudes |diag(R)| -- the voxel sizes for an sform
-#: of a rotation and scaling --; True reproduces MATLAB's signs (docs/differences.md, "File and
-#: Edit menu items").
+#: Householder QR (MATLAB's and numpy's) gives each entry a sign by a fixed rule, which has
+#: nothing to do with voxel sizes: R(k,k) is minus the sign of the diagonal entry of the column
+#: it reduces, unless that column is already zero below the diagonal (then the entry keeps its
+#: own sign). So a radiological sform (x flipped, -0.9 alone in its column) gives [-0.9 0.9 0.9],
+#: the example session's anat01_mr_0050 [-0.7 0.7 0.7], the 7T session's EPI [1.8 -1.8 1.8], a
+#: FreeSurfer LIA volume [-1 -1 1]. viewGet baseVoxelSize / scanVoxelSize then return the
+#: negative sizes -- to every ROI drawn afterwards (its voxelSize, saved in its ROI file), to
+#: mrLastView.mat's copy of the base header, to mrSession.mat (a scan's voxelSize and pixdim) --
+#: and xformROIcoords mis-samples whenever an ROI's and its target's sizes differ in sign
+#: (xformROIcoords.m:55 makes the supersampling rate negative, :138 the number of voxels kept):
+#: an ROI drawn on the base before the paste, (0.9 0.9 0.9), shows no voxel on it afterwards
+#: ([-0.9 0.9 0.9]); one drawn after it has no voxel in a 3 mm scan; two negative sizes (LIA's)
+#: sample each voxel once instead of 5 x 5 x 5 times, so other voxels are chosen. (The 3-D
+#: view's daspect(1./baseVoxelSize), refreshMLRDisplay.m:145, gets the negative size too.) The
+#: NIfTI files written are not affected: cbiWriteNifti's cbiCreateNiftiHeader -> cbiSetNiftiQform
+#: (io/nifti.py create_header too) recomputes pixdim from the qform of any header that has one.
+#: FIX: the magnitudes |diag(R)| -- the voxel sizes of an sform made of a rotation and scaling;
+#: True reproduces MATLAB's signs (docs/differences.md, "File and Edit menu items"). Edit > Base
+#: Anatomy > Transforms > Paste sform and the four Transforms dialogs set sforms this way.
 MATLAB_PIXDIM_SIGNS = False
 
 
@@ -233,6 +244,30 @@ def _qr_pixdim(val) -> np.ndarray:
     _, r = np.linalg.qr(np.asarray(val, dtype=float))
     d = np.diag(r[:3, :3]).reshape(3, 1).copy()
     return d if MATLAB_PIXDIM_SIGNS else np.abs(d)
+
+
+def implied_voxel_size(sform) -> np.ndarray:
+    """The voxel size viewSet 'baseSform' / 'scanSform' would store for ``sform`` (1 x 3: QR's
+    diagonal, see :data:`MATLAB_PIXDIM_SIGNS`)."""
+    return _qr_pixdim(sform).T.copy()
+
+
+def set_base_sform(v, sform, *args, reset_voxel_size: bool = True):
+    """viewSet(v, 'baseSform', sform, [baseNum]) (viewSet.m:1244-1273): the base header's sform44
+    and srow_x/y/z, its sform_code kept, and pixdim(2:4) reset from the sform (QR, with the message
+    MATLAB prints) -- unless ``reset_voxel_size`` is False: then pixdim is kept, for an sform that
+    is not the base's transform (sform_code 0: viewGet baseXform is its qform), where MATLAB's
+    reset gives the base -- and every ROI drawn on it -- the voxel size of a matrix that is not
+    used (edit/objects.py paste_base_sform, edit/transforms.py)."""
+    _base_sform(v, sform, args, reset_voxel_size)
+
+
+def set_scan_sform(v, sform, *args, reset_voxel_size: bool = True):
+    """viewSet(v, 'scanSform', sform, [scanNum], [groupNum]) (viewSet.m:504-527): the scan header's
+    sform44 and its pixdim(2:4) and voxelSize reset from the sform (QR, with MATLAB's message) --
+    unless ``reset_voxel_size`` is False (pixdim and voxelSize kept: an sform that is not the
+    scan's transform, as :func:`set_base_sform`)."""
+    _scan_sform(v, sform, args, reset_voxel_size)
 
 
 # mlrImageReadNiftiHeader (header of a tseries file, as stored in scanParams.niftiHdr) lives in
@@ -644,12 +679,18 @@ def _set_scan2base(v, param, val, args):
 @setter("scansform", "sform")
 def _set_scansform(v, param, val, args):
     """view = viewSet(view,'scanSform',sform,scanNum,groupNum);  (also resets pixdim/voxelSize)"""
+    _scan_sform(v, val, args, True)
+
+
+def _scan_sform(v, val, args, reset_voxel_size):
     s, g = set_get_scan_and_group(v, args)
     if _scan_ok(v, s, g):
         sp = _sp_elem(g, s)
         if sp.get("niftiHdr") is None:
             sp.niftiHdr = MatStruct()
         sp.niftiHdr.sform44 = val
+        if not reset_voxel_size:
+            return
         pixdim = _qr_pixdim(val)
         mlr.disp("(viewSet:scanSform) The implied pixel dims are being reset to "
                  f"[{pixdim[0, 0]:0.2f} {pixdim[1, 0]:0.2f} {pixdim[2, 0]:0.2f}]")
@@ -1215,6 +1256,10 @@ def _set_basexform(v, param, val, args):
 @setter("basesform")
 def _set_basesform(v, param, val, args):
     """view = viewSet(view,'basesform',sform,[baseNum]);  (keeps sform_code; resets pixdim)"""
+    _base_sform(v, val, args, True)
+
+
+def _base_sform(v, val, args, reset_voxel_size):
     base_num = set_get_base_num(v, args)
     if not is_empty(base_num) and not is_empty(v.s.baseVolumes):
         b = _base_elem(v, base_num)
@@ -1222,10 +1267,11 @@ def _set_basesform(v, param, val, args):
         sform_code = hdr.sform_code
         hdr = nifti_io.set_sform(hdr, val)
         hdr.sform_code = sform_code
-        pixdim = _qr_pixdim(val)
-        mlr.disp("(viewSet:baseSform) The implied pixel dims are being reset to "
-                 f"[{pixdim[0, 0]:0.2f} {pixdim[1, 0]:0.2f} {pixdim[2, 0]:0.2f}]")
-        hdr.pixdim = _massign(hdr.get("pixdim"), [2, 3, 4], pixdim)
+        if reset_voxel_size:
+            pixdim = _qr_pixdim(val)
+            mlr.disp("(viewSet:baseSform) The implied pixel dims are being reset to "
+                     f"[{pixdim[0, 0]:0.2f} {pixdim[1, 0]:0.2f} {pixdim[2, 0]:0.2f}]")
+            hdr.pixdim = _massign(hdr.get("pixdim"), [2, 3, 4], pixdim)
         b.hdr = memo.freeze(hdr)
 
 

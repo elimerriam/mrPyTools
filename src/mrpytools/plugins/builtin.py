@@ -429,12 +429,13 @@ register_command(MenuCommand(               # GLM_v2Plugin.m:555 pasteScanCallba
 register_command(MenuCommand(               # mrLoadRetGUI.m:1156 -> deleteScans
     name="deleteScanMenuItem", label="Delete Scan", menu=_ES, title="Delete scan",
     run=_S + "delete_scans", done=_scans_deleted))
-register_command(MenuCommand(
-    name="sformScanMenuItem", label="sform", menu=_ES + "/Transforms", title="Scan sform",
-    run=_E + "info:show_transform", args=("scan sform",), done=_no_message, concurrent=True))
-register_command(MenuCommand(
+register_command(MenuCommand(               # mrLoadRetGUI.m:1171 sformScanMenuItem_Callback and
+    name="sformScanMenuItem", label="sform", menu=_ES + "/Transforms", title="Scan sform",  # :1203
+    run=_E + "transforms:edit_transform", args=("scan sform",),   # scan2BaseMenuItem_Callback:
+    done=lambda text: text))                # editable dialogs that save mrSession.mat (not
+register_command(MenuCommand(               # concurrent: they change the session)
     name="scan2BaseMenuItem", label="scan2base", menu=_ES + "/Transforms", title="scan2base",
-    run=_E + "info:show_transform", args=("scan2base",), done=_no_message, concurrent=True))
+    run=_E + "transforms:edit_transform", args=("scan2base",), done=lambda text: text))
 register_command(MenuCommand(               # mrLoadRetGUI.m:1253 linkStimfileMenuItem_Callback
     name="linkStimfileMenuItem", label="Link Stimfile", menu=_ES, separator=True,
     title="Link stimfile", run=_S + "link_stimfile", done=_stimfile_linked))

@@ -172,8 +172,7 @@ def test_viewget_dicom_from_header_dumps(sess):
     d = view_get(v, "dicom", 1, 1)
     assert d[0].ACQ.Repetition_Time == 1500.0
     assert view_get(v, "tr", 1, 1) == 1.5
-    # MATLAB quirk kept: '3d' looks for MR_Acquisition_Type_ (trailing underscore)
-    assert view_get(v, "3d", 1, 1) is None
+    assert view_get(v, "3d", 1, 1) is None                 # (no MR Acquisition Type line here)
     average_tseries(v, default_params=True)
     g = view_get(v, "groupNum", "Averages")
     assert view_get(v, "dicomName", 1, g) == [str(ts / "run01-header.txt"),
@@ -197,6 +196,23 @@ def test_dicom_name_does_not_follow_a_scan_that_is_its_own_original(sess):
     mlr.groups[0].scanParams[1] = sp
     _write(root / "Raw" / "TSeries" / "run01-header.txt", _nyu(1500))
     assert view_get(v, "dicomName", 2, 1) == [str(root / "Raw" / "TSeries" / "run01-header.txt")]
+
+
+@pytest.mark.parametrize("line, want", [
+    ("0018 0023 2 [1200] //       ACQ MR Acquisition Type //3D\n", True),
+    ("0018 0023 2 [1200] //       ACQ MR Acquisition Type //2D\n", False),
+    ("0018 0023 2 [1200] //       ACQ MR Acquisition Type//3D\n", None)])
+def test_viewget_3d_of_a_header_dump(sess, line, want):
+    """viewGet '3d' asks a dump for ACQ.MR_Acquisition_Type_ (viewGet.m:854): readdicomheader
+    makes that name of 'ACQ MR Acquisition Type //' -- the blank before '//' becomes '_' --, as
+    the CTN dictionary of AFNI's dicom_hdr writes the element, so such a dump answers (strcmp:
+    true for '3D', false for '2D'); a dump without the blank names it MR_Acquisition_Type and
+    gives no answer."""
+    v, root = sess
+    _write(root / "Raw" / "TSeries" / "run01-header.txt", _nyu(1500, line))
+    acq = view_get(v, "dicom", 1, 1)[0].ACQ
+    assert ("MR_Acquisition_Type_" in acq) == (want is not None)
+    assert view_get(v, "3d", 1, 1) is want
 
 
 # ---------------------------------------------------------------------------- dicomInfo
@@ -270,6 +286,14 @@ def test_dicom_info_shows_the_dialog_and_the_command_reports(sess, headless_ui, 
     view_set(v, "auxParam", "dicomInfo", MatStruct(Manufacturer="GE"), 2, 1)
     n = len(shown)
     assert D.dicom_info(2, 1, view=v) == [] and len(shown) == n            # no dialog
+
+
+def test_dicom_info_of_a_scan_given_as_an_array(sess, headless_ui):
+    """A scan number given as a one-element array (a script's viewGet answer): the message as for
+    the number (int() of an array with ndim > 0 raises under numpy 2.5)."""
+    v, root = sess
+    assert D.dicom_info(np.array([[1.0]]), 1, view=v) is None
+    assert headless_ui.messages[-1] == "(dicomInfo) No dicom info for scan: 1 in group: Raw"
 
 
 def test_dicom_info_menu_entry():

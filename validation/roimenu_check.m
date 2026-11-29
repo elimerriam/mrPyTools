@@ -14,10 +14,11 @@ function roimenu_check(sessionDir)
 %           0017b_right_WM, 3-4 the flats, 5 the volume tseries-180216-092303), the left flat
 %           current:
 %           A. convertROICorticalDepth with params (MATLAB then converts every ROI: each case
-%              has its ROIs alone in the view) in 24 cases -- both conversion types,
+%              has its ROIs alone in the view) in 26 cases -- both conversion types,
 %              excludeOtherVoxels 0 and 1, reference / min / max / step settings (0:1/3:1 among
-%              them, and an empty depth list), lV1 of mrLastView.mat created on the loaded left
-%              flat (also with the right flat current), lV1 with roiCreatedOnBase not set, naming
+%              them, an empty depth list, and a depth, 1000, whose voxels are all off the
+%              volume), lV1 of mrLastView.mat created on the loaded left flat (also with the
+%              right flat current), lV1 with roiCreatedOnBase not set, naming
 %              a base not loaded and naming the loaded volume, lV1 in the volume's frame (its
 %              restriction passes 3-row coordinates to modifyROI), lV1 with right-hemisphere
 %              voxels (8000: 15% on the flat; 13000: 10% minus), lV1 and an ROI of surface voxels
@@ -42,7 +43,9 @@ function roimenu_check(sessionDir)
 %              (callbackEval), and a stand-in mrParamsSet sets the dialog's fields: the fields
 %              after each action, a callback's error, the group and showROIs after OK (or
 %              Cancel), and nothing without ROIs.
-%           Every case is in try/catch: one that fails is recorded with its error message.
+%           Every case is in try/catch: one that fails is recorded with its error message (the
+%           stand-ins' state is reset before each case's try, so a case that fails early records
+%           no other case's warnings or dialogs).
 %           Nothing is saved into the session (no saveROI, saveSession or mrLastView.mat; a
 %           folder mrTools makes in it as a side effect is removed if empty, anything else new
 %           there is reported). The stand-ins (mrParamsDialog, mrParamsSet, mrWarnDlg,
@@ -168,6 +171,8 @@ try
     {'lv1_restrict', {rLV1}, 1, 3, depthParams(R, 0.5, 0, 0.1, 1, 1)}
     {'lv1_restrict07', {rLV1}, 1, 3, depthParams(R, 0.7, 0, 0.1, 1, 0)}
     {'lv1_empty', {rLV1}, 1, 3, depthParams(P, 0.5, 0.8, 0.1, 0.2, 1)}
+    {'lv1_offVolume', {rLV1}, 1, 3, depthParams(P, 0.5, 1000, 1, 1000, 1)}
+    {'lv1_offVolume_exclude0', {rLV1}, 1, 3, depthParams(P, 0.5, 1000, 1, 1000, 0)}
     {'lv1_rightCurrent', {rLV1}, 1, 4, p1}
     {'noBase_right', {rNoBase}, 1, 4, p1}
     {'noBase_left', {rNoBase}, 1, 3, p1}
@@ -210,14 +215,18 @@ try
   B.cases = cell(1, length(dcases));
   for k = 1:length(dcases)
     d = dcases{k};
-    r = struct('label', d{1}, 'corticalDepth', d{2}, 'error', '', 'titles', {{}}, ...
-               'infos', {{}}, 'before', {{}}, 'after', {{}}, 'messages', '');
+    % (the answers and a fresh stand-in state before the try: a case that fails before its
+    % dialogs records its own answers and no other case's titles)
+    r = struct('label', d{1}, 'corticalDepth', d{2}, 'depthAnswer', {d{3}}, ...
+               'roiAnswer', {d{4}}, 'error', '', 'titles', {{}}, 'infos', {{}}, ...
+               'before', {{}}, 'after', {{}}, 'messages', '');
+    gRoimenu = newState;
+    gRoimenu.depthAnswer = d{3};
+    gRoimenu.roiAnswer = d{4};
     try
       setRois(viewNum, {lv1, rBad}, 1, 3);
       w = viewGet(viewNum, 'view');
       w = viewSet(w, 'corticalDepth', d{2}, 3);
-      r.depthAnswer = d{3};
-      r.roiAnswer = d{4};
       gRoimenu = newState;
       gRoimenu.depthAnswer = d{3};
       gRoimenu.roiAnswer = d{4};
@@ -285,7 +294,8 @@ try
     C.cases{k} = coordCase(viewNum, cc{k});
   end
   % a view without a base anatomy
-  r = struct('label', 'no_base', 'error', '', 'titles', {{}});
+  r = struct('label', 'no_base', 'error', '', 'titles', {{}}, 'messages', '');
+  gRoimenu = newState;
   try
     w2 = newView;
     viewNum2 = viewGet(w2, 'viewNum');
@@ -413,6 +423,9 @@ global gRoimenu
 r = struct('label', c{1}, 'current', c{3}, 'curBase', c{4}, 'params', c{5}, 'rois', {{}}, ...
            'error', '', 'messages', '', 'warnings', {{}}, 'after', {{}}, ...
            'prevROIcoords', [], 'currentROI', [], 'curBaseAfter', []);
+% (a fresh stand-in state before the try: a case that fails before its conversion records no
+% other case's warnings; again after the set-up, so that only the conversion's are recorded)
+gRoimenu = newState;
 try
   setRois(viewNum, c{2}, c{3}, c{4});
   w = viewGet(viewNum, 'view');
@@ -437,6 +450,9 @@ global gRoimenu
 r = struct('label', c{1}, 'answer', c{3}, 'names', {c{4}}, 'rois', {{}}, 'error', '', ...
            'messages', '', 'titles', {{}}, 'infos', {{}}, 'warnings', {{}}, 'after', {{}}, ...
            'currentROI', []);
+gRoimenu = newState;                     % (as in depthCase)
+gRoimenu.coordAnswer = c{3};
+gRoimenu.names = c{4};
 try
   setRois(viewNum, c{2}, 1, 3);
   w = viewGet(viewNum, 'view');
@@ -465,6 +481,9 @@ global gRoimenu
 r = struct('label', c{1}, 'rois', {c{2}}, 'actions', {c{3}}, 'cancel', c{4}, ...
            'showBefore', c{5}, 'error', '', 'messages', '', 'titles', {{}}, 'group', [], ...
            'roiGroup', {{}}, 'showROIs', '');
+gRoimenu = newState;                     % (as in depthCase)
+gRoimenu.actions = c{3};
+gRoimenu.cancel = c{4};
 try
   w = viewGet(viewNum, 'view');
   n = viewGet(w, 'nROIs');

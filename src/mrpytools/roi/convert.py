@@ -7,9 +7,10 @@ not loaded -- or, a fix, a volume base) and either **projects it through depth**
 (vertices) whose voxel at the reference depth is in the ROI give their voxels at every depth of
 ``minDepth:depthStep:maxDepth``, added to the ROI (which is emptied first if
 ``excludeOtherVoxels``) -- or **restricts it to the reference depth** -- the ROI keeps its voxels
-the base shows at the reference depth. An ROI with less than 10% of its voxels on the base at the
-reference depth is left alone with a warning ("Perhaps you need to load the base that it was
-orignally created on"). Undo (ROI > Undo) puts the ROI back as it was before the conversion::
+the base shows at the reference depth (and, a fix, those the base does not show at all). An ROI
+with less than 10% of its voxels on the base at the reference depth is left alone with a warning
+("Perhaps you need to load the base that it was orignally created on"). Undo (ROI > Undo) puts
+the ROI back as it was before the conversion::
 
     from mrpytools.roi.convert import convert_roi_cortical_depth, convert_roi
     convert_roi_cortical_depth(v, {"conversionType": "Project through depth",
@@ -138,17 +139,38 @@ def _homogeneous(coords) -> np.ndarray:
     return np.vstack([c[:3], np.ones((1, c.shape[1]))])
 
 
+def _hdr_dims(hdr):
+    """``hdr.dim(2:4)``, the dimensions of a NIfTI header's volume, or None when the header has
+    none."""
+    if not isinstance(hdr, MatStruct) or is_empty(hdr.get("dim")):
+        return None
+    d = np.ravel(np.asarray(hdr.dim, dtype=float))
+    if d.size < 4 or not np.all(d[1:4] >= 1):
+        return None
+    return d[1:4].copy()
+
+
 def _base_dims(v, base_num, coord_map, matlab):
-    """The array dimensions the coordMap's coordinates index. A surface's ``coordMap.dims`` is
-    ``hdr.dim([3 2 4])`` (importSurfaceOFF.m:174), the first two swapped; the code that needs the
-    volume's dimensions swaps them back (viewGet 'baseSurfaceDims'). convertROICorticalDepth.m:113
-    takes ``coordMap.dims`` as it is (``matlab``): with an anatomy whose first two dimensions
-    differ, the voxels beyond the smaller one (s0017b, 176 x 256 x 256: y > 176) fall outside
-    and are never found."""
+    """The dimensions of the volume the coordMap's coordinates index (mrSub2ind's baseDims).
+    convertROICorticalDepth.m:113 takes ``coordMap.dims`` as it is (``matlab``). That is right
+    for a flat (importFlatOFF.m:271: ``hdr.dim([2 3 4])``) and for a plane base -- type 2, like
+    a surface, but its ``coordMap.dims`` is the canonical volume's size, unswapped
+    (mlrAnatomyPlugin.m:557), which its coordinates index (calcPlaneCoords) -- but a surface's is
+    ``hdr.dim([3 2 4])`` (importSurfaceOFF.m:174), the first two swapped: with an anatomy whose
+    first two dimensions differ, the voxels beyond the smaller one (s0017b, 176 x 256 x 256:
+    y > 176) fall outside and are never found. A surface (type 2 with an empty ``plane``: every
+    base of a saved view has the field) takes the dimensions of its anatomy, ``hdr.dim(2:4)`` --
+    the volume whose array coordinates xformSurfaceWorld2Array maps its vertices into
+    (importSurfaceOFF.m:150-152) --, or without them its ``coordMap.dims`` swapped back (viewGet
+    'baseSurfaceDims')."""
     dims = np.ravel(np.asarray(coord_map.dims, dtype=float))
-    if not matlab and _num(view_get(v, "baseType", base_num), 0) == 2:
-        dims = np.array([dims[1], dims[0], dims[2]])
-    return dims
+    if matlab or _num(view_get(v, "baseType", base_num), 0) != 2:
+        return dims
+    base = view_get(v, "baseVolume", base_num)
+    if isinstance(base, MatStruct) and not is_empty(base.get("plane")):
+        return dims                              # a plane base: the canonical's size
+    anatomy = _hdr_dims(view_get(v, "baseHdr", base_num))
+    return anatomy if anatomy is not None else np.array([dims[1], dims[0], dims[2]])
 
 
 def _params_struct(params, info) -> MatStruct:
@@ -227,15 +249,69 @@ def _choose_rois(v, names, title, help_text, with_all=True):
             if every or _truthy(values.get(fix_bad_chars(n)))]
 
 
-def _on_base_linear(v, base_num, dims, reference_linear):
-    """The voxels (linear indices) the base shows at any cortical depth -- viewGet
-    baseCoordMap's default depths, 0:1/(corticalDepthBins-1):1 -- or at the reference depth."""
-    cm = view_get(v, "baseCoordMap", base_num)
-    parts = [reference_linear]
-    for xyz in _depth_slices(cm.coords):
-        parts.append(_linear(dims, xyz))
-    lin = np.concatenate(parts)
-    return np.unique(lin[~np.isnan(lin)])
+#: the most voxel-boundary crossings (segments x crossings) :func:`_shown_linear` holds at once
+_CROSSINGS_PER_BATCH = 1 << 18
+
+
+def _crossed_voxels(inner, delta, dims):
+    """The voxels (linear indices; NaN outside the volume) that the segments ``inner`` ->
+    ``inner + delta`` (rows of array coordinates) pass through: the voxels of their two ends --
+    viewGet baseCoordMap's ``inner + depth*(outer-inner)`` at depths 0 and 1 -- and of each
+    stretch between two consecutive voxel boundaries a segment crosses (the coordinates k + 0.5,
+    where MATLAB's round changes), taken at the stretch's middle. A voxel a segment only touches
+    at an edge or a corner is not counted."""
+    m = inner.shape[0]
+    cuts = [np.zeros((m, 1)), np.ones((m, 1))]
+    for a in range(3):
+        x0, dx = inner[:, a], delta[:, a]
+        # the boundaries strictly between the ends, of the volume's voxels only (0 <= k <=
+        # dims: farther out a boundary parts two voxels outside, NaN alike)
+        first = np.maximum(np.floor(np.minimum(x0, x0 + dx) + 0.5), 0.0)
+        last = np.minimum(np.ceil(np.maximum(x0, x0 + dx) - 0.5) - 1, float(dims[a]))
+        count = last - first + 1
+        k = int(np.max(count, initial=0))
+        if k > 0:
+            j = np.arange(k, dtype=float)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                t = (first[:, None] + j + 0.5 - x0[:, None]) / dx[:, None]
+            t[j >= count[:, None]] = np.nan
+            cuts.append(t)
+    t = np.sort(np.concatenate(cuts, axis=1), axis=1)    # (the unused ones, NaN, last)
+    lo, hi = t[:, :-1], t[:, 1:]
+    rows, cols = np.nonzero(hi > lo)                     # (NaN: never; two at once: no stretch)
+    seg = np.concatenate([np.arange(m), np.arange(m), rows])
+    at = np.concatenate([np.zeros(m), np.ones(m), 0.5 * (lo[rows, cols] + hi[rows, cols])])
+    p = inner[seg] + at[:, None] * delta[seg]
+    return _linear(dims, (p[:, 0], p[:, 1], p[:, 2]))
+
+
+def _shown_linear(v, base_num, dims, reference_linear):
+    """The voxels (linear indices) the base shows at some cortical depth, by its geometry: those
+    that the segment of one of its pixels (a surface's vertices) from the inner to the outer
+    surface passes through (:func:`_crossed_voxels`: found exactly, at every voxel boundary the
+    segment crosses, without dilation), and the reference depth's. The set does not depend on
+    the corticalDepthBins preference -- the depths the display draws, 0:1/(corticalDepthBins-1):1
+    (refreshMLRDisplay.m:301-305), and viewGet baseCoordMap's default: with 3 bins (0, 0.5, 1)
+    the voxels between them would count as off the base."""
+    cm = view_get(v, "baseCoordMap", base_num, np.array([0.0, 1.0]))
+    slices = _depth_slices(cm.coords)
+    inner = np.column_stack(slices[0])
+    delta = np.column_stack(slices[-1]) - inner          # (a coordMap without depths: 0)
+    usable = np.flatnonzero(np.all(np.isfinite(inner), axis=1)
+                            & np.all(np.isfinite(delta), axis=1))   # (NaN at every depth)
+    # batches of segments with about as many crossings (at most min(|delta|, dims) + 1 on each
+    # axis, and the two ends)
+    span = np.minimum(np.abs(delta[usable]), np.asarray(dims, dtype=float)[None, :3])
+    level = np.ceil(np.log2(5 + np.sum(span, axis=1))).astype(np.int64)
+    parts = [reference_linear[~np.isnan(reference_linear)]]
+    for g in np.unique(level):
+        idx = usable[level == g]
+        batch = max(1, _CROSSINGS_PER_BATCH >> int(g))
+        for start in range(0, idx.size, batch):
+            sel = idx[start:start + batch]
+            lin = _crossed_voxels(inner[sel], delta[sel], dims)
+            parts.append(np.unique(lin[~np.isnan(lin)]))
+    return np.unique(np.concatenate(parts))
 
 
 def convert_roi_cortical_depth(v, params=None, *, just_get_params=False, default_params=False,
@@ -257,17 +333,20 @@ def convert_roi_cortical_depth(v, params=None, *, just_get_params=False, default
 
     Fixed (``matlab=True`` reproduces MATLAB; docs/differences.md):
 
-    * 'Restrict to reference depth' removes only the ROI's voxels the base shows (at any depth),
-      as the dialog's help says ("voxels that do not exist on this flat map will not be
-      affected"); MATLAB removes every voxel of the ROI that is not at the reference depth,
-      also those of another hemisphere or outside the patch;
+    * 'Restrict to reference depth' removes only the ROI's voxels the base shows, as the
+      dialog's help says ("voxels that do not exist on this flat map will not be affected"):
+      those that a segment of the base from the inner to the outer surface passes through
+      (:func:`_shown_linear`: every pixel's or vertex's segment, followed exactly; not the
+      corticalDepthBins depths the display draws); MATLAB removes every voxel of the ROI that is
+      not at the reference depth, also those of another hemisphere or outside the patch;
     * Restrict passes the ROI's base coordinates to modifyROI with their row of ones: MATLAB
       passes 3 rows (convertROICorticalDepth.m:163), and xformROIcoords' ``xform*coords`` fails
       unless the ROI is in the base's own frame and voxel size (an ROI drawn on the EPI volume);
     * a surface's ``coordMap.dims`` has its first two dimensions swapped (importSurfaceOFF.m:174):
-      the volume's dimensions are used, as viewGet 'baseSurfaceDims' gives them (MATLAB: voxels
-      with y beyond the anatomy's first dimension are never found, so a projection drops them
-      and a restriction removes them);
+      the dimensions of its anatomy are used (``hdr.dim(2:4)``; MATLAB: voxels with y beyond the
+      anatomy's first dimension are never found, so a projection drops them and a restriction
+      removes them) -- a plane base (mlrAnatomy's Make plane), also type 2, stores its
+      dimensions unswapped and keeps them;
     * an ROI created on a volume base that is loaded is converted on the current base (MATLAB:
       the volume's coordMap is [], and ``.dims`` fails); an ROI with no flat or surface to
       convert on is skipped with a warning;
@@ -275,7 +354,9 @@ def convert_roi_cortical_depth(v, params=None, *, just_get_params=False, default
       conversion (MATLAB's two modifyROI calls leave the emptied ROI as the undo state: an Undo
       shows an empty ROI and the ROI before the conversion is lost); an empty depth list
       (minDepth > maxDepth, or a step of 0) is refused before anything changes (MATLAB empties
-      the ROI with excludeOtherVoxels, then fails at ind2sub, convertROICorticalDepth.m:155);
+      the ROI with excludeOtherVoxels, then fails at ind2sub, convertROICorticalDepth.m:155),
+      and a projection with no voxel in the volume changes nothing (MATLAB, without an error,
+      empties the ROI with excludeOtherVoxels);
     * the ROI's creation base is read by its number (MATLAB reads it by name, and viewGet
       roiNum takes a one-character name for a character code: 'no roi a found');
     * an unknown conversionType raises (MATLAB restricts for anything but 'Project through
@@ -407,9 +488,9 @@ def convert_roi_cortical_depth(v, params=None, *, just_get_params=False, default
             if matlab:
                 remove = roi_base_coords                         # (3 rows)
             else:
-                on_base = _ismember_loc(roi_linear,
-                                        _on_base_linear(v, base_num, dims, reference_linear))[0]
-                remove = _homogeneous(roi_base_coords[:, on_base])
+                shown = _ismember_loc(roi_linear,
+                                      _shown_linear(v, base_num, dims, reference_linear))[0]
+                remove = _homogeneous(roi_base_coords[:, shown])
             ops.modify_roi(v, remove, base2roi, base_voxel_size, 0)
             ops.modify_roi(v, _ind2sub3(dims, reference_voxels), base2roi, base_voxel_size, 1)
             # (and save for undo: modifyROI was called twice)
@@ -436,11 +517,16 @@ def _project(v, roinum, roi_base_coords, base2roi, base_voxel_size, base_num, di
     if matlab:
         if exclude:
             ops.modify_roi(v, _homogeneous(roi_base_coords), base2roi, base_voxel_size, 0)
-        lin = projection()
-        if lin.size == 0:
-            # [roiBaseCoords(1,:) ...] = ind2sub(baseDims,[]) assigns 0x0 to rows of []
+        if depths.size == 0:
+            # no depth: the loop leaves roiBaseCoordsLinear = [] (0x0), and assigning ind2sub's
+            # 0x0 outputs to the rows of roiBaseCoords = [] deletes rows it does not have
             raise IndexError("Matrix index is out of range for deletion. "
-                             "(convertROICorticalDepth.m:155: no voxel to project)")
+                             "(convertROICorticalDepth.m:155: no cortical depth to project "
+                             "through)")
+        # a projection with no voxel inside the volume (every depth off it) is 0x1 after the
+        # NaNs are dropped: assigned, not deleted -- modifyROI adds nothing, and the ROI stays
+        # emptied (excludeOtherVoxels) or unchanged
+        lin = projection()
     else:
         lin = projection()                       # (it does not depend on the ROI: first)
         if lin.size == 0:

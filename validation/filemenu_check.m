@@ -10,27 +10,38 @@ function filemenu_check
 %              numbers, numbers with one decimal and with more, text, a backslash list, an empty
 %              value, a value str2num evaluates ('1-2', 'pi'), skipped lines (a hex element, a hex
 %              group), '//' overlapping, a name with trailing blanks, a CRLF line, a last line
-%              without a newline -- and on two dumps MATLAB's eval fails on (a '-' in a name, a
-%              quote in a value);
+%              without a newline, 'ACQ MR Acquisition Type' with and without the blank before
+%              '//' that AFNI's dicom_hdr writes (viewGet '3d' asks for MR_Acquisition_Type_) --
+%              and on two dumps MATLAB's eval fails on (a '-' in a name, a quote in a value);
 %           B. on a session the script makes in a temporary folder (two float32 scans of 4 x 5 x 3
 %              x 6 voxels, 2 x 2 x 3 mm, TR 1.5 s; mrInit):
 %              1. File > Base anatomy > Use current scan: loadAnat as useCurrentScanMenuItem_Callback
 %                 calls it, for scan 1 (the frame dialog answered 0: the mean) and scan 2 (frame 3):
 %                 the base it makes and the dialog's paramsInfo;
 %              2. Edit > Scan > Dicom Info: dicomInfo with a stand-in mrParamsDialog that records
-%                 its rows, for a scan with a dicomInfo auxParam (Stanford's layout), a scan with a
-%                 header dump beside its time series (NYU's), an average of the two scans whose
-%                 auxParams are header structs (two headers), the same with headers that differ in
-%                 their fields (MATLAB fails), a dicomInfo struct with none of the fields shown, a
-%                 scan without dicom information; viewGet dicom, dicomName, tr and 3d;
+%                 its rows, in seven cases: a scan with a dicomInfo auxParam (Stanford's layout), a
+%                 scan with a header dump beside its time series (NYU's), an average of the two
+%                 scans before their auxParams are set (its originals' dicomInfo), the average
+%                 whose originals' auxParams are header structs (two headers), the same with
+%                 headers that differ in their fields (MATLAB fails), a dicomInfo struct with none
+%                 of the fields shown, a scan without dicom information; viewGet dicom,
+%                 dicomName, tr and 3d -- and viewGet 3d of a header dump whose MR Acquisition
+%                 Type line has the blank before '//';
 %              3. File > ROI > Import: importROI of old mrLoadRet ROI files the script writes (an
-%                 Inplane ROI, a Gray one, one without viewType, a file without an ROI) onto a base
-%                 anatomy the script installs (an oblique sform); an ROI whose name is taken; and
-%                 a view without a base;
+%                 Inplane ROI, a Gray one, one without viewType, one whose viewType is [], a file
+%                 without an ROI) onto a base anatomy the script installs (an oblique sform); an
+%                 ROI whose name is taken; and a view without a base;
 %              4. Edit > Base Anatomy > Transforms > Copy sform / Paste sform: the lines of
 %                 GLM_v2Plugin.m's callbacks (579-600: subfunctions a script cannot call) on bases
 %                 the script installs -- a flipped sform, an oblique one, a base whose sform_code
 %                 is 0 -- and on clipboards without a matrix (a base, [], none);
+%              5. Edit > Scan > Transforms > sform / scan2base and Edit > Base Anatomy >
+%                 Transforms > sform / base2scan: the viewSet lines each dialog runs when its
+%                 question is answered Yes (mrLoadRetGUI.m:1189-1190, 1215, 1652-1653, 1682; the
+%                 saveSession and cache lines left out: the session is the script's, the views
+%                 have no window) in six cases -- a scan sform with sform code 1 and with 0, a
+%                 scan2base, a base sform left unchanged on a base whose code is 0, a base sform
+%                 with code 1, a base2scan --: the scan's and the base's headers before and after;
 %           C. mlrExportOFF of a small surface (with a degenerate triangle) as .obj without colours,
 %              with grey, RGB and n x 1 x 3 colours, with a .vff file of colours, without an
 %              extension, as .stl and .STL, with an unknown extension, with colours of a wrong
@@ -40,11 +51,12 @@ function filemenu_check
 %           The dialogs are answered by stand-ins put on the path for section B only: mrParamsDialog
 %           records what it is given and answers (the frame number, a new name for viewSet
 %           newROI's 'Non unique ROI name' dialog, nothing for 'Dicom parameters'), mrMsgBox
-%           records, refreshMLRDisplay draws nothing (the views have no window) and mrErrorDlg
-%           raises the error, which the case records (mrTools' own stops in the debugger when the
-%           verbose preference is 'No'). Writes only into a temporary folder, deleted at the end;
-%           importROI's mrSetPref('importROIPath') writes ~/.mrDefaults.mat, which is put back as
-%           it was, and the preferences in memory are cleared so that MATLAB reads the file again.
+%           records, refreshMLRDisplay draws nothing (the views have no window); and from section B
+%           to the end mrErrorDlg raises the error, which the case records (mrTools' own stops in
+%           the debugger when the verbose preference is 'No'). Writes only into a temporary
+%           folder, deleted at the end; importROI's mrSetPref('importROIPath') writes
+%           ~/.mrDefaults.mat, which is put back as it was -- deleted if the check made it -- and
+%           the preferences in memory are cleared so that MATLAB reads the file again.
 %           Run it with mrLoadRet not running. Every case is in try/catch: one that fails is
 %           recorded with its error message. ref.meta (referenceMeta.m) records the MATLAB version,
 %           the mrTools commit and the date for validation/reference_manifest.json.
@@ -59,9 +71,11 @@ tmpDir = tempname;
 mkdir(tmpDir);
 oldFigs = findall(0, 'Type', 'figure');
 prefsFile = mrDefaultsFilename;
+prefsExisted = isfile(prefsFile);
 prefsBytes = readBytesIfFile(prefsFile);
 openFiles = fopen('all');
-cleanupObj = onCleanup(@() cleanUp(origDir, tmpDir, oldFigs, prefsFile, prefsBytes, openFiles));
+cleanupObj = onCleanup(@() cleanUp(origDir, tmpDir, oldFigs, prefsFile, prefsExisted, ...
+                                   prefsBytes, openFiles));
 
 global MLR
 if ~isempty(MLR) && isfield(MLR, 'views') && any(~cellfun(@isempty, MLR.views))
@@ -108,6 +122,8 @@ try
           '0018 1031        4 [1560    ] //       ACQ Trailing Name //5' nl ...
           '0018 1032        4 [1570    ] //       ACQ Sequence Name//epfid2d1' cr nl ...
           '0018 1033        4 [1580    ] //       ACQ Two Values//64 64' nl ...
+          '0018 0023        2 [1590    ] //       ACQ MR Acquisition Type //3D' nl ...
+          '0018 0024        2 [1595    ] //       ACQ MR Acquisition Type//2D' nl ...
           '0018 0095        4 [1600    ] //       ACQ Pixel Bandwidth//1500'];
   a.text = text;
   f = fullfile(tmpDir, 'scan-header.txt');
@@ -138,6 +154,12 @@ ref.dicomHeader = a;
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 standInDir = fullfile(tmpDir, 'standins');
 writeStandIns(standInDir);
+% mrErrorDlg's stand-in in a folder of its own, on the path from here to the end of section C
+% (mrTools' own stops in the debugger when the verbose preference is 'No')
+errorStandInDir = fullfile(tmpDir, 'errorstandin');
+writeErrorStandIn(errorStandInDir);
+addpath(errorStandInDir);
+clear mrErrorDlg
 global gFilemenu
 gFilemenu = struct('dialogs', {{}}, 'messages', {{}}, 'answers', struct, 'names', {{}});
 b = struct('error', '');
@@ -171,7 +193,7 @@ try
   clear global MLR
   global MLR
   addpath(standInDir);
-  clear mrParamsDialog mrMsgBox refreshMLRDisplay mrErrorDlg
+  clear mrParamsDialog mrMsgBox refreshMLRDisplay
   v = newView;
   viewNum = viewGet(v, 'viewNum');
   raw = viewGet(v, 'groupNum', 'Raw');
@@ -279,6 +301,12 @@ try
     % no dicom information: scan 2 without its header dump
     delete(fullfile(tsDir, 'run02-header.txt'));
     d.cases{end+1} = dicomCase('none', 2, raw, viewNum);
+    % a header dump whose MR Acquisition Type line has the blank before '//' that AFNI's
+    % dicom_hdr writes: readdicomheader names it MR_Acquisition_Type_, which viewGet 3d asks for
+    d.blankText = strrep(nyu1, 'ACQ MR Acquisition Type//2D', 'ACQ MR Acquisition Type //3D');
+    writeText(fullfile(tsDir, 'run02-header.txt'), d.blankText);
+    d.cases{end+1} = dicomCase('nyuBlank3D', 2, raw, viewNum);
+    delete(fullfile(tsDir, 'run02-header.txt'));
   catch err
     d.error = err.message;
   end
@@ -346,6 +374,15 @@ try
     w = viewGet(viewNum, 'view');
     r.dupRoiNames = viewGet(w, 'roiNames');
     r.dupCurrentROI = viewGet(w, 'currentROI');
+    % an ROI whose viewType is []: isfield is true and ~strcmp([],'Inplane') too -- the Gray
+    % conversion (importROI.m:51)
+    ROI = struct('name', 'evROI', 'viewType', [], 'color', 'c', 'coords', old);
+    evFile = fullfile(roiDir, 'emptyview.mat');
+    save(evFile, 'ROI');
+    importROI(viewGet(viewNum, 'view'), {evFile});
+    w = viewGet(viewNum, 'view');
+    x = viewGet(w, 'roi', viewGet(w, 'roiNum', 'evROI'));
+    r.emptyViewCoords = x.coords;
     % a view without a base: an Inplane ROI gets an empty xform, a Gray one fails
     nb = struct('inplaneError', '', 'grayError', '');
     w2 = newView;
@@ -409,6 +446,39 @@ try
     p.error = err.message;
   end
   b.sform = p;
+
+  % 5. the Transforms dialogs' viewSet lines -------------------------------------------------
+  t = struct('error', '');
+  try
+    th = 20 * pi / 180;
+    T = [cos(th) -sin(th) 0 0; sin(th) cos(th) 0 0; 0 0 1 0; 0 0 0 1] * diag([1.5 1.5 1.5 1]);
+    T(1:3, 4) = [-3; 4; -5];
+    S1 = [0 -2 0 30; 2 0 0 -20; 0 0 -3 5; 0 0 0 1];     % (QR's diagonal: [-2 2 -3])
+    M = [0.5 0 0 1; 0 0.5 0 2; 0 0 0.5 3; 0 0 0 1];
+    T2 = [-1 0 0 40; 0 1 0 -10; 0 0 1 3; 0 0 0 1];
+    N = [0.25 0 0 2; 0 0.5 0 1; 0 0 1 0; 0 0 0 1];
+    t.T = T;
+    t.S1 = S1;
+    t.M = M;
+    t.T2 = T2;
+    t.N = N;
+    w = viewGet(viewNum, 'view');
+    w = viewSet(w, 'newBase', transformBase('tfBase', T, 1, T, [1.5 1.5 1.5]));
+    w = viewSet(w, 'newBase', sformBase('tfZero', eye(4), 0));
+    nT = viewGet(w, 'baseNum', 'tfBase');
+    nZ = viewGet(w, 'baseNum', 'tfZero');
+    t.baseNums = [nT nZ];
+    t.cases = {};
+    t.cases{end+1} = transformCase('scanSform', 'scanSform', viewNum, 1, raw, nT, S1, 1);
+    t.cases{end+1} = transformCase('scanSformZero', 'scanSform', viewNum, 2, raw, nT, S1, 0);
+    t.cases{end+1} = transformCase('scan2base', 'scan2base', viewNum, 1, raw, nT, M, []);
+    t.cases{end+1} = transformCase('baseSformZero', 'baseSform', viewNum, 1, raw, nZ, eye(4), 0);
+    t.cases{end+1} = transformCase('baseSformOne', 'baseSform', viewNum, 1, raw, nZ, T2, 1);
+    t.cases{end+1} = transformCase('base2scan', 'base2scan', viewNum, 1, raw, nT, N, []);
+  catch err
+    t.error = err.message;
+  end
+  b.transforms = t;
   deleteView(viewGet(viewNum, 'view'));
 catch err
   b.error = err.message;
@@ -507,6 +577,7 @@ catch err
 end
 closeNewFiles(openFiles);
 ref.export = x;
+removeStandIns(errorStandInDir);
 clear global MLR
 clear global gFilemenu
 
@@ -598,6 +669,65 @@ base.hdr = cbiSetNiftiQform(base.hdr, diag([2 2 2 1]));
 base.hdr = cbiSetNiftiSform(base.hdr, S);
 base.hdr.sform_code = code;
 base.hdr.pixdim(2:4) = [2 2 2];
+
+function base = transformBase(name, S, code, Q, pix)
+% a 3 x 4 x 5 base with qform Q, sform S, sform_code code and voxel size pix
+base = struct('name', name, 'data', reshape(1:60, 3, 4, 5), 'permutationMatrix', eye(3));
+base.hdr = cbiCreateNiftiHeader(base.data);
+base.hdr = cbiSetNiftiQform(base.hdr, Q);
+base.hdr = cbiSetNiftiSform(base.hdr, S);
+base.hdr.sform_code = code;
+base.hdr.pixdim(2:4) = pix;
+
+function c = transformCase(label, kind, viewNum, scan, group, base, M, code)
+% one Transforms dialog answered Yes: the scan's and the base's headers before and after its lines
+c = struct('label', label, 'kind', kind, 'scan', scan, 'group', group, 'base', base, 'M', M, ...
+           'code', code, 'error', '', 'printed', '');
+try
+  w = viewGet(viewNum, 'view');
+  w = viewSet(w, 'curGroup', group);
+  w = viewSet(w, 'curScan', scan);
+  w = viewSet(w, 'curBase', base);
+  c.scanBefore = scanRecord(viewNum, scan, group);
+  c.baseBefore = baseRecord(viewNum, base);
+  c.base2scanBefore = viewGet(w, 'base2scan');
+  c.printed = evalc('transformLines(kind, viewNum, M, code)');
+  c.scanAfter = scanRecord(viewNum, scan, group);
+  c.baseAfter = baseRecord(viewNum, base);
+  c.base2scan = viewGet(viewGet(viewNum, 'view'), 'base2scan');
+catch err
+  c.error = err.message;
+end
+
+function transformLines(kind, viewNum, M, code)
+% what mrLoadRetGUI.m's Transforms dialogs run when their question is answered Yes, without
+% saveSession (the session is the script's) and the cache and refresh lines (no window)
+v = viewGet(viewNum, 'view');
+switch kind
+  case 'scanSform'                       % sformScanMenuItem_Callback, :1189-1190
+    v = viewSet(v, 'scanSform', M);
+    v = viewSet(v, 'sformCode', code);
+  case 'scan2base'                       % scan2BaseMenuItem_Callback, :1215
+    v = viewSet(v, 'scan2base', M);
+  case 'baseSform'                       % baseSformMenuItem_Callback, :1652-1653
+    v = viewSet(v, 'baseSform', M);
+    v = viewSet(v, 'baseSformCode', code);
+  case 'base2scan'                       % base2scanMenuItem_Callback, :1682
+    v = viewSet(v, 'base2scan', M);
+end
+
+function r = scanRecord(viewNum, s, g)
+% what the scan Transforms dialogs may change
+global MLR
+w = viewGet(viewNum, 'view');
+hdr = MLR.groups(g).scanParams(s).niftiHdr;
+r = struct('sform44', hdr.sform44, 'sform_code', hdr.sform_code, 'qform44', hdr.qform44, ...
+           'pixdim', hdr.pixdim);
+r.voxelSize = MLR.groups(g).scanParams(s).voxelSize;
+r.scanSform = viewGet(w, 'scanSform', s, g);
+r.sformCode = viewGet(w, 'sformCode', s, g);
+r.scanVoxelSize = viewGet(w, 'scanVoxelSize', s, g);
+r.scan2mag = viewGet(w, 'scan2mag', s, g);
 
 function c = exportCase(outDir, name, off, colors)
 % mlrExportOFF, then what it wrote
@@ -697,6 +827,10 @@ writeLines(fullfile(d, 'refreshMLRDisplay.m'), {
   'function [img, base, roi, overlays, altBase] = refreshMLRDisplay(viewNum)'
   '% filemenu_check''s stand-in: the views have no window to draw in'
   'img = []; base = []; roi = []; overlays = []; altBase = [];'});
+
+function writeErrorStandIn(d)
+% mrErrorDlg's stand-in, in a folder of its own (on the path from section B to the end of C)
+mkdir(d);
 writeLines(fullfile(d, 'mrErrorDlg.m'), {
   'function mrErrorDlg(errstr)'
   '% filemenu_check''s stand-in: an error the case''s try/catch records (mrTools'' own stops in'
@@ -728,11 +862,13 @@ if isfile(f)
   b = readBytes(f);
 end
 
-function restorePrefs(prefsFile, prefsBytes)
-% ~/.mrDefaults.mat as it was before the script (importROI saves importROIPath)
-if isempty(prefsBytes)
+function restorePrefs(prefsFile, prefsExisted, prefsBytes)
+% ~/.mrDefaults.mat as it was before the script (importROI saves importROIPath): the bytes it had,
+% or no file when there was none before -- one the check made is deleted
+if ~prefsExisted
   if isfile(prefsFile)
-    warning('(filemenu_check) %s was made by mrTools during the check', prefsFile);
+    delete(prefsFile);
+    disp(sprintf('(filemenu_check) Deleted %s, which mrTools made during the check', prefsFile));
   end
   return
 end
@@ -757,12 +893,13 @@ for i = 1:length(newFigs)
   end
 end
 
-function cleanUp(origDir, tmpDir, oldFigs, prefsFile, prefsBytes, openFiles)
+function cleanUp(origDir, tmpDir, oldFigs, prefsFile, prefsExisted, prefsBytes, openFiles)
 cd(origDir);
 removeStandIns(fullfile(tmpDir, 'standins'));
+removeStandIns(fullfile(tmpDir, 'errorstandin'));
 closeNewFiles(openFiles);
 closeNewFigures(oldFigs);
-restorePrefs(prefsFile, prefsBytes);
+restorePrefs(prefsFile, prefsExisted, prefsBytes);
 % the preferences in memory (the global mrDEFAULTS, which the next mrSetPref writes back whole)
 % hold importROIPath: cleared, the next mrGetPref reads the restored file
 clear global mrDEFAULTS

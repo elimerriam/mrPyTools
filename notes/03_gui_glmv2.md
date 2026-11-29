@@ -249,7 +249,7 @@ Edit
 │   ├─ Copy scan(s)...  [G:231; CB G:528 multi-scan copy to MLR.clipboard]                               P2
 │   ├─ Paste Scan       [CB G:555 → saveNewTSeries each]                                                 P2
 │   ├─ Delete Scan                       :1156 → deleteScans                                             P2
-│   ├─ Transforms ▸ sform :1171 | scan2base :1203                                                        P1 (read-only display in v1)
+│   ├─ Transforms ▸ sform :1171 | scan2base :1203                                                        P1 (editable as MATLAB's since 2026-11-29)
 │   ├─ Link Stimfile  (separator turned on by G:224)  :1253                                              P2
 │   ├─ [+G:223] Unlink Stimfile  → viewSet stimfilename ''                                               P2
 │   ├─ Edit Stimfile                     :2773 (needs mgl)                                               X

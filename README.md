@@ -497,7 +497,7 @@ roimenu_check('~/data/s001720171026')
 
 writes `validation/reference_roimenu.mat` for `pytest tests/test_roimenu_reference.py -s`:
 on the example session (read only: Averages scan 1, the five bases of mrLastView.mat, lV1)
-(A) convertROICorticalDepth with params in 24 cases, (B) its two dialogs, (C) convertROI with
+(A) convertROICorticalDepth with params in 26 cases, (B) its two dialogs, (C) convertROI with
 its dialog answered by a stand-in, (D) Set Group: setROIGroupMenuItem_Callback and its
 callbacks copied verbatim from mrLoadRetGUI.m into a temporary folder, driven by a stand-in
 dialog. Nothing is saved into the session; the stand-ins are on the path for this script only.
@@ -513,13 +513,15 @@ filemenu_check
 
 writes `validation/reference_filemenu.mat` for `pytest tests/test_filemenu_reference.py -s`:
 (A) readdicomheader on header dumps the script writes; (B) on a session it makes in a temporary
-folder (two scans, mrInit): Use current scan's loadAnat (frames 0 and 3), dicomInfo's rows in six
+folder (two scans, mrInit): Use current scan's loadAnat (frames 0 and 3), dicomInfo's rows in seven
 cases (recorded by a stand-in mrParamsDialog) with viewGet dicom, dicomName, tr and 3d, importROI
-of old mrLoadRet ROI files it writes, and Copy / Paste sform (the lines of GLM_v2Plugin.m's
-callbacks) on four bases; (C) every mlrExportOFF .obj / .stl file of a small surface, and viewGet
-baseSurface of a surface base. No session is needed and nothing is written outside the temporary
-folder; ~/.mrDefaults.mat (importROI saves importROIPath) is put back as it was and MATLAB's
-preferences in memory (the global mrDEFAULTS) are cleared.
+of old mrLoadRet ROI files it writes, Copy / Paste sform (the lines of GLM_v2Plugin.m's
+callbacks) on four bases, and (B5) the viewSets of the four editable Transforms dialogs (scan sform,
+scan2base, base sform with its code, base2scan); (C) every mlrExportOFF .obj / .stl file of a small
+surface, and viewGet baseSurface of a surface base. No session is needed and nothing is written
+outside the temporary folder; ~/.mrDefaults.mat (importROI saves importROIPath) is put back as it
+was -- deleted if the check made it -- and MATLAB's preferences in memory (the global mrDEFAULTS)
+are cleared.
 
 ## File > Print... validation against MATLAB
 

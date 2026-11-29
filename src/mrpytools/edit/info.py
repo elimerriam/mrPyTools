@@ -176,17 +176,5 @@ def roi_info(v):
     return _show("ROI Info", roi_info_fields(v))
 
 
-def transform_fields(v, which):
-    """Edit > Scan/Base Anatomy > Transforms (read-only display): ``which`` in 'scan sform', 'scan2base',
-    'base sform', 'base2scan'."""
-    getters = {"scan sform": ("sform", lambda: _g(v, "scanSform"), "The scan's sform (set by mrAlign)"),
-               "scan2base": ("scan2base", lambda: _g(v, "scan2base"), "Transform from scan to base coordinates"),
-               "base sform": ("sform", lambda: _g(v, "baseSform"), "The base anatomy's sform (set by mrAlign)"),
-               "base2scan": ("base2scan", lambda: _g(v, "base2scan"), "Transform from base to scan coordinates")}
-    name, get, desc = getters[which]
-    m = get()
-    return [_ro(name, m if m is not None else "", desc)]
-
-
-def show_transform(v, which):
-    return _show(f"Transform: {which}", transform_fields(v, which))
+# (Edit > Scan / Base Anatomy > Transforms -- sform, scan2base, base2scan -- are MATLAB's editable
+# dialogs: edit/transforms.py.)

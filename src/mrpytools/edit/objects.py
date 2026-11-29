@@ -213,24 +213,53 @@ def _clipboard_sform():
     return None
 
 
-def paste_base_sform(v):
+def paste_base_sform(v, *, matlab: bool = False):
     """Edit > Base Anatomy > Transforms > Paste sform (GLM_v2Plugin.m:589 pasteBaseSformCallBack):
     the clipboard's 4 x 4 matrix becomes the current base's sform (viewSet 'baseSform': its
     header's sform44 and srow_x/y/z, the sform_code kept -- a base whose sform_code is 0 keeps
     using its qform, as MATLAB --, the voxel size pixdim(2:4) reset from the matrix: core/
     viewset_session.py), then the display is refreshed: MATLAB's error when the clipboard holds no
-    such matrix. Nothing is saved (File > Base anatomy > Save keeps the change). The redraw shows
-    the new alignment: MATLAB's refreshMLRDisplay serves the overlay and ROI images it cached
-    with the old sform (their cache keys do not hold the base's transform, and this callback,
-    unlike mrLoadRetGUI's sform dialog, does not clear the caches), so its overlays and ROIs stay
-    where they were until those caches are cleared -- the port has no such caches. Returns
-    True."""
+    such matrix. Nothing is saved (File > Base anatomy > Save keeps the change).
+
+    Two warnings MATLAB does not give: when the base's sform code is not 1 or 3 -- the pasted sform
+    is not used to show it until the code is set (Transforms > sform) --, and when the voxel size
+    the pasted matrix implies differs from the base's. FIX (data error): onto such a base the
+    voxel size is kept -- MATLAB resets it from the matrix that is not used, so every ROI drawn on
+    the base afterwards gets that voxel size with the qform's coordinates (an ROI of 125 voxels
+    drawn on a 2 mm base after a 0.9 mm sform was pasted onto it maps to 3 voxels of a 3 mm scan
+    instead of 37; to none with MATLAB's signs). ``matlab=True`` resets it as MATLAB.
+
+    The redraw shows the new alignment: MATLAB's refreshMLRDisplay serves the overlay and ROI
+    images it cached with the old sform (their cache keys do not hold the base's transform, and
+    this callback, unlike mrLoadRetGUI's sform dialog, does not clear the caches), so its
+    overlays and ROIs stay where they were until those caches are cleared -- the port has no such
+    caches. Returns True."""
+    from ..core.viewset_session import implied_voxel_size, set_base_sform
     sform = _clipboard_sform()
     if sform is None:
         raise RuntimeError("(paste base sform) Cannot paste. Clipboard does not contain a valid "
                            "transformation matrix. Use Edit -> Base Anatomy -> Transforms -> Copy "
                            "sform.")
-    view_set(v, "baseSform", sform)
+    if not is_empty(view_get(v, "curBase")):
+        code = view_get(v, "baseSformCode")
+        code = None if is_empty(code) else float(np.ravel(code)[0])
+        used = code in (1.0, 3.0)
+        reset = used or matlab
+        old = np.ravel(np.asarray(view_get(v, "baseVoxelSize"), dtype=float))
+        new = np.ravel(implied_voxel_size(sform))
+        notes = []
+        if not used:
+            notes.append("the base's sform_code is %s: the pasted sform is not used to display it "
+                         "until the sform code is set to 1 (Edit > Base Anatomy > Transforms > "
+                         "sform)" % ("[]" if code is None else "%g" % code))
+        if old.size != 3 or not np.allclose(new, old, rtol=1e-6, atol=1e-6):
+            notes.append("the pasted sform implies voxels of [%s] mm, the base's are [%s] mm"
+                         % (" ".join("%0.2f" % x for x in new),
+                            " ".join("%0.2f" % x for x in old)))
+        if notes:
+            mlr.warn("(paste base sform) %s; its voxel size is %s" % (
+                "; ".join(notes), "reset to the pasted sform's" if reset else "kept"))
+        set_base_sform(v, sform, reset_voxel_size=reset)
     mlr.refresh_display(view_get(v, "viewNum"))
     return True
 

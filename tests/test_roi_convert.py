@@ -12,12 +12,14 @@ import pytest
 from _session_factory import make_session
 from mrpytools.core.mlr import close_session, mlr, open_session
 from mrpytools.core.paramsinfo import defaults_of, mr_params_default, parse_params_info
+from mrpytools.core.prefs import set_pref
 from mrpytools.core.roi_coords import get_roi_coordinates
 from mrpytools.core.validate import isbase
 from mrpytools.core.view import new_view, view_get, view_set
 from mrpytools.io import matfile
-from mrpytools.io.matfile import MatStruct, MatStructArray, as_list
+from mrpytools.io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from mrpytools.mlab import mcolon, mround
+from mrpytools.render.rois import mr_sub2ind
 from mrpytools.roi import convert as C
 from mrpytools.roi import groups as G
 from mrpytools.roi import ops
@@ -29,9 +31,12 @@ PIXDIM = np.array([[1.0], [1.0], [1.0], [1.0], [1.0], [0.0], [0.0], [0.0]])
 PROJECT, RESTRICT = C.CONVERSION_TYPES
 
 
-def _hdr(sform=SFORM):
+def _hdr(sform=SFORM, dims=D):
+    """A NIfTI header of a ``dims`` volume (an anatomy's: a flat's or surface's base keeps its
+    anatomy's header)."""
+    dim = np.array([[3.0], [dims[0]], [dims[1]], [dims[2]], [1.0], [1.0], [1.0], [1.0]])
     return MatStruct(sform44=np.array(sform, float), qform44=np.array(sform, float),
-                     sform_code=1.0, qform_code=1.0, pixdim=PIXDIM.copy())
+                     sform_code=1.0, qform_code=1.0, pixdim=PIXDIM.copy(), dim=dim)
 
 
 def _flat_coords(nr=5, nc=6):
@@ -60,8 +65,8 @@ def _flat(name, inner, outer, dims=D):
 
 
 def _surface(name, verts_inner, verts_outer, anat_dims):
-    """A surface base over an anatomy of ``anat_dims``: its coordMap.dims is hdr.dim([3 2 4]),
-    the first two swapped, as importSurfaceOFF stores it."""
+    """A surface base over an anatomy of ``anat_dims`` (its header's): its coordMap.dims is
+    hdr.dim([3 2 4]), the first two swapped, as importSurfaceOFF stores it."""
     n = verts_inner.shape[0]
     inner = verts_inner.reshape(1, n, 1, 3)
     outer = verts_outer.reshape(1, n, 1, 3)
@@ -72,7 +77,7 @@ def _surface(name, verts_inner, verts_outer, anat_dims):
                    outerVtcs=verts_outer.copy(), tris=np.array([[1.0, 2, 3]]), coords=inner,
                    dims=np.array([[float(anat_dims[1]), float(anat_dims[0]),
                                    float(anat_dims[2])]]))
-    return isbase(MatStruct(data=np.ones((1, n)), hdr=_hdr(), name=name,
+    return isbase(MatStruct(data=np.ones((1, n)), hdr=_hdr(dims=anat_dims), name=name,
                             permutationMatrix=np.eye(3), coordMap=cm, type=2.0,
                             curCorticalDepth=np.array([[0.5, 0.5]])))[1]
 
@@ -172,8 +177,8 @@ def _member(a, b):
 def matlab_convert(v, params, roinums, homogeneous_restrict=False, surface_dims=False):
     """The MATLAB loop for the ROIs ``roinums``; ``homogeneous_restrict`` passes the restricted
     ROI's coordinates with their row of ones (what the port's fix does for an ROI that the base
-    shows completely), ``surface_dims`` takes a surface's dims swapped back (the port's fix).
-    Returns the ROIs skipped."""
+    shows completely), ``surface_dims`` takes a surface's dims from its anatomy, hdr.dim(2:4),
+    and a plane base's as they are (the port's fix). Returns the ROIs skipped."""
     names = view_get(v, "roiNames")
     current = view_get(v, "currentROI")
     skipped = []
@@ -194,8 +199,9 @@ def matlab_convert(v, params, roinums, homogeneous_restrict=False, surface_dims=
         vox = view_get(v, "baseVoxelSize", base)
         cm = view_get(v, "baseCoordMap", base, params["referenceDepth"])
         dims = [int(d) for d in np.ravel(cm.dims)]
-        if surface_dims and view_get(v, "baseType", base) == 2:
-            dims = [dims[1], dims[0], dims[2]]
+        if surface_dims and view_get(v, "baseType", base) == 2 and \
+                is_empty(view_get(v, "baseVolume", base).get("plane")):
+            dims = [int(d) for d in np.ravel(view_get(v, "baseHdr", base).dim)[1:4]]
         bcm = mround(cm.coords)
         ref = _msub2ind(dims, bcm[:, :, :, 0].ravel(order="F"), bcm[:, :, :, 1].ravel(order="F"),
                         bcm[:, :, :, 2].ravel(order="F"))
@@ -294,9 +300,10 @@ def test_projection_keeps_matlabs_rounding_and_shared_voxels(sv):
 
 
 def test_restrict_keeps_the_voxels_the_base_does_not_show(sv, headless_ui):
-    """Restrict to reference depth removes the ROI's voxels the base shows at other depths
-    (keeping those that are also at the reference depth); the voxels the flat never shows stay
-    -- the dialog's help. MATLAB removes them too."""
+    """Restrict to reference depth removes the ROI's voxels the base shows -- those a pixel's
+    segment from the inner to the outer surface passes through -- (keeping those that are also
+    at the reference depth); the voxels the flat never shows stay -- the dialog's help. MATLAB
+    removes them too."""
     v = sv
     r = _add_roi(v, "rA", RA)
     C.convert_roi_cortical_depth(v, _params(), roi_list=[r])        # through every depth
@@ -312,6 +319,68 @@ def test_restrict_keeps_the_voxels_the_base_does_not_show(sv, headless_ui):
     view_set(v, "roiCoords", with_off, r)
     C.convert_roi_cortical_depth(v, _params(RESTRICT), roi_list=[r], matlab=True)
     assert _set(view_get(v, "roiCoords", r)) == reference
+
+
+@pytest.mark.parametrize("bins", [3, 5, 11, 101])
+def test_restrict_does_not_depend_on_the_cortical_depth_bins(sv, bins):
+    """What Restrict counts as shown by the base -- the voxels a pixel's segment passes through
+    -- does not depend on the corticalDepthBins preference, the depths the display draws
+    (viewGet baseCoordMap's default 0:1/(bins-1):1): with 3 bins (depths 0, 0.5, 1) the voxels
+    at z = 3 and 5 of the projected rA, between those depths, counted as off the base and
+    stayed (30 voxels instead of 12)."""
+    v = sv
+    set_pref("corticalDepthBins", float(bins))
+    assert np.asarray(view_get(v, "baseCoordMap", 1).coords).shape[4] == bins
+    r = _add_roi(v, "rA", RA)
+    C.convert_roi_cortical_depth(v, _params(), roi_list=[r])        # through 0:0.1:1
+    projected = _set(view_get(v, "roiCoords", r))
+    assert {p[2] for p in projected} == {2, 3, 4, 5, 6}
+    ops.modify_roi(v, _coords([(1, 1, 1), (8, 9, 7)]), np.eye(4), [1, 1, 1], 1)
+    C.convert_roi_cortical_depth(v, _params(RESTRICT), roi_list=[r])
+    reference = {p for p in projected if p[2] == 4}
+    assert len(reference) == 12
+    assert _set(view_get(v, "roiCoords", r)) == reference | {(1, 1, 1), (8, 9, 7)}
+
+
+def _in_box(p0, d, voxel):
+    """The segment p0 -> p0 + d meets the closed box of the voxel (its coordinates +- 0.5)."""
+    lo, hi = np.asarray(voxel, float) - 0.5, np.asarray(voxel, float) + 0.5
+    t0, t1 = 0.0, 1.0
+    for a in range(3):
+        if d[a] == 0:
+            if not lo[a] <= p0[a] <= hi[a]:
+                return False
+            continue
+        ta, tb = sorted(((lo[a] - p0[a]) / d[a], (hi[a] - p0[a]) / d[a]))
+        t0, t1 = max(t0, ta), min(t1, tb)
+    return t0 <= t1 + 1e-12
+
+
+def test_the_voxels_a_segment_passes_through():
+    """_crossed_voxels follows each segment exactly: it finds every voxel a fine sampling finds
+    (MATLAB's round), and each voxel it finds is one the segment meets -- also for segments that
+    begin or end outside the volume, or cross it."""
+    rng = np.random.default_rng(7)
+    dims = [30, 30, 30]
+    segments = [(rng.uniform(4, 26, 3), rng.normal(0, 3, 3)) for _ in range(200)]
+    for p0, d in segments[:40]:
+        d[rng.integers(3)] = 0.0                           # (parallel to a face)
+    segments += [(np.array([-50.0, 10.2, 20.7]), np.array([130.0, 3.1, -2.2])),
+                 (np.array([29.4, -3.3, 5.5]), np.array([-1.7, 40.0, 30.1])),
+                 (np.array([-9.0, -9.0, -9.0]), np.array([4.0, 2.0, 1.0]))]    # (all outside)
+    for p0, d in segments:
+        got = C._crossed_voxels(p0[None, :], d[None, :], dims)
+        got = {tuple(int(t) for t in c[:3]) for c in C._ind2sub3(dims, got[~np.isnan(got)]).T}
+        t = np.linspace(0, 1, 20001)[:, None]
+        sampled = {tuple(int(x) for x in c) for c in mround(p0 + t * d)
+                   if all(1 <= x <= n for x, n in zip(c, dims))}
+        assert sampled <= got, sorted(sampled - got)
+        assert all(_in_box(p0, d, c) for c in got), [c for c in got if not _in_box(p0, d, c)]
+    assert len(got) == 0 and len(sampled) == 0
+    # the ends: the voxels at depths 0 and 1 (MATLAB's round: 2.5 is 3); outside: none
+    got = C._crossed_voxels(np.array([[2.5, 3.0, 4.0], [-5.0, 1.0, 1.0]]),
+                            np.array([[0.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]), dims)
+    assert got[0] == float(np.ravel(mr_sub2ind(dims, 3, 3, 4))[0]) and np.isnan(got[1])
 
 
 def test_restrict_of_an_roi_in_another_frame(sv):
@@ -411,6 +480,31 @@ def test_an_empty_depth_list(sv, headless_ui):
     assert np.size(view_get(v, "roiCoords", r)) == 0
 
 
+@pytest.mark.parametrize("exclude", [1, 0])
+def test_a_projection_with_no_voxel_in_the_volume(sv, headless_ui, exclude):
+    """Depths whose voxels are all off the volume (a script's 1.5: z = 8 > 7): the port changes
+    nothing, with a warning. MATLAB fails only for an empty depth list (above): here its
+    projection is 0 x 1 once the NaNs are dropped, which ind2sub's outputs fill rather than
+    delete, and modifyROI adds nothing -- the ROI is emptied with excludeOtherVoxels (the undo
+    state the emptied ROI, as for any projection that excludes), unchanged without."""
+    v = sv
+    r = _add_roi(v, "rA", RA)
+    before = view_get(v, "roiCoords", r)
+    p = _params(lo=1.5, hi=1.5, exclude=exclude)
+    C.convert_roi_cortical_depth(v, p, roi_list=[r])
+    assert headless_ui.warnings[-1] == ("(convertROICorticalDepth) rA: no voxel at the depths "
+                                        "minDepth:depthStep:maxDepth: nothing changed")
+    np.testing.assert_array_equal(view_get(v, "roiCoords", r), before)
+    (got, prev), (want, want_prev), _ = _replay(v, r, p, matlab=True)
+    np.testing.assert_array_equal(got, want)
+    assert _set(prev) == _set(want_prev)
+    if exclude:
+        assert _set(got) == set() and _set(prev) == set()
+    else:
+        np.testing.assert_array_equal(got, before)
+        np.testing.assert_array_equal(prev, before)
+
+
 def test_a_one_character_roi_name(sv):
     """MATLAB reads the creation base by name, and viewGet roiNum takes 'a' for character code
     97: 'no roi a found'. The port reads it by number."""
@@ -442,6 +536,50 @@ def test_a_surface_uses_the_anatomys_dimensions(sv):
     view_set(v, "roiCoords", _coords(full), r)
     C.convert_roi_cortical_depth(v, _params(RESTRICT), roi_list=[r], matlab=True)
     assert _set(view_get(v, "roiCoords", r)) == {p for p in full if p[2] == 3 and p[1] <= 6}
+    # the anatomy's dimensions are its header's, whatever coordMap.dims holds (here unswapped,
+    # as no importSurfaceOFF stores them) ...
+    base = view_get(v, "baseVolume", 4).copy(deep=False)
+    cm = base.coordMap.copy(deep=False)
+    cm.dims = np.array([[6.0, 10.0, 5.0]])
+    base.coordMap = cm
+    v.s.baseVolumes[3] = base
+    view_set(v, "roiCoords", _coords(voxels), r)
+    C.convert_roi_cortical_depth(v, _params(), roi_list=[r])
+    assert _set(view_get(v, "roiCoords", r)) == full
+    # ... and without them coordMap.dims swapped back (viewGet 'baseSurfaceDims')
+    hdr = base.hdr.copy(deep=False)
+    hdr.rmfield("dim")
+    base.hdr = hdr
+    cm.dims = np.array([[10.0, 6.0, 5.0]])
+    view_set(v, "roiCoords", _coords(voxels), r)
+    C.convert_roi_cortical_depth(v, _params(), roi_list=[r])
+    assert _set(view_get(v, "roiCoords", r)) == full
+
+
+def test_a_plane_base_keeps_its_dimensions(sv):
+    """A plane base (mlrAnatomy's Make plane) is type 2 like a surface, but its coordMap.dims is
+    the canonical volume's size, unswapped (mlrAnatomyPlugin.m:557), which its coordinates
+    index: on the 8 x 9 x 7 volume its 8 voxels with y = 9 are found, with or without
+    ``matlab`` (a surface's swap undone for it would make them NaN: 64 of 72 left)."""
+    from mrpytools.plugins.mlrAnatomy import make_plane_base
+    v = sv
+    view_set(v, "newBase", make_plane_base(view_get(v, "baseVolume", 3)))
+    b = int(view_get(v, "numberofBaseVolumes"))
+    cm = view_get(v, "baseCoordMap", b, 0.5)
+    assert view_get(v, "baseType", b) == 2 and np.ravel(cm.dims).tolist() == [8, 9, 7]
+    voxels = {tuple(int(t) for t in p) for p in mround(np.asarray(cm.coords)).reshape(-1, 3)}
+    assert len(voxels) == 72 and sum(p[1] == 9 for p in voxels) == 8
+    view_set(v, "curBase", b)
+    r = _add_roi(v, "onPlane", voxels, created=view_get(v, "baseName", b))
+    for conversion in (PROJECT, RESTRICT):
+        for matlab in (False, True):
+            view_set(v, "roiCoords", _coords(voxels), r)
+            C.convert_roi_cortical_depth(v, _params(conversion), roi_list=[r], matlab=matlab)
+            assert _set(view_get(v, "roiCoords", r)) == voxels, (conversion, matlab)
+    # the transcription with the port's dims (a plane's as they are) agrees
+    view_set(v, "roiCoords", _coords(voxels), r)
+    matlab_convert(v, _params(), [r], surface_dims=True)
+    assert _set(view_get(v, "roiCoords", r)) == voxels
 
 
 def test_dialogs_defaults_and_cancel(sv, headless_ui, monkeypatch):
@@ -628,7 +766,11 @@ def test_convert_roi_without_a_base_and_one_character_names(sv, monkeypatch):
         C.convert_roi(v, p, roi_list=[r], matlab=True)
     assert C.convert_roi_params_info(v)[1][1] == ["current scan"]
     C.convert_roi(v, p, roi_list=[r])
-    assert view_get(v, "roiName", 5) == "rA_c_c" or view_get(v, "nROIs") == 5
+    # (rA converted to the scan, with the scan's xform; newROI's dialog asked twice -- 'rA', then
+    # 'rA_c', were taken)
+    assert view_get(v, "roiNames") == ["rA", "a", "a_c", "rA_c", "rA_c_c"]
+    assert _set(view_get(v, "roiCoords", 5)) == set(RA)
+    np.testing.assert_array_equal(view_get(v, "roi", 5).xform, view_get(v, "scanXform"))
 
 
 # ==============================================================================================
@@ -761,9 +903,12 @@ def test_example_lv1_on_the_left_flat(example, params):
 def test_example_surface_and_the_anatomy_dimensions(example):
     """On the left surface (coordMap.dims 256 x 176 x 256 for the 176 x 256 x 256 anatomy) lV1
     (y <= 67) projects alike with or without ``matlab``; restricted, it keeps the voxels no
-    vertex reaches at any depth (41 of them: the surface samples the cortex at its vertices,
-    the flat between them), which MATLAB removes. An ROI of surface voxels across y = 176
-    loses its part beyond in MATLAB."""
+    vertex's segment from the inner to the outer surface passes through -- 23 of them, each next
+    to one a segment passes through: the surface samples the cortex at its vertices, the flat
+    lV1 was drawn on between them --, which MATLAB removes (963 voxels left). The voxels sampled
+    at the corticalDepthBins preference's 11 depths miss 41 of lV1's, at 101 depths 24 (the
+    port follows the segments exactly). An ROI of surface voxels across y = 176 loses its part
+    beyond in MATLAB."""
     v = example
     view_set(v, "roiCreatedOnBase", "0017b_left_WM", 1)
     results = {}
@@ -775,13 +920,35 @@ def test_example_surface_and_the_anatomy_dimensions(example):
             view_set(v, "roiCoords", before, 1)
     assert results[PROJECT, False] == results[PROJECT, True]
     lv1 = _set(view_get(v, "roiCoords", 1))
-    cm = view_get(v, "baseCoordMap", 1)
-    shown = set()
-    for d in range(np.asarray(cm.coords).shape[4]):
-        shown |= {tuple(int(t) for t in p) for p in mround(np.asarray(cm.coords)[0, :, 0, :, d])}
-    unreached = lv1 - shown
-    assert len(unreached) == 41 and len(results[RESTRICT, True]) == 963
-    assert results[RESTRICT, False] == results[RESTRICT, True] | unreached
+    # the voxels the vertices' segments reach when sampled at some depths (an independent count;
+    # sampling finds only some of the voxels a segment passes through)
+    cm = view_get(v, "baseCoordMap", 1, np.array([0.0, 1.0]))
+    inner = np.asarray(cm.coords)[0, :, 0, :, 0]
+    delta = np.asarray(cm.coords)[0, :, 0, :, 1] - inner
+    dims = [int(d) for d in np.ravel(view_get(v, "baseHdr", 1).dim)[1:4]]
+
+    def linear(voxels):
+        a = np.array(sorted(voxels), float).T
+        return mr_sub2ind(dims, a[0], a[1], a[2])
+
+    def reached(depths):
+        lin = np.concatenate([mr_sub2ind(dims, *mround(inner + d * delta).T) for d in depths])
+        return np.unique(lin[~np.isnan(lin)])
+
+    def missed(depths):
+        lin = linear(lv1)
+        return set(lin[~np.isin(lin, reached(depths))].tolist())
+    fixed, matlab = results[RESTRICT, False], results[RESTRICT, True]
+    kept = fixed - matlab
+    assert matlab <= fixed and len(matlab) == 963 and len(kept) == 23 and kept <= lv1
+    at_bins, finer = missed(mcolon(0, 0.1, 1).ravel()), missed(mcolon(0, 0.01, 1).ravel())
+    assert len(at_bins) == 41 and len(finer) == 24
+    assert set(linear(kept).tolist()) <= finer <= at_bins
+    near = reached(mcolon(0, 0.01, 1).ravel())
+    for x, y, z in kept:                  # (each next to a voxel a segment passes through)
+        around = linear({(x + a, y + b, z + c) for a in (-1, 0, 1) for b in (-1, 0, 1)
+                         for c in (-1, 0, 1)} - {(x, y, z)})
+        assert np.isin(around, near).any(), (x, y, z)
     cm = view_get(v, "baseCoordMap", 1, 0.5)
     c = mround(np.asarray(cm.coords)[0, :, 0, :])
     voxels = {tuple(int(t) for t in p) for p in c if 170 <= p[1] <= 182 and 128 <= p[2] <= 140}

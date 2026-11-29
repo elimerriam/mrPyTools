@@ -707,14 +707,21 @@ class UserInterface:
         import numpy as np
         return np.asarray(default, dtype=float).reshape(-1, 2)
 
-    def info_dialog(self, text, *, title=None):
-        """An information dialog (MATLAB's msgbox): ``text``, logged at INFO. Without a GUI only
-        logged."""
-        self._record("info_dialog", text, title=title)
+    def info_dialog(self, text, *, title=None, modal=True):
+        """An information dialog (MATLAB's msgbox): ``text``, logged at INFO. ``modal=False``:
+        the box stays up while the command goes on, as MATLAB's msgbox without 'modal' (mrMsgBox's
+        default: importROI's note). Without a GUI only logged."""
+        self._record("info_dialog", text, title=title, **({} if modal else {"modal": False}))
         log.info("%s", text)
-        self._show_info_dialog(title, str(text))
+        if modal:
+            self._show_info_dialog(title, str(text))
+        else:
+            self._show_info_box(title, str(text))
 
     def _show_info_dialog(self, title, text):
+        pass
+
+    def _show_info_box(self, title, text):      # a GUI shows a modeless message box here
         pass
 
     def text_window(self, text, *, title=None):

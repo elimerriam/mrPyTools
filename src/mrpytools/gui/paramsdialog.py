@@ -28,6 +28,9 @@ arrows_enabled.
 How the dialog ended is noted (core/paramsinfo.py note_dialog_end): OK, Cancel / Esc, or the
 window's close button -- MATLAB's mrParamsDialog returns ``[]`` for Cancel and ``zeros(0,1)`` for
 the close button, and GLM_v2's dialogs go back one step for the one and give up for the other.
+Return is OK (Qt's default button; MATLAB's figure KeyPressFcn), except in a text field with a
+callback of its own, where it commits the text, runs the callback and leaves the dialog open, as
+MATLAB's edit box does (:class:`_LiveLineEdit`).
 A dialog taller than the screen scrolls.
 
 While one of its callbacks runs -- a push button's, a field's (core/ui.py FieldCallbacks) or the
@@ -61,6 +64,22 @@ def active_dialog():
     """The parameter dialog whose callback is running (the innermost, if a callback opened
     another dialog whose callback runs), or None: the dialog MATLAB's mrParamsSet would set."""
     return _RUNNING[-1] if _RUNNING else None
+
+
+class _LiveLineEdit(QtWidgets.QLineEdit):
+    """The text field of a row with a callback of its own (core/ui.py FieldCallbacks: ROI > Show
+    > Set Group's 'begins' and 'contains'): Return commits the text -- editingFinished, so the
+    callback runs -- and the dialog stays open, as MATLAB's edit box does (the figure's
+    KeyPressFcn, Return = OK, does not see a key typed into an edit box). A plain QLineEdit
+    emits returnPressed and editingFinished on Return and then ignores the key event, which goes
+    on to its parent widgets: QDialog's keyPressEvent clicks the default button, OK, and the
+    dialog would be accepted with the callback's result. Here the event is accepted once the
+    line edit has handled it. Every other row keeps Return = OK."""
+
+    def keyPressEvent(self, event):  # noqa: N802
+        super().keyPressEvent(event)
+        if event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter):
+            event.accept()
 
 
 class ParamsDialog(QtWidgets.QDialog):
@@ -174,7 +193,8 @@ class ParamsDialog(QtWidgets.QDialog):
             self._fixed_off.add(name)
             self._setters[name] = lambda v: None
             return edit
-        edit = QtWidgets.QLineEdit(format_value(p, self._vals[name]))
+        live = callable(p.callback)       # (a field's own callback: Return keeps the dialog)
+        edit = (_LiveLineEdit if live else QtWidgets.QLineEdit)(format_value(p, self._vals[name]))
         edit.setEnabled(p.editable)
         edit.editingFinished.connect(lambda n=name, e=edit, p=p: self._edited(p, e))
         self._setters[name] = lambda v, e=edit, p=p: e.setText(format_value(p, v))

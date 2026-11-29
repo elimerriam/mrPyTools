@@ -55,6 +55,7 @@ from ..edit import info as INFO
 from ..edit import objects as EO
 from ..edit import overlay as EOV
 from ..edit import prefs as EPREFS
+from ..edit import transforms as TR
 from .widgets import MultiSelectList, SliderEdit, blocked
 
 __all__ = ["MainWindow"]
@@ -457,11 +458,12 @@ class MainWindow(QtWidgets.QMainWindow):
         act(bb, "Edit Base Anatomy", lambda: self._roi_command(EO.edit_base))
         bt = menu(bb, "Transforms")
         # GLM_v2Plugin.m:225-226 adds Copy sform and then Paste sform, each at the top of the
-        # submenu: Paste sform above Copy sform, above mrLoadRet's sform and base2scan
+        # submenu: Paste sform above Copy sform, above mrLoadRet's sform and base2scan (the
+        # editable dialogs of mrLoadRetGUI.m:1634 and :1667: edit/transforms.py)
         act(bt, "Paste sform", lambda: self._roi_command(EO.paste_base_sform))
         act(bt, "Copy sform", lambda: self._roi_command(EO.copy_base_sform))
-        act(bt, "sform", lambda: self._roi_command(INFO.show_transform, "base sform"))
-        act(bt, "base2scan", lambda: self._roi_command(INFO.show_transform, "base2scan"))
+        act(bt, "sform", lambda: self._edit_transform("base sform"))
+        act(bt, "base2scan", lambda: self._edit_transform("base2scan"))
         act(bb, "Info", lambda: self._roi_command(INFO.base_info), sep=True)
         aa = menu(ed, "Analysis")
         act(aa, "New Analysis", lambda: self._roi_command(EO.new_analysis))
@@ -1997,12 +1999,54 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule_refresh()
 
     def _load_roi(self):
-        from ..core.view import view_get, view_set
-        from ..io.session import load_roi_file
-        start = view_get(self.v, "roiDir")
-        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Load ROI", str(start), "MAT files (*.mat)")
-        for p in paths:
-            self._do(lambda v, p=p: (view_set(v, "newROI", load_roi_file(p)), True)[1])
+        """File > ROI > Load (mrLoadRetGUI.m:855 loadROIMenuItem_Callback): loadROI -- roi/ops.py
+        load_roi: its file dialog in the session's ROI folder, MATLAB's 'Some ROIs are already
+        loaded' question for names already loaded, the last ROI loaded made current -- then the
+        redraw; the status bar says how many were loaded."""
+        self._load_rois(lambda v: ROPS.load_roi(v))
+
+    @_in_window
+    def _load_rois(self, load):
+        if self.v is None:
+            return
+        self._cancel_tool()
+        try:
+            added = load(self.v)
+        except Exception as e:  # noqa: BLE001   (mrErrorDlg)
+            report_error(e, title="Load ROI")
+            added = None
+        if added:
+            self.show_message(f"Loaded {added} ROI" + ("" if added == 1 else "s"))
+        self.schedule_sync()
+        self.schedule_refresh()
+        self._others_follow()
+
+    @_in_window
+    def _edit_transform(self, which):
+        """Edit > Base Anatomy > Transforms > sform / base2scan (mrLoadRetGUI.m:1634, :1667):
+        MATLAB's editable dialogs (edit/transforms.py) -- the matrix and the sform code, the
+        'Are you sure ...' question, then the change, saveSession (through the session guard)
+        and the redraw; the status bar says what changed. They change the session, so they wait
+        for a background analysis, as the registry's items that are not ``concurrent`` do (Edit
+        > Scan > Transforms is one of those)."""
+        if self.v is None:
+            return
+        jobs = self._jobs
+        if jobs is not None and jobs.busy:
+            self.show_message(f"{jobs.job.task.title} is still running: wait for it to finish, "
+                              "or cancel it, before changing the base's transforms")
+            return
+        self._cancel_tool()
+        text = None
+        try:
+            text = TR.edit_transform(self.v, which)
+        except Exception as e:  # noqa: BLE001   (mrErrorDlg; a declined save: a warning)
+            report_error(e, title=TR.TITLES[which])
+        if text:
+            self.show_message(text)
+        self.schedule_sync()
+        self.schedule_refresh()
+        self._others_follow()
 
     def _save_session(self):
         from ..core.mlr import save_session

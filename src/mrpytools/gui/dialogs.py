@@ -22,6 +22,8 @@ runner (one analysis at a time) are shared, as MATLAB's MLR.graphFigure is. The 
 from __future__ import annotations
 
 import logging
+import os
+import re
 
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -36,6 +38,20 @@ __all__ = ["QtUI", "QtProgress", "QtFigureHandle", "QtSceneHandle", "ParamsDialo
 
 _log = logging.getLogger("mrpytools.gui")
 _MAX_TEXT = 1000          # characters of the one-line text shown in an error dialog (all in Details)
+
+
+def default_suffix(filterspec) -> str:
+    """The extension a save dialog adds to a name typed without one: that of the first pattern
+    of the (first) filter -- 'Wavefront obj (*.obj);;STL (*.stl)' -> 'obj', '*.mat' -> 'mat',
+    'Nifti files (*.img *.nii)' -> 'img' --; '' for none ('', '*', '*.*', a name)."""
+    first = str(filterspec or "").split(";;")[0]
+    m = re.search(r"\(([^)]*)\)", first)
+    patterns = (m.group(1) if m else first).split()
+    for pat in patterns:
+        ext = re.fullmatch(r"\*\.([A-Za-z0-9_]+)", pat.strip())
+        if ext:
+            return ext.group(1)
+    return ""
 
 
 class QtProgress(ProgressHandle):
@@ -295,10 +311,43 @@ class QtUI(WindowsUI):
         return path or None
 
     def put_file(self, title, start_path=None, filterspec=None, *, default=None):
-        """uiputfile."""
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self.window, str(title), str(start_path or ""),
-                                                        str(filterspec or ""))
-        return path or None
+        """uiputfile: the save dialog, its default suffix the extension of the filter chosen
+        (the first pattern of ``filterspec``, then of the filter the user picks: Export
+        surface's 'Wavefront obj (*.obj);;STL (*.stl)' gives 'obj', or 'stl'). A name typed
+        without an extension then gets it before the dialog asks whether to overwrite the file
+        -- Qt's own (non-native) dialog would otherwise check '<name>' while the caller writes
+        '<name>.obj' over a file nobody was asked about."""
+        dlg = self._save_dialog(title, start_path, filterspec)
+        try:
+            if not self._exec_save_dialog(dlg):
+                return None
+            files = dlg.selectedFiles()
+            return files[0] if files and files[0] else None
+        finally:
+            dlg.deleteLater()
+
+    def _save_dialog(self, title, start_path=None, filterspec=None):
+        """The QFileDialog put_file shows (separate so that tests can look at it): in the folder
+        of ``start_path``, its file name proposed when it names a file."""
+        dlg = QtWidgets.QFileDialog(self.window, str(title), "", str(filterspec or ""))
+        dlg.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
+        dlg.setFileMode(QtWidgets.QFileDialog.FileMode.AnyFile)
+        start = str(start_path or "")
+        if start and os.path.isdir(start):
+            dlg.setDirectory(start)
+        elif start:
+            folder, name = os.path.split(start)
+            if folder:
+                dlg.setDirectory(folder)
+            if name:
+                dlg.selectFile(name)
+        dlg.setDefaultSuffix(default_suffix(filterspec))
+        dlg.filterSelected.connect(lambda f, d=dlg: d.setDefaultSuffix(default_suffix(f)))
+        return dlg
+
+    def _exec_save_dialog(self, dlg) -> bool:
+        """Show the save dialog modally: True when a file was chosen (tests replace this)."""
+        return bool(dlg.exec())
 
     def get_directory(self, title, start_path=None, *, default=None):
         """uigetdir."""
@@ -465,6 +514,9 @@ class QtUI(WindowsUI):
 
     def _show_info_dialog(self, title, text):
         """msgbox: an information message box (its text selectable)."""
+        self._exec_info_dialog(self._info_box(title, text))
+
+    def _info_box(self, title, text):
         box = QtWidgets.QMessageBox(self.window)
         box.setIcon(QtWidgets.QMessageBox.Icon.Information)
         box.setWindowTitle(str(title or "mrLoadRet"))
@@ -472,7 +524,18 @@ class QtUI(WindowsUI):
         box.setInformativeText(text)
         box.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         box.setStandardButtons(QtWidgets.QMessageBox.StandardButton.Ok)
-        self._exec_info_dialog(box)
+        return box
+
+    def _show_info_box(self, title, text):
+        """msgbox without 'modal': the same box, shown without waiting for its OK (the command
+        goes on; the box closes with its OK). Kept referenced while it is open."""
+        box = self._info_box(title, text)
+        box.setWindowModality(QtCore.Qt.WindowModality.NonModal)
+        box.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._info_boxes = [b for b in getattr(self, "_info_boxes", []) if _live_widget(b)]
+        self._info_boxes.append(box)
+        box.show()
+        return box
 
     def _exec_info_dialog(self, box):
         """Show the information dialog modally (tests replace this so that it does not block)."""

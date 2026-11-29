@@ -39,7 +39,7 @@ import numpy as np
 from ..core.mlr import mlr
 from ..core.view import view_get
 from ..io.matfile import MatStruct, as_list, is_empty
-from ..mlab import cell_row, num2str
+from ..mlab import cell_row, num2str, sprintf_i
 
 __all__ = ["dicom_info_params", "dicom_info_display", "dicom_info", "dicom_info_command",
            "STANFORD_FIELDS", "TITLE"]
@@ -65,8 +65,11 @@ def _names(x) -> list:
 
 
 def _no_info_text(v, scan_num, group_num) -> str:
-    return ("(dicomInfo) No dicom info for scan: %i in group: %s"
-            % (int(scan_num), view_get(v, "groupName", group_num)))
+    """dicomInfo.m's 'No dicom info for scan: %i in group: %s' (a scan given as a one-element
+    array too)."""
+    scan = np.ravel(np.asarray(scan_num, dtype=float))
+    return ("(dicomInfo) No dicom info for scan: %s in group: %s"
+            % ("".join(sprintf_i(x) for x in scan), view_get(v, "groupName", group_num)))
 
 
 def dicom_info_params(v, scan_num, group_num):

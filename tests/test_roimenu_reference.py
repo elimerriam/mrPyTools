@@ -219,6 +219,21 @@ def test_depth_conversions_without_matlab(ref, view, headless_ui):
     assert got["error"] is None and "is empty" in got["warnings"][-1]
     np.testing.assert_array_equal(_coords(got["after"][0]),
                                   _coords(_cells(cases["lv1_empty"].rois)[0].coords))
+    # a depth whose voxels are all off the volume (1000): nothing changes, with a warning; MATLAB
+    # does not fail (only an empty depth list does: the projection is 0 x 1, not 0 x 0) -- it
+    # empties the ROI with excludeOtherVoxels and keeps it without
+    for label in ("lv1_offVolume", "lv1_offVolume_exclude0"):
+        case = cases[label]
+        before = _coords(_cells(case.rois)[0].coords)
+        got = _run_depth(view, case, headless_ui, False)
+        assert got["error"] is None and "nothing changed" in got["warnings"][-1], label
+        np.testing.assert_array_equal(_coords(got["after"][0]), before, err_msg=label)
+        assert not _text(case.error), (label, _text(case.error))
+        after = _coords(_cells(case.after)[0])
+        if label == "lv1_offVolume":
+            assert after.shape[1] == 0, after.shape
+        else:
+            np.testing.assert_array_equal(after, before, err_msg=label)
     # created on the loaded volume: converted on the current base (the left flat), as lV1; an
     # ROI named 'a': read by number
     for label in ("volume", "oneCharacterName"):
@@ -237,7 +252,8 @@ def test_depth_conversions_without_matlab(ref, view, headless_ui):
     off = _set(_cells(case.rois)[0].coords) - lv1_voxels
     assert len(off) == 8000
     assert _set(got["after"][0]) == _set(_cells(case.after)[0]) | off
-    # ... and on the surface the voxels no vertex reaches
+    # ... and on the surface the voxels no vertex's segment passes through (the surface samples
+    # the cortex at its vertices, the flat lV1 was drawn on between them)
     case = cases["surface_restrict"]
     got = _run_depth(view, case, headless_ui, False)
     extra = _set(got["after"][0]) - _set(_cells(case.after)[0])

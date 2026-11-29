@@ -198,7 +198,8 @@ SUITES: dict = {s.name: s for s in (
           ("tests/test_filemenu_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs no "
                 "session: readdicomheader, Use current scan, dicomInfo, importROI, Copy/Paste "
-                "sform and mlrExportOFF on data it makes in a temporary folder"),
+                "sform, the Transforms dialogs' viewSets and mlrExportOFF on data it makes in a "
+                "temporary folder"),
     Suite("mrprint", "reference_mrprint.mat", "mrprint_check.m",
           "mrprint_check('~/data/s001720171026')", ("tests/test_mrprint_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "

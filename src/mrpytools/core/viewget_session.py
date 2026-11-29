@@ -959,9 +959,13 @@ def _3d(v, param, args):
     Whether the scan's sequence is 3-D, from its dicom headers (viewGet 'dicom'): the
     MRAcquisitionType of a dicomInfo struct as stored (the text '2D' or '3D', as MATLAB returns
     it), or for a header dump (readdicomheader) whether its ACQ.MR_Acquisition_Type_ is '3D' (a
-    bool). MATLAB quirk kept: readdicomheader names that field MR_Acquisition_Type (no trailing
-    underscore), so a header dump never answers. Messages as MATLAB's for headers that disagree
-    or are missing. None without dicom information."""
+    bool: MATLAB's strcmp). The trailing underscore comes from a blank before the second '//':
+    the CTN DICOM dictionary that AFNI's dicom_hdr shares names this element 'ACQ MR Acquisition
+    Type ' (a published dicom_hdr excerpt reads '// ACQ MR Acquisition Type //2D', and
+    Washington University's dcm_to_4dfp dcmdict.c has the same entry), so such dumps answer; a
+    dump written without that blank gives MR_Acquisition_Type and no answer. (Not checked
+    against AFNI's own source; validation/filemenu_check.m reads both lines.) Messages as
+    MATLAB's for headers that disagree or are missing. None without dicom information."""
     s, g = get_scan_and_group(v, args, param)
     dicom = view_get(v, "dicom", s, g)
     val = None

@@ -7,10 +7,13 @@ A. readdicomheader on the header dumps the script wrote (their text is recorded)
    the fields docs/differences.md lists (a value str2num evaluates, a CRLF line, the last line
    without a newline), and the dumps MATLAB's eval fails on raise there.
 B. On the script's session rebuilt here (the same two scans, mrInit): Use current scan's base
-   (frames 0 and 3), Dicom Info's rows and viewGet dicom / dicomName / tr / 3d in its six cases,
-   importROI of the same old ROI files onto the same base (and the renamed duplicate, and a view
-   without a base), Copy / Paste sform on the same bases (with MATLAB_PIXDIM_SIGNS: MATLAB's
-   signed voxel sizes; by default their magnitudes) and its refusals.
+   (frames 0 and 3), Dicom Info's rows and viewGet dicom / dicomName / tr / 3d in its seven cases
+   (and a dump whose MR Acquisition Type line has the blank before '//'), importROI of the same
+   old ROI files onto the same base (and the renamed duplicate, an ROI whose viewType is [], and
+   a view without a base), Copy / Paste sform on the same bases (with MATLAB_PIXDIM_SIGNS and
+   matlab=True: MATLAB's signed voxel sizes; by default their magnitudes, and the voxel size of a
+   base whose sform_code is 0 kept) and its refusals, and the four Transforms dialogs' changes
+   (section B5, the same switches).
 C. mlrExportOFF: every file's text for the same surface, colours and names; the two failures
    MATLAB leaves an empty file for; the negative zero of a normal; viewGet baseSurface of the
    same surface base and its export."""
@@ -269,6 +272,14 @@ def test_dicom_info_matches_matlab(sess, ref, headless_ui, monkeypatch):
     assert int(_num(c.called)) and not _matlab_rows(c)     # (mrParamsDialog of {}: nothing shown)
     os.remove(ts / "run02-header.txt")
     check("none", 2, raw)
+    if "nyuBlank3D" in cases:
+        # 'ACQ MR Acquisition Type //3D' (the blank before '//'): MR_Acquisition_Type_, which
+        # viewGet 3d asks for -- the answer MATLAB gives
+        _write(ts / "run02-header.txt", _text(d.blankText))
+        c = check("nyuBlank3D", 2, raw)
+        if not _text(c.error):
+            assert view_get(v, "3d", 2, raw) is True and bool(c.is3d)
+        os.remove(ts / "run02-header.txt")
 
 
 def _volume_base(name, dims, sform, vox):
@@ -329,6 +340,13 @@ def test_import_roi_matches_matlab(sess, ref, headless_ui, monkeypatch, tmp_path
     IO.import_roi(v, [str(folder / "dup.mat")])
     assert view_get(v, "roiNames") == [_text(x) for x in _cells(r.dupRoiNames)]
     assert view_get(v, "currentROI") == int(_num(r.dupCurrentROI))
+    if "emptyViewCoords" in r:
+        # a viewType of []: the Gray conversion, as importROI.m:51 gives it
+        matfile.savemat(str(folder / "emptyview.mat"),
+                        {"ROI": MatStruct(name="evROI", viewType=None, color="c", coords=old)})
+        IO.import_roi(v, [str(folder / "emptyview.mat")])
+        np.testing.assert_array_equal(view_get(v, "roi", view_get(v, "roiNum", "evROI")).coords,
+                                      r.emptyViewCoords)
     # without a base MATLAB fails (viewGet 'baseXform' tests the empty base number with &&) --
     # or, failing that, gives an Inplane ROI an empty xform: here both are refused
     nb = r.noBase
@@ -352,18 +370,22 @@ def _sform_base(name, record):
     return isbase(MatStruct(data=data, hdr=hdr, name=name, permutationMatrix=np.eye(3)))[1]
 
 
-def _same_record(v, n, m, label, signs):
+def _same_record(v, n, m, label, signs, kept=None):
+    """Base ``n``'s header against MATLAB's record ``m``; ``kept``: the record whose voxel size
+    the port keeps where MATLAB resets it (a base whose sform is not used)."""
     h = v.s.baseVolumes[n - 1].hdr
     for k in ("sform44", "srow_x", "srow_y", "srow_z", "sform_code", "qform44", "qform_code"):
         np.testing.assert_allclose(np.ravel(np.asarray(h[k], dtype=float)),
-                                   np.ravel(np.asarray(m[k], dtype=float)), err_msg=(label, k))
-    want = np.ravel(np.asarray(m.pixdim, dtype=float))
+                                   np.ravel(np.asarray(m[k], dtype=float)), err_msg=(label, k),
+                                   atol=1e-12)
+    src = m if kept is None else kept
+    want = np.ravel(np.asarray(src.pixdim, dtype=float))
     if not signs:
         want = np.abs(want)
     np.testing.assert_allclose(np.ravel(np.asarray(h.pixdim, dtype=float))[1:4], want[1:4],
                                atol=1e-12, err_msg=(label, "pixdim"))
     np.testing.assert_allclose(view_get(v, "baseXform", n), m.baseXform, atol=1e-12)
-    vs = np.ravel(np.asarray(m.baseVoxelSize, dtype=float))
+    vs = np.ravel(np.asarray(src.baseVoxelSize, dtype=float))
     np.testing.assert_allclose(np.ravel(view_get(v, "baseVoxelSize", n)),
                                vs if signs else np.abs(vs), atol=1e-12)
 
@@ -381,6 +403,9 @@ def _with_sform(record, sform, code):
 
 @pytest.mark.parametrize("signs", [True, False])
 def test_copy_and_paste_sform_match_matlab(sess, ref, headless_ui, monkeypatch, signs):
+    """signs=True reproduces MATLAB (MATLAB_PIXDIM_SIGNS, paste's matlab=True); the defaults
+    differ in the voxel sizes' signs and -- onto the base whose sform_code is 0 -- keep its voxel
+    size."""
     v, root, b = sess
     p = _part(b.sform, "B4")
     monkeypatch.setattr(viewset_session, "MATLAB_PIXDIM_SIGNS", signs)
@@ -402,10 +427,15 @@ def test_copy_and_paste_sform_match_matlab(sess, ref, headless_ui, monkeypatch, 
         to = int(_num(c.to)) - offset
         view_set(v, "curBase", to)
         n0 = len(headless_ui.messages)
-        EO.paste_base_sform(v)
+        EO.paste_base_sform(v, matlab=signs)
+        said = headless_ui.messages[n0:]
+        if label == "codeZero" and not signs:
+            # the fix: a base shown with its qform keeps its voxel size
+            _same_record(v, to, c.after, label, signs, kept=c.before)
+            assert not any("implied pixel dims" in m for m in said)
+            continue
         _same_record(v, to, c.after, label, signs)
         line = [m for m in _text(c.printed).splitlines() if "implied pixel dims" in m][0]
-        said = headless_ui.messages[n0:]
         if signs:
             assert line.strip() in said, label
         else:
@@ -418,6 +448,89 @@ def test_copy_and_paste_sform_match_matlab(sess, ref, headless_ui, monkeypatch, 
         mlr.clipboard = clip
         with pytest.raises(RuntimeError, match="Clipboard does not contain"):
             EO.paste_base_sform(v)
+
+
+def _same_scan(v, s, g, m, label, signs, kept=None):
+    """Scan ``s``'s header against MATLAB's scanRecord ``m``; ``kept``: the record whose voxel
+    size the port keeps where MATLAB resets it (a scan whose sform is not used)."""
+    hdr = view_get(v, "niftiHdr", s, g)
+    for k in ("sform44", "sform_code", "qform44"):
+        np.testing.assert_allclose(np.ravel(np.asarray(hdr[k], dtype=float)),
+                                   np.ravel(np.asarray(m[k], dtype=float)), atol=1e-12,
+                                   err_msg=(label, k))
+    src = m if kept is None else kept
+    want = np.ravel(np.asarray(src.pixdim, dtype=float))[1:4]
+    vs = np.ravel(np.asarray(src.voxelSize, dtype=float))
+    if not signs:
+        want, vs = np.abs(want), np.abs(vs)
+    np.testing.assert_allclose(np.ravel(np.asarray(hdr.pixdim, dtype=float))[1:4], want,
+                               atol=1e-12, err_msg=(label, "pixdim"))
+    np.testing.assert_allclose(np.ravel(view_get(v, "scanVoxelSize", s, g)), vs, atol=1e-12,
+                               err_msg=(label, "voxelSize"))
+    np.testing.assert_allclose(view_get(v, "scanSform", s, g), m.scanSform, atol=1e-12)
+    assert _num(view_get(v, "sformCode", s, g)) == _num(m.sformCode), label
+    np.testing.assert_allclose(view_get(v, "scan2mag", s, g), m.scan2mag, atol=1e-12)
+
+
+@pytest.mark.parametrize("signs", [True, False])
+def test_transform_dialogs_match_matlab(sess, ref, headless_ui, monkeypatch, signs):
+    """Edit > Scan > Transforms > sform / scan2base and Edit > Base Anatomy > Transforms > sform
+    / base2scan answered Yes (edit/transforms.py with the values: no dialog), case by case on
+    the same scans and bases, against the viewSet lines MATLAB's dialogs run (section B5):
+    the headers, the voxel sizes, base2scan. signs=True reproduces MATLAB (MATLAB_PIXDIM_SIGNS,
+    matlab=True); the defaults differ in the voxel sizes' signs and keep the voxel size of a scan
+    or base whose sform code is left 0."""
+    from mrpytools.edit import transforms as TR
+    v, root, b = sess
+    if "transforms" not in b:
+        pytest.skip("reference_filemenu.mat was made before section B5 (the Transforms "
+                    "dialogs): run validation/filemenu_check.m again")
+    t = _part(b.transforms, "B5")
+    monkeypatch.setattr(viewset_session, "MATLAB_PIXDIM_SIGNS", signs)
+    cases = _cells(t.cases)
+    for c in cases:
+        if _text(c.error):
+            pytest.fail(f"MATLAB could not run Transforms case {_text(c.label)}: {c.error}")
+    by_label = {_text(c.label): c for c in cases}
+    n_t = int(np.ravel(t.baseNums)[0])
+    # the two bases as MATLAB made them (their headers before the first case on each)
+    view_set(v, "newBase", _sform_base("tfBase", by_label["scanSform"].baseBefore))
+    view_set(v, "newBase", _sform_base("tfZero", by_label["baseSformZero"].baseBefore))
+    raw = view_get(v, "groupNum", "Raw")
+    _same_scan(v, 1, raw, by_label["scanSform"].scanBefore, "scan 1 before", signs)
+    for c in cases:
+        label, kind = _text(c.label), _text(c.kind)
+        scan = int(_num(c.scan))
+        base = view_get(v, "baseNum", "tfBase" if int(_num(c.base)) == n_t else "tfZero")
+        view_set(v, "curGroup", raw)
+        view_set(v, "curScan", scan)
+        view_set(v, "curBase", base)
+        np.testing.assert_allclose(view_get(v, "base2scan"), c.base2scanBefore, atol=1e-10,
+                                   err_msg=label)
+        m = np.asarray(c.M, dtype=float)
+        code = None if is_empty(c.code) else _num(c.code)
+        n0 = len(headless_ui.messages)
+        if kind == "scanSform":
+            assert TR.edit_scan_sform(v, m, code, matlab=signs)
+        elif kind == "scan2base":
+            assert TR.edit_scan2base(v, m)
+        elif kind == "baseSform":
+            assert TR.edit_base_sform(v, m, code, matlab=signs)
+        else:
+            assert TR.edit_base2scan(v, m)
+        kept = not signs and code == 0
+        _same_scan(v, scan, raw, c.scanAfter, label, signs,
+                   kept=c.scanBefore if kept and kind == "scanSform" else None)
+        _same_record(v, base, c.baseAfter, label, signs,
+                     kept=c.baseBefore if kept and kind == "baseSform" else None)
+        np.testing.assert_allclose(view_get(v, "base2scan"), c.base2scan, atol=1e-10,
+                                   err_msg=label)
+        lines = [ln.strip() for ln in _text(c.printed).splitlines() if "implied pixel dims" in ln]
+        said = [s for s in headless_ui.messages[n0:] if "implied pixel dims" in s]
+        if signs:
+            assert said == lines, label
+        else:
+            assert len(said) == (0 if kept else len(lines)), label
 
 
 # ============================================================================== C. mlrExportOFF
