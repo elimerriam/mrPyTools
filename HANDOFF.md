@@ -9,8 +9,8 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-28, end of the ninth working session (2026-11-27 to 28), after the user's
-Mac run (GUI tests, whole suite, anatomy_check).
+Last updated: 2026-11-28, end of the tenth working session (2026-11-28: the GLM_v2 port), before
+the user's Mac run of it (GUI tests, whole suite, the three GLM_v2 MATLAB check scripts).
 
 ## Start here (a fresh session)
 
@@ -20,12 +20,13 @@ Mac run (GUI tests, whole suite, anatomy_check).
    another computer starts from here alone. ~/proj/CLAUDE.md, which the app may load when ~/proj
    is connected, describes a different project (mrtools-python): its conventions (scipy, nibabel,
    black/ruff, tests/unit, ...) do NOT apply here; this repository's CLAUDE.md says so too.
-2. Ask the user what to work on and suggest from "Open items" (his pending checks are items 1-3
-   there, and anatomy_check under "MATLAB-side validation"). On a computer other than the work
-   Mac also ask: has he pulled the latest commit (the newest should be the one after 9539315
-   that recorded the anatomy reference); is the venv current (after a pull that changed pyproject.toml: `pip install
-   -e '.[test,gui]'`); where are the example data and the MATLAB reference files ("Setting up
-   another machine"); is MATLAB R2025b with mrTools there.
+2. Ask the user what to work on and suggest from "Open items" (his pending checks are items 1-4
+   there -- the GLM_v2 GUI check and its questions first --, and the three GLM_v2 scripts under
+   "MATLAB-side validation"). On a computer other than the work Mac also ask: has he pulled the
+   latest commit (the newest should be the one after 5920fe1 that updated this file); is the venv
+   current (after a pull that changed pyproject.toml: `pip install -e '.[test,gui]'`); where are
+   the example data and the MATLAB reference files ("Setting up another machine"); is MATLAB
+   R2025b with mrTools there.
 3. Connect the folders you need (request_cowork_directory; only ~/proj/mrPyTools is mounted at
    the start): `~/proj` (the MATLAB sources: mrTools, mgl, matlabPyrTools, jgMatlab), the example
    session, the 7T session and the FreeSurfer subjects. On the work Mac these are
@@ -36,12 +37,12 @@ Mac run (GUI tests, whole suite, anatomy_check).
    sandbox's file share for good), and never `/home/...`: the user's home is `/Users/merriamep`,
    and /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
-   `... a-d`, `... e-g`, `... h-m`, `... n-r`, `... s-z` as five separate shell commands (`<mnt>`
-   is the sandbox's mount point, /sessions/<id>/mnt, where the connected folders appear under
-   their own names). At the end of session 9: 1599 passed, 28 skipped, with the three data
-   folders and ~/proj connected and the eight MATLAB reference files of the work Mac. A part cut
-   off by the ~180 s limit (exit status 124, no summary line) has to be split into smaller letter
-   ranges (e-m in one part takes ~125 s and is cut off when agents load the VM). A
+   `... a-d`, `... e-f`, `... g-g`, `... h-m`, `... n-p`, `... q-r`, `... s-s`, `... t-z` as eight
+   separate shell commands (`<mnt>` is the sandbox's mount point, /sessions/<id>/mnt, where the
+   connected folders appear under their own names; each part takes 20-100 s). At the end of
+   session 10: 2124 passed, 141 skipped, with the three data folders and ~/proj connected and the
+   nine MATLAB reference files of the work Mac. A part cut off by the ~180 s limit (exit status
+   124, no summary line) has to be split into smaller letter ranges. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
    pytest from the repository's `.venv` (the Mac's venv: the sandbox has no pytest) and, for the
    sandbox's Python 3.10, tomli and exceptiongroup from the same `.venv` or from
@@ -60,81 +61,72 @@ Mac run (GUI tests, whole suite, anatomy_check).
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
 
-## What session 9 did (2026-11-27 to 28)
+## What session 10 did (2026-11-28): the GLM_v2 port
 
-The user chose to port the mlrAnatomy plugin (mrTools/mrLoadRet/Plugin/mlrAnatomy/
-mlrAnatomyPlugin.m) and answered four questions ("Decisions agreed with the user"). Commits
-3db8121..af13d22 and this HANDOFF; 8 Fable implementation and fix agents, 4 independent Fable
-reviews (every one found real problems: 10, 12, 9 and 7 findings, all fixed). The GUI part,
-written without Qt and its rendering checked on Mesa in the sandbox, passed all its tests on the
-work Mac (2026-11-28); the check by hand is still to do (Open items, 2).
+The user asked to port GLM_v2 next (mrTools/mrLoadRet/Plugin/GLM_v2: newGlmAnalysis and the rest
+of the plugin) and decided its scope and four statistics questions ("Decisions agreed with the
+user"). Commits bc0b384, 1621b46, 4a08f1e, 5920fe1 and this HANDOFF (0dc9d22, before them, fixed
+session 9's section-E test); 14 Fable implementation and fix agents in two waves, 7 independent
+Fable reviews (every one found real problems). Nothing of it has run on the Mac yet: the GUI tests,
+the click-through and the three MATLAB check scripts are Open items 1 and "MATLAB-side validation".
 
-- **The display core the panel drives** (Qt-free; parts of refreshMLRDisplay mrPyTools had not
-  drawn): surfaces drawn together with the current base (multiDisplay -- in a surface's 3-D view
-  and in a volume's multi-axis 3-D panel) with baseAlpha; MATLAB's ROI patches on surfaces (alpha
-  0.4 on the faces inside the ROI -- the old 0.6/0.4 colour blend tinted a halo around them); the
-  surfaces' contours on volume slices (computeIntersection line by line, MATLAB's chaining) on the
-  single-axis image and the multi-axis 2-D panels; getBaseSurface. render/surfcontours.py,
-  render/multibase.py, render/display.py (out.altBases, out.alpha, out.colorbarCmap/Range,
-  surfaceContours). core/memo.py evicts the least recently used entry now, and render/base.py keeps
-  four bases keyed on getBaseSlice's clamped slice (a multiDisplay surface is no longer recomputed
-  at every slice step: 85 -> 60 ms).
-- **The main window's 3-D views on the scene renderer** (decided with the user: one 3-D renderer):
-  gui/mainscene.py builds the scenes without Qt; gui/sceneview.py (SceneDrawer, bound to a vispy
-  ViewBox; SurfaceMesh, separate position/colour/index buffers -- an overlay change uploads only
-  colours, a camera move nothing; ROI patches share the surface's vertex buffer; hover picking with
-  cached face boxes, 0.23 ms) draws them in the main window, the multi-axis 3-D panel, the viewers
-  and the 3D Viewer; gui/scenewindow.py is a thin window around it. What he will see differently:
-  the camera follows setMLRViewAngle at every tilt (the old window showed tilts outside (-90, 90)
-  wrongly, e.g. 330 from below); the view does not turn while Interrogate Overlay is on (MATLAB
-  turns rotate3d off); the surface ROI tool and the interrogator act on a click (press and release
-  in place), since a drag turns the view; hover and clicks work in all three multi-axis 2-D panels
-  (only the coronal one responded: vb.rect is in the panel's own coordinates). A safety valve if
-  SurfaceMesh fails on a machine: MRPY_SCENE_MESH=vispy (Open items, 2).
-- **The plugin**: core/panels.py (a Qt-free model of mlrAdjustGUI's panels and controls: MATLAB's
-  uicontrol property names, callbacks, listeners for the window; kept in mrLastView.mat as
-  MATLAB's viewSettings.panels); plugins/mlrAnatomy.py (the Multiple base display panel and its
-  callbacks; Make plane -- calcPlaneCoords, interp3; the fascicle controls not ported);
-  roi/fslabel.py (mrUtilities' mlrImportFreesurferLabel, mlrGetSurfaceNames and
-  mlrMakeROIFromSurfaceVertices behind File > ROI > Import Freesurfer Label, whose MATLAB callback
-  only prints 'Not yet implemented'); plugins/registry.py: REGISTRY_MENUS gains '/File/Base
-  anatomy' and '/File/ROI', and register_view_install (MATLAB's <Name>Plugin('install',v), run by
-  mr_open_window before mrLastView.mat is restored); the 'baseChange' callbacks after mlrGuiSet
-  basePopup.
-- **The panel in the window**: gui/paneldock.py and gui/panellayout.py (Qt-free): a column right
-  of the image (0.25 of the window; it narrows to 200 px before the window grows), the controls at
-  MATLAB's normalized places, MATLAB's slider semantics (a click in the trough moves by
-  SliderStep(2), grabbing the thumb changes nothing: a QProxyStyle, since macOS jumps to the
-  click), View > Multiple base display; File > Base anatomy and File > ROI built from the registry
-  around the window's own items.
-- **MATLAB data errors and crashes, decided** (docs/differences.md, the two 2026-11-28
-  sections): MATLAB leaves the last multiDisplay base's colour bar on screen -- another base's
-  numbers with a setRangeToMax overlay: fixed on purpose (the current base's bar;
-  `refresh_display(v, matlab_colorbar=True)` reproduces MATLAB); refreshMLRDisplay.m:1073 draws
-  the GM contours only when there are WM contours: kept as a visible quirk (`gm_requires_wm=False`
-  draws them); a singular sform (viewGet base2base, ROI coordinates) now warns and gives Inf as
-  MATLAB's inv does instead of crashing the redraw; mlrImportFreesurferLabel's and
-  mlrMakeROIFromSurfaceVertices' crashes (a one-vertex label, voxels outside the anatomy, the
-  rightSurfaceNAmes typo, ...). The suspected dims([2 1 3]) error in
-  mlrMakeROIFromSurfaceVertices is none: importSurfaceOFF stores coordMap.dims = hdr.dim([3 2 4]).
-- **Validation**: validation/anatomy_check.m, suite 'anatomy' (Make plane at six placements, the
-  contours in every orientation and at rotations of 90/180/270, getBaseSurface, two label imports,
-  and section E: what MATLAB's uicontrols show for a number given as String and their default
-  Values -- two assumptions of the panel model). He ran it on 2026-11-28 (R2025b Update 7, mrTools
-  987169c094): everything agrees -- all 56 contour sets bit for bit -- except what section E was
-  written to catch: a uicontrol shows a number given as its String with '%g' (1/3 '0.333333'),
-  not num2str's text as the model assumed, and num2str keeps at most 16 significant digits
-  (num2str(1e15/3) '333333333333333.3'; mlab.num2str gave 19). Both fixed the same day.
-- **On the work Mac (2026-11-28)**: the 97 GUI tests -- the 25 new ones included -- and the whole
-  suite passed but for that one section-E test (his pytest cache: lastfailed).
-  Meanwhile the ports were checked against literal transcriptions of the MATLAB code inside the
-  tests and against the real surfRelax files.
-- **Infrastructure**: tools/sandbox_gl/ draws vispy scenes for real in the sandbox (a review built
-  it: vispy from the Mac's .venv, OpenGL from Mesa on Xvfb, a fake PySide6; "Claude sandbox
-  notes"); SurfaceMesh draws the real hemisphere pixel for pixel as vispy's MeshVisual. MATLAB
-  helpers moved to their places (mlab.num2str / sprintf_i, core/colormaps.color_names,
-  core/mlrutil.str2num / mr_str2num -- other text than numbers evaluated by combine/mexpr).
-  tools/sandbox_tests.sh: five parts.
+- **The GLM core** (analysis/glmv2/, Qt-free): hrf.py (hrfDoubleGamma, hrfBoxcar,
+  hrfDeconvolution; hrfFslFlobs refuses), design.py (makeDesignMatrix, stimCell2Mat, contrast
+  names, convertOldGlmParams), statistics.py (getGlmStatistics: OLS, T and F tests, the 'Or'
+  T-equivalent), adjust.py (transformStatistic, FDR and FWE adjustments), estimates.py
+  (getEstimates), rois.py (ROI boxes read a slice block at a time); analysis/stimvol.py takes
+  GLM_v2's timing fields (supersampling, stimulus durations).
+- **The dialogs** (dialogs.py, plotstims.py): glmAnalysisGUI and its dialogs -- analysis, scans,
+  EVs with Show Design (the experimental design with plotStims' filled boxes, the design matrix),
+  statistics (contrasts, F-test restrictions), advanced as far as the core goes; options of the
+  later steps warn "not ported yet" and come back reset.
+- **The driver**: Analysis > GLM analysis (v2) runs glmAnalysis as prepare/compute/install in the
+  background with Cancel (analysis.py; the whole 7T volume 111 s, 824 MB peak), next to mrLoadRet's
+  GLM Analysis (both kept: his decision). View/Modify Params & Recompute recomputes a GLM_v2
+  analysis -- and, as GLM_v2 does, an erAnal or eventRelatedGlm analysis, which it turns into a
+  GLM_v2 one (plugins/registry.py AnalysisType.recomputes).
+- **glmPlot** (plot/glmplot.py): the interrogator's figure (beta and contrast bars, HDR lines with
+  error bars, legends, a column per ROI clicked in), its controls as a modeless dialog, the
+  time-series figure with its EV checkboxes.
+- **The rest of GLM_v2**: eight interrogators and dummy (plot/glmv2_interrogators.py,
+  hdrsinglevalue.py, roibaseoverlay.py, roiconfidence.py); ROI > Transform (expandROI, divideROI:
+  roi/transform.py); Analysis > Motion Compensation > Apply MotionComp Transforms
+  (analysis/applymotioncomp.py: written in compute into a temporary file, moved in install); Edit >
+  Overlay > Copy overlay(s)... / Paste Overlay as GLM_v2's copyOverlay.m / pasteOverlay.m (chosen
+  scans, resampled into another group's scan space). selectInList lives in one place
+  (core/selectinlist.py) for every list MATLAB asks with it -- the 'All' entry, the current item
+  ticked, Cancel and the close button told apart. Figures gained filled patches, rotated text and
+  marker face colours (plot/figure.py, gui/graphwindow.py).
+- **MATLAB errors fixed on purpose** (his decisions; one `matlab=True` per driver, plot or tool
+  reproduces MATLAB; docs/differences.md "GLM_v2 analysis: design, HRFs and statistics", the GLM_v2
+  sections after it and the statistics audit): the T and F tests of a concatenation use effective
+  degrees of freedom from the per-run preprocessing (Satterthwaite; null simulation,
+  tools/glmv2_null_simulation.py: 4.9-5.1% at p < .05 where MATLAB's n-p-1 gives 5.2-8.8%); the
+  'Multiple-stage Step-up' overlay gives adjusted p; the 'Or' T-equivalent and its standard
+  errors; events no longer spill into the next run; roiBaseOverlayPlot's p from a modified t-test
+  (tools/roibaseoverlay_null_simulation.py: 3.0-5.2% false positives where MATLAB's gives 52-89%
+  for spatially smooth images); getMaxRoiHrf's amplitudes in glmPlot's units; glmPlot's ROI
+  standard error (option 3 lacked a 1/n), bootstrap bars, time-series percent conversion, FFT
+  frequencies, error-bar positions and five crashes. An analysis records which statistics made it
+  (params.mrpytoolsStatistics), Recompute keeps them, glmPlot follows them.
+- **Data safety**: saveAnalysis' Merge no longer merges into a file holding another function's
+  analysis (GLM_v2 recomputing an eventRelatedGlm glmAnal without tests kept its name and type, and
+  MATLAB mixed the two models in one file): MATLAB's "Merge failed" path; `fix_function_mismatch=
+  False` merges as MATLAB.
+- **Older bugs found on the way**: View > Remove Many / Remove All Base Anatomies crashed and
+  removed nothing (viewSet deleteBase takes one number); Remove All Analyses kept the other groups'
+  analyses (MATLAB clears them).
+- **Validation**: three MATLAB check scripts, not run yet (README.md has the commands; suites
+  glmv2, glmv2plots, glmv2tools in tests/_reference.py: their 113 tests skip until the files
+  exist): validation/glmv2_check.m runs glmAnalysis end to end on the 7T session's Concatenation
+  (12 configurations on a 30 x 40 x 3 box, ROI runs, the dialogs' params; section F: glmPlot's
+  figures and controls), never writing into the session (saveAnalysis is stubbed); glmv2plots_check.m
+  the interrogators; glmv2tools_check.m ROI > Transform and Apply MotionComp Transforms on data in
+  memory or a temporary folder. Until they run, the ports are checked against literal
+  transcriptions of the MATLAB code inside the tests and against the 7T session's stored erAnal.
+- **Infrastructure**: tools/sandbox_tests.sh runs in eight parts; notes/05 documents
+  AnalysisType.recomputes, the /ROI registry section, paramsinfo's mr_params_* and the new Trace /
+  Text fields.
 
 ## Where things stand
 
@@ -143,23 +135,98 @@ work Mac (2026-11-28); the check by hand is still to do (Open items, 2).
 | 0 — MAT/NIfTI I/O, session files, transforms | done, validated against MATLAB (phase0_check, in an earlier session); its reference file is not on the work Mac any more, see Open items |
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView, mrInit | done, validated (phase1_check: every probe matches) |
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | done, validated (phase2_check: 14 renders, 0 pixels beyond tolerance) |
-| 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. With session 8's menus, plot windows and 3-D windows, the 72 tests of tests/test_gui.py pass on the work Mac (2026-11-27). Session 9: the main window's 3-D views on the scene renderer (gui/sceneview.py, also under the viewers and the 3D Viewer) and the plugin panel; tests/test_gui.py has 97 tests, all passing on the work Mac (2026-11-28); **the check by hand of sessions 8 and 9 is pending** (Open items, 2) |
+| 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. With session 8's menus, plot windows and 3-D windows, the 72 tests of tests/test_gui.py pass on the work Mac (2026-11-27). Session 9: the main window's 3-D views on the scene renderer (gui/sceneview.py, also under the viewers and the 3D Viewer) and the plugin panel; tests/test_gui.py had 97 tests, all passing on the work Mac (2026-11-28). Session 10 (GLM_v2): 114 tests, the 17 new ones not yet run; **the check by hand of sessions 8 to 10 is pending** (Open items 1 and 3) |
 | 4 — ROIs | written and in daily GUI use; Qt-free parts tested; phase4_check **never run** |
 | 5 — flats and surfaces | display, imports, makeFlat with three flattening methods; Flat / Surface Viewer and the import dialogs' 3-D previews (session 8: GUI tests pass, check by hand pending); several surfaces drawn together, with transparency, and surface contours on volume slices (session 9); phase5_check **never run** |
-| 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries, motion compensation (~1e-13); background with Cancel for corAnal, event-related, GLM, timeSeriesStats, spike detection |
-| interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot |
+| 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries, motion compensation (~1e-13); GLM_v2's glmAnalysis (session 10: Analysis > GLM analysis (v2) -- double-gamma, boxcar and deconvolution HRFs, OLS, T and F tests, FDR/FWE; Recompute; glmv2_check not yet run); Apply MotionComp Transforms (session 10); background with Cancel for corAnal, event-related, GLM, GLM_v2, timeSeriesStats, spike detection, Apply MotionComp Transforms |
+| interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot; GLM_v2's glmPlot, roisConfidenceInterval, roiBaseOverlayPlot, findMaxRoi, getMaxRoiHrf, roiHistogram, computeTemporalSNR, computeImageSNR, getOverlayFromGlmAnalysis, dummy (session 10; glmv2_check section F and glmv2plots_check not yet run) |
 | Plots menu | complete (session 8) |
-| File / Edit / Overlays menus | Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8); File > Base anatomy and File > ROI built from the registry (session 9) |
-| plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it) |
+| File / Edit / Overlays / ROI menus | Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8); File > Base anatomy and File > ROI built from the registry (session 9); ROI > Transform, Edit > Overlay > Copy overlay(s)... / Paste Overlay as GLM_v2's, selectInList's lists for View > Remove Many, ROI > Remove > Many, File > ROI > Save Many, Set many overlays (session 10) |
+| plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
-| not ported | GLM_v2's newGlmAnalysis (Analysis > GLM analysis (v2)), pRF, mrAlign; Apply MotionComp Transforms; Edit > Scan > Dicom Info / View in mlrVol / Edit Stimfile; File > Base anatomy > Use current scan / Export surface; File > ROI > Load from volume directory / Import; File > Print; Window > New Window; ROI > Transform / Convert; ROI > Show > Set Group; GLM_v2's Copy / Paste sform; Combine's baseSpace / exportToNewGroup; mrFlatViewer's start-point mode (makeFlat's 3-D preview); motion compensation's cubic/spline warps, projectOutMeanVector, crop-region picking; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
+| not ported | pRF, mrAlign; GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs; Edit > Scan > Dicom Info / View in mlrVol / Edit Stimfile; File > Base anatomy > Use current scan / Export surface; File > ROI > Load from volume directory / Import; File > Print; Window > New Window; ROI > Convert; ROI > Show > Set Group; GLM_v2's Copy / Paste sform; Combine's baseSpace / exportToNewGroup; mrFlatViewer's start-point mode (makeFlat's 3-D preview); motion compensation's cubic/spline warps, projectOutMeanVector, crop-region picking; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
-1. The example data. Done 2026-11-27: the Averages corAnal is MATLAB's again (restored from Box),
+1. **GLM_v2 on the Mac (session 10).** Pull, then `python -m pytest -m gui tests/test_gui.py -rs`
+   (114 tests; the 17 new ones -- the GLM_v2 dialogs, Analysis > GLM analysis (v2) installing its
+   overlays, glmPlot's markers and legends, filled and rotated figures, the seam test, Show
+   Design -- were written without Qt) and the whole suite (expected: about 2129 + 114 passed --
+   the sandbox's 2124, its 5 scipy cross-checks, the GUI tests --, 135 skipped until the three
+   GLM_v2 scripts have run, 22 after). Then the click-through:
+   Viewing only, `python -m mrpytools.gui ~/data/s001720171026 --read-only`:
+   1. ROI menu: Create, Add, Subtract, Combine, Transform, Restrict, ... Transform → expandROI,
+      additionalArgs `2,cube` → the ROI list ('All' last, lV1 ticked) → a name (lV1_big): a larger
+      ROI; divideROI `2,2,1`, roiSpace Current scan: lV1_001 to lV1_004; `1,disc` grows lV1 in the
+      slice plane (MATLAB refuses: documented). The help button shows the function's help.
+   2. Plots > Interrogate Overlay, overlay co, then each GLM_v2 interrogator in the popup:
+      roiHistogram (click in lV1: "lV1 (602/1572 voxels)"; with ph the x axis runs 0-2π),
+      findMaxRoi (a text window), computeTemporalSNR (lV1: "Scan 1: 857 (+/- 10) 92.9 (+/- 30.0)"),
+      computeImageSNR (lV1 twice; closing the grey-matter list's window stops it, its Cancel goes
+      back to the white-matter list), dummy, roiBaseOverlayPlot (Base tseries-180216-092303 first:
+      "ROI anatomy: lV1"; co and ph together: a 2x2 grid whose titles end "[n=...]"; on the flat
+      base an error dialog), getMaxRoiHrf ("Wrong type of analysis" with the corAnal).
+   3. View > Remove Many Overlays (and Analyses, Base Anatomies): "Select overlays to remove",
+      'All' last, the current one ticked; Cancel. Edit > Overlay > Edit Overlay, its 'Set many
+      overlays': "Select overlays to modify", the same kind of list.
+   In a copy of the 7T session (these save): `cp -Rc
+   ~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3
+   ~/dataLocal/CB7T_copy`, then `python -m mrpytools.gui ~/dataLocal/CB7T_copy`:
+   4. Analysis menu: "GLM analysis (v2)" right after "GLM Analysis". Choose it, group
+      Concatenation, design variable location_x_orientation: the dialogs in MATLAB's order (GLM
+      parameters, scans, design, statistics; tick "show advanced" for the advanced one, TFCE greyed
+      out); in the design dialog the EV names are text fields with +/- rows, and Show Design opens
+      two figures -- the experimental design (filled boxes, the legend in its own column right of
+      the axes, no light seams between abutting boxes) and the design matrix (column labels turned
+      45 degrees below it, no tick numbers, 'Run transitions' dashed). Choosing hrfFslFlobs or
+      covCorrection warns "not ported yet" and comes back reset; Cancel goes back one dialog, the
+      window's close button ends. OK through: a progress bar with Cancel, then r2, the estimates
+      and the P / FDR-adjusted P overlays (saved in the copy's Concatenation folder). Run it again
+      and press Cancel during the progress bar: nothing is installed.
+   5. glmPlot: Interrogate Overlay, interrogator glmPlot, click a voxel: a 'glmPlot: GLM' window
+      (beta and contrast bars, HDR lines with markers and error bars, legends on the right whose
+      entries show each line's colour and its markers' colour as drawn) and a '(controls)' dialog.
+      'Error bars (voxel)' → 'No error bars' and back; type 2.5 into 'HDR max (voxel)'; click
+      inside a shown ROI: a second column; its three error-bar choices; 'Plot the time series...':
+      a new window (an ROI's title says how many voxels it averages); untick an EV: the red model
+      loses it and its model is subtracted from the black series; close the figure: its dialog
+      closes too.
+   6. View/Modify Params & Recompute on the GLM analysis: the same dialogs, preset. On the stored
+      erAnal: the GLM_v2 dialogs with a deconvolution model; the result replaces the erAnal in the
+      view, same name, type deconvAnal (GLM_v2's behaviour).
+   7. Analysis > Motion Compensation > Apply MotionComp Transforms: groups MotionComp / Raw /
+      MotionComp, motion-compensated scan 1, target scan 1: a progress bar (~20 s), then a new
+      MotionComp scan "Full Motion compensation of Raw scan 1: ..." (~500 MB) whose data match
+      MotionComp scan 1. Cancel in the motion-compensated list goes back to the group dialog,
+      Cancel in the target list back to the motion-compensated list; a list's close button cancels
+      the command.
+   8. Edit > Overlay > Copy overlay(s)...: 'Choose Scans' (current scan ticked), then 'Choose
+      Overlays'; in another group, Edit > Analysis > New Analysis, then Paste Overlay: a scan list
+      when the scan counts differ, the overlays named "<name> (from <group>)" and resampled.
+   **His questions** (answers change one default or add an option each; docs/differences.md
+   has the details):
+   - glmPlot's HDR line colours: MATLAB draws each EV's line in the next EV's colour (the black
+     baseline takes the first SeriesIndex), while its markers and bars use the EV's own colour.
+     Kept as MATLAB's (a visible quirk; the legend now shows both colours). The wave-2 reviewer
+     recommends `consistent_colors=True` as the default (line = markers = bars).
+   - glmPlot's ROI time series averages every ROI voxel that has an estimate, as MATLAB, not only
+     the r2-clipped voxels the column's bars use (the button says "n=6/7"): change?
+   - glmPlot's ROI standard error: add MATLAB's commented-out "option 4" (a GLM of the ROI's mean
+     time series -- exact under any spatial correlation; option 3 is right only for independent
+     voxels)?
+   - getMaxRoiHrf's Max Hrf is now in glmPlot's units (the model's peak), so it sits 0.7-3.3%
+     above the peak of glmPlot's curve, whose samples each hold one TR of the model and fall off
+     the peak (2.2% at TR 1.5 s): acceptable, or match the drawn curve's peak?
+   - Saving: a script that computes scans of one analysis with `matlab=True` and others with the
+     default merges them under the newer statistics record; refuse that merge too, as a different
+     function now is?
+   - A `mrpytools check-session` check for scans MATLAB's Apply MotionComp Transforms made from
+     within-scan motion compensations (they carry another scan's sform -- misplaced by 5.4 mm in
+     the test; the port gives the motion-compensated scan's)?
+2. The example data. Done 2026-11-27: the Averages corAnal is MATLAB's again (restored from Box),
    as the MATLAB check scripts that load it expect. Still open, on the work Mac:
    - **Do not delete** `~/dataLocal/freesurfer/CBPatient4_7T/surfRelax/
      CBPatient4_7T_left_WM_Flat_106_27_84_Rad75.off` (an earlier note here called it a stray):
@@ -177,11 +244,11 @@ work Mac (2026-11-28); the check by hand is still to do (Open items, 2).
    - A 0-byte `~/dataLocal/freesurfer/s0017b/s0017b/surfRelax/x0017b_left_WM_Flat_68_91_124_
      Rad205.off` (2026-11-22, in a doubled s0017b/s0017b folder: an agent's path mistake; no test
      uses it) can be deleted with that folder.
-2. **The GUI check (sessions 8 and 9).** The GUI tests pass on the work Mac: all 97 of
+3. **The GUI check (sessions 8 and 9).** The GUI tests pass on the work Mac: all 97 of
    tests/test_gui.py on 2026-11-28 (the 25 of session 9 -- the scene renderer under the main
    window's 3-D views, real mouse events on its canvases, the plugin panel, the registry-built File
-   menus -- included), and the whole suite but the section-E test fixed since (expected now: about
-   1701 passed, 22 skipped). If a 3-D view stays blank all the same -- a surface, the multi-axis
+   menus -- included), and the whole suite but the section-E test fixed since (the expected
+   counts now: item 1). If a 3-D view stays blank all the same -- a surface, the multi-axis
    3-D panel, a viewer, the 3D Viewer, an import preview; vispy logs an OpenGL error -- start the
    window with `env MRPY_SCENE_MESH=vispy python -m mrpytools.gui ~/data/s001720171026
    --read-only`: every mesh is then drawn with vispy's own MeshVisual (the same pictures, slower
@@ -278,11 +345,11 @@ work Mac (2026-11-28); the check by hand is still to do (Open items, 2).
    In the copy (these save): 25. Uncheck View > Multiple base display, quit, reopen the copy: the
    panel comes back hidden, the item unchecked. 26. File > Import > Group, choose a session,
    Cancel: the panel and its View item are still there.
-3. **His existing data**: `mrpytools check-session <session>` on sessions with flats imported
+4. **His existing data**: `mrpytools check-session <session>` on sessions with flats imported
    through MATLAB's File > Import flat (affected bases: `mrpytools fix-base-origin
    Anatomy/<flat>.img`, then load `<flat>_originFixed`) and on sessions where MATLAB's Delete Scan
    was used (auxParams shift: reported, not fixed automatically).
-4. Optional, his call: tell the mrTools maintainers about the MATLAB errors in docs/differences.md
+5. Optional, his call: tell the mrTools maintainers about the MATLAB errors in docs/differences.md
    (FreeSurfer surface offset, makeFlat's start point, the statistics audit, and now Delete Scan's
    auxParams, coherenceToP, the Import flat menu offset, importTSeries' frame periods).
 
@@ -298,6 +365,25 @@ manifest).
 
 - First: `addpath ~/proj/mrPyTools/validation; m = referenceMeta('test', {'x'})` -- mrToolsCommit
   should be 40 hex characters (empty: git is not on MATLAB's PATH).
+- **To run (session 10, GLM_v2)**, after `addpath(genpath('~/proj/mrTools'));
+  addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation`:
+  `glmv2_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')`
+  (glmAnalysis end to end on the Concatenation scan with saveAnalysis stubbed -- nothing is written
+  into the session --, the dialogs' params in script mode, section F: glmPlot's figures, invisible
+  and deleted; about 5 minutes), `glmv2plots_check('~/data/s001720171026',
+  '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` (the
+  interrogators) and `glmv2tools_check('~/data/s001720171026')` (ROI > Transform, Apply
+  MotionComp Transforms in a temporary folder); then `python tools/reference_manifest.py --update
+  glmv2 glmv2plots glmv2tools` and `python -m pytest tests/test_glmv2_reference.py
+  tests/test_glmv2_params_reference.py tests/test_glmv2_analysis_reference.py
+  tests/test_glmplot_reference.py tests/test_glmv2plots_reference.py
+  tests/test_glmv2tools_reference.py --require-reference -rs`. Section F will also settle what was
+  guessed without MATLAB: the HDR line colours (the SeriesIndex shift), the bars' x limits,
+  whether getEstimates errors for an ROI with no voxel in the clip, and whether
+  `legendString(h>0)` (glmPlot.m:560, the time-series button; also getGlmEVParamsGUI.m:388, Show
+  Design) errors in R2025b when plotStims' handles are graphics objects -- then MATLAB's own
+  figure would crash there, and the port's working one is a crash fix to document. Paste the
+  output of any failure.
 - Done 2026-11-28 on the work Mac (R2025b Update 7, mrTools 987169c094): anatomy_check (the
   mlrAnatomy port; `anatomy_check('~/data/s001720171026',
   '~/dataLocal/freesurfer/s0017b/surfRelax')`), recorded in the manifest. All 56 contour sets
@@ -319,16 +405,24 @@ manifest).
   /tmp/s0017_pycopy` in the venv; phase4 runs twice (README.md).
 - Optionally re-run phase1, phase2 and glm so the manifest records the mrTools commit.
 - Load files written by mrPyTools in mrLoadRet (never checked for analyses): corAnal.mat,
-  erAnal.mat, glmAnal.mat, Combine/Transform overlays (they carry params.mrpytoolsStatistics), a
+  erAnal.mat, glmAnal.mat, GLM_v2's glmAnalStats/<name>.mat (with glmPlot on it) and a Recompute's
+  deconvAnal, Combine/Transform overlays (they carry params.mrpytoolsStatistics), a
   saved surface base, makeFlat flats (`_conformal` / `_distance`), the exported NIfTIs, a plane
   base (Make plane) saved with File > Base anatomy > Save, and mrLastView.mat's viewSettings.panels
   (MATLAB's mrOpenWindow should hide a panel mrPyTools saved hidden).
 
 ### Development candidates (roughly in the order they'd pay off)
 
-1. GLM_v2's newGlmAnalysis (Analysis > GLM analysis (v2)) as a plugin, with glmPlot and
-   getr2timecourse; fix the audited statistics errors while porting. Its plots can now use
-   FigureSpec image panels, colorbars, cursors and handlers.
+1. GLM_v2's later steps (his "core first" decision; each a dialog option that now warns "not
+   ported yet"): correlated-noise correction (covCorrection: GLS with the noise model the
+   effective degrees of freedom already build), spatial smoothing, saturation (nonLinearity)
+   correction, bootstrap tests and intervals, TFCE, hrfFslFlobs (needs FSL's basis files);
+   permutation tests error in MATLAB itself (computeRandP undefined). Also: the statistics record
+   per scan (scanParams) rather than per analysis, so that a merge keeps each scan's; the
+   remaining plain lists that MATLAB asks with selectInList (grep select_from_list); moving the
+   ROI menu's other items (Combine, Restrict, Undo, Remove, Find Current ROI) into the /ROI
+   registry section (notes/05's rule); Cancel and background running for the motion compensation
+   commands (Apply MotionComp Transforms' temporary-file pattern).
 2. pRF as a plugin. His MATLAB has pRF, pRFNext and pRFv2: ask which. Agree the validation rule
    for non-deterministic fits first (notes/07).
 3. FreeSurfer's mris_flatten as a fourth flattening method (one registration in
@@ -357,7 +451,7 @@ manifest).
    overlay-level Merge guard; viewGet's reads of GUI widget state (gui_state) moved onto the view.
 7. Phase 7 polish (PLAN.md §4).
 
-## How we work (validated in sessions 7 to 9)
+## How we work (validated in sessions 7 to 10)
 
 - **Fable sub-agents implement, independent Fable reviews check, the main session integrates.**
   The user asked for Claude Fable (the Agent tool's `model: "fable"`) wherever possible; if that
@@ -371,6 +465,13 @@ manifest).
   checkpoint commit after each step that passed the whole suite. For a GUI review, give the
   reviewer the files as they were before (git show into a scratch folder: agents cannot run git)
   and the diff.
+  Session 10 (GLM_v2): wave 1 Qt-free (4 implementers, 4 reviews, 4 fixers), wave 2 the driver,
+  glmPlot and the figure/GUI pieces (3, 3, 3). Decisions a review raises that change what a
+  scientist reads go to the user with a recommendation (AskUserQuestion; he answered the four
+  statistics questions at once); smaller ones the main session decides and records here as
+  "open to his veto". Fixers sometimes go beyond the brief (session 10: one ported GLM_v2's
+  Copy/Paste Overlay, another moved a legend): their reports say so, and the main session checks
+  that part against MATLAB before committing.
 - **Briefs** state the goal, the files the agent owns and those it must not touch -- for shared
   files, the region ("append at the end of tests/test_gui.py", "insert before the Guard section of
   docs/differences.md") --, the MATLAB sources, what is already validated, the rules and the report
@@ -406,7 +507,8 @@ manifest).
 
 - Python + PySide6 desktop app; vispy for 2-D slices and surfaces (no PyVista).
 - Read **and write** mrTools session directories so MATLAB keeps working on them.
-- Scope is set session by session; GLM_v2's newGlmAnalysis and pRF are the next big candidates.
+- Scope is set session by session; GLM_v2's core is ported (session 10); pRF is the next big
+  candidate.
 - GUI = mrLoadRet **as modified by GLM_v2**: same controls and rows, Qt layouts, native macOS
   look; **coordinate readout always visible** (clicks run the interrogator only when Interrogate
   Overlay is on). Shortcuts: mrLoadRet's Ctrl+key as Cmd+key, except Cmd-Q = Quit (Contiguous
@@ -445,6 +547,31 @@ manifest).
   slider trough semantics for the panel's sliders (not yet the main window's); the Base anatomy
   imports, Make plane and Import Freesurfer Label disabled while an analysis computes, like every
   registry command.
+- The GLM_v2 port (2026-11-28, his answers): **"core first"** -- glmAnalysis with its dialogs,
+  every design option, hrfDoubleGamma / hrfBoxcar / hrfDeconvolution, OLS, contrasts with T and F
+  tests, FDR/FWE, the overlays, glmPlot, Recompute; later: covCorrection/GLS, spatial smoothing,
+  nonLinearity correction, bootstrap, TFCE, hrfFslFlobs. **Both Analysis menu items**: "GLM
+  Analysis" (eventRelatedGlm) and "GLM analysis (v2)" (MATLAB with GLM_v2 relabels glmMenuItem, so
+  eventRelatedGlm has no item there: a documented deviation). **All the other GLM_v2 parts now**:
+  the eight interrogators, ROI > Transform, Apply MotionComp Transforms, mrSliceExport (session 8's
+  Export Images).
+- GLM_v2 statistics (2026-11-28, his answers; all "fix by default, `matlab=True` reproduces
+  MATLAB"): effective degrees of freedom from the per-run preprocessing (Satterthwaite) for the T
+  and F tests of a concatenation; roiBaseOverlayPlot's modified t-test (Clifford-Richardson-Hemon
+  / Dutilleul) in every scatter panel; getMaxRoiHrf's amplitudes in glmPlot's units; the
+  'Multiple-stage Step-up' overlay as adjusted p.
+- Main-session calls of session 10, open to his veto (docs/differences.md): stimCell2Mat's events
+  no longer spill into the next run; expandROI's sphere and disc include distance r (`<=`, as the
+  cube fix and strel); GLM_v2's Recompute takes over erAnal and eventRelatedGlm analyses (GLM_v2's
+  own behaviour: "GUI = mrLoadRet as modified by GLM_v2"); Recompute keeps the statistics an
+  analysis records; saveAnalysis' Merge refuses another function's analysis
+  (`fix_function_mismatch=False`); glmPlot keeps MATLAB's shifted HDR line colours
+  (`consistent_colors=True` -- his question, Open items 1), draws no legends when the clicked voxel
+  has no estimate (as MATLAB), combines an old analysis' HRF components with 'Or' (the statistics
+  dialog's default) and titles an ROI's time series with the number of voxels it averages; Show
+  Design's legends in panels of their own beside / below the axes, as MATLAB's; Copy/Paste Overlay
+  as GLM_v2's (scans chosen, resampled into another group's scan space); Cancel in Apply MotionComp
+  Transforms' and computeImageSNR's lists goes back as MATLAB's, the close button cancels.
 - Import name `mrpytools`; repo github.com/elimerriam/mrPyTools (`~/proj/mrPyTools`).
 
 ## Facts about the user's setup
@@ -488,9 +615,10 @@ python -m pytest tests/test_plots_reference.py --require-reference -rs   # one M
 ```
 
 (`--require-reference` fails a missing or unrecorded reference: use it per suite, since phase0,
-phase4, phase5 and motion are missing everywhere.) Expected on the work Mac now, derived from its
-last runs and session 9's tests: about 1701 passed, 22 skipped (the four missing suites'
-tests).
+phase4, phase5 and motion are missing everywhere.) Expected on the work Mac now, derived from the
+sandbox's run at the end of session 10: about 2243 passed (2124, the 5 scipy cross-checks, the 114
+GUI tests), 135 skipped -- the four missing suites' 22 tests and the three GLM_v2 suites' 113,
+which run once their MATLAB scripts have (Open items, "MATLAB-side validation").
 
 The tests find the data in the places above by default. Elsewhere set `MRPY_TEST_SESSION`,
 `MRPY_TEST_ER_SESSION`, `MRPY_TEST_SURFRELAX` (.../s0017b/surfRelax) and `MRPY_TEST_FREESURFER`
@@ -504,11 +632,12 @@ example session, the 7T session or the two FreeSurfer subjects (s0017b, CBPatien
 In the Claude sandbox (Ubuntu VM, Python 3.10, no pytest, no PyPI): `bash <mnt>/mrPyTools/
 tools/sandbox_tests.sh setup` once per VM boot (it copies pytest from the Mac's venv, and tomli/
 exceptiongroup from the same venv or ~/proj/mrtools-python's, into /tmp/pp-<uid>), then `... a-d`,
-`... e-g`, `... h-m`, `... n-r`, `... s-z` as five separate commands (35-125 s each; any letter
-range works), or `... tests/test_x.py -k name -x` (the script already passes -q). Expected at the
-end of session 9: 207 + 353 + 353 + 286 + 400 = 1599 passed, 28 skipped (22 for the four missing
-MATLAB reference suites -- phase0, phase4, phase5, motion --, 5 scipy cross-checks, the Qt
-tests). A part cut off by the ~180 s limit (exit 124, no summary line):
+`... e-f`, `... g-g`, `... h-m`, `... n-p`, `... q-r`, `... s-s`, `... t-z` as eight separate
+commands (20-100 s each; any letter range works; give parallel runs their own TMPDIR), or `...
+tests/test_x.py -k name -x` (the script already passes -q). Expected at the end of session 10:
+256 + 315 + 354 + 353 + 165 + 255 + 247 + 179 = 2124 passed, 141 skipped (135 for the seven
+missing MATLAB reference suites -- phase0, phase4, phase5, motion, glmv2, glmv2plots, glmv2tools
+--, 5 scipy cross-checks, test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
 split its letter range. pytest's short summary shows only the first line of an assertion message:
 re-run a failing test with `-x`.
 
@@ -553,8 +682,9 @@ recorded ones.
    rsync -a $FS/CBPatient4_7T/surf $FS/CBPatient4_7T/surfRelax ~/dataLocal/freesurfer/CBPatient4_7T/
    rsync -a $FS/CBPatient4_7T/mri/T1.mgz ~/dataLocal/freesurfer/CBPatient4_7T/mri/
    ```
-5. MATLAB reference files (git-ignored, about 125 MB): the work Mac has eight,
-   `validation/reference_{phase1,phase2,glm,plots,spikes,combine,export,render3d}.mat`, and
+5. MATLAB reference files (git-ignored, about 140 MB): the work Mac has nine,
+   `validation/reference_{phase1,phase2,glm,plots,spikes,combine,export,render3d,anatomy}.mat`
+   (glmv2, glmv2plots and glmv2tools once their scripts have run), and
    `validation/out/mrinit/` (48 kB, written by phase1_check, needed by test_phase1_reference's
    mrInit test). Copy them into ~/proj/mrPyTools/validation/ (validation/reference_manifest.json
    records the files' SHA-256, so `python tools/reference_manifest.py` confirms the copies), or
@@ -638,8 +768,10 @@ recorded ones.
 | Flat / Surface Viewer | the stored bases | coordinates equal the bases' coordMaps |
 | mlrAnatomy: Make plane, surface contours, getBaseSurface, the label import, uicontrol defaults (session 9) | anatomy_check.m (2026-11-28); before it, literal transcriptions of the MATLAB code inside the tests and the real surfRelax files (lh.V1_exvivo.label: 9,786 voxels, as an independent computation) | 11 tests: plane vertices and resliced data, the installed plane base, the label ROIs' voxels in MATLAB's order, all 56 contour sets bit for bit, the multiDisplay surface's vertices, the controls' defaults; a number as a uicontrol's String and num2str's 16-digit cap fixed after the first run |
 | SurfaceMesh, the scene renderer's mesh (session 9) | vispy's own MeshVisual, both drawn on Mesa in the sandbox (tools/sandbox_gl) | 0 of 307,200 pixels differ on 0017b_left_WM |
+| GLM_v2: the core, dialogs' params, glmAnalysis, glmPlot, the interrogators, ROI > Transform, Apply MotionComp Transforms (session 10) | literal transcriptions of the MATLAB code inside the tests; the 7T session's stored erAnal and MATLAB's own motion compensation of it; glmv2_check / glmv2plots_check / glmv2tools_check written, **not yet run** | Apply MotionComp Transforms: the transforms MATLAB stored beside each MotionComp scan, applied to its Raw scan, give that scan -- 1 of 377.4 million values differs, by one float32 step (a halfway case) |
+| GLM_v2 statistics fixes (session 10) | null simulations: tools/glmv2_null_simulation.py (the 7T design through concatTSeries' preprocessing, 200,000 voxels), tools/roibaseoverlay_null_simulation.py (4000 runs per condition) | effective df: every T and F test 4.9-5.1% at p < .05 (MATLAB's n-p-1: 5.2-8.8%); roiBaseOverlayPlot's modified t-test 3.0-5.2% (MATLAB's p: 52-89% for smooth images) |
 
-## Archive: notes from sessions 1–8
+## Archive: notes from sessions 1–9
 
 Kept for reference. Their open items have been merged into "Open items" above; where these notes
 say something is "not done" or "to run", check that list first. Two things here are no longer how
@@ -648,6 +780,82 @@ event_related_glm) are now thin wrappers over prepare/compute/install stages reg
 plugins/builtin.py (d9467a1): model a new analysis on those and on notes/05, not on these notes.
 And not every interrogator returns a FigureSpec any more: makeFlat and searchForVoxel act. Since
 session 8, FigureSpec lives in plot/figure.py (re-exported by plot/interrogators.py).
+
+### Session 9 (2026-11-27 to 28)
+
+The user chose to port the mlrAnatomy plugin (mrTools/mrLoadRet/Plugin/mlrAnatomy/
+mlrAnatomyPlugin.m) and answered four questions ("Decisions agreed with the user"). Commits
+3db8121..af13d22 and this HANDOFF; 8 Fable implementation and fix agents, 4 independent Fable
+reviews (every one found real problems: 10, 12, 9 and 7 findings, all fixed). The GUI part,
+written without Qt and its rendering checked on Mesa in the sandbox, passed all its tests on the
+work Mac (2026-11-28); the check by hand is still to do (Open items, 2).
+
+- **The display core the panel drives** (Qt-free; parts of refreshMLRDisplay mrPyTools had not
+  drawn): surfaces drawn together with the current base (multiDisplay -- in a surface's 3-D view
+  and in a volume's multi-axis 3-D panel) with baseAlpha; MATLAB's ROI patches on surfaces (alpha
+  0.4 on the faces inside the ROI -- the old 0.6/0.4 colour blend tinted a halo around them); the
+  surfaces' contours on volume slices (computeIntersection line by line, MATLAB's chaining) on the
+  single-axis image and the multi-axis 2-D panels; getBaseSurface. render/surfcontours.py,
+  render/multibase.py, render/display.py (out.altBases, out.alpha, out.colorbarCmap/Range,
+  surfaceContours). core/memo.py evicts the least recently used entry now, and render/base.py keeps
+  four bases keyed on getBaseSlice's clamped slice (a multiDisplay surface is no longer recomputed
+  at every slice step: 85 -> 60 ms).
+- **The main window's 3-D views on the scene renderer** (decided with the user: one 3-D renderer):
+  gui/mainscene.py builds the scenes without Qt; gui/sceneview.py (SceneDrawer, bound to a vispy
+  ViewBox; SurfaceMesh, separate position/colour/index buffers -- an overlay change uploads only
+  colours, a camera move nothing; ROI patches share the surface's vertex buffer; hover picking with
+  cached face boxes, 0.23 ms) draws them in the main window, the multi-axis 3-D panel, the viewers
+  and the 3D Viewer; gui/scenewindow.py is a thin window around it. What he will see differently:
+  the camera follows setMLRViewAngle at every tilt (the old window showed tilts outside (-90, 90)
+  wrongly, e.g. 330 from below); the view does not turn while Interrogate Overlay is on (MATLAB
+  turns rotate3d off); the surface ROI tool and the interrogator act on a click (press and release
+  in place), since a drag turns the view; hover and clicks work in all three multi-axis 2-D panels
+  (only the coronal one responded: vb.rect is in the panel's own coordinates). A safety valve if
+  SurfaceMesh fails on a machine: MRPY_SCENE_MESH=vispy (Open items, 2).
+- **The plugin**: core/panels.py (a Qt-free model of mlrAdjustGUI's panels and controls: MATLAB's
+  uicontrol property names, callbacks, listeners for the window; kept in mrLastView.mat as
+  MATLAB's viewSettings.panels); plugins/mlrAnatomy.py (the Multiple base display panel and its
+  callbacks; Make plane -- calcPlaneCoords, interp3; the fascicle controls not ported);
+  roi/fslabel.py (mrUtilities' mlrImportFreesurferLabel, mlrGetSurfaceNames and
+  mlrMakeROIFromSurfaceVertices behind File > ROI > Import Freesurfer Label, whose MATLAB callback
+  only prints 'Not yet implemented'); plugins/registry.py: REGISTRY_MENUS gains '/File/Base
+  anatomy' and '/File/ROI', and register_view_install (MATLAB's <Name>Plugin('install',v), run by
+  mr_open_window before mrLastView.mat is restored); the 'baseChange' callbacks after mlrGuiSet
+  basePopup.
+- **The panel in the window**: gui/paneldock.py and gui/panellayout.py (Qt-free): a column right
+  of the image (0.25 of the window; it narrows to 200 px before the window grows), the controls at
+  MATLAB's normalized places, MATLAB's slider semantics (a click in the trough moves by
+  SliderStep(2), grabbing the thumb changes nothing: a QProxyStyle, since macOS jumps to the
+  click), View > Multiple base display; File > Base anatomy and File > ROI built from the registry
+  around the window's own items.
+- **MATLAB data errors and crashes, decided** (docs/differences.md, the two 2026-11-28
+  sections): MATLAB leaves the last multiDisplay base's colour bar on screen -- another base's
+  numbers with a setRangeToMax overlay: fixed on purpose (the current base's bar;
+  `refresh_display(v, matlab_colorbar=True)` reproduces MATLAB); refreshMLRDisplay.m:1073 draws
+  the GM contours only when there are WM contours: kept as a visible quirk (`gm_requires_wm=False`
+  draws them); a singular sform (viewGet base2base, ROI coordinates) now warns and gives Inf as
+  MATLAB's inv does instead of crashing the redraw; mlrImportFreesurferLabel's and
+  mlrMakeROIFromSurfaceVertices' crashes (a one-vertex label, voxels outside the anatomy, the
+  rightSurfaceNAmes typo, ...). The suspected dims([2 1 3]) error in
+  mlrMakeROIFromSurfaceVertices is none: importSurfaceOFF stores coordMap.dims = hdr.dim([3 2 4]).
+- **Validation**: validation/anatomy_check.m, suite 'anatomy' (Make plane at six placements, the
+  contours in every orientation and at rotations of 90/180/270, getBaseSurface, two label imports,
+  and section E: what MATLAB's uicontrols show for a number given as String and their default
+  Values -- two assumptions of the panel model). He ran it on 2026-11-28 (R2025b Update 7, mrTools
+  987169c094): everything agrees -- all 56 contour sets bit for bit -- except what section E was
+  written to catch: a uicontrol shows a number given as its String with '%g' (1/3 '0.333333'),
+  not num2str's text as the model assumed, and num2str keeps at most 16 significant digits
+  (num2str(1e15/3) '333333333333333.3'; mlab.num2str gave 19). Both fixed the same day.
+- **On the work Mac (2026-11-28)**: the 97 GUI tests -- the 25 new ones included -- and the whole
+  suite passed but for that one section-E test (his pytest cache: lastfailed).
+  Meanwhile the ports were checked against literal transcriptions of the MATLAB code inside the
+  tests and against the real surfRelax files.
+- **Infrastructure**: tools/sandbox_gl/ draws vispy scenes for real in the sandbox (a review built
+  it: vispy from the Mac's .venv, OpenGL from Mesa on Xvfb, a fake PySide6; "Claude sandbox
+  notes"); SurfaceMesh draws the real hemisphere pixel for pixel as vispy's MeshVisual. MATLAB
+  helpers moved to their places (mlab.num2str / sprintf_i, core/colormaps.color_names,
+  core/mlrutil.str2num / mr_str2num -- other text than numbers evaluated by combine/mexpr).
+  tools/sandbox_tests.sh: five parts.
 
 ### Session 8 (2026-11-25 to 27)
 
