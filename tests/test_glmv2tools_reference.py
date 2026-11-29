@@ -223,12 +223,17 @@ def test_transform_rois_cases(ref, example, monkeypatch):
         T.transform_rois(v)
         want_names = [str(x) for x in _cells(c.roiNames)]
         after = int(view_get(v, "numberofROIs"))
-        words = [a for a in T.parse_arguments(answers["additionalArgs"])
+        parsed = T.parse_arguments(answers["additionalArgs"])
+        words = [a for a in parsed
                  if not isinstance(a, T._Code) and a.strip() in MATLAB_FUNCTION_WORDS]
-        if words and len(want_names) == before and after > before:
+        quoted = [a for a in parsed if len(a.strip()) > 1 and a.strip()[0] == "'" and
+                  a.strip()[-1] == "'"]
+        if (words or quoted) and len(want_names) == before and after > before:
             # MATLAB's str2num called the function the word names (sphere): expandROI got a
-            # matrix as its kernel and failed -- a warning, nothing installed; mrPyTools passes
-            # the word as text (docs/differences.md). The ROIs it installed go again.
+            # matrix as its kernel and failed; or str2num gave [] for quoted text, which
+            # parseArguments quoted once more and the call could not parse -- a warning, nothing
+            # installed either way; mrPyTools passes the text (docs/differences.md). The ROIs it
+            # installed go again.
             view_set(v, "deleteROI", list(range(before + 1, after + 1)))
             continue
         assert view_get(v, "roiNames") == want_names, f"case {k}"

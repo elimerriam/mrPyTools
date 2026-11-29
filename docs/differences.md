@@ -1705,12 +1705,14 @@ once (MATLAB lists a name found twice twice).
 **ROI > Transform -- additional arguments.** MATLAB splits the text at commas (strtok: a vector is
 written with spaces, '[2 1 1]'), passes each piece that str2num can read as code -- evaluated in
 the function call -- and quotes the others. The code is evaluated here by Combine/Transform's
-expression evaluator (combine/mexpr.py): numbers, MATLAB expressions of them and quoted text, as
-in MATLAB. MATLAB's str2num evaluates any word that names a MATLAB function, by calling it:
-``2,sphere`` gives expandROI the matrix sphere returns and fails (a warning, no ROI), while
-``2,cube`` works (no function cube); here a word the evaluator does not know is text, so
-``2,sphere`` works as ``2,'sphere'``. A piece str2num reads but the call cannot ('1 2') fails as
-in MATLAB.
+expression evaluator (combine/mexpr.py): numbers and MATLAB expressions of them, as in MATLAB.
+MATLAB's str2num evaluates any word that names a MATLAB function, by calling it: ``2,sphere``
+gives expandROI the matrix sphere returns and fails (a warning, no ROI), while ``2,cube`` works
+(no function cube); here a word the evaluator does not know is text, so ``2,sphere`` works.
+Quoted text fails in MATLAB too: str2num gives [] for text, so parseArguments quotes
+``'sphere'`` once more (``''sphere''``) and the call does not parse -- a warning, no ROI (MATLAB
+R2025b, validation/glmv2tools_check.m, 2026-11-29: ``-1,'sphere'`` installed nothing); here it
+is passed as the text. A piece str2num reads but the call cannot ('1 2') fails as in MATLAB.
 
 **ROI > Transform -- the dialogs.** Cancel in the ROI list ends the command (MATLAB asks for the
 function again, its popup then holding only the function chosen before; with no ROI loaded

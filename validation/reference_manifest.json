@@ -182,6 +182,22 @@
         "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
       ],
       "recorded": "2026-11-29 09:59:59-05:00"
+    },
+    "glmv2tools": {
+      "file": "reference_glmv2tools.mat",
+      "sha256": "4c638d2b8de0bfbd3dcc1aa815429ff6fb7a168d2bde4bacc73eec0e96b096f2",
+      "size": 607554,
+      "created": "2026-11-29 11:25:49",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "f01d07376c5e8986a826c8761efa967815bd0eb1",
+      "script": "glmv2tools_check.m",
+      "arguments": [
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-29 11:32:36-05:00"
     }
   }
 }

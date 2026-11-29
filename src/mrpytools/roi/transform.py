@@ -28,11 +28,14 @@ is loaded and called; ``name.m`` is MATLAB code, which cannot run here -- it is 
 lists it, and choosing it says so (the warning MATLAB gives when its function fails).
 
 The additional arguments are MATLAB's: split at commas (strtok: a vector is written with spaces,
-'[2 1 1]'), each argument that str2num can read (numbers, MATLAB expressions of numbers, quoted
-text) evaluated in the call, any other text passed as text ('cube'). Deviations
+'[2 1 1]'), each argument that str2num can read (numbers, MATLAB expressions of numbers)
+evaluated in the call, any other text passed as text ('cube'). Deviations
 (docs/differences.md, "ROI > Transform and Apply MotionComp Transforms"): an argument is
 evaluated by the evaluator of Combine/Transform Overlays (combine/mexpr.py), so a word that names
-a MATLAB function (``sphere``, which MATLAB's str2num calls) is text here; Cancel in the ROI list
+a MATLAB function (``sphere``, which MATLAB's str2num calls) is text here; quoted text
+(``'sphere'``) is passed as that text, where MATLAB's str2num gives [] for text, parseArguments
+quotes it once more and the call fails to parse (a warning, no ROI: MATLAB R2025b,
+validation/glmv2tools_check.m); Cancel in the ROI list
 ends the command (MATLAB asks for the function again, with only the function chosen before in the
 popup); expandROI's crashes, asymmetries and degenerate kernels (a sphere's strict '<', margins of
 0) and divideROI's failure on ROIs in their native space are fixed, and divideROI skips an ROI
@@ -596,8 +599,11 @@ class _Code(str):
 
 def _str2num_reads(token) -> bool:
     """MATLAB's ``~isempty(str2num(token))``: the text evaluates, in brackets, to something
-    non-empty -- a number, an array, logical, or quoted text (whose character codes str2num
-    returns). Through core/mlrutil.py str2num and the expression evaluator (combine/mexpr.py)."""
+    non-empty -- a number, an array, logical -- or, a deviation, quoted text: MATLAB's str2num
+    gives [] for text, so parseArguments quotes ``'sphere'`` once more and the call fails to
+    parse (MATLAB R2025b, glmv2tools_check.m: a warning, no ROI); here it is code that evaluates
+    to the text, which the function gets. Through core/mlrutil.py str2num and the expression
+    evaluator (combine/mexpr.py)."""
     from ..core.mlrutil import str2num
     if str2num(token) is not None:
         return True
