@@ -206,6 +206,20 @@ SUITES: dict = {s.name: s for s in (
                 "Image Processing Toolbox; opens mrLoadRet's window from a temporary folder "
                 "(deleted without mrQuit) and mrPrint's figures (closed): nothing is saved "
                 "into the session"),
+    Suite("editstimfile", "reference_editstimfile.mat", "editstimfile_check.m",
+          "editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/"
+          "CBPatient4_20240228_scan3')", ("tests/test_editstimfile_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) and "
+                "addpath(genpath('~/proj/mgl')) first; runs mgl's editStimfile on a copy of one "
+                "stimfile in a temporary folder (figure and dialog harvested by a timer; Save "
+                "answered by a stand-in askuser); section C needs gru/riken's readcar (added from "
+                "~/proj/gru when found); puts ~/.mrDefaults.mat back as it was"),
+    Suite("mlrvol", "reference_mlrvol.mat", "mlrvol_check.m",
+          "mlrvol_check('~/data/s001720171026')", ("tests/test_mlrvol_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; mlrVol on "
+                "volumes it makes and on the session's Averages scan 1 (2.4 GB in memory, as "
+                "mlrVol loads it), the Controls through mrParamsDialog's callbacks; displays "
+                "closed without closeHandler, ~/.mrDefaults.mat put back: nothing is saved"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

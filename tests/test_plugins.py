@@ -349,14 +349,17 @@ def test_menu_placement(caplog):
 
 
 def test_placeholder_is_replaced_in_place():
-    assert not R.entry_enabled("editStimfileMenuItem")
+    """(No built-in placeholder is left since Edit Stimfile and View in mlrVol were ported: the
+    test makes its own.)"""
+    R.register_command(MenuCommand(name="laterItem", label="Later Item", menu="/Edit/Scan"))
+    assert not R.entry_enabled("laterItem")
     before = R.menu_outline(R.menu_description("/Edit/Scan"))
-    cmd = R.register_command(MenuCommand(name="editStimfileMenuItem", label="Edit Stimfile",
+    cmd = R.register_command(MenuCommand(name="laterItem", label="Later Item",
                                          menu="/Edit/Scan", run=lambda v: "ok"))
     assert R.menu_outline(R.menu_description("/Edit/Scan")) == [
-        (d, k, label, True if label == "Edit Stimfile" else on, s)
+        (d, k, label, True if label == "Later Item" else on, s)
         for d, k, label, on, s in before]
-    assert R.menu_entry("editStimfileMenuItem") is cmd and R.entry_enabled("editStimfileMenuItem")
+    assert R.menu_entry("laterItem") is cmd and R.entry_enabled("laterItem")
 
 
 def test_conflicting_registrations_are_refused():
@@ -430,7 +433,8 @@ def test_enable_if_rules():
                                    enable_if=lambda v: 1 / 0))
     assert not R.entry_enabled("needsView", None) and R.entry_enabled("needsView", "a view")
     assert R.entry_enabled("broken", "a view")             # a failing rule leaves it enabled
-    assert not R.entry_enabled("editStimfileMenuItem") and not R.entry_enabled("noSuchEntry")
+    R.register_command(MenuCommand(name="placeholder", label="Placeholder"))   # (run=None)
+    assert not R.entry_enabled("placeholder") and not R.entry_enabled("noSuchEntry")
     rows = R.menu_outline(R.menu_description())
     assert (0, "item", "Needs View", True, "") in rows   # the static description: enabled
 
@@ -475,8 +479,8 @@ REGISTRY_OUTLINES = {
         (0, "menu", "Transforms", True, ""), (1, "item", "sform", True, ""),
         (1, "item", "scan2base", True, ""),
         (0, "separator", "", True, ""), (0, "item", "Link Stimfile", True, ""),
-        (0, "item", "Unlink Stimfile", True, ""), (0, "item", "Edit Stimfile", False, ""),
-        (0, "separator", "", True, ""), (0, "item", "View in mlrVol", False, ""),
+        (0, "item", "Unlink Stimfile", True, ""), (0, "item", "Edit Stimfile", True, ""),
+        (0, "separator", "", True, ""), (0, "item", "View in mlrVol", True, ""),
         (0, "separator", "", True, ""), (0, "item", "Dicom Info", True, "Ctrl+D"),
         (0, "item", "Info", True, "Ctrl+I")],
     "/Edit": [(0, "separator", "", True, ""), (0, "item", "Select Plugins", True, "")],
@@ -542,23 +546,31 @@ def test_registry_menu_sections():
 
 
 def test_a_placeholder_of_another_menu_is_replaced_in_place():
-    """Edit Stimfile, View in mlrVol, ...: a later port (or a plugin) registers the same name or
-    menu path, and the item is enabled where it was."""
+    """A placeholder in /Edit/Scan (as Edit Stimfile and View in mlrVol were until their ports):
+    a later port (or a plugin) registers the same name or menu path, and the item is enabled
+    where it was."""
+    R.register_command(MenuCommand(name="aPlaceholderMenuItem", label="A placeholder",
+                                   menu="/Edit/Scan", after="/Edit/Scan/Unlink Stimfile"))
+    R.register_command(MenuCommand(name="bPlaceholderMenuItem", label="B placeholder",
+                                   menu="/Edit/Scan", separator=True,
+                                   after="/Edit/Scan/A placeholder"))
     before = R.menu_outline(R.menu_description("/Edit/Scan"))
-    R.register_command(MenuCommand(name="editStimfileMenuItem", label="Edit Stimfile",
-                                   menu="/Edit/Scan", run=_run))                    # by name
+    R.register_command(MenuCommand(name="aPlaceholderMenuItem", label="A placeholder",
+                                   menu="/Edit/Scan", after="/Edit/Scan/Unlink Stimfile",
+                                   run=_run))                                       # by name
     after = R.menu_outline(R.menu_description("/Edit/Scan"))
-    i = before.index((0, "item", "Edit Stimfile", False, ""))
-    assert after[i] == (0, "item", "Edit Stimfile", True, "") and \
+    i = before.index((0, "item", "A placeholder", False, ""))
+    assert after[i] == (0, "item", "A placeholder", True, "") and \
         after[:i] + after[i + 1:] == before[:i] + before[i + 1:]
     before = R.menu_outline(R.menu_description("/Edit/Scan"))
-    R.register_command(MenuCommand(name="viewInMlrVol", label="View in mlrVol",
-                                   menu="/Edit/Scan", separator=True, run=_run))   # by path
+    R.register_command(MenuCommand(name="bByPath", label="B placeholder", menu="/Edit/Scan",
+                                   separator=True, after="/Edit/Scan/A placeholder",
+                                   run=_run))                                       # by path
     after = R.menu_outline(R.menu_description("/Edit/Scan"))
-    i = before.index((0, "item", "View in mlrVol", False, ""))
-    assert after[i] == (0, "item", "View in mlrVol", True, "") and \
+    i = before.index((0, "item", "B placeholder", False, ""))
+    assert after[i] == (0, "item", "B placeholder", True, "") and \
         after[:i] + after[i + 1:] == before[:i] + before[i + 1:]
-    assert R.menu_entry("scanViewInMlrVolMenuItem") is None
+    assert R.menu_entry("bPlaceholderMenuItem") is None
     # the idiom that keeps a placeholder's rules (Flat Viewer: enabling and label by base type)
     fv = R.register_command(dataclasses.replace(R.menu_entry("flatViewerMenuItem"), run=_run),
                             replace=True)

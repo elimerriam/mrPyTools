@@ -505,7 +505,11 @@ def number_text(x) -> str:
     v = float(np.ravel(np.asarray(x, dtype=float))[0]) if np.size(x) else None
     if v is None:
         return ""
-    return ("%d" % v) if np.isfinite(v) and v == int(v) and abs(v) < 1e15 else ("%.6g" % v)
+    if np.isnan(v):                                  # MATLAB writes NaN, Inf, -Inf
+        return "NaN"
+    if np.isinf(v):
+        return "Inf" if v > 0 else "-Inf"
+    return ("%d" % v) if v == int(v) and abs(v) < 1e15 else ("%.6g" % v)
 
 
 def format_value(p: Param, value) -> str:
@@ -530,27 +534,35 @@ def format_value(p: Param, value) -> str:
 
 
 def parse_value(p: Param, text, previous):
-    """Edit-field text -> value of the parameter's kind; invalid text keeps ``previous``."""
+    """Edit-field text -> value of the parameter's kind; invalid text keeps ``previous``, and
+    so does a number outside ``minmax`` by more than MATLAB's 1e-11 slack: mrParamsDialog's
+    buttonHandler (mrParamsDialog.m:575-597) prints 'Value ... lower than minimum ...' and puts
+    the field's old value back -- it does not clamp (upSampleFactor's default 0, outside its
+    minmax [1 inf], stays 0 when Return is pressed in it). In range, a number is rounded as
+    ``round=`` says. An array typed whole keeps the old value of each element out of range."""
     if p.kind == "string":
         return text
     nums = parse_numbers(text)
     if p.kind == "numeric":
         if len(nums) != 1:
             return previous
-        x = nums[0]
-        if p.round:
-            x = _rounded(p, x)
-        if p.minmax is not None:
-            x = min(max(x, p.minmax[0]), p.minmax[1])
-        return x
+        return _checked(p, nums[0], previous)
     if p.kind == "array":
         if not nums:
             return previous
-        if p.minmax is not None:
-            nums = [min(max(x, p.minmax[0]), p.minmax[1]) for x in nums]
         n_prev = np.size(previous)
         if n_prev and len(nums) != n_prev:
             return previous
+        if p.minmax is not None:
+            old = np.ravel(np.asarray(previous, dtype=float)) if n_prev else None
+            kept = []
+            for i, x in enumerate(nums):
+                if _out_of_range(p, x):
+                    if old is None:
+                        return previous
+                    x = float(old[i])
+                kept.append(x)
+            nums = kept
         if n_prev and np.ndim(previous) == 2 and np.shape(previous)[0] > 1:
             nums = [x for x in nums]          # a row-major list from 'a b; c d' -> reshape like previous
         shape = np.shape(previous) if n_prev else (1, -1)
@@ -610,7 +622,8 @@ def step_field(p: Param, text, step, previous):
 
 def step_text(p: Param, text, step):
     """A number field's increment / decrement button: the text the field gets -- the number it
-    shows plus ``step`` (the dialog then reads it back as an edit: rounded, put inside minmax) --
+    shows plus ``step`` (the dialog then reads it back as an edit: rounded, the old value kept
+    when it leaves minmax) --
     or None when the field holds no number (an empty stimDuration: MATLAB's ``mrStr2num('')`` is
     ``[]`` and ``[] + incdec`` leaves the field as it is, mrParamsDialog.m:556-560, 590-597)."""
     val = mr_str2num(str(text))
@@ -623,13 +636,20 @@ def step_text(p: Param, text, step):
     return format_value(p, x + float(step))
 
 
+def _out_of_range(p: Param, val: float) -> bool:
+    """mrParamsDialog.m:576-587: below minmax(1) by more than 1e-11, or above minmax(2) with
+    ``val - minmax(1) > 1e-11`` -- MATLAB's maximum check measures from the minimum."""
+    if p.minmax is None:
+        return False
+    lo, hi = p.minmax
+    return (val < lo and lo - val > 10e-12) or (val > hi and val - lo > 10e-12)
+
+
 def _checked(p: Param, val: float, previous):
     if p.round:
         val = _rounded(p, val)
-    if p.minmax is not None:
-        lo, hi = p.minmax
-        if (val < lo and lo - val > 10e-12) or (val > hi and val - lo > 10e-12):
-            return previous
+    if _out_of_range(p, val):
+        return previous
     return val
 
 

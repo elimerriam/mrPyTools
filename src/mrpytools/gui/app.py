@@ -3,7 +3,9 @@
 The first window restores mrLastView.mat; Window > New Window opens more windows on the same
 session (gui/mainwindow.py MainWindow._new_window, each with a view of its own, sharing one
 user interface: core/windows.py). The application ends when the last window closes -- closing
-it, or File > Quit in any window, is mrQuit (mrLastView.mat saved unless --read-only).
+it, File > Quit in any window, or the application's Quit (the Dock's, logging out: File > Quit of
+the asking window) is mrQuit (mrLastView.mat saved unless --read-only). Every main window is
+deleted when it closes (WA_DeleteOnClose): the first one too, which another window may outlive.
 """
 
 from __future__ import annotations
@@ -71,6 +73,9 @@ def main(argv=None) -> int:
     os.chdir(home)                      # mrLoadRet runs in the session directory
     open_session(home)
     win = MainWindow(read_only=args.read_only)
+    # deleted when it closes, as the windows New Window opens: closed while another window stays
+    # open, it would otherwise only be hidden, keeping its 3-D scene, image and GPU buffers
+    win.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
     win.show()
     win.open_view()
     try:

@@ -146,39 +146,65 @@ def test_bwperim_four_connected_with_the_edge():
 # ==============================================================================================
 def _brute_upconv(x, filt, edges):
     """upConv of a vector by 2 with the origin at the filter's middle: out(i) = sum over the
-    input k of x(k) * filt(i - 2k + mid), the filter's part beyond the result dropped ('zero')."""
+    input k of x(k) * filt(i - 2k + mid), the filter's part beyond the result dropped ('zero',
+    the MEX's); or ('reflect1', upConv.m's) the zero-stuffed vector reflected about its edge
+    samples (rconv2: u(-p) = u(p), u(L-1+p) = u(L-1-p)) and convolved."""
     m = len(x)
     r = 2 * m
     mid = len(filt) // 2
     out = np.zeros(r)
+    if edges == "zero":
+        for i in range(r):
+            for k in range(m):
+                j = i - 2 * k + mid
+                if 0 <= j < len(filt):
+                    out[i] += x[k] * filt[j]
+        return out
+    u = np.zeros(r)
+    u[::2] = x
     for i in range(r):
-        for k in range(m):
-            j = i - 2 * k + mid
-            if 0 <= j < len(filt):
-                out[i] += x[k] * filt[j]
+        for j in range(len(filt)):
+            p = i + j - mid
+            p = -p if p < 0 else (2 * (r - 1) - p if p > r - 1 else p)
+            out[i] += u[p] * filt[j]
     return out
 
 
-def test_up_sample_is_upconv_with_zeros_beyond_the_edges():
-    """mrTools' upSample: [.125 .5 .75 .5 .125] after upsampling by 2, zeros beyond the edges
-    (upConv 'zero'), dim 1 then dim 2, level after level."""
+def test_up_sample_is_upconv_m_with_reflected_edges():
+    """mrTools' upSample: [.125 .5 .75 .5 .125] after upsampling by 2, dim 1 then dim 2, level
+    after level -- by default as upConv.m computes it (the edges reflected whatever upSample
+    asks: Apple Silicon MATLAB has no compiled upConv), with ``edges='zero'`` as the MEX does
+    (zeros beyond the edges, the image darkening towards them)."""
     filt = [0.125, 0.5, 0.75, 0.5, 0.125]
     rng = np.random.default_rng(1)
-    for m in (5, 6, 9):
-        x = rng.random(m)
-        np.testing.assert_allclose(FL.up_sample(x.reshape(-1, 1), 1).ravel(),
-                                   _brute_upconv(x, filt, "zero"), atol=1e-15)
-        np.testing.assert_allclose(FL.up_sample(x.reshape(1, -1), 1).ravel(),
-                                   _brute_upconv(x, filt, "zero"), atol=1e-15)
-    im = rng.random((6, 7))
-    one = FL.up_sample(im, 1)
-    rows = np.stack([_brute_upconv(im[:, j], filt, "zero") for j in range(7)], axis=1)
-    both = np.stack([_brute_upconv(rows[i], filt, "zero") for i in range(12)], axis=0)
-    np.testing.assert_allclose(one, both, atol=1e-14)
-    np.testing.assert_array_equal(FL.up_sample(im, 2), FL.up_sample(FL.up_sample(im, 1), 1))
-    np.testing.assert_array_equal(FL.up_sample(im, 0), im)
+    for edges in ("reflect1", "zero"):
+        kw = {} if edges == "reflect1" else {"edges": "zero"}
+        for m in (5, 6, 9):
+            x = rng.random(m)
+            np.testing.assert_allclose(FL.up_sample(x.reshape(-1, 1), 1, **kw).ravel(),
+                                       _brute_upconv(x, filt, edges), atol=1e-15)
+            np.testing.assert_allclose(FL.up_sample(x.reshape(1, -1), 1, **kw).ravel(),
+                                       _brute_upconv(x, filt, edges), atol=1e-15)
+        im = rng.random((6, 7))
+        one = FL.up_sample(im, 1, **kw)
+        rows = np.stack([_brute_upconv(im[:, j], filt, edges) for j in range(7)], axis=1)
+        both = np.stack([_brute_upconv(rows[i], filt, edges) for i in range(12)], axis=0)
+        np.testing.assert_allclose(one, both, atol=1e-14)
+        np.testing.assert_array_equal(FL.up_sample(im, 2, **kw),
+                                      FL.up_sample(FL.up_sample(im, 1, **kw), 1, **kw))
+        np.testing.assert_array_equal(FL.up_sample(im, 0, **kw), im)
+    # away from the edges the two agree; at them 'zero' is darker (a constant image stays
+    # constant with reflected edges, every output sample's taps summing to 1)
+    im = rng.random((8, 9))
+    a, b = FL.up_sample(im, 1), FL.up_sample(im, 1, edges="zero")
+    np.testing.assert_allclose(a[3:-3, 3:-3], b[3:-3, 3:-3], atol=1e-14)
+    np.testing.assert_allclose(FL.up_sample(np.ones((6, 6)), 2), 1.0, atol=1e-14)
+    z = FL.up_sample(np.ones((6, 6)), 1, edges="zero")
+    assert z[0, 0] < 1.0 and z[-1, -1] < 1.0 and abs(z[5, 5] - 1.0) < 1e-14
     with pytest.raises(ValueError):
         FL.up_sample(im, 1.5)
+    with pytest.raises(ValueError):
+        FL.up_sample(im, 1, edges="circular")
 
 
 def test_up_blur_is_upconv_with_reflected_edges():
@@ -612,20 +638,56 @@ def test_labels_name_their_own_rois(vol_view):
     assert [(t.x, t.y) for t in fixed] == [(t.x, t.y) for t in matlab]
 
 
-def test_upsampled_image_without_a_mask(vol_view):
-    """Upsampling divides the blurred mask by its maximum; with nothing masked MATLAB divides 0
-    by 0 and the image turns NaN (black); here it stays."""
+def test_upsampled_volume_image(vol_view):
+    """A volume slice upsampled (maskType 'None': the mask is never applied): 2^upSampleFactor
+    times each side, no NaN; a negative factor is refused."""
     v = vol_view
     good = MP.print_image(v, MP._display(v, None), {"upSampleFactor": 1})
     assert good.f == 2 and not np.isnan(good.img).any()
-    # a volume has no mask type; a flat's 'Circular' mask finding nothing is the same case
     out = MP._display(v, None)
-    base_type = view_get(v, "baseType")
-    assert base_type == 0
+    assert view_get(v, "baseType") == 0
     pim = MP.print_image(v, out, {"upSampleFactor": 2})
     assert pim.img.shape[:2] == (4 * out.img.shape[0], 4 * out.img.shape[1])
     with pytest.raises(ValueError):
         MP.print_image(v, out, {"upSampleFactor": -1})
+
+
+def _synthetic_flat(monkeypatch, rows=24, cols=30, seed=7):
+    """mrPrint's input for a flat map without a session: refreshMLRDisplay's image, its base
+    (NaN outside a patch, as makeFlat's flats; nothing <= 0; its RGB grey) and no ROIs;
+    viewGet baseType 1."""
+    rng = np.random.default_rng(seed)
+    img = rng.random((rows, cols, 3)) * 0.8 + 0.1
+    base_im = np.full((rows, cols), 0.5)
+    base_im[:3] = np.nan
+    base_im[:, -2:] = np.nan
+    out = MatStruct(img=img, base=MatStruct(im=base_im, RGB=np.full(img.shape, 0.5)), roi=[])
+    monkeypatch.setattr(MP, "_vg", lambda v, *a: 1.0 if a and a[0] == "baseType" else None)
+    return out
+
+
+def test_upsampled_flat_whose_circular_mask_holds_nothing(monkeypatch):
+    """Upsampling divides the blurred mask by its maximum (mrPrint.m:170). A flat map's
+    'Circular' mask that finds no black pixel -- every flat makeFlat makes, NaN outside the
+    patch -- holds nothing, and MATLAB divides 0 by 0: the mask turns NaN and then, masked
+    (:211), the whole image. Here the mask stays 0 and the image is the upsampled image."""
+    out = _synthetic_flat(monkeypatch)
+    params = {"maskType": "Circular", "upSampleFactor": 1, "backgroundColor": "white"}
+    fixed = MP.print_image(None, out, params)
+    assert fixed.f == 2 and fixed.img.shape == (48, 60, 3)
+    assert not fixed.mask.any() and not np.isnan(fixed.img).any()
+    np.testing.assert_allclose(fixed.img, np.clip(MP._upsample_rgb(out.img, 1), 0, 1),
+                               atol=1e-15)
+    matlab = MP.print_image(None, out, params, matlab=True)
+    assert np.isnan(matlab.mask).all() and np.isnan(matlab.img).all()
+    # 'Remove black' finding nothing: the same; with a black pixel the mask is not empty and
+    # both modes divide by its maximum alike
+    rb = dict(params, maskType="Remove black")
+    assert not np.isnan(MP.print_image(None, out, rb).img).any()
+    assert np.isnan(MP.print_image(None, out, rb, matlab=True).img).all()
+    out.base.im[10, 10] = 0.0
+    np.testing.assert_array_equal(MP.print_image(None, out, rb).img,
+                                  MP.print_image(None, out, rb, matlab=True).img)
 
 
 def test_multi_axis_prints_the_single_axis_image(vol_view, headless_ui):
@@ -653,6 +715,123 @@ def surf_view(tmp_path, headless_ui):
     view_set(v, "tilt", 20)
     yield v
     close_session()
+
+
+@pytest.fixture
+def surf_wm_view(tmp_path, headless_ui):
+    """A surface whose name has no 'inf': thresholdCurvature's default is 0, so its three
+    threshold rows (contingent on it) default to []."""
+    from test_surfcontours import octahedron, surface_base, volume_base
+    v = make_session(str(tmp_path / "s"), [np.zeros((4, 4, 3, 5), np.float32)])
+    view_set(v, "newBase", volume_base())
+    wm, tris = octahedron(radius=4.0)
+    gm, _ = octahedron(radius=6.0)
+    view_set(v, "newBase", surface_base("s1_WM", wm, gm, tris))
+    view_set(v, "curBase", 2)
+    view_set(v, "rotate", 30)
+    view_set(v, "tilt", 20)
+    yield v
+    close_session()
+
+
+def test_params_set_a_control_before_its_rows_defaults(surf_wm_view):
+    """``params={'thresholdCurvature': 1}`` is the dialog with the box ticked: the threshold
+    rows contingent on it take their defaults (mrParamsDefault of the rows as given leaves them
+    [] -- a 0 default shuts them off --, and the surface was not thresholded)."""
+    from mrpytools.core.paramsinfo import mr_params_default
+    v = surf_wm_view
+    out = MP._display(v, None)
+    info = MP.print_params_info(v, out)
+    rows = {r[0]: r for r in info}
+    assert rows["thresholdCurvature"][1] == 0
+    assert mr_params_default(info).thresholdValue is None
+    tick = MP.mr_print(v, params={"thresholdCurvature": 1}, show=False, surface_size=120)
+    full = MP.mr_print(v, params={"thresholdCurvature": 1, "thresholdMin": 0.2,
+                                  "thresholdMax": 0.5,
+                                  "thresholdValue": rows["thresholdValue"][1]},
+                       show=False, surface_size=120)
+    plain = MP.mr_print(v, params={"thresholdCurvature": 0}, show=False, surface_size=120)
+    np.testing.assert_array_equal(tick.panels[0].image.data, full.panels[0].image.data)
+    assert not np.array_equal(tick.panels[0].image.data, plain.panels[0].image.data)
+    # a popup given: on top of its list, the others' defaults kept
+    rows2 = MP._info_with_values(info, {"backgroundColor": "black", "nope": 3})
+    assert dict((r[0], r[1]) for r in rows2)["backgroundColor"] == ["black", "white"]
+    assert [r[0] for r in rows2] == [r[0] for r in info]
+
+
+def test_which_roi_is_mask_matches_roi_numbers_only(monkeypatch):
+    """getROIPerimeterRGB takes the ROI whose number equals whichROIisMask (r ==
+    params.whichROIisMask): 1.5, -1 or a number past the last ROI match none -- 1.5 is not
+    ROI 1 --, and MATLAB then errors (dataMask is [] with roiSmooth, undefined without); here
+    the figure has no mask and a warning says why."""
+    warned = []
+    out = _synthetic_flat(monkeypatch, rows=60, cols=60)
+    out.roi = _shape_rois(60)
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    base = {"roiSmooth": 1, "maskType": "None", "roiLineWidth": 1, "filledPerimeter": 1,
+            "roiColor": "default", "whichROIisMask": 0}
+    plain = MP.print_image(None, out, base).img
+    one = MP.print_image(None, out, dict(base, whichROIisMask=1)).img
+    assert not np.array_equal(one, plain)
+    for bad in (1.5, -1, 4, float("nan")):
+        p = dict(base, whichROIisMask=bad)
+        np.testing.assert_array_equal(MP.print_image(None, out, p).img, plain)
+        assert any(f"whichROIisMask {bad:g}:" in w for w in warned), bad
+        with pytest.raises(ValueError, match="incompatible sizes"):
+            MP.print_image(None, out, p, matlab=True)
+        with pytest.raises(NameError):
+            MP.print_image(None, out, dict(p, roiSmooth=0), matlab=True)
+    # roiSmooth off: the mask works here (MATLAB: dataMask undefined)
+    m0 = MP.print_image(None, out, dict(base, whichROIisMask=1, roiSmooth=0)).img
+    assert not np.array_equal(m0, MP.print_image(None, out, dict(base, roiSmooth=0)).img)
+    with pytest.raises(NameError):
+        MP.print_image(None, out, dict(base, whichROIisMask=1, roiSmooth=0), matlab=True)
+
+
+def test_large_upsampling_is_refused_before_allocating(monkeypatch, vol_view, headless_ui):
+    """upSampleFactor 4 of a 361 x 361 flat map is a 5776 x 5776 image (some 3 GB to compute):
+    refused with a message before anything is allocated (mr_print warns and returns None;
+    print_image raises); 3 (2888 x 2888) is made; ``max_pixels=None`` lifts the limit."""
+    out = _synthetic_flat(monkeypatch, rows=361, cols=361)
+    msg = MP.upsample_size_error(None, out, {"upSampleFactor": 4})
+    assert msg and "5776 x 5776" in msg and "33.4 million" in msg
+    assert MP.upsample_size_error(None, out, {"upSampleFactor": 3}) is None
+    assert MP.upsample_size_error(None, out, {"upSampleFactor": 4}, max_pixels=None) is None
+    assert MP.upsample_size_error(None, out, {"upSampleFactor": 0}) is None
+    assert "upSampleFactor 1000 would make" in MP.upsample_size_error(
+        None, out, {"upSampleFactor": 1000})                   # (the dialog's minmax: [1 inf])
+    monkeypatch.setattr(MP, "_upsample_rgb", lambda *a, **k: pytest.fail("allocated"))
+    with pytest.raises(ValueError, match="5776 x 5776"):
+        MP.print_image(None, out, {"upSampleFactor": 4})
+    monkeypatch.undo()
+    v = vol_view
+    n_figs = len(headless_ui.figures)
+    assert MP.mr_print(v, params={"upSampleFactor": 2}, max_pixels=100) is None
+    assert len(headless_ui.figures) == n_figs
+    assert any("upSampleFactor 2 would make" in w for w in headless_ui.warnings)
+    assert MP.mr_print(v, params={"upSampleFactor": 2}, show=False) is not None
+
+
+def test_print_dialog_number_fields_keep_their_value_out_of_range(vol_view):
+    """mrParamsDialog's buttonHandler (mrParamsDialog.m:575-597): a number outside minmax (by
+    more than 1e-11) is refused and the field shows its old value again -- not clamped.
+    upSampleFactor's default 0 is outside its minmax [1 inf]: Return in it keeps 0 (the port
+    turned it into 1, upsampling the figure); roiLineWidth -1 keeps 1 (the port gave 0); in
+    range a value is taken, rounded as round=1 says; a step that would leave the range keeps
+    the value."""
+    from mrpytools.core.paramsinfo import parse_params_info, parse_value, step_text
+    rows = {p.name: p for p in parse_params_info(MP.print_params_info(vol_view,
+                                                                      MP._display(vol_view,
+                                                                                  None)))}
+    up, width = rows["upSampleFactor"], rows["roiLineWidth"]
+    assert up.minmax == (1.0, float("inf")) and width.minmax == (0.0, float("inf"))
+    assert parse_value(up, "0", 0.0) == 0.0
+    assert parse_value(up, "-3", 0.0) == 0.0 and parse_value(up, "2.6", 0.0) == 3.0
+    assert parse_value(up, step_text(up, "0", 1), 0.0) == 1.0
+    assert parse_value(up, step_text(up, "1", -1), 1.0) == 1.0
+    assert parse_value(width, "-1", 1.0) == 1.0 and parse_value(width, "0", 1.0) == 0.0
+    assert parse_value(width, "2.5", 1.0) == 2.5 and parse_value(width, "x", 1.0) == 1.0
+    assert parse_value(width, "-1e-12", 1.0) == -1e-12          # MATLAB's 1e-11 slack
 
 
 def test_mr_print_a_surface(surf_view, headless_ui):

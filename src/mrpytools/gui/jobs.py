@@ -14,9 +14,11 @@ Threading model, kept deliberately small:
 * That QObject has no parent, so only Python references keep it alive: the windows' (through
   their QtUI, which keeps this runner) and, while the worker runs, the worker's (through the
   job's notify). A window cancels a running job of its view and waits for its worker when it
-  closes, the last window any job; a worker that outlives the wait of the last window leaves its
-  runner in :data:`_ORPHANS`. So no signal is ever emitted on a deleted object, and the QObject
-  is never destroyed by the worker thread.
+  closes (:meth:`QtJobRunner.stop`; the last window any job: :meth:`QtJobRunner.shutdown`); a
+  worker that outlives either wait leaves its runner in :data:`_ORPHANS` -- after a stop the
+  other windows' QtUI keeps the runner only until the last of them closes, while the worker may
+  still run. So no signal is ever emitted on a deleted object, and the QObject is never destroyed
+  by the worker thread.
 * A job's end is handled only while no modal dialog runs its own event loop
   (``QApplication.activeModalWidget()`` is None) and the windows' ``can_end()`` agrees -- no
   command half-way, no point picking in its local event loop (MainWindow.pick_points) in any
@@ -92,6 +94,18 @@ class QtJobRunner(JobRunner):
 
     def shutdown(self, timeout=None):
         done = super().shutdown(timeout)
+        if not done:
+            _ORPHANS.append(self)
+        return done
+
+    def stop(self, timeout=None):
+        """core/jobs.py JobRunner.stop (one of several windows closes while its view's job
+        computes); a worker that outlives the wait keeps running with this runner -- and its
+        _Poster -- as its notify target, so the runner goes to :data:`_ORPHANS`: the QtUI that
+        keeps it now is let go when the last window closes (whose shutdown finds no job: stop
+        forgot it), and the worker's last reference must not be the one that destroys the
+        QObject in the worker thread."""
+        done = super().stop(timeout)
         if not done:
             _ORPHANS.append(self)
         return done

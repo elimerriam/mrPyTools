@@ -1,9 +1,12 @@
 """Several mrLoadRet windows on one session (Window > New Window), without Qt: core/windows.py's
-routing of a view's calls to its window, the asking window, the per-window widget values viewGet's
-GUI branches read, what New Window opens (mrOpenWindow('',[])), what closing one of several
-windows does to the session, and the job runner's stop (the window of a running job closes while
-others stay). The windows here are plain objects with the attributes core/windows.py names; the
-Qt windows are tested in tests/test_gui.py (two windows on the example session)."""
+routing of a view's calls to its window, the asking window (also while a window's code waits in a
+nested event loop, and never a disabled window when another can ask), busy windows, the per-window
+widget values viewGet's GUI branches read, what New Window opens (mrOpenWindow('',[])), what
+closing one of several windows does to the session, the job runner's stop (the window of a
+running job closes while others stay), and Delete Scan with another window's view on the group
+(its d reconciled, its current scan kept on its scan: core/viewset_analysis.py MATLAB_OTHER_VIEWS).
+The windows here are plain objects with the attributes core/windows.py names; the Qt windows are
+tested in tests/test_gui.py (two windows on the example session)."""
 
 import queue
 import threading
@@ -226,6 +229,172 @@ def test_window_view_names_a_view(two_windows):
     assert window_view(0) is None and window_view(9) is None and window_view(None) is None
     assert window_view(True) is None and window_view("1") is None
     assert window_view(float("nan")) is None
+
+
+# ------------------------------------------------- nested event loops: suspended and busy windows
+class BusyWindow(FakeWindow):
+    """A FakeWindow that can be disabled (Qt's isEnabled: a window floating a dialog is) and say
+    that a command of its is half-way (MainWindow.in_command)."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.enabled = True
+        self.commands = 0
+
+    def isEnabled(self):  # noqa: N802
+        return self.enabled
+
+    def in_command(self):
+        return self.commands > 0
+
+
+def test_a_window_waiting_in_a_nested_loop_asks_no_more():
+    """A window whose code waits in a nested event loop (getpts, a floating dialog, a progress
+    bar: WindowSet.suspended) no longer asks for what runs inside the loop: another window's
+    code asks for itself, anything else is asked by the active window -- not by a disabled one
+    (a dialog parented to it would be disabled too) --; after the loop the waiting code asks
+    again. Barriers nest; a closed window is skipped."""
+    w1, w2, w3 = BusyWindow("w1"), BusyWindow("w2"), BusyWindow("w3")
+    ws = WindowSet([w1, w2])
+    with ws.acting(w1):
+        assert ws.current(active=w2) is w1
+        with ws.suspended():
+            assert ws.current(active=w2) is w2          # (not the suspended w1)
+            assert ws.current() is w1                   # (no active window: the first opened)
+            w1.enabled = False                          # (it floats a dialog)
+            assert ws.current() is w2 and ws.current(active=w1) is w2
+            with ws.acting(w2):                         # w2's handler runs inside the loop
+                assert ws.current(active=w1) is w2
+                with ws.suspended():                    # ... and waits in a loop of its own
+                    w2.enabled = False
+                    assert ws.current() is w1           # (none can take a dialog: the first)
+                    w2.enabled = True
+                    assert ws.current(active=w2) is w2
+                assert ws.current() is w2
+            w1.enabled = True
+            assert ws.current(active=w2) is w2
+        assert ws.current(active=w2) is w1              # the loop ended: w1's code again
+    assert ws._acting == [] and ws.current() is w1
+    ws.add(w3)
+    ws.activated(w3)
+    with ws.acting(w1), ws.suspended():
+        assert ws.current() is w3                       # (the one activated last)
+        ws.remove(w3)
+        assert ws.current() is w1
+    ui = WindowsUI(w1)
+    ui.add_window(w2)
+    with ui.windows.acting(w1), ui.windows.suspended():
+        assert ui.window is w1                          # (WindowsUI has no active window)
+        w1.enabled = False
+        assert ui.window is w2
+
+
+def test_busy_windows():
+    """A window is busy while its code is on the acting stack -- its command suspended in a
+    nested loop, under which another window's code runs -- or it says a command of its is
+    half-way (in_command: MainWindow's counted commands, floating dialogs, point picking).
+    Quitting, closing it and the other windows' session commands refuse then
+    (gui/mainwindow.py); a closed window is never busy."""
+    w1, w2 = BusyWindow("w1"), BusyWindow("w2")
+    plain = FakeWindow("plain")                         # (no in_command: busy only when acting)
+    ws = WindowSet([w1, w2, plain])
+    assert ws.busy_window() is None and not ws.is_busy(w1) and not ws.is_busy(plain)
+    with ws.acting(w1):
+        with ws.suspended():
+            assert ws.is_busy(w1) and not ws.is_busy(w2)
+            with ws.acting(w2):                         # w2's command asks: is another busy?
+                assert ws.busy_window(exclude=w2) is w1 and ws.busy_window(exclude=w1) is w2
+    assert ws.busy_window() is None
+    w2.commands = 1                                     # (e.g. a dialog floating beside it)
+    assert ws.busy_window() is w2 and ws.busy_window(exclude=w2) is None
+    with ws.acting(plain):
+        assert ws.is_busy(plain) and ws.busy_window(exclude=w2) is plain
+    ws.remove(w2)
+    assert not ws.is_busy(w2) and ws.busy_window() is None
+    ui = WindowsUI(w1)
+    assert ui.busy_window() is None
+    w1.commands = 2
+    assert ui.busy_window() is w1 and ui.busy_window(exclude=w1) is None
+
+
+# ------------------------------------------------- Delete Scan with another window on the group
+def _three_scans(root, monkeypatch):
+    """A synthetic session in ``root`` with three scans of group Raw (run01-03.nii, means 100,
+    200 and 300) and two windows' views on it, each with a timeSeriesStats analysis whose d
+    tags its scans (run01, run02, run03). Returns (ui, w1, w2)."""
+    from _session_factory import make_session
+    from mrpytools.analysis.tsstats import time_series_stats
+    from mrpytools.core.viewset_analysis import _set_analysis_field
+    datas = [np.full((4, 5, 3, 8), 100.0 * (k + 1), np.float32) for k in range(3)]
+    make_session(str(root), datas, monkeypatch=monkeypatch)
+    open_session(str(root))                     # (no view)
+    w1, w2 = FakeWindow("w1"), FakeWindow("w2")
+    ui = WindowsUI(w1)
+    with use_ui(ui):
+        w1.v = mr_open_window(last_view=None, figure=w1)
+        ui.add_window(w2)
+        w2.v = mr_open_window(last_view=None, figure=w2)
+        for v in (w1.v, w2.v):
+            view_set(v, "curGroup", 1)
+            time_series_stats(v, scan_list=[1, 2, 3], default_params=True, save=False)
+            _set_analysis_field(v, 1, "d", [MatStruct(tag=f"run0{k}") for k in (1, 2, 3)])
+    return ui, w1, w2
+
+
+def _d_tags(v):
+    """The tags of the d of the view's current analysis, scan by scan (viewGet d)."""
+    return [getattr(view_get(v, "d", s), "tag", None)
+            for s in range(1, int(view_get(v, "nScans")) + 1)]
+
+
+def _mean_overlay(v, scan):
+    return float(np.nanmean(np.asarray(view_get(v, "overlayData", scan, 1), float)))
+
+
+def test_delete_scan_keeps_the_other_windows_view_right(tmp_path, monkeypatch):
+    """Delete Scan in one window while another window's view shows the same group (viewSet
+    deleteScan, viewSet.m:670-692 and reconcileAnalyses' other views, :2560-2585). FIX (default,
+    core/viewset_analysis.py MATLAB_OTHER_VIEWS): the other view's analysis d is reconciled with
+    its params -- viewGet d of a scan gives that scan's, as the calling view's does -- and its
+    current scan moves as the calling view's does (one back when after the deleted scan or the
+    last): it shows the scan it showed, and never one past the end."""
+    ui, w1, w2 = _three_scans(tmp_path / "s", monkeypatch)
+    v1, v2 = w1.v, w2.v
+    with use_ui(ui):
+        view_set(v2, "curScan", 3)                     # run03
+        assert _mean_overlay(v2, 3) == 300.0
+        view_set(v1, "deleteScan", 1)                  # window 1 deletes run01
+        assert [view_get(v2, "tseriesFile", s) for s in (1, 2)] == ["run02.nii", "run03.nii"]
+        assert _d_tags(v1) == ["run02", "run03"] and _d_tags(v2) == ["run02", "run03"]
+        assert view_get(v2, "curScan") == 2 and view_get(v2, "tseriesFile") == "run03.nii"
+        assert [_mean_overlay(v2, s) for s in (1, 2)] == [200.0, 300.0]
+        view_set(v2, "curScan", 2)
+        view_set(v1, "deleteScan", 2)                  # run03: window 2's current scan
+        assert view_get(v2, "nScans") == 1 and view_get(v2, "curScan") == 1
+        assert _d_tags(v2) == ["run02"] and view_get(v2, "d").tag == "run02"
+        assert w2.syncs > 0                            # (its window resyncs: mlrGuiSet / curScan)
+        view_set(v1, "deleteScan", 1)                  # the last scan: both on scan 0
+        assert view_get(v2, "nScans") == 0 and view_get(v2, "curScan") == 0 == view_get(v1, "curScan")
+    mlr.reset()
+
+
+def test_delete_scan_other_views_as_matlab(tmp_path, monkeypatch):
+    """MATLAB_OTHER_VIEWS = True reproduces MATLAB: the other view's params are reconciled
+    without its d (viewSet.m:2569-2570), so viewGet d of scan 1 still gives the deleted run01's
+    -- eventRelatedPlot / glmPlot would plot it -- and its current scan stays (mlrGuiSet nScans
+    only), past the end after the deletion of its last scans."""
+    from mrpytools.core import viewset_analysis
+    monkeypatch.setattr(viewset_analysis, "MATLAB_OTHER_VIEWS", True)
+    ui, w1, w2 = _three_scans(tmp_path / "s", monkeypatch)
+    v1, v2 = w1.v, w2.v
+    with use_ui(ui):
+        view_set(v2, "curScan", 3)
+        view_set(v1, "deleteScan", 1)
+        assert _d_tags(v1) == ["run02", "run03"]       # (the calling view's: reconciled)
+        assert _d_tags(v2) == ["run01", "run02"]       # (the old numbering: run01 is gone)
+        assert view_get(v2, "curScan") == 3 and view_get(v2, "nScans") == 2
+        assert [_mean_overlay(v2, s) for s in (1, 2)] == [200.0, 300.0]   # (overlays follow)
+    mlr.reset()
 
 
 # ---------------------------------------------------------------------- New Window and closing

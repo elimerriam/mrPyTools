@@ -67,7 +67,8 @@ from .surface import (_base_field, _with_ext, freesurfer_offset, is_freesurfer_s
 __all__ = ["import_flat_off", "flat_viewer_choices", "flat_viewer_params", "flat_base_name",
            "flat_params_info", "delaunay", "GridInterpolator", "griddata_linear", "blur",
            "blur_pyrtools", "up_blur", "up_sample", "nanmedian", "distortion_values",
-           "header_origin_offset", "correct_header_origin", "BASE_VALUES", "DISTORTION_CLIP"]
+           "header_origin_offset", "correct_header_origin", "BASE_VALUES", "DISTORTION_CLIP",
+           "UP_SAMPLE_EDGES"]
 
 
 # ==============================================================================================
@@ -637,7 +638,9 @@ def up_blur(im, levels=1, filt="binom5"):
     """``res = upBlur(im, levels, filt)`` (mrTools' and matlabPyrTools' upBlur.m, the same
     code): upsample by 2 and blur with the 1-D filter ('binom5': sqrt(2) times the binomial
     coefficients) along dim 1, then dim 2 -- upConv with 'reflect1' edges -- ``levels`` times;
-    a vector along its length. As the MEX computes it (:func:`_up_conv`)."""
+    a vector along its length. As the MEX computes it (:func:`_up_conv`); upConv.m, which a
+    MATLAB without the compiled upConv runs (Apple Silicon), gives the same numbers to rounding
+    (its rconv2 reflects the zero-stuffed image about its edge pixels)."""
     if isinstance(filt, str):
         filt = _named_filter(filt)
     filt = [float(c) for c in np.ravel(filt)]
@@ -652,24 +655,42 @@ def up_blur(im, levels=1, filt="binom5"):
     return im
 
 
-def up_sample(im, levels):
+#: the edges upSample's upConv computes with: its M-file's, 'reflect1' (upSample asks for 'zero',
+#: which only the compiled upConv has -- mrTools and matlabPyrTools ship none for Apple Silicon,
+#: so the owner's MATLAB, MACA64, runs upConv.m, which warns 'Using REFLECT1 edge-handling')
+UP_SAMPLE_EDGES = "reflect1"
+
+
+def up_sample(im, levels, *, edges=UP_SAMPLE_EDGES):
     """``out = upSample(im, nLevels)`` (mrTools' mrUtilities/ImageProcessing/upSample.m, which
     matlabPyrTools does not have): upsample by 2 and blur with [.125 .5 .75 .5 .125] (sqrt(2)
-    times namedFilter('binom5')) along dim 1, then dim 2, with zeros beyond the edges
-    (upConv's 'zero'), ``levels`` times -- the MEX's arithmetic (:func:`_up_conv`). mrPrint
-    enlarges its image with it."""
+    times namedFilter('binom5')) along dim 1, then dim 2, ``levels`` times. mrPrint enlarges its
+    image with it.
+
+    upSample asks upConv for zeros beyond the edges ('zero'), which only upConv's MEX file can
+    do; its M-file (upConv.m, mrTools' and matlabPyrTools': "THIS CODE IS NOT ACTUALLY USED!
+    (MEX FILE IS CALLED INSTEAD)") zero-stuffs the image and convolves it with rconv2, which
+    reflects about the edge pixels whatever ``edges`` says -- 'reflect1', the same numbers as
+    the MEX's 'reflect1' (upBlur's). Neither toolbox has a compiled upConv for Apple Silicon
+    (MACA64, the owner's MATLAB), so MATLAB there runs the M-file: ``edges='reflect1'`` (the
+    default) is what it computes; ``edges='zero'`` is the MEX's (an Intel or Linux MATLAB with
+    the compiled upConv), where the image darkens towards its edges. Both with the MEX's
+    arithmetic (:func:`_up_conv`)."""
     lv = float(levels)
     if lv != np.trunc(lv):
         raise ValueError("nLevels must be an integer!!!")
+    if edges not in ("reflect1", "zero"):
+        raise ValueError(f"(upSample) edges must be 'reflect1' (upConv.m) or 'zero' (the MEX), "
+                         f"not {edges!r}")
     filt = [math.sqrt(2.0) * c for c in _named_filter("binom5")]
     im = np.asarray(im, dtype=float)
     if im.ndim != 2:
         raise ValueError("(upSample) a 2-D image or a vector is needed")
     for _ in range(int(lv)):
         if 1 in im.shape:
-            im = _up_conv(im, filt, 1 if im.shape[0] == 1 else 0, 2, edges="zero")
+            im = _up_conv(im, filt, 1 if im.shape[0] == 1 else 0, 2, edges=edges)
         else:
-            im = _up_conv(_up_conv(im, filt, 0, 2, edges="zero"), filt, 1, 2, edges="zero")
+            im = _up_conv(_up_conv(im, filt, 0, 2, edges=edges), filt, 1, 2, edges=edges)
     return im
 
 

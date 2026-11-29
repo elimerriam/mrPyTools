@@ -17,10 +17,18 @@ job end runs, else the active one) --; the graph and scene windows, the error di
 runner (one analysis at a time) are shared, as MATLAB's MLR.graphFigure is. The first window's
 ``MainWindow.open_view`` installs it as ``mlr.ui``, the others join it, and the last window's
 ``closeEvent`` puts back the interface that was there before.
+
+Nested event loops -- a progress bar's processEvents, drawnow, a floating dialog's wait -- run in
+``windows.suspended()`` (core/windows.py): what runs inside them is not asked by the waiting
+window, which stays busy meanwhile (quitting, closing it and the other windows' session commands
+refuse: gui/mainwindow.py). With several windows open the synchronous commands' progress bar is
+application-modal (one window: window-modal, a sheet on macOS), so that no other window's menu
+runs a command under it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -34,10 +42,29 @@ from ..core.ui import (FieldCallbacks, FigureHandle, ProgressHandle, SceneHandle
 from ..core.windows import WindowsUI
 from .paramsdialog import ParamsDialog
 
-__all__ = ["QtUI", "QtProgress", "QtFigureHandle", "QtSceneHandle", "ParamsDialog"]
+__all__ = ["QtUI", "QtProgress", "QtFigureHandle", "QtSceneHandle", "ParamsDialog",
+           "request_quit"]
 
 _log = logging.getLogger("mrpytools.gui")
 _MAX_TEXT = 1000          # characters of the one-line text shown in an error dialog (all in Details)
+
+
+def _suspended(ui):
+    """``with _suspended(ui):`` around a nested event loop: the interface's windows'
+    core/windows.py WindowSet.suspended (nothing for an interface without windows)."""
+    suspended = getattr(getattr(ui, "windows", None), "suspended", None)
+    return suspended() if suspended is not None else contextlib.nullcontext()
+
+
+def request_quit():
+    """Quit as the application's Quit event does -- the Dock's Quit, logging out, Cmd-Q in a window
+    without a Quit item of its own --: the event goes to the application now, and the session's
+    main windows answer it with File > Quit of the asking window (MainWindow._application_quit,
+    which may refuse or be cancelled); without a main window Qt closes the windows and leaves its
+    event loop. The Quit item of the windows that are not main windows (graph and scene windows)."""
+    app = QtWidgets.QApplication.instance()
+    if app is not None:
+        QtCore.QCoreApplication.sendEvent(app, QtCore.QEvent(QtCore.QEvent.Type.Quit))
 
 
 def default_suffix(filterspec) -> str:
@@ -57,20 +84,29 @@ def default_suffix(filterspec) -> str:
 class QtProgress(ProgressHandle):
     """mrWaitBar as a Qt progress dialog.
 
-    For a computation in the GUI thread (the time-series commands) it is window-modal and every
-    update lets Qt process events so that it repaints -- the window meanwhile ignores its
-    resync/redraw timers (MainWindow._run_registered). For a computation in a worker thread
-    (``background``: an analysis' compute stage, core/jobs.py) it is modeless, so the window stays
-    usable, and processes no events itself. ``cancellable``: a Cancel button; pressing it, or
-    closing the dialog (QProgressDialog emits ``canceled`` for both), calls :meth:`cancel`, which
-    sets ``cancelled`` and calls the on_cancel functions (the job runner cancels its job)."""
+    For a computation in the GUI thread (the time-series commands) it is modal and every update
+    lets Qt process events so that it repaints -- the window meanwhile ignores its resync/redraw
+    timers (MainWindow._run_registered), and the events are processed as a nested event loop of
+    the window's command (core/windows.py WindowSet.suspended). Window-modal (on macOS a sheet on
+    the window) while one main window is open; application-modal while several are, so that no
+    other window's menu runs a command -- Quit, Delete Scan, Delete Group, another Average --
+    under this one, half-way through it. For a computation in a worker thread (``background``: an
+    analysis' compute stage, core/jobs.py) it is modeless, so the windows stay usable, and
+    processes no events itself. ``cancellable``: a Cancel button; pressing it, or closing the
+    dialog (QProgressDialog emits ``canceled`` for both), calls :meth:`cancel`, which sets
+    ``cancelled`` and calls the on_cancel functions (the job runner cancels its job)."""
 
     def __init__(self, ui, text, *, cancellable=False, background=False):
         super().__init__(ui, text, cancellable=cancellable, background=background)
         d = QtWidgets.QProgressDialog(self.text, "Cancel" if cancellable else None, 0, 100,
                                       ui.window)
-        d.setWindowModality(QtCore.Qt.WindowModality.NonModal if background
-                            else QtCore.Qt.WindowModality.WindowModal)
+        if background:
+            modality = QtCore.Qt.WindowModality.NonModal
+        elif len(getattr(ui, "windows", ())) > 1:
+            modality = QtCore.Qt.WindowModality.ApplicationModal
+        else:
+            modality = QtCore.Qt.WindowModality.WindowModal
+        d.setWindowModality(modality)
         d.setMinimumDuration(0)
         d.setAutoClose(False)
         d.setAutoReset(False)
@@ -89,7 +125,8 @@ class QtProgress(ProgressHandle):
         if self.fraction is not None:
             self._dlg.setValue(int(round(100 * self.fraction)))
         if not self.background:
-            QtWidgets.QApplication.processEvents()
+            with _suspended(self.ui):
+                QtWidgets.QApplication.processEvents()
 
     def _close(self):
         self._dlg.close()
@@ -114,7 +151,8 @@ class QtFigureHandle(FigureHandle):
         self.window.show_figure(self.spec, raise_window=not self._shown)
         self._shown = True
         if drawnow:
-            QtWidgets.QApplication.processEvents()
+            with _suspended(self.ui):
+                QtWidgets.QApplication.processEvents()
 
     def _close_window(self):
         w, self.window = self.window, None
@@ -141,7 +179,8 @@ class QtSceneHandle(SceneHandle):
         self.window.show_scene(self.scene, raise_window=not self._shown)
         self._shown = True
         if drawnow:
-            QtWidgets.QApplication.processEvents()
+            with _suspended(self.ui):
+                QtWidgets.QApplication.processEvents()
 
     def _close_window(self):
         w, self.window = self.window, None
@@ -195,18 +234,25 @@ class QtUI(WindowsUI):
         """The runner's news (core/jobs.py JobRunner on_state) to every window: each sets its
         menus' enabling (one analysis at a time); the job's window shows the message and, when
         the job ended, resyncs and redraws -- the others resync (a job may add scans to a
-        group they show)."""
+        group they show). When the job's window is closing (its job stopped: JobRunner.stop
+        from MainWindow.closeEvent) the message goes to the window that goes on instead."""
         own = self._job_window(task)
+        told = own
+        if getattr(own, "_closing", False):
+            told = self.windows.heir(own, self._active_window()) or own
         for w in self.windows:
             try:
-                w._job_state(task, state, message if w is own else None, own=w is own)
+                w._job_state(task, state, message if w is told else None, own=w is own)
             except Exception as e:  # noqa: BLE001  (one window's trouble must not stop the rest)
                 report_error(e, f"({task.name} job: {state})")
 
     def _job_can_end(self) -> bool:
         """A job's end -- install, which changes views and the session -- waits while any window
-        is half-way through a command or picks points (MainWindow._job_can_end)."""
-        return all(w._job_can_end() for w in self.windows)
+        is half-way through a command or picks points (MainWindow._job_can_end), and while any
+        window's code waits in a nested event loop (core/windows.py WindowSet.busy_window: the
+        end would run under it)."""
+        return (self.windows.busy_window() is None
+                and all(w._job_can_end() for w in self.windows))
 
     def _job_context(self, task):
         """The job's end runs as its view's window's code: its dialogs and messages go there."""
@@ -375,7 +421,7 @@ class QtUI(WindowsUI):
         if fields:
             _track_set_values(dlg, fields)
         if modal:
-            code = _exec_floating(dlg, self.window) if fields else dlg.exec()
+            code = _exec_floating(dlg, self.window, self) if fields else dlg.exec()
             return dlg.values() if code == QtWidgets.QDialog.DialogCode.Accepted else None
         dlg.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose, True)
         old = _live_widget(replace)
@@ -397,7 +443,7 @@ class QtUI(WindowsUI):
                            callback=fields if fields else None)
         if fields:
             _track_set_values(dlg, fields)
-            code = _exec_floating(dlg, self.window)
+            code = _exec_floating(dlg, self.window, self)
         else:
             code = dlg.exec()
         if code != QtWidgets.QDialog.DialogCode.Accepted:
@@ -444,14 +490,16 @@ class QtUI(WindowsUI):
         (MainWindow.sync/refresh), and a background job's end waits for the command
         (gui/jobs.py can_end)."""
         self._record("drawnow")
-        QtWidgets.QApplication.processEvents(
-            QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        with _suspended(self):
+            QtWidgets.QApplication.processEvents(
+                QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
     def _set_wait_cursor(self, on):
         if on:
             QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
-            QtWidgets.QApplication.processEvents(            # (shows it at once)
-                QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            with _suspended(self):
+                QtWidgets.QApplication.processEvents(            # (shows it at once)
+                    QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         else:
             QtWidgets.QApplication.restoreOverrideCursor()
 
@@ -638,16 +686,19 @@ def _track_set_values(dlg, fields):
 
 class _RefuseClose(QtCore.QObject):
     """Event filter: the main window may not close while a floating dialog waits for its answer
-    (a disabled window still gets the window system's close request)."""
+    (a disabled window still gets the window system's close request); its status bar says so."""
 
     def eventFilter(self, obj, event):  # noqa: N802
         if event.type() == QtCore.QEvent.Type.Close:
             event.ignore()
+            show = getattr(obj, "show_message", None)
+            if show is not None:
+                show("Close stopped: answer the dialog first")
             return True
         return False
 
 
-def _exec_floating(dlg, window):
+def _exec_floating(dlg, window, ui=None):
     """Run ``dlg`` -- a dialog whose fields drive a window beside it (an import's 3-D preview) --
     as MATLAB's modal mrParamsDialog (uiwait) runs: the call waits for the answer, and the
     preview can still be turned with the mouse. The dialog is not Qt-modal: on macOS a
@@ -655,10 +706,13 @@ def _exec_floating(dlg, window):
     which may end up behind it), and an application-modal one would block the preview too.
     Instead the main window is disabled until the dialog closes (the dialog, its child, is
     enabled explicitly; the scene windows have no parent and stay usable) and refuses to close,
-    and the call waits in a local event loop, as MainWindow.pick_points does. Meanwhile the
-    window counts as running a command (``_commands_running``): it neither resyncs nor redraws,
-    and a background job's end waits (gui/jobs.py can_end) as it waits for a modal dialog.
-    Returns the dialog's result code (Rejected if the dialog was destroyed)."""
+    and the call waits in a local event loop, as MainWindow.pick_points does -- suspended on
+    ``ui``'s windows (core/windows.py WindowSet.suspended: what runs in the loop is not asked by
+    the disabled window; the window stays busy, so quitting and the other windows' session
+    commands refuse meanwhile). The window counts as running a command (``_commands_running``):
+    it neither resyncs nor redraws, and a background job's end waits (gui/jobs.py can_end) as it
+    waits for a modal dialog. Returns the dialog's result code (Rejected if the dialog was
+    destroyed)."""
     window = _live_widget(window) if isinstance(window, QtWidgets.QWidget) else None
     loop = QtCore.QEventLoop()
     dlg.finished.connect(loop.quit)
@@ -678,7 +732,8 @@ def _exec_floating(dlg, window):
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
-        loop.exec()
+        with _suspended(ui):
+            loop.exec()
     finally:
         window = _live_widget(window)
         if window is not None:

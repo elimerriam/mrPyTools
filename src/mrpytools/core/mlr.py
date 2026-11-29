@@ -29,7 +29,10 @@ to it; assigning one replaces it (``mlr.warn = my_function``, as tests and scrip
 * ``mlr.update_interrogator(viewNum, name)`` -- mrInterrogator('updateInterrogator') -> ``ui.update_interrogator``
 * ``mlr.coranal_dialog`` / ``mlr.eventrelated_dialog`` / ``mlr.glm_dialog`` -- the UI's
   analysis dialogs, or None (the analysis module asks itself)
-* ``mlr.gui_state``                     -- the widget values viewGet's GUI branches read -> ``ui.gui_state``
+* ``mlr.gui_state``                     -- ``ui.gui_state``: the interface's own widget values.
+  viewGet's GUI branches read ``ui.view_gui_state(v)`` -- MATLAB's ``guidata(view.figure)``: the
+  values of the window that shows ``v`` (core/windows.py), None for a view without one --, which
+  is this dict only while no window is open (a script's or a test's values, HeadlessUI)
 
 A guard MATLAB does not have: :func:`open_session` stamps the mrSession.mat it reads
 (``mlr.session_stamp``, io/session.py :class:`~mrpytools.io.session.SessionStamp`) and
@@ -191,7 +194,10 @@ class MLRState:
 
     @property
     def gui_state(self):
-        """``mlr.ui.gui_state``: the widget values viewGet's GUI branches read (None: no GUI)."""
+        """``mlr.ui.gui_state``: the interface's own widget values (None: no GUI). viewGet's GUI
+        branches read ``mlr.ui.view_gui_state(v)`` -- the values of the window that shows the
+        view (core/windows.py WindowsUI), each main window keeping its own --, which is this
+        only while no window is open (core/ui.py UserInterface.view_gui_state)."""
         return self._ui.gui_state
 
     @gui_state.setter

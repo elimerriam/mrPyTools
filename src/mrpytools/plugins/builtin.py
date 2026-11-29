@@ -442,9 +442,17 @@ register_command(MenuCommand(               # mrLoadRetGUI.m:1253 linkStimfileMe
 register_command(MenuCommand(               # GLM_v2Plugin.m:572 unlinkStimfileMenuItem_Callback
     name="unlinkStimfileMenuItem", label="Unlink Stimfile", menu=_ES, title="Unlink stimfile",
     run=_S + "unlink_stimfile", done=_stimfile_unlinked))
-register_command(MenuCommand(name="editStimfileMenuItem", label="Edit Stimfile", menu=_ES))
-register_command(MenuCommand(name="scanViewInMlrVolMenuItem", label="View in mlrVol", menu=_ES,
-                             separator=True))
+register_command(MenuCommand(               # mrLoadRetGUI.m:2773 editStimfileMenuItem_Callback ->
+    name="editStimfileMenuItem", label="Edit Stimfile", menu=_ES,   # mgl's editStimfile(v), ported:
+    title="Edit stimfile", run="mrpytools.plot.editstimfile:edit_stimfile_command",  # always on,
+    done=lambda r: r if isinstance(r, str) else None,   # as MATLAB's; no mgl check; it reads, and
+    concurrent=True))                       # its own Save asks; 'No stimfiles...' in the status bar
+register_command(MenuCommand(               # mrLoadRetGUI.m:2790 scanViewInMlrVolMenuItem_Callback ->
+    name="scanViewInMlrVolMenuItem", label="View in mlrVol", menu=_ES,   # mlrVol(v): always on, as
+    separator=True, title="View in mlrVol",  # the .fig's; it reads (frame by frame); its own Save asks
+    run="mrpytools.plot.mlrvol:view_in_mlrvol_command",   # for a file; 'Could not find tSeries in
+    done=lambda r: r if isinstance(r, str) else None,     # view' in the status bar
+    concurrent=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:1232 dicomInfoMenuItem_Callback ->
     name="dicomInfoMenuItem", label="Dicom Info", menu=_ES, separator=True,     # dicomInfo (only
     shortcut="Ctrl+D", title="Dicom info", run=_E + "dicominfo:dicom_info_command",  # reads; its

@@ -822,7 +822,15 @@ def _set_deletescan(v, param, val, args):
     exists; the struct keeps its fields (a single entry leaves a 1x0 struct, which MATLAB reads
     as no auxParams: every reader checks the length). ``fixAuxParams`` false (an argument MATLAB
     does not have) reproduces MATLAB. `mrpytools check-session` reports sessions MATLAB's
-    deleteScan has shifted (groups with more auxParams than scans)."""
+    deleteScan has shifted (groups with more auxParams than scans).
+
+    Fixed too (viewset_analysis.MATLAB_OTHER_VIEWS, True reproduces MATLAB): the other views on
+    the group -- other windows' (Window > New Window) -- get their analyses' d reconciled with
+    their params (reconcileAnalyses) and their current scan moved as the calling view's is
+    (one back when it was after the deleted scan or the last one); MATLAB's loop
+    (viewSet.m:686-692) only tells their windows the number of scans, so their d keeps the old
+    scan numbers and their current scan may be past the end."""
+    from . import viewset_analysis
     scannum = _num(val)
     if scannum is None:
         # MATLAB: [] ~= [1:numscans] -> size mismatch error
@@ -848,7 +856,20 @@ def _set_deletescan(v, param, val, args):
         if _is_live_view(w) and w is not v:
             if view_get(w, "currentGroup") == curgroup:
                 mlr.gui_set(w, "nScans", max(numscans - 1, 0))
+                if not viewset_analysis.MATLAB_OTHER_VIEWS:
+                    _follow_deleted_scan(w, scannum, numscans)
     save_session()
+
+
+def _follow_deleted_scan(w, scannum, numscans):
+    """FIX (viewset_analysis.MATLAB_OTHER_VIEWS): another view on the group whose scan
+    ``scannum`` of ``numscans`` was deleted keeps showing the scan it showed, as the calling view
+    does (viewSet.m:681-684): its current scan goes one back when it was after the deleted one,
+    or was the last one (then the one before it shows); never past the scans left. MATLAB leaves
+    another view's current scan as it was."""
+    curscan = view_get(w, "currentScan")
+    if curscan > scannum or curscan >= numscans:
+        view_set(w, "curscan", max(min(curscan - 1, numscans - 1), 0))
 
 
 # ----------------------------------------------------------------------------------------------

@@ -340,6 +340,8 @@ class Panel:
     cursors: list = field(default_factory=list)
     xticklabels: list | None = None    # MATLAB's XTickLabel, one per xtick (None: the values)
     title_color: tuple | None = None
+    yticks: list | None = None         # MATLAB's YTick ([]: none -- set(a,'YTickLabel',''))
+    yticklabels: list | None = None    # MATLAB's YTickLabel, one per ytick (None: the values)
     # the panel this one was made from by with_cursors (everything but the cursors shared)
     _shared: Any = field(default=None, init=False, repr=False, compare=False)
 

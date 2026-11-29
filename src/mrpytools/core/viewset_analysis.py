@@ -264,9 +264,27 @@ def _overlay_target_ok(v, a, o) -> bool:
 # ----------------------------------------------------------------------------------------------
 # reconcileAnalyses (subfunction of viewSet)
 # ----------------------------------------------------------------------------------------------
+#: The session's other views on a group whose scans change (viewSet newScan / deleteScan; several
+#: views since Window > New Window). MATLAB's reconcileAnalyses reconciles another view's
+#: analyses without their d (viewSet.m:2560-2585: ``params = feval(reconcileFunction,
+#: groupName, params)``, where the calling view's d is reconciled with its params, :2540-2545),
+#: and deleteScan tells another view's window only the new number of scans (viewSet.m:686-692:
+#: mlrGuiSet 'nScans', whose scan box then shows min(curScan, nScans) while view.curScan stays).
+#: After Delete Scan in one window, a view of another window on that group keeps a d numbered by
+#: the old scans -- eventRelatedPlot, glmPlot and the GLM_v2 interrogators read the deleted or a
+#: shifted scan's estimates for a scan (viewGet d), and a later reconcile with d (newAnalysis
+#: when the view comes back to the group) pairs the renumbered params with the old d -- and a
+#: current scan past the end (scan 2 of 1 after a second delete). FIX: their d is reconciled with
+#: their params, as the calling view's, and deleteScan moves their current scan as it moves the
+#: calling view's (viewset_session.py ``_set_deletescan``); True reproduces MATLAB
+#: (docs/differences.md, "Window > New Window").
+MATLAB_OTHER_VIEWS = False
+
+
 def reconcile_analyses(v):
     """reconcileAnalyses: re-reconcile all analyses/overlays of the view (and of the other views
-    showing the same group) with the current scans; called by viewSet newScan / deleteScan."""
+    showing the same group) with the current scans; called by viewSet newScan / deleteScan. The
+    other views' d is reconciled with their params, unless :data:`MATLAB_OTHER_VIEWS`."""
     curgroup = view_get(v, "currentGroup")
     cur_group_name = view_get(v, "groupName", curgroup)
 
@@ -302,8 +320,15 @@ def reconcile_analyses(v):
             for a in range(1, (view_get(ov_view, "numberofAnalyses") or 0) + 1):
                 rf = view_get(ov_view, "reconcilefunction", a)
                 aparams = view_get(ov_view, "analysisParams", a)
-                # MATLAB quirk: for the other views the d field is not reconciled
-                _set_analysis_field(ov_view, a, "params", feval(rf, cur_group_name, aparams)[0])
+                if not MATLAB_OTHER_VIEWS and "d" in ov_view.s.analyses[a - 1]:
+                    # FIX: the d with its params, as the calling view's (MATLAB_OTHER_VIEWS)
+                    p, d = feval(rf, cur_group_name, aparams, ov_view.s.analyses[a - 1].d)
+                    _set_analysis_field(ov_view, a, "params", p)
+                    _set_analysis_field(ov_view, a, "d", d)
+                else:
+                    # MATLAB: for the other views the d field is not reconciled
+                    _set_analysis_field(ov_view, a, "params",
+                                        feval(rf, cur_group_name, aparams)[0])
                 for ov in range(1, (view_get(ov_view, "numberofOverlays", a) or 0) + 1):
                     overlay = view_get(ov_view, "overlay", ov, a)
                     if not is_empty(overlay):

@@ -68,6 +68,8 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | roimenu | roimenu_check.m | `roimenu_check('~/data/s001720171026')` | test_roimenu_reference.py |
 | filemenu | filemenu_check.m | `filemenu_check` | test_filemenu_reference.py |
 | mrprint | mrprint_check.m | `mrprint_check('~/data/s001720171026')` | test_mrprint_reference.py |
+| editstimfile | editstimfile_check.m | `editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_editstimfile_reference.py |
+| mlrvol | mlrvol_check.m | `mlrvol_check('~/data/s001720171026')` | test_mlrvol_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -535,12 +537,51 @@ mrprint_check('~/data/s001720171026')
 writes `validation/reference_mrprint.mat` for `pytest tests/test_mrprint_reference.py -s`:
 (A) strel('disk',R) / strel('square',W) (neighbourhoods and decompositions), imdilate, imerode,
 imfill 'holes' and bwperim on fixed images, upSample / upBlur / blur, and which blur and upConv
-MATLAB runs; (B) mrPrint's subfunction getROIPerimeterRGB, copied into a temporary function
-file, on synthetic ROIs over the left flat base (11 cases: upsampling, line widths,
-filledPerimeter, an ROI as mask, non-square images); (C) mrPrint itself in mrLoadRet's window
-(opened by mrOpenWindow from a temporary folder, deleted without mrQuit) on the example session
-(Averages scan 1, the corAnal in memory, overlay ph, lV1 and its half) -- the left flat base and
-anat01_mr_0050, the defaults and options through a stand-in mrParamsDialog -- each 'Print
-figure' harvested (image, lines, labels, title, colour bar). Needs the Image Processing Toolbox.
-Nothing is saved into the session; ~/.mrDefaults.mat (mrOpenWindow saves it) is put back as it
-was; the figures are closed.
+MATLAB runs (on Apple Silicon the M-files: upConv.m reflects at the edges); (B) mrPrint's
+subfunction getROIPerimeterRGB, copied into a temporary function file, on synthetic ROIs over the
+left flat base (14 cases: upsampling, line widths 0 and 1.25 among them, filledPerimeter, an ROI
+as mask, non-square images); (C) mrPrint itself in mrLoadRet's window (opened by mrOpenWindow
+from a temporary folder, deleted without mrQuit; its showROIs and labelROIs recorded) on the
+example session (Averages scan 1, the corAnal in memory, overlay ph, lV1 and its half) -- 15
+cases on the left flat base, anat01_mr_0050 and a non-square flat, upsampled images that are not
+NaN and whichROIisMask's error cases among them, the defaults and options through a stand-in
+mrParamsDialog -- each 'Print figure' harvested (image, lines, labels, title, colour bar). Needs
+the Image Processing Toolbox. mrErrorDlg raises its error during the run (a stand-in). Nothing is
+saved into the session; ~/.mrDefaults.mat (mrOpenWindow saves it) is put back as it was --
+deleted if the check made it -- and the global mrDEFAULTS cleared; the figures are closed.
+
+## Edit > Scan > Edit Stimfile validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
+editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
+```
+
+writes `validation/reference_editstimfile.mat` for `pytest tests/test_editstimfile_reference.py -s`:
+(A) makeTraces and getedges on a copy of the 7T session's 240228_stim17.mat; (B) mgl's editStimfile
+on that copy (figure at 560 x 420), its figure, dialog and global harvested by a timer while the
+dialog waits, then volnum 5, Delete volume, Export and Save through the dialog's own callbacks
+(askuser answered Yes by a stand-in), the saved file and its backup; (C) the same with a synthetic
+RIKEN .car file, procpar and peak files (needs gru/riken's readcar; it and jgMatlab are added from
+~/proj when found); (D) getSmoothColor and datenum. Only a temporary folder is written; the session
+is read; ~/.mrDefaults.mat (figure positions) is put back as it was.
+
+## Edit > Scan > View in mlrVol validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+mlrvol_check('~/data/s001720171026')
+```
+
+writes `validation/reference_mlrvol.mat` for `pytest tests/test_mlrvol_reference.py -s`:
+(A) mlrVol on volumes the script makes with eight kinds of header -- its state, images, axis
+labels and coordinate fields; (B) mlrImageXform, and which of its calls error in MATLAB; (C)
+mlrImageOrient; (D) mlrnum2str and the header text; (E) View in mlrVol on Averages scan 1 (mlrVol
+loads the whole series: 2.4 GB in MATLAB's memory); (F, G) the Controls and the alignment
+controls, driven by a timer while MATLAB's modal Controls dialog waits. Displays are closed
+without mlrVol's own close handler and ~/.mrDefaults.mat is put back as it was: nothing is written
+into the session.

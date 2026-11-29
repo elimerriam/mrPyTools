@@ -261,13 +261,13 @@ def test_panel_and_callback(syn):
     assert view_get(v, "callback") == []
 
 
-@pytest.mark.parametrize("name", ["fidinfo", "fidfilename",
+@pytest.mark.parametrize("name", ["fidinfo",
                                   "stimfileold", "stimfilenameold",
                                   "eyepos", "eyeposfilename"])
 def test_not_ported(syn, name):
     # (mouseDownScanCoords / mouseDownBaseCoords are ported now: tests/test_makeflat.py;
     # transforms and params: tests/test_plots.py; spikeinfo: test_spikeinfo below; dicom,
-    # dicomName, tr and 3d: tests/test_dicominfo.py)
+    # dicomName, tr and 3d: tests/test_dicominfo.py; fidFilename: tests/test_editstimfile.py)
     with pytest.raises(NotImplementedError):
         view_get(syn, name, 1, 1)
 

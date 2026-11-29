@@ -459,6 +459,9 @@ def _fill_panel(plot: pg.PlotItem, p: Panel, font_pt) -> list:
     if p.xticks is not None:
         labels = p.xticklabels or [str(t) for t in p.xticks]      # MATLAB's XTickLabel
         plot.getAxis("bottom").setTicks([[(v, str(lab)) for v, lab in zip(p.xticks, labels)]])
+    if getattr(p, "yticks", None) is not None:
+        labels = p.yticklabels or [str(t) for t in p.yticks]      # MATLAB's YTickLabel
+        plot.getAxis("left").setTicks([[(v, str(lab)) for v, lab in zip(p.yticks, labels)]])
     if p.xlim is not None:
         lo, hi = p.xlim
     elif extent is not None:                           # an image: axis tight to its extent
@@ -659,21 +662,35 @@ def _fit(page: QtCore.QRectF, w: float, h: float) -> QtCore.QRectF:
                          fw, fh)
 
 
+#: the resolution a printout asks for: one window pixel a point, so that pyqtgraph's lines
+#: (cosmetic pens, whose widths are device pixels) print as wide as the window shows them
+PRINT_DPI = 72
+
+
 def print_view(view, printer, bgcolor=None):
     """Print the figure the view ``view`` shows on ``printer`` (a QPrinter the print dialog set
-    up): fitted to the printable area of the page, centred, at 72 device pixels per inch so
-    that a line one window pixel wide prints one point wide (pyqtgraph's lines are cosmetic:
-    device pixels) -- lines and text stay vectors, images keep their pixels."""
+    up): fitted to the printable area of the page, centred -- lines and text stay vectors,
+    images keep their pixels. It asks for :data:`PRINT_DPI` (72) device pixels per inch, so
+    that a line one window pixel wide prints one point wide, but QPrinter.setResolution is a
+    request: macOS's print engine takes the printer's supported resolution nearest to it (300
+    or 600 dpi on many printers; one reporting none keeps its own) -- so it is asked for only
+    when the printer is not at 72 already (the print dialog's printer starts at the screen's
+    resolution, 72 on macOS), and the figure is drawn at the resolution the printer has:
+    pyqtgraph's symbol sizes scaled by resolution/72 (its resolutionScale). On a printer that
+    keeps another resolution lines print one device pixel per window pixel, thinner than on
+    the screen (pens are cosmetic)."""
     from PySide6 import QtPrintSupport
-    printer.setResolution(72)
+    if printer.resolution() != PRINT_DPI:
+        printer.setResolution(PRINT_DPI)
     painter = QtGui.QPainter()
     if not painter.begin(printer):
         raise OSError("cannot start printing (the printer refused the job)")
     try:
+        scale = max(int(printer.resolution()), 1) / PRINT_DPI
         page = printer.pageRect(QtPrintSupport.QPrinter.Unit.DevicePixel)
         w, h = _view_size(view)
         render_view(view, painter, _fit(QtCore.QRectF(0, 0, page.width(), page.height()), w, h),
-                    bgcolor)
+                    bgcolor, scale=scale)
     finally:
         painter.end()
 
@@ -796,8 +813,10 @@ class GraphWindow(QtWidgets.QMainWindow):
 
     def _build_menu(self):
         """The window's File menu, a MATLAB figure's: Save As... (Shift-Cmd-S), Print...
-        (Cmd-P), Close Window (Cmd-W). On macOS the window's menu bar is the screen's while the
-        window is in front."""
+        (Cmd-P), Close Window (Cmd-W), and Quit (Cmd-Q; on macOS in the application menu): the
+        application's Quit -- File > Quit of the asking main window (gui/dialogs.py
+        request_quit). On macOS the window's menu bar is the screen's while the window is in
+        front."""
         m = self.menuBar().addMenu("File")
 
         def add(text, slot, key):
@@ -814,6 +833,13 @@ class GraphWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         self.close_action = add("Close Window", lambda checked=False: self.close(),
                                 QtGui.QKeySequence.StandardKey.Close)
+
+        def quit_application(checked=False):
+            from .dialogs import request_quit
+            request_quit()
+        m.addSeparator()
+        self.quit_action = add("Quit", quit_application, QtGui.QKeySequence.StandardKey.Quit)
+        self.quit_action.setMenuRole(QtGui.QAction.MenuRole.QuitRole)
 
     # -- drawing ----------------------------------------------------------------------------
     def show_figure(self, spec: FigureSpec, raise_window: bool = True):
@@ -955,9 +981,12 @@ class GraphWindow(QtWidgets.QMainWindow):
         """File > Print...: Qt's print dialog (macOS's own, whose PDF button saves a PDF too;
         a figure wider than tall starts in landscape), then the figure fitted to the page
         (:meth:`print_to`). Returns True when printed, False if cancelled; an error goes to
-        an error dialog."""
+        an error dialog. The printer starts at the screen's resolution (ScreenResolution: 72
+        dpi on macOS, where a HighResolution printer starts at its highest -- 600 -- and does
+        not always take :func:`print_view`'s request for 72): the figure is still drawn as
+        vectors, the printing system rasterising them at its own resolution."""
         from PySide6 import QtPrintSupport
-        printer = QtPrintSupport.QPrinter(QtPrintSupport.QPrinter.PrinterMode.HighResolution)
+        printer = QtPrintSupport.QPrinter(QtPrintSupport.QPrinter.PrinterMode.ScreenResolution)
         printer.setDocName(self.windowTitle())
         w, h = _view_size(self.layout_widget)
         if w > h:

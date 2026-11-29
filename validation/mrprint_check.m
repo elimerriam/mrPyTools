@@ -10,30 +10,42 @@ function mrprint_check(sessionDir)
 %              getnhood and getsequence of strel('disk',R) (R = 3, 4, 5, 8, 32) and
 %              strel('square',W) (W = 2, 3, 4); imdilate, imerode, imfill(...,'holes') and bwperim
 %              of a fixed binary image; upSample and upBlur of a fixed image (1 and 2 levels);
-%              which blur, upConv and corrDn MATLAB runs (MEX or M-file);
+%              which blur, upConv and corrDn MATLAB runs (MEX or M-file: without a compiled
+%              upConv -- none for Apple Silicon -- upSample's 'zero' edges become upConv.m's
+%              reflected ones);
 %           B. getROIPerimeterRGB -- mrPrint.m's subfunction, copied for the calls into a
 %              temporary function file -- on synthetic ROIs on a view of the example session's
 %              left flat base: upsampling factors 1, 2 and 4, filledPerimeter 1 and 0, line widths
-%              1, 2 and 1.5, an ROI as mask, a non-square image;
+%              1, 2, 1.5, 0 (with filledPerimeter 0 and 1) and 1.25 (strel('square',2.5): an
+%              error), an ROI as mask, a non-square image;
 %           C. mrPrint itself, in mrLoadRet's window (opened by mrOpenWindow from the temporary
 %              folder, as export_check part D, set up by the script and deleted afterwards), on
-%              the left flat base and on the volume base anat01_mr_0050, group Averages scan 1,
-%              the stored corAnal (installed in memory), overlay ph, ROI lV1 of mrLastView.mat
-%              (selected) and a second ROI made of the half of lV1's voxels with the smaller first
-%              coordinate: the default options (mrPrint(v,'useDefault=1')) and options given
-%              through a stand-in mrParamsDialog (on the path for those calls only; it also
-%              records the dialog's rows), each 'Print figure' harvested -- the image's CData,
-%              the ROI lines, the labels, the title, the colour bar (Location, Limits, Ticks,
-%              TickLabels, Color, Title, the colormap), the figure's colour -- or the error
-%              mrPrint stopped with.
+%              the left flat base, on the volume base anat01_mr_0050 and on a non-square flat
+%              base made in memory from the left flat (all its rows, columns 50-299, not
+%              rotated), group Averages scan 1, the stored corAnal (installed in memory),
+%              overlay ph, ROI lV1 of mrLastView.mat (selected) and a second ROI made of the
+%              half of lV1's voxels with the smaller first coordinate: the default options
+%              (mrPrint(v,'useDefault=1')) and options given through a stand-in mrParamsDialog
+%              (on the path for those calls only; it records the dialog's rows and answers as
+%              if the given values had been entered: they become the rows' defaults before
+%              mrParamsDefault, so a row contingent on one follows it) -- upsampled images
+%              that are not NaN (maskType 'None', the volume), whichROIisMask cases MATLAB
+%              errors on (roiSmooth off, upsampled, a number past the last ROI, the non-square
+%              flat) --, each 'Print figure' harvested -- the image's CData, the ROI lines, the
+%              labels, the title, the colour bar (Location, Limits, Ticks, TickLabels, Color,
+%              Title, the colormap), the figure's colour -- or the error mrPrint stopped with;
+%              and the window's showROIs and labelROIs (mrOpenWindow's 'all perimeter', 1).
 %           Read-only for the session: nothing is saved into it (no saveSession, no
 %           mrLastView.mat: the window is deleted, never closed through mrQuit); a folder
 %           mrTools makes in it as a side effect is removed again if it is empty, anything else
 %           new there is reported; the figures are closed; ~/.mrDefaults.mat, which
-%           mrOpenWindow saves, is put back as it was. Run it with mrLoadRet not running. Needs
-%           the Image Processing Toolbox (mrPrint's roiSmooth). A part that fails is recorded
-%           with its error message and its Python tests skip with it. ref.meta (referenceMeta.m)
-%           records the MATLAB version and the mrTools commit for
+%           mrOpenWindow saves, is put back as it was -- deleted if the check made it -- and
+%           MATLAB's preferences in memory (the global mrDEFAULTS) are cleared. mrErrorDlg is a
+%           stand-in that raises its error during the script (mrTools' own stops in the
+%           debugger when the verbose preference is 'No'). Run it with mrLoadRet not running.
+%           Needs the Image Processing Toolbox (mrPrint's roiSmooth). A part that fails is
+%           recorded with its error message and its Python tests skip with it. ref.meta
+%           (referenceMeta.m) records the MATLAB version and the mrTools commit for
 %           validation/reference_manifest.json.
 %
 %   example:
@@ -50,9 +62,10 @@ mkdir(tmpDir);
 oldFigs = findall(0, 'Type', 'figure');
 sessionBefore = dirNames(sessionDir);
 prefsFile = mrDefaultsFilename;
+prefsExisted = isfile(prefsFile);
 prefsBytes = readBytesIfFile(prefsFile);
 cleanupObj = onCleanup(@() cleanUp(origDir, tmpDir, oldFigs, sessionDir, sessionBefore, ...
-                                   prefsFile, prefsBytes));
+                                   prefsFile, prefsExisted, prefsBytes));
 
 global MLR
 if ~isempty(MLR) && isfield(MLR, 'views') && any(~cellfun(@isempty, MLR.views))
@@ -65,9 +78,10 @@ ref.matlabVersion = version;
 ref.date = datestr(now);
 ref.sessionDir = sessionDir;
 ref.prefs = struct;
+% (colorNames feeds color2RGB's list, the roiColor popup of mrPrint's dialog)
 prefNames = {'interpMethod', 'corticalDepthBins', 'colorBlending', 'baseNaNsColor', ...
              'selectedROIColor', 'roiCorticalDepthDisplayRatio', 'roiContourWidth', ...
-             'graphWindow'};
+             'graphWindow', 'colorNames'};
 for i = 1:length(prefNames)
   ref.prefs.(prefNames{i}) = mrGetPref(prefNames{i});
 end
@@ -75,6 +89,17 @@ ref.which = struct('blur', which('blur'), 'upBlur', which('upBlur'), ...
                    'upSample', which('upSample'), 'upConv', which('upConv'), ...
                    'corrDn', which('corrDn'), 'strel', which('strel'));
 ref.exist = struct('upConv', exist('upConv'), 'corrDn', exist('corrDn')); %#ok<EXIST>
+ref.computer = computer;
+
+% mrTools' mrErrorDlg stops in the debugger (keyboard) when the verbose preference is 'No', and
+% no try/catch catches that: a stand-in that raises the error instead is on the path for the
+% whole script, so that a case mrErrorDlg ends is recorded with its message and the rest runs
+errorStubDir = fullfile(tmpDir, 'errorstub');
+writeErrorStub(errorStubDir);
+addpath(errorStubDir);
+clear mrErrorDlg
+fprintf('(mrprint_check) mrErrorDlg raises an error during this script (stand-in in %s)\n', ...
+        errorStubDir);
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % A. strel, imdilate, imerode, imfill, bwperim; upSample, upBlur
@@ -191,13 +216,16 @@ try
     p.roiColor{r} = colors{r};
   end
   % the cases: [imageRows imageCols], factor (2^upSampleFactor), lineWidth, filledPerimeter,
-  % whichROIisMask, roiColor
+  % whichROIisMask, roiColor -- line width 0: with filledPerimeter 0 the filter
+  % exp(-([-0:0]./0).^2) is NaN, so (NaN > .367) = 0 and the outline is minus the ROI; with
+  % filledPerimeter 1 strel('square',0); line width 1.25: strel('square',2.5) errors
   cases = {{[120 120], 1, 1, 1, 0, 'default'}, {[120 120], 1, 2, 1, 0, 'default'}, ...
            {[120 120], 1, 1, 0, 0, 'default'}, {[120 120], 1, 2, 0, 0, 'default'}, ...
            {[120 120], 1, 1.5, 0, 0, 'default'}, {[120 120], 1, 1, 1, 2, 'default'}, ...
            {[120 120], 1, 1, 1, 0, 'magenta'}, {[240 240], 2, 1, 1, 0, 'default'}, ...
            {[480 480], 4, 1, 1, 0, 'default'}, {[100 120], 1, 1, 1, 0, 'default'}, ...
-           {[120 100], 1, 1, 1, 0, 'default'}};
+           {[120 100], 1, 1, 1, 0, 'default'}, {[120 120], 1, 0, 0, 0, 'default'}, ...
+           {[120 120], 1, 0, 1, 0, 'default'}, {[120 120], 1, 1.25, 1, 0, 'default'}};
   p.cases = cell(1, length(cases));
   for k = 1:length(cases)
     c = cases{k};
@@ -238,6 +266,10 @@ try
   winFig = viewGet(w, 'figNum');
   set(winFig, 'CloseRequestFcn', 'closereq');
   viewNum = viewGet(w, 'viewNum');
+  % mrOpenWindow's ROI display (mrOpenWindow.m:74-75; no mrLastView.mat in the temporary
+  % folder): the ROI lines and the labels' places depend on it
+  pr.showROIs = viewGet(w, 'showROIs');
+  pr.labelROIs = viewGet(w, 'labelROIs');
   w = viewSet(w, 'curGroup', viewGet(w, 'groupNum', 'Averages'));
   w = viewSet(w, 'curScan', 1);
   s = load(corAnalFile);
@@ -261,7 +293,34 @@ try
   pr.visibleROIs = viewGet(w, 'visibleROIs');
   pr.description = viewGet(w, 'description');
   pr.homeDir = MLR.homeDir;
-  % the cases: base, options ([] = mrPrint(v,'useDefault=1'))
+  % a non-square flat base, made in memory from the left flat: all its rows, columns 50-299,
+  % not rotated -- lV1 reaches rows past 250, where getROIPerimeterRGB's canvas (rows x
+  % columns, indexed column, row) drops its pixels
+  b = viewGet(w, 'base', flatBase);
+  nsRows = 1:size(b.data, 1);
+  nsCols = 50:299;
+  b.data = b.data(nsRows, nsCols);
+  for f = {'coords', 'innerCoords', 'outerCoords'}
+    if isfield(b.coordMap, f{1}) && ~isempty(b.coordMap.(f{1}))
+      b.coordMap.(f{1}) = b.coordMap.(f{1})(nsRows, nsCols, :, :);
+    end
+  end
+  if isfield(b, 'hdr') && isfield(b.hdr, 'dim')
+    b.hdr.dim(2:3) = size(b.data);
+  end
+  b.name = 'flatNonSquare';
+  b.rotate = 0;
+  w = viewSet(w, 'newBase', b);
+  clear b
+  nsBase = viewGet(w, 'baseNum', 'flatNonSquare');
+  w = viewSet(w, 'curBase', nsBase);
+  pr.nonSquare = struct('rows', [nsRows(1) nsRows(end)], 'cols', [nsCols(1) nsCols(end)], ...
+                        'name', viewGet(w, 'baseName'), 'baseNum', nsBase, ...
+                        'rotate', viewGet(w, 'rotate'));
+  % the cases: base, options ([] = mrPrint(v,'useDefault=1')); 9-10: upsampled images that
+  % are not NaN (no mask applied); 11-13 and 15: whichROIisMask where MATLAB errors (dataMask
+  % undefined without roiSmooth; the twice-upsampled canvas; [] for a number past the last ROI;
+  % the transposed canvas of a non-square image)
   cases = {{flatBase, []}, ...
            {flatBase, struct('roiSmooth', 0, 'maskType', 'None', 'backgroundColor', 'black', ...
                              'colorbarLoc', 'EastOutside')}, ...
@@ -273,12 +332,20 @@ try
                              'colorbarTitle', 'phase (rad)', 'title', 'A title')}, ...
            {volBase, []}, ...
            {volBase, struct('colorbarLoc', 'WestOutside', 'roiOutOfBoundsMethod', 'Max radius', ...
-                            'backgroundColor', 'black')}};
+                            'backgroundColor', 'black')}, ...
+           {flatBase, struct('upSampleFactor', 1, 'maskType', 'None')}, ...
+           {volBase, struct('upSampleFactor', 1)}, ...
+           {flatBase, struct('whichROIisMask', 2, 'roiSmooth', 0)}, ...
+           {flatBase, struct('whichROIisMask', 2, 'upSampleFactor', 1, 'maskType', 'None')}, ...
+           {flatBase, struct('whichROIisMask', 3)}, ...
+           {nsBase, []}, ...
+           {nsBase, struct('whichROIisMask', 2)}};
   pr.cases = cell(1, length(cases));
   for k = 1:length(cases)
     base = cases{k}{1};
     opts = cases{k}{2};
-    out = struct('baseNum', base, 'baseType', viewGet(w, 'baseType', base), 'error', '', ...
+    out = struct('baseNum', base, 'baseType', viewGet(w, 'baseType', base), ...
+                 'baseName', viewGet(w, 'baseName', base), 'error', '', ...
                  'useDefault', isempty(opts), 'options', opts);
     try
       w = viewSet(viewGet(viewNum, 'view'), 'curBase', base);
@@ -428,17 +495,51 @@ fprintf(fid, '%s', body);
 fclose(fid);
 
 function writeDialogStandIn(d)
-% mrParamsDialog for mrPrint's calls: the dialog's defaults with gMrprintCheck.params over them
-% (the rows recorded)
+% mrParamsDialog for mrPrint's calls: the dialog answered as if gMrprintCheck.params had been
+% entered -- they become the rows' defaults (a popup's on top of its list) before
+% mrParamsDefault, so that a row contingent on one follows it, and are set over the answer --
+% (the rows recorded as mrPrint gave them)
 if ~exist(d, 'dir'), mkdir(d); end
-fid = fopen(fullfile(d, 'mrParamsDialog.m'), 'w');
-fprintf(fid, 'function params = mrParamsDialog(paramsInfo, varargin)\n');
-fprintf(fid, '%% mrprint_check''s stand-in: the defaults, the script''s options over them\n');
-fprintf(fid, 'global gMrprintCheck\n');
-fprintf(fid, 'gMrprintCheck.paramsInfo = paramsInfo;\n');
-fprintf(fid, 'params = mrParamsDefault(paramsInfo);\n');
-fprintf(fid, 'f = fieldnames(gMrprintCheck.params);\n');
-fprintf(fid, 'for i = 1:length(f)\n  params.(f{i}) = gMrprintCheck.params.(f{i});\nend\n');
+writeLines(fullfile(d, 'mrParamsDialog.m'), {
+  'function params = mrParamsDialog(paramsInfo, varargin)'
+  '% mrprint_check''s stand-in: the dialog answered with the script''s options entered'
+  'global gMrprintCheck'
+  'gMrprintCheck.paramsInfo = paramsInfo;'
+  'given = gMrprintCheck.params;'
+  'for i = 1:length(paramsInfo)'
+  '  name = paramsInfo{i}{1};'
+  '  if isfield(given, name)'
+  '    if iscell(paramsInfo{i}{2})'
+  '      paramsInfo{i}{2} = putOnTopOfList(given.(name), paramsInfo{i}{2});'
+  '    else'
+  '      paramsInfo{i}{2} = given.(name);'
+  '    end'
+  '  end'
+  'end'
+  'params = mrParamsDefault(paramsInfo);'
+  'f = fieldnames(given);'
+  'for i = 1:length(f)'
+  '  params.(f{i}) = given.(f{i});'
+  'end'});
+
+function writeErrorStub(d)
+% mrErrorDlg's stand-in: raises the error (recorded by the case's try/catch)
+if ~exist(d, 'dir'), mkdir(d); end
+writeLines(fullfile(d, 'mrErrorDlg.m'), {
+  'function mrErrorDlg(errstr)'
+  '% mrprint_check''s stand-in: an error the case''s try/catch records (mrTools'''
+  '% own mrErrorDlg stops in the debugger when the verbose preference is ''No'')'
+  'error(''mrprint_check:mrErrorDlg'', ''%s'', errstr);'});
+
+function writeLines(f, lines)
+% a text file of the given lines (written as they are: no format characters)
+fid = fopen(f, 'w');
+if fid == -1
+  error('(mrprint_check) Could not write %s', f);
+end
+for i = 1:numel(lines)
+  fprintf(fid, '%s\n', lines{i});
+end
 fclose(fid);
 
 function removeDialogStandIn(d)
@@ -482,9 +583,14 @@ if isfile(f)
   fclose(fid);
 end
 
-function restorePrefs(prefsFile, prefsBytes)
-% ~/.mrDefaults.mat as it was before the script (mrOpenWindow saves it)
-if isempty(prefsBytes)
+function restorePrefs(prefsFile, prefsExisted, prefsBytes)
+% ~/.mrDefaults.mat as it was before the script (mrOpenWindow saves it): the bytes it had, or
+% no file when there was none before -- one the check made is deleted
+if ~prefsExisted
+  if isfile(prefsFile)
+    delete(prefsFile);
+    disp(sprintf('(mrprint_check) Deleted %s, which mrTools made during the check', prefsFile));
+  end
   return
 end
 if ~isequal(readBytesIfFile(prefsFile), prefsBytes)
@@ -508,14 +614,23 @@ for i = 1:length(newFigs)
   end
 end
 
-function cleanUp(origDir, tmpDir, oldFigs, sessionDir, sessionBefore, prefsFile, prefsBytes)
+function cleanUp(origDir, tmpDir, oldFigs, sessionDir, sessionBefore, prefsFile, prefsExisted, ...
+                 prefsBytes)
 cd(origDir);
 removeDialogStandIn(fullfile(tmpDir, 'standins'));
 perimDir = fullfile(tmpDir, 'perimeter');
 if ~isempty(strfind(path, perimDir)), rmpath(perimDir); end
+errorStubDir = fullfile(tmpDir, 'errorstub');
+if ~isempty(strfind(path, errorStubDir)), rmpath(errorStubDir); end
+clear mrErrorDlg
 closeNewFigures(oldFigs);
 removeNewEmptyDirs(sessionDir, sessionBefore);
-restorePrefs(prefsFile, prefsBytes);
+restorePrefs(prefsFile, prefsExisted, prefsBytes);
+% MATLAB keeps the preferences in the global mrDEFAULTS and mrSetPref writes the whole struct
+% back: with what mrOpenWindow set still in memory, the next mrSetPref (a later mrLoadRet in this
+% MATLAB session) would write it into the file again. Cleared, the next mrGetPref reads the
+% restored file.
+clear global mrDEFAULTS
 if exist(tmpDir, 'dir')
   rmdir(tmpDir, 's');
 end

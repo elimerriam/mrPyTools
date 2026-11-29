@@ -844,7 +844,24 @@ def _cell_array(val):
 
 
 _not_ported("fidinfo")
-_not_ported("fidfilename")
+
+
+def _prepend_pre(v, filename):
+    """viewGetPrependPre: a Varian fid name inside the session's Pre directory."""
+    return os.path.join(view_get(v, "homeDir") or "", "Pre", str(filename))
+
+
+@getter("fidfilename")
+def _fidfilename(v, param, args):
+    """fidFileName = viewGet(view,'fidFileName',[scanNum],[groupNum]): the scan's Varian fid
+    names (auxParam fidFilename) inside <homeDir>/Pre -- those of the original scans for a
+    concatenation or an average --; [] when it has none (only Varian sessions do). Edit > Scan >
+    Edit Stimfile looks for a physiology .car file in them (plot/editstimfile.py)."""
+    s, g = get_scan_and_group(v, args, param)
+    val = view_get(v, "auxParam", "fidFilename", s, g, _prepend_pre, 1)
+    return [] if is_empty(val) else _cell_array(val)
+
+
 @getter("concatinfo")
 def _concatinfo(v, param, args):
     """concatInfo = viewGet(view,'concatInfo',[scanNum],[groupNum]): the ``concatInfo`` variable of

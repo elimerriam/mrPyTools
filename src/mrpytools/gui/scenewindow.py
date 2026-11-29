@@ -8,12 +8,14 @@ window draws its own 3-D views with the same renderer. The window shows the scen
 :class:`~mrpytools.core.ui.SceneHandle` (``handle``, which the drawer calls on clicks, moves,
 keys and camera turns): the title is a label above the view (MATLAB's ``title``), the status line
 one below it; a new scene brings the window to the front and gives its view the keyboard, its
-updates do not; closing the window tells the handle.
+updates do not; closing the window tells the handle. Its File menu (on macOS the screen's menu
+bar while the window is in front) has Close Window (Cmd-W) and Quit (Cmd-Q, the application's:
+File > Quit of the asking main window, gui/dialogs.py request_quit).
 """
 
 from __future__ import annotations
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .sceneview import (CLICK_SLOP, MOVE_INTERVAL, POINT_PICK, POLYGON_OFFSET,  # noqa: F401
                         SceneView, _Canvas, gl_state_of, scene_key_name, visual_gl_states)
@@ -49,6 +51,28 @@ class SceneWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(central)
         self.drawer = self.scene_view.drawer
         self.drawer.on_drawn = self._scene_drawn
+        self._build_menu()
+
+    def _build_menu(self):
+        """The window's File menu: Close Window (Cmd-W) and Quit (Cmd-Q; on macOS in the
+        application menu) -- the application's Quit, File > Quit of the asking main window
+        (gui/dialogs.py request_quit), as the main windows' and graph windows' Quit."""
+        m = self.menuBar().addMenu("File")
+        self.close_action = QtGui.QAction("Close Window", self)
+        self.close_action.setShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Close))
+        self.close_action.setMenuRole(QtGui.QAction.MenuRole.NoRole)
+        self.close_action.triggered.connect(lambda checked=False: self.close())
+        m.addAction(self.close_action)
+
+        def quit_application(checked=False):
+            from .dialogs import request_quit
+            request_quit()
+        m.addSeparator()
+        self.quit_action = QtGui.QAction("Quit", self)
+        self.quit_action.setShortcut(QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Quit))
+        self.quit_action.setMenuRole(QtGui.QAction.MenuRole.QuitRole)
+        self.quit_action.triggered.connect(quit_application)
+        m.addAction(self.quit_action)
 
     # -- the drawer's parts, as the window had them ---------------------------------------------
     @property

@@ -366,8 +366,9 @@ class JobRunner:
         """Cancel the running job and wait (at most ``timeout`` seconds) for its worker thread,
         as :meth:`shutdown` does, but keep the runner for later jobs: the window whose view the
         job computes for closes while the session's other windows stay open (Window > New
-        Window). Nothing is installed; the job's end is told as 'cancelled'. True if no worker
-        is left running (one that outlives the wait has its result discarded)."""
+        Window). Nothing is installed; the job's end is told as 'cancelled' (the windows' QtUI
+        shows its message in the window that goes on). True if no worker is left running (one
+        that outlives the wait has its result discarded; gui/jobs.py keeps its runner alive)."""
         job, bar = self.job, self._bar
         if job is None:
             return True

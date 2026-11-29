@@ -42,12 +42,14 @@ the names land on the wrong outlines); the colour bar's five labels sit at its e
 quarters (MATLAB gives the new bar the main window's tick positions, 0.5 ... 256.5, on a bar
 that spans 0 to 1); an upsampled image whose mask holds nothing stays (MATLAB divides by the
 mask's maximum, 0, and the image turns NaN); whichROIisMask works without roiSmooth, with
-upsampling and on non-square images (MATLAB errors), and a number beyond the ROIs is ignored
-with a warning; the smoothed outlines reach the whole width of a non-square flat map (MATLAB's
-canvas is transposed: the columns beyond the image's height lose their outlines); a line width
-of 0 draws no ROIs, as its help says (MATLAB fills a smoothed ROI black when filledPerimeter is
-0), and a fractional line width makes a square of round(2*width) (MATLAB's strel errors); the
-multi-axis display prints the single-axis image of the current orientation (MATLAB errors); a
+upsampling and on non-square images (MATLAB errors), and a number that is not an ROI's -- past
+the last ROI, a fraction, a negative number: MATLAB's ``r == whichROIisMask`` matches none and
+it errors -- is ignored with a warning; the smoothed outlines reach the whole width of a
+non-square flat map (MATLAB's canvas is transposed: the columns beyond the image's height lose
+their outlines); a line width of 0 draws no ROIs, as its help says (MATLAB fills a smoothed ROI
+black when filledPerimeter is 0), and a line width whose double is not whole (1.25) makes a
+square of round(2*width) (MATLAB's strel errors); the multi-axis display prints the
+single-axis image of the current orientation (MATLAB errors); a
 surface shown with others (multiDisplay) is drawn where the main window draws it, each with its
 own ROIs (MATLAB draws such a base in its own coordinates and gives it the current base's ROI
 colours). Not reproduced: MATLAB's camera framing of a surface (camva 9) -- the figure fits the
@@ -55,7 +57,10 @@ surface tightly --, the colour bar MATLAB takes from the main window when the ba
 overlay (a stale one: none here), and its print warning's text (its menus are Qt's here).
 ``mask_nan=True`` lets the masks see the NaN pixels outside a flat patch as black (MATLAB's
 look for flats whose outside is 0; makeFlat's flats are NaN outside, so its masks find nothing
-to mask).
+to mask). The image is upsampled as upSample's M-file computes it (reflected edges: Apple
+Silicon MATLAB has no compiled upConv; ``upsample_edges='zero'``: the MEX's), and an upsampling
+that would make an image of more than ``max_pixels`` pixels is refused before anything is
+allocated (MATLAB tries, and needs GBs at upSampleFactor 4 on a 361 x 361 flat map).
 """
 
 from __future__ import annotations
@@ -70,8 +75,8 @@ from .figure import Colorbar, FigureSpec, Image, Panel, Text, Trace
 __all__ = ["mr_print", "print_params_info", "print_figure", "print_image", "PrintImage",
            "circular_mask", "remove_black_mask", "roi_perimeter_rgb", "roi_lines",
            "roi_labels", "print_colorbar", "surface_image", "render_surface", "visible_rois",
-           "FIGURE_NAME", "DIALOG_TITLE", "COLORBAR_LOCATIONS", "PRINT_WARNING",
-           "SURFACE_PIXELS", "reset_print_warning"]
+           "upsample_size_error", "FIGURE_NAME", "DIALOG_TITLE", "COLORBAR_LOCATIONS",
+           "PRINT_WARNING", "SURFACE_PIXELS", "UPSAMPLE_MAX_PIXELS", "reset_print_warning"]
 
 FIGURE_NAME = "Print figure"                # set(f,'Name','Print figure')
 DIALOG_TITLE = "Print figure options"       # mrParamsDialog(paramsInfo,'Print figure options')
@@ -84,6 +89,13 @@ LABEL_SIZE = 10
 DISK_RADIUS = 32                            # strel('disk',32) of the filled perimeter
 #: the long side of a printed surface, in pixels (MATLAB renders the figure's axes)
 SURFACE_PIXELS = 800
+#: the largest upsampled image mrPrint makes (pixels): 4096 x 4096. Upsampling, its mask and the
+#: smoothed outlines' canvas take about 120 bytes a pixel at their peak (measured on the left
+#: flat map: 118-128) -- some 2 GB here --, so upSampleFactor 3 of a 361 x 361 flat map
+#: (2888 x 2888, ~1 GB) is made and 4 (5776 x 5776, ~4 GB) is refused with a message
+#: (``max_pixels=None``: no limit)
+UPSAMPLE_MAX_PIXELS = 4096 * 4096
+_BYTES_PER_PIXEL = 120
 #: mrPrint's one-time warning (MATLAB's global mrPrintWarning), pointing at this port's menus
 PRINT_WARNING = ("(mrPrint) If you are having trouble getting colors to print correctly, try "
                  "saving the figure as a PDF or SVG (File > Save As... in its window) and "
@@ -238,31 +250,41 @@ def _threshold_value(img) -> float:
 # ==============================================================================================
 def mr_print(v, *, use_default=False, roi_smooth=1, roi_labels=1, params=None, show=True,
              matlab=False, mask_nan=False, fig_color=None, surface_size=SURFACE_PIXELS,
-             blur_toolbox="matlabPyrTools"):
+             blur_toolbox="matlabPyrTools", upsample_edges="reflect1",
+             max_pixels=UPSAMPLE_MAX_PIXELS):
     """``mrPrint(v, 'useDefault=0', 'roiSmooth=1', 'roiLabels=1')`` -- File > Print...
     (mrLoadRetGUI.m:1003): redraw the view, ask for the options (the dialog of
     :func:`print_params_info`, titled 'Print figure options'; ``use_default``: its defaults,
     no dialog -- mlrAnatDBPut's call), build the figure (:func:`print_figure`) and show it in
     the graph window (``show``; selectGraphWin: the current graph window is reused). Returns
     the FigureSpec, or None if the dialog was cancelled. ``params``: the dialog's values
-    (a dict; missing ones take the dialog's defaults), no dialog. The first figure of a
-    session ends with mrPrint's warning about colours in printouts (:data:`PRINT_WARNING`).
+    (a dict), no dialog -- as if the dialog had been answered with them: the rows they name
+    take them before the others' defaults are worked out, so a row contingent on one of them
+    follows it (``{"thresholdCurvature": 1}`` gives thresholdValue, thresholdMin and
+    thresholdMax their defaults, as ticking the box does; MATLAB's mrParamsDefault gives a
+    row contingent on a 0 default ``[]``). The first figure of a session ends with mrPrint's
+    warning about colours in printouts (:data:`PRINT_WARNING`).
 
     ``matlab``: MATLAB's behaviour where this port fixes it (module docstring); ``mask_nan``:
     NaN base pixels count as black for the masks; ``fig_color``: the main window's colour, for
     the baseNaNsColor preference 'transparent' (refreshMLRDisplay's figure colour);
     ``surface_size``: the long side of a printed surface in pixels; ``blur_toolbox``: which
     MATLAB ``blur`` smooths the ROI outlines ('matlabPyrTools', which comes first on the
-    owner's path, or 'mrTools'; io/flat.py)."""
+    owner's path, or 'mrTools'; io/flat.py); ``upsample_edges``: upSample's edges, 'reflect1'
+    (the default: upConv's M-file, which Apple Silicon MATLAB runs) or 'zero' (the compiled
+    upConv's; io/flat.py up_sample); ``max_pixels``: an upsampling that would make a larger
+    image is refused with a warning (returns None) before anything is allocated
+    (:data:`UPSAMPLE_MAX_PIXELS`; None: no limit)."""
     global _warned
     from ..core.mlr import mlr
     from ..core.paramsinfo import mr_params_default
     out = _display(v, fig_color, matlab=matlab)
     info = print_params_info(v, out, roi_smooth=roi_smooth, roi_labels=roi_labels)
     if params is not None:
-        values = mr_params_default(info)
+        given = dict(params)
+        values = mr_params_default(_info_with_values(info, given))
         values.rmfield("paramInfo")
-        for k, val in dict(params).items():
+        for k, val in given.items():
             values[k] = val
         params = values
     elif use_default:
@@ -271,8 +293,13 @@ def mr_print(v, *, use_default=False, roi_smooth=1, roi_labels=1, params=None, s
         params = mlr.ui.params_dialog(DIALOG_TITLE, info)
         if params is None:
             return None
+    too_big = upsample_size_error(v, out, params, max_pixels)
+    if too_big:
+        mlr.warn(too_big)
+        return None
     spec = print_figure(v, out, params, matlab=matlab, mask_nan=mask_nan,
-                        surface_size=surface_size, blur_toolbox=blur_toolbox)
+                        surface_size=surface_size, blur_toolbox=blur_toolbox,
+                        upsample_edges=upsample_edges, max_pixels=max_pixels)
     if show:
         mlr.ui.show_figure(spec)
     if not _warned:
@@ -281,10 +308,59 @@ def mr_print(v, *, use_default=False, roi_smooth=1, roi_labels=1, params=None, s
     return spec
 
 
+def _info_with_values(info, given) -> list:
+    """The dialog's rows with the values ``given`` as the defaults of the rows they name (a
+    popup's value put on top of its list): what the dialog shows once they are entered."""
+    from ..core.mrinit import put_on_top_of_list
+    out = []
+    for row in info:
+        row = list(row)
+        if row and row[0] in given:
+            val = given[row[0]]
+            popup = isinstance(row[1], list) and any(
+                isinstance(o, str) and o.replace(" ", "").lower() == "type=popupmenu"
+                for o in row[2:])
+            row[1] = put_on_top_of_list(val, row[1]) if popup else val
+        out.append(row)
+    return out
+
+
+def upsample_size_error(v, out, params, max_pixels=UPSAMPLE_MAX_PIXELS):
+    """The message refusing an upsampling whose image would have more than ``max_pixels``
+    pixels -- mrPrint's image (``out.img``, a flat map or a volume slice) at upSampleFactor
+    ``params['upSampleFactor']`` (each level doubles both sides) --, or None when it fits (also
+    for a surface, which is not upsampled, and for ``max_pixels=None``). Checked before
+    anything is allocated: upsampling the three colour planes and the mask and the smoothed
+    outlines' canvas take about 120 bytes a pixel at their peak."""
+    if max_pixels is None or out is None:
+        return None
+    if int(_num(_vg(v, "baseType"), 0)) == 2:
+        return None
+    usf = _get(params, "upSampleFactor")
+    if usf is None or is_empty(usf):
+        return None
+    levels = _num(usf, 0.0)
+    if not np.isfinite(levels) or levels < 1 or levels != math.trunc(levels):
+        return None                                   # (print_image refuses these itself)
+    img = out.get("img")
+    if img is None or isinstance(img, list) or np.ndim(img) < 2:
+        return None
+    rows, cols = np.shape(img)[:2]
+    f = 2.0 ** min(int(levels), 64)                   # (floats: the dialog allows any level)
+    n = rows * f * cols * f
+    if n <= max_pixels:
+        return None
+    return (f"(mrPrint) upSampleFactor {int(levels)} would make a {rows * f:.0f} x {cols * f:.0f} "
+            f"image ({n / 1e6:.1f} million pixels, about {n * _BYTES_PER_PIXEL / 1e9:.1f} GB of "
+            f"memory to compute it): more than the {max_pixels / 1e6:.1f} million pixels allowed. "
+            f"Choose a smaller upSampleFactor (a script can pass max_pixels=None).")
+
+
 def _display(v, fig_color, *, matlab=False):
     """refreshMLRDisplay's output for mrPrint: ``refresh_display(v)``; for the multi-axis
-    display (whose ``img`` is a list, on which MATLAB's mrPrint errors) the single-axis image
-    of the current slice orientation (``matlab``: the error)."""
+    display (whose ``img`` is a cell of images: MATLAB's mrPrint errors at its first numeric
+    use, ``img(img<0) = 0``, mrPrint.m:216) the single-axis image of the current slice
+    orientation (``matlab``: the error)."""
     from ..core.mlr import mlr
     from ..render.display import disp_base, refresh_display
     base_num = _vg(v, "currentBase")
@@ -293,8 +369,9 @@ def _display(v, fig_color, *, matlab=False):
     out = refresh_display(v, fig_color)
     if isinstance(out.img, list):
         if matlab:
-            raise TypeError("(mrPrint) Error using image: Invalid data argument (MATLAB's "
-                            "mrPrint cannot print the multi-axis display)")
+            raise TypeError("(mrPrint) Operator '<' is not supported for operands of type "
+                            "'cell'. (MATLAB's mrPrint cannot print the multi-axis display, "
+                            "mrPrint.m:216)")
         mlr.warn("(mrPrint) The multi-axis display: printing the single-axis image of the "
                  "current slice orientation")
         out = disp_base(v, int(_num(base_num)), fig_color=fig_color, drawn=True)
@@ -314,12 +391,14 @@ def _colors(params):
 
 
 def print_figure(v, out, params, *, matlab=False, mask_nan=False, surface_size=SURFACE_PIXELS,
-                 blur_toolbox="matlabPyrTools") -> FigureSpec:
+                 blur_toolbox="matlabPyrTools", upsample_edges="reflect1",
+                 max_pixels=UPSAMPLE_MAX_PIXELS) -> FigureSpec:
     """The 'Print figure' (mrPrint.m:91-443) for the dialog's values ``params`` and the view's
     display ``out``: one panel holding the image -- axis equal, tight and off -- with the ROI
     lines and labels, the colour bar (:func:`print_colorbar`) and the title, 16 points, in the
     foreground colour, on the figure's background colour (``FigureSpec.bgcolor``). A surface
-    is an image too (:func:`surface_image`)."""
+    is an image too (:func:`surface_image`). ``upsample_edges``, ``max_pixels``: as
+    :func:`print_image`."""
     base_type = int(_num(_vg(v, "baseType"), 0))
     bg, fg = _colors(params)
     colorbar = print_colorbar(out, params, fg, matlab=matlab)
@@ -328,7 +407,8 @@ def print_figure(v, out, params, *, matlab=False, mask_nan=False, surface_size=S
         rgb = surface_image(v, out, params, bg, matlab=matlab, size=surface_size)
     else:
         pim = print_image(v, out, params, matlab=matlab, mask_nan=mask_nan,
-                          blur_toolbox=blur_toolbox)
+                          blur_toolbox=blur_toolbox, upsample_edges=upsample_edges,
+                          max_pixels=max_pixels)
         rgb = pim.img
         width = _num(_get(params, "roiLineWidth"), 1.0)
         if pim.rois and width > 0:
@@ -454,21 +534,38 @@ def _blur_function(toolbox):
                      f"{toolbox!r}")
 
 
-def _upsample_rgb(img, levels) -> np.ndarray:
-    """upSample of each colour plane (mrPrint.m:163-165)."""
+def _upsample_rgb(img, levels, edges="reflect1") -> np.ndarray:
+    """upSample of each colour plane (mrPrint.m:163-165; io/flat.py up_sample's ``edges``)."""
     from ..io.flat import up_sample
-    return np.stack([up_sample(img[:, :, k], levels) for k in range(img.shape[2])], axis=2)
+    return np.stack([up_sample(img[:, :, k], levels, edges=edges) for k in range(img.shape[2])],
+                    axis=2)
+
+
+def _roi_number(which, n_rois):
+    """``which`` as the number of one of ``n_rois`` ROIs (1 ... n_rois), or None: MATLAB's
+    ``r == params.whichROIisMask`` matches no ROI for 0, a fraction, a negative number, NaN or
+    a number past the last ROI."""
+    if which is None or not np.isfinite(which) or which != math.trunc(which):
+        return None
+    return int(which) if 1 <= which <= n_rois else None
 
 
 def print_image(v, out, params, *, matlab=False, mask_nan=False,
-                blur_toolbox="matlabPyrTools") -> PrintImage:
+                blur_toolbox="matlabPyrTools", upsample_edges="reflect1",
+                max_pixels=UPSAMPLE_MAX_PIXELS) -> PrintImage:
     """The image mrPrint draws for a flat map or a volume slice (mrPrint.m:115-216): the view's
     image (``out.img``) masked by maskType (flat maps only), upsampled 2^upSampleFactor times
-    (each colour plane with upSample, the mask with upBlur, then divided by its maximum and
-    both clipped to 0-1), the smoothed ROI outlines painted in (flat maps with roiSmooth:
-    :func:`roi_perimeter_rgb`), the base alone outside the whichROIisMask-th ROI, and the
-    masked pixels set to the background colour."""
+    (each colour plane with upSample -- ``upsample_edges``: 'reflect1', upConv.m's, which Apple
+    Silicon MATLAB runs, or 'zero', the compiled upConv's --, the mask with upBlur, then divided
+    by its maximum and both clipped to 0-1), the smoothed ROI outlines painted in (flat maps
+    with roiSmooth: :func:`roi_perimeter_rgb`), the base alone outside the whichROIisMask-th ROI,
+    and the masked pixels set to the background colour. An upsampled image of more than
+    ``max_pixels`` pixels is refused (ValueError, :func:`upsample_size_error`) before anything
+    is allocated."""
     from ..core.mlr import mlr
+    too_big = upsample_size_error(v, out, params, max_pixels)
+    if too_big:
+        raise ValueError(too_big)
     base_type = int(_num(_vg(v, "baseType"), 0))
     img = np.array(out.img, dtype=float)
     base_im = np.asarray(out.base.im, dtype=float)
@@ -492,13 +589,13 @@ def print_image(v, out, params, *, matlab=False, mask_nan=False,
     base_rgb = out.base.get("RGB")
     if usf is not None and not is_empty(usf):
         levels = _num(usf, 0.0)
-        if levels < 0 or levels != math.trunc(levels):
+        if not np.isfinite(levels) or levels < 0 or levels != math.trunc(levels):
             raise ValueError(f"(mrPrint) upSampleFactor is a whole number >= 0, got {usf!r}")
         levels = int(levels)
         f = 2 ** levels
         if f > 1:
             from ..io.flat import up_blur
-            img = _upsample_rgb(img, levels)
+            img = _upsample_rgb(img, levels, upsample_edges)
             umask = np.stack([up_blur(mask[:, :, k], levels) for k in range(3)], axis=2)
             top = float(np.max(umask)) if umask.size else 0.0
             if top != 0.0 or matlab:
@@ -515,7 +612,10 @@ def print_image(v, out, params, *, matlab=False, mask_nan=False,
                                                        res.yCenter * f)
     res.f = f
     smooth = bool(_num(_get(params, "roiSmooth"), 0))
-    which = int(_num(_get(params, "whichROIisMask"), 0) or 0)
+    # whichROIisMask as given: getROIPerimeterRGB compares it with each ROI's number
+    # (r == params.whichROIisMask), so 1.5 or -1 matches no ROI -- not truncated to one
+    which = _num(_get(params, "whichROIisMask"), 0.0)
+    which = 0.0 if which is None else which
     line_width = _num(_get(params, "roiLineWidth"), 1.0)
     filled = _num(_get(params, "filledPerimeter"), 1.0)
     roi_color = _str(_get(params, "roiColor"), "default")
@@ -531,10 +631,12 @@ def print_image(v, out, params, *, matlab=False, mask_nan=False,
         rgb_t = np.transpose(roi_rgb, (1, 0, 2))[:nr, :nc]
         img[:sub.shape[0], :sub.shape[1]][sub] = rgb_t[sub]
         res.roiMask = sub
-    if which:
-        if f > 1 and base_rgb is not None and not matlab:     # the base as the image (fix)
+    if which != 0:                       # isfield(params,'whichROIisMask') && whichROIisMask
+        mask_roi = _roi_number(which, len(rois)) if base_type == 1 else None
+        if f > 1 and base_rgb is not None and not matlab and mask_roi is not None:
             base_rgb = np.clip(_upsample_rgb(np.asarray(base_rgb, dtype=float),
-                                             int(round(math.log2(f)))), 0.0, 1.0)
+                                             int(round(math.log2(f))), upsample_edges),
+                               0.0, 1.0)                  # the base as the image (fix)
         img = _mask_by_roi(img, base_rgb, rois, which, data_mask, smooth, base_type,
                            f=f, line_width=line_width, blur_toolbox=blur_toolbox,
                            matlab=matlab, warn=mlr.warn)
@@ -552,25 +654,34 @@ def _mask_by_roi(img, base_rgb, rois, which, data_mask, smooth, base_type, *, f,
     """ROI-based masking (mrPrint.m:197-206): outside the whichROIisMask-th ROI (in ROI order;
     getROIPerimeterRGB's blurred voxels) only the base shows. MATLAB gets that ROI's pixels
     from getROIPerimeterRGB, run only with roiSmooth on a flat map, in its transposed and --
-    with upsampling -- doubly upsampled canvas, and errors otherwise; here the mask is made
-    whenever it is asked for, at the image's size, and the base upsampled as the image."""
+    with upsampling -- doubly upsampled canvas, and errors otherwise: dataMask undefined
+    without roiSmooth; ``[]`` -- whose sizes do not agree with the image's -- when no ROI's
+    number equals whichROIisMask (a number past the last ROI, a fraction, a negative number).
+    Here the mask is made whenever it is asked for, at the image's size, and the base upsampled
+    as the image; a whichROIisMask that is not the number of an ROI shown is ignored with a
+    warning."""
     nr, nc = img.shape[:2]
     if data_mask is None:
         if matlab:
-            raise NameError("(mrPrint) Undefined function or variable 'dataMask'.")
-        if base_type != 1 or which > len(rois):
-            warn(f"(mrPrint) whichROIisMask {which}: there is no ROI {which} to mask with "
+            if base_type == 1 and smooth and rois:        # getROIPerimeterRGB ran: dataMask []
+                raise ValueError("(mrPrint) Arrays have incompatible sizes for this operation. "
+                                 f"(whichROIisMask {which:g} is no ROI's number: dataMask is [])")
+            raise NameError("(mrPrint) Unrecognized function or variable 'dataMask'.")
+        mask_roi = _roi_number(which, len(rois))
+        if base_type != 1 or mask_roi is None:
+            warn(f"(mrPrint) whichROIisMask {which:g}: there is no ROI {which:g} to mask with "
                  f"({len(rois)} shown)" if base_type == 1 else
                  "(mrPrint) whichROIisMask: only flat maps have ROI masks")
             return img
         _, _, data_mask = roi_perimeter_rgb([r for _, r in rois], (nr, nc),
                                             up_sample_factor=f, line_width=line_width,
-                                            which_roi_is_mask=which, outlines=False,
+                                            which_roi_is_mask=mask_roi, outlines=False,
                                             blur_toolbox=blur_toolbox)
     dm = np.asarray(data_mask, dtype=float).T
     if matlab:
         if dm.shape != (nr, nc) or base_rgb is None or np.shape(base_rgb)[:2] != (nr, nc):
-            raise ValueError("(mrPrint) Matrix dimensions must agree.")
+            raise ValueError("(mrPrint) Arrays have incompatible sizes for this operation. "
+                             "(the ROI mask, the image and the base's RGB, mrPrint.m:199-205)")
     else:
         dm = dm[:nr, :nc]
         if dm.shape != (nr, nc):
@@ -641,9 +752,13 @@ def roi_perimeter_rgb(rois, image_size, *, up_sample_factor=1, line_width=1.0,
 
     Fixes (``matlab``: MATLAB's): the canvas is (columns, rows) * f, so that the transposed
     indexing reaches every pixel of a non-square image (MATLAB's rows * f by columns * f
-    drops the columns beyond the image's height); a line width of 0 outlines nothing (MATLAB:
-    with filledPerimeter 0 the ROI itself, negated -- black after clipping); a fractional width
-    makes round(2*width) (MATLAB: strel errors). An upsampled canvas is computed only where the
+    drops the image rows past its number of columns and the columns past its number of rows);
+    a line width of 0 outlines nothing (MATLAB: with filledPerimeter 0 its filter
+    exp(-([-0:0]./0).^2) is NaN, so nothing grows and the outline is minus the ROI -- black
+    after clipping; with filledPerimeter 1 strel('square', 0)); a width whose double is not
+    whole (1.25) makes round(2*width) (MATLAB: strel errors). Kept: the strict ``<`` bounds, so
+    at factor 1 an ROI's pixels in the image's last row and column are left out. An upsampled
+    canvas is computed only where the
     image reaches, plus a margin wider than every step's reach -- the outlines there are the
     full canvas' (the median counts the zeros left out) -- since MATLAB's twice-upsampled
     canvas holds 4 times the upsampled image's pixels at upSampleFactor 1 and 16 at 2

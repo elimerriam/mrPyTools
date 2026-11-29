@@ -475,6 +475,10 @@ def test_window_installs_and_restores_its_ui(qtbot, session_dir, headless_ui):
     w.open_view()
     ui = mlr.ui
     assert isinstance(ui, QtUI) and ui.window is w
+    # viewGet's GUI branches read the widget values of the view's window (mlr.ui.view_gui_state,
+    # MATLAB's guidata(view.figure)); mlr.gui_state is the interface's own dict, which they read
+    # only while no window is open
+    assert mlr.ui.view_gui_state(w.v) is w.gui_state and w.gui_state is not ui.gui_state
     assert isinstance(mlr.gui_state, dict) and mlr.gui_state is ui.gui_state
     assert mlr.coranal_dialog == ui.coranal_dialog        # the window's corAnal table
     w._sync_timer.stop()
@@ -643,7 +647,7 @@ def test_a_second_analysis_is_refused_while_one_runs(win, qtbot, monkeypatch):
     win._jobs.cancel()
     qtbot.waitUntil(lambda: not win._jobs.busy, timeout=10000)
     enabled = {n: a.isEnabled() for n, a in win._registered_actions.items()}
-    assert enabled["corAnal"] and enabled["motionComp"] and enabled["glmAnalysis"] and not enabled["editStimfileMenuItem"]
+    assert enabled["corAnal"] and enabled["motionComp"] and enabled["glmAnalysis"] and enabled["editStimfileMenuItem"]
     win._run_registered("corAnal")
     assert calls == [1]
 
@@ -1669,7 +1673,7 @@ def test_edit_scan_commands_in_the_window(scan_win, qtbot, monkeypatch):
     for name in ("addScanMenuItem", "copyScanMenuItem", "pasteScanMenuItem",
                  "deleteScanMenuItem", "linkStimfileMenuItem", "unlinkStimfileMenuItem"):
         assert acts[name].isEnabled(), name
-    assert not acts["editStimfileMenuItem"].isEnabled()        # still a placeholder
+    assert acts["editStimfileMenuItem"].isEnabled()            # (ported 2026-11-29)
     monkeypatch.setattr(w._ui, "select_from_list", lambda *a, **k: [1])
     acts["copyScanMenuItem"].trigger()
     assert w.statusBar().currentMessage() == "Copied 1 scan (1) to the clipboard"
@@ -4443,8 +4447,8 @@ def test_closing_one_of_two_windows_deletes_only_its_view(win2, qtbot):
 def test_one_analysis_at_a_time_across_windows(win2, qtbot, monkeypatch):
     """The windows share the job runner: while the first window's analysis computes, the second
     window's Analysis items are disabled and refuse; closing the first window -- one of two --
-    cancels its job (its view goes; nothing installed or saved), and the second window's items
-    come back."""
+    cancels its job (its view goes; nothing installed or saved), the second window's status bar
+    says so (the closing window's would be gone), and its items come back."""
     import threading
     from mrpytools.core.mlr import mlr
     win, w2 = win2
@@ -4460,6 +4464,7 @@ def test_one_analysis_at_a_time_across_windows(win2, qtbot, monkeypatch):
     assert "is still running" in w2.statusBar().currentMessage()
     win.close()
     assert job.cancel_requested and not job.running and job.outcome == "cancelled"
+    assert w2.statusBar().currentMessage() == f"{job.task.title} cancelled"
     assert saved == [] and not w2._jobs.busy and mlr.is_open and w2.v is not None
     assert w2._registered_actions["timeSeriesStats"].isEnabled()
     qtbot.wait(100)                                      # what the worker posted is ignored
@@ -4525,6 +4530,262 @@ def test_new_window_has_its_own_plugin_panel(anat_win, qtbot):
     finally:
         if isValid(w2) and not w2._closed:
             w2.close()
+
+
+@pytest.mark.session
+def test_new_window_failing_half_way_leaves_the_session_as_it_was(anat_win, qtbot, monkeypatch):
+    """Window > New Window failing after mr_open_window made the view (here loadAnatomy
+    raises): the error dialog belongs to the asking window, the half-made window closes -- its
+    view deleted, the panel the plugin's install gave it removed, its panel listener gone --,
+    and the session, the asking window, its view and its panel are as they were."""
+    import mrpytools.core.lastview as LV
+    from mrpytools.core import panels as P
+    from mrpytools.core.mlr import mlr
+    w = anat_win
+    n_views, v1 = len(mlr.views), w.v
+    (p1,) = P.view_panels(v1)
+    listeners = list(P._LISTENERS)
+    errors = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: errors.append((box.windowTitle(), box.parent())))
+
+    def fail(v):
+        raise RuntimeError("no anatomy here")
+    monkeypatch.setattr(LV, "load_first_anatomy", fail)
+    item = next(a for a in _top_menu(w, "Window").actions() if a.text() == "New Window")
+    item.trigger()
+    assert errors == [("New Window", w)]
+    assert list(w._ui.windows) == [w] and mlr.ui is w._ui and mlr.is_open and w.v is v1
+    assert len(mlr.views) == n_views + 1 and mlr.views[-1] is None     # (made, then deleted)
+    assert P.view_panels(v1) == [p1] and len(mlr.panels) == 1 and mlr.panels[0] is p1
+    assert list(P._LISTENERS) == listeners
+    assert w.panelColumn.frame(p1) is not None and w.isEnabled()
+
+
+def test_quit_cancelled_at_the_unsaved_changes_question_closes_nothing(qtbot, tmp_path,
+                                                                         monkeypatch):
+    """File > Quit with two windows after a save of mrSession.mat was declined: the question
+    (core/mlr.py confirm_quit) comes once, before anything closes; Cancel leaves both windows,
+    their views and the session as they were, and writes no mrLastView.mat."""
+    from _session_factory import make_session
+    from mrpytools.core.mlr import CANCEL, SessionChangedError, mlr, open_session
+    from mrpytools.core.view import view_set
+    from mrpytools.io import matfile
+    dialogs = []
+    _record_error_dialogs(monkeypatch, dialogs)
+    rng = np.random.default_rng(0)
+    make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)],
+                 monkeypatch=monkeypatch)
+    open_session(str(tmp_path))                          # (no view)
+    w = _new_window(qtbot, read_only=False)              # (a synthetic session: writes allowed)
+    w2 = w._new_window()
+    try:
+        path = tmp_path / "mrSession.mat"
+        d = matfile.loadmat(str(path))                   # "MATLAB" saves the session meanwhile
+        d["session"].description = "saved by MATLAB"
+        matfile.savemat(str(path), d, header_text="MATLAB 5.0 MAT-file, Platform: MACA64, "
+                                                  "Created on: Wed Nov 25 10:41:17 2026")
+        answers = []
+        monkeypatch.setattr(w._ui, "ask_question",
+                            lambda q, c, default=None: answers.append(list(c)) or CANCEL)
+        with pytest.raises(SessionChangedError):
+            view_set(w.v, "newGroup", "Averages")        # the save is declined
+        assert mlr.unsaved_change is not None and len(answers) == 1
+        v1, v2 = w.v, w2.v
+        item = next(a for a in _top_menu(w2, "File").actions() if a.text() == "Quit")
+        item.trigger()                                   # asked once: Cancel
+        assert len(answers) == 2 and CANCEL in answers[1]
+        assert w.isVisible() and w2.isVisible() and not w._closed and not w2._closed
+        assert list(w._ui.windows) == [w, w2] and mlr.is_open and w.v is v1 and w2.v is v2
+        assert mlr.views[v2.view_num - 1] is v2
+        assert not (tmp_path / "mrLastView.mat").exists()
+    finally:
+        mlr.unsaved_change = None
+        if not w2._closed:
+            w2.close()
+    assert not dialogs, dialogs
+
+
+@pytest.mark.session
+def test_a_dialog_floating_beside_a_window_stops_quit_close_and_the_others_commands(
+        win2, qtbot, monkeypatch):
+    """While a dialog floats beside the first window (gui/dialogs.py _exec_floating: GLM_v2's
+    scan dialog, Set Group, the imports' previews) the command that opened it waits half-way in
+    a nested event loop, under which everything else runs (core/windows.py busy_window): File >
+    Quit in the second window refuses -- nothing closes --, so does the application's Quit event
+    (ignored), the first window does not close, and the second window's commands that change the
+    session refuse (Edit > Group > Delete Group asks nothing, deletes nothing). File > Print...
+    in the second window asks as the second window, an enabled parent (the first is disabled:
+    its dialog would be too), and a progress bar is application-modal with two windows open.
+    Once the dialog is answered all is as before."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core.mlr import mlr
+    from mrpytools.edit import objects as EO
+    from mrpytools.gui.dialogs import _exec_floating
+    from mrpytools.plot import mrprint as MP
+    win, w2 = win2
+    n_groups = len(mlr.groups)
+    asked, printed, seen = [], [], {}
+    monkeypatch.setattr(w2._ui, "ask_question",
+                        lambda q, c, default=None: asked.append(q) or default)
+    monkeypatch.setattr(MP, "mr_print",
+                        lambda v: printed.append((mlr.ui.window, mlr.ui.window.isEnabled())))
+    dlg = QtWidgets.QDialog(win)
+
+    def inside():
+        try:
+            seen["busy"] = win._ui.busy_window(exclude=w2) is win and not win.isEnabled()
+            seen["quit"] = w2._quit()
+            seen["quit message"] = w2.statusBar().currentMessage()
+            ev = QtCore.QEvent(QtCore.QEvent.Type.Quit)
+            QtCore.QCoreApplication.sendEvent(QtWidgets.QApplication.instance(), ev)
+            seen["quit event accepted"] = ev.isAccepted()
+            win.close()
+            seen["win open"] = win.isVisible() and win in win._ui.windows
+            w2._roi_command(EO.delete_group)
+            seen["delete group"] = w2.statusBar().currentMessage()
+            next(a for a in _top_menu(w2, "File").actions() if a.text() == "Print...").trigger()
+            bar = win._ui.progress("Averaging")
+            seen["bar"] = bar._dlg.windowModality()
+            bar.close()
+        finally:
+            dlg.accept()
+    QtCore.QTimer.singleShot(100, inside)
+    QtCore.QTimer.singleShot(30000, dlg.reject)          # (never hang the run)
+    with win._acting():                                  # (as the command that floats it)
+        code = _exec_floating(dlg, win, win._ui)
+    assert code == QtWidgets.QDialog.DialogCode.Accepted
+    assert seen["busy"] and seen["quit"] is False and "Quit stopped" in seen["quit message"]
+    assert seen["quit event accepted"] is False and seen["win open"]
+    assert "middle of a command" in seen["delete group"] and asked == []
+    assert len(mlr.groups) == n_groups
+    assert printed == [(w2, True)]
+    assert seen["bar"] == QtCore.Qt.WindowModality.ApplicationModal
+    assert win.isEnabled() and win._ui.busy_window() is None and mlr.is_open
+    assert list(win._ui.windows) == [win, w2] and win.isVisible() and w2.isVisible()
+
+
+@pytest.mark.session
+def test_closing_a_busy_window_is_refused(win2, qtbot):
+    """A window whose command is half-way -- counted in _commands_running (its progress bar,
+    a dialog floating beside it) or picking points (getpts' local event loop) -- does not close
+    (the close button, Window > Close Window, another window's File > Quit): the command would
+    go on with its view deleted. The status bar says why; once the command is over it closes.
+    With one window left the synchronous progress bar is window-modal again (a sheet on macOS)."""
+    from PySide6 import QtCore
+    from mrpytools.core.mlr import mlr
+    win, w2 = win2
+    w2._commands_running += 1
+    try:
+        w2.close()
+        assert w2.isVisible() and not w2._closed and w2 in win._ui.windows
+        assert "Close stopped" in w2.statusBar().currentMessage()
+        assert win._quit() is False and win.isVisible() and w2.isVisible()
+        assert "Quit stopped" in win.statusBar().currentMessage()
+    finally:
+        w2._commands_running -= 1
+    w2._picking = {"tool": None, "loop": None, "points": None}
+    try:
+        next(a for a in _top_menu(w2, "Window").actions() if a.text() == "Close Window").trigger()
+        assert w2.isVisible() and not w2._closed
+    finally:
+        w2._picking = None
+    n2 = w2.v.view_num
+    w2.close()
+    assert w2._closed and mlr.views[n2 - 1] is None and win.isVisible() and mlr.is_open
+    bar = win._ui.progress("Averaging")
+    assert bar._dlg.windowModality() == QtCore.Qt.WindowModality.WindowModal
+    bar.close()
+
+
+@pytest.mark.session
+def test_the_applications_quit_is_file_quit_of_the_asking_window(win2, qtbot, monkeypatch):
+    """The application's Quit event -- the Dock's Quit, logging out, Cmd-Q while a window
+    without a Quit item of its own is in front -- is taken by the main windows' application-wide
+    event filter, once however many windows are open, and runs File > Quit of the asking window
+    (here the second: activated last): every window closes, the session too, the event is
+    accepted. (Qt's own answer would close the windows in no particular order, each but the last
+    as one of several.)"""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core.mlr import mlr
+    win, w2 = win2
+    calls = []
+    real = type(w2)._quit
+    for w in (win, w2):
+        monkeypatch.setattr(w, "_quit", lambda w=w: calls.append(w) or real(w))
+    monkeypatch.setattr(QtUI, "_active_window", lambda self: None)
+    win._ui.windows.activated(w2)
+    ev = QtCore.QEvent(QtCore.QEvent.Type.Quit)
+    QtCore.QCoreApplication.sendEvent(QtWidgets.QApplication.instance(), ev)
+    assert calls == [w2] and ev.isAccepted()
+    assert win._closed and w2._closed and not mlr.is_open and not isinstance(mlr.ui, QtUI)
+
+
+@pytest.mark.session
+def test_graph_and_scene_windows_quit_through_the_asking_window(win, qtbot, monkeypatch):
+    """A graph window's and a scene window's File menu has Quit (Cmd-Q; on macOS in the
+    application menu while the window is in front): the application's Quit, File > Quit of the
+    asking main window (gui/dialogs.py request_quit). Here that Quit is cancelled: nothing
+    closes. The scene window's File menu has Close Window too."""
+    from PySide6 import QtGui
+    from mrpytools.plot.figure import FigureSpec
+    from mrpytools.plot.scene3d import Points, Scene
+    calls = []
+    monkeypatch.setattr(win, "_quit", lambda: calls.append(win) or False)
+    h = win._ui.show_figure(FigureSpec("Graph", 1, 1), new=True)
+    g = h.window
+    assert g.quit_action.menuRole() == QtGui.QAction.MenuRole.QuitRole
+    assert g.quit_action.shortcut() == QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Quit)
+    g.quit_action.trigger()
+    assert calls == [win] and g.isVisible() and win.isVisible() and not h.closed
+    s = win._ui.show_scene(Scene("quit test", [Points(np.zeros((1, 3)))]), name="quit test")
+    sw = s.window
+    qtbot.waitUntil(sw.isVisible, timeout=10000)
+    menu = next(a.menu() for a in sw.menuBar().actions() if a.text() == "File")
+    assert [a.text() for a in menu.actions() if not a.isSeparator()] == ["Close Window", "Quit"]
+    assert sw.quit_action.menuRole() == QtGui.QAction.MenuRole.QuitRole
+    sw.quit_action.trigger()
+    assert calls == [win, win] and sw.isVisible() and not s.closed
+    sw.close_action.trigger()
+    assert s.closed
+    h.close()
+
+
+@pytest.mark.session
+def test_a_worker_outliving_its_windows_stop_keeps_the_runner(win2, qtbot, monkeypatch):
+    """One of two windows closes while its view's analysis computes, and the worker does not
+    stop within the wait (JobRunner.stop): the runner -- the other window goes on with it -- is
+    kept in gui/jobs.py's _ORPHANS, so that the worker never holds the last reference to the
+    runner's QObject (the last window's shutdown finds no job: stop forgot it). The 'cancelled'
+    message is the other window's."""
+    import threading
+    from mrpytools.core.jobs import check_cancelled
+    from mrpytools.gui import jobs as GJ
+    from mrpytools.gui import mainwindow as M
+    win, w2 = win2
+    started, release = threading.Event(), threading.Event()
+
+    def stubborn(job, progress, cancelled):
+        started.set()
+        release.wait(30)                                 # (deaf to Cancel until released)
+        check_cancelled(cancelled)
+    saved, _, _ = _background_tsstats(win, monkeypatch, compute=stubborn)
+    monkeypatch.setattr(M, "JOB_SHUTDOWN_SECONDS", 0.3)
+    orphans = list(GJ._ORPHANS)
+    win._registered_actions["timeSeriesStats"].trigger()
+    qtbot.waitUntil(started.is_set, timeout=10000)
+    runner, job = win._jobs, win._jobs.job
+    try:
+        win.close()
+        assert job.cancel_requested and job.running and not runner.busy
+        assert any(r is runner for r in GJ._ORPHANS) and w2._jobs is runner
+        assert w2.statusBar().currentMessage().endswith("cancelled")
+    finally:
+        release.set()
+        qtbot.waitUntil(lambda: not job.running, timeout=10000)
+        GJ._ORPHANS[:] = orphans
+    assert saved == [] and job.outcome == "cancelled"
+    qtbot.wait(100)                                      # what the worker posted is ignored
 
 
 def test_glm_analysis_v2_menu_item_installs_the_analysis(glm_win, qtbot, monkeypatch):
@@ -5023,10 +5284,10 @@ def test_graph_window_draws_the_print_figure_and_saves_it(bare_ui, qtbot, tmp_pa
     assert t.border.color().getRgb()[:3] == (255, 255, 0)
     assert t.fill.color().getRgb()[:3] == (0, 0, 0)
     assert t.textItem.font().pointSizeF() == 10.0
-    # the File menu
+    # the File menu (and Quit, the application's: fixer FB2's)
     menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "File")
-    assert [a.text() for a in menu.actions() if not a.isSeparator()] == \
-        ["Save As...", "Print...", "Close Window"]
+    names = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert names[:3] == ["Save As...", "Print...", "Close Window"] and set(names[3:]) <= {"Quit"}
     assert w.print_action.shortcut() == QtGui.QKeySequence(QtGui.QKeySequence.StandardKey.Print)
     # saving
     pdf = w.save_figure(str(tmp_path / "fig.pdf"))
@@ -5130,3 +5391,348 @@ def test_file_print_item(win, qtbot, monkeypatch):
     act.trigger()                                          # Cancel: nothing new
     assert win._graph_win.spec is first
     g.close()
+
+
+def test_print_draws_at_the_printers_resolution(bare_ui, qtbot, tmp_path, monkeypatch):
+    """print_view asks for 72 dpi (one window pixel a point) only when the printer is not at
+    it, and draws at the resolution the printer has -- QPrinter.setResolution is a request,
+    which macOS's print engine answers with the printer's nearest resolution --: pyqtgraph's
+    symbols scaled by resolution/72. The print dialog's printer starts at the screen's
+    resolution (ScreenResolution), not at the printer's highest."""
+    from PySide6 import QtPrintSupport, QtWidgets
+    from mrpytools.gui import graphwindow as G
+    P = QtPrintSupport.QPrinter
+    h = bare_ui.show_figure(_print_like_figure())
+    w = h.window
+    qtbot.waitUntil(w.isVisible, timeout=5000)
+    scales = []
+    real = G.render_view
+
+    def spy(view, painter, target, bgcolor=None, *, scale=1.0):
+        scales.append(scale)
+        return real(view, painter, target, bgcolor, scale=scale)
+    monkeypatch.setattr(G, "render_view", spy)
+
+    class Stubborn(P):
+        """A printer that keeps its own resolution (300 dpi) whatever it is asked."""
+        def __init__(self, path, dpi):
+            super().__init__(P.PrinterMode.HighResolution)
+            self.setOutputFormat(P.OutputFormat.PdfFormat)
+            self.setOutputFileName(path)
+            P.setResolution(self, dpi)
+            self.asked = []
+
+        def setResolution(self, dpi):  # noqa: N802
+            self.asked.append(dpi)
+    stubborn = Stubborn(str(tmp_path / "p300.pdf"), 300)
+    w.print_to(stubborn)
+    assert stubborn.asked == [72] and scales[-1] == pytest.approx(300 / 72)
+    assert open(tmp_path / "p300.pdf", "rb").read(5) == b"%PDF-"
+    at72 = Stubborn(str(tmp_path / "p72.pdf"), 72)
+    w.print_to(at72)
+    assert at72.asked == [] and scales[-1] == 1.0          # (not asked again at 72)
+    willing = P(P.PrinterMode.HighResolution)               # Qt's PDF engine takes the request
+    willing.setOutputFormat(P.OutputFormat.PdfFormat)
+    willing.setOutputFileName(str(tmp_path / "w.pdf"))
+    w.print_to(willing)
+    assert willing.resolution() == 72 and scales[-1] == 1.0
+    seen = []
+
+    class Dialog:
+        def __init__(self, printer, parent=None):
+            seen.append(printer.resolution())
+
+        def setWindowTitle(self, title):  # noqa: N802
+            pass
+
+        def exec(self):
+            return QtWidgets.QDialog.DialogCode.Rejected
+    monkeypatch.setattr(QtPrintSupport, "QPrintDialog", Dialog)
+    assert w.print_dialog() is False
+    assert len(seen) == 1 and seen[0] <= 150                # (HighResolution: 600 or 1200)
+    h.close()
+
+
+def test_print_dialog_number_fields_refuse_values_out_of_range(qtbot):
+    """mrPrint's rows in the parameter dialog, as mrParamsDialog's buttonHandler treats a
+    number outside minmax (mrParamsDialog.m:575-597: the old value back, not clamped): Return
+    in upSampleFactor (default 0, minmax [1 inf]) keeps 0 -- it became 1, upsampling the
+    figure --; -1 typed in roiLineWidth gives the old 1 back -- it became 0, no ROIs --; in
+    range a number is taken; upSampleFactor's up button steps to 1, its down button is greyed
+    (a step below 1)."""
+    from PySide6 import QtWidgets
+    info = [["roiLineWidth", 1, "incdec=[-1 1]", "minmax=[0 inf]",
+             "Line width for drawing ROIs. Set to 0 if you don't want to display ROIs."],
+            ["upSampleFactor", 0, "type=numeric", "round=1", "incdec=[-1 1]", "minmax=[1 inf]",
+             "How many to upsample image by."]]
+    dlg = _glmv2_dialog(qtbot, info, title="Print figure options")
+    up = dlg._rows["upSampleFactor"].findChild(QtWidgets.QLineEdit)
+    width = dlg._rows["roiLineWidth"].findChild(QtWidgets.QLineEdit)
+    assert up.text() == "0"
+    up.editingFinished.emit()
+    assert up.text() == "0" and dlg.values()["upSampleFactor"] == 0
+    width.setText("-1")
+    width.editingFinished.emit()
+    assert width.text() == "1" and dlg.values()["roiLineWidth"] == 1
+    width.setText("2.5")
+    width.editingFinished.emit()
+    assert dlg.values()["roiLineWidth"] == 2.5
+    buttons = {b.text(): b for b in dlg._rows["upSampleFactor"].findChildren(QtWidgets.QToolButton)}
+    assert not buttons["▼"].isEnabled() and buttons["▲"].isEnabled()
+    buttons["▲"].click()
+    assert dlg.values()["upSampleFactor"] == 1 and up.text() == "1"
+    assert not buttons["▼"].isEnabled()
+    up.setText("-2")
+    up.editingFinished.emit()
+    assert up.text() == "1" and dlg.values()["upSampleFactor"] == 1
+
+
+# ==============================================================================================
+# Edit > Scan > Edit Stimfile (plot/editstimfile.py; agent C1)
+# ==============================================================================================
+def _edit_stimfile_window(scan_win):
+    """scan_win's session with the hand-worked stimfile of tests/test_editstimfile.py linked to
+    scan 1 (Etc/s1.mat, in tmp_path), and the menu item triggered."""
+    from test_editstimfile import write_tiny
+    from mrpytools.core.view import view_set
+    from mrpytools.plot import editstimfile as ES
+    w, root = scan_win
+    (root / "Etc").mkdir(exist_ok=True)
+    write_tiny(root / "Etc" / "s1.mat")
+    view_set(w.v, "auxParam", "stimFileName", "s1.mat", 1, 1)
+    w._update_registered_actions()
+    act = w._registered_actions["editStimfileMenuItem"]
+    assert act.isEnabled()
+    act.trigger()
+    h = w._ui.current_figure(ES.WINDOW)
+    assert h is not None and not h.closed
+    dialogs = _visible_params_dialogs(w, "Edit Stimfile")
+    assert len(dialogs) == 1
+    ed = ES._OPEN
+    assert ed is not None and ed.handle is h and ed.dialog is dialogs[0]
+    return w, root, h, dialogs[0], ed
+
+
+def test_edit_stimfile_window_and_dialog(scan_win, qtbot, monkeypatch):
+    """Edit > Scan > Edit Stimfile: the 'editStimfile' window -- the volume row titled with the
+    stimfile's description, its volumes numbered and volume 1 in red, the segment row -- and the
+    modeless 'Edit Stimfile' dialog (the stimfile popup, volnum, three buttons). volnum 2 moves
+    the red line; Delete volume redraws with one volume fewer; a click zooms every row (a double
+    click shows the whole run again); Save answered No writes nothing, Yes renames the original
+    to its backup and writes the edited stimfile; Export saves the variable to the file named;
+    closing the window closes the dialog."""
+    from PySide6 import QtWidgets
+    from mrpytools.io.matfile import loadmat
+    w, root, h, dlg, ed = _edit_stimfile_window(scan_win)
+    gw = h.window
+    qtbot.waitUntil(gw.isVisible, timeout=10000)
+    assert len(gw.plots) == 2
+    assert _title(gw.plots[0]).startswith("s1 (aTask.m, zTask.m) nVols: 2 (")
+    assert _title(gw.plots[1]) == "Segment trace"
+    assert [dlg._rows["stimFilename"].itemText(i)
+            for i in range(dlg._rows["stimFilename"].count())] == ["s1"]
+    assert [dlg._rows[n].text() for n in ("remove", "export", "save")] == [
+        "Delete volume", "Export to base workspace", "Save stimfile"]
+    edit = dlg._rows["volnum"].findChild(QtWidgets.QLineEdit)
+    assert edit.text() == "1"
+    edit.setText("2")
+    edit.editingFinished.emit()
+    assert ed.volnum == 2.0
+    np.testing.assert_allclose(h.spec.panels[0].traces[1].x, [2.5, 2.5])
+    dlg._rows["remove"].click()
+    assert ed.stimfile[0].myscreen.volnum == 1.0
+    qtbot.waitUntil(lambda: "nVols: 1 (" in _title(gw.plots[0]), timeout=5000)
+    h.click(1, 4.0, 1.0)
+    qtbot.waitUntil(lambda: abs(gw.plots[0].getViewBox().viewRange()[0][0] - 2.75) < 0.05,
+                    timeout=5000)
+    assert h.spec.panels[1].xlim == (2.75, 5.25)
+    h.click(0, 4.0, 1.0, frozenset({"double"}))
+    assert h.spec.panels[0].xlim == (0.0, 5.0)
+    path = root / "Etc" / "s1.mat"
+    before = path.read_bytes()
+    monkeypatch.setattr(w._ui, "ask_question", lambda *a, **k: "No")
+    dlg._rows["save"].click()
+    assert path.read_bytes() == before and not list((root / "Etc").glob("s1_backup_*.mat"))
+    monkeypatch.setattr(w._ui, "ask_question", lambda *a, **k: "Yes")
+    dlg._rows["save"].click()
+    backups = list((root / "Etc").glob("s1_backup_*.mat"))
+    assert len(backups) == 1 and backups[0].read_bytes() == before
+    assert loadmat(str(path))["myscreen"].volnum == 1.0
+    out = root / "exported.mat"
+    monkeypatch.setattr(w._ui, "put_file", lambda *a, **k: str(out))
+    dlg._rows["export"].click()
+    assert loadmat(str(out))["stimfile"].filename == str(path)
+    gw.close()
+    qtbot.waitUntil(lambda: not _visible_params_dialogs(w, "Edit Stimfile"), timeout=5000)
+    assert ed.closed and h.closed
+
+
+def test_edit_stimfile_ok_closes_and_no_stimfile_message(scan_win, qtbot):
+    """The dialog's OK closes the window too (nothing saved); on a scan without a stimfile the
+    item says MATLAB's '(editStimfile) No stimfiles to load' in the status bar and opens
+    nothing."""
+    from PySide6 import QtWidgets
+    from mrpytools.core.view import view_set
+    from mrpytools.plot import editstimfile as ES
+    w, root, h, dlg, ed = _edit_stimfile_window(scan_win)
+    bb = dlg.findChild(QtWidgets.QDialogButtonBox)
+    bb.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
+    qtbot.waitUntil(lambda: h.closed, timeout=5000)
+    assert ed.closed and not _visible_params_dialogs(w, "Edit Stimfile")
+    view_set(w.v, "curScan", 2)
+    w._registered_actions["editStimfileMenuItem"].trigger()
+    assert w.statusBar().currentMessage() == "(editStimfile) No stimfiles to load"
+    assert ES._OPEN is None and w._ui.current_figure(ES.WINDOW) is None
+
+
+# ==============================================================================================
+# Edit > Scan > View in mlrVol (plot/mlrvol.py; agent C2)
+# ==============================================================================================
+def _mlrvol_dialog(parent, title):
+    """The visible parameter dialog titled ``title`` (parented to ``parent``, or any top-level
+    one when ``parent`` is None)."""
+    from PySide6 import QtWidgets
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    pool = parent.findChildren(ParamsDialog) if parent is not None else [
+        w for w in QtWidgets.QApplication.topLevelWidgets() if isinstance(w, ParamsDialog)]
+    found = [d for d in pool if d.isVisible() and d.windowTitle() == title]
+    return found[0] if found else None
+
+
+def _field(dlg, name):
+    from PySide6 import QtWidgets
+    w = dlg._rows[name]
+    return w if isinstance(w, QtWidgets.QLineEdit) else w.findChild(QtWidgets.QLineEdit)
+
+
+@pytest.mark.session
+def test_view_in_mlrvol_item(win, qtbot, monkeypatch):
+    """Edit > Scan > View in mlrVol on the restored Averages scan: the figure -- three views of
+    the middle voxel, titled '<file>: Sagittal (54x204)' ..., labelled by the qform's directions
+    -- and the 'mlrVol coordinates' dialog (X, Y, Z, Volume, Value, the 'Mag' extra fields, the
+    Animate buttons, Controls, Close). The mouse over a view fills the fields without moving the
+    cursor; a click moves it; a frame typed redraws; Controls opens 'mlrVol Controls', whose Swap
+    XY transforms the volume (the labels follow); Close closes everything. Nothing is written
+    into the session."""
+    pytest.importorskip("pyqtgraph")
+    from pyqtgraph import ImageItem
+    from mrpytools.plot import mlrvol as MV
+    win._update_registered_actions()
+    act = win._registered_actions["scanViewInMlrVolMenuItem"]
+    assert act.isEnabled() and act.text() == "View in mlrVol"
+    act.trigger()
+    disp = MV.open_displays()[-1]
+    h = disp.handle
+    gw = h.window
+    qtbot.waitUntil(gw.isVisible, timeout=10000)
+    assert gw.windowTitle() == "mlrVol: tseries-180216-092303.img"
+    assert [_title(p) for p in gw.plots] == [
+        "tseries-180216-092303.img: Sagittal (54x204)",
+        "tseries-180216-092303.img: Coronal (168x204)",
+        "tseries-180216-092303.img: Axial (168x54)"]
+    imgs = [[it for it in p.items if isinstance(it, ImageItem)][0].image for p in gw.plots]
+    assert [i.shape for i in imgs] == [(204, 54, 3), (204, 168, 3), (54, 168, 3)]
+    import html
+    assert [html.unescape(gw.plots[1].getAxis(a).labelText) for a in ("bottom", "left")] == [
+        "left <- X -> right", "inferior <- Y -> superior"]
+    dlg = _mlrvol_dialog(win, "mlrVol coordinates")
+    assert dlg is not None and dlg is disp.coord_dialog
+    assert [_field(dlg, n).text() for n in ("X", "Y", "Z", "Volume")] == ["84", "102", "27", "80"]
+    assert _field(dlg, "Value").text() == "" and not _field(dlg, "Value").isEnabled()
+    assert "Mag X" in dlg._rows and dlg._rows["animateVolume"].text() == "Animate Volume"
+    # the mouse over the axial view: the fields follow, the cursor stays
+    h.move(2, 40.0, 10.0)
+    coord = disp.get_mouse_coord(3, 40.0, 10.0)
+    assert _field(dlg, "X").text() == "%d" % coord[0] and _field(dlg, "Value").text() != ""
+    assert disp.vol.coord[:3] == [84.0, 102.0, 27.0]
+    h.click(2, 40.0, 10.0)
+    assert disp.vol.coord[:3] == coord[:3]
+    vol = _field(dlg, "Volume")
+    vol.setText("5")
+    vol.editingFinished.emit()
+    assert disp.vol.coord[3] == 5.0 and len(disp.vol.data._kept) <= MV.FRAMES_KEPT
+    # Controls, Swap XY
+    dlg._rows["controls"].click()
+    ctl = _mlrvol_dialog(win, "mlrVol Controls")
+    assert ctl is not None and disp.controls_up
+    labels = list(disp.vol.disp_axis_labels)
+    ctl._rows["swapXY"].click()
+    qtbot.waitUntil(lambda: disp.vol.data.shape[:2] == [204, 168], timeout=5000)
+    assert disp.vol.disp_axis_labels != labels
+    dlg._rows["close"].click()
+    qtbot.waitUntil(lambda: h.closed, timeout=5000)
+    assert disp.closed and _mlrvol_dialog(win, "mlrVol coordinates") is None
+    assert _mlrvol_dialog(win, "mlrVol Controls") is None
+
+
+def test_view_in_mlrvol_animation_and_window_close(scan_win, qtbot):
+    """On a synthetic session: 'Animate Volume' steps the frame (drawn with drawnow, so a second
+    press stops it); closing the figure's window closes its dialogs; a missing file says so in
+    the status bar and opens nothing."""
+    import os
+    import time
+    from PySide6 import QtCore
+    from mrpytools.core.view import view_get
+    from mrpytools.plot import mlrvol as MV
+    w, root = scan_win
+    w._registered_actions["scanViewInMlrVolMenuItem"].trigger()
+    disp = MV.open_displays()[-1]
+    gw = disp.handle.window
+    qtbot.waitUntil(gw.isVisible, timeout=10000)
+    dlg = _mlrvol_dialog(w, "mlrVol coordinates")
+    steps = []
+    disp.pause = lambda: steps.append(disp.vol.coord[3])
+    button = dlg._rows["animateVolume"]
+    t0 = time.monotonic()
+    QtCore.QTimer.singleShot(400, button.click)                  # pressed again: stops
+    QtCore.QTimer.singleShot(8000, lambda: setattr(disp, "animating", 0))   # (safety)
+    button.click()
+    assert time.monotonic() - t0 < 6, "the button did not stop the animation"
+    assert disp.animating == 0 and steps and steps[-1] == disp.vol.coord[3]
+    assert _field(dlg, "Volume").text() == "%d" % disp.vol.coord[3]
+    gw.close()
+    qtbot.waitUntil(lambda: disp.closed, timeout=5000)
+    assert _mlrvol_dialog(w, "mlrVol coordinates") is None
+    os.remove(view_get(w.v, "tseriesPathStr"))
+    w._registered_actions["scanViewInMlrVolMenuItem"].trigger()
+    assert w.statusBar().currentMessage().startswith("(mlrVol) Could not load")
+    assert not MV.open_displays()
+
+
+def test_mlrvol_two_volumes_window(bare_ui, qtbot):
+    """mlrVol(d1, h1, d2, h2) (no menu item: from a script): two rows of views, the first with
+    the second volume's hot overlay blended in (true colour), and the alignment Controls --
+    Swap XY changes the vol2vol fields; Toggle overlay takes the overlay off."""
+    pytest.importorskip("pyqtgraph")
+    from pyqtgraph import ImageItem
+    from mrpytools.io import mlrimage as mi
+    from mrpytools.io.matfile import MatStruct
+    from mrpytools.plot import mlrvol as MV
+
+    def header(dim, q):
+        h = MatStruct()
+        h.dim = np.array([dim], dtype=float)
+        h.qform, h.sform = q, q
+        h.pixdim = np.array([[2.0, 2.0, 3.0]])
+        return mi.is_header(h)[1]
+    rng = np.random.default_rng(2)
+    q1 = np.array([[-2., 0, 0, 10], [0, 2, 0, -20], [0, 0, 3, -30], [0, 0, 0, 1]])
+    q2 = np.array([[-2., 0, 0, 12], [0, 2, 0, -18], [0, 0, 3, -30], [0, 0, 0, 1]])
+    disp = MV.mlr_vol(rng.normal(100, 9, (12, 11, 7)), header([12, 11, 7], q1),
+                      rng.normal(50, 5, (10, 9, 6)), header([10, 9, 6], q2), verbose=0,
+                      showControls=1)
+    gw = disp.handle.window
+    qtbot.waitUntil(gw.isVisible, timeout=10000)
+    assert len(gw.plots) == 6
+    first = [it for it in gw.plots[0].items if isinstance(it, ImageItem)][0].image
+    assert first.ndim == 3 and not np.all(first[..., 0] == first[..., 2])   # hot blended in
+    ctl = _mlrvol_dialog(None, "mlrVol Controls")
+    assert ctl is not None and "vol2vol" in ctl._rows and "toggleOverlay" in ctl._rows
+    before = disp.vols[1].xform.copy()
+    ctl._rows["swapXY"].click()
+    assert not np.array_equal(disp.vols[1].xform, before)
+    np.testing.assert_allclose(ctl.values()["vol2vol"], disp.vols[1].xform)
+    ctl._rows["toggleOverlay"].click()
+    assert disp.overlay_toggle_state == 0
+    disp.close()
+    assert disp.handle is None and _mlrvol_dialog(None, "mlrVol Controls") is None

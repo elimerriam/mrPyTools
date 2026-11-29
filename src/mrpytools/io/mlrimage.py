@@ -13,7 +13,20 @@ MATLAB                             Python
 ``mlrImageOrient(orient, d, h)``   :func:`image_orient`
 ``mlrImageGetNiftiHeader(h)``      :func:`get_nifti_header`
 ``mlrImageReadNiftiHeader(f)``     :func:`read_nifti_header`
+``mlrImageXform(d, h, ...)``       :func:`image_xform` (:func:`xform_plan`: the same without
+                                   the data -- the header, and the operations on each frame)
+``mlrImageOrient`` without data    :func:`orient_plan`
+``mlrImageSave(filename, d, h)``   :func:`image_save` (NIfTI; also frame by frame)
+``mlrImageHeaderDisp(h)``          :func:`header_disp_text`
+``mlrImageHeaderEdit(h)``          :func:`header_edit` (and its ``setXform``: :func:`set_xform`)
+``mlrImageArgFilename(arg)``       :func:`arg_filename`
+``mlrnum2str`` (MatlabUtilities)   :func:`mlrnum2str`
+``makeRotMatrix3D``                :func:`make_rot_matrix_3d`
 =================================  ==========================================================
+
+The functions of the second half serve mlrVol (plot/mlrvol.py, Edit > Scan > View in mlrVol).
+mlrImageXform there works on one 3-D frame at a time (:class:`FrameOp`): a 4-D series is never
+held whole. MATLAB's errors fixed in it are listed in :func:`xform_plan`.
 
 An mlrImage header is a :class:`MatStruct` with the fields (sorted, as MATLAB's
 ``orderfields``) ``base, dim, ext, filename, hdr, nDim, pixdim, qform, sform, talInfo, type,
@@ -49,7 +62,10 @@ from ..core.mlrutil import getext, setext, stripext
 
 __all__ = ["header_load", "image_load", "is_header", "get_axis_labels", "image_orient",
            "get_nifti_header", "read_nifti_header", "load_associated_matlab_header",
-           "matlab_size", "loaded_header", "is_image", "get_all_filenames"]
+           "matlab_size", "loaded_header", "is_image", "get_all_filenames",
+           "mlrnum2str", "make_rot_matrix_3d", "FrameOp", "XformPlan", "xform_plan",
+           "image_xform", "orient_plan", "apply_frame_ops", "header_disp_text", "header_edit",
+           "set_xform", "image_save", "arg_filename", "nifti_frame_shape"]
 
 _HEADER_FIELDS = ("dim", "nDim", "pixdim", "qform", "sform", "vol2mag", "vol2tal", "base", "hdr",
                   "ext", "type", "filename", "talInfo")
@@ -757,3 +773,884 @@ def read_nifti_header(fname):
     dm[k:, 0] = 1
     hdr.dim = dm
     return hdr
+
+
+# ==============================================================================================
+# mrTools' mlrnum2str and makeRotMatrix3D (mrUtilities/MatlabUtilities), as mlrVol uses them
+# ==============================================================================================
+def _sprintf_f(x, digits: int) -> str:
+    """MATLAB ``sprintf('%0.0<digits>f', x)``: C's %f, and 'NaN', 'Inf', '-Inf'."""
+    x = float(x)
+    if np.isnan(x):
+        return "NaN"
+    if np.isinf(x):
+        return "Inf" if x > 0 else "-Inf"
+    return "%.*f" % (int(digits), x)
+
+
+def _sig_figs(a: np.ndarray, max_sig_figs=None) -> np.ndarray:
+    """mlrnum2str's getSigFigs: the decimals each element needs -- the first k (1, 2, ...) at
+    which ``round(x*10^k)/10^k`` is within ``minDiff`` of x (at most 6 and minDiff 1e-10 without
+    ``max_sig_figs``, else ``max_sig_figs`` and 10^(-2*max_sig_figs)); 0 for NaN and Inf, all 0
+    when ``max_sig_figs`` is 0."""
+    from ..mlab import mround
+    out = np.zeros(a.shape, dtype=int)
+    if max_sig_figs is not None and max_sig_figs == 0:
+        return out
+    if max_sig_figs is None:
+        top, min_diff = 6, 1e-10
+    else:
+        top, min_diff = int(max_sig_figs), 10.0 ** (-2 * max_sig_figs)
+    for idx, x in np.ndenumerate(a):
+        if not np.isfinite(x):
+            continue
+        k = 0
+        for k in range(1, top + 1):
+            p = 10.0 ** k
+            if abs(float(mround(x * p)) / p - x) < min_diff:
+                break
+        out[idx] = k
+    return out
+
+
+def mlrnum2str(num, sigfigs=2, compact=True, tabs=False) -> str:
+    """mrTools' ``mlrnum2str(num, 'sigfigs=..', 'compact=..', 'tabs=..')`` (mynum2str): a scalar,
+    vector or matrix with ``sigfigs`` decimals (-1: as many as the numbers need, at most 6),
+    each number rounded half away from zero first; ``compact`` (default) gives every number only
+    the decimals it needs, ``compact=False`` aligns the columns ('  12.100  -0.001'); rows of a
+    matrix on separate lines. '' for an empty value; a value of more than two dimensions gives
+    '' (MATLAB prints a message)."""
+    from ..mlab import mround, sprintf_i
+    if num is None:
+        return ""
+    a = np.asarray(num, dtype=float)
+    if a.size == 0:
+        return ""
+    if a.ndim > 2:
+        mlr.disp("(mynum2str) Can not display %i dimensional matrix" % 2)
+        return ""
+    a = a.reshape(1, -1) if a.ndim < 2 else a
+    sig_each = None
+    if sigfigs == -1:
+        sig_each = _sig_figs(a)
+        sigfigs = int(sig_each.max())
+    if compact and sig_each is None:
+        sig_each = _sig_figs(a, sigfigs)
+    # maxnumdigits: the digits left of the decimal point of the largest finite magnitude
+    vals = np.abs(a[~np.isinf(a)])
+    if vals.size == 0:
+        maxnumdigits = 0
+    else:
+        finite = vals[~np.isnan(vals)]
+        top = float(np.floor(finite.max())) if finite.size else np.nan
+        maxnumdigits = len(sprintf_i(top))
+    if np.any(~np.isfinite(a)):
+        neg_inf = bool(np.any(a[np.isinf(a)] < 0))
+        if sigfigs == 0:
+            maxnumdigits = max(maxnumdigits, 3)
+        else:
+            maxnumdigits = max(maxnumdigits, 2)
+        if neg_inf:
+            maxnumdigits = max(maxnumdigits, 4)
+    scale = 10.0 ** sigfigs
+    rows = []
+    for j in range(a.shape[0]):            # MATLAB loops over the rows of num (num' columns)
+        s = ""
+        for i in range(a.shape[1]):
+            x = a[j, i]
+            if compact:
+                digits, pad, tail = int(sig_each[j, i]), "", ""
+            else:
+                pad = "" if x < 0 else " "
+                if not np.isfinite(x):
+                    left = 2 if sigfigs > 0 else 3
+                else:
+                    left = len(sprintf_i(float(np.floor(abs(x)))))
+                pad += " " * max(0, maxnumdigits - left)
+                digits = int(sigfigs)
+                tail = " " * int(sigfigs) if not np.isfinite(x) else ""
+            r = float(mround(x * scale)) / scale if np.isfinite(x) else x
+            piece = pad + _sprintf_f(r, digits) + " " + tail
+            if tabs:
+                piece = piece[:-1] + "\t"
+            s += piece
+        rows.append(s[:-1])
+    return "\n".join(rows)
+
+
+def make_rot_matrix_3d(alpha=0.0, beta=0.0, gamma=0.0, offset=None, deg=False) -> np.ndarray:
+    """mrTools' ``makeRotMatrix3D(alpha, beta, gamma, <offset>, <deg>)``: the Euler rotation
+    ``Ry(alpha) * Rx(beta) * Rz(gamma)`` (MATLAB's formula: ``[ca 0 -sa;0 1 0;sa 0 ca] * [1 0 0;
+    0 cb -sb;0 sb cb] * [cg -sg 0;sg cg 0;0 0 1]``), 3 x 3 -- or 4 x 4 with ``offset`` as its
+    translation. Angles in radians, or degrees with ``deg`` (``(angle/360)*2*pi``)."""
+    alpha, beta, gamma = float(alpha), float(beta), float(gamma)
+    if deg:
+        alpha, beta, gamma = ((x / 360.0) * 2 * np.pi for x in (alpha, beta, gamma))
+    ca, sa = np.cos(alpha), np.sin(alpha)
+    cb, sb = np.cos(beta), np.sin(beta)
+    cg, sg = np.cos(gamma), np.sin(gamma)
+    r = (np.array([[ca, 0, -sa], [0, 1, 0], [sa, 0, ca]])
+         @ np.array([[1, 0, 0], [0, cb, -sb], [0, sb, cb]])
+         @ np.array([[cg, -sg, 0], [sg, cg, 0], [0, 0, 1]]))
+    if offset is None:
+        return r
+    out = np.eye(4)
+    out[:3, :3] = r
+    out[:3, 3] = np.ravel(np.asarray(offset, dtype=float))[:3]
+    return out
+
+
+# ==============================================================================================
+# mlrImageXform and mlrImageOrient, one 3-D frame at a time
+# ==============================================================================================
+class FrameOp:
+    """One step of mlrImageXform / mlrImageOrient on a 3-D frame (x, y, z): ``op(frame)`` is the
+    new frame (a new array; the frame given is not changed) and ``op.shape(shape3)`` its shape.
+    MATLAB applies the step to the whole (x, y, z, ...) array at once; applied to every frame it
+    gives the same numbers."""
+
+    def shape(self, s) -> tuple:
+        return tuple(int(x) for x in s)
+
+    def __call__(self, frame):
+        raise NotImplementedError
+
+
+class _Permute(FrameOp):
+    """``permute(d, [o1 o2 o3 4 ...])`` (swapXY/XZ/YZ, mlrImageOrient's permutation)."""
+
+    def __init__(self, order):
+        self.order = tuple(int(o) for o in order)
+
+    def shape(self, s):
+        return tuple(int(s[o]) for o in self.order)
+
+    def __call__(self, frame):
+        return np.transpose(np.asarray(frame), self.order)
+
+    def __repr__(self):
+        return f"Permute{tuple(o + 1 for o in self.order)}"
+
+
+class _Flip(FrameOp):
+    """``flipdim(d, axis)`` (flipX/Y/Z, mlrImageOrient's flips)."""
+
+    def __init__(self, axis):
+        self.axis = int(axis)
+
+    def __call__(self, frame):
+        return np.flip(np.asarray(frame), axis=self.axis)
+
+    def __repr__(self):
+        return f"Flip({self.axis + 1})"
+
+
+class _Crop(FrameOp):
+    """``d(xMin:xMax, yMin:yMax, zMin:zMax, :)`` (adjustDims), 1-based inclusive ranges."""
+
+    def __init__(self, ranges):
+        self.ranges = tuple((int(a), int(b)) for a, b in ranges)
+
+    def shape(self, s):
+        return tuple(b - a + 1 for a, b in self.ranges)
+
+    def __call__(self, frame):
+        (x0, x1), (y0, y1), (z0, z1) = self.ranges
+        return np.asarray(frame)[x0 - 1:x1, y0 - 1:y1, z0 - 1:z1]
+
+    def __repr__(self):
+        return f"Crop{self.ranges}"
+
+
+#: query points interpolated at a time (bounds the temporaries of a rotation of a large volume)
+_INTERP_BLOCK = 1 << 20
+
+
+def _interpn3(frame, q1, q2, q3, method):
+    """MATLAB ``interpn(V, X1, X2, X3, method)`` of a 3-D V on its default grid (X1 indexes
+    dimension 1, ...; 1-based), NaN outside -- render/imgproc.py interp3 with x and y swapped
+    (its x is dimension 2). 'nearest' and 'linear' (what interp3 has; MATLAB also has 'cubic',
+    'spline', 'pchip', 'makima'). A dimension of length 1 is allowed (MATLAB's griddedInterpolant
+    refuses it)."""
+    from ..render.imgproc import interp3
+    return interp3(frame, q2, q1, q3, method, np.nan)
+
+
+class _Shift(FrameOp):
+    """mlrImageXform's shift: ``interpn(d, ndgrid(1+sx:dim1+sx, 1+sy:dim2+sy, 1+sz:dim3+sz),
+    method)`` -- the frame sampled at the shifted grid (NaN outside)."""
+
+    def __init__(self, x, y, z, method):
+        self.x, self.y, self.z = (np.ravel(v).astype(float) for v in (x, y, z))
+        self.method = str(method)
+
+    def shape(self, s):
+        return (self.x.size, self.y.size, self.z.size)
+
+    def __call__(self, frame):
+        f = np.asarray(frame)
+        f = f.reshape(f.shape + (1,) * (3 - f.ndim)) if f.ndim < 3 else f
+        out = np.empty(self.shape(f.shape), dtype=np.result_type(f.dtype, np.float64))
+        q1, q2 = np.meshgrid(self.x, self.y, indexing="ij")
+        per = max(1, _INTERP_BLOCK // max(1, q1.size))
+        for k0 in range(0, self.z.size, per):
+            zs = self.z[k0:k0 + per]
+            a1 = np.repeat(q1[:, :, None], zs.size, axis=2)
+            a2 = np.repeat(q2[:, :, None], zs.size, axis=2)
+            a3 = np.broadcast_to(zs[None, None, :], a1.shape)
+            out[:, :, k0:k0 + zs.size] = _interpn3(f, a1, a2, a3, self.method)
+        return out
+
+    def __repr__(self):
+        return f"Shift(x {self.x[0]}..{self.x[-1]}, y {self.y[0]}..{self.y[-1]}, " \
+               f"z {self.z[0]}..{self.z[-1]}, {self.method})"
+
+
+class _Rotate(FrameOp):
+    """mlrImageXform's rotation: every voxel (x, y, z) of a dim1 x dim2 x dim3 grid taken from
+    ``rotMatrix * [x - dim1/2; y - dim2/2; z - dim3/2; 1] + dim/2`` of the frame (interpn, NaN
+    outside), then reshaped to dim1 x dim2 x dim3."""
+
+    def __init__(self, rot, dims, method):
+        self.rot = np.asarray(rot, dtype=float)
+        self.dims = tuple(int(d) for d in dims)
+        self.method = str(method)
+
+    def shape(self, s):
+        return self.dims
+
+    def __call__(self, frame):
+        f = np.asarray(frame)
+        f = f.reshape(f.shape + (1,) * (3 - f.ndim)) if f.ndim < 3 else f
+        nx, ny, nz = self.dims
+        out = np.empty(self.dims, dtype=np.result_type(f.dtype, np.float64))
+        x = np.arange(1, nx + 1, dtype=float) - nx / 2
+        y = np.arange(1, ny + 1, dtype=float) - ny / 2
+        z = np.arange(1, nz + 1, dtype=float) - nz / 2
+        gx, gy = np.meshgrid(x, y, indexing="ij")
+        per = max(1, _INTERP_BLOCK // max(1, gx.size))
+        r = self.rot
+        for k0 in range(0, nz, per):
+            zs = z[k0:k0 + per]
+            n = zs.size
+            coords = np.ones((4, gx.size * n))
+            coords[0] = np.repeat(gx[:, :, None], n, axis=2).ravel(order="F")
+            coords[1] = np.repeat(gy[:, :, None], n, axis=2).ravel(order="F")
+            coords[2] = np.broadcast_to(zs[None, None, :], (nx, ny, n)).ravel(order="F")
+            c = r @ coords
+            c1 = c[0] + nx / 2
+            c2 = c[1] + ny / 2
+            c3 = c[2] + nz / 2
+            vals = _interpn3(f, c1, c2, c3, self.method)
+            out[:, :, k0:k0 + n] = vals.reshape((nx, ny, n), order="F")
+        return out
+
+    def __repr__(self):
+        return f"Rotate({self.dims}, {self.method})"
+
+
+def apply_frame_ops(frame, ops):
+    """``frame`` (x, y, z) taken through the :class:`FrameOp` s ``ops`` in order."""
+    f = np.asarray(frame)
+    for op in ops:
+        f = op(f)
+    return f
+
+
+def _size3(shape) -> list:
+    """A MATLAB size padded to at least three entries with 1."""
+    s = [int(x) for x in shape]
+    return s + [1] * (3 - len(s)) if len(s) < 3 else s
+
+
+def _msize(shape) -> list:
+    """MATLAB's ``size``: trailing singleton dimensions beyond the second dropped."""
+    s = [int(x) for x in shape]
+    while len(s) > 2 and s[-1] == 1:
+        s.pop()
+    return s
+
+
+class XformPlan:
+    """What :func:`xform_plan` returns: ``h`` (the header after the transformation), ``xform``
+    (mlrImageXform's third output: from the new voxel coordinates to the old, a 4 x 4 -- with a
+    crop, MATLAB adds a translation in mm to it), ``ops`` (the :class:`FrameOp` s each 3-D frame
+    goes through; none without applyToData), ``shape`` (the data's MATLAB size after) and
+    ``messages`` (what MATLAB prints with verbose)."""
+
+    def __init__(self, h, xform, ops, shape, messages):
+        self.h, self.xform, self.ops, self.shape, self.messages = h, xform, ops, shape, messages
+
+    def __repr__(self):
+        return f"XformPlan(shape={self.shape}, ops={self.ops})"
+
+
+def _as_matrix(m):
+    return None if is_empty(m) else np.asarray(m, dtype=float)
+
+
+def xform_plan(h, size, *, swapXY=0, swapXZ=0, swapYZ=0, flipX=0, flipY=0, flipZ=0,  # noqa: N803
+               shiftX=0, shiftY=0, shiftZ=0, rotateXY=0, rotateXZ=0, rotateYZ=0,
+               xMin=1, xMax=np.inf, yMin=1, yMax=np.inf, zMin=1, zMax=np.inf,
+               applyToHeader=1, applyToData=1, interpMethod=None, verbose=1,
+               matlab=False) -> XformPlan:
+    """mlrImageXform(data, h, 'swapXY', ..., 'xMin', ...) for an image of MATLAB size ``size``
+    with header ``h``, without the data: the new header, mlrImageXform's ``xform`` and the
+    operations every 3-D frame goes through (:class:`XformPlan`). The steps in MATLAB's order --
+    swapXY, swapXZ, swapYZ, flipX, flipY, flipZ, the shift, the rotation, then the crop
+    (adjustDims) -- each changing the data and, with ``applyToHeader``, the qform and sform
+    (``h.qform*xform``) and ``h.dim``; then ``pixdim(1:3) = abs(xform(1:3,1:3)*pixdim(1:3)')``.
+    The shift and the rotation interpolate with ``interpMethod`` (default the interpMethod
+    preference; 'nearest' and 'linear' here), NaN outside.
+
+    MATLAB errors fixed (``matlab=True`` reproduces them; docs/differences.md, "View in mlrVol"):
+
+    * the rotation turns the data about voxel ``dim/2`` (1-based: ``(1:dim)-dim/2``) but the
+      header about ``dim/2`` in the 0-based coordinates the qform takes -- voxel ``dim/2+1`` --
+      so the qform and sform of a rotated image are off by ``(I-R)*[1 1 1]'`` voxels
+      (mlrImageXform.m:147-170): here the header turns about the data's centre;
+    * the crop (adjustDims) moves the qform's origin but not the sform's
+      (mlrImageXform.m:245-250): here both move;
+    * a crop without a qform errors (``[] * [xMin yMin zMin 1]'``): here the qform is left
+      empty;
+    * the shift and the rotation of a 4-D image error (interpn is given three coordinate arrays
+      for four dimensions) and of an image with a single slice (griddedInterpolant needs two
+      points per dimension): here every frame is shifted or rotated;
+    * a rotation with ``applyToData=0`` errors (rotMatrix is made only with the data): here the
+      header turns.
+    """
+    from ..core.prefs import get_pref
+    from ..core.viewget_analysis import MatlabError
+    from ..mlab import mcolon, mround
+
+    size = [int(s) for s in size]
+    # mlrImageLoad(data, h, 'returnRaw=1'): the header's dims from the data, then mlrImageIsHeader
+    h = h.copy(deep=False)
+    h.dim = as_row(size)
+    h.nDim = float(len(size))
+    _, h = is_header(h)
+    n_dim = int(as_floats(h.nDim)[0])
+    if interpMethod is None or is_empty(interpMethod):
+        interpMethod = get_pref("interpMethod") or "linear"
+    if isinstance(interpMethod, (list, tuple)):
+        interpMethod = interpMethod[0]
+    interp = str(interpMethod)
+    xform = np.eye(4)
+    shape = _size3(size)              # the data's size (x, y, z, ...)
+    ops = []
+    msgs = []
+
+    def say(text):
+        if verbose:
+            msgs.append(text)
+
+    def hdim():
+        return as_floats(h.dim)
+
+    def apply_xform(m):
+        """applyXform: the total xform, qform, sform and h.dim follow (with applyToHeader)."""
+        nonlocal xform
+        if not applyToHeader:
+            return
+        m = np.asarray(m, dtype=float)
+        xform = xform @ m
+        q, s = _as_matrix(h.qform), _as_matrix(h.sform)
+        if q is not None:
+            h.qform = q @ m
+        if s is not None:
+            h.sform = s @ m
+        sized = _msize(shape)
+        dim = hdim()
+        for i, v in enumerate(sized):
+            if i < len(dim):
+                dim[i] = float(v)
+            else:
+                dim.append(float(v))
+        h.dim = as_row(dim)
+
+    is_4d = len(_msize(shape)) > 3
+    for flag, name, order, m in ((swapXY, "XY", (1, 0, 2), [[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0]]),
+                                 (swapXZ, "XZ", (2, 1, 0), [[0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0]]),
+                                 (swapYZ, "YZ", (0, 2, 1), [[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0]])):
+        if flag:
+            say(f"(mlrImageXform) Swapping {name}")
+            if applyToData:
+                op = _Permute(order)
+                ops.append(op)
+                shape[:3] = op.shape(shape[:3])
+            apply_xform(np.vstack([np.asarray(m, float), [0, 0, 0, 1]]))
+    for flag, axis, name in ((flipX, 0, "X"), (flipY, 1, "Y"), (flipZ, 2, "Z")):
+        if flag:
+            say(f"(mlrImageXform) Flipping {name}")
+            if applyToData:
+                ops.append(_Flip(axis))
+            m = np.eye(4)
+            m[axis, axis] = -1
+            m[axis, 3] = hdim()[axis] - 1
+            apply_xform(m)
+    shifts = [float(shiftX), float(shiftY), float(shiftZ)]
+    if any(s != 0 for s in shifts):
+        say("(mlrImageXform) Using %s to shift by: [%s]" % (interp, mlrnum2str(shifts)))
+        if applyToData:
+            if matlab and (is_4d or 1 in shape[:3]):
+                raise MatlabError("(mlrImageXform) interpn fails here in MATLAB: "
+                                  + ("a 4-D image" if is_4d else "a single slice")
+                                  + " (mlrImageXform.m:136)")
+            d = hdim()
+            grids = [mcolon(1 + shifts[i], 1, d[i] + shifts[i]) for i in range(3)]
+            op = _Shift(grids[0], grids[1], grids[2], interp)
+            ops.append(op)
+            shape[:3] = op.shape(shape[:3])
+        t = np.eye(4)
+        t[:3, 3] = shifts
+        apply_xform(t)
+    rots = [float(rotateXY), float(rotateXZ), float(rotateYZ)]
+    if any(r != 0 for r in rots):
+        say("(mlrImageXform) Using %s to rotate: %s" % (interp, mlrnum2str(rots)))
+        rot = make_rot_matrix_3d(np.pi * rots[1] / 180, np.pi * rots[2] / 180,
+                                 np.pi * rots[0] / 180, [0, 0, 0])
+        d = hdim()
+        if applyToData:
+            if matlab and (is_4d or 1 in shape[:3]):
+                raise MatlabError("(mlrImageXform) interpn fails here in MATLAB: "
+                                  + ("a 4-D image" if is_4d else "a single slice")
+                                  + " (mlrImageXform.m:165)")
+            ops.append(_Rotate(rot, (int(d[0]), int(d[1]), int(d[2])), interp))
+            shape[:3] = [int(d[0]), int(d[1]), int(d[2])]
+        elif matlab and applyToHeader:
+            raise MatlabError("Undefined function or variable 'rotMatrix'. (mlrImageXform.m:170)")
+        center = [d[i] / 2 for i in range(3)]
+        if not matlab:
+            center = [c - 1 for c in center]   # the data's centre, dim/2 (1-based), 0-based
+        s = np.eye(4)
+        s[:3, 3] = center
+        apply_xform(s @ rot @ np.linalg.inv(s))
+    # adjustDims
+    if not (xMin == 1 and xMax == np.inf and yMin == 1 and yMax == np.inf and zMin == 1
+            and zMax == np.inf):
+        dims = shape
+        lo = [int(mround(max(1, v))) for v in (xMin, yMin, zMin)]
+        hi = [int(mround(min(v, dims[i]))) for i, v in enumerate((xMax, yMax, zMax))]
+        if any(hi[i] < lo[i] for i in range(3)):
+            msgs.append("(mlrImageXform:adjustDims) Could not adjust dims to [%i:%i,%i:%i,%i:%i]"
+                        % (lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]))
+        else:
+            if applyToData:
+                op = _Crop(list(zip(lo, hi)))
+                ops.append(op)
+                shape[:3] = op.shape(shape[:3])
+            q = _as_matrix(h.qform)
+            corner = np.array([lo[0], lo[1], lo[2], 1.0])
+            if q is None:
+                if matlab:
+                    raise MatlabError("Inner matrix dimensions must agree: the image has no "
+                                      "qform (mlrImageXform.m:245)")
+                t = np.zeros((4, 4))
+            else:
+                v = q @ corner - q @ np.ones(4)
+                t = np.zeros((4, 4))
+                t[:3, 3] = v[:3]
+            if applyToHeader:
+                if q is not None:
+                    h.qform = t + q
+                sf = _as_matrix(h.sform)
+                if not matlab and sf is not None:
+                    w = sf @ corner - sf @ np.ones(4)
+                    ts = np.zeros((4, 4))
+                    ts[:3, 3] = w[:3]
+                    h.sform = ts + sf
+            xform = xform + t
+            h.dim = as_row(_msize(shape))
+    # h.dim = size(d); h.dim(end+1:h.nDim) = 1
+    dim = [float(v) for v in _msize(shape)]
+    dim += [1.0] * max(0, n_dim - len(dim))
+    h.dim = as_row(dim)
+    if applyToHeader:
+        pix = as_floats(h.pixdim)
+        if len(pix) >= 3:
+            with np.errstate(invalid="ignore"):
+                pix[:3] = list(np.abs(xform[:3, :3] @ np.array(pix[:3])))
+            h.pixdim = as_row(pix)
+    return XformPlan(h, xform, ops, _msize(shape), msgs)
+
+
+def image_xform(data, h, *, matlab=False, **commands):
+    """``[d h xform] = mlrImageXform(data, h, 'swapXY', 1, ...)`` -> ``(d, h, xform)``: the data
+    (double: MATLAB's mlrImageParseArgs converts them) taken through :func:`xform_plan`'s
+    operations frame by frame, the new header and the xform. ``commands``: mlrImageXform's
+    arguments by name (swapXY, ..., xMin, ..., applyToHeader, applyToData, interpMethod,
+    verbose); MATLAB's verbose messages go to ``mlr.disp``."""
+    a = np.asarray(data)
+    a = a.astype(np.complex128 if a.dtype.kind == "c" else np.float64, copy=False)
+    size = matlab_size(a)
+    plan = xform_plan(h, size, matlab=matlab, **commands)
+    for m in plan.messages:
+        mlr.disp(m)
+    if not plan.ops:
+        return a, plan.h, plan.xform
+    s = _size3(size)
+    a5 = a.reshape(s[:3] + [int(np.prod(s[3:])) if len(s) > 3 else 1], order="F")
+    frames = [apply_frame_ops(a5[:, :, :, k], plan.ops) for k in range(a5.shape[3])]
+    out = np.stack(frames, axis=3).reshape(tuple(frames[0].shape) + tuple(s[3:]), order="F") \
+        if len(s) > 3 else frames[0]
+    return drop_trailing_singletons(out), plan.h, plan.xform
+
+
+def orient_plan(orient, h, size):
+    """mlrImageOrient(orient, data, h) for an image of MATLAB size ``size``, without the data:
+    ``(ops, h, xform)`` -- the flips and the permutation every 3-D frame goes through, the new
+    header and the xform (new voxel coordinates to the old, 0-based) -- or, where MATLAB returns
+    early with a message (an orientation without one each of L/R, P/A, I/S; no qform),
+    ``([], h, None)`` with the header as mlrImageLoad gives it back. Frame by frame
+    :func:`image_orient` (which reorients data held in memory)."""
+    h = loaded_header(h, [int(s) for s in size])
+    letters = "LRPAIS"
+    axis_index = [letters.index(c) + 1 if c in letters else 0 for c in str(orient)]
+    desired_axis = np.ceil(np.array(axis_index) / 2).astype(int)
+    desired_dir = np.array([1 if a % 2 == 1 else -1 for a in axis_index])
+    desired_axis_reverse = np.argsort(desired_axis, kind="stable") + 1
+    if len(set(desired_axis.tolist())) != 3 or 0 in axis_index:
+        mlr.disp("(mlrImageOrient) Invalid orientation, must have one each of the 3 axis: L/R P/A I/S")
+        return [], h, None
+    if not is_header(h, fill=False):
+        mlr.disp("(mlrImageOrient) Header is not a standard mlrImage header")
+        return [], h, None
+    if is_empty(h.qform):
+        mlr.disp("(mlrImageOrient) No qform available in image header")
+        return [], h, None
+    labels = get_axis_labels(h.qform)
+    lab_mapping = labels.mapping.ravel().astype(int)
+    lab_reverse = labels.reverseMapping.ravel().astype(int)
+    axis_mapping = desired_axis_reverse[lab_mapping - 1]
+    axis_reverse_mapping = lab_reverse[desired_axis - 1]
+    desired_dir = desired_dir[axis_mapping - 1]
+    axis_dir = labels.dir.ravel()
+    ops = [_Flip(i) for i in range(3) if axis_dir[i] * desired_dir[i] == -1]
+    perm = _Permute([int(a) - 1 for a in axis_reverse_mapping])
+    if perm.order != (0, 1, 2):
+        ops.append(perm)
+    dim0 = as_floats(h.dim)
+    xform = np.zeros((4, 4))
+    for i in range(3):
+        xform[i, axis_mapping[i] - 1] = axis_dir[i] * desired_dir[i]
+        if axis_dir[i] * desired_dir[i] == -1:
+            xform[i, 3] = dim0[i] - 1
+    xform[3, :] = [0, 0, 0, 1]
+    h = h.copy(deep=False)
+    h.qform = np.asarray(h.qform, dtype=float) @ xform
+    if not is_empty(h.sform):
+        h.sform = np.asarray(h.sform, dtype=float) @ xform
+    pix = as_floats(h.pixdim)
+    if len(pix) >= 3:
+        with np.errstate(invalid="ignore"):
+            pix[:3] = list(np.abs(xform[:3, :3] @ np.array(pix[:3])))
+        h.pixdim = as_row(pix)
+    shape = _size3([int(x) for x in size])
+    shape[:3] = perm.shape(shape[:3])
+    h.dim = as_row(_msize(shape))
+    return ops, h, xform
+
+
+# ==============================================================================================
+# mlrImageHeaderDisp, mlrImageHeaderEdit, mlrImageArgFilename
+# ==============================================================================================
+def disp_header(header: str = "", length: int = 60, c: str = "=") -> str:
+    """mrTools' dispHeader (also mlrVol's copy): ``header`` centred in a line of ``c`` --
+    '==== text ====' -- or above and below it between two full lines when it is too long; a
+    full line for no text."""
+    header = str(header)
+    n = len(header)
+    if n + 2 >= length:
+        return "\n".join([c * length, header, c * length])
+    if n == 0:
+        return c * length
+    filler = (length - (n + 2)) / 2
+    return "%s %s %s" % (c * int(np.floor(filler)), header, c * int(np.ceil(filler)))
+
+
+def header_disp_text(h, verbose=1) -> str:
+    """mlrImageHeaderDisp(h, 'verbose', verbose): the lines MATLAB prints for an mlrImage header --
+    the file name between '=' lines, type, dim and pixdim, the qform and sform (with their codes
+    when the NIfTI header has them), vol2mag and vol2tal, the orientation the qform gives, the
+    talairach points; with ``verbose > 1`` every field of the file's own header."""
+    from ..core.mlrutil import get_last_dir
+    from ..mlab import sprintf_i
+    lines = [disp_header(h.filename)]
+    if h.ext:
+        lines.append("type: %s (%s)" % (h.type, h.ext))
+    else:
+        lines.append("type: %s" % h.type)
+    lines.append("dim: [%s]" % mlrnum2str(np.ravel(np.asarray(h.dim, float)), sigfigs=0))
+    lines.append("pixdim: [%s]" % mlrnum2str(np.ravel(np.asarray(h.pixdim, float))))
+    hdr = h.get("hdr") if isinstance(h, MatStruct) else None
+    hdr = hdr if isinstance(hdr, MatStruct) else None
+    for name in ("qform", "sform"):
+        m = h.get(name)
+        if not is_empty(m):
+            lines.append("%s:" % name)
+            lines.append(mlrnum2str(np.asarray(m, float), compact=False, sigfigs=-1))
+            code = name + "_code"
+            if hdr is not None and code in hdr:
+                lines.append("%s: %s" % (code, sprintf_i(np.ravel(hdr[code])[0])))
+    for name in ("vol2mag", "vol2tal"):
+        m = h.get(name)
+        if not is_empty(m):
+            lines.append("%s:" % name)
+            lines.append(mlrnum2str(np.asarray(m, float), compact=False, sigfigs=-1))
+    labels = get_axis_labels(h.qform) if not is_empty(h.qform) else None
+    if labels is not None:
+        lines.append("Volume orientation is: %s" % labels.orient)
+        for k, name in enumerate("XYZ"):
+            lines.append("Axis %s goes from %s to %s" % (name, labels.dirLabels[k][0],
+                                                       labels.dirLabels[k][1]))
+    tal = h.get("talInfo")
+    if not is_empty(tal):
+        lines.append(disp_header("%s (Talairach info)" % get_last_dir(h.filename)))
+        for f in ("AC", "PC", "SAC", "IAC", "PPC", "AAC", "LAC", "RAC"):
+            lines.append("%s: [%s]" % (f, mlrnum2str(np.asarray(tal[f], float), compact=True,
+                                                     sigfigs=0)))
+    if verbose > 1 and hdr is not None:
+        lines.append(disp_header("%s (detailed header)" % get_last_dir(h.filename)))
+        for f in hdr.keys():
+            val = hdr[f]
+            if isinstance(val, str):
+                lines.append("%s: %s" % (f, val))
+            elif val is None or (isinstance(val, np.ndarray) and val.size == 0):
+                lines.append("%s: []" % f)
+            elif isinstance(val, MatStruct):
+                lines.append("%s: struct" % f)
+            elif isinstance(val, (int, float, np.integer, np.floating, np.ndarray)):
+                a = np.asarray(val, dtype=float)
+                a = a.reshape(1, 1) if a.ndim == 0 else (a.reshape(1, -1) if a.ndim == 1 else a)
+                if a.shape == (1, 1):
+                    lines.append("%s: %s" % (f, mlrnum2str(a)))
+                elif a.shape[0] == 1:
+                    lines.append("%s: [%s]" % (f, mlrnum2str(a)))
+                elif a.shape[1] == 1:
+                    lines.append("%s: [%s]" % (f, mlrnum2str(a.T)))
+                else:
+                    lines.append("%s:\n%s" % (f, mlrnum2str(a, compact=False)))
+            else:
+                lines.append("%s: Unknown type" % f)
+    lines.append(disp_header())
+    return "\n".join(lines)
+
+
+_XFORM_SET = {"qform": ["Set qform", "Identity", "sform", "vol2mag", "vol2tal", "clear"],
+              "sform": ["Set sform", "Identity", "qform", "vol2mag", "vol2tal", "clear"],
+              "vol2mag": ["Set vol2mag", "Identity", "qform", "sform", "vol2tal", "clear"],
+              "vol2tal": ["Set vol2tal", "Identity", "qform", "sform", "vol2mag", "clear"]}
+
+
+def set_xform(xform_name, params):
+    """mlrImageHeaderEdit's setXform (the callback of its 'Set qform' ... popups): the matrix
+    ``xform_name`` set to the identity (``diag([pixdim(1:3) 1])`` when the three voxel sizes are
+    numbers), to another of the four matrices, or to NaN ('clear'), and the popup back on its
+    first entry -- shown in the dialog (mrParamsSet: ``mlr.ui.params_set``). Returns the values
+    set, or None when the popup is on its first entry."""
+    set_to = params.get(f"{xform_name}Set")
+    xform = None
+    if set_to == "Identity":
+        xform = np.eye(4)
+        pix = np.ravel(np.asarray(params.get("pixdim"), dtype=float))
+        if pix.size >= 3 and np.sum(~np.isnan(pix[:3])) == 3:
+            xform = np.diag(list(pix[:3]) + [1.0])
+    elif set_to in ("qform", "sform", "vol2mag", "vol2tal"):
+        xform = np.asarray(params.get(set_to), dtype=float)
+    elif set_to == "clear":
+        xform = np.full((4, 4), np.nan)
+    if xform is None:
+        return None
+    values = dict(params)
+    values[xform_name] = xform
+    values[f"{xform_name}Set"] = f"Set {xform_name}"
+    mlr.ui.params_set(values)
+    return values
+
+
+def header_edit(h):
+    """mlrImageHeaderEdit(h): the header in a parameter dialog -- filename, ext, type, nDim and
+    dim (not editable), pixdim, and the qform, sform, vol2mag and vol2tal (NaN where empty), each
+    with its 'Set ...' popup (:func:`set_xform`) -- and back with the edits: a matrix with any
+    NaN becomes []. Returns the edited header, or ``h`` when the dialog is cancelled or the
+    result is not a valid header (MATLAB's message)."""
+    tf, h = is_header(h)
+    if not tf:
+        mlr.disp("(mlrImageHeaderEdit) Must pass in an mlrImage header")
+        return h
+
+    def mat(name):
+        m = h.get(name)
+        return np.full((4, 4), np.nan) if is_empty(m) else np.asarray(m, dtype=float)
+    info = [["filename", str(h.filename), "The filename"],
+            ["ext", str(h.ext), "The filename extension"],
+            ["type", str(h.type), "What type of file the image is (e.g. Nifti, data, fid, fdf, "
+             "sdt, etc.)"],
+            ["nDim", float(as_floats(h.nDim)[0]), "editable=0", "Number of dimensions in the data"],
+            ["dim", np.asarray(h.dim, float).reshape(1, -1), "editable=0", "Size of data"],
+            ["pixdim", np.asarray(h.pixdim, float).reshape(1, -1),
+             "Size of data in mm. For volume dimension should be time in s"],
+            ["qform", mat("qform"), "Specifies the xform from the image coordinates to the magnet "
+             "coordinates. Same as a nifti header qform when qform_code = 1. Will be empty if no "
+             "such information exists"],
+            ["qformSet", list(_XFORM_SET["qform"]), "callback", set_xform, "callbackArg", "qform",
+             "passParams=1", "Set the qform"],
+            ["sform", mat("sform"), "Specifies the xform from the image coordinates to the magnet "
+             "coordinates for the canonical volume. This is the same as a nifti header qform when "
+             "sform_code = 1. Will be empty if no such info exists."],
+            ["sformSet", list(_XFORM_SET["sform"]), "callback", set_xform, "callbackArg", "sform",
+             "passParams=1", "Set the sform"],
+            ["vol2mag", mat("vol2mag"), "This is the xform from the canonical volume coordinates to "
+             "the magnet coordinates for the canonical. This is useful for checking which volume "
+             "the image was aligned to (i.e. where it got the sform from). It is also useful for "
+             "when trying to compute the talairach coordinates. Will be empty if no such info "
+             "exists."],
+            ["vol2magSet", list(_XFORM_SET["vol2mag"]), "callback", set_xform, "callbackArg",
+             "vol2mag", "passParams=1", "Set the vol2mag"],
+            ["vol2tal", mat("vol2tal"), "This is the xform from the canonical volume coordinates to "
+             "the talairach coordinates for the canonical. Note that we keep this matrix since it "
+             "allows us to go back and change the talairach points on the canonical volume and "
+             "then easily redo the tal xforma for the image by simply replacing this matrix. To "
+             "compute the xform from the image coordinates to talairach coordiates, you can do: "
+             "img2tal = vol2tal * inv(vol2mag) * sform * shiftOriginXform; Will be empty if no "
+             "such info exists."],
+            ["vol2talSet", list(_XFORM_SET["vol2tal"]), "callback", set_xform, "callbackArg",
+             "vol2tal", "passParams=1", "Set the vol2tal"]]
+    params = mlr.ui.params_dialog("Edit mlrImage header", info)
+    if params is None:
+        return h
+    original = h
+    h = h.copy(deep=False)
+    h.filename = str(params["filename"])
+    h.ext = str(params["ext"])
+    h.type = str(params["type"])
+    h.pixdim = as_row(np.ravel(np.asarray(params["pixdim"], dtype=float)))
+    for name in ("qform", "sform", "vol2mag", "vol2tal"):
+        m = np.asarray(params[name], dtype=float)
+        h[name] = m.copy() if m.shape == (4, 4) and np.all(~np.isnan(m)) else None
+    tf, h = is_header(h)
+    if not tf:
+        mlr.disp("(mlrImageHeaderEdit) Invalid header, aborting changes")
+        return original
+    return h
+
+
+def arg_filename(image_arg):
+    """mlrImageArgFilename: the file name of an image argument (a path, a struct with
+    ``filename``), 'passed in data' for one with ``data``, else None."""
+    if isinstance(image_arg, (str, os.PathLike)):
+        return os.fspath(image_arg)
+    if isinstance(image_arg, (MatStruct, dict)):
+        if "filename" in image_arg:
+            return image_arg["filename"]
+        if "data" in image_arg:
+            return "passed in data"
+    return None
+
+
+# ==============================================================================================
+# mlrImageSave
+# ==============================================================================================
+def nifti_frame_shape(hdr) -> list:
+    """The MATLAB size of what cbiReadNifti returns for the NIfTI header ``hdr``: dim(2:5) with
+    0 read as 1, a 5-D file's dim(6) as the fourth dimension when it has one time point,
+    trailing singleton dimensions dropped (io/nifti.py read_nifti)."""
+    dim = np.asarray(hdr.dim, dtype=float).ravel().astype(np.int64)
+    s = [int(x) if x > 0 else 1 for x in dim[1:5]]
+    if dim.size > 5 and dim[5] > 1 and s[3] == 1:
+        s[3] = int(dim[5])
+    return _msize(s)
+
+
+#: the largest image (as doubles) image_save writes in one piece; a larger float image is
+#: written frame by frame (io/nifti.py NiftiFrameWriter)
+SAVE_WHOLE_BYTES = 256 * 2 ** 20
+
+
+def image_save(filename, data, h, *, shape=None, frames=None):
+    """``mlrImageSave(filename, data, h)``: write the image as NIfTI (.hdr/.img pair or .nii; a
+    name without an extension takes the niftiFileExtension preference; '.gz' compresses), with
+    the header mlrImageHeaderSave makes (:func:`get_nifti_header`: the file's own datatype and
+    pixdim when the header came from a NIfTI file) -- and, when the header has a ``base``,
+    ``<name>.mat`` holding it with the header's vol2mag and vol2tal (mlrImageHeaderSave's
+    associated MATLAB header). ``data`` an array; or ``data=None`` with ``shape`` (the MATLAB
+    size) and ``frames`` (a callable giving 3-D frame k = 1, 2, ...) for an image written frame
+    by frame (float types; an integer-typed one is written whole, up to
+    :data:`SAVE_WHOLE_BYTES`). Returns the file written, or None (MATLAB's message) when the
+    header is not valid or the format is not NIfTI."""
+    from ..core.prefs import get_pref
+    filename = os.fspath(filename)
+    ext = getext(filename)
+    if not ext:
+        pref = get_pref("niftiFileExtension")
+        pref = pref[0] if isinstance(pref, (list, tuple)) else pref
+        filename = setext(filename, pref or ".img")
+        ext = getext(filename)
+    compress = False
+    if ext == "gz":
+        compress = True
+        if os.path.isfile(filename):
+            os.remove(filename)
+        filename = stripext(filename)
+        ext = getext(filename)
+        if not ext:
+            ext = "nii"
+            filename = setext(filename, ext)
+    tf, h = is_header(h)
+    if not tf:
+        mlr.disp("(mlrImageSave) Invalid header")
+        return None
+    if data is not None:
+        a = np.asarray(data)
+        size = matlab_size(a)
+    else:
+        if shape is None or frames is None:
+            raise ValueError("(image_save) give the data, or their shape and frames")
+        a = None
+        size = _msize(shape)
+    h = h.copy(deep=False)
+    h.dim = as_row(size)
+    h.nDim = float(len(size))
+    hdr = get_nifti_header(h)
+    if hdr is None:
+        mlr.disp("(mlrImageSave) Could not make a valid header for saving")
+        return None
+    if ext not in ("hdr", "img", "nii"):
+        if ext in ("sdt", "spr", "edt", "epr"):
+            raise NotImplementedError("(mlrImageSave) BSI stimulate format (.sdt/.edt) is not "
+                                      "ported")
+        mlr.disp("(mlrImageSave) Unknown extension type: %s" % ext)
+        return None
+    # mlrImageHeaderSave's associated MATLAB header
+    if not is_empty(h.get("base")):
+        base = h.base.copy(deep=False) if isinstance(h.base, MatStruct) else h.base
+        if isinstance(base, MatStruct):
+            base.vol2mag = h.vol2mag
+            base.vol2tal = h.vol2tal
+        matfile.savemat(setext(filename, "mat"), {"base": base})
+    s = _size3(size)
+    md = str(hdr.get("matlab_datatype") or nifti_io.NIFTI_TO_MATLAB.get(int(hdr.datatype), ""))
+    if a is not None:
+        nifti_io.write_nifti(filename, a, hdr)
+    elif md in ("float32", "double"):
+        n_frames = int(np.prod(s[3:])) if len(s) > 3 else 1
+        with nifti_io.NiftiFrameWriter(filename, tuple(s[:3]) + ((n_frames,) if len(s) > 3
+                                                                  else ()), hdr, md) as w:
+            for k in range(1, n_frames + 1):
+                w.write(np.asarray(frames(k)))
+    else:
+        nbytes = 8 * int(np.prod(s))
+        if nbytes > SAVE_WHOLE_BYTES:
+            raise ValueError(f"(mlrImageSave) a {md} image of {nbytes // 2**20} MB is written in "
+                             "one piece (an integer type is scaled by the maximum of all the "
+                             "data): too large here -- save it as .nii with a float header")
+        n_frames = int(np.prod(s[3:])) if len(s) > 3 else 1
+        whole = np.stack([np.asarray(frames(k)) for k in range(1, n_frames + 1)], axis=3)
+        whole = whole.reshape(tuple(s), order="F")
+        nifti_io.write_nifti(filename, drop_trailing_singletons(whole), hdr)
+    if compress:
+        with open(filename, "rb") as fi, gzip.open(filename + ".gz", "wb") as fo:
+            shutil.copyfileobj(fi, fo)
+        os.remove(filename)
+        filename = filename + ".gz"
+    return filename

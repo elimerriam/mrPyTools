@@ -34,7 +34,8 @@ def test_options_and_key_value_pairs():
 def test_numbers_and_values():
     assert parse_numbers("[1 -2.5, 3e2]") == [1.0, -2.5, 300.0] and parse_numbers("abc") == []
     num = parse_params_info([["n", 1.0, "minmax=[0 10]", "round=1"]])[0]
-    assert parse_value(num, "7.6", 1.0) == 8.0 and parse_value(num, "99", 1.0) == 10.0 and parse_value(num, "x", 4.0) == 4.0
+    # out of minmax: the old value back, not clamped (mrParamsDialog.m:575-597)
+    assert parse_value(num, "7.6", 1.0) == 8.0 and parse_value(num, "99", 1.0) == 1.0 and parse_value(num, "x", 4.0) == 4.0
     arr = parse_params_info([["r", np.array([[0.0, 1.0]])]])[0]
     out = parse_value(arr, "[0.25 2]", np.array([[0.0, 1.0]]))
     np.testing.assert_array_equal(out, [[0.25, 2.0]])
@@ -372,7 +373,7 @@ def test_step_text_of_a_number_field():
     assert P.step_text(p, "", 1.5) is None and P.step_text(p, "abc", 1.5) is None
     assert P.step_text(p, "1 2", 1.5) is None
     assert P.step_text(p, "3", 1.5) == "4.5" and P.step_text(p, "0.75", -1.5) == "-0.75"
-    assert parse_value(p, P.step_text(p, "0.75", -1.5), 0.75) == 0.05      # (then clamped)
+    assert parse_value(p, P.step_text(p, "0.75", -1.5), 0.75) == 0.75      # (out of minmax: kept)
 
 
 def test_mr_params_get_keeps_the_given_paraminfo():

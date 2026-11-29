@@ -26,7 +26,11 @@ session (mrOpenWindow('',[]): a view of its own, opened without mrLastView.mat);
 every window (core/windows.py routes a view's mlrGuiSet / refreshMLRDisplay to its window,
 dialogs to the window that asked) and the windows share the graph windows and the job runner.
 Closing one of several windows deletes its view (deleteView); closing the last, or File > Quit
-in any (mrQuit), saves its mrLastView.mat and closes the session (closeEvent, _quit).
+in any (mrQuit), saves its mrLastView.mat and closes the session (closeEvent, _quit); the
+application's Quit event (the Dock's Quit, logging out) is File > Quit of the asking window
+(_application_quit). While a window's command waits half-way in a nested event loop (its
+progress bar, a dialog it floats, the points it picks), quitting, closing that window and the
+other windows' commands that change the session refuse (core/windows.py WindowSet.busy_window).
 """
 
 from __future__ import annotations
@@ -136,6 +140,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.gui_state = {}
         self._quit_confirmed = False              # File > Quit asked already (_quit)
         self._closed = False                      # closeEvent accepted (until open_view again)
+        self._closing = False                     # closeEvent under way (its job stopped: QtUI._job_state)
         self._state = {}
         self._clip_sel = 1
         self._interrogate = False
@@ -439,7 +444,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._add_registry_submenu(f, "Export", "/File/Export")
         act(f, "Write Readme.txt", lambda: self._file_command(self._write_readme, "Wrote Readme.txt"), sep=True)
         act(f, "Save mrSession", self._save_session)
-        act(f, "Print...", self._print_figure, sep=True)   # mrPrint (plot/mrprint.py)
+        act(f, "Print...", lambda: self._print_figure(), sep=True)   # mrPrint (plot/mrprint.py)
         act(f, "Quit", self._quit, QtGui.QKeySequence.StandardKey.Quit, sep=True,
             role=QtGui.QAction.MenuRole.QuitRole)
         f.aboutToShow.connect(self._update_registered_actions)
@@ -654,10 +659,11 @@ class MainWindow(QtWidgets.QMainWindow):
     # ======================================================================================
     # session / view
     # ======================================================================================
-    def open_view(self, last_view="mrLastView.mat"):
+    def open_view(self, last_view="mrLastView.mat", ui=None):
         """mrOpenWindow(viewType, mrLastView): join the user interface of the session's windows
-        already open -- the first window makes it (gui/dialogs.py QtUI) and installs it as
-        ``mlr.ui`` --, create the view with this window as its figure and restore
+        already open -- ``ui`` (Window > New Window passes its window's), else ``mlr.ui`` when it
+        is a QtUI with windows; the first window makes one (gui/dialogs.py QtUI) and installs it
+        as ``mlr.ui`` --, create the view with this window as its figure and restore
         ``last_view`` (mrLastView.mat; None: Window > New Window's ``mrOpenWindow('',[])`` -- the
         first anatomy, coronal at its middle slice, the last group, no analyses or ROIs:
         core/lastview.py load_first_anatomy). The window follows the panel model from now on
@@ -667,9 +673,13 @@ class MainWindow(QtWidgets.QMainWindow):
         from ..core.mlr import mlr
         from .dialogs import QtUI
         self._closed = False
+        self._closing = False
         if self._ui is None:
-            ui = mlr.ui
-            if isinstance(ui, QtUI) and ui.windows:     # the session's windows: share their UI
+            if ui is None:
+                ui = mlr.ui
+                if not (isinstance(ui, QtUI) and ui.windows):
+                    ui = None
+            if ui is not None:                  # the session's windows: share their UI
                 ui.add_window(self)
             else:
                 ui = QtUI(self)
@@ -692,10 +702,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def closeEvent(self, event):  # noqa: N802
         """Closing the window. While other windows are open on the session it goes alone --
         MATLAB's figure DeleteFcn (mrLoadRetGUI.m:173-178: deleteView): an analysis computing for
-        its view is cancelled (nothing of it installed; another window's goes on), its
-        interrogator ends, the dialogs it parents go on with another window, it stops following
-        the panel model, its view is deleted (its panels with it: core/view.py delete_view), and
-        nothing is saved (mrLastView.mat is the last window's).
+        its view is cancelled (nothing of it installed; another window's goes on; the
+        'cancelled' message goes to the window that goes on), its interrogator ends, the dialogs
+        it parents go on with another window, it stops following the panel model, its view is
+        deleted (its panels with it: core/view.py delete_view), and nothing is saved
+        (mrLastView.mat is the last window's).
 
         The last window is mrQuit: if a save of mrSession.mat was declined, ask first
         (core/mlr.py confirm_quit: Overwrite / Quit without saving / Cancel -- Cancel keeps the
@@ -704,7 +715,13 @@ class MainWindow(QtWidgets.QMainWindow):
         scene and viewer windows, save mrLastView.mat (unless --read-only; core/lastview.py fits
         it to the mrSession.mat on disk), stop following the panel model and drop the panels,
         forget the session, and put back the user interface that was installed before the first
-        window opened (e.g. when started from IPython: the no-GUI behaviour)."""
+        window opened (e.g. when started from IPython: the no-GUI behaviour).
+
+        Refused -- the event ignored, the status bar says why -- while the window is busy
+        (core/windows.py WindowSet.is_busy): a command of it waits half-way in a nested event
+        loop (its progress bar, a dialog it floats, the points it picks), which would go on with
+        the view deleted, or the session closed, under it. A closed window lets go of its
+        drawing (the 3-D scene and image it kept), also when it is not deleted."""
         from ..core.lastview import mr_save_view
         from ..core.mlr import close_session, confirm_quit
         from ..core.view import delete_view
@@ -712,6 +729,12 @@ class MainWindow(QtWidgets.QMainWindow):
             event.accept()
             return
         ui = self._ui
+        if ui is not None and ui.windows.is_busy(self):
+            self.show_message("Close stopped: this window is in the middle of a command (a "
+                              "dialog waiting for its answer, points to pick, a progress bar) "
+                              "-- finish or cancel it first")
+            event.ignore()
+            return
         heir = (ui.windows.heir(self, ui._active_window()) if ui is not None
                 else self._session_window())
         last = heir is None
@@ -725,6 +748,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if not go_on:
                 event.ignore()
                 return
+        self._closing = True
         self._sync_timer.stop()
         self._refresh_timer.stop()
         self._stop_jobs(everything=last)
@@ -754,6 +778,13 @@ class MainWindow(QtWidgets.QMainWindow):
                     report_error(e, "(deleteView)", quiet=True)
         self._leave_ui()
         self._closed = True
+        self._closing = False
+        # what it drew -- the display's output (3-D scene, its arrays) and the interrogator's
+        # marks -- goes now: a window that is only hidden (no WA_DeleteOnClose) keeps nothing
+        self._scene_out = None
+        self._surface_marks = ()
+        self._surface_preview = ()
+        self._state = {}
         event.accept()
 
     def _session_window(self):
@@ -767,17 +798,33 @@ class MainWindow(QtWidgets.QMainWindow):
             return next((w for w in ui.windows if w is not self), None)
         return None
 
-    def _quit(self):
+    def _quit(self) -> bool:
         """File > Quit (quitMenuItem_Callback, mrLoadRetGUI.m:1012-1017: ``mrQuit(1,v)`` with this
         window's view). The only window: the same as closing it (closeEvent). With others open:
         the question about unsaved changes once (core/mlr.py confirm_quit; Cancel quits nothing),
         then the other windows close -- their views deleted, nothing saved -- and this one last:
         mrLastView.mat is this window's view (unless --read-only, as MATLAB's mrQuit saves the
-        view it is given), and the session closes. A window that refuses to close (it waits for
-        the answer of a dialog it floats) stops the quit there."""
+        view it is given), and the session closes. A window that refuses to close stops the quit
+        there. The application's Quit (the Dock's, logging out, a graph or scene window's File >
+        Quit) is this from the asking window (_application_quit).
+
+        Refused -- the status bar says why, nothing closes -- while a window is busy
+        (core/windows.py WindowSet.busy_window): its command waits half-way in a nested event
+        loop (a progress bar, a dialog it floats, the points it picks), and closing the windows
+        and the session under it would leave it working on a deleted view and a closed session.
+        Returns True when every window closed (the session too), False otherwise."""
         from ..core.mlr import confirm_quit
         ui = self._ui
-        others = ui.windows.others(self) if ui is not None else []
+        if ui is None:                          # (closed already, or never opened a view)
+            if not self._closed:
+                self.close()
+            return self._closed
+        if ui.busy_window() is not None:
+            self.show_message("Quit stopped: a window is in the middle of a command (a dialog "
+                              "waiting for its answer, points to pick, a progress bar) -- finish "
+                              "or cancel it first")
+            return False
+        others = ui.windows.others(self)
         if others:
             with self._acting():
                 try:
@@ -786,30 +833,57 @@ class MainWindow(QtWidgets.QMainWindow):
                     report_error(e, "Could not check for unsaved changes:", title="mrQuit")
                     go_on = True
             if not go_on:
-                return
+                return False
             for w in others:
                 w.close()
             if any(w in ui.windows for w in others):
                 self.show_message("Quit stopped: another window is waiting for the answer to a "
                                   "dialog")
-                return
+                return False
             self._quit_confirmed = True
         try:
             self.close()
         finally:
             self._quit_confirmed = False
+        return self._closed
+
+    def _application_quit(self, event) -> bool:
+        """The application's Quit event (QEvent::Quit; eventFilter) -- the Dock's Quit, logging
+        out, Cmd-Q while a window without a Quit item of its own is in front, a graph or scene
+        window's File > Quit (gui/dialogs.py request_quit). Qt would answer it by closing every
+        top-level window in no particular order (QApplication::event: closeAllWindows), each main
+        window but the last as one of several and the last asking about unsaved changes --
+        Cancel then leaving one window open and mrLastView.mat that of whichever closed last.
+        Instead it is File > Quit of the asking window (core/windows.py WindowSet.current: the
+        active main window, else the one activated last), once: accepted when every window
+        closed -- the application then quits as after its last window -- and ignored (the
+        application stays, logging out is cancelled) when the quit was cancelled or refused.
+        Returns whether the event was taken (False: not a session window's -- Qt's own)."""
+        ui = self._ui
+        if ui is None or self._closed or not ui.windows:
+            return False
+        window = ui.window if ui.window is not None else self
+        if window._quit():
+            event.accept()
+        else:
+            event.ignore()
+        return True
 
     def _new_window(self):
         """Window > New Window (newWindowMenuItem_Callback, mrLoadRetGUI.m:1777:
         ``mrOpenWindow('',[])``): another mrLoadRet window on the session with a view of its own
         (newView: the next view number), opened without mrLastView.mat -- the first anatomy
         (Anatomy/*.img), coronal at its middle slice, the last group, no analyses or ROIs; the
-        plugins' panels for it; Interrogate Overlay off. It shares this window's user interface
-        (core/windows.py), graph windows and job runner, and its --read-only. It opens with this
-        window's size, a little right of and below it (MATLAB opens every mrLoadRet window where
-        the last one's position was saved: on top of this one). Returns the new window, or None
-        if it could not open (the error dialog says why)."""
+        plugins' panels for it; Interrogate Overlay off. It joins this window's user interface
+        (core/windows.py) -- whatever ``mlr.ui`` is meanwhile --, graph windows and job runner,
+        and takes its --read-only. It opens with this window's size, a little right of and below
+        it (MATLAB opens every mrLoadRet window where the last one's position was saved: on top
+        of this one). Not while another window is busy (_wait_for_others). Returns the new
+        window, or None if it could not open (the error dialog, in this window, says why; the
+        half-made window and its view go)."""
         if self.v is None or self._ui is None:
+            return None
+        if self._wait_for_others():
             return None
         self._cancel_tool()
         w = type(self)(read_only=self.read_only)
@@ -818,13 +892,40 @@ class MainWindow(QtWidgets.QMainWindow):
         w.move(self.pos() + QtCore.QPoint(NEW_WINDOW_OFFSET, NEW_WINDOW_OFFSET))
         w.show()
         try:
-            w.open_view(last_view=None)
+            w.open_view(last_view=None, ui=self._ui)
         except Exception as e:  # noqa: BLE001  (mrErrorDlg)
             with self._acting():
                 report_error(e, "Could not open a new window:", title="New Window")
             w.close()
             return None
         return w
+
+    def _wait_for_others(self) -> bool:
+        """True -- the command does not run, the status bar says why -- while another window is
+        busy (core/windows.py WindowSet.busy_window): its command waits half-way in a nested
+        event loop (a dialog it floats, the points it picks, its progress bar), under which this
+        command would run and change the session that one works on (one thing at a time, as in
+        MATLAB). For the commands that change the session or open windows: the registry's items
+        that are not ``concurrent``, the Edit and ROI menus' commands, the Transforms dialogs,
+        Save mrSession, Preferences, New Window."""
+        ui = self._ui
+        if ui is None or ui.busy_window(exclude=self) is None:
+            return False
+        self.show_message("Another window is in the middle of a command (a dialog waiting for "
+                          "its answer, points to pick, a progress bar): finish or cancel it first")
+        return True
+
+    def in_command(self) -> bool:
+        """A command of this window is half-way (core/windows.py WindowSet.is_busy): one counted
+        in ``_commands_running`` (the registry's commands, a dialog floating beside the window:
+        gui/dialogs.py _exec_floating) or getpts' point picking (pick_points)."""
+        return bool(self._commands_running) or self._picking is not None
+
+    def _suspended(self):
+        """``with self._suspended():`` around a nested event loop of this window's code
+        (core/windows.py WindowSet.suspended)."""
+        ui = self._ui
+        return ui.windows.suspended() if ui is not None else contextlib.nullcontext()
 
     def _acting(self):
         """``with self._acting():`` -- dialogs, warnings and errors of the block belong to this
@@ -903,8 +1004,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 mlr.install_ui(previous)
 
     def eventFilter(self, obj, event):  # noqa: N802
-        """Arrow-key navigation (when enabled): left/right slice, up/down scan -- not while a text field,
-        list, popup or slider has the keyboard focus."""
+        """The window's application-wide event filter: the application's Quit event
+        (_application_quit), and arrow-key navigation (when enabled): left/right slice, up/down
+        scan -- not while a text field, list, popup or slider has the keyboard focus."""
+        if event.type() == QtCore.QEvent.Type.Quit and isinstance(obj, QtCore.QCoreApplication):
+            return self._application_quit(event)
         if self._arrow_keys and event.type() == QtCore.QEvent.Type.KeyPress and self.isActiveWindow() \
                 and self.v is not None and not (event.modifiers() & ~QtCore.Qt.KeyboardModifier.KeypadModifier):
             key = {QtCore.Qt.Key.Key_Left: "left", QtCore.Qt.Key.Key_Right: "right", QtCore.Qt.Key.Key_Up: "up",
@@ -1549,13 +1653,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self.schedule_sync()
             self.schedule_refresh()
 
+    @_in_window
     def _interrogator_chosen(self, index):
         """defaultInterrogatorsHandler: picking an entry sets the function field; the popup goes
-        back to its title."""
+        back to its title. (This window's code, _in_window: a message on the way is its own.)"""
         if index > 0:
             self._set_interrogator_name(self.interrogatorPopup.itemText(index), store=True)
         self.interrogatorPopup.setCurrentIndex(0)
 
+    @_in_window
     def _interrogator_edited(self):
         """interrogatorHandler: unknown names revert; valid ones become the overlay's interrogator."""
         self._set_interrogator_name(self.interrogatorEdit.text(), store=True)
@@ -1578,11 +1684,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._interrogate and L.check_interrogator(name or "", "") != "":
             self._set_interrogator_name(name)
 
+    @_in_window
     def _set_interrogate(self, on):
         """Plots > Interrogate Overlay (mrInterrogator 'init' / 'end'). The view's interrogator
         state is reset either way, so mouse functions an interrogator installed are ended first
         (searchForVoxel's continuous mode: its window closes; plot/mainimage.py
-        end_mouse_functions)."""
+        end_mouse_functions). (This window's code, _in_window; the item's ``triggered(bool)``
+        gives ``on``.)"""
         from ..core.mlr import mlr
         from ..core.view import view_get
         from ..plot.mainimage import end_mouse_functions
@@ -1660,8 +1768,10 @@ class MainWindow(QtWidgets.QMainWindow):
     # ======================================================================================
     @_in_window
     def _roi_command(self, fn, *args):
-        """Run a Qt-free ROI command on the view, then resync the controls and redraw."""
-        if self.v is None:
+        """Run a Qt-free ROI command on the view, then resync the controls and redraw. (The
+        Edit menu's commands -- groups, the session, bases, analyses, overlays -- run here too:
+        not while another window is busy, _wait_for_others.)"""
+        if self.v is None or self._wait_for_others():
             return
         self._cancel_tool()
         try:
@@ -1710,7 +1820,9 @@ class MainWindow(QtWidgets.QMainWindow):
         session's windows share: after their dialog the computation runs in a worker thread and
         this returns at once; the runner reports the end (gui/jobs.py, _job_state). One analysis
         at a time, in every window: while a job runs the menus' items are disabled -- except
-        those marked ``concurrent`` (the plots) -- and this refuses with a status-bar message.
+        those marked ``concurrent`` (the plots) -- and this refuses with a status-bar message;
+        so it does for an item that is not ``concurrent`` while another window is busy (its
+        command half-way in a nested event loop: _wait_for_others).
         While an entry runs here the window does not resync or redraw -- a synchronous command's
         progress bar processes events, and the zero-delay timers would read a half-updated view.
         Afterwards the session's other windows resync and redraw too (_others_follow)."""
@@ -1722,6 +1834,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if jobs.busy and not entry.concurrent:
             self.show_message(f"{jobs.job.task.title} is still running: wait for it to "
                               f"finish, or cancel it, before starting {entry_label(entry, self.v)}")
+            return
+        if not entry.concurrent and self._wait_for_others():
             return
         if entry.enable_if is not None and not entry_enabled(entry, self.v):
             self.show_message(f"{entry_label(entry, self.v)} is not available here")
@@ -1809,6 +1923,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return mr_readme(mlr.session, mlr.groups, mlr.home_dir)
 
     def _edit_prefs(self):
+        if self._wait_for_others():
+            return
         with self._acting():
             try:
                 changed = EPREFS.edit_prefs()
@@ -1965,7 +2081,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._picking["loop"] = loop
         try:
             if self._tool is tool:                # (not already ended)
-                loop.exec()
+                with self._suspended():           # (what runs in the loop is not asked by this
+                    loop.exec()                   #  window's suspended command: core/windows.py)
         finally:
             picking, self._picking = self._picking, None
             if self._tool is tool:
@@ -2028,8 +2145,8 @@ class MainWindow(QtWidgets.QMainWindow):
         'Are you sure ...' question, then the change, saveSession (through the session guard)
         and the redraw; the status bar says what changed. They change the session, so they wait
         for a background analysis, as the registry's items that are not ``concurrent`` do (Edit
-        > Scan > Transforms is one of those)."""
-        if self.v is None:
+        > Scan > Transforms is one of those), and for another window that is busy."""
+        if self.v is None or self._wait_for_others():
             return
         jobs = self._jobs
         if jobs is not None and jobs.busy:
@@ -2050,6 +2167,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _save_session(self):
         from ..core.mlr import save_session
+        if self._wait_for_others():
+            return
         with self._acting():
             try:
                 save_session()
@@ -2065,12 +2184,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._do(lambda v: (view_set(v, setter, cur), True)[1])
 
     # -- File > Print... (mrLoadRetGUI.m:1003 printMenuItem_Callback -> mrPrint) ---------------
+    @_in_window
     def _print_figure(self):
         """File > Print...: mrPrint (plot/mrprint.py) -- its 'Print figure options' dialog, then
         the print-ready figure in the graph window ('Print figure'), whose own File menu prints
         it (Print...: Qt's print dialog, on macOS also Save as PDF) and saves it (Save As...:
         PDF, SVG, PNG, TIFF, JPEG). It only reads the view, so it runs while an analysis
-        computes too. A tool in progress (ROI drawing, point picking) ends first."""
+        computes too. A tool in progress (ROI drawing, point picking) ends first. Runs as this
+        window's code (_in_window): its dialog belongs to this window -- also while another
+        window floats a dialog (that one is disabled) --, so the menu item calls it with a
+        lambda (a Qt signal would pass its own argument to the wrapper)."""
         from ..plot.mrprint import mr_print
         if self.v is None:
             return
