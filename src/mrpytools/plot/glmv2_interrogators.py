@@ -20,8 +20,9 @@ With ``show=False`` the printing ones return what they computed (a :class:`Repor
 the numbers) instead of showing it -- for scripts and tests. MATLAB's data errors are fixed by
 default, each with a switch that reproduces MATLAB (``matlab=True``); its crashes are fixed where
 the intent is evident (docs/differences.md, "GLM_v2 interrogators"). Shared pieces: maskOverlay
-over a whole scan (:func:`mask_overlay`), selectInList (:func:`select_in_list`) and GLM_v2's
-getRoisBox / loadScanRois (:func:`get_rois_box`, :func:`load_scan_rois`).
+over a whole scan (:func:`mask_overlay`), selectInList (:func:`select_in_list`); GLM_v2's
+getRoisBox / loadScanRois are analysis/glmv2/rois.py's :func:`get_rois_box` and
+:func:`load_scan_rois` (imported here).
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from typing import Optional
 import numpy as np
 
 from .. import mlab
+from ..analysis.glmv2.rois import get_rois_box, load_scan_rois
+from ..core import memo
 from ..core.mlr import mlr
 from ..core.view import view_get
 from ..io.matfile import MatStruct, as_list, is_empty
@@ -48,8 +51,10 @@ __all__ = ["Report", "sprintf_f", "overlay_list", "mask_overlay", "select_in_lis
 HIST_COLOR = (0.0, 0.447, 0.741)
 
 #: What the last :func:`dummy` call was given ("easy access to currently loaded data": MATLAB
-#: stops in the debugger instead): the view, overlayNum, scanNum, x, y, z, roi and the overlay(s)
-DUMMY_LAST: dict = {}
+#: stops in the debugger instead): the view, overlayNum, scanNum, x, y, z, roi and the overlay(s).
+#: A registered memo cache (a dict) only so that close_session and delete_view empty it
+#: (core/memo.py clear_all): it must not keep a closed session's view and overlay data alive.
+DUMMY_LAST: dict = memo.register("plot.glmv2_interrogators.dummy_last")
 
 
 # ==============================================================================================
@@ -236,7 +241,7 @@ def select_in_list(v, kind, title=None, preselected=_UNSET, group_num=None):
 
 
 # ==============================================================================================
-# ROI coordinates, getRoisBox, loadScanRois
+# ROI coordinates
 # ==============================================================================================
 def _roi_num(v, roi):
     """The view's number of an ROI given by number, name or struct (viewGet roiNum: the last of
@@ -314,129 +319,6 @@ def _struct_scan_coords(v, roi, scan, group):
     return new[:, ok]
 
 
-def get_rois_box(v, scan_list=None, margin=0, roi_nums=None):
-    """``[scanBoxCoords, whichRoi, marginVoxels, roiScanCoords] = getRoisBox(thisView, scanList,
-    margin, roiNums)`` (GLM_v2/newGlmAnalysis/getRoisBox.m): the smallest box of scan voxels that
-    holds every voxel of the ROIs (plus ``margin`` voxels on each side, inside the scan), in the
-    first scan of ``scan_list`` (all scans must have its dimensions). Returns ``(box, which_roi,
-    margin_voxels, roi_scan_coords)``: ``box`` 3 x 2 (1-based first and last x, y, z),
-    ``which_roi`` bx x by x bz x nRois booleans, ``margin_voxels`` the box's voxels within
-    ``margin`` of an ROI voxel but in none, and each ROI's scan coordinates (3 x n, or None)."""
-    from ..core.viewget_analysis import MatlabError
-    margin = np.ravel(np.asarray(margin, dtype=float))
-    margin = np.repeat(margin, 3) if margin.size == 1 else margin[:3]
-    if scan_list is None or is_empty(scan_list):
-        scan_list = [view_get(v, "curScan")]
-    scan_list = _ints(scan_list)
-    if roi_nums is None:
-        roi_nums = list(range(1, int(view_get(v, "nROIs") or 0) + 1))
-    roi_nums = _ints(roi_nums)
-    scan_dims = _ints(view_get(v, "scanDims", scan_list[0]))
-    for s in scan_list[1:]:
-        if _ints(view_get(v, "scanDims", s)) != scan_dims:
-            raise MatlabError("(getRoisBox) All scans must have the same dimensions")
-    lo = [math.inf] * 3
-    hi = [0] * 3
-    coords_list = []
-    for r in roi_nums:
-        c = roi_scan_coords(v, r, scan_list[0])
-        if c is not None and c.size:
-            c = c[:, np.all(c[:3] > 0, axis=0)]
-            c = np.unique(c.T, axis=0).T
-            for k in range(3):
-                lo[k] = max(min(lo[k], float(c[k].min()) - margin[k]), 1)
-                hi[k] = min(max(hi[k], float(c[k].max()) + margin[k]), scan_dims[k])
-        else:
-            c = None
-        coords_list.append(c)
-    if any(math.isinf(x) for x in lo):
-        raise MatlabError("(getRoisBox) None of the ROIs has a voxel in the scan")
-    box = np.array([[lo[k], hi[k]] for k in range(3)], dtype=float)
-    bdims = [int(hi[k] - lo[k] + 1) for k in range(3)]
-    which = np.zeros(bdims + [len(roi_nums)], dtype=bool)
-    for i, c in enumerate(coords_list):
-        if c is not None and c.size:
-            idx = (c - box[:, :1]).astype(np.int64)
-            which[idx[0], idx[1], idx[2], i] = True
-    anyroi = np.any(which, axis=3)
-    grown = anyroi.copy()
-    for k in range(3):                          # convn with ones(2*margin+1) > 0, axis by axis
-        m = int(margin[k])
-        if m > 0:
-            acc = np.zeros_like(grown)
-            pad = [(0, 0)] * 3
-            pad[k] = (m, m)
-            p = np.pad(grown, pad)
-            n = grown.shape[k]
-            for s in range(2 * m + 1):
-                sl = [slice(None)] * 3
-                sl[k] = slice(s, s + n)
-                acc |= p[tuple(sl)]
-            grown = acc
-    return box, which, grown & ~anyroi, coords_list
-
-
-def load_scan_rois(v, scan_list=None, roi_list=None):
-    """``[d, roiVoxelIndices, roiCoords] = loadScanRois(thisView, scanList, roiList)``
-    (GLM_v2/newGlmAnalysis/loadScanRois.m): the time series of the voxels of the ROIs (the box
-    of :func:`get_rois_box` read with loadScan -- junk frames dropped -- for each scan, the voxels
-    in at least one ROI kept, the scans concatenated in time), voxels with a NaN anywhere left out
-    (MATLAB's warning, and each ROI's such voxels listed).
-
-    Returns ``(d, roi_voxel_indices, roi_coords)``: ``d`` loadScan's struct of the first scan with
-    ``data`` nVoxels x 1 x 1 x frames and ``dim``; per ROI the 1-based indices of its voxels
-    among d's (int arrays, in box order) and their scan coordinates (3 x n)."""
-    from ..analysis.eventrelated import load_scan
-    from ..core.prefs import get_pref
-    if scan_list is None or is_empty(scan_list):
-        scan_list = [view_get(v, "curScan")]
-    if roi_list is None or is_empty(roi_list):
-        roi_list = view_get(v, "currentROI")
-    scan_list, roi_list = _ints(scan_list), _ints(roi_list)
-    box, which, _, _ = get_rois_box(v, scan_list, 0, roi_list)
-    bdims = which.shape[:3]
-    is_in_a_roi = np.flatnonzero(np.any(which, axis=3).ravel(order="F"))     # 0-based, sorted
-    precision = get_pref("defaultPrecision") or "double"
-    parts = []
-    d = None
-    b = box.astype(int)
-    for s in scan_list:
-        dd = load_scan(v, s, None, [b[2, 0], b[2, 1]], precision, [b[0, 0], b[0, 1]],
-                       [b[1, 0], b[1, 1]])
-        data = np.asarray(dd.data)
-        data = data.reshape(bdims + (data.shape[3],), order="F") if data.ndim == 4 else \
-            data.reshape(bdims + (-1,), order="F")
-        flat = data.reshape((-1, data.shape[3]), order="F")[is_in_a_roi]   # voxels x frames
-        parts.append(np.asarray(flat))
-        dd.data = None
-        if d is None:
-            d = dd
-    data = np.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
-    del parts
-    nan_vox = np.any(np.isnan(data), axis=1)
-    nan_index = np.zeros(0, dtype=np.int64)
-    if np.any(nan_vox):
-        mlr.warn("(loadScanRois) removing undefined time-series")
-        data = data[~nan_vox]
-        nan_index = is_in_a_roi[nan_vox]
-        is_in_a_roi = is_in_a_roi[~nan_vox]
-    d.data = data.reshape((data.shape[0], 1, 1, data.shape[1]))
-    d.dim = np.array([[float(data.shape[0]), 1.0, 1.0, float(data.shape[1])]])
-    indices, coords = [], []
-    for i, r in enumerate(roi_list):
-        in_this = np.flatnonzero(which[:, :, :, i].ravel(order="F"))
-        nans = np.intersect1d(in_this, nan_index)
-        if nans.size:
-            sub = np.vstack(np.unravel_index(nans, bdims, order="F")) + box[:, :1].astype(int)
-            mlr.disp(f"ROI {i + 1} ({view_get(v, 'roiName', r)}):\n{sub}")
-            in_this = np.setdiff1d(in_this, nans)
-        box_indices, _, pos = np.intersect1d(in_this, is_in_a_roi, return_indices=True)
-        indices.append(pos.astype(np.int64) + 1)
-        sub = np.vstack(np.unravel_index(box_indices, bdims, order="F")).astype(float)
-        coords.append(sub + box[:, :1])
-    return d, indices, coords
-
-
 # ==============================================================================================
 # dummy
 # ==============================================================================================
@@ -484,7 +366,7 @@ def dummy(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False, keyboard
 # roiHistogram
 # ==============================================================================================
 def _union_roi(v, roi_nums, scan, matlab):
-    """roiHistogram.m:23-34: one ROI 'All ROIs' holding every voxel of ``roi_nums``. MATLAB takes
+    """roiHistogram.m:23-32: one ROI 'All ROIs' holding every voxel of ``roi_nums``. MATLAB takes
     the union of the ROIs' coordinates as they are stored, in the first ROI's frame ("here should
     check that ROIs are compatible"): done so when every ROI has the first's xform and voxel
     size (or ``matlab``); otherwise the union of their scan voxels (coordinates of ROIs drawn on
@@ -571,7 +453,7 @@ def roi_histogram(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False, 
         if name == "ph":
             p.xlim = (0.0, 2 * np.pi)
             p.xticks = [0.0, np.pi / 2, np.pi, 3 * np.pi / 2, 2 * np.pi]
-            _tick_labels(p, ["0", "pi/2", "pi", "3pi/2", "2pi"])
+            p.xticklabels = ["0", "pi/2", "pi", "3pi/2", "2pi"]
         panels.append(p)
         keep_bins = counts > 0
         mlr.disp(name)
@@ -587,12 +469,6 @@ def _hist50(values):
     return mlab.hist(values, 50)
 
 
-def _tick_labels(panel, labels):
-    """MATLAB's XTickLabel, where the figure model has them (Panel.xticklabels)."""
-    if "xticklabels" in getattr(Panel, "__dataclass_fields__", {}):
-        panel.xticklabels = list(labels)
-
-
 # ==============================================================================================
 # findMaxRoi
 # ==============================================================================================
@@ -603,7 +479,7 @@ def find_max_roi(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False, m
     base and Talairach coordinates, the centre of mass (the voxels' coordinates weighted by their
     values), the mean, standard deviation (n - 1) and rms -- printed as MATLAB prints them.
 
-    MATLAB maps the base coordinates to Talairach with ``scan2tal`` (findMaxRoi.m:136,145,152:
+    MATLAB maps the base coordinates to Talairach with ``scan2tal`` (findMaxRoi.m:79,87,95:
     ``scan2tal*max_base_coordinates`` where scan2tal = base2tal/base2scan takes *scan*
     coordinates), so its Talairach coordinates are off by the scan-to-base transform applied
     twice -- tens of millimetres for 3 mm scans on a 1 mm base: here ``base2tal`` times the base
@@ -705,10 +581,14 @@ def _nan_arg(vals, fn) -> int:
 # ==============================================================================================
 #: The analyses getMaxRoiHrf.m:19 accepts
 GLM_ANALYSIS_TYPES = ("glmAnalStats", "glmAnal", "glmcAnal", "erAnal", "deconvAnal")
+#: The HRF models that normalise their model HRF to a sum of 1 at getModelHrf's 0.05 s and then
+#: downsample it keeping its integral (hrfDoubleGamma.m:116-121, hrfFslFlobs.m:77): their
+#: amplitude scales with the sampling -- at 0.05 s it is the response to a 50 ms event
+UNIT_INTEGRAL_MODELS = ("hrfDoubleGamma", "hrfFslFlobs")
 
 
 def _model_hrf(params, dt, matlab):
-    """getMaxRoiHrf.m:27's ``[~, hrf] = feval(glmParams.hrfModel, glmParams.hrfParams, dt, 0,
+    """getMaxRoiHrf.m:26's ``[~, hrf] = feval(glmParams.hrfModel, glmParams.hrfParams, dt, 0,
     1)``: the analysis' HRF model (GLM_v2's: analysis/glmv2 ``feval_hrf``) at ``dt`` with its
     default dialog values -- samples x components, the first sample at time 0 (sampleDelay 0).
 
@@ -744,14 +624,19 @@ def get_max_roi_hrf(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False
     The HRF's first sample is at time 0 (hrfDoubleGamma: ``t = 0:dt:tmax``, kept as it is by
     mrDownsample with factor 1), so sample k is at (k-1)*dt; MATLAB reports the latency as
     ``dt*k`` and plots the curves against ``dt*(1:n)``, one sample (50 ms) late: here (k-1)*dt and
-    ``dt*(0:n-1)`` (``matlab=True``: MATLAB's). The amplitudes are MATLAB's: the HRF normalised to
-    a sum of 1 at 0.05 s, i.e. the response to a 50 ms event (glmPlot's curves, at the design's
-    sampling, are larger by its sample duration / 0.05). A deconvolution (deconvAnal, erAnal)
-    errors in MATLAB; here its betas are the response, at getEstimates' times
-    ``rem(acquisitionDelay, tr) + tr*(0:n-1)`` (tr the estimation's sampling; an erAnal's
-    acquisitionDelay is tr/2, gethdr's mid-frame times).
+    ``dt*(0:n-1)``. The amplitudes: hrfDoubleGamma (and hrfFslFlobs) normalise the model HRF to a
+    sum of 1 at 0.05 s, so MATLAB's curve is the response to a 50 ms event, 30 times smaller than
+    the one glmPlot draws for the same betas at a 1.5 s TR (the design's sampling, where each
+    sample holds 1.5 s of the model); here it is rescaled to glmPlot's units by sampleDuration/dt
+    (sampleDuration = tr/designSupersampling, GLM_v2's own maxModelHrf convention, hrfDoubleGamma.m:
+    127): the printed Max Hrf of one component is maxModelHrf times the beta. A boxcar HRF (ones,
+    not normalised) is unchanged. ``matlab=True``: MATLAB's latencies and amplitudes. A
+    deconvolution (deconvAnal, erAnal) errors in MATLAB; here its betas are the response, at
+    getEstimates' times ``rem(acquisitionDelay, tr) + tr*(0:n-1)`` (tr the estimation's sampling;
+    an erAnal's acquisitionDelay is tr/2, gethdr's mid-frame times).
 
-    Returns None (shown: a text window and the figure) or a :class:`Report` with ``spec``."""
+    Returns None (shown: a text window and the figure) or a :class:`Report` with ``spec`` (its
+    values per target: max, min, latencies, the response; ``scale``: the factor applied)."""
     if not roi:
         mlr.warn("(findMaxRoi) Please click in an ROI")
         return None
@@ -768,13 +653,16 @@ def get_max_roi_hrf(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False
         raise RuntimeError(f"(getMaxRoiHrf) the analysis has no estimates for scan {scan}")
     hrf = _model_hrf(params, dt, matlab)
     t0 = 0.0
+    scale = 1.0
+    tr = _field_num(d, "tr", None)
+    if tr is None:
+        tr = float(view_get(v, "framePeriod", scan))
     if hrf is None:                                   # a deconvolution: the betas themselves
-        tr = _field_num(d, "tr", None)
-        if tr is None:
-            tr = float(view_get(v, "framePeriod", scan))
         dt = tr / max(_field_num(d, "estimationSupersampling", 1.0),
                       _field_num(d, "designSupersampling", 1.0))
         t0 = math.fmod(_field_num(d, "acquisitionDelay", tr / 2), dt)
+    elif not matlab and str(params.get("hrfModel", "")) in UNIT_INTEGRAL_MODELS:
+        scale = tr / _field_num(d, "designSupersampling", 1.0) / dt
     ehdr = np.asarray(d.ehdr)
     ehdr = ehdr.reshape(ehdr.shape + (1,) * (5 - ehdr.ndim))
     out = _Printer()
@@ -789,7 +677,7 @@ def get_max_roi_hrf(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False
         idx = (coords[:3] - 1).astype(np.int64)
         betas = ehdr[idx[0], idx[1], idx[2]].astype(float)    # voxels x conditions x components
         mean_betas = mlab.nanmean(betas, axis=0)              # conditions x components
-        resp = mean_betas.T if hrf is None else hrf @ mean_betas.T     # samples x conditions
+        resp = mean_betas.T if hrf is None else scale * (hrf @ mean_betas.T)  # samples x conds
         smax = np.array([_nan_arg(resp[:, j], np.nanargmax) for j in range(resp.shape[1])])
         smin = np.array([_nan_arg(resp[:, j], np.nanargmin) for j in range(resp.shape[1])])
         vmax = resp[smax, np.arange(resp.shape[1])]
@@ -805,7 +693,7 @@ def get_max_roi_hrf(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False
         out.write("\n\tLatency Min Hrf:" + "".join(sprintf_f(a, 2) + "   " for a in lat_min))
         out.write("\n")
         values[label] = {"max": vmax, "min": vmin, "latencyMax": lat_max,
-                         "latencyMin": lat_min, "response": resp}
+                         "latencyMin": lat_min, "response": resp, "scale": scale}
     n = resp.shape[0]
     t = dt * np.arange(1, n + 1, dtype=float) if matlab else t0 + dt * np.arange(n, dtype=float)
     traces = [Trace(t, resp[:, j], "line", _ORDER[j % len(_ORDER)]) for j in range(resp.shape[1])]
@@ -858,8 +746,10 @@ def _scan_mask(v, overlays, scan):
 def _ask_rois_and_scans(v, title="Select ROI(s)"):
     """computeTemporalSNR.m:31-47: the ROIs, then (in a group of several scans) the scans, the
     ROI list again when the scan list is cancelled. Returns ``(roi_list, scan_list)`` or None.
-    MATLAB then goes on with an empty scan list and crashes (``runs`` undefined): here the scan
-    list asked next time is the full one again."""
+    A change from MATLAB: after a cancelled scan list MATLAB's scanList is empty, so it does not
+    ask for the scans again; loadScanRois then reads the current scan (loadScanRois.m:20) and
+    the per-scan loops run zero times -- the printout has the ROIs' header lines and no numbers.
+    Here the scan list is asked again (all scans preselected)."""
     all_scans = list(range(1, int(view_get(v, "numScans") or 0) + 1))
     roi_list = []
     while True:
@@ -963,10 +853,12 @@ def _display_image(a1, s1, a2, s2, snr, snr_std) -> str:
 
 
 def _ask_white_grey_scans(v):
-    """computeImageSNR.m:131-165: one white matter ROI, one grey matter ROI, then (several scans)
+    """computeImageSNR.m:17-51: one white matter ROI, one grey matter ROI, then (several scans)
     the scans; 'Please select only one ROI' while more than one is chosen; cancelling the grey
     matter list goes back to the white matter one, cancelling the scans back to the grey matter
-    one. Returns ``(white, grey, scan_list)`` or None (the white matter list cancelled)."""
+    one. Returns ``(white, grey, scan_list)`` or None (the white matter list cancelled). As in
+    computeTemporalSNR, MATLAB does not ask for the scans again after a cancelled scan list (its
+    printout then has no numbers): here it does."""
     all_scans = list(range(1, int(view_get(v, "numscans") or 0) + 1))
     white, grey = [], []
     while True:
@@ -993,8 +885,14 @@ def _ask_white_grey_scans(v):
             return white[0], grey[0], scan_list
 
 
+def _nan_dim(x) -> int:
+    """The dimension MATLAB's nanmean(x) / nanstd(x, 0) take for a voxels x frames array: the
+    first one that is not a singleton (0-based) -- over time for a single voxel."""
+    return 1 if x.shape[0] == 1 and x.shape[1] != 1 else 0
+
+
 def compute_image_snr(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False,
-                      white=None, grey=None, scan_list=None, show=True):
+                      white=None, grey=None, scan_list=None, show=True, matlab=False):
     """computeImageSNR.m: the image SNR -- at each frame the mean signal over the voxels of a
     grey matter ROI divided by the standard deviation (n - 1) across the voxels of a white matter
     ROI -- averaged over the frames of each scan chosen, with each ROI's mean signal and its mean
@@ -1003,9 +901,14 @@ def compute_image_snr(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=Fal
     computeTemporalSNR). The click itself does not matter.
 
     ``white`` / ``grey`` (ROI numbers) and ``scan_list`` replace the dialogs. Returns None
-    (shown) or a :class:`Report`. MATLAB takes ``nanstd(x, 0)`` along the first non-singleton
-    dimension, so for a one-voxel ROI its 'spatial' standard deviation is the one over time:
-    here always the one across voxels (0 for one voxel, as MATLAB's std of one value)."""
+    (shown) or a :class:`Report`. MATLAB takes ``nanmean(x)`` and ``nanstd(x, 0)`` along the first
+    non-singleton dimension (computeImageSNR.m:110-114), so for an ROI of one voxel they run over
+    time: a one-voxel white matter ROI's 'spatial' standard deviation is its temporal one (the
+    image SNR then divides by noise over time), a one-voxel grey matter ROI's signal its mean over
+    time (one number for every frame) and its 'spatial' standard deviation its temporal one.
+    Here they are always taken across voxels, as for larger ROIs (one voxel: a standard deviation
+    of 0, as MATLAB's std of one value, so an image SNR of Inf for a one-voxel white matter ROI);
+    ``matlab=True`` takes MATLAB's dimensions."""
     if white is None or grey is None:
         asked = _ask_white_grey_scans(v)
         if asked is None:
@@ -1045,14 +948,15 @@ def compute_image_snr(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=Fal
     for k, s in enumerate(scan_list):
         tw = white_data[:, runs[k][0] - 1:runs[k][1]]
         tg = grey_data[:, runs[k][0] - 1:runs[k][1]]
+        dw, dg = (_nan_dim(tw), _nan_dim(tg)) if matlab else (0, 0)   # 0: across voxels
         with np.errstate(invalid="ignore", divide="ignore"):
             mean_white = float(mlab.nanmean(tw.ravel(order="F"))) if tw.size else np.nan
-            sd_white_t = nanstd(tw, axis=0)                 # across voxels, per frame
+            sd_white_t = np.atleast_1d(nanstd(tw, axis=dw))         # per frame (or over time)
             std_white = float(np.mean(sd_white_t)) if sd_white_t.size else np.nan
             mean_grey = float(np.mean(tg)) if tg.size else np.nan
-            sd_grey_t = nanstd(tg, axis=0)
+            sd_grey_t = np.atleast_1d(nanstd(tg, axis=dg))
             std_grey = float(np.mean(sd_grey_t)) if sd_grey_t.size else np.nan
-            snr_t = mlab.nanmean(tg, axis=0) / sd_white_t
+            snr_t = np.atleast_1d(mlab.nanmean(tg, axis=dg)) / sd_white_t
             snr = float(np.mean(snr_t)) if snr_t.size else np.nan
             snr_sd = _std(snr_t)
         row = (mean_white, std_white, mean_grey, std_grey, snr, snr_sd)

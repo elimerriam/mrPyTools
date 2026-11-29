@@ -8,13 +8,19 @@ mrParamsDialog -- and calls ``cancel_callback()`` on Cancel/close, ``ok_callback
 The kinds of rows, as MATLAB draws them: a checkbox, a popup (a contingent one switches its
 entries with the parameter it depends on), a push button, static text, a text or number field --
 with arrow buttons ('incdec': '▼'/'▲'; '−'/'+' stacked at its right for 'incdecType=plusMinus',
-each disabled when a step would leave 'minmax') --, an array -- a grid of number fields of the
-array's shape, each with its own buttons (the contrasts matrix, a restriction matrix) -- and a
-string array -- a row of text fields (EVnames). 'editable=0' shows text instead of a field (a
-number or text field: a greyed one); 'enable=0' greys the row out; 'visible=0' leaves it out; a
-row 'contingent' on another is enabled only while that one is not 0. The logic is
-core/paramsinfo.py's (Qt-free, tested there): enabled_fields, popup_options, parse_field,
-step_field, arrows_enabled.
+each disabled when a step would leave 'minmax'; a field holding no number is not stepped) --, an
+array -- a grid of number fields of the array's shape, each with its own buttons (the contrasts
+matrix, a restriction matrix); one wider or taller than the maxArrayWidth/HeightForParamsDialog
+preferences is the text 'Array too large to display', as MATLAB's -- and a string array -- a row
+of text fields (EVnames). 'editable=0' shows text instead of a field (a number or text field: a
+greyed one, which stays greyed when the row it is contingent on turns on); 'enable=0' greys the
+row out; 'visible=0' leaves it out; a row 'contingent' on another is enabled only while that one
+is not 0. A popup with a list per value of the parameter it depends on (phaseNum by taskNum)
+starts on the list of that parameter's value with its first entry selected and, when the user
+changes the parameter, keeps its selection for when that value comes back (MATLAB's
+buttonHandler: the selection is put on top of the list kept). The logic is core/paramsinfo.py's
+(Qt-free, tested there): enabled_fields, start_contingent_popups / switch_contingent_popups,
+parse_field, step_field, step_text, arrows_enabled.
 
 How the dialog ended is noted (core/paramsinfo.py note_dialog_end): OK, Cancel / Esc, or the
 window's close button -- MATLAB's mrParamsDialog returns ``[]`` for Cancel and ``zeros(0,1)`` for
@@ -30,7 +36,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..core.paramsinfo import (DIALOG_CANCEL, DIALOG_CLOSED, DIALOG_OK, array_value,
                                arrows_enabled, defaults_of, enabled_fields, format_value,
                                note_dialog_end, number_text, parse_field, parse_params_info,
-                               parse_value, popup_options, step_field, string_grid, string_value)
+                               parse_value, popup_options, start_contingent_popups, step_field,
+                               step_text, string_grid, string_value, switch_contingent_popups)
 
 __all__ = ["ParamsDialog"]
 
@@ -46,14 +53,17 @@ class ParamsDialog(QtWidgets.QDialog):
         self.setModal(bool(modal))
         self._params = parse_params_info(params_info)
         self._vals = defaults_of(self._params)
-        for k, v in (defaults or {}).items():
-            if k in self._vals:
-                self._vals[k] = v
+        given = {k: v for k, v in (defaults or {}).items() if k in self._vals}
+        self._vals.update(given)
+        # the popups with a list per value of another field, switched as MATLAB's start-up
+        # buttonHandler switches them (to the list of that field's value, its first entry)
+        self._popup_state = start_contingent_popups(self._params, self._vals, keep=given)
         self._callback, self._callback_arg = callback, callback_arg
         self._ok_callback, self._cancel_callback = ok_callback, cancel_callback
         self._setters, self._rows, self._silent = {}, {}, False
         self._arrows = {}                 # name -> [(index, dec button, inc button)]
         self._popups = {}                 # name -> its QComboBox (contingent popups)
+        self._fixed_off = set()           # rows that are a field greyed for 'editable=0'
         self._finished = False
         self._closing = False             # closed with the window's close button
         form = QtWidgets.QFormLayout()
@@ -77,7 +87,7 @@ class ParamsDialog(QtWidgets.QDialog):
             bb.accepted.connect(self.accept)
             bb.rejected.connect(self.reject)
             lay.addWidget(bb)
-        self._update_contingents()
+        self._update_enabled()
         for name in self._arrows:
             self._update_arrows(name)
 
@@ -118,7 +128,8 @@ class ParamsDialog(QtWidgets.QDialog):
             return w
         if p.kind == "popupmenu":
             w = QtWidgets.QComboBox()
-            options = popup_options(p, self._vals)
+            state = self._popup_state.get(name)
+            options = list(state.shown) if state is not None else popup_options(p, self._vals)
             w.addItems(options)
             cur = str(self._vals[name])
             if cur in options:
@@ -127,13 +138,21 @@ class ParamsDialog(QtWidgets.QDialog):
                 self._vals[name] = options[0]
             w.activated.connect(lambda i, n=name, w=w: self._set(n, w.itemText(i)))
             self._setters[name] = lambda v, w=w: w.setCurrentIndex(max(0, w.findText(str(v))))
-            if p.all_values:
+            if state is not None:
                 self._popups[name] = w
             return w
         if p.kind == "array":
             return self._make_array(p)
         if p.kind == "stringarray":
             return self._make_string_array(p)
+        if p.too_big_value is not None:
+            # an array too large to display (mrParamsParse): its text, never editable; the
+            # dialog answers with the array itself
+            edit = QtWidgets.QLineEdit(str(p.default))
+            edit.setEnabled(False)
+            self._fixed_off.add(name)
+            self._setters[name] = lambda v: None
+            return edit
         edit = QtWidgets.QLineEdit(format_value(p, self._vals[name]))
         edit.setEnabled(p.editable)
         edit.editingFinished.connect(lambda n=name, e=edit, p=p: self._edited(p, e))
@@ -146,7 +165,9 @@ class ParamsDialog(QtWidgets.QDialog):
             dec, inc = self._incdec_buttons(p, h, lambda s, p=p, e=edit: self._step(p, e, s))
             self._arrows[name] = [((), dec, inc)]
             box.setToolTip(p.description)
-            return box
+            return box                    # (the field stays explicitly disabled in its box)
+        if not p.editable:
+            self._fixed_off.add(name)     # (the row is the field: a contingent row stays greyed)
         return edit
 
     def _incdec_buttons(self, p, layout, step):
@@ -254,8 +275,12 @@ class ParamsDialog(QtWidgets.QDialog):
 
     # -- edits ------------------------------------------------------------------------------
     def _step(self, p, edit, step):
-        cur = parse_value(p, edit.text(), self._vals[p.name])
-        edit.setText(format_value(p, float(np.ravel(cur)[0]) + step))
+        """A number field's '▲' / '▼' (or '+' / '−'): the number it shows plus the step, read
+        back as an edit; nothing when it holds no number (MATLAB: [] + incdec is [])."""
+        text = step_text(p, edit.text(), step)
+        if text is None:
+            return
+        edit.setText(text)
         self._edited(p, edit)
 
     def _edited(self, p, edit):
@@ -302,6 +327,9 @@ class ParamsDialog(QtWidgets.QDialog):
             inc.setEnabled(inc_on)
 
     def _set(self, name, value):
+        """A field the user edited now holds ``value``: the popups contingent on it switch their
+        lists (buttonHandler, at every edit of their control), the rows follow, the callback
+        runs if the value changed."""
         if not self._silent:
             same = False
             try:
@@ -309,7 +337,8 @@ class ParamsDialog(QtWidgets.QDialog):
             except Exception:  # noqa: BLE001
                 pass
             self._vals[name] = value
-            self._update_contingents()
+            self._switch_popups(name)
+            self._update_enabled()
             if name in self._arrows and not isinstance(value, np.ndarray):
                 self._update_arrows(name)
             if not same:
@@ -322,24 +351,30 @@ class ParamsDialog(QtWidgets.QDialog):
             else:
                 self._callback(self.values())
 
-    def _update_contingents(self):
-        """Rows enabled as core/paramsinfo.py enabled_fields says (contingent, 'enable=0');
-        contingent popups switch their entries to the controlling value's (MATLAB then selects
-        the first)."""
+    def _switch_popups(self, control):
+        """The popups with a list per value of ``control`` show the list of its new value, the
+        first entry selected; the list left keeps the selection (core/paramsinfo.py
+        switch_contingent_popups, MATLAB's buttonHandler)."""
+        for name, options in switch_contingent_popups(self._popup_state, control,
+                                                      self._vals).items():
+            w = self._popups.get(name)
+            if w is None:                 # (an invisible row: its value follows all the same)
+                continue
+            w.blockSignals(True)
+            w.clear()
+            w.addItems(options)
+            w.setCurrentIndex(0)
+            w.blockSignals(False)
+
+    def _update_enabled(self):
+        """Rows enabled as core/paramsinfo.py enabled_fields says (contingent, 'enable=0'); a
+        field greyed for 'editable=0' stays so (MATLAB's text cannot be edited, whatever the
+        field it depends on)."""
         enabled = enabled_fields(self._params, self._vals)
         for p in self._params:
             if p.name in self._rows and (p.contingent or not p.enable):
-                self._rows[p.name].setEnabled(enabled.get(p.name, True))
-            w = self._popups.get(p.name)
-            if w is not None:
-                options = popup_options(p, self._vals)
-                if [w.itemText(i) for i in range(w.count())] != options:
-                    w.blockSignals(True)
-                    w.clear()
-                    w.addItems(options)
-                    w.setCurrentIndex(0)
-                    w.blockSignals(False)
-                    self._vals[p.name] = options[0] if options else ""
+                self._rows[p.name].setEnabled(enabled.get(p.name, True)
+                                              and p.name not in self._fixed_off)
 
     def _push(self, p):
         fn = p.callback
@@ -356,7 +391,8 @@ class ParamsDialog(QtWidgets.QDialog):
         return dict(self._vals)
 
     def set_values(self, values: dict):
-        """mrParamsSet: change fields (without calling the callback)."""
+        """mrParamsSet: change fields (without calling the callback; as mrParamsSet, without
+        switching the lists of the popups contingent on them)."""
         self._silent = True
         try:
             for k, v in values.items():
@@ -366,7 +402,7 @@ class ParamsDialog(QtWidgets.QDialog):
                         self._setters[k](v)
         finally:
             self._silent = False
-        self._update_contingents()
+        self._update_enabled()
         for name in self._arrows:
             self._update_arrows(name)
 

@@ -133,7 +133,7 @@ def test_event_related_pre_process(headless_ui):
 def test_try_pre_process_warns_when_it_fails(headless_ui, monkeypatch):
     """The preprocess field's callback: getStimvol and the pre-processing on the scan; a failure
     -- also a MATLAB function, which cannot run here -- is a warning, not an error dialog."""
-    monkeypatch.setattr(D, "_get_stimvol", lambda d, sp: d)
+    monkeypatch.setattr(D, "get_stimvol", lambda d, sp: d)
     d = MatStruct(stimvol=[np.array([1.0])], tr=1.0)
     assert D.try_pre_process(MatStruct(preprocess=""), d) is None and not headless_ui.warnings
     D.try_pre_process(MatStruct(preprocess="stimvolShift=1"), d)
@@ -262,11 +262,27 @@ def test_default_params_on_the_7t_session(er_view, headless_ui):
     assert not headless_ui.warnings
 
 
+def _same_info(a, b) -> bool:
+    """Two paramInfo values alike (entries of str, numbers, arrays, cells, function handles)."""
+    if isinstance(a, MatOpaque) or isinstance(b, MatOpaque):
+        return isinstance(a, MatOpaque) and isinstance(b, MatOpaque) and a.mxclass == b.mxclass
+    if isinstance(a, (list, tuple)) or isinstance(b, (list, tuple)):
+        return isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == len(b) \
+            and all(_same_info(x, y) for x, y in zip(a, b))
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        a, b = np.asarray(a), np.asarray(b)
+        if a.dtype == object or b.dtype == object:
+            return a.shape == b.shape and all(_same_info(x, y)
+                                              for x, y in zip(a.ravel(), b.ravel()))
+        return a.shape == b.shape and np.array_equal(a, b)
+    return type(a) is type(b) and a == b
+
+
 @pytest.mark.session
 def test_the_dialogs_without_a_gui_answer_as_the_defaults(er_view, headless_ui):
-    """Without a GUI every dialog answers with its defaults: the same params as defaultParams
-    (the paramInfo aside: mrParamsDialog keeps the parsed entries, mrParamsDefault the given
-    ones)."""
+    """Without a GUI every dialog answers with its defaults: the same params as defaultParams,
+    paramInfo included -- MATLAB's mrParamsDialog and mrParamsDefault both keep the paramsInfo as
+    given (mrParamsDialog.m:482 returns mrParamsGet(vars) of its own argument)."""
     a = _defaults(er_view)
     b = D.glm_analysis_gui(er_view, group_name="Concatenation")
     assert [k for k in a.keys()] == [k for k in b.keys()]
@@ -279,6 +295,12 @@ def test_the_dialogs_without_a_gui_answer_as_the_defaults(er_view, headless_ui):
             va, vb = _sp(a)[k], _sp(b)[k]
             assert (np.array_equal(np.asarray(va, dtype=object), np.asarray(vb, dtype=object))
                     if not isinstance(va, str) else va == vb), k
+    assert _same_info(a.paramInfo, b.paramInfo)
+    assert _same_info(_sp(a).paramInfo, _sp(b).paramInfo)
+    # the given entries: the design dialog's empty stimDuration stays [] (mrParamsParse's vars,
+    # which the port stored before, hold '')
+    rows = {e[0]: e for e in _sp(b).paramInfo}
+    assert rows["stimDuration"][1] is None
     assert [c.args[0] for c in headless_ui.calls_to("params_dialog")] == [GLM, HRF, SCAN, DESIGN, STATS]
 
 
@@ -677,3 +699,102 @@ def test_the_hrf_model_is_asked_through_the_cores_feval_hrf(monkeypatch):
     monkeypatch.setattr(H, "feval_hrf", with_nargout)
     D._feval_hrf("hrfBoxcar", MatStruct(), 1.5, 0.75, False, nargout=1)
     assert calls[-1] == 1
+
+
+# ==============================================================================================
+# review fixes (2026-11-28)
+# ==============================================================================================
+@pytest.mark.session
+def test_a_not_ported_option_shows_the_advanced_menu_even_unasked(er_view, headless_ui):
+    """Params asking for bootstrap tests and intervals with the advanced menu off (a Recompute of
+    a MATLAB analysis): the advanced menu comes up with both reset and a warning each -- the port
+    reset them behind the user's back and ran without them. Cancel there goes back to the
+    statistics menu, after which the advanced menu comes up again; OK goes on."""
+    s = Script(headless_ui, [(GLM, {}), (HRF, {}), (SCAN, {}), (DESIGN, {}), (STATS, {}),
+                             (ADVANCED, "cancel"), (STATS, {}), (ADVANCED, {})])
+    p = D.glm_analysis_gui(er_view, params=MatStruct(bootstrapTests=1.0, bootstrapIntervals=1.0,
+                                                     showAdvancedStatisticMenu=0.0),
+                           group_name="Concatenation")
+    s.done()
+    refused = ["(getGlmAdvancedStatisticParamsGUI) Bootstrap tests (bootstrapTests) is not "
+               "ported yet",
+               "(getGlmAdvancedStatisticParamsGUI) Bootstrap confidence intervals "
+               "(bootstrapIntervals) is not ported yet"]
+    assert headless_ui.warnings == refused + refused
+    advanced = _rows(s.info(ADVANCED))
+    assert advanced["bootstrapTests"][1] == 0.0 and advanced["bootstrapIntervals"][1] == 0.0
+    assert p.bootstrapTests == 0.0 and p.bootstrapIntervals == 0.0
+    assert p.showAdvancedStatisticMenu == 0.0
+
+
+@pytest.mark.session
+def test_a_not_ported_option_raises_once_default_params_turns_on(er_view, headless_ui):
+    """A design without contrasts and F-tests turns defaultParams on (glmAnalysisGUI.m:280): no
+    dialog follows, so params that ask for an option not ported raise NotImplementedError (the
+    port reset it silently -- 'strict' was computed before defaultParams changed)."""
+    s = Script(headless_ui, [(GLM, {}), (HRF, {}), (SCAN, {}),
+                             (DESIGN, {"numberContrasts": 0.0, "numberFtests": 0.0})])
+    with pytest.raises(NotImplementedError, match="bootstrapIntervals"):
+        D.glm_analysis_gui(er_view, params=MatStruct(bootstrapIntervals=1.0),
+                           group_name="Concatenation")
+    s.done()
+    # the advanced menu by itself: with the defaults, or with nobody to ask, it raises whatever
+    # its caller says (refuse_raises only adds cases)
+    q = _defaults(er_view).copy(deep=False)
+    q.bootstrapTests = 1.0
+    for use_default, interactive in ((True, True), (False, False)):
+        if not interactive:
+            del headless_ui.params_dialog              # (UserInterface's: nobody to ask)
+        with pytest.raises(NotImplementedError, match="bootstrapTests"):
+            D.get_glm_advanced_statistic_params_gui(er_view, q, use_default, refuse_raises=False)
+
+
+@pytest.mark.session
+def test_the_phase_popup_starts_on_the_stored_task_and_phase(er_view, headless_ui, monkeypatch):
+    """getGlmScanParamsGUI with two tasks of two phases and stored taskNum 2 / phaseNum 2: the
+    phase popup holds a list per task, task 2's with the stored phase on top, and the dialog
+    answered as it opens gives phaseNum 2 (the port's dialog selected phase 1: MATLAB's start-up
+    buttonHandler switches to task 2's list and selects its first entry); with defaultParams too
+    (FIX: MATLAB's mrParamsDefault takes phase 1, the first entry of task 1's list)."""
+    g = view_get(er_view, "groupNum", "Concatenation")
+    real = view_get
+    from mrpytools.mlab import cell_row
+    sf = D._cell_list(real(er_view, "stimfile", 1, g))[0].copy(deep=False)
+    sf.task = cell_row([cell_row([t[0], t[0]]) for t in D._task_list(sf.task)])
+
+    def two_phases(v, param, *args):
+        return [sf] if str(param).lower() == "stimfile" else real(v, param, *args)
+    monkeypatch.setattr(D, "view_get", two_phases)
+    params = MatStruct(groupName="Concatenation", scanNum=1.0, analysisVolume="Whole volume",
+                       covCorrection=0.0,
+                       scanParams=[MatStruct(taskNum=2.0, phaseNum=2.0, varname="location")])
+    s = Script(headless_ui, [(SCAN, {})])
+    sps, _ = D.get_glm_scan_params_gui(er_view, params)
+    s.done()
+    rows = _rows(s.info(SCAN))
+    assert list(rows["taskNum"][1].ravel()) == [2.0, 1.0]
+    assert rows["phaseNum"][3] == "contingent=taskNum"
+    assert [list(x.ravel()) for x in rows["phaseNum"][1].ravel()] == [[1.0, 2.0], [2.0, 1.0]]
+    assert sps[0].taskNum == 2.0 and sps[0].phaseNum == 2.0
+    sps, _ = D.get_glm_scan_params_gui(er_view, params, use_default=True)
+    assert sps[0].taskNum == 2.0 and sps[0].phaseNum == 2.0
+
+
+@pytest.mark.session
+def test_block_durations_go_through_get_stimvol(er_view, headless_ui, monkeypatch):
+    """getStimvol takes GLM_v2's timing fields itself (analysis/stimvol.py): 'Block' durations
+    pass the design dialog and Show Design draws them; dialogs._get_stimvol, which
+    plot/roiconfidence.py imports, is an alias of it."""
+    s = Script(headless_ui, [(GLM, {}), (HRF, {}), (SCAN, {}),
+                             (DESIGN, {"stimDurationMode": "Block"}), (STATS, {})])
+    p = D.glm_analysis_gui(er_view, group_name="Concatenation")
+    s.done()
+    assert _sp(p).stimDurationMode == "Block" and _sp(p).stimDuration is None
+    info = s.info(DESIGN)
+    row = _rows(info)["showDesign"]
+    callback = row[row.index("callback") + 1]
+    design, matrix = callback({**defaults_of(parse_params_info(info)), "stimDurationMode": "Block"})
+    assert design.panels[0].traces and matrix.panels[0].image.data.shape[1] == 2
+    seen = []
+    monkeypatch.setattr(D, "get_stimvol", lambda d, var: seen.append(var) or d)
+    assert D._get_stimvol("d", None, need_durations=False) == "d" and seen == [None]

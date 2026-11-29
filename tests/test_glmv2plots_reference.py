@@ -203,6 +203,59 @@ def test_dummy_fraction(ref, mview):
 
 
 # ==============================================================================================
+# A2. the 0.7 mm anatomy as the base: interpolation and Talairach
+# ==============================================================================================
+def _anatomy_base(v, ref, session_dir):
+    """glmv2plots_check's A2 base: anat01_mr_0050 with vol2mag eye(4) and its vol2tal."""
+    from mrpytools.io.anat import load_anat
+    load_anat(v, "anat01_mr_0050.nii", os.path.join(session_dir, "Anatomy"))
+    anat = int(view_get(v, "currentBase"))
+    view_set(v, "baseVol2mag", np.eye(4), anat)
+    view_set(v, "baseVol2tal", np.asarray(ref.A2.vol2tal, dtype=float), anat)
+    assert view_get(v, "baseName", anat) == str(ref.A2.baseName)
+    _close(view_get(v, "base2tal", anat), ref.A2.base2tal, "base2tal")
+    _close(view_get(v, "base2scan", 1, None, anat), ref.A2.base2scan, "base2scan")
+    return anat
+
+
+def test_find_max_roi_talairach(ref, mview, session_dir):
+    """findMaxRoi on a base with a Talairach transform: MATLAB's text, its Talairach
+    coordinates included (scan2tal applied to base coordinates: matlab=True)."""
+    if "A2" not in ref:
+        pytest.skip("reference made before glmv2plots_check had section A2")
+    v, click, roi = mview
+    want = _case(ref, "A2", "findMaxRoi")
+    _anatomy_base(v, ref, session_dir)
+    rep = G.find_max_roi(v, [1, 3], 1, *click, roi, matlab=True, show=False)
+    assert "Talairach" in rep.text
+    assert rep.text == _text(want.text)
+
+
+def test_roi_base_overlay_interpolated(ref, mview, session_dir):
+    """roiBaseOverlayPlot on the 0.7 mm anatomy: the overlays interpolated into the base
+    (interp3 with the interpMethod preference) -- MATLAB's samples and titles (matlab=True:
+    MATLAB's n); the port's default titles end with the modified test's [n=...]."""
+    if "A2" not in ref:
+        pytest.skip("reference made before glmv2plots_check had section A2")
+    v, click, roi = mview
+    want = _case(ref, "A2", "roiBaseOverlayPlot")
+    _anatomy_base(v, ref, session_dir)
+    (fig,) = as_list(want.figures)
+    (spec,) = RB.roi_base_overlay_plot(v, [1, 3], 1, *click, roi, matlab=True, show=False)
+    matlab_axes = [a for a in _axes(fig) if _children(a, "scatter")]
+    assert len(matlab_axes) == len(spec.panels) == 3
+    for ax in matlab_axes:
+        panel = next(p for p in spec.panels if p.title == _text(ax.title))
+        (sc,) = _children(ax, "scatter")
+        np.testing.assert_allclose(np.sort(_vec(panel.traces[0].x)), np.sort(_vec(sc.XData)),
+                                   rtol=1e-10)
+        np.testing.assert_allclose(np.sort(_vec(panel.traces[0].y)), np.sort(_vec(sc.YData)),
+                                   rtol=1e-10)
+    (spec,) = RB.roi_base_overlay_plot(v, [1, 3], 1, *click, roi, show=False)
+    assert all(p.title.endswith("]") and "[n=" in p.title for p in spec.panels)
+
+
+# ==============================================================================================
 # B. the synthetic analyses
 # ==============================================================================================
 def _install(v, ref, name, kind, box_ehdr, params, with_scm):
@@ -334,6 +387,57 @@ def test_plot_confidence_intervals_histograms(ref):
             _close(t.y, b.YData, "bar heights")
             if "XEndPoints" in b and not is_empty(b.XEndPoints):
                 _close(t.x, b.XEndPoints, "bar positions", tol=1e-6)
+
+
+# ==============================================================================================
+# E. roisConfidenceInterval's Deconvolution path
+# ==============================================================================================
+def test_rois_confidence_interval_deconvolution(ref, mview, monkeypatch):
+    """MATLAB's Deconvolution path on Averages scan 1 and lV1 (events fixed by
+    glmv2plots_check's getStimvol stand-in; preprocess 'tr=2' makes the components' times whole
+    seconds, so MATLAB's labels work). With matlab=True every 'combination' of k events is the
+    first k events, so the actual values are deterministic: compared, with the numbers of
+    combinations and resamples, the axes and the figure's name. The bootstrap intervals are
+    random in both (MATLAB's bootstrp, numpy's generator): only checked to be finite."""
+    if "E" not in ref:
+        pytest.skip("reference made before glmv2plots_check had section E")
+    _case(ref, "E", "run")
+    E = ref.E
+    ci = E.ci
+    v, click, roi = mview
+    ap = E.analysisParams
+    dims = [int(d) for d in _vec(view_get(v, "scanDims", 1))]
+    ov = isoverlay(MatStruct(name="r2", groupName="Averages", function="glmv2plots_check",
+                             reconcileFunction="defaultReconcileParams",
+                             mergeFunction="defaultMergeParams", data=cell_row([np.zeros(dims)]),
+                             params=MatStruct(), range=np.array([[0.0, 1.0]]),
+                             clip=np.array([[0.0, 1.0]])))[1]
+    an = isanalysis(MatStruct(name="glmv2plotsCI", type="erAnal", groupName="Averages",
+                              function="glmv2plots_check",
+                              reconcileFunction="defaultReconcileParams",
+                              mergeFunction="defaultMergeParams", guiFunction="glmv2plots_check",
+                              params=ap, overlays=ov, curOverlay=1.0,
+                              d=cell_row([MatStruct(ehdr=None)])))[1]
+    view_set(v, "newAnalysis", an)
+
+    def fixed_events(d, scan_params):
+        d = d.copy(deep=False)
+        d.stimvol = [np.asarray(x, dtype=float).reshape(1, -1) for x in as_list(E.stimvol)]
+        d.stimNames = [str(n) for n in as_list(E.stimNames)]
+        d.stimDurations = [np.ones_like(x) for x in d.stimvol]
+        return d
+    monkeypatch.setattr(RC, "_get_stimvol", fixed_events)
+    bp = {k: E.bootstrapParams[k] for k in E.bootstrapParams.keys()}
+    (p,) = RC.rois_confidence_interval(v, bootstrap_params=bp, matlab=True, seed=1)
+    _close(p.actual, ci.actualValue, "actual values", tol=1e-9)
+    assert np.all(np.isfinite(p.boot_mean)) and np.all(np.isfinite(p.lower + p.upper))
+    assert p.axes_names == [str(n) for n in as_list(ci.axesNames)]
+    assert [list(_vec(a)) for a in p.axes_values] == [list(_vec(a)) for a in as_list(ci.axesValues)]
+    assert p.axes_units == [str(u) for u in as_list(ci.axesUnits)]
+    for got, want in zip(p.axes_labels, as_list(ci.axesLabels)):
+        assert [str(x) for x in got] == [_text(w) for w in as_list(want)]
+    assert p.plot_mode == str(ci.plotMode) and p.name == _text(ci.figureName)
+    assert p.info == [_text(t) for t in as_list(ci.text)]
 
 
 # ==============================================================================================

@@ -16,12 +16,30 @@ choice): the stored arrays (estimates, s2, r2, contrasts, statistics, p values) 
 and the time series keeps the class of ``d.data`` -- single data are computed in single as MATLAB
 does (a double matrix times single data gives single).
 
-Fixed on purpose (docs/differences.md, "GLM_v2 analysis: design, HRFs and statistics"): in 'Or'
-mode with more than one component tested, MATLAB's "T" statistic of a contrast is sqrt(F) of an
-F-test with as many numerator degrees of freedom as components -- not t-distributed, so the
-number on the "T (...)" overlay does not mean what a T means (its p values are right). The port
-stores the T with the same two-sided p (:func:`t_equivalent_of_f`); ``or_t_statistic='sqrtF'``
-reproduces MATLAB.
+Fixed on purpose (docs/differences.md, "GLM_v2 analysis: design, HRFs and statistics"):
+
+* Degrees of freedom and variances for a concatenation (the user's decision, 2026-11-28).
+  MATLAB tests with rdf = n - p - 1 and s2 = RSS/rdf as if the residuals were white; but each
+  run of a concatenation was detrended, high-pass filtered and divided by its mean by
+  concatTSeries before the GLM sees it, which removes ~9 degrees of freedom per run (the 7T
+  session: n - p - 1 = 1675, trace(RV) = 1586): s2 is ~5% too small and the T-tests reject
+  5.3-5.6% of null voxels at p < 0.05 (deconvolution F-tests 3.6-4.4%: their variances are too
+  large). The port's default (``rdf_mode='effective'``) models the noise as white before the
+  preprocessing -- residual covariance sigma^2 R V R with V = K K', K the linear part of the
+  preprocessing (:func:`preprocessing_noise_model`, built from concatInfo with concatTSeries'
+  own filter code) -- and uses the consistent statistics: s2 = RSS / trace(RV) (unbiased), the
+  estimates' covariance s2 (X'X)^-1 X'VX (X'X)^-1 (the OLS sandwich: exact for any V) in the
+  T and F statistics, and Satterthwaite's rdf = trace(RV)^2 / trace(RVRV) for the t and F
+  distributions (an F-test's numerator, a Wald form with the sandwich covariance, is exactly
+  chi2 of its rows). A scan without filtering information (not a concatenation) has V = the
+  mean removal getGlmStatistics does itself, for which all of this is exactly MATLAB's n - p - 1
+  and (X'X)^-1: such scans give MATLAB's numbers bit for bit. ``rdf_mode='matlab'`` reproduces
+  MATLAB for every scan.
+* In 'Or' mode with more than one component tested, MATLAB's "T" statistic of a contrast is
+  sqrt(F) of an F-test with as many numerator degrees of freedom as components -- not
+  t-distributed, so the number on the "T (...)" overlay does not mean what a T means (its p
+  values are right). The port stores the T with the same two-sided p
+  (:func:`t_equivalent_of_f`); ``or_t_statistic='sqrtF'`` reproduces MATLAB.
 """
 
 from __future__ import annotations
@@ -37,11 +55,16 @@ from .design import compute_normal_equations
 from .numerics import as_index_list, mrdivide, row
 
 __all__ = ["get_glm_statistics", "t_to_p", "f_to_p", "t_equivalent_of_f", "t_upper_quantile",
-           "OR_T_STATISTICS"]
+           "OR_T_STATISTICS", "RDF_MODES", "PreprocessingNoiseModel",
+           "preprocessing_noise_model", "noise_model_statistics"]
 
 #: the 'Or'-mode "T" statistics: 'equivalent' (the port's default: the T with the F-test's
 #: two-sided p) and 'sqrtF' (MATLAB's)
 OR_T_STATISTICS = ("equivalent", "sqrtF")
+
+#: the residual degrees of freedom and variances: 'effective' (the port's default: the noise
+#: white before a concatenation's preprocessing, Satterthwaite's rdf) and 'matlab' (n - p - 1)
+RDF_MODES = ("effective", "matlab")
 
 _TINY = np.finfo(float).tiny          # the smallest positive normal double
 
@@ -85,6 +108,210 @@ def _dtype(precision):
         return np.float64
     raise ValueError(f"(getGlmStatistics) unknown precision '{precision}' (single or double)")
 
+
+def _warn_fn(warn):
+    if warn is not None:
+        return warn
+    from ...core.mlr import mlr
+    return mlr.warn
+
+
+# -------------------------------------------------------- the preprocessing's noise model (D1)
+class PreprocessingNoiseModel:
+    """The linear part of the preprocessing each run of a concatenation went through before the
+    GLM (concatTSeries: eventRelatedHighpass's detrending and high-pass filter -- or the
+    detrending alone --, projectOutMeanVector, then the division by the run's mean), as one
+    matrix per run: the time series y_r of run r is ``K_r e_r`` plus the run's baseline, for
+    the noise ``e_r`` as acquired. With e white (variance sigma^2), the concatenated noise has
+    covariance sigma^2 V, ``V = blockdiag(K_r K_r')`` -- conjugated by the mean removal of
+    getGlmStatistics' percent-signal conversion (:func:`noise_model_statistics` does that).
+
+    ``runs``: (nRuns, 2) 1-based first and last frames (concatInfo.runTransition);
+    ``operators``: the K_r (m_r x m_r); ``percent_signal``: whether each run was divided by its
+    mean (concatTSeries' percentSignal: then each run's mean is removed exactly, a centering
+    the K_r include; to first order in noise/baseline, ~1e-2 for fMRI); ``filter_type``:
+    concatInfo.filterType; ``projection``: whether a mean vector was projected out."""
+
+    def __init__(self, runs, operators, percent_signal, filter_type, projection=False):
+        self.runs = np.asarray(runs, dtype=np.int64).reshape(-1, 2)
+        self.operators = tuple(np.asarray(k, dtype=float) for k in operators)
+        self.percent_signal = bool(percent_signal)
+        self.filter_type = str(filter_type)
+        self.projection = bool(projection)
+        self.n_frames = int(self.runs[-1, 1]) if self.runs.size else 0
+
+    def covariance(self):
+        """V before getGlmStatistics' own mean removal: the n x n block-diagonal
+        ``blockdiag(K_r K_r')`` (for tests and small scans; the statistics use the blocks)."""
+        v = np.zeros((self.n_frames, self.n_frames))
+        for (a, b), k in zip(self.runs, self.operators):
+            v[a - 1:b, a - 1:b] = k @ k.T
+        return v
+
+    def __repr__(self):
+        return (f"PreprocessingNoiseModel({self.runs.shape[0]} runs, {self.n_frames} frames, "
+                f"filter_type={self.filter_type!r}, percent_signal={self.percent_signal}, "
+                f"projection={self.projection})")
+
+
+def _concat_field(ci, name):
+    if isinstance(ci, (MatStruct, dict)) and name in ci and not is_empty(ci[name]):
+        return ci[name]
+    return None
+
+
+def _concat_cells(c) -> list:
+    if c is None:
+        return []
+    if isinstance(c, np.ndarray) and c.dtype != object:
+        return [c]
+    return list(as_cell_items(c))
+
+
+def preprocessing_noise_model(concat_info, *, percent_signal=True, warn=None):
+    """The noise model of a concatenation (:class:`PreprocessingNoiseModel`) from its
+    ``concatInfo`` -- concatTSeries' per-run processing applied to unit impulses with the
+    port's validated code (analysis/signalproc.py ``event_related_detrend`` and
+    ``apply_hipass``, the filters of ``concatInfo.hipassfilter``), so each K_r is exactly the
+    linear map concatTSeries applied: 'Detrend and highpass' (eventRelatedHighpass: the slope
+    removed, then the run's filter), 'Detrend only' (the slope), 'None'; a projected mean vector
+    (``concatInfo.projection{r}.sourceMeanVector``: projectOutMeanVector detrends and removes it
+    -- assumed applied to every voxel analysed, the conservative choice: concatInfo does not
+    say which voxels its target ROI held); ``percent_signal`` (concatTSeries' params, not kept in
+    concatInfo: the driver reads them from the scan's .mat file, ``viewGet(v,'params')``) adds
+    the run's mean removal.
+
+    None -- MATLAB's model, rdf = n - p - 1 -- when there is no concatInfo or no runTransition
+    (not a concatenation); also, after a warning, when concatInfo cannot be modelled (runs not
+    contiguous from frame 1, a filter whose length is not its run's, a 'Detrend and highpass'
+    run without its filter)."""
+    ci = concat_info
+    runs = _concat_field(ci, "runTransition")
+    if runs is None:
+        return None
+    runs = np.atleast_2d(np.asarray(runs, dtype=float))
+    if runs.ndim != 2 or runs.shape[1] != 2 or runs.shape[0] == 0:
+        return None
+    say = _warn_fn(warn)
+    if not np.all(runs == np.round(runs)) or runs[0, 0] != 1 or np.any(runs[:, 1] < runs[:, 0]) \
+            or np.any(runs[1:, 0] != runs[:-1, 1] + 1):
+        say("(getGlmStatistics) the concatenation's runTransition is not a contiguous series of "
+            "runs: degrees of freedom as MATLAB's (n - p - 1)")
+        return None
+    runs = runs.astype(np.int64)
+    filter_type = _concat_field(ci, "filterType")
+    filters = _concat_cells(_concat_field(ci, "hipassfilter"))
+    if filter_type is None:
+        filter_type = "Detrend and highpass" if filters else "None"
+    filter_type = str(filter_type)
+    kind = filter_type.lower()
+    if kind not in ("detrend and highpass", "detrend only", "none"):
+        # concatTSeries applies no filter for an unknown filterType (with a message)
+        kind = "none"
+    projections = _concat_cells(_concat_field(ci, "projection"))
+    from ..signalproc import apply_hipass, event_related_detrend
+    operators = []
+    for r in range(runs.shape[0]):
+        m = int(runs[r, 1] - runs[r, 0] + 1)
+        k = np.eye(m)
+        if kind == "detrend and highpass":
+            f = filters[r] if r < len(filters) else None
+            f = None if f is None or is_empty(f) else np.asarray(f, dtype=float).ravel(order="F")
+            if f is None or f.size != m:
+                say(f"(getGlmStatistics) the concatenation's run {r + 1} has "
+                    f"{'no' if f is None else 'a wrong-sized'} high-pass filter in concatInfo: "
+                    "degrees of freedom as MATLAB's (n - p - 1)")
+                return None
+            # eventRelatedHighpass: rows are time series -- apply_hipass(I) = (F D)'
+            k = apply_hipass(np.eye(m), f).T
+        elif kind == "detrend only":
+            k = event_related_detrend(np.eye(m))                    # D (time first)
+        proj = projections[r] if r < len(projections) else None
+        smv = None
+        if isinstance(proj, (MatStruct, dict)) and "sourceMeanVector" in proj \
+                and not is_empty(proj["sourceMeanVector"]):
+            smv = np.asarray(proj["sourceMeanVector"], dtype=float).ravel(order="F")
+            if smv.size != m:
+                say(f"(getGlmStatistics) the concatenation's run {r + 1} has a projection vector "
+                    "of another length: degrees of freedom as MATLAB's (n - p - 1)")
+                return None
+            # projectOutMeanVector: detrend (no demean), then remove the unit-norm mean vector
+            k = event_related_detrend(k)
+            k = k - np.outer(smv, smv @ k)
+        if percent_signal:
+            k = k - k.mean(axis=0, keepdims=True)                  # the run's mean removed
+        operators.append(k)
+    return PreprocessingNoiseModel(runs, operators, percent_signal, filter_type,
+                                   projection=bool(projections))
+
+
+def noise_model_statistics(model, design, inv_cov, volumes=None) -> dict:
+    """The quantities of the effective-degrees-of-freedom statistics for the design ``design``
+    (frames x regressors, the empty components removed) and ``inv_cov`` = (X'X)^-1 (or MATLAB's
+    pinv(X'X) for a rank-deficient design: computeNormalEquations), under ``model``
+    (:class:`PreprocessingNoiseModel`); ``volumes`` (0-based frames used; default all).
+
+    With B = blockdiag(K_r K_r') and getGlmStatistics' mean removal C = I - 11'/n, the noise
+    covariance is sigma^2 V, V = C B C; the residuals r = R y, R = I - X (X'X)^-1 X', have
+    E[r'r] = sigma^2 trace(RV); the estimates b = (X'X)^-1 X' y have covariance sigma^2
+    (X'X)^-1 X'VX (X'X)^-1. Computed from the blocks (O(n m p), m the run length) through
+    X'VX = Xc'B Xc, X'V^2X = Xc'B^2 Xc - (Xc'B1)(1'B Xc)/n (Xc = CX), trace(V) = trace(B) -
+    1'B1/n, trace(V^2) = trace(B^2) - 2 1'B^2 1/n + (1'B1/n)^2, trace(RV) = trace(V) -
+    trace(G X'VX) and trace(RVRV) = trace(V^2) - 2 trace(G X'V^2X) + trace((G X'VX)^2), G =
+    ``inv_cov``.
+
+    Returns a dict: ``traceRV``, ``traceRVRV``, ``rdf`` (Satterthwaite: traceRV^2/traceRVRV),
+    ``betaCovariance`` (G X'VX G, symmetric: the estimates' covariance over sigma^2),
+    ``traceV``."""
+    x = np.asarray(design, dtype=float)
+    g = np.asarray(inv_cov, dtype=float)
+    n_total = model.n_frames
+    if volumes is None:
+        volumes = np.arange(n_total)
+    volumes = np.asarray(volumes, dtype=np.int64).ravel()
+    n = volumes.size
+    if x.shape[0] != n:
+        raise ValueError(f"(getGlmStatistics) the design has {x.shape[0]} frames, the noise "
+                         f"model {n}")
+    if np.any(volumes < 0) or np.any(volumes >= n_total):
+        raise ValueError("(getGlmStatistics) volumes outside the concatenation's runs")
+    xc = x - x.mean(axis=0, keepdims=True)
+    p = x.shape[1]
+    tr_b = tr_b2 = one_b_one = one_b2_one = 0.0
+    xbx = np.zeros((p, p))
+    xb2x = np.zeros((p, p))
+    xb1 = np.zeros(p)
+    pos = np.full(n_total, -1, dtype=np.int64)
+    pos[volumes] = np.arange(n)
+    for (a, b_), k in zip(model.runs, model.operators):
+        frames = np.arange(a - 1, b_)
+        rows = pos[frames]
+        keep = rows >= 0
+        if not np.any(keep):
+            continue
+        kr = k[keep, :]                                 # the run's frames used, all of its noise
+        xr = xc[rows[keep], :]
+        br = kr @ kr.T
+        tr_b += float(np.sum(kr * kr))
+        tr_b2 += float(np.sum(br * br))
+        b1 = br.sum(axis=1)
+        one_b_one += float(b1.sum())
+        one_b2_one += float(b1 @ b1)
+        kx = kr.T @ xr
+        xbx += kx.T @ kx
+        bx = br @ xr
+        xb2x += bx.T @ bx
+        xb1 += xr.T @ b1
+    trace_v = tr_b - one_b_one / n
+    trace_v2 = tr_b2 - 2 * one_b2_one / n + (one_b_one / n) ** 2
+    xv2x = xb2x - np.outer(xb1, xb1) / n
+    gxvx = g @ xbx
+    trace_rv = trace_v - float(np.trace(gxvx))
+    trace_rvrv = trace_v2 - 2 * float(np.trace(g @ xv2x)) + float(np.sum(gxvx * gxvx.T))
+    beta_cov = gxvx @ g
+    beta_cov = (beta_cov + beta_cov.T) / 2
+    return dict(traceRV=trace_rv, traceRVRV=trace_rvrv, rdf=trace_rv ** 2 / trace_rvrv,
+                betaCovariance=beta_cov, traceV=trace_v)
 
 
 
@@ -175,12 +402,22 @@ def _t_log_pdf(t, nu):
             - (nu + 1) / 2 * np.log1p(t * t / nu))
 
 
+#: t_upper_quantile's stopping rule: a Newton step below this, relative to max(t, 1e-3) -- the
+#: tail function (specfun.t_upper_tail) is accurate to ~1e-13 relative, so smaller steps are
+#: rounding noise (with quadratic convergence the last step's iterate is already that accurate)
+_QUANTILE_RTOL = 1e-12
+
+
 def t_upper_quantile(q, nu):
     """The t >= 0 whose upper tail P(T > t) under Student's t with ``nu`` degrees of freedom is
     ``q`` (0 < q <= 1/2), without tail loss: Newton's method on log P(T > t) (specfun's
     t_upper_tail, computed without cancellation) from the Cornish-Fisher expansion around the
-    normal quantile, kept inside a bracket (bisection when a step leaves it). Accurate to a few
-    1e-14 relative down to q = 1e-300. q of 0.5 gives 0; NaN gives NaN."""
+    normal quantile, kept inside a bracket (bisection when a step leaves it), each value
+    iterated until its Newton step is below 1e-12 relative (absolute below t = 1e-3) -- 3 tail
+    evaluations per value at nu ~ 1600, 6 at nu ~ 100, tens for nu < 10 far in the tail (the
+    expansion is poor there). As accurate as the tail function allows, ~1e-12 relative or
+    better (5e-14 to 1e-12 measured against 50-digit arithmetic), down to q = 1e-300. q of 0.5
+    gives 0; NaN gives NaN."""
     q = np.asarray(q, dtype=float)
     nu = float(nu)
     out = np.full(q.shape, np.nan)
@@ -194,22 +431,31 @@ def t_upper_quantile(q, nu):
     lo = np.zeros(qq.shape)
     hi = np.full(qq.shape, np.inf)
     log_q = np.log(qq)
+    active = qq < 0.5
+    t[~active] = 0.0
     with np.errstate(divide="ignore", invalid="ignore", over="ignore", under="ignore"):
-        for _ in range(100):
-            u = np.asarray(specfun.t_upper_tail(t, nu), dtype=float)
-            above = u > qq                      # t too small
-            lo = np.where(above, np.maximum(lo, t), lo)
-            hi = np.where(~above, np.minimum(hi, t), hi)
-            log_u = np.log(np.maximum(u, 1e-323))
-            step = (log_u - log_q) * np.exp(log_u - _t_log_pdf(t, nu))
-            new = t + step
-            bad = ~np.isfinite(new) | (new <= lo) | (new >= hi)
-            mid = np.where(np.isfinite(hi), (lo + hi) / 2, np.maximum(2 * t, t + 1))
-            new = np.where(bad, mid, new)
-            done = np.abs(new - t) <= 4 * np.finfo(float).eps * np.maximum(np.abs(new), 1e-300)
-            t = new
-            if np.all(done):
+        for _ in range(200):
+            idx = np.flatnonzero(active)
+            if not idx.size:
                 break
+            ta, qa = t[idx], qq[idx]
+            u = np.asarray(specfun.t_upper_tail(ta, nu), dtype=float).reshape(ta.shape)
+            above = u > qa                      # t too small
+            la = np.where(above, np.maximum(lo[idx], ta), lo[idx])
+            ha = np.where(~above, np.minimum(hi[idx], ta), hi[idx])
+            lo[idx], hi[idx] = la, ha
+            log_u = np.log(np.maximum(u, 1e-323))
+            step = (log_u - log_q[idx]) * np.exp(log_u - _t_log_pdf(ta, nu))
+            new = ta + step
+            scale = np.maximum(np.abs(ta), 1e-3)
+            converged = np.isfinite(step) & (np.abs(step) <= _QUANTILE_RTOL * scale)
+            bad = ~converged & (~np.isfinite(new) | (new <= la) | (new >= ha))
+            mid = np.where(np.isfinite(ha), (la + ha) / 2, np.maximum(2 * ta, ta + 1))
+            new = np.where(bad, mid, new)
+            # a bracket narrowed to the tolerance has converged too (bisection's end)
+            converged |= np.isfinite(ha) & (ha - la <= _QUANTILE_RTOL * scale)
+            t[idx] = np.where(converged & ~np.isfinite(new), ta, new)
+            active[idx[converged]] = False
     t = np.where(qq == 0.5, 0.0, t)
     out[ok] = t
     return out
@@ -232,16 +478,27 @@ def t_equivalent_of_f(f, mdf, rdf):
 # --------------------------------------------------------------------------- getGlmStatistics
 def get_glm_statistics(d, params=None, verbose=1, precision=None, actual_data=1, *,
                        disp=None, warn=None, progress=None, cancelled=None, max_blocksize=None,
-                       ask=None, or_t_statistic="equivalent"):
+                       ask=None, or_t_statistic="equivalent", rdf_mode="effective",
+                       percent_signal=True, noise_model=None):
     """``[d, out] = getGlmStatistics(d, params, verbose, precision, actualData)``: fits the GLM
     ``d.scm`` to every voxel's time series and computes the tests.
 
     ``d``: ``data`` (x, y, z, frames: a block of slices, single or double), ``volumes`` (1-based
     frames used, normally all), ``scm`` (frames x EVs*components, from make_design_matrix),
-    ``nhdr``, ``nHrfComponents`` and ``emptyEVcomponents`` (testDesignMatrix's: removed from the
-    fit, their estimates NaN). Each voxel's time series is converted to percent signal change
-    (``100*(ts - mean)/mean``), fitted by OLS (computeNormalEquations; residuals through
-    ``eye(n) - scm*pinv(scm)``), with ``rdf = nFrames - nRegressors - 1``.
+    ``nhdr``, ``nHrfComponents``, ``emptyEVcomponents`` (testDesignMatrix's: removed from the
+    fit, their estimates NaN) and, for a concatenation, ``concatInfo`` (loadScan's). Each voxel's
+    time series is converted to percent signal change (``100*(ts - mean)/mean``) and fitted by
+    OLS (computeNormalEquations; residuals through ``eye(n) - scm*pinv(scm)``).
+
+    Degrees of freedom and variances (``rdf_mode``): 'matlab' -- rdf = nFrames - nRegressors - 1,
+    s2 = RSS/rdf, the estimates' covariance s2 (X'X)^-1 -- for every scan; 'effective' (the
+    default) -- for a concatenation the noise is modelled as white before concatTSeries' per-run
+    preprocessing (``noise_model``, or :func:`preprocessing_noise_model` of ``d.concatInfo``
+    with ``percent_signal``, concatTSeries' option): s2 = RSS/trace(RV), the covariance s2
+    (X'X)^-1 X'VX (X'X)^-1, rdf = trace(RV)^2/trace(RVRV) (Satterthwaite) for the T and F p
+    values; a scan without filtering information keeps MATLAB's numbers exactly (module
+    docstring), as does a design without residual degrees of freedom (n - p - 1 <= 0: a
+    single-trial model). The model's numbers go into ``d.noiseModel``.
 
     ``params`` (missing fields get MATLAB's defaults): ``contrasts`` (one row per contrast,
     weights of the EVs; the T-tests when ``computeTtests``), ``tTestSide`` ('Both', 'Right',
@@ -254,17 +511,24 @@ def get_glm_statistics(d, params=None, verbose=1, precision=None, actual_data=1,
     ``bootstrapFweAdjustment`` / ``bootstrapIntervals``, ``TFCE``), which raise
     NotImplementedError.
 
-    Returns ``(d, out)``: a new ``d`` (the caller's is not changed) with ``rdf``, ``mdf`` (one per
-    F-test: rows of its restriction), and, for the actual data, ``ehdr`` (x, y, z, EVs,
-    components) and ``s2`` (x, y, z: the residual variance); ``out`` with ``contrast`` (x, y, z,
-    contrasts; when there are T-test contrasts), ``statistic`` (x, y, z, tests: contrasts then
-    F-tests; with outputStatistic), ``parametricP`` (x, y, z, tests; for the actual data when
-    there are tests) and ``r2`` (x, y, z). p values are MATLAB's (1 - cdf, at least 1e-16).
+    Returns ``(d, out)``: a new ``d`` (the caller's is not changed) with ``rdf`` (the residual
+    degrees of freedom of the p values: an integer for MATLAB's model, Satterthwaite's real
+    number for the effective one), ``mdf`` (one per F-test: rows of its restriction),
+    ``noiseModel`` (effective degrees of freedom only: ``traceRV``, ``traceRVRV``,
+    ``betaCovariance`` -- the estimates' covariance over s2, which getEstimates uses for the
+    standard errors --, ``rdfMatlab`` = n - p - 1, ``percentSignal``, ``filterType``) and, for
+    the actual data, ``ehdr`` (x, y, z, EVs, components) and ``s2`` (x, y, z: the residual
+    variance); ``out`` with ``contrast`` (x, y, z, contrasts; when there are T-test contrasts),
+    ``statistic`` (x, y, z, tests: contrasts then F-tests; with outputStatistic),
+    ``parametricP`` (x, y, z, tests; for the actual data when there are tests) and ``r2`` (x, y,
+    z). p values are MATLAB's arithmetic (1 - cdf, at least 1e-16).
 
     ``max_blocksize`` / ``ask``: MATLAB's memory question (see _Alloc). ``or_t_statistic``: the
     'Or'-mode "T" ('equivalent', default; 'sqrtF' reproduces MATLAB)."""
     if or_t_statistic not in OR_T_STATISTICS:
         raise ValueError(f"(getGlmStatistics) or_t_statistic must be one of {OR_T_STATISTICS}")
+    if rdf_mode not in RDF_MODES:
+        raise ValueError(f"(getGlmStatistics) rdf_mode must be one of {RDF_MODES}")
     out = MatStruct()
     optimal_x_length = 60   # optimizes the OLS residual and MSS computing time
 
@@ -399,9 +663,37 @@ def get_glm_statistics(d, params=None, verbose=1, precision=None, actual_data=1,
     dim = (shape[0], shape[1], shape[2], n_frames)
 
     residual_forming = np.eye(n_frames) - scm @ pinv_x   # computes the residuals directly
-    # MATLAB's comment says "SHOULD BE nFrames-size(scm,2)"; it is right as it is: the data's mean
-    # is removed (one more degree of freedom) and the design's columns have zero mean
+    # MATLAB's comment says "SHOULD BE nFrames-size(scm,2)"; the -1 is right for white noise:
+    # the data's mean is removed (one more degree of freedom) and the design's columns have
+    # zero mean. For a concatenation the runs' preprocessing removes more (effective model)
     d.rdf = float(n_frames - scm.shape[1] - 1)
+    s2_divisor = d.rdf                  # RSS / s2_divisor = s2
+    p_rdf = d.rdf                       # the degrees of freedom of the t and F distributions
+    beta_cov = inv_cov_evs              # the estimates' covariance over s2
+    if rdf_mode == "effective" and d.rdf > 0:
+        # (no residual degrees of freedom -- a design with as many columns as frames, e.g. a
+        # single-trial model -- leaves MATLAB's numbers, which say so, and spares p x p products)
+        model = noise_model
+        if model is None:
+            model = preprocessing_noise_model(d.get("concatInfo") if "concatInfo" in d else None,
+                                              percent_signal=percent_signal, warn=warn)
+        if model is not None:
+            if model.n_frames != shape[3]:
+                _warn_fn(warn)(f"(getGlmStatistics) the concatenation has {model.n_frames} "
+                               f"frames, the data {shape[3]}: degrees of freedom as MATLAB's "
+                               "(n - p - 1)")
+            else:
+                nm = noise_model_statistics(model, scm, inv_cov_evs, volumes)
+                s2_divisor = nm["traceRV"]
+                p_rdf = nm["rdf"]
+                beta_cov = nm["betaCovariance"]
+                d.noiseModel = MatStruct(
+                    description="white noise before the preprocessing of each run "
+                                "(concatTSeries); OLS sandwich covariance; Satterthwaite rdf",
+                    filterType=model.filter_type, percentSignal=float(model.percent_signal),
+                    projection=float(model.projection), traceRV=nm["traceRV"],
+                    traceRVRV=nm["traceRVRV"], rdfMatlab=d.rdf, betaCovariance=beta_cov)
+                d.rdf = float(p_rdf)
 
     number_contrasts = len(contrasts)
     if str(p.componentsCombination) == "Or" and np.count_nonzero(components_to_test) > 1:
@@ -427,7 +719,7 @@ def get_glm_statistics(d, params=None, verbose=1, precision=None, actual_data=1,
                 mdf[i_r] = float(r.shape[0])
             else:
                 mdf.extend([0.0] * (i_r - len(mdf)) + [float(r.shape[0])])
-            r_inv_cov_ev_rp.append((r @ inv_cov_evs) @ r.T)
+            r_inv_cov_ev_rp.append((r @ beta_cov) @ r.T)
         d.mdf = row(mdf)
 
     number_t_tests = len(contrasts)
@@ -473,8 +765,8 @@ def get_glm_statistics(d, params=None, verbose=1, precision=None, actual_data=1,
     px = pinv_x.astype(dt, copy=False)
     contrasts_dt = [c.astype(dt, copy=False) for c in contrasts]
     restrictions_dt = [r.astype(dt, copy=False) for r in restrictions]
-    c_inv_c = [((c @ inv_cov_evs) @ c.T).item() for c in contrasts]
-    rdf = float(d.rdf)
+    c_inv_c = [((c @ beta_cov) @ c.T).item() for c in contrasts]
+    rdf = float(p_rdf)
     mdf_values = [float(x) for x in np.asarray(d.mdf, dtype=float).ravel()] if number_f_tests \
         else []
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
@@ -514,7 +806,7 @@ def get_glm_statistics(d, params=None, verbose=1, precision=None, actual_data=1,
                         this_residuals = residuals[:, :, y]
                         if actual_data or number_f_tests or (number_t_tests and compute_t_tests):
                             this_rss = np.sum(this_residuals ** 2, axis=0)
-                            this_s2 = this_rss / rdf
+                            this_s2 = this_rss / s2_divisor
 
                         # ---------------------------- T-TESTS
                         if number_t_tests:

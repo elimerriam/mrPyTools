@@ -727,8 +727,17 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
     duration_mode = var.get("stimDurationMode") if "stimDurationMode" in var else None
     stim_duration = var.get("stimDuration") if "stimDuration" in var else None
     if mode == "Automatic":
+        # getStimvol.m:133-206 for the stimfile types ported (mgl, stimvol): no sub-frame onsets
+        # or durations, so supersampling 1; MATLAB's messages, and its :181 duration quirk (a
+        # duration that is not a multiple of the frame period becomes tr*rem(duration, tr) --
+        # the dialogs round it to a multiple first, so only scripts reach it)
+        if any("eventtimes" not in str(sf.filetype) for sf in stimfiles):
+            mlr.disp("(getStimvol) off TR stim onset is not supported for mgl or afni files. "
+                     "Forcing stim on (sub)sample onset")
         if "stimDuration" in var and "stimDurationMode" in var:
             if duration_mode == "From file":
+                mlr.disp("(getStimvol) Stim duration from files not supported for mgl or afni "
+                         "files, using stimDuration = 1 (sub)frame")
                 stim_duration = tr
             else:
                 if isinstance(stim_duration, str):
@@ -736,6 +745,9 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
                     stim_duration = str2num(stim_duration)
                 if not is_empty(stim_duration) and mrem(_scalar(stim_duration), tr):
                     stim_duration = tr * mrem(_scalar(stim_duration), tr)   # getStimvol.m:181 quirk
+                    mlr.disp("(getStimvol) Stim duration that are not multiple of the frame "
+                             "period are not supported for mgl or afni files, rounding "
+                             "stimDuration to %f sec" % stim_duration)
         else:
             stim_duration = tr
         design_ss = estimation_ss = 1.0
@@ -791,10 +803,10 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
             durations = [all_durations[stim[:, k]] for k in range(len(stimvol))]
         elif stim_duration is not None and not is_empty(stim_duration):
             # getStimvol.m:337 max(1,round(stimDuration/tr*designSupersampling)) with MATLAB's
-            # round: Python's round sends halves to the even neighbour (2.5 TRs -> 2, MATLAB 3)
-            durations = [np.full(np.size(s), max(1, int(mround(_scalar(stim_duration) / d.tr
-                                                                * design_ss))))
-                         for s in stimvol]
+            # round (Python's round sends halves to the even neighbour: 2.5 TRs -> 2, MATLAB 3);
+            # doubles, as MATLAB's (np.full of a Python int would make int64 durations)
+            n_samples = float(max(1, int(mround(_scalar(stim_duration) / tr * design_ss))))
+            durations = [np.full(np.size(s), n_samples) for s in stimvol]
         else:
             durations = [np.ones(np.size(s)) for s in stimvol]
 

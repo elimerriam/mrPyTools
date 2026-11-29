@@ -3,7 +3,10 @@ OLS path, transformStatistic's FDR/FWE adjustments and conversions, getEstimates
 data with known answers checked against independent computations (least squares by lstsq,
 F-tests by nested models, p values from exact finite series in 60-digit decimal arithmetic),
 literal transcriptions of the MATLAB code, null simulations, MATLAB's quirks and the fixes, and
-MATLAB's own analysis stored in the 7T session (Concatenation/erAnal, read in pieces)."""
+MATLAB's own analysis stored in the 7T session (Concatenation/erAnal, read in pieces). The
+effective degrees of freedom of a concatenation (the default): the noise model against
+concatTSeries' processing of noise and against the full matrices, the statistics against their
+definitions, and tools/glmv2_null_simulation.py's false-positive rates on the 7T session."""
 
 import math
 import os
@@ -345,6 +348,372 @@ def test_t_quantile_and_equivalent():
     assert np.isfinite(huge).all()
 
 
+def _t_quantile_strict(q, nu):
+    """The first version's t_upper_quantile (Newton to 4 eps on every value, all values every
+    iteration): the reference the faster stopping rule must agree with."""
+    from mrpytools.analysis.glmv2.statistics import _t_log_pdf
+    q = np.asarray(q, dtype=float)
+    z = -np.asarray(specfun.norminv(q), dtype=float)
+    t = np.maximum(z + (z ** 3 + z) / (4 * nu) + (5 * z ** 5 + 16 * z ** 3 + 3 * z)
+                   / (96 * nu * nu), 0.0)
+    lo, hi, log_q = np.zeros(q.shape), np.full(q.shape, np.inf), np.log(q)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore", under="ignore"):
+        for _ in range(100):
+            u = np.asarray(specfun.t_upper_tail(t, nu), dtype=float)
+            lo = np.where(u > q, np.maximum(lo, t), lo)
+            hi = np.where(u <= q, np.minimum(hi, t), hi)
+            log_u = np.log(np.maximum(u, 1e-323))
+            new = t + (log_u - log_q) * np.exp(log_u - _t_log_pdf(t, nu))
+            bad = ~np.isfinite(new) | (new <= lo) | (new >= hi)
+            new = np.where(bad, np.where(np.isfinite(hi), (lo + hi) / 2,
+                                         np.maximum(2 * t, t + 1)), new)
+            done = np.abs(new - t) <= 4 * np.finfo(float).eps * np.maximum(np.abs(new), 1e-300)
+            t = new
+            if np.all(done):
+                break
+    return np.where(q == 0.5, 0.0, t)
+
+
+def test_t_quantile_stops_at_the_tail_accuracy(monkeypatch):
+    """Finding 5: each value is iterated only until its Newton step is below 1e-12 relative --
+    a few tail evaluations per value at GLM degrees of freedom (the first version took 35-61
+    iterations of every value) -- and the results are the strict iteration's to ~1e-12."""
+    import mrpytools.analysis.glmv2.statistics as st
+    rng = np.random.default_rng(3)
+    q = np.concatenate([10 ** -rng.uniform(0.31, 300, 3000), [0.5, 0.4999999, 0.25, 1e-300]])
+    calls = []
+    real = specfun.t_upper_tail
+
+    def counting(t, nu):
+        calls.append(np.size(t))
+        return real(t, nu)
+
+    for nu, max_per_value in ((1593.0, 4.0), (1611.0, 4.0), (114.0, 7.0), (10.0, 25.0)):
+        calls.clear()
+        monkeypatch.setattr(st.specfun, "t_upper_tail", counting)
+        got = st.t_upper_quantile(q, nu)
+        monkeypatch.setattr(st.specfun, "t_upper_tail", real)
+        assert sum(calls) / q.size <= max_per_value, (nu, sum(calls) / q.size)
+        want = _t_quantile_strict(q, nu)
+        assert got[q == 0.5][0] == 0.0
+        big = want > 1e-3
+        assert np.allclose(got[big], want[big], rtol=2e-12, atol=0)
+        assert np.allclose(got[~big], want[~big], rtol=0, atol=1e-14)
+
+
+# --------------------------------------- effective degrees of freedom for a concatenation (D1)
+def _concat_info(lengths, tr=1.5, cutoff=0.01, filter_type="Detrend and highpass",
+                 projection=False, rng=None):
+    from mrpytools.analysis.signalproc import hipass_filter
+    ends = np.cumsum(lengths)
+    runs = np.stack([ends - np.asarray(lengths) + 1, ends], axis=1).astype(float)
+    ci = MatStruct(runTransition=runs, filterType=filter_type)
+    if filter_type == "Detrend and highpass":
+        ci.hipassfilter = np.empty((1, len(lengths)), dtype=object)
+        for r, m in enumerate(lengths):
+            ci.hipassfilter[0, r] = hipass_filter(m, tr, cutoff).reshape(1, -1)
+    if projection:
+        rng = rng or np.random.default_rng(0)
+        ci.projection = np.empty((1, len(lengths)), dtype=object)
+        for r, m in enumerate(lengths):
+            v = rng.standard_normal(m)
+            v -= v.mean()
+            ci.projection[0, r] = MatStruct(sourceName="roi",
+                                            sourceMeanVector=(v / np.linalg.norm(v)).reshape(1, -1))
+    return ci
+
+
+def _concat_tseries(raw, ci, percent_signal=True):
+    """What concatTSeries does to each run of raw (voxels x frames): the port's validated
+    filter code, projectOutMeanVector's detrend and projection, the division by the mean."""
+    from mrpytools.analysis.signalproc import apply_hipass, event_related_detrend
+    out = np.array(raw, dtype=float)
+    runs = np.asarray(ci.runTransition, dtype=int)
+    kind = str(ci.filterType).lower()
+    for r, (a, b) in enumerate(runs):
+        x = out[:, a - 1:b]
+        if kind == "detrend and highpass":
+            x = apply_hipass(x, np.asarray(ci.hipassfilter[0, r], dtype=float).ravel())
+        elif kind == "detrend only":
+            x = event_related_detrend(x.T).T
+        if "projection" in ci:
+            smv = np.asarray(ci.projection[0, r].sourceMeanVector, dtype=float).ravel()
+            x = event_related_detrend(x.T).T
+            x = x - np.outer(x @ smv, smv)
+        if percent_signal:
+            x = x / x.mean(axis=1, keepdims=True)
+        out[:, a - 1:b] = x
+    return out
+
+
+@pytest.mark.parametrize("filter_type,projection,percent",
+                         [("Detrend and highpass", False, True), ("Detrend only", False, True),
+                          ("None", False, True), ("Detrend and highpass", True, True),
+                          ("Detrend and highpass", False, False)])
+def test_noise_model_is_concat_tseries_linear_part(filter_type, projection, percent):
+    """K_r e is what concatTSeries makes of noise e around a baseline (to first order in
+    noise/baseline: a baseline of 1e7 makes the rest 1e-7)."""
+    from mrpytools.analysis.glmv2 import preprocessing_noise_model
+    rng = np.random.default_rng(12)
+    lengths = [40, 52, 47]
+    ci = _concat_info(lengths, filter_type=filter_type, projection=projection, rng=rng)
+    model = preprocessing_noise_model(ci, percent_signal=percent)
+    assert model.n_frames == sum(lengths) and model.filter_type == filter_type
+    assert model.projection == projection and model.percent_signal == percent
+    base = 1e7
+    e = rng.standard_normal((5, sum(lengths)))
+    got = _concat_tseries(base + e, ci, percent)
+    for r, (a, b) in enumerate(np.asarray(ci.runTransition, dtype=int)):
+        k = model.operators[r]
+        lin = (e[:, a - 1:b] @ k.T)
+        want = 1 + lin / base if percent else base + lin
+        assert np.allclose(got[:, a - 1:b], want, rtol=0, atol=1e-12 if percent else 1e-6)
+    v = model.covariance()
+    assert np.allclose(v, v.T) and v.shape == (sum(lengths),) * 2
+
+
+def _brute_force(model, x, volumes=None):
+    n_all = model.n_frames
+    sel = np.arange(n_all) if volumes is None else np.asarray(volumes)
+    n = sel.size
+    b = model.covariance()[np.ix_(sel, sel)]
+    c = np.eye(n) - np.ones((n, n)) / n
+    v = c @ b @ c
+    g = np.linalg.inv(x.T @ x)
+    r = np.eye(n) - x @ g @ x.T
+    rv = r @ v
+    return dict(traceRV=np.trace(rv), traceRVRV=np.sum(rv * rv.T),
+                betaCovariance=g @ x.T @ v @ x @ g), g
+
+
+@pytest.mark.parametrize("percent", [True, False])
+def test_noise_model_statistics_against_the_full_matrices(percent):
+    from mrpytools.analysis.glmv2 import noise_model_statistics, preprocessing_noise_model
+    rng = np.random.default_rng(13)
+    ci = _concat_info([30, 41, 35], projection=True, rng=rng)
+    model = preprocessing_noise_model(ci, percent_signal=percent)
+    x = rng.standard_normal((106, 5))
+    for design in (x - x.mean(axis=0), x):            # zero-mean columns, and not
+        want, g = _brute_force(model, design)
+        got = noise_model_statistics(model, design, g)
+        for k in ("traceRV", "traceRVRV"):
+            assert got[k] == pytest.approx(want[k], rel=1e-12), k
+        assert np.allclose(got["betaCovariance"], want["betaCovariance"], rtol=1e-11,
+                           atol=1e-15)
+        assert got["rdf"] == pytest.approx(want["traceRV"] ** 2 / want["traceRVRV"], rel=1e-12)
+    # a subset of the frames (d.volumes)
+    vols = np.sort(rng.choice(106, 90, replace=False))
+    want, g = _brute_force(model, x[vols], vols)
+    got = noise_model_statistics(model, x[vols], g, vols)
+    assert got["traceRV"] == pytest.approx(want["traceRV"], rel=1e-12)
+    assert got["traceRVRV"] == pytest.approx(want["traceRVRV"], rel=1e-12)
+
+
+def test_effective_df_without_preprocessing_is_matlabs():
+    """With nothing done to the runs but getGlmStatistics' own mean removal (V = C) the model's
+    trace(RV), Satterthwaite's rdf and the sandwich are n - p - 1, n - p - 1 and (X'X)^-1: the
+    -1 of MATLAB's rdf is this model's."""
+    from mrpytools.analysis.glmv2 import noise_model_statistics, preprocessing_noise_model
+    ci = _concat_info([50, 60], filter_type="None")
+    model = preprocessing_noise_model(ci, percent_signal=False)
+    x = np.random.default_rng(1).standard_normal((110, 4))
+    x -= x.mean(axis=0)
+    g = np.linalg.inv(x.T @ x)
+    got = noise_model_statistics(model, x, g)
+    assert got["traceRV"] == pytest.approx(110 - 4 - 1, rel=1e-13)
+    assert got["rdf"] == pytest.approx(110 - 4 - 1, rel=1e-13)
+    assert np.allclose(got["betaCovariance"], g, rtol=1e-12)
+    # percent signal per run: each run's mean is removed, n - p - nRuns
+    model = preprocessing_noise_model(ci, percent_signal=True)
+    xr = x.copy()
+    xr[:50] -= xr[:50].mean(axis=0)
+    xr[50:] -= xr[50:].mean(axis=0)
+    got = noise_model_statistics(model, xr, np.linalg.inv(xr.T @ xr))
+    assert got["traceRV"] == pytest.approx(110 - 4 - 2, rel=1e-13)
+
+
+@pytest.fixture(scope="module")
+def concatenation():
+    """A synthetic concatenation: 3 runs (64, 70, 58 frames) filtered by concatTSeries, a
+    canonical design with highpassDesign, data with signal (12 x 10 x 2 voxels)."""
+    rng = np.random.default_rng(21)
+    lengths = [64, 70, 58]
+    ci = _concat_info(lengths)
+    n = sum(lengths)
+    _, hrf = hrf_double_gamma(None, 1.5, 0.75, True)
+    stimvol = [np.sort(rng.choice(np.arange(1, n - 10), 14, replace=False)).astype(float)
+               for _ in range(3)]
+    d = MatStruct(hrf=hrf, tr=1.5, stimvol=stimvol, stimNames=["a", "b", "c"],
+                  stimDurations=[np.ones(s.size) for s in stimvol], designSupersampling=1.0,
+                  dim=np.array([[12, 10, 2, n]], dtype=float), concatInfo=ci)
+    sp = MatStruct(acquisitionDelay=0.75, highpassDesign=1.0, estimationSupersampling=1.0)
+    d = make_design_matrix(d, MatStruct(scanParams=[sp]), 0, 1)
+    x = np.asarray(d.scm)
+    betas = rng.uniform(-2, 2, (12 * 10 * 2, 3))
+    raw = 1000 * (1 + (betas @ x.T) / 100) + rng.standard_normal((240, n)) * 8
+    data = _concat_tseries(raw, ci).reshape(12, 10, 2, n)
+    d.data = data
+    d.volumes = np.arange(1, n + 1, dtype=float).reshape(1, -1)
+    d.emptyEVcomponents = None
+    return d
+
+
+def test_effective_statistics_are_their_definitions(concatenation):
+    """s2 = RSS/trace(RV), T = c'b/sqrt(s2 c'Sigma c) with Sigma the sandwich, F the Wald form
+    (Rb)'(R Sigma R')^-1 (Rb)/(q s2), p from t / F with Satterthwaite's rdf (MATLAB's
+    1 - cdf arithmetic); 'matlab' keeps n - p - 1 and (X'X)^-1; estimates and r2 the same."""
+    from mrpytools.analysis.glmv2 import noise_model_statistics, preprocessing_noise_model
+    d = concatenation
+    c = np.array([[1.0, 0, 0], [1, -1, 0]])
+    restr = [np.eye(3), np.array([[1.0, -1, 0], [0, 1, -1]])]
+    params = MatStruct(contrasts=c, computeTtests=1, numberContrasts=2, restrictions=restr,
+                       outputStatistic=1)
+    de, oe = get_glm_statistics(d, params, 0, "double", 1, warn=print)
+    dm, om = get_glm_statistics(d, params, 0, "double", 1, warn=print, rdf_mode="matlab")
+    assert "noiseModel" not in dm and dm.rdf == 192 - 3 - 1
+    assert np.array_equal(de.ehdr, dm.ehdr) and np.array_equal(oe.r2, om.r2)
+    assert np.array_equal(oe.contrast, om.contrast)
+    x = np.asarray(d.scm)
+    g = np.linalg.inv(x.T @ x)
+    nm = noise_model_statistics(preprocessing_noise_model(d.concatInfo), x, g)
+    assert de.rdf == pytest.approx(nm["rdf"], rel=1e-14)
+    assert de.noiseModel.traceRV == pytest.approx(nm["traceRV"], rel=1e-14)
+    assert 192 - 3 - 3 * 9 < nm["traceRV"] < 192 - 3 - 3      # ~9 per run lost to the filter
+    e = _expected(d)
+    sigma = nm["betaCovariance"]
+    s2 = e["rss"] / nm["traceRV"]
+    assert np.allclose(de.s2.ravel(), s2, rtol=1e-12)
+    for k in range(2):
+        t = (c[k] @ e["b"]) / np.sqrt(s2 * (c[k] @ sigma @ c[k]))
+        assert np.allclose(oe.statistic[..., k].ravel(), np.abs(t), rtol=1e-10)
+        p = np.maximum(2 * (1 - np.asarray(specfun.tcdf(np.abs(t), nm["rdf"]))), 1e-16)
+        assert np.allclose(oe.parametricP[..., k].ravel(), p, rtol=1e-9, atol=3e-16)
+    for k, r in enumerate(restr):
+        rb = r @ e["b"]
+        w = np.linalg.solve(r @ sigma @ r.T, rb)
+        f = np.sum(rb * w, axis=0) / r.shape[0] / s2
+        assert np.allclose(oe.statistic[..., 2 + k].ravel(), f, rtol=1e-9)
+        p = np.maximum(1 - np.asarray(specfun.fcdf(f, r.shape[0], nm["rdf"])), 1e-16)
+        assert np.allclose(oe.parametricP[..., 2 + k].ravel(), p, rtol=1e-9, atol=3e-16)
+    # 'Or' on two components: the contrasts' F-tests and their T equivalents use the same rdf
+    two = MatStruct(contrasts=c, computeTtests=1, numberContrasts=2, outputStatistic=1,
+                    componentsCombination="Or", componentsToTest=np.array([[1.0, 1.0]]))
+    _, hrf2 = hrf_double_gamma(MatStruct(includeDerivative=1), 1.5, 0.75, True)
+    d2 = d.copy(deep=False)
+    d2.hrf = hrf2
+    sp = MatStruct(acquisitionDelay=0.75, highpassDesign=1.0, estimationSupersampling=1.0)
+    d2 = make_design_matrix(d2, MatStruct(scanParams=[sp]), 0, 1)
+    dd2, o2 = get_glm_statistics(d2, two, 0, "double", 1)
+    pt = 2 * np.asarray(specfun.t_upper_tail(o2.statistic, dd2.rdf), dtype=float)
+    ok = np.asarray(o2.parametricP) > 1e-12
+    assert np.allclose(pt[ok], np.asarray(o2.parametricP)[ok], rtol=1e-8)
+
+
+def test_effective_estimates_use_the_stored_covariance(concatenation):
+    """getEstimates' standard errors of an effective-df analysis: sqrt(s2 diag(c Sigma c'))."""
+    d = concatenation
+    dd, _ = get_glm_statistics(d, MatStruct(), 0, "double", 1)
+    sigma = np.asarray(dd.noiseModel.betaCovariance)
+    ed = MatStruct(ehdr=dd.ehdr, s2=dd.s2, scm=d.scm, nhdr=d.nhdr,
+                   nHrfComponents=d.nHrfComponents, tr=1.5, hrf=d.hrf, actualhrf=d.hrf,
+                   dim=np.array([[12, 10, 2, 192.0]]), acquisitionDelay=0.75,
+                   emptyEVcomponents=None, noiseModel=dd.noiseModel)
+    c = np.array([[1.0, -1, 0]])
+    lin = np.array([1, 50, 133, 240])
+    est, _ = get_estimates(ed, MatStruct(contrasts=c, componentsToTest=np.ones((1, 1)),
+                                         componentsCombination="Add", covCorrection=0), lin)
+    s2 = np.asarray(dd.s2).ravel(order="F")[lin - 1]
+    assert np.allclose(est.betaSte[:, 0, :], np.sqrt(np.diag(sigma)[:, None] * s2), rtol=1e-12)
+    assert np.allclose(est.contrastBetaSte[0, 0, :], np.sqrt((c @ sigma @ c.T).item() * s2),
+                       rtol=1e-12)
+    hrf = np.asarray(d.hrf)
+    big = np.kron(np.eye(3), hrf)
+    hs = np.diag(big @ sigma @ big.T).reshape(hrf.shape[0], 3, order="F")
+    want = np.sqrt(hs[:, :, None] * s2[None, None, :])
+    assert np.allclose(est.hdrSte, np.where(want == 0, np.nan, want), rtol=1e-12,
+                       equal_nan=True)
+    # without the stored model (a MATLAB-made analysis): (X'X)^-1
+    ed.rmfield("noiseModel")
+    est_m, _ = get_estimates(ed, MatStruct(componentsCombination="Add", covCorrection=0), lin)
+    g = np.linalg.inv(np.asarray(d.scm).T @ np.asarray(d.scm))
+    assert np.allclose(est_m.betaSte[:, 0, :], np.sqrt(np.diag(g)[:, None] * s2), rtol=1e-10)
+
+
+def test_effective_df_falls_back_to_matlab_with_a_warning(canonical):
+    """No concatInfo: MATLAB's numbers bit for bit, no noiseModel; a concatInfo that cannot be
+    modelled (a filter of the wrong length, frames that do not match) warns and keeps them."""
+    d, _ = canonical
+    params = MatStruct(contrasts=np.eye(3), computeTtests=1, numberContrasts=3,
+                       restrictions=[np.eye(3)], outputStatistic=1)
+    d1, o1 = get_glm_statistics(d, params, 0, "double", 1)
+    d2, o2 = get_glm_statistics(d, params, 0, "double", 1, rdf_mode="matlab")
+    assert "noiseModel" not in d1 and d1.rdf == d2.rdf == 122 - 3 - 1
+    for k in ("statistic", "parametricP", "r2", "contrast"):
+        assert np.array_equal(o1[k], o2[k])
+    assert np.array_equal(d1.s2, d2.s2)
+    bad = d.copy(deep=False)
+    bad.concatInfo = _concat_info([60, 62])
+    bad.concatInfo.hipassfilter[0, 1] = np.ones((1, 61))
+    warned = []
+    d3, o3 = get_glm_statistics(bad, params, 0, "double", 1, warn=warned.append)
+    assert any("wrong-sized high-pass filter" in w for w in warned)
+    assert "noiseModel" not in d3 and np.array_equal(o3.parametricP, o1.parametricP)
+    other = d.copy(deep=False)
+    other.concatInfo = _concat_info([60, 70])                 # 130 frames for 122
+    warned.clear()
+    d4, _ = get_glm_statistics(other, params, 0, "double", 1, warn=warned.append)
+    assert any("130 frames, the data 122" in w for w in warned) and d4.rdf == 118
+    with pytest.raises(ValueError, match="rdf_mode"):
+        get_glm_statistics(d, params, 0, "double", 1, rdf_mode="exact")
+
+
+def test_effective_df_needs_residual_degrees_of_freedom(concatenation):
+    """A design with as many columns as frames (a single-trial model: n - p - 1 <= 0) keeps
+    MATLAB's numbers -- no noise model, no p x p products."""
+    d = concatenation.copy(deep=False)
+    rng = np.random.default_rng(2)
+    x = rng.standard_normal((192, 191))
+    d.scm = x - x.mean(axis=0)
+    d.nhdr = 191.0
+    d.nHrfComponents = 1.0
+    d.data = np.asarray(concatenation.data)[:2, :2]
+    dd, _ = get_glm_statistics(d, MatStruct(), 0, "double", 1, warn=lambda m: None)
+    assert "noiseModel" not in dd and dd.rdf == 0.0
+
+
+def _null_simulation_module():
+    import importlib.util
+    path = os.path.join(os.path.dirname(__file__), "..", "tools", "glmv2_null_simulation.py")
+    spec = importlib.util.spec_from_file_location("glmv2_null_simulation", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.session
+def test_null_simulation_on_the_7t_concatenation(er_session_dir):
+    """D1 validated: 20000 null voxels through the 7T session's own preprocessing and designs
+    (tools/glmv2_null_simulation.py; 200000 voxels give the numbers of docs/differences.md):
+    with the effective degrees of freedom every test rejects its nominal rate within 4.5
+    binomial standard errors at .05, .01 and .001 and s2 is unbiased; MATLAB's s2 is low by
+    trace(RV)/(n - p - 1) and its 68-row deconvolution F-test rejects ~9% at .05."""
+    sim = _null_simulation_module()
+    d = sim.load_concatenation(er_session_dir)
+    res = sim.simulate(d, 20000, seed=20261128)
+    for name, r in res.items():
+        n = r["n"]
+        eff, mat = r["effective"], r["matlab"]
+        assert abs(eff["s2"] - 1) < 0.005, name
+        assert mat["s2"] == pytest.approx(eff["traceRV"] / (1680 - mat["p"] - 1), rel=0.005)
+        for j, a in enumerate(sim.ALPHAS):
+            se = math.sqrt(a * (1 - a) / n)
+            dev = (eff["reject"][:, j] - a) / se
+            assert np.all(np.abs(dev) < 4.5), (name, a, eff["reject"][:, j])
+    dec = res["deconvolution"]
+    k = dec["tests"].index("F 68 rows eye(4)")
+    assert dec["matlab"]["reject"][k, 0] > 0.075 and abs(dec["effective"]["reject"][k, 0]
+                                                          - 0.05) < 0.007
+
 # ---------------------------------------------------------------- MATLAB's p value arithmetic
 def test_t2p_f2p_are_matlabs():
     t = np.array([0.5, 2.0, 9.0, 40.0, np.nan])
@@ -633,7 +1002,7 @@ def test_fdr_methods_match_the_matlab_code(method, assumption):
         for est in ("Least Squares", "Raw P-values Cut-off"):
             params = MatStruct(fdrMethod=method, fdrAssumption=assumption,
                                trueNullsEstimationMethod=est, trueNullsEstimationThreshold=0.05)
-            got = fdr_adjust(p, params)
+            got = fdr_adjust(p, params, multistage_step_up="matlab")
             want = _fdr_literal(p, method, assumption, 0.05, est)
             assert np.allclose(got, want, rtol=1e-14, atol=0, equal_nan=True), method
 
@@ -644,11 +1013,88 @@ def test_multiple_stage_step_up_large_and_all_pass():
         n = int(rng.integers(1, 60))
         s = np.sort(np.concatenate([rng.uniform(0, 1, n), rng.uniform(0, 0.01, n)]))
         params = MatStruct(fdrMethod="Multiple-stage Step-up", trueNullsEstimationThreshold=0.2)
-        assert np.array_equal(fdr_adjust(s, params), _fdr_literal(s, "Multiple-stage Step-up",
-                                                                   q=0.2))
+        assert np.array_equal(fdr_adjust(s, params, multistage_step_up="matlab"),
+                              _fdr_literal(s, "Multiple-stage Step-up", q=0.2))
     s = np.array([1e-6, 2e-6, 3e-6])
-    out = fdr_adjust(s, MatStruct(fdrMethod="Multiple-stage Step-up"))
+    out = fdr_adjust(s, MatStruct(fdrMethod="Multiple-stage Step-up"),
+                     multistage_step_up="matlab")
     assert np.array_equal(out, [1e-6, 2e-6, 1.0])   # MATLAB quirk: k = numberH0 when all pass
+
+
+def _multiple_stage_rejections(s, q):
+    """The procedure 'Multiple-stage Step-up' runs at level q (transformStatistic.m's loop,
+    every hypothesis rejected when every step passes -- the definition): which of the sorted p
+    it rejects."""
+    m = s.size
+    i, found = 0, True
+    while i < m and found:
+        i += 1
+        found = any(s[l - 1] <= q * l / (m + 1 - i * (1 - q)) for l in range(i, m + 1))
+    rejected = np.zeros(m, dtype=bool)
+    rejected[:m if found else i - 1] = True
+    return rejected
+
+
+def test_multiple_stage_step_up_adjusted_p_is_the_procedure():
+    """D2: the 'FDR-adjusted P' of 'Multiple-stage Step-up' is each voxel's smallest level of
+    rejection: on a grid of q (away from the thresholds' rounding) the voxels with adjusted p
+    <= q are exactly those the procedure rejects at q. (The running minimum from the top of
+    q_j = p_(j)(m+1-j)/(j(1-p_(j))) is another procedure's: the plain step-up with the same
+    constants, which rejects all ten p of Benjamini-Hochberg's example at .05 where this one
+    rejects two.)"""
+    rng = np.random.default_rng(31)
+    checked = 0
+    for trial in range(120):
+        m = int(rng.integers(1, 60))
+        s = np.sort(np.concatenate([rng.uniform(0, 1, m),
+                                    rng.uniform(0, 1e-3, int(rng.integers(0, m + 1)))]))
+        if trial % 5 == 0:
+            s = np.round(s, 2)                                   # ties, and zeros
+        adj = fdr_adjust(s, MatStruct(fdrMethod="Multiple-stage Step-up"))
+        assert np.all(np.diff(adj) >= 0) and np.all(adj <= 1) and np.all(adj >= 0)
+        for q in np.geomspace(1e-6, 0.99, 120):
+            if np.any(np.abs(adj - q) <= 1e-10 * q):
+                continue
+            assert np.array_equal(adj <= q, _multiple_stage_rejections(s, q)), (trial, q)
+            checked += 1
+    assert checked > 10000
+    s = np.array([0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205, 0.212, 0.216])
+    adj = fdr_adjust(s, MatStruct(fdrMethod="Multiple-stage Step-up"))
+    assert np.count_nonzero(adj <= 0.05) == 2 == np.count_nonzero(
+        _multiple_stage_rejections(s, 0.05))
+    # MATLAB's map at the dialog's level: the raw p of the same rejections
+    mat = fdr_adjust(s, MatStruct(fdrMethod="Multiple-stage Step-up",
+                                  trueNullsEstimationThreshold=0.05), multistage_step_up="matlab")
+    assert np.array_equal(mat < 1, adj <= 0.05) and np.array_equal(mat[:2], s[:2])
+    # every p passing: all rejected (MATLAB's map sets the last to 1)
+    s = np.array([1e-6, 2e-6, 3e-6])
+    assert np.all(fdr_adjust(s, MatStruct(fdrMethod="Multiple-stage Step-up")) < 0.05)
+    # unsorted maps with NaNs: per voxel, NaNs kept
+    p = _p_maps(rng)
+    adj = fdr_adjust(p, MatStruct(fdrMethod="Multiple-stage Step-up"))
+    assert np.array_equal(np.isnan(adj), np.isnan(p))
+    flat = p.ravel(order="F")
+    order = np.argsort(flat[~np.isnan(flat)], kind="stable")
+    sorted_adj = adj.ravel(order="F")[~np.isnan(flat)][order]
+    assert np.allclose(sorted_adj, fdr_adjust(np.sort(flat[~np.isnan(flat)]),
+                                              MatStruct(fdrMethod="Multiple-stage Step-up")))
+    with pytest.raises(ValueError, match="multistage_step_up"):
+        fdr_adjust(p, MatStruct(fdrMethod="Multiple-stage Step-up"), multistage_step_up="x")
+
+
+def test_multiple_stage_step_up_of_an_all_nan_map():
+    """Finding 9: MATLAB errors (correctedP(0:end)) and aborts the analysis; the NaN map."""
+    p = np.full((3, 2, 2), np.nan)
+    for mode in ("adjusted", "matlab"):
+        out = fdr_adjust(p, MatStruct(fdrMethod="Multiple-stage Step-up"),
+                         multistage_step_up=mode)
+        assert out.shape == p.shape and np.all(np.isnan(out))
+    pp = np.stack([p, np.full(p.shape, 0.01)], axis=3)
+    _, fdr, _ = transform_statistic(pp, "double", MatStruct(fdrMethod="Multiple-stage Step-up"))
+    assert np.all(np.isnan(fdr[..., 0])) and np.all(fdr[..., 1] <= 0.05)
+    _, fdr_m, _ = transform_statistic(pp, "double", MatStruct(fdrMethod="Multiple-stage Step-up"),
+                                      multistage_step_up="matlab")
+    assert np.all(np.isnan(fdr_m[..., 0]))
 
 
 @pytest.mark.parametrize("method", ["Least Squares", "Lowest Slope", "Raw P-values Cut-off"])
@@ -1000,8 +1446,10 @@ def test_deconvolution_reproduces_matlabs_eranal(stored_eranal, er_session_dir):
     """GLM_v2's hrfDeconvolution design for the stored analysis' stimvols (25 s at 1.5 s: 17
     lags, the concatenation's hipass filter applied) is MATLAB's eventRelated design matrix, and
     getGlmStatistics' estimates and r2 on a box of the time series are MATLAB's (stored in
-    single precision: within half a float32 ulp of the double results); its s2 differs from
-    getr2's by the residual degrees of freedom only (n-p-1 against n-p)."""
+    single precision: within half a float32 ulp of the double results); with MATLAB's degrees of
+    freedom its s2 differs from getr2's by the residual degrees of freedom only (n-p-1 against
+    n-p); with the port's default (effective degrees of freedom) the standard errors are the
+    sandwich's over trace(RV)."""
     from mrpytools.analysis.eventrelated import load_scan
     from mrpytools.core.mlr import close_session, mlr, open_session
     from mrpytools.core.view import new_view, view_get
@@ -1033,17 +1481,33 @@ def test_deconvolution_reproduces_matlabs_eranal(stored_eranal, er_session_dir):
     dm.data = data[:, :, :, junk:junk + int(d.nFrames)]
     dm.volumes = np.arange(1, 1681, dtype=float).reshape(1, -1)
     dm.emptyEVcomponents = null_columns(dm.scm, dm.nhdr, dm.nHrfComponents, ref.stimNames)
-    ds, out = get_glm_statistics(dm, MatStruct(), 1, "double", 1, warn=print)
+    ds, out = get_glm_statistics(dm, MatStruct(), 1, "double", 1, warn=print, rdf_mode="matlab")
     ulp = np.spacing(np.abs(ref.ehdr).astype(np.float32)).astype(float)
     assert np.max(np.abs(ds.ehdr - ref.ehdr) / ulp) <= 0.5 + 1e-6
     ulp_r2 = np.spacing(np.abs(ref.r2).astype(np.float32)).astype(float)
     assert np.max(np.abs(out.r2 - ref.r2) / ulp_r2) <= 0.5 + 1e-6
-    est, _ = get_estimates(MatStruct(ehdr=ds.ehdr, s2=ds.s2, scm=dm.scm, nhdr=dm.nhdr,
-                                     nHrfComponents=dm.nHrfComponents, tr=d.tr, hrf=hrf,
-                                     dim=np.array([[12, 8, 2, 1680.0]])),
-                           MatStruct(componentsCombination="Add", covCorrection=0),
-                           np.arange(1, 12 * 8 * 2 + 1))
-    ste = np.transpose(est.betaSte.reshape(4, 17, 12, 8, 2, order="F"), (2, 3, 4, 0, 1))
-    ratio = ste / ref.ehdrste
+
+    def ste_of(dd, **extra):
+        est, _ = get_estimates(MatStruct(ehdr=dd.ehdr, s2=dd.s2, scm=dm.scm, nhdr=dm.nhdr,
+                                         nHrfComponents=dm.nHrfComponents, tr=d.tr, hrf=hrf,
+                                         dim=np.array([[12, 8, 2, 1680.0]]), **extra),
+                               MatStruct(componentsCombination="Add", covCorrection=0),
+                               np.arange(1, 12 * 8 * 2 + 1))
+        return np.transpose(est.betaSte.reshape(4, 17, 12, 8, 2, order="F"), (2, 3, 4, 0, 1))
+
+    ratio = ste_of(ds) / ref.ehdrste
     n, p = 1680, 68
     assert np.allclose(ratio, math.sqrt((n - p) / (n - p - 1)), rtol=1e-6)
+    # the port's default for this concatenation: the same estimates and r2, s2 = RSS/trace(RV)
+    # and the standard errors from the OLS sandwich getGlmStatistics stores (d.noiseModel)
+    de, oute = get_glm_statistics(dm, MatStruct(), 1, "double", 1, warn=print)
+    assert np.array_equal(de.ehdr, ds.ehdr) and np.array_equal(oute.r2, out.r2)
+    nm = de.noiseModel
+    assert nm.rdfMatlab == n - p - 1 and 1500 < nm.traceRV < 1540 and de.rdf > nm.traceRV
+    assert de.rdf == pytest.approx(nm.traceRV ** 2 / nm.traceRVRV, rel=1e-14)
+    assert np.allclose(de.s2 * nm.traceRV, ds.s2 * (n - p - 1), rtol=1e-12)     # both RSS
+    inv_xx = np.linalg.inv(dm.scm.T @ dm.scm)
+    per = np.sqrt(np.diag(nm.betaCovariance) / np.diag(inv_xx)).reshape(17, 4, order="F").T
+    want = per * math.sqrt((n - p) / nm.traceRV)
+    assert np.allclose(ste_of(de, noiseModel=nm) / ref.ehdrste, want, rtol=1e-6)
+    assert 0.94 < per.min() and per.max() < 1.0          # V <= I: the sandwich is smaller

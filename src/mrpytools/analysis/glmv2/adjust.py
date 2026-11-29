@@ -8,7 +8,8 @@ with every method its advanced statistics dialog offers:
 * FDR (``fdrMethod``): 'Step-up' (Benjamini-Hochberg; with ``fdrAssumption`` 'None' the
   Benjamini-Yekutieli constant sum(1/i)), 'Adaptive Step-up' (BH with the estimated number of
   true null hypotheses), 'Two-stage Step-up' and 'Multiple-stage Step-up' / 'Step-down'
-  (Benjamini, Krieger & Yekutieli 2006, definitions 6 and 7);
+  (Benjamini, Krieger & Yekutieli 2006, definitions 6 and 7; 'Multiple-stage Step-up' as the
+  adjusted p of MATLAB's procedure, a fix -- MATLAB's map is its rejections at one level);
 * FWE (``fweMethod``): 'Single-step (Bonferroni)', 'Adaptive Single-step', 'Step-down (Holm)',
   'Adaptive Step-down', 'Step-up (Hochberg)', 'Hommel';
 * the number of true nulls (``trueNullsEstimationMethod``, for the adaptive methods): 'Raw
@@ -21,8 +22,9 @@ set to 0) or '-log10(P) value'.
 MATLAB's arithmetic in double precision; for single-precision p maps (MATLAB then adjusts in
 single) the adjustment is computed in double and stored in single -- the same values to within
 an ulp of single. The Hommel adjustment is combine/functions.py's O(n log n) one (equal to
-fweAdjust.m's quadratic loop bit for bit); 'Multiple-stage Step-up' finds MATLAB's stopping index
-without its quadratic loop, exactly.
+fweAdjust.m's quadratic loop bit for bit); 'Multiple-stage Step-up' (MATLAB's map, with
+``multistage_step_up='matlab'``) finds MATLAB's stopping index without its quadratic loop,
+exactly, and its adjusted p (the default) is O(n) on the sorted p.
 """
 
 from __future__ import annotations
@@ -34,7 +36,8 @@ from ...io.matfile import MatStruct, is_empty
 
 __all__ = ["transform_statistic", "convert_statistic", "fdr_adjust", "linear_step_up_fdr",
            "fwe_adjust", "estimate_number_true_h0", "FDR_METHODS", "FWE_METHODS",
-           "TRUE_NULLS_ESTIMATION_METHODS", "FDR_ASSUMPTIONS", "TEST_OUTPUTS"]
+           "TRUE_NULLS_ESTIMATION_METHODS", "FDR_ASSUMPTIONS", "TEST_OUTPUTS",
+           "MULTISTAGE_STEP_UP_OUTPUTS"]
 
 #: the choices of getGlmAdvancedStatisticParamsGUI
 FDR_METHODS = ("Step-up", "Adaptive Step-up", "Two-stage Step-up", "Multiple-stage Step-down",
@@ -184,19 +187,57 @@ def _multiple_stage_step_up_k(s, q) -> int:
     return int(min(fails[0] + 1, n)) if fails.size else n
 
 
-def fdr_adjust(p, params=None, *, fix_empty_estimate=True):
+def _multiple_stage_step_up_adjusted(s):
+    """The adjusted p of MATLAB's 'Multiple-stage Step-up' procedure (Benjamini, Krieger &
+    Yekutieli 2006, definition 7's step-up within step-down): at level q it rejects H_(1..k),
+    k = max{i : for all j <= i there exists l >= j with p_(l) <= q l/(m+1-j(1-q))}. The smallest
+    q at which H_(i) is rejected: p_(l) passes step j iff q >= p_(l)(m+1-j)/(l - j p_(l)) (the
+    critical value grows with q), so step j passes iff q >= Q_j = min_{l>=j} of that, which is
+    (m+1-j)/(M_j - j) with M_j = max_{l>=j} l/p_(l); H_(i) needs every step j <= i: adjusted
+    p_(i) = min(1, max_{j<=i} Q_j). O(m) on the sorted p (checked against the procedure on a
+    grid of q: the same rejections away from the rounding of the thresholds). p = 0 gives 0."""
+    n = s.size
+    if n == 0:
+        return s.copy()
+    j = np.arange(1, n + 1, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = j / s                                  # l/p_(l) (inf for p = 0)
+        m_j = np.maximum.accumulate(ratio[::-1])[::-1]
+        q_j = (n + 1 - j) / (m_j - j)
+    q_j = np.where(np.isnan(q_j), np.inf, q_j)         # (0/0 cannot happen: n+1-j >= 1)
+    return np.fmin(np.maximum.accumulate(q_j), 1.0)
+
+
+#: 'Multiple-stage Step-up''s FDR-adjusted overlay: 'adjusted' (the port's default: the adjusted
+#: p of the procedure) and 'matlab' (MATLAB's map: raw p where rejected at
+#: trueNullsEstimationThreshold, 1 elsewhere)
+MULTISTAGE_STEP_UP_OUTPUTS = ("adjusted", "matlab")
+
+
+def fdr_adjust(p, params=None, *, fix_empty_estimate=True, multistage_step_up="adjusted"):
     """fdrAdjust (transformStatistic.m:83): FDR-adjusted p values of one map (NaNs are not tests
     and stay NaN), by ``params.fdrMethod`` and ``params.fdrAssumption`` (module docstring).
 
-    'Multiple-stage Step-up' returns MATLAB's corrected p rather than an adjusted p: the raw p of
-    the hypotheses rejected at level ``trueNullsEstimationThreshold``, 1 for the others ("the
-    adjustment procedure seems a bit complicated... so I'll leave it for now") -- and, when every
-    hypothesis passes, the last is set to 1 all the same (k = numberH0). Kept as MATLAB.
+    Fixed on purpose: 'Multiple-stage Step-up' -- MATLAB returns a corrected p rather than an
+    adjusted p: the raw p of the hypotheses rejected at level ``trueNullsEstimationThreshold``,
+    1 for the others ("the adjustment procedure seems a bit complicated... so I'll leave it for
+    now"), and when every hypothesis passes the last is set to 1 all the same (k = numberH0) --
+    so its "FDR-adjusted P" overlay is not an adjusted p (thresholding it at another level does
+    not give that level's rejections) and depends on a threshold the overlay does not show. The
+    port gives the adjusted p of the same procedure (:func:`_multiple_stage_step_up_adjusted`):
+    the smallest level at which each voxel is rejected, so that the overlay thresholded at q
+    is the procedure at level q. ``multistage_step_up='matlab'`` gives MATLAB's map. Like
+    MATLAB's, the procedure ignores ``fdrAssumption``.
 
-    Fixed on purpose: 'Adaptive Step-up' with 'Lowest Slope' errors in MATLAB when the slope
-    estimates never increase (estimateNumberTrueH0 returns [], and ``x*[]`` fails); the port
-    uses the number of tests then (no adaptation), as fweAdjust does with an empty estimate.
-    ``fix_empty_estimate=False`` raises MATLAB's error."""
+    Fixed on purpose (crashes): 'Adaptive Step-up' with 'Lowest Slope' errors in MATLAB when the
+    slope estimates never increase (estimateNumberTrueH0 returns [], and ``x*[]`` fails); the
+    port uses the number of tests then (no adaptation), as fweAdjust does with an empty
+    estimate (``fix_empty_estimate=False`` raises MATLAB's error). 'Multiple-stage Step-up' of a
+    map without any non-NaN p (MATLAB: ``correctedP(0:end)``, an index error that aborts the
+    analysis) gives the NaN map."""
+    if multistage_step_up not in MULTISTAGE_STEP_UP_OUTPUTS:
+        raise ValueError(f"(transformStatistic) multistage_step_up must be one of "
+                         f"{MULTISTAGE_STEP_UP_OUTPUTS}")
     s, order, ok, shape = _sorted_finite(p)
     n = s.size
     assumption = str(_get(params, "fdrAssumption", "Independence/Positive dependence"))
@@ -229,11 +270,13 @@ def fdr_adjust(p, params=None, *, fix_empty_estimate=True):
             adjusted = linear_step_up_fdr(s, c, (nh0 - number_false_h0) / nh0)
     elif method == "Multiple-stage Step-up":      # definition 7 (step-up within step-down)
         if n == 0:
-            raise ValueError("(transformStatistic) Index in position 1 is invalid (no p value "
-                             "to adjust)")
-        k = _multiple_stage_step_up_k(s, q_thr)
-        adjusted = s.copy()
-        adjusted[k - 1:] = 1.0
+            adjusted = s.copy()                       # no test: the NaN map (MATLAB errors)
+        elif multistage_step_up == "adjusted":
+            adjusted = _multiple_stage_step_up_adjusted(s)
+        else:
+            k = _multiple_stage_step_up_k(s, q_thr)
+            adjusted = s.copy()
+            adjusted[k - 1:] = 1.0
     elif method == "Multiple-stage Step-down":    # step-down version of definition 7
         i = np.arange(1, n + 1, dtype=float)
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -306,7 +349,8 @@ def convert_statistic(p, test_output="P value", output_precision="double"):
 
 
 # ------------------------------------------------------------------------- transformStatistic
-def transform_statistic(p, output_precision="double", params=None, *, fix_empty_estimate=True):
+def transform_statistic(p, output_precision="double", params=None, *, fix_empty_estimate=True,
+                        multistage_step_up="adjusted"):
     """``[convertedStatistic, fdrAdjustedStatistic, fweAdjustedStatistic] =
     transformStatistic(p, outputPrecision, params)``: ``p`` a p-value map, (x, y, z) or (x, y,
     z, tests) -- each test adjusted over its own map. ``params`` (defaults as MATLAB's
@@ -314,6 +358,7 @@ def transform_statistic(p, output_precision="double", params=None, *, fix_empty_
     fdrAssumption 'Independence/Positive dependence', trueNullsEstimationMethod 'Least Squares',
     fweAdjustment 1, fdrAdjustment 1). For the adaptive FWE methods the number of true nulls is
     estimated per test (estimateNumberTrueH0); for the others it is the number of non-NaN p.
+    ``fix_empty_estimate`` and ``multistage_step_up`` go to :func:`fdr_adjust`.
 
     Returns the converted p, the converted FDR-adjusted p and the converted FWE-adjusted p
     (None where that adjustment is off), all in ``output_precision``. The adjusted p are first
@@ -343,7 +388,8 @@ def transform_statistic(p, output_precision="double", params=None, *, fix_empty_
         adjusted = np.array(p, dtype=p_dtype)
         for k in tests:
             sl = (slice(None),) * 3 + k if k else (Ellipsis,)
-            adjusted[sl] = fdr_adjust(volume(k), filled, fix_empty_estimate=fix_empty_estimate)
+            adjusted[sl] = fdr_adjust(volume(k), filled, fix_empty_estimate=fix_empty_estimate,
+                                      multistage_step_up=multistage_step_up)
         fdr = convert_statistic(adjusted, test_output, output_precision)
     fwe = None
     if fwe_on:

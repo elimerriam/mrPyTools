@@ -516,6 +516,7 @@ class MainWindow(QtWidgets.QMainWindow):
         act(rs, "Selected ROI(s)", lambda: self._roi_command(self._restrict, False), shortcut="Ctrl+X")
         act(rs, "All", lambda: self._roi_command(self._restrict, True))
         self._undo_action = act(ro, "Undo", lambda: self._roi_command(ROPS.undo_roi))
+        ro.addSeparator()                 # GLM_v2Plugin.m:254: deleteRoiMenu separator on
         rm = menu(ro, "Remove")
         act(rm, "Selected ROI(s)", lambda: self._roi_command(RC.cmd_remove_rois, "selected"))
         act(rm, "Many", lambda: self._roi_command(RC.cmd_remove_rois, "many"))
@@ -530,14 +531,16 @@ class MainWindow(QtWidgets.QMainWindow):
                                 ("Selected", "selected", None), ("Selected Perimeter", "selected perimeter", "Ctrl+S"),
                                 ("Group", "group", None), ("Group Perimeter", "group perimeter", "Ctrl+G"),
                                 ("Hide", "hide", "Ctrl+Z")):
-            if mode in ("group", "hide"):
+            if mode == "group":
+                sh.addSeparator()
+                act(sh, "Set Group")          # setROIGroupMenuItem, before Group as in the .fig
+            elif mode == "hide":
                 sh.addSeparator()
             a = act(sh, text, lambda checked=False, m=mode: self._do_set("showROIs", m), shortcut=key, checkable=True)
             grp.addAction(a)
             self._roi_show_actions[mode] = a
         self._labels_action = act(sh, "Labels", lambda *_: self._do(L.on_label_rois, self._labels_action.isChecked()),
                                   shortcut="Ctrl+L", checkable=True, sep=True)
-        act(sh, "Set Group", sep=True)
         act(sh, "Find Current ROI", lambda: self._roi_command(ROPS.find_roi), sep=True)
 
         pl = menu(mb, "Plots")

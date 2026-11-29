@@ -95,7 +95,7 @@ def _mat2str(x) -> str:
 
 # ----------------------------------------------------------------------------- stimCell2Mat.m
 def stim_cell2mat(stim_onsets, stim_durations=None, run_transitions=None, *, warn=None,
-                  fix_rounding_clamp=True):
+                  fix_rounding_clamp=True, fix_run_spill=True):
     """``[stimMatrix, runTransitions] = stimCell2Mat(stimOnsets, stimDurations, runTransitions)``:
     stimulus onsets (a cell of vectors, one per event type, in samples) into a samples x types
     matrix of 0s and 1s, each event lasting its duration (in samples) when ``stim_durations`` is
@@ -103,14 +103,24 @@ def stim_cell2mat(stim_onsets, stim_durations=None, run_transitions=None, *, war
     ``[1 max(onset)]``): an onset outside every run is dropped, a non-integer onset is floored
     (with a warning: "rounding onsets to nearest full volume").
 
-    Fixed on purpose: MATLAB clamps the floored onsets to ``runTransitions(iRun,:)`` although
-    they are run-relative (stimCell2Mat.m:194-195), which puts every onset of a later run at the
-    run's absolute first sample, past the end of the run's matrix, and errors when that matrix is
-    copied in; the port clamps to the run, ``[1, runLength]`` (identical for the first run).
-    ``fix_rounding_clamp=False`` reproduces MATLAB (and its error).
+    Fixed on purpose (both data errors; docs/differences.md):
+
+    * MATLAB applies the durations to the concatenated onsets before splitting them by run
+      (stimCell2Mat.m:17-31, then 45-50), so an event near the end of a run spills into the
+      next run's first samples (``stim_cell2mat([[10, 167]], [[3, 3]], [[1, 168], [169, 336]])``
+      stimulates sample 169, the second run's first frame, which the event never reached: the
+      runs were acquired separately). The port clips each event to its own run -- the run of
+      its (floored) onset -- so a spilled sample is dropped; ``fix_run_spill=False``
+      reproduces MATLAB.
+    * MATLAB clamps the floored onsets to ``runTransitions(iRun,:)`` although they are
+      run-relative (stimCell2Mat.m:58-59), which puts every onset of a later run at the run's
+      absolute first sample, past the end of the run's matrix, and errors when that matrix is
+      copied in; the port clamps to the run, ``[1, runLength]`` (identical for the first run).
+      ``fix_rounding_clamp=False`` reproduces MATLAB (and its error).
 
     Returns ``(stimMatrix, runTransitions)``, the matrix as floats."""
     onsets = _vectors(stim_onsets)
+    origins = [o.copy() for o in onsets]        # the onset of the event each sample belongs to
     if stim_durations is not None and not is_empty(stim_durations):
         durations = _vectors(stim_durations)
         if len(durations) != len(onsets):
@@ -131,9 +141,10 @@ def stim_cell2mat(stim_onsets, stim_durations=None, run_transitions=None, *, war
                 with np.errstate(divide="ignore", invalid="ignore"):
                     present = (np.arange(1, max(max_duration, 0) + 1, dtype=float)[:, None]
                                / dur[None, :]) <= 1
-                ons = np.repeat(onsets[k][None, :], max(max_duration, 0), axis=0)
-                ons = ons + np.cumsum(present, axis=0) - 1
+                start = np.repeat(onsets[k][None, :], max(max_duration, 0), axis=0)
+                ons = start + np.cumsum(present, axis=0) - 1
                 onsets[k] = ons.ravel(order="F")[present.ravel(order="F")]
+                origins[k] = start.ravel(order="F")[present.ravel(order="F")]
     if run_transitions is None or is_empty(run_transitions):
         rt = np.array([[1.0, 1.0]])
         for o in onsets:
@@ -149,7 +160,12 @@ def stim_cell2mat(stim_onsets, stim_durations=None, run_transitions=None, *, war
         run_len = int(last - first + 1)
         this = np.zeros((run_len, n_types))
         for k, o in enumerate(onsets):
-            ons = o[(o >= first) & (o <= last)] - first + 1
+            sel = (o >= first) & (o <= last)
+            if fix_run_spill:
+                # each sample stays in its event's run: the run of the event's floored onset
+                own = np.floor(origins[k])
+                sel &= (own >= first) & (own <= last)
+            ons = o[sel] - first + 1
             roundons = np.floor(ons)
             if not np.all(ons == roundons):
                 if fix_rounding_clamp:
@@ -177,8 +193,13 @@ def stim_cell2mat(stim_onsets, stim_durations=None, run_transitions=None, *, war
 
 
 # ------------------------------------------------------------------------- makeDesignMatrix.m
+# the HRF models whose parameters report maxModelHrf (hrfDoubleGamma.m:127): MATLAB saturates the
+# design (nonLinearityCorrection) only for these -- for the others it ignores the switch
+_MODELS_WITH_MAX_HRF = ("hrfDoubleGamma",)
+
+
 def make_design_matrix(d, params=None, verbose=1, scan_num=None, *, warn=None,
-                       fix_rounding_clamp=True):
+                       fix_rounding_clamp=True, fix_run_spill=True):
     """``d = makeDesignMatrix(d, params, verbose, scanNum)``: the stimulus convolution matrix.
 
     ``d`` needs ``hrf`` (design samples x components), ``tr``, ``stimvol``, ``stimDurations``,
@@ -190,11 +211,17 @@ def make_design_matrix(d, params=None, verbose=1, scan_num=None, *, warn=None,
     changed) with ``EVmatrix`` (the stimulus matrix times stimToEVmatrix, design samples x EVs),
     ``scm`` (frames x EVs*components, columns EV-major), ``nhdr`` (number of EVs), ``hdrlen``
     (the model's length), ``nHrfComponents`` and ``runTransitions`` (in design samples); ``scm``
-    is None when the EV matrix does not fit the event types.
+    is None when the EV matrix does not fit the event types. ``fix_rounding_clamp`` and
+    ``fix_run_spill`` go to :func:`stim_cell2mat` (each event stays in its own run: fixed).
 
     With ``verbose`` it warns when the HRF does not start from zero (any first sample above
     0.05, unless the model is the identity: deconvolution). The saturation (nonLinearityCorrection
-    with an HRF that reports maxModelHrf) is not ported yet and raises NotImplementedError."""
+    with an HRF model that reports maxModelHrf -- hrfDoubleGamma: glmAnalysis passes
+    ``params.hrfParams`` as the model returned them, maxModelHrf included, so the driver passes
+    feval_hrf's params) is not ported yet and raises NotImplementedError -- also when
+    ``params.hrfModel`` names such a model but ``params.hrfParams`` (the dialogs', which do not
+    compute the model) lacks maxModelHrf, where MATLAB would saturate after updating them. For
+    the other models MATLAB ignores nonLinearityCorrection, and so does the port."""
     warn_fn = warn
     if params is None or (not isinstance(params, (MatStruct, dict)) and is_empty(params)):
         params = MatStruct()
@@ -223,9 +250,11 @@ def make_design_matrix(d, params=None, verbose=1, scan_num=None, *, warn=None,
             _warn(warn_fn)(f"(makeDesignMatrix) HRF does not start from zero (hrf(0) = "
                            f"{_mat2str(hrf[0:1, :])})")
 
-    if _true(params, "nonLinearityCorrection") and "hrfParams" in params \
-            and isinstance(params["hrfParams"], (MatStruct, dict)) \
-            and "maxModelHrf" in params["hrfParams"]:
+    hrf_params = params["hrfParams"] if "hrfParams" in params else None
+    reports_max = (isinstance(hrf_params, (MatStruct, dict)) and "maxModelHrf" in hrf_params) \
+        or ("hrfModel" in params and isinstance(params["hrfModel"], str)
+            and params["hrfModel"] in _MODELS_WITH_MAX_HRF)
+    if _true(params, "nonLinearityCorrection") and reports_max:
         raise NotImplementedError("(makeDesignMatrix) nonLinearityCorrection (the saturation "
                                   "correction) not ported yet")
     saturation_threshold = np.full(hrf.shape[1], np.inf)
@@ -273,7 +302,8 @@ def make_design_matrix(d, params=None, verbose=1, scan_num=None, *, warn=None,
     # apply duration and convert to matrix form
     stim_durations = d.get("stimDurations") if "stimDurations" in d else None
     stim_matrix, _ = stim_cell2mat(stimvol, stim_durations, run_transition, warn=warn_fn,
-                                   fix_rounding_clamp=fix_rounding_clamp)
+                                   fix_rounding_clamp=fix_rounding_clamp,
+                                   fix_run_spill=fix_run_spill)
     # if design sampling is larger than estimation sampling, correct the amplitude of the hrf
     stim_matrix = stim_matrix * estimation_ss / design_ss
 

@@ -245,6 +245,25 @@ def test_display_hrf_button_plots_and_closes(monkeypatch, headless_ui):
     assert np.allclose(panel.traces[0].y, h[:, 0])
 
 
+def test_default_params_leave_the_dialogs_figure_alone(monkeypatch):
+    """Finding 8: glmAnalysis' compute stage (a worker thread) calls the model with
+    defaultParams: the figure an open dialog's Display HRF button made is neither forgotten nor
+    closed by it (MATLAB resets and closes its global there too -- one thread, invisible)."""
+    import mrpytools.analysis.glmv2.hrf as hrf_module
+
+    class Fig:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    fig = Fig()
+    monkeypatch.setattr(hrf_module, "_MODEL_HRF_FIG", fig)
+    p, h = hrf_double_gamma(None, 1.5, 0.75, True)
+    assert h.shape[1] == 1 and hrf_module._MODEL_HRF_FIG is fig and not fig.closed
+    hrf_double_gamma(None, 1.5, 0.75, True, nargout=1)
+    assert hrf_module._MODEL_HRF_FIG is fig and not fig.closed
+
 def test_model_hrf_figure_two_components():
     spec = model_hrf_figure(MatStruct(x=6, y=16, z=6, includeDerivative=1), 1e-3, 1.5, 0.75)
     traces = spec.panels[0].traces

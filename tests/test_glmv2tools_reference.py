@@ -3,16 +3,18 @@
 is missing). A part MATLAB could not run is skipped with its error message.
 
 A. expandROI and divideROI on the script's synthetic ROI, with MATLAB's arithmetic
-   (``matlab=True``; the fixed kernels are tested in tests/test_roi_transform.py), and divideROI's
-   random duplication after rng(20261128,'twister') -- numpy's Mersenne twister seeded alike.
-B. On the example session: getROICoordinates as transformROIs calls it, and transformROIs' six
+   (``matlab=True``; the fixed kernels are tested in tests/test_roi_transform.py) -- margins of 0
+   and with a 0 element among them, and an ROI without voxels --, and divideROI's random
+   duplication after rng(20261128,'twister') -- numpy's Mersenne twister seeded alike.
+B. On the example session: getROICoordinates as transformROIs calls it, and transformROIs' eight
    cases replayed on the same view, with transform functions of MATLAB's arithmetic and the
    script's answers to the dialogs: the same ROIs installed, under the same names.
 C. applyMotionCompTransform: the script's session rebuilt from the data it recorded, MATLAB's
    motion compensations (their transforms and params) beside the 'first echo' scans, applied to
    the 'second echo' scans: the warped scans (equal; slice-time correction with linear
    interpolation within 2 float32 ulp: MATLAB's interpn adds in another order), their params and
-   .mat files."""
+   .mat files; and interpn's 'nearest' at ties, the rule the port uses with slice-time
+   correction (case 4's data test it too: a slice sampled halfway between two frames)."""
 
 import os
 
@@ -109,6 +111,8 @@ def test_expand_roi(ref, headless_ui):
         got = T.expand_roi(roi, margin, kernel, matlab=True)
         if float(np.ravel(e.empty)[0]):
             assert got is None, what
+        elif np.size(e.coords) == 0:                   # (MATLAB's kernel was empty)
+            assert got is not None and got.coords.size == 0, what
         else:
             assert got is not None, what
             np.testing.assert_array_equal(got.coords, np.asarray(e.coords, float), err_msg=what)
@@ -124,7 +128,10 @@ def _divide_case(roi, d, rand=None):
     parts = T.divide_roi(roi, *cut, match, rand=rand, matlab=True)
     assert [p.name for p in parts] == [str(x) for x in _cells(d.names)], cut
     for p, c in zip(parts, _cells(d.coords)):
-        np.testing.assert_array_equal(p.coords, np.asarray(c, float), err_msg=str(cut))
+        if np.size(c) == 0:                            # (an ROI without voxels)
+            assert p.coords.size == 0, cut
+        else:
+            np.testing.assert_array_equal(p.coords, np.asarray(c, float), err_msg=str(cut))
 
 
 def test_divide_roi(ref, headless_ui):
@@ -136,6 +143,11 @@ def test_divide_roi(ref, headless_ui):
         _divide_case(roi3, d)
     assert _text(a.divideNative.error)                 # MATLAB's reshape of 4-row coordinates
     _divide_case(roi, a.divideNative)
+    if "divideEmpty" in a:                             # (recorded since 2026-11-28's fixes)
+        empty = roi.copy(deep=False)
+        empty.name, empty.coords = "synEmpty", np.zeros((4, 0))
+        _divide_case(empty, a.divideEmpty)              # six ROIs without voxels
+        assert T.divide_roi(empty, 2, 3, 1) is None     # (mrPyTools: skipped, a warning)
     # matchNumberVoxels 0: numpy's RandomState(s) is MATLAB's rng(s,'twister') (s > 0)
     seed = int(np.ravel(a.rngSeed)[0])
     np.testing.assert_array_equal(np.random.RandomState(seed).random_sample(5),
@@ -335,3 +347,24 @@ def test_apply_motion_comp_transform(ref, tmp_path, headless_ui, monkeypatch):
             assert int(view_get(v, "nScans", g)) == int(np.ravel(sk.nAfter)[0]) == n
     finally:
         close_session()
+
+
+def test_interpn_nearest_at_ties(ref):
+    """interpn's 'nearest' as warpAffineInterp3 calls it, at points halfway between two samples:
+    MATLAB's values are those of the rule the port uses (analysis/applymotioncomp.py
+    warp_affine_interp3_frames, checked against the same rule in tests/test_applymotioncomp.py)
+    -- the sample at floor(c + 0.5) on every axis (ties up), NaN outside [1, n]."""
+    m = _part(ref, "applyMotionComp")
+    if "nearestTies" not in m:
+        pytest.skip("the reference predates the nearestTies record: run glmv2tools_check again")
+    t = m.nearestTies
+    if _text(t.error):
+        pytest.skip(f"MATLAB could not run the interpn probe: {t.error}")
+    vol, q = np.asarray(t.volume, float), np.asarray(t.q, float)
+    want = []
+    for point in q.T:
+        if all(1 <= c <= n for c, n in zip(point, vol.shape)):
+            want.append(vol[tuple(int(np.floor(c + 0.5)) - 1 for c in point)])
+        else:
+            want.append(np.nan)
+    np.testing.assert_array_equal(np.ravel(np.asarray(t["values"], float)), want)

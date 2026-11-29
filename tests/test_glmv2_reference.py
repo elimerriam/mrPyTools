@@ -3,23 +3,35 @@ validation/glmv2_check.m running glmAnalysis end to end on the 7T event-related 
 'glmv2' of tests/_reference.py; every test here skips while the file is missing).
 
 From each run's params (``ref.runs(k).params``, what glmAnalysis was given) the port recomputes,
-on the same box of the Concatenation scan read with its own loadScan/loadTSeries: the HRF
-(feval of the model with defaultParams, as glmAnalysis calls it), the stimulus volumes (getStimvol
-with the scan's GLM_v2 parameters), the design matrix (makeDesignMatrix, testDesignMatrix), the
-statistics (getGlmStatistics) and the overlays' values (transformStatistic), and compares them with
-the installed analysis (``ref.runs(k).analysis``: its d{1} and overlays, cropped to the box by the
-script); getEstimates on MATLAB's own d{1} against ``ref.runs(k).estimates``; the HRF models alone
-(``ref.hrf``) and every FDR / FWE method on one run's raw p (``ref.adjust``).
+on the same box of the Concatenation scan read with its own loadScan/loadTSeries: the stimulus
+volumes and durations (get_stimvol with the scan's GLM_v2 parameters, as glmAnalysis calls
+getStimvol), the HRF (feval of the model with defaultParams, as glmAnalysis calls it, whose
+params -- maxModelHrf included -- then go to the design as glmAnalysis.m:325 puts them there),
+the design matrix (makeDesignMatrix, testDesignMatrix), the statistics (getGlmStatistics) and
+the overlays' values (transformStatistic), and compares them with the installed analysis
+(``ref.runs(k).analysis``: its d{1} and overlays, cropped to the box by the script); getEstimates
+on MATLAB's own d{1} against ``ref.runs(k).estimates``; the HRF models alone (``ref.hrf``) and
+every FDR / FWE method on one run's raw p (``ref.adjust``).
 
-Tolerances: ~1e-9 relative where MATLAB's arithmetic is reproduced (the BLAS and FFT libraries
-differ in the last bits); p values also within a few 1e-16 absolutely (1 - cdf rounds to the
-doubles near 1); Z and -log10(P) compared through the p they stand for (a p near 1e-16 moves Z
-by up to 0.02 per ulp of 1 - p); adjusted p within 1e-12 (p*m/i amplifies a 1e-16 difference).
+The port's fixes that change these numbers are switched to MATLAB's behaviour for the
+comparison, each tested on its own in test_glmv2_statistics.py / test_glmv2_design.py: MATLAB's
+degrees of freedom (``rdf_mode='matlab'``; the effective ones are the default for a
+concatenation), MATLAB's 'Multiple-stage Step-up' map (``multistage_step_up='matlab'``), events
+spilling into the next run (``fix_run_spill=False``); and two documented differences are checked
+as such: in 'Or' mode with several components MATLAB's "T" statistic is sqrt(F) (the comparison
+uses ``or_t_statistic='sqrtF'``; the port's default T has MATLAB's P overlay as its two-sided p),
+and getEstimates' 'Or' contrast standard errors, which MATLAB interleaves (compared with
+``fix_contrast_ste_order=False``).
 
-Two documented differences are checked as such: in 'Or' mode with several components MATLAB's
-"T" statistic is sqrt(F) (the port's default is the T with the same p: the comparison uses
-``or_t_statistic='sqrtF'``), and getEstimates' 'Or' contrast standard errors, which MATLAB
-interleaves (compared with ``fix_contrast_ste_order=False``)."""
+Tolerances by the class MATLAB stored (``defaultPrecision``): in double ~1e-9 relative where
+MATLAB's arithmetic is reproduced (the BLAS and FFT libraries differ in the last bits), p values
+also within a few 1e-16 absolutely (1 - cdf rounds to the doubles near 1), adjusted p within
+1e-12 (p*m/i amplifies a 1e-16 difference); in single 1e-5 relative plus 1e-5 of the array's
+largest value (single sums of 1680 frames: a value near 0 has the error of the large terms that
+cancelled), and p maps -- adjusted in single as MATLAB adjusts them -- within 2e-3 relative (the
+statistic's single-precision error, ~1e-6, times d log p / d log t, up to t^2). Z and -log10(P)
+are compared through the p they stand for (a p near 1e-16 moves Z by up to 0.02 per ulp of
+1 - p)."""
 
 import math
 
@@ -28,10 +40,10 @@ import pytest
 
 from _reference import reference
 from mrpytools import specfun
-from mrpytools.analysis.glmv2 import (convert_old_glm_params, estimate_number_true_h0,
-                                      feval_hrf, get_estimates, get_glm_statistics,
-                                      make_contrast_names, make_design_matrix, mr_downsample,
-                                      mrem, test_design_matrix as null_columns,
+from mrpytools.analysis.glmv2 import (convert_old_glm_params, convert_statistic,
+                                      estimate_number_true_h0, feval_hrf, get_estimates,
+                                      get_glm_statistics, make_contrast_names, make_design_matrix,
+                                      mr_downsample, mrem, test_design_matrix as null_columns,
                                       transform_statistic)
 from mrpytools.io.matfile import MatStruct, MatStructArray, is_empty
 from mrpytools.mlab import as_cell_items
@@ -119,6 +131,26 @@ def _rtol(want):
     return 1e-5 if np.asarray(want).dtype == np.float32 else 1e-9
 
 
+def _atol(want, double_atol):
+    """Absolute tolerance by the class MATLAB stored: in single 1e-5 of the array's largest
+    value (a value near 0 carries the rounding of the large terms that cancelled), in double
+    ``double_atol``."""
+    w = np.asarray(want)
+    if w.dtype != np.float32:
+        return double_atol
+    finite = np.abs(w[np.isfinite(w)]).astype(float)
+    return max(double_atol, 1e-5 * float(finite.max())) if finite.size else double_atol
+
+
+def _p_tols(want, double_atol):
+    """(rtol, atol) for p maps: double 1e-8 / ``double_atol``; single 2e-3 relative (the
+    statistic's ~1e-6 single-precision error times d log p / d log t, up to t^2) and a few
+    single ulps near 1."""
+    if np.asarray(want).dtype == np.float32:
+        return 2e-3, max(double_atol, 3e-7)
+    return 1e-8, double_atol
+
+
 def _box(r):
     return np.asarray(r.box, dtype=float).astype(int).reshape(3, 2)
 
@@ -158,77 +190,25 @@ def _box_data(scan, box, precision):
     return cache[key]
 
 
-def _glm_stimvol(d, sp):
-    """getStimvol(d, scanParams) for this session's mgl stimfiles, GLM_v2's fields included
-    (supersamplingMode, stimDurationMode, stimDuration): getStimvol.m:133-342 for mgl files --
-    supersampling 1 ('Automatic' finds no sub-frame times in mgl files; 'Set value' takes the
-    fields), the durations max(1,round(stimDuration/tr)) or, for 'Block', each event lasting
-    until the next event of any type in its run. The ported get_stimvol does the rest."""
-    from mrpytools.analysis.stimvol import get_stimvol
-    from mrpytools.core.mlrutil import str2num
-    var = MatStruct()
-    for k in ("varname", "taskNum", "phaseNum", "segmentNum"):
-        if k in sp and not is_empty(sp[k]):
-            var[k] = sp[k]
-    tr = _scalar(d.tr)
-    mode = _text(sp.get("supersamplingMode"))
-    dur_mode = _text(sp.get("stimDurationMode"))
-    stim_duration = sp.get("stimDuration") if "stimDuration" in sp else None
-    if is_empty(stim_duration):
-        stim_duration = None
-    if mode == "Automatic":
-        if "stimDuration" in sp and "stimDurationMode" in sp:
-            if dur_mode == "From file":
-                stim_duration = tr
-            else:
-                if isinstance(stim_duration, str):
-                    stim_duration = str2num(stim_duration)
-                if stim_duration is not None and mrem(_scalar(stim_duration), tr):
-                    stim_duration = tr * mrem(_scalar(stim_duration), tr)   # (getStimvol.m:181)
-        else:
-            stim_duration = tr
-        design = estimation = 1.0
-    elif mode == "Set value":
-        estimation = _scalar(sp.estimationSupersampling)
-        design = _scalar(sp.designSupersampling) if "designSupersampling" in sp else 1.0
-    else:
-        design = estimation = 1.0
-    assert design == 1.0, "getStimvol refuses design supersampling for mgl stimfiles"
-    if stim_duration is not None:
-        var.stimDuration = _scalar(stim_duration)
-    d = get_stimvol(d.copy(deep=False), var)
-    if dur_mode == "Block":
-        rt = np.atleast_2d(_num(d.concatInfo.runTransition)).astype(int)
-        vols = [np.asarray(v, dtype=float) for v in d.stimvol]
-        durations = [[] for _ in vols]
-        for i in range(rt.shape[0]):
-            run_length = (rt[i, 1] - rt[i, 0]) * int(design) + 1
-            stim = np.zeros((run_length, len(vols)), dtype=bool)
-            local = [v[(v >= rt[i, 0]) & (v <= rt[i, 1])] - (rt[i, 0] - 1) for v in vols]
-            for k, lv in enumerate(local):
-                stim[lv.astype(int) - 1, k] = True
-            onsets = np.flatnonzero(stim.any(axis=1))
-            all_dur = np.zeros(run_length)
-            all_dur[onsets] = np.diff(np.append(onsets, run_length))
-            for k in range(len(vols)):
-                durations[k].extend(all_dur[stim[:, k]])
-        d.stimDurations = [np.asarray(x, dtype=float) for x in durations]
-    d.estimationSupersampling = estimation
-    d.designSupersampling = design
-    return d
-
-
 def _run_design(scan, params):
-    """What glmAnalysis does before getGlmStatistics (glmAnalysis.m:286-378), on loadScan's d."""
+    """What glmAnalysis does before getGlmStatistics (glmAnalysis.m:286-378), on loadScan's d:
+    getStimvol(d, scanParams) -- the port's get_stimvol, GLM_v2's timing fields included
+    (tests/test_stimvol.py checks its branches against getStimvol.m written out) --, the HRF
+    model with defaultParams, whose params (maxModelHrf added) replace params.hrfParams before
+    the design as glmAnalysis.m:325 does, makeDesignMatrix with MATLAB's run spill (the fix is
+    tested in test_glmv2_design.py) and testDesignMatrix."""
+    from mrpytools.analysis.stimvol import get_stimvol
     base, _, _ = scan
     sp = _cell1(params.scanParams)
-    d = _glm_stimvol(base, sp)
+    d = get_stimvol(base.copy(deep=False), sp)
     hrf_params, hrf = feval_hrf(_text(params.hrfModel), params.hrfParams,
                                 _scalar(d.tr) / d.designSupersampling,
                                 _scalar(sp.acquisitionDelay), True)
     d.hrf = hrf
     d.volumes = np.arange(1, int(_scalar(d.dim[0, 3])) + 1, dtype=float).reshape(1, -1)
-    dm = make_design_matrix(d, params, 0, 1)
+    p = params.copy(deep=False)
+    p.hrfParams = hrf_params
+    dm = make_design_matrix(d, p, 0, 1, fix_run_spill=False)
     dm.emptyEVcomponents = null_columns(dm.scm, dm.nhdr, dm.nHrfComponents, params.EVnames,
                                         disp=lambda m: None)
     return dm, hrf_params
@@ -283,12 +263,20 @@ def test_design_matches_matlab(ref, scan, name):
     what = f"run {name}"
     # the stimulus volumes and durations getStimvol gave (glmAnalysis keeps
     # unique(ceil(stimvol/designSupersampling)) and the durations as they were)
-    for k, (got, want) in enumerate(zip(dm.stimvol, _items(d1.stimvol))):
+    want_vols, want_durs = _items(d1.stimvol), _items(d1.stimDurations)
+    assert len(dm.stimvol) == len(want_vols), \
+        f"{what}: {len(dm.stimvol)} stimulus types, MATLAB {len(want_vols)}"
+    assert len(dm.stimDurations) == len(want_durs), \
+        f"{what}: {len(dm.stimDurations)} duration vectors, MATLAB {len(want_durs)}"
+    for k, (got, want) in enumerate(zip(dm.stimvol, want_vols)):
         assert np.array_equal(np.unique(np.ceil(np.asarray(got) / dm.designSupersampling)),
                               _num(want).ravel()), f"{what}: stimvol {k}"
-    for k, (got, want) in enumerate(zip(dm.stimDurations, _items(d1.stimDurations))):
+    for k, (got, want) in enumerate(zip(dm.stimDurations, want_durs)):
         assert np.array_equal(np.asarray(got, dtype=float), _num(want).ravel()), \
             f"{what}: stimDurations {k}"
+    if "stimNames" in d1:
+        assert [str(x) for x in _items(dm.stimNames)] == \
+            [str(x) for x in _items(d1.stimNames)], f"{what}: stimNames"
     _close(dm.scm, d1.scm, f"{what}: scm", rtol=1e-12, atol=1e-14)
     _close(dm.EVmatrix, d1.EVmatrix, f"{what}: EVmatrix", rtol=0, atol=0)
     _close(dm.runTransitions, d1.runTransitions, f"{what}: runTransitions", rtol=0)
@@ -366,10 +354,11 @@ def test_statistics_match_matlab(ref, scan, name):
             if np.asarray(r.roiBoxMask).ndim < 3 else np.asarray(r.roiBoxMask, dtype=bool)
     or_mode = _or_mode(params)
     dd, out = get_glm_statistics(dm, params, 1, precision, 1, warn=lambda m: None,
-                                 or_t_statistic="sqrtF" if or_mode else "equivalent")
+                                 or_t_statistic="sqrtF" if or_mode else "equivalent",
+                                 rdf_mode="matlab")
 
     def masked(a):
-        a = np.array(a, dtype=float)
+        a = np.array(a)                  # MATLAB's class kept (single with 'single' precision)
         if roi_mask is not None:
             a[~roi_mask] = np.nan
         return a
@@ -377,14 +366,13 @@ def test_statistics_match_matlab(ref, scan, name):
     assert _scalar(dd.rdf) == _scalar(d1.rdf), f"{what}: rdf"
     if "mdf" in d1 and not is_empty(d1.mdf):
         assert np.array_equal(_num(dd.mdf).ravel(), _num(d1.mdf).ravel()), f"{what}: mdf"
-    ehdr = np.array(dd.ehdr, dtype=float)
-    if roi_mask is not None:
-        ehdr[~roi_mask] = np.nan
-    _close(ehdr, d1.ehdr, f"{what}: ehdr", rtol=_rtol(d1.ehdr), atol=1e-12)
-    _close(masked(dd.s2), d1.s2, f"{what}: s2", rtol=_rtol(d1.s2))
+    ehdr = masked(dd.ehdr)
+    _close(ehdr, d1.ehdr, f"{what}: ehdr", rtol=_rtol(d1.ehdr), atol=_atol(d1.ehdr, 1e-12))
+    _close(masked(dd.s2), d1.s2, f"{what}: s2", rtol=_rtol(d1.s2), atol=_atol(d1.s2, 0.0))
     overlays = _overlay_map(r)
-    _close(masked(out.r2), _cell1(overlays["r2"].data), f"{what}: r2 overlay",
-           rtol=_rtol(_cell1(overlays["r2"].data)), atol=1e-13)
+    r2_want = _cell1(overlays["r2"].data)
+    _close(masked(out.r2), r2_want, f"{what}: r2 overlay", rtol=_rtol(r2_want),
+           atol=_atol(r2_want, 1e-13))
     contrast_names, test_names = _test_names(params)
     compared = 1
     if "contrast" in out:
@@ -392,20 +380,23 @@ def test_statistics_match_matlab(ref, scan, name):
             if cname in overlays:
                 want = _cell1(overlays[cname].data)
                 _close(masked(out.contrast[..., k]), want, f"{what}: overlay '{cname}'",
-                       rtol=_rtol(want), atol=1e-12)
+                       rtol=_rtol(want), atol=_atol(want, 1e-12))
                 compared += 1
     if "statistic" in out:
         for k, tname in enumerate(test_names):
             if tname in overlays:
                 want = _cell1(overlays[tname].data)
                 _close(masked(out.statistic[..., k]), want, f"{what}: overlay '{tname}'",
-                       rtol=max(_rtol(want), 1e-8), atol=1e-10)
+                       rtol=max(_rtol(want), 1e-8), atol=_atol(want, 1e-10))
                 compared += 1
     if "parametricP" in out and _scalar(params.get("parametricTests", 1)):
+        # (the p maps keep their class: MATLAB adjusts single p maps in single)
         p_raw = masked(out.parametricP) if roi_mask is None else \
-            np.where(roi_mask[..., None], out.parametricP, np.nan)
+            np.where(roi_mask[..., None], out.parametricP, np.nan).astype(
+                np.asarray(out.parametricP).dtype)
         test_output = _text(params.get("testOutput")) or "P value"
-        conv, fdr, fwe = transform_statistic(p_raw, precision, params)
+        conv, fdr, fwe = transform_statistic(p_raw, precision, params,
+                                             multistage_step_up="matlab")
         for prefix, values, atol in (("", conv, 3e-16), ("FDR-adjusted ", fdr, 1e-12),
                                      ("FWE-adjusted ", fwe, 1e-12)):
             if values is None:
@@ -415,16 +406,18 @@ def test_statistics_match_matlab(ref, scan, name):
                 if oname not in overlays:
                     continue
                 want = _cell1(overlays[oname].data)
+                rtol_p, atol_p = _p_tols(want, atol)
                 _close(_as_p(values[..., k], test_output), _as_p(want, test_output),
-                       f"{what}: overlay '{oname}'", rtol=1e-8, atol=atol)
+                       f"{what}: overlay '{oname}'", rtol=rtol_p, atol=atol_p)
                 compared += 1
     assert compared > 1, f"{what}: no overlay besides r2 was identified"
 
 
 @pytest.mark.parametrize("name", ["derivOr"])
 def test_or_t_statistic_is_the_documented_difference(ref, scan, name):
-    """MATLAB's 'Or' "T" overlays are sqrt(F); the port's default T has the F-test's two-sided
-    p, which is MATLAB's own P overlay."""
+    """MATLAB's 'Or' "T" overlays are sqrt(F) (compared as such above); the port's default T is
+    the T whose two-sided p is the F-test's: converted like MATLAB's P overlays (T2p's floor,
+    convertStatistic), it gives MATLAB's own 'P [T (...)]' overlay of the run."""
     r = _run(ref, name)
     _usable(r)
     params = r.params
@@ -433,14 +426,30 @@ def test_or_t_statistic_is_the_documented_difference(ref, scan, name):
     precision = _precision(ref)
     dm, _ = _run_design(scan, params)
     dm.data = _box_data(scan, _box(r), precision)
-    dd, out = get_glm_statistics(dm, params, 1, precision, 1, warn=lambda m: None)
+    dd, out = get_glm_statistics(dm, params, 1, precision, 1, warn=lambda m: None,
+                                 rdf_mode="matlab")
     rdf = _scalar(dd.rdf)
     n_c = np.atleast_2d(_num(params.contrasts)).shape[0]
-    t = np.asarray(out.statistic[..., :n_c], dtype=float)
-    p_two = 2 * np.asarray(specfun.t_upper_tail(t, rdf), dtype=float)
-    p_matlab = np.asarray(out.parametricP[..., :n_c], dtype=float)
-    ok = ~np.isnan(t) & (p_matlab > 1e-12)
-    assert np.allclose(p_two[ok], p_matlab[ok], rtol=1e-6)
+    _, test_names = _test_names(params)
+    overlays = _overlay_map(r)
+    test_output = _text(params.get("testOutput")) or "P value"
+    compared = 0
+    for k in range(n_c):
+        oname = _output_name(test_output, "", test_names[k])
+        if oname not in overlays:
+            continue
+        want = _cell1(overlays[oname].data)
+        t = np.asarray(out.statistic[..., k], dtype=float)
+        with np.errstate(invalid="ignore"):
+            p_two = np.maximum(2 * np.asarray(specfun.t_upper_tail(t, rdf), dtype=float), 1e-16)
+        p_two[np.isnan(t)] = np.nan
+        got = convert_statistic(p_two, test_output, precision)
+        rtol_p, atol_p = _p_tols(want, 3e-16)
+        _close(_as_p(got, test_output), _as_p(want, test_output),
+               f"run {name}: the T equivalent's p and MATLAB's overlay '{oname}'",
+               rtol=max(rtol_p, 1e-6), atol=atol_p)
+        compared += 1
+    assert compared, f"run {name}: no 'P [T (...)]' overlay of a contrast"
 
 
 # ----------------------------------------------------------------------------------- estimates
@@ -456,6 +465,12 @@ def test_estimates_match_matlab(ref, name):
     d1.dim = np.array([[*dims, _scalar(np.ravel(_num(d1.dim))[3])]], dtype=float)
     voxels = np.atleast_2d(_num(r.estimatesVoxels)).astype(int)
     rel = voxels - box[:, 0][None, :] + 1
+    # MATLAB ran getEstimates on the uncropped analysis, where a voxel outside the analysed box
+    # has no value (NaN) and is dropped -- an ROI run's box is the ROIs' and ROI_VOXELS
+    # (glmv2_check.m) holds voxels outside it --; the cropped d holds the box only: the voxels
+    # inside it are the ones MATLAB can have kept
+    inside = np.all((rel >= 1) & (rel <= dims[None, :]), axis=1)
+    rel = rel[inside]
     params = convert_old_glm_params(r.analysis.params)
     or_scramble = _or_mode(params) and np.atleast_2d(_num(params.contrasts)).shape[0] > 1 \
         if "contrasts" in params and not is_empty(params.contrasts) else False
@@ -478,22 +493,36 @@ def test_estimates_match_matlab(ref, name):
             assert g is None or np.size(g) == 0, f"{what}: {k} should be empty"
             continue
         _close(np.asarray(g, dtype=float).reshape(np.shape(w)) if np.size(g) == np.size(w)
-               else g, w, f"{what}: estimates.{k}", rtol=1e-9, atol=1e-12)
+               else g, w, f"{what}: estimates.{k}", rtol=_rtol(w), atol=_atol(w, 1e-12))
 
 
 # ------------------------------------------------------------------- FDR / FWE, all methods
+def _adjust_p(ref):
+    """ref.adjust.p in the class MATLAB stored it (single with 'single' precision: MATLAB then
+    adjusts it in single, transformStatistic's fdrAdjustedP = p), and the relative tolerance
+    that goes with it (single: the port adjusts in double and stores single -- a few single
+    ulps from MATLAB's single arithmetic)."""
+    p = np.asarray(ref.adjust.p)
+    if p.dtype not in (np.float32, np.float64):
+        p = p.astype(np.float64)
+    return p, (1e-6 if p.dtype == np.float32 else 1e-12)
+
+
 def test_adjustments_match_matlab(ref):
     if "adjust" not in ref or is_empty(ref.adjust):
         pytest.skip("no ref.adjust")
     adj = ref.adjust
-    p = _num(adj.p)
+    p, rtol = _adjust_p(ref)
     for case in _items(adj.cases):
         what = f"adjust '{_text(case.name)}'"
         if _text(case.get("error")):
             with pytest.raises(Exception):
-                transform_statistic(p, "double", case.params)
+                transform_statistic(p, "double", case.params, multistage_step_up="matlab")
             continue
-        conv, fdr, fwe = transform_statistic(p, "double", case.params)
+        # (MATLAB's 'Multiple-stage Step-up' map; the port's adjusted p is tested in
+        # test_glmv2_statistics.py against the procedure itself)
+        conv, fdr, fwe = transform_statistic(p, "double", case.params,
+                                             multistage_step_up="matlab")
         test_output = _text(case.params.get("testOutput")) or "P value"
         if not is_empty(case.get("converted")):
             _close(_as_p(conv, test_output), _as_p(case.converted, test_output),
@@ -502,13 +531,15 @@ def test_adjustments_match_matlab(ref):
             if is_empty(want):
                 continue
             _close(_as_p(got, test_output), _as_p(want, test_output), f"{what}: {label}",
-                   rtol=1e-12, atol=1e-15)
+                   rtol=rtol, atol=1e-15)
 
 
 def test_true_nulls_estimates_match_matlab(ref):
     if "adjust" not in ref or is_empty(ref.adjust):
         pytest.skip("no ref.adjust")
-    p = _num(ref.adjust.p)
+    p, _ = _adjust_p(ref)
+    # (single p: MATLAB's sums run in single -- ~n eps of single -- the port's in double)
+    rel = 1e-4 if p.dtype == np.float32 else 1e-12
     for e in _items(ref.adjust.trueH0):
         what = f"estimateNumberTrueH0 '{_text(e.method)}'"
         if _text(e.get("error")):
@@ -519,8 +550,8 @@ def test_true_nulls_estimates_match_matlab(ref):
         if is_empty(e.numberTrueH0):
             assert m0 is None, what
         else:
-            assert m0 == pytest.approx(_scalar(e.numberTrueH0), rel=1e-12), what
+            assert m0 == pytest.approx(_scalar(e.numberTrueH0), rel=rel), what
         if is_empty(e.get("lambda")):
             assert lam is None, what
         else:
-            assert lam == pytest.approx(_scalar(e["lambda"]), rel=1e-12), what
+            assert lam == pytest.approx(_scalar(e["lambda"]), rel=rel), what

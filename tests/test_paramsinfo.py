@@ -243,3 +243,165 @@ def test_dialog_end_notes():
     assert P.last_dialog_end() == "window"
     P.reset_dialog_end()
     assert P.last_dialog_end() is None
+
+
+# ------------------------------------------------------------------------------------------------
+# review fixes (2026-11-28): contingent popups, arrays too large, number buttons, paramInfo
+# ------------------------------------------------------------------------------------------------
+from mrpytools.mlab import cell_row  # noqa: E402
+
+
+def _task_phase_info():
+    """getGlmScanParamsGUI.m:108-141 for two tasks (3 and 2 phases) with stored taskNum 2 and
+    phaseNum 2: the stored task on top of taskNum's list, the stored phase on top of task 2's."""
+    return [["taskNum", cell_row([2.0, 1.0]), "The task you want to use"],
+            ["phaseNum", cell_row([cell_row([1.0, 2.0, 3.0]), cell_row([2.0, 1.0])]),
+             "The phase of the task you want to use", "contingent=taskNum"]]
+
+
+def test_a_contingent_popup_starts_on_its_controls_list():
+    """mrParamsDialog's start-up buttonHandler (mrParamsDialog.m:345-350): phaseNum shows the list
+    of taskNum's first value (task 2) with its first entry -- the stored phase -- selected, and
+    the dialog returns it (the port selected phase 1). A value given for the control or for the
+    popup itself is honoured."""
+    info = _task_phase_info()
+    ps = parse_params_info(info)
+    d = defaults_of(ps)
+    assert d == {"taskNum": "2", "phaseNum": "2"}
+    p = P.mr_params_get(info, d)
+    assert p.taskNum == 2.0 and p.phaseNum == 2.0
+    vals = {**d, "taskNum": "1"}
+    states = P.start_contingent_popups(ps, vals, keep=("taskNum",))
+    assert vals["phaseNum"] == "1" and states["phaseNum"].shown == ["1", "2", "3"]
+    vals = {**d, "phaseNum": "1"}
+    P.start_contingent_popups(ps, vals, keep=("phaseNum",))
+    assert vals["phaseNum"] == "1"
+    vals = {**d, "phaseNum": "3"}                        # not in task 2's list: its first entry
+    P.start_contingent_popups(ps, vals, keep=("phaseNum",))
+    assert vals["phaseNum"] == "2"
+
+
+def test_a_contingent_popup_remembers_each_lists_choice():
+    """buttonHandler (mrParamsDialog.m:653-698): the list left is kept with its selection on top
+    (putOnTopOfList), so that coming back to its value selects it again; a control at 0 or
+    without a list keeps the list it left but switches nothing; a control that holds no number
+    does nothing."""
+    ps = parse_params_info(_task_phase_info())
+    vals = defaults_of(ps)
+    states = P.start_contingent_popups(ps, vals)
+    vals["phaseNum"] = "1"                               # phase 1 of task 2
+    vals["taskNum"] = "1"
+    assert P.switch_contingent_popups(states, "taskNum", vals) == {"phaseNum": ["1", "2", "3"]}
+    assert vals["phaseNum"] == "1"
+    vals["phaseNum"] = "3"                               # phase 3 of task 1
+    vals["taskNum"] = "2"
+    assert P.switch_contingent_popups(states, "taskNum", vals) == {"phaseNum": ["1", "2"]}
+    assert vals["phaseNum"] == "1"                       # task 2's choice, put on top
+    vals["taskNum"] = "1"
+    P.switch_contingent_popups(states, "taskNum", vals)
+    assert vals["phaseNum"] == "3" and states["phaseNum"].shown == ["3", "1", "2"]
+    assert P.switch_contingent_popups(states, "phaseNum", vals) == {}      # (no control)
+    vals["taskNum"] = "x"
+    assert P.switch_contingent_popups(states, "taskNum", vals) == {} and vals["phaseNum"] == "3"
+    s = P.ContingentPopup(ps[1])
+    assert s.switch(0.0, "1") is None and s.switch(7.0, "1") is None and s.switch(1.5, "1") is None
+    assert s.switch(2.0, None) == ["2", "1"] and s.shown_for == 2
+    assert s.switch(0.0, "1") is None and s.lists[1] == ["1", "2"] and s.shown == ["2", "1"]
+
+
+def test_mr_params_default_takes_a_contingent_popup_from_its_controls_list():
+    """FIX: MATLAB's mrParamsDefault takes a contingent popup's first entry from the *first*
+    list (mrParamsDefault.m:55-58: phaseNum 1 for stored task 2 / phase 2 -- a script that
+    recomputes such an analysis with defaultParams analyses another phase); the port takes it
+    from the list of the control's default, as the dialog does. fix_contingent_popups=False
+    reproduces MATLAB. A control that picks no list: the first, as before."""
+    info = _task_phase_info()
+    assert P.mr_params_default(info).phaseNum == 2.0 and P.mr_params_default(info).taskNum == 2.0
+    assert P.mr_params_default(info, fix_contingent_popups=False).phaseNum == 1.0
+    lists = cell_row([cell_row(["a", "b"]), cell_row(["c"])])
+    assert P.mr_params_default([["flag", 0, "type=checkbox"],
+                                ["which", lists, "contingent=flag"]]).which is None
+    info3 = [["n", 5.0], ["which", lists, "contingent=n"]]
+    assert P.mr_params_default(info3).which == "a"
+    assert defaults_of(parse_params_info(info3))["which"] == "a"
+
+
+def test_an_array_too_large_to_display_is_uneditable_text(monkeypatch):
+    """mrParamsParse.m:232-262: an array wider than maxArrayWidthForParamsDialog (25) or taller
+    than maxArrayHeightForParamsDialog (50) is the text 'Array too large to display', not
+    editable, without incdec or minmax, its description followed by MATLAB's message -- in the
+    dialog's rows as in mrParamsParse; the dialog, mrParamsGet and mrParamsDefault answer with
+    the array given, whatever the dialog's dict holds (the port drew an editable grid whose edits
+    mrParamsGet threw away). Within the limits nothing changes; the preferences set them."""
+    wide, tall = np.arange(26.0).reshape(1, 26), np.zeros((51, 2))
+    info = [["wide", wide, "incdec=[-1 1]", "minmax=[0 100]", "the EVs"], ["tall", tall],
+            ["fits", np.zeros((50, 25))]]
+    ps = {p.name: p for p in parse_params_info(info)}
+    for name in ("wide", "tall"):
+        p = ps[name]
+        assert p.kind == "string" and not p.editable and p.default == P.TOO_BIG_TEXT
+        assert p.incdec is None and p.minmax is None
+    assert ps["wide"].description.startswith("the EVs: (mrParamsParse) The array for variable "
+                                             "'wide' is of size [1 26] which is too big")
+    assert "maximum displayable width is set to 25" in ps["wide"].description
+    assert "maximum displayable height is set to 50" in ps["tall"].description
+    assert ps["fits"].kind == "array" and ps["fits"].too_big_value is None
+    d = defaults_of(list(ps.values()))
+    assert d["wide"] is wide and d["tall"] is tall
+    got = P.mr_params_get(info, {**d, "wide": np.ones((1, 26)), "tall": P.TOO_BIG_TEXT})
+    np.testing.assert_array_equal(got.wide, wide)
+    np.testing.assert_array_equal(got.tall, tall)
+    np.testing.assert_array_equal(P.mr_params_default(info).wide, wide)
+    _vars, varinfo = P.mr_params_parse(info)
+    assert [v["type"] for v in varinfo] == ["string", "string", "array"]
+    assert varinfo[0]["description"] == ps["wide"].description and "incdec" not in varinfo[0]
+    from mrpytools.core import prefs
+    real = prefs.get_pref
+    monkeypatch.setattr(prefs, "get_pref", lambda name: 30.0 if name ==
+                        "maxArrayWidthForParamsDialog" else real(name))
+    assert parse_params_info(info)[0].kind == "array"
+    assert P.mr_params_parse(info)[1][0]["type"] == "array"
+
+
+def test_step_text_of_a_number_field():
+    """A number field's buttons: the number shown plus the step, which the dialog reads back as
+    an edit; nothing (None) when the field holds no number -- the design dialog's empty
+    stimDuration, where the dialog crashed (MATLAB: mrStr2num('') + incdec is [])."""
+    p = parse_params_info([["stimDuration", None, "type=numeric", "incdec=[-1.5 1.5]",
+                            "minmax=[.05 inf]"]])[0]
+    assert P.step_text(p, "", 1.5) is None and P.step_text(p, "abc", 1.5) is None
+    assert P.step_text(p, "1 2", 1.5) is None
+    assert P.step_text(p, "3", 1.5) == "4.5" and P.step_text(p, "0.75", -1.5) == "-0.75"
+    assert parse_value(p, P.step_text(p, "0.75", -1.5), 0.75) == 0.05      # (then clamped)
+
+
+def test_mr_params_get_keeps_the_given_paraminfo():
+    """mrParamsDialog.m:482: the modal dialog returns mrParamsGet(vars) of the paramsInfo it was
+    given -- [] stays [], a logical stays logical, a default outside minmax stays, the name as
+    written (the port stored mrParamsParse's entries); a field's callback gets mrParamsParse's
+    entries (``parsed_info``: mrParamsGet(gParams.vars))."""
+    cb = lambda *a: None  # noqa: E731
+    info = [["dur", None, "type=numeric"], ["same", True, "type=checkbox"],
+            ["n", 12.0, "minmax=[0 10]"], ["a b", 1.0, "callback", cb]]
+    vals = defaults_of(parse_params_info(info))
+    given = P.mr_params_get(info, vals).paramInfo
+    assert given[0] == ["dur", None, "type=numeric"] and given[1][1] is True and given[2][1] == 12.0
+    assert given[3][0] == "a b" and isinstance(given[3][3], MatOpaque)
+    assert [e[:2] for e in given[:3]] == [e[:2] for e in P.mr_params_default(info).paramInfo[:3]]
+    parsed = P.mr_params_get(info, vals, parsed_info=True).paramInfo
+    assert parsed[0][1] == "" and parsed[1][1] == 1.0 and parsed[2][1] == 10.0
+    assert parsed[3][0] == "a_b" and isinstance(parsed[3][3], MatOpaque)
+
+
+def test_group_rows_are_contingent_and_keep_editable_0():
+    """mrInit's group dialog: 'group=scanNum' is contingent on scanNum (mrParamsParse), and its
+    'editable=0' rows stay not editable -- gui/paramsdialog.py keeps them greyed whatever their
+    control says (tests/test_gui.py checks the widgets)."""
+    ps = {p.name: p for p in parse_params_info([
+        ["scanNum", 1, "incdec=[-1 1]", "minmax=[1 3]", "The scanNumber", "editable=0"],
+        ["name", ["a", "b", "c"], "group=scanNum", "type=string", "editable=0", "Names of scans"],
+        ["nFrames", [10.0, 20.0, 30.0], "group=scanNum", "type=numeric", "frames"]])}
+    assert ps["name"].contingent == "scanNum" and not ps["name"].editable
+    assert ps["nFrames"].contingent == "scanNum" and ps["nFrames"].editable
+    on = P.enabled_fields(list(ps.values()), defaults_of(list(ps.values())))
+    assert on["name"] and on["nFrames"]          # (enabled: the dialog keeps 'name' greyed)

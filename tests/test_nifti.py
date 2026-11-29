@@ -1,5 +1,7 @@
 """Tests for mrpytools.io.nifti (cbiReadNifti / cbiWriteNifti semantics)."""
 
+import errno
+import os
 import struct
 
 import numpy as np
@@ -227,3 +229,86 @@ def test_is_analyze_nii_is_empty(tmp_path):
     assert nifti.read_header(tmp_path / "z.nii").is_analyze.size == 0
     nifti.write_nifti(tmp_path / "z.img", np.zeros((2, 2, 2)), make_hdr())
     assert nifti.read_header(tmp_path / "z.img").is_analyze is False
+
+
+# ----------------------------------------------------------------------------------------------
+# NiftiFrameWriter: write_nifti's file, one frame at a time
+# ----------------------------------------------------------------------------------------------
+def _files(path):
+    stem, ext = str(path)[:-4], str(path)[-4:]
+    exts = [".nii"] if ext == ".nii" else [".hdr", ".img"]
+    return [open(stem + e, "rb").read() for e in exts]
+
+
+@pytest.mark.parametrize("ext", [".nii", ".img"])
+@pytest.mark.parametrize("case", ["float32", "double", "scaled", "big-endian", "one frame",
+                                  "3-D"])
+def test_frame_writer_is_write_nifti(tmp_path, ext, case):
+    """Byte for byte write_nifti's file -- header, NaN as MATLAB's, the header's scl_slope /
+    scl_inter applied (as cbiWriteNifti's convertData does for floating-point output) -- given
+    one frame or a few frames at a time."""
+    rng = np.random.default_rng(len(case))
+    shape = {"one frame": (5, 6, 7, 1), "3-D": (5, 6, 7)}.get(case, (5, 6, 7, 4))
+    data = (rng.normal(size=shape) * 100).astype(np.float32)
+    data[1, 2, 3, ...] = np.nan
+    h = make_hdr()
+    prec = "double" if case == "double" else "float32"
+    if case == "scaled":
+        h.scl_slope, h.scl_inter = 2.5, -10.0
+    if case == "big-endian":
+        h.endian = "b"
+    want = tmp_path / f"want{ext}"
+    nifti.write_nifti(want, data, h, prec)
+    got = tmp_path / f"got{ext}"
+    with nifti.NiftiFrameWriter(got, shape, h, prec) as w:
+        if len(shape) == 3:
+            w.write(data)
+        else:
+            w.write(data[..., 0])
+            if shape[3] > 1:
+                w.write(data[..., 1:3])
+                w.write(data[..., 3])
+    assert _files(got) == _files(want)
+    assert w.frames_written == (shape[3] if len(shape) == 4 else 1)
+    assert "hdr_name" not in h                             # (the header given is not changed)
+    assert nifti.read_header(got).dim[0, 0] == (4 if len(shape) == 4 and shape[3] > 1 else 3)
+
+
+def test_frame_writer_refusals_and_clean_up(tmp_path):
+    h = make_hdr()
+    with pytest.raises(ValueError, match="float32 or double"):
+        nifti.NiftiFrameWriter(tmp_path / "i.img", (2, 2, 2, 2), h, "int16")
+    assert not list(tmp_path.iterdir())
+    with pytest.raises(ValueError, match="3-D or 4-D"):
+        nifti.NiftiFrameWriter(tmp_path / "x.nii", (2, 2), h)
+    w = nifti.NiftiFrameWriter(tmp_path / "a.img", (2, 3, 4, 2), h)
+    with pytest.raises(ValueError, match="frames of"):
+        w.write(np.zeros((3, 2, 4)))
+    w.write(np.zeros((2, 3, 4)))
+    with pytest.raises(ValueError, match="3 frames written to a file of 2"):
+        w.write(np.zeros((2, 3, 4, 2)))
+    with pytest.raises(ValueError, match="1 of 2 frames were not written"):
+        w.close()
+    assert not list(tmp_path.iterdir())                  # (an incomplete file is removed)
+    # an error inside the with block removes what was written
+    with pytest.raises(RuntimeError):
+        with nifti.NiftiFrameWriter(tmp_path / "b.nii", (2, 3, 4, 2), h) as w:
+            w.write(np.ones((2, 3, 4)))
+            raise RuntimeError("stop")
+    assert not list(tmp_path.iterdir())
+    with pytest.raises(ValueError, match="closed"):
+        w.write(np.ones((2, 3, 4)))
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs Linux's /dev/full")
+def test_frame_writer_on_a_full_disk(tmp_path):
+    """A full disk is an ordinary OSError (ENOSPC) of the write -- with a memory-mapped sparse
+    file it is a SIGBUS that kills the process -- and the writer cleans up."""
+    target = tmp_path / "full.nii"
+    os.symlink("/dev/full", target)
+    with pytest.raises(OSError) as e:
+        with nifti.NiftiFrameWriter(target, (64, 64, 32, 4), make_hdr()) as w:
+            for _ in range(4):
+                w.write(np.ones((64, 64, 32), np.float32))
+    assert e.value.errno == errno.ENOSPC
+    assert not os.path.lexists(target)

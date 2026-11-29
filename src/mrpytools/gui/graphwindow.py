@@ -44,9 +44,9 @@ def _rgb(c):
     return tuple(int(round(255 * float(x))) for x in c[:3])
 
 
-# MATLAB marker characters (getsymbol's 'xov^sd<>ph') -> pyqtgraph symbols
+# MATLAB marker characters (getsymbol's 'xov^sd<>ph', boxplot's '+') -> pyqtgraph symbols
 _SYMBOLS = {"x": "x", "o": "o", "v": "t", "^": "t1", "s": "s", "d": "d",
-            "<": "t3", ">": "t2", "p": "p", "h": "h", ".": "o"}
+            "<": "t3", ">": "t2", "p": "p", "h": "h", ".": "o", "+": "+"}
 # MATLAB line styles -> Qt pen styles
 _LINESTYLES = {"-": QtCore.Qt.PenStyle.SolidLine, ":": QtCore.Qt.PenStyle.DotLine,
                "--": QtCore.Qt.PenStyle.DashLine, "-.": QtCore.Qt.PenStyle.DashDotLine}
@@ -211,7 +211,8 @@ def _fill_panel(plot: pg.PlotItem, p: Panel, font_pt) -> list:
     if p.xgrid:
         plot.showGrid(x=True, y=False, alpha=0.5)
     if p.xticks is not None:
-        plot.getAxis("bottom").setTicks([[(v, str(v)) for v in p.xticks]])
+        labels = p.xticklabels or [str(t) for t in p.xticks]      # MATLAB's XTickLabel
+        plot.getAxis("bottom").setTicks([[(v, str(lab)) for v, lab in zip(p.xticks, labels)]])
     if p.xlim is not None:
         lo, hi = p.xlim
     elif extent is not None:                           # an image: axis tight to its extent

@@ -35,14 +35,21 @@ Not ported -- correlated-noise correction (covCorrection), spatial smoothing, th
 bootstrap confidence intervals, TFCE, and the FSL FLOBS HRF model (hrfFslFlobs): their fields and
 rows stay MATLAB's (params round-trip with MATLAB's), but choosing one in a dialog warns "... is not
 ported yet" and shows the dialog again with the choice reset, as MATLAB's own checks bring a
-dialog back (glmAnalysisGUI.m:155-161); in script mode (``default_params``, or no GUI to ask) a
-params struct that asks for one raises NotImplementedError instead -- the analysis would silently
+dialog back (glmAnalysisGUI.m:155-161) -- the advanced statistics menu too when the statistics
+menu did not ask for it (params that ask for bootstrap tests, a Recompute), so that a reset is
+always seen; wherever no dialog can show it -- script mode (``default_params``, also once
+glmAnalysisGUI turns it on for a design without contrasts or F-tests, glmAnalysisGUI.m:280), or
+no GUI to ask -- params that ask for one raise NotImplementedError: the analysis would silently
 be another one.
 
 Script mode: MATLAB's loops ask again whenever a check fails; with the defaults as the answer
 (``default_params``, or no GUI: core/ui.py's UserInterface answers every dialog with its defaults)
 the answer never changes, so where MATLAB would ask again -- or, in glmAnalysisGUI, go back to a
-dialog that cannot change -- and hang, the port returns None (cancelled) after the warning.
+dialog that cannot change -- and hang, the port returns None (cancelled) after the warning. (Not
+an exception: None after a warning is what glmAnalysisGUI returns for other bad input too -- no
+stimfile, a frame period that differs between scans --, the driver stops on it, and the
+reference test compares it with MATLAB's refusals; only an option that cannot be computed
+raises.)
 """
 
 from __future__ import annotations
@@ -62,6 +69,7 @@ from ...core.prefs import get_pref
 from ...core.view import view_get
 from ...io.matfile import MatStruct, MatStructArray, is_empty
 from ...mlab import as_cell_items, cell_items, cell_row, iscell, mround, num2str
+from ..stimvol import get_stimvol
 
 __all__ = ["glm_analysis_gui", "get_glm_scan_params_gui", "get_glm_ev_params_gui",
            "get_glm_test_params_gui", "get_glm_advanced_statistic_params_gui",
@@ -262,7 +270,8 @@ def _interactive() -> bool:
 
 def _ask(params_info, title, use_default):
     """``if useDefault, mrParamsDefault(paramsInfo), else mrParamsDialog(paramsInfo, title)``:
-    MATLAB's struct (with paramInfo), None for Cancel, :data:`CLOSED` for the close button."""
+    MATLAB's struct (with paramInfo, the paramsInfo as given in both cases), None for Cancel,
+    :data:`CLOSED` for the close button."""
     if use_default:
         return mr_params_default(params_info)
     reset_dialog_end()
@@ -393,45 +402,12 @@ def _subset_box_text(dims) -> str:
 # ==============================================================================================
 # getStimvol / eventRelatedPreProcess for the dialogs
 # ==============================================================================================
-_GLM_TIMING = ("supersamplingMode", "designSupersampling", "estimationSupersampling",
-               "stimDurationMode")
-
-
 def _get_stimvol(d, var, need_durations=True):
-    """``d = getStimvol(d, scanParams)`` (analysis/stimvol.py). Until that port has getStimvol's
-    GLM_v2 timing fields (supersamplingMode, stimDurationMode, the supersampling factors:
-    getStimvol.m:132-208, 304-331) a scan's params holding them are retried without them: for mgl
-    and stimvol stimfiles -- supersampling 1, durations of whole frames -- the conditions, their
-    names and volumes are the same, and so are the durations in 'Event-related' and 'Set value'
-    mode; 'Block' (and 'From file') durations would differ: they raise, unless
-    ``need_durations`` is False (the design dialog only counts and names the conditions)."""
-    from ..stimvol import get_stimvol
-    if var is None:
-        var = MatStruct()
-    try:
-        return get_stimvol(d, var)
-    except NotImplementedError as e:
-        msg = str(e)
-        if not isinstance(var, MatStruct) or not any(f in var for f in _GLM_TIMING) \
-                or not any(f in msg for f in _GLM_TIMING):
-            raise
-    mode = var.get("stimDurationMode")
-    if need_durations and isinstance(mode, str) and mode in ("Block", "From file"):
-        raise NotImplementedError(f"(getStimvol) stimDurationMode '{mode}' is not ported yet")
-    design = _num(var.designSupersampling) if not _not_defined(var, "designSupersampling") else 1.0
-    if design != 1:
-        # getStimvol.m:213-219 for the stimfiles this port reads (mgl, stimvol)
-        raise ValueError("(getStimvol) TR supersampling and/or durations that are not multiples "
-                         "of the TR are not supported for mgl or afni files.")
-    stripped = var.copy(deep=False)
-    for f in _GLM_TIMING:
-        stripped.rmfield(f)
-    out = get_stimvol(d, stripped)
-    out.varname = var
-    if isinstance(var.get("supersamplingMode"), str) and var.supersamplingMode == "Set value" \
-            and not _not_defined(var, "estimationSupersampling"):
-        out.estimationSupersampling = _num(var.estimationSupersampling)
-    return out
+    """Kept for plot/roiconfidence.py, which imports it: ``getStimvol(d, scanParams)`` is
+    analysis/stimvol.py's :func:`~mrpytools.analysis.stimvol.get_stimvol`, which takes GLM_v2's
+    timing fields (supersamplingMode, stimDurationMode, the supersampling factors) itself.
+    ``need_durations`` is ignored."""
+    return get_stimvol(d, var)
 
 
 def event_related_pre_process(d, type_, verbose=True):
@@ -488,7 +464,7 @@ def try_pre_process(scan_params, d):
     failure = 0
     if not _not_defined(scan_params, "preprocess"):
         try:
-            d = _get_stimvol(d, scan_params)
+            d = get_stimvol(d, scan_params)
             d, failure = event_related_pre_process(d, scan_params.preprocess)
         except (NotImplementedError, ValueError) as e:
             mlr.warn(f"(getScanParamsGUI) {e}")
@@ -501,8 +477,9 @@ def try_pre_process(scan_params, d):
 
 
 def _preprocess_callback(params_info_ref, d, values):
-    """The preprocess field's callback: MATLAB calls tryPreProcess(mrParamsGet(vars), d)."""
-    try_pre_process(mr_params_get(params_info_ref[0], values), d)
+    """The preprocess field's callback: MATLAB calls tryPreProcess(mrParamsGet(vars), d) with the
+    dialog's parsed entries (gParams.vars)."""
+    try_pre_process(mr_params_get(params_info_ref[0], values, parsed_info=True), d)
 
 
 # ==============================================================================================
@@ -600,11 +577,10 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
         """MATLAB's loops would ask again with the same answer (or hang): give up instead."""
         return default_params or not _interactive()
 
-    # the options not ported raise (rather than being reset) when the caller asked for the
-    # defaults -- a script's params -- or there is nobody to ask
-    strict = default_params or not _interactive()
-
     while ask_for_params:                                               # :112
+        # the options not ported raise (rather than being reset) when no dialog can show the
+        # reset: the caller asked for the defaults -- a script's params --, or nobody is asked
+        strict = script_mode()
         params_info = [                                                 # :114-127
             ["groupName", list(group_names), "type=popupmenu",
              "Name of the group of scans on which to perform the analysis"],
@@ -794,8 +770,11 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
                                 default_params = True                       # :280-282 (sticky)
 
                             while ask_for_params:   # :284 the test params
-                                temp_params = get_glm_test_params_gui(v, params, default_params,
-                                                                      refuse_raises=strict)
+                                # (defaultParams may have turned on just above: then no dialog
+                                # follows, and an option not ported must raise, not be reset)
+                                temp_params = get_glm_test_params_gui(
+                                    v, params, default_params,
+                                    refuse_raises=strict or default_params)
                                 if _empty(temp_params):
                                     if temp_params is CLOSED or script_mode():
                                         return None
@@ -1105,7 +1084,7 @@ def get_glm_ev_params_gui(v, params, use_default=False):
     for i_scan in scans:
         mlr.disp("Getting number of conditions from scan %d" % i_scan)
         d = load_scan(v, i_scan, group_num, 0)
-        d = _get_stimvol(d, scan_params[i_scan - 1], need_durations=False)
+        d = get_stimvol(d, scan_params[i_scan - 1])
         sp = scan_params[i_scan - 1]
         d, _ = event_related_pre_process(d, sp.get("preprocess") if isinstance(sp, MatStruct)
                                          else None)
@@ -1378,10 +1357,11 @@ def get_glm_ev_params_gui(v, params, use_default=False):
 def _show_design_callback(info_ref, params, scan_params, v, unique_stim_names, stim_names,
                           frame_period, values):
     """The Show Design button: ``plotExperimentalDesign(mrParamsGet(vars), params, scanParams,
-    thisView, uniqueStimNames, stimNames, framePeriod)`` -- params and scanParams as they were
-    when the dialog was made (MATLAB puts them into the button's callback)."""
-    return plot_experimental_design(mr_params_get(info_ref[0], values), params, scan_params, v,
-                                    unique_stim_names, stim_names, frame_period)
+    thisView, uniqueStimNames, stimNames, framePeriod)`` -- the dialog's parsed entries
+    (gParams.vars) as paramInfo, params and scanParams as they were when the dialog was made
+    (MATLAB puts them into the button's callback)."""
+    return plot_experimental_design(mr_params_get(info_ref[0], values, parsed_info=True), params,
+                                    scan_params, v, unique_stim_names, stim_names, frame_period)
 
 
 def convert_stim_to_ev_matrix(params, temp_params, scan_params, unique_stim_names, stim_names,
@@ -1500,7 +1480,7 @@ def plot_experimental_design(this_scan_params, params, scan_params, v, unique_st
         params.EVnames = list(ev_names_all)
 
         d = load_scan(v, i_scan, group_num, 0)                              # :361
-        d = _get_stimvol(d, sp)
+        d = get_stimvol(d, sp)
         design = _num(d.designSupersampling) if "designSupersampling" in d else 1.0
         hrf_params, hrf = _feval_hrf(params.hrfModel, params.hrfParams, _num(d.tr) / design,
                                      _num(sp.acquisitionDelay), True, nargout=2)
@@ -1865,12 +1845,17 @@ def get_glm_advanced_statistic_params_gui(v, params, use_default=False, *, refus
     ``params.showAdvancedStatisticMenu`` is set; otherwise its defaults are taken. Returns the
     params, None for Cancel (or a failed check in script mode, or when the menu was not shown:
     MATLAB would then ask again with the same answer for ever -- the statistics menu comes back),
-    :data:`CLOSED` for the window's close button. Options that are not ported are refused: with a
-    warning and reset, or with NotImplementedError when ``refuse_raises`` (default: ``use_default``
-    or no GUI to ask)."""
+    :data:`CLOSED` for the window's close button.
+
+    Options that are not ported are refused. When a dialog can show the reset -- someone is asked
+    and the defaults were not asked for -- each is warned about and reset, and the dialog comes
+    back with the choices reset: also when the statistics menu did not ask for it (params that
+    ask for bootstrap tests with showAdvancedStatisticMenu off, a Recompute of a MATLAB analysis),
+    so that the analysis never silently runs without an option the params ask for. Otherwise
+    (``use_default``, no GUI, or ``refuse_raises``) NotImplementedError."""
     use_default = bool(use_default)
-    if refuse_raises is None:
-        refuse_raises = use_default or not _interactive()
+    refuse_raises = bool(refuse_raises) or use_default or not _interactive()
+    show_anyway = False                     # (a refusal must be seen: the dialog is shown)
     keep_asking = True
     params = _struct(params)
 
@@ -2010,7 +1995,7 @@ def get_glm_advanced_statistic_params_gui(v, params, use_default=False, *, refus
              "with bootstrap/permutation tests or resample-based FWER control adjustment."],
         ]
 
-        dialog_shown = _true(params.showAdvancedStatisticMenu) and not use_default
+        dialog_shown = (_true(params.showAdvancedStatisticMenu) or show_anyway) and not use_default
         temp = _ask(params_info, "Advanced Statistics Menu", not dialog_shown)   # :132-136
         if _empty(temp):                                                    # :139-142
             return temp
@@ -2029,7 +2014,8 @@ def get_glm_advanced_statistic_params_gui(v, params, use_default=False, *, refus
             _true(params.permutationFweAdjustment)
         first_sp = _scan_params_list(params)[_scans(params.scanNum)[0] - 1]
         if refused:
-            continue                                # the dialog again, with the choices reset
+            show_anyway = True                      # the dialog again, with the choices reset
+            continue
         elif any_tests and _true(params.permutationTests) and \
                 first_sp.stimDurationMode in ("From file", "Block"):        # :151-152
             mlr.warn("(getTestParamsGUI) Permutation tests are not compatible with stimulus "

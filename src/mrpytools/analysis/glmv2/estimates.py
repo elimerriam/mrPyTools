@@ -8,7 +8,10 @@ Fixed on purpose: with ``componentsCombination`` 'Or', more than one component t
 than one contrast, MATLAB reshapes the contrast standard errors twice (getEstimates.m:199 and
 208), which interleaves the contrasts' components (contrast 1 gets the standard errors of
 contrast 2's components): the error bars no longer belong to the estimates they are drawn on.
-The port reshapes them once; ``fix_contrast_ste_order=False`` reproduces MATLAB.
+The port reshapes them once; ``fix_contrast_ste_order=False`` reproduces MATLAB. The standard
+errors of an analysis computed with effective degrees of freedom (getGlmStatistics'
+default for a concatenation) use the estimates' covariance it stored (``d.noiseModel``), the
+one its s2 belongs to; MATLAB's analyses have none and get MATLAB's (X'X)^-1.
 """
 
 from __future__ import annotations
@@ -68,6 +71,23 @@ def _gather(vol5, lin, dims):
     return np.transpose(vol5[xs, ys, zs], (1, 2, 0))
 
 
+def _beta_covariance(d, scm, warn):
+    """The covariance of the estimates over s2: MATLAB's ``invCovEVs`` (computeNormalEquations of
+    the design without its empty components), or -- for an analysis whose statistics used the
+    effective degrees of freedom -- the OLS sandwich (X'X)^-1 X'VX (X'X)^-1 getGlmStatistics
+    stored in ``d.noiseModel.betaCovariance``, with which its s2 (RSS/trace(RV)) goes."""
+    model = d.get("noiseModel") if "noiseModel" in d else None
+    if isinstance(model, (MatStruct, dict)) and "betaCovariance" in model \
+            and not is_empty(model["betaCovariance"]):
+        cov = np.atleast_2d(np.asarray(model["betaCovariance"], dtype=float))
+        if cov.shape == (scm.shape[1], scm.shape[1]):
+            return cov
+        _warn(warn)(f"(getEstimates) d.noiseModel.betaCovariance is {cov.shape[0]}x"
+                    f"{cov.shape[1]} for a design of {scm.shape[1]} columns: using inv(X'X)")
+    inv_cov_evs, _ = compute_normal_equations(scm, warn=warn)
+    return inv_cov_evs
+
+
 def get_estimates(d, params=None, indices=None, *, warn=None, fix_contrast_ste_order=True):
     """``[estimates, outputIndices] = getEstimates(d, params, indices)``: estimates at voxels
     given as an n x 3 array of [x y s] subscripts or a vector of linear indices into the volume
@@ -75,8 +95,12 @@ def get_estimates(d, params=None, indices=None, *, warn=None, fix_contrast_ste_o
 
     ``d``: the analysis' d (ehdr, s2 -- or ehdrste for older analyses --, scm, hrf / actualhrf,
     nhdr, nHrfComponents, emptyEVcomponents, tr, dim, acquisitionDelay, estimation/design
-    supersampling); ``params``: the analysis' params (contrasts, componentsToTest,
-    componentsCombination, covCorrection; a ``componentsCombination`` field marks GLM_v2 params).
+    supersampling, and ``noiseModel`` when getGlmStatistics used the effective degrees of
+    freedom: the standard errors are then sqrt(s2 * diag(c Sigma c')) with Sigma its
+    betaCovariance -- the OLS sandwich (X'X)^-1 X'VX (X'X)^-1 that goes with its s2 =
+    RSS/trace(RV) -- instead of MATLAB's (X'X)^-1); ``params``: the analysis' params (contrasts,
+    componentsToTest, componentsCombination, covCorrection; a ``componentsCombination`` field
+    marks GLM_v2 params).
 
     Returns ``(estimates, outputIndices)``: the voxels that have estimates (non-NaN s2), as
     1-based linear indices, and a MatStruct with ``contrastBetas`` / ``contrastBetaSte``
@@ -167,7 +191,7 @@ def get_estimates(d, params=None, indices=None, *, warn=None, fix_contrast_ste_o
         scm = np.asarray(d.scm, dtype=float)
         if empty is not None:                         # remove empty components if any
             scm = scm[:, [k for k in range(scm.shape[1]) if k not in set(empty)]]
-        inv_cov_evs, _ = compute_normal_equations(scm, warn=warn)
+        inv_cov_evs = _beta_covariance(d, scm, warn)
         s2_vol = np.asarray(d.s2)
         s2_vol = s2_vol.reshape(s2_vol.shape + (1,) * (3 - s2_vol.ndim))
         xs, ys, zs = np.unravel_index(lin - 1, tuple(dims), order="F")

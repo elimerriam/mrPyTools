@@ -5,10 +5,16 @@ Synthetic sessions only (tests/_session_factory.py, in tmp): Raw with four scans
 'first echo', 3 and 4 the 'second' -- and a MotionComp group whose two scans carry transforms and
 motion compensation params in the .mat file beside them, as motionComp saves them. The new scans
 are compared bit for bit with a literal transcription of MATLAB's loop (the whole time series
-warped frame by frame with the ported warpAffine3 / warpAffineInterp3, then single()). On the 7T
+warped frame by frame with the ported warpAffine3 / warpAffineInterp3, then single()), and the
+file compute writes byte for byte with saveNewTSeries' (io/nifti.py write_nifti of that array).
+The new scan's qform and sform are the motion-compensated scan's (MATLAB's: the motion
+compensation's baseScan in the target group, ``matlab_header=True``). What is written where, on
+success, Cancel, a full disk and failures half-way through install, is checked too. On the 7T
 session (read only) MATLAB's own motion compensation is the reference: its transforms applied to
-the Raw scan they were estimated on give its MotionComp scan, bit for bit."""
+the Raw scan they were estimated on give its MotionComp scan, bit for bit but for one value
+(frame 118 of scan 3) one float32 step away."""
 
+import errno
 import os
 import queue
 import threading
@@ -21,10 +27,12 @@ from _session_factory import make_session
 from mrpytools.analysis import applymotioncomp as AMC
 from mrpytools.analysis import registration as REG
 from mrpytools.core.jobs import JobRunner
-from mrpytools.core.mlr import close_session, mlr, open_session
+from mrpytools.core.mlr import SessionChangedError, close_session, mlr, open_session
 from mrpytools.core.view import delete_view, new_view, view_get, view_set
 from mrpytools.io import matfile
-from mrpytools.io.matfile import MatStruct, is_empty
+from mrpytools.io import nifti
+from mrpytools.io import tseries as TS
+from mrpytools.io.matfile import MatStruct, as_list, is_empty
 from mrpytools.io.tseries import load_tseries, read_tseries, save_new_tseries
 from mrpytools.mlab import cell_items, cell_row
 from mrpytools.plugins import registry as R
@@ -66,9 +74,13 @@ def _motion_params(**kw):
     return p
 
 
-def add_motion_comp_scans(v, sources, transforms, params, group="MotionComp", sidecar=None):
+def add_motion_comp_scans(v, sources, transforms, params, group="MotionComp", sidecar=None,
+                          base_header=None):
     """A group of 'motion-compensated' scans (copies of the Raw scans ``sources``) with
-    motionComp's .mat file beside each: evalstr, params, transforms, tseriesFileName."""
+    motionComp's .mat file beside each: evalstr, params, transforms, tseriesFileName. Each keeps
+    its source's qform and sform, as motionCompWithinScan's scans do -- or, with
+    ``base_header``, takes those of that Raw scan, as motionComp gives its scans the base
+    scan's."""
     if is_empty(view_get(v, "groupNum", group)):
         view_set(v, "newGroup", group)
     vm = new_view()
@@ -78,6 +90,9 @@ def add_motion_comp_scans(v, sources, transforms, params, group="MotionComp", si
             sp = view_get(v, "scanParams", src, 1)
             sp.fileName = None
             sp.description = f"Full motion comp of Raw scan {src}: x"
+            if base_header is not None:
+                nifti.set_qform(sp.niftiHdr, view_get(v, "scanQform", base_header, 1))
+                nifti.set_sform(sp.niftiHdr, view_get(v, "scanSform", base_header, 1))
             data = load_tseries(v, src, None, None, None, None, "double", 1)
             _, name = save_new_tseries(vm, data, sp, sp.niftiHdr)
             content = {"evalstr": "view = newView('Volume'); view = motionComp(view,params);",
@@ -168,6 +183,20 @@ def _new_scans(v, group="Applied"):
     return g, int(view_get(v, "nScans", g))
 
 
+def _tseries_files(v, group):
+    g = view_get(v, "groupNum", group)
+    return [] if is_empty(g) else sorted(os.listdir(view_get(v, "tseriesdir", g)))
+
+
+def _record_temp_folders(monkeypatch):
+    """The temporary folders compute makes (tempfile.mkdtemp's results, in order)."""
+    folders = []
+    real = AMC.tempfile.mkdtemp
+    monkeypatch.setattr(AMC.tempfile, "mkdtemp",
+                        lambda **k: folders.append(real(**k)) or folders[-1])
+    return folders
+
+
 # ==============================================================================================
 # the windowed warpAffineInterp3
 # ==============================================================================================
@@ -219,12 +248,14 @@ def test_apply_to_the_second_echo(sess, headless_ui):
         assert cell_items(sp.originalFileName) == [f"run{target:02d}.nii"]
         assert cell_items(sp.originalGroupName) == ["Raw"]
         assert (sp.junkFrames, sp.nFrames, sp.totalFrames) == (0, T, T)
-        # the qform and sform of the motion compensation's base scan (Raw 1), not the target's
-        np.testing.assert_array_equal(view_get(v, "scanSform", k, g), view_get(v, "scanSform", 1, 1))
-        np.testing.assert_array_equal(view_get(v, "scanQform", k, g), view_get(v, "scanQform", 1, 1))
-        assert not np.array_equal(view_get(v, "scanSform", k, g), view_get(v, "scanSform", 3, 1))
+        # the qform and sform of the motion-compensated scan (here Raw 2's, as for a scan of
+        # motionCompWithinScan), not those of the motion compensation's base scan Raw 1
+        np.testing.assert_array_equal(view_get(v, "scanSform", k, g), view_get(v, "scanSform", k, 2))
+        np.testing.assert_array_equal(view_get(v, "scanQform", k, g), view_get(v, "scanQform", k, 2))
+        assert not np.array_equal(view_get(v, "scanSform", k, g), view_get(v, "scanSform", 1, 1))
         # the .mat file beside it, as MATLAB saves it
         name = view_get(v, "tseriesFile", k, g)
+        assert name.endswith(".img")                       # (the niftiFileExtension default)
         side = matfile.loadmat(os.path.join(view_get(v, "tseriesdir", g),
                                             os.path.splitext(name)[0] + ".mat"))
         assert list(side) == ["evalstr", "params", "transforms", "tseriesFileName"]
@@ -237,6 +268,57 @@ def test_apply_to_the_second_echo(sess, headless_ui):
     l = matfile.loadmat(os.path.join(view_get(v, "homeDir"), "mrSession.mat"))
     assert [x.name for x in l["groups"]] == ["Raw", "MotionComp", "Applied"]
     assert headless_ui.warnings == []
+    # the log says that MATLAB would give them Raw 1's
+    assert sum("MATLAB gives it those of Raw scan 1" in m for m in headless_ui.messages) == 2
+
+
+def test_the_header_of_the_new_scan(tmp_path, headless_ui):
+    """The new scan's qform and sform are those of the motion-compensated scan, the frame its
+    transforms warp into. For motionComp's scans -- which carry the base scan's -- that is
+    MATLAB's choice, the base scan's in the target group, when the target group's scans
+    correspond; for motionCompWithinScan's, which keep their own, MATLAB gives the new scan the
+    base scan's: here 5.4 mm away from the data (``matlab_header=True`` reproduces it)."""
+    # Raw 1 and 3: run 1 (echoes 1 and 2), shifted; Raw 2 and 4: run 2, not
+    shift = [SHIFT_A, (0, 0, 0), SHIFT_A, (0, 0, 0)]
+    v = make_session(str(tmp_path / "s"), [_scan(0), _scan(0.5), _scan(1), _scan(1.5)], junk=0,
+                     translations=shift)
+    try:
+        within = lambda c: dict(c, evalstr="view = newView('Volume'); "     # noqa: E731
+                                "view = motionCompWithinScan(view,params);")
+        # MotionComp 1: motionCompWithinScan of Raw 2 (its own header; params.baseScan 1)
+        add_motion_comp_scans(v, [2], [_transforms(1)], [_motion_params()], sidecar=within)
+        # MotionComp 2, 3: motionComp of Raw 1 and Raw 2 with base scan 1 (Raw 1's header)
+        add_motion_comp_scans(v, [1, 2], [_transforms(2), _transforms(3)],
+                              [_motion_params(), _motion_params()], base_header=1)
+        AMC.apply_motion_comp_transform(v, _params(motionCorrectedScanList=[1, 2, 3],
+                                                   targetScanList=[4, 3, 4]))
+        # MotionComp 3 (Raw 1's sform) and Raw 4 (unshifted): skipped, in MATLAB too
+        assert headless_ui.warnings == ["applyMotionCompTransform not implemented for scans "
+                                        "with different sforms, skipping..."]
+        g, n = _new_scans(v)
+        assert n == 2
+        raw = [view_get(v, "scanSform", s, 1) for s in (1, 2, 3, 4)]
+        # within-scan: the data are in Raw 4's (= MotionComp 1's = Raw 2's) frame
+        np.testing.assert_array_equal(view_get(v, "scanSform", 1, g), raw[3])
+        np.testing.assert_array_equal(view_get(v, "scanQform", 1, g), view_get(v, "scanQform", 1, 2))
+        # motionComp: Raw 1's header, MATLAB's choice too
+        np.testing.assert_array_equal(view_get(v, "scanSform", 2, g), raw[0])
+        assert any("MATLAB gives it those of Raw scan 1" in m and "5.39 mm" in m
+                   for m in headless_ui.messages)
+        # MATLAB's choice: Raw 1's for both -- 5.4 mm off for the within-scan one
+        headless_ui.calls.clear()
+        AMC.apply_motion_comp_transform(v, _params(motionCorrectedScanList=[1, 2],
+                                                   targetScanList=[4, 3],
+                                                   destinationGroupName="MATLAB"),
+                                        matlab_header=True)
+        gm, _ = _new_scans(v, "MATLAB")
+        for k in (1, 2):
+            np.testing.assert_array_equal(view_get(v, "scanSform", k, gm), raw[0])
+        np.testing.assert_array_equal(load_tseries(v, 1, None, None, None, None, "single", gm),
+                                      load_tseries(v, 1, None, None, None, None, "single", g))
+        assert not any("MATLAB gives" in m for m in headless_ui.messages)
+    finally:
+        close_session()
 
 
 @pytest.mark.parametrize("convention", ["middle of TR", "end of TR", "beginning of TR"])
@@ -273,6 +355,30 @@ def test_nearest_without_slice_time_correction(tmp_path, headless_ui):
         close_session()
 
 
+def test_targets_with_junk_frames(tmp_path, headless_ui):
+    """Junk frames are warped too (MATLAB loads and warps every frame; the transforms number
+    totalFrames); the new scan keeps the target's junkFrames and nFrames."""
+    v = make_session(str(tmp_path / "s"), [_scan(0), _scan(1)], junk=2)
+    try:
+        assert (view_get(v, "junkFrames", 2, 1), view_get(v, "nFrames", 2, 1)) == (2, T - 2)
+        mp = _motion_params(sliceTimeCorrection=1.0, sliceTimeString="end of TR")
+        add_motion_comp_scans(v, [1], [_transforms(5)], [mp])
+        AMC.apply_motion_comp_transform(v, _params(motionCorrectedScanList=[1],
+                                                   targetScanList=[2]))
+        g, _ = _new_scans(v)
+        sp = view_get(v, "scanParams", 1, g)
+        assert (sp.junkFrames, sp.nFrames, sp.totalFrames) == (2, T - 2, T)
+        np.testing.assert_array_equal(load_tseries(v, 1, None, None, None, None, "single", g),
+                                      matlab_warps(v, 2, _transforms(5), mp))
+        # transforms for nFrames only: skipped
+        add_motion_comp_scans(v, [1], [_transforms(5, n=T - 2)], [mp])
+        assert AMC.apply_motion_comp_transform(v, _params(motionCorrectedScanList=[2],
+                                                          targetScanList=[2])) is None
+        assert headless_ui.warnings[-1].startswith("(applyMotionCompTransform) Number of frames")
+    finally:
+        close_session()
+
+
 def test_skipped_pairs(sess, headless_ui):
     """MATLAB's three warnings (no transforms, a different number of frames, different sforms)
     and mrPyTools' fourth (no motion compensation params: MATLAB fails on params.baseScan)."""
@@ -301,27 +407,39 @@ def test_skipped_pairs(sess, headless_ui):
                                   matlab_warps(v, 4, _transforms(2), _motion_params()))
 
 
-def test_what_matlab_meets_half_way_is_refused_first(sess, headless_ui):
+def test_what_matlab_meets_half_way_is_refused_first(sess, headless_ui, monkeypatch):
     v, _ = sess
     files = sorted(os.listdir(view_get(v, "tseriesdir", 2)))
-    for bad, match in ((_motion_params(interpMethod="cubic"), "only 'nearest' and 'linear'"),
-                       (_motion_params(sliceTimeCorrection=1.0, sliceTimeString="noon"),
-                        "Invalid slice times"),
-                       (_motion_params(baseScan=7.0), "base scan 7")):
+    for bad, match, header in (
+            (_motion_params(interpMethod="cubic"), "only 'nearest' and 'linear'", False),
+            (_motion_params(sliceTimeCorrection=1.0, sliceTimeString="noon"),
+             "Invalid slice times", False),
+            (_motion_params(baseScan=7.0), "base scan 7", True)):
         add_motion_comp_scans(v, [2], [_transforms(6)], [bad])
         n = int(view_get(v, "nScans", 2))
         with pytest.raises((NotImplementedError, ValueError), match=match):
             AMC.apply_motion_comp_transform(v, _params(motionCorrectedScanList=[1, n],
-                                                       targetScanList=[3, 4]))
+                                                       targetScanList=[3, 4]),
+                                            matlab_header=header)
         assert view_get(v, "groupNames") == ["Raw", "MotionComp"]      # nothing was written
     # (only the three motion-compensated scans added here: .hdr, .img and .mat each)
     assert len(os.listdir(view_get(v, "tseriesdir", 2))) == len(files) + 3 * 3
+    # the base scan is not needed for the motion-compensated scan's header
+    job = AMC.prepare_apply_motion_comp_transform(v, _params(motionCorrectedScanList=[n],
+                                                             targetScanList=[3]))
+    assert len(job.scans) == 1
     with pytest.raises(ValueError, match="must be identical"):
         AMC.apply_motion_comp_transform(v, _params(targetScanList=[3]))
     with pytest.raises(ValueError, match="no scan 9"):
         AMC.apply_motion_comp_transform(v, _params(targetScanList=[3, 9]))
     with pytest.raises(ValueError, match="no group 'Nope'"):
         AMC.apply_motion_comp_transform(v, _params(targetsGroupName="Nope"))
+    real = AMC.get_pref
+    monkeypatch.setattr(AMC, "get_pref", lambda name: ".nii.gz" if name == "niftiFileExtension"
+                        else real(name))
+    with pytest.raises(ValueError, match="zipped"):
+        AMC.apply_motion_comp_transform(v, _params())
+    assert view_get(v, "groupNames") == ["Raw", "MotionComp"]
 
 
 def test_the_dialogs(sess, headless_ui, monkeypatch):
@@ -404,7 +522,10 @@ class _Forbidden:
         raise AssertionError(f"compute called {self._name}")
 
 
-def test_compute_touches_neither_mlr_nor_the_view(sess, monkeypatch, headless_ui):
+def test_compute_touches_neither_mlr_nor_the_view(sess, monkeypatch, headless_ui, tmp_path):
+    """compute writes each scan's final NIfTI file into the temporary folder -- byte for byte
+    what saveNewTSeries writes for MATLAB's warped array -- and install moves them into TSeries
+    without reading them."""
     v, _ = sess
     job = AMC.prepare_apply_motion_comp_transform(v, _params())
     assert view_get(v, "groupNames") == ["Raw", "MotionComp"]         # prepare changes nothing
@@ -419,10 +540,53 @@ def test_compute_touches_neither_mlr_nor_the_view(sess, monkeypatch, headless_ui
         t.join(60)
     result = box["result"]
     assert os.path.isdir(result.folder) and len(result.files) == 2
-    np.testing.assert_array_equal(np.load(result.files[0]),
-                                  matlab_warps(v, 3, _transforms(1), _motion_params()))
+    assert [os.path.basename(f) for f in result.files] == ["scan1.img", "scan2.img"]
+    assert sorted(os.listdir(result.folder)) == ["scan1.hdr", "scan1.img", "scan2.hdr",
+                                                 "scan2.img"]
+    for s, path, seed in zip(job.scans, result.files, (1, 2)):
+        want = matlab_warps(v, s.target_scan, _transforms(seed), _motion_params())
+        np.testing.assert_array_equal(nifti.read_nifti(path, prec="single")[0], want)
+        ref = str(tmp_path / f"ref{seed}.img")
+        nifti.write_nifti(ref, want, s.scan_params.niftiHdr, "float32")   # saveNewTSeries'
+        for ext in (".hdr", ".img"):
+            assert open(os.path.splitext(path)[0] + ext, "rb").read() == \
+                open(os.path.splitext(ref)[0] + ext, "rb").read()
+    sizes = {s.target_scan: s.nbytes() for s in job.scans}
+    assert sizes[3] == os.path.getsize(result.files[0]) + 352
+    loads = []
+    monkeypatch.setattr(AMC, "read_tseries", lambda *a, **k: loads.append(a))
+    monkeypatch.setattr(nifti, "read_nifti", lambda *a, **k: loads.append(a))
     AMC.install_apply_motion_comp_transform(v, result)
+    assert loads == []                                     # (install reads no time series)
     assert not os.path.exists(result.folder) and _new_scans(v)[1] == 2
+
+
+def test_the_new_files_go_as_their_scans_are_saved(sess, monkeypatch, headless_ui):
+    """Each temporary file leaves the temporary folder when its scan is saved: renamed into
+    TSeries -- or, across file systems, copied and removed."""
+    v, _ = sess
+    real = AMC._save_sidecar
+    for across in (False, True):
+        if across:
+            def exdev(src, dst):
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            monkeypatch.setattr(TS, "_rename", exdev)
+        folders = _record_temp_folders(monkeypatch)
+        seen = []
+
+        def sidecar(*a, _seen=seen, _folders=folders):
+            _seen.append(sorted(os.listdir(_folders[-1])))
+            return real(*a)
+        monkeypatch.setattr(AMC, "_save_sidecar", sidecar)
+        destination = "Copied" if across else "Applied"
+        AMC.apply_motion_comp_transform(v, _params(destinationGroupName=destination))
+        assert seen == [["scan2.hdr", "scan2.img"], []]
+        assert not os.path.exists(folders[-1])
+        g, n = _new_scans(v, destination)
+        assert n == 2
+        np.testing.assert_array_equal(load_tseries(v, 2, None, None, None, None, "single", g),
+                                      matlab_warps(v, 4, _transforms(2), _motion_params()))
+        assert len(_tseries_files(v, destination)) == 2 * 3        # .hdr, .img, .mat
 
 
 class _Loop:
@@ -461,10 +625,7 @@ def test_background_job_and_cancel(sess, monkeypatch, headless_ui):
         assert release.wait(10)
         return real(*a, **k)
     monkeypatch.setattr(AMC, "warp_affine3", slow)
-    folders = []
-    real_mkdtemp = AMC.tempfile.mkdtemp
-    monkeypatch.setattr(AMC.tempfile, "mkdtemp",
-                        lambda **k: folders.append(real_mkdtemp(**k)) or folders[-1])
+    folders = _record_temp_folders(monkeypatch)
     states.clear()
     job = AMC.apply_motion_comp_transform(v, _params(destinationGroupName="Other"), runner=runner)
     assert started.wait(10)
@@ -490,6 +651,164 @@ def test_a_dropped_result_removes_its_files(sess, headless_ui):
     assert not os.path.exists(folder)
 
 
+# ==============================================================================================
+# data safety: the disks, a full disk, failures half-way through install
+# ==============================================================================================
+class _Usage:
+    def __init__(self, free):
+        self.total, self.used, self.free = 10 * free + 1, 0, free
+
+
+def test_the_disks_are_checked_first(sess, monkeypatch, headless_ui):
+    """prepare refuses -- a warning, nothing written, no temporary folder -- when a disk lacks
+    room for the new files: the temporary folder's, and the destination's if it is another."""
+    v, _ = sess
+    job = AMC.prepare_apply_motion_comp_transform(v, _params())
+    need = sum(s.nbytes() for s in job.scans) + AMC.SPACE_MARGIN
+    assert need == 2 * (16 * 18 * 10 * 5 * 4 + 352) + 64 * 2**20
+    asked = []
+    folders = _record_temp_folders(monkeypatch)
+    free = {}
+
+    def usage(folder):
+        asked.append(folder)
+        return _Usage(free.get(folder, need))
+    monkeypatch.setattr(AMC.shutil, "disk_usage", usage)
+    temp, home = job.temp_dir, view_get(v, "homeDir")
+    # one disk: room for the files once (install renames them)
+    assert AMC.prepare_apply_motion_comp_transform(v, _params()) is not None
+    assert asked == [temp]
+    free[temp] = need - 1
+    assert AMC.apply_motion_comp_transform(v, _params()) is None
+    assert headless_ui.warnings[-1].startswith(
+        "(applyMotionCompTransform) Not enough free disk space for the 2 new scans: they need "
+        "67 MB in " + temp + " (the temporary folder, on the destination's disk), and 67 MB are "
+        "free. Nothing was written.")
+    # two disks: room on each; the destination group does not exist yet: its session folder
+    monkeypatch.setattr(AMC, "_device", lambda folder: 1 if folder == temp else 2)
+    free[temp] = need
+    asked.clear()
+    assert AMC.prepare_apply_motion_comp_transform(v, _params()) is not None
+    assert asked == [temp, home]
+    free[home] = need - 1
+    assert AMC.apply_motion_comp_transform(v, _params()) is None
+    assert f"in {home} (the destination's folder)" in headless_ui.warnings[-1]
+    assert view_get(v, "groupNames") == ["Raw", "MotionComp"] and folders == []
+
+
+def test_a_full_disk_fails_the_job_cleanly(sess, monkeypatch, headless_ui):
+    """A write that fails (a full disk: ENOSPC from an ordinary write, not a memory map's
+    SIGBUS) fails the job: the error reported, the temporary folder removed, nothing in the
+    session."""
+    v, _ = sess
+    calls = []
+    real = nifti.NiftiFrameWriter.write
+
+    def write(self, frames):
+        calls.append(1)
+        if len(calls) == 3:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, frames)
+    monkeypatch.setattr(nifti.NiftiFrameWriter, "write", write)
+    folders = _record_temp_folders(monkeypatch)
+    loop, states = _Loop(), []
+    runner = JobRunner(loop.post, on_state=lambda task, state, msg: states.append(state),
+                       min_interval=0)
+    job = AMC.apply_motion_comp_transform(v, _params(), runner=runner)
+    loop.run_until(lambda: not runner.busy)
+    assert job.outcome == "failed" and states[-1] == "failed"
+    assert isinstance(job.error, OSError) and job.error.errno == errno.ENOSPC
+    assert len(headless_ui.errors) == 1
+    headless_ui.errors.clear()
+    assert not os.path.exists(folders[0])
+    assert view_get(v, "groupNames") == ["Raw", "MotionComp"]
+    # without a runner the error is raised
+    calls.clear()
+    with pytest.raises(OSError, match="No space left"):
+        AMC.apply_motion_comp_transform(v, _params())
+    assert not os.path.exists(folders[1]) and view_get(v, "groupNames") == ["Raw", "MotionComp"]
+
+
+def test_install_fails_at_the_second_scan(sess, monkeypatch, headless_ui):
+    """The scans before stay installed (file, scan, .mat file, mrSession.mat); the failing one
+    leaves no file in TSeries; the temporary folder goes; the error is raised."""
+    v, _ = sess
+    home = view_get(v, "homeDir")
+    # the move of the second file fails
+    real_rename = TS._rename
+    renames = []
+
+    def rename(src, dst):
+        renames.append(dst)
+        if len(renames) == 3:                          # scan 2's .hdr (.hdr, .img per scan)
+            raise OSError(errno.EIO, "Input/output error")
+        return real_rename(src, dst)
+    monkeypatch.setattr(TS, "_rename", rename)
+    folders = _record_temp_folders(monkeypatch)
+    with pytest.raises(OSError, match="Input/output error"):
+        AMC.apply_motion_comp_transform(v, _params())
+    g, n = _new_scans(v)
+    assert n == 1 and len(_tseries_files(v, "Applied")) == 3
+    assert not os.path.exists(folders[0])
+    saved = matfile.loadmat(os.path.join(home, "mrSession.mat"))
+    assert len(as_list(as_list(saved["groups"])[2].scanParams)) == 1
+    monkeypatch.setattr(TS, "_rename", real_rename)
+    # viewSet newScan fails for the second scan before adding it: its moved file is removed
+    real_set = TS.view_set
+    news = []
+
+    def view_set_(w, param, *a):
+        if param == "newScan":
+            news.append(1)
+            if len(news) == 2:
+                raise RuntimeError("newScan failed")
+        return real_set(w, param, *a)
+    monkeypatch.setattr(TS, "view_set", view_set_)
+    folders = _record_temp_folders(monkeypatch)
+    with pytest.raises(RuntimeError, match="newScan failed"):
+        AMC.apply_motion_comp_transform(v, _params(destinationGroupName="Second"))
+    g, n = _new_scans(v, "Second")
+    assert n == 1 and len(_tseries_files(v, "Second")) == 3
+    assert not os.path.exists(folders[0])
+
+
+def test_a_declined_session_save_keeps_the_added_scan(sess, monkeypatch, headless_ui):
+    """mrSession.mat changed by another program after the first scan: the second scan's save
+    asks (no GUI: Cancel) -- SessionChangedError. That scan was added: it keeps its file and gets
+    its .mat file; the session file stays the other program's; the temporary folder goes."""
+    from test_session_guard import _matlab_saves
+    v, _ = sess
+    home = view_get(v, "homeDir")
+    folders = _record_temp_folders(monkeypatch)
+    real = AMC._save_sidecar
+    sidecars = []
+
+    def sidecar(view_dest, name, params, transforms):
+        real(view_dest, name, params, transforms)
+        sidecars.append(name)
+        if len(sidecars) == 1:
+            box["theirs"] = _matlab_saves(home, scan="theirs.nii")
+    box = {}
+    monkeypatch.setattr(AMC, "_save_sidecar", sidecar)
+    with pytest.raises(SessionChangedError):
+        AMC.apply_motion_comp_transform(v, _params())
+    g, n = _new_scans(v)
+    assert n == 2 and len(sidecars) == 2                  # (added in memory, not saved)
+    files = _tseries_files(v, "Applied")
+    assert len(files) == 2 * 3
+    assert sidecars[1] == view_get(v, "tseriesFile", 2, g)
+    side = matfile.loadmat(os.path.join(view_get(v, "tseriesdir", g),
+                                        os.path.splitext(sidecars[1])[0] + ".mat"))
+    assert side["tseriesFileName"] == sidecars[1]
+    for t, w in zip(cell_items(side["transforms"]), _transforms(2)):
+        np.testing.assert_array_equal(t, w)
+    import hashlib
+    assert hashlib.sha256(open(os.path.join(home, "mrSession.mat"), "rb").read()).hexdigest() \
+        == box["theirs"]
+    assert mlr.unsaved_change is not None
+    assert not os.path.exists(folders[0])
+
+
 def test_the_menu_item(monkeypatch):
     e = R.menu_entry("applyMotionCompTransform")
     assert e.background and R.entry_enabled(e) and not e.concurrent
@@ -505,8 +824,11 @@ def test_7t_motioncomp_transforms_give_matlabs_motioncomp_scan(er_session_dir, h
                                                                monkeypatch):
     """The 7T session's MotionComp scans are MATLAB's motionComp (no slice-time correction,
     linear): each is its Raw scan warped by the transforms beside it. Applied to that Raw scan
-    they give the MotionComp scan's frames bit for bit. prepare reads MATLAB's files; compute
-    writes only into a temporary folder (three frames); nothing is installed."""
+    they give the MotionComp scan's frames bit for bit -- frames 1-3 written by compute into a
+    temporary folder; frames 110-125 warped as compute warps them: all equal but one value of
+    frame 118 one float32 step away (our double lies exactly halfway between two float32
+    values; over all 168 frames of scans 1, 3 and 10 that is the only one of 377 million). prepare
+    reads MATLAB's files; nothing is installed."""
     monkeypatch.setattr(mlr, "warn", lambda m: None)
     open_session(er_session_dir)
     try:
@@ -517,14 +839,31 @@ def test_7t_motioncomp_transforms_give_matlabs_motioncomp_scan(er_session_dir, h
         s = job.scans[0]
         assert s.total_frames == 168 and len(s.transforms) == 168 and s.slice_times is None
         assert s.interp_method == "linear" and s.dims == (120, 120, 52)
+        mc_group = view_get(v, "groupNum", "MotionComp")
+        mc = view_get(v, "tseriesPathStr", 3, mc_group)
         raw1 = view_get(v, "scanParams", 1, view_get(v, "groupNum", "Raw"))
         assert s.scan_params.description.startswith("Full Motion compensation of Raw scan 3: ")
+        # MATLAB's motionComp gave its scans the base scan's sform: the same either way (the
+        # qforms differ by ~1e-20, a quaternion's float32 round trip: no log line)
         np.testing.assert_array_equal(s.scan_params.niftiHdr.sform44, raw1.niftiHdr.sform44)
+        np.testing.assert_array_equal(s.scan_params.niftiHdr.sform44,
+                                      view_get(v, "scanSform", 3, mc_group))
+        assert not any("MATLAB gives" in m for m in headless_ui.messages)
+        frames = AMC._Frames(s.path, job.precision, s.dims, s.total_frames)
+        differ = 0
+        for f in range(110, 126):
+            got = AMC._warp_frame(s, frames, f).astype(np.float32)
+            want = np.asarray(read_tseries(mc, None, f, None, None, "single", nframes=168))
+            want = want.reshape(s.dims)
+            assert np.array_equal(np.isnan(got), np.isnan(want)), f
+            fin = np.isfinite(want)
+            np.testing.assert_array_max_ulp(got[fin], want[fin], maxulp=1)
+            differ += int((got[fin] != want[fin]).sum())
+        assert differ <= 1
         s.total_frames = 3                                 # three frames, into a temporary file
         result = AMC.compute_apply_motion_comp_transform(job, lambda f, t: None, lambda: False)
         try:
-            got = np.load(result.files[0])
-            mc = view_get(v, "tseriesPathStr", 3, view_get(v, "groupNum", "MotionComp"))
+            got = nifti.read_nifti(result.files[0], prec="single")[0]
             want = read_tseries(mc, None, [1, 3], None, None, "single", nframes=168)
             assert np.array_equal(got, want, equal_nan=True)
         finally:

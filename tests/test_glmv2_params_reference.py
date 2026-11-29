@@ -2,11 +2,14 @@
 validation/glmv2_check.m called it (suite 'glmv2' of tests/_reference.py; the tests skip while
 validation/reference_glmv2.mat is missing).
 
-The script records every glmAnalysisGUI call in ``ref.defaultParams`` (1 x N: name, run, preset --
-the params given --, output -- the params glmAnalysisGUI returned, [] when its checks refused the
-settings --, log -- the command-window text, the dialogs' warnings among it --, error, seconds),
-on the Concatenation group with scan 1 current; the last cases (the ROI runs and
-visibleRoiWithoutSelection) after two ROIs were made in memory (``ref.rois``). Each run's
+The script records every dialog call in ``ref.defaultParams`` (1 x N: name, run, dialog --
+'glmAnalysisGUI', or 'getGlmTestParamsGUI' for the two settings the statistics dialog refuses,
+which through glmAnalysisGUI with defaultParams loop for ever in MATLAB --, preset -- the params
+given --, input -- getGlmTestParamsGUI's params: an accepted variant's glmAnalysisGUI output
+with the refused setting made --, output -- the params the dialog returned, [] when its checks
+refused the settings --, log -- the command-window text, the dialogs' warnings among it --,
+error, seconds), on the Concatenation group with scan 1 current; the last cases (the ROI runs
+and visibleRoiWithoutSelection) after two ROIs were made in memory (``ref.rois``). Each run's
 ``ref.runs(k).params`` is what glmAnalysis got and ``ref.runs(k).analysis.params`` what it stored.
 The comparisons: every field of every output (paramInfo entry by entry, the callbacks aside --
 MATLAB's are described as text in the file), the dialogs' warnings, and Recompute -- a stored
@@ -189,28 +192,49 @@ def _warnings_of(log) -> list:
             if line.startswith("Warning: ")]
 
 
+def _dialog(case) -> str:
+    return _text(case.get("dialog")) or "glmAnalysisGUI"
+
+
 def _run_case(v, case):
-    preset = case.preset if isinstance(case.preset, MatStruct) else MatStruct()
+    """The call the script made: glmAnalysisGUI(preset) with defaultParams, or -- for the two
+    refusals that loop in MATLAB -- getGlmTestParamsGUI(input) alone."""
     try:
+        if _dialog(case) == "getGlmTestParamsGUI":
+            from mrpytools.analysis.glmv2.dialogs import get_glm_test_params_gui
+            given = case.get("input")
+            if not isinstance(given, MatStruct):
+                return ValueError("the reference has no input for this getGlmTestParamsGUI call")
+            return get_glm_test_params_gui(v, given.copy(deep=False), True)
+        preset = case.preset if isinstance(case.preset, MatStruct) else MatStruct()
         return glm_analysis_gui(v, params=preset, default_params=True)
     except Exception as e:  # noqa: BLE001
         return e
 
 
 def test_reference_has_the_dialog_cases(ref):
-    """The file holds glmAnalysisGUI's calls (ref.defaultParams, with the fields this module reads)
-    and the runs."""
+    """The file holds the dialog calls (ref.defaultParams, with the fields this module reads) and
+    the runs; the two settings the statistics dialog refuses are recorded as
+    getGlmTestParamsGUI calls with their input (glmAnalysisGUI would loop on them)."""
     cases = _items(ref.defaultParams)
     assert cases, "ref.defaultParams is empty"
     for f in ("name", "preset", "output", "log", "error"):
         assert f in cases[0], f"ref.defaultParams has no field {f!r}: {list(cases[0].keys())}"
     assert "runs" in ref
+    by_name = {str(c.name): c for c in cases}
+    for name in ("derivOrRight", "nonOrthogonalRestriction"):
+        if name in by_name:
+            c = by_name[name]
+            assert _dialog(c) == "getGlmTestParamsGUI", name
+            assert _empty(c.get("error")), f"{name}: {_text(c.get('error'))}"
+            assert isinstance(c.get("input"), MatStruct) and _empty(c.output), name
 
 
 def test_default_params_match_matlab(ref, ref_view, headless_ui):
-    """Every glmAnalysisGUI call of the script, rerun with the same preset on the same view:
-    every field of the params the same (or None where MATLAB's checks refused the settings, or
-    an error where MATLAB's failed), and the same warnings."""
+    """Every dialog call of the script, rerun with the same preset (or input) on the same view:
+    every field of the params the same (or None where MATLAB's checks refused the settings --
+    the port's getGlmTestParamsGUI returns None for MATLAB's [] --, or an error where MATLAB's
+    failed), and the same warnings."""
     failures = []
     for case in _items(ref.defaultParams):
         name = str(case.name)
@@ -239,12 +263,13 @@ def test_default_params_match_matlab(ref, ref_view, headless_ui):
             failures += diffs
         expected = _warnings_of(case.log)
         warned = [w.strip() for w in warned]
-        if _empty(case.output):
-            # (where MATLAB's checks refuse the settings its loop asks again: the same warning
-            # several times; Python gives up after the first)
+        if _empty(case.output) and _dialog(case) == "glmAnalysisGUI":
+            # (were a glmAnalysisGUI check to refuse the settings, MATLAB's loop would ask
+            # again: the same warning several times; Python gives up after the first)
             warned, expected = sorted(set(warned)), sorted(set(expected))
         if warned != expected:
-            failures.append(f"{name}: warnings {warned} in Python, {expected} in MATLAB")
+            failures.append(f"{name} ({_dialog(case)}): warnings {warned} in Python, {expected} "
+                            f"in MATLAB")
     assert not failures, "\n".join(failures)
 
 

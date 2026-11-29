@@ -34,12 +34,14 @@ text) evaluated in the call, any other text passed as text ('cube'). Deviations
 evaluated by the evaluator of Combine/Transform Overlays (combine/mexpr.py), so a word that names
 a MATLAB function (``sphere``, which MATLAB's str2num calls) is text here; Cancel in the ROI list
 ends the command (MATLAB asks for the function again, with only the function chosen before in the
-popup); expandROI's crashes and asymmetries and divideROI's failure on ROIs in their native space
-are fixed (``matlab=True`` reproduces MATLAB, see each function).
+popup); expandROI's crashes, asymmetries and degenerate kernels (a sphere's strict '<', margins of
+0) and divideROI's failure on ROIs in their native space are fixed, and divideROI skips an ROI
+without voxels with a warning (``matlab=True`` reproduces MATLAB, see each function).
 """
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
 import os
@@ -82,12 +84,17 @@ kernelType:   - (optional) type of kernel to convolve the ROI with:
                     the margin is the radius of the sphere/disc or the half-side of the square/cube
                     discs and squares are in the X-Y plane
 
-mrPyTools: a cube or square of half-side m is 2m+1 voxels wide, centred on each voxel (MATLAB's
-is 2m wide: m voxels are added below and m-1 above), and discs and squares accept positive
-margins and a 3-element margin (MATLAB refuses the first, "All elements of margin must have the
-same sign", and fails on the second). A sphere or disc keeps MATLAB's strict inequality: the
-voxels at a distance smaller than the margin, so a margin of 1 adds none and a margin of m adds
-m-1 voxels along the axes.
+mrPyTools: a sphere or disc of radius m holds the voxels at a distance of at most m, so a margin
+of m adds m voxels along the axes (MATLAB's strict "<" leaves out the distance m: a margin of 1
+adds nothing, and a margin of [2 2 1] gives a flat 3x3 square). A margin of 0 along an axis gives
+the kernel no extent along it, so a margin of 0 changes nothing (in MATLAB a 0 empties the kernel
+-- 0/0 in a sphere's or disc's formula, a dimension of size 0 in a cube's or square's -- so a
+margin of 0 empties the ROI, and a negative margin with a 0 element returns the whole box around
+it). A cube or square of half-side m is 2m+1 voxels wide, centred on each voxel (MATLAB's is 2m
+wide: m voxels are added below and m-1 above). Discs and squares accept positive margins and a
+3-element margin (MATLAB refuses the first, "All elements of margin must have the same sign", and
+fails on the second). As in MATLAB, a positive margin with a 0 element ([2 2 0]) is refused for a
+sphere or cube (use a disc or square for the x-y plane).
 """
 
 #: help divideROI (divideROI.m's comment block), then what mrPyTools does differently
@@ -104,7 +111,9 @@ divideROI.m
               - matchNumberVoxels: if 1, discard voxels to equate number of voxels per ROI (default=0)
 
 mrPyTools: the default of matchNumberVoxels is 1, as in MATLAB's code (its help says 0). An ROI
-in its native space (4-row coordinates) is divided too (MATLAB's reshape into 3 rows fails).
+in its native space (4-row coordinates) is divided too (MATLAB's reshape into 3 rows fails). An
+ROI without voxels is skipped with a warning (MATLAB returns numberX*numberY*numberZ ROIs without
+voxels).
 """
 
 
@@ -205,6 +214,23 @@ def _load_py_function(path, name):
     return fn
 
 
+def _py_help(path, name) -> str:
+    """The help of a folder's ``name.py`` without running the file: the docstring of its
+    function ``name`` (or, if that has none, the module's), read with ``ast``."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename=path)
+    except (OSError, SyntaxError, ValueError) as e:
+        return f"(transformROIs) cannot read {path}: {e}"
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            doc = ast.get_docstring(node)
+            if doc:
+                return doc.strip()
+            break
+    return (ast.get_docstring(tree) or "").strip()
+
+
 def transform_function_names(include_folders=True) -> list:
     """The functions the dialog lists after 'User Defined' (transformROIs.m:12-26): the
     registered ones and the preference folders' files, sorted as MATLAB's sort sorts text."""
@@ -228,17 +254,14 @@ def find_transform_function(name):
 
 def transform_function_help(name) -> str:
     """What the dialog's 'Print transformFunction Help' button shows for ``name`` (MATLAB:
-    ``help(name)``); '' when there is none."""
+    ``help(name)``); '' when there is none. A folder's ``name.py`` is read, not run."""
     entry = TRANSFORM_FUNCTIONS.get(name) or _folder_functions().get(name)
     if entry is None:
         return ""
     if entry.function is not None:
         return entry.help.strip()
     if entry.path.lower().endswith(".py"):
-        try:
-            return (entry.resolve().__doc__ or "").strip()
-        except Exception as e:  # noqa: BLE001
-            return str(e)
+        return _py_help(entry.path, name)
     return f"{name}: a MATLAB function ({entry.path}); MATLAB code cannot run in mrPyTools."
 
 
@@ -259,11 +282,12 @@ def _one_roi(roi, fname):
 
 
 def _coords_rows(roi, fname):
-    """``roi.coords`` as a float array with 3 or 4 rows; MATLAB fails on an empty ROI."""
+    """``roi.coords`` as a float array with 3 or 4 rows; an ROI without coordinates raises (what
+    expandROI does in MATLAB; divideROI checks for one before)."""
     c = roi.get("coords")
     if is_empty(c):
-        # (MATLAB: min of a 3x0 array, then boxCoords(:,1) -- 'Index in position 2 exceeds
-        # array bounds'; divideROI's reshape fails as well)
+        # (expandROI.m:67: min of a 3x0 array is 3x0, then boxCoords(:,1) -- 'Index in position 2
+        # exceeds array bounds')
         raise IndexError(f"({fname}) the ROI {roi.get('name', '')} has no coordinates "
                          "(Index in position 2 exceeds array bounds)")
     c = np.asarray(c, dtype=float)
@@ -311,26 +335,64 @@ def _dilate_same(volume, kernel) -> np.ndarray:
 # ==============================================================================================
 # expandROI
 # ==============================================================================================
+def _expand_kernel(kernel_type, m, matlab=False) -> np.ndarray:
+    """expandROI.m:82-97: the kernel for the margins ``m`` (three whole numbers >= 0, the third 0
+    for a disc or square), as a boolean array.
+
+    MATLAB's (``matlab``): a sphere or disc keeps the grid points at a normalized distance
+    ``sqrt((x/m1)^2 + ...) < 1`` -- an element of 0 makes it 0/0, NaN, so every point fails --
+    and a cube or square is ``ones(2*m)``, 2m wide (empty for an element of 0).
+
+    mrPyTools': a sphere or disc keeps the points at a normalized distance of at most 1, compared
+    in integers -- (x*m2*m3)^2 + (y*m1*m3)^2 + (z*m1*m2)^2 <= (m1*m2*m3)^2 over the axes whose
+    margin is not 0 (no rounding ties) --, and a cube or square is 2m+1 wide: along an axis of
+    margin 0 every kernel is one voxel thick, so a margin of 0 is the one-voxel kernel."""
+    mi = np.asarray(m, dtype=float).astype(np.int64)
+    if kernel_type in ("cube", "square"):
+        axes = 3 if kernel_type == "cube" else 2
+        width = 2 * mi[:axes] + (0 if matlab else 1)
+        return np.ones(tuple(int(x) for x in width), dtype=bool)
+    axes = 3 if kernel_type == "sphere" else 2
+    grids = np.meshgrid(*[np.arange(-k, k + 1, dtype=np.int64) for k in mi[:axes]],
+                        indexing="ij")
+    if matlab:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = np.sqrt(sum((g / float(k)) ** 2 for g, k in zip(grids, mi[:axes])))
+        return r < 1
+    used = [i for i in range(axes) if mi[i] > 0]
+    prod = 1
+    for i in used:
+        prod *= int(mi[i])
+    total = np.zeros(grids[0].shape, dtype=np.int64)
+    for i in used:
+        total += (grids[i] * (prod // int(mi[i]))) ** 2
+    return total <= prod * prod
+
+
 def expand_roi(roi, margin, kernel_type=None, *, matlab=False):
     """``roi = expandROI(roi,margin,<kernelType>)`` (expandROI.m): the ROI's voxels dilated --
     or, for a negative margin, eroded -- by ``margin`` voxels with a 'sphere' (default), 'cube',
     'disc' or 'square' kernel (discs and squares in the x-y plane). ``margin`` is one number, or
     one per axis (3; 2 for a disc or square). Returns a copy of the ROI with the new coordinates
     (3 x N, in the order of MATLAB's find over the box: x fastest), or None after a warning
-    (an unknown kernel, a margin of the wrong length or with elements of both signs) --
-    MATLAB's ``[]``. Raises where MATLAB's code fails (an ROI without coordinates, a margin that
-    is not a whole number, several ROIs).
+    (an unknown kernel, a margin of the wrong length or with elements of both signs -- a 0 counts
+    as not positive, as in MATLAB) -- MATLAB's ``[]``. Raises where MATLAB's code fails (an ROI
+    without coordinates, a margin that is not a whole number, several ROIs).
 
     The arithmetic is MATLAB's: the ROI is put in a box (its extent plus the margin), convolved
     with the kernel ('same'), and the voxels where the result is non-zero are the new ROI (for
-    trimming, the complement of the dilated complement). A sphere or disc of radius m is the
-    voxels at a normalized distance < 1 (strictly: a margin of 1 adds nothing).
+    trimming, the complement of the dilated complement). The kernels: :func:`_expand_kernel`.
 
-    Fixed (``matlab=True`` reproduces MATLAB): the cube and square kernels are 2m+1 voxels wide
-    (MATLAB's ``ones(2*margin)`` is 2m wide, so with convn's 'same' it adds m voxels below and
-    m-1 above, shifting the ROI); a disc or square with positive margins is accepted (MATLAB's
-    sign check sees the third element, 0, as of the other sign, and refuses every positive
-    margin); a 3-element margin of a disc or square drops the third element (MATLAB's
+    Fixed (``matlab=True`` reproduces MATLAB): a sphere or disc of radius m holds the voxels at a
+    distance of at most m (MATLAB's strict ``< 1`` leaves out the distance m itself: a margin of 1
+    adds nothing, a sphere of margin [2 2 1] is a flat 3x3 square); a margin of 0 along an axis
+    gives the kernel no extent along that axis, so a margin of 0 changes nothing (MATLAB's 0
+    empties the kernel: a margin of 0 empties the ROI, a negative margin with a 0 element --
+    accepted by its sign check -- returns the whole box); the cube and square kernels are 2m+1
+    voxels wide (MATLAB's ``ones(2*margin)`` is 2m wide, so with convn's 'same' it adds m voxels
+    below and m-1 above, shifting the ROI); a disc or square with positive margins is accepted
+    (MATLAB's sign check sees the third element, 0, as of the other sign, and refuses every
+    positive margin); a 3-element margin of a disc or square drops the third element (MATLAB's
     ``margin(1:2)`` fails at the box computation, expandROI.m:67)."""
     roi = _one_roi(roi, "expandROI")
     # expandROI.m:22-29
@@ -391,31 +453,12 @@ def expand_roi(roi, margin, kernel_type=None, *, matlab=False):
     box = box + voxel_shift[:, None]
     roi_coords = coords + voxel_shift[:, None]
     dims = tuple(int(x) for x in box[:, 1])
-    volume = np.zeros(dims)
-    volume[tuple(roi_coords.astype(np.int64) - 1)] = 1
+    volume = np.zeros(dims, dtype=bool)
+    volume[tuple(roi_coords.astype(np.int64) - 1)] = True
     if trim:
-        volume = 1 - volume
-    # expandROI.m:82-97: the kernel
-    mi = m.astype(np.int64)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        if kernel_type == "sphere":
-            sx, sy, sz = np.meshgrid(np.arange(-mi[0], mi[0] + 1.0), np.arange(-mi[1], mi[1] + 1.0),
-                                     np.arange(-mi[2], mi[2] + 1.0), indexing="ij")
-            kernel = np.zeros((2 * mi[0] + 1, 2 * mi[1] + 1, 2 * mi[2] + 1))
-            kernel[np.sqrt((sx / m[0]) ** 2 + (sy / m[1]) ** 2 + (sz / m[2]) ** 2) < 1] = 1
-        elif kernel_type == "cube":
-            w = 2 * mi if matlab else 2 * mi + 1
-            kernel = np.ones(tuple(int(x) for x in w))
-        elif kernel_type == "square":
-            w = 2 * mi[:2] if matlab else 2 * mi[:2] + 1
-            kernel = np.ones(tuple(int(x) for x in w))
-        else:                                 # disc
-            dx, dy = np.meshgrid(np.arange(-mi[0], mi[0] + 1.0), np.arange(-mi[1], mi[1] + 1.0),
-                                 indexing="ij")
-            kernel = np.zeros((2 * mi[0] + 1, 2 * mi[1] + 1))
-            kernel[np.sqrt((dx / m[0]) ** 2 + (dy / m[1]) ** 2) < 1] = 1
-    # expandROI.m:99-104
-    volume = _dilate_same(volume.reshape(dims), kernel)
+        volume = ~volume
+    # expandROI.m:82-104: the kernel, convn 'same', the voxels where it is non-zero
+    volume = _dilate_same(volume, _expand_kernel(kernel_type, m, matlab))
     if trim:
         volume = ~volume
     lin = np.flatnonzero(volume.ravel(order="F"))
@@ -455,12 +498,17 @@ def divide_roi(roi, number_x, number_y, number_z, match_number_voxels=None, *, r
     0 instead duplicates randomly chosen voxels -- ``rand(n)``, n uniform numbers in [0, 1),
     default numpy's legacy global generator (the Mersenne twister, as MATLAB's rand; MATLAB's
     ``rng(s,'twister')`` is ``np.random.RandomState(s).random_sample`` for s > 0) -- which each
-    part then counts once. Returns the list of ROIs (copies of ``roi``, 3 x N coordinates).
+    part then counts once. Returns the list of ROIs (copies of ``roi``, 3 x N coordinates), or
+    None for an ROI without voxels (below).
 
-    Fixed (``matlab=True`` raises as MATLAB does): an ROI in its native space has 4-row
+    Fixed (``matlab=True`` reproduces MATLAB): an ROI in its native space has 4-row
     coordinates, which MATLAB's ``reshape(roisCoords,[3 ...])`` (divideROI.m:52) cannot cut
     into 3 rows -- divideROI then works only on converted ROIs ('Current scan' / 'Current base');
-    the first three rows are used (the order of unique's rows is the same)."""
+    the first three rows are used (the order of unique's rows is the same). An ROI without
+    voxels -- an empty ROI, or one outside the scan converted to its space -- is skipped with a
+    warning (None: nothing installed, transformROIs goes on with the next ROI); MATLAB divides
+    it into numberX*numberY*numberZ ROIs without voxels (unique of no voxels, rem(0,n) and the
+    reshapes of no elements are valid), which transformROIs installs."""
     if isinstance(roi, MatStructArray) and len(roi) > 1:
         mlr.warn("(divideROI) pass only one ROI at a time")
     roi = _one_roi(roi, "divideROI")
@@ -472,16 +520,28 @@ def divide_roi(roi, number_x, number_y, number_z, match_number_voxels=None, *, r
         # (MATLAB's reshape refuses sizes that are not whole numbers)
         raise ValueError("(divideROI) Size arguments must be real integers. (numberX, numberY "
                          f"and numberZ: {num2str(nx)} {num2str(ny)} {num2str(nz)})")
-    coords = _coords_rows(roi, "divideROI")
-    if not matlab:
-        coords = coords[:3]
-    rois_coords = _unique_rows(coords.T).T                       # divideROI.m:32
-    total = rois_coords.shape[1]
     parts = nx * ny * nz
     if parts == 0 or not np.isfinite(parts):
         # (MATLAB: rem(n,0) is NaN, and 'if NaN' fails)
         raise ValueError("(divideROI) NaN's cannot be converted to logicals. (a number of "
                          "divisions is 0)")
+    if is_empty(roi.get("coords")):
+        if not matlab:
+            mlr.warn(f"(divideROI) ROI {roi.get('name', '')} has no voxels: nothing to divide, "
+                     "skipping it")
+            return None
+        out = []
+        for i in range(int(parts)):
+            r = roi.copy(deep=False)
+            r.coords = np.zeros((3, 0))                           # unique(zeros(0,3),'rows')'
+            r.name = "%s_%03d" % (roi.name, i + 1)
+            out.append(r)
+        return out
+    coords = _coords_rows(roi, "divideROI")
+    if not matlab:
+        coords = coords[:3]
+    rois_coords = _unique_rows(coords.T).T                       # divideROI.m:32
+    total = rois_coords.shape[1]
     extra = float(np.fmod(total, parts))                          # rem
     if extra:
         if _number(match_number_voxels, "matchNumberVoxels"):
@@ -777,11 +837,13 @@ def transform_rois(v, params=None, roi_list=None):
     parsed = parse_arguments(params.get("additionalArgs"))
     function_string = _function_string(parsed)
     installed, need_refresh = [], False
+    fn = None
     for arg in rois:
         if not all_at_once:
             mlr.disp(f"(transformROI) Calling {fname} for ROI {arg.name}")
         try:                                              # transformROIs.m:126-131
-            fn = find_transform_function(fname)
+            if fn is None:            # (looked up once: a folder's name.py is loaded once)
+                fn = find_transform_function(fname)
             result = fn(arg, *_evaluate_args(parsed))
         except Exception as e:  # noqa: BLE001  (MATLAB's catch: a warning, then return)
             mlr.warn(f"(transformROI) There was an error evaluating function {function_string}:"

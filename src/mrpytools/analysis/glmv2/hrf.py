@@ -12,7 +12,9 @@ not ported.
 
 hrfDoubleGamma's "Display HRF" button (dispModelHRF) plots the model in a figure named
 'hrfDoubleGamma' (``mlr.ui.show_figure``); :func:`model_hrf_figure` builds that figure without
-showing it. The figure is closed when the dialog ends, as MATLAB closes it.
+showing it. The figure is closed when the dialog ends, as MATLAB closes it; a call with
+``defaultParams`` (no dialog: the compute stage's, in a worker thread) leaves it alone -- MATLAB
+resets and closes its global figure there as well, which in its single thread changes nothing.
 """
 
 from __future__ import annotations
@@ -290,7 +292,11 @@ def hrf_double_gamma(params=None, sample_duration=1.0, sample_delay=None, defaul
     if _not_defined(p, "includeDerivative"):
         p.includeDerivative = 0.0
 
-    _MODEL_HRF_FIG = None                       # `global modelHRFFig; modelHRFFig = [];`
+    if not default_params:
+        # `global modelHRFFig; modelHRFFig = [];` -- only with the dialog: with defaultParams
+        # (glmAnalysis' compute stage, a worker thread) the module-global figure belongs to a
+        # dialog that may be open in the GUI thread and must not be reset or closed from here
+        _MODEL_HRF_FIG = None
     formula = "hrf = gampdf(...,x,1)-gampdf(...,y,1)/z"
     info = [
         ["description", str(p.description), "Comment describing the hdr model"],
@@ -307,7 +313,8 @@ def hrf_double_gamma(params=None, sample_duration=1.0, sample_delay=None, defaul
          [threshold, sample_duration, sample_delay], "Display the hrf with current parameters"],
     ]
     p = _ask("Set model HRF parameters", info, default_params)
-    _close_model_hrf_figure()
+    if not default_params:
+        _close_model_hrf_figure()               # hrfDoubleGamma.m:58 (the dialog's figure)
     if p is None:
         return None, None
     if nargout == 1:

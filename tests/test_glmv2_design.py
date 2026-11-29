@@ -112,17 +112,69 @@ def _d(hrf, stimvol, tr=1.5, n_frames=60, durations=None, design_ss=1.0, names=N
 
 
 # ------------------------------------------------------------------------------ stimCell2Mat
+def _clipped_literal(onsets, durations, rt):
+    """stimCell2Mat.m with each event cut at the end of its own run (the fix)."""
+    clipped_on, clipped_dur = [], []
+    for o, dur in zip(onsets, durations):
+        o = np.asarray(o, dtype=float)
+        dur = np.asarray(dur, dtype=float).copy()
+        for j, v in enumerate(o):
+            last = next(r[1] for r in rt if r[0] <= v <= r[1])
+            dur[j] = min(dur[j], last - v + 1)
+        clipped_on.append(o)
+        clipped_dur.append(dur)
+    return _stim_cell2mat_literal(clipped_on, clipped_dur, rt)
+
+
 def test_stim_cell2mat_matches_the_matlab_code():
     rng = np.random.default_rng(3)
+    spilled = 0
     for trial in range(20):
         n_types = rng.integers(1, 5)
         onsets = [np.sort(rng.choice(np.arange(1, 121), rng.integers(0, 12), replace=False))
                   for _ in range(n_types)]
         durations = [rng.integers(0, 6, o.size).astype(float) for o in onsets]
         rt = np.array([[1, 40], [41, 85], [86, 120]], dtype=float)
-        got, rt_out = stim_cell2mat(onsets, durations, rt)
-        assert np.array_equal(got, _stim_cell2mat_literal(onsets, durations, rt))
+        got, rt_out = stim_cell2mat(onsets, durations, rt, fix_run_spill=False)
+        want = _stim_cell2mat_literal(onsets, durations, rt)
+        assert np.array_equal(got, want)
         assert np.array_equal(rt_out, rt)
+        fixed, _ = stim_cell2mat(onsets, durations, rt)
+        assert np.array_equal(fixed, _clipped_literal(onsets, durations, rt))
+        spilled += int(np.sum(want != fixed))
+    assert spilled > 0                          # (some events reached the next run)
+
+
+def test_stim_cell2mat_events_stay_in_their_run(headless_ui):
+    """D3: MATLAB applies the durations before splitting by run, so an event near a run's end
+    spills into the next run's first samples (onset 167 lasting 3 frames reaches sample 169,
+    the second run's first); fixed by default, MATLAB with fix_run_spill=False."""
+    rt = [[1, 168], [169, 336]]
+    mat, _ = stim_cell2mat([[10, 167]], [[3, 3]], rt, fix_run_spill=False)
+    fixed, _ = stim_cell2mat([[10, 167]], [[3, 3]], rt)
+    assert np.flatnonzero(mat[:, 0]).tolist() == [9, 10, 11, 166, 167, 168]
+    assert np.flatnonzero(fixed[:, 0]).tolist() == [9, 10, 11, 166, 167]
+    # the last run: MATLAB drops the samples past the scan, as the fix does for every run
+    a, _ = stim_cell2mat([[335]], [[4]], rt, fix_run_spill=False)
+    b, _ = stim_cell2mat([[335]], [[4]], rt)
+    assert np.array_equal(a, b) and np.flatnonzero(a[:, 0]).tolist() == [334, 335]
+    # non-integer onsets: the event's run is that of its floored onset
+    warned = []
+    m, _ = stim_cell2mat([[167.5]], [[3]], rt, warn=warned.append)
+    m0, _ = stim_cell2mat([[167.5]], [[3]], rt, warn=warned.append, fix_run_spill=False)
+    assert np.flatnonzero(m[:, 0]).tolist() == [166]
+    assert np.flatnonzero(m0[:, 0]).tolist() == [166, 168]       # 169.5 floored into run 2
+    # makeDesignMatrix passes the switch on: the second run's design differs at its start
+    _, hrf = hrf_deconvolution(MatStruct(hdrlenS=4.5), 1.5, None, True)
+    concat = MatStruct(runTransition=np.array([[1.0, 40], [41, 80]]))
+    d = _d(hrf, [[10, 39]], n_frames=80, durations=[np.array([3.0, 3.0])], concat=concat)
+    got = make_design_matrix(d, MatStruct(scanParams=[MatStruct()]), 0, 1)
+    got0 = make_design_matrix(d, MatStruct(scanParams=[MatStruct()]), 0, 1,
+                              fix_run_spill=False)
+    assert np.flatnonzero(got.EVmatrix[:, 0]).tolist() == [9, 10, 11, 38, 39]
+    assert np.flatnonzero(got0.EVmatrix[:, 0]).tolist() == [9, 10, 11, 38, 39, 40]
+    assert np.allclose(got.scm[:40], got0.scm[:40]) and not np.allclose(got.scm[40:],
+                                                                        got0.scm[40:])
 
 
 def test_stim_cell2mat_durations_and_runs():
@@ -288,6 +340,18 @@ def test_design_saturation_not_ported():
     # without maxModelHrf (boxcar, deconvolution models) MATLAB applies no saturation either
     params.hrfParams = MatStruct(description="Boxcar")
     make_design_matrix(_d(hrf, [[3]]), params, 0, 1)
+    params.hrfModel = "hrfBoxcar"
+    make_design_matrix(_d(hrf, [[3]]), params, 0, 1)
+    # finding 12: the dialogs' hrfDoubleGamma params (nargout=1: no maxModelHrf) -- MATLAB
+    # updates them with the model's before the design (glmAnalysis.m:325) and saturates
+    dialog_params, _ = hrf_double_gamma(None, 1.5, 0.75, True, nargout=1)
+    assert "maxModelHrf" not in dialog_params
+    params.hrfModel = "hrfDoubleGamma"
+    params.hrfParams = dialog_params
+    with pytest.raises(NotImplementedError, match="nonLinearityCorrection"):
+        make_design_matrix(_d(hrf, [[3]]), params, 0, 1)
+    params.nonLinearityCorrection = 0.0
+    make_design_matrix(_d(hrf, [[3]]), params, 0, 1)
 
 
 def test_design_incompatible_ev_matrix(headless_ui):
@@ -394,9 +458,9 @@ VARNAME = "location_x_orientation"
 @pytest.fixture
 def concat_d(er_session_dir):
     """loadScan(view, 1, Concatenation, 0) and getStimvol with GLM_v2's scan parameters for an
-    mgl stimfile (supersamplingMode 'Set value' with design and estimation supersampling 1,
-    'Event-related' durations of one frame: what getStimvol computes for them -- the ported
-    get_stimvol does not take the supersamplingMode/stimDurationMode fields yet)."""
+    mgl stimfile ('Set value' supersampling with design and estimation supersampling 1,
+    'Event-related' durations of one frame -- get_stimvol's GLM_v2 branches are tested in
+    tests/test_stimvol.py)."""
     from mrpytools.analysis.eventrelated import load_scan
     from mrpytools.analysis.stimvol import get_stimvol
     from mrpytools.core.mlr import close_session, mlr, open_session
@@ -408,6 +472,9 @@ def concat_d(er_session_dir):
         g = view_get(v, "groupNum", "Concatenation")
         d = load_scan(v, 1, g, 0)
         d = get_stimvol(d, MatStruct(varname=VARNAME, taskNum=1.0, segmentNum=1.0,
+                                     supersamplingMode="Set value", designSupersampling=1.0,
+                                     estimationSupersampling=1.0,
+                                     stimDurationMode="Event-related",
                                      stimDuration=float(d.tr)))
         yield d
     finally:

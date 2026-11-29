@@ -201,6 +201,7 @@ class Panel:
     tag: str = ""
     colorbar: Optional[Colorbar] = None
     cursors: list = field(default_factory=list)
+    xticklabels: list | None = None    # MATLAB's XTickLabel, one per xtick (None: the values)
     # the panel this one was made from by with_cursors (everything but the cursors shared)
     _shared: Any = field(default=None, init=False, repr=False, compare=False)
 

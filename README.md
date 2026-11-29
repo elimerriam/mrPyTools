@@ -415,11 +415,13 @@ adjustment methods; 'Block' and 'Set value' durations, another acquisition delay
 high-pass, EVs combining conditions -- and two on ROIs made in memory ('Loaded ROI(s)', 'Visible
 ROI(s)'). It records each installed analysis (d and every overlay, cropped to the voxels analysed)
 and getEstimates on a few voxels, the HRF models alone, dialog-only cases in which glmAnalysisGUI's
-checks change or refuse settings, and transformStatistic / estimateNumberTrueH0 for every FDR and
+checks change settings, getGlmTestParamsGUI alone for two settings it refuses (glmAnalysisGUI with
+defaultParams would ask again for ever), and transformStatistic / estimateNumberTrueH0 for every FDR and
 FWE method on one run's raw p-values, into `validation/reference_glmv2.mat` for
 `pytest tests/test_glmv2_reference.py tests/test_glmv2_params_reference.py -s`. glmAnalysis saves
 unconditionally: for the run a saveAnalysis that only records the call (and an mrErrorDlg that
-raises instead of stopping in the debugger) is put first on the path from a folder of tempname and
+raises instead of stopping in the debugger, and mrTools' mrParamsDefault copied behind a counter
+that ends a dialog loop with an error after 60 calls) is put first on the path from a folder of tempname and
 removed at the end, also after an error; no run is made unless MATLAB finds that stand-in. Nothing
 is written into the session (its listing is compared before and after: ref.sessionChanges).
 Errors are recorded per configuration and the script goes on. Each run reads the whole 5 GB time
@@ -439,16 +441,23 @@ calls GLM_v2's interrogators (Plugin/GLM_v2/interrogatorFunctions) as mrInterrog
 without a window: on the example session (Averages scan 1 with its corAnal in memory, lV1, the
 tseries base) roiHistogram inside and outside lV1, findMaxRoi, computeTemporalSNR and
 roiBaseOverlayPlot -- also its box plots, which fail in MATLAB (meanAndRange does not exist: the error
-is recorded) -- and dummy; getOverlayFromGlmAnalysis (average, max, dotProduct, er2beta) and
+is recorded) -- and dummy; on the 0.7 mm anatomy anat01_mr_0050 as the base (vol2mag eye(4), a
+vol2tal set) findMaxRoi with Talairach coordinates and roiBaseOverlayPlot with the overlays
+interpolated into the base; getOverlayFromGlmAnalysis (average, max, dotProduct, er2beta) and
 getMaxRoiHrf on two synthetic analyses the script builds and saves into the reference (an erAnal and
-an hrfDoubleGamma GLM); plotConfidenceIntervals on synthetic arrays; on the 7T session both SNR
-interrogators for Raw scans 1-2 with its lMT and rMT_oriActivation ROIs. It records what each prints
-and what its figures hold (or MATLAB's error) into `validation/reference_glmv2plots.mat` for
-`pytest tests/test_glmv2plots_reference.py -s`. The interrogators' dialogs are answered by
-stand-ins written to a temporary folder and removed afterwards; nothing is saved into either
-session; the figures are deleted. er2beta reads every slice of the Averages scan: allow a few
-minutes. roisConfidenceInterval itself is not run in MATLAB (this version errors on most of its
-paths): its statistics are tested against independent computations.
+an hrfDoubleGamma GLM); plotConfidenceIntervals on synthetic arrays; roisConfidenceInterval's
+Deconvolution path ('Single-trial Estimates') on Averages scan 1 and lV1, with an erAnal-like
+analysis whose preprocess 'tr=2' lets MATLAB's figure labels work (getStimvol and
+plotConfidenceIntervals are replaced by stand-ins for that run: fixed events, the arrays kept); on
+the 7T session both SNR interrogators for Raw scans 1-2 with its lMT and rMT_oriActivation ROIs. It
+records what each prints and what its figures hold (or MATLAB's error) into
+`validation/reference_glmv2plots.mat` for `pytest tests/test_glmv2plots_reference.py -s`. The
+interrogators' dialogs are answered by stand-ins written to a temporary folder and removed
+afterwards; nothing is saved into either session; the figures are deleted. er2beta reads every
+slice of the Averages scan: allow a few minutes. roisConfidenceInterval's GLM paths error in MATLAB
+(this version was written for an older GLM_v2): their statistics are tested against independent
+computations. Section E uses combnk and bootstrp (Statistics Toolbox): without it, E records the
+error and its tests skip.
 
 ## ROI > Transform and Apply MotionComp Transforms validation against MATLAB
 
@@ -460,9 +469,11 @@ glmv2tools_check('~/data/s001720171026')
 ```
 
 writes `validation/reference_glmv2tools.mat` for `pytest tests/test_glmv2tools_reference.py -s`:
-(A) expandROI and divideROI on a synthetic ROI; (B) on the example session (read only: Averages scan
+(A) expandROI and divideROI on a synthetic ROI (margins of 0 and with a 0 element, and an ROI
+without voxels, among them); (B) on the example session (read only: Averages scan
 1, lV1 of mrLastView.mat, anat01_mr_0050) getROICoordinates as transformROIs calls it and
 transformROIs in eight cases, its dialogs answered by stand-ins; (C) applyMotionCompTransform on a
 session the script makes in a temporary folder (motionComp on two scans, four settings, then onto the
-other two). Nothing is saved into the example session; ~/.mrDefaults.mat (motionComp saves
-motionCompDefaultParams) is put back as it was.
+other two) and interpn's 'nearest' at ties. Nothing is saved into the example session; ~/.mrDefaults.mat (motionComp saves
+motionCompDefaultParams) is put back as it was, and MATLAB's preferences in memory (the global
+mrDEFAULTS) are cleared so that they are read from it again.

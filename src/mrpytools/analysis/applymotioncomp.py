@@ -11,17 +11,22 @@ order. For each pair the target scan's frames are warped with the transforms -- 
 warpAffineInterp3 when the motion compensation corrected slice timing too -- with the
 interpolation method and slice-time convention of that motion compensation, and saved as a new
 scan of the destination group (saveNewTSeries: a float32 NIfTI file, viewSet newScan, which
-saves mrSession.mat) with the base scan's qform and sform and a .mat file beside it holding
-evalstr, params, transforms and tseriesFileName, as MATLAB saves them. A pair is skipped with
-MATLAB's warning when the motion-compensated scan has no transforms, when their number is not
-the target's number of frames, or when the two scans' sforms differ.
+saves mrSession.mat) with the motion-compensated scan's qform and sform -- the frame the
+transforms warp into -- and a .mat file beside it holding evalstr, params, transforms and
+tseriesFileName, as MATLAB saves them. A pair is skipped with MATLAB's warning when the
+motion-compensated scan has no transforms, when their number is not the target's number of
+frames, or when the two scans' sforms differ.
 
 It runs in three stages (notes/05, "An analysis runs in three stages"; core/jobs.py):
-prepare reads every pair's transforms, parameters and scan parameters from the view and says
-the warnings; compute warps the frames -- in a worker thread in the GUI, with a progress bar that
-can cancel it -- into temporary files (one float32 array per scan, frame by frame, so that
-memory holds a few frames rather than MATLAB's two double copies of each scan); install creates
-the destination group if needed and saves the scans. Script use::
+prepare reads every pair's transforms, parameters and scan parameters from the view, says the
+warnings and checks that the disk has room for the new scans (in the temporary folder and in the
+destination's) -- refusing with a warning otherwise, before anything is written; compute warps
+the frames -- in a worker thread in the GUI, with a progress bar that can cancel it -- and writes
+each scan's final NIfTI file, header first and then frame by frame with ordinary writes, into a
+temporary folder (memory holds a few frames rather than MATLAB's two double copies of each scan;
+a full disk is an error the job reports); install creates the destination group if needed and,
+scan by scan, moves the file into TSeries (a rename on one file system), adds the scan and writes
+its .mat file -- no time series is read on the GUI thread. Script use::
 
     params = apply_motion_comp_transform(v, just_get_params=True)        # the dialogs
     params = apply_motion_comp_transform(v, MatStruct(motionCorrectedGroupName="MotionComp",
@@ -31,21 +36,25 @@ the destination group if needed and saves the scans. Script use::
 The warps are the ported warpAffine3 and warpAffineInterp3 (analysis/registration.py) with the
 same arithmetic, bit for bit (:func:`warp_affine_interp3_frames` reads only the frames the
 interpolation needs). Deviations (docs/differences.md, "ROI > Transform and Apply MotionComp
-Transforms"): with params given there is no dialog (MATLAB shows its dialogs preset with them:
-``ask=True``); Cancel in a scan list ends the command (MATLAB's Cancel button goes back to the
-group dialog, its close box cancels); what MATLAB meets half-way -- an invalid slice-time
-convention, a base scan missing from the target group, a 'cubic' or 'spline' motion
-compensation (not ported, as in analysis/motioncomp.py) -- is found before anything is written;
-a motion-compensated scan without motion compensation parameters (made by this command) is
-skipped with a warning (MATLAB fails on params.baseScan); the new scan's originalFileName is the
-target alone (MATLAB's ``originalFileName{1} = ...`` keeps a multi-scan target's other originals);
-'nearest' interpolation with slice-time correction (warpAffineInterp3's interpn) is computed here
-with interp3's rule (ties up).
+Transforms"): the new scan's qform and sform are the motion-compensated scan's, not those of the
+motion compensation's baseScan in the target group (wrong for motionCompWithinScan, whose scans
+keep their own; ``matlab_header=True`` reproduces MATLAB); with params given there is no dialog
+(MATLAB shows its dialogs preset with them: ``ask=True``); Cancel in a scan list ends the command
+(MATLAB's Cancel button goes back to the group dialog, its close box cancels); what MATLAB meets
+half-way -- an invalid slice-time convention, a base scan missing from the target group (with
+``matlab_header``), a 'cubic' or 'spline' motion compensation (not ported, as in
+analysis/motioncomp.py) -- is found before anything is written; a motion-compensated scan without
+motion compensation parameters (made by this command) is skipped with a warning (MATLAB fails on
+params.baseScan); the new scan's originalFileName is the target alone (MATLAB's
+``originalFileName{1} = ...`` keeps a multi-scan target's other originals); 'nearest'
+interpolation with slice-time correction (warpAffineInterp3's interpn) is computed here with
+interp3's rule (ties up).
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 import weakref
 from dataclasses import dataclass, field
@@ -363,22 +372,31 @@ class ApplyMotionCompScan:
     interp_method: str
     scan_params: MatStruct            # the new scan's params (description, files, qform, sform)
 
+    def nbytes(self) -> int:
+        """The size of the new scan's NIfTI file (float32 data and a header)."""
+        return int(np.prod(self.dims)) * int(self.total_frames) * 4 + 352
+
 
 @dataclass(eq=False, kw_only=True)
 class ApplyMotionCompJob(Job):
     """prepare's job: the params, the destination group, the precision the time series are read
-    in, and one :class:`ApplyMotionCompScan` per pair that is not skipped."""
+    in, the extension of the new files (the niftiFileExtension preference), the folder compute
+    makes its temporary folder in, and one :class:`ApplyMotionCompScan` per pair that is not
+    skipped."""
     params: MatStruct
     destination_group_name: str
     precision: str = "double"
+    extension: str = ".img"
+    temp_dir: Optional[str] = None
     scans: list = field(default_factory=list)
 
 
 @dataclass(eq=False)
 class ApplyMotionCompResult:
-    """compute's result: the job, the temporary folder and one float32 .npy file (x, y, z, t)
-    per scan. The folder is deleted by install -- or when the result is dropped (a job cancelled
-    after compute had finished)."""
+    """compute's result: the job, the temporary folder and each scan's finished NIfTI file in it
+    (install moves them into TSeries one by one). The folder -- with what is left in it -- is
+    deleted by install, or when the result is dropped (a job cancelled after compute had
+    finished)."""
     job: ApplyMotionCompJob
     folder: str
     files: list
@@ -391,8 +409,51 @@ class ApplyMotionCompResult:
 
 
 def _remove_folder(folder):
-    import shutil
     shutil.rmtree(folder, ignore_errors=True)
+
+
+#: the room left free beyond the new scans' files when prepare checks the disks (the .mat
+#: files, mrSession.mat and its backup, the file system's own needs)
+SPACE_MARGIN = 64 * 2**20
+
+
+def _size_text(n) -> str:
+    return "%.1f GB" % (n / 1e9) if n >= 1e9 else "%.0f MB" % max(1, round(n / 1e6))
+
+
+def _existing_folder(path) -> str:
+    """``path``, or its nearest folder that exists (a destination group not made yet)."""
+    path = os.path.abspath(path)
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    return path
+
+
+def _device(folder):
+    """The file system ``folder`` is on (a move between folders of one is a rename)."""
+    return os.stat(folder).st_dev
+
+
+def _free_space_problem(job, destination_dir) -> Optional[str]:
+    """The warning when a disk lacks room for the new scans, else None: compute writes them all
+    into the temporary folder, install moves them into the destination's TSeries folder -- a
+    rename when both are on one disk (room for the files once), else a copy (room on each)."""
+    need = sum(s.nbytes() for s in job.scans) + SPACE_MARGIN
+    temp, dest = _existing_folder(job.temp_dir), _existing_folder(destination_dir)
+    same = _device(temp) == _device(dest)
+    places = [(temp, "the temporary folder" + (", on the destination's disk" if same else ""))]
+    if not same:
+        places.append((dest, "the destination's folder"))
+    for folder, what in places:
+        free = shutil.disk_usage(folder).free
+        if free < need:
+            n = len(job.scans)
+            return (f"(applyMotionCompTransform) Not enough free disk space for the {n} new "
+                    f"scan{'s' if n != 1 else ''}: they need {_size_text(need)} in {folder} "
+                    f"({what}), and {_size_text(free)} are free. Nothing was written. Free some "
+                    "space -- or set TMPDIR to a folder on a disk with room for the temporary "
+                    "files -- and try again.")
+    return None
 
 
 def _motion_params(v, scan, group_num):
@@ -417,14 +478,37 @@ def _set_first(cell, value):
     return cell_row([value])
 
 
-def prepare_apply_motion_comp_transform(v, params):
+def _base_header(v, motion, params):
+    """MATLAB's qform and sform of the new scan (applyMotionCompTransform.m:136-137): those of
+    the motion compensation's baseScan *in the target group* -- (None, None) when the target
+    group has no such scan -- and that scan's number."""
+    base_scan = int(np.ravel(motion.baseScan)[0])
+    return (view_get(v, "scanqform", base_scan, params.targetsGroupName),
+            view_get(v, "scansform", base_scan, params.targetsGroupName), base_scan)
+
+
+def _differ(*pairs) -> bool:
+    """Whether any of the pairs of 4x4 matrices (a, b, c, d, ...: a with b, c with d) differ by
+    more than the 1e-6 of the scan2scan check (a qform read back from its quaternion differs by
+    ~1e-20 from the one it was written from)."""
+    pairs = [np.asarray(x, dtype=float) for x in pairs]
+    return any(np.abs(a - b).max() > 1e-6 for a, b in zip(pairs[::2], pairs[1::2]))
+
+
+def prepare_apply_motion_comp_transform(v, params, *, matlab_header=False):
     """The checks of applyMotionCompTransform's loop (lines 121-133) and what each pair needs,
     read from the view (nothing is changed): the transforms of the motion-compensated scan, the
-    target's frames, the motion compensation's params (its base scan's qform and sform in the
-    target group, its slice-time convention, its interpolation), the target's file and scan
-    params with the new description and files. A skipped pair is a warning (MATLAB's). Raises
-    before anything is computed for what MATLAB would fail on half-way. Returns the job, or None
-    when every pair was skipped."""
+    target's frames, the motion compensation's params (its slice-time convention, its
+    interpolation), the target's file and scan params with the new description and files, and
+    the qform and sform of the new scan -- the motion-compensated scan's, the frame its
+    transforms warp into (``matlab_header``: MATLAB's, those of the motion compensation's
+    baseScan in the target group: the same for a motionComp's scans when the target group's
+    scans correspond, wrong for motionCompWithinScan's, which keep their own -- a log line says
+    when the two differ). A skipped pair is a warning (MATLAB's). Raises before anything is
+    computed for what MATLAB would fail on half-way. Then the disks must have room for the new
+    scans (the temporary folder and the destination's: :func:`_free_space_problem`) -- else a
+    warning and nothing is done. Returns the job, or None when every pair was skipped or there
+    is no room."""
     group_names = list(view_get(v, "groupNames") or [])
     mc_group = _group_num(group_names, params.motionCorrectedGroupName)
     targets_group = _group_num(group_names, params.targetsGroupName)
@@ -441,9 +525,12 @@ def prepare_apply_motion_comp_transform(v, params):
         raise ValueError("(applyMotionCompTransform) the number of motion-compensated and "
                          "target scans must be identical")
     precision = get_pref("defaultPrecision") or "double"
+    extension = get_pref("niftiFileExtension") or ".img"
+    nifti.nifti_paths("tseries" + extension)          # (an invalid extension raises here)
     job = ApplyMotionCompJob(group_name=params.targetsGroupName, params=params,
                              destination_group_name=params.destinationGroupName,
-                             precision=precision)
+                             precision=precision, extension=extension,
+                             temp_dir=tempfile.gettempdir())
     for mc, target in zip(mc_scans, targets):
         for scan, g, what in ((mc, mc_group, params.motionCorrectedGroupName),
                               (target, targets_group, params.targetsGroupName)):
@@ -475,14 +562,27 @@ def prepare_apply_motion_comp_transform(v, params):
                      f"{params.motionCorrectedGroupName} has no motion compensation parameters "
                      "(params.baseScan, sliceTimeCorrection, interpMethod), skipping...")
             continue
-        base_scan = int(np.ravel(motion.baseScan)[0])
-        base_qform = view_get(v, "scanqform", base_scan, params.targetsGroupName)
-        base_sform = view_get(v, "scansform", base_scan, params.targetsGroupName)
-        if base_qform is None or base_sform is None:
-            # (MATLAB fails in cbiSetNiftiQform after warping the scan)
-            raise ValueError(f"(applyMotionCompTransform) The base scan {base_scan} of the motion "
-                             f"compensation of scan {mc} (group {params.motionCorrectedGroupName})"
-                             f" is not a scan of group {params.targetsGroupName}")
+        base_qform, base_sform, base_scan = _base_header(v, motion, params)
+        if matlab_header:
+            if base_qform is None or base_sform is None:
+                # (MATLAB fails in cbiSetNiftiQform after warping the scan)
+                raise ValueError(f"(applyMotionCompTransform) The base scan {base_scan} of the "
+                                 f"motion compensation of scan {mc} (group "
+                                 f"{params.motionCorrectedGroupName}) is not a scan of group "
+                                 f"{params.targetsGroupName}")
+            qform, sform = base_qform, base_sform
+        else:
+            qform = view_get(v, "scanqform", mc, mc_group)
+            sform = view_get(v, "scansform", mc, mc_group)
+            if base_sform is not None and _differ(base_sform, sform, base_qform, qform):
+                shift = float(np.linalg.norm(np.asarray(base_sform, float)[:3, 3]
+                                             - np.asarray(sform, float)[:3, 3]))
+                mlr.disp(f"(applyMotionCompTransform) The new scan from {params.targetsGroupName}"
+                         f" scan {num2str(target)} takes the qform and sform of "
+                         f"{params.motionCorrectedGroupName} scan {num2str(mc)}, the frame its "
+                         f"transforms warp into; MATLAB gives it those of "
+                         f"{params.targetsGroupName} scan {base_scan} (the motion compensation's"
+                         f" baseScan), which differ (sform origins {shift:.3g} mm apart)")
         interp = str(motion.interpMethod)
         stc = bool(np.ravel(motion.sliceTimeCorrection)[0])
         if interp not in ("linear", "nearest"):
@@ -507,8 +607,8 @@ def prepare_apply_motion_comp_transform(v, params):
                                          view_get(v, "tseriesfile", target, targets_group))
         sp.originalGroupName = _set_first(sp.get("originalGroupName"),
                                           view_get(v, "groupName", targets_group))
-        nifti.set_qform(sp.niftiHdr, base_qform)
-        nifti.set_sform(sp.niftiHdr, base_sform)
+        nifti.set_qform(sp.niftiHdr, qform)
+        nifti.set_sform(sp.niftiHdr, sform)
         cells = cell_items(transforms)
         job.scans.append(ApplyMotionCompScan(
             target_scan=target, motion_corrected_scan=mc,
@@ -518,16 +618,39 @@ def prepare_apply_motion_comp_transform(v, params):
             total_frames=total, transforms=[np.asarray(t, dtype=float) for t in cells],
             transforms_cell=transforms, slice_times=new_slice_times, interp_method=interp,
             scan_params=sp))
-    return job if job.scans else None
+    if not job.scans:
+        return None
+    dest = view_get(v, "groupNum", params.destinationGroupName)
+    destination_dir = (view_get(v, "tseriesdir", dest) if not is_empty(dest) else
+                       os.path.join(view_get(v, "homeDir"), params.destinationGroupName,
+                                    "TSeries"))
+    problem = _free_space_problem(job, destination_dir)
+    if problem is not None:
+        mlr.warn(problem)
+        return None
+    return job
+
+
+def _warp_frame(s, frames, frame):
+    """applyMotionCompTransform.m:179-183: frame ``frame`` of the target warped by its transform
+    -- warpAffine3(tseries(:,:,:,frame),transforms{frame},NaN,0,interpMethod), or with slice-time
+    correction warpAffineInterp3(tseries,frame,transforms{frame},newSliceTimes,NaN,interpMethod)
+    -- in double; ``frames`` reads the target's frames (:class:`_Frames`)."""
+    transform = s.transforms[frame - 1]
+    if s.slice_times is not None:
+        return warp_affine_interp3_frames(frames, s.total_frames, s.dims, frame, transform,
+                                          s.slice_times, np.nan, s.interp_method)
+    return warp_affine3(frames(frame, frame)[..., 0], transform, np.nan, 0, s.interp_method)
 
 
 def compute_apply_motion_comp_transform(job, progress, cancelled):
-    """applyMotionCompTransform.m:175-186 for every pair: each frame of the target warped by its
-    transform -- warpAffine3(tseries(:,:,:,frame),transforms{frame},NaN,0,interpMethod), or with
-    slice-time correction warpAffineInterp3(tseries,frame,transforms{frame},newSliceTimes,NaN,
-    interpMethod) -- and kept as float32 (saveNewTSeries' single) in a temporary file. Reads the
-    time series itself (no view, no mlr). Returns an :class:`ApplyMotionCompResult`."""
-    folder = tempfile.mkdtemp(prefix="mrpytools-applymotioncomp-")
+    """applyMotionCompTransform.m:175-186 and saveNewTSeries' file for every pair: each frame of
+    the target warped by its transform (:func:`_warp_frame`), made single (saveNewTSeries'
+    single()) and appended to the new scan's NIfTI file -- written as cbiWriteNifti writes it,
+    header first (io/nifti.py NiftiFrameWriter) -- in a temporary folder in ``job.temp_dir``.
+    Reads the time series itself (no view, no mlr). A failure -- a full disk is an OSError of
+    the write -- or Cancel removes the folder. Returns an :class:`ApplyMotionCompResult`."""
+    folder = tempfile.mkdtemp(prefix="mrpytools-applymotioncomp-", dir=job.temp_dir)
     try:
         files = []
         total = sum(s.total_frames for s in job.scans) or 1
@@ -535,24 +658,15 @@ def compute_apply_motion_comp_transform(job, progress, cancelled):
         for k, s in enumerate(job.scans):
             text = (f"(applyMotionCompTransform) Warping image volumes for scan "
                     f"{num2str(s.target_scan)}.  Please wait...")
-            path = os.path.join(folder, f"scan{k + 1}.npy")
-            out = np.lib.format.open_memmap(path, mode="w+", dtype=np.float32,
-                                            shape=s.dims + (s.total_frames,), fortran_order=True)
+            path = os.path.join(folder, f"scan{k + 1}{job.extension}")
             frames = _Frames(s.path, job.precision, s.dims, s.total_frames)
-            for frame in range(1, s.total_frames + 1):
-                check_cancelled(cancelled)
-                progress(done / total, text)
-                transform = s.transforms[frame - 1]
-                if s.slice_times is not None:
-                    out[..., frame - 1] = warp_affine_interp3_frames(
-                        frames, s.total_frames, s.dims, frame, transform, s.slice_times, np.nan,
-                        s.interp_method)
-                else:
-                    out[..., frame - 1] = warp_affine3(frames(frame, frame)[..., 0], transform,
-                                                       np.nan, 0, s.interp_method)
-                done += 1
-            out.flush()
-            del out
+            with nifti.NiftiFrameWriter(path, s.dims + (s.total_frames,), s.scan_params.niftiHdr,
+                                        "float32") as out:
+                for frame in range(1, s.total_frames + 1):
+                    check_cancelled(cancelled)
+                    progress(done / total, text)
+                    out.write(_warp_frame(s, frames, frame).astype(np.float32))
+                    done += 1
             files.append(path)
         progress(1.0, "(applyMotionCompTransform) done")
     except BaseException:
@@ -572,11 +686,17 @@ def _save_sidecar(view_dest, name, params, transforms):
 
 def install_apply_motion_comp_transform(v, result):
     """applyMotionCompTransform.m:105-113 and 188-213: a new view on the destination group
-    (made with viewSet 'newGroup' if it does not exist: mrSession.mat is saved), each warped
-    scan saved there (saveNewTSeries: the NIfTI file, viewSet newScan, mrSession.mat saved) with
-    its .mat file, the view deleted. Returns the params (MATLAB's second output). If saving
-    mrSession.mat is declined after a scan was added (SessionChangedError), that scan keeps its
-    .mat file and the error is raised; the scans not saved yet are not."""
+    (made with viewSet 'newGroup' if it does not exist: mrSession.mat is saved); for each scan,
+    its finished NIfTI file moved from the temporary folder into the group's TSeries folder
+    (saveNewTSeries of a file, io/tseries.py: a rename on one file system, else a copy and the
+    temporary file removed), the scan added (viewSet newScan, mrSession.mat saved) and its .mat
+    file written; the view deleted, the temporary folder removed with whatever is left in it.
+    No time series is read here. Returns the params (MATLAB's second output).
+
+    If a scan fails, the scans before it stay installed and the error is raised; its file is
+    not left in TSeries unless the scan was added. If saving mrSession.mat is declined after a
+    scan was added (SessionChangedError), that scan keeps its file and gets its .mat file, and
+    the error is raised; the scans not saved yet are not (their temporary files go)."""
     job = result.job
     try:
         view_dest = new_view()
@@ -587,19 +707,20 @@ def install_apply_motion_comp_transform(v, result):
                 dest = view_get(view_dest, "groupNum", job.destination_group_name)
             view_set(view_dest, "currentGroup", dest)
             for s, path in zip(job.scans, result.files):
-                data = np.load(path, mmap_mode="r")
                 n_before = int(view_get(view_dest, "nScans") or 0)
                 try:
-                    _, name = save_new_tseries(view_dest, data, s.scan_params,
-                                               s.scan_params.niftiHdr)
+                    _, name = save_new_tseries(view_dest, path, s.scan_params, move=True)
                 except SessionChangedError:
                     n = int(view_get(view_dest, "nScans") or 0)
                     if n == n_before + 1:     # added, its save declined: it gets its .mat file
                         _save_sidecar(view_dest, view_get(view_dest, "tseriesFile", n),
                                       job.params, s.transforms_cell)
                     raise
-                finally:
-                    del data
+                if name is None:
+                    raise RuntimeError(f"(applyMotionCompTransform) the new scan from "
+                                       f"{job.params.targetsGroupName} scan {s.target_scan} "
+                                       f"could not be put into group "
+                                       f"{job.destination_group_name}")
                 _save_sidecar(view_dest, name, job.params, s.transforms_cell)
         finally:
             delete_view(view_dest)
@@ -609,12 +730,14 @@ def install_apply_motion_comp_transform(v, result):
 
 
 def apply_motion_comp_transform(v, params=None, *, just_get_params=False, ask=None,
-                                progress=None, runner=None):
+                                matlab_header=False, progress=None, runner=None):
     """``[thisView, params] = applyMotionCompTransform(thisView, params, ...)``: the dialogs when
     ``params`` is None (or ``ask``; MATLAB always shows them, preset with the params), then the
     three stages -- by ``runner`` in the background when given (the GUI's: the BackgroundJob is
-    returned at once), else here. Returns the params, or None when cancelled or every pair was
-    skipped (``just_get_params``: the params after the dialogs)."""
+    returned at once), else here. ``matlab_header``: the new scans get MATLAB's qform and sform
+    (:func:`prepare_apply_motion_comp_transform`). Returns the params, or None when cancelled,
+    when every pair was skipped or when the disks lack room (``just_get_params``: the params
+    after the dialogs)."""
     if ask is None:
         ask = params is None
     if ask:
@@ -628,7 +751,7 @@ def apply_motion_comp_transform(v, params=None, *, just_get_params=False, ask=No
     # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
     # computed or written (core/mlr.py), as the motion compensation commands do
     check_session_file("Apply motion compensation transforms")
-    job = prepare_apply_motion_comp_transform(v, params)
+    job = prepare_apply_motion_comp_transform(v, params, matlab_header=matlab_header)
     if job is None:
         return None
     return run_task(Task(_NAME, v, job, compute_apply_motion_comp_transform,

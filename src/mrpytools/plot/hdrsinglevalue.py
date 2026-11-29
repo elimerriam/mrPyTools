@@ -23,8 +23,9 @@ Deviations (docs/differences.md, "GLM_v2 interrogators"):
 
 * MATLAB takes the overlays' range and clip from **scan 1 only** (``for iScan =
   1:size(singleValue,1)`` of a 1 x nScans cell), so in the other scans every value outside scan
-  1's range is clipped away -- and with scan 1 not chosen the range is empty: here the minimum
-  and maximum over every scan chosen (``matlab=True``: MATLAB's).
+  1's range is clipped away -- and with scan 1 not chosen the range is empty, which isoverlay
+  makes [-1 1] (the clip too): here the minimum and maximum over every scan chosen (``matlab=True``:
+  MATLAB's; :func:`overlay_range`). Without a finite value the range is [-1 1] here too.
 * 'er2beta' fits the design (``size(d.scm,1)`` volumes after the junk frames) to loadTSeries'
   whole series, junk frames included: MATLAB errors whenever there are junk frames; here the
   junk frames are left out (and the series demeaned over the frames fitted). ``mean(data)`` of
@@ -54,7 +55,7 @@ from .glmv2_interrogators import select_in_list
 
 __all__ = ["VALUE_TYPES", "eval_sample_range", "get_overlay_from_glm_analysis",
            "prepare_hdr_single_value", "compute_hdr_single_value", "install_hdr_single_value",
-           "HdrSingleValueJob", "single_values"]
+           "HdrSingleValueJob", "single_values", "overlay_range"]
 
 #: getOverlayFromGlmAnalysis.m:47's valuteTypeMenu
 VALUE_TYPES = ("er2beta", "average", "dotProduct", "max", "delay", "diffGammaDelay")
@@ -332,10 +333,35 @@ def compute_hdr_single_value(job, progress, cancelled):
     return HdrSingleValueResult(job, values)
 
 
+def overlay_range(values, scans, matlab=False) -> np.ndarray:
+    """getOverlayFromGlmAnalysis.m:136-141's ``[minValue maxValue]``, the overlays' range and clip.
+    Here the minimum and maximum of the finite values of every scan chosen. ``matlab``: MATLAB's
+    loop ``for iScan = 1:size(singleValue,1)`` over the 1 x nScans cell -- scan 1 only, with
+    ``max(-inf, ...)`` and ``min(inf, ...)``: NaN ignored, Inf kept, [Inf -Inf] when every value is
+    NaN, and [] when scan 1 was not chosen (``max(-inf, [])`` is empty). An empty result (also
+    here when no value is finite) is what isoverlay turns into [-1 1] (isoverlay.m:59-61; the clip
+    then too, :104-106)."""
+    if matlab:
+        if 1 not in values:
+            return np.zeros((0, 0))
+        a = np.asarray(values[1], dtype=float)
+        a = a[~np.isnan(a)]
+        if a.size == 0:
+            return np.array([[np.inf, -np.inf]])
+        return np.array([[float(a.min()), float(a.max())]])
+    finite = [np.asarray(values[s], dtype=float) for s in scans if s in values]
+    finite = [a[np.isfinite(a)] for a in finite]
+    finite = [a for a in finite if a.size]
+    if not finite:
+        return np.zeros((0, 0))
+    return np.array([[float(min(a.min() for a in finite)), float(max(a.max() for a in finite))]])
+
+
 def install_hdr_single_value(v, result):
     """getOverlayFromGlmAnalysis.m:136-163: one overlay per condition into the job's analysis
     (the view put back on its group and analysis first), range and clip the values' minimum and
-    maximum. Returns the overlays' names."""
+    maximum (:func:`overlay_range`; [] becomes [-1 1] in isoverlay, as in MATLAB). Returns the
+    names of the overlays viewSet 'newOverlay' installed (it can refuse one, with a warning)."""
     from ..core.mlrutil import datestr_now
     job = result.job
     if int(view_get(v, "curGroup")) != job.group_num:
@@ -346,18 +372,7 @@ def install_hdr_single_value(v, result):
         raise RuntimeError(f"(getOverlayFromGlmAnalysis) the analysis {job.analysis_name} is "
                            "no longer loaded: the overlays were not installed")
     values = result.values
-    if job.matlab:
-        pool = [values[1]] if 1 in values else []          # for iScan = 1:size(singleValue,1)
-    else:
-        pool = [values[s] for s in job.scans]
-    finite = [a[np.isfinite(a)] for a in pool]
-    finite = [a for a in finite if a.size]
-    if finite:
-        lo = float(min(a.min() for a in finite))
-        hi = float(max(a.max() for a in finite))
-        rng = np.array([[lo, hi]])
-    else:
-        rng = None                                          # MATLAB: [] (max(-inf, []))
+    rng = overlay_range(values, job.scans, job.matlab)
     n_cond = values[job.scans[-1]].shape[3]                 # dimensions(4) of the last scan
     names = []
     for i in range(n_cond):
@@ -366,12 +381,12 @@ def install_hdr_single_value(v, result):
                 for s in range(1, job.n_scans + 1)]
         ov = MatStruct(groupName=job.group_name, function="hdrSingleValue", type="beta",
                        params=job.params, name=f"{job.value_type}({stim})",
-                       data=mlab.cell_row(data), date=datestr_now())
-        if rng is not None:
-            ov.range = rng.copy()
-            ov.clip = rng.copy()
+                       data=mlab.cell_row(data), date=datestr_now(), range=rng.copy(),
+                       clip=rng.copy())
+        before = view_get(v, "analysis").get("overlays")
         view_set(v, "newOverlay", ov)
-        names.append(ov.name)
+        if view_get(v, "analysis").get("overlays") is not before:   # (the setter replaces them)
+            names.append(ov.name)
     mlr.refresh_display(view_get(v, "viewNum"))
     return names
 

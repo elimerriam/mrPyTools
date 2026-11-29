@@ -3622,3 +3622,144 @@ def test_glm_analysis_dialogs_in_qt(qtbot, er_session_dir):
         assert p.showAdvancedStatisticMenu == 1.0 and not problems, problems
     finally:
         close_session()
+
+
+# ------------------------------- GLM_v2's dialogs: review fixes of the shared dialog (2026-11-28)
+def test_params_dialog_phase_popup_starts_on_the_stored_task_and_phase(qtbot):
+    """getGlmScanParamsGUI's taskNum / phaseNum with stored task 2 and phase 2 (the stored task on
+    top of taskNum's list, the stored phase on top of task 2's): the phase popup shows task 2's
+    list with phase 2 selected and the dialog answers 2 (it selected phase 1). Switching tasks
+    keeps each task's choice, put on top of its list, as MATLAB's buttonHandler does."""
+    from mrpytools.core import paramsinfo as P
+    from mrpytools.mlab import cell_row
+    info = [["taskNum", cell_row([2.0, 1.0]), "The task you want to use"],
+            ["phaseNum", cell_row([cell_row([1.0, 2.0, 3.0]), cell_row([2.0, 1.0])]),
+             "The phase of the task you want to use", "contingent=taskNum"]]
+    dlg = _glmv2_dialog(qtbot, info, title="Set Scan Parameters")
+    task, phase = dlg._rows["taskNum"], dlg._rows["phaseNum"]
+
+    def items(w):
+        return [w.itemText(i) for i in range(w.count())]
+
+    def choose(w, i):
+        w.setCurrentIndex(i)
+        w.activated.emit(i)
+    assert items(task) == ["2", "1"] and task.currentText() == "2"
+    assert items(phase) == ["2", "1"] and phase.currentText() == "2"
+    assert P.mr_params_get(info, dlg.values()).phaseNum == 2.0
+    choose(phase, 1)                                   # phase 1 of task 2
+    choose(task, 1)                                    # task 1: its list, the first selected
+    assert items(phase) == ["1", "2", "3"] and phase.currentText() == "1"
+    choose(phase, 2)                                   # phase 3 of task 1
+    choose(task, 0)                                    # back to task 2: phase 1 again, on top
+    assert items(phase) == ["1", "2"] and phase.currentText() == "1"
+    assert dlg.values()["phaseNum"] == "1"
+    choose(task, 1)                                    # back to task 1: phase 3 again
+    assert items(phase) == ["3", "1", "2"] and phase.currentText() == "3"
+    p = P.mr_params_get(info, dlg.values())
+    assert p.taskNum == 1.0 and p.phaseNum == 3.0
+
+
+def test_params_dialog_editable_0_rows_stay_greyed(qtbot):
+    """mrInit's group dialog (core/mrinit.py): its 'group=scanNum' rows are contingent on scanNum,
+    and the 'editable=0' ones (name, totalFrames) stay greyed when scanNum enables its rows --
+    also after a step of scanNum (GLM_v2's change of the dialog let the user edit them); a row
+    with 'editable=0' contingent on a checkbox stays greyed when the box is ticked."""
+    from PySide6 import QtWidgets
+    info = [["scanNum", 1, "incdec=[-1 1]", "minmax=[1 3]", "The scanNumber", "editable=0"],
+            ["name", ["a.nii", "b.nii", "c.nii"], "group=scanNum", "type=string", "editable=0",
+             "Names of scans"],
+            ["totalFrames", [10.0, 20.0, 30.0], "group=scanNum", "type=numeric",
+             "Number of frames in scan", "editable=0"],
+            ["description", ["", "", ""], "group=scanNum", "type=string", "Description of scans"],
+            ["nFrames", [10.0, 20.0, 30.0], "group=scanNum", "type=numeric",
+             "Number of frames to use in scan"]]
+    dlg = _glmv2_dialog(qtbot, info, title="Choose group parameters")
+    scan_field = dlg._rows["scanNum"].findChild(QtWidgets.QLineEdit)
+    assert not dlg._rows["name"].isEnabled() and not dlg._rows["totalFrames"].isEnabled()
+    assert dlg._rows["description"].isEnabled() and dlg._rows["nFrames"].isEnabled()
+    assert not scan_field.isEnabled()
+    up = [b for b in dlg._rows["scanNum"].findChildren(QtWidgets.QToolButton) if b.text() == "▲"]
+    up[0].click()
+    assert dlg.values()["scanNum"] == 2.0
+    assert not dlg._rows["name"].isEnabled() and not dlg._rows["totalFrames"].isEnabled()
+    assert dlg._rows["description"].isEnabled() and not scan_field.isEnabled()
+    box = _glmv2_dialog(qtbot, [["flag", 0, "type=checkbox"],
+                                ["shown", "x", "contingent=flag", "editable=0"],
+                                ["typed", "y", "contingent=flag"]], title="contingent text")
+    assert not box._rows["shown"].isEnabled() and not box._rows["typed"].isEnabled()
+    box._rows["flag"].setChecked(True)
+    assert not box._rows["shown"].isEnabled() and box._rows["typed"].isEnabled()
+
+
+def test_params_dialog_steps_nothing_in_an_empty_number_field(qtbot):
+    """The design dialog's stimDuration starts empty, its row visible for every canonical HRF:
+    its '+' and '−' do nothing there (the dialog raised TypeError: MATLAB's [] + incdec is []);
+    with a number they step it."""
+    from PySide6 import QtWidgets
+    dlg = _glmv2_dialog(qtbot, [["stimDuration", None, "type=numeric", "incdec=[-1.5 1.5]",
+                                 "minmax=[.05 inf]", "incdecType=plusMinus"]],
+                        title="Set design parameters")
+    buttons = {b.text(): b for b in dlg._rows["stimDuration"].findChildren(QtWidgets.QToolButton)}
+    field = dlg._rows["stimDuration"].findChild(QtWidgets.QLineEdit)
+    buttons["+"].click()
+    buttons["−"].click()
+    assert field.text() == "" and dlg.values()["stimDuration"] is None
+    field.setText("3")
+    field.editingFinished.emit()
+    buttons["+"].click()
+    assert dlg.values()["stimDuration"] == 4.5 and field.text() == "4.5"
+
+
+def test_params_dialog_array_too_large_to_display_is_text(qtbot):
+    """An array wider than maxArrayWidthForParamsDialog (25: a contrasts matrix of 26 EVs) is the
+    greyed text 'Array too large to display' with MATLAB's message as its tooltip, no buttons,
+    and the dialog answers with the array (it drew an editable grid whose edits mrParamsGet
+    then ignored); an array within the limits is still a grid."""
+    from PySide6 import QtWidgets
+    wide = np.eye(2, 26)
+    dlg = _glmv2_dialog(qtbot, [["contrasts", wide, "incdec=[-1 1]", "incdecType=plusMinus"],
+                                ["small", np.eye(2, 3)]], title="too large")
+    w = dlg._rows["contrasts"]
+    assert isinstance(w, QtWidgets.QLineEdit) and w.text() == "Array too large to display"
+    assert not w.isEnabled() and "maximum displayable width is set to 25" in w.toolTip()
+    assert not w.findChildren(QtWidgets.QToolButton)
+    assert np.array_equal(dlg.values()["contrasts"], wide)
+    assert dlg._rows["small"].layout().columnCount() == 3
+
+
+def _list_dialog_soon(how, rows=()):
+    """Act on QtUI's selectInList dialog once it is up: 'close' (the window's close button),
+    'reject' (Cancel) or 'accept' (OK with the 0-based ``rows`` chosen)."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.gui.dialogs import _ListDialog
+
+    def act():
+        for w in QtWidgets.QApplication.topLevelWidgets():
+            if isinstance(w, _ListDialog) and w.isVisible():
+                if how == "accept":
+                    lst = w.findChild(QtWidgets.QListWidget)
+                    lst.clearSelection()
+                    for r in rows:
+                        lst.item(r).setSelected(True)
+                getattr(w, how)()
+                return
+        QtCore.QTimer.singleShot(20, act)
+    QtCore.QTimer.singleShot(0, act)
+
+
+def test_qtui_select_from_list_close_button_is_not_cancel(qtbot):
+    """selectInList through QtUI notes how it ended: the window's close button 'window' --
+    glmAnalysisGUI then abandons the analysis, as for buttondlg's 0 x 1 (it went back like
+    Cancel) --, Cancel 'cancel' (back one step), OK 'ok' with the rows chosen (None for none)."""
+    from mrpytools.core import paramsinfo as P
+    from mrpytools.core.ui import use_ui
+    ui = QtUI(None)
+    items = ["1:a (a.nii)", "2:b (b.nii)", "3:c (c.nii)", "All"]
+    with use_ui(ui):
+        for how, end, rows, want in (("close", "window", (), None), ("reject", "cancel", (), None),
+                                     ("accept", "ok", (0, 2), [1, 3]), ("accept", "ok", (), None)):
+            P.reset_dialog_end()
+            _list_dialog_soon(how, rows)
+            assert ui.select_from_list("Select scans to analyse", items, [2]) == want, how
+            assert P.last_dialog_end() == end, how

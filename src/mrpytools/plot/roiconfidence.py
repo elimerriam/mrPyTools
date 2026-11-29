@@ -32,9 +32,12 @@ GLM_v2 and errors on most paths (docs/differences.md, "GLM_v2 interrogators"):
   4th argument is the scan). All fixed here as the code's intent says (the single events get
   their own durations, and a scan's stimToEVmatrix, made for the event types, is left out of the
   single-event design).
-* 'Residuals' bootstrapping calls ``[boot_d, dump, T, F] = getGlmStatistics(...)`` (:354) for the
-  bootstrap T and F of an old getGlmStatistics; the current one returns ``[d, out]`` ("Too many
-  output arguments") and no longer resamples residuals: it raises here, with that reason.
+* 'Residuals' bootstrapping (the dialog's default) calls ``[boot_d, dump, T, F] =
+  getGlmStatistics(...)`` (:354) for the bootstrap T and F of an old getGlmStatistics; the current
+  one returns ``[d, out]`` ("Too many output arguments") and no longer resamples residuals. Said
+  right after the 'Bootstrap parameters' dialog -- a warning and the dialog again with
+  'Single-trial Estimates' on top; scripts get NotImplementedError -- before the analysis'
+  dialogs and before any data are read.
 * Deconvolution with single-trial estimates runs -- until the figure's component labels
   (:467: ``mat2cell`` of ``sprintf('%2.d', times)`` cut in pieces of 12 characters, which fails
   for times that are not whole seconds, e.g. a 1.5 s TR): the labels are written per component.
@@ -61,7 +64,12 @@ GLM_v2 and errors on most paths (docs/differences.md, "GLM_v2 interrogators"):
 
 Not ported: the statistical-threshold lines of plotConfidenceIntervals (only the 'Residuals' path,
 which MATLAB cannot run, makes thresholds). The random numbers are numpy's (``seed``): MATLAB's
-resamples cannot be reproduced, so its intervals are compared statistically.
+resamples cannot be reproduced (validation/glmv2plots_check.m compares the deterministic part:
+the actual values with ``matlab=True``, the numbers of combinations and resamples, the axes).
+MATLAB puts the view on the analysis' group (:136) before reading the data: here prepare reads
+that group without switching (core/jobs.py: a cancelled or failed job changes nothing) and
+install switches. The help text of totalNRand ("per combination") is MATLAB's, although MATLAB
+splits it among the combinations and the port pools the same budget.
 """
 
 from __future__ import annotations
@@ -73,12 +81,13 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .. import mlab
+from ..analysis.glmv2.rois import load_scan_rois
 from ..core.jobs import Job, Task, check_cancelled, run_task
 from ..core.mlr import mlr
 from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, as_list, is_empty
 from .figure import BLACK, FigureSpec, Panel, Trace
-from .glmv2_interrogators import load_scan_rois
+from .glmv2_interrogators import num2str_row
 
 __all__ = ["rois_confidence_interval", "prepare_rois_confidence_interval",
            "compute_rois_confidence_interval", "install_rois_confidence_interval",
@@ -93,6 +102,13 @@ PLOT_MODES = ("CI Histograms", "CI Curves", "Estimate Histograms", "Estimate Cur
 MAX_N_TIME_UNITS = 10            # roisConfidenceInterval.m:47
 MIN_EVENTS_PER_TYPE = 2          # :260 "bootstrp doesn't seem to deal very well with ... one"
 GLM_TYPES = ("glmAnal", "glmcAnal", "glmAnalStats", "deconvAnal")
+#: why 'Residuals' bootstrapping cannot run (MATLAB errors there too)
+RESIDUALS_ERROR = (
+    "(roisConfidenceInterval) 'Residuals' bootstrapping cannot run: MATLAB errors at "
+    "roisConfidenceInterval.m:354 ([boot_d,dump,T,F] = getGlmStatistics(...): 'Too many output "
+    "arguments' -- it was written for an older getGlmStatistics that returned the bootstrap T and "
+    "F statistics of resampled residuals; the current one returns [d, out] and resamples "
+    "nothing; for a GLM it errors earlier, at :103). Use 'Single-trial Estimates'.")
 #: plotConfidenceIntervals' colours: color2RGB's names ([7 5 6 8 4 3 2 1 10])
 COLOR_ORDER_NAMES = ("orange", "green", "blue", "purple", "red", "cyan", "magenta", "yellow",
                      "black")
@@ -244,6 +260,7 @@ class ConfidenceJob(Job):
     seed: object = None
     matlab: bool = False
     precision: str = "double"
+    group_num: int = None
 
 
 @dataclass(eq=False)
@@ -289,7 +306,8 @@ def rois_confidence_interval(v, overlay_num=None, scan=None, x=None, y=None, z=N
 def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=None, *,
                                      seed=None, matlab=False):
     """roisConfidenceInterval.m:16-213: the dialogs, the checks, the ROIs' data per scan (GUI
-    thread). Switches the view to the analysis' group, as MATLAB (:136)."""
+    thread), read in the analysis' group without switching the view to it (install does, as
+    MATLAB's :136)."""
     from ..analysis.glmv2 import convert_old_glm_params
     from ..core.paramsinfo import defaults_of, parse_params_info
     ap = view_get(v, "analysisParams")
@@ -327,6 +345,15 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
                 return None
         for k in ("analysisParams", "analysisType", "bootstrapType", "roiAveraging"):
             menus[k] = _put_on_top(bp[k], menus[k])
+        if bp["bootstrapType"] == "Residuals":
+            # MATLAB errors at :354 only after the analysis' dialogs (GLM: at :103 already);
+            # 'Residuals' is the dialog's default, so say it at once
+            if scripted:
+                raise NotImplementedError(RESIDUALS_ERROR)
+            mlr.warn(RESIDUALS_ERROR)
+            menus["bootstrapType"] = _put_on_top("Single-trial Estimates",
+                                                 menus["bootstrapType"])
+            continue
         use_default = bp["analysisParams"] != "Define"
         kind = bp["analysisType"]
         if scripted and analysis_params is not None:
@@ -347,16 +374,14 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
             mlr.warn(msg)
         if scripted:
             return None
-    if bp["bootstrapType"] == "Residuals":
-        raise NotImplementedError(
-            "(roisConfidenceInterval) 'Residuals' bootstrapping cannot run: MATLAB errors at "
-            "roisConfidenceInterval.m:354 ([boot_d,dump,T,F] = getGlmStatistics(...): 'Too many "
-            "output arguments' -- it was written for an older getGlmStatistics that returned the "
-            "bootstrap T and F statistics of resampled residuals; the current one returns "
-            "[d, out] and resamples nothing). Use 'Single-trial Estimates'.")
-    if "groupName" in ap and not is_empty(ap.groupName) and \
-            ap.groupName != view_get(v, "groupName"):
-        view_set(v, "groupName", ap.groupName)              # :136 (the window's group too)
+    # :136 sets the view's group to the analysis' (the window's too): done by install; prepare
+    # reads that group without switching (core/jobs.py: prepare changes nothing)
+    group_num = int(view_get(v, "curGroup"))
+    if "groupName" in ap and not is_empty(ap.groupName):
+        g = view_get(v, "groupNum", ap.groupName)
+        if is_empty(g):
+            raise ValueError(f"(roisConfidenceInterval) no group {ap.groupName}")
+        group_num = int(np.ravel(g)[0])
     if bp["whichROIs"] == "Loaded ROIs":
         roi_nums = list(range(1, int(view_get(v, "nROIs") or 0) + 1))
     else:
@@ -370,10 +395,12 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
         n = 0 if is_empty(roi.coords) else int(np.shape(roi.coords)[1])
         labels.append(f"{roi.name}\n({n} voxels)")
     from ..core.prefs import get_pref
-    job = ConfidenceJob(group_name=str(view_get(v, "groupName")), analysis_type=kind,
+    job = ConfidenceJob(group_name=str(view_get(v, "groupName", group_num)), analysis_type=kind,
                         bootstrap=dict(bp), analysis_params=ap, roi_nums=roi_nums,
                         roi_labels=labels, seed=seed, matlab=matlab,
-                        precision=str(get_pref("defaultPrecision") or "double"))
+                        precision=str(get_pref("defaultPrecision") or "double"),
+                        group_num=group_num)
+    matlab_scan = _scan_after_group_switch(v, group_num)    # (MATLAB's title: :155)
     sp = _cells(ap.get("scanParams"))
     for s in _ints(ap.get("scanNum")):
         scan_params = sp[s - 1] if s <= len(sp) else None
@@ -381,7 +408,7 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
             raise ValueError(f"(roisConfidenceInterval) the analysis has no parameters for scan "
                              f"{s}")
         with mlr.ui.wait_cursor():
-            d, roi_voxels, _ = load_scan_rois(v, [s], roi_nums)
+            d, roi_voxels, _ = load_scan_rois(v, [s], roi_nums, group_num)
         if bp["roiAveraging"] == "beforeFittingGLM":
             data = np.asarray(d.data).reshape(d.data.shape[0], -1)
             mean = np.stack([data[idx - 1].mean(axis=0) for idx in roi_voxels])
@@ -412,20 +439,28 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
         if pre is not None and not is_empty(pre):
             from ..analysis.glmv2.dialogs import event_related_pre_process
             d, _ = event_related_pre_process(d, pre)
-        desc = view_get(v, "description") if matlab else view_get(v, "description", s)
+        desc = view_get(v, "description", matlab_scan if matlab else s, group_num)
         job.scans.append(ScanData(s, d, roi_voxels, n_est, str(desc)))
     return job if job.scans else None
 
 
 def _get_stimvol(d, scan_params):
-    """getStimvol(d, scanParams): GLM_v2's (analysis/glmv2, which also knows its timing
-    fields), else mrLoadRet's (analysis/stimvol.py)."""
-    try:
-        from ..analysis.glmv2.dialogs import _get_stimvol as glmv2_get_stimvol
-    except ImportError:                     # pragma: no cover
-        from ..analysis.stimvol import get_stimvol
-        return get_stimvol(d, scan_params)
-    return glmv2_get_stimvol(d, scan_params)
+    """roisConfidenceInterval.m:178's ``getStimvol(d, analysisParams.scanParams{scanNum})``:
+    analysis/stimvol.py's get_stimvol, which takes GLM_v2's timing fields (supersamplingMode,
+    stimDurationMode, the supersampling factors) itself."""
+    from ..analysis.stimvol import get_stimvol
+    return get_stimvol(d, scan_params)
+
+
+def _scan_after_group_switch(v, group_num) -> int:
+    """The view's current scan once viewSet 'curGroup' has put it on ``group_num``: the group's
+    remembered scan, no more than its number of scans, 1 rather than 0 (viewSet's rule)."""
+    if int(view_get(v, "curGroup")) == int(group_num):
+        return int(view_get(v, "curScan") or 1)
+    n_scans = int(view_get(v, "nScans", group_num) or 0)
+    remembered = view_get(v, "groupScanNum", group_num)
+    scan = min(int(np.ravel(remembered)[0]) if not is_empty(remembered) else 1, n_scans)
+    return scan if scan else (1 if n_scans else 0)
 
 
 # ==============================================================================================
@@ -650,10 +685,11 @@ def compute_rois_confidence_interval(job, progress, cancelled):
             plot_mode, unit, cname = "Estimate Curves", "Time (sec)", "TRs"
             comps = (np.arange(1, n_est + 1) - .5) * _num(sd.d.tr)
         run_labels = [f"{mlab.num2str(k)} events" for k in runs]
-        info = [f"Number of combination of events:{mlab.num2str(np.array(n_comb))}",
-                f"Number of resamples per combination: {mlab.num2str(np.array(n_boot))}",
+        # (:404-406: num2str of integer vectors, right-aligned in fixed widths)
+        info = [f"Number of combination of events:{num2str_row(n_comb)}",
+                f"Number of resamples per combination: {num2str_row(n_boot)}",
                 "Total number of resamples: "
-                f"{mlab.num2str(np.array(n_boot) * np.array(n_comb))}"]
+                f"{num2str_row(np.array(n_boot) * np.array(n_comb))}"]
         # put the ROIs dimension last (types x estimates x runs x ROIs)
         perm = (0, 1, 3, 2)
         results.append(ScanResult(
@@ -670,7 +706,11 @@ def compute_rois_confidence_interval(job, progress, cancelled):
 
 
 def install_rois_confidence_interval(v, result):
-    """The figures, one per scan (selectGraphWin), each with its controls."""
+    """roisConfidenceInterval.m:136's group switch (the view -- and its window -- on the
+    analysis' group), then the figures, one per scan (selectGraphWin), each with its controls."""
+    job = result.job
+    if job.group_num is not None and int(view_get(v, "curGroup")) != int(job.group_num):
+        view_set(v, "curGroup", int(job.group_num))
     plots = []
     for r in result.scans:
         p = ConfidenceIntervalsPlot(r.actual, r.boot_mean, r.lower, r.upper, None, r.axes_names,

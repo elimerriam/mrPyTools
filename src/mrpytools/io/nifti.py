@@ -7,6 +7,7 @@ Ports of ``mrUtilities/File/Nifti``:
 * :func:`read_nifti`   <- ``cbiReadNifti.m``   (subsets, scaling, int16 -32768 -> NaN, the
   32767-wide "1-D surface" un-reshape)
 * :func:`write_nifti`  <- ``cbiWriteNifti.m`` + ``cbiCreateNiftiHeader.m`` + ``cbiWriteNiftiHeader.m``
+  (:class:`NiftiFrameWriter`: the same file written one frame at a time)
 * :func:`quaternion_to_homogeneous` / :func:`homogeneous_to_quaternion`
   <- ``cbiQuaternionToHomogeneous.m`` / ``cbiHomogeneousToQuaternion.m``
 
@@ -32,6 +33,7 @@ __all__ = [
     "read_header",
     "read_nifti",
     "write_nifti",
+    "NiftiFrameWriter",
     "write_header",
     "create_header",
     "quaternion_to_homogeneous",
@@ -710,3 +712,117 @@ def write_nifti(fname, data, hdr: MatStruct | None = None, prec: str | None = No
         with open(img_name, "wb") as f:
             f.write(payload)
     return h
+
+
+class NiftiFrameWriter:
+    """``cbiWriteNifti(fname, data, hdr, prec)`` of a 3-D or 4-D image given one frame -- or a
+    few frames -- at a time: the header is written first, then each :meth:`write` appends its
+    frames to the file with ordinary writes, so memory holds one frame and a full disk raises an
+    OSError where it happens. The file is byte for byte :func:`write_nifti`'s for the whole
+    array (the same header, convertData's arithmetic element by element: scaling by the header's
+    scl_slope/scl_inter, MATLAB's NaN), for the floating-point output types only -- an integer
+    type's scale comes from the maximum of all the data (convertData), which is not known before
+    the last frame.
+
+    ``shape``: (nx, ny, nz) or (nx, ny, nz, nt). Use it as a context manager: on leaving it
+    normally :meth:`close` checks that every frame was written; on an exception -- or by
+    :meth:`abort` -- the file is closed and the files it made are removed."""
+
+    def __init__(self, fname, shape, hdr: MatStruct | None = None, prec: str = "float32"):
+        fname = os.fspath(fname)
+        shape = tuple(int(s) for s in shape)
+        if len(shape) not in (3, 4):
+            raise ValueError(f"(NiftiFrameWriter) a 3-D or 4-D shape is needed, got {shape}")
+        single, hdr_name, img_name = nifti_paths(fname)
+        h = MatStruct() if hdr is None else hdr.copy()
+        h.single_file, h.hdr_name, h.img_name = float(single), hdr_name, img_name
+        h.magic = ("n+1" if single else "ni1") + "\x00"
+        h.vox_offset = 352.0 if single else 0.0
+        # (create_header reads only the shape of the data: a zero-strided stand-in)
+        h = create_header(h, np.broadcast_to(np.float32(0), shape), prec)
+        h.magic = ("n+1" if single else "ni1") + "\x00"
+        md = h.matlab_datatype
+        if md not in ("float32", "double"):
+            raise ValueError(f"(NiftiFrameWriter) frame by frame only for float32 or double "
+                             f"output, not {md!r} (an integer type is scaled by the maximum of "
+                             "all the data: write_nifti)")
+        slope, inter = float(h.scl_slope), float(h.scl_inter)
+        self._scale = (not np.isnan(slope) and slope != 0 and (slope != 1 or inter != 0))
+        self._slope, self._inter = slope, inter
+        e = _endian_code(h)
+        self._dtype = np.dtype(_NUMPY_OF[md]).newbyteorder(e)
+        self.header = h
+        self.frame_shape = shape[:3]
+        self.n_frames = shape[3] if len(shape) == 4 else 1
+        self.frames_written = 0
+        self._paths = [hdr_name] if single else [hdr_name, img_name]
+        self._file = None
+        hb = _header_bytes(h, e)
+        try:
+            if single:
+                self._file = open(hdr_name, "wb")
+                self._file.write(hb + b"\x00" * (int(h.vox_offset) - 348))
+            else:
+                with open(hdr_name, "wb") as f:
+                    f.write(hb)
+                self._file = open(img_name, "wb")
+        except BaseException:
+            self.abort()
+            raise
+
+    def write(self, frames):
+        """Append one frame (nx, ny, nz) or k frames (nx, ny, nz, k), converted as
+        :func:`write_nifti` converts its data."""
+        if self._file is None:
+            raise ValueError("(NiftiFrameWriter) the file is closed")
+        a = np.asarray(frames)
+        k = 1 if a.ndim == 3 else (a.shape[3] if a.ndim == 4 else -1)
+        if k < 0 or tuple(a.shape[:3]) != self.frame_shape:
+            raise ValueError(f"(NiftiFrameWriter) frames of {self.frame_shape} expected, got "
+                             f"{a.shape}")
+        if self.frames_written + k > self.n_frames:
+            raise ValueError(f"(NiftiFrameWriter) {self.frames_written + k} frames written to a "
+                             f"file of {self.n_frames}")
+        out = a.astype(np.float64)
+        if self._scale:
+            out = (out - self._inter) / self._slope
+        out[np.isnan(out)] = _MATLAB_NAN
+        self._file.write(np.asarray(out, order="F").astype(self._dtype).tobytes(order="F"))
+        self.frames_written += k
+
+    def close(self):
+        """Close the file; raises if frames are missing (the file is then removed)."""
+        if self._file is None:
+            return
+        if self.frames_written != self.n_frames:
+            missing = self.n_frames - self.frames_written
+            self.abort()
+            raise ValueError(f"(NiftiFrameWriter) {missing} of {self.n_frames} frames were not "
+                             "written")
+        f, self._file = self._file, None
+        f.close()
+
+    def abort(self):
+        """Close the file and remove what was written (also after an error)."""
+        f, self._file = self._file, None
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
+        for p in self._paths:
+            try:
+                if os.path.lexists(p):
+                    os.remove(p)
+            except OSError:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self.close()
+        else:
+            self.abort()
+        return False

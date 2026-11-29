@@ -199,6 +199,85 @@ def test_load_scan_rois_drops_voxels_with_a_nan(ses, headless_ui):
     np.testing.assert_allclose(d.data[idx[1] - 1, 0, 0, :], raw[0][4, 3, 2][None], rtol=1e-6)
 
 
+def test_load_scan_rois_reads_parts_of_slices(ses, monkeypatch):
+    """analysis/glmv2/rois.py: the box is read a part of a slice at a time -- at most the budget,
+    one row with a tiny one -- only the frames loadScan keeps, and only the ROIs' voxels are
+    kept; the values, their order and their class (the defaultPrecision preference, loadScan's)
+    are those of reading the whole box."""
+    from mrpytools.analysis.glmv2 import rois
+    from mrpytools.core.prefs import set_pref
+    v, _, raw = ses
+    d_all, idx_all, rc_all = G.load_scan_rois(v, [1, 2], [1, 3])
+    reads = []
+    real = rois.read_tseries if hasattr(rois, "read_tseries") else None
+    import mrpytools.io.tseries as TS
+    original = TS.read_tseries
+
+    def spy(path, slice_=None, frame=None, x=None, y=None, precision="double", **kw):
+        out = original(path, slice_, frame, x, y, precision, **kw)
+        reads.append((np.size(slice_), out.shape))
+        return out
+    monkeypatch.setattr(TS, "read_tseries", spy)
+    monkeypatch.setattr(rois, "READ_BUDGET", 1)
+    d_one, idx_one, rc_one = G.load_scan_rois(v, [1, 2], [1, 3])
+    assert real is None, reads
+    assert all(n == 1 and shape[1] == 1 and shape[2] == 1 and shape[3] == NFR
+               for n, shape in reads), reads                # one row of one slice, no junk
+    np.testing.assert_array_equal(d_one.data, d_all.data)
+    for a, b in zip(idx_one + rc_one, idx_all + rc_all):
+        np.testing.assert_array_equal(a, b)
+    assert d_all.data.dtype == np.float64
+    set_pref("defaultPrecision", "single")
+    d_s, _, _ = G.load_scan_rois(v, [1], [1])
+    assert d_s.data.dtype == np.float32
+    np.testing.assert_array_equal(d_s.data[:, 0, 0, :], d_all.data[idx_all[0] - 1, 0, 0, :NFR])
+    set_pref("defaultPrecision", "double")
+    # the scans' group given explicitly: the view stays where it is
+    view_set(v, "newGroup", "Other")
+    view_set(v, "curGroup", 2)
+    d_g, idx_g, _ = rois.load_scan_rois(v, [1], [1], group=1)
+    assert int(view_get(v, "curGroup")) == 2
+    np.testing.assert_array_equal(d_g.data[:, 0, 0, :], d_all.data[idx_all[0] - 1, 0, 0, :NFR])
+
+
+@pytest.mark.session
+def test_7t_load_scan_rois_memory(er_session_dir):
+    """lMT and rMT_oriActivation of the 7T session on its concatenation (1680 frames; the ROIs
+    in opposite hemispheres: MATLAB's box, read whole as double, is ~113 MB for 304 voxels):
+    the voxels' series as loadROITSeries reads them, with less than 40 MB allocated at once."""
+    import tracemalloc
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.view import new_view
+    from mrpytools.io.tseries import load_roi_tseries
+    from mrpytools.roi.ops import load_roi
+    open_session(er_session_dir)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", "Concatenation")
+        view_set(v, "curScan", 1)
+        for f in ("lMT", "rMT_oriActivation"):
+            load_roi(v, [os.path.join(er_session_dir, "ROIs", f + ".mat")])
+        tracemalloc.start()
+        try:
+            d, idx, rc = G.load_scan_rois(v, [1], [1, 2])
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 40e6, peak
+        assert d.data.shape[3] == int(view_get(v, "nFrames", 1))
+        for r in (1, 2):
+            roi = load_roi_tseries(v, r, 1)
+            want = {tuple(int(c) for c in roi.scanCoords[:3, k]): roi.tSeries[k]
+                    for k in range(roi.scanCoords.shape[1])}
+            junk = int(view_get(v, "junkFrames", 1))
+            for k, c in enumerate(rc[r - 1].T):
+                np.testing.assert_allclose(d.data[idx[r - 1][k] - 1, 0, 0, :],
+                                           np.asarray(want[tuple(int(x) for x in c)])[junk:],
+                                           rtol=1e-12)
+    finally:
+        close_session()
+
+
 # ==============================================================================================
 # dummy
 # ==============================================================================================
@@ -222,6 +301,11 @@ def test_dummy_prints_the_fraction_below_005_and_keeps_its_arguments(ses, headle
     assert G.dummy(v, [1, 2], 2, 3, 3, 2, []) is None
     (call,) = headless_ui.calls_to("text_window")
     assert call.args[0].count("values less than .05") == 2
+    # closing the session lets go of the view and the overlay data it kept
+    from mrpytools.core.mlr import close_session
+    assert G.DUMMY_LAST["thisView"] is v
+    close_session()
+    assert not G.DUMMY_LAST
 
 
 # ==============================================================================================
@@ -405,7 +489,8 @@ def test_compute_temporal_snr_masks_with_the_overlay(ses):
 
 def test_compute_temporal_snr_dialogs(ses, monkeypatch, headless_ui):
     """ROIs, then scans; a cancelled scan list goes back to the ROIs and asks the scans again
-    (MATLAB then goes on with no scan and crashes)."""
+    (a change: MATLAB's scan list is then empty and not asked again -- loadScanRois reads the
+    current scan and the per-scan loops print no number)."""
     v, _, _ = ses
     answers = [[1], None, [1], [2]]
     asked = []
@@ -439,6 +524,27 @@ def test_compute_image_snr_from_the_data(ses):
     # one voxel: the spatial standard deviation is 0 (MATLAB's would be over time)
     rep = G.compute_image_snr(v, 2, 1, 1, 1, 1, [], white=2, grey=1, scan_list=[1], show=False)
     assert rep.values["scans"][0][1] == 0.0 and math.isinf(rep.values["scans"][0][4])
+    # matlab=True: nanmean / nanstd over the first non-singleton dimension -- time for one voxel
+    (x, y, z), = SINGLE
+    one = raw[0][x - 1, y - 1, z - 1]                     # the single voxel's series
+    g = np.array([raw[0][a - 1, b - 1, c - 1] for a, b, c in BALL])
+    rep = G.compute_image_snr(v, 2, 1, 1, 1, 1, [], white=2, grey=1, scan_list=[1], show=False,
+                              matlab=True)
+    snr = g.mean(axis=0) / one.std(ddof=1)              # white: its temporal sd
+    np.testing.assert_allclose(rep.values["scans"][0],
+                               (one.mean(), one.std(ddof=1), g.mean(),
+                                g.std(axis=0, ddof=1).mean(), snr.mean(), np.std(snr, ddof=1)),
+                               rtol=1e-6)
+    rep = G.compute_image_snr(v, 2, 1, 1, 1, 1, [], white=1, grey=2, scan_list=[1], show=False,
+                              matlab=True)
+    snr = one.mean() / g.std(axis=0, ddof=1)            # grey: its mean over time
+    np.testing.assert_allclose(rep.values["scans"][0],
+                               (g.mean(), g.std(axis=0, ddof=1).mean(), one.mean(),
+                                one.std(ddof=1), snr.mean(), np.std(snr, ddof=1)), rtol=1e-6)
+    rep = G.compute_image_snr(v, 2, 1, 1, 1, 1, [], white=1, grey=2, scan_list=[1], show=False)
+    snr = one / g.std(axis=0, ddof=1)                   # here: the voxel's value at each frame
+    np.testing.assert_allclose(rep.values["scans"][0][3:], (0.0, snr.mean(), np.std(snr, ddof=1)),
+                               rtol=1e-6, atol=1e-12)
 
 
 def test_compute_image_snr_dialogs(ses, monkeypatch, headless_ui):
@@ -485,27 +591,193 @@ def _expected_pairs(v, scan, base, roi_num, overlay):
     return coords, np.asarray(full)[idx[0], idx[1], idx[2]]
 
 
-def _dense_n_eff(v, scan, base, coords):
-    """The effective n of interpolated samples computed independently: the weights of every
-    sample on every scan voxel (W, dense: the tent function for linear interpolation, the
-    voxel at round-half-up for nearest -- the interpMethod preference), C = W W',
-    trace(C)^2/trace(C^2)."""
+def _dense_w(v, scan, base, coords, dims=DIMS):
+    """The interpolation weights of every sample on every scan voxel, computed independently
+    (dense n x m, column-major voxel order): the tent function for linear interpolation, the
+    voxel at round-half-up for nearest (the interpMethod preference)."""
     from mrpytools.core.prefs import get_pref
     b2s = np.asarray(view_get(v, "base2scan", scan, None, base), float)
     b2s = np.round(b2s / 1e-7) * 1e-7
     q = (b2s @ np.vstack([coords, np.ones(coords.shape[1])]))[:3]
-    grid = np.stack(np.meshgrid(*[np.arange(1, n + 1) for n in DIMS], indexing="ij"),
-                    axis=-1).reshape(-1, 3)
+    grid = np.stack(np.meshgrid(*[np.arange(1, n + 1) for n in dims], indexing="ij"),
+                    axis=-1).reshape(-1, 3, order="F")
     if str(get_pref("interpMethod")) == "nearest":
-        W = np.all(np.floor(q.T[:, None, :] + 0.5) == grid[None, :, :], axis=2).astype(float)
-    else:
-        W = np.prod(np.clip(1 - np.abs(q.T[:, None, :] - grid[None, :, :]), 0, None), axis=2)
-    C = W @ W.T
-    return np.trace(C) ** 2 / np.sum(C * C)
+        return np.all(np.floor(q.T[:, None, :] + 0.5) == grid[None, :, :], axis=2).astype(float), \
+            grid
+    return np.prod(np.clip(1 - np.abs(q.T[:, None, :] - grid[None, :, :]), 0, None), axis=2), grid
+
+
+def _direct_correlation(values, used, grid, vs, max_lag=RB.MAX_LAG):
+    """The overlay's correlogram computed independently, pair by pair: the deviations of the used
+    voxels from their mean, the products of every pair less than max_lag apart per axis summed
+    per distance (mm), the cut at the first distance whose correlation is not positive, the
+    mean's bias put back from the pairs beyond it. Returns rho(offset) for a k x 3 offset array."""
+    sub = grid[used]
+    f = values[used] - values[used].mean()
+    m = sub.shape[0]
+    span = sub.max(axis=0) - sub.min(axis=0)
+    lags = np.minimum(max_lag, span)
+    d = sub[None, :, :] - sub[:, None, :]                       # every ordered pair
+    near = np.all(np.abs(d) <= lags, axis=2)
+    d2 = np.round(np.sum((d * np.asarray(vs, float)) ** 2, axis=2) / np.min(np.asarray(vs) ** 2),
+                  6)
+    prods = f[:, None] * f[None, :]
+    box_offsets = np.stack(np.meshgrid(*[np.arange(-L, L + 1) for L in lags], indexing="ij"),
+                           -1).reshape(-1, 3)              # every lag within the box's reach
+    classes = np.unique(np.round(np.sum((box_offsets * np.asarray(vs, float)) ** 2, axis=1)
+                                 / np.min(np.asarray(vs) ** 2), 6))
+    sums = np.array([prods[near & (d2 == c)].sum() for c in classes])
+    counts = np.array([np.sum(near & (d2 == c)) for c in classes], float)
+    c = np.where(counts > 0, sums / np.maximum(counts, 1), 0.0)
+    cbar, cut = 0.0, None
+    for _ in range(8):
+        new_cut = len(classes)
+        for k in range(1, len(classes)):
+            if counts[k] == 0 or c[k] + cbar <= 0:
+                new_cut = k
+                break
+        far = m * m - counts[:new_cut].sum()
+        cb = max(sums[:new_cut].sum() / far, 0.0) if far >= m else 0.0
+        if new_cut == cut and abs(cb - cbar) <= 1e-12 * abs(c[0]):
+            break
+        cut, cbar = new_cut, cb
+    rho = {cls: (c[k] + cbar) / (c[0] + cbar) for k, cls in enumerate(classes[:cut])}
+
+    def at(offsets):
+        offsets = np.atleast_2d(offsets)
+        out = np.zeros(len(offsets))
+        for i, o in enumerate(offsets):
+            if np.all(np.abs(o) <= lags):
+                key = round(float(np.sum((o * np.asarray(vs, float)) ** 2)
+                                  / np.min(np.asarray(vs) ** 2)), 6)
+                out[i] = rho.get(key, 0.0)
+        return out
+    return at
+
+
+def _dense_r(at, grid):
+    """R: the correlations between every pair of scan voxels (m x m)."""
+    d = (grid[None, :, :] - grid[:, None, :]).reshape(-1, 3)
+    return at(d).reshape(len(grid), len(grid))
+
+
+def _dense_cond_var(W, R, z):
+    """Var(r | z) = (W'z)'R(W'z) / ((tr(W R W') - 1'W R W'1 / n) z'z), z centred."""
+    z = np.asarray(z, float) - np.mean(z)
+    n = W.shape[0]
+    S = W @ R @ W.T
+    return float((W.T @ z) @ R @ (W.T @ z) / ((np.trace(S) - S.sum() / n) * (z @ z)))
+
+
+def _expected_n(v, scan, base, coords, keep, volumes, z_values):
+    """The modified test's n_eff computed densely: for each overlay among ``volumes`` (scan-sized,
+    paired with the values ``z_values`` of the other image at the samples) the conditional
+    variance, averaged."""
+    W, grid = _dense_w(v, scan, base, coords[:, keep])
+    used = W.sum(axis=0) > 0
+    variances = []
+    for vol, z in zip(volumes, z_values):
+        vals = np.asarray(vol, float).ravel(order="F")
+        at = _direct_correlation(vals, used, grid, view_get(v, "scanVoxelSize", scan))
+        variances.append(_dense_cond_var(W, _dense_r(at, grid), z))
+    return 1 + 1 / np.mean(variances)
+
+
+def test_stencil_is_interp3():
+    """The samples made from the stencil are interp3's values ('linear', 'nearest'), at random
+    points, on the edges and in a scan of one slice."""
+    from mrpytools.render.imgproc import interp3
+    rng = np.random.default_rng(3)
+    for dims in ((6, 5, 4), (5, 4, 1)):
+        vol = rng.normal(size=dims)
+        q = np.vstack([rng.uniform(0.8, d + 0.2, 300) for d in dims])
+        q[:, :4] = np.array([[1, 1, 1], [dims[0], dims[1], dims[2]], [2, dims[1], 1],
+                             [1.5, 1.0, dims[2]]]).T
+        for method in ("linear", "nearest"):
+            st = RB.stencil_from_points(q, dims, method)
+            want = interp3(vol, q[1], q[0], q[2], method, np.nan)
+            flat = vol.ravel(order="F")
+            off = st.offsets()
+            got = np.zeros(q.shape[1])
+            for s in range(off.shape[0]):
+                c = st.corner + off[s]
+                got += np.where(st.w[:, s] > 0,
+                                st.w[:, s] * flat[c[:, 0] + dims[0] * (c[:, 1] + dims[1] * c[:, 2])],
+                                0.0)
+            got[~st.inside] = np.nan
+            np.testing.assert_allclose(got, want, rtol=1e-13, atol=1e-13)
+            np.testing.assert_allclose(st.w[st.inside].sum(axis=1), 1.0, rtol=1e-13)
+
+
+def test_scan_correlation_and_quadratic_forms_against_dense_ones():
+    """The FFT and pooling of scan_correlation against the pair-by-pair correlogram; W'z, v'Rv,
+    the samples' variances and the conditional variance against dense matrices."""
+    rng = np.random.default_rng(8)
+    dims = (7, 6, 5)
+    grid = np.stack(np.meshgrid(*[np.arange(1, n + 1) for n in dims], indexing="ij"),
+                    axis=-1).reshape(-1, 3, order="F")
+    q = np.vstack([rng.uniform(1.5, d - 0.5, 400) for d in dims])
+    st = RB.stencil_from_points(q, dims, "linear")
+    box = RB.SampleBox(st)
+    vol = rng.normal(size=dims)
+    vol = vol + np.roll(vol, 1, axis=0) + 0.5 * np.roll(vol, 1, axis=2)      # correlated
+    vs = (2.0, 2.0, 3.0)
+    corr = RB.scan_correlation(vol, box, vs)
+    W = np.zeros((st.n, grid.shape[0]))
+    off = st.offsets()
+    for s in range(8):
+        c = st.corner + off[s]
+        np.add.at(W, (np.arange(st.n), c[:, 0] + dims[0] * (c[:, 1] + dims[1] * c[:, 2])),
+                  st.w[:, s])
+    used = W.sum(axis=0) > 0
+    assert np.array_equal(used.reshape(dims, order="F")[
+        box.lo[0]:box.lo[0] + box.shape[0], box.lo[1]:box.lo[1] + box.shape[1],
+        box.lo[2]:box.lo[2] + box.shape[2]], box.used) and used.sum() == box.used.sum()
+    at = _direct_correlation(vol.ravel(order="F"), used, grid, vs)
+    d = np.stack(np.meshgrid(*[np.arange(-L, L + 1) for L in corr.lags], indexing="ij"),
+                 -1).reshape(-1, 3)
+    np.testing.assert_allclose(corr.at(d), at(d), rtol=1e-9, atol=1e-12)
+    assert corr.at(np.zeros((1, 3)))[0] == 1.0 and np.any(corr.at(d)[1:] > 0)
+    R = _dense_r(at, grid)
+    z = rng.normal(size=st.n)
+    acc = box.accumulate(z)
+    full = np.zeros(dims)
+    full[box.lo[0]:box.lo[0] + box.shape[0], box.lo[1]:box.lo[1] + box.shape[1],
+         box.lo[2]:box.lo[2] + box.shape[2]] = acc
+    np.testing.assert_allclose(full.ravel(order="F"), W.T @ z, rtol=1e-12, atol=1e-12)
+    assert corr.quad(acc) == pytest.approx(float((W.T @ z) @ R @ (W.T @ z)), rel=1e-9)
+    np.testing.assert_allclose(RB.sample_variances(st, corr), np.diag(W @ R @ W.T), rtol=1e-12)
+    assert RB.conditional_variance(box, corr, z) == pytest.approx(_dense_cond_var(W, R, z),
+                                                                  rel=1e-9)
+    sel = rng.random(st.n) < 0.4
+    S = W[sel] @ R @ W[sel].T
+    assert RB.location_neff(box, corr, sel) == pytest.approx(
+        sel.sum() * np.trace(S) / S.sum(), rel=1e-9)
+
+
+def test_effective_numbers_of_independent_and_shared_samples():
+    """A white overlay: samples that each are their own voxel give n_eff = n for the correlation
+    and n for a location (Var(r) = 1/(n-1) exactly); samples copying m voxels evenly give m for a
+    location."""
+    rng = np.random.default_rng(1)
+    q = np.stack(np.meshgrid(np.arange(1, 5), np.arange(1, 4), np.arange(1, 3), indexing="ij"),
+                 0).reshape(3, -1).astype(float)
+    st = RB.stencil_from_points(q, (4, 3, 2), "nearest")
+    box = RB.SampleBox(st)
+    white = RB.Correlation(np.ones((1, 1, 1)), (0, 0, 0))
+    z = rng.normal(size=st.n)
+    assert RB.modified_n(box, z, rng.normal(size=st.n), None, white) == pytest.approx(st.n)
+    assert RB.location_neff(box, white, np.ones(st.n, bool)) == pytest.approx(st.n)
+    q3 = np.repeat(q, 3, axis=1)                          # 3 samples per voxel
+    st3 = RB.stencil_from_points(q3, (4, 3, 2), "nearest")
+    box3 = RB.SampleBox(st3)
+    assert RB.location_neff(box3, white, np.ones(st3.n, bool)) == pytest.approx(st.n)
+    assert RB.location_neff(box3, white, np.arange(st3.n) < 12) == pytest.approx(4.0)
 
 
 def test_roi_base_overlay_against_the_base(ses, headless_ui):
-    """An overlay against the base anatomy: Pearson's r with MATLAB's n (the base voxels)."""
+    """An overlay against the base anatomy: Pearson's r with the modified t-test's n_eff (the
+    overlay's autocorrelation, the anatomy's values), MATLAB's n with matlab=True."""
     v, data, _ = ses
     view_set(v, "curBase", 2)
     view_set(v, "curOverlay", 2)
@@ -525,23 +797,30 @@ def test_roi_base_overlay_against_the_base(ses, headless_ui):
     np.testing.assert_allclose(p.traces[0].y, yd)
     r = np.corrcoef(xd, yd)[0, 1]
     n = keep.sum()
-    t = r * math.sqrt((n - 2) / (1 - r * r))
     slope, icept = np.polyfit(xd, yd, 1)
-    want = "%d/%d voxels r=%.2f (p=%.3f) y=%.3f*x+%.3f" % (n, coords.shape[1], r,
-                                                         2 * tcdf(-abs(t), n - 2), slope, icept)
+    n_eff = _expected_n(v, 1, 2, coords, keep, [data["amp"][0]], [xd])
+    assert 2 < n_eff < n
+    t = r * math.sqrt((n_eff - 2) / (1 - r * r))
+    want = "%d/%d voxels r=%.2f (p=%.3f) y=%.3f*x+%.3f [n=%.0f]" % (
+        n, coords.shape[1], r, 2 * tcdf(-abs(t), n_eff - 2), slope, icept, n_eff)
     assert p.title == want
     assert p.xlabel == view_get(v, "baseName", 2) and p.ylabel == "amp"
     (spec,) = RB.roi_base_overlay_plot(v, 2, 1, 2, 2, 2, [], matlab=True, show=False)
-    assert spec.panels[0].title == want                   # the same as MATLAB's
+    t = r * math.sqrt((n - 2) / (1 - r * r))
+    assert spec.panels[0].title == "%d/%d voxels r=%.2f (p=%.3f) y=%.3f*x+%.3f" % (
+        n, coords.shape[1], r, 2 * tcdf(-abs(t), n - 2), slope, icept)     # MATLAB's
     # shown: a new figure per ROI
     assert RB.roi_base_overlay_plot(v, 2, 1, 2, 2, 2, []) is None
     assert headless_ui.calls_to("show_figure")[-1].kwargs["new"] is True
 
 
-def test_roi_base_overlay_pairs_of_overlays_and_their_n(ses):
-    """Two overlays against each other: the test's n is the effective number of observations of
-    the interpolated samples (MATLAB: every base voxel)."""
+@pytest.mark.parametrize("method", ["nearest", "linear"])
+def test_roi_base_overlay_pairs_of_overlays_and_their_n(ses, method):
+    """Two overlays against each other: n_eff from both overlays' autocorrelation -- the mean of
+    the two conditional variances (MATLAB: every base voxel)."""
+    from mrpytools.core.prefs import set_pref
     v, data, _ = ses
+    set_pref("interpMethod", method)
     view_set(v, "curBase", 2)
     view_set(v, "showROIs", "selected")
     view_set(v, "currentROI", 1)
@@ -555,34 +834,18 @@ def test_roi_base_overlay_pairs_of_overlays_and_their_n(ses):
     coords, amp = _expected_pairs(v, 1, 2, 1, data["amp"][0])
     _, ph = _expected_pairs(v, 1, 2, 1, data["ph"][0])
     keep = ~np.isnan(amp) & ~np.isnan(ph)
-    n_eff = _dense_n_eff(v, 1, 2, coords[:, keep])
-    assert 1 < n_eff < keep.sum() / 2                     # ~3.6 base voxels per scan voxel
+    n_eff = _expected_n(v, 1, 2, coords, keep, [data["amp"][0], data["ph"][0]],
+                        [ph[keep], amp[keep]])
+    assert 2 < n_eff < keep.sum()
     r = np.corrcoef(ph[keep], amp[keep])[0, 1]
     t = r * math.sqrt((n_eff - 2) / (1 - r * r))
     slope, icept = np.polyfit(ph[keep], amp[keep], 1)
     assert p12.title == "%d/%d voxels r=%.2f (p=%.3f) y=%.3f*x+%.3f [n=%.0f]" % (
         keep.sum(), coords.shape[1], r, 2 * tcdf(-abs(t), n_eff - 2), slope, icept, n_eff)
-    w = RB.interp_weights(v, 1, 2, coords)
-    assert RB.effective_n(w, keep) == pytest.approx(n_eff, rel=1e-9)
-    from mrpytools.core.prefs import set_pref
-    set_pref("interpMethod", "linear")                    # the tent weights
-    w = RB.interp_weights(v, 1, 2, coords)
-    assert RB.effective_n(w, keep) == pytest.approx(_dense_n_eff(v, 1, 2, coords[:, keep]),
-                                                    rel=1e-9)
-    set_pref("interpMethod", "nearest")
     (spec,) = RB.roi_base_overlay_plot(v, [2, 3], 1, 2, 2, 2, [], matlab=True, show=False)
     t = r * math.sqrt((keep.sum() - 2) / (1 - r * r))
     assert spec.panel("1,2").title.endswith("(p=%.3f) y=%.3f*x+%.3f" % (
         2 * tcdf(-abs(t), keep.sum() - 2), slope, icept))
-
-
-def test_effective_n_of_samples_sharing_voxels():
-    """n samples copying m voxels evenly: n_eff = m; one sample per voxel: n."""
-    rows = np.arange(12)
-    w = (rows, rows // 3, np.ones(12))                   # 4 voxels, 3 copies each
-    assert RB.effective_n(w) == pytest.approx(4.0)
-    assert RB.effective_n((rows, rows, np.ones(12))) == pytest.approx(12.0)
-    assert RB.effective_n(w, rows < 6) == pytest.approx(2.0)
 
 
 def test_roi_base_overlay_box_plot_of_a_vein_mask(ses, headless_ui):
@@ -607,20 +870,31 @@ def test_roi_base_overlay_box_plot_of_a_vein_mask(ses, headless_ui):
     keep = ~np.isnan(ov)
     yv, yt = ov[keep][bv[keep] == 1], ov[keep][bv[keep] == 0]
     n_all = keep.sum()
-    assert p.title == "ball (%d voxels, %.2f %% veins)" % (n_all, yv.size / n_all * 100)
+    # MATLAB's title: the tissue voxels' number (drawn before meanAndRange stops MATLAB)
+    assert p.title == "ball (%d voxels, %.2f %% veins)" % (yt.size, yv.size / n_all * 100)
     s_v = "%s [%s %s]" % tuple(mlab.sprintf_g(t, 3) for t in (yv.mean(), yv.min(), yv.max()))
     s_t = "%s [%s %s]" % tuple(mlab.sprintf_g(t, 3) for t in (yt.mean(), yt.min(), yt.max()))
     assert p.xlabel == f"Veins: {s_v}\nTissue: {s_t}"
+    assert p.xticks == [1, 2] and p.xticklabels == ["Veins", "Tissue"]
     box = p.traces[0]                                     # the Veins box at x = 1
     q1, med, q3 = (_matlab_prctile(yv, q) for q in (25, 50, 75))
-    cv = coords[:, keep][:, bv[keep] == 1]
-    notch = 1.57 * (q3 - q1) / math.sqrt(_dense_n_eff(v, 1, base, cv))
+    # the notch: the location-type n of the vein samples under the overlay's autocorrelation
+    W, grid = _dense_w(v, 1, base, coords[:, keep])
+    used = W.sum(axis=0) > 0
+    at = _direct_correlation(np.asarray(data["amp"][0], float).ravel(order="F"), used, grid,
+                             view_get(v, "scanVoxelSize", 1))
+    R = _dense_r(at, grid)
+    Wv = W[bv[keep] == 1]
+    S = Wv @ R @ Wv.T
+    n_loc = yv.size * np.trace(S) / S.sum()
+    assert 1 <= n_loc < yv.size
+    notch = 1.57 * (q3 - q1) / math.sqrt(n_loc)
     np.testing.assert_allclose(box.y, [q1, med - notch, med, med + notch, q3, q3, med + notch,
                                        med, med - notch, q1, q1])
     assert "Veins: %d/%d voxels\t%s" % (yv.size, n_all, s_v) in headless_ui.messages
-    # MATLAB: the notch with every base voxel, the title with the tissue voxels' number
+    # MATLAB: the notch with every base voxel, the same title
     (spec,) = RB.roi_base_overlay_plot(v, 2, 1, 2, 2, 2, [], matlab=True, show=False)
-    assert spec.panels[0].title.startswith("ball (%d voxels" % yt.size)
+    assert spec.panels[0].title == p.title
     notch = 1.57 * (q3 - q1) / math.sqrt(yv.size)
     np.testing.assert_allclose(spec.panels[0].traces[0].y[1], med - notch)
 
@@ -641,6 +915,60 @@ def test_mean_and_range_and_pearson():
     t = r * math.sqrt(2 / (1 - r * r))
     assert p == pytest.approx(2 * tcdf(-t, 2))
     assert math.isnan(RB.pearson([1, 2], [3, 4])[1])
+    r2, p2 = RB.pearson([1, 2, 3, 4], [1, 2, 3, 5], n=3.5)  # a fractional n_eff: 1.5 df
+    t2 = r2 * math.sqrt(1.5 / (1 - r2 * r2))
+    assert p2 == pytest.approx(2 * tcdf(-t2, 1.5), rel=1e-12)
+
+
+def _null_simulation_module():
+    import importlib.util
+    path = os.path.join(os.path.dirname(__file__), "..", "tools",
+                        "roibaseoverlay_null_simulation.py")
+    spec = importlib.util.spec_from_file_location("roibaseoverlay_null_simulation", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_null_simulations_of_the_modified_test_and_the_notches():
+    """D1 validated (tools/roibaseoverlay_null_simulation.py; its full run with 4000 runs per
+    condition gives the numbers of docs/differences.md), a few seeded conditions with 500 runs:
+    independent smooth images -- two overlays of FWHM 1.5 scan voxels; an overlay against an
+    anatomy of FWHM 4 base voxels -- give p < .05 at about 5% with the modified test (within
+    3 binomial standard errors) where MATLAB's n gives more than half; the notches cover the
+    median about 91-96% of the time where MATLAB's cover less than a quarter."""
+    sim = _null_simulation_module()
+    se = math.sqrt(0.05 * 0.95 / 500)
+    for kw in ({"case": "overlays", "fwhm": 1.5}, {"case": "anatomy", "fwhm": 1.5,
+                                                  "anat_fwhm": 4.0},
+               {"case": "overlays", "fwhm": 0.0, "interp": "nearest"}):
+        res = sim.simulate(runs=500, seed=7, oracle=False, **kw)
+        new05, new01 = res["rates"]["new"]
+        assert abs(new05 - 0.05) < 3 * se, (kw, res["rates"])
+        assert new01 < 0.025, (kw, res["rates"])
+        assert res["rates"]["matlab"][0] > 0.5, (kw, res["rates"])
+    res = sim.simulate("notch", fwhm=1.5, runs=500, seed=7, oracle=False)
+    assert 0.88 < res["coverage"]["new"] < 0.98 and res["coverage"]["matlab"] < 0.25
+    assert res["coverage"]["white"] < 0.8                 # white scan noise is not enough
+
+
+def test_modified_test_is_fast_for_a_large_roi():
+    """A 0.7 mm anatomy, 3 mm scans: ~100k samples (a ball of radius 29 base voxels) in about a
+    second (300k: ~0.4 s per panel on the work Mac's class of machine, ~1 s in the sandbox),
+    without pairs of samples."""
+    import time
+    rng = np.random.default_rng(0)
+    g = np.arange(-29, 30)
+    sub = np.stack(np.meshgrid(g, g, g, indexing="ij"), 0).reshape(3, -1)
+    sub = sub[:, np.sum(sub ** 2, axis=0) <= 29 ** 2]
+    q = np.array([[20.3], [20.1], [14.4]]) + sub * (0.7 / 3)
+    t0 = time.perf_counter()
+    st = RB.stencil_from_points(q, (40, 40, 30), "linear")
+    box = RB.SampleBox(st)
+    cx = RB.scan_correlation(rng.normal(size=(40, 40, 30)), box, (3.0, 3.0, 3.0))
+    cy = RB.scan_correlation(rng.normal(size=(40, 40, 30)), box, (3.0, 3.0, 3.0))
+    n_eff = RB.modified_n(box, rng.normal(size=st.n), rng.normal(size=st.n), cx, cy)
+    assert time.perf_counter() - t0 < 10 and st.n > 100000 and np.isfinite(n_eff)
 
 
 # ==============================================================================================
@@ -754,6 +1082,47 @@ def test_er2beta_overlay_fits_the_scaled_mean_response(glm):
         np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-9)
 
 
+def test_hdr_single_value_range_without_scan_1(glm, monkeypatch, headless_ui):
+    """MATLAB's range comes from scan 1 only: with scan 1 not chosen it is [] -- which
+    isoverlay makes [-1 1], the clip too (isoverlay.m:59-61, 104-106) -- and every overlay is
+    installed; without a finite value the port's range is [-1 1] as well. The names returned
+    are those viewSet installed."""
+    v, ds, _ = glm
+    names = H.get_overlay_from_glm_analysis(v, params={"valueType": "average",
+                                                       "sampleRange": "1:3"},
+                                            scan_list=[2], matlab=True)
+    assert names == ["average(left)", "average(right)", "average(both)"]
+    for n in names:
+        o = view_get(v, "overlayNum", n)
+        np.testing.assert_array_equal(view_get(v, "overlayRange", o), [[-1.0, 1.0]])
+        np.testing.assert_array_equal(view_get(v, "overlayClip", o), [[-1.0, 1.0]])
+    assert not any("Cannot install" in w for w in headless_ui.warnings)
+    names = H.get_overlay_from_glm_analysis(v, params={"valueType": "max", "sampleRange": "1:3"},
+                                            scan_list=[2])
+    want = np.fmax.reduce(ds[1].ehdr[..., :3], axis=4)
+    o = view_get(v, "overlayNum", names[0])
+    np.testing.assert_allclose(view_get(v, "overlayRange", o),
+                               [[np.nanmin(want), np.nanmax(want)]], rtol=1e-6)
+    # MATLAB's numbers: scan 1 all NaN gives [Inf -Inf]; Inf counts; none finite here: [-1 1]
+    allnan = {1: np.full((2, 2, 1, 1), np.nan)}
+    np.testing.assert_array_equal(H.overlay_range(allnan, [1], matlab=True), [[np.inf, -np.inf]])
+    assert H.overlay_range(allnan, [1]).size == 0
+    with_inf = {1: np.array([1.0, np.inf, np.nan]).reshape(3, 1, 1, 1)}
+    np.testing.assert_array_equal(H.overlay_range(with_inf, [1], matlab=True), [[1.0, np.inf]])
+    np.testing.assert_array_equal(H.overlay_range(with_inf, [1]), [[1.0, 1.0]])
+    # an overlay viewSet refuses is not among the names
+    real = H.view_set
+
+    def refuse_right(view, param, *args):
+        if param == "newOverlay" and args[0].name == "dotProduct(right)":
+            return None                                   # (as when isoverlay rejects it)
+        return real(view, param, *args)
+    monkeypatch.setattr(H, "view_set", refuse_right)
+    names = H.get_overlay_from_glm_analysis(v, params={"valueType": "dotProduct",
+                                                       "sampleRange": "1:3"}, scan_list=[1])
+    assert names == ["dotProduct(left)", "dotProduct(both)"]
+
+
 def test_hdr_single_value_dialogs_and_refusals(glm, monkeypatch, headless_ui):
     v, ds, _ = glm
     asked = []
@@ -836,26 +1205,64 @@ def test_get_max_roi_hrf_of_a_canonical_glm(ses, headless_ui):
                                                        includeDerivative=0.0)))
     rep = G.get_max_roi_hrf(v, 1, 1, 4, 3, 3, [_roi(v, "ball")], show=False)
     h = _double_gamma()
+    scale = 1.5 / 0.05                    # glmPlot's units: d.tr 1.5 s (designSupersampling 1)
     for label, vox in (("voxel", [(4, 3, 3)]), ("ball", BALL)):
         b = np.nanmean(np.array([ehdr[x - 1, y - 1, z - 1, :, 0] for x, y, z in vox]), axis=0)
-        resp = h[:, None] * b[None, :]
+        resp = scale * h[:, None] * b[None, :]
         got = rep.values[label]
-        np.testing.assert_allclose(got["response"], resp, rtol=1e-10, atol=1e-15)
+        assert got["scale"] == scale
+        np.testing.assert_allclose(got["response"], resp, rtol=1e-10, atol=1e-13)
         np.testing.assert_allclose(got["max"], resp.max(axis=0), rtol=1e-10)
         np.testing.assert_allclose(got["latencyMax"], 0.05 * resp.argmax(axis=0))
         np.testing.assert_allclose(got["latencyMin"], 0.05 * resp.argmin(axis=0))
     assert rep.text.startswith("\nVoxel 4 3 3:\n\t\t\tMax Hrf:")
     assert "\nRoi ball:\n" in rep.text
     assert rep.spec.panels[0].traces[0].x[0] == 0.0         # the first sample at time 0
-    # MATLAB: one sample late
+    # MATLAB: one sample late, the response to a 50 ms event (30 times smaller)
     rep2 = G.get_max_roi_hrf(v, 1, 1, 4, 3, 3, [_roi(v, "ball")], matlab=True, show=False)
     np.testing.assert_allclose(rep2.values["ball"]["latencyMax"],
                                rep.values["ball"]["latencyMax"] + 0.05)
+    np.testing.assert_allclose(rep2.values["ball"]["max"], rep.values["ball"]["max"] / scale,
+                               rtol=1e-12)
     assert rep2.spec.panels[0].traces[0].x[0] == 0.05
     # shown: a text window and a new figure
     assert G.get_max_roi_hrf(v, 1, 1, 4, 3, 3, [_roi(v, "ball")]) is None
     assert headless_ui.calls_to("show_figure")[-1].kwargs["new"] is True
     assert headless_ui.calls_to("text_window")
+
+
+@pytest.mark.parametrize("tr, dss, delay", [(1.5, 1, 0.75), (2.0, 1, 1.0), (1.5, 3, 0.75)])
+def test_get_max_roi_hrf_is_in_glmplot_units(ses, tr, dss, delay):
+    """D2: the printed Max Hrf of one component is GLM_v2's maxModelHrf (hrfDoubleGamma at the
+    design's sampling, tr/designSupersampling) times the beta; glmPlot draws getEstimates' hdr --
+    the model summed over each design sample (actualhrf) times the betas -- whose peak is that
+    within the sampling of the curve (2.2% lower at 1.5 s, 0.7% with designSupersampling 3). A
+    boxcar HRF is not normalised: its response is the beta, unchanged."""
+    from mrpytools.analysis.glmv2 import feval_hrf, get_estimates
+    v, _, _ = ses
+    beta = 2.0
+    ehdr = np.full(DIMS + (1, 1), beta)
+    hp = MatStruct(x=6.0, y=16.0, z=6.0, includeDerivative=0.0)
+    _install_glm(v, "glmAnalStats", ehdr, MatStruct(hrfModel="hrfDoubleGamma", hrfParams=hp))
+    an = view_get(v, "analysis").copy(deep=False)
+    d = MatStruct(ehdr=ehdr, tr=tr, designSupersampling=float(dss), acquisitionDelay=delay,
+                  stimNames=_to_cell(["a"]), nhdr=1.0, dim=np.array([[*DIMS, float(NFR)]]))
+    an.d = _to_cell([d, d])
+    view_set(v, "newAnalysis", isanalysis(an)[1])
+    rep = G.get_max_roi_hrf(v, 1, 1, 2, 2, 2, [_roi(v, "ball")], show=False)
+    got = float(rep.values["ball"]["max"][0])
+    pd, actual = feval_hrf("hrfDoubleGamma", hp, tr / dss, delay, True)
+    assert got == pytest.approx(beta * float(pd.maxModelHrf), rel=1e-12)
+    d.actualhrf = np.asarray(actual, float).reshape(-1, 1)
+    e, _ = get_estimates(d, MatStruct(), np.array([[2, 2, 2]]))
+    glmplot_peak = float(np.nanmax(np.asarray(e.hdr)))
+    assert glmplot_peak <= got and (got - glmplot_peak) / got < 0.035
+    # a boxcar: ones, not normalised (MATLAB normalises only hrfDoubleGamma and hrfFslFlobs)
+    _install_glm(v, "glmAnalStats", ehdr, MatStruct(
+        hrfModel="hrfBoxcar", hrfParams=MatStruct(description="Boxcar", delayS=0.0,
+                                                  durationS=1.5)))
+    rep = G.get_max_roi_hrf(v, 1, 1, 2, 2, 2, [_roi(v, "ball")], show=False)
+    assert rep.values["ball"]["scale"] == 1.0 and rep.values["ball"]["max"][0] == beta
 
 
 def test_get_max_roi_hrf_of_a_deconvolution(ses):
@@ -945,32 +1352,38 @@ def test_bootstrap_uses_the_combinations():
     np.testing.assert_allclose(act_m[0, 0, 0], [ehdr[:3].mean(), ehdr.mean()])
 
 
-def _ci_session(root, monkeypatch):
-    """A single scan of 72 frames whose voxels respond to two event types (6 events each);
-    two ROIs; an erAnal-like analysis (2 TRs of response); getStimvol gives the events.
-    Returns (view, data)."""
+def _ci_session(root, monkeypatch, n_scans=1, design_supersampling=1.0):
+    """Scans of 72 frames whose voxels respond to two event types (6 events each); two ROIs; an
+    erAnal-like analysis (2 TRs of response) of every scan; getStimvol gives the events.
+    Returns (view, data) -- data one array (one scan) or a list (several)."""
     rng = np.random.default_rng(12)
     resp = {0: np.array([2.0, 1.0]), 1: np.array([-1.0, 0.5])}
     t = np.zeros((2, CI_T))
     for c, vols in enumerate(CI_STIM):
         for v0 in vols:
             t[c, v0 - 1:v0 + 1] += resp[c]
-    data = 100 + rng.normal(0, 0.5, CI_DIMS + (CI_T,))
-    data += (1 + rng.random(CI_DIMS))[..., None] * (t[0] + t[1])
-    v = make_session(str(root), [data.astype(np.float32)], junk=0, monkeypatch=monkeypatch)
+    datas = []
+    for k in range(n_scans):
+        data = 100 + 10 * k + rng.normal(0, 0.5, CI_DIMS + (CI_T,))
+        data += (1 + rng.random(CI_DIMS))[..., None] * (t[0] + t[1])
+        datas.append(data.astype(np.float32))
+    v = make_session(str(root), datas, junk=0, monkeypatch=monkeypatch)
     del mlr.warn
     view_set(v, "newROI", _scan_roi(v, [(1, 1, 1), (2, 1, 1), (2, 2, 1)], "r1"))
     view_set(v, "newROI", _scan_roi(v, [(3, 3, 2), (4, 4, 3)], "r2"))
-    params = MatStruct(groupName="Raw", applyFiltering=0.0, scanNum=np.array([[1.0]]),
+    params = MatStruct(groupName="Raw", applyFiltering=0.0,
+                       scanNum=np.arange(1, n_scans + 1, dtype=float).reshape(1, -1),
                        scanParams=_to_cell([MatStruct(hdrlen=3.0, preprocess="",
-                                                      description="ci")]),
-                       tseriesFile=_to_cell(["run01.nii"]), inplaceConcat=0.0)
+                                                      description=f"ci{k + 1}")
+                                            for k in range(n_scans)]),
+                       tseriesFile=_to_cell([f"run{k + 1:02d}.nii" for k in range(n_scans)]),
+                       inplaceConcat=0.0)
     an = isanalysis(MatStruct(name="erAnal", groupName="Raw", type="erAnal",
                               overlays=MatStructArray([isoverlay(MatStruct(
                                   groupName="Raw", name="r2", params=MatStruct(),
                                   range=np.array([[0.0, 1.0]]), clip=np.array([[0.0, 1.0]]),
-                                  data=_to_cell([np.zeros(CI_DIMS)])))[1]]),
-                              curOverlay=1.0, params=params, d=_to_cell([None])))[1]
+                                  data=_to_cell([np.zeros(CI_DIMS)] * n_scans)))[1]]),
+                              curOverlay=1.0, params=params, d=_to_cell([None] * n_scans)))[1]
     view_set(v, "newAnalysis", an)
 
     def fake_stimvol(d, scan_params):
@@ -978,10 +1391,11 @@ def _ci_session(root, monkeypatch):
         d.stimvol = [np.array([vols], dtype=float) for vols in CI_STIM]
         d.stimNames = ["A", "B"]
         d.stimDurations = [np.ones((1, len(vols))) for vols in CI_STIM]
-        d.designSupersampling = 1.0
+        d.designSupersampling = float(design_supersampling)
         return d
     monkeypatch.setattr(RC, "_get_stimvol", fake_stimvol)
-    return v, np.asarray(data, dtype=np.float32).astype(float)
+    out = [np.asarray(x, dtype=float) for x in datas]
+    return v, (out[0] if n_scans == 1 else out)
 
 
 @pytest.fixture
@@ -1098,6 +1512,119 @@ def test_rois_confidence_interval_glm(ci_ses):
         RC.rois_confidence_interval(v, bootstrap_params=boot, analysis_params=ap, matlab=True)
 
 
+def test_rois_confidence_interval_refuses_residuals_before_the_analysis_dialogs(
+        ci_ses, monkeypatch, headless_ui):
+    """'Residuals' (the dialog's default) cannot run (MATLAB errors at :354, for a GLM at :103):
+    said right after 'Bootstrap parameters', which comes back with 'Single-trial Estimates' on
+    top -- not after the analysis' own dialogs."""
+    v, _ = ci_ses
+    titles, offered = [], []
+
+    def dialog(title, info, defaults=None, **kw):
+        titles.append(title)
+        if title == "Bootstrap parameters":
+            offered.append(info[2][1][0])                     # bootstrapType's first entry
+            return None if len(titles) > 1 else {**BOOT, "bootstrapType": "Residuals"}
+        raise AssertionError(f"unexpected dialog {title}")
+    monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
+    assert RC.rois_confidence_interval(v) is None
+    assert titles == ["Bootstrap parameters", "Bootstrap parameters"]
+    assert offered == ["Residuals", "Single-trial Estimates"]
+    assert any("'Residuals' bootstrapping cannot run" in w for w in headless_ui.warnings)
+
+
+def test_rois_confidence_interval_prepare_changes_nothing(ci_ses):
+    """MATLAB's viewSet 'groupName' (:136) moves the view to the analysis' group: the port's
+    prepare reads that group without switching (core/jobs.py), install switches."""
+    v, _ = ci_ses
+    ap = view_get(v, "analysisParams")                      # the erAnal's (group Raw)
+    view_set(v, "newGroup", "Other")
+    view_set(v, "curGroup", 2)
+    runner = _Keep()
+    out = RC.rois_confidence_interval(v, bootstrap_params={**BOOT, "analysisParams": "Define"},
+                                      analysis_params=ap, seed=1, runner=runner)
+    assert out == "started" and int(view_get(v, "curGroup")) == 2
+    task = runner.task
+    result = task.compute(task.job, lambda f, t=None: None, lambda: False)
+    (p,) = task.install(v, result)
+    assert int(view_get(v, "curGroup")) == 1 and p.actual.shape == (2, 2, 5, 2)
+
+
+def test_rois_confidence_interval_after_fitting_and_visible_rois(ci_ses):
+    """'afterFittingGLM': every voxel's single-event estimates, averaged over the ROI;
+    'Visible ROIs': only those."""
+    v, data = ci_ses
+    (p,) = RC.rois_confidence_interval(v, bootstrap_params={**BOOT,
+                                                            "roiAveraging": "afterFittingGLM"},
+                                       seed=4)
+    for r, vox in enumerate(([(1, 1, 1), (2, 1, 1), (2, 2, 1)], [(3, 3, 2), (4, 4, 3)])):
+        est = np.mean([_single_event_estimates(data[x - 1, y - 1, z - 1]) for x, y, z in vox],
+                      axis=0)
+        for t in range(2):
+            np.testing.assert_allclose(p.actual[t, :, -1, r], est[6 * t:6 * t + 6].mean(axis=0),
+                                       rtol=1e-6, atol=1e-8)
+    view_set(v, "showROIs", "selected")
+    view_set(v, "currentROI", 2)
+    (q,) = RC.rois_confidence_interval(v, bootstrap_params={**BOOT, "whichROIs": "Visible ROIs"},
+                                       seed=4)
+    assert q.actual.shape[3] == 1 and q.axes_labels[3] == ["r2\n(2 voxels)"]
+
+
+def test_rois_confidence_interval_several_scans(tmp_path, monkeypatch):
+    """One figure per scan of the analysis, each from its own data and named after it."""
+    v, datas = _ci_session(tmp_path / "two", monkeypatch, n_scans=2)
+    try:
+        plots = RC.rois_confidence_interval(v, bootstrap_params=BOOT, seed=2)
+        assert len(plots) == 2
+        for k, p in enumerate(plots):
+            assert p.name.startswith(f"RoisConfidenceInterval - scan{k + 1} - ")
+            series = np.mean([datas[k][x - 1, y - 1, z - 1] for x, y, z in
+                              [(1, 1, 1), (2, 1, 1), (2, 2, 1)]], axis=0)
+            est = _single_event_estimates(series)
+            np.testing.assert_allclose(p.actual[0, :, -1, 0], est[:6].mean(axis=0), rtol=1e-6,
+                                       atol=1e-8)
+    finally:
+        mlr.reset()
+
+
+def _glm_ap(**scan):
+    return MatStruct(groupName="Raw", hrfModel="hrfBoxcar",
+                     hrfParams=MatStruct(description="Boxcar", delayS=0.0, durationS=1.5),
+                     scanNum=np.array([[1.0]]), covCorrection=0.0, contrasts=None,
+                     restrictions=None, tTestSide="Both",
+                     scanParams=_to_cell([MatStruct(preprocess="", acquisitionDelay=0.75,
+                                                    stimDurationMode="Set value", **scan)]))
+
+
+def test_rois_confidence_interval_glm_leaves_out_the_ev_matrix(ci_ses):
+    """A scan's stimToEVmatrix combines event types into EVs; the single-event design's EVs are
+    the events themselves, so it is left out: the same estimates as without it."""
+    v, _ = ci_ses
+    boot = {**BOOT, "analysisType": "GLM"}
+    (a,) = RC.rois_confidence_interval(v, bootstrap_params=boot, analysis_params=_glm_ap(),
+                                       seed=3)
+    (b,) = RC.rois_confidence_interval(v, bootstrap_params=boot, analysis_params=_glm_ap(
+        stimToEVmatrix=np.array([[1.0], [1.0]])), seed=3)
+    np.testing.assert_allclose(b.actual, a.actual, rtol=1e-12)
+
+
+def test_rois_confidence_interval_glm_with_design_supersampling(tmp_path, monkeypatch):
+    """designSupersampling 2: the HRF sampled at tr/2 (:187), the design made at tr/2 and brought
+    back to the TR (makeDesignMatrix): a 1.5 s boxcar is two samples there."""
+    v, data = _ci_session(tmp_path / "ss", monkeypatch, design_supersampling=2.0)
+    try:
+        runner = _Keep()
+        RC.rois_confidence_interval(v, bootstrap_params={**BOOT, "analysisType": "GLM"},
+                                    analysis_params=_glm_ap(), seed=3, runner=runner)
+        sd = runner.task.job.scans[0]
+        np.testing.assert_array_equal(np.ravel(sd.d.hrf), [1.0, 1.0])     # 0.75 s samples
+        result = runner.task.compute(runner.task.job, lambda f, t=None: None, lambda: False)
+        (p,) = runner.task.install(v, result)
+        assert p.actual.shape == (2, 1, 5, 2) and np.all(np.isfinite(p.actual))
+    finally:
+        mlr.reset()
+
+
 # ==============================================================================================
 # the example sessions (read only)
 # ==============================================================================================
@@ -1148,17 +1675,21 @@ def test_example_roi_histogram_find_max_and_tsnr(example):
 
 @pytest.mark.session
 def test_example_roi_base_overlay(example):
-    """On the volume base (the scan's mean image: one scan voxel per base voxel, so n_eff is the
-    number of voxels); on the flat base it refuses."""
+    """On the volume base (the scan's mean image: one scan voxel per base voxel), co and ph of
+    lV1 against each other and against the base: every scatter panel's n_eff is below its number
+    of voxels (corAnal's maps and the mean image are spatially smooth); on the flat base it
+    refuses."""
     v = example
     with pytest.raises(NotImplementedError, match="volume bases"):
         RB.roi_base_overlay_plot(v, 1, 1, 0, 0, 0, [], show=False)
     view_set(v, "curBase", 5)
     (spec,) = RB.roi_base_overlay_plot(v, [1, 3], 1, 0, 0, 0, [], show=False)
     p12, p13 = spec.panel("1,2"), spec.panel("1,3")
-    n = int(p12.title.split("/")[0])
-    assert p12.title.endswith(" [n=%d]" % n)              # base voxels = scan voxels
-    assert "[n=" not in p13.title and p13.xlabel == "tseries-180216-092303"
+    assert p13.xlabel == "tseries-180216-092303"
+    for p in (p12, p13, spec.panel("2,3")):
+        n = int(p.title.split("/")[0])
+        n_eff = float(p.title.rsplit("[n=", 1)[1].rstrip("]"))
+        assert 2 < n_eff < n, p.title
 
 
 @pytest.mark.session
@@ -1263,3 +1794,11 @@ def test_background_compute_stages_use_no_mlr(glm, tmp_path, monkeypatch):
         result = task.compute(task.job, lambda f, t=None: None, lambda: False)
     (p,) = task.install(v2, result)
     assert p.actual.shape[0] == 2
+    # the GLM path (makeDesignMatrix, getGlmStatistics) too
+    RC.rois_confidence_interval(v2, bootstrap_params={**BOOT, "analysisType": "GLM"},
+                                analysis_params=_glm_ap(), seed=1, runner=runner)
+    task = runner.task
+    with _without_mlr():
+        result = task.compute(task.job, lambda f, t=None: None, lambda: False)
+    (p,) = task.install(v2, result)
+    assert p.actual.shape == (2, 1, 5, 2)

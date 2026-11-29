@@ -10,17 +10,26 @@
   fields, as MATLAB draws it), an *empty* numeric array -> string (MATLAB's mrParamsParse makes
   ``[]`` the string ``''``), str -> string, list of str or a cell (object ndarray, whatever it
   holds) -> popupmenu (the default is the list; the first entry is selected). A popupmenu of
-  numbers (MATLAB's ``num2cell(1:n)``, an object ndarray here) answers with the number
-  (``popup_numeric``); one whose default is a cell of cells and that is ``contingent`` on another
-  parameter switches between those lists by that parameter's value (``all_values``: mrParamsParse's
-  allValues, phaseNum by taskNum). ``'type=stringarray'``: a cell of strings, one text field
-  each (GLM_v2's EVnames).
+  numbers (MATLAB's ``num2cell(1:n)``, an object ndarray here) shows them as num2str's text and,
+  like MATLAB's popup, the dialog answers with the entry's text; :func:`mr_params_get` turns it
+  into the number (mrParamsGet's popuptype 'numeric'; ``popup_numeric`` records that the entries
+  are numbers). A popupmenu whose default is a cell of cells and that is ``contingent`` on
+  another parameter switches between those lists by that parameter's value (``all_values``:
+  mrParamsParse's allValues, phaseNum by taskNum): it starts on the list of the controlling
+  field's first value with that list's first entry selected (mrParamsDialog calls buttonHandler
+  for every control at start-up), and a list left keeps its selection on top for when its value
+  comes back (:class:`ContingentPopup`). ``'type=stringarray'``: a cell of strings, one text field
+  each (GLM_v2's EVnames). An array wider than the maxArrayWidthForParamsDialog preference (25)
+  or taller than maxArrayHeightForParamsDialog (50) is shown as the text 'Array too large to
+  display', not editable, and answers with the array given (mrParamsParse.m:232-262:
+  ``too_big_value``).
 * ``'incdec=[-1 1]'`` (arrow buttons; on every field of an array), ``'incdecType=plusMinus'``
   (MATLAB's '+'/'-' buttons right of the field instead of its '<'/'>' arrows), ``'minmax=[0 10]'``,
   ``'round=1'``, ``'contingent=name'`` (enabled only while that parameter is not 0;
-  ``'contingentNot=name'`` the reverse), ``'visible=0'``, ``'editable=0'`` (shown as text),
-  ``'enable=0'`` (shown greyed; mrParamsGet answers ``[]`` for it), ``'buttonString=Text'``,
-  ``'passParams=1'``, ``'passCallbackOutput=0'``
+  ``'contingentNot=name'`` the reverse; ``'group=name'`` is contingent too, as in mrParamsParse),
+  ``'visible=0'``, ``'editable=0'`` (shown as text, never editable -- also when the field it is
+  contingent on turns it on), ``'enable=0'`` (shown greyed; mrParamsGet answers ``[]`` for it),
+  ``'buttonString=Text'``, ``'passParams=1'``, ``'passCallbackOutput=0'``
 * key/value pairs written as two items ``'callback', fn``, ``'callbackArg', obj`` (or as tuples
   ``('callback', fn)``)
 * any other string is the description (tooltip)
@@ -28,16 +37,19 @@
 Two layers:
 
 * the widget layer -- :func:`parse_params_info`, :func:`defaults_of`, :func:`format_value`,
-  :func:`parse_value`, :func:`parse_field`, :func:`arrows_enabled`, :func:`enabled_fields`,
-  :func:`popup_options` -- what gui/paramsdialog.py draws and how its fields read and write
-  numbers (the dialog answers with a dict of the fields' values);
+  :func:`parse_value`, :func:`parse_field`, :func:`step_field`, :func:`step_text`,
+  :func:`arrows_enabled`, :func:`enabled_fields`, :func:`popup_options`,
+  :func:`start_contingent_popups` / :func:`switch_contingent_popups` (:class:`ContingentPopup`) --
+  what gui/paramsdialog.py draws and how its fields read and write numbers (the dialog answers
+  with a dict of the fields' values);
 * MATLAB's params structs -- :func:`mr_params_parse` (mrParamsParse), :func:`mr_params_default`
   (mrParamsDefault: what a script gets with ``defaultParams=1``), :func:`mr_params_get` (what
   MATLAB's dialog returns, from the dialog's dict: disabled fields ``[]``, numbers read back from
   the text MATLAB shows, empty strings of a string array dropped), :func:`mr_params_copy_fields`
   and :func:`mr_params_remove_field`. These return :class:`~mrpytools.io.matfile.MatStruct`s with
-  MATLAB's ``paramInfo`` field -- the paramsInfo, with callbacks stored as function handles
-  (:class:`~mrpytools.io.matfile.MatOpaque`, written as ``[]``) so that the struct can be saved.
+  MATLAB's ``paramInfo`` field -- the paramsInfo as given, with callbacks stored as function
+  handles (:class:`~mrpytools.io.matfile.MatOpaque`, written as ``[]``) so that the struct can be
+  saved.
 
 How the last modal dialog ended -- OK, Cancel, or the window's close button, which MATLAB's
 mrParamsDialog tells apart (``[]`` against ``zeros(0,1)``: GLM_v2's dialogs go back one step on
@@ -56,12 +68,17 @@ from ..io.matfile import MatOpaque, MatStruct, is_empty
 from ..mlab import cell_items, iscell, mround, num2str
 from .mlrutil import fix_bad_chars, mr_str2num, str2num
 
-__all__ = ["Param", "parse_params_info", "defaults_of", "format_value", "parse_value", "parse_numbers",
-           "number_text", "this_num2str", "parse_field", "step_field", "arrows_enabled",
-           "enabled_fields", "popup_options", "array_value", "string_grid", "string_value",
-           "mr_params_parse", "mr_params_default", "mr_params_get", "mr_params_copy_fields",
-           "mr_params_remove_field", "stored_params_info", "DIALOG_OK", "DIALOG_CANCEL",
-           "DIALOG_CLOSED", "note_dialog_end", "last_dialog_end", "reset_dialog_end"]
+__all__ = ["Param", "parse_params_info", "defaults_of", "format_value", "parse_value",
+           "parse_numbers", "number_text", "this_num2str", "parse_field", "step_field", "step_text",
+           "arrows_enabled", "enabled_fields", "popup_options", "ContingentPopup",
+           "start_contingent_popups", "switch_contingent_popups", "array_value", "string_grid",
+           "string_value", "TOO_BIG_TEXT", "mr_params_parse", "mr_params_default", "mr_params_get",
+           "mr_params_copy_fields", "mr_params_remove_field", "stored_params_info", "DIALOG_OK",
+           "DIALOG_CANCEL", "DIALOG_CLOSED", "note_dialog_end", "last_dialog_end",
+           "reset_dialog_end"]
+
+#: What mrParamsDialog shows for an array too large to display (mrParamsParse.m:255)
+TOO_BIG_TEXT = "Array too large to display"
 
 _KEY_VALUE = {"callback", "callbackarg", "cancelcallback", "okcallback"}
 
@@ -85,9 +102,10 @@ class Param:
     description: str = ""
     enable: bool = True                               # 'enable=0': greyed, answers []
     incdec_type: str = "arrows"                       # or 'plusMinus'
-    popup_numeric: bool = False                       # a popupmenu of numbers
+    popup_numeric: bool = False                       # a popupmenu of numbers (informational)
     all_values: list | None = None                    # contingent popupmenu: a list per value
     contingent_not: bool = False                      # 'contingentNot=name'
+    too_big_value: object = None                      # an array too large to display: the array
 
 
 def parse_numbers(text) -> list:
@@ -231,8 +249,42 @@ def parse_params_info(info) -> list:
         elif p.kind == "array" and _is_empty_container(p.default):
             p.default = np.zeros((1, 0))
         p.description = " ".join(desc)
+        if p.kind == "array" and _ml_isnumeric(p.default):
+            warning = _too_big_warning(fix_bad_chars(name), _ml_numeric_value(p.default))
+            if warning is not None:
+                # mrParamsParse.m:252-262: shown as uneditable text, answers with the array
+                p.too_big_value = p.default
+                p.default = TOO_BIG_TEXT
+                p.kind, p.editable = "string", False
+                p.incdec, p.incdec_type, p.minmax = None, "arrows", None
+                p.description = "%s: %s" % (p.description, warning)
         out.append(p)
     return out
+
+
+def _too_big_warning(name, value):
+    """mrParamsParse.m:232-250: the message for an array wider than the
+    maxArrayWidthForParamsDialog preference or taller than maxArrayHeightForParamsDialog (the
+    height's when both), or None when the dialog can show it."""
+    from .prefs import get_pref
+    shape = np.shape(value)
+    if len(shape) != 2:
+        return None
+    rows, cols = shape
+    warning = None
+    for size, what, pref in ((cols, "width", "maxArrayWidthForParamsDialog"),
+                             (rows, "height", "maxArrayHeightForParamsDialog")):
+        limit = get_pref(pref)
+        if limit is None or is_empty(limit) or not size > float(np.ravel(limit)[0]):
+            continue
+        limit = float(np.ravel(limit)[0])
+        warning = ("(mrParamsParse) The array for variable '%s' is of size [%i %i] which is too "
+                   "big to be displayed by mrParamsDialog (the maximum displayable %s is set to "
+                   "%i). You will not be able to set or view this variable. If you would like to "
+                   "try to display anyway, you should set mrSetPref('%s',%i) - or greater. Or you "
+                   "can set the variable by hand after calling mrParamsDialog"
+                   % (name, rows, cols, what, limit, pref, size))
+    return warning
 
 
 def _flag(v) -> bool:
@@ -243,14 +295,18 @@ def _flag(v) -> bool:
 
 
 def defaults_of(params) -> dict:
-    """The values a dialog returns when nothing is edited."""
+    """The values a dialog returns when nothing is edited -- as the dialog shows them once it has
+    started: a popupmenu's first entry; a contingent popupmenu switched by its control's first
+    value (:func:`start_contingent_popups`); an array too large to display the array itself."""
     out = {}
     for p in params:
         if p.kind in ("pushbutton", "statictext"):
             if p.kind == "pushbutton":
                 out[p.name] = 0
             continue
-        if p.kind == "popupmenu":
+        if p.too_big_value is not None:
+            out[p.name] = p.too_big_value
+        elif p.kind == "popupmenu":
             out[p.name] = p.options[0] if p.options else ""
         elif p.kind == "checkbox":
             out[p.name] = 1 if p.default else 0
@@ -258,6 +314,88 @@ def defaults_of(params) -> dict:
             out[p.name] = string_value(string_grid(p.default))
         else:
             out[p.name] = p.default
+    start_contingent_popups(params, out)
+    return out
+
+
+class ContingentPopup:
+    """mrParamsDialog's state of a popupmenu whose default is a cell of cells and that is
+    contingent on another field (mrParamsParse's allValues): the list kept for each value of the
+    control (``lists``), the list the popup shows (``shown``) and the control value it was shown
+    for (``shown_for``, MATLAB's oldControlVal; 0 before the first switch)."""
+
+    def __init__(self, p: Param):
+        self.name = p.name
+        self.control = p.contingent
+        self.lists = [list(x) for x in p.all_values]
+        self.shown = list(p.options)                  # allValues{1}, until a switch
+        self.shown_for = 0
+
+    def switch(self, control_value, selected):
+        """buttonHandler's switch when the control is set to ``control_value`` (a number, None
+        when it is none; mrParamsDialog.m:653-698): first the list shown is kept for the value it
+        was shown for, with the entry ``selected`` put on top (putOnTopOfList) -- so it is
+        selected again when that value comes back --, then a value from 1 to the number of lists
+        shows that list with its first entry selected. Returns the list now shown, or None when
+        it does not change (0, or a value without a list)."""
+        if self.shown_for:
+            sel = str(selected) if selected is not None else None
+            kept = list(self.shown)
+            if sel in kept:
+                kept = [sel] + [x for x in kept if x != sel]
+            self.lists[self.shown_for - 1] = kept
+        v = control_value
+        if v is None or not np.isfinite(v) or v != int(v) or not 1 <= v <= len(self.lists):
+            return None
+        self.shown_for = int(v)
+        self.shown = list(self.lists[self.shown_for - 1])
+        return list(self.shown)
+
+
+def start_contingent_popups(params, values, keep=()) -> dict:
+    """mrParamsDialog's start-up (mrParamsDialog.m:345-350: buttonHandler for every field that
+    controls others, in their order): each contingent popupmenu with a list per value
+    (``all_values``) switches to the list of its control's value in ``values`` and selects its
+    first entry -- ``values`` is updated in place, except for the popups named in ``keep`` whose
+    value is in their new list (a value a caller set). Returns ``{name: ContingentPopup}``."""
+    popups = {}
+    for p in params:
+        if p.kind == "popupmenu" and p.all_values and p.contingent:
+            popups[p.name] = ContingentPopup(p)
+    if not popups:
+        return popups
+    for ctrl in params:
+        for state in popups.values():
+            if state.control != ctrl.name:
+                continue
+            shown = state.switch(_control_value(values.get(ctrl.name)), values.get(state.name))
+            if shown is None:
+                continue
+            if state.name in keep and str(values.get(state.name)) in shown:
+                continue
+            values[state.name] = shown[0] if shown else ""
+    return popups
+
+
+def switch_contingent_popups(popups, control, values) -> dict:
+    """buttonHandler after the user set the field ``control`` (mrParamsDialog.m:640-698): each
+    popup of ``popups`` (:func:`start_contingent_popups`' states) contingent on it keeps its list,
+    the selection on top, for the value it was shown for, and shows the list of the control's new
+    value with its first entry selected -- ``values`` updated in place. A control that holds no
+    number switches nothing (MATLAB leaves the branch: a popup of words, an empty field). Returns
+    ``{name: list now shown}`` for the popups whose list changed."""
+    out = {}
+    targets = [state for state in popups.values() if state.control == control]
+    if not targets:
+        return out
+    v = _control_value(values.get(control))
+    if v is None:
+        return out
+    for state in targets:
+        shown = state.switch(v, values.get(state.name))
+        if shown is not None:
+            values[state.name] = shown[0] if shown else ""
+            out[state.name] = shown
     return out
 
 
@@ -370,6 +508,21 @@ def step_field(p: Param, text, step, previous):
     if val is None or np.size(val) != 1:
         return previous
     return _checked(p, float(np.ravel(val)[0]) + float(step), previous)
+
+
+def step_text(p: Param, text, step):
+    """A number field's increment / decrement button: the text the field gets -- the number it
+    shows plus ``step`` (the dialog then reads it back as an edit: rounded, put inside minmax) --
+    or None when the field holds no number (an empty stimDuration: MATLAB's ``mrStr2num('')`` is
+    ``[]`` and ``[] + incdec`` leaves the field as it is, mrParamsDialog.m:556-560, 590-597)."""
+    val = mr_str2num(str(text))
+    if val is None or isinstance(val, str) or np.size(val) != 1:
+        return None
+    try:
+        x = float(np.ravel(np.asarray(val, dtype=float))[0])
+    except (TypeError, ValueError):
+        return None
+    return format_value(p, x + float(step))
 
 
 def _checked(p: Param, val: float, previous):
@@ -623,16 +776,13 @@ def mr_params_parse(params_info):
             elif x > mm[1]:
                 row[1] = float(mm[1])
         if info["type"] == "array" and _ml_isnumeric(row[1]):
-            from .prefs import get_pref
-            shape = np.shape(_ml_numeric_value(row[1]))
-            max_w = get_pref("maxArrayWidthForParamsDialog")
-            max_h = get_pref("maxArrayHeightForParamsDialog")
-            if len(shape) == 2 and ((max_w is not None and shape[1] > float(max_w))
-                                    or (max_h is not None and shape[0] > float(max_h))):
+            warning = _too_big_warning(fixed, _ml_numeric_value(row[1]))
+            if warning is not None:
                 info["tooBigArrayValue"] = info["value"]
-                info["value"] = "Array too large to display"
+                info["value"] = TOO_BIG_TEXT
                 info["editable"] = 0.0
                 info["type"] = "string"
+                info["description"] = "%s: %s" % (info["description"], warning)
                 for k in ("incdec", "incdecType", "minmax", "passCallbackOutput"):
                     info.pop(k, None)
         vars_.append(row)
@@ -691,11 +841,19 @@ def _ml_value(info):
     return value
 
 
-def mr_params_default(params_info) -> MatStruct:
+def mr_params_default(params_info, *, fix_contingent_popups=True) -> MatStruct:
     """``params = mrParamsDefault(paramsInfo)``: each entry's default -- a popupmenu's first
     entry, numbers for numeric types -- in a MatStruct in the entries' order, with ``[]`` (None)
     for an entry contingent on one whose default is 0, and ``paramInfo`` = the paramsInfo
-    (callbacks stored as function handles: :func:`stored_params_info`)."""
+    (callbacks stored as function handles: :func:`stored_params_info`).
+
+    FIX (``fix_contingent_popups``): a popupmenu with a list per value of its control (a cell of
+    cells contingent on another field: GLM_v2's phaseNum by taskNum) gets the first entry of the
+    list of its control's default -- what MATLAB's dialog shows and returns on OK. MATLAB's
+    mrParamsDefault takes the first entry of the *first* list (``varinfo.value{1}``,
+    mrParamsDefault.m:55-58), so a script recomputing a GLM_v2 analysis of task 2, phase 2
+    (getGlmScanParamsGUI puts the stored phase on top of task 2's list) analyses phase 1;
+    ``fix_contingent_popups=False`` reproduces that."""
     _vars, varinfo = mr_params_parse(params_info)
     params = MatStruct()
     for info in varinfo:
@@ -719,10 +877,27 @@ def mr_params_default(params_info) -> MatStruct:
                 params[name] = None                  # shut off by its control: []
                 continue
         params[name] = _ml_value(info)
+        if fix_contingent_popups and info["type"] == "popupmenu" and "contingentOn" in info \
+                and len(info.get("allValues", [])) > 1:
+            lst = _switched_default_list(info, varinfo[info["contingentOn"]])
+            if lst:
+                params[name] = lst[0]
         if "tooBigArrayValue" in info:
             params[name] = info["tooBigArrayValue"]
     params.paramInfo = stored_params_info(params_info)
     return params
+
+
+def _switched_default_list(info, ctrl_info):
+    """The list (of allValues) a contingent popupmenu shows once its control has its default --
+    the dialog's start-up buttonHandler: the control's value from 1 to the number of lists picks
+    one; None otherwise (the popup keeps its first list)."""
+    v = _control_value(_ml_value(ctrl_info))
+    lists = info["allValues"]
+    if v is None or not np.isfinite(v) or v != int(v) or not 1 <= v <= len(lists):
+        return None
+    lst = lists[int(v) - 1]
+    return _cell_list(lst) if _ml_iscell(lst) else [lst]
 
 
 def _cell_as_grid(value):
@@ -784,15 +959,19 @@ def _read_back(x, scalar: bool):
     return out
 
 
-def mr_params_get(params_info, values, *, get_unenabled=False) -> MatStruct:
+def mr_params_get(params_info, values, *, get_unenabled=False, parsed_info=False) -> MatStruct:
     """What MATLAB's modal mrParamsDialog returns (``mrParamsGet``) when OK is pressed with the
     fields showing ``values`` (the dict a dialog of gui/paramsdialog.py -- or a test -- answers):
     checkboxes 0/1; numbers read back from the text MATLAB shows (:func:`this_num2str`), a
-    numeric field left empty ``[]``; arrays element by element; a string array's strings with
-    its empty fields dropped; a popupmenu's entry (a number for a popupmenu of numbers);
-    pushbuttons their value (0); static text its text; ``[]`` (None) for every field the dialog
-    has disabled (:func:`enabled_fields`) unless ``get_unenabled``; ``paramInfo`` = the parsed
-    entries (mrParamsParse's ``vars``, callbacks stored as function handles)."""
+    numeric field left empty ``[]``; arrays element by element (an array too large to display:
+    the array given); a string array's strings with its empty fields dropped; a popupmenu's entry
+    (a number for a popupmenu of numbers); pushbuttons their value (0); static text its text;
+    ``[]`` (None) for every field the dialog has disabled (:func:`enabled_fields`) unless
+    ``get_unenabled``. ``paramInfo`` is the paramsInfo as given (mrParamsDialog.m:482 calls
+    ``mrParamsGet(vars)`` with its own argument), callbacks stored as function handles
+    (:func:`stored_params_info`); ``parsed_info`` gives mrParamsParse's entries instead -- what a
+    field's callback gets while the dialog is open (``mrParamsGet(gParams.vars)``: names fixed by
+    fixBadChars, ``''`` for ``[]``, logicals as numbers, numeric defaults put inside minmax)."""
     vars_, varinfo = mr_params_parse(params_info)
     widgets = parse_params_info(params_info)
     vals = defaults_of(widgets)
@@ -825,7 +1004,7 @@ def mr_params_get(params_info, values, *, get_unenabled=False) -> MatStruct:
         if not get_unenabled and not enabled.get(wp.name, True):
             value = None
         params[name] = value
-    params.paramInfo = stored_params_info(vars_)
+    params.paramInfo = stored_params_info(vars_ if parsed_info else params_info)
     return params
 
 

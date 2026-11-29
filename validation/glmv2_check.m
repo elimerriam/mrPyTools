@@ -24,11 +24,12 @@ function glmv2_check(sessionDir)
 %  Read-only for the user's data: nothing is written into the session. glmAnalysis saves the
 %  analysis it has just installed, unconditionally (glmAnalysis.m:1026 saveAnalysis -- which
 %  would also make the analysis folder: viewGet 'analysisdir' mkdirs it). For the run, a folder
-%  of tempname holding two stand-ins (stubs) is put first on the path: saveAnalysis.m, which
-%  only records the call (ref.runs(k).saveCalls) and writes nothing, and mrErrorDlg.m, which
-%  raises the error (mrTools' own mrErrorDlg stops in the debugger -- keyboard -- when the
-%  verbose preference is 'No', invisibly here since the command-window text of the calls is
-%  captured with evalc; so an error is recorded and the script goes on). The folder leaves the
+%  of tempname holding stand-ins (stubs) is put first on the path: saveAnalysis.m, which only
+%  records the call (ref.runs(k).saveCalls) and writes nothing, mrErrorDlg.m, which raises the
+%  error (mrTools' own mrErrorDlg stops in the debugger -- keyboard -- when the verbose
+%  preference is 'No', invisibly here since the command-window text of the calls is captured
+%  with evalc; so an error is recorded and the script goes on), and the loop guard
+%  (mrParamsDefault.m and glmv2CheckMrParamsDefault.m, below). The folder leaves the
 %  path and the disk at the end, also when an error stops the script (onCleanup), and every run
 %  first checks that which('saveAnalysis') is the stand-in: a run is not made otherwise. The
 %  code these calls run was read for any other write -- glmAnalysis, glmAnalysisGUI,
@@ -109,25 +110,38 @@ function glmv2_check(sessionDir)
 %    roiVisible             (f) as roiLoaded with analysisVolume 'Visible ROI(s)', showROIs
 %                           'selected' and ROI 1 current: only ROI 1 (box [81 83; 33 35; 21 23])
 %  The brief's (b) -- 'Or' with tTestSide 'Right' on two components -- is refused by
-%  getGlmTestParamsGUI.m:210 ("One-sided T-tests on several EV components with 'Or' combination
-%  are not implemented"; with defaultParams glmAnalysisGUI then returns []): it is the
-%  dialog-only case derivOrRight, and the runs split it into derivOr, derivAddRight and
-%  derivOneComponentLeft.
+%  getGlmTestParamsGUI.m:210-212 ("One-sided T-tests on several EV components with 'Or'
+%  combination are not implemented"): it is the dialog-only case derivOrRight, and the runs split
+%  it into derivOr, derivAddRight and derivOneComponentLeft.
 %
 %  The dialog-only cases (ref.defaultParams entries whose run is ''; nothing is run for them):
 %  defaults (nothing preset: the view's group, the whole volume), loadedRoiWithoutRois (switched
 %  to 'Whole volume' with a warning), deconvolutionDefaults, boxcarDefaults (durationS = the
-%  frame period), derivOrRight (refused: output []), nonOrthogonalRestriction (refused),
-%  emptyContrastAndFtest (the empty contrast and F-test are discarded), restrictionsWithoutNumber
-%  (restrictions given without numberFtests are dropped: getGlmEVParamsGUI.m:60-66 counts them
-%  only when the params have a field 'params'), emptyEV (an EV no condition feeds is removed;
-%  the then empty 4th contrast is discarded), fdrForcedByAlpha and fweForcedByAlpha
-%  (alphaContrastOverlay 'FDR' / 'FWE' switches the adjustment on), contrastsAll (contrasts =
-%  'all'), saveNamePreset (glmAnalysisGUI.m:40 replaces a given saveName by the current
-%  analysis' name -- none here), numberEVsTooLarge (6 -> 4, and the 6 default contrasts made
-%  before that cut lose their 2 empty rows), setValueRounding (stimDuration 2.4 s -> 3 s),
-%  wholeVolumeIgnoresBox (the subset box string becomes the scan's), visibleRoiWithoutSelection
-%  (showROIs 'selected', no current ROI: 'Whole volume').
+%  frame period), emptyContrastAndFtest (the empty contrast and F-test are discarded),
+%  restrictionsWithoutNumber (restrictions given without numberFtests are dropped:
+%  getGlmEVParamsGUI.m:60-66 counts them only when the params have a field 'params'), emptyEV (an
+%  EV no condition feeds is removed; the then empty 4th contrast is discarded), fdrForcedByAlpha
+%  and fweForcedByAlpha (alphaContrastOverlay 'FDR' / 'FWE' switches the adjustment on),
+%  contrastsAll (contrasts = 'all'), saveNamePreset (glmAnalysisGUI.m:40 replaces a given
+%  saveName by the current analysis' name -- none here), numberEVsTooLarge (6 -> 4, and the 6
+%  default contrasts made before that cut lose their 2 empty rows), setValueRounding
+%  (stimDuration 2.4 s -> 3 s), wholeVolumeIgnoresBox (the subset box string becomes the scan's),
+%  visibleRoiWithoutSelection (showROIs 'selected', no current ROI: 'Whole volume'); and two
+%  settings the statistics dialog refuses, derivOrRight (above) and nonOrthogonalRestriction (a
+%  restriction matrix whose rows are not orthogonal, getGlmTestParamsGUI.m:189-197). Those two
+%  cannot go through glmAnalysisGUI with defaultParams: on a refusal getGlmTestParamsGUI returns
+%  [] (getGlmTestParamsGUI.m:231-234), glmAnalysisGUI takes it for Cancel and goes back to the
+%  design dialog (glmAnalysisGUI.m:284-294, back to :268), whose mrParamsDefault answer is the
+%  same, and asks the statistics dialog again -- for ever (each pass also opens a warning
+%  dialog). So they record getGlmTestParamsGUI(thisView, params, 1) alone (testDialogCase): params
+%  are glmAnalysisGUI's output for an accepted variant (two-sided T-tests; an orthogonal
+%  restriction) with the refused setting made; output [] is the refusal. As a safety net against
+%  such loops, the folder of stand-ins also holds an mrParamsDefault.m that counts its calls
+%  (reset before every glmAnalysisGUI, getGlmTestParamsGUI, glmAnalysis and HRF call) and
+%  errors past 60 -- a normal glmAnalysisGUI call makes about 10 -- and otherwise runs a copy of
+%  mrTools' own mrParamsDefault.m, written at run time under the name glmv2CheckMrParamsDefault
+%  (the same code: only the function line is renamed). It is checked on one call before use, and
+%  left out (ref.loopGuard says why) when the copy cannot be made or fails.
 %
 %  ref layout (MATLAB's 1-based numbers; a "box" is [x1 x2; y1 y2; z1 z2] in scan voxels,
 %  inclusive). Every numeric or logical array whose first three dimensions are the scan's
@@ -150,8 +164,10 @@ function glmv2_check(sessionDir)
 %                          maxArrayWidthForParamsDialog, maxArrayHeightForParamsDialog,
 %                          overwritePolicy
 %    ref.which             one field per function: which(name,'-all') (a cell; the first entry
-%                          ran -- saveAnalysis and mrErrorDlg list the stand-ins first;
-%                          transformStatistic also exists in PluginAlt/Nottingham)
+%                          ran -- saveAnalysis, mrErrorDlg and (with the loop guard)
+%                          mrParamsDefault list the stand-ins first; transformStatistic also
+%                          exists in PluginAlt/Nottingham)
+%    ref.loopGuard         'on' (the counting mrParamsDefault stand-in was used) or 'off: <why>'
 %    ref.session           groupName ('Concatenation'), groupNum, nScans (1), scanNum (1),
 %                          description, scanDims ([120 120 52]), nFrames (1680), framePeriod (1.5),
 %                          junkFrames, totalJunkedFrames, tseriesFile, stimFileNames (cell),
@@ -170,10 +186,15 @@ function glmv2_check(sessionDir)
 %                          hrfParams given), sampleDuration, sampleDelay ([]: not given),
 %                          paramsOut and hrf ([nSamples x nComponents]) from feval(model, params,
 %                          sampleDuration, sampleDelay, 1), error ('' if none)
-%    ref.defaultParams     1 x N struct array, every glmAnalysisGUI call (defaultParams = 1, no
-%                          dialog shown), in the order made: name, run (the run that used the
-%                          output; '' for a dialog-only case), preset (the params given), output
-%                          (glmAnalysisGUI's params; [] when its checks refused the settings), log
+%    ref.defaultParams     1 x N struct array, every dialog call (defaultParams = 1, no dialog
+%                          shown), in the order made: name, run (the run that used the output;
+%                          '' for a dialog-only case), dialog ('glmAnalysisGUI', or
+%                          'getGlmTestParamsGUI' for derivOrRight and nonOrthogonalRestriction),
+%                          preset (the params given to glmAnalysisGUI; for the test-dialog cases
+%                          the accepted variant's preset with the refused setting made), input
+%                          (getGlmTestParamsGUI's params: the accepted variant's glmAnalysisGUI
+%                          output with the refused setting made; [] for glmAnalysisGUI), output
+%                          (the dialog's params; [] when its checks refused the settings), log
 %                          (the command-window text: the dialogs' warnings), error, seconds
 %    ref.runs              1 x N struct array, one glmAnalysis(thisView, params) each: name,
 %                          description, expectVolume ('Subset box' | 'Loaded ROI(s)' |
@@ -230,8 +251,9 @@ function glmv2_check(sessionDir)
 %  interrogators (suite glmv2plots).
 %
 %  Run time: each run reads the whole 5 GB time series once (cbiReadNifti reads whole volumes
-%  when x or y is restricted), about 5-15 s; with the 31 glmAnalysisGUI calls about 3-5 minutes
-%  in all. The file is about 10-20 MB. Needs mrTools (with Plugin/GLM_v2) and mgl on the path,
+%  when x or y is restricted), about 5-15 s; with the 31 glmAnalysisGUI calls and the 2
+%  getGlmTestParamsGUI calls about 3-5 minutes in all. The file is about 10-20 MB. Needs mrTools
+%  (with Plugin/GLM_v2) and mgl on the path,
 %  the Statistics and Machine Learning Toolbox, and mrLoadRet not running. ref.meta
 %  (referenceMeta.m) records the MATLAB version, the mrTools commit, the date and the arguments.
 %
@@ -312,8 +334,9 @@ if prefHad, prefValue = mrDEFAULTS.prefs.maxBlocksize; end
 sessionBefore = folderState(sessionDir);
 stubDir = tempname;
 cleanupObj = onCleanup(@() cleanUp(origDir, oldFigs, stubDir, prefHad, prefValue)); %#ok<NASGU>
-makeStubs(stubDir);
-fprintf('(glmv2_check) stand-ins for saveAnalysis and mrErrorDlg in %s\n', stubDir);
+ref.loopGuard = makeStubs(stubDir);
+fprintf('(glmv2_check) stand-ins for saveAnalysis and mrErrorDlg in %s (loop guard %s)\n', ...
+        stubDir, ref.loopGuard);
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % the view: group Concatenation, scan 1
@@ -326,10 +349,11 @@ if isempty(groupNum)
 end
 v = viewSet(v, 'curGroup', groupNum);
 v = viewSet(v, 'curScan', SCAN); %#ok<NASGU>
-if ~stubActive('saveAnalysis', stubDir) || ~stubActive('mrErrorDlg', stubDir)
+if ~stubActive('saveAnalysis', stubDir) || ~stubActive('mrErrorDlg', stubDir) || ...
+   (strcmp(ref.loopGuard, 'on') && ~stubActive('mrParamsDefault', stubDir))
   % newView's mlrPath may have re-added mrTools above the stand-ins: put them first again
   addpath(stubDir);
-  clear('saveAnalysis', 'mrErrorDlg');
+  clear('saveAnalysis', 'mrErrorDlg', 'mrParamsDefault', 'glmv2CheckMrParamsDefault');
 end
 
 ref.prefs = struct;
@@ -431,6 +455,7 @@ for i = 1:size(hrfCases, 1)
   H.hrf = [];
   H.error = '';
   try
+    resetLoopGuard();
     [paramsOut, hrf] = feval(H.model, H.params, H.sampleDuration, H.sampleDelay, 1);
     H.paramsOut = sanitize(paramsOut, [], []);
     H.hrf = hrf;
@@ -473,14 +498,18 @@ guis{end+1} = guiCase(viewNum, 'loadedRoiWithoutRois', ...
 guis{end+1} = guiCase(viewNum, 'deconvolutionDefaults', ...
                       setFields(base, 'hrfModel', 'hrfDeconvolution'), '');
 guis{end+1} = guiCase(viewNum, 'boxcarDefaults', setFields(base, 'hrfModel', 'hrfBoxcar'), '');
-guis{end+1} = guiCase(viewNum, 'derivOrRight', ...
-                      setFields(base, 'hrfParams', deriv, 'componentsCombination', 'Or', ...
-                                'componentsToTest', [1 1], 'tTestSide', 'Right', ...
-                                'contrasts', [1 -1 0 0]), '');
-guis{end+1} = guiCase(viewNum, 'nonOrthogonalRestriction', ...
-                      setFields(base, 'contrasts', [1 -1 0 0], 'numberFtests', 1, ...
-                                'restrictions', {[1 1 0 0; 1 0 0 0]}, ...
-                                'fTestNames', {'not orthogonal'}), '');
+% the two settings getGlmTestParamsGUI refuses: through glmAnalysisGUI with defaultParams they
+% loop for ever (header), so the statistics dialog is called alone, on glmAnalysisGUI's params
+% for an accepted variant (two-sided T-tests; an orthogonal restriction) with the setting made
+guis{end+1} = testDialogCase(viewNum, 'derivOrRight', ...
+                             setFields(base, 'hrfParams', deriv, 'componentsCombination', 'Or', ...
+                                       'componentsToTest', [1 1], 'contrasts', [1 -1 0 0]), ...
+                             {'tTestSide', 'Right'});
+guis{end+1} = testDialogCase(viewNum, 'nonOrthogonalRestriction', ...
+                             setFields(base, 'contrasts', [1 -1 0 0], 'numberFtests', 1, ...
+                                       'restrictions', {[1 -1 0 0; 0 0 1 -1]}, ...
+                                       'fTestNames', {'not orthogonal'}), ...
+                             {'restrictions', {[1 1 0 0; 1 0 0 0]}});
 guis{end+1} = guiCase(viewNum, 'emptyContrastAndFtest', ...
                       setFields(base, 'contrasts', [1 0 0 0; 0 0 0 0; 0 1 0 0], ...
                                 'numberFtests', 2, 'restrictions', {zeros(3, 4), eye(4)}, ...
@@ -877,20 +906,85 @@ function [out, err] = callGlmAnalysisGUI(v, preset)
 out = [];
 err = [];
 try
+  resetLoopGuard();
   out = glmAnalysisGUI('thisView', v, 'params', preset, 'defaultParams', 1);
 catch e
   err = e;
 end
+
+function [out, err] = callGlmTestParamsGUI(v, params)
+out = [];
+err = [];
+try
+  resetLoopGuard();
+  out = getGlmTestParamsGUI(v, params, 1);
+catch e
+  err = e;
+end
+
+function G = testDialogCase(viewNum, name, acceptedPreset, changes)
+% getGlmTestParamsGUI(thisView, params, 1) alone (dialog-only): params are glmAnalysisGUI's
+% output for acceptedPreset with the name / value pairs of changes set -- the setting its checks
+% refuse, which through glmAnalysisGUI with defaultParams would loop for ever (header). An error
+% is recorded (G.error), never fatal
+G = emptyGui;
+G.name = name;
+G.run = '';
+G.dialog = 'getGlmTestParamsGUI';
+out = [];
+err = [];
+accepted = [];
+t0 = tic;
+try
+  G.preset = sanitize(setFields(acceptedPreset, changes{:}), [], []);
+  v = viewGet(viewNum, 'view');
+  h = @callGlmAnalysisGUI;
+  evalc('[accepted, err] = h(v, acceptedPreset);');
+  if ~isempty(err)
+    error('glmv2check:accepted', 'glmAnalysisGUI failed on the accepted variant: %s', ...
+          errorText(err));
+  end
+  if isempty(accepted) || ~isstruct(accepted)
+    error('glmv2check:accepted', 'glmAnalysisGUI refused the accepted variant');
+  end
+  given = setFields(accepted, changes{:});
+  G.input = sanitize(given, [], []);
+  h2 = @callGlmTestParamsGUI;
+  G.log = evalc('[out, err] = h2(v, given);');
+catch e
+  err = e;
+end
+G.seconds = toc(t0);
+if ~isempty(err)
+  G.error = errorText(err);
+end
+try
+  G.output = sanitize(out, [], []);
+catch e
+  G.error = ['sanitize: ' errorText(e)];
+end
+if isempty(out)
+  outcome = 'refused (no params)';
+else
+  outcome = 'params';
+end
+fprintf('(glmv2_check)   %-28s getGlmTestParamsGUI: %s%s\n', name, outcome, errorNote(G.error));
 
 function [v2, pOut, err] = callGlmAnalysis(v, params)
 v2 = [];
 pOut = [];
 err = [];
 try
+  resetLoopGuard();
   [v2, pOut] = glmAnalysis(v, params);
 catch e
   err = e;
 end
+
+function resetLoopGuard
+% the loop guard's count of mrParamsDefault calls starts again (makeStubs)
+global gGlmv2CheckDefaultCalls
+gGlmv2CheckDefaultCalls = 0;
 
 function problem = checkParams(params, expectVolume, scanNum, runBox)
 % '' if glmAnalysisGUI gave the intended settings and the analysis is small, else why not
@@ -1078,10 +1172,13 @@ R.error = '';
 R.seconds = NaN;
 
 function G = emptyGui
+% every dialog call's fields, in one order (so that the calls make a struct array)
 G = struct;
 G.name = '';
 G.run = '';
+G.dialog = 'glmAnalysisGUI';
 G.preset = [];
+G.input = [];
 G.output = [];
 G.log = '';
 G.error = '';
@@ -1210,8 +1307,9 @@ w = which(name);
 tf = ~isempty(w) && (strcmp(w, fullfile(stubDir, [name '.m'])) || ...
                      ~isempty(strfind(w, [leaf filesep name '.m']))); %#ok<STREMP>
 
-function makeStubs(stubDir)
-% the stand-ins, in a folder of tempname put first on the path (cleanUp removes both)
+function loopGuard = makeStubs(stubDir)
+% the stand-ins, in a folder of tempname put first on the path (cleanUp removes both); returns
+% the loop guard's state ('on', or 'off: <why>')
 if ~mkdir(stubDir)
   error('(glmv2_check) could not make the folder %s for the stand-ins', stubDir);
 end
@@ -1235,8 +1333,72 @@ writeLines(fullfile(stubDir, 'mrErrorDlg.m'), {
   'if ~ischar(errstr), errstr = num2str(errstr); end'
   'error(''glmv2check:mrErrorDlg'', ''%s'', errstr);'
   });
+% the loop guard: mrTools' own mrParamsDefault.m copied under another name (only its function
+% line renamed), behind a stand-in that counts the calls since resetLoopGuard and errors past
+% 60 -- read before the folder goes on the path, so which() finds mrTools' file
+loopGuard = 'off: mrParamsDefault.m not found as an .m file';
+src = which('mrParamsDefault');
+[~, ~, ext] = fileparts(src);
+if ~isempty(src) && strcmp(ext, '.m')
+  txt = fileread(src);
+  renamed = regexprep(txt, '^(\s*function\s+(?:[^=\n]*=\s*)?)mrParamsDefault\>', ...
+                      '$1glmv2CheckMrParamsDefault', 'once', 'lineanchors');
+  if strcmp(renamed, txt)
+    loopGuard = sprintf('off: no function line to rename in %s', src);
+  else
+    fid = fopen(fullfile(stubDir, 'glmv2CheckMrParamsDefault.m'), 'w');
+    if fid < 0
+      loopGuard = 'off: could not write the copy';
+    else
+      fwrite(fid, renamed, 'char');
+      fclose(fid);
+      writeLines(fullfile(stubDir, 'mrParamsDefault.m'), {
+        'function params = mrParamsDefault(paramInfo)'
+        '% MRPARAMSDEFAULT  written by glmv2_check for its run and deleted after it: mrTools'''
+        '% own mrParamsDefault (its copy glmv2CheckMrParamsDefault) behind a counter. With'
+        '% defaultParams, glmAnalysisGUI asks for the same default answer again whenever one of'
+        '% its checks refuses it -- for ever --, so past 60 calls since glmv2_check reset the'
+        '% counter (before each glmAnalysisGUI, getGlmTestParamsGUI, glmAnalysis and HRF call;'
+        '% a normal glmAnalysisGUI call makes about 10) this raises an error, which glmv2_check'
+        '% records.'
+        'global gGlmv2CheckDefaultCalls'
+        'if isempty(gGlmv2CheckDefaultCalls), gGlmv2CheckDefaultCalls = 0; end'
+        'gGlmv2CheckDefaultCalls = gGlmv2CheckDefaultCalls + 1;'
+        'if gGlmv2CheckDefaultCalls > 60'
+        '  error(''glmv2check:loop'', [''(glmv2_check) mrParamsDefault called %i times in one '' ...'
+        '        ''dialog call: the dialogs loop (a check refuses the default answer, which is '' ...'
+        '        ''asked for again)''], gGlmv2CheckDefaultCalls);'
+        'end'
+        'params = glmv2CheckMrParamsDefault(paramInfo);'
+        });
+      loopGuard = 'on';
+    end
+  end
+end
 addpath(stubDir);
-clear('saveAnalysis', 'mrErrorDlg');
+clear('saveAnalysis', 'mrErrorDlg', 'mrParamsDefault', 'glmv2CheckMrParamsDefault');
+if strcmp(loopGuard, 'on')
+  % check the guard on one call before relying on it; without it the script runs as before
+  ok = false;
+  try
+    resetLoopGuard();
+    probe = mrParamsDefault({{'glmv2CheckProbe', 1, 'probe'}});
+    ok = stubActive('mrParamsDefault', stubDir) && isstruct(probe) && ...
+         isfield(probe, 'glmv2CheckProbe') && isequal(probe.glmv2CheckProbe, 1) && ...
+         isfield(probe, 'paramInfo');
+  catch e
+    loopGuard = ['off: the stand-in failed its check: ' e.message];
+  end
+  if ~ok
+    if strcmp(loopGuard, 'on'), loopGuard = 'off: the stand-in failed its check'; end
+    for f = {'mrParamsDefault.m', 'glmv2CheckMrParamsDefault.m'}
+      if exist(fullfile(stubDir, f{1}), 'file'), delete(fullfile(stubDir, f{1})); end
+    end
+    rmpath(stubDir);
+    addpath(stubDir);
+    clear('mrParamsDefault', 'glmv2CheckMrParamsDefault');
+  end
+end
 
 function writeLines(fileName, lines)
 fid = fopen(fileName, 'w');
@@ -1256,11 +1418,12 @@ try
 catch
 end
 try
-  clear('saveAnalysis', 'mrErrorDlg');
+  clear('saveAnalysis', 'mrErrorDlg', 'mrParamsDefault', 'glmv2CheckMrParamsDefault');
 catch
 end
 try
-  stubFiles = {'saveAnalysis.m', 'mrErrorDlg.m'};
+  stubFiles = {'saveAnalysis.m', 'mrErrorDlg.m', 'mrParamsDefault.m', ...
+               'glmv2CheckMrParamsDefault.m'};
   for i = 1:length(stubFiles)
     f = fullfile(stubDir, stubFiles{i});
     if exist(f, 'file')
@@ -1293,7 +1456,7 @@ catch
 end
 removeStubs(stubDir);
 try
-  clear global gGlmv2CheckSaveCalls
+  clear global gGlmv2CheckSaveCalls gGlmv2CheckDefaultCalls
 catch
 end
 try

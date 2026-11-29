@@ -28,10 +28,14 @@ from mrpytools.roi import transform as T
 # ==============================================================================================
 def convn_same(A, K):
     """MATLAB convn(A,K,'same'): C(c) = sum_j A(j) K(c-j+1) over the full size, then the central
-    part from floor(size(K)/2)+1 (1-based)."""
+    part from floor(size(K)/2)+1 (1-based). An empty kernel (a cube's ones(2*0)) gives zeros the
+    size of A (assumed: glmv2tools_check.m section A records MATLAB's expandROI with such
+    kernels)."""
     A = np.asarray(A, float)
     K = np.asarray(K, float)
     K = K.reshape(K.shape + (1,) * (A.ndim - K.ndim))
+    if K.size == 0:
+        return np.zeros(A.shape)
     full = np.zeros(tuple(a + k - 1 for a, k in zip(A.shape, K.shape)))
     for idx in np.ndindex(K.shape):
         if K[idx]:
@@ -40,9 +44,23 @@ def convn_same(A, K):
     return full[tuple(slice(o, o + a) for o, a in zip(off, A.shape))]
 
 
+def fixed_ellipsoid(m):
+    """mrPyTools' sphere or disc kernel for the whole-number margins ``m`` (2 or 3), computed
+    point by point with exact fractions: (x/m1)^2 + ... <= 1 over the axes whose margin is not 0
+    (an axis of margin 0 has only x = 0)."""
+    from fractions import Fraction
+    m = [int(k) for k in m]
+    kernel = np.zeros(tuple(2 * k + 1 for k in m), dtype=bool)
+    for idx in np.ndindex(kernel.shape):
+        s = sum((Fraction(i - k, k) ** 2 for i, k in zip(idx, m) if k), Fraction(0))
+        kernel[idx] = s <= 1
+    return kernel
+
+
 def matlab_expand(coords, margin, kernel_type="sphere", fixed=False):
     """expandROI.m:31-104 (after its argument checks), line by line; ``fixed``: mrPyTools'
-    kernels (cube/square 2m+1 wide; a disc's or square's margin [m m 0] without the sign
+    kernels (cube/square 2m+1 wide; spheres and discs <= 1 with no extent along an axis of
+    margin 0, :func:`fixed_ellipsoid`; a disc's or square's margin [m m 0] without the sign
     refusal). Returns 3 x N coordinates."""
     margin = np.ravel(np.asarray(margin, float))
     if margin.size == 1:
@@ -63,7 +81,9 @@ def matlab_expand(coords, margin, kernel_type="sphere", fixed=False):
         volume = 1 - volume
     m = margin.astype(int)
     with np.errstate(divide="ignore", invalid="ignore"):
-        if kernel_type == "sphere":
+        if kernel_type == "sphere" and fixed:
+            kernel = fixed_ellipsoid(m)
+        elif kernel_type == "sphere":
             X, Y, Z = np.meshgrid(np.arange(-m[0], m[0] + 1), np.arange(-m[1], m[1] + 1),
                                   np.arange(-m[2], m[2] + 1), indexing="ij")
             kernel = np.zeros((2 * m[0] + 1, 2 * m[1] + 1, 2 * m[2] + 1))
@@ -73,6 +93,8 @@ def matlab_expand(coords, margin, kernel_type="sphere", fixed=False):
             kernel = np.ones(tuple(2 * m + (1 if fixed else 0)))
         elif kernel_type == "square":
             kernel = np.ones(tuple(2 * m[:2] + (1 if fixed else 0)))
+        elif fixed:
+            kernel = fixed_ellipsoid(m[:2])
         else:
             X, Y = np.meshgrid(np.arange(-m[0], m[0] + 1), np.arange(-m[1], m[1] + 1),
                                indexing="ij")
@@ -156,7 +178,9 @@ def test_dilation_is_convn_same(kshape):
 @pytest.mark.parametrize("margin,kernel", [
     (1, "sphere"), (2, "sphere"), (3, "sphere"), ([2, 3, 1], "sphere"), (-1, "sphere"),
     (-2, "sphere"), (1, "cube"), (2, "cube"), ([1, 2, 1], "cube"), (-1, "cube"), (-2, "disc"),
-    (-1, "square"), ([-2, -1], "disc"), (0, "sphere"), (0, "cube")])
+    (-1, "square"), ([-2, -1], "disc"), (0, "sphere"), (0, "cube"), ([2, 2, 1], "sphere"),
+    ([3, 3, 3], "sphere"), ([-2, -2, 0], "sphere"), ([-1, -1, 0], "cube"), ([-2, 0], "disc"),
+    ([-1, 0], "square"), ([0, 0, -2], "sphere"), (0, "disc"), (0, "square")])
 @pytest.mark.parametrize("seed", [1, 2])
 def test_expand_roi_is_matlabs(margin, kernel, seed, headless_ui):
     roi = _blob(seed)
@@ -168,6 +192,26 @@ def test_expand_roi_is_matlabs(margin, kernel, seed, headless_ui):
     fixed = T.expand_roi(roi, margin, kernel)
     np.testing.assert_array_equal(fixed.coords, matlab_expand(roi.coords, margin, kernel,
                                                               fixed=True))
+    if np.all(np.ravel(margin) == 0):                     # a margin of 0 changes nothing
+        assert _set(fixed.coords) == _set(roi.coords)
+        assert got.coords.shape[1] == 0                   # (MATLAB: its kernel is empty)
+
+
+@pytest.mark.parametrize("m", [(1, 1, 1), (2, 2, 2), (3, 2, 1), (2, 2, 1), (3, 3, 3), (4, 3, 2),
+                               (2, 0, 1), (0, 0, 3), (0, 0, 0), (5, 3, 0), (3, 3), (2, 0)])
+def test_the_fixed_kernels_compare_in_integers(m):
+    """The sphere and disc kernels: (x/m1)^2 + ... <= 1 exactly (integers, no rounding ties such
+    as 1/9 + 4/9 + 4/9 for a radius of 3), no extent along an axis of margin 0."""
+    kind = "sphere" if len(m) == 3 else "disc"
+    got = T._expand_kernel(kind, np.array(m + (0,) * (3 - len(m)), float))
+    np.testing.assert_array_equal(got, fixed_ellipsoid(m))
+    assert got.dtype == bool and got.shape == tuple(2 * k + 1 for k in m)
+    # MATLAB's: strictly < 1, and an element of 0 empties the kernel (0/0)
+    matlab_kernel = T._expand_kernel(kind, np.array(m + (0,) * (3 - len(m)), float), matlab=True)
+    if 0 in m:
+        assert not matlab_kernel.any()
+    else:
+        assert (matlab_kernel <= got).all() and matlab_kernel.sum() < got.sum()
 
 
 @pytest.mark.parametrize("margin,kernel", [(1, "disc"), (2, "disc"), (1, "square"), (2, "square"),
@@ -186,32 +230,78 @@ def test_positive_disc_and_square_are_fixed(margin, kernel, headless_ui):
 
 def test_expand_known_answers(headless_ui):
     one = MatStruct(name="v", coords=np.array([[5.0], [6.0], [7.0], [1.0]]))
-    # sphere: the voxels at a distance < margin (a margin of 1 adds nothing; 2 gives 3x3x3)
-    assert _set(T.expand_roi(one, 1).coords) == {(5, 6, 7)}
-    assert _set(T.expand_roi(one, 2).coords) == {(5 + a, 6 + b, 7 + c) for a in (-1, 0, 1)
-                                                 for b in (-1, 0, 1) for c in (-1, 0, 1)}
+    box1 = {(5 + a, 6 + b, 7 + c) for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)}
+    # sphere: the voxels at a distance <= margin -- a margin of 1 adds the 6 neighbours, 2 the
+    # 33 voxels of x^2+y^2+z^2 <= 4; MATLAB's '<': 1 adds nothing, 2 gives 3x3x3
+    assert _set(T.expand_roi(one, 1).coords) == {(5, 6, 7), (4, 6, 7), (6, 6, 7), (5, 5, 7),
+                                                 (5, 7, 7), (5, 6, 6), (5, 6, 8)}
+    assert len(_set(T.expand_roi(one, 2).coords)) == 33
+    assert _set(T.expand_roi(one, 1, matlab=True).coords) == {(5, 6, 7)}
+    assert _set(T.expand_roi(one, 2, matlab=True).coords) == box1
+    # a sphere of margin [2 2 1]: 13 voxels in its plane and one above and below; MATLAB's is a
+    # flat 3x3 square
+    assert len(_set(T.expand_roi(one, [2, 2, 1]).coords)) == 15
+    assert _set(T.expand_roi(one, [2, 2, 1], matlab=True).coords) == \
+        {(5 + a, 6 + b, 7) for a in (-1, 0, 1) for b in (-1, 0, 1)}
     # cube of half-side 1: 3x3x3 centred; MATLAB's 2x2x2 kernel adds the voxels below only
-    assert _set(T.expand_roi(one, 1, "cube").coords) == \
-        _set(T.expand_roi(one, 2, "sphere").coords)
+    assert _set(T.expand_roi(one, 1, "cube").coords) == box1
     assert _set(T.expand_roi(one, 1, "cube", matlab=True).coords) == \
         {(5 + a, 6 + b, 7 + c) for a in (-1, 0) for b in (-1, 0) for c in (-1, 0)}
     # disc and square in the x-y plane
     assert _set(T.expand_roi(one, 1, "square").coords) == {(5 + a, 6 + b, 7) for a in (-1, 0, 1)
                                                           for b in (-1, 0, 1)}
-    assert len(_set(T.expand_roi(one, 2, "disc").coords)) == 9
+    assert len(_set(T.expand_roi(one, 2, "disc").coords)) == 13
     # trimming a 5x5x5 cube: a cube of half-side 1 removes one layer on every side
     cube = MatStruct(name="c", coords=np.array([[x, y, z, 1.0] for x in range(1, 6)
                                                 for y in range(1, 6) for z in range(1, 6)]).T)
-    assert _set(T.expand_roi(cube, -1, "cube").coords) == {(x, y, z) for x in range(2, 5)
-                                                           for y in range(2, 5)
-                                                           for z in range(2, 5)}
+    inner = {(x, y, z) for x in range(2, 5) for y in range(2, 5) for z in range(2, 5)}
+    assert _set(T.expand_roi(cube, -1, "cube").coords) == inner
     # (MATLAB's 2x2x2 kernel: only the upper layer goes)
     assert _set(T.expand_roi(cube, -1, "cube", matlab=True).coords) == \
         {(x, y, z) for x in range(1, 5) for y in range(1, 5) for z in range(1, 5)}
+    # a sphere of margin 1 trims a layer too (a voxel goes when one of its 6 neighbours is out);
+    # MATLAB's removes nothing
+    assert _set(T.expand_roi(cube, -1).coords) == inner
+    assert _set(T.expand_roi(cube, -1, matlab=True).coords) == _set(cube.coords)
     # MATLAB's order: find over the box, x fastest
-    c = T.expand_roi(one, 2).coords
+    c = T.expand_roi(one, 2, matlab=True).coords
     np.testing.assert_array_equal(c[:, :3], [[4, 5, 6], [5, 5, 5], [6, 6, 6]])
+    np.testing.assert_array_equal(T.expand_roi(one, 2).coords[:, :2], [[5, 4], [6, 5], [5, 6]])
     assert headless_ui.warnings == []
+
+
+def test_zero_margins(headless_ui):
+    """A margin of 0 along an axis gives the kernel no extent along it: a margin of 0 changes
+    nothing; a negative margin with a 0 trims in the other axes only. MATLAB's 0 empties every
+    kernel (0/0 in a sphere or disc, ones(2*0) for a cube or square): a margin of 0 empties the
+    ROI, and a trim with a 0 -- which its sign check lets through -- returns the whole box."""
+    cube = MatStruct(name="c", coords=np.array([[x, y, z, 1.0] for x in range(1, 6)
+                                                for y in range(1, 6) for z in range(1, 6)]).T)
+    all_voxels = _set(cube.coords)
+    for kernel in T.EXPAND_KERNELS:
+        assert _set(T.expand_roi(cube, 0, kernel).coords) == all_voxels, kernel
+        assert T.expand_roi(cube, 0, kernel, matlab=True).coords.shape == (3, 0), kernel
+    # [-2 -2 0]: a disc of radius 2 trims each slice down to its centre (a voxel stays when
+    # every point within 2 voxels in its plane is inside); MATLAB: the 9 x 9 x 5 box
+    assert _set(T.expand_roi(cube, [-2, -2, 0]).coords) == {(3, 3, z) for z in range(1, 6)}
+    whole = T.expand_roi(cube, [-2, -2, 0], matlab=True)
+    assert whole.coords.shape[1] == 405 and _set(whole.coords) == \
+        {(x, y, z) for x in range(-1, 8) for y in range(-1, 8) for z in range(1, 6)}
+    # [-1 -1 0] cube: one layer off in x and y only; MATLAB's ones(2,2,0): the 7 x 7 x 5 box
+    assert _set(T.expand_roi(cube, [-1, -1, 0], "cube").coords) == \
+        {(x, y, z) for x in range(2, 5) for y in range(2, 5) for z in range(1, 6)}
+    assert T.expand_roi(cube, [-1, -1, 0], "cube", matlab=True).coords.shape[1] == 245
+    # a disc of margin [-2 0]: a line of 5 along x; MATLAB: the box
+    assert _set(T.expand_roi(cube, [-2, 0], "disc").coords) == \
+        {(3, y, z) for y in range(1, 6) for z in range(1, 6)}
+    assert T.expand_roi(cube, [-2, 0], "disc", matlab=True).coords.shape[1] == 9 * 5 * 5
+    # positive margins with a 0 are refused for a sphere or cube (MATLAB's sign check: a 0 is
+    # not positive), and for a disc or square in its plane
+    for margin, kernel in (([2, 2, 0], "sphere"), ([1, 0, 1], "cube"), ([2, 0], "disc"),
+                           ([0, 1], "square")):
+        assert T.expand_roi(cube, margin, kernel) is None
+    assert headless_ui.warnings == ["(expandROI) All elements of margin must have the same "
+                                    "sign"] * 4
 
 
 def test_expand_refusals_and_errors(headless_ui):
@@ -299,23 +389,40 @@ def test_divide_known_answer(headless_ui):
         T.divide_roi(cube, 0, 1, 1)
     with pytest.raises(ValueError, match="real integers"):
         T.divide_roi(cube, 1.5, 1, 1)
-    with pytest.raises(IndexError):
-        T.divide_roi(MatStruct(name="e", coords=np.zeros((4, 0))), 2, 1, 1)
     with pytest.raises(ValueError, match="there were 2 results"):
         T.divide_roi(MatStructArray([cube, cube]), 2, 1, 1)
     assert headless_ui.warnings == ["(divideROI) pass only one ROI at a time"]
 
 
+@pytest.mark.parametrize("coords", [np.zeros((4, 0)), np.zeros((3, 0)), None])
+def test_divide_an_roi_without_voxels(coords, headless_ui):
+    """An ROI without voxels is skipped with a warning; MATLAB divides it into numberX*numberY*
+    numberZ ROIs without voxels (unique of nothing, rem(0,n) and reshapes of no elements are
+    valid -- also for 4-row coordinates)."""
+    empty = MatStruct(name="e", coords=coords, color="red")
+    assert T.divide_roi(empty, 2, 3, 1) is None
+    assert headless_ui.warnings == ["(divideROI) ROI e has no voxels: nothing to divide, "
+                                    "skipping it"]
+    parts = T.divide_roi(empty, 2, 3, 1, matlab=True)
+    assert [p.name for p in parts] == [f"e_{i:03d}" for i in range(1, 7)]
+    assert all(p.coords.shape == (3, 0) and p.color == "red" for p in parts)
+    assert empty.coords is coords                         # (the ROI given is not changed)
+    assert len(headless_ui.warnings) == 1
+    # the number of divisions is checked first, as MATLAB's rem and reshape do
+    with pytest.raises(ValueError, match="NaN"):
+        T.divide_roi(empty, 2, 0, 1)
+    with pytest.raises(ValueError, match="real integers"):
+        T.divide_roi(empty, 2.5, 1, 1, matlab=True)
+
+
 # ==============================================================================================
 # the table of functions, the arguments
 # ==============================================================================================
-def test_the_table_and_the_preference_folders(tmp_path, monkeypatch, headless_ui):
-    assert T.transform_function_names() == ["divideROI", "expandROI"]
-    assert T.find_transform_function("expandROI") is T.expand_roi
-    assert T.transform_function_help("expandROI").startswith("expandROI.m")
-    assert "usage: rois = divideROI" in T.transform_function_help("divideROI")
-    with pytest.raises(NameError, match="Unrecognized function or variable 'nothing'"):
-        T.find_transform_function("nothing")
+def _preference_folder(tmp_path, monkeypatch):
+    """A 'roiTransformPaths' folder (the preference patched to name it, with an empty name and a
+    missing folder around it): shrinkROI.py, matlabOnly.m, expandROI.m (a registered name),
+    countROI.py -- which appends 'x' to runs.txt whenever the file is run --, nodocROI.py and
+    brokenROI.py. Returns (folder, the runs file)."""
     folder = tmp_path / "transforms"
     folder.mkdir()
     (folder / "shrinkROI.py").write_text(
@@ -323,11 +430,31 @@ def test_the_table_and_the_preference_folders(tmp_path, monkeypatch, headless_ui
         '    return roi\n')
     (folder / "matlabOnly.m").write_text("function roi = matlabOnly(roi)\n")
     (folder / "expandROI.m").write_text("function roi = expandROI(roi)\n")   # (registered wins)
+    runs = tmp_path / "runs.txt"
+    (folder / "countROI.py").write_text(
+        '"""The module\'s help."""\n'
+        f'open({str(runs)!r}, "a").write("x")\n'
+        'def countROI(roi, *args):\n    """Counts.\n\n    More text."""\n    return None\n')
+    (folder / "nodocROI.py").write_text('"""Only the module says."""\ndef nodocROI(roi):\n'
+                                        '    return roi\n')
+    (folder / "brokenROI.py").write_text("def brokenROI(roi:\n")
     from mrpytools.core import prefs
     real = prefs.get_pref
     monkeypatch.setattr(T, "get_pref", lambda name: f",{folder},,~/nowhere"
                         if name == "roiTransformPaths" else real(name))
-    assert T.transform_function_names() == ["divideROI", "expandROI", "matlabOnly", "shrinkROI"]
+    return folder, runs
+
+
+def test_the_table_and_the_preference_folders(tmp_path, monkeypatch, headless_ui):
+    assert T.transform_function_names() == ["divideROI", "expandROI"]
+    assert T.find_transform_function("expandROI") is T.expand_roi
+    assert T.transform_function_help("expandROI").startswith("expandROI.m")
+    assert "usage: rois = divideROI" in T.transform_function_help("divideROI")
+    with pytest.raises(NameError, match="Unrecognized function or variable 'nothing'"):
+        T.find_transform_function("nothing")
+    folder, runs = _preference_folder(tmp_path, monkeypatch)
+    assert T.transform_function_names() == ["brokenROI", "countROI", "divideROI", "expandROI",
+                                            "matlabOnly", "nodocROI", "shrinkROI"]
     fn = T.find_transform_function("shrinkROI")
     assert fn(MatStruct(coords=np.ones((4, 5))), 2).coords.shape == (4, 2)
     assert T.transform_function_help("shrinkROI") == "Shrinks."
@@ -335,6 +462,11 @@ def test_the_table_and_the_preference_folders(tmp_path, monkeypatch, headless_ui
     with pytest.raises(RuntimeError, match="MATLAB code cannot run"):
         T.find_transform_function("matlabOnly")
     assert "MATLAB code cannot run" in T.transform_function_help("matlabOnly")
+    # the help of a folder's name.py is read, not run
+    assert T.transform_function_help("countROI") == "Counts.\n\nMore text."
+    assert T.transform_function_help("nodocROI") == "Only the module says."
+    assert T.transform_function_help("brokenROI").startswith("(transformROIs) cannot read")
+    assert not runs.exists()
     # a plugin's function: one registration
     T.register_transform_function("mirrorROI", lambda roi: roi, help="Mirrors.")
     try:
@@ -345,6 +477,23 @@ def test_the_table_and_the_preference_folders(tmp_path, monkeypatch, headless_ui
             T.register_transform_function("not a name", lambda roi: roi)
     finally:
         T.TRANSFORM_FUNCTIONS.pop("mirrorROI")
+
+
+def test_a_folders_function_is_loaded_once_per_command(tmp_path, monkeypatch, headless_ui):
+    """transformROIs calls the function once per ROI: a folder's name.py is run once."""
+    folder, runs = _preference_folder(tmp_path, monkeypatch)
+    v = make_session(str(tmp_path / "s"), [np.ones((6, 6, 4, 2), np.float32)], junk=0)
+    try:
+        for name in ("a", "b", "c"):
+            ops.new_roi(v, name=name, xform=np.eye(4), voxel_size=[1, 1, 1],
+                        coords=np.array([[1.0], [1.0], [1.0], [1.0]]))
+        headless_ui.calls.clear()
+        assert T.transform_rois(v, {"transformFunction": "countROI"}, [1, 2, 3]) == []
+        assert runs.read_text() == "x"
+        assert [m for m in headless_ui.messages if m.startswith("(transformROI) Calling")] == \
+            [f"(transformROI) Calling countROI for ROI {n}" for n in "abc"]
+    finally:
+        close_session()
 
 
 def test_parse_arguments():
@@ -495,15 +644,38 @@ def test_all_at_once_and_errors_stop_the_command(tv, headless_ui, monkeypatch):
     assert T.transform_rois(v, {"transformFunction": "expandROI", "additionalArgs": "1 2"},
                             [1]) == []
     assert view_get(v, "roiNames") == ["left", "right"]
-    # the first ROI's parts are installed before the second fails: the command stops there
+    # an ROI without voxels: divideROI skips it with a warning and the command goes on with the
+    # next ROI (MATLAB divides it into two ROIs without voxels, which it installs)
     ops.new_roi(v, name="empty")
     names = T.transform_rois(v, {"transformFunction": "divideROI", "additionalArgs": "2,1,1"},
                              [1, 3, 2])
-    assert names == ["left_001", "left_002"] and "no coordinates" in headless_ui.warnings[-1]
+    assert names == ["left_001", "left_002", "right_001", "right_002"]
+    assert ("(divideROI) ROI empty has no voxels: nothing to divide, skipping it"
+            in headless_ui.warnings)
+    T.register_transform_function(
+        "divideROI", lambda roi, *a: T.divide_roi(roi, *a, matlab=True), replace=True)
+    assert T.transform_rois(v, {"transformFunction": "divideROI", "additionalArgs": "2,1,1"},
+                            [3]) == ["empty_001", "empty_002"]
+    assert [view_get(v, "roiCoords", n).shape[1] for n in (8, 9)] == [0, 0]
+    # an error stops the command: what the calls before it returned stays installed, the ROIs
+    # after it are not passed
+    calls = []
+
+    def fails_second(roi, *args):
+        calls.append(roi.name)
+        if len(calls) == 2:
+            raise RuntimeError("the second call fails")
+        out = roi.copy(deep=False)
+        out.name = roi.name + "_x"
+        return out
+    T.register_transform_function("failSecond", fails_second)
+    assert T.transform_rois(v, {"transformFunction": "failSecond"}, [1, 2, 3]) == ["left_x"]
+    assert calls == ["left", "right"]
+    assert headless_ui.warnings[-1].endswith("RuntimeError: the second call fails")
     with pytest.raises(ValueError, match="unknown roiSpace"):
         T.transform_rois(v, {"transformFunction": "expandROI", "roiSpace": "Talairach"}, [1])
-    with pytest.raises(ValueError, match="there is no ROI 9"):
-        T.transform_rois(v, {"transformFunction": "expandROI"}, [9])
+    with pytest.raises(ValueError, match="there is no ROI 99"):
+        T.transform_rois(v, {"transformFunction": "expandROI"}, [99])
 
 
 def test_the_dialog(tv, headless_ui, monkeypatch):

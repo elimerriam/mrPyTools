@@ -8,11 +8,13 @@ function glmv2tools_check(sessionDir)
 %           GLM_v2's applyMotionCompTransform). Writes <this folder>/reference_glmv2tools.mat for
 %           tests/test_glmv2tools_reference.py:
 %           A. expandROI and divideROI on a synthetic ROI (a closed-form voxel set the Python test
-%              rebuilds): every kernel with positive and negative margins, the refusals and
+%              rebuilds): every kernel with positive and negative margins, margins of 0 and with
+%              a 0 element (MATLAB's kernel is then empty: 0/0, or ones(2*0)), the refusals and
 %              errors; divideROI in its three cuts, on 3-row coordinates (as transformROIs passes
-%              converted ROIs) and on the native 4-row ones (MATLAB's reshape fails), and with
-%              matchNumberVoxels 0 after rng(20261128,'twister') (and that generator's first
-%              numbers, which the Python test compares with numpy's Mersenne twister);
+%              converted ROIs) and on the native 4-row ones (MATLAB's reshape fails), on an ROI
+%              without voxels, and with matchNumberVoxels 0 after rng(20261128,'twister') (and
+%              that generator's first numbers, which the Python test compares with numpy's
+%              Mersenne twister);
 %           B. with the example session (read only), on a view of the Averages group's scan 1
 %              with lV1 of mrLastView.mat and the base anat01_mr_0050: getROICoordinates as
 %              transformROIs calls it for the scan and the base space, and transformROIs itself
@@ -29,13 +31,18 @@ function glmv2tools_check(sessionDir)
 %              motion compensation onto scans 3-4 into a new group Applied, its dialogs answered
 %              by the same stand-ins (the dialog's defaults, the scan lists given), and once
 %              with scans that carry no transforms (skipped): the data written, the motion
-%              compensations' transforms and params, the new scans' params and .mat files.
+%              compensations' transforms and params, the new scans' params and .mat files; and
+%              interpn's 'nearest' at ties (halfway between two samples on one axis or all),
+%              which warpAffineInterp3 uses with nearest interpolation (case 4's slice with
+%              slice time 0.5 is sampled halfway between two frames).
 %           Read-only for the session given: section B saves nothing (no saveSession, no ROI
 %           file, no mrLastView.mat; a folder mrTools makes in it as a side effect is removed if
 %           empty, anything else new there is reported); section C works only in the temporary
 %           folder (motionComp, saveNewTSeries and saveSession write there: MLR is that
 %           session's), deleted at the end. motionComp saves its parameters as the
-%           'motionCompDefaultParams' preference: ~/.mrDefaults.mat is put back as it was. Run
+%           'motionCompDefaultParams' preference: ~/.mrDefaults.mat is put back as it was, and
+%           the preferences in memory (the global mrDEFAULTS, which the next mrSetPref would
+%           write back whole) are cleared, so that MATLAB reads the file again. Run
 %           it with mrLoadRet not running. Every case is in try/catch: one that fails is
 %           recorded with its error message and its Python test skips (or compares the error).
 %           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the date
@@ -90,10 +97,12 @@ try
                'xform', eye(4), 'voxelSize', [1 1 1], 'color', 'red');
   a.coords = roi.coords;
   margins = {1, 2, 3, [2 3 1], -1, -2, 1, 2, [1 2 1], -1, 1, -2, 1, -1, [-2 -1], 0, ...
-             [1 1 5], [1 2 3 4], 1, [1 -1 1], [2 1], [2 2 0]};
+             [1 1 5], [1 2 3 4], 1, [1 -1 1], [2 1], [2 2 0], ...
+             0, [-2 -2 0], [-1 -1 0], [-2 0], [2 2 1], [-1 0], 0, 0};
   kernels = {'sphere', 'sphere', 'sphere', 'sphere', 'sphere', 'sphere', 'cube', 'cube', ...
              'cube', 'cube', 'disc', 'disc', 'square', 'square', 'disc', 'sphere', ...
-             'square', 'sphere', 'ball', 'sphere', 'sphere', 'sphere'};
+             'square', 'sphere', 'ball', 'sphere', 'sphere', 'sphere', ...
+             'cube', 'sphere', 'cube', 'disc', 'sphere', 'square', 'disc', 'square'};
   a.expand = cell(1, length(margins));
   for k = 1:length(margins)
     e = struct('margin', margins{k}, 'kernel', kernels{k}, 'empty', 0, 'coords', [], ...
@@ -118,6 +127,10 @@ try
     a.divide{k} = divideCase(roi3, cuts{k}, 1);
   end
   a.divideNative = divideCase(roi, [2 1 1], 1);
+  empty = roi;
+  empty.name = 'synEmpty';
+  empty.coords = zeros(4, 0);
+  a.divideEmpty = divideCase(empty, [2 3 1], 1);
   rng(20261128, 'twister');
   a.randFirst = rand(1, 5);
   rng(20261128, 'twister');
@@ -334,6 +347,21 @@ try
     sk.error = err.message;
   end
   m.skipped = sk;
+  % interpn's 'nearest' at ties, called as warpAffineInterp3 calls it (row vectors of query
+  % coordinates, extrapolation value NaN): halfway between two samples on one axis, on all four
+  ties = struct('error', '');
+  try
+    ties.volume = reshape(1:81, 3, 3, 3, 3);
+    ties.q = [1.5 2.5 2 2 2 2 2 2 2.5 1.5 3.5
+              2 2 1.5 2.5 2 2 2 2 2.5 1.5 2
+              2 2 2 2 1.5 2.5 2 2 2.5 1.5 2
+              2 2 2 2 2 2 1.5 2.5 2.5 1.5 2];
+    ties.values = interpn(ties.volume, ties.q(1,:), ties.q(2,:), ties.q(3,:), ties.q(4,:), ...
+                          'nearest', NaN);
+  catch err
+    ties.error = err.message;
+  end
+  m.nearestTies = ties;
   removeStandIns(standInDir);
   deleteView(viewGet(viewNum, 'view'));
 catch err
@@ -488,6 +516,11 @@ removeStandIns(fullfile(tmpDir, 'standins'));
 closeNewFigures(oldFigs);
 removeNewEmptyDirs(sessionDir, sessionBefore);
 restorePrefs(prefsFile, prefsBytes);
+% MATLAB keeps the preferences in the global mrDEFAULTS and mrSetPref writes the whole struct
+% back: with motionComp's motionCompDefaultParams still in memory, the next mrSetPref (a later
+% mrLoadRet in this MATLAB session) would write it into the file again. Cleared, the next
+% mrGetPref reads the restored file.
+clear global mrDEFAULTS
 clear global gGlmv2tools
 if exist(tmpDir, 'dir')
   rmdir(tmpDir, 's');

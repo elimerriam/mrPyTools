@@ -18,22 +18,28 @@ function glmv2plots_check(sessionDir, erSessionDir)
 %              against each other and against the base; then against a two-valued base made
 %              from base 5, where MATLAB's meanAndRange is undefined), dummy's formula (dummy
 %              itself stops in the debugger);
+%           A2. the 0.7 mm anatomy Anatomy/anat01_mr_0050.nii as the base, with vol2mag (eye)
+%              and vol2tal set: findMaxRoi with Talairach coordinates, roiBaseOverlayPlot with
+%              the overlays interpolated into the base (the interpMethod preference);
 %           B. a synthetic event-related analysis (random estimates inside lV1's box of scan
 %              voxels, NaN elsewhere; stimvols every 20 volumes) for getOverlayFromGlmAnalysis
 %              (average, max, dotProduct, er2beta) and getMaxRoiHrf (an erAnal: MATLAB's error),
 %              and a synthetic canonical-HRF GLM analysis (glmAnalStats, hrfDoubleGamma) for
 %              getMaxRoiHrf; the analyses' arrays are saved so that the tests rebuild them;
 %           C. plotConfidenceIntervals (roisConfidenceInterval's figure) on synthetic arrays, in
-%              'Estimate Curves' and 'Estimate Histograms' modes. roisConfidenceInterval itself
-%              is not run: its GLM paths error before computing (docs/differences.md), its
-%              Deconvolution path needs a stimfile-linked erAnal and errors at its figure's
-%              labels for a 1.5 s TR.
+%              'Estimate Curves' and 'Estimate Histograms' modes;
+%           E. roisConfidenceInterval's Deconvolution path ('Single-trial Estimates') on
+%              Averages scan 1 and lV1, with an erAnal-like analysis in memory whose preprocess
+%              'tr=2' makes the components' times whole seconds (MATLAB's labels fail for a
+%              1.5 s TR); getStimvol and plotConfidenceIntervals are stand-ins for this run (the
+%              first gives fixed events, the second keeps the arrays and axes it is given). Its
+%              GLM paths error before computing (docs/differences.md).
 %           On the event-related session (erSessionDir, optional): D. computeTemporalSNR and
 %           computeImageSNR on Raw scans 1 and 2 with the ROI files lMT and rMT_oriActivation.
 %
 %           The dialogs these interrogators open (selectInList, mrParamsDialog) are answered by
 %           temporary stand-ins, written to a folder of tempname and on the path for the run
-%           only. Read-only: no mrLoadRet window, nothing saved (analyses, ROIs and bases are put
+%           only (section E adds getStimvol and plotConfidenceIntervals there for its run). Read-only: no mrLoadRet window, nothing saved (analyses, ROIs and bases are put
 %           in the view in memory with viewSet; getOverlayFromGlmAnalysis installs its overlays
 %           in memory, as MATLAB does), every figure deleted at the end. Run it with mrLoadRet
 %           not running. ref.meta (referenceMeta.m) records the MATLAB version, the mrTools
@@ -53,7 +59,7 @@ thisDir = fileparts(mfilename('fullpath'));
 origDir = pwd;
 oldFigs = findall(0, 'Type', 'figure');
 
-global MLR GLMV2PLOTS_ANSWERS
+global MLR GLMV2PLOTS_ANSWERS GLMV2PLOTS_STIMVOL GLMV2PLOTS_CI
 if ~isempty(MLR) && isfield(MLR, 'views') && any(~cellfun(@isempty, MLR.views))
   error('(glmv2plots_check) Please quit mrLoadRet first (mrQuit), then run glmv2plots_check again.');
 end
@@ -132,6 +138,25 @@ A.dummyFraction = length(find(overlay.data{1} < .05)) / length(find(~isnan(overl
 A.dummyName = viewGet(v, 'analysisName');
 ref.A = A;
 fprintf('(glmv2plots_check) A done\n');
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% A2. the 0.7 mm anatomy as the base: interpolated overlays, Talairach coordinates
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+A2 = struct;
+v = loadAnat(v, 'anat01_mr_0050.nii', fullfile(sessionDir, 'Anatomy'));
+anatNum = viewGet(v, 'currentBase');
+A2.baseName = viewGet(v, 'baseName', anatNum);
+A2.vol2tal = [1 0 0 -20; 0 0.9 0.1 15; 0 0 1.1 -7; 0 0 0 1];
+v = viewSet(v, 'baseVol2mag', eye(4), anatNum);
+v = viewSet(v, 'baseVol2tal', A2.vol2tal, anatNum);
+A2.base2tal = viewGet(v, 'base2tal', anatNum);
+A2.base2scan = viewGet(v, 'base2scan', 1, [], anatNum);
+A2.findMaxRoi = runCase(@() findMaxRoi(v, [1 3], 1, click(1), click(2), click(3), roi));
+A2.roiBaseOverlayPlot = runCase(@() roiBaseOverlayPlot(v, [1 3], 1, click(1), click(2), click(3), roi));
+v = viewSet(v, 'deleteBase', anatNum);                       % (183 MB)
+v = viewSet(v, 'curBase', baseNum);
+ref.A2 = A2;
+fprintf('(glmv2plots_check) A2 done\n');
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % B. synthetic analyses: getOverlayFromGlmAnalysis and getMaxRoiHrf
@@ -229,6 +254,59 @@ for k = 1:length(modes)
 end
 ref.C = C;
 fprintf('(glmv2plots_check) C done\n');
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% E. roisConfidenceInterval, Deconvolution, on Averages scan 1 and lV1
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+E = struct;
+E.stimvol = {[3 15 27 39 51 63], [9 21 33 45 57 69]};       % two event types, 6 events each
+E.stimNames = {'A', 'B'};
+GLMV2PLOTS_STIMVOL = E;
+GLMV2PLOTS_CI = struct;
+writeFile(fullfile(stubDir, 'getStimvol.m'), { ...
+  'function [d, stimvol, idealStimvol] = getStimvol(d, varargin)', ...
+  '% glmv2plots_check''s stand-in (section E): fixed events', ...
+  'global GLMV2PLOTS_STIMVOL', ...
+  'd.stimvol = GLMV2PLOTS_STIMVOL.stimvol;', ...
+  'd.stimNames = GLMV2PLOTS_STIMVOL.stimNames;', ...
+  'd.stimDurations = cellfun(@(x) ones(size(x)), d.stimvol, ''UniformOutput'', false);', ...
+  'stimvol = d.stimvol;', ...
+  'idealStimvol = d.stimvol;'});
+writeFile(fullfile(stubDir, 'plotConfidenceIntervals.m'), { ...
+  'function plotConfidenceIntervals(varargin)', ...
+  '% glmv2plots_check''s stand-in (section E): keeps what it is given', ...
+  'global GLMV2PLOTS_CI', ...
+  'names = {''actualValue'', ''bootstrapMean'', ''lowerErrorBar'', ''upperErrorBar'', ...', ...
+  '         ''statisticalThreshold'', ''axesNames'', ''axesValues'', ''axesUnits'', ''axesLabels'', ...', ...
+  '         ''fig'', ''plotMode''};', ...
+  'for i = 1:min(nargin, length(names)), GLMV2PLOTS_CI.(names{i}) = varargin{i}; end', ...
+  'if nargin >= 10 && ~isempty(varargin{10})', ...
+  '  GLMV2PLOTS_CI.text = get(findobj(varargin{10}, ''Style'', ''text''), ''String'');', ...
+  '  GLMV2PLOTS_CI.figureName = get(varargin{10}, ''Name'');', ...
+  'end', ...
+  'GLMV2PLOTS_CI.fig = [];'});
+rehash path;
+scanParams = struct('hdrlen', 3, 'preprocess', 'tr=2', 'description', 'glmv2plots_check CI');
+E.analysisParams = struct('groupName', 'Averages', 'applyFiltering', 0, 'scanNum', 1, ...
+                          'scanParams', {{scanParams}}, ...
+                          'tseriesFile', {{viewGet(v, 'tseriesFile', 1)}}, 'inplaceConcat', 0);
+ci = makeAnalysis(v, 'glmv2plotsCI', 'erAnal', struct('ehdr', []), E.analysisParams);
+v = viewSet(v, 'newAnalysis', ci);
+clear ci
+E.bootstrapParams = struct('analysisType', 'Deconvolution', ...
+  'analysisParams', 'From current Analysis', 'bootstrapType', 'Single-trial Estimates', ...
+  'roiAveraging', 'beforeFittingGLM', 'maxNCombinations', Inf, 'totalNRand', 1000, ...
+  'confidenceLevel', 0.95, 'whichROIs', 'Loaded ROIs');
+% the answers: 'Bootstrap parameters', then eventRelatedGUI's display of the analysis' params
+GLMV2PLOTS_ANSWERS = {E.bootstrapParams, struct('analyzedScans', 1)};
+E.run = runCase(@() roisConfidenceInterval(v, 1, 1, click(1), click(2), click(3), roi));
+E.ci = GLMV2PLOTS_CI;
+delete(fullfile(stubDir, 'getStimvol.m'));
+delete(fullfile(stubDir, 'plotConfidenceIntervals.m'));
+rehash path;
+v = viewGet(viewNum, 'view');
+ref.E = E;
+fprintf('(glmv2plots_check) E done\n');
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % D. the event-related session: temporal and image SNR

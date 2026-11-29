@@ -19,6 +19,7 @@ import logging
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core.paramsinfo import DIALOG_CANCEL, DIALOG_CLOSED, DIALOG_OK, note_dialog_end
 from ..core.ui import (FieldCallbacks, FigureHandle, ProgressHandle, SceneHandle, UserInterface,
                        _echo, log_file_path, report_error)
 from .paramsdialog import ParamsDialog
@@ -198,8 +199,12 @@ class QtUI(UserInterface):
         return buttons.get(box.clickedButton(), default)
 
     def select_from_list(self, title, items, preselected=None, *, default=None):
-        """selectInList: a multi-selection list; the 1-based numbers chosen, or None."""
-        dlg = QtWidgets.QDialog(self.window)
+        """selectInList: a multi-selection list; the 1-based numbers chosen, or None (Cancel /
+        Esc, the window's close button, or OK with nothing chosen). How it ended is noted
+        (core/paramsinfo.py note_dialog_end), since MATLAB's buttondlg tells Cancel (0 x 0) from
+        the close button (0 x 1): glmAnalysisGUI goes back for the one and gives up for the
+        other (analysis/glmv2/dialogs.py)."""
+        dlg = _ListDialog(self.window)
         dlg.setWindowTitle(str(title))
         lay = QtWidgets.QVBoxLayout(dlg)
         lst = QtWidgets.QListWidget()
@@ -459,6 +464,35 @@ def _live_widget(w):
             return w
         except RuntimeError:
             return None
+
+
+class _ListDialog(QtWidgets.QDialog):
+    """selectInList's dialog (QtUI.select_from_list): notes how it ended -- OK, Cancel / Esc
+    (QDialog's Esc calls reject), or the window's close button -- through core/paramsinfo.py
+    note_dialog_end, as gui/paramsdialog.py's ParamsDialog does."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._finished = False
+        self._closing = False             # closed with the window's close button
+
+    def accept(self):
+        if not self._finished:
+            self._finished = True
+            note_dialog_end(DIALOG_OK)
+        super().accept()
+
+    def reject(self):
+        if not self._finished:
+            self._finished = True
+            note_dialog_end(DIALOG_CLOSED if self._closing else DIALOG_CANCEL)
+        super().reject()
+
+    def closeEvent(self, event):  # noqa: N802
+        if not self._finished:
+            self._closing = True          # (buttondlg's close button: a 0 x 1 answer)
+            self.reject()
+        event.accept()
 
 
 def _with_fields(callback, fields):
