@@ -198,6 +198,22 @@
         "~/data/s001720171026"
       ],
       "recorded": "2026-11-29 11:32:36-05:00"
+    },
+    "roimenu": {
+      "file": "reference_roimenu.mat",
+      "sha256": "da16d23ac31e551453b310bfe4dc71156750df35362ca74c072829593e25ed59",
+      "size": 546976,
+      "created": "2026-11-29 21:34:42",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "ed74a6b390f0ecd8beb23e15181dbf6396ffae96",
+      "script": "roimenu_check.m",
+      "arguments": [
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-29 21:35:17-05:00"
     }
   }
 }

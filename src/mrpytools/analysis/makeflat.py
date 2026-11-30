@@ -3,15 +3,15 @@ it with mrFlatMesh, write it next to the surfaces and install it as a flat base 
 
 MATLAB's makeFlat runs when the user clicks a point with makeFlat as the interrogator (it is in
 mrLoadRet's default interrogator list): mrFlatViewer asks for the patch (start point, radius, the
-surfaces), a second dialog for the resolution and thresholding of the flat base and the
-flattening method; then runMrFlatMesh flattens the patch of the mid-depth surface, checks which
-way up it came out, writes the patch with writePatchOFF and loads it back with importFlatOFF,
-and viewSet 'newBase' installs it. Here that is split into the three stages of an analysis
-(core/jobs.py):
+surfaces) in its dialog 'Set parameters for flat patch' beside its 3-D view of the patch, a second
+dialog for the resolution and thresholding of the flat base and the flattening method; then
+runMrFlatMesh flattens the patch of the mid-depth surface, checks which way up it came out, writes
+the patch with writePatchOFF and loads it back with importFlatOFF, and viewSet 'newBase' installs
+it. Here that is split into the three stages of an analysis (core/jobs.py):
 
 * :func:`prepare_make_flat` (GUI thread): the dialogs -- through ``mlr.ui`` -- and everything
-  read from the view and the files that the dialogs need: the start point, the surfaces
-  (loadSurfHandler);
+  read from the view and the files that the dialogs need: the start point, mrFlatViewer
+  (:func:`flat_viewer_radius_params`), the surfaces (loadSurfHandler);
 * :func:`compute_make_flat` (a worker thread in the GUI): the cut and flattenSurfaceMFM, the
   winding check, the flattening method chosen, the distortion readout if asked for,
   writePatchOFF and importFlatOFF (io/flat.py, imported when needed);
@@ -20,6 +20,18 @@ and viewSet 'newBase' installs it. Here that is split into the three stages of a
 :func:`make_flat` is the interrogator: with the GUI's job runner (``runner=``, passed because
 ``make_flat.background`` is true) it returns the started job at once, otherwise it runs the
 three stages in a row and returns the installed base. It never returns a figure.
+
+mrFlatViewer of the patch is plot/viewers.py FlatViewer's branch for a patch given by start point
+and radius (makeFlatFromRadius, setFlatRadius, setFlatStartPoint, the patch views and colourings).
+With a GUI its 3-D view opens in a window of its own beside the dialog, which floats beside the
+disabled main window (as the import previews do: the view can still be turned with the mouse);
+every field's callback is MATLAB's -- a new radius cuts the patch again from the distances already
+computed, a new x / y / z snaps to the nearest vertex of the white matter surface (Dijkstra from
+it again: 0.2 s on a 140k-vertex hemisphere), an automatic name follows -- and redraws the
+window, which closes when the dialog ends (Cancel or closing the dialog ends makeFlat). Without a
+GUI the dialog answers its defaults; ``params`` given to :func:`make_flat` are applied first as if
+typed, in the dialog's order (x, y and z together as one start point). The params makeFlat goes
+on with are the same either way.
 
 Flattening methods (beyond MATLAB; flatmesh/methods.py): the flattenMethod popup offers
 mrFlatMesh (the default, MATLAB's), conformal and distance-preserving. All flatten the same cut
@@ -35,20 +47,20 @@ own objective all the same -- except when baseValues is a distortion map: the di
 baseValues can make the areal or angular distortion the flat's background image (io/flat.py),
 and then the readout is measured too.
 
-Deviations (docs/differences.md, "makeFlat and mrFlatMesh"): the 'surfRelax' method (SurfRelax's
-surfcut and FlattenSurface.tcl) is not ported; mrFlatViewer's 3-D preview of
-the patch and its display-only fields (whichSurface, patchColoring, displayROIs) are not shown --
-its other fields are a parameter dialog, and editing the start point or the radius has the effect
-its callbacks have (the start point snaps to the nearest surface vertex, an automatic file name
-follows); and, by default, the clicked point is converted to the surfaces' coordinates correctly
-(``fix_start_point``), where MATLAB centres the patch a voxel off for anatomies whose header has
-pixdim(6:8) = 0, and MATLAB's FreeSurfer offset off for offset-corrected bases.
+Deviations (docs/differences.md, "makeFlat and mrFlatMesh" and "Flat Viewer and Surface
+Viewer"): the 'surfRelax' method (SurfRelax's surfcut and FlattenSurface.tcl) is not ported;
+mrFlatViewer's dialog and view are a modal dialog and a window of their own; and, by default, the
+clicked point is converted to the surfaces' coordinates correctly (``fix_start_point``), where
+MATLAB centres the patch a voxel off for anatomies whose header has pixdim(6:8) = 0, and MATLAB's
+FreeSurfer offset off for offset-corrected bases -- the viewer then shows the surfaces where the
+base clicked has them; the start point's x / y / z (and the name) keep MATLAB's array
+coordinates of the anatomy's header, so a patch is named and computed as MATLAB names and
+computes it.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import glob
 import os
 import time
 from dataclasses import dataclass
@@ -58,27 +70,25 @@ import numpy as np
 
 from ..core.jobs import Job, Task, check_cancelled, run_task
 from ..core.mlr import mlr
-from ..core.mlrutil import fix_bad_chars, get_last_dir, setext, stripext
+from ..core.mlrutil import get_last_dir, setext, stripext
 from ..core.prefs import get_pref
 from ..core.view import view_get, view_set_tf
 from ..flatmesh import FlatMeshSummary, cut_patch_mfm, solve_patch_mfm
 from ..flatmesh.flatten import RTOL
-from ..flatmesh.mesh import assign_to_nearest
+from ..flatmesh.mesh import assign_to_nearest  # noqa: F401  (tests: makeFlatFromRadius' snap)
 from ..flatmesh.methods import FLATTEN_METHODS, patch_from_cut
 from ..io import nifti
 from ..io.flat import BASE_VALUES, DISTORTION_CLIP
 from ..io.matfile import MatStruct, is_empty
-from ..mlab import mround
 
 __all__ = ["make_flat", "prepare_make_flat", "compute_make_flat", "install_make_flat",
-           "MakeFlatJob", "MakeFlatResult", "flat_viewer_radius_params", "make_flat_params_info",
+           "MakeFlatJob", "MakeFlatResult", "flat_viewer_radius_params", "VIEWER_FIELDS",
            "load_surf_handler", "run_mr_flat_mesh", "run_flatten", "winding_mismatch",
            "write_patch_off", "flat_name", "method_file_name", "distortion_struct",
            "measures_distortion", "extra_params_info", "DEFAULT_RADIUS", "FLATTEN_METHODS",
            "BASE_VALUES"]
 
 DEFAULT_RADIUS = 75
-FIND = "Find file"
 _OFF_SPEC = "*.off"
 
 
@@ -97,22 +107,8 @@ def _fmt_i(x) -> str:
     return "%d" % x if np.isfinite(x) and x == int(x) else "%e" % x
 
 
-def _stripext_delim(name, delimiter):
-    """stripext(name, delimiter): everything before the last ``delimiter`` (if after the last
-    file separator)."""
-    k = name.rfind(delimiter)
-    if k >= 0 and k > name.rfind(os.sep):
-        return name[:k]
-    return name
-
-
 def _fullfile(path, name):
     return os.path.join(str(path), str(name))
-
-
-def _on_top(first, items):
-    """putOnTopOfList: ``first`` followed by the other ``items`` (copies of ``first`` dropped)."""
-    return [first] + [x for x in items if x != first]
 
 
 def _num(x) -> float:
@@ -161,8 +157,13 @@ def _clicked_world_point(v, start_point, hdr, path, fix_start_point):
     corrected (``coordMap.offsetCorrection``), or a click on the volume anatomy of a FreeSurfer
     subject, is a further 1/d - 1 voxels off MATLAB's surface coordinates. With
     ``fix_start_point`` (the default) the point is mapped where the surfaces really are:
-    ``array2world_mlr * (c + delta)``, delta the base's offsetCorrection, or for a volume base the
-    FreeSurfer offset when the surfaces are a FreeSurfer subject's (io.surface)."""
+    ``array2world_mlr * (c + delta)``, delta the base's offsetCorrection plus, for a base made
+    with a header storing pixdim(6:8) other than 1 (a flat from MATLAB's File > Import flat:
+    there MATLAB's conversion is the right one), how far that puts its coordinates below
+    mrTools' placement -- or for a volume base the FreeSurfer offset when the surfaces are a
+    FreeSurfer subject's (io.surface). Returns ``(world point, delta)``: the viewer removes the
+    same delta from the surfaces' array coordinates, so that it shows them where the base
+    clicked has them."""
     p = np.r_[np.ravel(np.asarray(start_point, dtype=float))[:3], 1.0]
     base_xform = np.asarray(view_get(v, "baseXform"), dtype=float)
     base_start_point = np.linalg.solve(np.asarray(hdr.sform44, dtype=float), base_xform) @ p
@@ -177,235 +178,92 @@ def _clicked_world_point(v, start_point, hdr, path, fix_start_point):
         cm = view_get(v, "baseCoordMap")
         if cm is not None and "offsetCorrection" in cm and not is_empty(cm.offsetCorrection):
             delta = np.ravel(np.asarray(cm.offsetCorrection, dtype=float))[:3]
+        # a base made with a header storing pixdim(6:8) other than 1 -- a flat from MATLAB's File
+        # > Import flat -- has its coordinates that far below mrTools' placement (io/flat.py
+        # header_origin_offset; Plots > Flat Viewer places the surfaces the same way)
+        from ..io.flat import header_origin_offset
+        try:
+            base_hdr = view_get(v, "baseHdr")
+        except Exception:  # noqa: BLE001  (no header: mrTools' placement)
+            base_hdr = None
+        delta = delta + header_origin_offset(base_hdr)
     elif is_freesurfer_surfrelax(path):
         delta = np.asarray(freesurfer_offset(pixdim_mlr), dtype=float)
     return (_array2world(pixdim_mlr) @ np.r_[base_start_point[:3] + delta, 1.0])[:3], delta
 
 
-def _nearest_vertex(parent_vtcs, world_point, array2world):
-    """makeFlatFromRadius' start vertex: the parent surface vertex nearest the world point
-    (assignToNearest), its coordinates rounded, and those in array coordinates, rounded:
-    ``(start_vertex, start_point, [x y z])``."""
-    start_vertex = int(assign_to_nearest(parent_vtcs, world_point)[0][0])
-    start_point = mround(np.asarray(parent_vtcs[start_vertex], dtype=float))
-    array_start_point = mround(np.linalg.solve(array2world, np.r_[start_point, 1.0]))
-    return start_vertex, start_point, array_start_point[:3]
-
-
-def _surface_choices(path, given, n_parent, exclude, keep_if):
-    """mrFlatViewer's search for more surfaces with the inner surface's stem: ``given`` first,
-    then each ``<stem>*.off`` (sorted) not in ``exclude`` for which ``keep_if(name)`` holds and
-    whose vertex count is the parent's."""
-    out = list(given)
-    stem = _stripext_delim(stripext(stripext(out[0])), "WM")
-    for full in sorted(glob.glob(_fullfile(path, glob.escape(stem) + "*.off"))):
-        name = os.path.basename(full)
-        low = name.lower()
-        if name in exclude or not keep_if(name):
-            continue
-        if ("flat" in low and "inflate" not in low) or "patch" in low:
-            continue
-        if _surface_matches(path, name, n_parent):
-            out.append(name)
-    return out
-
-
-def _curv_matches(path, name, n_parent):
-    """mrFlatViewer's myLoadCurvature check: the .vff's size(3) is the parent's vertex count."""
-    from ..io.surface import load_vff
-    _, hdr = load_vff(_fullfile(path, name), load_only_header=True)
-    return hdr is not None and int(np.ravel(hdr["size"])[2]) == n_parent
-
-
-def _surface_matches(path, name, n_parent):
-    """mrFlatViewer's myLoadSurface check: the surface reads and has the parent's vertex count."""
-    from ..io.surface import load_surf_off
-    hdr = load_surf_off(_fullfile(path, name), load_only_header=True)
-    return hdr is not None and int(_num(hdr.Nvtcs)) == n_parent
-
-
-def _valid_anatomy(path, name):
-    """mrFlatViewer loads every candidate anatomy (mlrImageReadNifti) and keeps those with data;
-    here the header must read and the image file exist (the volumes are not loaded)."""
-    full = _fullfile(path, name)
-    if not os.path.isfile(full):
-        return False
-    try:
-        hdr = nifti.read_header(full)
-    except Exception:  # noqa: BLE001  (not a NIfTI/Analyze file)
-        return False
-    if hdr is None:
-        return False
-    if full.lower().endswith(".hdr"):
-        return os.path.isfile(setext(full, "img"))
-    return True
+#: mrFlatViewer's fields that makeFlat goes on with (with the start vertex), in its dialog's order
+VIEWER_FIELDS = ("flatFileName", "radius", "x", "y", "z", "outerCoordsFileName",
+                 "innerCoordsFileName", "curvFileName", "anatFileName")
 
 
 def flat_viewer_radius_params(v, flat, outer=None, inner=None, curv=None, anat=None, *,
-                              overrides=None, fix_start_point=True):
+                              overrides=None, fix_start_point=True, preview=None):
     """``params = mrFlatViewer(flat, outer, inner, curv, anat, viewNum)`` for a ``flat`` struct
     with a ``radius`` (``path``, ``parentSurfaceName``, ``startPoint`` in base coordinates,
-    ``radius``): the patch's start vertex and name, the file choices, and the dialog 'Set
-    parameters for flat patch' (``mlr.ui.ask_params``; without a GUI its defaults, updated with
-    ``overrides`` as if typed into it). Returns the params (``path``, ``flatFileName``, ``radius``,
-    ``x``/``y``/``z`` -- the start point in the array coordinates of the anatomy's header --,
-    ``outerCoordsFileName``, ``innerCoordsFileName``, ``curvFileName``, ``anatFileName``,
-    ``startVertex``) or None if cancelled or a file is missing (after a message)."""
-    from ..io.surface import load_surf_off, load_vff
-    path = str(flat["path"])
+    ``radius``): mrFlatViewer of that patch (plot/viewers.py FlatViewer -- the start vertex, the
+    patch cut by makeFlatFromRadius, its name, the file choices) and its modal dialog 'Set
+    parameters for flat patch' (``mlr.ui.ask_params``).
+
+    With a GUI (``preview``; None: ``mlr.ui.draws``) the viewer's 3-D view is a window beside
+    the dialog, which floats beside the disabled main window: each field's callback is
+    MATLAB's (whichSurface, patchColoring, displayROIs, radius -- setFlatRadius --, x / y / z --
+    setFlatStartPoint: snapped to the nearest vertex, an automatic name following --, the file
+    popups, the anatomy, and the rotate / tilt / slice rows standing for the figure's sliders)
+    and redraws the window; the window closes when the dialog ends. Without a GUI no window is
+    made and the dialog answers its defaults. Either way ``overrides`` are applied first, as if
+    typed into the dialog in its order (x, y and z together as one start point), and whatever
+    the dialog returns that its callbacks have not applied yet is applied after it the same
+    way. ``fix_start_point``: analysis/makeflat.py's start point conversion (False: MATLAB's,
+    and the viewer in MATLAB's coordinates).
+
+    Returns the params (``path``, ``flatFileName``, ``radius``, ``x``/``y``/``z`` -- the start
+    point in the array coordinates of the anatomy's header --, ``outerCoordsFileName``,
+    ``innerCoordsFileName``, ``curvFileName``, ``anatFileName``, ``startVertex``) or None if
+    cancelled or a file is missing (after a message)."""
+    from ..core.ui import report_error
+    from ..plot import viewers as VW
     overrides = dict(overrides or {})
-    # -- the anatomy, for the start point
-    if not anat:
-        found = mlr.ui.get_file("Select 3D Anatomy File", path, "*.hdr;*.nii")
-        if not found:
+    show = bool(getattr(mlr.ui, "draws", False)) if preview is None else bool(preview)
+    viewer = VW.mr_flat_viewer(MatStruct(flat), outer, inner, curv, anat, v, show=False,
+                               fix_start_point=fix_start_point,
+                               matlab_coords=not fix_start_point)
+    if viewer is None:
+        return None
+    viewer.window = VW.RADIUS_WINDOW
+    viewer.scene_name = "mrFlatViewer (makeFlat)"
+    try:
+        viewer.params = viewer.defaults()
+        viewer.apply_edits(overrides)
+        callbacks = False
+        if show:
+            try:
+                with mlr.ui.wait_cursor():
+                    viewer.draw()
+                callbacks = True
+            except Exception as e:  # noqa: BLE001  (makeFlat goes on without its 3-D view)
+                report_error(e, "(makeFlat's 3-D view of the patch)", quiet=True)
+        viewer.modal = True
+        viewer._dialog_pending = {}               # (the dialog opens with the viewer's values)
+        info = viewer.dialog_info(callbacks=callbacks)
+        answer = mlr.ui.ask_params(VW.RADIUS_DIALOG_TITLE, info, dict(viewer.params))
+        if answer is None:
             return None
-        anatomy_file, anat = found, os.path.basename(found)
-    elif not os.path.dirname(anat):
-        anatomy_file = _fullfile(path, anat)
-    else:
-        anatomy_file, anat = anat, os.path.basename(anat)
-    hdr = nifti.read_header(anatomy_file)
-    if hdr is None:
-        mlr.warn(f"(mrFlatViewer) Could not load anatomy {anatomy_file}")
-        return None
-    array2world = _array2world(hdr)
-    world_point, _ = _clicked_world_point(v, flat["startPoint"], hdr, path, fix_start_point)
-    # -- makeFlatFromRadius: the parent (inner) surface and the vertex nearest the point
-    surf_file_name = setext(str(flat["parentSurfaceName"]), "off")
-    parent = load_surf_off(_fullfile(path, surf_file_name))
-    if parent is None:
-        mlr.warn(f"(mrFlatViewer) Could not load the surface {surf_file_name}")
-        return None
-    n_parent = int(_num(parent.Nvtcs))
-    radius = float(_num(flat["radius"]))
-    start_vertex, _, xyz = _nearest_vertex(parent.vtcs, world_point, array2world)
-    name = flat_name(surf_file_name, *xyz, radius)
-
-    # -- the surfaces, curvature and anatomy offered (mrFlatViewer's initHandler); each list
-    #    starts with the first one that loads with the parent's vertex count
-    inner = _surface_choices(path, [inner] if inner else [surf_file_name], n_parent, (),
-                             lambda n: "GM" not in n)
-    first = next((n for n in inner if _surface_matches(path, n, n_parent)), None)
-    if first is None:
-        mlr.warn(f"(mrFlatViewer) Could not load inner surface {inner[0]}")
-        return None
-    inner = _on_top(first, inner) + [FIND]
-    if outer:
-        outer = [outer]
-    else:
-        guess = _stripext_delim(stripext(stripext(inner[0])), "WM") + "GM.off"
-        if os.path.isfile(_fullfile(path, guess)):
-            outer = [guess]
-        else:
-            found = mlr.ui.get_file("Find outer surface", path, _OFF_SPEC)
-            if not found:
-                return None
-            outer = [os.path.relpath(found, path)]
-    # (MATLAB tests innerDir(i).name here: the same listing)
-    outer = _surface_choices(path, outer, n_parent, inner, lambda n: "WM" not in n)
-    first = next((n for n in outer if _surface_matches(path, n, n_parent)), None)
-    if first is None:                   # (MATLAB returns without a message)
-        mlr.warn(f"(mrFlatViewer) Could not load outer surface {outer[0]}")
-        return None
-    outer = _on_top(first, outer) + [FIND]
-    if curv:
-        curvs = [curv]
-    else:
-        guesses = [stripext(inner[0]) + "_Curv.vff",
-                   _stripext_delim(stripext(stripext(inner[0])), "WM") + "Curv.vff"]
-        curvs = [g for g in guesses if os.path.isfile(_fullfile(path, g))][:1]
-        if not curvs:
-            found = mlr.ui.get_file("Find curvature file", path, "*.vff")
-            if not found:
-                return None
-            curvs = [os.path.relpath(found, path)]
-    for full in sorted(glob.glob(_fullfile(path, "*.vff"))):
-        name_vff = os.path.basename(full)
-        if name_vff not in curvs and _curv_matches(path, name_vff, n_parent):
-            curvs.append(name_vff)
-    # (MATLAB tries curv{1} only, whatever the loop index)
-    curv_data, _ = load_vff(_fullfile(path, curvs[0]))
-    if curv_data is None or np.size(curv_data) != n_parent:
-        mlr.warn("(mrFlatViewer) Could not find a matching .vff curvature file. You will need to "
-                 "use calcCurvature to compute a curvature file from the inner (WM) and outer (GM) "
-                 "surfaces.")
-        return None
-    curvs = curvs + [FIND]
-    anats = [anat]
-    for ext in ("*.hdr", "*.nii"):
-        for full in sorted(glob.glob(_fullfile(path, ext))):
-            if os.path.basename(full) not in anats:
-                anats.append(os.path.basename(full))
-    parent_dir = os.path.dirname(os.path.abspath(path))
-    for ext in ("*.hdr", "*.nii"):
-        for full in sorted(glob.glob(_fullfile(parent_dir, ext))):
-            anats = _on_top(os.path.join("..", os.path.basename(full)), anats)
-    # MATLAB keeps the loadable ones in reverse order ("so that the list matches what is loaded")
-    anats = [a for a in anats if _valid_anatomy(path, a)][::-1]
-    if not anats:
-        mlr.warn("(mrFlatViewer) Could not find any valid 3D anatomies")
-        return None
-    anats = anats + [FIND]
-
-    # -- the dialog
-    info = make_flat_params_info(path, name, radius, xyz, outer, inner, curvs, anats)
-    seed = {"path": path, "flatFileName": name, "radius": radius, "x": float(xyz[0]),
-            "y": float(xyz[1]), "z": float(xyz[2]), "outerCoordsFileName": outer[0],
-            "innerCoordsFileName": inner[0], "curvFileName": curvs[0], "anatFileName": anats[0]}
-    answer = mlr.ui.ask_params("Set parameters for flat patch", info, dict(seed, **overrides))
-    if answer is None:
-        return None
-    params = MatStruct()
-    for k in seed:
-        params[k] = answer.get(k, seed[k])
-    params.path = path                                              # editable=0
-    for field, what, spec in (("outerCoordsFileName", "Select surface", _OFF_SPEC),
-                              ("innerCoordsFileName", "Select surface", _OFF_SPEC),
-                              ("curvFileName", "Select curvature file", "*.vff"),
-                              ("anatFileName", "Select 3D Anatomy File", "*.hdr;*.nii")):
-        if str(params[field]) == FIND:                              # switchFile/switchAnatomy
-            found = mlr.ui.get_file(what, path, spec)
-            params[field] = os.path.relpath(found, path) if found else seed[field]
-        params[field] = str(params[field])
-
-    # what mrFlatViewer's callbacks do when the start point or the radius is edited
-    auto_name = (not params.flatFileName) or params.flatFileName == name
-    x, y, z = (float(params[k]) for k in ("x", "y", "z"))
-    if (x, y, z) != tuple(float(c) for c in xyz):                   # setFlatStartPoint
-        world = (array2world @ np.array([x, y, z, 1.0]))[:3]
-        start_vertex, _, xyz = _nearest_vertex(parent.vtcs, world, array2world)
-        params.x, params.y, params.z = (float(c) for c in xyz)
-    radius = float(params.radius)                                    # setFlatRadius
-    if auto_name:
-        params.flatFileName = flat_name(surf_file_name, params.x, params.y, params.z, radius)
-    params.radius = radius
-    params.flatFileName = setext(fix_bad_chars(stripext(str(params.flatFileName))), "off")
-    params.startVertex = float(start_vertex + 1)
-    return params
-
-
-def make_flat_params_info(path, name, radius, xyz, outer, inner, curvs, anats):
-    """mrFlatViewer's paramsInfo for a patch defined by a start point and a radius (without its
-    display-only whichSurface/patchColoring/displayROIs)."""
-    return [
-        ["path", path, "editable=0", "The directory path to the flat file"],
-        ["flatFileName", name, "editable=1", "The flat patch file"],
-        ["radius", radius, "incdec=[-5 5]", "minmax=[1 inf]",
-         "Set the radius in mm of the flat patch"],
-        ["x", float(xyz[0]), "incdec=[-10 10]", "minmax=[1 inf]",
-         "Set the start x position of patch. Note that if you modify this field it will get "
-         "reset to the closest [x y s] point that is on the surface."],
-        ["y", float(xyz[1]), "incdec=[-10 10]", "minmax=[1 inf]",
-         "Set the start y position of patch. Note that if you modify this field it will get "
-         "reset to the closest [x y s] point that is on the surface."],
-        ["z", float(xyz[2]), "incdec=[-10 10]", "minmax=[1 inf]",
-         "Set the start z position of patch. Note that if you modify this field it will get "
-         "reset to the closest [x y s] point that is on the surface."],
-        ["outerCoordsFileName", list(outer), "The outer (gray matter) file"],
-        ["innerCoordsFileName", list(inner), "The inner (white matter) file"],
-        ["curvFileName", list(curvs), "The curvature file"],
-        ["anatFileName", list(anats), "The 3D anatomy file"],
-    ]
+        viewer.apply_edits({k: answer[k] for k in VIEWER_FIELDS if k in answer})
+        values = viewer.returned_params(viewer.params)
+        params = MatStruct()
+        params.path = viewer.path                                   # editable=0
+        for k in VIEWER_FIELDS:
+            params[k] = values[k]
+        params.radius = float(_num(params.radius))
+        for k in ("x", "y", "z"):
+            params[k] = float(_num(params[k]))
+        for k in ("outerCoordsFileName", "innerCoordsFileName", "curvFileName", "anatFileName"):
+            params[k] = str(params[k])
+        params.startVertex = float(values["startVertex"])
+        return params
+    finally:
+        viewer.close()
 
 
 def _method_help():
@@ -734,10 +592,12 @@ class MakeFlatTask(Task):
 
 def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True):
     """makeFlat up to the flattening (GUI thread): the start point (``base_coords`` or
-    ``viewGet(v,'mouseDownBaseCoords')``), mrFlatViewer's dialog, the makeFlat dialog and
-    loadSurfHandler. ``params`` (a dict) seeds both dialogs, as if typed into them -- without a
-    GUI they are the answers. Returns a :class:`MakeFlatJob`, or None when cancelled or there is
-    nothing to do (after a message). Changes nothing in the view."""
+    ``viewGet(v,'mouseDownBaseCoords')``), mrFlatViewer and its dialog (with a GUI its 3-D view
+    beside it: :func:`flat_viewer_radius_params`), the makeFlat dialog and loadSurfHandler.
+    ``params`` (a dict) is applied to mrFlatViewer as if typed into its dialog and seeds the
+    makeFlat dialog -- without a GUI the dialogs answer with them. Returns a
+    :class:`MakeFlatJob`, or None when cancelled or there is nothing to do (after a message).
+    Changes nothing in the view."""
     overrides = dict(params or {})
     base_coord_map = view_get(v, "baseCoordMap")
     base_coord_map_path = view_get(v, "baseCoordMapPath")

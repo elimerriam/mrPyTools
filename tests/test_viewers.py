@@ -365,7 +365,8 @@ def test_flat_viewer_on_a_synthetic_patch(tmp_path, headless_ui):
     assert fv is not None and fv.ok
     assert fv.flat_list == ["s_left_WM_Flat_5_6_7_Rad9"]
     assert fv.lists["innerCoordsFileName"] == ["s_left_WM.off", "s_left_Inf.off", "Find file"]
-    assert fv.lists["outerCoordsFileName"] == ["s_left_GM.off", "s_left_Inf.off", "Find file"]
+    # (MATLAB's outer list leaves out what the inner list offers: s_left_Inf.off is inner only)
+    assert fv.lists["outerCoordsFileName"] == ["s_left_GM.off", "Find file"]
     assert fv.lists["curvFileName"] == ["s_left_Curv.vff", "Find file"]
     assert fv.lists["anatFileName"] == ["s_mprage_pp.nii", "Find file"]
     np.testing.assert_array_equal(fv.patch_vertices, which)

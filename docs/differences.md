@@ -96,7 +96,7 @@ crashes and data errors; list every deviation here.
 
 | Average / Concatenate / Time Series Statistics / Motion Compensation use dedicated figure GUIs (averageTSeriesGUI, concatTSeriesGUI, motionCompGUI with a per-scan table and a crop-region picker) | one generic parameter dialog each (`mlr.params_dialog`): scan lists, shifts and the motion-comp "include" list are typed as numbers (`1 2 3`), the crop region as six numbers `y0 x0 z0 y1 x1 z1` instead of being drawn | analysis/{average,concat,motioncomp}.py |
 | Warps accept interpMethod 'nearest', 'linear', 'cubic', 'spline' (interpn) | only 'nearest' and 'linear' (own trilinear/4-D linear in render/imgproc + analysis/registration); 'cubic'/'spline' raise `NotImplementedError` in motion compensation; slice-time interpolation is linear | analysis/registration.py, analysis/motioncomp.py |
-| Concatenate: 'projectOutMeanVector' filter option and tSense notch from the GUI | not ported (`NotImplementedError`; the notch can be given as an explicit param) | analysis/concat.py |
+| Concatenate: the tSense notch filter from the GUI | not ported (the dialog does not offer it; `notchFilterForTSense` can be given as an explicit param). Its projectOutMeanVector option is ported (2026-11-29): section "Concatenate: projectOutMeanVector" | analysis/concat.py |
 | Motion Compensation > Between Scans (and the mean-volume preprocessing generally) keeps slice-time correction on while preprocessing a single mean volume, so with sliceTimeCorrection=1 and baseFrame 'first' `baseF = max(2,1)` indexes past the single frame (error) | slice-time correction is switched off for the mean volumes (they have no slice timing) | analysis/motioncomp.py (`_volume_params`) |
 | saveNewTSeries names files `tseries-yymmdd-HHMMSS`; two scans saved in the same second overwrite each other | a taken name moves on one second | io/tseries.py |
 | `sqrtm` (estMotionIter3) | real part of the Denman-Beavers iteration (also valid for pure translations, which are defective matrices) | analysis/registration.py |
@@ -239,7 +239,7 @@ Not reachable in MATLAB (they error first or are switched off), so nothing to po
 roisConfidenceInterval.m:103,354; makeCorrelationMap.m:16 (a syntax error, which also makes
 erCorrelationPlot unreachable); glmAnalysis's permutation tests (`computeRandP` is undefined);
 eventRelatedMultiple (eventRelatedGUI.m:63 forces inplaceConcat off); roiBaseOverlayPlot.m:129
-(`meanAndRange` is undefined) -- its scatter p (:140) and notches (:117) are reached: rows above; projectOutMeanVectorPlot.m:114.
+(`meanAndRange` is undefined) -- its scatter p (:140) and notches (:117) are reached: rows above; projectOutMeanVectorPlot.m:114 (its `||` fails whenever a second analysis is loaded, so the event-related row is never reached: ported and fixed 2026-11-29, section "Concatenate: projectOutMeanVector").
 
 ## MATLAB helpers in one module (2026-11-23)
 
@@ -493,14 +493,29 @@ pixdim(6:8) = 0 instead of 1 (see the start point below). tests/test_flatmesh.py
 tests/test_makeflat.py. Times: 1 s for an 8k-vertex patch of a 140k-vertex surface, 3.6 s for a
 41k-vertex patch of a 266k-vertex 0.7 mm surface, 42 s for a 138k-vertex hemisphere.
 
+Since 2026-11-29 makeFlat shows mrFlatViewer's 3-D view of the patch while its parameters are
+chosen, as MATLAB does (plot/viewers.py FlatViewer's radius branch, make_flat_from_radius; the
+viewer's own deviations are in "Flat Viewer and Surface Viewer"). makeFlatFromRadius is MATLAB's:
+the start vertex by assignToNearest, the distances by the Dijkstra above over find3DNeighbourDists'
+edge lengths of the white matter surface in world (mm) coordinates, the patch `distance < radius`
+-- its whole-surface Dijkstra takes 0.21 s on the 140,663-vertex s0017b hemisphere in the sandbox
+(the edge-length matrix 0.1 s, once per surface; a new radius 5 ms, from the distances kept, as
+MATLAB reuses flat.distance), so no bounded search is needed; the wait cursor shows meanwhile.
+tests/test_makeflat_viewer.py checks it against an independent Dijkstra and patch cut;
+validation/flatviewer_check.m records MATLAB's (makeFlatFromRadius copied into a function file,
+mrFlatViewer driven through its dialog by a timer) for tests/test_flatviewer_reference.py -- not
+run yet.
+
 | MATLAB | mrPyTools | where |
 |---|---|---|
 | `X = (speye(size(N)) - N) \ (P * X_zero)`: UMFPACK's sparse LU | BiCGSTAB (the system is not symmetric, so no CG) to a relative residual of 1e-14, then iterative refinement to the rounding floor (~1.5e-15): 1.9e-13 mm from a dense direct solve (numpy.linalg.solve) on a 7828-unknown patch (6.8e-9 mm when stopped at 1e-12), and the float32 coordinates written are MATLAB's in 19 of the 20 patches (above) | flatmesh/sparse.py, flatten.py |
 | dijkstra.cpp, a Fibonacci-heap MEX file (dijkstra.m's dijk.m fallback is never reached) | a binary heap (heapq) with the same arithmetic -- the start node at `mxGetEps()`, path sums in the same order -- so the distances, the fixed point `D(v) = min D(u) + w(u,v)`, are MATLAB's bit for bit | flatmesh/mesh.py |
-| work whose result makeFlat never reads: flattenSurfaceMFM's curvature blur and distance-map image (griddata), mrFlatViewer's patch preview (its own Dijkstra on the inner surface), loadSurfHandler's anatomy image and curvature | not done | flatmesh/, analysis/makeflat.py |
+| work whose result makeFlat never reads: flattenSurfaceMFM's curvature blur and distance-map image (griddata), loadSurfHandler's anatomy image and curvature | not done (mrFlatViewer's patch preview -- its own Dijkstra on the inner surface -- is computed since 2026-11-29: it is what the 3-D view shows) | flatmesh/, analysis/makeflat.py |
 | flattenMethod 'surfRelax' (SurfRelax's surfcut and FlattenSurface.tcl, with the DYLD_LIBRARY_PATH of the author's machine) | not ported: the popup offers mrFlatMesh and, since 2026-11-25, two methods MATLAB does not have (next section); 'surfRelax' given in params warns and stops | analysis/makeflat.py |
-| mrFlatViewer: the patch in 3-D on the surfaces or the volume, display popups (whichSurface, patchColoring, displayROIs), and live callbacks -- an edited x/y/z snaps to the nearest surface vertex, an edited radius or start point renames an automatically named patch | one parameter dialog with the other fields (path, flatFileName, radius, x, y, z, the file popups with "Find file"), then makeFlat's (flatRes, threshold, flattenMethod), both through `mlr.ui.ask_params`; the callbacks' effect is applied when the dialog is closed, giving the same params; "Find file" asks for the file then. Its file lists are built as MATLAB builds them (unlike Import flat's, io/flat.py) | analysis/makeflat.py |
-| the clicked point is converted with cbiReadNiftiHeader's array2world, i.e. the anatomy header's stored pixdim(6:8), while surface and flat bases are built with mlrImageReadNiftiHeader's, where pixdim(6:8) is 1: for a header holding 0 there (s0017b's since 2 Oct 2017; old SurfRelax/mlrImportFreeSurfer .hdr files) the patch is centred on the vertex nearest a point one voxel up on each axis from the click (1.7 mm at 1 mm). On a base whose FreeSurfer offset was corrected (io/surface.py), or on the volume anatomy of a sub-millimetre FreeSurfer subject, the click is also 1/d - 1 voxels off MATLAB's surface coordinates | the click is mapped to where the surfaces are (`make_flat(..., fix_start_point=False)` reproduces MATLAB). Everything after is MATLAB's: the start point's x/y/z (in the name) are in the array coordinates of the header's stored pixdim(6:8), so a patch is named and computed as MATLAB names and computes it. Base coordinates of the centre = x/y/z + (1 - pixdim(6:8))/d - coordMap.offsetCorrection: name + 1 for s0017b, name - 0.4286 on a corrected CBPatient4_7T base (tests/test_makeflat.py checks both against MATLAB's patches) | analysis/makeflat.py |
+| mrFlatViewer's figure (the graph window) with the patch in 3-D on the surfaces, the patch itself or the volume, and its dialog 'Set parameters for flat patch' (modal: uiwait; the figure's sliders stay usable), whose fields' callbacks redraw the figure | since 2026-11-29 the same viewer (plot/viewers.py FlatViewer's radius branch; "Flat Viewer and Surface Viewer" below) in a window of its own ('makeFlat (mrFlatViewer)') beside makeFlat's dialog, which floats beside the disabled main window (as the import previews: gui/dialogs.py `_exec_floating`) so that the view can be turned with the mouse; every field's callback is MATLAB's and redraws the window, which closes when the dialog ends -- Cancel or the close button ends makeFlat. The rows of the figure's two sliders are dialog rows (rotate, tilt, slice). The dialog returns makeFlat's fields as before (path, flatFileName, radius, x, y, z, the files, startVertex): MATLAB's also holds whichSurface, patchColoring and displayROIs, which nothing after it reads. Without a GUI no window is made and the dialog answers its defaults; then makeFlat's (flatRes, threshold, flattenMethod) | analysis/makeflat.py, plot/viewers.py |
+| scripts: none (makeFlat always asks) | `make_flat(v, params={...})`: the values are applied before the dialog as if typed into it, in its order -- flatFileName, radius (setFlatRadius), x / y / z (setFlatStartPoint), the files -- except that a new x, y and z together are **one** start point (the vertex nearest the point they make); typed one after the other in the dialog each runs setFlatStartPoint, as in MATLAB, so the last starts from the others already snapped. Values the dialog returns whose callback has not run (a field typed into, then OK clicked without leaving it) are applied the same way after it | analysis/makeflat.py |
+| the anatomy list: the one given first, the folder's .hdr/.nii, those one folder up on top, then every valid one loaded in turn and the list reversed "so that the list matches what is loaded" -- the popup, and so params.anatFileName, which loadSurfHandler uses to place the surfaces for the flattening, heads with the *last* valid anatomy, while the start point was converted with the one given | the anatomy given (the base's coordMap.anatFileName) is loaded and heads the popup, as Plots > Flat Viewer's (below): x / y / z and the flattening use the same header. Only a surfRelax folder holding several anatomies tells them apart (s0017b's and CBPatient4_7T's hold one) | plot/viewers.py |
+| the clicked point is converted with cbiReadNiftiHeader's array2world, i.e. the anatomy header's stored pixdim(6:8), while surface and flat bases are built with mlrImageReadNiftiHeader's, where pixdim(6:8) is 1: for a header holding 0 there (s0017b's since 2 Oct 2017; old SurfRelax/mlrImportFreeSurfer .hdr files) the patch is centred on the vertex nearest a point one voxel up on each axis from the click (1.7 mm at 1 mm). On a base whose FreeSurfer offset was corrected (io/surface.py), or on the volume anatomy of a sub-millimetre FreeSurfer subject, the click is also 1/d - 1 voxels off MATLAB's surface coordinates | the click is mapped to where the surfaces are (`make_flat(..., fix_start_point=False)` reproduces MATLAB). Everything after is MATLAB's: the start point's x/y/z (in the name) are in the array coordinates of the header's stored pixdim(6:8), so a patch is named and computed as MATLAB names and computes it. Base coordinates of the centre = x/y/z + (1 - pixdim(6:8))/d - coordMap.offsetCorrection: name + 1 for s0017b, name - 0.4286 on a corrected CBPatient4_7T base (tests/test_makeflat.py checks both against MATLAB's patches). The viewer's x / y / z and their snapping are MATLAB's too (array2worldXform of that header, both ways). Its 3-D view, 'Current overlay' colourings and ROI overlay put the surfaces where the base clicked has them (its offset correction removed, as Plots > Flat Viewer places them), so for s0017b the start vertex lies one voxel above the x / y / z shown (slice z + 1 of the 3-D anatomy view); with `fix_start_point=False` the viewer is MATLAB's (its `matlab_coords`). Since 2026-11-29 the corrected conversion also knows a flat made by MATLAB's File > Import flat, whose header keeps the stored pixdim(6:8) (0 for s0017b) and so its coordinates one voxel below mrTools' placement ("Flat patch import"): there MATLAB's conversion, made with the same header, is the right one, and the correction lands on it (before, a click on such a base was one voxel off) | analysis/makeflat.py, plot/viewers.py |
 | makeFlat runs in MATLAB's thread | three stages (core/jobs.py): the dialogs and the surfaces in the GUI thread; flattening, writePatchOFF and importFlatOFF in a worker thread with a progress bar and Cancel (cancelling before the patch is written leaves no file); newBase and the redraw in the GUI thread. Without a GUI it runs in one go and returns the base | analysis/makeflat.py |
 | an interrogator is called and does what it does; makeFlat opens no figure | interrogators that act declare `background = True` (makeFlat): they get the window's job runner, no graph window opens, and a click is refused with a status-bar message while another job runs. viewGet 'mouseDownBaseCoords'/'mouseDownScanCoords' (were "not ported") are kept by run_interrogator as mouseDownHandler keeps them | plot/interrogators.py, gui/logic.py, gui/mainwindow.py, core/viewget_session.py |
 | the interrogator popup lists mrGetPref('defaultInterrogators'): timecoursePlot, makeFlat, searchForVoxel | every registered interrogator: timecoursePlot, makeFlat, searchForVoxel first, then the analyses' | plugins/builtin.py |
@@ -897,6 +912,71 @@ analysis to keep the overlays), names them '<name> (<file>)' ('<name>(Frame <n>)
 the whole image; getBaseSpaceOverlay's "already in the base space" test reads the *current* base's
 type; mrSliceExport's default slice list (nSlices:-1:1) counts the current *scan's* slices.
 
+## Concatenate: projectOutMeanVector (2026-11-29)
+
+Analysis > Concatenate Time Series gains MATLAB's projectOutMeanVector option (concatTSeries.m
+:74, 121-127, 325-336, 421-426, 440-477): the dialog's last row is its checkbox, with MATLAB's
+help; ticked, two lists follow -- 'Select source roi(s) from which mean vector will be computed'
+and 'Select target roi(s) from which mean vector will be projected out', 'Whole scan' first, then
+the view's ROIs, nothing ticked (projectOutMeanVectorParams.m; analysis/projection.py
+`project_out_mean_vector_params`); Cancel, the close button or OK with nothing ticked end the
+command. After each scan's filtering and before its percent-signal conversion, the source's mean
+time series is projected out of the target's voxels (projectOutMeanVector.m; analysis/projection.py
+`project_out_mean_vector`, with its matrix mode `project_out_mean_vector(None, noise, signal)`,
+ROI names, numbers or lists, a params struct, removeJunk and nargout); concatInfo gets
+`projection{n}` (sourceName and sourceMeanVector, the run's unit vector as a 1 x frames row);
+after the concatenation projectionAnal -- overlays r (a single scan) or r1..rN and mean_r, range
+[-1 1], clip [0.1 -0.1], MATLAB's cold-hot colormap, setRangeToMaxAroundZero, d the runs'
+projections, interrogator projectOutMeanVectorPlot -- is saved in the concatenation group by
+mrDispOverlay (analysis/dispoverlay.py `mr_disp_overlay`, a general port: new analysis, the
+current analysis, an analysis passed in, several scans, saveName) and loaded again in the view
+where it was loaded in that group (concatTSeries.m:466-476: deleted and reloaded; not loaded
+otherwise). projectOutMeanVectorPlot (plot/projectionplot.py) draws in the graph window. Scripts:
+`params.projectOutMeanVector = 1` and `params.projectOutMeanVectorParams = MatStruct(sourceROI=...,
+targetROI=...)` (None: the whole scan; a cell of ROI names). The tSense notch is still not offered
+in the dialog (row in "Unavoidable"). Validated against literal transcriptions of
+eventRelatedDetrend.m and projectOutMeanVector.m:136-201 (tests/test_projection.py), on synthetic
+sessions end to end, on the example session read only (lV1 out of Averages scan 1, 24 frames
+passed: nothing saved), and by validation/projection_check.m (suite 'projection', not run yet).
+
+| MATLAB | mrPyTools | |
+|---|---|---|
+| concatTSeries passes its own view to projectOutMeanVector, which reads concatInfo, nFrames and the ROIs' scan coordinates from that view's current group and scan -- checked: concatTSeries.m:230 and :235 put that view on the group and on each scan as it is concatenated, so they are that scan's whatever scan the view was on (projection_check's case otherCurrentScan starts from a concatenation's scan) | the same numbers; the scan and group are passed explicitly and the view is not switched | Kept (no error) |
+| a warped concatenation projects the scan warped into the warp base scan's grid, but takes the ROIs' voxels (getROICoordinates), 'Whole scan''s dimensions and linearCoords in the scan's own grid (the view's current scan): an ROI's voxels are those of another place -- one voxel off in projection_check's case warp -- and with dimensions that differ 'Whole scan' fails (reshape) or r lands at other voxels of the overlays | the warp base scan's voxels, dimensions and linear coordinates | Fixed (`concat_tseries(..., matlab=True)`) |
+| a scan that is itself a concatenation is projected run by run (its own concatInfo, :130-134); r then has a column per run and making the overlays fails (concatTSeries.m:447, `overlay{i}(linearCoords) = r`) after every scan's series is written and before concatInfo is saved -- a new scan without concatInfo, which event-related and GLM analyses take for one run; with runs of different lengths it fails earlier, at projectOutMeanVector.m:199 (no scan written) | the scan is one run, as it is filtered (eventRelatedHighpass over all of it): one mean vector per scan concatenated, which concatInfo.projection{n}, the overlays, projectOutMeanVectorPlot, GLM_v2's effective degrees of freedom and the event-related and GLM_v2 designs (one row per run of the new concatenation) need. The alternative -- each original run projected, r averaged over them -- changes what projection a run had | Fixed (`matlab=True`: MATLAB's errors); his call |
+| projectOutMeanVector's write-back of an ROI target into a passed tSeries (:193-196) copies `targetROI.tSeries(:,frameNum)` -- the frame's place in its run -- into the run's frame: the second and later runs of a concatenation get the first run's projected frames at the target's voxels (concatTSeries never meets it: one run per call) | each frame's own column | Fixed (`project_out_mean_vector(..., matlab=True)`) |
+| runs of different lengths: `sourceMeanVector(i,:) = meanVector` fails at the second (:199) | sourceMeanVector a cell of rows, one per run | Fixed (`matlab=True`) |
+| a time series matrix as target with a view: `targetROI.scanCoords(1,:)` of [] fails (:225), and so does its write-back into a passed tSeries (:194) | no linearCoords; the write-back refused with a message (the matrix has no voxels) | Fixed |
+| a source or target ROI with no voxel in the scan fails later in the arithmetic, with another message | a clear error naming the ROI and the scan; concatTSeries checks every scan's ROIs before it writes anything (a group, a series) -- in MATLAB the error comes after the new group is made, and for a later scan after earlier ones are written | Fixed; Deviation (the check first) |
+| loadROIList installs the combined ROI ('Combination_of_...') in the view and deletes it again (combineROIs, deleteROI: the view's current ROI changes); a name not loaded is loaded into the view (loadROI) | the combined ROI -- the union in the lowest-numbered ROI's frame, its name, its voxels -- is never installed; a name not loaded is loaded, as MATLAB's | Deviation (no side effect) |
+| params.projectOutMeanVector set by a script without projectOutMeanVectorParams: the missing field fails | projectOutMeanVectorParams' defaults (the whole scan out of the whole scan), with a message | Fixed |
+| projectionAnal is saved before concatInfo (concatTSeries.m:463 then :483) | concatInfo first, then projectionAnal: a failure while saving the analysis leaves a complete concatenation | Deviation (data safety) |
+| projectOutMeanVectorPlot.m:114, `strcmp('erAnal',analysisTypes)\|\|strcmp('deconvAnal',analysisTypes)`: with a second analysis loaded in the group the operands are arrays and `\|\|` fails -- the plot fails whenever another analysis is loaded, and its event-related row, which needs one, is never reached | element-wise: drawn, and with 'mean_r' and an erAnal or deconvAnal loaded the event-related row too | Fixed (`project_out_mean_vector_plot(..., matlab=True)`) |
+| the event-related row as it would run: getr2timecourse transposes ehdr for one condition (nhdr == 1), after which `ehdr(tnum,rnum,:)` reads other values; an event-related analysis without a d for the scan leaves scm undefined (an error) | each series' responses (getr2 with that analysis' design, per series in percent of its mean, plotted with getcolor / getsymbol and their standard errors); without a d, no row and a message | Fixed (code MATLAB never reached) |
+| 'mean_r' over runs of different lengths: the rows cannot be stacked (an error) | a message, no figure | Fixed (`matlab=True`) |
+| mrDispOverlay without a view and without saveName starts mrLoadRet and installs the overlays there | the overlays go into a new view, which is returned (a function cannot open the window) | Deviation |
+| mrDispOverlay installing into an analysis passed in means to take the interrogator of its overlay of the same name (mrDispOverlay.m:167-177) but never sets `interrogatorFound`: always 'timecoursePlot'; an analysis without an overlays field leaves `interrogator` undefined (an error) | that overlay's interrogator, else 'timecoursePlot' | Fixed (`mr_disp_overlay(..., matlab=True)`) |
+| mrDispOverlay with no maps and a new analysis: `dateString` is never set (an error); `d` with several scans: `d{scanNum} = d` fails | the date now; a clear error for several scans | Fixed; Kept (an error) |
+| the overlays are 0 outside the target ROI; mean_r is the sum of r_i/n (zeros included); clip [0.1 -0.1] hides values between -0.1 and 0.1 (and the zeros); concatTSeries passes 'colormapType','normal' and then 'colormapType=setRangeToMaxAroundZero' (evalargs keeps the last); overlay names r, r1..rN, mean_r; d's runs without r (it is in the overlays); the view put on the concatenation group and back for the reload; projectOutMeanVector without removeJunk projects frames 1 to nFrames of the data (its documented use: a scan whose junk frames were removed, or removeJunk); a numeric vector is a time series (ROI numbers go in a cell); projectOutMeanVectorPlot uses the current overlay whatever its argument, the first run's index of the voxel for every run, demeans and normalises the stored series (after the percent-signal conversion) and draws 'k.-', 'r.-', 'g.-' | the same | Kept |
+| projectOutMeanVectorPlot's Fourier panel: `xaxis(0, n/2)` keeps the y limits MATLAB chose for all the frequencies | x from 0 to n/2, y automatic for what is shown | Unavoidable (minor) |
+
+**Consumers of concatInfo.projection, and the statistics.** What concatTSeries writes is MATLAB's
+layout: `concatInfo.projection{r}` for every run r, with `sourceMeanVector` a 1 x m row (m the
+run's frames). GLM_v2's effective degrees of freedom (analysis/glmv2/statistics.py
+`preprocessing_noise_model`) read it so and model the projection as the slope removed (eventRelated
+Detrend without demean) and then (I - uu') applied, on top of the run's filter -- exactly what the
+projection does to a target voxel: tests/test_projection.py applies the model's operators to each
+voxel's input series and gets what concatTSeries wrote (float32 precision), and the projection
+takes one degree of freedom per run (the operator's rank). The model assumes every voxel analysed
+was projected (concatInfo does not say which voxels the target held): for voxels outside a target
+ROI it takes out one degree of freedom per run more than those voxels lost (conservative; 10 of
+~1600 on the 7T design). GLM_v2's design (makeDesignMatrix, projectOutGlobalComponent) and the
+event-related design (makescm, apply_filtering) project their regressors with the same rows.
+Not changed, reported: eventRelatedGlm's getGlmContrast (dof = n - nC - nNull) and getr2's
+standard errors (n - k) count none of a concatenation's preprocessing -- the high-pass filter
+already, a projection one more degree of freedom per run --, and Combine/Transform's coherenceToP
+suggestion of n models corAnal's own detrending of one run, not a concatenation's.
+
 ## Guard against a second writer of mrSession.mat (2026-11-25)
 
 Not in MATLAB. mrLoadRet keeps the session in memory and saveSession overwrites mrSession.mat
@@ -1041,6 +1121,9 @@ instead of a MATLAB figure; every number they show is computed without Qt.
 | A mrFlatViewer of a flat whose parent surface name is stored without its path lists the flat itself twice in its popup (once without, once with .off) | once |
 | mrFlatViewer given an anatomy (from the menu: the base's anatFileName) loads every valid anatomy of its list in turn and keeps the last -- another file when the folder holds several, whose array coordinates the surfaces are then put in (and whose slices are shown) | the anatomy given is loaded and heads the popup; without one, MATLAB's choice |
 | mrSurfViewer: 'Same as surface' as a coordinate surface keeps the surface initHandler copied when another display surface is chosen, so the coordinate view shows the old surface although importSurfaceOFF then takes the new display surface as the coordinates | the coordinate surface follows the display surface (what the import will use) |
+| mrFlatViewer's initHandler tries the first curvature file once per candidate (``curv{1}``: the loop's index unused), so a first .vff of another length ends the viewer ('Could not find a matching .vff curvature file') although a later one matches | the first .vff of the parent's length is loaded and heads the popup (makeFlat's dialog follows since 2026-11-29; before, it stopped as MATLAB does) |
+| a patch given by a radius (makeFlat's): the patch view's ROI overlay is computed once and kept, so after a new radius or start point it has the first patch's length (the ROI patch is then not drawn, MATLAB warning about its colour data, or colours other vertices when the lengths agree) | made again for each new patch (the surfaces' overlays are kept, as they do not change) |
+| a patch given by a radius: a rotation typed into the text box under a slider (editHandler) in the patch view runs dispVolume(3, hPos) -- anatomy slice hPos replaces the patch, an index error for hPos < 1 -- where the slider turns it | the rotate / tilt rows (one row stands for a slider and its text box) turn the patch as the sliders do |
 
 **Kept on purpose**: the curvature colours -- mrSurfViewer's gray(256) through CLim [-1.2 1.2]
 (scaled CData), mrFlatViewer's clip at +-1.2 *then* stretch to the curvature's own range (a patch
@@ -1059,6 +1142,19 @@ selected ones take selectedROIColor, and with none selected `roinum ~= []` is fa
 is drawn in selectedROIColor (unless it is 'none') -- unlike the main window, which colours only
 the selected ROI.
 
+Kept too, for a patch given by a radius (makeFlat's, 2026-11-29): its patch view is turned by the
+sliders and reset to view(0, 0) by switchToFlat whenever refreshFlatViewer shows it again -- after a
+new radius, start point, file or the ROI box --; a new colouring redraws it with dispSurface alone,
+whose imagesc(0) leaves it seen from above with y down (View [0 90], YDir 'reverse') until a slider
+turns it -- unless the 3-D anatomy was shown before: dispVolume's 'hold on' stays for good, and
+imagesc(0) then changes neither the view nor YDir (a real flat's patch view, always seen from
+above, then keeps the YDir setViewAngle left: after a surface view it is drawn y up); the areal
+distortion colourings compare the parent's triangles with the patch's, which are the same 3-D
+triangles in world coordinates (ratios 1 but for rounding: 'Distortion: max=1.00x ...'), offered as
+MATLAB offers them; setFlatRadius names the patch with the x / y / z the dialog shows -- always the
+snapped ones, since every edit of them runs setFlatStartPoint first -- and setFlatStartPoint with
+the snapped ones; a radius typed as a fraction is named as sprintf's %i writes it ('Rad4.550000e+01').
+
 **Unavoidable / presentation**
 
 | MATLAB | mrPyTools |
@@ -1071,10 +1167,16 @@ the selected ROI.
 | the ROI overlay is a second patch with FaceAlpha 0.4 over the surface | blended into the vertex colours at 0.4 |
 | the 3-D anatomy view of mrFlatViewer keeps its axes and tick labels | no axes |
 | the dialog's path field is empty from the menu (MATLAB has cd'd into the folder) | the folder |
+| makeFlat's mrFlatViewer: the dialog 'Set parameters for flat patch' is modal (uiwait) and the figure's two sliders stay usable beside it | the sliders are rows of the dialog (rotate, tilt, slice); a turn of the view with the mouse shows in them at the next edit of any field, since the viewer reaches a modal dialog only from inside its callbacks (mrParamsSet = `mlr.ui.params_set`); the window is 'makeFlat (mrFlatViewer)', closed with the dialog |
+| makeFlat's mrFlatViewer: 'Find file' in a file popup asks for the file at once (switchFile's uigetfile), loads it and puts it on top of the popup | asked for when the dialog closes with OK, as the import dialogs ask (a modal dialog's popup cannot take a new entry), and then used |
+| switchFile in the 3-D anatomy view sets whichSurface before refreshFlatViewer, so dispSurface runs without switchToSurface and turns the surface by the horizontal slider's value -- there the slice number | the rotation stays (the slice is a row of its own) |
+| once the 3-D anatomy was shown ('hold on'), cla keeps the axes' title: a colouring without one (Uniform ...) leaves the last distortion colouring's title | the colouring's own title (none) |
 
-Not ported: mrFlatViewer for a patch given by start point and radius (makeFlat's dialog,
-analysis/makeflat.py, asks for those parameters without the 3-D view); mrSurfViewer's volume
-editing (switched off in MATLAB: editableVolume = 0).
+Not ported: mrSurfViewer's volume editing (switched off in MATLAB: editableVolume = 0).
+mrFlatViewer for a patch given by start point and radius -- makeFlat's -- is ported since
+2026-11-29 (the rows above, and "makeFlat and mrFlatMesh"); with it the outer surface popup
+leaves out the surfaces the inner one offers, as MATLAB's does (s0017b's Inf surface was offered
+in both).
 
 ## 3D Viewer (renderIn3D) (2026-11-25)
 

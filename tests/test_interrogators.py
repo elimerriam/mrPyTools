@@ -329,6 +329,8 @@ def test_gui_logic_interrogator_helpers(sess):
     assert L.interrogator_choices() == ["timecoursePlot", "makeFlat", "searchForVoxel",
                                         "corAnalPlot", "timeSeriesStatsPlot",
                                         "eventRelatedPlot", "glmContrastPlot",
+                                        # concatTSeries' projectionAnal (an mrDispOverlay analysis)
+                                        "projectOutMeanVectorPlot",
                                         # GLM_v2's interrogatorFunctions, in dir's order
                                         "computeImageSNR", "computeTemporalSNR", "dummy",
                                         "findMaxRoi", "getMaxRoiHrf",

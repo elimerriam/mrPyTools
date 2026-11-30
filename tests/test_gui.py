@@ -5869,3 +5869,352 @@ def test_mlrvol_keys_and_arrows_in_its_dialogs(bare_ui, qtbot, tmp_path):
                       "mlrVol coordinates: first.nii", "mlrVol coordinates: second.nii"]
     a.close()
     b.close()
+
+
+# ---- makeFlat's 3-D viewer ----
+def _radius_dialog(win):
+    """makeFlat's open dialog 'Set parameters for flat patch' (mrFlatViewer's), or None."""
+    from mrpytools.plot import viewers as VW
+    dialogs = _params_dialogs(win, VW.RADIUS_DIALOG_TITLE)
+    return dialogs[0] if dialogs else None
+
+
+def _type_into(dlg, name, text):
+    """Type ``text`` into the dialog's field ``name`` and commit it (editingFinished, as Return
+    or leaving the field does: the field's callback runs)."""
+    from PySide6 import QtWidgets
+    w = dlg._rows[name]
+    edit = w if isinstance(w, QtWidgets.QLineEdit) else w.findChild(QtWidgets.QLineEdit)
+    edit.setText(text)
+    edit.editingFinished.emit()
+    return edit
+
+
+def _example_flat_with_local_surfaces(win):
+    """The restored flat base, its coordMap path set to the local s0017b surfRelax (in memory:
+    the window is read-only). Returns the folder, or skips."""
+    from mrpytools.core.view import view_get, view_set
+    sr = _local_surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    assert view_get(win.v, "baseName") == "x0017b_left_WM_Flat_77_44_114_Rad45"
+    view_set(win.v, "baseCoordMapPath", sr)
+    return sr
+
+
+@pytest.mark.session
+def test_make_flat_click_shows_mrflatviewer_beside_its_dialog(win, qtbot):
+    """A click with makeFlat as the interrogator: mrFlatViewer's 3-D view of the patch opens
+    beside the dialog 'Set parameters for flat patch', which floats (not Qt-modal) while the main
+    window is disabled and the view stays usable; a radius typed renames the patch and cuts it
+    again, an x typed snaps to the surface (integers, the name following), whichSurface 'Patch'
+    shows the patch turned (switchToFlat: view(0, 0)); Cancel closes both and ends makeFlat --
+    no job, no file."""
+    from PySide6 import QtCore
+    from mrpytools.plot import viewers as VW
+    sr = _example_flat_with_local_surfaces(win)
+    before = sorted(os.listdir(sr))
+    row, col = _choose_make_flat(win)
+    seen = {}
+
+    def answer():
+        dlg = _radius_dialog(win)
+        if dlg is None:
+            QtCore.QTimer.singleShot(200, answer)
+            return
+        try:
+            h = win._ui.current_scene(VW.RADIUS_WINDOW)
+            seen["shown"] = h is not None and h.window is not None and h.window.isVisible()
+            seen["floating"] = (dlg.windowModality() == QtCore.Qt.WindowModality.NonModal,
+                                win.isEnabled(), h.window.isEnabled())
+            seen["outer"] = h.scene.items[0].vertices.shape == (140663, 3)
+            _type_into(dlg, "radius", "45")
+            v = dlg.values()
+            seen["renamed"] = v["flatFileName"] == "0017b_left_WM_Flat_%d_%d_%d_Rad45.off" % (
+                v["x"], v["y"], v["z"])
+            _choose(dlg, "whichSurface", "Patch")
+            cam = h.scene.camera
+            n45 = h.scene.items[0].vertices.shape[0]
+            seen["patch"] = (0 < n45 < 140663, cam.azimuth == 0.0, cam.elevation == 0.0,
+                             cam.interactive, h.window.cam.interactive)
+            typed = v["x"] + 10.4
+            _type_into(dlg, "x", "%g" % typed)
+            w = dlg.values()
+            seen["snapped"] = (w["x"] != typed and w["x"] == round(w["x"]),
+                               w["flatFileName"] == "0017b_left_WM_Flat_%d_%d_%d_Rad45.off" % (
+                                   w["x"], w["y"], w["z"]))
+            seen["scene"] = h.scene.items[0].vertices.shape[0] > 0
+        finally:
+            dlg.reject()
+    QtCore.QTimer.singleShot(200, answer)
+    win._mouse_clicked(row, col)
+    assert seen == {"shown": True, "floating": (True, False, True), "outer": True,
+                    "renamed": True, "patch": (True, True, True, True, True),
+                    "snapped": (True, True), "scene": True}
+    assert not win._jobs.busy and win._ui.current_scene(VW.RADIUS_WINDOW) is None
+    assert win.isEnabled() and win._commands_running == 0
+    assert sorted(os.listdir(sr)) == before
+
+
+@pytest.mark.session
+def test_make_flat_viewer_values_and_the_second_dialog(win, qtbot):
+    """makeFlat on the restored flat base at MATLAB's click (78, 45, 115): the dialog opens with
+    MATLAB's name and start point; radius 45 gives MATLAB's patch name (x0017b_..._Rad45 after
+    fixBadChars); OK closes the viewer before makeFlat's second dialog, whose Cancel ends
+    makeFlat (nothing written)."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.analysis import makeflat as MF
+    from mrpytools.plot import viewers as VW
+    sr = _example_flat_with_local_surfaces(win)
+    before = sorted(os.listdir(sr))
+    seen = {}
+
+    def second():
+        dialogs = _params_dialogs(win, "makeFlat")
+        if not dialogs:
+            QtCore.QTimer.singleShot(200, second)
+            return
+        seen["viewer closed"] = win._ui.current_scene(VW.RADIUS_WINDOW) is None
+        dialogs[0].reject()
+
+    def first():
+        dlg = _radius_dialog(win)
+        if dlg is None:
+            QtCore.QTimer.singleShot(200, first)
+            return
+        v = dlg.values()
+        seen["start"] = (v["x"], v["y"], v["z"], v["radius"], v["flatFileName"])
+        _type_into(dlg, "radius", "45")
+        seen["name"] = dlg.values()["flatFileName"]
+        QtCore.QTimer.singleShot(200, second)
+        dlg.findChild(QtWidgets.QDialogButtonBox).button(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
+    QtCore.QTimer.singleShot(200, first)
+    assert MF.prepare_make_flat(win.v, base_coords=[78.0, 45.0, 115.0]) is None
+    assert seen == {"start": (77.0, 44.0, 114.0, 75.0, "0017b_left_WM_Flat_77_44_114_Rad75.off"),
+                    "name": "0017b_left_WM_Flat_77_44_114_Rad45.off", "viewer closed": True}
+    assert sorted(os.listdir(sr)) == before and win.isEnabled()
+
+
+@pytest.mark.session
+def test_make_flat_viewer_sliders_mouse_and_colourings(win, qtbot):
+    """The rotate / tilt rows (MATLAB's sliders) turn the radius patch; a turn with the mouse
+    moves them at the next edit; a new colouring shows the patch from above, y down (dispSurface's
+    imagesc(0)) until a slider moves; the 3-D anatomy and the ROIs draw; the window can be closed
+    and comes back at the next edit (MATLAB's figure(f))."""
+    from PySide6 import QtCore
+    from mrpytools.plot import viewers as VW
+    _example_flat_with_local_surfaces(win)
+    from mrpytools.analysis import makeflat as MF
+    seen = {}
+
+    def answer():
+        dlg = _radius_dialog(win)
+        if dlg is None:
+            QtCore.QTimer.singleShot(200, answer)
+            return
+        try:
+            h = win._ui.current_scene(VW.RADIUS_WINDOW)
+            w = h.window
+            _choose(dlg, "whichSurface", "Patch")
+            _type_into(dlg, "rotate", "30")
+            seen["rotated"] = (w.cam.azimuth, h.scene.camera.azimuth)
+            w.cam.azimuth, w.cam.elevation = 10.0, 20.0     # as a drag with the mouse leaves it
+            w._camera_released()
+            _type_into(dlg, "tilt", "5")                    # the next edit shows the turn
+            seen["after turn"] = (dlg.values()["rotate"], dlg.values()["tilt"],
+                                  h.scene.camera.azimuth, h.scene.camera.elevation)
+            _choose(dlg, "patchColoring", "Rostral in red")
+            seen["top"] = (h.scene.camera.is_top_view, h.scene.ydir)
+            _type_into(dlg, "rotate", "15")
+            seen["turned again"] = (h.scene.camera.azimuth, h.scene.ydir)
+            _choose(dlg, "whichSurface", "3D Anatomy")
+            seen["anatomy"] = type(w._drawn[0].item).__name__
+            dlg._rows["displayROIs"].click()
+            _choose(dlg, "whichSurface", "Inner (White matter) surface")
+            seen["rois"] = h.scene.items[0].vertices.shape == (140663, 3)
+            w.close()
+            _choose(dlg, "patchColoring", "Uniform")
+            h2 = win._ui.current_scene(VW.RADIUS_WINDOW)
+            seen["back"] = h2 is not None and h2 is not h and h2.window.isVisible()
+        finally:
+            dlg.reject()
+    QtCore.QTimer.singleShot(200, answer)
+    assert MF.prepare_make_flat(win.v, base_coords=[78.0, 45.0, 115.0]) is None
+    assert seen == {"rotated": (-30.0, -30.0), "after turn": (-10.0, 5.0, 10.0, -5.0),
+                    "top": (True, "reverse"), "turned again": (-15.0, "normal"),
+                    "anatomy": "ImagePlane", "rois": True, "back": True}
+    assert win._ui.current_scene(VW.RADIUS_WINDOW) is None
+
+
+# ---- Concatenate: projectOutMeanVector ----
+def _projection_rois(v):
+    """Two ROIs in the scan's own voxels (the scan's xform): 'src' and 'tgt'."""
+    from mrpytools.core.validate import isroi
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.io.matfile import MatStruct
+    for name, vox in (("src", [(1, 1, 1), (2, 1, 1), (2, 2, 2)]), ("tgt", [(3, 4, 2), (4, 5, 3)])):
+        c = np.array([[float(p[i]) for p in vox] for i in range(3)] + [[1.0] * len(vox)])
+        roi = isroi(MatStruct(name=name, coords=c, color="red", sformCode=1.0,
+                              voxelSize=np.asarray(view_get(v, "scanVoxelSize", 1),
+                                                   float).reshape(1, 3),
+                              xform=np.asarray(view_get(v, "scanXform", 1), float)))[1]
+        view_set(v, "newROI", roi)
+
+
+def _answer_lists(answers):
+    """Answer QtUI's selectInList dialogs one after the other once each is up: ``answers`` a
+    list of ('accept', rows) -- the 0-based rows chosen --, ('reject', ()) or ('close', ()).
+    Returns the list of the titles seen, filled as the dialogs come."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.gui.dialogs import _ListDialog
+    titles, done = [], set()
+
+    def act():
+        for w in QtWidgets.QApplication.topLevelWidgets():
+            if isinstance(w, _ListDialog) and w.isVisible() and id(w) not in done:
+                done.add(id(w))
+                how, rows = answers.pop(0)
+                titles.append(w.windowTitle())
+                if how == "accept":
+                    lst = w.findChild(QtWidgets.QListWidget)
+                    lst.clearSelection()
+                    for r in rows:
+                        lst.item(r).setSelected(True)
+                getattr(w, how)()
+                if answers:
+                    QtCore.QTimer.singleShot(20, act)
+                return
+        QtCore.QTimer.singleShot(20, act)
+    QtCore.QTimer.singleShot(0, act)
+    return titles
+
+
+def test_concatenate_dialog_has_the_projection_checkbox(qtbot, tmp_path, monkeypatch):
+    """The Concatenate dialog's last row: MATLAB's projectOutMeanVector checkbox (concatTSeries.m
+    :74), unticked, with its help as tooltip; ticked, the dialog gives 1."""
+    from PySide6 import QtWidgets
+    from _session_factory import make_session
+    from mrpytools.analysis.concat import concat_params_info
+    from mrpytools.core.mlr import mlr
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    rng = np.random.default_rng(1)
+    v = make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)
+                                     for _ in range(2)], monkeypatch=monkeypatch)
+    try:
+        info, defaults, _ = concat_params_info(v)
+        dlg = ParamsDialog("Concatenate time series", info, defaults)
+        qtbot.addWidget(dlg)
+        box = dlg._rows["projectOutMeanVector"]
+        assert isinstance(box, QtWidgets.QCheckBox) and not box.isChecked()
+        assert box.toolTip().startswith("Project out a mean vector defined from one roi out of "
+                                        "the data.")
+        assert dlg.values()["projectOutMeanVector"] == 0
+        box.setChecked(True)
+        assert dlg.values()["projectOutMeanVector"] == 1
+        dlg.reject()
+    finally:
+        mlr.reset()
+
+
+def test_projection_lists_in_qt(qtbot, tmp_path, monkeypatch):
+    """projectOutMeanVectorParams' two lists through QtUI: MATLAB's titles, 'Whole scan' first,
+    nothing chosen at first; Cancel, the close button or OK with nothing chosen end it."""
+    from PySide6 import QtWidgets
+    from _session_factory import make_session
+    from mrpytools.analysis import projection as P
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.ui import use_ui
+    rng = np.random.default_rng(2)
+    v = make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)],
+                     monkeypatch=monkeypatch)
+    try:
+        _projection_rois(v)
+        ui = QtUI(None)
+        with use_ui(ui):
+            titles = _answer_lists([("accept", (1,)), ("accept", (0, 2))])
+            p = P.project_out_mean_vector_params(v)
+            assert titles == [P.SOURCE_TITLE, P.TARGET_TITLE]
+            assert list(np.ravel(p.sourceROI)) == ["src"] and p.targetROI is None
+            for answers in ([("reject", ())], [("close", ())], [("accept", ())],
+                            [("accept", (2,)), ("reject", ())]):
+                _answer_lists(list(answers))
+                assert P.project_out_mean_vector_params(v) is None, answers
+        # the list's entries: 'Whole scan', then the view's ROIs, nothing chosen
+        from mrpytools.gui.dialogs import _ListDialog
+        seen = []
+
+        def fake_exec(self):
+            lst = self.findChild(QtWidgets.QListWidget)
+            seen.append(([lst.item(i).text() for i in range(lst.count())],
+                         [it.text() for it in lst.selectedItems()]))
+            return 0
+        monkeypatch.setattr(_ListDialog, "exec", fake_exec)
+        with use_ui(ui):
+            assert P.project_out_mean_vector_params(v) is None
+        assert seen == [(["Whole scan", "src", "tgt"], [])]
+    finally:
+        mlr.reset()
+
+
+def test_concatenate_item_projects_out_and_the_interrogator_draws(scan_win, qtbot, monkeypatch):
+    """Analysis > Concatenate Time Series with the checkbox ticked: the scans' list, then the
+    source and target lists (answered: src, Whole scan); the concatenation is made with
+    concatInfo.projection, projectionAnal saved in its group; loaded there, its interrogator's
+    figure (projectOutMeanVectorPlot) is drawn in a graph window with its legend."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.paramsinfo import defaults_of, note_dialog_end, parse_params_info
+    from mrpytools.core.view import view_get, view_set
+    from mrpytools.io.session import load_analysis_file
+    from mrpytools.plot.interrogators import run_interrogator
+    w, root = scan_win
+    _projection_rois(w.v)
+    asked = []
+
+    def params_dialog(title, params_info, defaults=None, **kwargs):
+        asked.append(title)
+        values = defaults_of(parse_params_info(params_info))
+        values.update(defaults or {})
+        if title == "Concatenate time series":
+            values["projectOutMeanVector"] = 1
+        note_dialog_end("ok")
+        return values
+
+    def select_from_list(title, items, preselected=None, **kwargs):
+        asked.append(title)
+        note_dialog_end("ok")
+        return {"Select source roi(s) from which mean vector will be computed": [2],
+                "Select target roi(s) from which mean vector will be projected out": [1]}.get(
+                    title, [1, 2])
+    monkeypatch.setattr(mlr.ui, "params_dialog", params_dialog)
+    monkeypatch.setattr(mlr.ui, "select_from_list", select_from_list)
+    w._update_registered_actions()
+    act = w._registered_actions["concatTSeries"]
+    assert act.isEnabled()
+    act.trigger()
+    assert asked == ["Concatenate time series", "Select Scans",
+                     "Select source roi(s) from which mean vector will be computed",
+                     "Select target roi(s) from which mean vector will be projected out"]
+    assert w.statusBar().currentMessage() == "Concatenate time series done"
+    path = root / "Concatenation" / "projectionAnal" / "projectionAnal.mat"
+    assert path.is_file()
+    g = view_get(w.v, "groupNum", "Concatenation")
+    ci = view_get(w.v, "concatInfo", 1, g)
+    assert ci.projection.shape == (1, 2) and ci.projection[0, 0].sourceName == "src"
+    qtbot.waitUntil(lambda: "Concatenation" in [w.groupPopup.itemText(i)
+                                                 for i in range(w.groupPopup.count())],
+                    timeout=5000)
+    # projectionAnal in the concatenation group, its interrogator in a graph window
+    view_set(w.v, "curGroup", g)
+    view_set(w.v, "newAnalysis", load_analysis_file(str(path)))
+    view_set(w.v, "curOverlay", 1)
+    spec = run_interrogator(w.v, "projectOutMeanVectorPlot", [2, 2, 2])
+    assert spec.name == "projectOutMeanVectorPlot"
+    h = w._ui.show_figure(spec)
+    qtbot.waitUntil(lambda: h.window.isVisible(), timeout=5000)
+    assert h.window.windowTitle() == "projectOutMeanVectorPlot"
+    leg = h.window.plots[0].legend
+    assert [label.text for _, label in leg.items] == ["tSeries (Scan 1)",
+                                                      "Projection vector (Scan 1)",
+                                                      "tSeries before projection (Scan 1)"]
+    h.close()

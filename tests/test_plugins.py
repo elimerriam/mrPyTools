@@ -150,6 +150,8 @@ def test_old_tables_are_views_onto_the_registry():
     assert L.interrogator_choices() == ["timecoursePlot", "makeFlat", "searchForVoxel",
                                         "corAnalPlot", "timeSeriesStatsPlot",
                                         "eventRelatedPlot", "glmContrastPlot",
+                                        # concatTSeries' projectionAnal (an mrDispOverlay analysis)
+                                        "projectOutMeanVectorPlot",
                                         # GLM_v2's interrogatorFunctions, in dir's order
                                         "computeImageSNR", "computeTemporalSNR", "dummy",
                                         "findMaxRoi", "getMaxRoiHrf",

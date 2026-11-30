@@ -39,8 +39,11 @@ def _concat_data(v):
 def test_params_info_and_defaults(sess3):
     v, _ = sess3
     info, defaults, need = concat_params_info(v)
-    assert [e[0] for e in info] == ["groupName", "newGroupName", "description", "filterType", "filterCutoff", "percentSignal"]
+    assert [e[0] for e in info] == ["groupName", "newGroupName", "description", "filterType", "filterCutoff", "percentSignal",
+                                    "projectOutMeanVector"]
     assert not need and defaults["filterType"] == "Detrend and highpass" and defaults["filterCutoff"] == 0.01
+    assert defaults["projectOutMeanVector"] == 0 and info[-1][2] == "type=checkbox"
+    assert info[-1][3].startswith("Project out a mean vector defined from one roi out of the data.")
     p = concat_tseries(v, just_get_params=True, default_params=True)
     np.testing.assert_array_equal(p.scanList, [[1, 2, 3]])
     assert p.description == "Concatenation of Raw: [1-3]" and p.warp == 0 and p.percentSignal == 1
@@ -120,7 +123,8 @@ def test_concat_of_scans_with_different_sforms_asks_for_warp(tmp_path, monkeypat
     v = make_session(str(tmp_path / "s"), [a, b], junk=0, translations=[(0, 0, 0), (2.0, 0, 0)], monkeypatch=monkeypatch)
     try:
         info, defaults, need = concat_params_info(v)
-        assert need and [e[0] for e in info][-2:] == ["warp", "warpInterpMethod"] and defaults["warp"] == 1
+        assert need and [e[0] for e in info][-3:] == ["warp", "warpInterpMethod", "projectOutMeanVector"]
+        assert defaults["warp"] == 1
         monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(d, filterType="None", percentSignal=0))
         monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1, 2])
         params = concat_tseries(v, just_get_params=True)

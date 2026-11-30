@@ -220,6 +220,19 @@ SUITES: dict = {s.name: s for s in (
                 "volumes it makes and on the session's Averages scan 1 (2.4 GB in memory, as "
                 "mlrVol loads it), the Controls through mrParamsDialog's callbacks; displays "
                 "closed without closeHandler, ~/.mrDefaults.mat put back: nothing is saved"),
+    Suite("projection", "reference_projection.mat", "projection_check.m", "projection_check",
+          ("tests/test_projection_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs no "
+                "session: concatTSeries with projectOutMeanVector, mrDispOverlay and "
+                "projectOutMeanVectorPlot on a session it makes in a temporary folder (stand-in "
+                "dialogs; overwritePolicy 'Ask' during the run, ~/.mrDefaults.mat put back)"),
+    Suite("flatviewer", "reference_flatviewer.mat", "flatviewer_check.m",
+          "flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')",
+          ("tests/test_flatviewer_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; part A copies "
+                "makeFlatFromRadius into a temporary function file; part B (with the session) runs "
+                "mrFlatViewer on a view in memory, driven by a timer, ended with Cancel: nothing is "
+                "written; ~/.mrDefaults.mat put back"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

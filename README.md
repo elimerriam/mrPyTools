@@ -70,6 +70,8 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | mrprint | mrprint_check.m | `mrprint_check('~/data/s001720171026')` | test_mrprint_reference.py |
 | editstimfile | editstimfile_check.m | `editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` | test_editstimfile_reference.py |
 | mlrvol | mlrvol_check.m | `mlrvol_check('~/data/s001720171026')` | test_mlrvol_reference.py |
+| projection | projection_check.m | `projection_check` | test_projection_reference.py |
+| flatviewer | flatviewer_check.m | `flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')` | test_flatviewer_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -587,3 +589,41 @@ loads the whole series: 2.4 GB in MATLAB's memory); (F, G) the Controls and the 
 controls, driven by a timer while MATLAB's modal Controls dialog waits. Displays are closed
 without mlrVol's own close handler and ~/.mrDefaults.mat is put back as it was: nothing is written
 into the session.
+
+## Concatenate: projectOutMeanVector validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+projection_check
+```
+
+writes `validation/reference_projection.mat` for `pytest tests/test_projection_reference.py -s`:
+(A) eventRelatedDetrend and projectOutMeanVector's matrix mode on fixed inputs; (B) on a session
+it makes in a temporary folder (4 scans of 6 x 5 x 4 voxels with a global component, runs of
+20/24/20/20 frames after 2 junk frames, scan 4 shifted one voxel; ROIs src, tgt and extra): 10
+concatTSeries cases with projectOutMeanVector -- a warped concatenation, a Merge with the
+projectionAnal reload, and two concatenations of concatenations that fail in MATLAB among them --,
+the dialogs through stand-ins (mrParamsDialog, selectInList, buttondlg; Cancel and nothing
+ticked), and projectOutMeanVector on its own, with and without removeJunk; (C)
+projectOutMeanVectorPlot's figures harvested in 18 cases. Nothing is written outside the temporary
+folder; ~/.mrDefaults.mat is put back as it was (deleted if the check made it), the global
+mrDEFAULTS cleared, the figures closed.
+
+## makeFlat's 3-D viewer (mrFlatViewer for a start point and radius) validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')
+```
+
+writes `validation/reference_flatviewer.mat` for `pytest tests/test_flatviewer_reference.py -s`:
+(A) makeFlatFromRadius, copied into a temporary function file, on s0017b's surfaces -- start
+vertices, patches, triangles, distances; (B) mrFlatViewer as makeFlat calls it, on a view of the
+example session in memory (its flat and a surface base), driven through its dialog's own callbacks
+by a timer -- radius, x / y, whichSurface, patchColoring, displayROIs, the slider and its text box
+--, harvested after each step and ended with Cancel: nothing is written, and ~/.mrDefaults.mat is
+put back. Without the second argument only part A runs.

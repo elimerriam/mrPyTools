@@ -2,10 +2,30 @@
 
 Concatenates the selected scans of a group into one new scan of the 'Concatenation' group. Each scan
 loses its junk frames, can be warped to a base scan, is detrended and highpass filtered (or just
-detrended) and optionally converted to percent signal (divided by its mean). ``concatInfo`` (scan and
-volume of every frame, run transitions, filters) is saved next to the new time series. Not ported:
-'project out mean vector' (needs ROI selection) -- the tSense notch filter is supported when asked
-for explicitly (``notchFilterForTSense`` in the params)."""
+detrended), optionally has a global component projected out (projectOutMeanVector) and is optionally
+converted to percent signal (divided by its mean). ``concatInfo`` (scan and volume of every frame, run
+transitions, filters, the projections' mean vectors) is saved next to the new time series. The tSense
+notch filter is not offered in the dialog -- it is applied when asked for explicitly
+(``notchFilterForTSense`` in the params).
+
+projectOutMeanVector (the dialog's checkbox; then two lists, 'Select source roi(s) ...' and 'Select
+target roi(s) ...', 'Whole scan' first: analysis/projection.py ``project_out_mean_vector_params``):
+after the filtering and before the percent-signal conversion, the mean time series of the source
+ROI(s) is projected out of the target ROI(s) of each scan (analysis/projection.py). concatInfo
+gets ``projection{n}`` (sourceName, sourceMeanVector: one unit row vector per run, what GLM_v2's
+and the event-related designs project out of their regressors, and GLM_v2's effective degrees of
+freedom take out of the noise); after the concatenation the analysis 'projectionAnal' -- overlays
+r (one run) or r1..rN and mean_r (the correlation of each voxel with the source's mean), its d the
+runs' projections, interrogator projectOutMeanVectorPlot (plot/projectionplot.py) -- is saved in
+the concatenation group (mrDispOverlay: analysis/dispoverlay.py) and, where the view already has
+a projectionAnal loaded in that group, loaded again in its place, as MATLAB does.
+
+Fixed on purpose (``concat_tseries(..., matlab=True)`` reproduces MATLAB; docs/differences.md
+"Concatenate: projectOutMeanVector"): a warped scan's projection uses the voxels of the ROIs in
+the warp base scan, whose grid the warped data are on (MATLAB: in the scan's own grid); a scan that
+is itself a concatenation is projected as one run, as it is filtered (MATLAB splits it by its own
+runs and then fails making the overlays, after the time series are written and before concatInfo
+is); the ROIs are checked for voxels in every scan before anything is written."""
 
 from __future__ import annotations
 
@@ -23,16 +43,25 @@ from ..io import nifti
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..io.mlrimage import read_nifti_header
 from ..io.tseries import append_tseries, load_tseries, save_new_tseries
-from ..mlab import cell_row
+from ..mlab import cell_row, hot
 from ..roi.commands import select_in_list
+from .projection import check_rois, project_out_mean_vector, project_out_mean_vector_params
 from .reconcile import default_reconcile_params
 from .registration import warp_affine3
 from .signalproc import apply_hipass, event_related_detrend, hipass_filter
 
-__all__ = ["concat_tseries", "concat_params_info", "concat_reconcile_params", "FILTER_TYPES"]
+__all__ = ["concat_tseries", "concat_params_info", "concat_reconcile_params", "FILTER_TYPES",
+           "PROJECTION_ANALYSIS"]
 
 FILTER_TYPES = ["Detrend and highpass", "Detrend only", "None"]
 _ALL_INTERP = ["nearest", "linear", "spline", "cubic"]
+#: the analysis concatTSeries saves the projections in (mrDispOverlay's saveName and analName)
+PROJECTION_ANALYSIS = "projectionAnal"
+_PROJECT_HELP = ("Project out a mean vector defined from one roi out of the data. This is used if you "
+                 "want to remove a global component that is estimated as the mean over some roi from "
+                 "your data. If you select this you will be asked to choose one roi for defining the "
+                 "mean vector of what you want to project out and another roi from which you want to "
+                 "project out.")
 
 
 def _scan_names(v, group_num, n):
@@ -69,6 +98,8 @@ def concat_params_info(v):
                                                  "together scans taken on different days."])
         info.append(["warpInterpMethod", interp, "type=popupmenu", "Interpolation method for warp", "contingent=warp"])
         defaults.update(warp=1, warpInterpMethod=interp[0])
+    info.append(["projectOutMeanVector", 0, "type=checkbox", _PROJECT_HELP])     # concatTSeries.m:74
+    defaults["projectOutMeanVector"] = 0
     return info, defaults, need
 
 
@@ -114,13 +145,28 @@ def _ask_params(v, scan_list, default_params):
             if w is None:
                 return None
             params.warpBaseScan = float(names.index(w["warpBaseScan"]) + 1)
-    params.projectOutMeanVector = 0
+    # concatTSeries.m:123-127: the ROIs of the projection (the two lists; defaultParams: the
+    # whole scan for both, set whether or not the projection is asked for, as MATLAB's)
+    if _flag(params, "projectOutMeanVector") or default_params:
+        pomv = project_out_mean_vector_params(v, default_params)
+        if pomv is None:
+            return None
+        params.projectOutMeanVectorParams = pomv
     return concat_reconcile_params(params.groupName, params)
 
 
-def concat_tseries(v, params=None, *, just_get_params=False, default_params=False, scan_list=None, progress=None):
+def _flag(params, name) -> bool:
+    """A checkbox of the params: false when missing or empty (MATLAB's ``if []``)."""
+    if name not in params or is_empty(params[name]):
+        return False
+    return bool(np.all(np.asarray(params[name], dtype=float) != 0))
+
+
+def concat_tseries(v, params=None, *, just_get_params=False, default_params=False, scan_list=None, progress=None,
+                   matlab=False):
     """``[view params] = concatTSeries(view, params, 'justGetParams', 'defaultParams', 'scanList')``.
-    Returns the params (None if cancelled)."""
+    Returns the params (None if cancelled). ``matlab=True``: the projection of a warped scan or of a
+    scan that is a concatenation as MATLAB computes it (module docstring)."""
     progress = progress or mlr.progress
     if params is None:
         params = _ask_params(v, scan_list, default_params)
@@ -130,8 +176,6 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
         return None
     if just_get_params:
         return params
-    if "projectOutMeanVector" in params and params.projectOutMeanVector:
-        raise NotImplementedError("(concatTSeries) 'project out mean vector' is not ported")
     # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
     # computed or written, rather than when the new scan is saved (core/mlr.py)
     check_session_file("Concatenate time series")
@@ -141,6 +185,9 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
         if not group_num:
             raise RuntimeError(f"concatTSeries: {params.groupName} does not exist.")
         view_set(view_base, "currentGroup", group_num)
+        # not in MATLAB: an ROI of the projection without a voxel in a scan stops the command
+        # before anything is written (a group, a time series), not half-way through the scans
+        _check_projection_rois(v, params, int(group_num), matlab)
         view_concat = new_view()
         try:
             concat_num = view_get(view_concat, "groupNum", params.newGroupName)
@@ -148,7 +195,7 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
                 view_set(v, "newGroup", params.newGroupName)
                 concat_num = view_get(view_concat, "groupNum", params.newGroupName)
             view_set(view_concat, "currentGroup", concat_num)
-            _concat(v, view_base, view_concat, params, group_num, progress)
+            _concat(v, view_base, view_concat, params, group_num, progress, matlab)
         finally:
             delete_view(view_concat)
     finally:
@@ -156,14 +203,43 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
     return params
 
 
-def _concat(v, view_base, view_concat, params, group_num, progress):
+def _projection_params(v, params):
+    """params.projectOutMeanVectorParams, or -- missing (a script that set only the checkbox,
+    where MATLAB fails on the missing field) -- projectOutMeanVectorParams' defaults: the whole
+    scan's mean projected out of every voxel."""
+    pomv = params.get("projectOutMeanVectorParams")
+    if isinstance(pomv, (MatStruct, dict)) and "sourceROI" in pomv and "targetROI" in pomv:
+        return pomv
+    mlr.disp("(concatTSeries) No projectOutMeanVectorParams: projecting the whole scan's mean "
+             "vector out of the whole scan")
+    return project_out_mean_vector_params(v, default_params=True)
+
+
+def _scan_list(params) -> list:
+    return [int(s) for s in np.ravel(np.asarray(params.scanList, dtype=float))]
+
+
+def _check_projection_rois(v, params, group_num, matlab):
+    """Every scan's source and target ROIs have voxels where the projection will take them
+    (the warp base scan for a warped concatenation; ``matlab``: each scan's own grid)."""
+    if not _flag(params, "projectOutMeanVector"):
+        return
+    pomv = _projection_params(v, params)
+    scans = _scan_list(params)
+    if _flag(params, "warp") and not matlab:
+        scans = [int(np.ravel(params.warpBaseScan)[0])]
+    for s in dict.fromkeys(scans):
+        check_rois(v, pomv, s, group_num)
+
+
+def _concat(v, view_base, view_concat, params, group_num, progress, matlab=False):
     # the concatenation group as it is before the new scan: newScan and updateScan replace its
     # scanParams/auxParams (they do not modify them), so these can be put back
     concat_group = int(view_get(view_concat, "currentGroup"))
     g0 = mlr.groups[concat_group - 1]
     before = (g0.get("scanParams"), g0.get("auxParams"), int(view_get(view_concat, "nScans")))
     try:
-        _concat_scans(v, view_base, view_concat, params, group_num, progress)
+        _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab)
     except SessionChangedError:
         _forget_new_scan(view_concat, concat_group, before)
         raise
@@ -197,10 +273,13 @@ def _forget_new_scan(view_concat, concat_group, before):
                  f"concatenation was taken out again ({', '.join(added)} deleted)")
 
 
-def _concat_scans(v, view_base, view_concat, params, group_num, progress):
+def _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab=False):
     scans = [int(s) for s in np.ravel(params.scanList)]
     warp = bool(params.get("warp"))
     base_scan = int(np.ravel(params.warpBaseScan)[0]) if warp else scans[0]
+    project = _flag(params, "projectOutMeanVector")
+    pomv = _projection_params(v, params) if project else None
+    projection_concat = []
     tr = view_get(view_base, "framePeriod", base_scan)
     voxel = np.ravel(view_get(view_base, "scanvoxelsize", base_scan))
     dims = [int(x) for x in np.ravel(view_get(view_base, "scandims", base_scan))[:3]]
@@ -271,6 +350,27 @@ def _concat_scans(v, view_base, view_concat, params, group_num, progress):
             data = event_related_detrend(flat.T).T.reshape(d_dims, order="F")
         elif ftype != "none":
             mlr.disp(f"(concatTSeries) Unknown filterType; {params.filterType}, not applying any filtering")
+        if project:
+            # concatTSeries.m:325-336: the projection, after the filtering, before the percent
+            # signal. MATLAB passes its view, set to this scan (concatTSeries.m:230, 235), so the
+            # ROIs' voxels, the frames and concatInfo are this scan's; fixed: a warped scan's data
+            # are in the warp base scan's grid, so its voxels are the base scan's, and a scan
+            # that is itself a concatenation is one run here, as it was filtered as one
+            if matlab:
+                roi, data = project_out_mean_vector(v, pomv, None, data, scan=scan, group=group_num,
+                                                    matlab=True)
+            else:
+                roi, data = project_out_mean_vector(v, pomv, None, data,
+                                                    scan=base_scan if warp else scan,
+                                                    group=group_num, concat_info=None, n_frames=nfr)
+            dp = MatStruct()
+            dp.sourceName = roi.sourceName
+            dp.sourceMeanVector = roi.sourceMeanVector
+            dp.r = roi.r
+            dp.reconProjectionMagnitude = roi.reconProjectionMagnitude
+            dp.linearCoords = roi.linearCoords
+            projection_concat.append(dp)
+            del roi
         if params.percentSignal:
             mean = data.mean(axis=3)
             mean[mean == 0] = np.nan
@@ -324,8 +424,84 @@ def _concat_scans(v, view_base, view_concat, params, group_num, progress):
     if hipass:
         info.hipassfilter = cell_row(hipass)
     info.filterType = params.filterType
+    if projection_concat:
+        # concatTSeries.m:422-426: the source's name and mean vector of each run (one unit row)
+        info.projection = cell_row([MatStruct(sourceName=dp.sourceName,
+                                              sourceMeanVector=dp.sourceMeanVector)
+                                    for dp in projection_concat])
     info.runTransition = np.array(run_trans, dtype=float)
+    # the projection's overlays first: MATLAB fails there (a scan that is itself a
+    # concatenation, matlab=True) before it saves concatInfo
+    overlays = _projection_overlays(view_concat, save_scan, projection_concat) if project else None
     tdir = view_get(view_concat, "tseriesdir")
     matfile.savemat(os.path.join(tdir, os.path.splitext(tname)[0] + ".mat"),
                     {"evalstr": "view = newView; view = concatTSeries(view,params);", "params": params,
                      "concatInfo": info})
+    if project:
+        _projection_analysis(v, view_concat, save_scan, overlays, projection_concat)
+
+
+def _projection_overlays(view_concat, save_scan, projection_concat):
+    """concatTSeries.m:441-461: an overlay per run of the concatenation -- each target voxel's r,
+    0 elsewhere -- named r1..rN, and their mean, mean_r; for a single run one overlay, r. The
+    runs' projections lose their r (it is in the overlays). Returns (maps, names). A run whose r
+    has a column per run of its own (MATLAB's projection of a scan that is a concatenation)
+    fails as MATLAB's ``overlay{i}(linearCoords) = r``."""
+    dims = [int(x) for x in np.ravel(view_get(view_concat, "scanDims", save_scan))[:3]]
+    n = len(projection_concat)
+    mean_overlay = np.zeros(dims)
+    maps, names = [], []
+    for i, dp in enumerate(projection_concat, start=1):
+        o = np.zeros(dims)
+        r = np.asarray(dp.r, dtype=float)
+        if not is_empty(dp.linearCoords):
+            lin = np.ravel(np.asarray(dp.linearCoords, dtype=float)).astype(np.int64)
+            if r.size != lin.size:
+                raise ValueError("(concatTSeries) Unable to perform assignment because the left and "
+                                 "right sides have a different number of elements (run "
+                                 f"{i}: {lin.size} voxels, {r.size} values of r)")
+            o[np.unravel_index(lin - 1, dims, order="F")] = np.ravel(r, order="F")
+        maps.append(o)
+        mean_overlay = mean_overlay + o / n
+        names.append(f"r{i}")
+        dp.rmfield("r")
+    if n > 1:
+        maps.append(mean_overlay)
+        names.append("mean_r")
+    else:
+        names[0] = "r"
+    return maps, names
+
+
+def _projection_analysis(v, view_concat, save_scan, overlays, projection_concat):
+    """concatTSeries.m:463-476: projectionAnal saved in the concatenation group (mrDispOverlay
+    in the concatenation's own view), then, if the view has a projectionAnal loaded in that
+    group, that one deleted and the saved one loaded in its place."""
+    from ..io.session import load_analysis_file
+    from .dispoverlay import mr_disp_overlay
+    maps, names = overlays
+    cmap = np.vstack([np.flipud(np.fliplr(hot(128))), hot(128)])
+    concat_group = int(view_get(view_concat, "curGroup"))
+    # (MATLAB passes 'colormapType','normal' and later 'colormapType=setRangeToMaxAroundZero':
+    # evalargs keeps the last)
+    mr_disp_overlay(maps, save_scan, concat_group, view_concat, overlayNames=names,
+                    saveName=PROJECTION_ANALYSIS, analName=PROJECTION_ANALYSIS, range=[-1, 1],
+                    clip=[0.1, -0.1], cmap=cmap, colormapType="setRangeToMaxAroundZero",
+                    d=cell_row(projection_concat), interrogator="projectOutMeanVectorPlot")
+    cur = view_get(v, "curGroup")
+    view_set(v, "curGroup", concat_group)
+    loaded = view_get(v, "analysisNames") or []
+    if PROJECTION_ANALYSIS in loaded:
+        mlr.disp("(concatTSeries) Projection anal is loaded in projection group. Reloading with "
+                 "current analysis")
+        view_set(v, "deleteAnalysis", [i + 1 for i, a in enumerate(loaded)
+                                       if a == PROJECTION_ANALYSIS])
+        # loadAnalysis(view, 'projectionAnal/projectionAnal.mat'), relative to the group's folder
+        path = os.path.join(view_get(v, "dataDir"), PROJECTION_ANALYSIS,
+                            PROJECTION_ANALYSIS + ".mat")
+        try:
+            view_set(v, "newAnalysis", load_analysis_file(path))
+        except FileNotFoundError:
+            mlr.warn(f"Analysis {path} not found.")
+    if not is_empty(cur):
+        view_set(v, "curGroup", cur)

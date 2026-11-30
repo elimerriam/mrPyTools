@@ -30,6 +30,18 @@ What MATLAB shows, and here:
 * mrFlatViewer's patch: the flat's own vertices, viewed from above (a real flat) or turned (a
   patch cut by radius, makeFlat's).
 
+makeFlat's mrFlatViewer -- a patch given by a start point and a radius -- is FlatViewer's radius
+branch: :func:`make_flat_from_radius` (makeFlatFromRadius: the start vertex nearest the clicked
+point, Dijkstra's distances along the white matter surface's edges, the patch within the radius)
+and the callbacks setFlatRadius / setFlatStartPoint (a new radius from the distances already
+computed; a new x / y / z snapped to the nearest vertex; an automatic name following). Its fields
+are shown by makeFlat's own modal dialog (analysis/makeflat.py flat_viewer_radius_params), whose
+field callbacks are :meth:`FlatViewer.field_changed`; the window is drawn beside it. The views
+MATLAB's switchToFlat / dispSurface / dispVolume leave are modelled (FlatViewer's ``_disp_surface``
+...): the radius patch turned by the rotate / tilt rows and reset to view(0, 0) by switchToFlat,
+seen from above with y down after a new colouring (dispSurface's imagesc(0); no setViewAngle
+follows) -- unless the 3-D anatomy was shown, whose 'hold on' keeps the view and YDir.
+
 Deviations (docs/differences.md, "Flat Viewer and Surface Viewer"): the surfaces are put in the
 anatomy's array coordinates with the header the bases are made with (mlrImageReadNiftiHeader,
 pixdim(6:8) = 1) less the base's FreeSurfer offset correction, so that they lie where the base
@@ -43,7 +55,9 @@ flat matches the parent surface in array coordinates too (MATLAB compares world 
 coordinates, two voxels off at 1 mm); the view controls MATLAB puts in the figure (two sliders,
 the slice orientation popup) are rows of the dialog; MATLAB's crashes (a slice beyond the
 anatomy, 'Same as surface' chosen as a coordinate surface, a degenerate triangle's complex area)
-are fixed.
+are fixed; the radius patch's ROI overlay is made again for each new patch (MATLAB keeps the first
+patch's, which no longer fits); a typed rotation in the radius patch's view turns it (MATLAB's
+editHandler shows anatomy slice hPos there).
 """
 
 from __future__ import annotations
@@ -67,11 +81,11 @@ __all__ = ["SurfViewer", "FlatViewer", "flat_viewer_command", "mr_surf_viewer", 
            "close_viewers", "quick_flat_surface", "set_view_angle", "slider_angles", "wrap_angle",
            "surface_curvature_rgb", "flat_curvature_index", "brighten", "flatten_distribution",
            "triangle_area", "patch_coloring", "intermediate_to_rgb", "anatomy_xform",
-           "surface_nodes_on_slice", "compute_roi_overlay", "ImportPreview",
-           "surface_import_preview", "flat_import_preview", "SURFACE_TYPES",
+           "surface_nodes_on_slice", "compute_roi_overlay", "make_flat_from_radius",
+           "ImportPreview", "surface_import_preview", "flat_import_preview", "SURFACE_TYPES",
            "FLAT_SURFACE_TYPES", "PATCH_COLORING_TYPES", "SLICE_ORIENTATIONS", "SURF_WINDOW",
-           "FLAT_WINDOW", "SURF_PREVIEW_WINDOW", "FLAT_PREVIEW_WINDOW", "CURV_CLIM",
-           "PATCH_ALPHA"]
+           "FLAT_WINDOW", "SURF_PREVIEW_WINDOW", "FLAT_PREVIEW_WINDOW", "RADIUS_WINDOW",
+           "RADIUS_DIALOG_TITLE", "CURV_CLIM", "PATCH_ALPHA"]
 
 FIND = "Find file"
 SAME = "Same as surface"
@@ -79,6 +93,10 @@ NONE = "None"
 #: The scene windows (MATLAB draws into the graph window, selectGraphWin).
 SURF_WINDOW = "mrSurfViewer"
 FLAT_WINDOW = "mrFlatViewer"
+#: makeFlat's: mrFlatViewer of a patch given by start point and radius, beside its modal dialog
+#: 'Set parameters for flat patch' (analysis/makeflat.py flat_viewer_radius_params).
+RADIUS_WINDOW = "makeFlat (mrFlatViewer)"
+RADIUS_DIALOG_TITLE = "Set parameters for flat patch"
 #: dispSurface: ``colormap(gray); set(gca,'CLim',[-1.2 1.2])`` (gray: 256 colours, the length
 #: of a new figure's colormap since R2019b).
 CURV_CLIM = (-1.2, 1.2)
@@ -729,6 +747,12 @@ class _Viewer:
         self.h_pos = 0.0               # the horizontal slider (rotate around the z axis)
         self.v_pos = 0.0               # the vertical slider (rotate around the y axis)
         self.slice = float(INIT_SLICE)
+        #: True while a modal dialog of someone else's -- makeFlat's, through mlr.ui.ask_params
+        #: with field callbacks -- shows this viewer's fields: mrParamsSet is then
+        #: ``mlr.ui.params_set`` from inside one of its callbacks (:meth:`_set_dialog`)
+        self.modal = False
+        self._in_callback = 0          # depth of the modal dialog's field callbacks running
+        self._dialog_pending = {}      # values for the modal dialog set outside its callbacks
 
     # -- the dialog ---------------------------------------------------------------------------
     def params_info(self) -> list:
@@ -781,15 +805,32 @@ class _Viewer:
         return dict(values)
 
     def _set_dialog(self, values):
-        """mrParamsSet: show ``values`` in the dialog (no callback)."""
+        """mrParamsSet: show ``values`` in the dialog (no callback). A modal dialog (:attr:`modal`,
+        which the viewer has no handle on) is set with ``mlr.ui.params_set`` while one of its
+        field callbacks runs; values set at another time -- a turn of the view with the mouse --
+        wait for its next callback (:meth:`_flush_dialog`)."""
         self.params.update(values)
         d = self.dialog
         if d is None:
+            if self.modal:
+                if self._in_callback:
+                    mlr.ui.params_set(dict(values))
+                else:
+                    self._dialog_pending.update(values)
             return
         try:
             d.set_values(values)
         except RuntimeError:             # (the dialog's Qt object is gone)
             self.dialog = None
+
+    def _flush_dialog(self, keep=()):
+        """The values the modal dialog has not shown yet (set outside its callbacks), but those
+        named in ``keep`` (the field just edited: what the user typed wins). Returns them."""
+        pending = {k: x for k, x in self._dialog_pending.items() if k not in keep}
+        self._dialog_pending = {}
+        if pending and self._in_callback:
+            mlr.ui.params_set(dict(pending))
+        return pending
 
     def _rebuild_dialog(self):
         """The dialog opened again in place with new popup entries (MATLAB sets the popup's
@@ -1527,31 +1568,113 @@ def compute_roi_overlay(v, base_coords) -> np.ndarray:
     return out
 
 
+def make_flat_from_radius(flat, radius, start_point=None, surf_file_name=None):
+    """mrFlatViewer's makeFlatFromRadius(flat, radius, startPoint, surfFileName): the patch of
+    the parent (white matter) surface within ``radius`` mm of a start point, along its edges.
+    MATLAB calls it three ways, told apart by its arguments (nargin):
+
+    * with ``surf_file_name`` (initHandler): the parent ``<flat.path>/<name>.off`` is loaded
+      (loadSurfOFF; None when it cannot be -- MATLAB's ``flat = []``) and its edge lengths in
+      world (SurfRelax, mm) coordinates, find3DNeighbourDists of findConnectionMatrix, kept as
+      ``distanceMatrix``, with ``parentSurfaceName`` (the name with .off), ``nParent`` ([Nvtcs
+      Ntris Nedges]) and ``parent`` (its ``vtcs`` and ``tris``) -- once per surface;
+    * with ``start_point`` (a world point; also setFlatStartPoint): ``startVertex``, the parent
+      vertex nearest to it (assignToNearest; 1-based), ``startPoint``, that vertex's
+      coordinates rounded, and ``distance``, dijkstra's distance of every parent vertex from it
+      (the MEX file's: the start vertex at eps, flatmesh/mesh.py ``dijkstra``);
+    * always (setFlatRadius passes the radius alone, reusing ``distance``): ``radius`` and the
+      patch -- ``patch2parent`` (n x 2, 1-based: 1..n and the parent vertices with ``distance <
+      radius`` in increasing order), ``Nvtcs``, ``tris`` (the parent's triangles whose three
+      vertices are in the patch, in the parent's order, renumbered 1-based), ``Ntris``,
+      ``vtcs`` (the parent's world coordinates of the patch's vertices), ``Nedges`` (Nvtcs +
+      Ntris - 1) and ``nPatch``.
+
+    ``flat`` is a struct (or dict) with ``path`` and, after the first call, the fields above.
+    Returns a new struct; ``flat`` and its arrays are not changed."""
+    from ..flatmesh.mesh import (assign_to_nearest, dijkstra, find_3d_neighbour_dists,
+                                 find_connection_matrix)
+    out = MatStruct(flat)
+    if surf_file_name is not None:
+        surf_file_name = setext(str(surf_file_name), "off")
+        surf = _load_surface("", os.path.join(str(out.path), surf_file_name))
+        if surf is None:
+            return None
+        vtcs = np.asarray(surf.vtcs, dtype=float)
+        tris = np.asarray(surf.tris)
+        conn = find_connection_matrix(len(vtcs), np.asarray(tris, dtype=np.int64) - 1)
+        # (MATLAB could scale find3DNeighbourDists to the voxel size; it converted the start
+        #  point to world coordinates instead)
+        out.distanceMatrix = find_3d_neighbour_dists(conn, vtcs)
+        out.parentSurfaceName = surf_file_name
+        out.nParent = np.array([[_num(surf.Nvtcs), _num(surf.Ntris), _num(surf.Nedges)]])
+        out.parent = MatStruct(tris=tris, vtcs=vtcs)
+    parent_vtcs = np.asarray(out.parent.vtcs, dtype=float)
+    if start_point is not None:
+        point = np.ravel(np.asarray(start_point, dtype=float))[:3]
+        k = int(assign_to_nearest(parent_vtcs, point)[0][0])
+        out.startVertex = float(k + 1)
+        out.startPoint = mlab.mround(parent_vtcs[k]).reshape(1, 3)
+        out.distance = dijkstra(out.distanceMatrix, k)
+    out.radius = float(_num(radius))
+    inside = np.flatnonzero(np.asarray(out.distance, dtype=float) < out.radius)
+    n = len(inside)
+    out.patch2parent = np.column_stack([np.arange(1, n + 1), inside + 1]).astype(float)
+    out.Nvtcs = float(n)
+    member = np.zeros(len(parent_vtcs), dtype=bool)
+    member[inside] = True
+    ptris = np.asarray(out.parent.tris, dtype=np.int64).reshape(-1, 3)
+    tris = ptris[member[ptris - 1].all(axis=1)]                 # sum(ismember(...)') == 3
+    out.Ntris = float(len(tris))
+    # [tf tris] = ismember(tris(:), patch2parent(:,2)): positions in the sorted parent list
+    out.tris = (np.searchsorted(inside + 1, tris) + 1).astype(float).reshape(-1, 3)
+    out.vtcs = parent_vtcs[inside]
+    out.Nedges = out.Nvtcs + out.Ntris - 1
+    out.nPatch = np.array([[out.Nvtcs, out.Ntris, out.Nedges]])
+    return out
+
+
 class FlatViewer(_Viewer):
     """``mrFlatViewer(flat, outer, inner, curv, anat, viewNum)``: the state of MATLAB's
     gFlatViewer and its callbacks.
 
     ``flat`` is a flat patch file (.off with a #PATCH header; relative to ``path``, by default
-    its own directory) or a flat as a struct with ``vtcs`` (:func:`quick_flat_surface`'s).
-    ``outer`` / ``inner`` / ``curv`` / ``anat`` are the file names to offer first (None: found
-    as MATLAB finds them: the patch's parent surface, its 'GM' partner, '<inner>_Curv.vff' ...).
-    ``view``: the view the viewer was opened from (MATLAB's viewNum): adds the 'Current
-    overlay' patch colourings and the displayROIs box. ``offset``, ``fix_freesurfer_offset``,
-    ``matlab_coords``: as :class:`SurfViewer`.
+    its own directory), a flat as a struct with ``vtcs`` (:func:`quick_flat_surface`'s), or --
+    makeFlat's call -- a patch given by a start point and a radius: a struct with ``path``,
+    ``parentSurfaceName``, ``startPoint`` (in the coordinates of ``view``'s current base) and
+    ``radius``. ``outer`` / ``inner`` / ``curv`` / ``anat`` are the file names to offer first
+    (None: found as MATLAB finds them: the patch's parent surface, its 'GM' partner,
+    '<inner>_Curv.vff' ...). ``view``: the view the viewer was opened from (MATLAB's viewNum):
+    adds the 'Current overlay' patch colourings and the displayROIs box (and is needed for a
+    start point). ``offset``, ``fix_freesurfer_offset``, ``matlab_coords``: as
+    :class:`SurfViewer`. ``fix_start_point``: as analysis/makeflat.py's -- the start point is
+    converted to the surfaces' world coordinates where the surfaces really are (MATLAB's
+    conversion, one voxel off for an anatomy header storing pixdim(6:8) = 0, with False).
 
     ``ok`` is False when MATLAB's initHandler would have returned. :meth:`show` opens the dialog
-    'View flat patch location on surface' and the window."""
+    'View flat patch location on surface' ('Set parameters for flat patch' for a patch given
+    by a radius) and the window.
+
+    A patch given by a radius (:attr:`radius_flat`; MATLAB's ``isfield(flat,'radius')``) is cut
+    from the parent surface by :func:`make_flat_from_radius` and changes with the dialog's
+    radius (setFlatRadius, :meth:`set_flat_radius`) and x / y / z (setFlatStartPoint,
+    :meth:`set_flat_start_point`: the start point snaps to the nearest vertex); its patch view
+    is a 3-D view turned by the rotate / tilt rows (MATLAB's sliders, on for it). makeFlat shows
+    the fields in its own modal dialog (analysis/makeflat.py): :meth:`dialog_info` gives the
+    rows with :meth:`field_changed` as each field's callback, :meth:`apply_edits` applies values
+    as if typed (a script's, or edits whose callback did not run)."""
 
     window = FLAT_WINDOW
     scene_name = "mrFlatViewer"
     dialog_title = "View flat patch location on surface"
 
     def __init__(self, flat, outer=None, inner=None, curv=None, anat=None, view=None, *,
-                 path=None, offset=None, fix_freesurfer_offset=None, matlab_coords=False):
+                 path=None, offset=None, fix_freesurfer_offset=None, matlab_coords=False,
+                 fix_start_point=True):
         super().__init__()
         self.ok = False
         self.view = view
         self.matlab_coords = bool(matlab_coords)
+        self.fix_start_point = bool(fix_start_point)
         self._offset_arg, self._fix_arg = offset, fix_freesurfer_offset
         self.surfaces = {"outer": None, "inner": None}    # (name, world surface)
         self.arrays = {"outer": None, "inner": None}      # array coordinates
@@ -1564,6 +1687,8 @@ class FlatViewer(_Viewer):
         self.roi_overlays = {}
         self.title = ""
         self.lists = {}
+        self.radius_flat = False       # a patch given by start point and radius (makeFlat's)
+        self.start_xyz = None          # its start point's x / y / z (the dialog's, snapped)
         self.coloring_types = list(PATCH_COLORING_TYPES)
         if view is not None:
             self.coloring_types += ["Current overlay", "Current overlay with patch"]
@@ -1571,6 +1696,12 @@ class FlatViewer(_Viewer):
         self._scene_key = self._scene_items = None
         self._colors_key = self._colors = None
         self._redraws = 0              # redraws other than a turn of the view or a slice step
+        # the axes as MATLAB's figure leaves them (:meth:`_disp_surface`): held once the 3-D
+        # anatomy was shown (dispVolume's 'hold on'), the view as imagesc(0) / view([0 90]) left
+        # it (from above) rather than setViewAngle, and YDir
+        self._held = False
+        self._top = False
+        self._ydir = "normal"
         self._init(flat, outer, inner, curv, anat, path)
 
     # -- initHandler ---------------------------------------------------------------------------
@@ -1601,9 +1732,10 @@ class FlatViewer(_Viewer):
                         str(h.parentSurfaceName) == surf.parentSurfaceName:
                     others.append(f)
             self.flat_list = [self.flat_name] + others
-        elif isinstance(flat, MatStruct) and "radius" in flat:
-            raise NotImplementedError("(mrFlatViewer) a patch given by start point and radius is "
-                                      "makeFlat's dialog (analysis/makeflat.py)")
+        elif isinstance(flat, (MatStruct, dict)) and "radius" in flat:
+            anat = self._init_radius(flat, anat)
+            if anat is None:
+                return
         elif isinstance(flat, MatStruct) and "vtcs" in flat:
             self.flat = flat
             self.flat_name = str(flat.get("filename", ""))
@@ -1654,11 +1786,13 @@ class FlatViewer(_Viewer):
         else:
             outer_list = [outer]
         if check_more:
+            # MATLAB's test: not already among the *inner* surfaces, no 'WM' (it appends a name
+            # already offered, which putOnTopOfList drops again)
             stem = _stripext_delim(stripext(stripext(inner_list[0])), "WM")
             for full in sorted(glob.glob(os.path.join(glob.escape(path), glob.escape(stem)
                                                       + "*.off"))):
                 f = os.path.basename(full)
-                if f not in outer_list and "WM" not in f and not _flat_like(f) and \
+                if f not in inner_list and "WM" not in f and not _flat_like(f) and \
                         self._matches(_surface_header(path, f)):
                     outer_list.append(f)
         first = self._first_loadable(outer_list)
@@ -1725,6 +1859,68 @@ class FlatViewer(_Viewer):
         self.lists = {"outerCoordsFileName": outer_list, "innerCoordsFileName": inner_list,
                       "curvFileName": curvs, "anatFileName": anats + [FIND]}
         self.ok = True
+
+    def _init_radius(self, flat, anat):
+        """initHandler's branch for a patch given by a start point and a radius (makeFlat's
+        call): the anatomy (asked for when none is given), the start point converted from the
+        view's base to the surfaces' world coordinates (``hdr.sform44 \\ basexform``, then
+        array2world of the anatomy's header as cbiReadNiftiHeader reads it:
+        analysis/makeflat.py ``_clicked_world_point``, ``fix_start_point``), the patch
+        (:func:`make_flat_from_radius`) and its name from the start vertex's coordinates in the
+        array coordinates of that header (rounded twice, as MATLAB rounds them). Returns the
+        anatomy's name for initHandler's list, or None (after a message) when it cannot go on.
+        With the corrected conversion the surfaces are shown where the base the user clicked has
+        them (its offset correction removed, as Plots > Flat Viewer places them)."""
+        from ..analysis.makeflat import _array2world, _clicked_world_point, flat_name
+        from ..io import nifti
+        if self.view is None:
+            raise ValueError("(mrFlatViewer) a patch given by start point and radius needs the "
+                             "view whose base the start point was clicked in (viewNum)")
+        path = str(flat["path"])
+        self.path = path
+        if not anat:
+            with _BUSY.paused():
+                found = mlr.ui.get_file("Select 3D Anatomy File", path, "*.hdr;*.nii")
+            if isinstance(found, (list, tuple)):
+                found = found[0] if found else None
+            if not found:
+                return None
+            anatomy_file = os.fspath(found)
+            anat = os.path.basename(anatomy_file)
+        elif not os.path.dirname(str(anat)):
+            # no path: the anatomy is in the parent surface's folder
+            anatomy_file = os.path.join(path, str(anat))
+        else:
+            anatomy_file, anat = str(anat), os.path.basename(str(anat))
+        try:
+            hdr = nifti.read_header(anatomy_file) if os.path.isfile(anatomy_file) else None
+        except Exception:  # noqa: BLE001  (not a NIfTI/Analyze file)
+            hdr = None
+        if hdr is None:
+            mlr.warn(f"(mrFlatViewer) Could not load anatomy {anatomy_file}")
+            return None
+        world, delta = _clicked_world_point(self.view, flat["startPoint"], hdr, path,
+                                            self.fix_start_point)
+        array2world = _array2world(hdr)
+        parent_name = str(flat["parentSurfaceName"])
+        made = make_flat_from_radius(flat, flat["radius"], world, parent_name)
+        if made is None:
+            mlr.warn(f"(mrFlatViewer) Could not load the surface {setext(parent_name, 'off')}")
+            return None
+        # "convert start point back to base coordinates to print flat name"
+        start = mlab.mround(np.linalg.solve(array2world, np.r_[np.ravel(made.startPoint)[:3],
+                                                               1.0]))[:3]
+        self.start_xyz = tuple(float(c) for c in start)
+        made.name = flat_name(parent_name, *self.start_xyz, made.radius)
+        made.array2worldXform = array2world
+        self.flat = made
+        self.flat_name = str(made.name)
+        self.flat_list = [self.flat_name]
+        self.radius_flat = True
+        self.dialog_title = RADIUS_DIALOG_TITLE
+        if not self.matlab_coords and self._offset_arg is None:
+            self._offset_arg = np.asarray(delta, dtype=float)
+        return anat
 
     def _matches(self, hdr) -> bool:
         return hdr is not None and _n_vtcs(hdr) == self.n_parent
@@ -1795,7 +1991,20 @@ class FlatViewer(_Viewer):
         if self.view is not None:
             info.append(["displayROIs", 0, "type=checkbox", "Display the ROIs"])
         info.append(["path", self.path, "editable=0", "The directory path to the flat file"])
-        if len(self.flat_list) == 1:
+        if self.radius_flat:
+            p = self.params
+            info.append(["flatFileName", str(p.get("flatFileName", self.flat.name)), "editable=1",
+                         "The flat patch file"])
+            info.append(["radius", float(_num(p.get("radius", self.flat.radius))),
+                         "incdec=[-5 5]", "minmax=[1 inf]",
+                         "Set the radius in mm of the flat patch"])
+            for k, c in enumerate("xyz"):
+                info.append([c, float(_num(p.get(c, self.start_xyz[k]))), "incdec=[-10 10]",
+                             "minmax=[1 inf]",
+                             "Set the start %s position of patch. Note that if you modify this "
+                             "field it will get reset to the closest [x y s] point that is on "
+                             "the surface." % c])
+        elif len(self.flat_list) == 1:
             info.append(["flatFileName", self.flat_list[0], "editable=0", "The flat patch file"])
         else:
             info.append(["flatFileName", list(self.flat_list), "The flat patch file"])
@@ -1804,6 +2013,17 @@ class FlatViewer(_Viewer):
         info.append(["anatFileName", list(self.lists["anatFileName"]), _FLAT_HELP["anatFileName"]])
         info += self._view_rows(self.anat.dims[2] if self.anat is not None else 256)
         return info
+
+    def dialog_info(self, callbacks=True) -> list:
+        """:meth:`params_info` for a modal dialog of someone else's (makeFlat's 'Set parameters
+        for flat patch'): with ``callbacks``, each field MATLAB gives a callback (and the rows
+        of its sliders) calls :meth:`field_changed` -- core/ui.py FieldCallbacks."""
+        info = self.params_info()
+        if not callbacks:
+            return info
+        quiet = {"path"} | ({"flatFileName"} if self.radius_flat else set())
+        return [row + ["callback", self.field_changed, "callbackArg", row[0]]
+                if row[0] not in quiet else row for row in info]
 
     def defaults(self) -> dict:
         d = super().defaults()
@@ -1816,41 +2036,182 @@ class FlatViewer(_Viewer):
 
     def returned_params(self, values) -> dict:
         """mrFlatViewer's return: the values with ``flatFileName`` made a file name
-        (``setext(fixBadChars(stripext(name)),'off')``)."""
+        (``setext(fixBadChars(stripext(name)),'off')``) and, for a patch given by a radius, the
+        start vertex (``startVertex``, 1-based)."""
         out = dict(values)
         out["flatFileName"] = setext(fix_bad_chars(stripext(str(out.get("flatFileName", "")))),
                                      "off")
+        if self.radius_flat and self.flat is not None and "startVertex" in self.flat:
+            out["startVertex"] = float(_num(self.flat.startVertex))
         return out
 
     def dialog_callback(self, values):
         """An edit in the dialog: MATLAB's callback of the field edited (whichSurfaceCallback,
-        patchColoringCallback, switchFlat, switchFile, switchAnatomy, the sliders), then the
-        window redrawn. Every redraw but a turn of the view or a slice step computes the
-        'Current overlay' colours again (MATLAB's dispSurface calls getPatchColoring each time:
-        the main window's overlay may have changed meanwhile)."""
-        old = self.params
-        values = dict(values)
-        edited = [k for k in values if not _same(values.get(k), old.get(k))]
-        self.params = dict(values)
-        if any(k not in _VIEW_ONLY_FIELDS for k in edited):
-            self._redraws += 1
-        for k in edited:
-            if k in ("whichSurface", "displayROIs"):
-                self.which_surface_callback(values)
-            elif k == "patchColoring":
-                self.patch_coloring_callback(values)
-            elif k == "flatFileName":
-                self.switch_flat(values)
-            elif k in _FLAT_FILE_FIELDS:
-                self.switch_file(k, values)
-            elif k == "anatFileName":
-                self.switch_anatomy(values)
-            elif k in ("rotate", "tilt"):
-                self._rotation_edited(values)
-            elif k == "slice":
-                self._set_slice(values.get("slice", self.slice))
+        patchColoringCallback, switchFlat, setFlatRadius, setFlatStartPoint, switchFile,
+        switchAnatomy, the sliders), then the window redrawn. Every redraw but a turn of the
+        view or a slice step computes the 'Current overlay' colours again (MATLAB's dispSurface
+        calls getPatchColoring each time: the main window's overlay may have changed
+        meanwhile)."""
+        self._apply(values)
         self.draw()
         return None
+
+    def apply_edits(self, values):
+        """``values`` (field name -> value) as if typed into the dialog: each field that differs
+        from what the dialog shows runs its callback, in the dialog's order; a new x, y and z
+        together are one start point (setFlatStartPoint once, with all three). Names the dialog
+        does not have are ignored. makeFlat's script values and the edits whose callback did not
+        run before OK. The window is redrawn if it is open."""
+        new = dict(self.params)
+        new.update({k: x for k, x in dict(values).items() if k in self.params})
+        if self._apply(new) and self.handle is not None and not self.handle.closed:
+            self.draw()
+
+    def _apply(self, values) -> list:
+        """The callbacks of the fields of ``values`` that differ from :attr:`params`, one field
+        after the other (each callback sees the dialog as the earlier ones left it). Returns the
+        fields edited."""
+        values = dict(values)
+        edited = [k for k in values if not _same(values.get(k), self.params.get(k))]
+        if any(k not in _VIEW_ONLY_FIELDS for k in edited):
+            self._redraws += 1
+        xyz = [k for k in edited if k in ("x", "y", "z")] if self.radius_flat else []
+        for k in edited:
+            if k in xyz:
+                if k != xyz[0]:
+                    continue
+                for c in xyz:
+                    self.params[c] = values[c]
+            else:
+                self.params[k] = values[k]
+            self._callback_for(k, dict(self.params))
+        return edited
+
+    def field_changed(self, field, values):
+        """The callback of one field of a modal dialog showing this viewer's fields (core/ui.py
+        FieldCallbacks, ``fn(field, values)``): MATLAB's callback of that field, with the dialog's
+        values, then the window redrawn under the wait cursor. mrParamsSet inside it is
+        ``mlr.ui.params_set``; rows the dialog has not shown yet (rotate and tilt after a turn of
+        the view with the mouse) are set first, unless the user just typed into that row."""
+        if self.closed or field not in values:
+            return
+        if values.get(field) == FIND and field in _FLAT_FILE_FIELDS + ("anatFileName",):
+            # 'Find file': asked for when the dialog closes with OK (apply_edits), as the import
+            # dialogs ask -- a modal dialog's popup cannot take the file found as an entry
+            return
+        self._in_callback += 1
+        try:
+            pending = self._flush_dialog(keep=(field,))
+            # (a 'Find file' still showing in another popup waits for OK: not taken as a value)
+            self.params.update({k: x for k, x in dict(values).items()
+                                if k not in pending and not (isinstance(x, str) and x == FIND)})
+            if field not in _VIEW_ONLY_FIELDS:
+                self._redraws += 1
+            self._callback_for(field, dict(self.params))
+            with mlr.ui.wait_cursor():
+                self.draw()
+        finally:
+            self._in_callback -= 1
+
+    def _callback_for(self, k, values):
+        """MATLAB's callback of field ``k`` (the rows of its sliders included)."""
+        if k in ("whichSurface", "displayROIs"):
+            self.which_surface_callback(values)
+        elif k == "patchColoring":
+            self.patch_coloring_callback(values)
+        elif k == "flatFileName":
+            if not self.radius_flat:              # (a radius patch's name has no callback)
+                self.switch_flat(values)
+        elif k == "radius":
+            if self.radius_flat:
+                self.set_flat_radius(values)
+        elif k in ("x", "y", "z"):
+            if self.radius_flat:
+                self.set_flat_start_point(values)
+        elif k in _FLAT_FILE_FIELDS:
+            self.switch_file(k, values)
+        elif k == "anatFileName":
+            self.switch_anatomy(values)
+        elif k in ("rotate", "tilt"):
+            self._angle_edited(k, values)
+        elif k == "slice":
+            self._set_slice(values.get("slice", self.slice))
+
+    def _angle_edited(self, k, values):
+        """A rotate / tilt row (MATLAB's sliders and their text boxes, editHandler): the angle
+        put into -180 ... 180; the other angle stays where it is (also after a turn of the view
+        with the mouse). The surfaces and a radius patch turn (setViewAngle); a real flat's patch
+        view stays seen from above (its sliders are hidden in MATLAB)."""
+        typed = values.get(k, self.h_pos if k == "rotate" else self.v_pos)
+        angle = wrap_angle(typed)
+        if k == "rotate":
+            self.h_pos = angle
+        else:
+            self.v_pos = angle
+        if not _same(angle, typed):
+            self._set_dialog({k: angle})
+        if self.which in (1, 2) or (self.which == 4 and self.radius_flat):
+            self._view_angle()
+
+    def _camera_turned(self, azimuth, elevation, up):
+        """The view turned with the mouse: the sliders follow (and the view is setViewAngle's)."""
+        self._top, self._ydir = False, "normal"
+        return super()._camera_turned(azimuth, elevation, up)
+
+    # -- setFlatRadius, setFlatStartPoint (a patch given by a radius) ---------------------------
+    def _updates_name(self, values) -> bool:
+        """The callbacks rename the patch while its name is empty or the last automatic one."""
+        name = values.get("flatFileName")
+        return (name is None or str(name) == "") or str(name) == str(self.flat.name)
+
+    def set_flat_radius(self, values):
+        """setFlatRadius: the patch cut again for the radius typed -- from the distances already
+        computed (no new Dijkstra) -- and named with the x / y / z the dialog shows (always the
+        snapped ones: every edit of x, y or z has run setFlatStartPoint) and that radius; an
+        automatic name follows (mrParamsSet); then refreshFlatViewer."""
+        update = self._updates_name(values)
+        with mlr.ui.wait_cursor():
+            self.flat = make_flat_from_radius(self.flat, values.get("radius", self.flat.radius))
+        self.flat.name = self._patch_name(values.get("x"), values.get("y"), values.get("z"))
+        changes = {"flatFileName": self.flat.name} if update else {}
+        self._patch_changed(changes)
+
+    def set_flat_start_point(self, values):
+        """setFlatStartPoint: x / y / z (array coordinates of the anatomy's header, as the name
+        has them) to world coordinates (``flat.array2worldXform``), the nearest vertex of the
+        parent surface, Dijkstra from it again and the patch for the dialog's radius; x / y / z
+        reset to that vertex's rounded coordinates (snapped) and an automatic name follows
+        (mrParamsSet); then refreshFlatViewer."""
+        update = self._updates_name(values)
+        a2w = np.asarray(self.flat.array2worldXform, dtype=float)
+        typed = np.array([_num(values.get(c, self.start_xyz[k])) for k, c in enumerate("xyz")])
+        world = (a2w @ np.r_[typed, 1.0])[:3]
+        with mlr.ui.wait_cursor():
+            self.flat = make_flat_from_radius(self.flat, values.get("radius", self.flat.radius),
+                                              world)
+        start = mlab.mround(np.linalg.solve(a2w, np.r_[np.ravel(self.flat.startPoint)[:3],
+                                                       1.0]))[:3]
+        self.start_xyz = tuple(float(c) for c in start)
+        self.flat.name = self._patch_name(*self.start_xyz)
+        changes = dict(zip("xyz", self.start_xyz))
+        if update:
+            changes["flatFileName"] = self.flat.name
+        self._patch_changed(changes)
+
+    def _patch_name(self, x, y, z) -> str:
+        """``sprintf('%s_Flat_%i_%i_%i_Rad%i.off', stripext(parentSurfaceName), x, y, z,
+        radius)`` (analysis/makeflat.py flat_name: MATLAB's %i of a fraction)."""
+        from ..analysis.makeflat import flat_name
+        xyz = [self.start_xyz[k] if c is None else _num(c) for k, c in enumerate((x, y, z))]
+        return flat_name(str(self.flat.parentSurfaceName), *xyz, self.flat.radius)
+
+    def _patch_changed(self, changes):
+        """After setFlatRadius / setFlatStartPoint: mrParamsSet, the patch's ROI overlay made
+        again (MATLAB keeps the old patch's, whose vertex count no longer fits), refresh."""
+        self._set_dialog(changes)
+        self.roi_overlays.pop(4, None)
+        self._scene_key = None
+        self.refresh(force=True)
 
     def which_surface_callback(self, values):
         name = values.get("whichSurface")
@@ -1861,22 +2222,80 @@ class FlatViewer(_Viewer):
     def refresh(self, which=None, display_rois=None, force=False):
         """refreshFlatViewer: the surfaces (1, 2), the 3-D anatomy (3) or the patch (4). Back
         to a surface from the anatomy or the patch resets the rotation (switchToSurface); the
-        anatomy starts at slice 127 (switchToVolume)."""
+        anatomy starts at slice 127 (switchToVolume); a patch given by a radius is shown turned,
+        its rotation reset (switchToFlat) -- also when it is shown again after a new radius or
+        start point."""
         last, last_rois = self.which, self.display_rois
         which = int(which or self.which)
         display_rois = self.display_rois if display_rois is None else bool(display_rois)
         if force or which != last or display_rois != last_rois:
             self.which, self.display_rois = which, display_rois
-            if which <= 2 and last > 2:
-                self._reset_rotation()
+            if which <= 2:
+                if last > 2:
+                    self._switch_to_surface()
+                else:
+                    self._disp_surface()
             elif which == 3:
-                self._set_slice(INIT_SLICE)
+                self._switch_to_volume()
+            else:
+                self._switch_to_flat()
             self._set_dialog({"whichSurface": FLAT_SURFACE_TYPES[which - 1]})
 
+    # -- the axes as MATLAB's switchTo* / dispSurface / dispVolume leave them --------------------
+    def _imagesc0(self):
+        """dispSurface's ``cla; imagesc(0)``: the high-level image sets View [0 90] and YDir
+        'reverse' -- unless the axes are held (dispVolume's 'hold on' stays for good)."""
+        if not self._held:
+            self._top, self._ydir = True, "reverse"
+
+    def _view_angle(self):
+        """setViewAngle: the sliders' view, X/Y/ZDir 'normal'."""
+        self._top, self._ydir = False, "normal"
+
+    def _disp_surface(self):
+        """dispSurface: a real flat's patch view([0 90]) first; imagesc(0); the surfaces end with
+        setViewAngle. (A radius patch's view is what imagesc(0) leaves -- seen from above, y
+        down, until a slider moves -- unless the 3-D anatomy view was shown before.)"""
+        if self.which == 4 and not self.radius_flat:
+            self._top = True
+        self._imagesc0()
+        if self.which <= 2:
+            self._view_angle()
+
+    def _disp_volume(self):
+        """dispVolume: ``cla reset; imagesc(img); hold on; view([0 90])``."""
+        self._held, self._top, self._ydir = True, True, "reverse"
+
+    def _switch_to_surface(self):
+        self._reset_rotation()
+        self._disp_surface()
+        self._view_angle()
+
+    def _switch_to_volume(self):
+        self._set_slice(INIT_SLICE)
+        self._disp_volume()
+
+    def _switch_to_flat(self):
+        """switchToFlat: a real flat seen from above (its sliders hidden); a radius patch with the
+        sliders on, reset to 0, and setViewAngle(0, 0)."""
+        if self.radius_flat:
+            self._reset_rotation()
+            self._disp_surface()
+            self._view_angle()
+        else:
+            self._disp_surface()
+
     def patch_coloring_callback(self, values):
+        """patchColoringCallback: the colouring chosen, then dispVolume (the 3-D anatomy) or
+        dispSurface -- which leaves a radius patch seen from above (imagesc(0); no setViewAngle
+        follows), as MATLAB shows it, until a slider or the mouse turns it."""
         name = values.get("patchColoring")
         if name in self.coloring_types:
             self.patch_coloring = self.coloring_types.index(name) + 1
+        if self.which == 3:
+            self._disp_volume()
+        else:
+            self._disp_surface()
 
     def _set_slice(self, k):
         """The slice of the 3-D anatomy: MATLAB's slider goes to 256 whatever the anatomy's size
@@ -2080,11 +2499,13 @@ class FlatViewer(_Viewer):
                         tag="patch" if self.which == 4 else "surface")
             self._scene_items = [mesh]
             self._scene_key = key
-        if self.which == 4 and "radius" not in self.flat:
-            # a real flat, seen from above as dispSurface leaves it: imagesc(0) has set YDir
-            # 'reverse' and no setViewAngle follows
+        if self.which == 4 and self._top:
+            # the patch seen from above as dispSurface leaves it: a real flat always
+            # (view([0 90])), a radius patch after a new colouring (imagesc(0), no setViewAngle);
+            # imagesc(0) has set YDir 'reverse' unless the axes were held (the 3-D anatomy shown
+            # before), when the YDir setViewAngle or dispVolume left stays
             return Scene(self.scene_name, self._scene_items, camera=Camera(0.0, 90.0),
-                         title=title, ydir="reverse")
+                         title=title, ydir=self._ydir)
         return Scene(self.scene_name, self._scene_items, camera=self.camera(), title=title,
                      on_camera=self._camera_turned)
 

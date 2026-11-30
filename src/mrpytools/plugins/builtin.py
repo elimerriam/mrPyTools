@@ -99,6 +99,10 @@ register_interrogator("corAnalPlot", _I + "cor_anal_plot")
 register_interrogator("timeSeriesStatsPlot", _I + "time_series_stats_plot")
 register_interrogator("eventRelatedPlot", _I + "event_related_plot")
 register_interrogator("glmContrastPlot", _I + "glm_contrast_plot")
+# -- concatTSeries' projectionAnal (an mrDispOverlay analysis, no registered analysis type) names
+#    projectOutMeanVectorPlot in its overlays (analysis/concat.py, plot/projectionplot.py)
+register_interrogator("projectOutMeanVectorPlot",
+                      "mrpytools.plot.projectionplot:project_out_mean_vector_plot")
 # -- GLM_v2's interrogators: GLM_v2Plugin.m:274-287 adds every file of Plugin/GLM_v2/
 #    interrogatorFunctions, in the order MATLAB's dir lists them, with mlrAdjustGUI 'add',
 #    'interrogator' (MLR.defaultInterrogators: after the default interrogators and the overlay's
