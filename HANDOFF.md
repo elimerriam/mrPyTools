@@ -9,8 +9,9 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-29, end of session 11 (the menu round: every mrLoadRet menu item that was
-still a placeholder is ported), before the user's Mac run of it.
+Last updated: 2026-11-29 (late evening), session 11: the menu round (every mrLoadRet menu item
+that was still a placeholder is ported) and then the first round of the dialog gaps
+(Concatenate's projectOutMeanVector, makeFlat's 3-D viewer), before the user's Mac run of either.
 
 ## Start here (a fresh session)
 
@@ -21,11 +22,11 @@ still a placeholder is ported), before the user's Mac run of it.
    is connected, describes a different project (mrtools-python): its conventions (scipy, nibabel,
    black/ruff, tests/unit, ...) do NOT apply here; this repository's CLAUDE.md says so too.
 2. Ask the user what to work on and suggest from "Open items" (his pending checks are items 1-5
-   there -- the menu round's GUI tests, click-through and questions first --, and the five
-   menu-round scripts under "MATLAB-side validation"; the next development round he chose is
-   Development candidates item 1, the dialog gaps). On a computer other than the work Mac also
-   ask: has he pulled the latest commit (the newest should be "HANDOFF: session 11 (the menu
-   round) ...", or a later one that updated this file); is the venv
+   there -- the menu round's and the dialog gaps' GUI tests, click-through and questions first
+   --, and the six menu-round and dialog-gap scripts still to run under "MATLAB-side
+   validation"; the rest of the dialog gaps is Development candidates item 1). On a computer
+   other than the work Mac also ask: has he pulled the latest commit (the newest should be
+   "HANDOFF: dialog gaps round 1 ...", or a later one that updated this file); is the venv
    current (after a pull that changed pyproject.toml: `pip install -e '.[test,gui]'`); where are
    the example data and the MATLAB reference files ("Setting up another machine"); is MATLAB
    R2025b with mrTools there.
@@ -43,8 +44,9 @@ still a placeholder is ported), before the user's Mac run of it.
    `... s-s`, `... t-z` as eleven separate shell commands (`<mnt>` is the sandbox's mount point,
    /sessions/<id>/mnt, where the connected folders appear under their own names; each part takes
    20-110 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the limit).
-   On 2026-11-29 (end of session 11): 2531 passed, 73 skipped, with the three data folders and
-   ~/proj connected and the twelve MATLAB reference files of the work Mac. A part cut off by the ~180 s limit (exit
+   On 2026-11-29 (session 11, after the dialog gaps' round 1): 2601 passed, 85 skipped, with the
+   three data folders and ~/proj connected and the thirteen MATLAB reference files of the work
+   Mac. A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
    pytest from the repository's `.venv` (the Mac's venv: the sandbox has no pytest) and, for the
@@ -140,6 +142,47 @@ click-through are Open items 1 and "MATLAB-side validation".
   difference -- quoted text in ROI > Transform's arguments fails in MATLAB (str2num gives [] for
   text and parseArguments quotes it again); the port passes the text.
 
+### Session 11, part 2 (2026-11-29, evening): the dialog gaps, round 1
+
+The user then asked for two of the dialog gaps: Concatenate's projectOutMeanVector filter ("we can
+leave out the tSense notch") and, after it, makeFlat's 3-D viewer -- with Fable agents. Commits
+d54e89f (the two implementations) and 61501a1 (the two reviews' fixes), and this HANDOFF; two
+Fable implementers in parallel on disjoint files, two independent Fable reviews (both found real
+problems: a silent NaN run, a check script that would have stalled MATLAB), two fixers. Meanwhile
+the user ran roimenu_check on the Mac and recorded it (its 6 tests pass). Nothing of round 1 has
+run on the Mac yet: Open items 1 and "MATLAB-side validation" (projection_check,
+flatviewer_check).
+
+- **Concatenate: projectOutMeanVector** (analysis/concat.py, new analysis/projection.py,
+  analysis/dispoverlay.py, plot/projectionplot.py): the checkbox row and projectOutMeanVectorParams'
+  two ROI lists ('Whole scan' first); projectOutMeanVector per scan after the filter and before
+  percent signal (also its matrix mode, ROI names/numbers/lists, removeJunk, for scripts);
+  concatInfo.projection (one 1 x frames row per run: what GLM_v2's effective-df model reads --
+  checked consistent); the projectionAnal analysis (r, or r1..rN and mean_r) through a general
+  mrDispOverlay port; its interrogator projectOutMeanVectorPlot (registered). Fixed by default
+  (`matlab=True` reproduces MATLAB): warped scans' ROI voxels and coordinates in the warp base
+  scan's grid; the ROI write-back copying run 1's frames into later runs; a source that is itself
+  a concatenation projected as one run (MATLAB fails after writing the series -- his question);
+  projectOutMeanVectorPlot.m:114's `||`; a NaN or empty source mean stops the run (the port wrote
+  a NaN run); Concatenate rolls back on any failure half-way (only the files it wrote removed; the
+  new empty group stays, as MATLAB's); script params without projectOutMeanVectorParams are
+  refused. mrDispOverlay's interrogator rule kept as MATLAB's (`fix_interrogator=True`). The
+  tSense notch stays an explicit param (his decision).
+- **makeFlat's 3-D viewer** (plot/viewers.py FlatViewer's radius branch, analysis/makeflat.py): a
+  click with the makeFlat interrogator opens 'makeFlat (mrFlatViewer)' -- the patch on the surfaces
+  -- beside the floating dialog 'Set parameters for flat patch' (the import previews' pattern);
+  makeFlatFromRadius bit for bit (Dijkstra on the parent surface: 0.2 s on s0017b, 0.5 s on the
+  0.7 mm 7T surface; a new radius 5 ms); setFlatRadius / setFlatStartPoint live (snapping, the
+  automatic name), whichSurface, patchColoring, displayROIs, rotate/tilt; Cancel ends makeFlat;
+  scripts get the same params as before. Fixed: the patch's ROI overlay per patch, a rotation
+  typed in the patch view, the curvature loop, 'Find file' (MATLAB's field indices overwrite
+  flatFileName, radius, x, y or z: deferred to OK here), an anatomy from another folder,
+  '%i' of Inf radii, `fix_start_point` on flats made by MATLAB's File > Import flat (a port bug);
+  the given anatomy heads the popup (`matlab_anatomy_order=True`: MATLAB's last-found). MATLAB's
+  view state (a top view, y down, after a colouring change; another after the 3-D anatomy) is
+  modelled and **pending MATLAB's check** (flatviewer_check part C; it also changes Plots > Flat
+  Viewer for a real flat after that sequence).
+
 ## Where things stand
 
 | area | status |
@@ -147,28 +190,42 @@ click-through are Open items 1 and "MATLAB-side validation".
 | 0 — MAT/NIfTI I/O, session files, transforms | done, validated against MATLAB (phase0_check, in an earlier session); its reference file is not on the work Mac any more, see Open items |
 | 1 — view model, all of viewGet/viewSet, loadAnat, mrLastView, mrInit | done, validated (phase1_check: every probe matches) |
 | 2 — numpy reference renderer (refreshMLRDisplay without graphics) | done, validated (phase2_check: 14 renders, 0 pixels beyond tolerance) |
-| 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. With session 8's menus, plot windows and 3-D windows, the 72 tests of tests/test_gui.py pass on the work Mac (2026-11-27). Session 9: the main window's 3-D views on the scene renderer (gui/sceneview.py, also under the viewers and the 3D Viewer) and the plugin panel; tests/test_gui.py had 97 tests, all passing on the work Mac (2026-11-28). Session 10 (GLM_v2): 114 tests, all passing on the work Mac (2026-11-29). Session 11 (the menu round: New Window, File > Print..., the graph windows' File menu, Edit Stimfile, View in mlrVol, the ROI menu's and File/Edit items' dialogs): 153 tests, the 39 new ones not yet run; **the check by hand of sessions 8 to 11 is pending** (Open items 1, 2 and 4) |
+| 3 — PySide6 + vispy GUI | main window, interrogators, dialogs and menus, multi-axis 2x2 and 3-D, error dialogs with tracebacks and a log file: GUI-tested up to session 7. With session 8's menus, plot windows and 3-D windows, the 72 tests of tests/test_gui.py pass on the work Mac (2026-11-27). Session 9: the main window's 3-D views on the scene renderer (gui/sceneview.py, also under the viewers and the 3D Viewer) and the plugin panel; tests/test_gui.py had 97 tests, all passing on the work Mac (2026-11-28). Session 10 (GLM_v2): 114 tests, all passing on the work Mac (2026-11-29). Session 11 (the menu round: New Window, File > Print..., the graph windows' File menu, Edit Stimfile, View in mlrVol, the ROI menu's and File/Edit items' dialogs; then the dialog gaps' round 1: Concatenate's projectOutMeanVector, makeFlat's 3-D viewer): 159 tests, the 45 new ones not yet passed on the Mac (his cache shows 14 GUI failures from a run while round 1's agents were editing: Open items 1); **the check by hand of sessions 8 to 11 is pending** (Open items 1, 2 and 4) |
 | 4 — ROIs | written and in daily GUI use; Qt-free parts tested; ROI > Convert (cortical depth, coordinates), ROI > Show > Set Group, File > ROI > Load from volume directory / Import (session 11, check scripts roimenu and filemenu not run yet); phase4_check **never run** |
-| 5 — flats and surfaces | display, imports, makeFlat with three flattening methods; Flat / Surface Viewer and the import dialogs' 3-D previews (session 8: GUI tests pass, check by hand pending); several surfaces drawn together, with transparency, and surface contours on volume slices (session 9); phase5_check **never run** |
-| 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries, motion compensation (~1e-13); GLM_v2's glmAnalysis (session 10: Analysis > GLM analysis (v2) -- double-gamma, boxcar and deconvolution HRFs, OLS, T and F tests, FDR/FWE; Recompute; validated end to end against MATLAB, glmv2_check 2026-11-29); Apply MotionComp Transforms (session 10); background with Cancel for corAnal, event-related, GLM, GLM_v2, timeSeriesStats, spike detection, Apply MotionComp Transforms |
-| interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot; GLM_v2's glmPlot, roisConfidenceInterval, roiBaseOverlayPlot, findMaxRoi, getMaxRoiHrf, roiHistogram, computeTemporalSNR, computeImageSNR, getOverlayFromGlmAnalysis, dummy (session 10; validated against MATLAB 2026-11-29: glmv2_check section F, glmv2plots_check) |
+| 5 — flats and surfaces | display, imports, makeFlat with three flattening methods; Flat / Surface Viewer and the import dialogs' 3-D previews (session 8: GUI tests pass, check by hand pending); several surfaces drawn together, with transparency, and surface contours on volume slices (session 9); makeFlat's 3-D viewer (mrFlatViewer for a start point and radius, session 11 part 2; flatviewer_check not run yet); phase5_check **never run** |
+| 6 — analyses | corAnal (validated against the stored Retinotopy corAnal), event-related (r2 bit-identical), canonical-HRF GLM (<= 3e-14), timeSeriesStats, averageTSeries, concatTSeries (its projectOutMeanVector filter and projectionAnal since session 11 part 2; projection_check not run yet), motion compensation (~1e-13); GLM_v2's glmAnalysis (session 10: Analysis > GLM analysis (v2) -- double-gamma, boxcar and deconvolution HRFs, OLS, T and F tests, FDR/FWE; Recompute; validated end to end against MATLAB, glmv2_check 2026-11-29); Apply MotionComp Transforms (session 10); background with Cancel for corAnal, event-related, GLM, GLM_v2, timeSeriesStats, spike detection, Apply MotionComp Transforms |
+| interrogators | timecoursePlot, makeFlat, searchForVoxel, corAnalPlot, timeSeriesStatsPlot, eventRelatedPlot, glmContrastPlot; GLM_v2's glmPlot, roisConfidenceInterval, roiBaseOverlayPlot, findMaxRoi, getMaxRoiHrf, roiHistogram, computeTemporalSNR, computeImageSNR, getOverlayFromGlmAnalysis, dummy (session 10; validated against MATLAB 2026-11-29: glmv2_check section F, glmv2plots_check); projectOutMeanVectorPlot (session 11 part 2) |
 | Plots menu | complete (session 8) |
 | menus | **every item of mrLoadRet's menus (with GLM_v2 and mlrAnatomy) is ported** -- no placeholder left (session 11: ROI > Convert > Convert cortical depth / Convert coordinates, ROI > Show > Set Group, File > Base anatomy > Use current scan / Export surface, File > ROI > Load from volume directory / Import, Edit > Scan > Dicom Info / Edit Stimfile / View in mlrVol, GLM_v2's Copy / Paste sform and the four Transforms dialogs editable, File > Print..., Window > New Window). Before: Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8); File > Base anatomy and File > ROI built from the registry (session 9); ROI > Transform, Edit > Overlay > Copy overlay(s)... / Paste Overlay as GLM_v2's, selectInList's lists for View > Remove Many, ROI > Remove > Many, File > ROI > Save Many, Set many overlays (session 10). Options inside ported dialogs that are not: the "not ported" row |
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
-| not ported | pRF (a plugin: Analysis menu item), mrAlign (a separate program); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs -- **the next round, his decision** (Development candidates 1): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Concatenate's projectOutMeanVector filter and tSense notch; Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); mrFlatViewer's 3-D view for makeFlat's start point and radius. Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
+| not ported | pRF (a plugin: Analysis menu item), mrAlign (a separate program); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
-1. **The menu round on the Mac (session 11).** First `python -m pytest -m gui tests/test_gui.py
-   -rs` -- 153 tests; the 39 new ones (two windows, Print and the graph windows' File menu, Edit
-   Stimfile, View in mlrVol, the ROI and File/Edit dialogs, the modeless dialogs' Return and Esc)
-   have never run on real Qt --, then the whole suite (expected: "Running the tests"; the five new
-   suites' 42 tests skip until their scripts have run), then the five MATLAB scripts
-   ("MATLAB-side validation"; with their files, those 42 tests with `--require-reference -rs`).
+1. **The menu round and the dialog gaps' round 1 on the Mac (session 11).** His run on the
+   evening of 2026-11-29 (roimenu_check made and recorded at 21:34; its 6 tests pass) left 14 GUI
+   tests in the pytest cache's lastfailed -- test_interrogate_click_opens_graph_window, the two
+   test_make_flat_* tests, test_search_for_voxel_marks_the_voxel,
+   test_search_for_voxel_click_ends_continuous_mode_and_cancel,
+   test_interrogate_overlay_off_ends_continuous_mode, test_surface_picking_maps_a_vertex_to_the_readout,
+   test_multi_axis_3d_panel_draws_a_surface_with_the_slices,
+   test_surface_display_mouse_click_drag_and_wheel, test_the_window_does_not_grow_with_the_panel_column,
+   the two test_new_window_* tests, test_use_current_scan_and_export_surface_items,
+   test_transforms_dialogs_items -- but that run overlapped round 1's agents editing
+   analysis/makeflat.py, plot/viewers.py and analysis/concat.py (21:00-21:50), and most of these
+   show a surface base: **re-run after pulling 61501a1 or later and get the failure output**
+   (`python -m pytest -m gui tests/test_gui.py -rs`, then the failing ones with `-x` for the
+   traceback); the filemenu, mrprint, editstimfile and mlrvol entries there are only their missing
+   reference files under `--require-reference`. Then: `python -m pytest -m gui tests/test_gui.py
+   -rs` -- 159 tests; the 45 new ones (two windows, Print and the graph windows' File menu, Edit
+   Stimfile, View in mlrVol, the ROI and File/Edit dialogs, the modeless dialogs' Return and Esc,
+   Concatenate's projectOutMeanVector, makeFlat's viewer) have never passed on real Qt --, then
+   the whole suite (expected: "Running the tests"), then the six MATLAB scripts still to run
+   ("MATLAB-side validation"; with their files, their tests with `--require-reference -rs`).
    Then the click-through. Viewing only, `python -m mrpytools.gui ~/data/s001720171026
    --read-only` (the left flat, group Averages, ROI lV1):
    1. ROI > Convert > Convert cortical depth (enabled on a flat or surface base): 'ROI cortical
@@ -240,6 +297,25 @@ click-through are Open items 1 and "MATLAB-side validation".
    15. CB7T_copy, Raw scan 1, Edit > Scan > Edit Stimfile: Delete volume, then Save -> the
        question (No preselected) names Etc/240228_stim17.mat, its backup and the file written ->
        Yes: the stimfile rewritten, 240228_stim17_backup_<date>.mat beside it.
+   The dialog gaps' round 1:
+   16. Viewing only (the example session, --read-only): Plots > Interrogate Overlay, makeFlat in
+       the interrogator popup, click inside lV1 on the flat: the window 'makeFlat (mrFlatViewer)'
+       (the outer surface, the patch in red) and the dialog 'Set parameters for flat patch'
+       floating beside the greyed main window; the 3-D window turns with the mouse. Radius 45 +
+       Return: the patch shrinks, the name ends in _Rad45.off; x's up arrow: x/y/z snap to the
+       surface and the name follows (a short wait cursor); whichSurface Patch: the patch from the
+       side, rotate/tilt turn it; patchColoring 'Rostral in red': a top view; 3D Anatomy: slice 127
+       with dots; displayROIs with the Inner surface: lV1; close the 3-D window and change a
+       popup: it comes back. **End with Cancel** (OK through both dialogs writes a patch into the
+       surfRelax folder -- at work the NFS master copy).
+   17. s0017_copy: Analysis > Concatenate Time Series, group Raw, tick projectOutMeanVector (the
+       last row), scans 1 and 2; then 'Select source roi(s) from which mean vector will be
+       computed' ('Whole scan' first; tick lV1) and 'Select target roi(s) from which mean vector
+       will be projected out' (Whole scan): a progress bar, then a new Concatenation scan. In
+       group Concatenation, File > Analysis > Load, projectionAnal/projectionAnal.mat: overlays r1,
+       r2 and mean_r (cold-hot colours, -1 to 1); Plots > Interrogate Overlay (interrogator
+       projectOutMeanVectorPlot), click a voxel: the projection figure in the graph window.
+       Cancel in either ROI list ends the command and writes nothing.
    **His questions** (session 11; each answer flips one default, docs/differences.md has the
    rows):
    - (a) A window's close button closes only that window. MATLAB's closes every window and saves
@@ -261,6 +337,14 @@ click-through are Open items 1 and "MATLAB-side validation".
      MATLAB writes its whole made struct: keep?
    - (g) Graph windows have a File menu (Save As..., Print..., Close Window, Quit) where MATLAB's
      figures have their toolbar and menus: enough, or which figure tools does he miss?
+   - (h) Concatenating a scan that is itself a concatenation with projectOutMeanVector: the port
+     projects it as one run (as it is filtered and recorded); MATLAB projects run by run and then
+     fails after writing the series. Keep one run per scan?
+   - (i) After a concatenation that fails half-way the port takes the partial scan and its files
+     out again, but the new (empty) group stays, as in MATLAB. Remove that group too?
+   - (j) makeFlat's anatomy popup: the anatomy makeFlat was given first (the port; x/y/z and the
+     flattening then use the same header) or MATLAB's last-found anatomy
+     (`matlab_anatomy_order=True`)? Matters only in a surfRelax folder with several anatomies.
 2. **GLM_v2 (session 10).** Validated on the Mac on 2026-11-29: the GUI tests and the suite pass,
    and glmv2_check, glmv2plots_check and glmv2tools_check agree with the port ("MATLAB-side
    validation"). Still to do: the click-through below and his questions; optionally
@@ -500,27 +584,35 @@ manifest).
   stand-in let it finish): everything agrees but one documented difference -- quoted text in ROI >
   Transform's arguments fails in MATLAB (str2num gives [] for text, parseArguments quotes it
   again); the port passes the text, and the test skips that case.
-- **To run (session 11's five scripts)**, with mrLoadRet not running, each in a fresh MATLAB or
-  one after the other, after `addpath(genpath('~/proj/mrTools')); addpath
-  ~/proj/mrPyTools/validation`:
+- roimenu_check made on 2026-11-29 (21:34, his run, recorded in the manifest): its 6 tests pass
+  -- ROI > Convert (26 conversions, the dialogs), convertROI and Set Group agree with MATLAB.
+- **To run (the menu round's other four scripts and the dialog gaps' two)**, with mrLoadRet not
+  running, each in a fresh MATLAB or one after the other, after `addpath(genpath('~/proj/mrTools'));
+  addpath ~/proj/mrPyTools/validation`:
   ```matlab
-  roimenu_check('~/data/s001720171026')
   filemenu_check
   mrprint_check('~/data/s001720171026')
   addpath(genpath('~/proj/mgl'))
   editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')
   mlrvol_check('~/data/s001720171026')
+  projection_check
+  flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')
   ```
   mrprint_check needs the Image Processing Toolbox; editstimfile_check adds gru/riken's readcar and
   jgMatlab from ~/proj when it finds them (section C needs them); mlrvol_check's section E loads
-  the Averages scan whole (2.4 GB in MATLAB's memory) and drives the modal Controls with a timer.
-  None writes into a session (temporary folders; the scripts during which mrTools saves
-  preferences put ~/.mrDefaults.mat back as it was, deleting it if they made it; where mrTools'
-  mrErrorDlg can be reached -- roimenu, filemenu, mrprint, mlrvol -- a stand-in raises an error
-  the script records). If one makes no file, paste what it printed. Then `python tools/reference_manifest.py --update roimenu filemenu mrprint
-  editstimfile mlrvol` and `python -m pytest tests/test_roimenu_reference.py
-  tests/test_filemenu_reference.py tests/test_mrprint_reference.py
-  tests/test_editstimfile_reference.py tests/test_mlrvol_reference.py --require-reference -rs`.
+  the Averages scan whole (2.4 GB in MATLAB's memory) and drives the modal Controls with a timer;
+  flatviewer_check's dialogs close by themselves (do not press their buttons; a watchdog timer
+  cancels any left open after 10 minutes). None writes into a session (temporary folders; the
+  scripts during which mrTools saves preferences put ~/.mrDefaults.mat back as it was, deleting it
+  if they made it; where mrTools' mrErrorDlg can be reached a stand-in raises an error the script
+  records). If one makes no file, paste what it printed. Then `python
+  tools/reference_manifest.py --update filemenu mrprint editstimfile mlrvol projection
+  flatviewer` and `python -m pytest tests/test_filemenu_reference.py tests/test_mrprint_reference.py
+  tests/test_editstimfile_reference.py tests/test_mlrvol_reference.py
+  tests/test_projection_reference.py tests/test_flatviewer_reference.py --require-reference -rs`.
+  Expected there: flatviewer's part C may fail at its step 4 (the view-state model's camera up
+  vector after the 3-D anatomy: the model is the fixer's reading of MATLAB's held axes) -- then
+  the model follows what MATLAB recorded.
   Optionally `glmv2plots_check('~/data/s001720171026',
   '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` once more
   (section N gained 15 probes: large whole numbers in arrays, non-integer arrays with Inf), then
@@ -557,19 +649,20 @@ manifest).
 
 ### Development candidates (roughly in the order they'd pay off)
 
-1. **The dialog gaps -- the next round, his decision (2026-11-29: "after the menu items")**:
+1. **The rest of the dialog gaps** (his decision of 2026-11-29: "after the menu items"; round 1
+   -- Concatenate's projectOutMeanVector and makeFlat's 3-D viewer -- done in session 11 part 2):
    options inside ported dialogs that are refused or typed instead of drawn (docs/differences.md
    rows say where each stops). Analysis > Motion Compensation: the 'cubic' and 'spline' warps
    (NotImplementedError now; MATLAB's interpn) and motionCompGUI's crop region drawn on the image
-   (six typed numbers now) -- the dedicated figure GUIs of Average / Concatenate / Time Series
-   Statistics / Motion Compensation (per-scan tables) could come with it; Concatenate's
-   projectOutMeanVector filter and the tSense notch; Combine/Transform Overlays' baseSpace and
+   (six typed numbers now) -- the dedicated figure GUIs of Average and Motion Compensation
+   (averageTSeriesGUI, motionCompGUI's per-scan table; mrTools 987169c094 has no
+   concatTSeriesGUI) could come with it; Combine/Transform Overlays' baseSpace and
    exportToNewGroup (flat maps: resample to the flat's base space, combine, project back or export
-   to a new group; the checkboxes are disabled now); mrFlatViewer's 3-D view for makeFlat's start
-   point and radius (makeFlat's dialog asks for them without it). A check script where MATLAB can
-   make references (motion_check's suite is missing on the work Mac: re-make it then), and the
-   usual implement / review / fix loop. Small ones that fit in: 'cubic' / 'spline' interpolation
-   for Export, importOverlay and mlrVol (render/imgproc.py interp3 has nearest and linear).
+   to a new group; the checkboxes are disabled now). Left out by his decision: Concatenate's tSense
+   notch from the GUI. A check script where MATLAB can make references (motion_check's suite is
+   missing on the work Mac: re-make it then), and the usual implement / review / fix loop. Small
+   ones that fit in: 'cubic' / 'spline' interpolation for Export, importOverlay and mlrVol
+   (render/imgproc.py interp3 has nearest and linear).
 2. GLM_v2's later steps (his "core first" decision; each a dialog option that now warns "not
    ported yet"): correlated-noise correction (covCorrection: GLS with the noise model the
    effective degrees of freedom already build), spatial smoothing, saturation (nonLinearity)
@@ -757,6 +850,18 @@ manifest).
   unedited numbers exactly (MATLAB rounds to 6 decimals); Edit Stimfile's Save question with No
   preselected and its Export to a MAT file (there is no base workspace); mlrVol's Save guard and
   its two-volume mode as API only.
+- The dialog gaps' round 1 (2026-11-29, his words): "adding the projectOutMeanVector filter to
+  Concatenate tSeries. We can leave out the tSense notch. After that, work on the makeFlat 3-D
+  viewer", with Fable agents (the Agent tool's `model: "fable"`).
+- Main-session and fixer calls of round 1, open to his veto (docs/differences.md; his questions
+  (h)-(j) in Open items 1): projectOutMeanVector's fixes by default with `matlab=True` (warped
+  scans in the base scan's grid; the ROI write-back; a NaN or empty source mean stops the run;
+  rollback on any failure half-way; script params without projectOutMeanVectorParams refused);
+  mrDispOverlay's interrogator rule as MATLAB's (`fix_interrogator=True`); the Fortran-order /
+  in-place memory savings (bit-identical); makeFlat's viewer floating beside the window as the
+  import previews do, 'Find file' asked after OK (MATLAB's field indices overwrite other fields),
+  reopening a closed viewer window (MATLAB errors), a mouse turn shown in the rotate/tilt rows at
+  the next edit, the view-state model until flatviewer_check part C answers.
 - Import name `mrpytools`; repo github.com/elimerriam/mrPyTools (`~/proj/mrPyTools`).
 
 ## Facts about the user's setup
@@ -801,11 +906,11 @@ python -m pytest tests/test_plots_reference.py --require-reference -rs   # one M
 
 (`--require-reference` fails a missing or unrecorded reference: use it per suite, since phase0,
 phase4, phase5 and motion are missing everywhere.) Expected on the work Mac now, derived from the
-sandbox's run at the end of session 11 (2026-11-29): about 2689 passed (2531, the 5 scipy
-cross-checks, the 153 GUI tests), 67 skipped -- the four missing suites' 22 tests, the five
-menu-round suites' 42 (until their MATLAB scripts have run: Open items, "MATLAB-side validation")
-and the 3 roisConfidenceInterval comparisons MATLAB itself fails (its figures, its deconvolution
-path).
+sandbox's run after the dialog gaps' round 1 (2026-11-29): about 2765 passed (2601, the 5 scipy
+cross-checks, the 159 GUI tests), 79 skipped -- the four missing suites' 22 tests, the menu
+round's four still-missing suites' 36 and round 1's two suites' 18 (until their MATLAB scripts
+have run: Open items, "MATLAB-side validation") and the 3 roisConfidenceInterval comparisons
+MATLAB itself fails (its figures, its deconvolution path).
 
 The tests find the data in the places above by default. Elsewhere set `MRPY_TEST_SESSION`,
 `MRPY_TEST_ER_SESSION`, `MRPY_TEST_SURFRELAX` (.../s0017b/surfRelax) and `MRPY_TEST_FREESURFER`
@@ -822,11 +927,11 @@ exceptiongroup from the same venv or ~/proj/mrtools-python's, into /tmp/pp-<uid>
 `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... q-r`, `... s-s`, `...
 t-z` as eleven separate commands (20-110 s each; any letter range works, g1-g4 are file lists in
 the script; give parallel runs their own TMPDIR), or `... tests/test_x.py -k name -x` (the script
-already passes -q). Expected at the end of session 11 (2026-11-29): 274 + 382 + 89 + 76 + 170 +
-134 + 504 + 165 + 303 + 247 + 187 = 2531 passed, 73 skipped (67 for the missing MATLAB
-reference suites and checks -- phase0, phase4, phase5, motion, the five menu-round suites,
-glmv2plots' three roisConfidenceInterval comparisons MATLAB fails --, 5 scipy cross-checks,
-test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
+already passes -q). Expected after the dialog gaps' round 1 (2026-11-29): 279 + 382 + 89 + 76 +
+170 + 134 + 523 + 204 + 309 + 247 + 188 = 2601 passed, 85 skipped (79 for the missing MATLAB
+reference suites and checks -- phase0, phase4, phase5, motion, filemenu, mrprint, editstimfile,
+mlrvol, projection, flatviewer, glmv2plots' three roisConfidenceInterval comparisons MATLAB fails
+--, 5 scipy cross-checks, test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
 split its letter range. pytest's short summary shows only the first line of an assertion message:
 re-run a failing test with `-x`.
 
@@ -871,10 +976,10 @@ recorded ones.
    rsync -a $FS/CBPatient4_7T/surf $FS/CBPatient4_7T/surfRelax ~/dataLocal/freesurfer/CBPatient4_7T/
    rsync -a $FS/CBPatient4_7T/mri/T1.mgz ~/dataLocal/freesurfer/CBPatient4_7T/mri/
    ```
-5. MATLAB reference files (git-ignored, about 160 MB): the work Mac has twelve,
+5. MATLAB reference files (git-ignored, about 160 MB): the work Mac has thirteen,
    `validation/reference_{phase1,phase2,glm,plots,spikes,combine,export,render3d,anatomy,glmv2,
-   glmv2plots,glmv2tools}.mat` (and the five menu-round ones -- roimenu, filemenu, mrprint,
-   editstimfile, mlrvol -- once their scripts have run), and
+   glmv2plots,glmv2tools,roimenu}.mat` (and filemenu, mrprint, editstimfile, mlrvol, projection
+   and flatviewer once their scripts have run), and
    `validation/out/mrinit/` (48 kB, written by phase1_check, needed by test_phase1_reference's
    mrInit test). Copy them into ~/proj/mrPyTools/validation/ (validation/reference_manifest.json
    records the files' SHA-256, so `python tools/reference_manifest.py` confirms the copies), or
@@ -925,7 +1030,9 @@ recorded ones.
   1.6e-14 here and moves by up to 1.3e-13 when lgamma is off by one ulp.
 - To see which tests failed in the user's last Mac run without asking him: the repository's
   `.pytest_cache/v/cache/lastfailed` (pytest's cache, written by his runs; the sandbox runs with
-  the cache disabled, so it stays his).
+  the cache disabled, so it stays his). Entries stay until those tests pass again, and a run made
+  while agents were editing files (compare the file's mtime with theirs) can list failures of
+  half-edited code: ask for the output of a run on a committed state.
 - The VM (and its /tmp) can outlive a session, and the next session runs as another user who can
   neither read nor delete the previous one's /tmp files: tools/sandbox_tests.sh uses /tmp/pp-<uid>.
 - Parallel agents share the sandbox: give each its own TMPDIR for the test script, and tell them
@@ -965,12 +1072,14 @@ recorded ones.
 | SurfaceMesh, the scene renderer's mesh (session 9) | vispy's own MeshVisual, both drawn on Mesa in the sandbox (tools/sandbox_gl) | 0 of 307,200 pixels differ on 0017b_left_WM |
 | GLM_v2: the core, dialogs' params, glmAnalysis, glmPlot, the interrogators, ROI > Transform, Apply MotionComp Transforms (session 10) | glmv2_check, glmv2plots_check and glmv2tools_check (2026-11-29: glmAnalysis end to end in 12 configurations, ROI runs, three-block and three-batch runs, the dialogs' params, glmPlot's figures and controls; the interrogators' texts and figures; expandROI, divideROI, transformROIs, applyMotionCompTransform); before them literal transcriptions of the MATLAB code inside the tests, the 7T session's stored erAnal and MATLAB's own motion compensation of it | all agree (one documented difference: quoted text in ROI > Transform's arguments). Apply MotionComp Transforms: the transforms MATLAB stored beside each MotionComp scan, applied to its Raw scan, give that scan -- 1 of 377.4 million values differs, by one float32 step (a halfway case) |
 | GLM_v2 statistics fixes (session 10) | null simulations: tools/glmv2_null_simulation.py (the 7T design through concatTSeries' preprocessing, 200,000 voxels), tools/roibaseoverlay_null_simulation.py (4000 runs per condition) | effective df: every T and F test 4.9-5.1% at p < .05 (MATLAB's n-p-1: 5.2-8.8%); roiBaseOverlayPlot's modified t-test 3.0-5.2% (MATLAB's p: 52-89% for smooth images) |
-| ROI > Convert, Show > Set Group (session 11) | literal transcriptions of convertROICorticalDepth.m inside the tests (synthetic flats and surfaces; lV1 on its flat and on the left surface); roimenu_check.m **not yet run** (26 conversions, the dialogs, convertROI, Set Group with MATLAB's own callbacks) | -- |
+| ROI > Convert, Show > Set Group (session 11) | roimenu_check.m (his run, 2026-11-29 21:34: 26 conversions, the dialogs, convertROI, Set Group with MATLAB's own callbacks); before it literal transcriptions of convertROICorticalDepth.m inside the tests (synthetic flats and surfaces; lV1 on its flat and on the left surface) | 6 tests pass: every conversion, dialog and Set Group state as MATLAB's (with the documented fixes reproduced by `matlab=True`) |
 | File / Edit items: Use current scan, Export surface, Import ROI, Dicom Info, Copy / Paste sform, the Transforms dialogs (session 11) | transcriptions of the MATLAB code (readdicomheader on a dump of every kind of line, mlrExportOFF's text, importROI's conversions); the example session's dicomInfo; filemenu_check.m **not yet run** | -- |
 | File > Print... (session 11) | strel's published neighbourhoods (strel('disk',5): 69 pixels in 9 x 9, 6 strels of 18), brute-force morphology, a statement-by-statement transcription of getROIPerimeterRGB; mrprint_check.m **not yet run** | -- |
 | Window > New Window (session 11) | Qt-free routing and busy-window tests (tests/test_windows.py), GUI tests with two windows (not yet run on the Mac) | -- |
 | Edit Stimfile (session 11) | hand computations of makeTraces.m; the 7T session's ten stimfiles; a save round trip read back by getTaskParameters' logic; Save's writer on hand-built, compressed and MCOS-holding MAT files; editstimfile_check.m **not yet run** | -- |
 | View in mlrVol (session 11) | transcriptions of mlrVol.m (every pixel of every view maps back to its voxel, six kinds of qform); mlrvol_check.m **not yet run** | -- |
+| Concatenate's projectOutMeanVector, mrDispOverlay, projectOutMeanVectorPlot (session 11 part 2) | literal transcriptions of projectOutMeanVector.m and concatTSeries' order inside the tests (synthetic sessions: warped, unequal runs, concatenations of concatenations, ROI and whole-scan targets), GLM_v2's noise model applied to the voxels' input (float32 precision); projection_check.m **not yet run** (11 concatenations, the dialogs, 18 figures) | -- |
+| makeFlat's 3-D viewer (session 11 part 2) | makeFlatFromRadius on s0017b against an independent Dijkstra and patch cut (distances bit for bit; radii 75, 45, 1, below eps); makeFlat's params unchanged (tests/test_makeflat.py); flatviewer_check.m **not yet run** (A: the radius patches; B: mrFlatViewer driven through its dialog; C: a real flat's view states) | -- |
 
 ## Archive: notes from sessions 1–10
 
