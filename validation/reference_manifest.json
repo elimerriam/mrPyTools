@@ -214,6 +214,71 @@
         "~/data/s001720171026"
       ],
       "recorded": "2026-11-29 21:35:17-05:00"
+    },
+    "mrprint": {
+      "file": "reference_mrprint.mat",
+      "sha256": "e3e7233ea8a33ab6475918c6c54e742d1e34f37128312ede3bd5cfb859bbfd6c",
+      "size": 112427,
+      "created": "2026-11-30 08:56:48",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "f6a8a53fe54a801462b5c861a51feb81e47a411d",
+      "script": "mrprint_check.m",
+      "arguments": [
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-30 09:32:12-05:00"
+    },
+    "editstimfile": {
+      "file": "reference_editstimfile.mat",
+      "sha256": "cf7b0afcd5e318fb1d503006179baf34d45e82e96c6a4c9ed42d03d4e503c06a",
+      "size": 2657562,
+      "created": "2026-11-30 09:31:04",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "f6a8a53fe54a801462b5c861a51feb81e47a411d",
+      "script": "editstimfile_check.m",
+      "arguments": [
+        "~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"
+      ],
+      "recorded": "2026-11-30 09:32:12-05:00"
+    },
+    "mlrvol": {
+      "file": "reference_mlrvol.mat",
+      "sha256": "5f0351e8586d0e52c307cfd180df2c4fe8e3c9ad333d7eb6283c8dd903b53081",
+      "size": 391752,
+      "created": "2026-11-30 08:59:41",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "f6a8a53fe54a801462b5c861a51feb81e47a411d",
+      "script": "mlrvol_check.m",
+      "arguments": [
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-30 09:32:12-05:00"
+    },
+    "flatviewer": {
+      "file": "reference_flatviewer.mat",
+      "sha256": "7741312c5693ca31d1df28d4a17b1b2169337728a1dabfaef5cdf8f5593e2bd5",
+      "size": 6323183,
+      "created": "2026-11-30 09:00:36",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "f6a8a53fe54a801462b5c861a51feb81e47a411d",
+      "script": "flatviewer_check.m",
+      "arguments": [
+        "~/dataLocal/freesurfer/s0017b/surfRelax",
+        "~/data/s001720171026"
+      ],
+      "recorded": "2026-11-30 09:32:13-05:00"
     }
   }
 }

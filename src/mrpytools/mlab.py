@@ -21,6 +21,8 @@ arrays      as_row, as_floats, drop_trailing_singletons (MATLAB size)
 cells       iscell, cell_items (c{:}), as_cell_items, cell_row ({a, b, c})
 colormaps   gray, hot, hsv, jet, cool, pink, bone, copper, flag, hsv2rgb, rgb2hsv
             (mrTools' own colormapFunctions are in core/colormaps.py)
+colours     COLOR_ORDER (MATLAB's default colour order, R2025a and later: the user's MATLAB),
+            COLOR_ORDER_R2014B (R2014b to R2024b's), series_color (the colour of a series)
 """
 
 from __future__ import annotations
@@ -30,7 +32,8 @@ import numpy as np
 __all__ = ["mround", "mrem", "mcolon", "mlength", "num2str", "sprintf_g", "sprintf_i", "hist", "nanmean",
            "prctile", "iqr", "as_row", "as_floats", "drop_trailing_singletons", "iscell",
            "cell_items", "as_cell_items", "cell_row", "gray", "hot", "hsv", "jet", "cool", "pink",
-           "bone", "copper", "flag", "hsv2rgb", "rgb2hsv"]
+           "bone", "copper", "flag", "hsv2rgb", "rgb2hsv", "COLOR_ORDER", "COLOR_ORDER_R2014B",
+           "series_color"]
 
 _EPS = np.finfo(float).eps
 
@@ -541,3 +544,35 @@ def rgb2hsv(rgb) -> np.ndarray:
     s[k] = (~z[k]) * s[k] / v[k]
     s[~k] = 0
     return np.column_stack([h, s, v])
+
+
+# ----------------------------------------------------------------------------------------------
+# MATLAB's default colour order
+# ----------------------------------------------------------------------------------------------
+#: MATLAB's default axes colour order since R2025a -- the light theme's 'gem' palette
+#: (``orderedcolors('gem')``, MathWorks' "Graphics and App Themes"): the colours MATLAB gives
+#: what is drawn without a colour of its own -- ``plot`` / ``plot3`` lines, ``scatter``, ``bar``
+#: (since R2017b; ``hist``'s bars taken to follow it), ``errorbar`` -- the k-th series of an axes
+#: taking row ``mod(k-1, 7)+1`` (its SeriesIndex). The user's MATLAB (R2025b) draws with these: his
+#: references recorded the first (editStimfile's car trigger channel, getMaxRoiHrf's first line)
+#: and the second (getMaxRoiHrf's second line) exactly; the other five are MathWorks'. Every port
+#: of a MATLAB plot without a colour takes its colour from here (by the rule "what the user sees
+#: matches his MATLAB as it runs"); code that sets its own order on purpose keeps it (glmPlot's and
+#: plotConfidenceIntervals' color2RGB orders, jgMatlab's getcolor).
+COLOR_ORDER = ((0.0660, 0.4430, 0.7450), (0.8660, 0.3290, 0.0), (0.9290, 0.6940, 0.1250),
+               (0.5210, 0.0860, 0.8190), (0.2310, 0.6660, 0.1960), (0.1840, 0.7450, 0.9370),
+               (0.8190, 0.0150, 0.5450))
+#: The default colour order of R2014b to R2024b (``lines(7)`` there, ``get(groot,
+#: 'factoryAxesColorOrder')``) -- for comparing with figures made by an older MATLAB; nothing in
+#: mrPyTools draws with it.
+COLOR_ORDER_R2014B = ((0.0, 0.4470, 0.7410), (0.8500, 0.3250, 0.0980),
+                      (0.9290, 0.6940, 0.1250), (0.4940, 0.1840, 0.5560),
+                      (0.4660, 0.6740, 0.1880), (0.3010, 0.7450, 0.9330),
+                      (0.6350, 0.0780, 0.1840))
+
+
+def series_color(k: int, order=COLOR_ORDER) -> tuple:
+    """The colour MATLAB gives the ``k``-th (1-based) series drawn without a colour in an axes:
+    ``ColorOrder(mod(k-1, n)+1, :)`` of the default colour order (:data:`COLOR_ORDER`, or the
+    ``order`` given)."""
+    return tuple(float(c) for c in order[(int(k) - 1) % len(order)])

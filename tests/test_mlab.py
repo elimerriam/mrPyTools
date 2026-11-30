@@ -444,3 +444,41 @@ def test_make_colormap_unknown_and_registered():
         assert cm.eval_colormap("myCmap", 7).shape == (7, 3)
     finally:
         del cm.COLORMAP_FUNCTIONS["myCmap"]
+
+
+def test_default_color_order_is_r2025as_gem_palette():
+    """MATLAB's default colour order since R2025a (the light theme's 'gem', what the user's
+    R2025b draws with: his editstimfile and glmv2plots references hold the first two colours on
+    lines drawn without a colour); the old R2014b-R2024b order is kept beside it."""
+    assert mlab.COLOR_ORDER[0] == (0.0660, 0.4430, 0.7450)
+    assert mlab.COLOR_ORDER[1] == (0.8660, 0.3290, 0.0)
+    assert len(mlab.COLOR_ORDER) == len(mlab.COLOR_ORDER_R2014B) == 7
+    assert mlab.COLOR_ORDER_R2014B[0] == (0.0, 0.4470, 0.7410)
+    assert mlab.series_color(1) == mlab.COLOR_ORDER[0]
+    assert mlab.series_color(7) == mlab.COLOR_ORDER[6]
+    assert mlab.series_color(8) == mlab.COLOR_ORDER[0]                # mod(k-1, 7)+1
+    assert mlab.series_color(2, mlab.COLOR_ORDER_R2014B) == (0.85, 0.325, 0.098)
+    assert all(isinstance(c, float) for c in mlab.series_color(3))
+
+
+def test_no_module_keeps_its_own_copy_of_matlabs_default_colours():
+    """MATLAB's default colours live in mlab only: no other module of the package spells out a
+    colour of either default colour order as a literal triple (copies drift: four modules kept
+    R2014b's colours after the user's MATLAB had moved to R2025a's)."""
+    rows = np.array([r for r in mlab.COLOR_ORDER + mlab.COLOR_ORDER_R2014B if any(r)])
+    root = os.path.dirname(mlab.__file__)
+    hits = []
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            path = os.path.join(dirpath, f)
+            if not f.endswith(".py") or os.path.samefile(path, mlab.__file__):
+                continue
+            tree = ast.parse(open(path, encoding="utf-8").read())
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 3 and all(
+                        isinstance(e, ast.Constant) and isinstance(e.value, (int, float))
+                        and not isinstance(e.value, bool) for e in node.elts):
+                    c = np.array([e.value for e in node.elts], dtype=float)
+                    if np.any(np.all(np.abs(rows - c) < 5e-4, axis=1)):
+                        hits.append(f"{os.path.relpath(path, root)}:{node.lineno} {tuple(c)}")
+    assert not hits, hits

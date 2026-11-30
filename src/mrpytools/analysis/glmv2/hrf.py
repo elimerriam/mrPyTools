@@ -24,7 +24,7 @@ import math
 import numpy as np
 
 from ...io.matfile import MatOpaque, MatStruct, is_empty
-from ...mlab import mcolon, mround
+from ...mlab import mcolon, mround, series_color
 from .numerics import mr_downsample, mrem
 
 __all__ = ["hrf_double_gamma", "hrf_boxcar", "hrf_deconvolution", "get_model_hrf",
@@ -34,11 +34,6 @@ __all__ = ["hrf_double_gamma", "hrf_boxcar", "hrf_deconvolution", "get_model_hrf
 #: hrfDoubleGamma's threshold "for removing trailing zeros at the end of the model" (passed to
 #: getModelHrf, whose use of it is commented out in MATLAB)
 MODEL_HRF_THRESHOLD = 1e-3
-
-# MATLAB's default axes colour order (R2014b+), for plot(t, hrf) with several columns
-_LINE_COLORS = ((0.0, 0.4470, 0.7410), (0.8500, 0.3250, 0.0980), (0.9290, 0.6940, 0.1250),
-                (0.4940, 0.1840, 0.5560), (0.4660, 0.6740, 0.1880), (0.3010, 0.7450, 0.9330),
-                (0.6350, 0.0780, 0.1840))
 
 # hrfDoubleGamma's `global modelHRFFig`: the figure dispModelHRF opened during the current dialog
 _MODEL_HRF_FIG = None
@@ -218,12 +213,13 @@ def model_hrf_figure(params, threshold=MODEL_HRF_THRESHOLD, sample_duration=1.0,
                      sample_delay=None):
     """The figure dispModelHRF draws (hrfDoubleGamma.m:141): ``plot(t, hrf, 'o-',
     'linewidth', 2)`` of getModelHrf's model in the figure 'hrfDoubleGamma', MATLAB's two-line
-    title and axis labels. Returns a :class:`~mrpytools.plot.figure.FigureSpec`."""
+    title and axis labels; a column per component, in MATLAB's default colour order
+    (mlab.COLOR_ORDER). Returns a :class:`~mrpytools.plot.figure.FigureSpec`."""
     from ...plot.figure import FigureSpec, Panel, Trace
     _, hrf, t = get_model_hrf(params, threshold, sample_duration, sample_delay)
     tt = np.asarray(t, dtype=float).ravel()
     traces = [Trace(tt, np.asarray(hrf[:, k], dtype=float), "linepoints",
-                    _LINE_COLORS[k % len(_LINE_COLORS)], 2.0, None, "o")
+                    series_color(k + 1), 2.0, None, "o")
               for k in range(hrf.shape[1])]
     title = ("Model HRF (under the assumption that points are sampled\n"
              "in the middle of the frame period. This can be changed in the next menu)")

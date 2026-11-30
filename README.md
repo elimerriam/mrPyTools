@@ -563,7 +563,9 @@ editstimfile_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_
 
 writes `validation/reference_editstimfile.mat` for `pytest tests/test_editstimfile_reference.py -s`:
 (A) makeTraces and getedges on a copy of the 7T session's 240228_stim17.mat; (B) mgl's editStimfile
-on that copy (figure at 560 x 420, undocked for the run), its figure, dialog and global harvested by
+on that copy (its position set to 560 x 420 and figures undocked for the run; R2025b draws the
+figure at a size of its own -- 559 x 481 on 2026-11-30 --, which the reference records; sections B
+and C must agree), its figure, dialog and global harvested by
 a timer that polls until the dialog is up, then volnum 5, Delete volume, Export and Save through the
 dialog's own callbacks (askuser answered Yes by a stand-in), the saved file and its backup; (C) the
 same with a synthetic RIKEN .car file, a procpar that fits its 19 pulses (one slice, epi64alt1k)
@@ -628,7 +630,7 @@ example session in memory (its flat and a surface base), driven through its dial
 by a timer -- radius, x / y, whichSurface, patchColoring, displayROIs, the slider and its text box
 --, harvested after each step; (C) mrFlatViewer of the real flat x0017b_left_WM_Flat_77_44_114_Rad45
 (the patch alone): whichSurface Patch, 3D Anatomy, Inner, Patch and a colouring, recording the
-axes' View, YDir and CameraUpVector after each (the view-state model, not yet checked). Each dialog
+axes' View, YDir and CameraUpVector after each (the view-state model: MATLAB's picture at every step, his run of 2026-11-30). Each dialog
 closes by itself with Cancel (a second timer cancels any dialog still open, at the latest after 10
 minutes): do not press its buttons; it takes a minute or two. Nothing is written, and
 ~/.mrDefaults.mat is put back. Without the second argument parts A and C run.

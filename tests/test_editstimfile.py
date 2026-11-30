@@ -141,6 +141,18 @@ def test_get_smooth_color_and_auto_limits(headless_ui):
     assert auto_limits(0, 6) == (0.0, 6.0)
     assert auto_limits(0, 0) == (-1.0, 1.0)
     assert auto_limits(-400, 400, 2) == (-500.0, 500.0)
+    # the seven-row figure (one interval fits): one interval is the data's own range, data across
+    # zero take the fewest any step gives (two, the smallest such step) -- MATLAB R2025b's
+    # [0 13], [-500 500], [-1000 1000], [0 2000] (editstimfile_check section C)
+    from mrpytools.plot.editstimfile import AUTO_INTERVALS
+    assert AUTO_INTERVALS == {2: 4, 7: 1}
+    assert auto_limits(0, 13, 1) == (0.0, 13.0)
+    assert auto_limits(-400, 400, 1) == (-500.0, 500.0)
+    assert auto_limits(-1000, 1000, 1) == (-1000.0, 1000.0)
+    assert auto_limits(0, 2000, 1) == (0.0, 2000.0)
+    assert auto_limits(0.1, 0.30000000000000004, 2) == (0.1, 0.3)      # ticks as decimals
+    assert auto_limits(-1e-12, 3e-12, 4) == (-1e-12, 3e-12)           # (not rounded to 0)
+    assert auto_limits(-7, 13, 4) == (-10.0, 20.0)
 
 
 def test_extra_disp_str_and_vol_event():

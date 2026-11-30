@@ -354,6 +354,8 @@ def test_get_max_roi_hrf(ref, mview):
     for ln, tr in zip(lines, rep.spec.panels[0].traces):
         _close(tr.x, ln.XData, "time")
         _close(tr.y, ln.YData, "response", tol=1e-12)
+        # plot() without colours: R2025a+'s default colour order (mlab.COLOR_ORDER, 'gem')
+        np.testing.assert_allclose(tr.color, _vec(ln.Color), rtol=0, atol=1e-4)
 
 
 # ==============================================================================================

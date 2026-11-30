@@ -40,9 +40,13 @@ field callbacks are :meth:`FlatViewer.field_changed`; the window is drawn beside
 MATLAB's switchToFlat / dispSurface / dispVolume leave are modelled (FlatViewer's ``_disp_surface``
 ...): the radius patch turned by the rotate / tilt rows and reset to view(0, 0) by switchToFlat,
 seen from above with y down after a new colouring (dispSurface's imagesc(0); no setViewAngle
-follows) -- unless the 3-D anatomy was shown, whose 'hold on' keeps the view and YDir (pending
-MATLAB's check: validation/flatviewer_check.m parts B and C record its View, YDir and
-CameraUpVector).
+follows) -- unless the 3-D anatomy was shown, whose 'hold on' keeps the view and YDir; a real
+flat's patch from above, y down, or y up on axes held since the 3-D anatomy and turned by a
+surface view. MATLAB's figure showed the same picture at every step validation/flatviewer_check.m
+recorded (parts B and C, 2026-11-30; tests/test_flatviewer_reference.py): its view from above
+after imagesc(0) reads View [0 90], YDir 'reverse' and CameraUpVector [0 -1 0] -- imagesc's own
+2-D view, y increasing downward (the camera properties are data coordinates; the reversed axis is
+mirrored before the camera looks) --, which is the window's 2-D view of data mirrored in y.
 
 Deviations (docs/differences.md, "Flat Viewer and Surface Viewer"): the surfaces are put in the
 anatomy's array coordinates with the header the bases are made with (mlrImageReadNiftiHeader,
@@ -1721,8 +1725,9 @@ class FlatViewer(_Viewer):
         self._colors_key = self._colors = None
         self._redraws = 0              # redraws other than a turn of the view or a slice step
         # the axes as MATLAB's figure leaves them (:meth:`_disp_surface`): held once the 3-D
-        # anatomy was shown (dispVolume's 'hold on'), the view as imagesc(0) / view([0 90]) left
-        # it (from above) rather than setViewAngle, and YDir
+        # anatomy was shown (dispVolume's 'hold on'; MATLAB's NextPlot 'add'), the view as
+        # imagesc(0) / view([0 90]) left it (from above) rather than setViewAngle, and YDir --
+        # what MATLAB recorded at every step of flatviewer_check parts B and C
         self._held = False
         self._top = False
         self._ydir = "normal"
@@ -2297,8 +2302,12 @@ class FlatViewer(_Viewer):
 
     # -- the axes as MATLAB's switchTo* / dispSurface / dispVolume leave them --------------------
     def _imagesc0(self):
-        """dispSurface's ``cla; imagesc(0)``: the high-level image sets View [0 90] and YDir
-        'reverse' -- unless the axes are held (dispVolume's 'hold on' stays for good)."""
+        """dispSurface's ``cla; imagesc(0)``: the high-level image resets the axes (NextPlot
+        'replace') and sets View [0 90] and YDir 'reverse' -- its 2-D view, whose automatic
+        CameraUpVector reads [0 -1 0] (data coordinates: y increasing downward), frozen by
+        dispSurface's camup('manual'); the window's view from above with ``ydir='reverse'`` is
+        that picture (flatviewer_check B step 4, C step 1) -- unless the axes are held
+        (dispVolume's 'hold on' stays for good), when it changes none of them."""
         if not self._held:
             self._top, self._ydir = True, "reverse"
 
@@ -2307,9 +2316,12 @@ class FlatViewer(_Viewer):
         self._top, self._ydir = False, "normal"
 
     def _disp_surface(self):
-        """dispSurface: a real flat's patch view([0 90]) first; imagesc(0); the surfaces end with
-        setViewAngle. (A radius patch's view is what imagesc(0) leaves -- seen from above, y
-        down, until a slider moves -- unless the 3-D anatomy view was shown before.)"""
+        """dispSurface: a real flat's patch view([0 90]) first -- on held axes turned by a
+        surface view it makes setViewAngle's camup [0 0 1] into [0 1 0]: from above, y up, with
+        the YDir 'normal' setViewAngle left (flatviewer_check C step 4) --; imagesc(0); the
+        surfaces end with setViewAngle. (A radius patch's view is what imagesc(0) leaves -- seen
+        from above, y down, until a slider moves -- unless the 3-D anatomy view was shown
+        before.)"""
         if self.which == 4 and not self.radius_flat:
             self._top = True
         self._imagesc0()
@@ -2317,7 +2329,8 @@ class FlatViewer(_Viewer):
             self._view_angle()
 
     def _disp_volume(self):
-        """dispVolume: ``cla reset; imagesc(img); hold on; view([0 90])``."""
+        """dispVolume: ``cla reset; imagesc(img); hold on; view([0 90])`` -- View [0 90], YDir
+        'reverse', the automatic CameraUpVector [0 -1 0], NextPlot 'add' (as recorded)."""
         self._held, self._top, self._ydir = True, True, "reverse"
 
     def _switch_to_surface(self):
@@ -2563,7 +2576,9 @@ class FlatViewer(_Viewer):
             # the patch seen from above as dispSurface leaves it: a real flat always
             # (view([0 90])), a radius patch after a new colouring (imagesc(0), no setViewAngle);
             # imagesc(0) has set YDir 'reverse' unless the axes were held (the 3-D anatomy shown
-            # before), when the YDir setViewAngle or dispVolume left stays
+            # before), when the YDir setViewAngle or dispVolume left stays. MATLAB's
+            # CameraUpVector there is [0 -1 0] with YDir 'reverse' and [0 1 0] with 'normal' (data
+            # coordinates): the window's 2-D view of the data mirrored by ``ydir`` is that picture
             return Scene(self.scene_name, self._scene_items, camera=Camera(0.0, 90.0),
                          title=title, ydir=self._ydir)
         return Scene(self.scene_name, self._scene_items, camera=self.camera(), title=title,

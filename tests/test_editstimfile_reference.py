@@ -146,9 +146,19 @@ def _compare_panel(panel, ax, *, ylim=True):
 
 
 def test_figure_global_and_dialog(ref, editor):
+    """The figure and the dialog. The figure's size: the script asked for 560 x 420 (mlrSmartfig
+    sets the position editstimfile_check put into mrDEFAULTS.figloc), but MATLAB R2025b placed
+    the figure itself -- 559 x 481 in both sections of the 2026-11-30 run (R2025a+ settles a
+    figure's Position when it renders it). The y-limit model does not need the size; it needs
+    the two-row (B) and seven-row (C) figures to be the same size (test_automatic_y_limits)."""
     b = ref.b
     ed, _ = editor
-    assert _vec(b.figPosition)[2:].tolist() == [560.0, 420.0]
+    size = _vec(b.figPosition)[2:].tolist()
+    assert len(size) == 2 and min(size) > 0
+    c = ref.c
+    if not c.get("error", "") and not c.get("skipped", "") and "figPosition" in c:
+        assert _vec(c.figPosition)[2:].tolist() == size, \
+            "sections B and C drew the figure at different sizes: their y limits do not compare"
     g = b.g
     assert ed.short == [str(s) for s in _cells(g.stimFilenameShort)]
     assert ed.dispstr == [str(s) for s in _cells(g.dispstr)]
@@ -323,12 +333,15 @@ def test_car_rows(ref, er_session_dir, tmp_path):
 
 
 def test_automatic_y_limits(ref, er_session_dir, tmp_path):
-    """The rows whose y limits MATLAB chooses itself -- the segment row, and the button,
-    respiration and cardiac rows of a car file -- against the port's model of MATLAB's
-    tick-aligned limits (editstimfile.auto_limits: at most 4 intervals in a two-row figure, 2 in
-    a seven-row one, of 1, 2 or 5 times a power of ten), at the figure size the script set
-    (560 x 420). A failure here changes no number in the figure, only its y range: adjust the
-    model's interval counts to what MATLAB chose."""
+    """The rows whose y limits MATLAB chooses itself (thisAxis = axis(a) after plotting) -- the
+    segment row, and the button, respiration and cardiac rows of a car file -- against the
+    port's model of MATLAB's tick-aligned limits (editstimfile.auto_limits with AUTO_INTERVALS:
+    at most 4 intervals of 1, 2 or 5 times a power of ten in a row of the two-row figure, 1 in
+    the seven-row one, whose axes are a quarter as high; the fewest any step gives when none
+    gives so few; the data's own range when that is one interval). MATLAB R2025b, 559 x 481:
+    segment 0..13 -> [0 15] in B, [0 13] in C; buttons 0..2000 -> [0 2000]; respiration
+    -400..400 -> [-500 500]; cardio -1000..1000 -> [-1000 1000]. A failure here changes no number
+    in the figure, only its y range."""
     from test_editstimfile import write_fid
     b = _section(ref, "b")
     ed = edit_stimfile(_copy(er_session_dir, tmp_path, "y"), show=False)

@@ -74,9 +74,8 @@ from .glmv2_interrogators import mask_overlay, overlay_list
 __all__ = ["roi_base_overlay_plot", "mean_and_range", "pearson", "box_stats", "base_space_values",
            "Stencil", "stencil_from_points", "interp_stencil", "SampleBox", "Correlation",
            "scan_correlation", "sample_variances", "conditional_variance", "modified_n",
-           "location_neff", "SCATTER_COLOR", "BOX_COLOR", "MAX_LAG"]
+           "location_neff", "BOX_COLOR", "MAX_LAG"]
 
-SCATTER_COLOR = (0.0, 0.447, 0.741)      # MATLAB's first ColorOrder colour (scatter's default)
 BOX_COLOR = (0.0, 0.0, 1.0)              # boxplot's boxes
 BOX_HALF_WIDTH = 0.25                    # boxplot's 'Widths' 0.5
 #: the largest lag (scan voxels, per axis) of an overlay's estimated autocorrelation
@@ -619,7 +618,8 @@ def _pair_panel(rname, coords, ov_vals, base_vals, names, base_name, i, j, n_ov,
             coef = np.linalg.solve(X.T @ X, X.T @ yd)
         except np.linalg.LinAlgError:
             coef = np.array([np.nan, np.nan])
-    traces = [Trace(xd, yd, "points", SCATTER_COLOR, symbol="o")]
+    # scatter(...,xData,yData,2) without a colour: the axes' first colour (mlab.COLOR_ORDER)
+    traces = [Trace(xd, yd, "points", mlab.series_color(1), symbol="o")]
     ylim = None
     if p < .05 and xd.size:
         lo, hi = float(xd.min()), float(xd.max())

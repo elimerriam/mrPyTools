@@ -277,6 +277,29 @@ below (`hist(0:10,10)` is `[2 1 1 1 1 1 1 1 1 1]`). A port bug, now MATLAB's rul
 default clip of an integer-valued anatomy by one histogram bin; the stored clips the validation
 data hold are reproduced by both rules.
 
+Added 2026-11-30: MATLAB's default colour order in one place. **Default colours follow R2025a and
+later -- the user's MATLAB (R2025b)**: `mlab.COLOR_ORDER` is the light theme's 'gem' palette,
+[0.066 0.443 0.745; 0.866 0.329 0; 0.929 0.694 0.125; 0.521 0.086 0.819; 0.231 0.666 0.196;
+0.184 0.745 0.937; 0.819 0.015 0.545] (MathWorks' "Graphics and App Themes", orderedcolors), the
+colours of what MATLAB draws without a colour of its own (`mlab.series_color(k)`: the k-th series
+of an axes); his references hold its first two exactly (editStimfile's car trigger channel, the
+two lines of getMaxRoiHrf's figure), where R2014b-R2024b drew [0 0.447 0.741] and
+[0.85 0.325 0.098] (kept as `mlab.COLOR_ORDER_R2014B`, which nothing draws with). Four modules had
+copied that old order and drew it: hrfDoubleGamma's Display HRF figure (analysis/glmv2/hrf.py),
+Edit Stimfile's trigger channel (plot/editstimfile_car.py), roiBaseOverlayPlot's scatter
+(plot/roibaseoverlay.py), roiHistogram's bars and getMaxRoiHrf's lines
+(plot/glmv2_interrogators.py); they take mlab's colours now, and tests/test_mlab.py fails if a
+module spells out a colour of either order again. Orders a function sets itself stay as they
+are: glmPlot's and plotConfidenceIntervals' color2RGB orders, jgMatlab's getcolor. Not checked
+against a recording: roiHistogram's bars (hist's bar(...,'hist') patch: the check script recorded
+its FaceColor 'flat', not the colour; taken to follow bar's default, the colour order since
+R2017b) and roiBaseOverlayPlot's scatter (its colour was not recorded). Not changed:
+glmContrastPlot's bars, which MATLAB draws in the default order (`bar(econt')`, glmContrastPlot.m:250)
+and the port in getcolor's black, red, blue ... (plot/interrogators.py `_plot_econtrast`; in R2014b
+and later MATLAB's plotEcontrast presumably errors right after the bars, at its error bars'
+`x(2,:)` of `get(get(h(i),'Children'),'XData')`, glmContrastPlot.m:262-264 -- a bar object has no
+children -- not yet checked against MATLAB).
+
 ## FreeSurfer import (2026-11-24)
 
 `io/freesurfer.py` ports freesurfer_fread3/read_surf/read_curv, freeSurfer2off, saveVFF, writeOFF
@@ -505,7 +528,12 @@ tests/test_makeflat_viewer.py checks it against an independent Dijkstra and patc
 synthetic sphere and on that hemisphere (every distance bit for bit);
 validation/flatviewer_check.m records MATLAB's (makeFlatFromRadius copied into a function file,
 mrFlatViewer driven through its dialog by a timer, each dialog ended with Cancel; a real flat's
-views) for tests/test_flatviewer_reference.py -- not run yet.
+views) for tests/test_flatviewer_reference.py -- run on his Mac on 2026-11-30 (R2025b Update 7,
+mrTools 987169c094): makeFlatFromRadius bit for bit in all six cases (start vertices, patches,
+triangles, distances), and after every step of the dialogs (18 on the flat base, one on the
+surface base, 5 for the real flat) the same fields, patch, title, colours and picture on the
+screen ("Flat Viewer and Surface Viewer": the views) -- but where the port fixes MATLAB (the
+typed rotation that shows an anatomy slice, the radius patch's stale ROI overlay: below).
 
 | MATLAB | mrPyTools | where |
 |---|---|---|
@@ -1166,14 +1194,28 @@ turns it -- unless the 3-D anatomy was shown before: dispVolume's 'hold on' stay
 imagesc(0) then changes neither the view nor YDir (a real flat's patch view, always seen from
 above, then keeps the YDir setViewAngle left: after a surface view it is drawn y up). **This
 view-state model (FlatViewer's `_held` / `_top` / `_ydir`, which Plots > Flat Viewer's real flats
-follow too) is pending MATLAB's check**: it is read from mrFlatViewer.m and MathWorks' account of
-imagesc on held axes (it leaves YDir alone; the reference page says only that the high-level
-imagesc sets YDir 'reverse' and View [0 90]), not seen in MATLAB. validation/flatviewer_check.m
-records View, YDir and CameraUpVector after each step of makeFlat's dialog (part B) and of a real
-flat's sequence Patch, 3D Anatomy, Inner, Patch, a colouring (part C), and
-tests/test_flatviewer_reference.py compares them -- a view from above must have MATLAB's
-CameraUpVector [0 1 0], the plain 2-D view the port draws; held axes could keep setViewAngle's
-[0 0 1] there, whose picture the model does not predict. The areal distortion colourings compare
+follow too) is MATLAB's: flatviewer_check (his run of 2026-11-30, R2025b Update 7) recorded the
+axes after every step of makeFlat's dialog (part B: 18 steps on the flat base, one on the surface
+base) and of a real flat's sequence Patch, 3D Anatomy, Inner, Patch, a colouring (part C), and at
+each MATLAB's figure shows the picture the port's window shows** -- the same View, YDir, NextPlot
+('add' exactly from the 3-D anatomy on: the port's `_held`), sliders and camera, compared as the
+screen directions of the data axes (tests/test_flatviewer_reference.py; Plots > Flat Viewer on the
+session's flat base through part C's sequence too). What MATLAB shows: the surfaces and a turned
+radius patch as setViewAngle turns them (from the front at 0 / 0: x right, z up); the patch from
+above after a colouring (B steps 4, 6, 7) and a real flat's patch (C step 1): x right, y down, the
+camera on the +z side; the 3-D anatomy: imagesc's picture (the first array axis down, the second
+right); after the anatomy, the radius patch's colouring keeps the turned view (B step 10) and the
+real flat's patch is seen from above with y up (C steps 4, 5). The camera properties MATLAB reports
+are data coordinates and a reversed axis is mirrored before the camera looks, so the view from
+above with YDir 'reverse' reads CameraUpVector [0 -1 0] -- imagesc's own 2-D view, y increasing
+downward (its automatic value after dispVolume's `cla reset`; in a patch view the same vector
+frozen by dispSurface's camup('manual'), mode 'manual') -- which is the port's view from above (up
++y in the window) of the data mirrored in y; on held axes view([0 90]) turns setViewAngle's camup
+[0 0 1] into [0 1 0] with YDir 'normal': y up, the port's view from above unmirrored. Still
+pending MATLAB's check (not recorded; modelled by the same code): a real flat's patch shown right
+after the 3-D anatomy (held, YDir 'reverse': y down); a real flat's patch after a surface tilted
+beyond +-90 (camup [0 0 -1]) on held axes, where view([0 90]) is taken to give [0 1 0] as it does
+from [0 0 1]; a colouring after a turn with the mouse (rotate3d). The areal distortion colourings compare
 the parent's triangles with the patch's, which are the same 3-D
 triangles in world coordinates (ratios 1 but for rounding: 'Distortion: max=1.00x ...'), offered as
 MATLAB offers them; setFlatRadius names the patch with the x / y / z the dialog shows -- the
@@ -1190,7 +1232,7 @@ one of Inf (minmax=[1 inf] lets it through) 'RadInf'.
 | the two rotation sliders and the slice orientation popup are uicontrols in the figure | rows of the dialog (rotate, tilt, slice, sliceOrientation), always shown; and the view turns with the mouse (MATLAB's rotate3d) -- the dialog's rotate and tilt follow, and a typed angle moves the view from wherever the mouse left it |
 | from the menu the dialog is modal (uiwait), but other figures, the main window included, stay usable | modeless (the same, in Qt); OK and Cancel close the viewer. The import dialogs wait for their answer, as MATLAB's do; with their preview they float beside it (not Qt-modal: on macOS a window-modal dialog is a sheet fixed to the main window) and the main window is disabled until they close, so the preview can be turned |
 | getPatchColoring runs at every redraw (dispSurface, dispVolume), so 'Current overlay' follows the main window's overlay at the next redraw | at every redraw but a turn of the view or a slice step |
-| camva(7) | orthographic like MATLAB's axes (camva only zooms them); the scene is fitted to the window, a 2-D view exactly |
+| camva(7) | orthographic like MATLAB's axes (camva only zooms them); the scene is fitted to the window, a 2-D view exactly. The window centres the scene's bounding box; MATLAB looks at CameraTarget, which is the box's centre too, or the vertices' mean ([0 0 0]) when setViewAngle's camtarget([0 0 0]) is followed by a view() that does not change the View (flatviewer_check: the second setViewAngle(0, 0) of initHandler, a new radius on held axes, the surfaces after switchToSurface) -- the picture then sits up to ~3 mm off the port's on a 100 mm surface |
 | the ROI overlay is a second patch with FaceAlpha 0.4 over the surface | blended into the vertex colours at 0.4 |
 | the 3-D anatomy view of mrFlatViewer keeps its axes and tick labels | no axes |
 | the dialog's path field is empty from the menu (MATLAB has cd'd into the folder) | the folder |
@@ -1899,9 +1941,11 @@ saved and read back by getTaskParameters -- every trial after the volume one vol
 rest unchanged, the eyetracker's function handles kept) and Save's writer on files built byte by
 byte, a copy of 240228_stim17.mat re-written compressed as MATLAB's default save writes and a copy
 of the example session's flat base, which holds an MCOS object (tests/test_matsplice.py);
-validation/editstimfile_check.m (suite 'editstimfile', not run yet) runs MATLAB's own
+validation/editstimfile_check.m (suite 'editstimfile') runs MATLAB's own
 editStimfile on a copy of 240228_stim17.mat and harvests its figure, dialog and global through
-its callbacks.
+its callbacks; his R2025b run of 2026-11-30 agrees in all 10 tests (after the trigger channel's
+colour -- R2025a+'s default order, "MATLAB helpers in one module" -- and the y-limit model below
+followed it).
 
 | MATLAB | mrPyTools | |
 |---|---|---|
@@ -1924,7 +1968,7 @@ its callbacks.
 | deleteVolume keeps the old axis range (it does not update minTime / maxTime, :285-292): after deleting volume 1 the traces move a TR left inside it | kept | Kept quirk |
 | `strncmp(msc.traceNames,'segment',7)` (:371) also takes 'segmentTime', mgl's name for trace 1, the volume trace: the segment row shows the volume pulses too (in the first colour, each numbered with its volume) | kept | Kept quirk |
 | the red line and the segment numbers' fallback times are counted from the first event (getVolEvent, :478; :388), the time axis from tick 1's last event (makeTraces writes every event at tick 1 into time(1)): the line sits 36 ms right of its pulse in 240228_stim17 | kept | Kept quirk |
-| the segment row's and the button, respiration and cardiac rows' y limits are MATLAB's automatic ones (axis(a) after plotting, :397-398, :444-445, :453-454, :462-463): tick-aligned, depending on the axes' size | modelled (editstimfile.auto_limits): at most 4 intervals of 1, 2 or 5 times a power of ten in the two-row figure, 2 in the seven-row one; editstimfile_check records MATLAB's at 560 x 420 | Modelled |
+| the segment row's and the button, respiration and cardiac rows' y limits are MATLAB's automatic ones (axis(a) after plotting, :397-398, :444-445, :453-454, :462-463): tick-aligned, depending on the axes' size | modelled (editstimfile.auto_limits with AUTO_INTERVALS): the limits rounded outward to the ticks of the smallest step of 1, 2 or 5 times a power of ten that gives at most 4 intervals in a row of the two-row figure, 1 in the seven-row one (subplot makes its axes a quarter as high); where no step gives so few, the smallest step giving the fewest (two, for data on both sides of zero); and a single interval -- ticks only at the ends -- gives the data's own range. Fitted to his R2025b run of editstimfile_check (2026-11-30), whose figure was 559 x 481 in both sections although the script asks for 560 x 420 (R2025b settles a figure's size when it draws it): segment 0..13 -> [0 15] in the two-row figure, [0 13] in the seven-row one; respiration -400..400 -> [-500 500]; buttons 0..2000 and cardio -1000..1000 -> their range. The two-row count is only known to lie between 3 and 6 (a step of 5 for 0..13 -- so at most one interval fits in the seven-row figure's axes, a quarter as high, whatever the figure's size), and the single-interval rule rests on the one segment row | Modelled |
 | a car file editStimfile cannot use -- one readcar cannot open, a version-1 file (no `channels`), fewer than 14 channels (the trigger channel), a trigger channel without a pulse -- errors (car.channels(14,:), min([]) ...); an acquisition number past car.acqTriggers or acqTriggerName errors (:429; a procpar of 3 slices and 4 shots -- 12 pulses a volume -- with 19 pulses asks for acqTriggers(25)), before the dialog opens | the physiology rows are turned off with a message, as MATLAB does for a missing car file (:584-587); such a number is not written | Fixed (crash) |
 | readcar's version-1 12-bit values: those above 0x7FF have 0xFFF subtracted (one less than two's complement); readprocpar tests the field 'tSesnseAccfactor', so tSenseAccfactor is always 1; editStimfileLoadFiles tests `bit.cardio` again before the respiration rate (:660); makeTraces takes `datenum(myscreen.endtime)` -- days -- for a missing endtimeSecs | kept (none changes what Edit Stimfile shows for the stimfiles and car files in use) | Kept quirks |
 | mlrSmartfig('editStimfile') sets no figure name (MATLAB shows 'Figure N') | the window is titled 'editStimfile' | Visible difference |
@@ -2239,9 +2283,11 @@ handlers; the figure's uicontrols are the modeless 'mlrVol coordinates' dialog, 
 Controls' another. Always enabled, as the .fig's; it only reads (its Save asks for a file).
 Validated against literal transcriptions of the MATLAB code (tests/test_mlrvol.py: every pixel of
 every view maps back to the voxel it shows, for six kinds of qform) and by validation/mlrvol_check.m
-(suite 'mlrvol', not run yet): mlrVol's own state, images (subimage's CData) and fields for eight
+(suite 'mlrvol'): mlrVol's own state, images (subimage's CData) and fields for eight
 headers, mlrImageXform / mlrImageOrient, mlrnum2str, View in mlrVol on the example session, the
-Controls driven through mrParamsDialog's callbacks, and the two-volume mode.
+Controls driven through mrParamsDialog's callbacks, and the two-volume mode. His R2025b run of
+2026-11-30 agrees in all 8 tests (two alignment steps compared without their second row, which
+MATLAB's harvest does not hold: the displayInterpolated row below).
 
 | MATLAB | mrPyTools | |
 |---|---|---|
@@ -2276,7 +2322,8 @@ Controls driven through mrParamsDialog's callbacks, and the two-volume mode.
 | oneTimeWarning's note at the first transformation: a warning dialog when the verbose preference is 'Yes', else printed | the same (`mlr.warn` / `mlr.disp`) | Kept |
 | two volumes, `mlrVol(file1, file2)` (no menu item in mrLoadRet: the command line): the second tethered to the first through getVol2vol (sforms, else qforms, else the centres in register, else the identity), its slices interpolated on the first's slice grids (interp3, the interpMethod preference, NaN outside), a second row (its own slices through the matched voxel, or the interpolated ones), a hot(256) overlay with AlphaData on the first row, the alignment Controls | `mlr_vol(file1, file2)` (API only); the overlay blended into the first row's image (what the screen shows of MATLAB's two images); the rest the same | Deviation (display) |
 | setTetheredCoord caches the interpolated slices under the second volume's own coordinate (`coord` is reassigned, mlrVol.m:779, 784) but looks them up under the first's (:760), and its 'already updated' test compares the same two (:755): going back to a voxel numbered as an earlier match shows another voxel's overlay, and moving straight to the voxel numbered as the current match keeps the old slices; after a cache hit `coord` is not reassigned, so 'set the coordinate' (:788) gives the second volume the first volume's coordinate, frame included (getMatchingSlice sets it again unless displayInterpolated) | the slices kept under the first volume's coordinate and the second's frame, and recomputed when that pair changes; the second volume keeps its own coordinate; `matlab=True` reproduces MATLAB, the coordinate takeover included (mlrvol_check.m section G records coord2) | Fixed (data: overlay slices of another voxel) |
-| adjustAlignment's first line `alignmentSteps(end+1).name = ...` works on the `{}` loadVolume makes (:1503, :1990): assumed to error (dot indexing on a cell), so that every alignment button and field fails; mlrvol_check.m section G records what MATLAB does | every control works; `matlab=True` raises | Fixed (crash; to be confirmed by the check script) |
+| adjustAlignment's first line `alignmentSteps(end+1).name = ...` works on the `{}` loadVolume makes (:1503, :1990): the empty field takes the struct, every alignment button and field works (mlrvol_check section G, R2025b) | the same, also with `matlab=True` (until 2026-11-30 the port took MATLAB to error there, and `matlab=True` raised) | Kept |
+| the second row with displayInterpolated (dispVolume, :548-555, :584): the second volume interpolated on the first volume's slice grid (the overlay's slice), titled with that image's size (': Sagittal (11x7)' for section G's volumes); without it the second volume's own slice through the matched voxel (getMatchingSlice, ': Sagittal (9x6)'). In his run's harvest two steps -- displayInterpolated ticked, setToIdentity -- held the second row's previous images and titles and a first row without its overlays, while the overlay objects had the new slices: the second volume's redraw (subplot / subimage on the current figure) had gone to another figure's axes, presumably the modal Controls dialog the check's timer drives, made current by a focus event processed in refreshDisplay's drawnow (R2025a+ figures settle focus asynchronously) | as mlrVol.m draws it: the second row redrawn, the overlays on the first; the two steps are compared without their second row (tests/test_mlrvol_reference.py `_second_row_drawn`) | Kept (MATLAB's code) |
 | the alignment's flips translate by the first volume's dim, not dim-1 (:1579-1583): one voxel off, which the overlay shows and the shifts correct | the same | Kept |
 | Display header of the second volume shows the sform `vols(1).h.qform * vol.xform` (:1094): an error when the first volume has no qform | its own sform then; `matlab=True` raises | Fixed (crash) |
 | dispCorrelation: a scatter of the first volume's values against the interpolated second's in the three views (getSmoothColor greys), the title ' m=<slope> r^2:<r2>' per view (pinv and regstats' rsquare: the Statistics Toolbox), dline over the axes' automatic limits | the same numbers; the title shows r² (MATLAB's TeX renders r^2 so); the diagonal from the data's extent | Deviation (display) |

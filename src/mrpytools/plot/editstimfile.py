@@ -67,7 +67,8 @@ from .figure import BLACK, RED, FigureSpec, Panel, Text, Trace
 
 __all__ = ["edit_stimfile", "edit_stimfile_command", "EditStimfile", "make_traces", "get_edges",
            "get_smooth_color", "get_vol_event", "trigger_extra", "disp_str", "task_filenames",
-           "delete_event", "datenum", "auto_limits", "file_tick_times", "workspace", "WINDOW",
+           "delete_event", "datenum", "auto_limits", "AUTO_INTERVALS", "file_tick_times",
+           "workspace", "WINDOW",
            "DIALOG_TITLE"]
 
 #: mlrSmartfig('editStimfile'): the named window.
@@ -204,24 +205,64 @@ def get_smooth_color(color_num, total_colors=256, color_map="gray", skip_range=N
     return (0.5, 0.5, 0.5)
 
 
+#: The most tick intervals MATLAB's automatic y limits span in a row of editStimfile's figure, by
+#: its number of rows (two; seven with a car file): :func:`auto_limits`' ``max_intervals``.
+#: Modelled from editstimfile_check (R2025b, a 559 x 481 figure): the two-row figure's segment
+#: row (data 0..13) got [0 15] -- a step of 5, so 3 to 6 intervals fit in that axes (4 is
+#: assumed) --, and the seven-row figure's axes are a quarter as high (subplot's geometry), so
+#: at most one interval fits there: the segment row got [0 13] (one interval of 20 would end on
+#: ticks 0 and 20: the data's own range instead), respiration (-400..400) [-500 500] (two
+#: intervals, the fewest any step gives across zero), the buttons and the cardiac channel the
+#: data's range, which ends on ticks.
+AUTO_INTERVALS = {2: 4, 7: 1}
+
+
 def auto_limits(lo, hi, max_intervals=4) -> tuple:
-    """MATLAB's automatic axis limits of data from ``lo`` to ``hi``, modelled: rounded outward
-    to the ticks (MATLAB's 'tickaligned' limits) of the smallest step -- 1, 2 or 5 times a power
-    of ten -- that gives at most ``max_intervals`` intervals; no range, v to v: [v-1, v+1]."""
+    """MATLAB's automatic axis limits ('tickaligned', R2021a and later) of data from ``lo`` to
+    ``hi``, modelled: rounded outward to the ticks of the smallest step -- 1, 2 or 5 times a
+    power of ten -- that gives at most ``max_intervals`` intervals; where no step gives so few
+    (data on both sides of zero need two), the smallest step that gives the fewest; and when
+    that is a single interval -- ticks only at the two ends -- the data's own range (a tight
+    limit: editStimfile's segment row of 0..13 in a seven-row figure gets [0 13], not [0 20]).
+    No range, v to v: [v-1, v+1]. (:data:`AUTO_INTERVALS` gives ``max_intervals`` for
+    editStimfile's figure.)"""
     lo, hi = float(lo), float(hi)
     if not (np.isfinite(lo) and np.isfinite(hi)):
         return (0.0, 1.0)
     if hi <= lo:
         return (lo - 1.0, hi + 1.0)
+    tol = 1e-9 * (hi - lo)                               # (a limit on a tick, but for rounding)
+    top = max(abs(lo), abs(hi), hi - lo)
     k = int(np.floor(np.log10(hi - lo))) - 2
-    for _ in range(40):
-        for m in (1.0, 2.0, 5.0):
-            step = m * 10.0 ** k
-            a, b = np.floor(lo / step + 1e-9), np.ceil(hi / step - 1e-9)
+    fewest = None                                        # (intervals, first, last, m, k)
+    while True:
+        for m in (1, 2, 5):
+            step = _decimal(m, k)
+            a, b = np.floor(lo / step), np.ceil(hi / step)
+            if (a + 1) * step - lo <= tol:
+                a += 1
+            if hi - (b - 1) * step <= tol:
+                b -= 1
+            if fewest is None or b - a < fewest[0]:
+                fewest = (b - a, a, b, m, k)
             if b - a <= max_intervals:
-                return (float(round(a * step, 10)) + 0.0, float(round(b * step, 10)) + 0.0)
+                return _tick_limits(lo, hi, a, b, m, k)
+        if step > 10.0 * top:                            # (the fewest intervals reached)
+            return _tick_limits(lo, hi, *fewest[1:])
         k += 1
-    return (lo, hi)                                      # pragma: no cover
+
+
+def _decimal(n, k) -> float:
+    """``n * 10^k`` as the double nearest to it (``0.3``, not ``3 * 0.1``)."""
+    return float(n * 10.0 ** k) if k >= 0 else float(n / 10.0 ** (-k))
+
+
+def _tick_limits(lo, hi, a, b, m, k) -> tuple:
+    """auto_limits' result: the ticks ``a`` and ``b`` times the step ``m * 10^k``, or the
+    data's range for one interval."""
+    if b - a <= 1:
+        return (lo, hi)
+    return (_decimal(int(a) * m, k) + 0.0, _decimal(int(b) * m, k) + 0.0)
 
 
 # ==============================================================================================
@@ -931,7 +972,9 @@ class EditStimfile:
                 when = ev_time[idx] - ev_time[0] - extra["firstTriggerTime"]
             texts += [Text(float(when[j]), 1.5, mlab.sprintf_i(vn[j]), c, halign="center")
                       for j in range(vn.size)]
-        ylim = auto_limits(lo, hi, 4) if traces else (0.0, 1.0)
+        # thisAxis = axis(a) after plotting (:397): MATLAB's automatic limits, which depend on
+        # the axes' height -- the figure's number of rows (AUTO_INTERVALS)
+        ylim = auto_limits(lo, hi, AUTO_INTERVALS[self.num_rows]) if traces else (0.0, 1.0)
         return Panel(1, 0, title="Segment trace", xlabel="Time (sec)", ylabel="Segment num",
                      traces=traces, texts=texts, xlim=xlim, ylim=ylim, tag="segment")
 

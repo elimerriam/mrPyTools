@@ -17,12 +17,67 @@ from mrpytools.core.view import new_view, view_get, view_set
 from mrpytools.io.matfile import MatStruct
 from mrpytools.io.surface import import_surface_off, load_surf_off, surf_viewer_params
 from mrpytools.plot import viewers as VW
-from mrpytools.plot.scene3d import ImagePlane, Mesh, Points
+from mrpytools.plot.scene3d import ImagePlane, Mesh, Points, axis_signs, matlab_view_direction
 
 from test_flat_import import _SHIFT, _flat_layout
 from test_surface_import import _fs_layout, _surfrelax, _write_off
 
 GRAY = mlab.gray(256)
+
+
+# ----------------------------------------------------------------------------------------------
+# what a viewer's window shows (the window draws what the scene says: tests/test_scene3d.py)
+# ----------------------------------------------------------------------------------------------
+def _screen_frame(scene, anatomy=False):
+    """What the window shows of ``scene``, up to zoom and centre: a 3 x 3 matrix whose row i holds
+    data axis i's (right, up, toward the viewer) components on the screen. The window draws the
+    data mirrored on reversed axes (scene3d.mirror_points) and looks at them with MATLAB's
+    view(az, el) and camup (vispy's camera from scene3d.turntable_angles, whose matrices
+    tests/test_scene3d.py checks); a 2-D view (Camera.is_top_view) looks straight down -z with x
+    to the right and y up in the window. ``anatomy``: the 3-D anatomy's scene, whose geometry
+    puts imagesc's downward rows at -y; its frame is given in MATLAB's plot coordinates (x the
+    second array axis, y the first), as MATLAB's axes hold them."""
+    cam = scene.camera
+    s = np.sign(axis_signs(scene))
+    if cam.is_top_view:
+        right, up, back = np.eye(3)
+    else:
+        back = matlab_view_direction(cam.azimuth, cam.elevation)
+        right = np.cross(-back, np.asarray(cam.up, dtype=float))
+        right /= np.linalg.norm(right)
+        up = np.cross(right, -back)
+    frame = np.column_stack([right * s, up * s, back * s])
+    if anatomy:
+        frame[1] = -frame[1]
+    return frame
+
+
+_DIRECTIONS = ("right", "left", "up", "down", "toward the viewer", "away from the viewer")
+
+
+def _picture(frame):
+    """A :func:`_screen_frame` in words -- 'x right, y down, z toward the viewer' --, an axis that
+    is along no screen direction as its components."""
+    words = []
+    for name, row in zip("xyz", np.asarray(frame, dtype=float)):
+        k = int(np.argmax(np.abs(row)))
+        if abs(row[k]) > 0.999:
+            words.append(f"{name} {_DIRECTIONS[2 * k + int(row[k] < 0)]}")
+        else:
+            words.append(f"{name} ({row[0]:+.2f} right, {row[1]:+.2f} up, {row[2]:+.2f} toward "
+                         f"the viewer)")
+    return ", ".join(words)
+
+
+#: the pictures flatviewer_check recorded in MATLAB (its reference file, parts B and C;
+#: tests/test_flatviewer_reference.py compares every step): a patch seen from above after
+#: imagesc(0) on axes not held -- View [0 90], YDir 'reverse', CameraUpVector [0 -1 0], which is
+#: imagesc's 2-D view: y increasing downward --, the same patch after the 3-D anatomy and a surface
+#: (held axes: View [0 90], YDir 'normal', CameraUpVector [0 1 0]), and setViewAngle(0, 0)'s view
+#: from the front
+FROM_ABOVE_Y_DOWN = "x right, y down, z toward the viewer"
+FROM_ABOVE_Y_UP = "x right, y up, z toward the viewer"
+FROM_THE_FRONT = "x right, y away from the viewer, z up"
 
 
 # ----------------------------------------------------------------------------------------------
@@ -392,6 +447,7 @@ def test_flat_viewer_on_a_synthetic_patch(tmp_path, headless_ui):
     fv.dialog_callback(dict(fv.params, whichSurface="Patch"))
     scene = headless_ui.scenes[-1].scene
     assert scene.camera.is_top_view and scene.ydir == "reverse" and scene.on_camera is None
+    assert _picture(_screen_frame(scene)) == FROM_ABOVE_Y_DOWN
     (mesh,) = scene.items
     np.testing.assert_allclose(mesh.vertices[:, :2], np.column_stack([info["fx"], info["fy"]])
                                - np.column_stack([info["fx"], info["fy"]]).mean(axis=0))
@@ -422,28 +478,30 @@ def test_flat_viewer_on_a_synthetic_patch(tmp_path, headless_ui):
 
 
 def _views_along(fv, headless_ui, steps):
-    """(top view?, YDir, azimuth, elevation) of the scene drawn after each (field, value) -- for
-    the 3-D anatomy the axes' YDir as modelled (its scene draws imagesc's downward rows in its
-    own geometry)."""
+    """(the picture, top view?, YDir, azimuth, elevation) of the scene drawn after each (field,
+    value) -- for the 3-D anatomy the picture in MATLAB's plot coordinates and the axes' YDir as
+    modelled (its scene draws imagesc's downward rows in its own geometry)."""
     out = []
     for field, value in steps:
         fv.dialog_callback(dict(fv.params, **{field: value}))
         s = headless_ui.scenes[-1].scene
         volume = fv.which == 3
-        out.append((s.camera.is_top_view or volume, fv._ydir if volume else s.ydir,
-                    s.camera.azimuth, s.camera.elevation))
+        out.append((_picture(_screen_frame(s, anatomy=volume)), s.camera.is_top_view or volume,
+                    fv._ydir if volume else s.ydir, s.camera.azimuth, s.camera.elevation))
     return out
 
 
-def test_a_real_flats_views_as_modelled(tmp_path, headless_ui):
-    """The views MATLAB's axes are modelled to keep for a real flat (FlatViewer's ``_held`` /
-    ``_top`` / ``_ydir``; flatviewer_check part C records MATLAB's View, YDir and CameraUpVector
-    for this sequence on s0017b's x0017b_left_WM_Flat_77_44_114_Rad45 -- pending): the patch from
-    above with y down (dispSurface's view([0 90]), then imagesc(0) on axes not held: View
-    [0 90], YDir 'reverse'); the 3-D anatomy (dispVolume: 'hold on', for good); a surface
-    turned by setViewAngle (YDir 'normal'); the patch again from above -- imagesc(0) on the held
-    axes changes neither the view nor YDir, so YDir stays 'normal', y up --; a new colouring
-    keeps it. Without the 3-D anatomy in between the patch is drawn y down each time."""
+def test_a_real_flats_views_are_matlabs(tmp_path, headless_ui):
+    """A real flat's views through the sequence flatviewer_check part C ran in MATLAB on s0017b's
+    x0017b_left_WM_Flat_77_44_114_Rad45 (FlatViewer's ``_held`` / ``_top`` / ``_ydir``; the same
+    pictures MATLAB showed at each step, tests/test_flatviewer_reference.py): the patch from above
+    with y down (dispSurface's view([0 90]), then imagesc(0) on axes not held: View [0 90], YDir
+    'reverse', CameraUpVector [0 -1 0] -- imagesc's own 2-D view); the 3-D anatomy (dispVolume:
+    'hold on', for good; its slice as imagesc shows it); a surface turned by setViewAngle (YDir
+    'normal'); the patch again from above -- imagesc(0) on the held axes changes neither the view
+    nor YDir, and view([0 90]) sets CameraUpVector [0 1 0]: y up --; a new colouring keeps it.
+    Without the 3-D anatomy in between the patch is drawn y down each time (each of those states
+    is one MATLAB recorded)."""
     params, info = _flat_layout(tmp_path)
     steps = [("whichSurface", "Patch"), ("whichSurface", "3D Anatomy"),
              ("whichSurface", "Inner (White matter) surface"), ("whichSurface", "Patch"),
@@ -453,20 +511,44 @@ def test_a_real_flats_views_as_modelled(tmp_path, headless_ui):
     fv.draw()
     first = headless_ui.scenes[-1].scene
     assert not first.camera.is_top_view and first.ydir == "normal"     # setViewAngle(0, 0)
+    assert _picture(_screen_frame(first)) == FROM_THE_FRONT
     views = _views_along(fv, headless_ui, steps)
-    assert [v[:2] for v in views] == [(True, "reverse"), (True, "reverse"), (False, "normal"),
-                                      (True, "normal"), (True, "normal")]
-    assert views[2][2:] == (0.0, 0.0)                      # switchToSurface: view(0, 0)
+    assert [v[0] for v in views] == [FROM_ABOVE_Y_DOWN, FROM_ABOVE_Y_DOWN, FROM_THE_FRONT,
+                                     FROM_ABOVE_Y_UP, FROM_ABOVE_Y_UP]
+    assert [v[1:3] for v in views] == [(True, "reverse"), (True, "reverse"), (False, "normal"),
+                                       (True, "normal"), (True, "normal")]
+    assert views[2][3:] == (0.0, 0.0)                      # switchToSurface: view(0, 0)
     assert fv._held
     fv.close()
     fv = VW.mr_flat_viewer(os.path.join(info["path"], params.flatFileName), show=False)
     fv.params = fv.defaults()
     views = _views_along(fv, headless_ui, [steps[0], steps[2], steps[3], steps[4]])
-    assert [v[:2] for v in views] == [(True, "reverse"), (False, "normal"), (True, "reverse"),
-                                      (True, "reverse")]
+    assert [v[0] for v in views] == [FROM_ABOVE_Y_DOWN, FROM_THE_FRONT, FROM_ABOVE_Y_DOWN,
+                                     FROM_ABOVE_Y_DOWN]
+    assert [v[1:3] for v in views] == [(True, "reverse"), (False, "normal"), (True, "reverse"),
+                                       (True, "reverse")]
     assert not fv._held
     fv.close()
     assert not headless_ui.errors
+
+
+def test_the_screen_frame_reads_the_window_as_drawn():
+    """:func:`_screen_frame` against the window's own arithmetic: a point moved along a data axis
+    moves on the screen as the frame says -- the data mirrored by scene3d.axis_signs, then vispy's
+    camera frame for scene3d.turntable_angles (the matrices tests/test_scene3d.py checks)."""
+    from mrpytools.plot import scene3d as S
+    from test_scene3d import _vispy_frame
+    for camera, ydir in [(S.Camera(0, 90), "reverse"), (S.Camera(0, 90), "normal"),
+                         (S.Camera(-30, 0, interactive=True), "normal"),
+                         (S.Camera(20, -120, up=(0, 0, -1)), "normal"),
+                         (S.Camera(15, 40), "reverse")]:
+        scene = S.Scene("t", camera=camera, ydir=ydir)
+        va, ve, vu = S.turntable_angles(camera)
+        rows = _vispy_frame(va, ve, vu).reshape(3, 3)      # right, up, toward the camera
+        expected = (rows * np.sign(S.axis_signs(scene))).T  # data axis i: (right, up, toward)
+        np.testing.assert_allclose(_screen_frame(scene), expected, atol=1e-12)
+    assert _picture(_screen_frame(S.Scene("t", camera=S.Camera(0, 90), ydir="reverse"))) == \
+        FROM_ABOVE_Y_DOWN
 
 
 def test_flat_viewer_distortion_title_and_file_switches(tmp_path, headless_ui, monkeypatch):

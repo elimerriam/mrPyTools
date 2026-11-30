@@ -31,6 +31,7 @@ from mrpytools.io.surface import load_surf_off
 from mrpytools.plot import viewers as VW
 
 from test_makeflat import _subject, _surface_base, _vertex_base_coords, view  # noqa: F401
+from test_viewers import FROM_ABOVE_Y_DOWN, FROM_THE_FRONT, _picture, _screen_frame
 
 pytestmark = pytest.mark.filterwarnings("ignore::UserWarning")
 
@@ -346,7 +347,12 @@ def test_the_views_switch_to_flat_and_disp_surface_leave(view, tmp_path):
     on for it) and reset to view(0, 0) by switchToFlat -- also after a new radius; a new
     colouring redraws it with dispSurface, whose imagesc(0) leaves it seen from above with y down
     until a slider moves -- unless the 3-D anatomy was shown, whose 'hold on' keeps the view; a
-    turn with the mouse moves the sliders, which the dialog shows at its next callback."""
+    turn with the mouse moves the sliders, which the dialog shows at its next callback. MATLAB's
+    figure went through the same states in flatviewer_check part B (tests/
+    test_flatviewer_reference.py compares each): from above after a colouring, View [0 90] with
+    YDir 'reverse' and CameraUpVector [0 -1 0] -- imagesc's 2-D view, y increasing downward, the
+    picture the port's top view of y-mirrored data is --; after the 3-D anatomy a colouring left
+    the turned view as it was."""
     sr = _subject(tmp_path)
     base = _surface_base(view, sr)
 
@@ -364,15 +370,19 @@ def test_the_views_switch_to_flat_and_disp_surface_leave(view, tmp_path):
     assert p is not None
     cams = [(s.camera.azimuth, s.camera.elevation, s.camera.interactive, s.ydir)
             for s in ui.seen_scenes]
+    pictures = [_picture(_screen_frame(s)) for s in ui.seen_scenes]
     assert cams[0] == (0.0, 0.0, True, "normal")            # switchToFlat: view(0, 0)
+    assert pictures[0] == FROM_THE_FRONT
     assert cams[1] == (-30.0, 0.0, True, "normal")          # setViewAngle(-hPos, -vPos)
     assert cams[2] == (-30.0, 20.0, True, "normal")
     assert cams[3] == (0.0, 0.0, True, "normal")            # a new radius: switchToFlat again
     assert cams[4] == (-45.0, 0.0, True, "normal")
     assert cams[5] == (0.0, 90.0, False, "reverse")         # dispSurface: from above, y down
+    assert pictures[5] == FROM_ABOVE_Y_DOWN
     assert cams[6] == (-45.0, -15.0, True, "normal")        # a slider turns it again
     # the mouse turned it to (40, -10): the sliders follow, shown at the next callback
     assert cams[7] == (0.0, 90.0, False, "reverse")
+    assert pictures[7] == FROM_ABOVE_Y_DOWN
     assert {"rotate": -40.0, "tilt": 10.0} in [c.args[0] for c in ui.calls_to("params_set")]
     assert cams[8][:2] == (0.0, 90.0)                       # the 3-D anatomy
     assert cams[9] == (0.0, 0.0, True, "normal")            # switchToFlat

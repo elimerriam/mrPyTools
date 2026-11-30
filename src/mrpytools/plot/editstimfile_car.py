@@ -26,14 +26,12 @@ from ..io.matfile import MatStruct
 from .figure import BLACK, RED, Panel, Text, Trace
 
 __all__ = ["load_car", "car_panels", "TRIG_CHANNEL", "BUTTON1_CHANNEL", "BUTTON2_CHANNEL",
-           "CHANNEL_SAMPLE_PERIOD", "ACQ_SAMPLE_PERIOD", "MATLAB_BLUE"]
+           "CHANNEL_SAMPLE_PERIOD", "ACQ_SAMPLE_PERIOD"]
 
 #: editStimfileLoadFiles: 'set what channels are what'.
 TRIG_CHANNEL, BUTTON1_CHANNEL, BUTTON2_CHANNEL = 14, 4, 5
 #: The channels' and the acquisition bits' sample periods (s).
 CHANNEL_SAMPLE_PERIOD, ACQ_SAMPLE_PERIOD = 0.01, 0.001
-#: MATLAB's first ColorOrder colour: plot() without a colour (the trigger channel).
-MATLAB_BLUE = (0.0, 0.4470, 0.7410)
 
 
 def _off(editor, msg):
@@ -165,8 +163,12 @@ def _f(x, digits) -> str:
     return "%0.*f" % (digits, x)
 
 
-def _auto(y, max_intervals=2):
-    from .editstimfile import auto_limits
+def _auto(y, max_intervals=None):
+    """MATLAB's automatic y limits of a car row (aLim = axis(a) after plotting), in the
+    seven-row figure (editstimfile.AUTO_INTERVALS)."""
+    from .editstimfile import AUTO_INTERVALS, auto_limits
+    if max_intervals is None:
+        max_intervals = AUTO_INTERVALS[7]
     y = np.ravel(np.asarray(y, dtype=float))
     y = y[np.isfinite(y)]
     return auto_limits(float(np.min(y)), float(np.max(y)), max_intervals) if y.size else (0, 1)
@@ -186,9 +188,10 @@ def car_panels(editor, xlim) -> list:
     texts = [Text(float(tt[k - 1]), max_trig, mlab.sprintf_i(k), BLACK, halign="center",
                   valign="bottom") for k in vols if 1 <= k <= n]
     ylim = (0.0, max_trig * 2) if max_trig > 0 else _auto(trig)
+    # plot(a,car.time,trigChannel) without a colour: the axes' first colour (mlab.COLOR_ORDER)
     p3 = Panel(2, 0, title=editor.car_trig_dispstr[i], ylabel="ADC",
-               traces=[Trace(t, trig, "line", MATLAB_BLUE)], texts=texts, xlim=xlim, ylim=ylim,
-               tag="carTrigger")
+               traces=[Trace(t, trig, "line", mlab.series_color(1))], texts=texts, xlim=xlim,
+               ylim=ylim, tag="carTrigger")
     acq_texts = []
     types = None if car.acqTriggerType is None else np.ravel(car.acqTriggerType)
     if types is not None and types.size:

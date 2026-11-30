@@ -46,10 +46,7 @@ __all__ = ["Report", "sprintf_f", "overlay_list", "mask_overlay", "select_in_lis
            "roi_scan_coords",
            "get_rois_box", "load_scan_rois", "nanstd", "num2str_row", "dummy", "roi_histogram",
            "find_max_roi", "get_max_roi_hrf", "compute_temporal_snr", "compute_image_snr",
-           "HIST_COLOR", "DUMMY_LAST"]
-
-#: MATLAB's default bar colour (hist's bars), R2014b and later
-HIST_COLOR = (0.0, 0.447, 0.741)
+           "DUMMY_LAST"]
 
 #: What the last :func:`dummy` call was given ("easy access to currently loaded data": MATLAB
 #: stops in the debugger instead): the view, overlayNum, scanNum, x, y, z, roi and the overlay(s).
@@ -384,9 +381,13 @@ def roi_histogram(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False, 
             values = np.zeros(0)
         counts, centers = _hist50(values)
         width = float(centers[1] - centers[0]) if centers.size > 1 else 1.0
+        # hist(overlay_values,50) draws bar(...,'hist'): taken to be the axes' first colour, as
+        # bar's default since R2017b (mlab.COLOR_ORDER; the check script recorded only the
+        # patch's FaceColor 'flat', not its colours)
         p = Panel(0, i, title=f"{r.name} ({values.size}/{n_scan} voxels)", xlabel=name,
                   ylabel="Number of voxels",
-                  traces=[Trace(centers, counts.astype(float), "bars", HIST_COLOR, width=width)])
+                  traces=[Trace(centers, counts.astype(float), "bars", mlab.series_color(1),
+                                width=width)])
         if name == "ph":
             p.xlim = (0.0, 2 * np.pi)
             p.xticks = [0.0, np.pi / 2, np.pi, 3 * np.pi / 2, 2 * np.pi]
@@ -633,7 +634,9 @@ def get_max_roi_hrf(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False
                          "latencyMin": lat_min, "response": resp, "scale": scale}
     n = resp.shape[0]
     t = dt * np.arange(1, n + 1, dtype=float) if matlab else t0 + dt * np.arange(n, dtype=float)
-    traces = [Trace(t, resp[:, j], "line", _ORDER[j % len(_ORDER)]) for j in range(resp.shape[1])]
+    # figure;plot(t,meanHrf): a line per condition in MATLAB's default colour order
+    traces = [Trace(t, resp[:, j], "line", mlab.series_color(j + 1))
+              for j in range(resp.shape[1])]
     spec = FigureSpec("getMaxRoiHrf", 1, 1, [Panel(0, 0, traces=traces)])
     report = Report(values=values, spec=spec)
     if show:
@@ -646,12 +649,6 @@ def _field_num(s, name, default):
     if name not in s or is_empty(s[name]):
         return default
     return float(np.ravel(np.asarray(s[name], dtype=float))[0])
-
-
-#: MATLAB's default line colours (ColorOrder, R2014b and later)
-_ORDER = ((0.0, 0.447, 0.741), (0.85, 0.325, 0.098), (0.929, 0.694, 0.125),
-          (0.494, 0.184, 0.556), (0.466, 0.674, 0.188), (0.301, 0.745, 0.933),
-          (0.635, 0.078, 0.184))
 
 
 # ==============================================================================================

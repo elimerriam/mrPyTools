@@ -6000,9 +6000,10 @@ def test_make_flat_viewer_values_and_the_second_dialog(win, qtbot):
 def test_make_flat_viewer_sliders_mouse_and_colourings(win, qtbot):
     """The rotate / tilt rows (MATLAB's sliders) turn the radius patch; a turn with the mouse
     moves them at the next edit; a new colouring shows the patch from above, y down (dispSurface's
-    imagesc(0)) until a slider moves; the 3-D anatomy and the ROIs draw; the window can be closed
-    and comes back at the next edit (a port fix: MATLAB's figure(f) errors on the deleted
-    figure)."""
+    imagesc(0); MATLAB's View [0 90], YDir 'reverse', CameraUpVector [0 -1 0] in flatviewer_check
+    part B: the same picture) until a slider moves; the 3-D anatomy and the ROIs draw; the window
+    can be closed and comes back at the next edit (a port fix: MATLAB's figure(f) errors on the
+    deleted figure)."""
     from PySide6 import QtCore
     from mrpytools.plot import viewers as VW
     _example_flat_with_local_surfaces(win)

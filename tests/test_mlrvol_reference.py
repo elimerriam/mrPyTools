@@ -346,7 +346,27 @@ def _two(g, matlab):
                      verbose=0, matlab=matlab)
 
 
+def _second_row_drawn(r) -> bool:
+    """Whether MATLAB's harvest holds the second volume's last redraw (dispVolume(2): the second
+    row and the overlays it puts on the first row's views, mlrVol.m:536-603). In two alignment
+    steps of the 2026-11-30 run -- displayInterpolated ticked, setToIdentity -- the first row had
+    lost its overlays (its own redraw, :565-568, clears the axes), the overlay objects held the
+    new slices (the port's overlays, compared) and the second row still showed the previous
+    step's images and titles: the second volume's subplot/subimage calls had drawn into another
+    figure's axes (presumably the modal Controls dialog the timer drives, current after
+    refreshDisplay's drawnow -- R2025a+ settles figure focus asynchronously). mlrVol.m's own
+    code redraws the second row then (displayInterpolated: the slice interpolated on the first
+    volume's grid, titled with its size), as the port does, so such a step is compared without
+    its second row."""
+    overlays = [c for c in _cells(r.overlayCData) if c is not None and np.size(c)]
+    if not overlays:
+        return True
+    return all(len(_cells(w.cdata)) != 1 for w in _cells(r.row1))
+
+
 def _compare_two(disp, r, what, matlab=False):
+    """The two-volume display against MATLAB's harvest ``r``; returns whether the second row was
+    compared (:func:`_second_row_drawn`)."""
     v2 = disp.vols[1]
     np.testing.assert_allclose(v2.xform, r.xform, atol=1e-9, err_msg=what)
     assert disp.vols[0].coord[:3] == list(_vec(r.coord1)[:3]), what
@@ -367,28 +387,36 @@ def _compare_two(disp, r, what, matlab=False):
         np.testing.assert_array_equal(v2.alpha_data[k], np.asarray(ad, dtype=float),
                                       err_msg=f"{what} alpha {k + 1}")
     _compare_views(disp, r.row1, row=0, base=True, what=f"{what} row 1")
+    if not _second_row_drawn(r):
+        return False
     _compare_views(disp, r.row2, row=1, what=f"{what} row 2")
+    return True
 
 
 def test_g_two_volumes(ref):
     g = _section(ref, "g")
     for matlab in (True, False):
         disp = _two(g, matlab)
-        _compare_two(disp, g.first, "first", matlab)
+        assert _compare_two(disp, g.first, "first", matlab)
         disp._text_handler([float(x) for x in _vec(g.r1.coord1)[:3]])
-        _compare_two(disp, g.r1, "R1", matlab)
+        assert _compare_two(disp, g.r1, "R1", matlab)
         disp._text_handler(list(_vec(g.m0)))
         if matlab:                         # MATLAB's cache: R1's slices for m0
-            _compare_two(disp, g.backToM0, "back to m0", matlab)
+            assert _compare_two(disp, g.backToM0, "back to m0", matlab)
         disp.close(save_prefs=False)
         disp = _two(g, matlab)
         disp._text_handler(list(_vec(g.m0)))
         if matlab:                         # MATLAB's 'already updated' test: R0's slices kept
-            _compare_two(disp, g.straightToM0, "straight to m0", matlab)
+            assert _compare_two(disp, g.straightToM0, "straight to m0", matlab)
         disp.close(save_prefs=False)
 
 
 def test_g_alignment_controls_and_correlation(ref):
+    """The alignment Controls step by step (MATLAB's alignment works from the first step:
+    adjustAlignment's alignmentSteps(end+1).name on the {} loadVolume makes takes the struct),
+    each state compared -- a step whose second-row redraw MATLAB's harvest does not hold
+    without its second row (_second_row_drawn: displayInterpolated on and setToIdentity in the
+    2026-11-30 run)."""
     g = _section(ref, "g")
     disp = _two(g, True)
     disp._text_handler(list(_vec(g.m0)))
@@ -397,6 +425,7 @@ def test_g_alignment_controls_and_correlation(ref):
     assert names == _strings(g.controlNames)
     fixed = _two(g, False)
     fixed._text_handler(list(_vec(g.m0)))
+    compared, without_row2 = 0, []
     for st in _cells(g.steps):
         name = str(st.name)
         what = f"{st.action} {name}"
@@ -423,11 +452,26 @@ def test_g_alignment_controls_and_correlation(ref):
                 else:
                     d.adjust_alignment(name, values)
         if not st.error:
-            _compare_two(disp, st.two, what, True)
+            if _compare_two(disp, st.two, what, True):
+                compared += 1
+            else:
+                without_row2.append(what)
             assert disp.overlay_toggle_state == int(st.toggleState), what
             assert disp.overlay_alpha == float(st.overlayAlpha), what
+    # (the second row compared in most steps: the rule cannot make the comparison vacuous)
+    assert compared > len(without_row2), f"second row compared in {compared} steps only; " \
+        f"not in {without_row2}"
     if "correlationTitle" in g:
-        d = _two(g, True)
-        d._text_handler(list(_vec(g.m0)))
-        spec = d.disp_correlation()
-        assert spec.matlab_title == str(g.correlationTitle)
+        # Display correlation was MATLAB's last step: the state after the steps above (a fresh
+        # display moved to m0 keeps the slices of its opening coordinate -- setTetheredCoord's
+        # 'already updated' test, matlab=True -- where initFromHeader's redraw made them anew)
+        for d in (disp, fixed):
+            spec = d.disp_correlation()
+            assert spec.matlab_title == str(g.correlationTitle)
+            p = spec.panels[0]
+            if "correlationXLabel" in g:
+                assert p.xlabel == str(g.correlationXLabel)
+            if "correlationColors" in g:       # (findobj's order: the last line drawn first)
+                np.testing.assert_allclose([t.color for t in p.traces][::-1],
+                                           [_vec(c) for c in _cells(g.correlationColors)],
+                                           atol=1e-4)

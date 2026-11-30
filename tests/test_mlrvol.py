@@ -984,10 +984,14 @@ def test_adjust_alignment_matrices():
     assert lines[5:8] == [mi.disp_header("setToIdentity"), mi.disp_header("initFromHeader"),
                           mi.disp_header("Set vol2vol")]
     assert lines[8].startswith("7: vol2vol\n")
-    from mrpytools.core.viewget_analysis import MatlabError
+    # MATLAB's alignmentSteps(end+1).name = ... on the cell {} loadVolume makes works (the empty
+    # field takes the struct: mlrvol_check section G, R2025b): matlab=True aligns too
     m = _two(matlab=True)[0]
-    with pytest.raises(MatlabError):
-        m.adjust_alignment("swapXY", {})
+    x0 = m.vols[1].xform.copy()
+    m.adjust_alignment("swapXY", {})
+    np.testing.assert_allclose(m.vols[1].xform, np.array([[0, 1, 0, 0], [1, 0, 0, 0],
+                                                          [0, 0, 1, 0], [0, 0, 0, 1.]]) @ x0)
+    assert m.alignment_steps == [("swapXY", 0)]
 
 
 def test_alignment_summary_text():

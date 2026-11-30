@@ -1739,15 +1739,10 @@ class MlrVol:
         setToIdentity (the centres in register), vol2vol (the matrix typed) -- the step recorded,
         the fields set back to 0, the cache emptied, 'Aligned volume' updated, the views redrawn.
         (MATLAB's first line, ``alignmentSteps(end+1).name = ...`` on the cell ``{}`` loadVolume
-        makes, is taken to error: matlab=True raises -- validation/mlrvol_check.m records what
-        MATLAB does.)"""
+        makes, works: an empty field takes the struct -- mlrvol_check section G, R2025b.)"""
         if self.closed or self.n < 2:
             return None
         params = dict(params or {})
-        if self.matlab and isinstance(self.alignment_steps, list) and not self.alignment_steps:
-            from ..core.viewget_analysis import MatlabError
-            raise MatlabError("Unable to perform assignment because dot indexing is not supported "
-                              "for variables of this type. (mlrVol.m:1503: alignmentSteps is {})")
         value = params.get(command, 0)
         if self.alignment_steps is None:
             self.alignment_steps = []

@@ -26,9 +26,12 @@ function editstimfile_check(erSessionDir)
 %              path or found beside mgl (~/proj/gru/riken): the seven axes, gEditStimfile.car{1}
 %              and the car rows' titles;
 %           D. getSmoothColor(k, n, 'hsv') for n = 1..4 and datenum of a datestr(clock) string.
-%           The figure opens at 560 x 420 pixels (its saved position is set in memory first, and
-%           figures open undocked for the run: R2025a and later dock them by default), so that
-%           the segment row's automatic y limits can be compared with the port's model.
+%           The figure's position is set to 560 x 420 pixels in memory (mrDEFAULTS.figloc, which
+%           mlrSmartfig applies) and figures open undocked for the run (R2025a and later dock
+%           them by default); MATLAB R2025b nevertheless settles the figure's size itself when it
+%           renders it (559 x 481 in the 2026-11-30 run, in both sections). Sections B and C
+%           drawing at one size is what the comparison of the automatic y limits needs (the
+%           two-row and the seven-row figure's axes heights, tests/test_editstimfile_reference.py).
 %           Writes only into a temporary folder (deleted at the end): the session is only read.
 %           mlrSmartfig and mrParamsDialog save their figures' positions in ~/.mrDefaults.mat,
 %           which is put back as it was (deleted if the check made it), and the preferences in
@@ -99,7 +102,8 @@ ref.hasReadbit = exist('readbit', 'file') == 2;
 src = fullfile(erSessionDir, 'Etc', '240228_stim17.mat');
 ref.stimfile = '240228_stim17.mat';
 
-% the figure at 560 x 420 (in memory only: mrSetFigLoc would save the file)
+% the figure at 560 x 420 (in memory only: mrSetFigLoc would save the file); R2025b may draw it at
+% another size all the same (the reference records figPosition)
 global mrDEFAULTS
 if isempty(mrDEFAULTS), mrDEFAULTS = loadMrDefaults; end
 mrDEFAULTS.figloc.editStimfile = [100 100 560 420];
