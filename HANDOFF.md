@@ -1070,7 +1070,9 @@ recorded ones.
   other graphics properties with char(...) (the MAT reader cannot decode MCOS objects); evalc's
   text includes loadScan's command-window lines; R2025a+ docks new figures (undock them where
   sizes matter); a timer that must act inside a modal dialog has to poll until the dialog is up and
-  re-arm itself; put ~/.mrDefaults.mat back as it was (delete it if the script made it).
+  re-arm itself; put ~/.mrDefaults.mat back as it was (delete it if the script made it);
+  fopen('all') errors since R2025a -- use openedFiles (filemenu_check and projection_check
+  stopped at it on 2026-11-30).
 
 ## Validation record
 

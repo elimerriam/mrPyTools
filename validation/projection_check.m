@@ -61,7 +61,7 @@ oldFigs = findall(0, 'Type', 'figure');
 prefsFile = mrDefaultsFilename;
 prefsExisted = isfile(prefsFile);
 prefsBytes = readBytesIfFile(prefsFile);
-openFiles = fopen('all');
+openFiles = openFileIds;
 cleanupObj = onCleanup(@() cleanUp(origDir, tmpDir, oldFigs, prefsFile, prefsExisted, ...
                                    prefsBytes, openFiles));
 
@@ -592,7 +592,7 @@ end
 clear mrParamsDialog selectInList buttondlg mrMsgBox refreshMLRDisplay mrErrorDlg
 
 function closeNewFiles(before)
-leaked = setdiff(fopen('all'), before);
+leaked = setdiff(openFileIds, before);
 for i = 1:numel(leaked)
   fclose(leaked(i));
 end
@@ -651,4 +651,13 @@ clear global gProj
 clear global MLR
 if exist(tmpDir, 'dir')
   rmdir(tmpDir, 's');
+end
+
+function ids = openFileIds
+% the identifiers of the files open now: openedFiles (since R2024a; R2025a removed fopen('all'),
+% which errors there -- his run of 2026-11-30), fopen('all') before it
+if exist('openedFiles') > 0 %#ok<EXIST>
+  ids = openedFiles;
+else
+  ids = fopen('all');
 end

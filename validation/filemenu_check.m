@@ -73,7 +73,7 @@ oldFigs = findall(0, 'Type', 'figure');
 prefsFile = mrDefaultsFilename;
 prefsExisted = isfile(prefsFile);
 prefsBytes = readBytesIfFile(prefsFile);
-openFiles = fopen('all');
+openFiles = openFileIds;
 cleanupObj = onCleanup(@() cleanUp(origDir, tmpDir, oldFigs, prefsFile, prefsExisted, ...
                                    prefsBytes, openFiles));
 
@@ -733,14 +733,14 @@ function c = exportCase(outDir, name, off, colors)
 % mlrExportOFF, then what it wrote
 c = struct('name', name, 'colorsIsFile', ischar(colors), 'error', '', 'printed', '', ...
            'exists', 0, 'bytes', -1, 'text', '', 'written', '', 'leaked', 0);
-before = fopen('all');
+before = openFileIds;
 try
   f = fullfile(outDir, name);
   c.printed = evalc('mlrExportOFF(f, off, colors)');
 catch err
   c.error = err.message;
 end
-leaked = setdiff(fopen('all'), before);
+leaked = setdiff(openFileIds, before);
 for i = 1:numel(leaked)
   fclose(leaked(i));
 end
@@ -845,7 +845,7 @@ clear mrParamsDialog mrMsgBox refreshMLRDisplay mrErrorDlg
 
 function closeNewFiles(before)
 % files MATLAB functions left open (readdicomheader and mlrExportOFF when they fail)
-leaked = setdiff(fopen('all'), before);
+leaked = setdiff(openFileIds, before);
 for i = 1:numel(leaked)
   fclose(leaked(i));
 end
@@ -907,4 +907,13 @@ clear global gFilemenu
 clear global MLR
 if exist(tmpDir, 'dir')
   rmdir(tmpDir, 's');
+end
+
+function ids = openFileIds
+% the identifiers of the files open now: openedFiles (since R2024a; R2025a removed fopen('all'),
+% which errors there -- his run of 2026-11-30), fopen('all') before it
+if exist('openedFiles') > 0 %#ok<EXIST>
+  ids = openedFiles;
+else
+  ids = fopen('all');
 end
