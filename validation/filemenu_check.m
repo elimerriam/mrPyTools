@@ -9,10 +9,11 @@ function filemenu_check
 %           A. readdicomheader (mrUtilities/File/Dicom) on a header dump the script writes -- whole
 %              numbers, numbers with one decimal and with more, text, a backslash list, an empty
 %              value, a value str2num evaluates ('1-2', 'pi'), skipped lines (a hex element, a hex
-%              group), '//' overlapping, a name with trailing blanks, a CRLF line, a last line
-%              without a newline, 'ACQ MR Acquisition Type' with and without the blank before
-%              '//' that AFNI's dicom_hdr writes (viewGet '3d' asks for MR_Acquisition_Type_) --
-%              and on two dumps MATLAB's eval fails on (a '-' in a name, a quote in a value);
+%              group), '//' overlapping, a name with trailing blanks, a last line without a
+%              newline, 'ACQ MR Acquisition Type' with and without the blank before '//' that
+%              AFNI's dicom_hdr writes (viewGet '3d' asks for MR_Acquisition_Type_) --, on each
+%              of its lines alone, and on three dumps MATLAB's eval fails on (a '-' in a name, a
+%              quote in a value, a CRLF line's '\r' in a text value);
 %           B. on a session the script makes in a temporary folder (two float32 scans of 4 x 5 x 3
 %              x 6 voxels, 2 x 2 x 3 mm, TR 1.5 s; mrInit):
 %              1. File > Base anatomy > Use current scan: loadAnat as useCurrentScanMenuItem_Callback
@@ -120,7 +121,7 @@ try
           '0018 0082        4 [1500    ] //       ACQ Inversion Time//12345678.9' nl ...
           '0018 1030        4 [1550    ] //       ACQ Protocol Name///ep2d' nl ...
           '0018 1031        4 [1560    ] //       ACQ Trailing Name //5' nl ...
-          '0018 1032        4 [1570    ] //       ACQ Sequence Name//epfid2d1' cr nl ...
+          '0018 1032        4 [1570    ] //       ACQ Sequence Name//epfid2d1' nl ...
           '0018 1033        4 [1580    ] //       ACQ Two Values//64 64' nl ...
           '0018 0023        2 [1590    ] //       ACQ MR Acquisition Type //3D' nl ...
           '0018 0024        2 [1595    ] //       ACQ MR Acquisition Type//2D' nl ...
@@ -128,9 +129,35 @@ try
   a.text = text;
   f = fullfile(tmpDir, 'scan-header.txt');
   writeText(f, text);
-  a.header = readdicomheader(f);
+  % (until 2026-11-30 the dump held a CRLF line, on whose '\r' readdicomheader's eval failed --
+  % 'Character vector is not terminated properly' -- so nothing of part A was recorded: that
+  % line is crash case 3 now, every line is also read on its own, and an error of the whole
+  % dump no longer stops the part)
+  a.headerError = '';
+  a.header = [];
+  try
+    a.header = readdicomheader(f);
+  catch err
+    a.headerError = err.message;
+  end
+  ends = [strfind(text, nl), length(text)];
+  starts = [1, ends(1:end-1) + 1];
+  a.lines = {};
+  for k = 1:numel(starts)
+    if starts(k) > ends(k), continue; end
+    c = struct('text', text(starts(k):ends(k)), 'error', '', 'header', []);
+    try
+      f = fullfile(tmpDir, sprintf('line%i-header.txt', k));
+      writeText(f, c.text);
+      c.header = readdicomheader(f);
+    catch err
+      c.error = err.message;
+    end
+    a.lines{end+1} = c;
+  end
   crashTexts = {['0018 1110        4 [1130    ] //   ACQ Distance Source-Detector//2.5' nl], ...
-                ['0010 0010        8 [800     ] //        PAT Patient Name//O''Brien' nl]};
+                ['0010 0010        8 [800     ] //        PAT Patient Name//O''Brien' nl], ...
+                ['0018 1032        4 [1570    ] //       ACQ Sequence Name//epfid2d1' cr nl]};
   a.crash = cell(1, numel(crashTexts));
   for k = 1:numel(crashTexts)
     c = struct('text', crashTexts{k}, 'error', '', 'header', []);
@@ -298,7 +325,11 @@ try
     % a dicomInfo struct with none of the fields shown
     viewSet(viewGet(viewNum, 'view'), 'auxParam', 'dicomInfo', struct('Manufacturer', 'GE'), 1, raw);
     d.cases{end+1} = dicomCase('stanfordEmpty', 1, raw, viewNum);
-    % no dicom information: scan 2 without its header dump
+    % no dicom information: scan 2 without its header dump -- and without the dicomInfo auxParam
+    % the nyuAverage case gave it, which viewGet dicom takes before any dump (viewGet.m:897-911;
+    % until 2026-11-30 this script left it, and 'none' and 'nyuBlank3D' both got that header)
+    viewSet(viewGet(viewNum, 'view'), 'auxParam', 'dicomInfo', [], 2, raw);
+    d.clearedScan2 = 1;
     delete(fullfile(tsDir, 'run02-header.txt'));
     d.cases{end+1} = dicomCase('none', 2, raw, viewNum);
     % a header dump whose MR Acquisition Type line has the blank before '//' that AFNI's

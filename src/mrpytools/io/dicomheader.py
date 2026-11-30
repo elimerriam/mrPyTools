@@ -21,13 +21,17 @@ items"):
   which evaluates as MATLAB does);
 * the value runs to the end of its line -- MATLAB drops the line's last character
   (``length(line)-1``, the newline), so the last value of a file that does not end with a
-  newline lost its last digit (1500 read 150), and a CRLF file kept its '\\r';
+  newline lost its last digit (1500 read 150), and in a CRLF file every text value ends in
+  '\\r', on which MATLAB's eval fails (a carriage return ends its line inside the quotes:
+  'Character vector is not terminated properly', filemenu_check.m on 2026-11-30): MATLAB reads
+  no CRLF dump that has a text value (numbers read, str2num takes the '\\r' as a blank);
 * a name MATLAB cannot make a field of -- a character left over that a MATLAB name may not hold
   ('-', '.', ...), a name not starting with a letter -- has those characters turned into '_' and
   an 'x' in front (matlab.lang.makeValidName's rule); a text value holding a quote is kept as it
   is. MATLAB's eval fails on all of these, and with it viewGet 'dicom' and Dicom Info
-  (``matlab=True`` raises MatlabError there);
-* a file with no line read gives an empty struct (MATLAB: an error, its output never set).
+  (``matlab=True`` raises MatlabError there, and for the '\\r' of a CRLF text value);
+* a file with no line read gives an empty struct (MATLAB: an error, its output never set;
+  ``matlab=True`` raises MatlabError).
 """
 
 from __future__ import annotations
@@ -120,8 +124,16 @@ def _field_name(name: str, matlab: bool, line_num: int) -> str:
 def _text_value(valstr: str, matlab: bool, line_num: int) -> str:
     """A text value as MATLAB's ``eval('...=''<valstr>'';')`` leaves it. A quote in it: MATLAB's
     literal ends there -- two quotes in a row are one quote, anything else fails (``matlab=True``:
-    MatlabError); kept as it is otherwise."""
-    if "'" not in valstr or not matlab:
+    MatlabError); a carriage return (a CRLF file's line end, which MATLAB keeps) ends the line
+    inside the literal, which fails too; kept as it is otherwise."""
+    if not matlab:
+        return valstr
+    if "\r" in valstr:
+        from ..core.viewget_analysis import MatlabError
+        raise MatlabError(f"(readdicomheader) line {line_num}: the value {valstr!r} holds a "
+                          "carriage return (MATLAB's eval fails: Character vector is not "
+                          "terminated properly)")
+    if "'" not in valstr:
         return valstr
     if re.fullmatch(r"(?:[^']|'')*", valstr):
         return valstr.replace("''", "'")
@@ -203,6 +215,10 @@ def read_dicom_header(filename, *, matlab: bool = False):
         if groupname not in retval or not isinstance(retval[groupname], MatStruct):
             retval[groupname] = MatStruct()
         retval[groupname][idname] = value
+    if matlab and not retval.keys():
+        from ..core.viewget_analysis import MatlabError
+        raise MatlabError("(readdicomheader) no line read: its output retval is never set "
+                          "(MATLAB's caller fails)")
     return retval
 
 

@@ -15,8 +15,18 @@ def warp_affine3(inp, A, bad_val=0.0, B=0, method="linear", out_size=None):
     """``result = warpAffine3(in, A, badVal, B, method, outSize)``: for every output voxel
     (x, y, z) the input is sampled at ``A * [x y z 1]'`` (A is 3x4 or 4x4; x = column, y = row).
     Points outside the input get ``bad_val``. ``method``: 'nearest' or 'linear' (the
-    ``myCinterp3`` MEX: trilinear on [1, n]); 'cubic'/'spline' are not ported. ``B`` (border
-    padding for cubic/spline) must be 0."""
+    ``myCinterp3`` MEX: trilinear on [1, n], see below); 'cubic'/'spline' are not ported. ``B``
+    (border padding for cubic/spline) must be 0.
+
+    'linear' as myCinterp3.c: a point exactly on the last column, row or slice of the input
+    moves in by 1e-8 before it is interpolated (so that the C code never reads past the volume),
+    so its value takes 1e-8 of its neighbour's -- with it a warped concatenation's data come out
+    as MATLAB's to the bit (tests/test_projection_reference.py), without it 7e-8 off at the
+    edges. Two differences (docs/differences.md, 'warpAffine3'): in a dimension of size 1 that
+    move puts every point outside, so MATLAB returns a single-slice volume as all ``badVal``;
+    the port interpolates it. And MATLAB's sum takes all eight neighbours, so a NaN neighbour of
+    weight 0 (an exact voxel shift beside NaN) makes the value NaN; here it is left out (as
+    interp3, render/imgproc.py)."""
     inp = np.asarray(inp)
     if inp.ndim == 2:
         inp = inp[:, :, None]
@@ -34,6 +44,12 @@ def warp_affine3(inp, A, bad_val=0.0, B=0, method="linear", out_size=None):
                              np.arange(1, nz + 1, dtype=float))
     coords = np.vstack([xg.ravel(order="F"), yg.ravel(order="F"), zg.ravel(order="F"), np.ones(xg.size)])
     w = A @ coords
+    if method == "linear":
+        # myCinterp3.c: if (xM == size2R) xM=xM-0.00000001; (yM: size1R, zM: nslice) -- not in
+        # a dimension of size 1, where MATLAB's move leaves no point inside
+        for axis, n in ((0, inp.shape[1]), (1, inp.shape[0]), (2, inp.shape[2])):
+            if n > 1:
+                w[axis][w[axis] == n] -= 0.00000001
     if np.iscomplexobj(inp):
         re = interp3(inp.real.astype(float), w[0], w[1], w[2], method, bad_val)
         im = interp3(inp.imag.astype(float), w[0], w[1], w[2], method, bad_val)

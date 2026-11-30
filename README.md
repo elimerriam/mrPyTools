@@ -516,7 +516,9 @@ filemenu_check
 ```
 
 writes `validation/reference_filemenu.mat` for `pytest tests/test_filemenu_reference.py -s`:
-(A) readdicomheader on header dumps the script writes; (B) on a session it makes in a temporary
+(A) readdicomheader on header dumps the script writes, the main dump also line by line (a
+reference made before 2026-11-30 skips part A: MATLAB failed on the dump's CRLF line, a crash
+case now); (B) on a session it makes in a temporary
 folder (two scans, mrInit): Use current scan's loadAnat (frames 0 and 3), dicomInfo's rows in seven
 cases (recorded by a stand-in mrParamsDialog) with viewGet dicom, dicomName, tr and 3d, importROI
 of old mrLoadRet ROI files it writes, Copy / Paste sform (the lines of GLM_v2Plugin.m's

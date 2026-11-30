@@ -106,23 +106,45 @@ def _same_struct(port, mat, label=""):
 
 
 # ============================================================================== A. readdicomheader
+# (MATLAB failed on the whole dump of a filemenu_check.m before 2026-11-30 -- its CRLF line's
+# '\r' inside eval's quotes -- so a reference made then skips part A)
 def test_read_dicom_header_matches_matlab(ref, tmp_path):
     a = _part(ref.dicomHeader, "A")
     path = _write(tmp_path / "scan-header.txt", _text(a.text))
+    if _text(a.get("headerError")):
+        with pytest.raises(MatlabError):                  # MATLAB failed: so does matlab=True
+            read_dicom_header(path, matlab=True)
+        return
     _same_struct(read_dicom_header(path, matlab=True), a.header, "header")
     # by default: MATLAB's but for the documented fixes
     h = read_dicom_header(path)
     m = a.header
     assert h.ACQ.dB_dt == "1-2" and _num(m.ACQ.dB_dt) == -1.0          # str2num evaluated
     assert h.ACQ.Value_Pi == "pi" and _num(m.ACQ.Value_Pi) == 3.141593
-    assert h.ACQ.Sequence_Name == "epfid2d1" and _text(m.ACQ.Sequence_Name) == "epfid2d1\r"
     assert h.ACQ.Pixel_Bandwidth == 1500.0 and _num(m.ACQ.Pixel_Bandwidth) == 150.0
     for g in m.keys():
         for k in m[g].keys():
-            if (g, k) not in (("ACQ", "dB_dt"), ("ACQ", "Value_Pi"), ("ACQ", "Sequence_Name"),
-                              ("ACQ", "Pixel_Bandwidth")):
+            if (g, k) not in (("ACQ", "dB_dt"), ("ACQ", "Value_Pi"), ("ACQ", "Pixel_Bandwidth")):
                 _same_value(h[g][k], m[g][k], f"{g}.{k}")
     assert list(h.ACQ.keys()) == list(m.ACQ.keys())
+
+
+def test_read_dicom_header_line_by_line(ref, tmp_path):
+    """Every line of the dump alone: MATLAB's struct, or MATLAB's failure (a line it skips
+    leaves readdicomheader's output unset)."""
+    a = _part(ref.dicomHeader, "A")
+    if "lines" not in a:
+        pytest.skip("reference made before filemenu_check.m read the lines one by one")
+    lines = _cells(a.lines)
+    assert "".join(_text(c.text) for c in lines) == _text(a.text)
+    for k, c in enumerate(lines, start=1):
+        path = _write(tmp_path / f"line{k}-header.txt", _text(c.text))
+        label = f"line {k}: {_text(c.text)!r}"
+        if _text(c.error):
+            with pytest.raises(MatlabError):
+                read_dicom_header(path, matlab=True)
+        else:
+            _same_struct(read_dicom_header(path, matlab=True), c.header, label)
 
 
 def test_read_dicom_header_where_matlab_fails(ref, tmp_path):
@@ -167,9 +189,18 @@ def test_use_current_scan_matches_matlab(sess, monkeypatch):
         assert {"single": np.float32, "double": np.float64}[_text(c.dataClass)] == \
             np.asarray(base.data).dtype, "the data's class"
         np.testing.assert_allclose(np.asarray(base.data, dtype=float), c.data, rtol=1e-7)
-        for k in ("dim", "pixdim", "qform44", "sform44", "qform_code", "sform_code"):
+        for k in ("dim", "qform44", "sform44", "qform_code", "sform_code"):
             np.testing.assert_allclose(np.ravel(np.asarray(base.hdr[k], dtype=float)),
                                        np.ravel(np.asarray(c.hdr[k], dtype=float)), err_msg=k)
+        # pixdim: qfac, the voxel sizes and the TR as MATLAB's. pixdim(6:8) are the scan file's
+        # own (the base gets the scan's header): the files of MATLAB's session have 0 there
+        # (cbiCreateNiftiHeader), this test's (tests/_session_factory.py) 1
+        pd = np.ravel(np.asarray(base.hdr.pixdim, dtype=float))
+        np.testing.assert_allclose(pd[:5], np.ravel(np.asarray(c.hdr.pixdim, dtype=float))[:5],
+                                   err_msg="pixdim")
+        scan_hdr = view_get(v, "niftiHdr", int(_num(c.scan)))
+        np.testing.assert_array_equal(pd[5:],
+                                      np.ravel(np.asarray(scan_hdr.pixdim, dtype=float))[5:])
         np.testing.assert_allclose(view_get(v, "baseXform", bn), c.baseXform)
         np.testing.assert_allclose(np.ravel(view_get(v, "baseVoxelSize", bn)),
                                    np.ravel(c.baseVoxelSize))
@@ -234,8 +265,10 @@ def test_dicom_info_matches_matlab(sess, ref, headless_ui, monkeypatch):
         is3d = view_get(v, "3d", scan, group)
         if is_empty(c.is3d):
             assert is3d is None, label
-        else:
+        elif isinstance(c.is3d, str):                # a dicomInfo struct's MRAcquisitionType
             assert _text(is3d) == _text(c.is3d), label
+        else:                                        # strcmp of a header dump's ACQ line
+            assert isinstance(is3d, bool) and is3d == bool(_num(c.is3d)), label
         n = len(shown)
         info = D.dicom_info(scan, group, view=v)
         if int(_num(c.called)):
@@ -270,15 +303,22 @@ def test_dicom_info_matches_matlab(sess, ref, headless_ui, monkeypatch):
     view_set(v, "auxParam", "dicomInfo", MatStruct(Manufacturer="GE"), 1, raw)
     c = check("stanfordEmpty", 1, raw)
     assert int(_num(c.called)) and not _matlab_rows(c)     # (mrParamsDialog of {}: nothing shown)
+    # Scan 2 still has the dicomInfo auxParam of the nyuAverage case, which viewGet dicom takes
+    # before any header dump (viewGet.m:897-911). filemenu_check.m clears it here since
+    # 2026-11-30 (d.clearedScan2); in a reference made before, MATLAB gave that header (tr 1.6,
+    # 3d []) for 'none' and 'nyuBlank3D' -- and so does the port, which follows the same steps.
+    cleared = bool(_num(d.get("clearedScan2", 0)))
+    if cleared:
+        view_set(v, "auxParam", "dicomInfo", np.zeros((0, 0)), 2, raw)
     os.remove(ts / "run02-header.txt")
     check("none", 2, raw)
     if "nyuBlank3D" in cases:
-        # 'ACQ MR Acquisition Type //3D' (the blank before '//'): MR_Acquisition_Type_, which
-        # viewGet 3d asks for -- the answer MATLAB gives
+        # 'ACQ MR Acquisition Type //3D' (the blank before '//'): readdicomheader names it
+        # MR_Acquisition_Type_, which viewGet 3d asks for -- read only once scan 2 has no auxParam
         _write(ts / "run02-header.txt", _text(d.blankText))
         c = check("nyuBlank3D", 2, raw)
-        if not _text(c.error):
-            assert view_get(v, "3d", 2, raw) is True and bool(c.is3d)
+        if cleared and not _text(c.error):
+            assert view_get(v, "3d", 2, raw) is True and bool(_num(c.is3d))
         os.remove(ts / "run02-header.txt")
 
 

@@ -102,7 +102,15 @@ def test_read_dicom_header_as_matlab(tmp_path):
     crlf = _write(tmp_path / "crlf-header.txt",
                   "0018 1030  4 [1] // ACQ Protocol Name//ep2d\r\n0018 0080 4 [1] // ACQ TR//2\r\n")
     assert read_dicom_header(crlf).ACQ.Protocol_Name == "ep2d"
-    assert read_dicom_header(crlf, matlab=True).ACQ.Protocol_Name == "ep2d\r"
+    # MATLAB keeps the '\r' of a text value, and its eval fails on it (a reference made before
+    # 2026-11-30 failed so); a number reads ('2\r' is 2 to str2num)
+    with pytest.raises(MatlabError, match="carriage return"):
+        read_dicom_header(crlf, matlab=True)
+    numbers = _write(tmp_path / "crlfn-header.txt", "0018 0080 4 [1] // ACQ TR//2\r\n")
+    assert read_dicom_header(numbers, matlab=True).ACQ.TR == 2.0
+    with pytest.raises(MatlabError, match="no line read"):
+        read_dicom_header(_write(tmp_path / "none-header.txt", "no header here\n"), matlab=True)
+    assert not read_dicom_header(_write(tmp_path / "none2-header.txt", "no header\n")).keys()
     quote = _write(tmp_path / "q-header.txt", "0010 0010 8 [800] // PAT Patient Name//O'Brien\n")
     assert read_dicom_header(quote).PAT.Patient_Name == "O'Brien"
     with pytest.raises(MatlabError, match="quote"):

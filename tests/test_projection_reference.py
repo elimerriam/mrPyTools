@@ -487,8 +487,10 @@ def _compare_figure(case, spec, label):
             _close(tr.color, np.ravel(ln.color))
         assert _text(a.title) == p.title, (label, k)
         assert _text(a.xlabel) == p.xlabel and _text(a.ylabel) == p.ylabel, (label, k)
+        # (the legend as the script records it, cellstr of its String, has no trailing blanks;
+        # the port's labels keep the one sprintf('tSeries %s',name) leaves for an empty name)
         assert [_text(x) for x in _cells(a.legend)] == \
-            ([t.label for t in p.traces] if p.legend else []), (label, k)
+            ([t.label.rstrip(" ") for t in p.traces] if p.legend else []), (label, k)
         if k == 0:                                              # axis tight
             _close(np.ravel(a.xlim), [p.traces[0].x[0], p.traces[0].x[-1]])
             _close(np.ravel(a.ylim), p.ylim, rtol=1e-7, atol=1e-9)

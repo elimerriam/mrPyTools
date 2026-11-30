@@ -215,6 +215,20 @@
       ],
       "recorded": "2026-11-29 21:35:17-05:00"
     },
+    "filemenu": {
+      "file": "reference_filemenu.mat",
+      "sha256": "1a4b712b19a854702cb3af40e904f309a8bd174244edc51f9db6d77217b42154",
+      "size": 18813,
+      "created": "2026-11-30 13:43:19",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "cd97c898bc47e2fa68a65cfc5d376686643e828d",
+      "script": "filemenu_check.m",
+      "arguments": [],
+      "recorded": "2026-11-30 13:47:02-05:00"
+    },
     "mrprint": {
       "file": "reference_mrprint.mat",
       "sha256": "e3e7233ea8a33ab6475918c6c54e742d1e34f37128312ede3bd5cfb859bbfd6c",
@@ -262,6 +276,20 @@
         "~/data/s001720171026"
       ],
       "recorded": "2026-11-30 09:32:12-05:00"
+    },
+    "projection": {
+      "file": "reference_projection.mat",
+      "sha256": "476bf0f0d5d591be37a2c3cf4cb6686f1257762e27a3b28278a1b9c21d6b9ece",
+      "size": 564891,
+      "created": "2026-11-30 13:44:06",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "cd97c898bc47e2fa68a65cfc5d376686643e828d",
+      "script": "projection_check.m",
+      "arguments": [],
+      "recorded": "2026-11-30 13:47:02-05:00"
     },
     "flatviewer": {
       "file": "reference_flatviewer.mat",
