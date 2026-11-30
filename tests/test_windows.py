@@ -517,3 +517,97 @@ def test_job_runner_stop_cancels_the_job_and_keeps_the_runner(headless_ui):
     loop.run_until(lambda: not runner.busy)
     assert job2.outcome == "finished" and installed == [("view 1", 7)]
     assert states[-1] == ("finished", "next done")
+
+
+# ------------------------------------------------------------------- window_method (signals)
+def _pyside_call(slot, *signal_args):
+    """How PySide6 calls a Python slot (a bound method of a function): it gives it as many of the
+    signal's arguments as the function's code takes -- co_argcount, less one for the bound self
+    -- and none to a ``*args`` function. The user's GUI run of 2026-11-30 showed it: a ``*args``
+    wrapper connected to QAction.triggered(bool) got no ``checked``."""
+    code = slot.__func__.__code__
+    return slot(*signal_args[:code.co_argcount - 1])
+
+
+def test_window_method_keeps_a_fixed_signature_for_signals():
+    """core/windows.py window_method: a fixed-signature method keeps its positional parameters
+    (names too: keyword calls work), so a Qt signal connected to it straight gives it its
+    arguments -- Plots > Interrogate Overlay's triggered(bool) reached _set_interrogate without
+    'on' and the action did nothing; the interrogator popup's activated(int) the same. A method
+    with defaults or *args keeps a *args wrapper (explicit calls only, or a lambda)."""
+    import inspect
+    from mrpytools.core.windows import window_method
+
+    class Win:
+        def __init__(self):
+            self.acting, self.calls = [], []
+
+        def _acting(self):
+            win = self
+
+            class _Ctx:
+                def __enter__(self_):
+                    win.acting.append(True)
+
+                def __exit__(self_, *exc):
+                    win.acting.pop()
+            return _Ctx()
+
+        @window_method
+        def toggle(self, on):
+            self.calls.append(("toggle", on, list(self.acting)))
+            return on
+
+        @window_method
+        def chosen(self, index):
+            self.calls.append(("chosen", index))
+
+        @window_method
+        def plain(self):
+            self.calls.append(("plain", list(self.acting)))
+
+        @window_method
+        def two(self, which, value):
+            self.calls.append(("two", which, value))
+
+        @window_method
+        def with_default(self, fn, done=None):
+            self.calls.append(("with_default", fn, done))
+
+        @window_method
+        def varargs(self, fn, *args):
+            self.calls.append(("varargs", fn, args))
+
+    w = Win()
+    assert _pyside_call(w.toggle, True) is True                 # triggered(bool)
+    _pyside_call(w.chosen, 3)                                    # activated(int)
+    _pyside_call(w.plain, True)                                  # a signal's extra argument dropped
+    w.two(which="rotate", value=30.0)                            # keyword calls keep working
+    w.with_default("f")
+    w.with_default("f", done="msg")
+    w.varargs("g", 1, 2)
+    assert w.calls == [("toggle", True, [True]), ("chosen", 3), ("plain", [True]),
+                       ("two", "rotate", 30.0), ("with_default", "f", None),
+                       ("with_default", "f", "msg"), ("varargs", "g", (1, 2))]
+    assert w.acting == []
+    assert list(inspect.signature(Win.toggle).parameters) == ["self", "on"]
+    assert Win.toggle.__name__ == "toggle" and Win.toggle.__wrapped__.__name__ == "toggle"
+
+
+def test_signals_reach_window_methods_with_their_arguments():
+    """In gui/mainwindow.py a signal with arguments is connected to a @_in_window method only if
+    that method has a fixed signature (window_method keeps it), or through a lambda: the source is
+    read as text (Qt cannot run in the sandbox) -- every ``.connect(self.<name>)`` and every menu
+    item made with ``act(..., self.<name>, ...)`` whose <name> is decorated."""
+    import os
+    import re
+    path = os.path.join(os.path.dirname(__file__), os.pardir, "src", "mrpytools", "gui",
+                        "mainwindow.py")
+    src = open(path, encoding="utf-8").read()
+    decorated = dict(re.findall(r"@_in_window\s*\n\s*def (\w+)\(self([^)]*)\)", src))
+    assert {"_set_interrogate", "_interrogator_chosen", "_interrogate_coords"} <= set(decorated)
+    connected = set(re.findall(r"\.connect\(self\.(\w+)\)", src))
+    connected |= set(re.findall(r"\bact\([^\n]*?,\s*self\.(\w+)\s*[,)]", src))
+    bad = [name for name in sorted(connected & set(decorated))
+           if "=" in decorated[name] or "*" in decorated[name]]
+    assert not bad, f"signals connected straight to *args wrappers: {bad}"

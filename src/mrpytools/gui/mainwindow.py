@@ -36,7 +36,6 @@ other windows' commands that change the session refuse (core/windows.py WindowSe
 from __future__ import annotations
 
 import contextlib
-import functools
 import os
 
 import numpy as np
@@ -45,6 +44,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..core import panels as CP
 from ..core.ui import report_error
 from ..core.view import view_get
+from ..core.windows import window_method
 from ..io.matfile import is_empty
 from . import logic as L
 from .colorbar import ColorbarView
@@ -69,16 +69,9 @@ JOB_SHUTDOWN_SECONDS = 60       # closing waits this long for a cancelled analys
 NEW_WINDOW_OFFSET = 30          # Window > New Window opens this many pixels right of and below
 
 
-def _in_window(method):
-    """Run ``method`` as its window's code: dialogs, warnings and errors on the way belong to
-    that window (core/windows.py WindowSet.acting) -- with several windows open, the one whose
-    command, redraw or callback this is. Only for methods called with explicit arguments (a Qt
-    signal connected to the wrapper would pass its own)."""
-    @functools.wraps(method)
-    def run(self, *args, **kwargs):
-        with self._acting():
-            return method(self, *args, **kwargs)
-    return run
+#: Run a method as its window's code (core/windows.py window_method: the wrapper keeps a fixed
+#: signature, so that PySide6 gives it a signal's arguments).
+_in_window = window_method
 
 
 def _bold(text):
@@ -367,7 +360,7 @@ class MainWindow(QtWidgets.QMainWindow):
         sl.setContentsMargins(0, 2, 0, 2)
         self.interrogatorPopup = QtWidgets.QComboBox()
         self.interrogatorPopup.addItems(["Interrogator"] + L.interrogator_choices())
-        self.interrogatorPopup.activated.connect(self._interrogator_chosen)
+        self.interrogatorPopup.activated.connect(lambda i: self._interrogator_chosen(i))
         self.interrogatorEdit = QtWidgets.QLineEdit(self._interrogator)
         self.interrogatorEdit.setFixedWidth(140)
         self.interrogatorEdit.editingFinished.connect(self._interrogator_edited)
@@ -597,7 +590,9 @@ class MainWindow(QtWidgets.QMainWindow):
         pl = menu(mb, "Plots")
         # Interrogate Overlay is the window's (its check state); the rest of the Plots menu is
         # the registry's: Mean Time Series, Mean Fourier Amp, Motion Correction Matrices, ...
-        self._interrogate_action = act(pl, "Interrogate Overlay", self._set_interrogate, checkable=True)
+        self._interrogate_action = act(pl, "Interrogate Overlay",
+                                       lambda checked=False: self._set_interrogate(checked),
+                                       checkable=True)
         self._add_registry_items(pl, "/Plots")
         pl.aboutToShow.connect(self._update_registered_actions)
 

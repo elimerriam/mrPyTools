@@ -61,13 +61,46 @@ Quit (the Dock's, logging out, a graph or scene window's File > Quit), from the 
 from __future__ import annotations
 
 import contextlib
+import functools
+import inspect
 
 import numpy as np
 
 from .mlr import mlr
 from .ui import UserInterface
 
-__all__ = ["WindowSet", "WindowsUI", "window_view"]
+__all__ = ["WindowSet", "WindowsUI", "window_view", "window_method"]
+
+
+def window_method(method):
+    """Decorator for a main window's methods: run ``method`` as that window's code (``with
+    self._acting():``) -- dialogs, warnings and errors on the way belong to it (core/windows.py
+    WindowSet.acting); with several windows open, the one whose command, redraw or callback this
+    is.
+
+    The wrapper has the method's own positional parameters when they are fixed (no defaults, no
+    ``*args``): PySide6 gives a slot as many of a signal's arguments as the slot's code takes
+    (co_argcount), and gives a ``*args`` function none -- Plots > Interrogate Overlay's
+    ``triggered(bool)`` reached ``_set_interrogate`` without its ``on`` (TypeError, the action did
+    nothing; the user's GUI tests of 2026-11-30). A method with defaults or ``*args`` gets a
+    ``*args`` wrapper: call it explicitly, or connect a signal through a lambda that names the
+    arguments (``lambda checked=False: self.method(checked)``)."""
+    params = list(inspect.signature(method).parameters.values())[1:]          # without self
+    fixed = all(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty
+                for p in params)
+    if fixed:
+        names = ", ".join(p.name for p in params)
+        source = (f"def run(self{', ' if names else ''}{names}):\n"
+                  f"    with self._acting():\n"
+                  f"        return method(self{', ' if names else ''}{names})\n")
+        scope = {"method": method}
+        exec(source, scope)                       # noqa: S102 (names from the method's signature)
+        run = scope["run"]
+    else:
+        def run(self, *args, **kwargs):
+            with self._acting():
+                return method(self, *args, **kwargs)
+    return functools.wraps(method)(run)
 
 
 class _Suspended:
