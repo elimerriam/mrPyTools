@@ -1420,7 +1420,9 @@ def test_mouse_moves_reach_on_move_with_the_last_position(win, qtbot):
     for x in (2.0, 3.0, 4.0, 5.0):
         w._moved(vb.mapViewToScene(QtCore.QPointF(x, 5.0)))
     qtbot.waitUntil(lambda: bool(seen) and seen[-1] == 5.0, timeout=2000)
-    assert len(seen) <= 2
+    # only the test's own positions count: the real pointer resting or moving over the new
+    # window adds hover moves of its own (his run of 2026-11-30: 0.8, 0.9, 0.9, 0.9, then 5.0)
+    assert len([x for x in seen if x in (2.0, 3.0, 4.0, 5.0)]) <= 2
     h.close()
 
 
@@ -4607,16 +4609,21 @@ def test_new_window_failing_half_way_leaves_the_session_as_it_was(anat_win, qtbo
     n_views, v1 = len(mlr.views), w.v
     (p1,) = P.view_panels(v1)
     listeners = list(P._LISTENERS)
-    errors = []
+    errors, titles = [], []
     monkeypatch.setattr(QtUI, "_exec_error_dialog",
-                        lambda self, box: errors.append((box.windowTitle(), box.parent())))
+                        lambda self, box: errors.append(box.parent()))
+    real_box = QtUI._error_box
+    # the title the code asks for (macOS ignores a QMessageBox's window title: windowTitle()
+    # reads '' there -- his run of 2026-11-30)
+    monkeypatch.setattr(QtUI, "_error_box", lambda self, title, text, details:
+                        titles.append(title) or real_box(self, title, text, details))
 
     def fail(v):
         raise RuntimeError("no anatomy here")
     monkeypatch.setattr(LV, "load_first_anatomy", fail)
     item = next(a for a in _top_menu(w, "Window").actions() if a.text() == "New Window")
     item.trigger()
-    assert errors == [("New Window", w)]
+    assert titles == ["New Window"] and errors == [w]
     assert list(w._ui.windows) == [w] and mlr.ui is w._ui and mlr.is_open and w.v is v1
     assert len(mlr.views) == n_views + 1 and mlr.views[-1] is None     # (made, then deleted)
     assert P.view_panels(v1) == [p1] and len(mlr.panels) == 1 and mlr.panels[0] is p1
@@ -4992,14 +4999,24 @@ def test_use_current_scan_and_export_surface_items(win, qtbot, monkeypatch, tmp_
     from mrpytools.core.view import view_get, view_set
     acts = win._registered_actions
     asked = []
-    monkeypatch.setattr(win._ui, "ask_params", lambda title, info, default=None:
-                        asked.append(title) or {"frameNum": 1.0})
+    unique = "Non unique Base name, please change"
+
+    def ask(title, info, default=None):
+        asked.append(title)
+        if title == unique:          # viewSet newBase: a base of that name is loaded
+            return {"baseName": name + "_scan", "replace": 0.0}
+        return {"frameNum": 1.0}
+    monkeypatch.setattr(win._ui, "ask_params", ask)
     name = os.path.splitext(view_get(win.v, "tSeriesFile", view_get(win.v, "curScan")))[0]
     n = view_get(win.v, "numBase")
+    loaded = name in [view_get(win.v, "baseName", b) for b in range(1, n + 1)]
     acts["useCurrentScanMenuItem"].trigger()
-    assert asked == ["Choose which frame of 4D file. 0 for mean"]
-    assert view_get(win.v, "numBase") == n + 1 and view_get(win.v, "baseName") == name
-    assert win.statusBar().currentMessage() == f"Loaded the current scan as base anatomy {name}"
+    # the example session's views hold a base made from that time series already (mrLastView:
+    # tseries-180216-092303), so MATLAB's newBase asks for another name
+    assert asked == ["Choose which frame of 4D file. 0 for mean"] + ([unique] if loaded else [])
+    new_name = name + "_scan" if loaded else name
+    assert view_get(win.v, "numBase") == n + 1 and view_get(win.v, "baseName") == new_name
+    assert win.statusBar().currentMessage() == f"Loaded the current scan as base anatomy {new_name}"
     surf = next(b for b in range(1, n + 1) if view_get(win.v, "baseType", b) == 2)
     view_set(win.v, "curBase", surf)
     win._update_registered_actions()
@@ -5160,8 +5177,11 @@ def test_transforms_dialogs_items(scan_win, qtbot, monkeypatch):
     pd[1:4, 0] = 2.0
     hdr = MatStruct(sform44=s, qform44=s.copy(), sform_code=1.0, qform_code=1.0, pixdim=pd,
                     srow_x=s[0:1].copy(), srow_y=s[1:2].copy(), srow_z=s[2:3].copy())
+    # curCoords as loadAnat gives every base (loadAnat.m:167-170: ceil(dims/2)); without it
+    # viewSet curBase's sliceOrientation fails, in MATLAB too (coords(sliceOrientation))
     view_set(w.v, "newBase", isbase(MatStruct(data=np.zeros((8, 10, 6)), hdr=hdr, name="vol",
-                                              permutationMatrix=np.eye(3), type=0.0))[1])
+                                              permutationMatrix=np.eye(3), type=0.0,
+                                              curCoords=np.array([[4.0, 5.0, 3.0]])))[1])
     saved = []
     real_save = TR.save_session
     monkeypatch.setattr(TR, "save_session", lambda *a, **k: (saved.append(1), real_save())[1])
