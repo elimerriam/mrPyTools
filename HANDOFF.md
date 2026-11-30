@@ -239,6 +239,16 @@ flatviewer_check).
    Concatenate's projectOutMeanVector, makeFlat's viewer) have never passed on real Qt --, then
    the whole suite (expected: "Running the tests"), then the six MATLAB scripts still to run
    ("MATLAB-side validation"; with their files, their tests with `--require-reference -rs`).
+   **The GUI failures, found 2026-11-30** (his single-test run): every failing GUI test turned
+   Plots > Interrogate Overlay on, and it did nothing -- TypeError "_set_interrogate() missing 1
+   required positional argument: 'on'" in Qt's event loop. Session 11's `_in_window` decorator
+   (New Window) wrapped the method in a `*args` function, and PySide6 gives such a slot none of a
+   signal's arguments (QAction.triggered's checked; the interrogator popup's activated(int) the
+   same): Interrogate Overlay was broken in the real window too. Fixed in d921b97
+   (core/windows.py window_method keeps a fixed signature; the two connections through lambdas;
+   tests/test_windows.py emulates PySide's rule and reads mainwindow.py's connections). His full
+   GUI run also hung at test 80, test_mlranatomy_panel_controls_set_the_selected_surface (it had
+   passed the evening before): if it hangs again, Ctrl-C prints where.
    Then the click-through. Viewing only, `python -m mrpytools.gui ~/data/s001720171026
    --read-only` (the left flat, group Averages, ROI lV1):
    1. ROI > Convert > Convert cortical depth (enabled on a flat or surface base): 'ROI cortical
