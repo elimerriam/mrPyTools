@@ -57,6 +57,18 @@ def _cells(x):
     return [] if x is None or is_empty(x) else as_list(x)
 
 
+def _text_rows(x):
+    """A MATLAB text value as a list of strings: a char matrix -- which the MAT reader gives as a
+    2-D array of characters, e.g. a colour bar's TickLabels, num2str's right-justified rows
+    ('   0', '1.57', ...) -- row by row, a cell array cell by cell, a char row as itself."""
+    if isinstance(x, str):
+        return [x]
+    a = x if isinstance(x, np.ndarray) else None
+    if a is not None and a.dtype.kind == "U" and a.ndim == 2 and a.dtype.itemsize <= 4:
+        return ["".join(row) for row in a]
+    return [str(s) for s in _cells(x)]
+
+
 # ==============================================================================================
 # A. strel, imdilate, imerode, imfill, bwperim; upSample, upBlur, blur
 # ==============================================================================================
@@ -369,7 +381,7 @@ def _compare_figure(label, spec, fig, failures, *, image_frac=1e-3):
                   ("Ticks", not isinstance(want_ticks, str)
                    and np.allclose(cb.ticks, want_ticks)),
                   ("TickLabels", [s.strip() for s in cb.ticklabels]
-                   == [str(s).strip() for s in _cells(mcb.TickLabels)]),
+                   == [s.strip() for s in _text_rows(mcb.TickLabels)]),
                   ("Color", np.allclose(cb.color, _arr(mcb.Color).ravel())),
                   ("Title", cb.title == str(mcb.titleString)),
                   ("colormap", np.allclose(np.asarray(cb.cmap, float), _arr(fig.colormap)))]
