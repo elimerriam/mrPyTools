@@ -981,7 +981,8 @@ def _3d(v, param, args):
     Type ' (a published dicom_hdr excerpt reads '// ACQ MR Acquisition Type //2D', and
     Washington University's dcm_to_4dfp dcmdict.c has the same entry), so such dumps answer; a
     dump written without that blank gives MR_Acquisition_Type and no answer. (Not checked
-    against AFNI's own source; validation/filemenu_check.m reads both lines.) Messages as
+    against AFNI's own source; MATLAB reads both lines so, and its viewGet 3d of a dump with
+    the blank is true: validation/filemenu_check.m, 2026-11-30.) Messages as
     MATLAB's for headers that disagree or are missing. None without dicom information."""
     s, g = get_scan_and_group(v, args, param)
     dicom = view_get(v, "dicom", s, g)

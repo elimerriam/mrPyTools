@@ -10,8 +10,8 @@ from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the 
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
 Last updated: 2026-11-30 (afternoon), session 11 part 3: the user's Mac runs of the menu round
-and the dialog gaps' round 1 (GUI tests, all six MATLAB scripts) and their fixes; filemenu_check
-to run once more, then the GUI re-run of four tests, the click-through and his questions.
+and the dialog gaps' round 1 (GUI tests, all six MATLAB scripts) and their fixes -- filemenu_check
+made again at 14:33, all its tests pass; next the click-through and his questions.
 
 ## Start here (a fresh session)
 
@@ -22,8 +22,8 @@ to run once more, then the GUI re-run of four tests, the click-through and his q
    is connected, describes a different project (mrtools-python): its conventions (scipy, nibabel,
    black/ruff, tests/unit, ...) do NOT apply here; this repository's CLAUDE.md says so too.
 2. Ask the user what to work on and suggest from "Open items" (his pending checks are items 1-5
-   there -- filemenu_check once more ("MATLAB-side validation"), the four GUI tests fixed since his
-   run, then the menu round's and the dialog gaps' click-through and questions --; the rest of the
+   there -- the menu round's and the dialog gaps' click-through and questions first (every MATLAB
+   script of session 11 is made and passes) --; the rest of the
    dialog gaps is Development candidates item 1). On a computer
    other than the work Mac also ask: has he pulled the latest commit (the newest should be
    "HANDOFF: session 11 part 3 ...", or a later one that updated this file); is the venv
@@ -44,7 +44,7 @@ to run once more, then the GUI re-run of four tests, the click-through and his q
    `... s-s`, `... t-z` as eleven separate shell commands (`<mnt>` is the sandbox's mount point,
    /sessions/<id>/mnt, where the connected folders appear under their own names; each part takes
    20-110 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the limit).
-   On 2026-11-30 (afternoon, 765e537): 2658 passed, 37 skipped, with the
+   On 2026-11-30 (afternoon, after filemenu_check was made again): 2661 passed, 34 skipped, with the
    three data folders and ~/proj connected and the nineteen MATLAB reference files of the work
    Mac. A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
@@ -208,7 +208,11 @@ their four failures):
   the quotes: "Character vector is not terminated properly"), which made the port's claim "a CRLF
   dump keeps '\r'" wrong -- MATLAB reads no CRLF dump with a text value. The CRLF line is a crash
   case now, the dump is also read line by line, `read_dicom_header(matlab=True)` raises there.
-  **filemenu_check has to run once more** for part A and the two dicomInfo cases.
+  filemenu_check made again (14:33, recorded): all 12 of its tests pass. MATLAB confirmed each
+  call: the CRLF case fails with "Character vector is not terminated properly", the two lines
+  readdicomheader skips fail alone (its output unset), the whole dump otherwise reads as the
+  port's matlab=True, 'none' prints "No dicom info for scan: 2 in group: Raw" without a dialog,
+  and viewGet 3d of the dump with the blank before '//' is true.
 - projection's reference: the legend's trailing blank (the script's cellstr drops it).
 
 ## Where things stand
@@ -236,15 +240,17 @@ their four failures):
 
 1. **The menu round and the dialog gaps' round 1 on the Mac (session 11).** His runs of
    2026-11-30 and their fixes: "Session 11, part 3" above. All six MATLAB scripts are made and
-   recorded and their tests pass with his files -- but filemenu_check has to **run once more**
-   (its part A never ran in MATLAB, and two dicomInfo cases did not test what they say: "MATLAB-side
-   validation"). The GUI tests: his full run after d921b97 gave 155 passed, 4 failed, 1 error, no
+   recorded, and all their tests pass with his files (filemenu_check made again at 14:33). The
+   GUI tests: his full run after d921b97 gave 155 passed, 4 failed, 1 error, no
    hang; the four were the tests' own assumptions (a real pointer's hover moves; macOS ignoring a
    QMessageBox's title; the example session already holding a base of the scan's name, so newBase
-   asks for another name; a synthetic base without curCoords), fixed in 9360da3: **`python -m
-   pytest -m gui tests/test_gui.py --lf -rs`** re-runs them (`--junitxml=validation/out/
-   gui_results.xml` writes the tracebacks where the sandbox can read them). Then the whole suite
-   (expected: "Running the tests").
+   asks for another name; a synthetic base without curCoords), fixed in 9360da3; after his runs of
+   14:33 his pytest cache lists no GUI test as failed. It still lists seven reference tests
+   (editstimfile's three, mlrvol's test_g_alignment_controls_and_correlation, projection's
+   test_interrogator_figures, flatviewer's two), which all pass in the sandbox with his files --
+   most likely left from the morning's runs before 226e081 / 765e537: **`python -m pytest --lf
+   -rs`** runs just those (`--junitxml=validation/out/results.xml` writes any traceback where the
+   sandbox can read it). Then the whole suite (expected: "Running the tests").
    Then the click-through. Viewing only, `python -m mrpytools.gui ~/data/s001720171026
    --read-only` (the left flat, group Averages, ROI lV1):
    1. ROI > Convert > Convert cortical depth (enabled on a flat or surface base): 'ROI cortical
@@ -625,20 +631,11 @@ manifest).
   read scan 2's leftover auxParam in MATLAB (the script clears it now). filemenu's part A was
   skipped: MATLAB's readdicomheader failed on the dump's CRLF line (now a crash case; the dump is
   also read line by line).
-- **To run**, with mrLoadRet not running, after `addpath(genpath('~/proj/mrTools')); addpath
-  ~/proj/mrPyTools/validation` -- filemenu_check once more (765e537 changed its part A and its
-  dicomInfo cases):
-  ```matlab
-  diary('~/proj/mrPyTools/validation/out/filemenu_check.log'); filemenu_check; diary off
-  ```
-  It writes into no session (a temporary folder; ~/.mrDefaults.mat put back as it was, deleted
-  if it made it; an mrErrorDlg stand-in raises an error the script records). Then `python
-  tools/reference_manifest.py --update filemenu` and `python -m pytest
-  tests/test_filemenu_reference.py --require-reference -rs` (expected: 12 passed, none skipped;
-  new there: part A whole and line by line -- 2 of its 26 lines MATLAB skips, so readdicomheader
-  fails on them alone --, the three crash dumps, 'none' without dicom information, and viewGet 3d
-  of the blank-before-'//' dump: true).
-  Optionally `glmv2plots_check('~/data/s001720171026',
+- **Done 2026-11-30, 14:33** (mrPyTools 4531e74, recorded): filemenu_check made again -- all 12
+  tests pass, part A whole and line by line, the three crash dumps, 'none' and the blank-dump
+  case included (details: "Session 11, part 3"). Nothing of session 11 is left to run in MATLAB.
+- **Optionally**, with mrLoadRet not running, after `addpath(genpath('~/proj/mrTools')); addpath
+  ~/proj/mrPyTools/validation`: `glmv2plots_check('~/data/s001720171026',
   '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3')` once more
   (section N gained 15 probes: large whole numbers in arrays, non-integer arrays with Inf), then
   `--update glmv2plots` and tests/test_glmv2plots_reference.py tests/test_mlab.py.
@@ -941,11 +938,10 @@ python -m pytest tests/test_plots_reference.py --require-reference -rs   # one M
 
 (`--require-reference` fails a missing or unrecorded reference: use it per suite, since phase0,
 phase4, phase5 and motion are missing everywhere.) Expected on the work Mac now, derived from the
-sandbox's run of 2026-11-30 afternoon (765e537, with his nineteen reference files): about 2822
-passed (2658, the 5 scipy cross-checks, the 159 GUI tests), 31 skipped -- the four missing
-suites' 22 tests, filemenu's part A (3, until filemenu_check is made again: Open items,
-"MATLAB-side validation"), the 3 roisConfidenceInterval comparisons MATLAB itself fails (its
-figures, its deconvolution path) and 3 more data-dependent skips.
+sandbox's run of 2026-11-30 afternoon (765e537, with his nineteen reference files; filemenu's part
+A made since): about 2825 passed (2661, the 5 scipy cross-checks, the 159 GUI tests), 28
+skipped -- the four missing suites' 22 tests, the 3 roisConfidenceInterval comparisons MATLAB
+itself fails (its figures, its deconvolution path) and 3 more data-dependent skips.
 
 The tests find the data in the places above by default. Elsewhere set `MRPY_TEST_SESSION`,
 `MRPY_TEST_ER_SESSION`, `MRPY_TEST_SURFRELAX` (.../s0017b/surfRelax) and `MRPY_TEST_FREESURFER`
@@ -962,10 +958,10 @@ exceptiongroup from the same venv or ~/proj/mrtools-python's, into /tmp/pp-<uid>
 `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... q-r`, `... s-s`, `...
 t-z` as eleven separate commands (20-110 s each; any letter range works, g1-g4 are file lists in
 the script; give parallel runs their own TMPDIR), or `... tests/test_x.py -k name -x` (the script
-already passes -q). Expected on 2026-11-30 afternoon (765e537): 279 + 406 + 89 + 76 + 170 + 134 +
-537 + 218 + 311 + 247 + 191 = 2658 passed, 37 skipped (the missing MATLAB reference suites and
-checks -- phase0, phase4, phase5, motion, filemenu's part A, glmv2plots' three
-roisConfidenceInterval comparisons MATLAB fails --, 5 scipy cross-checks, test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
+already passes -q). Expected on 2026-11-30 afternoon (765e537; filemenu_check made again at
+14:33): 279 + 409 + 89 + 76 + 170 + 134 + 537 + 218 + 311 + 247 + 191 = 2661 passed, 34 skipped
+(the missing MATLAB reference suites and checks -- phase0, phase4, phase5, motion, glmv2plots'
+three roisConfidenceInterval comparisons MATLAB fails --, 5 scipy cross-checks, test_gui.py). A part cut off by the ~180 s limit (exit 124, no summary line):
 split its letter range. pytest's short summary shows only the first line of an assertion message:
 re-run a failing test with `-x`.
 
@@ -1109,7 +1105,7 @@ recorded ones.
 | GLM_v2: the core, dialogs' params, glmAnalysis, glmPlot, the interrogators, ROI > Transform, Apply MotionComp Transforms (session 10) | glmv2_check, glmv2plots_check and glmv2tools_check (2026-11-29: glmAnalysis end to end in 12 configurations, ROI runs, three-block and three-batch runs, the dialogs' params, glmPlot's figures and controls; the interrogators' texts and figures; expandROI, divideROI, transformROIs, applyMotionCompTransform); before them literal transcriptions of the MATLAB code inside the tests, the 7T session's stored erAnal and MATLAB's own motion compensation of it | all agree (one documented difference: quoted text in ROI > Transform's arguments). Apply MotionComp Transforms: the transforms MATLAB stored beside each MotionComp scan, applied to its Raw scan, give that scan -- 1 of 377.4 million values differs, by one float32 step (a halfway case) |
 | GLM_v2 statistics fixes (session 10) | null simulations: tools/glmv2_null_simulation.py (the 7T design through concatTSeries' preprocessing, 200,000 voxels), tools/roibaseoverlay_null_simulation.py (4000 runs per condition) | effective df: every T and F test 4.9-5.1% at p < .05 (MATLAB's n-p-1: 5.2-8.8%); roiBaseOverlayPlot's modified t-test 3.0-5.2% (MATLAB's p: 52-89% for smooth images) |
 | ROI > Convert, Show > Set Group (session 11) | roimenu_check.m (his run, 2026-11-29 21:34: 26 conversions, the dialogs, convertROI, Set Group with MATLAB's own callbacks); before it literal transcriptions of convertROICorticalDepth.m inside the tests (synthetic flats and surfaces; lV1 on its flat and on the left surface) | 6 tests pass: every conversion, dialog and Set Group state as MATLAB's (with the documented fixes reproduced by `matlab=True`) |
-| File / Edit items: Use current scan, Export surface, Import ROI, Dicom Info, Copy / Paste sform, the Transforms dialogs (session 11) | transcriptions of the MATLAB code (readdicomheader on a dump of every kind of line, mlrExportOFF's text, importROI's conversions); the example session's dicomInfo; filemenu_check.m (his run, 2026-11-30 afternoon) | 9 tests pass (after 765e537: the test session's pixdim(6:8), the leftover auxParam MATLAB's two dicomInfo cases read); part A (readdicomheader) to compare: MATLAB failed on the dump's CRLF line -- the script made again will tell |
+| File / Edit items: Use current scan, Export surface, Import ROI, Dicom Info, Copy / Paste sform, the Transforms dialogs (session 11) | transcriptions of the MATLAB code (readdicomheader on a dump of every kind of line, mlrExportOFF's text, importROI's conversions); the example session's dicomInfo; filemenu_check.m (his runs, 2026-11-30 afternoon: made again at 14:33 after part A had failed in MATLAB on the dump's CRLF line) | 12 tests pass: readdicomheader on the whole dump and on each of its 26 lines (2 fail alone in MATLAB, as the port's matlab=True), the three dumps MATLAB fails on, Use current scan, Dicom Info's cases (scan 2's leftover auxParam cleared now; 'none' and viewGet 3d of the blank dump as MATLAB's), Import ROI, Copy / Paste sform, the Transforms dialogs, Export surface |
 | File > Print... (session 11) | strel's published neighbourhoods (strel('disk',5): 69 pixels in 9 x 9, 6 strels of 18), brute-force morphology, a statement-by-statement transcription of getROIPerimeterRGB; mrprint_check.m (his run, 2026-11-30) | 7 tests pass as made: the morphology, upSample/upBlur/blur (his upConv.m), getROIPerimeterRGB's 14 cases, mrPrint's figures and dialog rows; the documented fixes are the only differences |
 | Window > New Window (session 11) | Qt-free routing and busy-window tests (tests/test_windows.py), GUI tests with two windows (his run, 2026-11-30: they pass after d921b97 and 9360da3's test fix, re-run pending) | -- |
 | Edit Stimfile (session 11) | hand computations of makeTraces.m; the 7T session's ten stimfiles; a save round trip read back by getTaskParameters' logic; Save's writer on hand-built, compressed and MCOS-holding MAT files; editstimfile_check.m (his run, 2026-11-30) | 10 tests pass (after 226e081: the R2025a+ default colour of the trigger line, the figure size R2025b chooses, the automatic y limits' interval counts) |
