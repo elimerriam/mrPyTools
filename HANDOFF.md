@@ -247,8 +247,11 @@ flatviewer_check).
    same): Interrogate Overlay was broken in the real window too. Fixed in d921b97
    (core/windows.py window_method keeps a fixed signature; the two connections through lambdas;
    tests/test_windows.py emulates PySide's rule and reads mainwindow.py's connections). His full
-   GUI run also hung at test 80, test_mlranatomy_panel_controls_set_the_selected_surface (it had
-   passed the evening before): if it hangs again, Ctrl-C prints where.
+   GUI run after it: 155 passed, 4 failed, 1 error, no hang (the hang at test 80 the run before
+   came after those failures) -- the four were the tests' own assumptions (a real pointer's hover
+   moves; macOS ignoring a QMessageBox's title; the example session already holding a base of
+   the scan's name, so newBase asks for another name; a synthetic base without curCoords), fixed
+   in 9360da3: `python -m pytest -m gui tests/test_gui.py --lf -rs` re-runs them.
    Then the click-through. Viewing only, `python -m mrpytools.gui ~/data/s001720171026
    --read-only` (the left flat, group Averages, ROI lV1):
    1. ROI > Convert > Convert cortical depth (enabled on a flat or surface base): 'ROI cortical
