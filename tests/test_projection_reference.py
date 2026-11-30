@@ -69,11 +69,20 @@ def _cells(x):
 
 
 def _text(x):
+    """A MATLAB text as one str: a char row as it is; a char matrix (several rows, space padded)
+    or a cell of texts a line per row or cell; anything else str()."""
     if x is None or (not isinstance(x, str) and is_empty(x)):
         return ""
     if isinstance(x, str):
         return x
-    return "\n".join(_text(t) for t in _cells(x))
+    if isinstance(x, np.ndarray) and x.dtype.kind in "US":
+        if x.ndim == 2 and x.dtype.itemsize == np.dtype((x.dtype.kind, 1)).itemsize:
+            return "\n".join("".join(row).rstrip(" ") for row in x)
+        return "\n".join(str(t) for t in x.ravel(order="F"))
+    if isinstance(x, (list, tuple, MatStructArray)) or \
+            (isinstance(x, np.ndarray) and x.dtype == object):
+        return "\n".join(_text(t) for t in _cells(x))
+    return str(x)
 
 
 def _err(x) -> str:
@@ -226,6 +235,7 @@ def _run_cases(ref, root, monkeypatch, *, matlab_for=()):
                                                                  "projectionAnal"))
     case("concatEqual", _params(v, "CatTgt", [1], "Twice", None, None))
     case("concatUnequal", _params(v, "CatWhole", [1], "Twice2", None, None))
+    case("concatEqualRoi", _params(v, "CatTgt", [1], "Twice3", ["src"], ["tgt"]))
     return v, got
 
 
@@ -349,17 +359,32 @@ def test_warped_concatenation(ref, tmp_path, monkeypatch):
 def test_concatenations_of_concatenations(ref, tmp_path, monkeypatch):
     """MATLAB fails: two equal runs at the overlays (concatTSeries.m:447: the scan written, no
     concatInfo), unequal runs at projectOutMeanVector.m:199 (no scan); matlab=True fails alike.
-    Fixed: one run per scan."""
+    With src out of tgt (concatEqualRoi) the series MATLAB writes before failing has run 1's
+    projected frames in run 2's place at tgt's voxels (the write-back, :193-196). Fixed: one run
+    per scan."""
     cases = _part(ref.session, "B").cases
     eq, uneq = cases.concatEqual, cases.concatUnequal
     assert "different number of elements" in _err(eq)
     assert "1-by-20" in _err(uneq) and "1-by-24" in _err(uneq)
-    _, got = _run_cases(ref, str(tmp_path / "m"), monkeypatch,
-                        matlab_for=("concatEqual", "concatUnequal"))
+    labels = ["concatEqual", "concatUnequal"]
+    want = {"concatEqual": eq, "concatUnequal": uneq}
+    eqr = cases.get("concatEqualRoi")
+    if eqr is not None:                       # (a reference made before 2026-11-29's case 10b)
+        assert "different number of elements" in _err(eqr)
+        labels.append("concatEqualRoi")
+        want["concatEqualRoi"] = eqr
+        names = [str(n) for n in _cells(ref.session.roiNames)]
+        tgt = np.asarray(_cells(ref.session.roiCoords)[names.index("tgt")], dtype=int) - 1
+        d = np.asarray(eqr.data, dtype=float)
+        np.testing.assert_array_equal(d[tgt[0], tgt[1], tgt[2], 20:],
+                                      d[tgt[0], tgt[1], tgt[2], :20])
+    _, got = _run_cases(ref, str(tmp_path / "m"), monkeypatch, matlab_for=tuple(labels))
     assert "different number of elements" in got["concatEqual"]["error"]
     assert "1-by-20" in got["concatUnequal"]["error"]
-    for label, w in (("concatEqual", eq), ("concatUnequal", uneq)):
-        g = got[label]
+    for label in labels:
+        g, w = got[label], want[label]
+        if label == "concatEqualRoi":
+            assert "different number of elements" in g["error"]
         assert g["groupExists"] == bool(w.groupExists)
         assert g["nScans"] == int(w.nScans), label
         if g["nScans"]:
@@ -367,7 +392,7 @@ def test_concatenations_of_concatenations(ref, tmp_path, monkeypatch):
             _close(g["data"], w.data, rtol=1e-6, atol=1e-6 * np.nanmax(np.abs(w.data)))
     mlr.reset()
     _, fixed = _run_cases(ref, str(tmp_path / "f"), monkeypatch)
-    for label in ("concatEqual", "concatUnequal"):
+    for label in labels:
         assert fixed[label]["error"] == "" and fixed[label]["hasMat"]
         assert len(_cells(fixed[label]["concatInfo"].projection)) == 1
 

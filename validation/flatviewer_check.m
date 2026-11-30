@@ -29,9 +29,21 @@ function flatviewer_check(surfRelaxDir, sessionDir)
 %              buttonHandler, as a typed value and Return run it; the slider set, then
 %              mrFlatViewer('hSlider'), its Callback; last, an angle typed into the slider's text
 %              box, mrFlatViewer('edit'): editHandler, which in the patch view of a radius patch
-%              draws anatomy slice hPos -- harvesting after each step, and ends with
-%              Cancel (mrParamsClose(0)). Never OK: makeFlat's flattening is never reached and no
-%              patch file is written. Without the session only part A runs.
+%              draws anatomy slice hPos -- harvesting after each step, and ends with Cancel: what
+%              mrParamsDialog's cancelHandler does (gParams.ok = 0, uiresume), with the dialog's
+%              figure named -- cancelHandler itself (mrParamsClose(0)) resumes the current figure,
+%              which every drawing step has made the graph window (dispSurface / dispVolume:
+%              figure(gFlatViewer.f)), so MATLAB would wait for a button press. A second timer
+%              cancels a dialog that is still open once the steps are done or the first timer
+%              has given up, and any dialog after 10 minutes: no path leaves MATLAB waiting. Never
+%              OK: makeFlat's flattening is never reached and no patch file is written.
+%           C. mrFlatViewer of a real flat -- s0017b's x0017b_left_WM_Flat_77_44_114_Rad45.off,
+%              called with the patch alone, as importFlatOFF calls it -- driven the same way
+%              through whichSurface Patch, 3D Anatomy, Inner (White matter) surface, Patch and
+%              the colouring Rostral in red, recording after each the axes' View, YDir, XDir,
+%              CameraUpVector (and its mode, CameraPosition / Target), NextPlot and the state:
+%              the views the port models (imagesc(0) on axes held since the 3-D anatomy view), not
+%              yet checked against MATLAB. Without the session parts A and C run.
 %           Read-only: nothing is saved into the session or the surfRelax folder (the view is
 %           made with newView in memory and deleted; the function file goes to a folder of
 %           tempname, removed at the end); the figures are closed; ~/.mrDefaults.mat, which
@@ -40,8 +52,10 @@ function flatviewer_check(surfRelaxDir, sessionDir)
 %           mrDEFAULTS) are cleared. mrErrorDlg is a stand-in that raises its error during the
 %           script (mrTools' own stops in the debugger when the verbose preference is 'No'). A
 %           part that fails is recorded with its error message (its Python tests skip with it).
-%           Run it with mrLoadRet not running. ref.meta (referenceMeta.m) records the MATLAB
-%           version and the mrTools commit for validation/reference_manifest.json.
+%           Run it with mrLoadRet not running; it takes a minute or two (each of the three
+%           dialogs waits a moment, then closes by itself -- do not press its buttons).
+%           ref.meta (referenceMeta.m) records the MATLAB version and the mrTools commit for
+%           validation/reference_manifest.json.
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
@@ -69,7 +83,7 @@ if ~isempty(MLR) && isfield(MLR, 'views') && any(~cellfun(@isempty, MLR.views))
   error('(flatviewer_check) Please quit mrLoadRet first (mrQuit), then run flatviewer_check again.');
 end
 needed = {'mrFlatViewer', 'loadSurfOFF', 'findConnectionMatrix', 'find3DNeighbourDists', ...
-          'assignToNearest', 'dijkstra', 'mrParamsDialog', 'mrParamsGet', 'mrParamsClose'};
+          'assignToNearest', 'dijkstra', 'mrParamsDialog', 'mrParamsGet'};
 for i = 1:length(needed)
   if ~exist(needed{i}, 'file')
     error(['(flatviewer_check) %s is not on the MATLAB path: addpath(genpath(''~/proj/mrTools'')) ' ...
@@ -201,7 +215,7 @@ else
              {'popup', 'patchColoring', 'Current overlay with patch'}, ...
              {'popup', 'whichSurface', 'Patch'}, {'edit', 'y', 40}, ...
              {'slidertext', 'h', 30}};
-    b.flatCase = runViewer(flat, files, viewNum, steps);
+    b.flatCase = runViewer([{flat} files {viewNum}], steps, false);
     b.flatCase.startPoint = flat.startPoint;
     fprintf('(flatviewer_check) B1. the flat base done\n');
     % B2. the left surface base, clicked at vertex 5000's base coordinates
@@ -209,7 +223,8 @@ else
     cm = viewGet(v, 'baseCoordMap');
     inner = reshape(cm.innerCoords, [], 3);
     flat.startPoint = inner(5000, :);
-    b.surfCase = runViewer(flat, files, viewNum, {{'popup', 'whichSurface', 'Patch'}});
+    b.surfCase = runViewer([{flat} files {viewNum}], {{'popup', 'whichSurface', 'Patch'}}, ...
+                           false);
     b.surfCase.startPoint = flat.startPoint;
     fprintf('(flatviewer_check) B2. the surface base done\n');
     deleteView(viewGet(viewNum, 'view'));
@@ -219,6 +234,32 @@ else
   end
 end
 ref.b = b;
+clear global MLR
+clear global gFlatViewer
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% C. mrFlatViewer of a real flat: the views after the 3-D anatomy (held axes)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+c = struct('error', '');
+try
+  % (out of any session folder: with mrLoadRet not running, selectGraphWin's mrGlobals starts an
+  % MLR of the current directory, reading an mrSession.mat it finds there)
+  cd(tmpDir);
+  realFlat = fullfile(surfRelaxDir, 'x0017b_left_WM_Flat_77_44_114_Rad45.off');
+  if ~isfile(realFlat)
+    error('(flatviewer_check) %s is missing', realFlat);
+  end
+  c.flatFile = realFlat;
+  steps = {{'popup', 'whichSurface', 'Patch'}, {'popup', 'whichSurface', '3D Anatomy'}, ...
+           {'popup', 'whichSurface', 'Inner (White matter) surface'}, ...
+           {'popup', 'whichSurface', 'Patch'}, {'popup', 'patchColoring', 'Rostral in red'}};
+  c.realFlat = runViewer({realFlat}, steps, true);
+  fprintf('(flatviewer_check) C. the real flat done\n');
+catch err
+  c.error = getReport(err, 'extended', 'hyperlinks', 'off');
+  fprintf('(flatviewer_check) C. failed: %s\n', err.message);
+end
+ref.c = c;
 clear global MLR
 clear global gFlatViewer
 
@@ -276,41 +317,58 @@ global MLR %#ok<NUSED>
 v = newView;
 if isempty(v), error('(flatviewer_check) could not open a view on %s', sessionDir); end
 
-function r = runViewer(flat, files, viewNum, steps)
-% mrFlatViewer(flat, outer, inner, curv, anat, viewNum) -- its dialog waits in uiwait -- while a
-% timer runs ``steps`` through the dialog's own callbacks, harvests after each, and presses Cancel.
-% The timer ticks every 0.2 s (up to 60 s) until the dialog waits (dialogReady), then stops and
-% runs the steps: a tick that comes while mrFlatViewer is still loading or making the dialog
-% returns at once, so that the set-up can go on (MATLAB runs one callback at a time: a callback
-% that waited there would wait for ever)
+function r = runViewer(args, steps, light)
+% mrFlatViewer(args{:}) -- its modal dialog waits in uiwait (mrParamsDialog.m:472) -- while a timer
+% runs ``steps`` through the dialog's own callbacks, harvests after each (``light``: the axes' view
+% and the state only) and ends the dialog with Cancel (cancelDialog; never OK). The timer ticks
+% every 0.2 s (up to 180 s) until the dialog waits (dialogReady), then stops and runs the steps: a
+% tick that comes while mrFlatViewer is still loading or making the dialog returns at once, so
+% that the set-up can go on (MATLAB runs one callback at a time: a callback that waited there would
+% wait for ever). A second timer, the watchdog (every 2 s), cancels a dialog still open once the
+% steps are done (a Cancel that did not take) or the first timer has given up, and any dialog 10
+% minutes after the start whatever the first timer is doing: no path leaves MATLAB waiting.
 global gFlatviewerCheck
 gFlatviewerCheck = struct('error', '', 'steps', {steps}, 'out', {{}}, 'initial', [], ...
-                          'names', {{}}, 'ready', false);
-t = timer('StartDelay', 1, 'Period', 0.2, 'ExecutionMode', 'fixedSpacing', ...
-          'TasksToExecute', 300, 'TimerFcn', @viewerTimer);
+                          'names', {{}}, 'ready', false, 'busy', false, 'done', false, ...
+                          'light', logical(light), 'cancels', 0, 'watchdogCancels', 0, ...
+                          'started', tic);
+t = timer('Tag', 'flatviewer_check', 'StartDelay', 1, 'Period', 0.2, ...
+          'ExecutionMode', 'fixedSpacing', 'BusyMode', 'drop', 'TasksToExecute', 900, ...
+          'TimerFcn', @viewerTimer);
+w = timer('Tag', 'flatviewer_check', 'StartDelay', 5, 'Period', 2, ...
+          'ExecutionMode', 'fixedSpacing', 'BusyMode', 'drop', 'TimerFcn', @watchdogTimer);
 start(t);
+start(w);
 r = struct('error', '');
 try
-  r.retval = mrFlatViewer(flat, files{1}, files{2}, files{3}, files{4}, viewNum);
+  r.retval = mrFlatViewer(args{:});
 catch err
   r.error = getReport(err, 'extended', 'hyperlinks', 'off');
 end
-try, stop(t); delete(t); catch, end
+stopTimers([t w]);
 r.timerError = gFlatviewerCheck.error;
 r.ready = gFlatviewerCheck.ready;
+r.cancels = gFlatviewerCheck.cancels;
+r.watchdogCancels = gFlatviewerCheck.watchdogCancels;
 r.names = gFlatviewerCheck.names;
 r.initial = gFlatviewerCheck.initial;
 r.steps = gFlatviewerCheck.out;
 r.stepList = steps;
 clear global gFlatviewerCheck
 
+function stopTimers(ts)
+for i = 1:numel(ts)
+  try, stop(ts(i)); catch, end
+  try, delete(ts(i)); catch, end
+end
+
 function tf = dialogReady
 % whether mrFlatViewer's dialog is made and waiting: its OK button exists and its KeyPressFcn is
 % set -- the last thing mrParamsDialog does before uiwait (mrParamsDialog.m:466-472)
 global gParams
 tf = false;
-if isempty(gParams) || ~isfield(gParams, 'varinfo') || ~isfield(gParams, 'okButton') || ...
-    ~isfield(gParams, 'fignum')
+if isempty(gParams) || ~isstruct(gParams) || ~isfield(gParams, 'varinfo') || ...
+    ~isfield(gParams, 'okButton') || ~isfield(gParams, 'fignum') || isempty(gParams.fignum)
   return
 end
 if ~ishandle(gParams.okButton) || ~ishandle(gParams.fignum(1))
@@ -318,55 +376,117 @@ if ~ishandle(gParams.okButton) || ~ishandle(gParams.fignum(1))
 end
 tf = ~isempty(get(gParams.fignum(1), 'KeyPressFcn'));
 
+function n = cancelDialog
+% the dialog's Cancel as mrParamsDialog's cancelHandler does it -- gParams.ok = 0, uiresume
+% (mrParamsDialog.m:877-890) -- with the dialog's figure named: cancelHandler, and so
+% mrParamsClose(0), resumes the *current* figure, which every drawing step has made the graph
+% window (mrFlatViewer.m dispSurface / dispVolume: figure(gFlatViewer.f)), while mrParamsDialog
+% waits in uiwait on its own figure (made current at mrParamsDialog.m:463) -- MATLAB would wait
+% for a button press. The current figure is resumed too (harmless when it is not waiting).
+% Returns 1 if there was a dialog to cancel, else 0.
+global gParams
+n = 0;
+if isempty(gParams) || ~isstruct(gParams) || ~isfield(gParams, 'fignum') || isempty(gParams.fignum)
+  return
+end
+n = 1;
+gParams.ok = 0;
+try
+  if ishandle(gParams.fignum(1)), uiresume(gParams.fignum(1)); end
+catch
+end
+try
+  f = get(groot, 'CurrentFigure');            % (gcf would make a figure when there is none)
+  if ~isempty(f), uiresume(f); end
+catch
+end
+
 function viewerTimer(t, varargin)
 global gFlatviewerCheck
-global gParams
-if ~dialogReady
-  if get(t, 'TasksExecuted') >= get(t, 'TasksToExecute')
-    gFlatviewerCheck.error = '(flatviewer_check) the dialog did not come up within 60 s';
+ready = false;
+try
+  ready = dialogReady;
+catch
+end
+if ~ready
+  try
+    if get(t, 'TasksExecuted') >= get(t, 'TasksToExecute')
+      gFlatviewerCheck.error = '(flatviewer_check) the dialog did not come up within 180 s';
+      gFlatviewerCheck.done = true;           % (the watchdog cancels it if it comes up later)
+    end
+  catch
   end
   return
 end
-stop(t);
+try, stop(t); catch, end
 gFlatviewerCheck.ready = true;
+gFlatviewerCheck.busy = true;
 try
-  gFlatviewerCheck.names = cellfun(@(x) x.name, gParams.varinfo, 'UniformOutput', false);
-  gFlatviewerCheck.initial = harvestViewer(struct('action', 'initial', 'name', '', 'error', ''));
-  for k = 1:length(gFlatviewerCheck.steps)
-    step = gFlatviewerCheck.steps{k};
-    st = struct('action', step{1}, 'name', step{2}, 'value', step{3}, 'error', '');
-    try
-      switch step{1}
-        case 'edit'
-          editField(step{2}, step{3});
-        case 'popup'
-          choosePopup(step{2}, step{3});
-        case 'checkbox'
-          editField(step{2}, step{3});
-        case 'slider'
-          moveSlider(step{2}, step{3});
-        case 'slidertext'
-          typeSliderText(step{2}, step{3});
-      end
-    catch err
-      st.error = getReport(err, 'extended', 'hyperlinks', 'off');
-    end
-    try
-      st = harvestViewer(st);
-    catch err
-      st.harvestError = getReport(err, 'extended', 'hyperlinks', 'off');
-    end
-    gFlatviewerCheck.out{end+1} = st;
-  end
+  runSteps;
 catch err
-  gFlatviewerCheck.error = getReport(err, 'extended', 'hyperlinks', 'off');
+  gFlatviewerCheck.error = [gFlatviewerCheck.error ' / ' ...
+                            getReport(err, 'extended', 'hyperlinks', 'off')];
 end
+gFlatviewerCheck.busy = false;
+gFlatviewerCheck.done = true;
 % Cancel (never OK: makeFlat would go on to flatten and write the patch)
+gFlatviewerCheck.cancels = gFlatviewerCheck.cancels + cancelDialog;
+
+function watchdogTimer(w, varargin)
+% ends a dialog the steps' timer has left open: once the steps are done (a Cancel that did not
+% take) or the steps' timer gave up, and any dialog 10 minutes after the start
+global gFlatviewerCheck
 try
-  mrParamsClose(0);
+  if isempty(gFlatviewerCheck) || ~isstruct(gFlatviewerCheck), return, end
+  late = toc(gFlatviewerCheck.started) > 600;
+  if ~late && (gFlatviewerCheck.busy || ~gFlatviewerCheck.done), return, end
+  n = cancelDialog;
+  gFlatviewerCheck.watchdogCancels = gFlatviewerCheck.watchdogCancels + n;
+  if n && late && ~gFlatviewerCheck.done && gFlatviewerCheck.watchdogCancels == 1
+    gFlatviewerCheck.error = [gFlatviewerCheck.error ...
+                              ' / (flatviewer_check) the dialog was cancelled after 10 minutes'];
+  end
+catch
+end
+
+function runSteps
+% the steps through the dialog's callbacks, the dialog's fields and the figure harvested before
+% the first and after each
+global gFlatviewerCheck
+global gParams
+gFlatviewerCheck.names = cellfun(@(x) x.name, gParams.varinfo, 'UniformOutput', false);
+try
+  gFlatviewerCheck.initial = harvestViewer(struct('action', 'initial', 'name', '', ...
+                                                  'value', [], 'error', ''));
 catch err
-  gFlatviewerCheck.error = [gFlatviewerCheck.error ' / Cancel: ' err.message];
-  try, uiresume; catch, end
+  gFlatviewerCheck.initial = struct('action', 'initial', 'name', '', 'value', [], ...
+                                    'error', getReport(err, 'extended', 'hyperlinks', 'off'));
+end
+for k = 1:length(gFlatviewerCheck.steps)
+  step = gFlatviewerCheck.steps{k};
+  st = struct('action', step{1}, 'name', step{2}, 'value', step{3}, 'error', '');
+  try
+    switch step{1}
+      case 'edit'
+        editField(step{2}, step{3});
+      case 'popup'
+        choosePopup(step{2}, step{3});
+      case 'checkbox'
+        editField(step{2}, step{3});
+      case 'slider'
+        moveSlider(step{2}, step{3});
+      case 'slidertext'
+        typeSliderText(step{2}, step{3});
+    end
+  catch err
+    st.error = getReport(err, 'extended', 'hyperlinks', 'off');
+  end
+  try
+    st = harvestViewer(st);
+  catch err
+    st.harvestError = getReport(err, 'extended', 'hyperlinks', 'off');
+  end
+  gFlatviewerCheck.out{end+1} = st;
 end
 
 function k = fieldIndex(name)
@@ -412,13 +532,17 @@ set(gFlatViewer.hSliders.(sprintf('%sText', which)), 'String', num2str(value));
 mrFlatViewer('edit');
 
 function st = harvestViewer(st)
-% the dialog's fields, gFlatViewer's patch and state, and the figure
-global gFlatViewer
+% the dialog's fields, gFlatViewer's patch and state, and the figure (for a light harvest -- part
+% C -- the state, the sliders and the axes' view only). A real flat has no start vertex, start
+% point, radius or name
+global gFlatViewer gFlatviewerCheck
+light = isstruct(gFlatviewerCheck) && isfield(gFlatviewerCheck, 'light') && gFlatviewerCheck.light;
 st.params = mrParamsGet;
 f = gFlatViewer.flat;
-st.flat = struct('startVertex', f.startVertex, 'startPoint', f.startPoint, ...
-                 'radius', f.radius, 'name', f.name, 'Nvtcs', f.Nvtcs, 'Ntris', f.Ntris, ...
-                 'patchVertices', f.patch2parent(:, 2));
+st.flat = struct('Nvtcs', f.Nvtcs, 'Ntris', f.Ntris, 'patchVertices', f.patch2parent(:, 2));
+for n = {'startVertex', 'startPoint', 'radius', 'name'}
+  if isfield(f, n{1}), st.flat.(n{1}) = f.(n{1}); end
+end
 st.whichSurface = gFlatViewer.whichSurface;
 st.patchColoring = gFlatViewer.patchColoring;
 st.displayROIs = gFlatViewer.displayROIs;
@@ -432,10 +556,18 @@ st.sliders.hText = get(gFlatViewer.hSliders.hText, 'String');
 st.sliders.vText = get(gFlatViewer.hSliders.vText, 'String');
 ax = findobj(gFlatViewer.f, 'Type', 'axes');
 ax = ax(1);
+% (the view: View, YDir and CameraUpVector -- with its mode, auto after a reset by a high-level
+% imagesc on axes not held, manual after camup -- tell how the patch is seen from above)
 st.axes = struct('view', get(ax, 'View'), 'cameraUpVector', get(ax, 'CameraUpVector'), ...
+                 'cameraUpVectorMode', char(get(ax, 'CameraUpVectorMode')), ...
+                 'cameraPosition', get(ax, 'CameraPosition'), ...
+                 'cameraTarget', get(ax, 'CameraTarget'), ...
                  'xdir', char(get(ax, 'XDir')), 'ydir', char(get(ax, 'YDir')), ...
-                 'zdir', char(get(ax, 'ZDir')), 'title', get(get(ax, 'Title'), 'String'), ...
+                 'zdir', char(get(ax, 'ZDir')), 'title', {get(get(ax, 'Title'), 'String')}, ...
                  'nextPlot', char(get(ax, 'NextPlot')));
+if light
+  return
+end
 patchVtcs = f.patch2parent(:, 2);
 p = findobj(ax, 'Type', 'patch');
 st.patches = cell(1, numel(p));
@@ -525,20 +657,16 @@ for d = {fullfile(tmpDir, 'radius'), fullfile(tmpDir, 'errorstub')}
   if ~isempty(strfind(path, d{1})), rmpath(d{1}); end
 end
 clear mrErrorDlg flatviewerCheckFromRadius
-% a dialog left open (the timer failed): closed without OK
-global gParams
-if ~isempty(gParams) && isfield(gParams, 'fignum')
-  try, mrParamsClose(0); catch, end
-end
-timers = timerfindall;
+% the check's timers first (none may act during the clean-up), then a dialog left open -- an
+% interrupted run -- cancelled (never OK) and its figures deleted with the others below
+timers = timerfindall('Tag', 'flatviewer_check');
 for i = 1:numel(timers)
-  try
-    if strcmp(func2str(timers(i).TimerFcn), 'viewerTimer')
-      stop(timers(i));
-      delete(timers(i));
-    end
-  catch
-  end
+  try, stop(timers(i)); catch, end
+  try, delete(timers(i)); catch, end
+end
+global gParams
+if ~isempty(gParams) && isstruct(gParams) && isfield(gParams, 'fignum')
+  try, cancelDialog; catch, end
 end
 newFigs = setdiff(findall(0, 'Type', 'figure'), oldFigs);
 for i = 1:length(newFigs)

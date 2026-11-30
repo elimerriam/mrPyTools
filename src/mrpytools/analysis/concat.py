@@ -25,7 +25,18 @@ Fixed on purpose (``concat_tseries(..., matlab=True)`` reproduces MATLAB; docs/d
 the warp base scan, whose grid the warped data are on (MATLAB: in the scan's own grid); a scan that
 is itself a concatenation is projected as one run, as it is filtered (MATLAB splits it by its own
 runs and then fails making the overlays, after the time series are written and before concatInfo
-is); the ROIs are checked for voxels in every scan before anything is written."""
+is); the ROIs are checked for voxels in every scan before anything is written; a source whose mean
+is NaN or has a zero norm in a scan stops the command (analysis/projection.py
+``SourceMeanError``; MATLAB writes NaN into every target voxel).
+
+Not in MATLAB (data safety): a concatenation that stops with an error after it has begun writing
+-- the projection's error, a full disk, a MemoryError on a large run -- is taken out again (the
+new scan out of the group in memory and, when it was saved there, out of mrSession.mat; the files
+it wrote deleted, never one that was there before); MATLAB leaves a scan with some of its runs and
+no concatInfo, which event-related and GLM analyses would take for one run (``matlab=True``
+leaves it too). ``params.projectOutMeanVector`` without ``projectOutMeanVectorParams`` (a script)
+is refused before anything is written (MATLAB fails on the missing field after making the
+group)."""
 
 from __future__ import annotations
 
@@ -34,7 +45,7 @@ import os
 
 import numpy as np
 
-from ..core.mlr import SessionChangedError, check_session_file, mlr
+from ..core.mlr import SessionChangedError, check_session_file, mlr, save_session
 from ..core.mrinit import put_on_top_of_list
 from ..core.prefs import get_pref
 from ..core.view import delete_view, new_view, view_get, view_set
@@ -166,7 +177,8 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
                    matlab=False):
     """``[view params] = concatTSeries(view, params, 'justGetParams', 'defaultParams', 'scanList')``.
     Returns the params (None if cancelled). ``matlab=True``: the projection of a warped scan or of a
-    scan that is a concatenation as MATLAB computes it (module docstring)."""
+    scan that is a concatenation as MATLAB computes it, and a concatenation that fails half-way
+    left as far as it got (module docstring)."""
     progress = progress or mlr.progress
     if params is None:
         params = _ask_params(v, scan_list, default_params)
@@ -176,6 +188,8 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
         return None
     if just_get_params:
         return params
+    if _flag(params, "projectOutMeanVector"):
+        _projection_params(params)          # (not in MATLAB: a missing field, before anything)
     # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
     # computed or written, rather than when the new scan is saved (core/mlr.py)
     check_session_file("Concatenate time series")
@@ -203,16 +217,31 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
     return params
 
 
-def _projection_params(v, params):
-    """params.projectOutMeanVectorParams, or -- missing (a script that set only the checkbox,
-    where MATLAB fails on the missing field) -- projectOutMeanVectorParams' defaults: the whole
-    scan's mean projected out of every voxel."""
-    pomv = params.get("projectOutMeanVectorParams")
-    if isinstance(pomv, (MatStruct, dict)) and "sourceROI" in pomv and "targetROI" in pomv:
-        return pomv
-    mlr.disp("(concatTSeries) No projectOutMeanVectorParams: projecting the whole scan's mean "
-             "vector out of the whole scan")
-    return project_out_mean_vector_params(v, default_params=True)
+def _projection_params(params):
+    """params.projectOutMeanVectorParams as concatTSeries passes it to projectOutMeanVector
+    (concatTSeries.m:327): a struct with sourceROI and targetROI (projectOutMeanVectorParams'),
+    or what projectOutMeanVector takes for its source with the whole scan as target -- [] (None):
+    the whole scan, as MATLAB. Not in MATLAB's words: a missing field -- a script that set only
+    the checkbox; MATLAB fails on it (``Reference to non-existent field``) after it has made the
+    new group -- and a struct without sourceROI or targetROI (MATLAB: 'Passed in params structure
+    is not valid', then an error) raise a ValueError naming the field, before anything is
+    written."""
+    if "projectOutMeanVectorParams" not in params:
+        raise ValueError(
+            "(concatTSeries) params.projectOutMeanVector is set but params has no field "
+            "projectOutMeanVectorParams: the source and target ROIs of the projection, e.g. "
+            "MatStruct(sourceROI=cell_row(['lV1']), targetROI=None) -- None for the whole scan; "
+            "projectOutMeanVectorParams' defaults, the whole scan for both: "
+            "project_out_mean_vector_params(v, default_params=True). Nothing was written")
+    pomv = params.projectOutMeanVectorParams
+    if isinstance(pomv, (MatStruct, dict)):
+        missing = [f for f in ("sourceROI", "targetROI") if f not in pomv]
+        if missing:
+            raise ValueError(
+                f"(concatTSeries) params.projectOutMeanVectorParams has no field "
+                f"{' and no field '.join(missing)} (it needs sourceROI and targetROI: None for "
+                "the whole scan, or a cell of ROI names). Nothing was written")
+    return pomv
 
 
 def _scan_list(params) -> list:
@@ -224,7 +253,10 @@ def _check_projection_rois(v, params, group_num, matlab):
     (the warp base scan for a warped concatenation; ``matlab``: each scan's own grid)."""
     if not _flag(params, "projectOutMeanVector"):
         return
-    pomv = _projection_params(v, params)
+    pomv = _projection_params(params)
+    if not isinstance(pomv, (MatStruct, dict)):
+        # projectOutMeanVector(view, pomv, [], data): pomv is the source, the whole scan the target
+        pomv = MatStruct(sourceROI=pomv, targetROI=None)
     scans = _scan_list(params)
     if _flag(params, "warp") and not matlab:
         scans = [int(np.ravel(params.warpBaseScan)[0])]
@@ -234,51 +266,102 @@ def _check_projection_rois(v, params, group_num, matlab):
 
 def _concat(v, view_base, view_concat, params, group_num, progress, matlab=False):
     # the concatenation group as it is before the new scan: newScan and updateScan replace its
-    # scanParams/auxParams (they do not modify them), so these can be put back
+    # scanParams/auxParams (they do not modify them), so these can be put back; and the files its
+    # TSeries folder holds now, which a rollback never deletes
     concat_group = int(view_get(view_concat, "currentGroup"))
     g0 = mlr.groups[concat_group - 1]
-    before = (g0.get("scanParams"), g0.get("auxParams"), int(view_get(view_concat, "nScans")))
+    tdir = view_get(view_concat, "tseriesdir")
+    existed = set(os.listdir(tdir)) if os.path.isdir(tdir) else set()
+    before = (g0.get("scanParams"), g0.get("auxParams"), int(view_get(view_concat, "nScans")),
+              existed)
+    stamp = mlr.session_stamp
     try:
-        _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab)
+        done = _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab)
     except SessionChangedError:
         _forget_new_scan(view_concat, concat_group, before)
         raise
+    except BaseException:
+        # not in MATLAB, which leaves the scan as far as it got (matlab=True leaves it too)
+        if not matlab:
+            _forget_new_scan(view_concat, concat_group, before, error=True,
+                             resave=mlr.session_stamp is not stamp)
+        raise
+    if done is not None:
+        # projectionAnal once the concatenation is complete (its concatInfo saved): a failure
+        # here leaves the concatenation as it is
+        _projection_analysis(v, view_concat, *done)
 
 
-def _forget_new_scan(view_concat, concat_group, before):
-    """Not in MATLAB. Saving mrSession.mat was declined while the scans were being concatenated
-    (another program changed it; core/mlr.py): the new scan -- in memory without its concatInfo,
-    possibly with only some of the runs, which a later save would keep and event-related or GLM
-    analyses would take for one run -- is taken out of memory again and its file deleted."""
-    scan_params, aux_params, n_before = before
+def _forget_new_scan(view_concat, concat_group, before, *, error=False, resave=False):
+    """Not in MATLAB. The concatenation stopped after it had begun writing -- saving
+    mrSession.mat was declined (another program changed it; core/mlr.py), or (``error``) any
+    other exception: the projection's, a full disk, a MemoryError on a large run --: the new
+    scan, in memory without its concatInfo and possibly with only some of the runs, which a later
+    save would keep and event-related or GLM analyses would take for one run, is taken out of the
+    group again (the analyses of the views on the group reconciled, their current scan moved
+    back); the files this command wrote (the time series, the concatInfo file) are deleted --
+    never a file the TSeries folder held before the command --; ``resave``: mrSession.mat had
+    been saved with the new scan, so it is saved again without it."""
+    scan_params, aux_params, n_before, existed = before
     g = mlr.groups[concat_group - 1]
     added = [str(sp.get("fileName")) for sp in as_list(g.get("scanParams"))[n_before:]]
     g.scanParams = scan_params
     g.auxParams = aux_params
+    problems = []
+    if added:
+        from ..core.viewset_analysis import reconcile_analyses
+        try:
+            reconcile_analyses(view_concat)
+        except Exception as e:  # noqa: BLE001 (the command's own error is the one raised)
+            problems.append(f"the analyses of the views on the group were not reconciled ({e})")
     tdir = view_get(view_concat, "tseriesdir")
+    deleted = []
     for name in added:
-        _, hdr, img = nifti.nifti_paths(os.path.join(tdir, name))
-        for f in {hdr, img}:
+        path = os.path.join(tdir, name)
+        _, hdr, img = nifti.nifti_paths(path)
+        for f in dict.fromkeys((hdr, img, os.path.splitext(path)[0] + ".mat")):
+            if os.path.basename(f) in existed or not os.path.lexists(f):
+                continue
             try:
                 os.remove(f)
-            except OSError:
-                pass
+                deleted.append(os.path.basename(f))
+            except OSError as e:
+                problems.append(f"{f} was not deleted ({e})")
     for w in mlr.live_views():
         if view_get(w, "currentGroup") == concat_group:
             if view_get(w, "curScan") > n_before:
                 view_set(w, "curScan", n_before)
             mlr.gui_set(w, "nScans", n_before)
-    if added:
-        mlr.warn("(concatTSeries) mrSession.mat could not be saved, so the unfinished "
-                 f"concatenation was taken out again ({', '.join(added)} deleted)")
+    saved = False
+    if resave:
+        try:
+            save_session()
+            saved = True
+        except SessionChangedError:
+            problems.append("mrSession.mat was changed by another program and not saved again: "
+                            "it lists the unfinished scan until the session is saved")
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"mrSession.mat was not saved again ({e}): it lists the unfinished "
+                            "scan until the session is saved")
+    if added or problems:
+        files = f" ({', '.join(deleted)} deleted)" if deleted else ""
+        if error:
+            msg = ("(concatTSeries) Concatenate stopped with an error, so its unfinished scan was "
+                   f"taken out again{files}" + ("; mrSession.mat saved without it" if saved else ""))
+        else:
+            msg = ("(concatTSeries) mrSession.mat could not be saved, so the unfinished "
+                   f"concatenation was taken out again{files}")
+        mlr.warn(msg + "".join(f"; {p}" for p in problems))
 
 
 def _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab=False):
+    """The scans concatenated and concatInfo saved. Returns (save_scan, overlays, projections)
+    for projectionAnal, or None without the projection."""
     scans = [int(s) for s in np.ravel(params.scanList)]
     warp = bool(params.get("warp"))
     base_scan = int(np.ravel(params.warpBaseScan)[0]) if warp else scans[0]
     project = _flag(params, "projectOutMeanVector")
-    pomv = _projection_params(v, params) if project else None
+    pomv = _projection_params(params) if project else None
     projection_concat = []
     tr = view_get(view_base, "framePeriod", base_scan)
     voxel = np.ravel(view_get(view_base, "scanvoxelsize", base_scan))
@@ -328,14 +411,19 @@ def _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab
                      f"or a concat. Using a junk frame count of {np.median(tj):g}")
         total_junked.append(junk + (float(np.median(tj)) if tj.size else 0.0))
         data = ts
+        warped = False
         if warp:
             s2s = np.asarray(view_get(view_base, "scan2scan", base_scan, group_num, scan, group_num), dtype=float)
             if not np.array_equal(s2s, np.eye(4)):
                 M = swap_xy @ s2s @ swap_xy
                 mlr.disp(f"Transforming {params.groupName}:{scan} to match {params.groupName}:{base_scan}")
-                data = np.empty(dims + [nfr])
+                # Fortran order, as the scans are read: each frame one block, and the whole the
+                # voxels x frames matrix projectOutMeanVector reshapes it into without a copy
+                data = np.empty(dims + [nfr], order="F")
                 for f in range(nfr):
                     data[:, :, :, f] = warp_affine3(ts[:, :, :, f], M, np.nan, 0, params.warpInterpMethod, dims)
+                warped = True
+        del ts                                 # (the series as read: once warped, not needed)
         ftype = str(params.filterType).lower()
         flt = None
         d_dims = dims + [nfr]
@@ -355,14 +443,19 @@ def _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab
             # signal. MATLAB passes its view, set to this scan (concatTSeries.m:230, 235), so the
             # ROIs' voxels, the frames and concatInfo are this scan's; fixed: a warped scan's data
             # are in the warp base scan's grid, so its voxels are the base scan's, and a scan
-            # that is itself a concatenation is one run here, as it was filtered as one
+            # that is itself a concatenation is one run here, as it was filtered as one. A source
+            # mean with a NaN or a zero norm raises (SourceMeanError) before this run is written
+            name = (f"scan {params.groupName}:{scan}"
+                    + (f" warped onto scan {base_scan}" if warped else "")
+                    + f" (run {iscan} of the new concatenation)")
             if matlab:
                 roi, data = project_out_mean_vector(v, pomv, None, data, scan=scan, group=group_num,
-                                                    matlab=True)
+                                                    data_name=name, matlab=True)
             else:
                 roi, data = project_out_mean_vector(v, pomv, None, data,
                                                     scan=base_scan if warp else scan,
-                                                    group=group_num, concat_info=None, n_frames=nfr)
+                                                    group=group_num, concat_info=None, n_frames=nfr,
+                                                    data_name=name)
             dp = MatStruct()
             dp.sourceName = roi.sourceName
             dp.sourceMeanVector = roi.sourceMeanVector
@@ -375,7 +468,10 @@ def _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab
             mean = data.mean(axis=3)
             mean[mean == 0] = np.nan
             with np.errstate(invalid="ignore", divide="ignore"):
-                data = data / mean[:, :, :, None]
+                if data.flags.writeable:
+                    np.divide(data, mean[:, :, :, None], out=data)      # (in place: a run less)
+                else:
+                    data = data / mean[:, :, :, None]
         path, filename = os.path.split(view_get(view_base, "tseriesPath", scan))
         filename = os.path.splitext(filename)[0]
         base_group = view_get(view_base, "groupName")
@@ -437,8 +533,7 @@ def _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab
     matfile.savemat(os.path.join(tdir, os.path.splitext(tname)[0] + ".mat"),
                     {"evalstr": "view = newView; view = concatTSeries(view,params);", "params": params,
                      "concatInfo": info})
-    if project:
-        _projection_analysis(v, view_concat, save_scan, overlays, projection_concat)
+    return (save_scan, overlays, projection_concat) if project else None
 
 
 def _projection_overlays(view_concat, save_scan, projection_concat):

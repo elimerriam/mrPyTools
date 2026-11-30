@@ -231,7 +231,8 @@ SUITES: dict = {s.name: s for s in (
           ("tests/test_flatviewer_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; part A copies "
                 "makeFlatFromRadius into a temporary function file; part B (with the session) runs "
-                "mrFlatViewer on a view in memory, driven by a timer, ended with Cancel: nothing is "
+                "mrFlatViewer on a view in memory, part C on a real flat, each driven by a timer "
+                "and ended with Cancel (a watchdog cancels a dialog left open): nothing is "
                 "written; ~/.mrDefaults.mat put back"),
 )}
 

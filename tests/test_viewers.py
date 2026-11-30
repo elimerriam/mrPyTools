@@ -421,6 +421,54 @@ def test_flat_viewer_on_a_synthetic_patch(tmp_path, headless_ui):
     assert fv.result["flatFileName"] == "s_left_WM_Flat_5_6_7_Rad9.off" and fv.closed
 
 
+def _views_along(fv, headless_ui, steps):
+    """(top view?, YDir, azimuth, elevation) of the scene drawn after each (field, value) -- for
+    the 3-D anatomy the axes' YDir as modelled (its scene draws imagesc's downward rows in its
+    own geometry)."""
+    out = []
+    for field, value in steps:
+        fv.dialog_callback(dict(fv.params, **{field: value}))
+        s = headless_ui.scenes[-1].scene
+        volume = fv.which == 3
+        out.append((s.camera.is_top_view or volume, fv._ydir if volume else s.ydir,
+                    s.camera.azimuth, s.camera.elevation))
+    return out
+
+
+def test_a_real_flats_views_as_modelled(tmp_path, headless_ui):
+    """The views MATLAB's axes are modelled to keep for a real flat (FlatViewer's ``_held`` /
+    ``_top`` / ``_ydir``; flatviewer_check part C records MATLAB's View, YDir and CameraUpVector
+    for this sequence on s0017b's x0017b_left_WM_Flat_77_44_114_Rad45 -- pending): the patch from
+    above with y down (dispSurface's view([0 90]), then imagesc(0) on axes not held: View
+    [0 90], YDir 'reverse'); the 3-D anatomy (dispVolume: 'hold on', for good); a surface
+    turned by setViewAngle (YDir 'normal'); the patch again from above -- imagesc(0) on the held
+    axes changes neither the view nor YDir, so YDir stays 'normal', y up --; a new colouring
+    keeps it. Without the 3-D anatomy in between the patch is drawn y down each time."""
+    params, info = _flat_layout(tmp_path)
+    steps = [("whichSurface", "Patch"), ("whichSurface", "3D Anatomy"),
+             ("whichSurface", "Inner (White matter) surface"), ("whichSurface", "Patch"),
+             ("patchColoring", "Rostral in red")]
+    fv = VW.mr_flat_viewer(os.path.join(info["path"], params.flatFileName), show=False)
+    fv.params = fv.defaults()
+    fv.draw()
+    first = headless_ui.scenes[-1].scene
+    assert not first.camera.is_top_view and first.ydir == "normal"     # setViewAngle(0, 0)
+    views = _views_along(fv, headless_ui, steps)
+    assert [v[:2] for v in views] == [(True, "reverse"), (True, "reverse"), (False, "normal"),
+                                      (True, "normal"), (True, "normal")]
+    assert views[2][2:] == (0.0, 0.0)                      # switchToSurface: view(0, 0)
+    assert fv._held
+    fv.close()
+    fv = VW.mr_flat_viewer(os.path.join(info["path"], params.flatFileName), show=False)
+    fv.params = fv.defaults()
+    views = _views_along(fv, headless_ui, [steps[0], steps[2], steps[3], steps[4]])
+    assert [v[:2] for v in views] == [(True, "reverse"), (False, "normal"), (True, "reverse"),
+                                      (True, "reverse")]
+    assert not fv._held
+    fv.close()
+    assert not headless_ui.errors
+
+
 def test_flat_viewer_distortion_title_and_file_switches(tmp_path, headless_ui, monkeypatch):
     params, info = _flat_layout(tmp_path)
     warned = []
@@ -905,6 +953,11 @@ def test_the_flat_viewer_reads_each_surface_once_and_loads_the_anatomy_given(tmp
     matlab = VW.mr_flat_viewer(params.flatFileName, path=path, show=False)
     assert matlab.anat.filename.endswith("z_other.nii")      # MATLAB's: the last valid one
     assert matlab.lists["anatFileName"][0] == "z_other.nii"
+    # matlab_anatomy_order: MATLAB's choice although an anatomy is given
+    given = VW.mr_flat_viewer(params.flatFileName, None, None, None, "s_mprage_pp.nii",
+                              path=path, show=False, matlab_anatomy_order=True)
+    assert given.anat.filename.endswith("z_other.nii")
+    assert given.lists["anatFileName"][:2] == ["z_other.nii", "s_mprage_pp.nii"]
 
 
 def test_same_as_surface_follows_a_new_display_surface(tmp_path, headless_ui, monkeypatch):

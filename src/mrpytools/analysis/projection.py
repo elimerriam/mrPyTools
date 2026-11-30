@@ -29,8 +29,9 @@ vector of ROI numbers ([1 2]) is a time series matrix there, and an np.ndarray h
 
 Not in MATLAB (keywords): ``scan`` / ``group`` -- whose ROI coordinates, dimensions, concatInfo
 and number of frames are used (default: the view's current scan and group, MATLAB's only
-choice) --, ``concat_info`` (given: instead of the scan's own; None: one segment) and
-``n_frames`` (given: instead of viewGet nFrames). concatTSeries passes them (analysis/concat.py).
+choice) --, ``concat_info`` (given: instead of the scan's own; None: one segment), ``n_frames``
+(given: instead of viewGet nFrames) and ``data_name`` (how an error names the data: default
+'scan <group>:<scan>'). concatTSeries passes them (analysis/concat.py).
 
 MATLAB errors fixed (``matlab=True`` reproduces MATLAB; docs/differences.md "Concatenate:
 projectOutMeanVector"):
@@ -44,8 +45,15 @@ projectOutMeanVector"):
 * A target given as a time series matrix with a view: ``targetROI.scanCoords(1,:)`` of [] fails
   (:225); its write-back fails too (:194). Fixed: no linearCoords; the write-back raises a clear
   error (the matrix has no voxels to write into).
-* A source or target ROI without a voxel in the scan fails later, in the arithmetic; here a clear
-  error names the ROI.
+* A source or target ROI without a voxel in the scan fails later (thisLoadROITSeries, or the
+  arithmetic); here a clear error names the ROI.
+* A source whose mean time series has a NaN in a segment -- every voxel of the source NaN in
+  some frame (nanmean of NaNs: e.g. a source in the margin that a scan warped onto another day's
+  grid does not cover) -- or nothing left once detrended and demeaned (a constant or
+  straight-line mean: a zero norm) gives a NaN unit vector (0/0), and every target voxel of the
+  segment becomes NaN, silently. Here a clear error names the source and the segment
+  (:class:`SourceMeanError`), raised before anything is projected; concatTSeries then takes its
+  unfinished scan out again.
 """
 
 from __future__ import annotations
@@ -65,8 +73,8 @@ from ..render.rois import xform_roi_coords
 from .signalproc import event_related_detrend
 
 __all__ = ["project_out_mean_vector", "project_out_mean_vector_params", "project_out",
-           "check_rois", "WHOLE_SCAN", "SOURCE_TITLE", "TARGET_TITLE", "ALL_VOXELS_SOURCE",
-           "ALL_VOXELS_TARGET", "UNSET"]
+           "check_rois", "SourceMeanError", "WHOLE_SCAN", "SOURCE_TITLE", "TARGET_TITLE",
+           "ALL_VOXELS_SOURCE", "ALL_VOXELS_TARGET", "UNSET"]
 
 #: the first entry of projectOutMeanVectorParams' lists (putOnTopOfList('Whole scan', roiNames))
 WHOLE_SCAN = "Whole scan"
@@ -78,6 +86,18 @@ ALL_VOXELS_TARGET = "allVoxels_target"
 
 #: voxels done at a time by the arithmetic (each voxel's numbers do not depend on it)
 _CHUNK = 1 << 16
+
+#: a segment's source mean has nothing left once detrended and demeaned when that norm is below
+#: this fraction of the mean's own norm (what rounding leaves of a constant or straight line:
+#: ~1e-15; real data, float32 quantisation included, are many orders of magnitude above it)
+_ZERO_NORM = 1e-10
+
+
+class SourceMeanError(ValueError):
+    """Not in MATLAB: the source's mean time series cannot be projected out of a segment -- it has
+    a NaN there (no voxel of the source with data in some frame) or nothing left once detrended
+    and demeaned (a zero norm). MATLAB divides by the norm anyway: every target voxel of the
+    segment NaN."""
 
 
 class _Unset:
@@ -131,26 +151,74 @@ def project_out_mean_vector_params(v, default_params=False):
 # ----------------------------------------------------------------------------------------------
 # the arithmetic (projectOutMeanVector.m:150-201)
 # ----------------------------------------------------------------------------------------------
-def project_out(mean_vector_all_frames, target_tseries, segments, *, matlab=False):
+def _segment_name(i, n_seg, a, b, where) -> str:
+    """How an error names a segment: 'run i of n (frames a-b) of <where>', or for a single
+    segment ``where`` (else its frames)."""
+    frames = f"frames {a + 1}-{b + 1}"
+    if n_seg > 1:
+        return f"run {i + 1} of {n_seg} ({frames})" + ("" if where is None else f" of {where}")
+    return frames if where is None else where
+
+
+def _check_mean(seg, norm, place, source_name):
+    """Not in MATLAB: a segment's source mean ``seg`` with a NaN (or an Inf), or whose detrended,
+    demeaned ``norm`` is zero to rounding, raises :class:`SourceMeanError`."""
+    name = "the source" if source_name is None else f"the source, {source_name},"
+    bad = int(np.count_nonzero(~np.isfinite(seg)))
+    if bad:
+        raise SourceMeanError(
+            f"(projectOutMeanVector) The mean time series of {name} is NaN in {bad} of the "
+            f"{seg.size} frames of {place}: no voxel of the source has data there (each one is "
+            "NaN, e.g. outside the field of view of a scan warped onto another), so every target "
+            "voxel would become NaN. Nothing was projected")
+    if not norm > _ZERO_NORM * np.linalg.norm(seg):
+        raise SourceMeanError(
+            f"(projectOutMeanVector) The mean time series of {name} is constant, or a straight "
+            f"line, over the {seg.size} frames of {place}: nothing of it is left once detrended "
+            "and demeaned, so there is no component to project out (its norm is zero). Nothing "
+            "was projected")
+
+
+def _unit_vectors(mean_all, segments, check, source_name=None, where=None) -> list:
+    """projectOutMeanVector.m:153-159 for every segment, before anything is projected: the
+    source's mean over the segment's frames, detrended and demeaned (eventRelatedDetrend(x,1)),
+    over its norm. ``check``: a segment whose mean has a NaN, or a zero norm, raises
+    :class:`SourceMeanError` naming ``source_name`` and the segment (of ``where``)."""
+    vectors = []
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for i, (a, b) in enumerate(segments):
+            seg = mean_all[int(a):int(b) + 1]
+            mv = event_related_detrend(seg, demean=True)                # :156
+            norm = np.linalg.norm(mv)
+            if check:
+                _check_mean(seg, norm, _segment_name(i, len(segments), int(a), int(b), where),
+                            source_name)
+            vectors.append(mv / norm)                                   # :159
+    return vectors
+
+
+def project_out(mean_vector_all_frames, target_tseries, segments, *, matlab=False,
+                source_name=None, where=None):
     """projectOutMeanVector.m's loop on arrays: ``mean_vector_all_frames`` (the source's mean,
     one value per frame), ``target_tseries`` (voxels x frames; projected in place -- pass a
     copy), ``segments``: (first, last) 0-based, inclusive frame numbers. Returns a dict:
     ``projectionMagnitude``, ``r``, ``reconProjectionMagnitude`` (voxels x segments) and
     ``sourceMeanVector`` (segments x frames of a segment; a cell of rows when the segments differ
-    in length -- ``matlab=True``: MATLAB's error there)."""
+    in length -- ``matlab=True``: MATLAB's error there). A segment whose source mean has a NaN or
+    a zero norm raises :class:`SourceMeanError` (``source_name`` and ``where`` name the source
+    and the data in its message) before anything is projected -- ``matlab=True``: MATLAB's NaN
+    in every target voxel of that segment."""
     mean_all = np.ravel(np.asarray(mean_vector_all_frames, dtype=float))
+    vectors = _unit_vectors(mean_all, segments, not matlab, source_name, where)
     ts = target_tseries
     n = ts.shape[0]
     n_seg = len(segments)
     pm = np.zeros((n, n_seg))
     r = np.zeros((n, n_seg))
     recon = np.zeros((n, n_seg))
-    vectors = []
     with np.errstate(invalid="ignore", divide="ignore"):
-        for i, (a, b) in enumerate(segments):
+        for i, ((a, b), mv) in enumerate(zip(segments, vectors)):
             fr = slice(int(a), int(b) + 1)
-            mv = event_related_detrend(mean_all[fr], demean=True)      # :156
-            mv = mv / np.linalg.norm(mv)                               # :159
             for c0 in range(0, n, _CHUNK):
                 c1 = min(n, c0 + _CHUNK)
                 seg = event_related_detrend(np.array(ts[c0:c1, fr], dtype=float).T).T   # :164
@@ -162,12 +230,11 @@ def project_out(mean_vector_all_frames, target_tseries, segments, *, matlab=Fals
                 recon[c0:c1, i] = p / np.sqrt(np.sum(left * left, axis=0))             # :184
                 ts[c0:c1, fr] = seg
                 pm[c0:c1, i] = p
-            if vectors and vectors[0].size != mv.size and matlab:
+            if i and vectors[0].size != mv.size and matlab:
                 raise ValueError(
                     "(projectOutMeanVector) Unable to perform assignment because the size of the "
                     f"left side is 1-by-{vectors[0].size} and the size of the right side is "
                     f"1-by-{mv.size}.")
-            vectors.append(mv)
     if not vectors:
         smv = np.zeros((0, 0))
     elif all(x.size == vectors[0].size for x in vectors):
@@ -521,7 +588,7 @@ def _check_voxels(roi, what, scan, group, v):
 # ----------------------------------------------------------------------------------------------
 def project_out_mean_vector(v, source_roi=None, target_roi=None, tseries=None, *,
                             remove_junk=False, nargout=2, scan=None, group=None,
-                            concat_info=UNSET, n_frames=None, matlab=False):
+                            concat_info=UNSET, n_frames=None, data_name=None, matlab=False):
     """``[targetROI tSeries] = projectOutMeanVector(v, sourceROI, targetROI, tSeries,
     'removeJunk', removeJunk)``; returns ``(target_roi, tseries)`` (module docstring).
 
@@ -532,9 +599,11 @@ def project_out_mean_vector(v, source_roi=None, target_roi=None, tseries=None, *
     projected series. ``remove_junk`` (a scan that is not a concatenation): the frames after the
     scan's junk frames are projected and returned (MATLAB's removeJunk); otherwise frames 1 to
     nFrames of the data. ``v`` None: the matrix mode (no view; ``source_roi`` / ``target_roi``
-    time series matrices, voxels x frames). ``scan``, ``group``, ``concat_info``, ``n_frames``:
-    module docstring. ``matlab=True``: MATLAB's write-back of an ROI target (the first run's
-    frames into every later run) and its error for runs of unequal lengths."""
+    time series matrices, voxels x frames). ``scan``, ``group``, ``concat_info``, ``n_frames``,
+    ``data_name``: module docstring. A source whose mean has a NaN or a zero norm in a segment
+    raises :class:`SourceMeanError`. ``matlab=True``: MATLAB's write-back of an ROI target (the
+    first run's frames into every later run), its error for runs of unequal lengths and its NaN
+    projection of such a source."""
     params = source_roi
     if _is_struct(params):
         if "sourceROI" in params and "targetROI" in params:
@@ -592,7 +661,10 @@ def project_out_mean_vector(v, source_roi=None, target_roi=None, tseries=None, *
         tgt = tgt.reshape(1, -1)
     target.sourceName = source_name                                       # :143
     mlr.disp("(projectOutMeanVector) Projecting out vector.")
-    out = project_out(mean_all, tgt, segments, matlab=matlab)
+    if data_name is None and has_view:
+        data_name = f"scan {view_get(v, 'groupName', group)}:{int(scan)}"
+    out = project_out(mean_all, tgt, segments, matlab=matlab, source_name=source_name,
+                      where=data_name)
 
     # the data passed in, with the projected series written back (:186-198)
     tseries_out = None

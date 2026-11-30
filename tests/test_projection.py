@@ -250,6 +250,66 @@ def test_unequal_runs_and_matlab_error():
         P.project_out(mean, tgt.copy(), [(0, 11), (12, 29)], matlab=True)
 
 
+def test_source_mean_with_a_nan_or_nothing_left_raises():
+    """Not in MATLAB: a segment whose source mean has a NaN (every source voxel NaN in a frame:
+    nanmean of NaNs) or nothing left once detrended and demeaned (a constant or straight-line
+    mean: 0/0) would make every target voxel of the segment NaN; SourceMeanError names the
+    source and the segment before anything is projected. matlab=True: MATLAB's NaN."""
+    rng = np.random.default_rng(12)
+    mean = rng.standard_normal(30)
+    tgt = rng.standard_normal((4, 30)) + 10
+    bad = mean.copy()
+    bad[17] = np.nan                                            # in the second run
+    ts = tgt.copy()
+    with pytest.raises(P.SourceMeanError, match=r"of the source, src, is NaN in 1 of the 15 "
+                                                r"frames of run 2 of 2 \(frames 16-30\) of scan "
+                                                r"Raw:3: no voxel of the source has data"):
+        P.project_out(bad, ts, [(0, 14), (15, 29)], source_name="src", where="scan Raw:3")
+    np.testing.assert_array_equal(ts, tgt)                      # nothing projected, not run 1
+    out = P.project_out(bad, ts, [(0, 14), (15, 29)], matlab=True)
+    assert np.all(np.isnan(ts[:, 15:])) and np.all(np.isfinite(ts[:, :15]))
+    assert np.all(np.isnan(out["r"][:, 1])) and np.all(np.isfinite(out["r"][:, 0]))
+    # a constant, a straight line, zeros: no component to project out
+    for flat in (np.full(30, 100.0), 3 + 0.5 * np.arange(30.0), np.zeros(30)):
+        with pytest.raises(P.SourceMeanError, match=r"constant, or a straight line, over the 30 "
+                                                    r"frames of frames 1-30: nothing of it is left"):
+            P.project_out(flat, tgt.copy(), [(0, 29)])
+    # float32 data with a small variance are far from the threshold
+    small = (100 + 1e-4 * rng.standard_normal(30)).astype(np.float32).astype(float)
+    P.project_out(small, tgt.copy(), [(0, 29)])
+    # an isolated NaN in one source voxel is ignored by nanmean (MATLAB's too)
+    src = mean + 0.1 * rng.standard_normal((3, 30))
+    src[1, 4] = np.nan
+    P.project_out(nanmean(src, axis=0), tgt.copy(), [(0, 29)])
+
+
+def test_source_without_data_in_the_passed_series(sess):
+    v, datas, _ = sess
+    data = _data(datas, 0)
+    src = _coords(v, "src")
+    xs, ys, ss = (src[k].astype(int) - 1 for k in range(3))
+    data[xs[0], ys[0], ss[0], :] = np.nan                       # one voxel: ignored (nanmean)
+    P.project_out_mean_vector(v, "src", "tgt", data, scan=1, group=1)
+    data[xs, ys, ss, :] = np.nan                                # every voxel of the source
+    with pytest.raises(P.SourceMeanError, match=r"source, src, is NaN in 20 of the 20 frames of "
+                                                r"scan Raw:1: no voxel"):
+        P.project_out_mean_vector(v, "src", "tgt", data, scan=1, group=1)
+    with pytest.raises(P.SourceMeanError, match="20 frames of my data:"):
+        P.project_out_mean_vector(v, "src", "tgt", data, scan=1, group=1, data_name="my data")
+    # MATLAB: the target's voxels NaN, silently
+    _, out = P.project_out_mean_vector(v, "src", "tgt", data, scan=1, group=1, matlab=True)
+    tgt = _coords(v, "tgt")
+    assert np.all(np.isnan(out[tuple(tgt[k].astype(int) - 1 for k in range(3))]))
+    # a concatenation's run: named in the error
+    ci = MatStruct(n=2.0, runTransition=np.array([[1.0, 10.0], [11.0, 20.0]]))
+    data2 = _data(datas, 0)
+    data2[xs, ys, ss, 12] = np.nan
+    with pytest.raises(P.SourceMeanError, match=r"NaN in 1 of the 10 frames of run 2 of 2 "
+                                                r"\(frames 11-20\) of scan Raw:1"):
+        P.project_out_mean_vector(v, "src", None, data2, scan=1, group=1, concat_info=ci,
+                                  n_frames=20)
+
+
 # ------------------------------------------------------------------------- with a view and ROIs
 def _coords(v, name):
     from mrpytools.core.roi_coords import get_roi_coordinates
@@ -576,6 +636,35 @@ def test_reloaded_where_already_loaded_and_merged_on_a_second_concatenation(sess
                for c in headless_ui.calls_to("params_dialog"))
 
 
+def test_a_failed_concatenation_reconciles_the_analyses_of_the_views_on_its_group(sess,
+                                                                                 monkeypatch):
+    """A concatenation into a group a view shows with projectionAnal loaded fails half-way: the
+    new scan had given that analysis a slot (newScan reconciles the views on the group); taking
+    the scan out reconciles them again -- the overlays and d one scan long, as before."""
+    v, datas, _ = sess
+    concat_tseries(v, _concat_params(v))
+    g = view_get(v, "groupNum", "Concatenation")
+    view_set(v, "curGroup", g)
+    view_set(v, "newAnalysis", load_analysis_file(os.path.join(
+        mlr.home_dir, "Concatenation", "projectionAnal", "projectionAnal.mat")))
+
+    def shapes():
+        a = view_get(v, "analysis")
+        return [np.shape(o.data) for o in a.overlays] + [np.shape(a.d)]
+    assert set(shapes()) == {(1, 1)}
+    view_set(v, "curGroup", 1)
+    p = _concat_params(v)                            # Raw's scans into Concatenation again
+    view_set(v, "curGroup", g)
+
+    def fail(*a, **k):
+        raise MemoryError("(test) no memory for run 2")
+    monkeypatch.setattr(C, "append_tseries", fail)
+    with pytest.raises(MemoryError):
+        concat_tseries(v, p)
+    assert view_get(v, "nScans", g) == 1 and set(shapes()) == {(1, 1)}
+    assert all(cell_items(o.data)[0] is not None for o in view_get(v, "analysis").overlays)
+
+
 def test_dialogs_and_cancel(sess, headless_ui, monkeypatch):
     """The checkbox row, then the two lists; Cancel in either list ends the command with nothing
     written (no group)."""
@@ -612,22 +701,45 @@ def test_roi_without_voxels_stops_before_anything_is_written(sess):
     assert view_get(v, "groupNames") == ["Raw"]
 
 
-def test_missing_projection_params_project_the_whole_scan(sess, headless_ui):
+def test_missing_projection_params_are_refused(sess, headless_ui):
+    """A script that sets only the checkbox: MATLAB fails on the missing field
+    (concatTSeries.m:327) after it has made the new group; here a clear error naming the field
+    before anything is written (no group, no question about mrSession.mat). A struct without
+    sourceROI or targetROI likewise; [] -- None -- is MATLAB's whole scan out of the whole
+    scan."""
     v, datas, _ = sess
     p = concat_tseries(v, just_get_params=True, default_params=True)
     p.rmfield("projectOutMeanVectorParams")
     p.projectOutMeanVector = 1
+    with pytest.raises(ValueError, match="params has no field projectOutMeanVectorParams"):
+        concat_tseries(v, p)
+    p.projectOutMeanVectorParams = MatStruct(sourceROI=cell_row(["src"]))
+    with pytest.raises(ValueError, match="projectOutMeanVectorParams has no field targetROI"):
+        concat_tseries(v, p)
+    assert view_get(v, "groupNames") == ["Raw"]
+    assert not [c for c in headless_ui.calls_to("ask_question") if "mrSession.mat" in c.args[0]]
+    assert not os.path.exists(os.path.join(mlr.home_dir, "Concatenation"))
+    # without the checkbox the field is not needed
+    p.projectOutMeanVector = 0
+    p.rmfield("projectOutMeanVectorParams")
+    p.newGroupName = "Plain"
     concat_tseries(v, p)
-    g = view_get(v, "groupNum", "Concatenation")
-    ci = view_get(v, "concatInfo", 1, g)
+    assert "projection" not in view_get(v, "concatInfo", 1, view_get(v, "groupNum", "Plain"))
+    # [] (None): projectOutMeanVector(view, [], [], data) -- the whole scan out of the whole scan
+    p.projectOutMeanVector = 1
+    p.projectOutMeanVectorParams = None
+    p.newGroupName = "Empty"
+    concat_tseries(v, p)
+    ci = view_get(v, "concatInfo", 1, view_get(v, "groupNum", "Empty"))
     assert cell_items(ci.projection)[0].sourceName == "allVoxels_source"
-    assert any("No projectOutMeanVectorParams" in m for m in headless_ui.messages)
 
 
 def test_warped_scans_take_the_rois_voxels_in_the_warp_base_scan(tmp_path, monkeypatch):
     """Scan 2's sform is shifted by one voxel: warped onto scan 1, its data are in scan 1's
     grid, where the target ROI's voxels are (fixed); MATLAB takes them in scan 2's own grid
-    (matlab=True), one voxel off."""
+    (matlab=True), one voxel off. Both checked against the transcription at the base grid's
+    voxels: the shift is a whole voxel, so the linear warp is exact -- scan 2's voxel x at scan
+    1's x+1, NaN at x = 1."""
     datas, _ = _datas((21, 21), seed=7)
     v = _session(str(tmp_path / "s"), datas, translations=[(0, 0, 0), (2.0, 0, 0)],
                  monkeypatch=monkeypatch)
@@ -651,21 +763,83 @@ def test_warped_scans_take_the_rois_voxels_in_the_warp_base_scan(tmp_path, monke
         lm = [np.ravel(r.linearCoords).astype(int) for r in cell_items(lin_m)]
         assert np.array_equal(lf[0], lf[1]) and np.array_equal(lf[0], lm[0])
         assert not np.array_equal(lm[0], lm[1])                    # scan 2's own grid
-        # the fixed one projected the ROI's voxels in the warped data of scan 2 (NaN outside
-        # scan 2's field of view in both)
-        a2, b2 = fx[..., 21:], mt[..., 21:]
-        differs = ~((a2 == b2) | (np.isnan(a2) & np.isnan(b2)))
-        changed = np.flatnonzero(_flat(differs).any(axis=1)) + 1
-        assert changed.size and set(changed) <= set(lf[1]) | set(lm[1])
-        np.testing.assert_array_equal(np.isnan(fx[0, ..., 21:]), True)
+        nf = 20
+        # scan 2 warped onto scan 1's grid, written out: its voxel x at x+1, NaN at x = 1
+        warped = np.full(DIMS + (nf,), np.nan)
+        warped[1:] = _data(datas, 1)[:-1]
+        tgt = _coords(v, "tgt")
+        own = tgt - np.array([[1.0], [0.0], [0.0]])                # tgt in scan 2's own grid
+
+        def projected(coords):
+            x, y, s = (coords[k].astype(int) - 1 for k in range(3))
+            return ml_project(_flat(warped), warped[x, y, s, :], [np.arange(1, nf + 1)], warped,
+                              scan_coords=coords)["out"]
+        np.testing.assert_allclose(fx[..., nf:], projected(tgt), rtol=1e-6, atol=1e-4)
+        np.testing.assert_allclose(mt[..., nf:], projected(own), rtol=1e-6, atol=1e-4)
+        # the voxels of the target projected, the others as warped (NaN outside scan 2)
+        lin = np.ravel_multi_index(tuple(tgt[k].astype(int) - 1 for k in range(3)), DIMS,
+                                   order="F") + 1
+        np.testing.assert_array_equal(lf[1], np.sort(lin))
+        changed = np.flatnonzero(_flat(~((fx[..., nf:] == warped) | np.isnan(warped)))
+                                 .any(axis=1)) + 1
+        assert set(changed) == set(lin)
+        np.testing.assert_array_equal(np.isnan(fx[0, ..., nf:]), True)
+        # run 1, not warped, is the same both ways
+        np.testing.assert_array_equal(fx[..., :nf], mt[..., :nf])
     finally:
         mlr.reset()
 
 
-def test_concatenation_of_a_concatenation(sess, headless_ui):
+def test_a_warped_source_outside_the_scan_stops_and_the_scan_is_taken_out(tmp_path, monkeypatch,
+                                                                         headless_ui):
+    """A source ROI in the margin that scan 2, warped onto scan 1's grid, does not cover: its
+    voxels are NaN there, so its mean is NaN in every frame and the projection would make every
+    target voxel of the run NaN, silently. Fixed: SourceMeanError before run 2 is written, and
+    the unfinished concatenation (run 1, saved in mrSession.mat) taken out again. MATLAB takes
+    the ROI in scan 2's own grid, where it has no voxel, and fails (matlab=True: the ROI check,
+    before anything is written)."""
+    datas, _ = _datas((21, 21), seed=7)
+    v = _session(str(tmp_path / "s"), datas, translations=[(0, 0, 0), (2.0, 0, 0)],
+                 monkeypatch=monkeypatch)
+    try:
+        del mlr.warn                                    # (_session silenced it for mrInit)
+        view_set(v, "newROI", _scan_roi(v, [(1, 2, 2), (1, 3, 2)], "edge"))
+        appended = []
+        real = C.append_tseries
+        monkeypatch.setattr(C, "append_tseries",
+                            lambda *a, **k: (appended.append(1), real(*a, **k))[1])
+        base = dict(filterType="None", percentSignal=0, warp=1, warpBaseScan=1.0,
+                    warpInterpMethod="linear",
+                    projectOutMeanVectorParams=MatStruct(sourceROI=cell_row(["edge"]),
+                                                         targetROI=None))
+        with pytest.raises(P.SourceMeanError, match=r"source, edge, is NaN in 20 of the 20 "
+                                                    r"frames of scan Raw:2 warped onto scan 1 "
+                                                    r"\(run 2 of the new concatenation\)"):
+            concat_tseries(v, _concat_params(v, newGroupName="W", **base))
+        assert not appended                              # nothing of run 2 written
+        g = view_get(v, "groupNum", "W")
+        assert view_get(v, "nScans", g) == 0
+        assert os.listdir(os.path.join(mlr.home_dir, "W", "TSeries")) == []
+        disk = matfile.loadmat(os.path.join(mlr.home_dir, "mrSession.mat"))
+        from mrpytools.io.matfile import as_list
+        group = [x for x in as_list(disk["groups"]) if x.name == "W"][0]
+        assert is_empty(group.get("scanParams")) or len(as_list(group.scanParams)) == 0
+        (w,) = [w for w in headless_ui.warnings if "stopped with an error" in w]
+        assert "unfinished scan was taken out again" in w and "mrSession.mat saved without it" in w
+        assert len([x for x in mlr.views if x is not None]) == 1
+        with pytest.raises(ValueError, match="source ROI edge has no voxels in scan Raw:2"):
+            concat_tseries(v, _concat_params(v, newGroupName="WM", **base), matlab=True)
+        assert view_get(v, "groupNum", "WM") is None
+    finally:
+        mlr.reset()
+
+
+def test_concatenation_of_a_concatenation(sess, headless_ui, tmp_path, monkeypatch):
     """A scan that is itself a concatenation: projected as one run, as it is filtered (fixed);
     MATLAB projects each of its runs and then fails making the overlays (r has a column per
-    run), before concatInfo is saved (matlab=True)."""
+    run), before concatInfo is saved (matlab=True). With an ROI target MATLAB also writes each
+    run back into the series (projectOutMeanVector.m:193-196) -- run 2's target voxels get run
+    1's projected frames -- and writes that series (concatTSeries.m:385) before it fails."""
     v, datas, _ = sess
     first = concat_tseries(v, _concat_params(v, projectOutMeanVector=0, filterType="None"))
     assert first is not None
@@ -705,15 +879,57 @@ def test_concatenation_of_a_concatenation(sess, headless_ui):
     gf = view_get(v, "groupNum", "EqualFixed")
     assert np.shape(cell_items(view_get(v, "concatInfo", 1, gf).projection)[0]
                     .sourceMeanVector) == (1, 40)
+    # an ROI target, on a concatenation of two different runs of 20 frames (scan 1 twice would
+    # give two equal runs, whose projections agree whichever column is written back)
+    mlr.reset()
+    datas2, _ = _datas((21, 21), seed=6)
+    w = _session(str(tmp_path / "eq"), datas2, monkeypatch=monkeypatch)
+    view_set(w, "newROI", _scan_roi(w, [(1, 1, 1), (2, 1, 1), (2, 2, 1), (3, 2, 2)], "src"))
+    view_set(w, "newROI", _scan_roi(w, [(4, 5, 3), (3, 5, 3), (1, 4, 2)], "tgt", "blue"))
+    concat_tseries(w, _concat_params(w, projectOutMeanVector=0, filterType="None",
+                                     percentSignal=0))
+    view_set(w, "curGroup", view_get(w, "groupNum", "Concatenation"))
+    r = concat_tseries(w, just_get_params=True, default_params=True)
+    for key, val in dict(projectOutMeanVector=1, filterType="None", percentSignal=0,
+                         newGroupName="RoiMatlab",
+                         projectOutMeanVectorParams=MatStruct(sourceROI=cell_row(["src"]),
+                                                              targetROI=cell_row(["tgt"]))).items():
+        r[key] = val
+    with pytest.raises(ValueError, match="different number of elements"):
+        concat_tseries(w, r, matlab=True)
+    source, _ = _read_concat(w, "Concatenation")                   # its two runs, as written
+    src, tgt = _coords(w, "src"), _coords(w, "tgt")
+    xs, ys, ss = (src[k].astype(int) - 1 for k in range(3))
+    x, y, s = (tgt[k].astype(int) - 1 for k in range(3))
+    got, gr = _read_concat(w, "RoiMatlab")
+    assert view_get(w, "concatInfo", 1, gr) is None               # (MATLAB: no concatInfo)
+    np.testing.assert_array_equal(got[x, y, s, 20:], got[x, y, s, :20])   # run 1's frames twice
+    want = ml_project(source[xs, ys, ss, :], source[x, y, s, :],
+                      [np.arange(1, 21), np.arange(21, 41)], source, scan_coords=tgt)
+    np.testing.assert_allclose(got, want["out"], rtol=1e-6, atol=1e-4)
+    # fixed: the scan one run of 40 frames, the transcription with one segment
+    r.newGroupName = "RoiFixed"
+    concat_tseries(w, r)
+    fixed, gx = _read_concat(w, "RoiFixed")
+    one = ml_project(source[xs, ys, ss, :], source[x, y, s, :], [np.arange(1, 41)], source,
+                     scan_coords=tgt)
+    np.testing.assert_allclose(fixed, one["out"], rtol=1e-6, atol=1e-4)
+    assert not np.allclose(fixed[x, y, s, 20:], fixed[x, y, s, :20])
+    pr = cell_items(view_get(w, "concatInfo", 1, gx).projection)
+    assert len(pr) == 1
+    np.testing.assert_allclose(pr[0].sourceMeanVector, one["sourceMeanVector"], rtol=1e-6,
+                               atol=1e-9)
 
 
 # ----------------------------------------------------- GLM_v2's noise model of the preprocessing
-@pytest.mark.parametrize("filter_type", ["Detrend and highpass", "Detrend only"])
-def test_glmv2_noise_model_is_what_concat_did(sess, filter_type):
+@pytest.mark.parametrize("filter_type, lost", [("Detrend and highpass", 1), ("Detrend only", 1),
+                                               ("None", 2)])
+def test_glmv2_noise_model_is_what_concat_did(sess, filter_type, lost):
     """preprocessing_noise_model reads concatInfo.projection{r}.sourceMeanVector (a row of the
     run's length) and models detrend-then-remove-u on top of the filter: applied to a voxel's
     input series it gives exactly what concatTSeries wrote (percentSignal off: linear; the data
-    are written as float32)."""
+    are written as float32). The projection takes one degree of freedom per run after a filter
+    that detrends, two after 'None' (its own detrend removes the slope, which nothing had)."""
     from mrpytools.analysis.glmv2 import preprocessing_noise_model
     v, datas, _ = sess
     concat_tseries(v, _concat_params(v, filterType=filter_type, percentSignal=0))
@@ -730,9 +946,45 @@ def test_glmv2_noise_model_is_what_concat_did(sess, filter_type):
     ci2 = MatStruct(**{k: ci[k] for k in ci.fieldnames if k != "projection"})
     m2 = preprocessing_noise_model(ci2, percent_signal=False)
     assert not np.allclose(m2.operators[0], model.operators[0])
-    # one degree of freedom fewer per run (trace of K K' over the run's frames)
+    # the degrees of freedom the projection takes per run (the rank of K, over the run's frames)
     for k1, k2 in zip(model.operators, m2.operators):
-        assert np.linalg.matrix_rank(k1) == np.linalg.matrix_rank(k2) - 1
+        assert np.linalg.matrix_rank(k1) == np.linalg.matrix_rank(k2) - lost
+
+
+@pytest.mark.parametrize("filter_type, lost", [("None", 2), ("Detrend only", 1)])
+def test_glmv2_noise_model_and_the_voxels_outside_an_roi_target(sess, filter_type, lost):
+    """An ROI target: the model -- every voxel projected, concatInfo does not say which were --
+    is exact for the target's voxels; the others lost only what the filter took (with 'None'
+    nothing: concatTSeries wrote them as they were), so for them the model is conservative by
+    the degrees of freedom the projection takes: two per run after 'None', one after a filter
+    that detrends."""
+    from mrpytools.analysis.glmv2 import preprocessing_noise_model
+    v, datas, _ = sess
+    concat_tseries(v, _concat_params(v, filterType=filter_type, percentSignal=0,
+                                     projectOutMeanVectorParams=MatStruct(
+                                         sourceROI=None, targetROI=cell_row(["tgt"]))))
+    cat, g = _read_concat(v)
+    ci = view_get(v, "concatInfo", 1, g)
+    model = preprocessing_noise_model(ci, percent_signal=False)
+    ci2 = MatStruct(**{k: ci[k] for k in ci.fieldnames if k != "projection"})
+    unprojected = preprocessing_noise_model(ci2, percent_signal=False)
+    tgt = _coords(v, "tgt")
+    inside = np.zeros(DIMS, bool)
+    inside[tuple(tgt[k].astype(int) - 1 for k in range(3))] = True
+    inside = inside.reshape(-1, order="F")                     # (MATLAB's linear order)
+    for r, (a, b) in enumerate(np.asarray(ci.runTransition, dtype=int)):
+        raw = _flat(np.asarray(datas[r][..., JUNK:], dtype=float))
+        got = _flat(cat[..., a - 1:b])
+        k, k0 = model.operators[r], unprojected.operators[r]
+        np.testing.assert_allclose(got[inside], raw[inside] @ k.T, rtol=0,
+                                   atol=2e-5 * np.abs(raw).max())
+        np.testing.assert_allclose(got[~inside], raw[~inside] @ k0.T, rtol=0,
+                                   atol=2e-5 * np.abs(raw).max())
+        if filter_type == "None":
+            np.testing.assert_array_equal(got[~inside], raw[~inside].astype(np.float32))
+        m = b - a + 1
+        assert np.linalg.matrix_rank(k0) == np.linalg.matrix_rank(k) + lost
+        assert np.linalg.matrix_rank(k) == m - 2
 
 
 # ----------------------------------------------------------------- the interrogator
@@ -833,6 +1085,40 @@ def test_interrogator_early_returns_and_another_analysis(projected, headless_ui)
         project_out_mean_vector_plot(v, 1, 1, 1, 1, 1, matlab=True)
 
 
+def test_interrogator_overlay_of_a_run_the_scan_does_not_have(tmp_path, monkeypatch, headless_ui):
+    """Two concatenations merged into one projectionAnal -- scans 1-3 (r1 r2 r3 mean_r) and
+    scans 1-2 (r1 r2 mean_r) --: r3 clicked in the two-run scan. MATLAB reads run 3's frames from
+    that scan's concatInfo (projectOutMeanVectorPlot.m:38) before it checks that the overlay has
+    data for the scan (:53), and fails; fixed: the check first, with MATLAB's message."""
+    datas, _ = _datas((21, 21, 21), seed=3)
+    v = _session(str(tmp_path / "s"), datas, monkeypatch=monkeypatch)
+    try:
+        concat_tseries(v, _concat_params(v))
+        concat_tseries(v, _concat_params(v, scanList=np.array([[1.0, 2.0]])))     # (Merge)
+        g = view_get(v, "groupNum", "Concatenation")
+        view_set(v, "curGroup", g)
+        view_set(v, "newAnalysis", load_analysis_file(os.path.join(
+            mlr.home_dir, "Concatenation", "projectionAnal", "projectionAnal.mat")))
+        names = view_get(v, "overlayNames")
+        o = names.index("r3") + 1
+        view_set(v, "curOverlay", o)
+        view_set(v, "curScan", 2)
+        assert project_out_mean_vector_plot(v, o, 2, 1, 1, 1) is None
+        assert headless_ui.messages[-1] == \
+            "(projectOutMeanVectorPlot) Overlay does not exist for scan 2"
+        with pytest.raises(IndexError, match="Index in position 1 exceeds array bounds. Index "
+                                             "must not exceed 2."):
+            project_out_mean_vector_plot(v, o, 2, 1, 1, 1, matlab=True)
+        view_set(v, "curScan", 1)                        # the three-run scan: drawn
+        spec = project_out_mean_vector_plot(v, o, 1, 1, 1, 1)
+        assert spec.panels[0].traces[0].label == "tSeries (Scan 3)"
+        # r2 in the two-run scan: drawn
+        view_set(v, "curOverlay", names.index("r2") + 1)
+        assert project_out_mean_vector_plot(v, 2, 2, 1, 1, 1) is not None
+    finally:
+        mlr.reset()
+
+
 def test_interrogator_event_related_row(tmp_path, monkeypatch, headless_ui):
     """'mean_r' with an erAnal loaded: the third row, getr2timecourse of the series, the series
     before the projection and the projection vector with that analysis' design."""
@@ -927,20 +1213,27 @@ def test_mr_disp_overlay_scans_view_and_analysis_struct(sess, headless_ui):
     w2, a2 = mr_disp_overlay([m, m], [1, 2, 2], 1, v)
     assert a2 is None and "(mrDispOverlay) Only 2 overlays found for 3 scans" in \
         headless_ui.messages
-    # an analysis struct passed in: its overlay of the same name lends its interrogator
+    # an analysis struct passed in: MATLAB never sets interrogatorFound (mrDispOverlay.m:168-176),
+    # so the overlay gets 'timecoursePlot' even where the analysis' overlay of that name has
+    # another -- kept; fix_interrogator=True lends that overlay's interrogator
     anal = MatStruct(name="erA", type="erAnal", groupName="Raw", reconcileFunction=
                      "defaultReconcileParams", params=MatStruct(scanNum=1.0),
                      overlays=None)
     w3 = new_view()
     view_set(w3, "curGroup", 1)
     _, a3 = mr_disp_overlay(m, 1, anal, w3, overlayName="r2")
+    assert list(a3.overlays)[-1].interrogator == "timecoursePlot"
     view_set(w3, "interrogator", "eventRelatedPlot")
     a3 = view_get(w3, "analysis")
-    _, a4 = mr_disp_overlay(m * 3, 1, a3, w3, overlayName="r2")
+    assert list(a3.overlays)[-1].interrogator == "eventRelatedPlot"
+    _, a4 = mr_disp_overlay(m * 3, 1, a3, w3, overlayName="r2", fix_interrogator=True)
     assert list(a4.overlays)[-1].interrogator == "eventRelatedPlot"
-    _, a5 = mr_disp_overlay(m * 4, 1, view_get(w3, "analysis"), w3, overlayName="r2",
-                            matlab=True)
-    assert list(a5.overlays)[-1].interrogator == "timecoursePlot"
+    _, a5 = mr_disp_overlay(m * 4, 1, view_get(w3, "analysis"), w3, overlayName="r2")
+    assert list(a5.overlays)[-1].interrogator == "timecoursePlot"         # MATLAB's, the default
+    # the interrogator option wins either way
+    _, a6 = mr_disp_overlay(m * 5, 1, view_get(w3, "analysis"), w3, overlayName="r2",
+                            interrogator="glmPlot", fix_interrogator=True)
+    assert list(a6.overlays)[-1].interrogator == "glmPlot"
     with pytest.raises(TypeError, match="unknown option"):
         mr_disp_overlay(m, 1, 1, v, colormaptype="x")
     with pytest.raises(ValueError, match="one scan only"):
@@ -948,6 +1241,18 @@ def test_mr_disp_overlay_scans_view_and_analysis_struct(sess, headless_ui):
 
 
 # ------------------------------------------------------------- the example session, read only
+def test_reference_text_of_a_char_matrix():
+    """tests/test_projection_reference.py's _text: a char matrix (MATLAB's several-row char
+    array, rows space padded) is a line per row -- it recursed forever on one."""
+    from test_projection_reference import _text
+    m = np.array([list("ab "), list("cde")], dtype="<U1")
+    assert _text(m) == "ab\ncde"
+    assert _text(cell_row(["x", m])) == "x\nab\ncde"
+    assert _text(np.array(["one", "two"])) == "one\ntwo"
+    assert _text(None) == "" and _text("t") == "t" and _text(np.zeros((0, 0))) == ""
+    assert _text(3.0) == "3.0"
+
+
 @pytest.mark.session
 def test_example_session_lv1_read_only(session_dir):
     """lV1 (mrLastView.mat) as the source on the example session's Averages scan 1, a subset

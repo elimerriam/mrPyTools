@@ -203,3 +203,113 @@ def test_a_concatenation_whose_save_is_declined_is_taken_out(sess3, headless_ui,
     assert _tseries_files(home) == []
     assert any("unfinished concatenation was taken out again" in w for w in headless_ui.warnings)
     assert len([v for v in mlr.views if v is not None]) == 1    # (the command's views are gone)
+
+
+def test_a_declined_save_with_the_projection_on_takes_the_scan_out(sess3, headless_ui,
+                                                                    monkeypatch):
+    """As above with projectOutMeanVector (the whole scan out of the whole scan): the save of the
+    second run is declined after its projection; the scan is taken out, no projectionAnal."""
+    from mrpytools.analysis import concat as cc
+    from mrpytools.core.mlr import SessionChangedError
+    v, _ = sess3
+    del mlr.warn
+    home = mlr.home_dir
+    real = cc.save_new_tseries
+    monkeypatch.setattr(cc, "save_new_tseries",
+                        lambda *a, **k: (real(*a, **k), _matlab_saves(home))[0])
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    p.projectOutMeanVector = 1
+    with pytest.raises(SessionChangedError):
+        concat_tseries(v, p)
+    g = view_get(v, "groupNum", "Concatenation")
+    assert view_get(v, "nScans", g) == 0 and _tseries_files(home) == []
+    assert not os.path.exists(os.path.join(home, "Concatenation", "projectionAnal"))
+    assert any("unfinished concatenation was taken out again" in w for w in headless_ui.warnings)
+
+
+def _scans_on_disk(home, group):
+    from mrpytools.io.matfile import as_list, is_empty
+    s = matfile.loadmat(os.path.join(home, "mrSession.mat"))
+    g = [x for x in as_list(s["groups"]) if x.name == group][0]
+    return 0 if is_empty(g.get("scanParams")) else len(as_list(g.scanParams))
+
+
+@pytest.mark.parametrize("matlab", [False, True])
+def test_a_concatenation_that_fails_half_way_is_taken_out(sess3, headless_ui, monkeypatch, matlab):
+    """Not in MATLAB: any error once the first run is written and saved (here a MemoryError
+    appending the second run, as a 1 GB 7T run can) takes the new scan out of the group in memory
+    and out of mrSession.mat, and deletes the files this command wrote -- never one the TSeries
+    folder held before (an earlier concatenation's, whose scan stays as it was). MATLAB, and
+    matlab=True, leave a scan with one run and no concatInfo, saved in mrSession.mat, which
+    event-related and GLM analyses would take for one run."""
+    from mrpytools.analysis import concat as cc
+    v, _ = sess3
+    del mlr.warn
+    home = mlr.home_dir
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    p.filterType = "None"
+    concat_tseries(v, p)                                       # an earlier one: kept
+    g = view_get(v, "groupNum", "Concatenation")
+    before = _tseries_files(home)
+    assert view_get(v, "nScans", g) == 1 and _scans_on_disk(home, "Concatenation") == 1
+    calls = []
+
+    def fail(*a, **k):
+        calls.append(1)
+        raise MemoryError("(test) no memory for run 2")
+    monkeypatch.setattr(cc, "append_tseries", fail)
+    with pytest.raises(MemoryError, match="no memory for run 2"):
+        concat_tseries(v, p, matlab=matlab)
+    assert len(calls) == 1
+    if matlab:
+        assert view_get(v, "nScans", g) == 2 and _scans_on_disk(home, "Concatenation") == 2
+        assert view_get(v, "concatInfo", 2, g) is None and view_get(v, "nFrames", 2, g) == T - JUNK
+        assert len(_tseries_files(home)) == len(before) + 2      # (the new .hdr/.img, no .mat)
+        assert not any("stopped with an error" in w for w in headless_ui.warnings)
+    else:
+        assert view_get(v, "nScans", g) == 1 and _scans_on_disk(home, "Concatenation") == 1
+        assert _tseries_files(home) == before
+        assert view_get(v, "concatInfo", 1, g).n == 3             # the earlier one intact
+        (w,) = [w for w in headless_ui.warnings if "stopped with an error" in w]
+        assert "unfinished scan was taken out again" in w and "mrSession.mat saved without it" in w
+    assert len([x for x in mlr.views if x is not None]) == 1
+
+
+def test_an_error_before_anything_is_saved_leaves_mrsession_alone(sess3, headless_ui,
+                                                                   monkeypatch):
+    """An error in the first run, before its scan is added: nothing to take out, mrSession.mat
+    not saved again, no warning."""
+    from mrpytools.analysis import concat as cc
+    v, _ = sess3
+    del mlr.warn
+    home = mlr.home_dir
+
+    def unreadable(*a, **k):
+        raise OSError("(test) unreadable")
+    saves = []
+    monkeypatch.setattr(cc, "load_tseries", unreadable)
+    monkeypatch.setattr(cc, "save_session", lambda *a, **k: saves.append(1))
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    with pytest.raises(OSError, match="unreadable"):
+        concat_tseries(v, p)
+    g = view_get(v, "groupNum", "Concatenation")
+    assert view_get(v, "nScans", g) == 0 and _tseries_files(home) == [] and saves == []
+    assert not any("taken out again" in w for w in headless_ui.warnings)
+
+
+def test_a_failure_saving_projection_anal_leaves_a_complete_concatenation(sess3, monkeypatch):
+    """projectionAnal is saved once the concatenation is complete (concatInfo saved): a failure
+    there leaves the concatenation as it is (MATLAB saves projectionAnal first)."""
+    from mrpytools.analysis import concat as cc
+    v, _ = sess3
+
+    def fail(*a, **k):
+        raise OSError("(test) disk full")
+    monkeypatch.setattr(cc, "_projection_analysis", fail)
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    p.projectOutMeanVector = 1
+    with pytest.raises(OSError, match="disk full"):
+        concat_tseries(v, p)
+    g = view_get(v, "groupNum", "Concatenation")
+    ci = view_get(v, "concatInfo", 1, g)
+    assert view_get(v, "nScans", g) == 1 and ci.n == 3 and np.size(ci.projection) == 3

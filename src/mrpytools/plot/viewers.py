@@ -40,7 +40,9 @@ field callbacks are :meth:`FlatViewer.field_changed`; the window is drawn beside
 MATLAB's switchToFlat / dispSurface / dispVolume leave are modelled (FlatViewer's ``_disp_surface``
 ...): the radius patch turned by the rotate / tilt rows and reset to view(0, 0) by switchToFlat,
 seen from above with y down after a new colouring (dispSurface's imagesc(0); no setViewAngle
-follows) -- unless the 3-D anatomy was shown, whose 'hold on' keeps the view and YDir.
+follows) -- unless the 3-D anatomy was shown, whose 'hold on' keeps the view and YDir (pending
+MATLAB's check: validation/flatviewer_check.m parts B and C record its View, YDir and
+CameraUpVector).
 
 Deviations (docs/differences.md, "Flat Viewer and Surface Viewer"): the surfaces are put in the
 anatomy's array coordinates with the header the bases are made with (mlrImageReadNiftiHeader,
@@ -54,10 +56,12 @@ them (io.flat.header_origin_offset; ``mrpytools check-session`` reports such bas
 flat matches the parent surface in array coordinates too (MATLAB compares world with array
 coordinates, two voxels off at 1 mm); the view controls MATLAB puts in the figure (two sliders,
 the slice orientation popup) are rows of the dialog; MATLAB's crashes (a slice beyond the
-anatomy, 'Same as surface' chosen as a coordinate surface, a degenerate triangle's complex area)
-are fixed; the radius patch's ROI overlay is made again for each new patch (MATLAB keeps the first
-patch's, which no longer fits); a typed rotation in the radius patch's view turns it (MATLAB's
-editHandler shows anatomy slice hPos there).
+anatomy, 'Same as surface' chosen as a coordinate surface, a degenerate triangle's complex area,
+``figure(f)`` of a window the user closed) are fixed; the radius patch's ROI overlay is made again
+for each new patch (MATLAB keeps the first patch's, which no longer fits); a typed rotation in the
+radius patch's view turns it (MATLAB's editHandler shows anatomy slice hPos there); a file found
+with 'Find file' goes into its own popup (MATLAB's guiloc indices put it into another field); the
+anatomy given heads the anatomy popup (``matlab_anatomy_order=True``: MATLAB's last valid one).
 """
 
 from __future__ import annotations
@@ -729,7 +733,8 @@ class _Viewer:
     mrParamsDialog whose one callback (:meth:`dialog_callback`) finds what was edited and runs
     MATLAB's callback for it, and the scene window (``mlr.ui.show_scene``). OK and Cancel close
     both (MATLAB closes the figure when mrParamsDialog returns); the window closed by the user
-    opens again at the next edit (MATLAB's ``figure(f)``). Dialogs rebuilt in place (a file found
+    opens again at the next edit (a fix: MATLAB's ``figure(f)`` errors on the deleted Figure
+    object, and nothing is drawn any more). Dialogs rebuilt in place (a file found
     with 'Find file' joins its popup) carry a generation number: callbacks of a replaced dialog
     are ignored."""
 
@@ -855,8 +860,8 @@ class _Viewer:
         raise NotImplementedError
 
     def draw(self) -> bool:
-        """Show the scene for the current state (``figure(f)``: a window closed meanwhile is
-        opened again). Returns False when closed."""
+        """Show the scene for the current state; a window closed meanwhile is opened again (where
+        MATLAB's ``figure(f)`` errors on the deleted figure). Returns False when closed."""
         if self.closed:
             return False
         spec = self.scene()
@@ -1509,6 +1514,19 @@ def _anatomy_ok(path, name) -> bool:
         return False
 
 
+def _anatomy_name(path, found) -> str:
+    """How an anatomy file chosen with a file dialog is kept: by its name when it is in the
+    viewer's folder ``path``, otherwise by its full path -- switchAnatomy's ``fullfile(pathname,
+    filename)`` for a file from another folder, which MATLAB's makeFlat and loadSurfHandler find
+    too (they take a name with a directory part as it stands). (MATLAB's test compares
+    uigetfile's folder, which ends in a separator, with the viewer's, which does not, and so
+    keeps even a file of the folder by its full path.)"""
+    full = os.path.abspath(os.fspath(found))
+    if path and os.path.dirname(full) == os.path.abspath(str(path)):
+        return os.path.basename(full)
+    return full
+
+
 def _rows_member(a, b) -> np.ndarray:
     """``ismember(a, b, 'rows')`` for n x 3 integer-valued arrays (NaN rows never match)."""
     a = np.asarray(a, dtype=float).reshape(-1, 3)
@@ -1568,13 +1586,14 @@ def compute_roi_overlay(v, base_coords) -> np.ndarray:
     return out
 
 
-def make_flat_from_radius(flat, radius, start_point=None, surf_file_name=None):
+def make_flat_from_radius(flat, radius, start_point=None, surf_file_name=None, *, surf=None):
     """mrFlatViewer's makeFlatFromRadius(flat, radius, startPoint, surfFileName): the patch of
     the parent (white matter) surface within ``radius`` mm of a start point, along its edges.
     MATLAB calls it three ways, told apart by its arguments (nargin):
 
     * with ``surf_file_name`` (initHandler): the parent ``<flat.path>/<name>.off`` is loaded
-      (loadSurfOFF; None when it cannot be -- MATLAB's ``flat = []``) and its edge lengths in
+      (loadSurfOFF; None when it cannot be -- MATLAB's ``flat = []``; ``surf``: the parent
+      already loaded, as loadSurfOFF returns it) and its edge lengths in
       world (SurfRelax, mm) coordinates, find3DNeighbourDists of findConnectionMatrix, kept as
       ``distanceMatrix``, with ``parentSurfaceName`` (the name with .off), ``nParent`` ([Nvtcs
       Ntris Nedges]) and ``parent`` (its ``vtcs`` and ``tris``) -- once per surface;
@@ -1596,7 +1615,8 @@ def make_flat_from_radius(flat, radius, start_point=None, surf_file_name=None):
     out = MatStruct(flat)
     if surf_file_name is not None:
         surf_file_name = setext(str(surf_file_name), "off")
-        surf = _load_surface("", os.path.join(str(out.path), surf_file_name))
+        if surf is None:
+            surf = _load_surface("", os.path.join(str(out.path), surf_file_name))
         if surf is None:
             return None
         vtcs = np.asarray(surf.vtcs, dtype=float)
@@ -1649,6 +1669,9 @@ class FlatViewer(_Viewer):
     :class:`SurfViewer`. ``fix_start_point``: as analysis/makeflat.py's -- the start point is
     converted to the surfaces' world coordinates where the surfaces really are (MATLAB's
     conversion, one voxel off for an anatomy header storing pixdim(6:8) = 0, with False).
+    ``matlab_anatomy_order``: the anatomy popup in MATLAB's order -- the last valid anatomy of
+    its list first, and loaded -- where by default the anatomy given (the base's) heads it and is
+    loaded; only a folder holding several anatomies tells them apart.
 
     ``ok`` is False when MATLAB's initHandler would have returned. :meth:`show` opens the dialog
     'View flat patch location on surface' ('Set parameters for flat patch' for a patch given
@@ -1669,12 +1692,13 @@ class FlatViewer(_Viewer):
 
     def __init__(self, flat, outer=None, inner=None, curv=None, anat=None, view=None, *,
                  path=None, offset=None, fix_freesurfer_offset=None, matlab_coords=False,
-                 fix_start_point=True):
+                 fix_start_point=True, matlab_anatomy_order=False):
         super().__init__()
         self.ok = False
         self.view = view
         self.matlab_coords = bool(matlab_coords)
         self.fix_start_point = bool(fix_start_point)
+        self.matlab_anatomy_order = bool(matlab_anatomy_order)
         self._offset_arg, self._fix_arg = offset, fix_freesurfer_offset
         self.surfaces = {"outer": None, "inner": None}    # (name, world surface)
         self.arrays = {"outer": None, "inner": None}      # array coordinates
@@ -1702,7 +1726,13 @@ class FlatViewer(_Viewer):
         self._held = False
         self._top = False
         self._ydir = "normal"
-        self._init(flat, outer, inner, curv, anat, path)
+        #: surfaces initHandler has read already (a radius patch's parent, which is also the
+        #: inner surface), by file: each is read once
+        self._preloaded = {}
+        try:
+            self._init(flat, outer, inner, curv, anat, path)
+        finally:
+            self._preloaded = {}
 
     # -- initHandler ---------------------------------------------------------------------------
     def _init(self, flat, outer, inner, curv, anat, path):
@@ -1848,10 +1878,13 @@ class FlatViewer(_Viewer):
         if not anats:
             mlr.warn("(mrFlatViewer) Could not find any valid 3D anatomies")
             return
-        if anat and anat in anats:
-            # the anatomy asked for (from the menu: the base's own anatFileName) is the one
-            # loaded; MATLAB loads every valid one in turn and keeps the last, which need not be
-            # it -- the surfaces would then be in another anatomy's array coordinates
+        if anat and anat in anats and not self.matlab_anatomy_order:
+            # the anatomy asked for (from the menu: the base's own anatFileName; makeFlat: the
+            # clicked base's, whose header converted the start point) is the one loaded and heads
+            # the popup; MATLAB loads every valid one in turn and keeps the last, which need not
+            # be it -- the surfaces would then be in another anatomy's array coordinates, and
+            # makeFlat's params.anatFileName (the grid of the flat base) another anatomy than the
+            # one x / y / z are in (``matlab_anatomy_order=True`` reproduces it)
             anats = _on_top(anat, anats)
         if not self._init_anatomy(anats[0]):
             mlr.warn(f"(mrFlatViewer) Could not load nifti file {anats[0]}")
@@ -1886,12 +1919,20 @@ class FlatViewer(_Viewer):
             if not found:
                 return None
             anatomy_file = os.fspath(found)
-            anat = os.path.basename(anatomy_file)
+            # (MATLAB lists the bare name, which it looks for in the surfaces' folder: a file
+            # chosen elsewhere is kept by its full path here, as switchAnatomy keeps one)
+            anat = _anatomy_name(path, anatomy_file)
         elif not os.path.dirname(str(anat)):
             # no path: the anatomy is in the parent surface's folder
             anatomy_file = os.path.join(path, str(anat))
         else:
-            anatomy_file, anat = str(anat), os.path.basename(str(anat))
+            # a name with a directory part (a base's anatFileName chosen one folder up, or kept by
+            # its full path): relative to the parent surface's folder, as the viewer's lists and
+            # importFlatOFF take it, and listed as it is, so that the popup and the params name
+            # the file the start point was converted with. (MATLAB reads it relative to the
+            # current directory and lists it by its bare name, which it then looks for in the
+            # surfaces' folder: another file, or none)
+            anatomy_file = _full(path, str(anat))
         try:
             hdr = nifti.read_header(anatomy_file) if os.path.isfile(anatomy_file) else None
         except Exception:  # noqa: BLE001  (not a NIfTI/Analyze file)
@@ -1903,10 +1944,14 @@ class FlatViewer(_Viewer):
                                             self.fix_start_point)
         array2world = _array2world(hdr)
         parent_name = str(flat["parentSurfaceName"])
-        made = make_flat_from_radius(flat, flat["radius"], world, parent_name)
+        parent_file = setext(parent_name, "off")
+        parent = _load_surface(path, parent_file)
+        made = make_flat_from_radius(flat, flat["radius"], world, parent_name, surf=parent)
         if made is None:
             mlr.warn(f"(mrFlatViewer) Could not load the surface {setext(parent_name, 'off')}")
             return None
+        # (the parent is the inner surface initHandler loads next: read once)
+        self._preloaded[self._file_key(parent_file)] = parent
         # "convert start point back to base coordinates to print flat name"
         start = mlab.mround(np.linalg.solve(array2world, np.r_[np.ravel(made.startPoint)[:3],
                                                                1.0]))[:3]
@@ -1935,12 +1980,19 @@ class FlatViewer(_Viewer):
                 return loaded
         return None
 
+    def _file_key(self, name) -> str:
+        """The file a surface name in the viewer's folder stands for (``_preloaded``'s key)."""
+        return os.path.normcase(os.path.abspath(setext(_full(self.path, name), "off")))
+
     def _load(self, name, warn=True):
         """myLoadSurface: ``(name, surface)`` if it loads with the parent's number of vertices
-        (otherwise None, with a warning once the viewer is up)."""
+        (otherwise None, with a warning once the viewer is up). A surface initHandler has read
+        already (``_preloaded``) is not read again."""
         if name in (None, "", FIND):
             return None
-        surf = _load_surface(self.path, name)
+        surf = self._preloaded.get(self._file_key(name))
+        if surf is None:
+            surf = _load_surface(self.path, name)
         if surf is None:
             return None
         if _n_vtcs(surf) != self.n_parent:
@@ -2056,15 +2108,16 @@ class FlatViewer(_Viewer):
         self.draw()
         return None
 
-    def apply_edits(self, values):
+    def apply_edits(self, values, redraw=True):
         """``values`` (field name -> value) as if typed into the dialog: each field that differs
         from what the dialog shows runs its callback, in the dialog's order; a new x, y and z
         together are one start point (setFlatStartPoint once, with all three). Names the dialog
         does not have are ignored. makeFlat's script values and the edits whose callback did not
-        run before OK. The window is redrawn if it is open."""
+        run before OK. The window is redrawn if it is open (and ``redraw``: not after OK, when it
+        closes)."""
         new = dict(self.params)
         new.update({k: x for k, x in dict(values).items() if k in self.params})
-        if self._apply(new) and self.handle is not None and not self.handle.closed:
+        if self._apply(new) and redraw and self.handle is not None and not self.handle.closed:
             self.draw()
 
     def _apply(self, values) -> list:
@@ -2166,9 +2219,10 @@ class FlatViewer(_Viewer):
 
     def set_flat_radius(self, values):
         """setFlatRadius: the patch cut again for the radius typed -- from the distances already
-        computed (no new Dijkstra) -- and named with the x / y / z the dialog shows (always the
-        snapped ones: every edit of x, y or z has run setFlatStartPoint) and that radius; an
-        automatic name follows (mrParamsSet); then refreshFlatViewer."""
+        computed (no new Dijkstra) -- and named with the x / y / z the dialog shows (the snapped
+        ones: every accepted edit of x, y or z has run setFlatStartPoint, and a refused one gets
+        back the value shown, where MATLAB's gets back the last value typed, unsnapped) and that
+        radius; an automatic name follows (mrParamsSet); then refreshFlatViewer."""
         update = self._updates_name(values)
         with mlr.ui.wait_cursor():
             self.flat = make_flat_from_radius(self.flat, values.get("radius", self.flat.radius))
@@ -2370,14 +2424,20 @@ class FlatViewer(_Viewer):
         self.refresh(force=True)
 
     def switch_anatomy(self, values):
-        """switchAnatomy: load the anatomy chosen ('Find file' asks), put the surfaces in its
-        coordinates and show it."""
+        """switchAnatomy: load the anatomy chosen ('Find file' asks: a file from another folder is
+        kept by its full path, as MATLAB keeps it -- :func:`_anatomy_name`), put the surfaces in
+        its coordinates and show it."""
         choice = values.get("anatFileName")
         if choice == FIND:
-            choice = self._file_found("Select 3D Anatomy File", "*.hdr;*.nii", self.path)
-            if choice is None:
+            with _BUSY.paused():
+                found = mlr.ui.get_file("Select 3D Anatomy File", self.path or None,
+                                        "*.hdr;*.nii")
+            if isinstance(found, (list, tuple)):
+                found = found[0] if found else None
+            if not found:
                 self._set_dialog({"anatFileName": self.lists["anatFileName"][0]})
                 return
+            choice = _anatomy_name(self.path, found)
             self.lists["anatFileName"] = _on_top(choice, [x for x in self.lists["anatFileName"]
                                                           if x != FIND]) + [FIND]
             self.params["anatFileName"] = choice
@@ -2644,7 +2704,7 @@ def _base_origin_offset(v):
     return offset
 
 
-def flat_viewer_command(v, *, matlab_coords=False):
+def flat_viewer_command(v, *, matlab_coords=False, matlab_anatomy_order=False):
     """Plots > Flat Viewer / Surface Viewer (mrLoadRetGUI.m flatViewerMenuItem_Callback): the
     viewer of the current base's files -- mrFlatViewer for a flat base (with the view: its
     overlay and ROIs can colour the patch), mrSurfViewer for a surface base -- from the base's
@@ -2657,8 +2717,9 @@ def flat_viewer_command(v, *, matlab_coords=False):
     (MATLAB shows nothing then). The surfaces are placed as the base has them: its FreeSurfer
     offset correction removed, and in the convention of the base's own header -- a flat made by
     MATLAB's File > Import flat stores the anatomy's raw pixdim(6:8), and its coordinates follow
-    it (said with a warning); ``matlab_coords``: MATLAB's viewer coordinates. Returns the
-    viewer, or None if cancelled or a file is missing."""
+    it (said with a warning); ``matlab_coords``: MATLAB's viewer coordinates. A flat base's own
+    anatomy is loaded (``matlab_anatomy_order``: MATLAB's choice, the last valid one of the
+    folder's list). Returns the viewer, or None if cancelled or a file is missing."""
     from ..core.view import view_get, view_set
     params = view_get(v, "baseCoordMap")
     if params is None or is_empty(params):
@@ -2707,7 +2768,8 @@ def flat_viewer_command(v, *, matlab_coords=False):
         return mr_flat_viewer(flat, str(params.outerCoordsFileName),
                               str(params.innerCoordsFileName), str(params.curvFileName),
                               str(params.anatFileName), v, path=path, offset=offset,
-                              matlab_coords=matlab_coords)
+                              matlab_coords=matlab_coords,
+                              matlab_anatomy_order=matlab_anatomy_order)
     return mr_surf_viewer(str(params.outerSurfaceFileName), str(params.outerCoordsFileName),
                           str(params.innerSurfaceFileName), str(params.innerCoordsFileName),
                           str(params.curvFileName), str(params.anatFileName), path=path,

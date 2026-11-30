@@ -26,6 +26,11 @@ projectOutMeanVector"):
   (MATLAB: undefined scm, an error) leaves the row out, with a message.
 * 'mean_r' over runs of different lengths: the rows cannot be stacked (an error in MATLAB); here
   a message and no figure.
+* An overlay of a run the clicked scan does not have -- r3 of a three-run concatenation merged
+  into the analysis of a two-run one, clicked in the latter --: MATLAB reads that run's frames
+  from the scan's concatInfo (:38) before it checks that the overlay has data for the scan (:53),
+  and fails; here the check comes first, with MATLAB's message 'Overlay does not exist for scan
+  N' (also for a run past the scan's runs).
 """
 
 from __future__ import annotations
@@ -72,6 +77,26 @@ def _f(spec, x) -> str:
 
 def _row(x) -> np.ndarray:
     return np.ravel(np.asarray(x, dtype=float), order="F")
+
+
+def _run_frames(v, scan, overlay_name, dnums, *, matlab=False):
+    """The frames of each run of ``dnums`` -- ``[first last]``, loadTSeries' range, from the
+    scan's concatInfo.runTransition (projectOutMeanVectorPlot.m:38, :44); [None] (every frame)
+    for 'r'. A run the scan does not have: None -- ``matlab``: MATLAB's index error."""
+    if overlay_name == "r":
+        return [None]
+    ci = view_get(v, "concatInfo", scan)
+    rt = None if is_empty(ci) or is_empty(ci.get("runTransition")) else \
+        np.atleast_2d(np.asarray(ci.runTransition, dtype=float))
+    if rt is None and matlab:
+        raise ValueError("Dot indexing is not supported for variables of this type.")
+    n = 0 if rt is None else rt.shape[0]
+    if any(not 1 <= k <= n for k in dnums):
+        if matlab:
+            raise IndexError("Index in position 1 exceeds array bounds. Index must not exceed "
+                             f"{n}.")
+        return None
+    return [rt[k - 1] for k in dnums]
 
 
 def get_r2_timecourse(timecourses, nhdr, hdrlen, scm, tr=None, verbose=True):
@@ -131,25 +156,24 @@ def project_out_mean_vector_plot(v, overlay_num, scan, x, y, s, roi=None, shift_
     # which run(s) the overlay is about
     m = re.search(r"[0-9]+", overlay_name)
     if overlay_name == "r":
-        dnums, frames, name = [1], [None], ""
+        dnums, name = [1], ""
     elif m is not None:
         try:
             dnums = [int(overlay_name[m.start():])]
         except ValueError:
             dnums = [int(m.group(0))]
-        ci = view_get(v, "concatInfo", scan)
-        rt = np.atleast_2d(np.asarray(ci.runTransition, dtype=float))
-        frames = [rt[dnums[0] - 1]]                       # [first last]: loadTSeries' range
         name = f"(Scan {dnums[0]})"
     elif overlay_name == "mean_r":
-        ci = view_get(v, "concatInfo", scan)
-        rt = np.atleast_2d(np.asarray(ci.runTransition, dtype=float))
         dnums = list(range(1, len(runs) + 1))
-        frames = [rt[k - 1] for k in dnums]
         name = "(mean)"
     else:
         mlr.disp(f"(projectOutMeanVectorPlot) Unknown overlay name {overlay_name}")
         return None
+    if matlab:
+        # MATLAB reads the runs' frames here (:37-45), before it checks that the overlay has data
+        # for the scan: an overlay of a run this scan does not have (r3 of another
+        # concatenation merged into the analysis) fails
+        frames = _run_frames(v, scan, overlay_name, dnums, matlab=True)
 
     overlays = analysis.get("overlays")
     o = list(overlays)[overlay_num - 1]
@@ -158,6 +182,12 @@ def project_out_mean_vector_plot(v, overlay_num, scan, x, y, s, roi=None, shift_
     if is_empty(odata):
         mlr.disp(f"(projectOutMeanVectorPlot) Overlay does not exist for scan {scan}")
         return None
+    if not matlab:
+        frames = _run_frames(v, scan, overlay_name, dnums)
+        if frames is None or max(dnums) > len(runs):
+            # FIX: a run the scan's projection does not have (MATLAB: an index error)
+            mlr.disp(f"(projectOutMeanVectorPlot) Overlay does not exist for scan {scan}")
+            return None
 
     # the voxel among the target's (the first run's voxels, for every run, as MATLAB)
     dims = [int(q) for q in np.ravel(view_get(v, "scanDims", scan))[:3]]

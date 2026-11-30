@@ -12,9 +12,13 @@ B. mrFlatViewer itself, called as makeFlat calls it on a view of the example ses
    point conversion (``fix_start_point=False``), its dialog played by the field callbacks as
    QtUI plays them -- has the same fields (snapped x / y / z, the automatic name, the radius),
    the same patch, the same view (setViewAngle's turned views, dispSurface's view from above
-   with YDir 'reverse' after a new colouring, the held axes after the 3-D anatomy), the same
-   title and the same colours (the curvature with the patch colouring, the ROI overlay, the
-   3-D anatomy's dots).
+   with YDir 'reverse' and CameraUpVector [0 1 0] after a new colouring, the held axes after the
+   3-D anatomy), the same title and the same colours (the curvature with the patch colouring,
+   the ROI overlay, the 3-D anatomy's dots).
+C. mrFlatViewer of a real flat (s0017b's x0017b_left_WM_Flat_77_44_114_Rad45, the patch alone):
+   View, YDir and CameraUpVector after Patch, 3D Anatomy, Inner, Patch and a colouring -- the
+   view-state model's prediction for a real flat seen after the 3-D anatomy (y up), which no
+   MATLAB run has checked yet.
 """
 
 import os
@@ -213,21 +217,32 @@ def _check_fields(fv, dlg, st, label):
 def _check_view(fv, st, label):
     """MATLAB's axes after the step against the port's camera: a turned view is
     view(-hPos, -vPos) (camup, YDir 'normal'); a view from above is View [0 90] with the YDir
-    imagesc(0) or the earlier setViewAngle / dispVolume left."""
+    imagesc(0) or the earlier setViewAngle / dispVolume left, and the CameraUpVector of a plain
+    2-D view, [0 1 0], which is how the port draws it (the 3-D anatomy too, with imagesc's YDir
+    'reverse' in its geometry). A degenerate up vector there -- [0 0 +-1], camup's of an earlier
+    setViewAngle, kept by axes that imagesc(0) did not reset -- would mean MATLAB shows that view
+    otherwise than the port's model assumes (docs/differences.md, 'Flat Viewer and Surface
+    Viewer': the view-state model)."""
     scene = fv.scene()
     view = np.ravel(_arr(st.axes.view))
+    up = np.ravel(_arr(st.axes.cameraUpVector))
+    mode = _str(st.axes.get("cameraUpVectorMode"))
     cam = scene.camera
+    top_up = ("MATLAB's CameraUpVector %s (mode %s) in a view from above: the port draws a plain "
+              "2-D view (up +y)" % (up.tolist(), mode or "?"))
     if fv.which == 3:                        # the 3-D anatomy: imagesc, view([0 90])
         np.testing.assert_allclose(view, [0, 90], atol=1e-9, err_msg=label)
+        assert str(st.axes.ydir) == "reverse", (label, str(st.axes.ydir))
+        assert np.allclose(up, [0.0, 1.0, 0.0], atol=1e-9), (label, top_up)
         return
     if cam.is_top_view:
         np.testing.assert_allclose(view, [0, 90], atol=1e-9, err_msg=label)
         assert str(st.axes.ydir) == scene.ydir, (label, str(st.axes.ydir), scene.ydir)
+        assert np.allclose(up, [0.0, 1.0, 0.0], atol=1e-9), (label, top_up)
     else:
         np.testing.assert_allclose(view, [cam.azimuth, cam.elevation], atol=1e-9,
                                    err_msg=label)
         assert str(st.axes.ydir) == "normal" == scene.ydir, label
-        up = np.ravel(_arr(st.axes.cameraUpVector))
         assert np.sign(up[2]) == np.sign(cam.up[2]), label
     if fv.which in (1, 2) or (fv.which == 4 and fv.radius_flat):
         if not cam.is_top_view:
@@ -364,4 +379,40 @@ def test_mrflatviewer_on_the_surface_base(ref, mview, surfrelax, headless_ui):
         _check_colours(fv, st, f"step {k + 1}")
     fixed = _viewer(v, surfrelax, r.startPoint, fix_start_point=True)
     assert fixed.flat.startVertex == 5000.0
+    assert not headless_ui.errors
+
+
+# ==============================================================================================
+# C. a real flat's views
+# ==============================================================================================
+REAL_FLAT = "x0017b_left_WM_Flat_77_44_114_Rad45.off"
+
+
+def test_a_real_flats_views(ref, surfrelax, headless_ui):
+    """mrFlatViewer of a real flat (the patch alone, as importFlatOFF calls it): whichSurface
+    Patch, 3D Anatomy, Inner (White matter) surface, Patch, then a colouring -- MATLAB's View,
+    YDir and CameraUpVector after each against the views the port models: the patch from above
+    with y down, and after the 3-D anatomy (whose 'hold on' imagesc(0) is modelled to respect)
+    from above with the YDir setViewAngle left, y up (tests/test_viewers.py
+    test_a_real_flats_views_as_modelled)."""
+    c = _part(ref, "c")
+    r = _part(c, "realFlat")
+    if not is_empty(r.get("timerError")):
+        pytest.fail(f"flatviewer_check's timer: {r.timerError}")
+    if not bool(_num(r.ready)):
+        pytest.fail("flatviewer_check: the real flat's dialog did not come up")
+    fv = VW.mr_flat_viewer(os.path.join(surfrelax, REAL_FLAT), show=False, matlab_coords=True)
+    assert fv is not None and fv.ok and not fv.radius_flat
+    dlg = _Dialog(fv)
+    _check_view(fv, r.initial, "initial")
+    steps = as_list(r.steps)
+    assert len(steps) == len(as_list(r.stepList))
+    for k, st in enumerate(steps):
+        label = f"step {k + 1} ({st.action} {st.name} {st.value})"
+        if not is_empty(st.get("error")):
+            pytest.fail(f"{label} failed in MATLAB: {st.error}")
+        dlg.step(str(st.action), str(st.name), str(st.value))
+        assert fv.which == int(_num(st.whichSurface)), label
+        assert fv.patch_coloring == int(_num(st.patchColoring)), label
+        _check_view(fv, st, label)
     assert not headless_ui.errors

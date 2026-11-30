@@ -104,10 +104,11 @@ def _vertex_base_coords(base, k):
 
 def _expected_xyz(sr, k):
     """mrFlatViewer: the start vertex's world coordinates rounded, in the cbi header's array
-    coordinates, rounded."""
+    coordinates, rounded -- MATLAB's round (mlab.mround: halves away from zero)."""
+    from mrpytools import mlab
     hdr = nifti.read_header(os.path.join(sr, "s_mprage_pp.nii"))
-    w = np.round(load_surf_off(os.path.join(sr, "s_left_WM.off")).vtcs[k])
-    return np.round(np.linalg.solve(MF._array2world(hdr), np.r_[w, 1.0]))[:3]
+    w = mlab.mround(load_surf_off(os.path.join(sr, "s_left_WM.off")).vtcs[k])
+    return mlab.mround(np.linalg.solve(MF._array2world(hdr), np.r_[w, 1.0]))[:3]
 
 
 def _need_import():

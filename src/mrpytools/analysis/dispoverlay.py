@@ -33,9 +33,10 @@ Differences from MATLAB (docs/differences.md "Concatenate: projectOutMeanVector"
   returned (a script shows it with the GUI's own means).
 * Installing into an analysis passed in, MATLAB means to take the interrogator of the analysis'
   overlay of the same name (mrDispOverlay.m:167-177), but never sets ``interrogatorFound``, so the
-  overlay always gets 'timecoursePlot'; and an analysis without an overlays field leaves
-  ``interrogator`` undefined (an error). Fixed: that overlay's interrogator, else
-  'timecoursePlot' (``matlab=True``: always 'timecoursePlot').
+  overlay always gets 'timecoursePlot' -- kept, a visible quirk (the plot a click shows, no
+  number); ``fix_interrogator=True`` takes that overlay's interrogator (else 'timecoursePlot').
+  An analysis without an overlays field leaves ``interrogator`` undefined in MATLAB (an error):
+  'timecoursePlot' here.
 * No maps and a new analysis: MATLAB's ``dateString`` is never set (an error); the date is now.
 * ``d`` with several scans: ``d{scanNum} = d`` fails in MATLAB; here a clear error.
 """
@@ -104,10 +105,12 @@ def _scans(scan_num) -> list:
     return [int(round(float(s))) for s in np.ravel(np.asarray(scan_num, dtype=float))]
 
 
-def mr_disp_overlay(overlay, scan_num, group_num, v=None, *, matlab=False, **options):
+def mr_disp_overlay(overlay, scan_num, group_num, v=None, *, fix_interrogator=False, **options):
     """``[v, analysis] = mrDispOverlay(overlay, scanNum, groupNum|analysis, <v>, options...)``;
     returns ``(v, analysis)`` -- the view (None when it was made here and deleted) and the
-    installed analysis (None when nothing was installed). Module docstring for the arguments."""
+    installed analysis (None when nothing was installed). Module docstring for the arguments;
+    ``fix_interrogator`` (not in MATLAB): with an analysis passed in and no ``interrogator``
+    option, the interrogator of its overlay of the same name (MATLAB: always 'timecoursePlot')."""
     unknown = sorted(set(options) - set(OPTIONS))
     if unknown:
         raise TypeError(f"(mrDispOverlay) unknown option(s): {', '.join(unknown)} "
@@ -170,10 +173,11 @@ def mr_disp_overlay(overlay, scan_num, group_num, v=None, *, matlab=False, **opt
 
     interrogator = opt("interrogator")
     if interrogator is None:
+        # mrDispOverlay.m:163-179: never sets interrogatorFound, so an analysis passed in gives
+        # 'timecoursePlot' too (kept); fix_interrogator: its overlay of that name's interrogator
         interrogator = "timecoursePlot"
-        if anal is not None and not matlab and "overlays" in anal and not is_empty(anal.overlays):
-            # FIX: the interrogator of the analysis' overlay of that name (MATLAB never sets
-            # interrogatorFound, mrDispOverlay.m:168-176, so it is always timecoursePlot)
+        if anal is not None and fix_interrogator and "overlays" in anal \
+                and not is_empty(anal.overlays):
             for o in anal.overlays:
                 if str(o.get("name")) == overlay_name and not is_empty(o.get("interrogator")):
                     interrogator = str(o.interrogator)

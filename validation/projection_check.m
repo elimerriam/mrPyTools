@@ -25,7 +25,9 @@ function projection_check
 %              own grid), no filter and no percent signal, a second concatenation into the
 %              group of the third case with projectionAnal loaded in the view (saveAnalysis'
 %              Merge, the reload), a concatenation of that group's first scan (two equal runs:
-%              MATLAB fails making the overlays) and of the first case's (unequal runs: it fails
+%              MATLAB fails making the overlays), the same with src out of tgt (its write-back
+%              puts run 1's projected frames in run 2's place at tgt's voxels, in the series it
+%              writes before failing) and of the first case's (unequal runs: it fails
 %              at sourceMeanVector(2,:)) -- each recorded: the concatenated series, concatInfo,
 %              the saved params and projectionAnal.mat (or the error); then the Concatenate
 %              dialogs answered by stand-ins (mrParamsDialog, selectInList, buttondlg): the two
@@ -251,6 +253,12 @@ try
   % 10. of three unequal runs: MATLAB fails at sourceMeanVector(2,:)
   p = setProjection(defaultConcatParams(viewNum, 'CatWhole', '[1]'), 'Twice2', [], []);
   c.concatUnequal = concatCase('concatUnequal', viewNum, p);
+  % 10b. of CatTgt's first scan (two different runs of 20 frames) with src out of tgt: each run
+  %      projected and written back -- run 2's tgt voxels get run 1's projected frames
+  %      (projectOutMeanVector.m:193-196) -- in the series written (:385) before the failure at
+  %      the overlays (:447)
+  p = setProjection(defaultConcatParams(viewNum, 'CatTgt', '[1]'), 'Twice3', {'src'}, {'tgt'});
+  c.concatEqualRoi = concatCase('concatEqualRoi', viewNum, p);
   % 11. the dialogs: the checkbox, the scans, src as source, the whole scan as target
   gProj.answers = struct('projectOutMeanVector', 1, 'newGroupName', 'CatDlg', 'warp', 0);
   gProj.scanList = [1 2];

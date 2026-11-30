@@ -20,6 +20,7 @@ import os
 import numpy as np
 import pytest
 
+from mrpytools import mlab
 from mrpytools.analysis import makeflat as MF
 from mrpytools.core.mlr import mlr
 from mrpytools.core.ui import FieldCallbacks, HeadlessUI, use_ui
@@ -92,10 +93,11 @@ def _viewer(v, sr, click, radius=75, **kw):
 
 def _expected_xyz(sr, k):
     """mrFlatViewer: the start vertex's world coordinates rounded, in the cbi header's array
-    coordinates, rounded (again)."""
+    coordinates, rounded (again) -- MATLAB's round, halves away from zero (mlab.mround; numpy's
+    round takes halves to the even neighbour)."""
     hdr = nifti.read_header(os.path.join(sr, "s_mprage_pp.nii"))
-    w = np.round(load_surf_off(os.path.join(sr, "s_left_WM.off")).vtcs[k])
-    return np.round(np.linalg.solve(MF._array2world(hdr), np.r_[w, 1.0]))[:3]
+    w = mlab.mround(load_surf_off(os.path.join(sr, "s_left_WM.off")).vtcs[k])
+    return mlab.mround(np.linalg.solve(MF._array2world(hdr), np.r_[w, 1.0]))[:3]
 
 
 def _plain_dijkstra(vtcs, tris, start):
@@ -141,7 +143,7 @@ def test_make_flat_from_radius_is_matlabs_cut(tmp_path, monkeypatch):
     assert set(flat.keys()) == {"path"}                    # not changed
     k = int(np.argmin(np.sum((wm.vtcs - point) ** 2, axis=1)))
     assert a.startVertex == k + 1 and a.parentSurfaceName == "s_left_WM.off"
-    np.testing.assert_array_equal(a.startPoint, np.round(wm.vtcs[k]).reshape(1, 3))
+    np.testing.assert_array_equal(a.startPoint, mlab.mround(wm.vtcs[k]).reshape(1, 3))
     np.testing.assert_array_equal(a.nParent, [[2562, 5120, 0]])
     dist = _plain_dijkstra(wm.vtcs, wm.tris, k)
     np.testing.assert_array_equal(a.distance, dist)       # bit for bit
@@ -163,6 +165,87 @@ def test_make_flat_from_radius_is_matlabs_cut(tmp_path, monkeypatch):
     np.testing.assert_array_equal(b.patch2parent[:, 1] - 1, np.flatnonzero(dist < 6.5))
     assert a.radius == 12.0                                # (a new struct)
     assert VW.make_flat_from_radius(MatStruct(path=sr), 5, point, "missing_WM") is None
+
+
+def _heap_dijkstra(vtcs, tris, start):
+    """An independent Dijkstra with a binary heap, for a whole hemisphere: the edges of the
+    triangles (findConnectionMatrix), their lengths as find3DNeighbourDists computes them --
+    ``sqrt((dx.^2 + dy.^2) + dz.^2)`` of ``x_j - x_i``, a length of 0 dropped by the sparse
+    arithmetic --, the start at eps as the MEX file starts it, a path's length D(u) + |uv|."""
+    import heapq
+    t = np.asarray(tris, dtype=np.int64) - 1
+    e = np.concatenate([t[:, [0, 1]], t[:, [0, 2]], t[:, [1, 2]]])
+    e = np.unique(np.concatenate([e, e[:, ::-1]]), axis=0)
+    i, j = e[:, 0], e[:, 1]
+    dx, dy, dz = (vtcs[j, c] - vtcs[i, c] for c in range(3))
+    w = np.sqrt((dx ** 2 + dy ** 2) + dz ** 2)
+    keep = w != 0
+    i, j, w = i[keep], j[keep], w[keep]
+    n = len(vtcs)
+    first = np.searchsorted(i, np.arange(n + 1)).tolist()   # (e is sorted by i)
+    jj, ww = j.tolist(), w.tolist()
+    dist = [np.inf] * n
+    dist[start] = float(np.finfo(float).eps)
+    done = [False] * n
+    heap = [(dist[start], start)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if done[u]:
+            continue
+        done[u] = True
+        for k in range(first[u], first[u + 1]):
+            v, nd = jj[k], d + ww[k]
+            if nd < dist[v]:
+                dist[v] = nd
+                heapq.heappush(heap, (nd, v))
+    return np.array(dist)
+
+
+def _cut(dist, tris, radius):
+    """makeFlatFromRadius' patch from the distances, written out: the vertices with
+    ``distance < radius`` in increasing order, the parent's triangles whose three vertices are
+    among them (parent order), renumbered 1-based (a lookup table, where the port searches the
+    sorted list)."""
+    dist = np.asarray(dist)
+    inside = np.array([k for k in range(len(dist)) if dist[k] < radius], dtype=np.int64)
+    pos = np.zeros(len(dist), dtype=np.int64)              # 0: not in the patch
+    pos[inside] = np.arange(1, len(inside) + 1)
+    t = pos[np.asarray(tris, dtype=np.int64) - 1]
+    return inside, t[(t > 0).sum(axis=1) == 3].astype(float).reshape(-1, 3)
+
+
+def test_make_flat_from_radius_on_a_hemisphere():
+    """s0017b's left white matter surface (140,663 vertices): the start vertex nearest a point
+    near vertex 5000, the distances of every vertex bit for bit against an independent heap
+    Dijkstra written here, and the patches for 75 mm, 45 mm and 1 mm from those distances (no new
+    Dijkstra), a radius below the start's eps (no vertex) and just above it (the start alone)."""
+    from test_surface_import import _surfrelax
+    sr = _surfrelax()
+    if sr is None:
+        pytest.skip("s0017b/surfRelax not available (set MRPY_TEST_SURFRELAX)")
+    wm = load_surf_off(os.path.join(sr, "0017b_left_WM.off"))
+    vtcs = np.asarray(wm.vtcs, dtype=float)
+    point = vtcs[4999] + [0.3, -0.2, 0.4]
+    k = int(np.argmin(((vtcs - point) ** 2).sum(axis=1)))
+    a = VW.make_flat_from_radius(MatStruct(path=sr), 75, point, "0017b_left_WM")
+    assert a.startVertex == k + 1 and a.nParent.tolist() == [[140663, 281322, 0]]
+    dist = _heap_dijkstra(vtcs, wm.tris, k)
+    np.testing.assert_array_equal(a.distance, dist)       # bit for bit
+    flat = a
+    for radius in (75, 45, 1, 2.2e-16, 3e-16):
+        if radius != 75:
+            flat = VW.make_flat_from_radius(flat, radius)
+            assert flat.distance is a.distance
+        inside, tris = _cut(dist, wm.tris, radius)
+        np.testing.assert_array_equal(flat.patch2parent,
+                                      np.column_stack([np.arange(1, len(inside) + 1),
+                                                       inside + 1]).reshape(-1, 2))
+        np.testing.assert_array_equal(flat.tris, tris)
+        np.testing.assert_array_equal(flat.vtcs, vtcs[inside].reshape(-1, 3))
+        assert (flat.Nvtcs, flat.Ntris) == (len(inside), len(tris)), radius
+        assert flat.Nedges == len(inside) + len(tris) - 1
+    assert len(_cut(dist, wm.tris, 2.2e-16)[0]) == 0 and len(_cut(dist, wm.tris, 3e-16)[0]) == 1
+    assert 4000 < int(VW.make_flat_from_radius(a, 45).Nvtcs) < 20000
 
 
 # ----------------------------------------------------------------------------------------------
@@ -442,6 +525,145 @@ def test_find_file_is_asked_for_when_the_dialog_closes(view, tmp_path):
     assert ui.values["whichSurface"] == "Outer (Gray matter) surface"
     assert ui.values["curvFileName"] == "Find file"         # (until OK)
     assert not ui.errors
+
+
+def test_an_anatomy_from_another_folder_or_one_folder_up(view, tmp_path, monkeypatch):
+    """'Find file' in the anatomy popup: a file of another folder is kept by its full path (as
+    MATLAB's switchAnatomy keeps it) and makeFlat's loadSurfHandler reads it -- it took a name
+    with a directory part relative to the working directory (FileNotFoundError). The list's
+    entries one folder up ('../name') and such a name given as the base's anatFileName are taken
+    relative to the surfaces' folder too, wherever the working directory is."""
+    import shutil
+    sr = _subject(tmp_path)
+    base = _surface_base(view, sr)
+    click = _vertex_base_coords(base, 9)
+    other = tmp_path / "anatomies"
+    other.mkdir()
+    shutil.copyfile(os.path.join(sr, "s_mprage_pp.nii"), str(other / "anat.nii"))
+    elsewhere = tmp_path / "a" / "b"                      # ('..' from here leads nowhere)
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(str(elsewhere))
+    asked = []
+
+    class UI(FakeModalUI):
+        def get_file(self, title, start_path=None, filterspec=None, **kw):
+            asked.append((title, start_path))
+            return str(other / "anat.nii")
+    ui = UI([("anatFileName", "Find file")])
+    with use_ui(ui):
+        job = MF.prepare_make_flat(view, base_coords=click)
+    assert asked == [("Select 3D Anatomy File", sr)]
+    assert job is not None and job.params.anatFileName == str(other / "anat.nii")
+    assert job.surf.anat.hdr is not None and not ui.errors
+    # a file of the surfaces' folder found with 'Find file' is kept by its name
+    class Here(FakeModalUI):
+        def get_file(self, title, start_path=None, filterspec=None, **kw):
+            return os.path.join(sr, "s_mprage_pp.nii")
+    fv = _viewer(view, sr, click)
+    with use_ui(Here()):
+        fv.switch_anatomy({"anatFileName": "Find file"})
+    assert fv.params["anatFileName"] == "s_mprage_pp.nii"
+    assert fv.lists["anatFileName"] == ["s_mprage_pp.nii", "Find file"]
+    fv.close()
+    # an anatomy one folder up: offered as '../canon.nii' and chosen in the popup
+    shutil.copyfile(os.path.join(sr, "s_mprage_pp.nii"), str(tmp_path / "canon.nii"))
+    ui = FakeModalUI([("anatFileName", "../canon.nii")])
+    with use_ui(ui):
+        job = MF.prepare_make_flat(view, base_coords=click)
+    assert job.params.anatFileName == "../canon.nii"
+    assert os.path.samefile(MF._anatomy_file(job.params), str(tmp_path / "canon.nii"))
+    assert job.surf.anat.hdr is not None and not ui.errors
+    # the same name given (a base's anatFileName): the start point is converted with it and it
+    # heads the popup
+    p = MF.flat_viewer_radius_params(view, _flat(sr, click), "s_left_GM.off", "s_left_WM.off",
+                                     "s_left_Curv.vff", "../canon.nii")
+    assert p is not None and p.anatFileName == "../canon.nii"
+    assert MF.load_surf_handler(p).anat.hdr is not None
+
+
+def test_the_name_is_sprintfs(view, tmp_path):
+    """The patch's name is ``sprintf('%s_Flat_%i_%i_%i_Rad%i.off', ...)``: a fraction in %e, and
+    Inf / -Inf / NaN as MATLAB writes them -- the radius row's minmax=[1 inf] lets a radius of
+    Inf through (MATLAB: '..._RadInf.off'; Python's %e would give 'inf')."""
+    assert MF.flat_name("s_left_WM.off", 77.0, 44.0, 114.0, 45.0) == \
+        "s_left_WM_Flat_77_44_114_Rad45.off"
+    assert MF.flat_name("s_left_WM", 77, 44, 114, np.inf) == "s_left_WM_Flat_77_44_114_RadInf.off"
+    assert MF.flat_name("s_left_WM", np.nan, -np.inf, -3.0, 45.5) == \
+        "s_left_WM_Flat_NaN_-Inf_-3_Rad4.550000e+01.off"
+    sr = _subject(tmp_path)
+    base = _surface_base(view, sr)
+    ui = FakeModalUI([("radius", np.inf)])
+    with use_ui(ui):
+        p = MF.flat_viewer_radius_params(view, _flat(sr, _vertex_base_coords(base, 9)),
+                                         "s_left_GM.off", "s_left_WM.off", "s_left_Curv.vff",
+                                         "s_mprage_pp.nii")
+    assert p.flatFileName.endswith("_RadInf.off") and p.radius == np.inf
+    assert ui.values["flatFileName"] == p.flatFileName
+    assert not ui.errors
+
+
+def test_matlabs_anatomy_order_is_a_switch(view, tmp_path):
+    """A folder holding two anatomies: by default the anatomy given (the clicked base's, whose
+    header converted the start point and gives x / y / z) heads the popup, is loaded and is the
+    anatomy loadSurfHandler places the surfaces with; ``matlab_anatomy_order=True`` heads it with
+    the last valid anatomy of MATLAB's list, as MATLAB does -- x / y / z, the start vertex and the
+    name are the given header's either way, the flattening's grid the other anatomy's."""
+    sr = _subject(tmp_path)                                 # (s_mprage_pp.nii: pixdim(6:8) 0)
+    pd = np.ones((8, 1))                                    # the same grid, pixdim(6:8) = 1
+    q = np.eye(4)
+    q[:3, 3] = [-10.0, -20.0, -30.0]
+    nifti.write_nifti(os.path.join(sr, "z_other.nii"), np.zeros((64, 64, 64), np.uint8),
+                      MatStruct(pixdim=pd, xyzt_units=10.0, qform44=q, qform_code=1.0,
+                                sform44=q.copy(), sform_code=1.0), "uint8")
+    base = _surface_base(view, sr)
+    click = _vertex_base_coords(base, 300)
+    jobs = {}
+    for matlab in (False, True):
+        with use_ui(FakeModalUI()):
+            jobs[matlab] = MF.prepare_make_flat(view, base_coords=click,
+                                                matlab_anatomy_order=matlab)
+    ours, theirs = jobs[False].params, jobs[True].params
+    assert ours.anatFileName == "s_mprage_pp.nii" and theirs.anatFileName == "z_other.nii"
+    for k in ("x", "y", "z", "startVertex", "flatFileName"):
+        assert ours[k] == theirs[k], k
+    pix = [np.ravel(np.asarray(j.surf.anat.hdr.pixdim, dtype=float))[5:8] for j in
+           (jobs[False], jobs[True])]
+    assert pix[0].tolist() == [0.0, 0.0, 0.0] and pix[1].tolist() == [1.0, 1.0, 1.0]
+    shift = jobs[True].surf.inner.vtcs - jobs[False].surf.inner.vtcs
+    np.testing.assert_allclose(shift, 1.0, atol=1e-9)       # the other anatomy's array coordinates
+    fv = _viewer(view, sr, click, matlab_anatomy_order=True)
+    assert fv.lists["anatFileName"][:2] == ["z_other.nii", "s_mprage_pp.nii"]
+    assert fv.anat.filename.endswith("z_other.nii")
+    fv = _viewer(view, sr, click)
+    assert fv.lists["anatFileName"][:2] == ["s_mprage_pp.nii", "z_other.nii"]
+    assert fv.anat.filename.endswith("s_mprage_pp.nii")
+
+
+def test_the_parent_is_read_once_and_ok_draws_nothing(view, tmp_path, monkeypatch):
+    """initHandler reads the parent surface once -- makeFlatFromRadius' parent is the inner
+    surface the viewer shows --, and the edits applied after OK (a 'Find file' asked for then)
+    do not redraw the window that is about to close."""
+    import shutil
+    sr = _subject(tmp_path)
+    base = _surface_base(view, sr)
+    loads = []
+    real = VW._load_surface
+    monkeypatch.setattr(VW, "_load_surface", lambda p, n: loads.append(os.path.basename(n))
+                        or real(p, n))
+    shutil.copyfile(os.path.join(sr, "s_left_Curv.vff"), str(tmp_path / "mine_Curv.vff"))
+
+    class UI(FakeModalUI):
+        def get_file(self, title, start_path=None, filterspec=None, **kw):
+            return str(tmp_path / "mine_Curv.vff")
+    ui = UI([("curvFileName", "Find file")])
+    with use_ui(ui):
+        p = MF.flat_viewer_radius_params(view, _flat(sr, _vertex_base_coords(base, 9)),
+                                         "s_left_GM.off", "s_left_WM.off", "s_left_Curv.vff",
+                                         "s_mprage_pp.nii")
+    assert loads.count("s_left_WM.off") == 1 and loads.count("s_left_GM.off") == 1, loads
+    assert p.curvFileName == os.path.relpath(str(tmp_path / "mine_Curv.vff"), sr)
+    assert len(ui.calls_to("show_scene")) == 1 and not ui.calls_to("scene_update")
+    assert all(h.closed for h in ui.scenes) and not ui.errors
 
 
 def test_overrides_x_y_z_are_one_start_point(view, tmp_path, headless_ui):

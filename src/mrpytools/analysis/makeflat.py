@@ -55,7 +55,10 @@ MATLAB centres the patch a voxel off for anatomies whose header has pixdim(6:8) 
 FreeSurfer offset off for offset-corrected bases -- the viewer then shows the surfaces where the
 base clicked has them; the start point's x / y / z (and the name) keep MATLAB's array
 coordinates of the anatomy's header, so a patch is named and computed as MATLAB names and
-computes it.
+computes it. The anatomy given (the clicked base's) heads mrFlatViewer's anatomy popup, so the
+flat base is made in the grid x / y / z are in (``matlab_anatomy_order=True``: MATLAB's popup,
+the folder's last valid anatomy first); an anatomy name with a directory part is taken relative
+to the surfaces' folder (MATLAB: relative to the current directory, which fails).
 """
 
 from __future__ import annotations
@@ -68,6 +71,7 @@ from typing import Any
 
 import numpy as np
 
+from .. import mlab
 from ..core.jobs import Job, Task, check_cancelled, run_task
 from ..core.mlr import mlr
 from ..core.mlrutil import get_last_dir, setext, stripext
@@ -102,9 +106,10 @@ def _on(x) -> bool:
 
 
 def _fmt_i(x) -> str:
-    """MATLAB's %i: an integer value as an integer, anything else in %e notation."""
-    x = float(x)
-    return "%d" % x if np.isfinite(x) and x == int(x) else "%e" % x
+    """MATLAB's %i (mlab.sprintf_i): an integer value as an integer, a fraction in %e notation,
+    and 'Inf', '-Inf', 'NaN' as MATLAB writes them (the radius row's minmax=[1 inf] lets Inf
+    through: '..._RadInf.off', not Python's 'inf')."""
+    return mlab.sprintf_i(x)
 
 
 def _fullfile(path, name):
@@ -198,7 +203,8 @@ VIEWER_FIELDS = ("flatFileName", "radius", "x", "y", "z", "outerCoordsFileName",
 
 
 def flat_viewer_radius_params(v, flat, outer=None, inner=None, curv=None, anat=None, *,
-                              overrides=None, fix_start_point=True, preview=None):
+                              overrides=None, fix_start_point=True, preview=None,
+                              matlab_anatomy_order=False):
     """``params = mrFlatViewer(flat, outer, inner, curv, anat, viewNum)`` for a ``flat`` struct
     with a ``radius`` (``path``, ``parentSurfaceName``, ``startPoint`` in base coordinates,
     ``radius``): mrFlatViewer of that patch (plot/viewers.py FlatViewer -- the start vertex, the
@@ -215,7 +221,10 @@ def flat_viewer_radius_params(v, flat, outer=None, inner=None, curv=None, anat=N
     typed into the dialog in its order (x, y and z together as one start point), and whatever
     the dialog returns that its callbacks have not applied yet is applied after it the same
     way. ``fix_start_point``: analysis/makeflat.py's start point conversion (False: MATLAB's,
-    and the viewer in MATLAB's coordinates).
+    and the viewer in MATLAB's coordinates). ``matlab_anatomy_order``: the anatomy popup -- and
+    so ``anatFileName``, the anatomy whose grid the flat base is made in -- in MATLAB's order,
+    the last valid anatomy of the folder first; by default the anatomy given (the clicked base's,
+    whose header converted the start point and gives x / y / z) heads it.
 
     Returns the params (``path``, ``flatFileName``, ``radius``, ``x``/``y``/``z`` -- the start
     point in the array coordinates of the anatomy's header --, ``outerCoordsFileName``,
@@ -227,7 +236,8 @@ def flat_viewer_radius_params(v, flat, outer=None, inner=None, curv=None, anat=N
     show = bool(getattr(mlr.ui, "draws", False)) if preview is None else bool(preview)
     viewer = VW.mr_flat_viewer(MatStruct(flat), outer, inner, curv, anat, v, show=False,
                                fix_start_point=fix_start_point,
-                               matlab_coords=not fix_start_point)
+                               matlab_coords=not fix_start_point,
+                               matlab_anatomy_order=matlab_anatomy_order)
     if viewer is None:
         return None
     viewer.window = VW.RADIUS_WINDOW
@@ -249,7 +259,8 @@ def flat_viewer_radius_params(v, flat, outer=None, inner=None, curv=None, anat=N
         answer = mlr.ui.ask_params(VW.RADIUS_DIALOG_TITLE, info, dict(viewer.params))
         if answer is None:
             return None
-        viewer.apply_edits({k: answer[k] for k in VIEWER_FIELDS if k in answer})
+        # (the window closes now: nothing to draw)
+        viewer.apply_edits({k: answer[k] for k in VIEWER_FIELDS if k in answer}, redraw=False)
         values = viewer.returned_params(viewer.params)
         params = MatStruct()
         params.path = viewer.path                                   # editable=0
@@ -314,8 +325,15 @@ EXTRA_PARAMS_INFO = extra_params_info()
 # loadSurfHandler, runMrFlatMesh, writePatchOFF
 # ==============================================================================================
 def _anatomy_file(params):
-    anat = str(params.anatFileName)
-    return _fullfile(params.path, anat) if not os.path.dirname(anat) else anat
+    """The anatomy file of ``params.anatFileName``, as io/flat.py's importFlatOFF finds it: a
+    relative name is taken relative to ``params.path`` (the surfRelax folder), so an entry of
+    mrFlatViewer's anatomy list one folder up ('../name.hdr') or one found with 'Find file'
+    elsewhere (the viewer keeps such a file by its full path, as MATLAB's switchAnatomy does) is
+    found. MATLAB's loadSurfHandler uses a name with a directory part as it stands, i.e.
+    relative to the current directory -- the session's folder in mrLoadRet --, and fails on the
+    list's '../' entries."""
+    from ..io.flat import _anat_path
+    return _anat_path(params.path, params.anatFileName)
 
 
 def load_surf_handler(params):
@@ -590,13 +608,15 @@ class MakeFlatTask(Task):
         return f"{text} -- {summary}" if summary else text
 
 
-def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True):
+def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True,
+                      matlab_anatomy_order=False):
     """makeFlat up to the flattening (GUI thread): the start point (``base_coords`` or
     ``viewGet(v,'mouseDownBaseCoords')``), mrFlatViewer and its dialog (with a GUI its 3-D view
     beside it: :func:`flat_viewer_radius_params`), the makeFlat dialog and loadSurfHandler.
     ``params`` (a dict) is applied to mrFlatViewer as if typed into its dialog and seeds the
-    makeFlat dialog -- without a GUI the dialogs answer with them. Returns a
-    :class:`MakeFlatJob`, or None when cancelled or there is nothing to do (after a message).
+    makeFlat dialog -- without a GUI the dialogs answer with them. ``matlab_anatomy_order``:
+    mrFlatViewer's anatomy popup in MATLAB's order (:func:`flat_viewer_radius_params`). Returns
+    a :class:`MakeFlatJob`, or None when cancelled or there is nothing to do (after a message).
     Changes nothing in the view."""
     overrides = dict(params or {})
     base_coord_map = view_get(v, "baseCoordMap")
@@ -636,7 +656,8 @@ def prepare_make_flat(v, params=None, *, base_coords=None, fix_start_point=True)
                                                   "curvFileName", "anatFileName")
                         if k in overrides}
     p = flat_viewer_radius_params(v, flat, outer, inner, curv, anat,
-                                  overrides=viewer_overrides, fix_start_point=fix_start_point)
+                                  overrides=viewer_overrides, fix_start_point=fix_start_point,
+                                  matlab_anatomy_order=matlab_anatomy_order)
     if p is None:
         mlr.disp("(makeFlat) User pressed Cancel.")
         return None
@@ -722,15 +743,16 @@ def install_make_flat(v, result):
 
 def make_flat(v, overlay_num=None, scan=None, x=None, y=None, s=None, roi=None, *,
               shift_down=False, runner=None, params=None, base_coords=None,
-              fix_start_point=True, progress=None):
+              fix_start_point=True, matlab_anatomy_order=False, progress=None):
     """makeFlat(view, overlayNum, scan, x, y, s, roi): the interrogator. Asks for the patch,
     then flattens it -- by ``runner`` (the GUI's job runner: returns the started
     :class:`~mrpytools.core.jobs.BackgroundJob`) or now (returns the installed flat base). None
-    when cancelled. ``params``/``base_coords``/``fix_start_point``: see
+    when cancelled. ``params``/``base_coords``/``fix_start_point``/``matlab_anatomy_order``: see
     :func:`prepare_make_flat`; ``progress(fraction, text)`` gets compute's reports when it runs
     now."""
     job = prepare_make_flat(v, params, base_coords=base_coords,
-                            fix_start_point=fix_start_point)
+                            fix_start_point=fix_start_point,
+                            matlab_anatomy_order=matlab_anatomy_order)
     if job is None:
         return None
     return run_task(MakeFlatTask("makeFlat", v, job, compute_make_flat, install_make_flat),

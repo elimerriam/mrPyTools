@@ -602,10 +602,11 @@ projection_check
 writes `validation/reference_projection.mat` for `pytest tests/test_projection_reference.py -s`:
 (A) eventRelatedDetrend and projectOutMeanVector's matrix mode on fixed inputs; (B) on a session
 it makes in a temporary folder (4 scans of 6 x 5 x 4 voxels with a global component, runs of
-20/24/20/20 frames after 2 junk frames, scan 4 shifted one voxel; ROIs src, tgt and extra): 10
+20/24/20/20 frames after 2 junk frames, scan 4 shifted one voxel; ROIs src, tgt and extra): 11
 concatTSeries cases with projectOutMeanVector -- a warped concatenation, a Merge with the
-projectionAnal reload, and two concatenations of concatenations that fail in MATLAB among them --,
-the dialogs through stand-ins (mrParamsDialog, selectInList, buttondlg; Cancel and nothing
+projectionAnal reload, and three concatenations of concatenations that fail in MATLAB (one with an
+ROI target, which records MATLAB's write-back of the first run's frames into the second) among
+them --, the dialogs through stand-ins (mrParamsDialog, selectInList, buttondlg; Cancel and nothing
 ticked), and projectOutMeanVector on its own, with and without removeJunk; (C)
 projectOutMeanVectorPlot's figures harvested in 18 cases. Nothing is written outside the temporary
 folder; ~/.mrDefaults.mat is put back as it was (deleted if the check made it), the global
@@ -620,10 +621,14 @@ addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
 flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')
 ```
 
-writes `validation/reference_flatviewer.mat` for `pytest tests/test_flatviewer_reference.py -s`:
+writes `validation/reference_flatviewer.mat` for `pytest tests/test_flatviewer_reference.py -rs`:
 (A) makeFlatFromRadius, copied into a temporary function file, on s0017b's surfaces -- start
 vertices, patches, triangles, distances; (B) mrFlatViewer as makeFlat calls it, on a view of the
 example session in memory (its flat and a surface base), driven through its dialog's own callbacks
 by a timer -- radius, x / y, whichSurface, patchColoring, displayROIs, the slider and its text box
---, harvested after each step and ended with Cancel: nothing is written, and ~/.mrDefaults.mat is
-put back. Without the second argument only part A runs.
+--, harvested after each step; (C) mrFlatViewer of the real flat x0017b_left_WM_Flat_77_44_114_Rad45
+(the patch alone): whichSurface Patch, 3D Anatomy, Inner, Patch and a colouring, recording the
+axes' View, YDir and CameraUpVector after each (the view-state model, not yet checked). Each dialog
+closes by itself with Cancel (a second timer cancels any dialog still open, at the latest after 10
+minutes): do not press its buttons; it takes a minute or two. Nothing is written, and
+~/.mrDefaults.mat is put back. Without the second argument parts A and C run.
