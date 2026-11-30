@@ -668,12 +668,13 @@ def _synthetic_flat(monkeypatch, rows=24, cols=30, seed=7):
 
 def test_upsampled_flat_whose_circular_mask_holds_nothing(monkeypatch):
     """Upsampling divides the blurred mask by its maximum (mrPrint.m:170). A flat map's
-    'Circular' mask that finds no black pixel -- every flat makeFlat makes, NaN outside the
-    patch -- holds nothing, and MATLAB divides 0 by 0: the mask turns NaN and then, masked
-    (:211), the whole image. Here the mask stays 0 and the image is the upsampled image."""
+    'Circular' mask that finds no black pixel -- with MATLAB's masks (``mask_nan=False``) every
+    flat makeFlat makes, NaN outside the patch -- holds nothing, and MATLAB divides 0 by 0: the
+    mask turns NaN and then, masked (:211), the whole image. Here the mask stays 0 and the
+    image is the upsampled image."""
     out = _synthetic_flat(monkeypatch)
     params = {"maskType": "Circular", "upSampleFactor": 1, "backgroundColor": "white"}
-    fixed = MP.print_image(None, out, params)
+    fixed = MP.print_image(None, out, params, mask_nan=False)
     assert fixed.f == 2 and fixed.img.shape == (48, 60, 3)
     assert not fixed.mask.any() and not np.isnan(fixed.img).any()
     np.testing.assert_allclose(fixed.img, np.clip(MP._upsample_rgb(out.img, 1), 0, 1),
@@ -683,11 +684,77 @@ def test_upsampled_flat_whose_circular_mask_holds_nothing(monkeypatch):
     # 'Remove black' finding nothing: the same; with a black pixel the mask is not empty and
     # both modes divide by its maximum alike
     rb = dict(params, maskType="Remove black")
-    assert not np.isnan(MP.print_image(None, out, rb).img).any()
+    assert not np.isnan(MP.print_image(None, out, rb, mask_nan=False).img).any()
     assert np.isnan(MP.print_image(None, out, rb, matlab=True).img).all()
     out.base.im[10, 10] = 0.0
-    np.testing.assert_array_equal(MP.print_image(None, out, rb).img,
+    np.testing.assert_array_equal(MP.print_image(None, out, rb, mask_nan=False).img,
                                   MP.print_image(None, out, rb, matlab=True).img)
+
+
+def test_flat_masks_take_nan_for_black_by_default(monkeypatch):
+    """The user's decision (2026-11-30): the masks see a flat's NaN outside as black, so
+    'Remove black' masks exactly it and 'Circular' takes the largest circle about the image's
+    centre with no NaN pixel -- a clean disk on the figure's colour. MATLAB's masks look for
+    pixels <= 0 and find nothing on makeFlat's flats (``mask_nan=False``, ``matlab=True``)."""
+    out = _synthetic_flat(monkeypatch)
+    nan = np.isnan(out.base.im)
+    for mask_type in ("Remove black", "Circular"):
+        for bg, value in (("white", 1.0), ("black", 0.0)):
+            params = {"maskType": mask_type, "backgroundColor": bg}
+            default = MP.print_image(None, out, params)
+            assert default.mask[nan].all(), (mask_type, bg)
+            assert np.all(default.img[nan] == value), (mask_type, bg)
+            plain = MP.print_image(None, out, params, mask_nan=False)
+            assert not plain.mask.any()
+            np.testing.assert_array_equal(MP.print_image(None, out, params, matlab=True).img,
+                                          plain.img)
+            np.testing.assert_array_equal(default.img[~default.mask.astype(bool)],
+                                          plain.img[~default.mask.astype(bool)])
+            if mask_type == "Remove black":
+                assert not default.mask[~nan].any()
+        if mask_type == "Circular":
+            # 24 x 30, centre (15, 12): NaN rows 1-3 (nearest 9 away), columns 29-30 (14 away);
+            # the radius steps down from the far corner, sqrt(15^2 + 12^2), 1 at a time
+            assert default.circd == pytest.approx(math.hypot(15, 12) - 11)
+            m2, circd, *_ = MP.circular_mask(out.base.im, mask_nan=True)
+            assert default.circd == circd and not (~m2 & nan).any()
+
+
+@pytest.mark.session
+def test_the_nan_mask_on_the_real_flat(flat_view):
+    """The default masks on the left flat, NaN outside its patch. Against MATLAB's
+    (``mask_nan=False``: they find nothing there) every pixel moves (1 - mask) of the way to the
+    background: 'Circular' leaves the circle it finds (radius circd about the centre) as it was
+    and paints the rest the background, 'Remove black' changes exactly the NaN pixels that were
+    not the background already, 'None' changes nothing; upsampled, the centre stays."""
+    v = flat_view
+    out = MP._display(v, None)
+    nan = np.isnan(np.asarray(out.base.im, dtype=float))
+    rows, cols = nan.shape
+    _, circd, xc, yc = MP.circular_mask(out.base.im, mask_nan=True)
+    y, x = np.mgrid[1:rows + 1, 1:cols + 1]
+    outside = np.hypot(x - xc, y - yc) > circd
+    for opts in ({"roiSmooth": 0}, {"roiSmooth": 0, "backgroundColor": "black"},
+                 {"roiSmooth": 0, "maskType": "Remove black"},
+                 {"roiSmooth": 0, "maskType": "None"}, {"roiSmooth": 0, "upSampleFactor": 1}):
+        d = MP.mr_print(v, params=opts, show=False)
+        p = MP.mr_print(v, params=opts, show=False, mask_nan=False)
+        bg = np.asarray(d.bgcolor, dtype=float)
+        di, pi_ = (np.asarray(s.panels[0].image.data, dtype=float) for s in (d, p))
+        assert np.all(np.abs(di - bg) <= np.abs(pi_ - bg) + 1e-12), opts
+        h, w = di.shape[:2]
+        np.testing.assert_array_equal(di[h // 2, w // 2], pi_[h // 2, w // 2])
+        mask_type = opts.get("maskType", "Circular")
+        changed = np.any(di != pi_, axis=2)
+        if mask_type == "None":
+            assert not changed.any()
+        elif "upSampleFactor" in opts:
+            assert changed.any()
+        elif mask_type == "Remove black":
+            np.testing.assert_array_equal(changed, nan & np.any(pi_ != bg, axis=2))
+        else:
+            assert np.all(di[outside] == bg) and not changed[~outside].any(), opts
+            assert outside.any() and (~outside).any()
 
 
 def test_multi_axis_prints_the_single_axis_image(vol_view, headless_ui):
@@ -944,8 +1011,8 @@ def flat_view(session_dir, headless_ui):
 def test_flat_print_defaults(flat_view, headless_ui):
     """The left flat map with the defaults: the dialog's flat rows; the smoothed outlines
     painted into the image (roiSmooth: no lines), only near the ROIs; the labels; the
-    colour bar of ph (0 ... 2 pi); the circular mask finds nothing to mask (the patch is NaN
-    outside, not black) unless mask_nan."""
+    colour bar of ph (0 ... 2 pi); the circular mask takes the NaN outside the patch for black
+    (MATLAB's finds nothing to mask there: ``mask_nan=False``)."""
     v = flat_view
     out = MP._display(v, None)
     names = [r[0] for r in MP.print_params_info(v, out)]
@@ -959,11 +1026,14 @@ def test_flat_print_defaults(flat_view, headless_ui):
     changed = np.any(p.image.data != plain.image.data, axis=2)
     assert 500 < changed.sum() < 5000
     assert len(plain.traces) == 2
-    np.testing.assert_array_equal(plain.image.data, np.clip(out.img, 0, 1))  # nothing masked
+    matlabs = MP.mr_print(v, params={"roiSmooth": 0}, show=False, mask_nan=False).panels[0]
+    np.testing.assert_array_equal(matlabs.image.data, np.clip(out.img, 0, 1))  # nothing masked
+    assert np.all(plain.image.data[0, 0] == 1.0)              # the corner: white
+    rows, cols = plain.image.data.shape[:2]
+    np.testing.assert_array_equal(plain.image.data[rows // 2, cols // 2],
+                                  matlabs.image.data[rows // 2, cols // 2])
     assert p.colorbar.ticklabels == ["0", "1.57", "3.14", "4.71", "6.28"]
     assert p.colorbar.title == "ph"
-    masked = MP.mr_print(v, params={"roiSmooth": 0}, show=False, mask_nan=True).panels[0]
-    assert np.all(masked.image.data[0, 0] == 1.0)              # the corner: white
     # an ROI as mask: outside ROI 2 only the base (grey); works with roiSmooth off too
     m = MP.mr_print(v, params={"whichROIisMask": 2}, show=False).panels[0].image.data
     m0 = MP.mr_print(v, params={"whichROIisMask": 2, "roiSmooth": 0}, show=False)

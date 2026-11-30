@@ -34,7 +34,9 @@ Not in MATLAB (data safety): a concatenation that stops with an error after it h
 new scan out of the group in memory and, when it was saved there, out of mrSession.mat; the files
 it wrote deleted, never one that was there before); MATLAB leaves a scan with some of its runs and
 no concatInfo, which event-related and GLM analyses would take for one run (``matlab=True``
-leaves it too). ``params.projectOutMeanVector`` without ``projectOutMeanVectorParams`` (a script)
+leaves it too). The group the command made for it, empty again, goes too, with the folders it
+made if they are empty (the user's decision of 2026-11-30; MATLAB keeps it); after a declined
+save only out of memory. ``params.projectOutMeanVector`` without ``projectOutMeanVectorParams`` (a script)
 is refused before anything is written (MATLAB fails on the missing field after making the
 group)."""
 
@@ -205,11 +207,28 @@ def concat_tseries(v, params=None, *, just_get_params=False, default_params=Fals
         view_concat = new_view()
         try:
             concat_num = view_get(view_concat, "groupNum", params.newGroupName)
+            new_group = None
             if is_empty(concat_num):
-                view_set(v, "newGroup", params.newGroupName)
+                # (what newGroup is about to make -- the group, and its folders where missing --,
+                # for the rollback of a concatenation that fails: _forget_new_scan)
+                gdir = os.path.join(mlr.home_dir, str(params.newGroupName))
+                new_group = (str(params.newGroupName), gdir, not os.path.isdir(gdir),
+                             not os.path.isdir(os.path.join(gdir, "TSeries")))
+                try:
+                    view_set(v, "newGroup", params.newGroupName)
+                except BaseException:
+                    # newGroup adds the group before it makes the folders and saves: a failure
+                    # there (a folder it cannot make, a declined save) takes it out again
+                    num = view_get(view_concat, "groupNum", params.newGroupName)
+                    if not matlab and not is_empty(num):
+                        _, problems = _forget_new_group(view_concat, int(num), new_group)
+                        if problems:
+                            mlr.warn("(concatTSeries) " + "; ".join(problems))
+                    raise
                 concat_num = view_get(view_concat, "groupNum", params.newGroupName)
             view_set(view_concat, "currentGroup", concat_num)
-            _concat(v, view_base, view_concat, params, group_num, progress, matlab)
+            _concat(v, view_base, view_concat, params, group_num, progress, matlab,
+                    new_group=new_group)
         finally:
             delete_view(view_concat)
     finally:
@@ -264,7 +283,8 @@ def _check_projection_rois(v, params, group_num, matlab):
         check_rois(v, pomv, s, group_num)
 
 
-def _concat(v, view_base, view_concat, params, group_num, progress, matlab=False):
+def _concat(v, view_base, view_concat, params, group_num, progress, matlab=False, *,
+            new_group=None):
     # the concatenation group as it is before the new scan: newScan and updateScan replace its
     # scanParams/auxParams (they do not modify them), so these can be put back; and the files its
     # TSeries folder holds now, which a rollback never deletes
@@ -273,18 +293,18 @@ def _concat(v, view_base, view_concat, params, group_num, progress, matlab=False
     tdir = view_get(view_concat, "tseriesdir")
     existed = set(os.listdir(tdir)) if os.path.isdir(tdir) else set()
     before = (g0.get("scanParams"), g0.get("auxParams"), int(view_get(view_concat, "nScans")),
-              existed)
+              existed, str(g0.name))
     stamp = mlr.session_stamp
     try:
         done = _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab)
     except SessionChangedError:
-        _forget_new_scan(view_concat, concat_group, before)
+        _forget_new_scan(view_concat, concat_group, before, new_group=new_group)
         raise
     except BaseException:
         # not in MATLAB, which leaves the scan as far as it got (matlab=True leaves it too)
         if not matlab:
             _forget_new_scan(view_concat, concat_group, before, error=True,
-                             resave=mlr.session_stamp is not stamp)
+                             resave=mlr.session_stamp is not stamp, new_group=new_group)
         raise
     if done is not None:
         # projectionAnal once the concatenation is complete (its concatInfo saved): a failure
@@ -292,7 +312,8 @@ def _concat(v, view_base, view_concat, params, group_num, progress, matlab=False
         _projection_analysis(v, view_concat, *done)
 
 
-def _forget_new_scan(view_concat, concat_group, before, *, error=False, resave=False):
+def _forget_new_scan(view_concat, concat_group, before, *, error=False, resave=False,
+                     new_group=None):
     """Not in MATLAB. The concatenation stopped after it had begun writing -- saving
     mrSession.mat was declined (another program changed it; core/mlr.py), or (``error``) any
     other exception: the projection's, a full disk, a MemoryError on a large run --: the new
@@ -301,13 +322,28 @@ def _forget_new_scan(view_concat, concat_group, before, *, error=False, resave=F
     group again (the analyses of the views on the group reconciled, their current scan moved
     back); the files this command wrote (the time series, the concatInfo file) are deleted --
     never a file the TSeries folder held before the command --; ``resave``: mrSession.mat had
-    been saved with the new scan, so it is saved again without it."""
-    scan_params, aux_params, n_before, existed = before
-    g = mlr.groups[concat_group - 1]
+    been saved with the new scan, so it is saved again without it.
+
+    ``new_group`` (the user's decision of 2026-11-30 -- MATLAB, and the port before, kept it):
+    the group this command made for the concatenation, ``(name, folder, made the folder, made
+    its TSeries folder)``, holding no scan again, is taken out too (core/viewset_session.py
+    remove_group: the views on it move to another group). After an error mrSession.mat, which
+    newGroup saved with the group, is saved again without it, and then the folders this command
+    made are removed if they are empty (os.rmdir: never a file, never a folder that was there);
+    after a declined save the group leaves memory only -- the session file is the other
+    program's now -- and its folders stay."""
+    scan_params, aux_params, n_before, existed, gname = before
+    n_groups = len(mlr.groups) if mlr.groups is not None else 0
+    g = mlr.groups[concat_group - 1] if concat_group <= n_groups else None
+    problems = []
+    if g is None or str(g.get("name")) != gname:
+        # (not reachable while busy windows refuse Delete Group: never touch another group)
+        mlr.warn(f"(concatTSeries) the group {gname} changed during the command: its unfinished "
+                 "scan was not taken out; delete it with Edit > Scan > Delete Scan")
+        return
     added = [str(sp.get("fileName")) for sp in as_list(g.get("scanParams"))[n_before:]]
     g.scanParams = scan_params
     g.auxParams = aux_params
-    problems = []
     if added:
         from ..core.viewset_analysis import reconcile_analyses
         try:
@@ -332,26 +368,80 @@ def _forget_new_scan(view_concat, concat_group, before, *, error=False, resave=F
             if view_get(w, "curScan") > n_before:
                 view_set(w, "curScan", n_before)
             mlr.gui_set(w, "nScans", n_before)
+    scan_in_file = resave                       # (the unfinished scan was saved in mrSession.mat)
+    group_gone = None
+    if new_group is not None and n_before == 0 and is_empty(g.get("scanParams")) \
+            and gname == new_group[0]:
+        group_gone, problems_group = _forget_new_group(view_concat, concat_group, new_group,
+                                                       remove_folders=False)
+        problems += problems_group
+        if error and group_gone is not None:
+            resave = True                       # (newGroup saved the group)
     saved = False
     if resave:
         try:
             save_session()
             saved = True
-        except SessionChangedError:
-            problems.append("mrSession.mat was changed by another program and not saved again: "
-                            "it lists the unfinished scan until the session is saved")
         except Exception as e:  # noqa: BLE001
-            problems.append(f"mrSession.mat was not saved again ({e}): it lists the unfinished "
-                            "scan until the session is saved")
-    if added or problems:
+            listed = [x for x, there in (("the unfinished scan", scan_in_file and added),
+                                         (f"the group {group_gone}", group_gone is not None))
+                      if there]
+            if isinstance(e, SessionChangedError):
+                text = "mrSession.mat was changed by another program and not saved again"
+            else:
+                text = f"mrSession.mat was not saved again ({e})"
+            if listed:
+                text += f": it lists {' and '.join(listed)} until the session is saved"
+            problems.append(text)
+    if saved and group_gone is not None:
+        problems += _remove_made_folders(new_group)
+    if added or problems or group_gone is not None:
         files = f" ({', '.join(deleted)} deleted)" if deleted else ""
+        done = []
+        if added:
+            done.append(f"its unfinished scan was taken out again{files}" if error else
+                        f"the unfinished concatenation was taken out again{files}")
+        if group_gone is not None:
+            done.append(f"the group {group_gone} it had made was "
+                        + ("removed again" if error else "taken out again"))
         if error:
-            msg = ("(concatTSeries) Concatenate stopped with an error, so its unfinished scan was "
-                   f"taken out again{files}" + ("; mrSession.mat saved without it" if saved else ""))
+            msg = "(concatTSeries) Concatenate stopped with an error" + (
+                ", so " + " and ".join(done) if done else "")
+            if saved:
+                msg += "; mrSession.mat saved without " + ("them" if len(done) == 2 else "it")
         else:
-            msg = ("(concatTSeries) mrSession.mat could not be saved, so the unfinished "
-                   f"concatenation was taken out again{files}")
+            msg = "(concatTSeries) mrSession.mat could not be saved" + (
+                ", so " + " and ".join(done) if done else "")
         mlr.warn(msg + "".join(f"; {p}" for p in problems))
+
+
+def _forget_new_group(view_concat, concat_group, new_group, *, remove_folders=True):
+    """The group this command made, holding no scan, out of MLR.groups (not saved here;
+    remove_group without MATLAB's round trip of every view through the last group) and --
+    ``remove_folders`` -- the folders this command made removed if they are empty. Returns
+    ``(the group's name or None, problems)``."""
+    from ..core.viewset_session import remove_group
+    name = new_group[0]
+    try:
+        remove_group(view_concat, concat_group, save=False, matlab_fill=False)
+    except Exception as e:  # noqa: BLE001 (the command's own error is the one raised)
+        return None, [f"the group {name} it had made was not taken out again ({e})"]
+    return name, (_remove_made_folders(new_group) if remove_folders else [])
+
+
+def _remove_made_folders(new_group) -> list:
+    """The folders of ``new_group`` that this command made, removed where they are empty (the
+    TSeries folder, then the group's): os.rmdir, so never a file and never a folder that was
+    there before. Returns the problems, for the warning."""
+    _name, gdir, made_dir, made_tseries = new_group
+    problems = []
+    for d, made in ((os.path.join(gdir, "TSeries"), made_tseries), (gdir, made_dir)):
+        if made and os.path.isdir(d) and not os.path.islink(d):
+            try:
+                os.rmdir(d)                         # only an empty folder
+            except OSError as e:
+                problems.append(f"the folder {d} was left ({e.strerror})")
+    return problems
 
 
 def _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab=False):

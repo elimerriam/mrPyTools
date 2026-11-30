@@ -57,6 +57,10 @@ metaArgs = {sessionDir};
 sessionDir = expandHome(sessionDir);
 thisDir = fileparts(mfilename('fullpath'));
 origDir = pwd;
+% an absolute path: the script changes folder and comes back to the session with cd(sessionDir)
+cd(sessionDir);
+sessionDir = pwd;
+cd(origDir);
 tmpDir = tempname;
 mkdir(tmpDir);
 oldFigs = findall(0, 'Type', 'figure');
@@ -154,6 +158,7 @@ try
   m.blur2 = blur(double(bw), 2);
 catch err
   m.error = err.message;
+  m.errorStack = stackText(err);
 end
 ref.morph = m;
 
@@ -245,6 +250,9 @@ try
   deleteView(v);
 catch err
   p.error = err.message;
+  p.errorStack = stackText(err);
+  % (its view would stay in MLR, and the next run would stop at 'Please quit mrLoadRet first')
+  if exist('v', 'var') && isstruct(v) && isfield(v, 'viewNum'), deleteView(v); end
 end
 if ~isempty(strfind(path, perimDir)), rmpath(perimDir); end
 clear mrprintCheckPerimeter
@@ -260,6 +268,13 @@ mrPrintWarning = 1;                 % (its one-time warning dialog: not here)
 shadowDir = fullfile(tmpDir, 'standins');
 writeDialogStandIn(shadowDir);
 try
+  % part B deleted its view, the only one, and deleteView then clears MLR ('check to see if
+  % there are any valid views, if not, clear MLR'): mrOpenWindow's mrGlobals would load the
+  % session from the current folder -- the temporary one, which has none -- and fail ('Dot
+  % indexing is not supported for variables of this type', the run of 2026-11-30, which so
+  % recorded nothing of this part). MLR is made again from the session first
+  cd(sessionDir);
+  mrGlobals;
   cd(tmpDir);
   w = mrOpenWindow('Volume', []);
   cd(sessionDir);
@@ -384,6 +399,7 @@ try
 catch err
   cd(sessionDir);
   pr.error = err.message;
+  pr.errorStack = stackText(err);
 end
 removeDialogStandIn(shadowDir);
 clear global gMrprintCheck
@@ -631,9 +647,22 @@ restorePrefs(prefsFile, prefsExisted, prefsBytes);
 % MATLAB session) would write it into the file again. Cleared, the next mrGetPref reads the
 % restored file.
 clear global mrDEFAULTS
+% part C makes MLR from the session (mrGlobals); without a live view left (a part that failed
+% before its window was made) it is cleared, as deleteView of the last view would
+global MLR
+if ~isempty(MLR) && (~isfield(MLR, 'views') || all(cellfun(@isempty, MLR.views)))
+  clear global MLR
+end
 if exist(tmpDir, 'dir')
   rmdir(tmpDir, 's');
 end
+
+function s = stackText(err)
+% where an error of a part was raised, innermost first: 'function (file:line)' -- so that a
+% part MATLAB could not run says where (part C's mrOpenWindow on 2026-11-30 said only 'Dot
+% indexing is not supported for variables of this type')
+s = arrayfun(@(f) sprintf('%s (%s:%d)', f.name, f.file, f.line), err.stack, ...
+             'UniformOutput', false);
 
 function p = expandHome(p)
 if ~isempty(p) && p(1) == '~'

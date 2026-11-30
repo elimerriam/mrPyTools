@@ -43,7 +43,9 @@ def _part(ref, name):
     p = ref[name]
     err = p.get("error") if isinstance(p, MatStruct) else None
     if err:
-        pytest.skip(f"mrprint_check part '{name}' failed in MATLAB: {err}")
+        stack = [str(s) for s in _cells(p.get("errorStack"))]
+        where = f" (at {stack[0]})" if stack else ""
+        pytest.skip(f"mrprint_check part '{name}' failed in MATLAB: {err}{where}")
     return p
 
 
@@ -287,11 +289,11 @@ def _case_base(v, case, bases):
     return bases["flat"] if int(np.ravel(case.baseType)[0]) == 1 else bases["vol"]
 
 
-def _case_spec(v, case, bases, *, matlab, toolbox="matlabPyrTools"):
+def _case_spec(v, case, bases, *, matlab, toolbox="matlabPyrTools", mask_nan=None):
     view_set(v, "curBase", _case_base(v, case, bases))
     opts = _options(case)
     return MP.mr_print(v, use_default=opts is None, params=opts, show=False, matlab=matlab,
-                       blur_toolbox=toolbox)
+                       blur_toolbox=toolbox, mask_nan=mask_nan)
 
 
 def _segments(spec):
@@ -433,12 +435,13 @@ def test_the_fixes_are_the_only_differences(ref, pview):
     of a non-square flat map reach every row (MATLAB's transposed canvas drops the ROI pixels
     in the image rows past the number of columns, and outlines the ROI along that cut: the two
     differ only there and within the outlines' reach of it -- strel('disk',32)'s closing, the
-    blur, the line)."""
+    blur, the line). The masks' NaN (a flat's outside taken for black, the default since
+    2026-11-30) is left out here (``mask_nan=False``); tests/test_mrprint.py checks it."""
     v, bases, pr = pview
     for k, case in enumerate(_cells(pr.cases)):
         if case.get("error"):
             continue
-        fixed = _case_spec(v, case, bases, matlab=False,
+        fixed = _case_spec(v, case, bases, matlab=False, mask_nan=False,
                            toolbox=_blur_toolbox(ref)).panels[0]
         matlab = _case_spec(v, case, bases, matlab=True,
                             toolbox=_blur_toolbox(ref)).panels[0]

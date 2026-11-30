@@ -795,7 +795,8 @@ def test_a_warped_source_outside_the_scan_stops_and_the_scan_is_taken_out(tmp_pa
     """A source ROI in the margin that scan 2, warped onto scan 1's grid, does not cover: its
     voxels are NaN there, so its mean is NaN in every frame and the projection would make every
     target voxel of the run NaN, silently. Fixed: SourceMeanError before run 2 is written, and
-    the unfinished concatenation (run 1, saved in mrSession.mat) taken out again. MATLAB takes
+    the unfinished concatenation (run 1, saved in mrSession.mat) taken out again -- with the
+    group W the command made, empty again (the user's decision of 2026-11-30). MATLAB takes
     the ROI in scan 2's own grid, where it has no voxel, and fails (matlab=True: the ROI check,
     before anything is written)."""
     datas, _ = _datas((21, 21), seed=7)
@@ -817,15 +818,14 @@ def test_a_warped_source_outside_the_scan_stops_and_the_scan_is_taken_out(tmp_pa
                                                     r"\(run 2 of the new concatenation\)"):
             concat_tseries(v, _concat_params(v, newGroupName="W", **base))
         assert not appended                              # nothing of run 2 written
-        g = view_get(v, "groupNum", "W")
-        assert view_get(v, "nScans", g) == 0
-        assert os.listdir(os.path.join(mlr.home_dir, "W", "TSeries")) == []
+        assert view_get(v, "groupNum", "W") is None
+        assert not os.path.exists(os.path.join(mlr.home_dir, "W"))
         disk = matfile.loadmat(os.path.join(mlr.home_dir, "mrSession.mat"))
         from mrpytools.io.matfile import as_list
-        group = [x for x in as_list(disk["groups"]) if x.name == "W"][0]
-        assert is_empty(group.get("scanParams")) or len(as_list(group.scanParams)) == 0
+        assert "W" not in [x.name for x in as_list(disk["groups"])]
         (w,) = [w for w in headless_ui.warnings if "stopped with an error" in w]
-        assert "unfinished scan was taken out again" in w and "mrSession.mat saved without it" in w
+        assert "unfinished scan was taken out again" in w and "and the group W it had made " \
+            "was removed again; mrSession.mat saved without them" in w
         assert len([x for x in mlr.views if x is not None]) == 1
         with pytest.raises(ValueError, match="source ROI edge has no voxels in scan Raw:2"):
             concat_tseries(v, _concat_params(v, newGroupName="WM", **base), matlab=True)

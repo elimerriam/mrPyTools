@@ -55,9 +55,11 @@ own ROIs (MATLAB draws such a base in its own coordinates and gives it the curre
 colours). Not reproduced: MATLAB's camera framing of a surface (camva 9) -- the figure fits the
 surface tightly --, the colour bar MATLAB takes from the main window when the base has a base
 overlay (a stale one: none here), and its print warning's text (its menus are Qt's here).
-``mask_nan=True`` lets the masks see the NaN pixels outside a flat patch as black (MATLAB's
-look for flats whose outside is 0; makeFlat's flats are NaN outside, so its masks find nothing
-to mask). The image is upsampled as upSample's M-file computes it (reflected edges: Apple
+The masks see the NaN pixels outside a flat patch as black (the user's decision of 2026-11-30):
+MATLAB's look for base pixels <= 0, which a flat whose outside is 0 has, but makeFlat's flats
+are NaN outside, so MATLAB's 'Circular' and 'Remove black' find nothing to mask and the outside
+prints in baseNaNsColor (black); here they give a clean disk or patch on the figure's colour.
+``mask_nan=False`` -- or ``matlab=True`` -- gives MATLAB's. The image is upsampled as upSample's M-file computes it (reflected edges: Apple
 Silicon MATLAB has no compiled upConv; ``upsample_edges='zero'``: the MEX's), and an upsampling
 that would make an image of more than ``max_pixels`` pixels is refused before anything is
 allocated (MATLAB tries, and needs GBs at upSampleFactor 4 on a 361 x 361 flat map).
@@ -249,7 +251,7 @@ def _threshold_value(img) -> float:
 # the command
 # ==============================================================================================
 def mr_print(v, *, use_default=False, roi_smooth=1, roi_labels=1, params=None, show=True,
-             matlab=False, mask_nan=False, fig_color=None, surface_size=SURFACE_PIXELS,
+             matlab=False, mask_nan=None, fig_color=None, surface_size=SURFACE_PIXELS,
              blur_toolbox="matlabPyrTools", upsample_edges="reflect1",
              max_pixels=UPSAMPLE_MAX_PIXELS):
     """``mrPrint(v, 'useDefault=0', 'roiSmooth=1', 'roiLabels=1')`` -- File > Print...
@@ -266,7 +268,9 @@ def mr_print(v, *, use_default=False, roi_smooth=1, roi_labels=1, params=None, s
     warning about colours in printouts (:data:`PRINT_WARNING`).
 
     ``matlab``: MATLAB's behaviour where this port fixes it (module docstring); ``mask_nan``:
-    NaN base pixels count as black for the masks; ``fig_color``: the main window's colour, for
+    whether NaN base pixels count as black for the masks -- None (the default): yes, unless
+    ``matlab`` (MATLAB's masks find nothing on makeFlat's flats, NaN outside the patch);
+    ``fig_color``: the main window's colour, for
     the baseNaNsColor preference 'transparent' (refreshMLRDisplay's figure colour);
     ``surface_size``: the long side of a printed surface in pixels; ``blur_toolbox``: which
     MATLAB ``blur`` smooths the ROI outlines ('matlabPyrTools', which comes first on the
@@ -390,15 +394,15 @@ def _colors(params):
     return (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
 
 
-def print_figure(v, out, params, *, matlab=False, mask_nan=False, surface_size=SURFACE_PIXELS,
+def print_figure(v, out, params, *, matlab=False, mask_nan=None, surface_size=SURFACE_PIXELS,
                  blur_toolbox="matlabPyrTools", upsample_edges="reflect1",
                  max_pixels=UPSAMPLE_MAX_PIXELS) -> FigureSpec:
     """The 'Print figure' (mrPrint.m:91-443) for the dialog's values ``params`` and the view's
     display ``out``: one panel holding the image -- axis equal, tight and off -- with the ROI
     lines and labels, the colour bar (:func:`print_colorbar`) and the title, 16 points, in the
     foreground colour, on the figure's background colour (``FigureSpec.bgcolor``). A surface
-    is an image too (:func:`surface_image`). ``upsample_edges``, ``max_pixels``: as
-    :func:`print_image`."""
+    is an image too (:func:`surface_image`). ``mask_nan``, ``upsample_edges``, ``max_pixels``:
+    as :func:`print_image`."""
     base_type = int(_num(_vg(v, "baseType"), 0))
     bg, fg = _colors(params)
     colorbar = print_colorbar(out, params, fg, matlab=matlab)
@@ -550,7 +554,7 @@ def _roi_number(which, n_rois):
     return int(which) if 1 <= which <= n_rois else None
 
 
-def print_image(v, out, params, *, matlab=False, mask_nan=False,
+def print_image(v, out, params, *, matlab=False, mask_nan=None,
                 blur_toolbox="matlabPyrTools", upsample_edges="reflect1",
                 max_pixels=UPSAMPLE_MAX_PIXELS) -> PrintImage:
     """The image mrPrint draws for a flat map or a volume slice (mrPrint.m:115-216): the view's
@@ -559,10 +563,13 @@ def print_image(v, out, params, *, matlab=False, mask_nan=False,
     Silicon MATLAB runs, or 'zero', the compiled upConv's --, the mask with upBlur, then divided
     by its maximum and both clipped to 0-1), the smoothed ROI outlines painted in (flat maps
     with roiSmooth: :func:`roi_perimeter_rgb`), the base alone outside the whichROIisMask-th ROI,
-    and the masked pixels set to the background colour. An upsampled image of more than
-    ``max_pixels`` pixels is refused (ValueError, :func:`upsample_size_error`) before anything
-    is allocated."""
+    and the masked pixels set to the background colour. ``mask_nan``: the masks take NaN base
+    pixels (a flat outside its patch) for black -- None: unless ``matlab``. An upsampled image
+    of more than ``max_pixels`` pixels is refused (ValueError, :func:`upsample_size_error`)
+    before anything is allocated."""
     from ..core.mlr import mlr
+    if mask_nan is None:
+        mask_nan = not matlab
     too_big = upsample_size_error(v, out, params, max_pixels)
     if too_big:
         raise ValueError(too_big)

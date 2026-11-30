@@ -11,6 +11,7 @@ from mrpytools.analysis.signalproc import apply_hipass, hipass_filter
 from mrpytools.core.mlr import mlr
 from mrpytools.core.view import view_get
 from mrpytools.io import matfile
+from mrpytools.io.matfile import as_list
 from mrpytools.io.tseries import load_tseries
 
 DIMS = (4, 5, 3)
@@ -208,7 +209,9 @@ def test_a_concatenation_whose_save_is_declined_is_taken_out(sess3, headless_ui,
 def test_a_declined_save_with_the_projection_on_takes_the_scan_out(sess3, headless_ui,
                                                                     monkeypatch):
     """As above with projectOutMeanVector (the whole scan out of the whole scan): the save of the
-    second run is declined after its projection; the scan is taken out, no projectionAnal."""
+    second run is declined after its projection; the scan is taken out, no projectionAnal. The
+    group the command made goes out of memory too (the user's decision of 2026-11-30); its
+    folder stays and mrSession.mat is not written: the file is the other program's now."""
     from mrpytools.analysis import concat as cc
     from mrpytools.core.mlr import SessionChangedError
     v, _ = sess3
@@ -221,10 +224,12 @@ def test_a_declined_save_with_the_projection_on_takes_the_scan_out(sess3, headle
     p.projectOutMeanVector = 1
     with pytest.raises(SessionChangedError):
         concat_tseries(v, p)
-    g = view_get(v, "groupNum", "Concatenation")
-    assert view_get(v, "nScans", g) == 0 and _tseries_files(home) == []
+    assert view_get(v, "groupNum", "Concatenation") is None and _tseries_files(home) == []
+    assert os.path.isdir(os.path.join(home, "Concatenation", "TSeries"))
     assert not os.path.exists(os.path.join(home, "Concatenation", "projectionAnal"))
-    assert any("unfinished concatenation was taken out again" in w for w in headless_ui.warnings)
+    (w,) = [w for w in headless_ui.warnings if "could not be saved" in w]
+    assert "unfinished concatenation was taken out again" in w
+    assert "and the group Concatenation it had made was taken out again" in w
 
 
 def _scans_on_disk(home, group):
@@ -275,26 +280,148 @@ def test_a_concatenation_that_fails_half_way_is_taken_out(sess3, headless_ui, mo
     assert len([x for x in mlr.views if x is not None]) == 1
 
 
-def test_an_error_before_anything_is_saved_leaves_mrsession_alone(sess3, headless_ui,
-                                                                   monkeypatch):
-    """An error in the first run, before its scan is added: nothing to take out, mrSession.mat
-    not saved again, no warning."""
+@pytest.mark.parametrize("group_there", [True, False])
+def test_an_error_before_any_scan_is_added(sess3, headless_ui, monkeypatch, group_there):
+    """An error in the first run, before its scan is added: no scan to take out. Into a group
+    that was there (``group_there``): mrSession.mat not saved again, no warning. Into the group
+    the command made (the user's decision of 2026-11-30; MATLAB keeps it): that group is taken
+    out again -- of memory and of mrSession.mat, which newGroup had saved with it --, its
+    folders, empty, removed, and a warning says so; matlab=True keeps it, as MATLAB."""
     from mrpytools.analysis import concat as cc
+    from mrpytools.core.view import view_set
     v, _ = sess3
     del mlr.warn
     home = mlr.home_dir
+    if group_there:
+        view_set(v, "newGroup", "Concatenation")
 
     def unreadable(*a, **k):
         raise OSError("(test) unreadable")
     saves = []
+    real_save = cc.save_session
     monkeypatch.setattr(cc, "load_tseries", unreadable)
-    monkeypatch.setattr(cc, "save_session", lambda *a, **k: saves.append(1))
+    monkeypatch.setattr(cc, "save_session", lambda *a, **k: (saves.append(1), real_save())[1])
     p = concat_tseries(v, just_get_params=True, default_params=True)
     with pytest.raises(OSError, match="unreadable"):
         concat_tseries(v, p)
+    assert _tseries_files(home) == []
     g = view_get(v, "groupNum", "Concatenation")
-    assert view_get(v, "nScans", g) == 0 and _tseries_files(home) == [] and saves == []
-    assert not any("taken out again" in w for w in headless_ui.warnings)
+    on_disk = [x.name for x in as_list(matfile.loadmat(os.path.join(home, "mrSession.mat"))
+                                         ["groups"])]
+    if group_there:
+        assert view_get(v, "nScans", g) == 0 and saves == []
+        assert not any("stopped with an error" in w for w in headless_ui.warnings)
+        assert "Concatenation" in on_disk and os.path.isdir(os.path.join(home, "Concatenation"))
+    else:
+        assert g is None and saves == [1] and "Concatenation" not in on_disk
+        assert not os.path.exists(os.path.join(home, "Concatenation"))
+        (w,) = [w for w in headless_ui.warnings if "stopped with an error" in w]
+        assert w == ("(concatTSeries) Concatenate stopped with an error, so the group "
+                     "Concatenation it had made was removed again; mrSession.mat saved without "
+                     "it")
+        assert view_get(v, "currentGroup") == 1                # (the caller's view: Raw)
+        with pytest.raises(OSError, match="unreadable"):
+            concat_tseries(v, p, matlab=True)
+        g = view_get(v, "groupNum", "Concatenation")
+        assert view_get(v, "nScans", g) == 0 and os.path.isdir(os.path.join(home, "Concatenation"))
+    assert len([x for x in mlr.views if x is not None]) == 1
+
+
+def _fail_first_run(cc, monkeypatch, before_raise=None):
+    """The first run's time series cannot be read: an error before any scan is added."""
+    def unreadable(*a, **k):
+        if before_raise is not None:
+            before_raise()
+        raise OSError("(test) unreadable")
+    monkeypatch.setattr(cc, "load_tseries", unreadable)
+
+
+def test_the_rollback_never_removes_a_folder_it_did_not_make(sess3, headless_ui, monkeypatch):
+    """The group the failed command made goes, but of the folders only those it made, empty: a
+    group folder left on disk by an earlier group (Delete Group never removes folders) keeps its
+    files; a group folder that was there without TSeries stays, the TSeries the command made
+    goes; a file that appeared in the new TSeries folder keeps the folders (a warning says so)."""
+    from mrpytools.analysis import concat as cc
+    v, _ = sess3
+    del mlr.warn
+    home = mlr.home_dir
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    old = os.path.join(home, "Concatenation", "TSeries")
+    os.makedirs(old)
+    with open(os.path.join(old, "old.txt"), "w") as f:
+        f.write("an earlier group's")
+    _fail_first_run(cc, monkeypatch)
+    with pytest.raises(OSError):
+        concat_tseries(v, p)
+    assert view_get(v, "groupNum", "Concatenation") is None and os.listdir(old) == ["old.txt"]
+    assert headless_ui.warnings[-1] == (
+        "(concatTSeries) Concatenate stopped with an error, so the group Concatenation it had "
+        "made was removed again; mrSession.mat saved without it")
+    p.newGroupName = "Cat2"
+    os.makedirs(os.path.join(home, "Cat2"))
+    with pytest.raises(OSError):
+        concat_tseries(v, p)
+    assert view_get(v, "groupNum", "Cat2") is None and os.listdir(os.path.join(home, "Cat2")) == []
+    p.newGroupName = "Cat3"
+    stray = os.path.join(home, "Cat3", "TSeries", "stray.txt")
+
+    def write_stray():
+        with open(stray, "w") as f:
+            f.write("x")
+    _fail_first_run(cc, monkeypatch, write_stray)
+    with pytest.raises(OSError):
+        concat_tseries(v, p)
+    assert view_get(v, "groupNum", "Cat3") is None and os.path.isfile(stray)
+    w = headless_ui.warnings[-1]
+    assert "the group Cat3 it had made was removed again" in w and "was left" in w
+    on_disk = [x.name for x in as_list(matfile.loadmat(os.path.join(home, "mrSession.mat"))
+                                         ["groups"])]
+    assert on_disk == ["Raw"]
+
+
+def test_a_view_on_the_new_group_moves_when_the_group_goes(sess3, headless_ui, monkeypatch):
+    """Another view switched to the new group while the command ran ends on a group that is
+    there, with an entry of loaded analyses per group; the caller's view is left on its group."""
+    from mrpytools.analysis import concat as cc
+    from mrpytools.core.view import new_view, view_set
+    v, _ = sess3
+    del mlr.warn
+    v2 = new_view()
+
+    def switch():
+        view_set(v2, "curGroup", view_get(v2, "groupNum", "Concatenation"))
+    _fail_first_run(cc, monkeypatch, switch)
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    with pytest.raises(OSError):
+        concat_tseries(v, p)
+    assert view_get(v, "groupNames") == ["Raw"]
+    assert view_get(v2, "currentGroup") == 1 and view_get(v, "currentGroup") == 1
+    assert len(v2.s.loadedAnalyses) == 1
+
+
+def test_a_declined_save_after_a_failure_says_what_the_file_lists(sess3, headless_ui,
+                                                                  monkeypatch):
+    """The rollback's save of mrSession.mat declined (another program changed it): the warning
+    says the file still lists the group the command made, whose folders then stay."""
+    from mrpytools.analysis import concat as cc
+    from mrpytools.core.mlr import SessionChangedError
+    v, _ = sess3
+    del mlr.warn
+    home = mlr.home_dir
+
+    def declined(*a, **k):
+        raise SessionChangedError("(test) changed")
+    _fail_first_run(cc, monkeypatch)
+    monkeypatch.setattr(cc, "save_session", declined)
+    p = concat_tseries(v, just_get_params=True, default_params=True)
+    with pytest.raises(OSError):
+        concat_tseries(v, p)
+    assert view_get(v, "groupNum", "Concatenation") is None
+    assert os.path.isdir(os.path.join(home, "Concatenation", "TSeries"))
+    assert headless_ui.warnings[-1] == (
+        "(concatTSeries) Concatenate stopped with an error, so the group Concatenation it had "
+        "made was removed again; mrSession.mat was changed by another program and not saved "
+        "again: it lists the group Concatenation until the session is saved")
 
 
 def test_a_failure_saving_projection_anal_leaves_a_complete_concatenation(sess3, monkeypatch):

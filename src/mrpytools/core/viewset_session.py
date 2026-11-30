@@ -493,6 +493,19 @@ def _set_deletegroup(v, param, val, args):
     if group_name == "Raw":
         mlr.warn("Cannot delete Raw group")
         return None
+    remove_group(v, groupnum)
+
+
+def remove_group(v, groupnum, *, save=True, matlab_fill=True):
+    """What viewSet 'deleteGroup' does once its question is answered Yes (viewSet.m's
+    deletegroup): every live view leaves the group (the one after it becomes current, the one
+    before for the last group; views on later groups keep theirs, renumbered), its loaded
+    analyses are dropped, the group is taken out of MLR.groups and -- ``save`` --
+    mrSession.mat saved. Its folder is not touched. ``matlab_fill``: MATLAB's way of giving a
+    view whose loadedAnalyses is shorter than the number of groups an entry per group -- a
+    switch to the last group and back, which reinstalls every analysis of the view's group;
+    False (Concatenate's rollback, analysis/concat.py, taking out the empty group it made, the
+    last one, which every view would otherwise visit): the short list is padded instead."""
     numgroups = view_get(v, "numberofgroups")
     groups_to_keep = [groupnum != i for i in range(1, numgroups + 1)]
     group_names = view_get(v, "groupNames")
@@ -504,7 +517,7 @@ def _set_deletegroup(v, param, val, args):
         la = list(from_cell(la)) if not isinstance(la, list) else la
         # views not updated since groups were added: switch to the last group and back so
         # that loadedAnalyses gets one entry per group
-        if len(la) < numgroups:
+        if len(la) < numgroups and matlab_fill:
             view_set(this_view, "currentGroup", numgroups)
             view_set(this_view, "currentGroup", curgroup)
         # if the group to delete is the current one, install another one
@@ -527,7 +540,8 @@ def _set_deletegroup(v, param, val, args):
         # (groupScanNum is left alone, as in MATLAB)
     # then remove the group to delete
     mlr.groups = _sa_select(mlr.groups, groups_to_keep)
-    save_session()
+    if save:
+        save_session()
 
 
 # ----------------------------------------------------------------------------------------------
