@@ -18,6 +18,7 @@ from mrpytools import mlab
 from mrpytools.align import checkfig as C
 from mrpytools.align.state import new_state
 from mrpytools.io.matfile import MatStructArray, loadmat
+from mrpytools.plot.figure import Image, auto_clim, image_rgb
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -64,11 +65,11 @@ def _vols(n=5, seed=0):
 
 # ==============================================================================================
 def test_layout_is_the_figs():
-    """checkfig's FIGURE and CONTROLS are checkAlignmentGUI.fig's. A record of MATLAB's layout:
-    apart from FIGURE['Color'] (the window's colour, test_opening_draws_the_three_volumes) the
-    window does not use them -- its FigureSpec is a 1 x 3 grid (a FigureSpec has no axes
-    positions) and the controls are a dialog's rows. tests/test_align_display_reference.py
-    compares the arrangement the window shows with MATLAB's live axes."""
+    """checkfig's FIGURE and CONTROLS are checkAlignmentGUI.fig's. A record of MATLAB's layout
+    that the window does not use -- its FigureSpec is a 1 x 3 grid (a FigureSpec has no axes
+    positions), the controls are a dialog's rows, and its colour is the one MATLAB R2025b shows
+    (WINDOW_COLOR), not the .fig's. tests/test_align_display_reference.py compares the
+    arrangement the window shows with MATLAB's live axes."""
     p = _fig_path()
     if p is None:
         pytest.skip("mrTools' checkAlignmentGUI.fig not found (~/proj/mrTools)")
@@ -104,12 +105,15 @@ def test_opening_draws_the_three_volumes(headless_ui):
         assert st["SliderStep"] == (1 / 4, 10 / 4)
         spec = g.handle.spec
         assert (spec.nrows, spec.ncols) == (1, 3)
-        assert spec.bgcolor == C.FIGURE["Color"]                 # the .fig's grey, as MATLAB's
+        # MATLAB R2025b's default figure colour, as it shows the window (not the .fig's grey)
+        assert spec.bgcolor == C.WINDOW_COLOR == (245 / 255,) * 3
         for i, (p, v) in enumerate(zip(spec.panels, (a, b, c))):
             assert (p.row, p.col) == (0, i) and p.equal and p.axis_off
-            assert p.image.clim is None and not p.image.direct      # imagesc, own scaling
+            # imagesc, each image its own scaling: MATLAB's automatic limits (the finite range)
+            sl = v[:, :, 0]
+            assert p.image.clim == (sl.min(), sl.max()) and not p.image.direct
             assert np.array_equal(p.image.cmap, mlab.gray(256))
-            assert np.array_equal(p.image.data, v[:, :, 0])
+            assert np.array_equal(p.image.data, sl)
     assert len({h.name for h in headless_ui.figures}) == 1     # one window, reused
     assert len(headless_ui.figures) == 1
     dlg = headless_ui.calls_to("params_dialog")
@@ -137,6 +141,43 @@ def test_one_slice_does_not_break_the_slider():
     a, b, c = _vols(n=1)
     g = C.check_alignment_gui(new_state(), a, b, c, 0)
     assert g.slider_settings()["SliderStep"] == (np.inf, np.inf) and g.slice == 1
+
+
+def test_auto_clim_is_matlabs_rule():
+    """plot/figure.py auto_clim (checkfig's images use it; tests/test_figure.py tests the default
+    Image(clim=None) rule): MATLAB's automatic CLim -- the finite range (NaN and +-Inf left
+    out); a constant c gives [c-1 c+1] (R2025b's CLim for 7, 0, -2.5: [6 8], [-1 1], [-3.5
+    -1.5]), so the constant takes row fix(N/2)+1; nothing finite: [0 1]."""
+    assert auto_clim(np.array([[2.0, np.nan], [-np.inf, 5.0], [np.inf, 3.0]])) == (2.0, 5.0)
+    for c in (7.0, 0.0, -2.5):
+        assert auto_clim(np.full((3, 4), c)) == (c - 1, c + 1)
+        rgb = image_rgb(Image(np.full((3, 4), c), cmap="gray", clim=auto_clim(np.full((3, 4), c))))
+        assert np.array_equal(rgb, np.broadcast_to(mlab.gray(256)[128], (3, 4, 3)))
+    assert auto_clim(np.array([[4.0, np.nan, np.inf]])) == (3.0, 5.0)
+    assert auto_clim(np.full((2, 2), np.nan)) == (0.0, 1.0)
+    # the default rule is unchanged: a constant image without limits takes the first colour
+    assert np.array_equal(image_rgb(Image(np.full((2, 2), 7.0), cmap="gray"))[0, 0], [0, 0, 0])
+
+
+def test_constant_slice_is_mid_grey():
+    """A constant slice c: MATLAB's automatic colour limits are [c-1 c+1] (R2025b: [6 8], [-1 1],
+    [-3.5 -1.5] for 7, 0, -2.5 -- mraligndisplay_check part D), so imagesc draws it in
+    gray(256)'s row 129 (0.502), not black; a slice with NaN beside its constant values too
+    (NaN takes the first colour)."""
+    a, b, c = _vols(n=3)
+    a[:, :, 0], b[:, :, 0], c[:, :, 0] = 7.0, 0.0, -2.5
+    c[2, 3, 0] = np.nan
+    g = C.check_alignment_gui(new_state(), a, b, c, 0)
+    grey = mlab.gray(256)
+    for p, k in zip(g.handle.spec.panels, (7.0, 0.0, -2.5)):
+        assert p.image.clim == (k - 1, k + 1)
+        rgb = image_rgb(p.image)
+        fin = np.isfinite(p.image.data)
+        assert np.array_equal(rgb[fin], np.broadcast_to(grey[128], (int(fin.sum()), 3)))
+        assert np.array_equal(rgb[~fin], np.broadcast_to(grey[0], (int((~fin).sum()), 3)))
+    g.slice_slider(2)                                    # the next slices are not constant
+    for p, v in zip(g.handle.spec.panels, (a, b, c)):
+        assert p.image.clim == (v[:, :, 1].min(), v[:, :, 1].max())
 
 
 def test_recompute_buttons(compute, monkeypatch, headless_ui):
@@ -236,7 +277,8 @@ def test_joint_histogram(compute, monkeypatch, headless_ui):
     p = handle.spec.panels[0]
     with np.errstate(divide="ignore"):
         assert np.array_equal(p.image.data, np.log(h))
-    assert p.equal and p.axis_off and p.image.clim is None
+    # imagesc's automatic limits: the finite range of log(h) (log 0 = -Inf takes the first colour)
+    assert p.equal and p.axis_off and p.image.clim == (0.0, np.log(9.0))
     assert np.array_equal(p.image.cmap, mlab.gray(256))
     assert headless_ui.messages[-1] == "Press a key to continue..."
     assert not handle.closed

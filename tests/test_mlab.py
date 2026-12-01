@@ -280,15 +280,15 @@ def test_drop_trailing_singletons():
 def _hist_by_comparison(y, n):
     """hist(y, n) counted with comparisons: bin k holds (xx(k), xx(k+1)], the first bin also the
     minimum (no double lies strictly between x and x + eps(x), so this is hist.m's eps-shifted
-    histc)."""
+    histc); the edges linspace's, ``lo + ((0:n)*(hi - lo))/n`` (R2025b's hist: mlab.hist_edges)."""
     y = np.ravel(y)
     y = y[~np.isnan(y)]
     lo, hi = y.min(), y.max()
     if lo == hi:
         lo, hi = lo - np.floor(n / 2) - 0.5, hi + np.ceil(n / 2) - 0.5
     w = (hi - lo) / n
-    xx = lo + w * np.arange(n + 1)
-    xx[-1] = hi
+    xx = np.array([lo + (k * (hi - lo)) / n for k in range(n + 1)])
+    xx[0], xx[-1] = lo, hi
     cnt = np.zeros(n, dtype=int)
     for v in y:
         k = 0
@@ -324,7 +324,7 @@ def test_one_hist_for_the_base_clip_and_the_epi_display():
     from mrpytools.analysis import spikes
     from mrpytools.core import validate
     from mrpytools.plot import epi
-    y = np.repeat(np.arange(0.0, 4028.0 + 1, 40.28 * 25), 3)      # values exactly on edges
+    y = np.repeat(mlab.hist_edges(0.0, 4028.0, 100)[0][::25], 3)   # values exactly on edges
     for got in (validate.matlab_hist(y, 100), epi.hist_counts(y, 100)):
         np.testing.assert_array_equal(got[0], mlab.hist(y, 100)[0])
     assert validate.matlab_hist(np.arange(11.0), 10)[0].tolist() == [2] + [1] * 9

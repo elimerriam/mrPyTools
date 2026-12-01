@@ -13,8 +13,11 @@ images have. MATLAB waits for OK (``uiwait``; mrAlign's other callbacks still ru
 
 The port (notes/05, notes/06: a FigureSpec driven by a modeless dialog, as plot/mlrvol.py): the
 three images are a FigureSpec in the named window 'checkAlignmentGUI' (GUIDE's singleton: a
-second Show Mosaic reuses it), a row of three equal cells on the .fig's grey (FIGURE['Color']);
-the controls MATLAB puts under the images are the rows of a modeless dialog beside it, titled as
+second Show Mosaic reuses it), a row of three equal cells on the colour MATLAB shows
+(:data:`WINDOW_COLOR`: R2025b's default figure colour -- MATLAB does not show the .fig's grey,
+FIGURE['Color']); each image takes MATLAB's automatic colour limits (plot/figure.py
+``auto_clim``: a constant slice is drawn in the middle grey MATLAB draws, not black). The
+controls MATLAB puts under the images are the rows of a modeless dialog beside it, titled as
 the window -- the slider a number field with arrows (its small step; ``round=1``, as the callback
 rounds the value), the three buttons push buttons, OK the dialog's OK (Cancel and the dialog's
 close button close too). :class:`CheckAlignmentGUI` has a method per callback
@@ -22,24 +25,29 @@ close button close too). :class:`CheckAlignmentGUI` has a method per callback
 :meth:`~CheckAlignmentGUI.recompute`, :meth:`~CheckAlignmentGUI.ok`); all Qt-free. The window's
 layout as checkAlignmentGUI.fig and the callback have it -- size, colour, the controls' tags,
 labels and positions (read with io/matfile.py), the subplot positions -- is :data:`FIGURE`,
-:data:`CONTROLS` and :data:`AXES_POSITIONS`. Apart from the colour they are a record only (the
-tests compare them with the .fig and with MATLAB's live figure): a FigureSpec places its panels
-in a grid, with no axes positions, and the controls are in the dialog; they are there for a
-window that wants to draw the controls in the figure, as MATLAB does.
+:data:`CONTROLS` and :data:`AXES_POSITIONS`. They are a record only (the tests compare them with
+the .fig and with MATLAB's live figure): a FigureSpec places its panels in a grid, with no axes
+positions, and the controls are in the dialog; they are there for a window that wants to draw
+the controls in the figure, as MATLAB does.
 :func:`show_check_alignment` is showMosaicMenuItem_Callback's display,
 :func:`show_joint_histogram` the joint histogram: ``imagesc(log(h))``, gray, ``axis image``,
 ``axis off``, in a new window that closes at the next key press in it (MATLAB prints 'Press a key
 to continue...' and waits in ``pause``, then closes the figure).
 
+Validated against MATLAB R2025b (validation/mraligndisplay_check.m part D: 5 and 12 slices, a
+constant slice; tests/test_align_display_reference.py): the titles, the window's colour, the
+controls, the slider (SliderStep ``[1/(n-1) 10/(n-1)]`` kept as set, also above 1 for fewer than
+11 slices), the axes, every image and its colours, the slider's callback.
+
 The numbers -- the volumes, the mosaic, the histogram and their warnings -- come from
 align/compute.py (``mosaic_data``, ``check_alignment``, ``joint_histogram``).
 
-Not MATLAB's (docs/differences_mralign_display.md): closing the window closes the dialog too
-(MATLAB's OutputFcn then fails on the deleted figure); a recompute that fails reports its error and
-leaves the window as it was; the window has the graph windows' File menu (the .fig's MenuBar is
-'none'); the joint histogram's window is titled 'Joint Histogram' (MATLAB's ``figure`` is
-'Figure n') and does not block mrAlign (MATLAB's ``pause`` does); its menu item cannot run in
-MATLAB at all (``regInplanes`` is not in mrTools).
+Not MATLAB's (docs/differences.md, 'mrAlign: the image, the Talairach tool, Check Alignment'):
+closing the window closes the dialog too (MATLAB's OutputFcn then fails on the deleted figure); a
+recompute that fails reports its error and leaves the window as it was; the window has the graph
+windows' File menu (the .fig's MenuBar is 'none'); the joint histogram's window is titled 'Joint
+Histogram' (MATLAB's ``figure`` is 'Figure n') and does not block mrAlign (MATLAB's ``pause``
+does); its menu item cannot run in MATLAB at all (``regInplanes`` is not in mrTools).
 """
 
 from __future__ import annotations
@@ -48,11 +56,11 @@ import numpy as np
 
 from .. import mlab
 from ..core.mlr import mlr
-from ..plot.figure import FigureSpec, Image, Panel
+from ..plot.figure import FigureSpec, Image, Panel, auto_clim
 
 __all__ = ["CheckAlignmentGUI", "check_alignment_gui", "show_check_alignment",
            "show_joint_histogram", "open_check_alignment", "TITLES", "FIGURE", "CONTROLS",
-           "AXES_POSITIONS", "WINDOW_NAME", "BUTTONS"]
+           "AXES_POSITIONS", "WINDOW_NAME", "BUTTONS", "WINDOW_COLOR"]
 
 #: checkAlignmentGUI_OpeningFcn's window titles, by correction (varargin{4})
 TITLES = {0: "Check Alignment Without Intensity/Contrast Correction",
@@ -64,13 +72,17 @@ WINDOW_NAME = "checkAlignmentGUI"
 #: vol3 side by side -- a record (the window's FigureSpec is a 1 x 3 grid of equal cells)
 AXES_POSITIONS = ((0.01, 0.15, 0.32, 0.80), (0.34, 0.15, 0.32, 0.80), (0.67, 0.15, 0.32, 0.80))
 #: checkAlignmentGUI.fig's figure (io/matfile.py loadmat(...)['hgS_070000'].properties):
-#: Position in characters, Color (the window's colour here too), Name (replaced by TITLES),
-#: MenuBar none, NumberTitle off
+#: Position in characters, Color, Name (replaced by TITLES), MenuBar none, NumberTitle off -- a
+#: record of the .fig (MATLAB R2025b does not show its Color: :data:`WINDOW_COLOR`)
 FIGURE = {"Tag": "checkAlignmentFigure", "Units": "characters",
           "Position": (103.71428571428571, 26.285714285714285, 176.85714285714286,
                        35.14285714285714),
           "Color": (0.7019607843137254, 0.7019607843137254, 0.7019607843137254),
           "Name": "checkAlignmentGUI", "MenuBar": "none", "NumberTitle": "off"}
+#: the window's colour: what MATLAB R2025b shows for checkAlignmentGUI's figure -- its (light)
+#: theme's default figure colour, 245/255 grey, not the .fig's Color (FIGURE['Color'], 0.702):
+#: ``get(fig,'Color')`` of the live figure, validation/mraligndisplay_check.m part D (2026-12-01)
+WINDOW_COLOR = (245 / 255, 245 / 255, 245 / 255)
 #: checkAlignmentGUI.fig's uicontrols in its order: (Tag, Style, String, Position in characters,
 #: FontSize, the callback it runs)
 CONTROLS = (
@@ -171,20 +183,22 @@ class CheckAlignmentGUI:
 
     def panels(self) -> list:
         """The three axes: ``imagesc(vol(:,:,slice))``, ``axis image``, ``axis off``,
-        ``colormap(gray(256))`` -- each scaled to its own slice."""
+        ``colormap(gray(256))`` -- each scaled to its own slice with MATLAB's automatic colour
+        limits (``auto_clim``: a constant slice is drawn in the colormap's middle grey, as
+        MATLAB's CLim [c-1 c+1] draws it)."""
         k = self.slice - 1
         out = []
         for i, v in enumerate(self.vols):
             data = v[:, :, k] if 0 <= k < v.shape[2] else np.full(v.shape[:2], np.nan)
-            out.append(Panel(0, i, image=Image(np.asarray(data, dtype=float),
-                                               cmap=mlab.gray(256)),
+            data = np.asarray(data, dtype=float)
+            out.append(Panel(0, i, image=Image(data, cmap=mlab.gray(256), clim=auto_clim(data)),
                              equal=True, axis_off=True, tag=f"vol{i + 1}"))
         return out
 
     def spec(self) -> FigureSpec:
-        """The figure: the three images in a row on the .fig's grey, titled for the
-        correction."""
-        return FigureSpec(self.title, 1, 3, self.panels(), bgcolor=FIGURE["Color"])
+        """The figure: the three images in a row on MATLAB's window colour
+        (:data:`WINDOW_COLOR`), titled for the correction."""
+        return FigureSpec(self.title, 1, 3, self.panels(), bgcolor=WINDOW_COLOR)
 
     def draw(self):
         if self.closed:
@@ -338,8 +352,8 @@ def show_joint_histogram(state):
         return None
 
     spec = FigureSpec("Joint Histogram", 1, 1,
-                      [Panel(0, 0, image=Image(data, cmap=mlab.gray(256)), equal=True,
-                             axis_off=True, tag="jointHistogram")],
+                      [Panel(0, 0, image=Image(data, cmap=mlab.gray(256), clim=auto_clim(data)),
+                             equal=True, axis_off=True, tag="jointHistogram")],
                       on_key=on_key)
     handle = mlr.ui.show_figure(spec, new=True)
     holder["handle"] = handle

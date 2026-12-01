@@ -156,13 +156,19 @@ def test_increments_go_through_num2str(state):
     assert state.gui.rot == ["16", "0", "2"]
 
 
-# MATLAB's str2double (its documented rules; the forms of its str2double.m): text -> value
+# MATLAB's str2double (its documented rules; the forms of its str2double.m): text -> value.
+# Hexadecimal text: '0x10' -> 16 as R2025b recorded it (mralignfile_check); a last digit e / E
+# gives NaN as MATLAB users report; the point, p exponent, binary and suffixes are the port's
+# reading until mralignfile_check records them (mlab.str2double's docstring)
 STR2DOUBLE = [
     ("5.75", 5.75), (" 2.5 ", 2.5), ("\t7\n", 7.0), ("+5", 5.0), (".5", 0.5), ("5.", 5.0),
     ("-0", -0.0), ("1e1", 10.0), ("1E+2", 100.0), ("-.5e-1", -0.05), ("1,000", 1000.0),
     ("1,200.34", 1200.34), ("4,01", 401.0), ("Inf", np.inf), ("-inf", -np.inf),
     ("nan", np.nan), ("NaN", np.nan), ("1d3", np.nan), ("1D3", np.nan), ("1_0", np.nan),
-    ("0x10", np.nan), ("abc", np.nan), ("", np.nan), ("1-2", np.nan), ("5 6", np.nan),
+    ("0x10", 16.0), ("0X1f", 31.0), ("-0x10", -16.0), (" 0x10 ", 16.0), ("0xE1", 225.0),
+    ("0x1e2", 482.0), ("0x0E", np.nan), ("0x123e", np.nan), ("0x", np.nan), ("0x1.8", np.nan),
+    ("0x1p3", np.nan), ("0b101", np.nan), ("0x10u8", np.nan), ("00x10", np.nan),
+    ("abc", np.nan), ("", np.nan), ("1-2", np.nan), ("5 6", np.nan),
     (",", np.nan), ("1e", np.nan), ("Infinity", np.nan),
     ("2.7i-3.14", complex(-3.14, 2.7)), ("3.14 + 2.7i", complex(3.14, 2.7)),
     ("1+2i", complex(1, 2)), ("1 - 2*j", complex(1, -2)), ("2i", complex(0, 2)),

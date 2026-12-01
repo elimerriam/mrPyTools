@@ -114,15 +114,16 @@ def _t_axis_info(qform, image_orientation=0):
 
 def _t_hist(y, n):
     """hist(y, n) by comparisons (tests/test_epi.py's): bin k holds (xx(k), xx(k+1)], the first
-    bin also the minimum."""
+    bin also the minimum; linspace's edges, ``lo + ((0:n)*(hi - lo))/n`` (MATLAB R2025b's hist:
+    mlab.hist_edges)."""
     y = np.ravel(y)
     y = y[~np.isnan(y)]
     lo, hi = y.min(), y.max()
     if lo == hi:
         lo, hi = lo - math.floor(n / 2) - 0.5, hi + math.ceil(n / 2) - 0.5
     w = (hi - lo) / n
-    xx = lo + w * np.arange(n + 1)
-    xx[-1] = hi
+    xx = np.array([lo + (k * (hi - lo)) / n for k in range(n + 1)])
+    xx[0], xx[-1] = lo, hi
     cnt = np.zeros(n, dtype=int)
     k = np.searchsorted(xx[1:-1], y, side="left")      # values on an edge in the bin below
     for b in k:

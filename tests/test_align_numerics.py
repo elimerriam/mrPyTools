@@ -161,12 +161,13 @@ def test_fminsearch_rosenbrock_as_matlab_documents():
 
 
 def test_fminsearch_iterative_display():
-    """Display 'iter': MATLAB's header and lines (the first ones of the documented Rosenbrock
+    """Display 'iter': MATLAB R2025b's header (the user's run of 2026-12-01: "f(x)", where
+    older releases wrote "min f(x)") and lines (the first ones of the documented Rosenbrock
     run: 24.2, 20.05 initial simplex, 5.1618 expand, 4.4978 reflect, ...)."""
     lines = []
     mlab.fminsearch(rosen, [-1.2, 1], {"Display": "iter"}, disp=lines.append)
     assert lines[0] == " "
-    assert lines[1] == " Iteration   Func-count     min f(x)         Procedure"
+    assert lines[1] == " Iteration   Func-count         f(x)         Procedure"
     want = [(0, 1, "24.2", ""), (1, 3, "20.05", "initial simplex"), (2, 5, "5.1618", "expand"),
             (3, 7, "4.4978", "reflect"), (4, 9, "4.4978", "contract outside"),
             (5, 11, "4.38136", "contract inside")]

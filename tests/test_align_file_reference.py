@@ -2,9 +2,11 @@
 validation/mralignfile_check.m's reference (suite 'mralignfile'). Each test replays one of the
 check script's cases on the very files MATLAB wrote (their bytes are in the reference) with the
 same answers to the same dialogs, then compares ALIGN, the window's controls, the warnings and
-the files written. Where the port fixes a MATLAB failure or data error (docs/
-differences_mralign_files.md), the test checks that MATLAB fails / does what the port's
-``matlab=True`` does, and that the default does the documented fix."""
+the files written. Where the port fixes a MATLAB failure or data error (docs/differences.md,
+"mrAlign: File, Manual Alignment and Compute Alignment menus, ..."), the test checks that MATLAB
+fails / does what the port's ``matlab=True`` does, and that the default does the documented fix.
+Where an older mralignfile_check recorded a case wrongly, the test skips with a message saying
+that a re-run of mralignfile_check is needed."""
 
 import os
 
@@ -259,21 +261,31 @@ def test_num2str_texts(ref):
 
 
 def test_str2double_of_odd_texts(ref):
-    """getAlignGUI's str2double (NaN -> 0) -- align/state.py AlignGui.get_values."""
+    """getAlignGUI's str2double (NaN -> 0) -- align/state.py AlignGui.get_values --, and
+    str2double's own values (NaN kept: mlab.str2double) where the reference has them (A.oddRaw,
+    recorded since mralignfile_check of 2026-12-01 together with more hexadecimal / binary
+    texts). R2025b reads '0x10' as 16."""
+    from mrpytools import mlab
     s = new_state()
+    texts = [text(t) for t in items(ref.A.oddTexts)]
     got, want = [], []
-    for t, v in zip(items(ref.A.oddTexts), num(ref.A.oddValues).ravel()):
-        s.gui.trans = [text(t), "0", "0"]
+    for t, v in zip(texts, num(ref.A.oddValues).ravel()):
+        s.gui.trans = [t, "0", "0"]
         got.append(float(s.gui.get_values("trans")[0]))
         want.append(float(v))
-    assert got == want, list(zip([text(t) for t in items(ref.A.oddTexts)], got, want))
+    assert got == want, [x for x in zip(texts, got, want) if x[1] != x[2]]
+    if ref.A.get("oddRaw") is not None:
+        theirs = num(ref.A.oddRaw).ravel()
+        mine = np.array([mlab.str2double(t) for t in texts], dtype=float)
+        assert np.array_equal(mine, theirs, equal_nan=True), \
+            [x for x in zip(texts, mine, theirs) if not (x[1] == x[2] or np.isnan(x[1:]).all())]
 
 
 def test_complex_field(ref, rp):
     """A complex number in a field: MATLAB's str2double gives it (as mlab.str2double does) and
-    getGuiXform's matrix is complex; the port uses its real part (docs: differences). What
-    MATLAB's redraw then does (case fieldsComplex) is recorded: it fails or keeps a complex
-    guiXform."""
+    getGuiXform's matrix is complex; MATLAB stores it in ALIGN.guiXform and its redraw fails
+    (case fieldsComplex: interp3's 'Input coordinates must be real.' in transformInplanes, from
+    refreshAlignDisplay in transX_Callback). The port uses its real part (docs: differences)."""
     from mrpytools import mlab
     a = ref.A
     assert complex(np.ravel(np.asarray(a.complexValue))[0]) == mlab.str2double(text(a.complexText))
@@ -283,14 +295,14 @@ def test_complex_field(ref, rp):
     s.gui.trans = [text(a.complexText), "0", "0"]
     np.testing.assert_allclose(manual.get_gui_xform(s), theirs.real, atol=1e-12)
     c = bcase(ref, "fieldsComplex")
-    if text(c.error):
-        failed_in(c, "transX_Callback")
-    else:
-        assert np.iscomplexobj(np.asarray(c.state.guiXform))
+    assert "Input coordinates must be real." in text(c.error)
+    failed_in(c, "transX_Callback", "refreshAlignDisplay", "transformInplanes")
+    assert np.iscomplexobj(np.asarray(c.state.guiXform))
     rp.setup_pair("inp.nii")
     rp.set_fields(("1+2i", "0", "0"), ("0", "0", "0"))
     np.testing.assert_allclose(rp.state.gui_xform, np.real(np.asarray(c.state.guiXform)),
                                atol=1e-10)
+    assert rp.state.gui.trans == [text(t) for t in items(c.state.gui.trans)]
 
 
 def test_arrow_buttons(ref):
@@ -365,12 +377,25 @@ def test_load_vol_single_slice(ref, rp):
 
 
 def test_load_vol_singular_sform(ref, rp):
-    """MATLAB fails in getPermutationMatrix's qr(inv(xform)); the port warns and goes on."""
+    """A singular sform (its third row 0) does not stop MATLAB: getPermutationMatrix's inv warns
+    'Matrix is singular to working precision.' in the command window -- once in each of
+    mrAlignLoadVol's two calls -- and the load goes on, with the rank warning; the permutation
+    matrix is the identity (inv of the diagonal 3x3 term by term, qr leaving the identity).
+    The port: the same state, mrWarnDlg warnings and command-window warnings."""
     c = bcase(ref, "volSing")
-    failed_in(c, "getPermutationMatrix", "mrAlignLoadVol")
+    assert text(c.error) == ""
     assert rp.load_vol("volSing.nii")
-    assert "(mrAlignGUI) Volume sform is not full rank (This is probably a corrupted file" \
-        in rp.ui.warnings
+    check_state(c.state, rp.state)
+    assert rp.ui.warnings == matlab_warnings(c, ref, rp) == [
+        "(mrAlignGUI) Volume sform is not full rank (This is probably a corrupted file"]
+    np.testing.assert_array_equal(num(c.state.volumePermutation), np.eye(3))
+    np.testing.assert_array_equal(rp.state.volume_permutation, num(c.state.volumePermutation))
+    np.testing.assert_array_equal(rp.state.vol_base.permutationMatrix,
+                                  num(c.state.volBase.permutationMatrix))
+    n = text(c.printed).count("Warning: Matrix is singular to working precision.")
+    assert n == 2
+    assert [m for m in rp.ui.messages if "singular" in m] == \
+        ["Warning: Matrix is singular to working precision."] * n
 
 
 @pytest.mark.parametrize("label,answer", [("vol4dMean", {"frameNum": 0}),
@@ -541,11 +566,23 @@ def test_save_align_to_files(ref, rp):
 
 
 def test_save_align_to_files_cancel(ref, rp):
-    """MATLAB fails on Cancel (exist([], 'file')); the port does nothing."""
+    """Cancel: R2025b's exist([],'file') is 0 (no error): MATLAB's loop runs once with the
+    dialog's [] and warns 'File  not found.' (['File ',[],' not found.']); nothing changes. The
+    port the same."""
     c = bcase(ref, "saveAlignToFilesCancel")
-    failed_in(c, "saveAlignToFileMenuItem_Callback")
+    assert text(c.error) == ""
     rp.fields_case()
+    rp.ui.calls.clear()
     assert fileops.save_align_to_file(rp.state) == []
+    assert rp.ui.warnings == matlab_warnings(c, ref, rp)[-1:] == ["File  not found."]
+    (dlg,) = [e for e in items(c.log) if text(e.kind) == "getPath"
+              and text(e.title) == "Choose one or more nifti files"]
+    assert text(dlg.multiselect) == "on"
+    (call,) = rp.ui.calls_to("get_file")
+    assert call.args[0] == text(dlg.title) and call.kwargs["multi_select"] is True
+    check_state(c.state, rp.state)
+    with open(rp.path("inp.nii"), "rb") as f:
+        assert f.read() == input_bytes(ref, "inp.nii")
 
 
 # ----------------------------------------------------------------------------------------------
@@ -635,9 +672,16 @@ def test_import_errors(ref, rp):
     from mrpytools.core.viewget_analysis import MatlabError
     with pytest.raises(MatlabError, match="Invalid alignment file."):
         fileops.import_align(rp.state, rp.path("noX.mat"))
+    # Cancel: R2025b's exist([],'file') is 0 -- the callback returns, nothing changes, nothing
+    # is said
     c = bcase(ref, "importCancel")
-    failed_in(c, "importAlignMenuItem_Callback")                # (exist of [])
+    assert text(c.error) == ""
+    _import_setup(rp)
     assert fileops.import_align(rp.state) is None
+    assert rp.ui.warnings == matlab_warnings(c, ref, rp)
+    titles = [text(e.title) for e in items(c.log) if text(e.kind) == "getPath"]
+    assert titles[-1] == "Choose alignment file" == rp.ui.calls_to("get_file")[-1].args[0]
+    check_state(c.state, rp.state, what=("xform", "guiXform", "gui"))
 
 
 def test_compose(ref, rp):
@@ -813,10 +857,32 @@ def test_set_src_to_dest(ref, rp):
     assert text(dlg.title) == manual.SET_SRC_TO_DEST_TITLE
 
 
+#: what a test says when the reference holds the sform cases as mralignfile_check recorded them
+#: before 2026-12-01
+RERUN_SFORM = (
+    "re-run mralignfile_check in MATLAB: this reference was recorded before the check script's "
+    "fix of 2026-12-01 -- it called initializeFromSformMenuItem_Callback through mrAlignGUI "
+    "(gui_mainfcn) with hObject [], because mrAlignGUI.fig has no menu item for it (only the "
+    "Advanced Alignment Menu's 'Initialize Alignment from Header Sform' button calls it, "
+    "directly), and gui_mainfcn's ishghandle([]) failed ('Operands to the logical AND (&&) and "
+    "OR (||) operators must be ...') before the callback ran: nothing of MATLAB's callback is "
+    "recorded")
+
+
+def _skip_old_sform_record(c):
+    """Skip (RERUN_SFORM) a case of the old check script whose sform callback never ran: its
+    error is gui_mainfcn's own, the first frame of its stack."""
+    frames = [line.rsplit(":", 1)[0] for line in text(c.get("stack")).splitlines()
+              if line.strip()]
+    if frames and frames[0] == "gui_mainfcn" and "Operands to the logical AND" in text(c.error):
+        pytest.skip(RERUN_SFORM)
+
+
 @pytest.mark.parametrize("label,fn", [("initQform", manual.initialize_from_qform),
                                       ("initSform", manual.initialize_from_sform)])
 def test_initialize_from_headers(ref, rp, label, fn):
     c = bcase(ref, label)
+    _skip_old_sform_record(c)
     assert text(c.error) == ""
     rp.setup_pair("inp.nii")
     s = np.array(rp.state.inplane_hdr.sform44)
@@ -825,10 +891,12 @@ def test_initialize_from_headers(ref, rp, label, fn):
     rp.set_fields(("0", "0", "0"), ("3", "0", "0"))
     fn(rp.state)
     check_state(c.state, rp.state)
+    assert rp.ui.warnings == matlab_warnings(c, ref, rp)
 
 
 def test_initialize_with_codes_0(ref, rp):
     c = bcase(ref, "initCodes0")
+    _skip_old_sform_record(c)
     assert text(c.error) == ""
     rp.load_vol("volCode0.nii")
     fileops.load_inplane(rp.state, rp.path("inpNoQ.nii"))
@@ -953,14 +1021,15 @@ def test_crop(ref, rp):
     """Set Crop Region: selectCropRegion gets ALIGN.inplanes (its size recorded) and the region
     it answers (the stand-in's, recorded as its answer) is stored as ALIGN.crop as it is -- the
     port's selector, given the same answer, stores what MATLAB stored --; Reset Crop Region
-    empties it; nothing else of ALIGN or the window changes."""
+    empties it; nothing else of ALIGN or the window changes. (The log entry's fields are read
+    with [...]: ``.size`` of a MatStruct is the struct's own number of elements.)"""
     c = bcase(ref, "crop")
     assert text(c.error) == ""
     (sel,) = [e for e in items(c.log) if text(e.kind) == "selectCropRegion"]
     rp.setup_pair("inp.nii")
-    np.testing.assert_array_equal(num(sel.size).ravel(), np.asarray(rp.state.inplanes.shape))
+    np.testing.assert_array_equal(num(sel["size"]).ravel(), np.asarray(rp.state.inplanes.shape))
     s = manual.crop_inplanes(rp.state)
-    s._finish(num(sel.answer))
+    s._finish(num(sel["answer"]))
     np.testing.assert_array_equal(rp.state.crop, num(c.crop))       # MATLAB's ALIGN.crop then
     assert rp.state.crop.shape == num(c.crop).shape == (2, 3)
     manual.reset_crop(rp.state)
@@ -971,8 +1040,10 @@ def test_crop(ref, rp):
 # ----------------------------------------------------------------------------------------------
 # C. the session exports
 # ----------------------------------------------------------------------------------------------
-def _session(ref, tmp_path):
-    d = str(tmp_path / "session")
+def _session(ref, tmp_path, parent=None):
+    """The case's session, as mralignfile_check made it, in <tmp_path>[/<parent>]/session (the
+    folder's name is in MATLAB's questions)."""
+    d = str(tmp_path / "session") if parent is None else str(tmp_path / parent / "session")
     os.makedirs(d)
     write_files(ref.sessionInputs, d)
     return d
@@ -1097,7 +1168,28 @@ def test_export_tal_sform_code_3(ref, rp, tmp_path, matlab):
         np.testing.assert_allclose(num(sp[1].vol2tal), num(c.exportVol2tal))
 
 
-def test_export_tal_rois_and_bases(ref, rp, tmp_path):
+def _dialogs_from_first_question(log) -> list:
+    """A case's questdlg / mrParamsDialog / file dialogs as (kind, question or title), from its
+    first question on (the case's own loads of the destination and source come before)."""
+    entries = items(log)
+    first = next(i for i, e in enumerate(entries) if text(e.kind) == "questdlg")
+    out = []
+    for e in entries[first:]:
+        k = text(e.kind)
+        if k == "questdlg":
+            out.append((k, text(e.question)))
+        elif k in ("params", "getPath"):
+            out.append((k, text(e.title)))
+    return out
+
+
+def _port_dialogs(ui) -> list:
+    """The port's dialogs in the same form (ask_question / params_dialog / get_file)."""
+    kinds = {"ask_question": "questdlg", "params_dialog": "params", "get_file": "getPath"}
+    return [(kinds[c.name], c.args[0]) for c in ui.calls if c.name in kinds]
+
+
+def test_export_tal_rois_and_bases(ref, rp, tmp_path, monkeypatch):
     c = ccase(ref, "exportTalRois")
     assert text(c.error) == ""
     theirs = c.roi.r1
@@ -1113,12 +1205,40 @@ def test_export_tal_rois_and_bases(ref, rp, tmp_path):
     mine = matfile.loadmat(os.path.join(d, "ROIs", "r1.mat"))["r1"]
     np.testing.assert_allclose(mine.vol2tal, num(theirs.vol2tal))
     np.testing.assert_allclose(mine.vol2mag, num(theirs.vol2mag))
+    # the bases, through the dialogs as the case answered them: Yes to 'Save Talairach
+    # information to session?', only Bases_, then exportTal2mrLR's base loop -- 'Would you like
+    # to choose another base ...?' answered Yes (a_anat.nii picked) and No, loadAnat's file
+    # dialog after each answer, also after No (cancelled)
     c = ccase(ref, "exportTalBases")
     assert text(c.error) == ""
-    dialogs = [e for e in items(c.log) if text(e.kind) == "getPath"]
-    assert [text(e.title) for e in dialogs] == ["Choose anatomy file"] * 2   # also after No
-    session_export.export_tal2mrlr(vol2tal, vol2mag, None, session_dir=d, types=["Bases_"],
-                                   bases=[os.path.join(d, "Anatomy", "a_anat.nii")])
-    base = matfile.loadmat(os.path.join(d, "Anatomy", "a_anat.mat"))["base"]
+    ask = "Would you like to choose another base to add the Talaiarch transform to?"
+    theirs_dialogs = _dialogs_from_first_question(c.log)
+    assert theirs_dialogs == [
+        ("questdlg", "Save Talairach information to session?"),
+        ("params", "Choose types of files to export Talairach information to"),
+        ("questdlg", ask), ("getPath", "Choose anatomy file"),
+        ("questdlg", ask), ("getPath", "Choose anatomy file")]
+    d2 = _session(ref, tmp_path, "bases")
+    monkeypatch.chdir(d2)
+    rp.answers("Yes", "Yes", "No")
+    rp.params({"ROIs_": 0, "EPIs_": 0})
+    picks = [[os.path.join(d2, "Anatomy", "a_anat.nii")]]
+
+    def get_file(title, start_path=None, filterspec=None, *, multi_select=False, default=None):
+        rp.ui._record("get_file", title, start_path=start_path, filterspec=filterspec,
+                      multi_select=multi_select, default=default)
+        return picks.pop(0) if picks else None
+
+    monkeypatch.setattr(rp.ui, "get_file", get_file)
+    rp.ui.calls.clear()
+    done = session_export.export_tal2mrlr(vol2tal, vol2mag, None)
+    assert _port_dialogs(rp.ui) == theirs_dialogs
+    printed = text(c.printed)
+    for line in ("You will now choose base anatomies one at a time to save the Talaiarach "
+                 "information to.", "vol2tal for Base a_anat has been added",
+                 "vol2mag for Base a_anat has been added"):
+        assert line in printed and line in rp.ui.messages, line
+    assert len(done["bases"]) == 1
+    base = matfile.loadmat(os.path.join(d2, "Anatomy", "a_anat.mat"))["base"]
     np.testing.assert_allclose(base.vol2tal, num(c.base.base.vol2tal))
     np.testing.assert_allclose(base.vol2mag, num(c.base.base.vol2mag))

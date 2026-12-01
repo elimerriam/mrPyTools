@@ -5,8 +5,8 @@ function mraligndisplay_check
 %  purpose: MATLAB side of the validation of mrAlign's image, its Talairach tool and its Check
 %           Alignment windows (mrTools/mrAlign: refreshAlignDisplay.m, talairach.m,
 %           checkAlignmentGUI.m/.fig, mrAlignGUI.m's setTalXform_Callback), ported on 2026-11-30
-%           (align/display.py, align/talairach.py, align/checkfig.py;
-%           docs/differences_mralign_display.md). Writes
+%           (align/display.py, align/talairach.py, align/checkfig.py; docs/differences.md,
+%           'mrAlign: the image, the Talairach tool, Check Alignment'). Writes
 %           <this folder>/reference_mraligndisplay.mat for tests/test_align_display_reference.py:
 %           A. refreshAlignDisplay(handles) on mrAlign's own window (mrAlign) with ALIGN and the
 %              controls set for 17 cases on volumes the script makes: the three orientations,

@@ -45,8 +45,8 @@ MATLAB's (mlrSmartfig names no figure; NumberTitle off); they have the graph win
 (Save As..., Print...), where MATLAB sets MenuBar 'none'. MATLAB's crosshair pointer is
 :attr:`Talairach.pointer` (a FigureSpec sets no pointer).
 
-MATLAB errors fixed (docs/differences_mralign_display.md), with ``matlab=True`` where a number
-changes:
+MATLAB errors fixed (docs/differences.md, 'mrAlign: the image, the Talairach tool, Check
+Alignment'), with ``matlab=True`` where a number changes:
 
 * talairachControlsHandler sets ``pos(3) = currentPos(2)``: whenever the dialog's coordinates
   change, the axial view shows slice currentY and the current point is drawn at z = y -- stepping
@@ -62,9 +62,11 @@ changes:
 * Closing one of the three windows runs endHandler (MATLAB's DeleteFcn): the three windows close,
   and the dialog stays -- its OK / Cancel end the tool, as in MATLAB, where the ``uiresume`` of
   that endHandler goes to the current figure, not the one talairach waits on (talairach's bare
-  ``uiwait`` waits on the figure current when it began: mrParamsDialog's hidden help figure, made
-  last). The dialog's edits then change the points without drawing (MATLAB's fail on the deleted
-  figures).
+  ``uiwait`` waits on the figure current when it began: mrParamsDialog's hidden help figure,
+  made last). The dialog's edits then change the points without drawing (MATLAB's change them
+  too, then fail on the deleted figures: 'Argument must be a Figure object'). Recorded in MATLAB
+  R2025b (validation/mraligndisplay_check.m, run 'closefig': the dialog stayed, its OK returned
+  the points).
 * The 4-D volume's 'Choose volume' dialog cancelled, or a file that does not exist: MATLAB returns
   the talinfo it was given (setTalXform_Callback then fails, or saves the old points); here the
   tool ends as Cancel (``on_done(None)``).
@@ -80,12 +82,17 @@ changes:
 * A second tool opened while one is open cancels the first (MATLAB's second call takes over the
   global and the dialog while the first call still waits).
 
-The dialog's close button is Cancel here, as every modeless dialog's in the port. MATLAB's
-probably does nothing: mrParamsDialog's altCloseHandler sets ``gParams.ok = -1`` and calls
-``uiresume`` on the current figure -- the dialog clicked, or the view last drawn --, not on the
-help figure talairach waits on (only if it reached that one would talairach go on, and then fail
-on its unset ``gTalairach.ok``, leaving the windows). Unverified: mraligndisplay_check's
-'closebutton' run records what MATLAB does.
+The dialog's close button is Cancel here, as every modeless dialog's in the port (the tool ends,
+nothing is returned). MATLAB's does nothing -- recorded in MATLAB R2025b
+(validation/mraligndisplay_check.m, run 'closebutton'): mrParamsDialog's altCloseHandler sets
+``gParams.ok = -1`` and calls ``uiresume`` on the current figure -- the dialog clicked --, not on
+the hidden help figure talairach waits on, so the dialog and the three windows stay and talairach
+goes on waiting; its OK or Cancel then end it as usual.
+
+The dialog's numbers are kept exactly: MATLAB's mrParamsDialog writes a number that is not an
+integer with '%.6f' and its callback reads every field back from that text, so after any edit
+MATLAB's points are rounded to 6 decimals (only points that are not whole voxels -- from a
+vol2tal, or typed -- differ, in the 7th decimal).
 
 Not ported: talairach.m's slice cache (``mrCache('init',50)``, ``getCacheID``) and
 ``sliceCoords``, which nothing reads. The 'Warping volume' resampling is done 2^20 voxels at a

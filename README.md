@@ -699,11 +699,8 @@ the file's subsystem data, as in every mrLastView.mat MATLAB itself reads with
 `load(...,'viewSettings')`).
 
 The window's position is saved into ~/.mrDefaults.mat (figloc.mrAlignGUI) in MATLAB's characters,
-converted with an assumed character size of 5 x 13 pixels (`MATLAB_CHAR_SIZE` in
-src/mrpytools/align/runner.py). Measure it once in MATLAB on the Mac and put the two numbers there:
-
-```matlab
-set(0,'Units','pixels'); p = get(0,'ScreenSize');
-set(0,'Units','characters'); c = get(0,'ScreenSize');
-set(0,'Units','pixels'); p(3:4) ./ c(3:4)     % pixels per character [width height]
-```
+converted with MATLAB's character size on the user's Mac, 7.04 x 15.04 pixels (`MATLAB_CHAR_SIZE`
+in src/mrpytools/align/runner.py), measured from `mraligndisplay_check`'s record of
+checkAlignmentGUI's figure in pixels and characters (2026-12-01;
+tests/test_align_display_reference.py checks it). On another Mac, or after a change of MATLAB's
+default font, the same record gives the new numbers.

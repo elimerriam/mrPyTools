@@ -39,7 +39,8 @@ The user is asked through ``mlr.ui`` only (questdlg -> ``ask_question``, mrParam
 strings, as MATLAB's uicontrols do (:class:`~mrpytools.align.state.AlignGui`): a value a
 command sets is ``num2str``'s text and is read back from it (getGuiXform's str2double).
 
-Deviations from MATLAB (docs/differences_mralign_files.md):
+Deviations from MATLAB (docs/differences.md, "mrAlign: File, Manual Alignment and Compute
+Alignment menus, ..."):
 
 * :func:`initialize_identity` answered 'Flip X': MATLAB's flipXMenuItem_Callback folds the
   *old* manual rotation and translation (ALIGN.guiXform, not yet reset) into the new identity

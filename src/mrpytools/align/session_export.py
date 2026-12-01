@@ -41,9 +41,10 @@ mrPyTools cannot change is reported before the dialog, with how to remove the ba
 old mrLastView.mat (viewSettings.version < 2) is read as the port's lastview reads it, not
 renamed to mrLastView.mat.old as MATLAB >= R2014b does.
 
-MATLAB's bugs fixed (docs/differences_mralign_files.md): the views MATLAB leaves open (Cancel in a
-dialog; exportTal2mrLR never deletes its view) are deleted; the question 'mrLoadRet is open on
-session X? Ok to close and open on X' is asked only when this program has another session open
+MATLAB's bugs fixed (docs/differences.md, "mrAlign: File, ..."): the views MATLAB leaves open
+(Cancel in a dialog; exportTal2mrLR never deletes its view) are deleted; the question
+'mrLoadRet is open on session X? Ok to close and open on X' is asked only when this program has
+another session open
 -- MATLAB asks it whenever the session was chosen with the file dialog (uigetfile's folder ends
 with a file separator and MLR.homeDir does not, so its strcmp never matches), and its 'No'
 aborts the export; ``matlab=True`` asks as MATLAB --; exportTal2mrLR's 'different volume'

@@ -6,11 +6,12 @@ function mralignfile_check
 %           Alignment menu commands, Export to mrLoadRet-4.5 (saveSform) and Export Talairach
 %           (exportTal2mrLR), as mrpytools ported them on 2026-11-30
 %           (src/mrpytools/align/fileops.py, manual.py, session_export.py;
-%           docs/differences_mralign_files.md). Writes <this folder>/reference_mralignfile.mat
+%           docs/differences.md, "mrAlign: File, Manual Alignment and Compute Alignment menus,
+%           ..."). Writes <this folder>/reference_mralignfile.mat
 %           for tests/test_align_file_reference.py:
 %           A. getGuiXform for several rotation / translation / xform / inplaneSize states,
-%              setAlignGUI's num2str texts, getAlignGUI's str2double of odd texts, three arrow
-%              buttons;
+%              setAlignGUI's num2str texts, getAlignGUI's str2double of odd texts (and
+%              str2double's own values of them, NaN kept: oddRaw), three arrow buttons;
 %           B. on synthetic NIfTI files written into a temporary folder -- their bytes are kept
 %              in the reference (ref.inputs), so that the Python test reads exactly the same
 %              files -- the mrAlign figure's callbacks, called through
@@ -21,7 +22,9 @@ function mralignfile_check
 %              File(s), Save Resampled Source / Destination, the imports (version warnings,
 %              compose, mrAlign-4.2, FLIRT), the exports, identity (with the handedness
 %              question), flips, swaps, Set sform, Set src to dest, initialize from the
-%              headers, Set Base Coordinate Frame, Write Tif, undo, stop, the orientation
+%              headers (the sform one pressed as the Advanced Alignment Menu's button, the only
+%              way to it: mrAlignGUI.fig has no menu item for it), Set Base Coordinate Frame,
+%              Write Tif, undo, stop, the orientation
 %              buttons and the slider, crop, the Advanced Alignment Menu's rows -- each with
 %              the dialogs it asked, its warnings, what it printed, its error, ALIGN and the
 %              window's controls afterwards, and the files it wrote;
@@ -156,13 +159,20 @@ try
   a.num2strValues = [0.1+0.2 1/3 -12345.6789];
   a.num2strTexts = fieldTexts(h, 'trans');
   odd = {'abc', ' 2.5 ', '1,000', '1e1', 'Inf', 'NaN', '+5', '.5', '1_0', '-0', '5.', ...
-         '0x10', '1d3', '', '1,5', '4,01', '1e', '-inf', 'nan', '1-2', '5 6', ','};
+         '0x10', '1d3', '', '1,5', '4,01', '1e', '-inf', 'nan', '1-2', '5 6', ',', ...
+         '0X1f', '-0x10', ' 0x10 ', '0x0E', '0x123e', '0xE1', '0x1e2', '0x', '0x1.8', ...
+         '0x1p3', '0b101', '0B11', '0x10u8', '0x2As32', '00x10'};
   a.oddTexts = odd;
   a.oddValues = zeros(1, numel(odd));
   for k = 1:numel(odd)
     set(h.transX, 'String', odd{k});
     [trans, rot] = getAlignGUI(h); %#ok<ASGLU>
     a.oddValues(k) = trans(1);
+  end
+  % str2double's own values (NaN kept; getAlignGUI makes NaN 0)
+  a.oddRaw = zeros(1, numel(odd));
+  for k = 1:numel(odd)
+    a.oddRaw(k) = str2double(odd{k});
   end
   ALIGN.inplaneSize = [64 64 64];
   ALIGN.xform = eye(4);
@@ -602,15 +612,39 @@ global ALIGN
 setupPair('inp.nii');
 ALIGN.inplaneHdr.sform44(1, 4) = ALIGN.inplaneHdr.sform44(1, 4) + 5;
 setFields({'0', '0', '0'}, {'3', '0', '0'});
-cb(callback);
+pressInit(callback);
 
 function initCodes0Case
 global gMAF
 loadVol('volCode0.nii');
 queue('paths', {fullfile(gMAF.inDir, 'inpNoQ.nii')});
 cb('loadInplaneMenuItem_Callback');
-cb('initializeFromQformMenuItem_Callback');
-cb('initializeFromSformMenuItem_Callback');
+pressInit('initializeFromQformMenuItem_Callback');
+pressInit('initializeFromSformMenuItem_Callback');
+
+function pressInit(callback)
+% Initialize Alignment from Header (qform) is a menu item (Compute Alignment); the sform one has
+% no menu item in mrAlignGUI.fig -- only the Advanced Alignment Menu's button 'Initialize
+% Alignment from Header Sform' calls it (through cb, gui_mainfcn would get hObject [] and fail
+% in its ishghandle([]) test before the callback runs)
+if strcmp(callback, 'initializeFromSformMenuItem_Callback')
+  advancedButton('sform');
+else
+  cb(callback);
+end
+
+function advancedButton(name)
+% the Advanced Alignment Menu's button <name> pressed: the menu opened (the mrParamsDialog
+% stand-in records its rows and keeps their callbacks), then the row's callback run as
+% mrParamsDialog runs a pushbutton's without passCallbackOutput -- callbackEval(callback, {}):
+% e.g. {@initializeFromSformMenuItem_Callback,[],[],handles} is called directly
+global gMAF
+gMAF.paramsCallbacks = struct;
+cb('advancedAlignmentMenuItem_Callback');
+if ~isfield(gMAF.paramsCallbacks, name)
+  error('(mralignfile_check) the Advanced Alignment Menu has no button %s', name);
+end
+callbackEval(gMAF.paramsCallbacks.(name), {});
 
 function setBaseFrameCase(name)
 loadVol(name);
@@ -1174,20 +1208,30 @@ writeLines(fullfile(d, 'questdlg.m'), {
   'gMAF.answers(1) = [];'});
 writeLines(fullfile(d, 'mrParamsDialog.m'), {
   'function [params, params2] = mrParamsDialog(paramsInfo, titleString, varargin)'
-  '% mralignfile_check''s stand-in: records the dialog''s rows (names, defaults, text options);'
-  '% a modeless dialog answers []; a modal one its defaults with the next of gMAF.params (a'
-  '% struct of values, [] for the defaults, ''cancel'' for Cancel); an empty paramsInfo []'
+  '% mralignfile_check''s stand-in: records the dialog''s rows (names, defaults, text options)'
+  '% and keeps the rows'' callbacks (gMAF.paramsCallbacks.<name>: a button is pressed with'
+  '% callbackEval); a modeless dialog answers []; a modal one its defaults with the next of'
+  '% gMAF.params (a struct of values, [] for the defaults, ''cancel'' for Cancel); an empty'
+  '% paramsInfo []'
   'global gMAF'
   'params2 = [];'
   'if nargin < 2, titleString = ''''; end'
   'rows = cell(1, numel(paramsInfo));'
+  'cbks = struct;'
   'for i = 1:numel(paramsInfo)'
   '  row = paramsInfo{i};'
   '  r = struct(''name'', row{1}, ''default'', [], ''options'', {{}});'
   '  if numel(row) > 1 && (isnumeric(row{2}) || ischar(row{2}) || islogical(row{2}) || iscellstr(row{2})), r.default = row{2}; end'
   '  for j = 3:numel(row), if ischar(row{j}), r.options{end+1} = row{j}; end, end'
   '  rows{i} = r;'
+  '  for j = 3:numel(row) - 1'
+  '    if ischar(row{j}) && strcmp(row{j}, ''callback'')'
+  '      try, cbks.(row{1}) = row{j + 1}; catch, end'
+  '      break'
+  '    end'
+  '  end'
   'end'
+  'gMAF.paramsCallbacks = cbks;'
   'modal = 1;'
   'for i = 1:numel(varargin), if ischar(varargin{i}) && strcmp(varargin{i}, ''modal=0''), modal = 0; end, end'
   'gMAF.log{end+1} = struct(''kind'', ''params'', ''title'', titleString, ''rows'', {rows}, ''modal'', modal);'

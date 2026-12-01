@@ -307,6 +307,52 @@
         "~/data/s001720171026"
       ],
       "recorded": "2026-11-30 09:32:13-05:00"
+    },
+    "mralign": {
+      "file": "reference_mralign.mat",
+      "sha256": "c9ea23f2ff84ea1e53c2805eceb0977e7ddf291ae21e81f2ee783f4f1a4155b9",
+      "size": 16219707,
+      "created": "2026-12-01 10:46:47",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "01f9d29ca196124127bacabbb4aeff02b0c28fee",
+      "script": "mralign_check.m",
+      "arguments": [
+        "~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img",
+        "~/data/s001720171026/Anatomy/anat01_mr_0050.nii",
+        "20.0"
+      ],
+      "recorded": "2026-12-01 14:58:38-05:00"
+    },
+    "mralignfile": {
+      "file": "reference_mralignfile.mat",
+      "sha256": "829762e1ec8b12d37d203ce84eb07ee126634d826ce13dac67ff6c2cd453a7a2",
+      "size": 540304,
+      "created": "2026-12-01 10:37:55",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "01f9d29ca196124127bacabbb4aeff02b0c28fee",
+      "script": "mralignfile_check.m",
+      "arguments": [],
+      "recorded": "2026-12-01 14:58:39-05:00"
+    },
+    "mraligndisplay": {
+      "file": "reference_mraligndisplay.mat",
+      "sha256": "d5f14de739af26e7f7ebfb9cc00ffa7b5fe8449629351877073b4f88094846a9",
+      "size": 934097,
+      "created": "2026-12-01 10:36:46",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "01f9d29ca196124127bacabbb4aeff02b0c28fee",
+      "script": "mraligndisplay_check.m",
+      "arguments": [],
+      "recorded": "2026-12-01 14:58:39-05:00"
     }
   }
 }

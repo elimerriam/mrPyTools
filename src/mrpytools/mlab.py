@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["mround", "mrem", "mcolon", "mlength", "num2str", "sprintf_g", "sprintf_i", "hist", "nanmean",
+__all__ = ["mround", "mrem", "mcolon", "mlength", "num2str", "sprintf_g", "sprintf_i", "hist", "hist_edges", "nanmean",
            "prctile", "iqr", "as_row", "as_floats", "drop_trailing_singletons", "iscell",
            "cell_items", "as_cell_items", "cell_row", "gray", "hot", "hsv", "jet", "cool", "pink",
            "bone", "copper", "flag", "hsv2rgb", "rgb2hsv", "COLOR_ORDER", "COLOR_ORDER_R2014B",
@@ -257,13 +257,38 @@ def sprintf_i(x) -> str:
 # ----------------------------------------------------------------------------------------------
 # statistics
 # ----------------------------------------------------------------------------------------------
+def hist_edges(miny, maxy, nbins):
+    """hist.m's bins for ``nbins`` equal bins between ``miny`` and ``maxy`` (the non-NaN
+    values' minimum and maximum; equal: bins of width 1 around the value, ``miny -
+    floor(nbins/2) - 0.5`` ...). Returns ``(xx, binwidth, centers)``: the ``nbins + 1`` edges,
+    ``binwidth = (maxy - miny)/nbins`` and the centres ``xx(1:end-1) + binwidth/2``.
+
+    The edges are linspace's, ``miny + ((0:nbins)*(maxy - miny))/nbins`` -- the product before
+    the division -- with the last edge ``maxy``. MATLAB R2025b's hist computes them so: its clip
+    of validation/mralign_check.m's three test images (the user's run of 2026-12-01) is these
+    centres bit for bit, while ``miny + binwidth*(0:nbins)`` (the older hist.m's, used here
+    until then) misses one of them by an ulp."""
+    nbins = int(nbins)
+    if miny == maxy:
+        miny = miny - np.floor(nbins / 2) - 0.5
+        maxy = maxy + np.ceil(nbins / 2) - 0.5
+    with np.errstate(invalid="ignore", over="ignore"):
+        binwidth = (maxy - miny) / nbins
+        xx = miny + (np.arange(nbins + 1, dtype=float) * (maxy - miny)) / nbins
+        xx[0] = miny
+        xx[-1] = maxy
+        centers = xx[:-1] + binwidth / 2
+    return xx, binwidth, centers
+
+
 def hist(y, nbins: int = 10):
     """MATLAB's ``[counts, centers] = hist(y, nbins)`` for the values of ``y`` (any shape, taken
     as a vector; NaNs are not counted), as hist.m computes it:
 
     * ``nbins`` equal bins between the minimum and maximum of the non-NaN values -- edges
-      ``xx = miny + binwidth*(0:nbins)`` with the last edge set to ``maxy``; a constant ``y``
-      gets bins of width 1 around its value (``miny - floor(nbins/2) - 0.5`` ...);
+      ``xx = miny + ((0:nbins)*(maxy - miny))/nbins`` (linspace's: :func:`hist_edges`) with the
+      last edge set to ``maxy``; a constant ``y`` gets bins of width 1 around its value
+      (``miny - floor(nbins/2) - 0.5`` ...);
     * the counts are histc's on the edges shifted by ``eps(xx)`` ("Shift bins so the interval
       is ( ] instead of [ )"), with histc's first and last bins merged into their neighbours: a
       value on an interior edge counts in the bin *below* -- as MathWorks documents it, "hist
@@ -277,14 +302,8 @@ def hist(y, nbins: int = 10):
     y = np.ravel(np.asarray(y, dtype=float), order="F")
     vals = y[~np.isnan(y)]
     miny, maxy = (float(vals.min()), float(vals.max())) if vals.size else (np.nan, np.nan)
-    if miny == maxy:
-        miny = miny - np.floor(nbins / 2) - 0.5
-        maxy = maxy + np.ceil(nbins / 2) - 0.5
+    xx, _binwidth, centers = hist_edges(miny, maxy, nbins)
     with np.errstate(invalid="ignore", over="ignore"):
-        binwidth = (maxy - miny) / nbins
-        xx = miny + binwidth * np.arange(nbins + 1, dtype=float)
-        xx[-1] = maxy
-        centers = xx[:-1] + binwidth / 2
         edges = xx + np.spacing(np.abs(xx))          # bins = xx + eps(xx)
     if vals.size == 0 or not np.all(np.isfinite(edges)):
         return np.zeros(nbins, dtype=np.int64), centers
@@ -584,7 +603,9 @@ def series_color(k: int, order=COLOR_ORDER) -> tuple:
 # ----------------------------------------------------------------------------------------------
 __all__ += ["fminsearch", "eps_of"]
 
-_FMINSEARCH_HEADER = " Iteration   Func-count     min f(x)         Procedure"
+# R2025b's header (validation/mralign_check.m, the user's run of 2026-12-01: "f(x)"; older
+# releases printed "min f(x)")
+_FMINSEARCH_HEADER = " Iteration   Func-count         f(x)         Procedure"
 _FMINSEARCH_PRINT = {"notify": 1, "notify-detailed": 1, "none": 0, "off": 0, "iter": 3,
                      "iter-detailed": 3, "final": 2, "final-detailed": 2, "simplex": 4}
 
@@ -873,9 +894,25 @@ import re as _re  # noqa: E402  (this section's own helper)
 
 #: what MATLAB's sscanf '%f' reads: an optional sign, then digits with an optional decimal point
 #: (or a decimal point and digits) and an optional exponent e / E -- not d / D: str2double('1d3')
-#: is NaN although 1d3 is a MATLAB literal --, or Inf / NaN in any case
-_SCAN_FLOAT = _re.compile(r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[iI][nN][fF]|[nN][aA][nN])")
+#: is NaN although 1d3 is a MATLAB literal --, or Inf / NaN in any case, or hexadecimal: 0x / 0X
+#: and hexadecimal digits, the last not e / E (str2double('0x10') is 16 in R2025b; text ending in
+#: e / E is NaN, its e taken for an exponent without digits -- see str2double)
+_SCAN_FLOAT = _re.compile(r"[+-]?(?:0[xX][0-9a-fA-F]*[0-9a-dfA-DF](?![0-9a-fA-F])"
+                          r"|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[iI][nN][fF]|[nN][aA][nN])")
 _WHITE = " \t\n\v\f\r"
+
+
+def _scan_value(t: str) -> float:
+    """The value of a number :data:`_SCAN_FLOAT` matched (a hexadecimal one from its digits,
+    Inf beyond the largest double, as strtod)."""
+    body = t.lstrip("+-")
+    if body[:2] not in ("0x", "0X"):
+        return float(t)
+    try:
+        v = float(int(body[2:], 16))
+    except OverflowError:
+        v = float("inf")
+    return -v if t.startswith("-") else v
 
 
 def _sscanf(s: str, fmt):
@@ -901,7 +938,7 @@ def _sscanf(s: str, fmt):
             m = _SCAN_FLOAT.match(s, q)
             if m is None:
                 return out, False
-            out.append(float(m.group(0)))
+            out.append(_scan_value(m.group(0)))
             p = m.end()
             continue
         if p >= n:
@@ -991,9 +1028,18 @@ def str2double(s):
     (white space allowed around the sign and before the unit, ``i`` or ``j``). A number has an
     optional sign, digits with an optional decimal point ('5.', '.5') and an optional exponent
     with e or E -- not d or D ('1d3' is NaN, though 1d3 is a MATLAB literal) --, or is Inf or NaN
-    in any case. Hexadecimal ('0x10'), underscores ('1_0') or anything else make it NaN. Text that
-    is not a str (a number, None) is NaN. A list, tuple or object array of texts gives a float
-    array of their values (complex when one is), the input's shape."""
+    in any case, or is hexadecimal: '0x' or '0X' and hexadecimal digits ('0x10' is 16, '-0X1f'
+    -31). Underscores ('1_0') or anything else make it NaN. Text that is not a str (a number,
+    None) is NaN. A list, tuple or object array of texts gives a float array of their values
+    (complex when one is), the input's shape.
+
+    Hexadecimal text: R2025b reads it (recorded by validation/mralignfile_check.m: '0x10' is 16),
+    undocumented, and not as MATLAB's 0x / 0b literals (R2019b) are read: MATLAB users report NaN
+    for hexadecimal text whose last digit is e or E ('0x0E', '0x123e' -- the e taken for an
+    exponent without digits; MATLAB Answers 1450524 and 2162895), as here, while an e elsewhere
+    is a digit ('0x1e2' is 482). Taken as NaN here, not yet recorded (mralignfile_check records
+    them at its next run): a hexadecimal point or p exponent ('0x1.8', '0x1p3'), binary
+    ('0b101') and the literals' integer-type suffixes ('0x10u8', '0x2As32')."""
     if isinstance(s, (list, tuple)) or (isinstance(s, np.ndarray) and s.dtype == object):
         arr = np.asarray(s, dtype=object)
         vals = [_str2double_one(x) for x in arr.ravel(order="F")]

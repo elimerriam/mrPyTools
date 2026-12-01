@@ -11,8 +11,8 @@ the main window's --read-only does).
 
 The window (gui/alignwindow.py) opens where the figloc preference 'mrAlignGUI' puts it
 (mrGetFigLoc -- MATLAB's figure Position in characters, the .fig's Units, converted with
-MATLAB's character in pixels: align/runner.py MATLAB_CHAR_SIZE, an assumption until measured on
-the user's Mac --, else the .fig's own Position; at least as large as its controls need), with
+MATLAB's character in pixels: align/runner.py MATLAB_CHAR_SIZE, 7.04 x 15.04 as measured on the
+user's Mac --, else the .fig's own Position; at least as large as its controls need), with
 the log and the exception hooks of the mrLoadRet window (gui/app.py): every error reaches the log
 (~/Library/Logs/mrpytools/mrpytools.log on macOS) and an error dialog with its traceback. The
 application ends when the window closes (its close button, or File > Quit).

@@ -213,13 +213,20 @@ def test_load_vol_mat_without_base_is_no_mat(tmp_path, state, headless_ui):
 
 
 def test_load_vol_rank_warnings(tmp_path, state, headless_ui):
+    """A singular sform: MATLAB's getPermutationMatrix warns 'Matrix is singular to working
+    precision.' in the command window at each of mrAlignLoadVol's two calls and goes on with the
+    identity permutation (mralignfile_check, case volSing)."""
     q = xf((2, 2, 2), [-30, -32, -28])
     s = q.copy()
     s[2, :3] = 0                                             # a corrupt sform
     write_nii(tmp_path / "v.nii", (10, 12, 8), (2, 2, 2), q, s)
-    fileops.load_vol(state, tmp_path / "v.nii")
+    assert fileops.load_vol(state, tmp_path / "v.nii")
     assert headless_ui.warnings == [
         "(mrAlignGUI) Volume sform is not full rank (This is probably a corrupted file"]
+    assert [m for m in headless_ui.messages if "singular" in m] == \
+        ["Warning: Matrix is singular to working precision."] * 2
+    np.testing.assert_array_equal(state.volume_permutation, np.eye(3))
+    np.testing.assert_array_equal(state.vol_base.permutationMatrix, np.eye(3))
 
 
 def test_load_vol_refuses_a_single_slice(tmp_path, state, headless_ui):
@@ -478,7 +485,8 @@ def test_save_align_to_files(pair, tmp_path, headless_ui, monkeypatch):
     write_nii(a, (6, 6, 4), (1, 1, 1))
     write_nii(b, (6, 6, 4), (1, 1, 1), scode=0)
     want = state.volume_hdr.sform44 @ state.gui_xform @ state.xform
-    assert fileops.save_align_to_file(state) == []            # Cancel (MATLAB fails)
+    assert fileops.save_align_to_file(state) == []            # Cancel: MATLAB's loop over [],
+    assert headless_ui.warnings[-1] == "File  not found."      # ['File ',[],' not found.']
     assert headless_ui.calls_to("get_file")[0].kwargs["multi_select"] is True
     monkeypatch.setattr(headless_ui, "get_file", lambda *a_, **k: [str(a), str(b),
                                                                     str(tmp_path / "c.nii")])

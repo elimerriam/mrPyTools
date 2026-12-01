@@ -53,7 +53,8 @@ image_save (a temporary folder, moved into place when complete; 4-D frame by fra
 .mat is written by matfile.savemat (a temporary file renamed into place).
 
 MATLAB's bugs fixed here (by default; ``matlab=True`` reproduces those that change a number or a
-file), all listed in docs/differences_mralign_files.md:
+file), all listed in docs/differences.md ("mrAlign: File, Manual Alignment and Compute Alignment
+menus, ..."):
 
 * the header write (Save Alignment, Save Alignment to File(s), Set Base Coordinate Frame):
   MATLAB's mlrImageWriteNiftiHeader rebuilds the header from scratch (mlrImageGetNiftiHeader),
@@ -78,10 +79,12 @@ file), all listed in docs/differences_mralign_files.md:
 * Save Resampled Source / Destination: MATLAB writes the source's base .mat into the current
   folder (Source; Destination fails before it); not written here (``matlab=True``: written for
   Save Resampled Source as MATLAB). 4-D sources are resampled and written frame by frame.
-* Cancel in Save Alignment to File(s), in the second file of Import and Compose, and in the
-  import dialogs crashed MATLAB (exist / load of []); a second file without ``xform`` was
-  composed with the first file's xform (variables of the first load persist); Import from
-  mrAlign-4.2 called the undefined myErrorDlg for an invalid file.
+* Cancel in the second file of Import and Compose crashed MATLAB (it loads [] before its test);
+  a second file without ``xform`` was composed with the first file's xform (variables of the
+  first load persist); Import from mrAlign-4.2 called the undefined myErrorDlg for an invalid
+  file. (Cancel in the other import dialogs returns quietly in MATLAB too -- R2025b's
+  ``exist([],'file')`` is 0 --, and Cancel in Save Alignment to File(s) warns 'File  not
+  found.' as MATLAB's does: recorded by mralignfile_check.)
 """
 
 from __future__ import annotations
@@ -535,13 +538,23 @@ def _load_base(mat_path):
 
 def _permutation(hdr) -> np.ndarray:
     """getPermutationMatrix(hdr): ``abs(q)`` of ``qr(inv(xform))`` (the sform's 3x3 when its
-    code is set, else the qform's). A singular xform (a corrupt header, which the rank warnings
-    report) makes MATLAB fail in qr(inv(...)) before those warnings are shown; here the
-    identity is used, so that the user can go on as mrAlignLoadVol's comment intends."""
+    code is set, else the qform's).
+
+    A singular xform (a corrupt header, which the rank warnings report) does not stop MATLAB:
+    inv warns 'Matrix is singular to working precision.' in the command window (printed here
+    too, once per call as MATLAB's -- mrAlignLoadVol calls it twice for a volume without a .mat)
+    and the load goes on. For a diagonal 3x3 -- an axis-aligned header with a zero row -- the
+    permutation matrix is the identity (recorded by mralignfile_check, case volSing: MATLAB's
+    inv evidently takes a diagonal matrix term by term, and qr leaves the identity); the
+    identity here too. For a singular 3x3 that is not diagonal MATLAB's inv gives Inf entries
+    and the permutation matrix would be NaN (not recorded: every orientation button would then
+    show the first dimension, and the NaN matrix would go into the base .mat); here the identity
+    as well."""
     from ..core.xforms import get_permutation_matrix
     try:
         perm = get_permutation_matrix(hdr)[0]
     except np.linalg.LinAlgError:
+        mlr.disp("Warning: Matrix is singular to working precision.")
         return np.eye(3)
     return perm if np.all(np.isfinite(perm)) else np.eye(3)
 
@@ -893,8 +906,10 @@ def save_align_to_file(state, paths=None, *, matlab: bool = False):
     nifti files' (several may be chosen); each gets the alignment's sform (``volumeHdr.sform44 *
     guiXform * xform``) and the destination's sform_code in its header; a missing file gives
     'File <path> not found.' Only the headers change (:func:`write_sform_into_header`; ``matlab=
-    True``: MATLAB's rebuilt header). Cancel does nothing (MATLAB fails). Without a destination:
-    a warning (MATLAB fails). Returns the files written."""
+    True``: MATLAB's rebuilt header). Cancel warns 'File  not found.', as MATLAB's loop does with
+    the dialog's [] (R2025b's ``exist([],'file')`` is 0: recorded by mralignfile_check, case
+    saveAlignToFilesCancel), and writes nothing. Without a destination: a warning (MATLAB
+    fails). Returns the files written."""
     if state.volume_hdr is None or is_empty(state.volume_hdr):
         mlr.warn("(mrAlignGUI) Load a destination volume first: the alignment's sform is the "
                  "destination's sform times the alignment")
@@ -910,6 +925,7 @@ def save_align_to_file(state, paths=None, *, matlab: bool = False):
         paths = get_path_str_dialog(os.getcwd(), "Choose one or more nifti files", NIFTI_FILTER,
                                     multiselect=True)
         if paths is None:
+            mlr.warn("File  not found.")         # (['File ',[],' not found.'])
             return []
     if isinstance(paths, (str, os.PathLike)):
         paths = [paths]

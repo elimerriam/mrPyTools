@@ -20,14 +20,17 @@ grid through it, ``interp3(inplanes, yi, xi, zi, 'linear', nan)`` -- render/imgp
 MATLAB's rule at the edges: a point on the last voxel is inside, beyond it NaN). The overlay's
 alpha is ``alpha * ~isnan(overlay)``: where the inplanes do not reach, the base shows.
 
-Not MATLAB's (docs/differences_mralign_display.md): a slice number outside the volume is taken
-to the nearest slice (MATLAB: an index error, the display stops redrawing); the base and the
-overlay always have the slice's shape (MATLAB's ``squeeze`` turns the slice of a volume with a
-dimension of size 1 into a row that no longer lines up with the overlay -- such a volume already
-fails elsewhere in mrAlign); an integer volume is scaled as doubles (MATLAB's integer
-arithmetic saturates; cbiReadNifti returns doubles unless the defaultPrecision preference says
-otherwise). A single-precision volume or inplanes are scaled in single precision, as MATLAB
-computes ``single - double``.
+Not MATLAB's (docs/differences.md, 'mrAlign: the image, the Talairach tool, Check Alignment'): a
+slice number outside the volume is taken to the nearest slice (MATLAB: an index error, the
+display stops redrawing); the base and the overlay always have the slice's shape (MATLAB's
+``squeeze`` turns the slice of a volume with a dimension of size 1 into a row that no longer
+lines up with the overlay -- such a volume already fails elsewhere in mrAlign); an integer volume
+is scaled as doubles (MATLAB's integer arithmetic saturates; cbiReadNifti returns doubles unless
+the defaultPrecision preference says otherwise). A single-precision volume or inplanes are scaled
+in single precision, as MATLAB computes ``single - double``.
+
+Validated against MATLAB R2025b: validation/mraligndisplay_check.m part A, 17 states, every pixel
+to 1e-12 (tests/test_align_display_reference.py).
 
 Speed: one slice of a 256^3 volume, base and overlay, takes ~10 ms (one 256 x 256 grid of
 points interpolated; nothing is cached).

@@ -481,6 +481,9 @@ def test_ok_cancel_and_the_returned_talinfo(volfile):
 
 
 def test_closing_a_view_keeps_the_dialog(volfile, headless_ui):
+    """Closing one view's window closes the three, the dialog stays and its OK returns the points
+    -- as MATLAB R2025b does (mraligndisplay_check's run 'closefig': endHandler's uiresume does
+    not reach the hidden help figure talairach waits on)."""
     tool, done = _open(volfile)
     headless_ui.figures[1].window_closed()    # the user closes the coronal window
     assert all(h.closed for h in tool.handles) and not tool.ended and tool.ok == 1
@@ -497,7 +500,9 @@ def test_closing_a_view_keeps_the_dialog(volfile, headless_ui):
 
 
 def test_dialog_callbacks_through_a_fake_dialog(volfile, monkeypatch, headless_ui):
-    """The modeless dialog's callback, OK and close button (= Cancel), as a GUI calls them."""
+    """The modeless dialog's callback, OK and close button (= Cancel; MATLAB's close button does
+    nothing -- tests/test_align_display_reference.py test_talairach_close_button), as a GUI
+    calls them."""
     made = {}
 
     class FakeDialog:

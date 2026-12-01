@@ -2719,10 +2719,11 @@ s, estMotion3 2.9 s), at most 980 MB for the whole process with both volumes loa
 ### mrAlign: File, Manual Alignment and Compute Alignment menus, Export to mrLoadRet-4.5 and Export Talairach -- differences from MATLAB
 
 Port of mrAlignGUI.m's callbacks (src/mrpytools/align/manual.py, fileops.py), saveSform.m and
-exportTal2mrLR.m (src/mrpytools/align/session_export.py), 2026-11-30. To be merged into
-docs/differences.md. The MATLAB check is validation/mralignfile_check.m (suite `mralignfile`,
-tests/test_align_file_reference.py); until it has run, the points marked *(to be confirmed)* are
-read from the MATLAB source, not observed.
+exportTal2mrLR.m (src/mrpytools/align/session_export.py), 2026-11-30. The MATLAB check is
+validation/mralignfile_check.m (suite `mralignfile`, tests/test_align_file_reference.py); the user
+ran it on 2026-12-01 (R2025b Update 7), and the rows below say what it recorded where the port
+had read MATLAB's behaviour from the source; a point still marked *(to be confirmed)* is not
+observed yet.
 
 Bug policy: crashes are fixed; errors that change a number or a file are fixed by default and
 `matlab=True` reproduces MATLAB; visible quirks are kept.
@@ -2748,21 +2749,19 @@ Bug policy: crashes are fixed; errors that change a number or a file are fixed b
 | what | MATLAB | here |
 |---|---|---|
 | Save Alignment / Set Base Coordinate Frame in a folder whose path has a blank | `eval(sprintf('save %s base', path))` splits the path: fails after the header was written | written (matfile.savemat, a temporary file renamed into place) |
-| Save Resampled Destination | `[byteswritten,hdr] = mlrImageWriteNifti(...)`: mlrImageWriteNifti assigns no output -- fails after writing the file, before the base .mat | the file written, no .mat (what MATLAB leaves on disk) *(to be confirmed)* |
-| Save Alignment to File(s), Cancel | `exist([],'file')` fails | nothing happens |
-| Import Alignment / Compose / mrAlign-4.2 / FLIRT, Cancel | `exist([],'file')`; Compose loads the second file before its test (`load([])`) | nothing happens *(to be confirmed: whether exist([]) errors in R2025b)* |
+| Save Resampled Destination | `[byteswritten,hdr] = mlrImageWriteNifti(...)`: mlrImageWriteNifti assigns no output -- fails after writing the file, before the base .mat (recorded: 'Output argument "byteswritten" (and possibly others) not assigned a value ...') | the file written, no .mat (what MATLAB leaves on disk) |
+| Import and Compose Alignments, Cancel at the second file | the second file is loaded before its test: `load([])` fails (recorded: 'Argument must be a text scalar.') | nothing happens |
 | Import from mrAlign-4.2, invalid file | calls the undefined `myErrorDlg` | 'Invalid alignment file.' (MATLAB's mrErrorDlg text) |
 | Load Destination, .mat without `base` | `ALIGN.volBase = base` of an undefined variable | taken as no .mat (a base is made, the canonical / Talairach checks run) |
 | Load Destination, a single-slice image | `min(ALIGN.coords, ALIGN.volSize)` of a 3- and a 2-element vector | refused with the source's message '(mrAlignGUI) Single-slice images are not supported' |
-| Load, a singular sform / qform | getPermutationMatrix's `qr(inv(xform))` fails before the rank warnings are shown | the rank warning; the identity permutation, so the user can go on (as the code's comment intends) |
 | Save Alignment / Save Alignment to File(s) / Save Resampled Source / Destination / Export to mrLoadRet-3.1 without a destination (or source) | `ALIGN.volumeHdr.sform44` of [] etc. (some after resampling) | a warning before anything is done |
 | Set sform with a source but no destination | srcSform needs `ALIGN.volumeHdr.sform44` | the dialog shows the source's qform and changes nothing |
 | Write Tif Image without a destination | refreshAlignDisplay returns no image | '(mrAlignGUI) Nothing to write: load a destination volume first' |
 | Reload Source as Destination without a source (menu disabled) | `mrAlignLoadVol([])` | a warning |
-| Export Talairach, 'different volume' question | `any(strcmp(sameVol,'Skip'),strcmp(sameVol,''))` makes the second test any()'s dimension -- 0 for every answer but a closed dialog: fails whatever the user answers (and with a closed dialog skipScan is undefined) *(to be confirmed)* | Skip or a closed dialog skips, Continue sets vol2mag (with MATLAB's message), Abort stops without saving |
+| Export Talairach, 'different volume' question | `any(strcmp(sameVol,'Skip'),strcmp(sameVol,''))` makes the second test any()'s dimension -- 0 for every answer but a closed dialog: fails whatever the user answers (recorded for Skip, Continue and Abort: 'Dimension argument must be a positive integer scalar, a vector of unique positive integers, or 'all'.'; with a closed dialog skipScan is undefined) | Skip or a closed dialog skips, Continue sets vol2mag (with MATLAB's message), Abort stops without saving |
 | Export Talairach, a group name with characters mrParamsDialog renames | `groupParams.(groupName)` of the raw name | the name mrParamsDialog gave the checkbox (fixBadChars, as saveSform does) |
 | Export Talairach with an empty vol2tal (the menu item stays enabled after another volume is loaded whose .mat holds a base without vol2tal; after a volume **without** a .mat MATLAB's vol2tal is not empty but the previous volume's -- the data error above) | viewSet's 4x4 check fails half-way | refused before anything happens |
-| A complex number typed into a rotation / translation field ('1+2i') | str2double gives a complex value; getGuiXform's matrix -- ALIGN.guiXform -- becomes complex, and every later computation with it too (what its redraw does is recorded by mralignfile_check's case `fieldsComplex`) *(to be confirmed)* | its real part (a complex value with a NaN part is 0, as MATLAB's isnan sees it) | state.py `AlignGui.get_values` |
+| A complex number typed into a rotation / translation field ('1+2i') | str2double gives a complex value; getGuiXform's matrix -- ALIGN.guiXform -- becomes complex and the redraw fails (recorded, case `fieldsComplex`: interp3's 'Input coordinates must be real.' in transformInplanes, from refreshAlignDisplay in the field's callback), as every later redraw does until the text is changed | its real part (a complex value with a NaN part is 0, as MATLAB's isnan sees it) | state.py `AlignGui.get_values` |
 | A singular matrix in `A \ B` (initial xform, Set sform, initialize from the headers) | warns 'Matrix is singular to working precision.' and goes on | the same warning; the result an LU solve dividing by the zero pivot gives (MATLAB's exact Inf / NaN pattern depends on its BLAS) |
 
 #### Different on purpose (no switch)
@@ -2852,16 +2851,38 @@ Bug policy: crashes are fixed; errors that change a number or a file are fixed b
   Quit) are still saved, as the main window does with --read-only.
 * **The text fields** are read with MATLAB's str2double rules (mlab.str2double, after its
   str2double.m: '1,000' and the misplaced '1,5' are 1000 and 15 -- commas are taken out --,
-  '1_0', '1d3' and '0x10' are NaN, hence 0; 'Inf' and 'NaN' in any case; the complex forms
+  '1_0' and '1d3' are NaN, hence 0; 'Inf' and 'NaN' in any case; the complex forms
   'a+bi', 'bi', 'a+b*i' ...), not Python's float() (which read '1_0' as 10 and '1,000' as
-  nothing); mralignfile_check records MATLAB's value of 22 such texts.
+  nothing). R2025b reads hexadecimal text, undocumented: '0x10' is 16 (recorded; the port had
+  guessed NaN); a hexadecimal text whose last digit is e or E is NaN here, as MATLAB users report
+  of MATLAB (the e taken for an exponent: MATLAB Answers 1450524, 2162895); a hexadecimal point
+  or p exponent, binary ('0b101') and the 0x literals' type suffixes ('0x10u8') are NaN here
+  *(to be confirmed: mralignfile_check records them since 2026-12-01)*. mralignfile_check
+  recorded MATLAB's value of 22 such texts on 2026-12-01 -- all as here --, 37 with str2double's
+  own values (NaN kept) since its version of that day.
+* **A singular sform / qform** (a corrupt header) does not stop MATLAB (recorded, case
+  `volSing`: an sform whose third row is 0): getPermutationMatrix's inv warns 'Matrix is
+  singular to working precision.' in the command window, once per call -- twice for a
+  destination without a .mat; printed here too --, the rank warning follows and the load goes on
+  with the identity as permutation matrix (MATLAB's inv takes the diagonal 3x3 term by term),
+  as here. For a singular 3x3 that is not diagonal MATLAB's inv gives Inf entries and the
+  permutation matrix would be NaN (not recorded: every orientation button would show the first
+  dimension, and the NaN matrix would be saved in the base .mat): the identity here as well.
+  (The port had claimed that MATLAB fails in getPermutationMatrix.)
 
 #### Kept as MATLAB (visible quirks)
 
 * viewSet 'scanTalInfo' does not exist: '(viewSet) Unknown parameter scanTalInfo' once per scan
   exported (MATLAB also prints the view struct: not reproduced).
-* Export Talairach's base loop shows loadAnat's file dialog once more after 'No'; mrSession.mat
+* Export Talairach's base loop shows loadAnat's file dialog once more after 'No' (recorded, case
+  `exportTalBases`: the export's questions and file dialogs in MATLAB's order); mrSession.mat
   is saved even when no scan was exported.
+* Cancel in Save Alignment to File(s) warns 'File  not found.' (two blanks): R2025b's
+  `exist([],'file')` is 0, not an error, so the loop runs once with the dialog's [] (recorded,
+  case `saveAlignToFilesCancel`; the port had taken it for a crash and done nothing). Nothing is
+  written. Cancel in Import Alignment, at the first file of Import and Compose, in Import from
+  mrAlign-4.2 and in Import from FLIRT returns quietly, as MATLAB's `if ~exist(pathstr,'file'),
+  return` does (recorded for Import Alignment, case `importCancel`).
 * The two mrLoadRet-3.1 / mrAlign-4.2 conversions are not inverses: importing an export gives
   `inv(shiftOriginXform) * M * shiftOriginXform` (export right-multiplies by the shift, import
   left-multiplies by its inverse; MATLAB's comments say neither was tested).
@@ -2890,26 +2911,32 @@ the tool `Talairach` (MATLAB's `gTalairach`, a method per handler). Check Alignm
 `CheckAlignmentGUI`, `show_joint_histogram(state)` (the numbers from align/compute.py). All
 Qt-free: the views are FigureSpecs shown with `mlr.ui.show_figure`, MATLAB's controls modeless
 parameter dialogs (notes/05, notes/06). Validated against literal transcriptions of the MATLAB
-code (tests/test_align_display.py, test_align_talairach.py, test_align_checkfig.py) and, once
-`validation/mraligndisplay_check.m` has run, against MATLAB itself
-(tests/test_align_display_reference.py, suite `mraligndisplay`).
+code (tests/test_align_display.py, test_align_talairach.py, test_align_checkfig.py) and against
+MATLAB R2025b itself: `validation/mraligndisplay_check.m` (the user's run of 2026-12-01;
+tests/test_align_display_reference.py, suite `mraligndisplay`, 41 tests): refreshAlignDisplay's
+17 states every pixel to 1e-12; the Talairach tool after every step of seven runs and five Set
+Talairach Tranform runs -- the state, the three views' images, titles, labels, pointers and axes,
+the dialog's values, whether it is open, the talinfo returned, the base .mat saved; Check
+Alignment's figure on 5 and 12 slices and constant slices; the ticks; MATLAB's character size
+(align/runner.py MATLAB_CHAR_SIZE, 7.04 x 15.04 pixels, from checkAlignmentGUI's figure in
+pixels and characters).
 
 #### Fixed on purpose (`matlab=True` reproduces MATLAB)
 
 | MATLAB | mrPyTools |
 |---|---|
-| talairachControlsHandler (talairach.m:152) sets `gTalairach.pos(3) = currentPos(2)`: after any change in the dialog the axial view shows slice currentY and the red current point is drawn at z = y in the sagittal and coronal views; stepping or typing currentZ moves nothing (a user aiming the red point by currentZ stores a point the views never showed) | `pos(3) = currentPos(3)`; `Talairach(..., matlab=True)` / `talairach(..., matlab=True)` keep MATLAB's |
+| talairachControlsHandler (talairach.m:152) sets `gTalairach.pos(3) = currentPos(2)`: after any change in the dialog the axial view shows slice currentY and the red current point is drawn at z = y in the sagittal and coronal views; stepping or typing currentZ moves nothing (a user aiming the red point by currentZ stores a point the views never showed). Recorded in R2025b: three currentY steps took the axial view to slices 9, 8, 7 with currentY; currentZ 17 moved nothing | `pos(3) = currentPos(3)`; `Talairach(..., matlab=True)` / `talairach(..., matlab=True)` keep MATLAB's (the reference tests replay MATLAB's runs with it) |
 
 #### MATLAB errors fixed (no number changes; no switch)
 
 | MATLAB | mrPyTools |
 |---|---|
-| A current point outside the view volume fails the next redraw (`viewVol(sliceNum,:,:)`: index error; the views stop following): a click outside the image writes its coordinates into currentX/Y/Z although mouseDownHandler refused it, and the next edit takes them; a point typed or shown that a straightened view puts outside; MATLAB's pos(3) = currentY beyond dim(3) | the views go to the nearest slice (each coordinate taken into 1 ... dim); the dialog keeps the numbers and the points stored are MATLAB's |
-| setTalXform_Callback initialised from `volBase.vol2tal` stores the points as columns (`talInfo.AC = points(1:3,1)`): OK then fails (`points = [talInfo.AC;...]'` is 1 x 24; `talPoints*pinv(points)`: incorrect dimensions) and a straightened view draws them in the wrong places (xformVol2View of a 3x1 gives a 3x3) | rows (1 x 3), as every other path has them: OK saves vol2tal |
-| setTalXform_Callback saves with `eval(sprintf('save %s base', matFilename))`: a path with a blank fails after ALIGN.volBase was changed | io/matfile.py savemat (MATLAB's default v7, compressed), whatever the path |
+| A current point outside the view volume fails the next redraw (`viewVol(sliceNum,:,:)`: index error; the views stop following): a click outside the image writes its coordinates into currentX/Y/Z although mouseDownHandler refused it, and the next edit takes them; a point typed or shown that a straightened view puts outside; MATLAB's pos(3) = currentY beyond dim(3). Recorded in R2025b (run 'outside': a click at (40, 40) of the sagittal view, then an edit): pos [12 40 40], the sagittal view redrawn, the coronal view cleared (its `cla` runs before the failing index), the axial view not reached | the views go to the nearest slice (each coordinate taken into 1 ... dim); the dialog keeps the numbers and the points stored are MATLAB's |
+| setTalXform_Callback initialised from `volBase.vol2tal` stores the points as columns (`talInfo.AC = points(1:3,1)`): OK then fails (`points = [talInfo.AC;...]'` is 1 x 24; `talPoints*pinv(points)`: 'Incorrect dimensions for matrix multiplication', recorded in R2025b) and a straightened view draws them in the wrong places (xformVol2View of a 3x1 gives a 3x3) | rows (1 x 3), as every other path has them: OK saves vol2tal |
+| setTalXform_Callback saves with `eval(sprintf('save %s base', matFilename))`: a path with a blank fails after ALIGN.volBase was changed (R2025b: "'vols/talvol.mat' is not a valid variable name") | io/matfile.py savemat (MATLAB's default v7, compressed), whatever the path |
 | setTalXform_Callback waits in talairach's `uiwait` while mrAlign's other callbacks run, then stores the points in whatever `ALIGN.volBase` / `ALIGN.volumePath` hold: after File > Load Destination (or Reload Source as Destination) loaded another volume while the tool was open, OK stores the first volume's points as the new destination's vol2tal / talInfo and saves them into the new volume's .mat | the points belong to the destination the tool started on: OK after `state.volume_path` changed stores and saves nothing -- '(mrAlignGUI) The destination changed while the Talairach tool was open: not saved', `on_done(None)` (no switch: it would only write one volume's points into another's file). The same destination loaded again, or its base changed by Set Base Coordinate Frame, takes the points as MATLAB does. `talairach.cancel_current_tool()` ends an open tool, for a command that loads a destination |
 | The 4-D volume's 'Choose volume to use (0 for mean)' cancelled, or a file that does not exist: talairach returns the talinfo it was given -- setTalXform_Callback then fails (from scratch: no AC field) or saves the old points again | the tool ends as Cancel (`on_done(None)`); nothing saved |
-| Closing one of the three views runs endHandler (its DeleteFcn, `talairach('end',1)`): the views close and `ok` becomes 1, but `uiresume` goes to the current figure, not the one talairach waits on (talairach's bare `uiwait` waits on the figure current when it began: mrParamsDialog's hidden help figure, made last) -- the dialog stays, and its later edits fail (`figure()` of a deleted window) | the views close and the dialog stays; its OK returns the points, Cancel nothing; edits change the points without drawing. (If MATLAB's uiresume does reach the waited figure -- the help figure may become the current one when the views are deleted --, it returns the points at once and leaves the dialog orphaned: validation/mraligndisplay_check.m records which happens in its run) |
+| Closing one of the three views runs endHandler (its DeleteFcn, `talairach('end',1)`): the views close and `ok` becomes 1, but `uiresume` goes to the current figure, not the one talairach waits on (talairach's bare `uiwait` waits on the figure current when it began: mrParamsDialog's hidden help figure, made last) -- the dialog stays, and its later edits fail ('Argument must be a Figure object': `figure()` of a deleted window, after the points were changed). Recorded in R2025b (run 'closefig'): the dialog stayed, talairach waited on the help figure, and the dialog's OK returned the points | the views close and the dialog stays; its OK returns the points, Cancel nothing; edits change the points without drawing |
 | A second talairach while one is open takes over the global and the dialog while the first call still waits | the first tool is cancelled first |
 | checkAlignmentGUI's window closed with its close button: the OutputFcn then reads `handles.output` of a deleted figure (an error) | closing the window or the dialog (OK, Cancel, close button) closes both |
 | refreshAlignDisplay: a slice number beyond the volume (an index error) | the nearest slice |
@@ -2944,9 +2971,17 @@ code (tests/test_align_display.py, test_align_talairach.py, test_align_checkfig.
   no figure; NumberTitle off).
 - Closing a view window makes `ok` 1 (MATLAB's endHandler without an argument).
 - checkAlignmentGUI: `imagesc` per image with its own colour limits, gray(256), axis image off,
-  the titles per correction, the slider's SliderStep `[1/(n-1) 10/(n-1)]`; GUIDE's singleton
-  (a second Show Mosaic reuses the window); the recompute buttons reset the slider to 1; the
-  window's colour, the .fig's grey `[0.702 0.702 0.702]` (`FigureSpec.bgcolor`).
+  the titles per correction, the slider's SliderStep `[1/(n-1) 10/(n-1)]` -- also above 1 for
+  fewer than 11 slices (R2025b keeps `[0.25 2.5]` for 5 slices, without an error or a warning);
+  GUIDE's singleton (a second Show Mosaic reuses the window); the recompute buttons reset the
+  slider to 1. The window's colour is the one MATLAB R2025b shows: its theme's default figure
+  colour `[0.9608 0.9608 0.9608]` (245/255, `checkfig.WINDOW_COLOR`) -- MATLAB does not show the
+  .fig's Color `[0.702 0.702 0.702]` (until 2026-12-01 the port drew that grey). A constant
+  slice is drawn mid-grey, as MATLAB's automatic colour limits draw it: for constant data `c`
+  MATLAB's CLim is `[c-1 c+1]` (recorded: `[6 8]`, `[-1 1]`, `[-3.5 -1.5]` for 7, 0, -2.5), so
+  the slice takes gray(256)'s row 129; each image of the window -- and the joint histogram's --
+  is given MATLAB's limits (plot/figure.py `auto_clim`; until 2026-12-01 a constant slice was
+  black, plot/figure.py's rule for a constant image without limits, which other windows keep).
 
 #### Other differences
 
@@ -2956,15 +2991,22 @@ code (tests/test_align_display.py, test_align_talairach.py, test_align_checkfig.
   buttons are rows of a modeless dialog beside the images (the slider: a number field whose
   arrows step one slice; its 10-slice step is not offered), its OK the dialog's OK (Cancel and the
   close button close too); MATLAB's `uiwait` blocks nothing else in mrAlign either.
-- The Set Talairach Points dialog's close button is Cancel, as every modeless dialog's in the
-  port. MATLAB's probably does nothing: mrParamsDialog's altCloseHandler sets `gParams.ok = -1`
-  and calls `uiresume` on the current figure -- the dialog clicked, or the view last drawn --,
-  while talairach's bare `uiwait` waits on the figure current when it began, mrParamsDialog's
-  hidden help figure (the same reason the view windows' endHandler does not end it, above); the
-  dialog stays and talairach goes on waiting. Only if the help figure were still the current one
-  would talairach go on -- and fail on its unset `gTalairach.ok`, leaving the windows.
-  Unverified: validation/mraligndisplay_check.m part B's 'closebutton' run records what MATLAB
-  does (tests/test_align_display_reference.py test_talairach_close_button).
+- The Set Talairach Points dialog's close button is Cancel (the tool ends, nothing is returned),
+  as every modeless dialog's in the port. MATLAB's does nothing -- recorded in R2025b (part B,
+  run 'closebutton'): mrParamsDialog's altCloseHandler sets `gParams.ok = -1` and calls
+  `uiresume` on the current figure, the dialog clicked, while talairach's bare `uiwait` waits on
+  mrParamsDialog's hidden help figure (the figure current when it began; the same reason the
+  view windows' endHandler does not end it, above): the dialog and the three views stay,
+  talairach goes on waiting, and its OK or Cancel end it later (the run's Cancel returned `[]`).
+  (A close button that ignores the click, as MATLAB's, would need the parameter dialog,
+  gui/paramsdialog.py, to refuse its close event.)
+- The dialog's numbers: MATLAB's mrParamsDialog writes a number that is not an integer with
+  '%.6f' and its callback reads every field back from that text (mrParamsGet), so after any edit
+  the points talairachControlsHandler stores are rounded to 6 decimals (a point from a vol2tal:
+  11.818182 for 11.8181818...); the port keeps them exactly (its parameter dialog shows '%.6g'
+  and returns the numbers not edited as they are, as the Transforms dialogs earlier in this file
+  do). Points set by a click or setPoint are whole voxels: no difference; for points that are
+  not, the vol2tal saved differs from MATLAB's in the 7th decimal at most.
 - The three Talairach views and Check Alignment's window are graph windows, with their File menu
   (Save As..., Print...: gui/graphwindow.py; "the graph windows' File menu is enough", the
   user's answer (g) of 2026-11-30); MATLAB's have no menu bar (talairach.m's initHandler sets
@@ -2978,9 +3020,10 @@ code (tests/test_align_display.py, test_align_talairach.py, test_align_checkfig.
   (`equal`) and the click handler maps the square back to MATLAB's pixel coordinates; the ticks
   are MATLAB's default ones as `auto_ticks` approximates them (a step 1, 2 or 5 times a power of
   ten, at most ten ticks; MATLAB also weighs the axes' size in pixels, which mlrSmartfig's saved
-  figure positions set) -- validated against MATLAB's default figure (mraligndisplay_check part
-  F). MATLAB's crosshair pointer over the views is `Talairach.pointer` (a FigureSpec sets no
-  pointer).
+  figure positions set) -- validated against MATLAB R2025b's default figure (mraligndisplay_check
+  part F, nine image sizes) and the three views of its part B (the same ticks, the y labels
+  flipped as described). MATLAB's crosshair pointer over the views is `Talairach.pointer` (a
+  FigureSpec sets no pointer).
 - The 'Warping volume' of a straighten resamples 2^20 voxels at a time (MATLAB's warpAffine3 makes
   the coordinates of the whole volume at once: ~1.5 GB for 256^3); the values are warpAffine3's
   (myCinterp3's edge move included, analysis/registration.py).
@@ -2989,8 +3032,8 @@ code (tests/test_align_display.py, test_align_talairach.py, test_align_checkfig.
 - An integer volume is scaled as doubles in refreshAlignDisplay (MATLAB's integer arithmetic
   saturates; cbiReadNifti returns doubles unless the defaultPrecision preference says otherwise);
   a single-precision volume or inplanes are scaled in single precision as MATLAB does (single -
-  double is single), interp3 of single inplanes computed in double and returned as single (what
-  MATLAB's griddedInterpolant does inside is not known: mraligndisplay_check's 'single' case).
+  double is single), interp3 of single inplanes computed in double and returned as single
+  (R2025b's image of part A's 'single' case agrees to 1e-12).
 - The base and the overlay always have the slice's shape (MATLAB's `squeeze` turns the slice of a
   volume with a dimension of size 1 into a row that no longer lines up with the overlay; such a
   volume already fails elsewhere in mrAlign).
@@ -3001,24 +3044,28 @@ code (tests/test_align_display.py, test_align_talairach.py, test_align_checkfig.
 - Set Talairach Tranform is refused in read-only mode (`state.read_only`: it saves the volume's
   base .mat), also when read-only is switched on while the tool is open.
 
-#### Not verified against MATLAB yet (validation/mraligndisplay_check.m records them)
+#### Verified against MATLAB R2025b (validation/mraligndisplay_check.m, 2026-12-01)
 
-- The ticks MATLAB chooses (part F) and whether the views' y labels are flipped as described.
-- What the dialog shows after a refused click; whether MATLAB's talairach returns when a view is
-  closed in a scripted run (the gcf of endHandler's uiresume); what the dialog's close button does
-  (part B's 'closebutton' run; the figure talairach's uiwait waits on is recorded at each step).
-- interp3 'linear' with a NaN inplane voxel of weight 0 (on the grid: the port leaves it out, as
-  interp2 was measured to; between the grid it spreads to its neighbours either way). Only part
-  A's case 'nan_inplane' tests it: tests/test_align_display.py's transcription sums all eight
-  corners and is compared only where the two rules agree.
-- checkAlignmentGUI's SliderStep beyond 1 (`10/(n-1)` for n < 11): kept as computed. If R2025b
-  refuses it, MATLAB's Show Mosaic fails for fewer than 11 slices (part D's 5-slice cases; the
-  12-slice ones compare the images either way); if it clamps it, the port's `slider_settings`
-  differ (the dialog's field does not use it).
-- A constant slice in Check Alignment: the port draws it in the colormap's first colour
-  (plot/figure.py's rule for a constant `imagesc`), MATLAB in the colour its automatic CLim for
-  constant data gives (part D's 'constant' case: a constant first slice in each volume; the test
-  fails if the colours differ).
+What the check recorded that the port had assumed (tests/test_align_display_reference.py):
+
+- The ticks MATLAB chooses (part F, nine image sizes) and the views' y labels, flipped as
+  dispVolumeSlice flips them: as `auto_ticks` and the views give them.
+- After a refused click the dialog shows the clicked point's coordinates (currentY 40, currentZ
+  -19 for a click at (40, 40) of the sagittal view), as the port.
+- talairach does not return when a view is closed: the dialog stays and its OK returns the
+  points (run 'closefig'); the dialog's close button does nothing (run 'closebutton'; the port's
+  is Cancel, above); talairach's `uiwait` waits on mrParamsDialog's hidden help figure at every
+  step.
+- interp3 'linear' with a NaN inplane voxel of weight 0 (on the grid: left out, as interp2 was
+  measured to; between the grid it spreads to its neighbours): part A's 'nan_inplane' and
+  'nan_inplane_shift' agree to 1e-12, as do the single-precision case and the other 14 states.
+- checkAlignmentGUI's SliderStep above 1 (`10/(n-1)` for n < 11): R2025b keeps it, without an
+  error or a warning -- Show Mosaic works for 5 slices, as the port's.
+- A constant slice in Check Alignment: MATLAB's automatic CLim `[c-1 c+1]`, mid-grey -- the
+  port drew it black until 2026-12-01 (now `auto_clim`, above); the window's colour: R2025b's
+  default, not the .fig's grey (now `WINDOW_COLOR`, above).
+- R2025b keeps a title of two lines (`sprintf('%s\n...')`) as a cell column of its lines -- the
+  same text as the port's.
 
 ### mrAlign: the window and the program (2026-12-01)
 

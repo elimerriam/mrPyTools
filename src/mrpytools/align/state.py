@@ -147,10 +147,12 @@ class AlignGui:
 
     def get_values(self, which: str) -> np.ndarray:
         """getAlignGUI / getGuiXform's read of three fields: ``str2double`` each (mlab.str2double:
-        MATLAB's rules -- '1,000' is 1000, '1_0' and '1d3' are NaN), NaN -> 0.
+        MATLAB's rules -- '1,000' is 1000, '0x10' 16, '1_0' and '1d3' are NaN), NaN -> 0.
 
-        A field holding a complex number ('1+2i'): MATLAB's trans / rot -- and so guiXform --
-        become complex, and its display cannot interpolate at complex coordinates; here the real
+        A field holding a complex number ('1+2i'): MATLAB's trans / rot -- and so ALIGN.guiXform
+        -- become complex, and its redraw fails (recorded by mralignfile_check, case
+        fieldsComplex: interp3's 'Input coordinates must be real.' in transformInplanes <-
+        refreshAlignDisplay), as every later redraw does until the text is changed; here the real
         part is used (a complex value with a NaN part, which MATLAB's isnan sees, is 0)."""
         out = np.zeros(3)
         for i, s in enumerate(getattr(self, which)):

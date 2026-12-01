@@ -50,7 +50,7 @@ __all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "Colorbar", "MODIFIE
            "TRACE_STYLES", "LINE_STYLES", "colormap", "image_rgb", "image_rgb8", "image_extent",
            "panel_ydir", "colorbar_scale", "colorbar_colors", "fill_polygons", "same_layout",
            "with_cursors", "cursors_only", "normalize_modifiers", "dispatch_click",
-           "dispatch_key", "dispatch_move"]
+           "dispatch_key", "dispatch_move", "auto_clim"]
 
 #: The modifier names a click handler may get: keys held (Qt's Control is the Command key on
 #: macOS, Meta the Control key), the right mouse button, a double click.
@@ -152,7 +152,9 @@ class Image:
     * ``data``: rows x cols values, or rows x cols x 3 true colour (0-1 floats, or uint8).
     * ``cmap``: a colormap name ('gray', 'hot', 'jet', an mrTools colormap function, ...;
       :func:`colormap`) or an N x 3 array. Unused for true colour.
-    * ``clim``: imagesc's colour limits (``caxis``); None: the data's finite min and max.
+    * ``clim``: imagesc's colour limits (``caxis``); None: the data's finite min and max (a
+      constant image then takes the first colour; :func:`auto_clim` gives MATLAB's automatic
+      limits, constant data included).
     * ``direct``: ``image``'s direct mapping -- value v is colormap row ``floor(v)`` (1-based,
       clamped to the colormap) -- instead of scaling between the limits.
     * ``xdata`` / ``ydata``: the centres of the first and last column / row (MATLAB's XData /
@@ -506,6 +508,20 @@ def _data_limits(v):
             lo, hi = min(lo, float(f.min())), max(hi, float(f.max()))
     if lo > hi:
         return 0.0, 1.0
+    return lo, hi
+
+
+def auto_clim(data) -> tuple:
+    """MATLAB's automatic colour limits of a scaled image -- an axes' CLim in CLimMode 'auto',
+    what ``imagesc(C)`` leaves: the finite minimum and maximum of ``data``; for constant data
+    ``c``, ``(c - 1, c + 1)`` (MATLAB R2025b: CLim [6 8], [-1 1] and [-3.5 -1.5] for constant 7,
+    0 and -2.5 -- validation/mraligndisplay_check.m part D), so a constant image takes the
+    colormap's middle colour, row ``fix(N/2) + 1`` (gray(256): 0.502); (0, 1) when nothing is
+    finite. ``Image(clim=auto_clim(data))`` draws what MATLAB draws; ``Image(clim=None)`` takes
+    the same limits except for constant data, which it draws in the colormap's first colour."""
+    lo, hi = _data_limits(data)
+    if lo == hi:
+        return lo - 1.0, hi + 1.0
     return lo, hi
 
 

@@ -388,16 +388,12 @@ class _Hist:
         self.nbins = nbins
         if not anyval:
             miny = maxy = float("nan")
-        if miny == maxy:
-            miny = miny - np.floor(nbins / 2) - 0.5
-            maxy = maxy + np.ceil(nbins / 2) - 0.5
+        xx, binwidth, self.centers = mlab.hist_edges(miny, maxy, nbins)   # (hist.m's bins)
         with np.errstate(invalid="ignore", over="ignore"):
-            binwidth = (maxy - miny) / nbins
-            xx = miny + binwidth * np.arange(nbins + 1, dtype=float)
-            xx[-1] = maxy
-            self.centers = xx[:-1] + binwidth / 2
             self.edges = xx + np.spacing(np.abs(xx))
-        self.miny, self.binwidth = miny, binwidth
+        # (the first edge: miny, or the constant's widened start; only the initial guess of a
+        # value's bin in add() uses it, the exact edges decide)
+        self.miny, self.binwidth = float(xx[0]), binwidth
         self.counts = np.zeros(nbins, dtype=np.int64)
         # mlab.hist counts nothing without a value or with an edge that is not finite
         self.valid = bool(anyval) and bool(np.all(np.isfinite(self.edges)))

@@ -9,9 +9,13 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-01 (early morning), session 12 part 2: **the full port of mrAlign** (done
+Last updated: 2026-12-01 (midday), session 12 part 3: his GUI tests and the three mrAlign MATLAB
+scripts ran; the 22 differences fixed; the example anatomy anat01_mr_0050.nii, overwritten by
+Claude's copy command, was restored by him from Box and verified (the phase1 / phase2 references
+compare again); the full suite passes (3346 passed, 48 skipped) and part 3 is committed ("What
+session 12 part 3 did"). Before: 2026-12-01 (early morning), session 12 part 2: **the full port of mrAlign** (done
 overnight while the user slept, at his request; see "What session 12 part 2 did"), commit "mrAlign:
-full port ..."; not run on the Mac or in MATLAB yet. Before it, 2026-11-30 (night), session 12 part 1
+full port ...". Before it, 2026-11-30 (night), session 12 part 1
 (dialog gaps round 2, see "What session 12 did"; not run on the Mac or in MATLAB yet either). Before
 that, 2026-11-30 (evening), session 11 part 3: the user's Mac runs of the menu round
 and the dialog gaps' round 1 (GUI tests, all six MATLAB scripts) and their fixes, his answers to
@@ -53,9 +57,9 @@ MATLAB's to 3e-16); next the click-through.
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-01 (after the mrAlign port): 3191 passed, 187 skipped (142 of them the three mrAlign
-   MATLAB references not made yet), with the three data folders and ~/proj connected and the
-   nineteen MATLAB reference files of the work Mac. A part cut off by the ~180 s limit (exit
+   On 2026-12-01 (midday, after session 12 part 3): 3346 passed, 48 skipped, every one of the 22
+   MATLAB reference files present comparing, with the three data folders and ~/proj connected
+   (the six missing: phase0, phase4, phase5, motion, combinebase, interp). A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
    pytest from the repository's `.venv` (the Mac's venv: the sandbox has no pytest) and, for the
@@ -76,6 +80,46 @@ MATLAB's to 3e-16); next the click-through.
    `--read-only`, and even then an analysis run saves its file; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 12 part 3 did (2026-12-01, late morning): his MATLAB runs of mrAlign
+
+He ran the 27 GUI tests (all pass) and the three mrAlign MATLAB scripts. Of 141 comparisons 119
+agreed; the 22 differences were MATLAB behaviours the port had guessed, test reading errors and two
+check-script cases; all fixed (Claude for the computations, two Fable fixers for the file menus and
+the display). After his restore of the anatomy (below) the whole suite passed -- 3346 passed, 48
+skipped; mralign 19 of 19 (the slow fine run skips), mralignfile 80 (2 skip until its re-run),
+mraligndisplay 41 -- and the three reference files were recorded in the manifest; committed:
+
+- **R2025b's hist builds its edges as linspace does**, `miny + ((0:n)*(maxy-miny))/n`, not
+  `miny + binwidth*(0:n)`: the clipRange of the three test images is MATLAB's bit for bit only so
+  (one was an ulp off). mlab.hist / mlab.hist_edges and align/numerics.py's chunked hist changed;
+  every user (isbase's base clip, Display EPI, mlrVol, roiHistogram, hist2) -- the spikes and
+  mlrvol references still pass; the rest of the references are to be re-run on the restored
+  anatomy. fminsearch's 'iter' header is R2025b's ("f(x)", not "min f(x)").
+- File menus (fixer): str2double reads hex ('0x10' = 16); a singular sform does not crash MATLAB's
+  load (it warns "Matrix is singular to working precision." twice, the permutation matrix
+  identity) -- the port prints the same; R2025b's exist([]) returns 0: Cancel in Save Alignment to
+  File(s) warns "File  not found." as MATLAB does, Cancel in Import Alignment returns quietly;
+  initializeFromSform has no menu item in the .fig (only the Advanced menu's button): the script
+  now presses that button (re-run needed); a typed complex number crashes MATLAB's redraw ("Input
+  coordinates must be real.") -- the port's real part is a crash fix.
+- Display (fixer): the seven Talairach runs agree with MATLAB at every step (the test now joins the
+  two-line titles); the dialog's close button does nothing in MATLAB (kept as Cancel here:
+  docs/differences.md); closing a view does not end MATLAB's tool (as here); MATLAB's dialog holds
+  6 decimals; Check Alignment's background is R2025b's 0.96 grey (not the .fig's 0.70); a constant
+  slice is drawn mid-grey (imagesc's [c-1 c+1]: plot/figure.py auto_clim, used by Check Alignment
+  and the Joint Histogram -- other windows keep the old rule: **his call** whether that becomes the
+  default for every image window).
+- **Data incident (Claude's fault)**: the click-through's copy command, a two-wildcard `cp` that
+  HANDOFF printed split after its first wildcard, ran as `cp anat01_mr_0050.mat anat01_mr_0050.nii`
+  at 11:03 and overwrote ~/dataLocal/s001720171026/Anatomy/anat01_mr_0050.nii (the .nii became the
+  648-byte .mat; nothing else changed; the MATLAB references were made before). He restored it from
+  Box the same day: `cp -p ~/Library/CloudStorage/Box-Box/data/otopy/s001720171026/Anatomy/anat01_mr_0050.nii
+  ~/dataLocal/s001720171026/Anatomy/anat01_mr_0050.nii` (one command line; 45875552 bytes, dated
+  2018-02-16 09:42:32, sha256 5894b274ba19...); verified: header 320 x 320 x 224, 0.7 mm, int16,
+  codes 1, values 0 to 4028, and the phase1 / phase2 / export / anatomy / render3d / mrprint /
+  multibase references -- all made from the original -- compare again. The rule that prevents it
+  now: "Commands for the user" in "How we work".
 
 ## What session 12 part 2 did (2026-11-30 night to 12-01 morning): the full port of mrAlign
 
@@ -402,39 +446,41 @@ their four failures):
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
-| mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; 365 Qt-free tests pass in the sandbox; **the three MATLAB scripts (mralign, mralignfile, mraligndisplay), the 27 GUI tests and the click-through are pending** (Open items 0) |
+| mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
 | not ported | pRF (a plugin: Analysis menu item); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
-0. **mrAlign on the Mac and in MATLAB (session 12 part 2, 2026-12-01).** Nothing has run outside
-   the sandbox. In this order:
-   1. Pull, then the GUI tests (tcsh): `cd ~/proj/mrPyTools; source .venv/bin/activate.csh;
-      rehash; python -m pytest -m gui tests/test_gui_align.py -rs` (27 tests; also run the whole
-      suite once: `python -m pytest -rs`). If any fails: `--junitxml=validation/out/gui_align.xml`
-      and tell Claude.
-   2. The three MATLAB scripts (README "mrAlign validation against MATLAB"; mrLoadRet and mrAlign
-      not running; `addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation`):
-      `mraligndisplay_check` (about a minute, its windows open and close by themselves: don't touch
-      them), `mralignfile_check`, then
-      `mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img',
-      '~/data/s001720171026/Anatomy/anat01_mr_0050.nii')` (10-20 minutes, several GB of RAM);
-      each with `diary('~/proj/mrPyTools/validation/out/<script>.log')` around it. Then
-      `python tools/reference_manifest.py --update mralign mralignfile mraligndisplay` and
-      `python -m pytest tests/test_align_reference.py tests/test_align_file_reference.py
-      tests/test_align_display_reference.py -rs` (read the skip reasons: "part X failed in MATLAB").
-      Several MATLAB behaviours were guessed and are recorded by these scripts (fminsearch's
-      message texts; str2double of '1,000' / '1_0' / a complex text; SliderStep above 1; whether
-      the Talairach dialog's close button does anything; constant-slice colours in Check
-      Alignment; whether exist([]) errors in R2025b).
-   3. MATLAB's character size for the window position (README, end of the mrAlign section): put
-      the two numbers into `MATLAB_CHAR_SIZE` in src/mrpytools/align/runner.py (assumed 5 x 13).
-   4. The click-through. Copies only for anything that writes:
-      `mkdir /tmp/mralign; cp ~/data/s001720171026/Anatomy/anat01_mr_0050.*
-      ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.* /tmp/mralign/`, then
-      `python -m mrpytools.align /tmp/mralign/0017b_mprage_pp.img /tmp/mralign/anat01_mr_0050.nii`
+0. **mrAlign on the Mac and in MATLAB (session 12 part 2, 2026-12-01).** Status after his runs of
+   2026-12-01 morning (part 3 below): steps 1-3 done, the anatomy restored and verified, part 3
+   committed; **pending: one re-run of `mralignfile_check` (2 cases), then the click-through (4)**.
+   1. DONE 2026-12-01 10:35: the 27 GUI tests of tests/test_gui_align.py pass on the work Mac
+      (`cd ~/proj/mrPyTools; source .venv/bin/activate.csh; rehash; python -m pytest -m gui
+      tests/test_gui_align.py -rs`).
+   2. DONE 2026-12-01 10:36-10:46: the three MATLAB scripts (README "mrAlign validation against
+      MATLAB"); their references compared: 119 of 141 agreed at first, and the 22 differences were
+      fixed the same morning (part 3) -- mralign 19 of 19, mraligndisplay 41 of 41, mralignfile all
+      but 2 that skip until **`mralignfile_check` is run once more** (its initSform / initCodes0
+      cases pressed a menu item the .fig does not have -- the script now presses the Advanced
+      Alignment Menu's button as MATLAB's users do -- and 15 more str2double texts). Then
+      `python tools/reference_manifest.py --update mralign mralignfile mraligndisplay`.
+   3. DONE: MATLAB's character size, 7.04 x 15.04 pixels, comes from mraligndisplay_check's record
+      (`MATLAB_CHAR_SIZE` in src/mrpytools/align/runner.py; a test pins it).
+   4. The click-through. Copies only for anything that writes -- one file per command, `cp -n`
+      (see "Commands for the user"; on 2026-12-01 the earlier two-wildcard version of this
+      command, split at its line break, overwrote ~/dataLocal/s001720171026/Anatomy/
+      anat01_mr_0050.nii with its .mat; it was restored from Box):
+      ```
+      mkdir /tmp/mralign2
+      cp -n ~/dataLocal/s001720171026/Anatomy/anat01_mr_0050.nii /tmp/mralign2/
+      cp -n ~/dataLocal/s001720171026/Anatomy/anat01_mr_0050.mat /tmp/mralign2/
+      cp -n ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.hdr /tmp/mralign2/
+      cp -n ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img /tmp/mralign2/
+      cp -n ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.mat /tmp/mralign2/
+      python -m mrpytools.align /tmp/mralign2/0017b_mprage_pp.img /tmp/mralign2/anat01_mr_0050.nii
+      ```
       (title "mrAlign: anat01_mr_0050.nii -> 0017b_mprage_pp.img"; `python -m mrpytools.align`
       alone: "mrAlignGUI" and a white square). Controls: the Slice slider (arrow keys 1, trough
       10), Alpha (0.01 / 0.1), the radio buttons (slice direction and slider range), Overlay /
@@ -452,14 +498,14 @@ their four failures):
       recompute buttons, OK), Joint Histogram (any key closes it). Talairach: Set Talairach
       Tranform (three views + 'Set Talairach Points': a click moves the red point, setPoint stores
       a yellow one, the currentZ arrows move the axial slice, displayPlane cyan, straighten,
-      showPoint; OK **writes** /tmp/mralign/0017b_mprage_pp.mat and enables Export Talairach;
+      showPoint; OK **writes** /tmp/mralign2/0017b_mprage_pp.mat and enables Export Talairach;
       Cancel or the dialog's close button saves nothing); load another destination while it is
       open: the tool ends, nothing saved; Load Source while the crop selector is open: the crop is
       not set. File (all **write**: /tmp paths only): Save Alignment (only the sform bytes change;
       reload shows the moved alignment), Save Alignment to File(s), Save Resampled Source /
       Destination, Export Alignment and Import Alignment of it (round trip), Export to
       mrLoadRet-3.1 then Import from mrAlign-4.2 (one voxel off, as MATLAB), Set Base Coordinate
-      Frame (/tmp/mralign/0017b_mprage_pp.hdr and .mat), Write Tif Image; Edit > Preferences (OK
+      Frame (/tmp/mralign2/0017b_mprage_pp.hdr and .mat), Write Tif Image; Edit > Preferences (OK
       writes ~/.mrDefaults.mat). The session exports only on a copy (`cp -Rc ~/dataLocal/s001720171026
       ~/dataLocal/s0017_copy`), mrAlign started in that folder: Export > Export to mrLoadRet-4.5
       -> "Save alignment to s0017_copy?" -> Yes -> the groups dialog -> every scan header gets the
@@ -1009,6 +1055,14 @@ manifest).
   focus, styles, layouts), so GUI tests still have to run on the Mac.
 - **"Done" includes the GUI entry point**: say how a feature is reached in the window, or that it
   is API-only.
+- **Commands for the user** (shell lines he pastes into tcsh): each must be harmless if it is cut
+  at any space or line break -- one source per `cp` / `rsync` / `mv`, the destination last, `cp
+  -n` (never overwrite), no wildcard that can expand to two files of the same folder, never a
+  command wrapped over two lines in a message or this file, no `rm -rf` on a path that a cut could
+  shorten; copies into a NEW folder (`mkdir` without -p). Why: on 2026-12-01 Claude's
+  `cp ~/data/.../anat01_mr_0050.* ~/dataLocal/.../0017b_mprage_pp.* /tmp/mralign/` was split
+  after its first wildcard (this file printed it on two lines), which ran `cp anat01_mr_0050.mat
+  anat01_mr_0050.nii` in his example session (restored from Box).
 - Every deviation from MATLAB goes into docs/differences.md.
 - The package uses numpy only (its own MAT-file layer, griddata, sparse solvers, Dijkstra, special
   functions): scipy is a compiled package the sandbox cannot get. Tests use scipy for a few
@@ -1253,10 +1307,15 @@ recorded ones.
    ```
    mkdir -p ~/dataLocal/freesurfer/s0017b ~/dataLocal/freesurfer/CBPatient4_7T/mri
    set FS = /System/Volumes/Data/misc/data58/merriamep/data/freesurfer
-   rsync -a $FS/s0017b/surfRelax $FS/s0017b/surf $FS/s0017b/mri ~/dataLocal/freesurfer/s0017b/
-   rsync -a $FS/CBPatient4_7T/surf $FS/CBPatient4_7T/surfRelax ~/dataLocal/freesurfer/CBPatient4_7T/
+   rsync -a $FS/s0017b/surfRelax ~/dataLocal/freesurfer/s0017b/
+   rsync -a $FS/s0017b/surf ~/dataLocal/freesurfer/s0017b/
+   rsync -a $FS/s0017b/mri ~/dataLocal/freesurfer/s0017b/
+   rsync -a $FS/CBPatient4_7T/surf ~/dataLocal/freesurfer/CBPatient4_7T/
+   rsync -a $FS/CBPatient4_7T/surfRelax ~/dataLocal/freesurfer/CBPatient4_7T/
    rsync -a $FS/CBPatient4_7T/mri/T1.mgz ~/dataLocal/freesurfer/CBPatient4_7T/mri/
    ```
+   (One source per line on purpose: cut after a second source, a three-source rsync would copy
+   into $FS, the NFS master copy -- see "Commands for the user" in "How we work".)
 5. MATLAB reference files (git-ignored, about 170 MB): the work Mac has nineteen,
    `validation/reference_{phase1,phase2,glm,plots,spikes,combine,export,render3d,anatomy,glmv2,
    glmv2plots,glmv2tools,roimenu,filemenu,mrprint,editstimfile,mlrvol,projection,flatviewer}.mat`,

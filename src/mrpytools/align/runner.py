@@ -32,8 +32,8 @@ tested without Qt.
   (read with io/matfile.py); :func:`figloc_geometry` / :func:`geometry_figloc` -- MATLAB's
   figure Position in characters (the .fig's Units, so also what mrSetFigLoc('mrAlignGUI', ...)
   stores in ~/.mrDefaults.mat, shared with MATLAB) to and from a window's geometry in pixels,
-  with MATLAB's character in pixels :data:`MATLAB_CHAR_SIZE` (an assumption until measured on
-  the user's Mac); :func:`saved_figloc` -- what File > Quit saves.
+  with MATLAB's character in pixels :data:`MATLAB_CHAR_SIZE` (7.04 x 15.04, measured on the
+  user's Mac); :func:`saved_figloc` -- what File > Quit saves.
 
 Threading: the worker never touches Qt or ``mlr``: it calls ``run.step()`` and ``post(fn)``,
 which must make ``fn()`` run in the window's thread (gui/alignwindow.py: a Qt signal with a queued
@@ -597,16 +597,15 @@ def advanced_button_labels(state, names=ADVANCED_RUN_DISABLED) -> dict:
 #: MATLAB's character unit in screen pixels (width, height) -- the Units of mrAlignGUI.fig's
 #: Position and so of figloc.mrAlignGUI in ~/.mrDefaults.mat (mrSetFigLoc of
 #: ``get(handles.figure1,'Position')``), which MATLAB's mrAlign and this one share. MATLAB defines
-#: it from its default uicontrol font: the width of an 'x' and the distance between two lines'
-#: baselines. ASSUMED, not measured on the user's Mac yet: MATLAB's macOS default uicontrol font
-#: is taken as Helvetica 10 (a MATLAB pixel on macOS is 1/72 inch, a Qt logical pixel), whose
-#: 'x' is 5 pixels wide, with 13 pixels between baselines (a reviewer's estimate; Qt's own
-#: application font would give about 6.6 x 16). Measure in MATLAB with
-#: ``set(0,'Units','pixels'); p = get(0,'ScreenSize'); set(0,'Units','characters');
-#: c = get(0,'ScreenSize'); set(0,'Units','pixels'); p(3:4) ./ c(3:4)`` and put the two numbers
-#: here (docs/differences_mralign_gui.md). Only the conversion of figure positions uses it; the
+#: it from its default uicontrol font (the width of an 'x', the distance between two lines'
+#: baselines; a MATLAB pixel on macOS is a Qt logical pixel). MEASURED on the user's Mac (MATLAB
+#: R2025b, 2026-12-01, validation/reference_mraligndisplay.mat, checkfig: checkAlignmentGUI's
+#: figure at [731 396 1245 529] pixels = [103.6932 26.2633 176.8466 35.1729] characters, so
+#: 1245/176.8466 = 7.04 and 529/35.1729 = 15.04, and MATLAB's 1-based pixel origin: 731 =
+#: 1 + 103.6932*7.04, 396 = 1 + 26.2633*15.04 -- the conversion below). The night's assumption
+#: was 5 x 13 (a reviewer's estimate). Only the conversion of figure positions uses it; the
 #: window's controls are laid out in the application font's characters (gui/alignwindow.py).
-MATLAB_CHAR_SIZE = (5.0, 13.0)
+MATLAB_CHAR_SIZE = (7.04, 15.04)
 
 
 def matlab_char_size() -> tuple:
