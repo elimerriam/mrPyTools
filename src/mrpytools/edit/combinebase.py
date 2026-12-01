@@ -24,6 +24,11 @@ What is fixed here against MATLAB's code, each with the switch ``matlab=True`` (
 scan (and the last scan's dimensions for the put-back); the put-back's test for pixels outside
 the patch (made on the transformed coordinates, where the origin of the base's frame is not
 zero); the exported base's file name (saveAnat is given the scan's file name with its extension).
+Crashes fixed without a switch: in R2025b every run with baseSpace (without exportToNewGroup)
+fails at the put-back -- its sub2ind refuses the NaN subscripts of the flat's pixels outside the
+scan ('Out of range subscript.', combineTransformOverlays.m:443; combinebase_check, 2026-12-01)
+--, where :meth:`BaseSpace.project_back` leaves those pixels out as MATLAB's code does when
+sub2ind lets NaN through; and a scan without data, on which getNewSpaceOverlay fails, stays empty.
 """
 
 from __future__ import annotations
@@ -552,9 +557,6 @@ def _make_group(v, bs, plan, made, ext, matlab):
         raise RuntimeError(f"(combineTransformOverlays) the volume {name} was not loaded as a "
                            "base anatomy")
     made["base"] = int(view_get(v, "currentBase"))
-    view_set(v, "baseMin", 0.0)              # thisView.baseVolumes(thisView.curBase).clip=[0 1]
-    view_set(v, "baseMax", 1.0)
-    view_set(v, "rotate", 0.0)
     anat_path = plan["anatomy_path"]
     made["anatomy_dir"] = None if os.path.isdir(os.path.dirname(anat_path)) \
         else os.path.dirname(anat_path)               # (save_base makes the folder if missing)
@@ -567,9 +569,15 @@ def _make_group(v, bs, plan, made, ext, matlab):
             bak = _backup_name(f)
             os.replace(f, bak)
             made["backups"].append((f, bak))
+    # saveAnat comes first, as in MATLAB: the sidecar holds the base as loadAnat made it (its
+    # clip from the image, rotate 90 -- combinebase_check recorded both in R2025b), and only the
+    # view's base gets clip [0 1] and rotate 0 afterwards
     written = save_base(v, name, confirm=False, save_as=anat_path)
     if written is None:
         raise RuntimeError("(combineTransformOverlays) the volume base was not saved")
+    view_set(v, "baseMin", 0.0)              # thisView.baseVolumes(thisView.curBase).clip=[0 1]
+    view_set(v, "baseMax", 1.0)
+    view_set(v, "rotate", 0.0)               # (MATLAB's comment says it doesn't work: it does)
 
 
 def _make_analysis(v, name, made):

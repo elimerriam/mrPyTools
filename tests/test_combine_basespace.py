@@ -16,8 +16,9 @@ import pytest
 
 from _reference import reference
 from _session_factory import make_session
+from mrpytools.combine import functions as CF
 from mrpytools.core.mlr import close_session, mlr, open_session
-from mrpytools.core.prefs import set_pref
+from mrpytools.core.prefs import get_pref, set_pref
 from mrpytools.core.validate import isanalysis, isbase, isoverlay
 from mrpytools.core.view import new_view, to_cell, view_get, view_set
 from mrpytools.edit import combine as C
@@ -605,6 +606,14 @@ def test_export_base_is_the_flat_as_a_volume_and_a_second_export_reuses_the_grou
     v = fs.v
     _export(v, outputName="a")
     assert list(np.ravel(view_get(v, "baseClip"))) == [0.0, 1.0]
+    assert float(view_get(v, "rotate")) == 0.0
+    # saveAnat ran before the clip [0 1] and rotate 0 (as MATLAB's order, recorded by
+    # combinebase_check): the sidecar holds the base as loadAnat made it -- rotate 90, the clip
+    # from the image
+    side = loadmat(str(fs.root / "Anatomy" / "flatVolume.mat"))["base"]
+    assert float(np.ravel(side["rotate"])[0]) == 90.0
+    clip = np.ravel(side["clip"])
+    assert not np.allclose(clip, [0.0, 1.0]) and 0.1 <= clip[0] < clip[1] <= 0.9
     view_set(v, "curGroup", "Raw")
     view_set(v, "curBase", 1)
     n_base = view_get(v, "numberofBaseVolumes")
@@ -1129,6 +1138,17 @@ def test_example_flat_export_on_a_minimal_copy(example_copy):
 # ==============================================================================================
 # the comparison with MATLAB's own results (validation/combinebase_check.m)
 # ==============================================================================================
+#: what a record made before parts A2 and B2 of combinebase_check.m (ref.scriptVersion < 2)
+#: cannot be compared with
+RERUN = ("validation/reference_combinebase.mat was made before parts A2 and B2 of "
+         "validation/combinebase_check.m (2026-12-01): re-run combinebase_check"
+         "('~/data/s001720171026') in MATLAB to compare them")
+#: MATLAB R2025b's error in every run with baseSpace (combinebase_check's part B, 2026-12-01):
+#: its sub2ind refuses the NaN subscripts that the put-back gives the flat's pixels outside the
+#: scan (combineTransformOverlays.m:443), before anything is installed
+SUB2IND_CRASH = "Out of range subscript."
+
+
 @pytest.fixture(scope="module")
 def ref():
     try:
@@ -1149,7 +1169,8 @@ def _like_matlab(data, packed, what, rtol=1e-8):
     """An array against the script's packData: the voxels that are not NaN (their linear
     indices) and their values."""
     data = np.asarray(data, float)
-    assert list(np.ravel(packed.size)) == list(data.shape), what
+    # (packed["size"], the field: packed.size is the MatStruct's own element count, 1)
+    assert list(np.ravel(packed["size"])) == list(data.shape), what
     idx = np.flatnonzero(~np.isnan(data.ravel(order="F"))) + 1
     want = np.ravel(packed.idx).astype(int)
     if not np.array_equal(idx, want):
@@ -1161,13 +1182,17 @@ def _like_matlab(data, packed, what, rtol=1e-8):
                                atol=1e-10, err_msg=what)
 
 
+def _skip_if_stopped(d, what="the MATLAB script"):
+    if str(d.get("error") or ""):
+        pytest.skip(f"{what} stopped: {d.error} ({d.get('errorStack')})")
+
+
 @pytest.mark.matlab_reference("combinebase")
 def test_reference_flat_and_forward_resampling(ref, example):
     """The flat map as the view reads it, and getBaseSpaceOverlay of co (linear): voxel size,
     coordinates, three depths of the resampled overlay."""
     d = ref.baseSpace
-    if str(d.get("error") or ""):
-        pytest.skip(f"the MATLAB script stopped: {d.error}")
+    _skip_if_stopped(d)
     v = example
     assert str(d.baseName) == view_get(v, "baseName") and int(d.baseType) == 1
     np.testing.assert_allclose(np.ravel(d.base2scan), np.ravel(view_get(v, "base2scan")),
@@ -1179,121 +1204,309 @@ def test_reference_flat_and_forward_resampling(ref, example):
     new, vox, coords = B.get_base_space_overlay(v, co, 1, None, "linear", None, None,
                                                 return_coords=True)
     new = np.asarray(new)
-    assert list(np.ravel(f.size)) == list(new.shape)
+    assert list(np.ravel(f["size"])) == list(new.shape)      # (the field, not MatStruct.size)
+    assert list(np.ravel(f.coordsSize)) == list(np.shape(coords))
     np.testing.assert_allclose(vox, np.ravel(f.voxelSize), rtol=1e-9)
     assert int(f.nNaN) == int(np.isnan(new).sum())
     for k, depth in enumerate(np.ravel(f.depths)):
         _same(new[:, :, int(depth) - 1], np.asarray(f.slices)[:, :, k], rtol=1e-8)
     np.testing.assert_allclose(np.asarray(coords)[179, 179], np.asarray(f.coordsFirst),
                                rtol=1e-9, atol=1e-9)
+    # the dialog's baseSpace row, as getParams stored it: MATLAB's enable=1 for a flat map
+    row = [str(x) if isinstance(x, str) else x for x in _cells(d.paramInfoBaseSpaceRow)]
+    assert row[0] == "baseSpace" and "enable=1" in row
+    _, p = C.combine_transform_overlays(v, None, just_get_params=True, default_params=True)
+    mine = [e for e in as_list(p.paramInfo) if e[0] == "baseSpace"][0]
+    assert [str(x) for x in mine if isinstance(x, str)] == [x for x in row if isinstance(x, str)]
+
+
+@pytest.mark.matlab_reference("combinebase")
+def test_reference_forward_resampling_other_methods(ref, example):
+    """Part A2: getBaseSpaceOverlay of co with baseSpaceInterp's other methods (nearest, cubic,
+    spline), three depths each. A difference here is in the resampling itself (render/
+    basespace.py; for cubic and spline render/interpn.py's interp3, validated by interp_check),
+    not in Combine/Transform's put-back."""
+    d = ref.baseSpace
+    _skip_if_stopped(d)
+    if "forwardMethods" not in d:
+        pytest.skip(RERUN)
+    v = example
+    co = np.asarray(view_get(v, "overlayData", 1, 1), float)
+    depths = [int(x) - 1 for x in np.ravel(d.forward.depths)]
+    for method in ("nearest", "cubic", "spline"):
+        m = d.forwardMethods[method]
+        if str(m.get("error") or ""):
+            pytest.fail(f"{method}: MATLAB's getBaseSpaceOverlay failed: {m.error} "
+                        f"({m.get('errorStack')})")
+        new = np.asarray(B.get_base_space_overlay(v, co, 1, None, method, None, None)[0], float)
+        assert list(np.ravel(m["size"])) == list(new.shape), method
+        here = int(np.isnan(new).sum())
+        assert here == int(m.nNaN), (f"{method}: {here} NaN here, {int(m.nNaN)} in MATLAB "
+                                     "(the interpolation's NaN rules: render/interpn.py)")
+        for k, depth in enumerate(depths):
+            try:
+                _same(new[:, :, depth], np.asarray(m.slices)[:, :, k], rtol=1e-8)
+            except AssertionError as e:
+                pytest.fail(f"{method}, depth {depth + 1} of the flat: {e}")
+
+
+@pytest.mark.matlab_reference("combinebase")
+def test_reference_scan_without_data(ref, example):
+    """Part A2: getBaseSpaceOverlay of an empty array (a scan without data). MATLAB's
+    getNewSpaceOverlay compares the coordinates' three rows with ``size([])``'s two elements and
+    fails, so combineTransformOverlays with baseSpace fails on a group with a scan without data
+    (line 161, before anything is installed): a crash the port fixes -- the scan stays empty
+    (test_scan_without_data_stays_empty), docs/differences.md."""
+    d = ref.baseSpace
+    _skip_if_stopped(d)
+    if "forwardMethods" not in d:
+        pytest.skip(RERUN)
+    e = d.forwardMethods.empty
+    assert str(e.get("error") or ""), (
+        "MATLAB resampled an empty array to an array of size "
+        f"{np.ravel(e.get('size')).tolist()} ({e.get('nNaN')} NaN), where docs/differences.md "
+        "(Combine/Transform Overlays: base space) says that it fails: correct that row -- MATLAB "
+        "then gives such a scan an all-NaN result where the port leaves it empty")
+    assert "getNewSpaceOverlay" in str(e.get("errorStack") or ""), e.get("errorStack")
+    bs = CB.BaseSpace(example, "linear")
+    assert bs.to_base_space(example, 1, [None]) == [None]
+
+
+def _run_recorded(v, r, corpath, matlab):
+    """Part B's (or B2's) run ``r`` through the port: the corAnal as the script sets it up and
+    the run's params; returns the overlays it installed."""
+    p = r.params
+    view_set(v, "newAnalysis", _coranal(corpath, float(r.clipAcrossOverlays)))
+    n0 = view_get(v, "numberofOverlays")
+    params = _params(v)
+    for k in C.PARAM_FIELDS:
+        if k in p and k != "printHelp":
+            params[k] = p[k]
+    params["overlayList"] = p.overlayList
+    C.combine_transform_overlays(v, params, matlab=matlab)
+    return _new(v, n0)
+
+
+def _compare_run(new, r, label, rtol=1e-8, values=True):
+    """The overlays a run installed against the script's record: names, clip, range, the voxels
+    that are not NaN and (``values``) their values."""
+    names = [str(x) for x in _cells(r.names)]
+    assert [o.name for o in new] == names, label
+    for o, nm, clip, rng, data in zip(new, names, _cells(r.clip), _cells(r.range),
+                                      _cells(r.data)):
+        if values:
+            np.testing.assert_allclose(np.ravel(o.clip), np.ravel(clip), rtol=1e-6,
+                                       err_msg=label)
+            np.testing.assert_allclose(np.ravel(o.range), np.ravel(rng), rtol=1e-6,
+                                       err_msg=label)
+            _like_matlab(as_list(o.data)[0], data, f"{label}: {nm}", rtol=rtol)
+        else:
+            got = np.asarray(as_list(o.data)[0], float)
+            assert list(np.ravel(data["size"])) == list(got.shape), label
+            idx = np.flatnonzero(~np.isnan(got.ravel(order="F"))) + 1
+            assert np.array_equal(idx, np.ravel(data.idx).astype(int)), \
+                f"{label}: {nm}: the voxels that are not NaN differ"
+
+
+def _is_sub2ind_crash(r):
+    stack = str(r.get("errorStack") or "")
+    return str(r.error) == SUB2IND_CRASH and "sub2ind" in stack and \
+        "combineTransformOverlays:443" in stack
 
 
 @pytest.mark.matlab_reference("combinebase")
 def test_reference_base_space_runs(ref, example, session_dir):
-    """combineTransformOverlays with baseSpace on the left flat, in MATLAB and here
-    (matlab=True: its transforms, its put-back): names, clip, range, the voxels the output covers
-    (the NaN pattern) and their values. A run MATLAB itself fails (its error recorded) is
-    skipped with MATLAB's message."""
+    """Part B: combineTransformOverlays on the left flat as MATLAB R2025b runs it. Every run with
+    baseSpace fails there before anything is installed: the put-back's sub2ind
+    (combineTransformOverlays.m:443) refuses the NaN subscripts that the flat's pixels outside the
+    scan get -- 'Out of range subscript.' A crash the port fixes, without a switch
+    (docs/differences.md): the port installs the overlay, with matlab=True too; its values are
+    compared with what MATLAB's code computes past that point in part B2
+    (test_reference_base_space_runs_put_back). A run that MATLAB completes (the one without
+    baseSpace) is compared with the port's matlab=True and its default."""
     v = example
     d = ref.baseSpace
-    if str(d.get("error") or ""):
-        pytest.skip(f"the MATLAB script stopped: {d.error}")
+    _skip_if_stopped(d)
+    assert str(get_pref("interpMethod")) == str(ref.prefs.interpMethod)     # ('Same as display')
     corpath = os.path.join(session_dir, "Averages", "corAnal", "corAnal.mat")
-    checked, skipped = 0, []
+    crashed, compared = [], []
     for r in _cells(d.runs):
         label = str(r.label)
-        p = r.params
         if str(r.error or ""):
-            skipped.append(f"{label}: MATLAB: {r.error}")
+            if not (_is_sub2ind_crash(r) and float(r.params.baseSpace)):
+                pytest.fail(f"{label}: MATLAB failed with an error that the port neither "
+                            f"reproduces nor documents: {r.error} ({r.get('errorStack')})")
+            for matlab in (True, False):
+                new = _run_recorded(v, r, corpath, matlab)
+                assert new, f"{label} (matlab={matlab}): nothing installed"
+                for o in new:
+                    got = np.asarray(as_list(o.data)[0], float)
+                    assert got.shape == tuple(int(x) for x in np.ravel(d.scanDims)), label
+                    assert np.isfinite(got).sum() > 1000, label
+            crashed.append(label)
             continue
-        view_set(v, "newAnalysis", _coranal(corpath, float(r.clipAcrossOverlays)))
-        n0 = view_get(v, "numberofOverlays")
-        params = _params(v)
-        for k in C.PARAM_FIELDS:
-            if k in p and k != "printHelp":
-                params[k] = p[k]
-        params["overlayList"] = p.overlayList
-        try:
-            C.combine_transform_overlays(v, params, matlab=True)
-        except NotImplementedError as e:
-            skipped.append(f"{label}: not ported: {e}")
-            continue
-        new = _new(v, n0)
-        names = [str(x) for x in _cells(r.names)]
-        assert [o.name for o in new] == names, label
-        for o, nm, clip, rng, data in zip(new, names, _cells(r.clip), _cells(r.range),
-                                          _cells(r.data)):
-            np.testing.assert_allclose(np.ravel(o.clip), np.ravel(clip), rtol=1e-6, err_msg=label)
-            np.testing.assert_allclose(np.ravel(o.range), np.ravel(rng), rtol=1e-6,
-                                       err_msg=label)
-            _like_matlab(as_list(o.data)[0], data, f"{label}: {nm}",
-                         rtol=1e-5 if "cubic" in label or "spline" in label else 1e-8)
-        checked += 1
-    assert checked, skipped
-    if skipped:
-        pytest.skip("compared " + str(checked) + " runs; not compared: " + "; ".join(skipped))
+        for matlab in (True, False):
+            _compare_run(_run_recorded(v, r, corpath, matlab), r, f"{label} (matlab={matlab})")
+        compared.append(label)
+    assert compared, "MATLAB completed no run"
+    assert len(crashed) + len(compared) == len(_cells(d.runs))
+    if crashed:
+        # MATLAB's crash explained: with its put-back (matlab=True) some of the flat's pixels fall
+        # outside the scan -- the NaN subscripts R2025b's sub2ind refuses
+        bs = CB.BaseSpace(v, "linear", matlab=True)
+        bs.to_base_space(v, 1, [np.asarray(view_get(v, "overlayData", 1, 1), float)])
+        pix, _, _ = bs._back_map(v, 1)
+        assert 0 < len(pix) < int(np.prod(bs.coords.shape[:3]))
 
 
 @pytest.mark.matlab_reference("combinebase")
-def test_reference_export_to_new_group(ref, example_copy):
-    """exportToNewGroup in MATLAB (on its copy) and here (matlab=True: saveAnat's file name): the
-    group, scan file and header, base, analysis and overlays, and a second export into the
-    group."""
+def test_reference_base_space_runs_put_back(ref, example, session_dir):
+    """Part B2: the runs with baseSpace, MATLAB's sub2ind replaced by one that gives NaN
+    subscripts a NaN index (the arithmetic of MATLAB's sub2ind, whose range checks once let NaN
+    through), so that MATLAB's own code goes on to its put-back (METHOD 2): names, clip, range,
+    the voxels the new overlay covers and their values, against the port's matlab=True and its
+    default. The default's fixes change nothing on this session -- one scan, whose own transform
+    is the current scan's, and the anatomy's origin, where MATLAB's test leaves the pixels off the
+    patch, outside the scan --, except coherenceToP's p (fixed by default; only the voxels it
+    covers are compared)."""
+    v = example
+    d = ref.baseSpace
+    _skip_if_stopped(d)
+    if "runsNanSub2ind" not in d:
+        pytest.skip(RERUN)
+    if str(d.get("runsNanSub2indError") or ""):
+        pytest.fail(f"part B2 stopped: {d.runsNanSub2indError} ({d.get('runsNanSub2indStack')})")
+    assert "sub2indnan" in str(d.get("whichSub2ind") or ""), \
+        f"part B2 did not call the stand-in sub2ind but {d.get('whichSub2ind')}"
+    probe = np.ravel(np.asarray(d.sub2indProbe, float))
+    assert probe[0] == 19 and np.isnan(probe[1:]).all(), probe
+    b2s = np.asarray(view_get(v, "base2scan"), float)
+    origin = mround(b2s[:3, 3])
+    assert np.any((origin < 1) | (origin > np.ravel(view_get(v, "dims", 1))[:3])), \
+        "the anatomy's origin is inside the scan: the default differs from matlab=True there"
+    # ('Same as display' is the interpMethod preference; corticalDepthBins the example's 11)
+    assert str(get_pref("interpMethod")) == str(ref.prefs.interpMethod)
+    assert float(np.ravel(get_pref("corticalDepthBins"))[0]) == float(ref.prefs.corticalDepthBins)
+    corpath = os.path.join(session_dir, "Averages", "corAnal", "corAnal.mat")
+    runs = _cells(d.runsNanSub2ind)
+    assert len(runs) == sum(bool(float(r.params.baseSpace)) for r in _cells(d.runs))
+    for r in runs:
+        label = str(r.label)
+        if str(r.error or ""):
+            pytest.fail(f"{label}: MATLAB failed with the NaN sub2ind too: {r.error} "
+                        f"({r.get('errorStack')})")
+        smooth = str(r.params.baseSpaceInterp) in ("cubic", "spline")
+        note = (" (cubic/spline: test_reference_forward_resampling_other_methods compares the "
+                "resampling alone)") if smooth else ""
+        for matlab in (True, False):
+            new = _run_recorded(v, r, corpath, matlab)
+            fixed = (not matlab) and any(
+                str(o.params.get(CF.STATISTICS_FIELD) or "") == "corrected" for o in new)
+            _compare_run(new, r, f"{label} (matlab={matlab}){note}",
+                         rtol=1e-5 if smooth else 1e-8, values=not fixed)
+
+
+def _export_state(v, copy, m, label, matlab, ext):
+    """The view and the copy of the session after an export, against the script's recordExport
+    ``m``. With the default (``matlab`` False) MATLAB's Anatomy file names are taken with the
+    documented fix ('<name>.img.img' -> '<name>.img', '<name>.img.mat' -> '<name>.mat')."""
+    name = str(m.groupName)
+
+    def fix(s):
+        return s if matlab else s.replace(name + ext + ".", name + ".")
+    assert view_get(v, "groupNames") == [str(x) for x in _cells(m.groupNames)], label
+    assert view_get(v, "groupName") == name, label
+    assert int(view_get(v, "nScans")) == int(m.nScans), label
+    assert list(np.ravel(view_get(v, "dims", 1))) == list(np.ravel(m.scanDims)), label
+    assert view_get(v, "baseName") == str(m.baseName), label
+    assert int(view_get(v, "baseType")) == int(m.baseType), label
+    assert list(np.ravel(view_get(v, "baseDims"))) == list(np.ravel(m.baseDims)), label
+    np.testing.assert_allclose(np.ravel(view_get(v, "baseClip")), np.ravel(m.baseClip),
+                               err_msg=label)
+    # viewSet 'rotate' 0 -- which MATLAB's comment says does not work -- takes effect: the base
+    # in the view is not rotated (its saved sidecar keeps loadAnat's 90, below)
+    assert float(view_get(v, "rotate")) == float(m.baseRotate), label
+    assert int(view_get(v, "numberofBaseVolumes")) == int(m.numberofBases), label
+    assert view_get(v, "analysisName") == str(m.analysisName), label
+    assert view_get(v, "analysis").type == str(m.analysisType), label
+    # and so does viewSet 'clipAcrossOverlays' 0 (isanalysis makes it 1 for a dummy analysis)
+    assert float(view_get(v, "clipAcrossOverlays")) == float(m.clipAcrossOverlays), label
+    assert view_get(v, "overlayNames") == [str(x) for x in _cells(m.overlayNames)], label
+    assert int(view_get(v, "numberofOverlays")) == int(m.nOverlays), label
+    for k, mo in enumerate(_cells(m.overlays), start=1):
+        o = view_get(v, "overlay", k)
+        assert o.name == str(mo.name), label
+        assert o.groupName == str(mo.groupName) and o.type == str(mo.type), label
+        assert len(as_list(o.data)) == int(mo.nData), label
+        np.testing.assert_allclose(np.ravel(o.clip), np.ravel(mo.clip), rtol=1e-6, err_msg=label)
+        np.testing.assert_allclose(np.ravel(o.range), np.ravel(mo.range), rtol=1e-6,
+                                   err_msg=label)
+        _like_matlab(as_list(o.data)[0], mo.data, f"{label}: overlay {k}")
+    # the files: the scan's in the group's TSeries, the base's in Anatomy, mrSession.mat
+    assert sorted(os.listdir(copy / name / "TSeries")) == sorted(
+        str(x) for x in _cells(m.tseriesFiles)), label
+    assert sorted(os.listdir(copy / "Anatomy")) == sorted(
+        fix(str(x)) for x in _cells(m.anatomyFiles)), f"{label}: the Anatomy folder's files"
+    sess = loadmat(str(copy / "mrSession.mat"))
+    assert [str(g.name) for g in as_list(sess["groups"])] == [
+        str(x) for x in _cells(m.sessionGroupNames)], label
+    vol, hdr = nifti.read_nifti(str(copy / name / "TSeries" / str(m.scanFile)))
+    assert list(vol.shape) == list(np.ravel(m.scanSize)), label
+    h = m.scanHdr
+    np.testing.assert_array_equal(np.ravel(hdr["dim"]), np.ravel(h["dim"]), err_msg=label)
+    np.testing.assert_allclose(np.ravel(hdr["pixdim"]), np.ravel(h["pixdim"]), rtol=1e-7,
+                               err_msg=f"{label}: pixdim")
+    for f in ("qform44", "sform44"):            # the voxel size, no offset: an arbitrary space
+        np.testing.assert_allclose(np.asarray(hdr[f], float), np.asarray(h[f], float), rtol=1e-7,
+                                   atol=1e-12, err_msg=f"{label}: {f}")
+    for f in ("datatype", "bitpix", "qform_code", "sform_code"):
+        assert int(np.ravel(hdr[f])[0]) == int(np.ravel(h[f])[0]), f"{label}: {f}"
+    _same(vol[:, :, 0], np.asarray(m.scanSlice1), rtol=1e-6)
+    # (MATLAB: isequaln of every depth with the first -- NaN equal to NaN)
+    assert bool(m.scanDepthsEqual) == all(
+        np.array_equal(vol[:, :, k], vol[:, :, 0], equal_nan=True) for k in range(vol.shape[2]))
+    # the base's sidecar: saveAnat runs before MATLAB sets the clip to [0 1] and rotate to 0,
+    # so the file holds the base as loadAnat made it (the clip from the image, rotate 90)
+    mats = sorted(f for f in os.listdir(copy / "Anatomy") if "Volume" in f and f.endswith(".mat"))
+    assert mats == sorted(fix(str(x)) for x in _cells(m.baseSidecars)), label
+    b = loadmat(str(copy / "Anatomy" / mats[0]))["base"]
+    s = m.sidecar
+    assert str(b["name"]) == str(s["name"]), label
+    assert int(np.ravel(b["type"])[0]) == int(np.ravel(s["type"])[0]), label
+    np.testing.assert_allclose(np.ravel(b["clip"]), np.ravel(s["clip"]), rtol=1e-12,
+                               err_msg=f"{label}: the sidecar's clip")
+    assert float(np.ravel(b["rotate"])[0]) == float(np.ravel(s["rotate"])[0]), \
+        f"{label}: the sidecar's rotate"
+
+
+@pytest.mark.matlab_reference("combinebase")
+@pytest.mark.parametrize("matlab", [True, False], ids=["matlab", "default"])
+def test_reference_export_to_new_group(ref, example_copy, matlab):
+    """Part C: exportToNewGroup in MATLAB (on its copy of the session) and here: a first export
+    (the group, its scan, the volume base, the dummy analysis, the overlay) and a second one into
+    the group made. matlab=True writes MATLAB's files; the default differs only in the base's file
+    names (docs/differences.md: '<name>.img' and '<name>.mat' where MATLAB's saveAnat, given the
+    scan's file name, writes '<name>.img.img' and '<name>.img.mat')."""
     v, copy = example_copy
     d = ref.export
-    if str(d.get("error") or ""):
-        pytest.skip(f"the MATLAB script stopped: {d.error}")
+    _skip_if_stopped(d)
+    ext = str(get_pref("niftiFileExtension") or ".img")
+    assert ext == str(ref.prefs.niftiFileExtension)
     flat = view_get(v, "baseName")
-    assert str(d.expectedGroup) == flat + "Volume"
+    assert str(d.expectedGroup) == flat + "Volume" and str(d.flatBaseName) == flat
+    assert view_get(v, "groupNames") == [str(x) for x in _cells(d.groupsBefore)]
+    first = d.first
+    _skip_if_stopped(first, "MATLAB's first export")
     p = _params(v, combineFunction="@(x)x*2", overlayList=[1], baseSpace=1.0,
                 exportToNewGroup=1.0, baseSpaceInterp="linear")
-    first = d.first
-    if str(first.get("error") or ""):
-        pytest.skip(f"MATLAB's first export failed: {first.error} ({first.get('errorStack')})")
-    C.combine_transform_overlays(v, p, matlab=True)
-    name = flat + "Volume"
-
-    def same_state(m, label):
-        assert view_get(v, "groupNames") == [str(x) for x in _cells(m.groupNames)], label
-        assert view_get(v, "groupName") == str(m.groupName), label
-        assert int(view_get(v, "nScans")) == int(m.nScans), label
-        assert list(np.ravel(view_get(v, "dims", 1))) == list(np.ravel(m.scanDims)), label
-        assert view_get(v, "baseName") == str(m.baseName), label
-        assert int(view_get(v, "baseType")) == int(m.baseType), label
-        assert list(np.ravel(view_get(v, "baseDims"))) == list(np.ravel(m.baseDims)), label
-        np.testing.assert_allclose(np.ravel(view_get(v, "baseClip")), np.ravel(m.baseClip))
-        assert view_get(v, "analysisName") == str(m.analysisName), label
-        assert view_get(v, "analysis").type == str(m.analysisType), label
-        assert view_get(v, "overlayNames") == [str(x) for x in _cells(m.overlayNames)], label
-        for k, mo in enumerate(_cells(m.overlays), start=1):
-            o = view_get(v, "overlay", k)
-            assert o.groupName == str(mo.groupName) and o.type == str(mo.type)
-            np.testing.assert_allclose(np.ravel(o.clip), np.ravel(mo.clip), rtol=1e-6)
-            np.testing.assert_allclose(np.ravel(o.range), np.ravel(mo.range), rtol=1e-6)
-            _like_matlab(as_list(o.data)[0], mo.data, f"{label}: overlay {k}")
-
-    same_state(first, "first export")
-    assert sorted(os.listdir(copy / name / "TSeries")) == sorted(
-        str(x) for x in _cells(first.tseriesFiles))
-    assert sorted(os.listdir(copy / "Anatomy")) == sorted(
-        str(x) for x in _cells(first.anatomyFiles)), "the Anatomy folder's files"
-    vol, hdr = nifti.read_nifti(str(copy / name / "TSeries" / str(first.scanFile)))
-    assert list(vol.shape) == list(np.ravel(first.scanSize))
-    h = first.scanHdr
-    np.testing.assert_allclose(np.ravel(hdr.pixdim)[:4], np.ravel(h.pixdim)[:4], rtol=1e-6)
-    np.testing.assert_allclose(np.asarray(hdr.sform44), np.asarray(h.sform44), rtol=1e-6,
-                               atol=1e-9)
-    assert int(hdr.datatype) == int(h.datatype)
-    _same(vol[:, :, 0], np.asarray(first.scanSlice1), rtol=1e-6)
-    assert bool(first.scanDepthsEqual) == bool(np.all(vol == vol[:, :, :1]) or
-                                              np.array_equal(np.isnan(vol), np.isnan(vol[:, :, :1])))
-    # the second export, into the group made
+    C.combine_transform_overlays(v, p, matlab=matlab)
+    _export_state(v, copy, first, "first export", matlab, ext)
+    # the second export, into the group made (the view back on the flat and its group)
     second = d.second
-    if str(second.get("error") or ""):
-        pytest.skip(f"MATLAB's second export failed: {second.error} ({second.get('errorStack')})")
-    view_set(v, "curGroup", "Averages")
+    _skip_if_stopped(second, "MATLAB's second export")
+    view_set(v, "curGroup", str(d.sourceGroup))
     view_set(v, "curBase", view_get(v, "baseNum", flat))
     p2 = _params(v, combineFunction="@(x)x+1", overlayList=[1], baseSpace=1.0,
                  exportToNewGroup=1.0, baseSpaceInterp="linear")
-    C.combine_transform_overlays(v, p2, matlab=True)
-    same_state(second, "second export")
+    C.combine_transform_overlays(v, p2, matlab=matlab)
+    _export_state(v, copy, second, "second export", matlab, ext)

@@ -642,6 +642,35 @@ closes by itself with Cancel (a second timer cancels any dialog still open, at t
 minutes): do not press its buttons; it takes a minute or two. Nothing is written, and
 ~/.mrDefaults.mat is put back. Without the second argument parts A and C run.
 
+## Cubic / spline interpolation and Combine/Transform's baseSpace validation against MATLAB
+
+With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+interp_check
+combinebase_check('~/data/s001720171026')
+```
+
+`interp_check` writes `validation/reference_interp.mat` for `pytest tests/test_interp_reference.py
+-rs`: interp3 / interpn / interp2 and 4-D interpn with 'cubic' and 'spline' on random volumes it
+makes (interior, edge and outside points, NaN in the data, NaN / Inf queries, grids of 1-3
+samples), warpAffine3 and warpAffineInterp3 with every method, and (part F, added after the
+user's first run of 2026-12-01) probes of what that run left inferred: a NaN coordinate with
+another one outside, interp2's spline with NaN rows, several NaN slices, Inf in the data, the
+cubic NaN halo, the Horner order at infinite coordinates, 'nearest' a few ulps from .5 with a
+border. Errors are recorded, not raised; nothing is saved but the reference.
+
+`combinebase_check` writes `validation/reference_combinebase.mat` for `pytest
+tests/test_combine_basespace.py -rs`: on the example session's left flat, read only, the forward
+resampling into the flat's base space (A; A2: nearest, cubic and spline on their own, and an empty
+scan), the ten baseSpace runs (B -- every one fails in R2025b at combineTransformOverlays.m:443,
+sub2ind's "Out of range subscript." for NaN subscripts; B2 repeats them with a stand-in sub2ind that
+lets NaN through, so that MATLAB's put-back numbers are recorded), and exportToNewGroup on a copy of
+the session it makes in a temporary folder (C). The real session is checked unchanged afterwards.
+The tests that need parts A2 / B2 / F skip until the scripts have been run again after
+2026-12-01 (`ref.scriptVersion`).
+
 ## mrAlign validation against MATLAB (three scripts)
 
 mrAlign is a program of its own (`python -m mrpytools.align`, or `mrpytools align`), as in

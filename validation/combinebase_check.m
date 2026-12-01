@@ -10,6 +10,9 @@ function combinebase_check(sessionDir)
 %           [0.05 1] (co) and [0.05 5] (amp) and co as the alpha overlay of amp and ph.
 %           A. getBaseSpaceOverlay on co (linear): the flat's voxel size, coordinates and three
 %              depths of the resampled overlay;
+%           A2. (added 2026-12-01) getBaseSpaceOverlay on co with the other baseSpaceInterp
+%              methods, nearest, cubic and spline (three depths each), and on an empty array (a
+%              scan without data: an error is recorded);
 %           B. combineTransformOverlays(v, params) with baseSpace = 1 in 11 settings (the
 %              interpolations nearest, linear, 'Same as display', cubic and spline; one and two
 %              overlays; clip, clip with clipAcrossOverlays, alphaClip; a combine function), on the
@@ -17,7 +20,15 @@ function combinebase_check(sessionDir)
 %              name, clip, range, and the data as the voxels that are not NaN (size, linear
 %              indices, values, number of NaNs). A run that fails records MATLAB's error message:
 %              the Python tests then expect the port's matlab=True to fail too, or say what
-%              differs (docs/differences.md).
+%              differs (docs/differences.md). (R2025b, 2026-12-01: every run with baseSpace
+%              fails at combineTransformOverlays.m:443, 'Out of range subscript.' -- R2025b's
+%              sub2ind refuses the NaN subscripts that the put-back gives the flat's pixels
+%              outside the scan.)
+%           B2. (added 2026-12-01) the runs of B with baseSpace again, with a stand-in for sub2ind
+%              that gives NaN subscripts a NaN index (the computation of MATLAB's sub2ind, whose
+%              range checks once let NaN through; every other subscript as MATLAB's): MATLAB's
+%              own code then computes the put-back (METHOD 2) that the port's matlab=True
+%              reproduces. which('sub2ind') and a probe of the stand-in are recorded.
 %           C. exportToNewGroup = 1, on a COPY of the session that this script makes in a
 %              temporary folder (mrSession.mat, the flat map's three files, the corAnal): a
 %              group, its scan, a base and an analysis are written there (viewSet newGroup /
@@ -30,9 +41,12 @@ function combinebase_check(sessionDir)
 %           are rotated by the view's rotation (73 degrees for the example's flat).
 %           mrErrorDlg is replaced by a stand-in that raises (in the script's temp folder, off the
 %           path afterwards) and ~/.mrDefaults.mat is put back as it was (deleted if the script
-%           made it). Part B sets exportToNewGroup = 0 explicitly.
+%           made it). Part B sets exportToNewGroup = 0 explicitly. The stand-ins (refreshMLRDisplay,
+%           mrErrorDlg, sub2ind) live in the script's temporary folder and are taken off the path
+%           at the end, also after an error.
 %           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the date
-%           and the arguments for validation/reference_manifest.json.
+%           and the arguments for validation/reference_manifest.json; ref.scriptVersion is 2 since
+%           parts A2 and B2 (a record without it predates them: the Python tests ask for a re-run).
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
@@ -71,6 +85,7 @@ corAnalFile = fullfile(sessionDir, 'Averages', 'corAnal', 'corAnal.mat');
 
 ref = struct;
 ref.meta = referenceMeta(mfilename, metaArgs);
+ref.scriptVersion = 2;          % 2: parts A2 and B2 (2026-12-01)
 ref.matlabVersion = version;
 ref.date = datestr(now);
 ref.sessionDir = sessionDir;
@@ -86,6 +101,8 @@ end
 % calls below only
 refreshDir = fullfile(tmpDir, 'refreshstandin');
 writeRefreshStandIn(refreshDir);
+% part B2's sub2ind (written and put on the path there)
+sub2indDir = fullfile(tmpDir, 'sub2indnan');
 % mrTools' mrErrorDlg stops in the debugger (keyboard) when the verbose preference is 'No', and
 % no try/catch catches that: a stand-in that raises the error instead (in the script's own temp
 % folder, taken off the path by cleanUp) lets a case that mrErrorDlg ends be recorded with its
@@ -147,7 +164,39 @@ try
   a.coordsFirst = squeeze(baseCoords(180,180,:,:));
   a.nNaN = nnz(isnan(fwd));
   bs.forward = a;
-  clear fwd baseCoords co
+  clear fwd baseCoords
+
+  % A2. the other methods of baseSpaceInterp (nearest, cubic, spline), and an empty array (a scan
+  % without data; getNewSpaceOverlay's scanDims of [] has two elements: expected to fail)
+  a2 = struct;
+  methodNames = {'nearest', 'cubic', 'spline'};
+  for m = 1:length(methodNames)
+    r2 = struct('error', '');
+    try
+      fwd = getBaseSpaceOverlay(v, co, 1, [], methodNames{m});
+      r2.size = size(fwd);
+      r2.slices = double(fwd(:,:,a.depths));
+      r2.nNaN = nnz(isnan(fwd));
+    catch err
+      r2.error = err.message;
+      r2.errorStack = stackText(err);
+    end
+    a2.(methodNames{m}) = r2;
+    clear fwd
+  end
+  r2 = struct('error', '');
+  try
+    e = getBaseSpaceOverlay(v, [], 1, [], 'linear');
+    r2.size = size(e);
+    r2.nNaN = nnz(isnan(e));
+    r2.class = class(e);
+  catch err
+    r2.error = err.message;
+    r2.errorStack = stackText(err);
+  end
+  a2.empty = r2;
+  bs.forwardMethods = a2;
+  clear co e
 
   % B. combineTransformOverlays with baseSpace
   addpath(refreshDir);
@@ -178,6 +227,40 @@ try
     v = viewSet(v, 'newAnalysis', a);
     bs.runs{k} = runCombine(v, cfgs{k});
   end
+
+  % B2. the runs with baseSpace again, sub2ind letting NaN subscripts through (a stand-in in the
+  % script's temporary folder, first on the path for these runs only): R2025b's sub2ind refuses
+  % the put-back's NaN subscripts (part B), with the stand-in MATLAB's own code goes on to the
+  % put-back
+  bs.runsNanSub2indError = '';
+  bs.runsNanSub2ind = {};
+  try
+    writeSub2indStandIn(sub2indDir);
+    w = warning('off', 'MATLAB:dispatcher:nameConflict');
+    addpath(sub2indDir);
+    warning(w);
+    rehash path
+    clear sub2ind
+    bs.whichSub2ind = which('sub2ind');
+    % (= [19 NaN NaN] when the stand-in is the one called)
+    bs.sub2indProbe = sub2ind([2 3 4], [1 NaN 2], [1 2 NaN], [4 1 1]);
+    for k = 1:length(cfgs)
+      if ~cfgs{k}.params.baseSpace, continue, end
+      disp(sprintf('(combinebase_check) run %i of %i with the NaN sub2ind: %s', k, ...
+                   length(cfgs), cfgs{k}.label));
+      a = baseAnalysis;
+      a.clipAcrossOverlays = cfgs{k}.clipAcrossOverlays;
+      v = viewSet(v, 'newAnalysis', a);
+      bs.runsNanSub2ind{end+1} = runCombine(v, cfgs{k});
+    end
+  catch err
+    bs.runsNanSub2indError = err.message;
+    bs.runsNanSub2indStack = stackText(err);
+  end
+  if ~isempty(strfind(path, sub2indDir))
+    rmpath(sub2indDir);
+  end
+  clear sub2ind
   rmpath(refreshDir);
   clear refreshMLRDisplay
   deleteView(v);
@@ -186,6 +269,10 @@ catch err
   bs.errorStack = stackText(err);
   try, rmpath(refreshDir); catch, end
   clear refreshMLRDisplay
+  if ~isempty(strfind(path, sub2indDir))
+    rmpath(sub2indDir);
+  end
+  clear sub2ind
 end
 ref.baseSpace = bs;
 cd(origDir);
@@ -430,6 +517,44 @@ fprintf(fid, '%% own mrErrorDlg stops in the debugger when the verbose preferenc
 fprintf(fid, 'error(''combinebase_check:mrErrorDlg'', ''%%s'', errstr);\n');
 fclose(fid);
 
+function writeSub2indStandIn(d)
+% part B2's sub2ind: MATLAB's computation (sizes adjusted for trailing singletons and for linear
+% indexing of the last dimensions, the subscripts' sizes checked, a subscript out of range an
+% error with MATLAB's message), except that a NaN subscript gives a NaN index -- R2025b's sub2ind
+% raises 'Out of range subscript.' for it, the range checks of older sub2ind (min and max)
+% skipped NaN
+if ~exist(d, 'dir'), mkdir(d); end
+src = {
+  'function ndx = sub2ind(siz, varargin)'
+  '% combinebase_check''s stand-in (part B2): MATLAB''s sub2ind, but NaN subscripts give NaN'
+  'siz = double(siz(:)'');'
+  'nIn = numel(varargin);'
+  'if numel(siz) < 2, error(message(''MATLAB:sub2ind:InvalidSize'')); end'
+  'if numel(siz) < nIn'
+  '  siz = [siz ones(1, nIn - numel(siz))];'
+  'elseif numel(siz) > nIn'
+  '  siz = [siz(1:nIn-1) prod(siz(nIn:end))];'
+  'end'
+  's = size(varargin{1});'
+  'ndx = zeros(s);'
+  'k = 1;'
+  'for i = 1:nIn'
+  '  x = double(varargin{i});'
+  '  if ~isequal(size(x), s), error(message(''MATLAB:sub2ind:SubscriptVectorSize'')); end'
+  '  bad = ~isnan(x) & (x < 1 | x > siz(i));'
+  '  if any(bad(:)), error(message(''MATLAB:sub2ind:IndexOutOfRange'')); end'
+  '  if i == 1'
+  '    ndx = x;'
+  '  else'
+  '    k = k * siz(i-1);'
+  '    ndx = ndx + (x - 1) * k;'
+  '  end'
+  'end'
+  };
+fid = fopen(fullfile(d, 'sub2ind.m'), 'w');
+fprintf(fid, '%s\n', src{:});
+fclose(fid);
+
 function b = readBytesIfFile(f)
 % the bytes of a file, or [] if there is none
 b = [];
@@ -465,7 +590,15 @@ cd(origDir);
 if ~isempty(strfind(path, errorStubDir))
   rmpath(errorStubDir);
 end
-clear mrErrorDlg
+% every other stand-in folder (refreshMLRDisplay, part B2's sub2ind) still on the path after an
+% error
+entries = strsplit(path, pathsep);
+for i = 1:length(entries)
+  if strncmp(entries{i}, tmpDir, length(tmpDir))
+    rmpath(entries{i});
+  end
+end
+clear mrErrorDlg sub2ind refreshMLRDisplay
 newFigs = setdiff(findall(0, 'Type', 'figure'), oldFigs);
 for i = 1:length(newFigs)
   try

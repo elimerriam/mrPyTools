@@ -4,12 +4,13 @@ getNewSpaceOverlay (render/basespace.py).
 
 No MATLAB here: the checks are definitions transcribed literally and independently of the code
 (Keys' piecewise kernel with its boundary samples; the not-a-knot spline as the linear system of
-its polynomial pieces), exact reproduction of polynomials (cubic convolution: quadratics, with the
-edge rule; spline: cubics, extrapolation included), scipy where it is mathematically the same
-(RegularGridInterpolant's 'cubic' is a tensor not-a-knot spline, i.e. MATLAB's 'spline', not
-MATLAB's 'cubic'), and the properties the port promises (documented NaN rules, lazy reading of a
-time series). MATLAB's own numbers are compared in tests/test_interp_reference.py
-(validation/interp_check.m)."""
+its polynomial pieces, also on unevenly spaced sites), exact reproduction of polynomials (cubic
+convolution: quadratics, with the edge rule; spline: cubics, extrapolation included), scipy where it
+is mathematically the same (RegularGridInterpolant's 'cubic' is a tensor not-a-knot spline, i.e.
+MATLAB's 'spline', not MATLAB's 'cubic'), and the properties the port promises: MATLAB R2025b's
+rules as measured by validation/interp_check.m (NaN and Inf query points, the slices a spline drops
+for a NaN, 'cubic' as 'linear' with two samples, the 'cubic' NaN rule behind ``matlab=True``), lazy
+reading of a time series. MATLAB's own numbers are compared in tests/test_interp_reference.py."""
 
 import numpy as np
 import pytest
@@ -36,14 +37,13 @@ def keys_kernel(s):
 
 
 def keys_1d(f, q):
-    """Cubic convolution of samples f(1..n) at q in [1, n]: samples 0 and n+1 are the parabola's
-    (3 f1 - 3 f2 + f3), the interpolant is sum f_j u(q - j) -- a literal transcription."""
+    """Cubic convolution of samples f(1..n), n >= 3, at q in [1, n]: samples 0 and n+1 are the
+    parabola's (3 f1 - 3 f2 + f3), the interpolant is sum f_j u(q - j) -- a literal transcription
+    (with two samples MATLAB's 'cubic' is 'linear': test_cubic_with_two_samples_is_linear)."""
     f = [float(v) for v in f]
     n = len(f)
-    if n >= 3:
-        ext = [3 * f[0] - 3 * f[1] + f[2]] + f + [3 * f[-1] - 3 * f[-2] + f[-3]]
-    else:
-        ext = [2 * f[0] - f[1]] + f + [2 * f[-1] - f[-2]]
+    assert n >= 3
+    ext = [3 * f[0] - 3 * f[1] + f[2]] + f + [3 * f[-1] - 3 * f[-2] + f[-3]]
     return sum(ext[j] * keys_kernel(q - j) for j in range(n + 2))
 
 
@@ -54,27 +54,30 @@ def keys_nd(V, q):
     return float(arr)
 
 
-def notaknot_pieces(f):
-    """The not-a-knot cubic spline through f(1..n), n >= 4, as n-1 polynomials
-    c0 + c1 s + c2 s^2 + c3 s^3 (s = x - i on [i, i+1]): the linear system of its definition --
-    interpolation, C1, C2 at the inner nodes, third derivative continuous at nodes 2 and n-1."""
+def notaknot_pieces(f, x=None):
+    """The not-a-knot cubic spline through f at the sites x (default 1..n), n >= 4, as n-1
+    polynomials c0 + c1 s + c2 s^2 + c3 s^3 (s = position - x_i on [x_i, x_i+1]): the linear system
+    of its definition -- interpolation, C1, C2 at the inner nodes, third derivative continuous at
+    nodes 2 and n-1."""
     n = len(f)
+    x = np.arange(1.0, n + 1) if x is None else np.asarray(x, dtype=float)
+    h = np.diff(x)
     m = n - 1
     M = np.zeros((4 * m, 4 * m))
     r = np.zeros(4 * m)
     row = 0
-    for i in range(m):                                  # p_i(0) = f_i, p_i(1) = f_{i+1}
+    for i in range(m):                                  # p_i(0) = f_i, p_i(h_i) = f_{i+1}
         M[row, 4 * i] = 1
         r[row] = f[i]
         row += 1
-        M[row, 4 * i:4 * i + 4] = 1
+        M[row, 4 * i:4 * i + 4] = [1, h[i], h[i] ** 2, h[i] ** 3]
         r[row] = f[i + 1]
         row += 1
     for i in range(m - 1):                              # C1, C2 at node i+1
-        M[row, 4 * i:4 * i + 4] = [0, 1, 2, 3]
+        M[row, 4 * i:4 * i + 4] = [0, 1, 2 * h[i], 3 * h[i] ** 2]
         M[row, 4 * (i + 1) + 1] = -1
         row += 1
-        M[row, 4 * i:4 * i + 4] = [0, 0, 2, 6]
+        M[row, 4 * i:4 * i + 4] = [0, 0, 2, 6 * h[i]]
         M[row, 4 * (i + 1) + 2] = -2
         row += 1
     for i in (0, m - 2):                                # p'''_i = p'''_{i+1} at nodes 2 and n-1
@@ -85,18 +88,21 @@ def notaknot_pieces(f):
     return c.reshape(m, 4)
 
 
-def spline_1d(f, q):
+def spline_1d(f, q, x=None):
+    """The spline through f at the sites x (default 1..n) at q: the line (two sites), the parabola
+    (three), the not-a-knot spline; outside the sites the end pieces."""
     f = np.asarray(f, dtype=float)
     n = len(f)
+    x = np.arange(1.0, n + 1) if x is None else np.asarray(x, dtype=float)
     if n == 2:
-        return f[0] + (f[1] - f[0]) * (q - 1)
+        return f[0] + (f[1] - f[0]) * (q - x[0]) / (x[1] - x[0])
     if n == 3:                                          # the parabola through the three points
-        c = np.polyfit([1.0, 2.0, 3.0], f, 2)
+        c = np.polyfit(x, f, 2)
         return np.polyval(c, q)
-    c = notaknot_pieces(f)
-    i = min(max(int(np.floor(q)), 1), n - 1)
-    s = q - i
-    return float(np.polyval(c[i - 1][::-1], s))
+    c = notaknot_pieces(f, x)
+    i = min(max(int(np.searchsorted(x, q, side="right")) - 1, 0), n - 2)
+    s = q - x[i]
+    return float(np.polyval(c[i][::-1], s))
 
 
 def spline_nd(V, q):
@@ -231,47 +237,214 @@ def test_spline_against_scipy():
 
 @pytest.mark.parametrize("method", ["cubic", "spline"])
 def test_small_sizes(method):
-    # two samples: the line; three: the parabola (cubic convolution gets its edge samples from it)
-    f = np.array([2.0, 7.0])
-    q = np.array([1.0, 1.4, 2.0])
-    np.testing.assert_allclose(interpn(np.stack([f, f], 1), [q, np.ones(3)], method), 2 + 5 * (q - 1), atol=1e-13)
+    # three samples (in every dimension): the parabola (cubic convolution gets its edge samples
+    # from it)
     p = lambda v: 3 - 2 * v + 0.5 * v ** 2           # noqa: E731
     g = p(np.array([1.0, 2.0, 3.0]))
     q = np.array([1.0, 1.7, 2.5, 3.0])
-    np.testing.assert_allclose(interpn(np.stack([g, g], 1), [q, np.ones(4)], method), p(q), atol=1e-13)
+    np.testing.assert_allclose(interpn(np.stack([g, g, g], 1), [q, np.full(4, 2.3)], method), p(q),
+                               atol=1e-13)
+    # two samples: the line (MATLAB's 'cubic' is 'linear' then, everywhere)
+    f = np.array([2.0, 7.0])
+    q = np.array([1.0, 1.4, 2.0])
+    np.testing.assert_allclose(interpn(np.stack([f, f], 1), [q, np.ones(3)], method), 2 + 5 * (q - 1), atol=1e-13)
     with pytest.raises(ValueError, match="at least two"):
         interpn(np.ones((5, 1, 4)), [np.array([2.0])] * 3, method)
     with pytest.raises(ValueError):
         Gridded(np.ones((4, 1)), method)
 
 
-def test_spline_default_extrapolates_nan_and_inf_queries_do_not():
+def test_cubic_with_two_samples_is_linear():
+    """MATLAB R2025b (interp_check.m: (2, 4, 4) and (7, 6, 2) volumes equal trilinear interpolation
+    to 1e-14): 'cubic' with fewer than three samples in any dimension is 'linear' in every
+    dimension -- with linear's NaN rule (a weight of 0 skips a NaN), whatever ``matlab`` says."""
+    rng = np.random.default_rng(31)
+    for shape in [(2, 5, 4), (6, 7, 2), (4, 2, 5)]:
+        V = rng.normal(size=shape)
+        q = _queries(rng, shape, 60, margin=0.2)
+        lin = interp3(V, q[1], q[0], q[2], "linear")
+        np.testing.assert_array_equal(interp3(V, q[1], q[0], q[2], "cubic"), lin)
+        np.testing.assert_allclose(interpn(V, q, "cubic"), interpn_linear(V, q), rtol=1e-14, atol=1e-14)
+        np.testing.assert_allclose(interpn(LazyLast.of(V), q, "cubic"), interpn_linear(V, q),
+                                   rtol=1e-14, atol=1e-14)
+    V = rng.normal(size=(2, 5, 4))
+    V[0, 2, 1] = np.nan                                              # (y, x, z) 0-based
+    node = ([4.0], [1.0], [2.0])                                     # x, y, z: beside the NaN
+    for matlab in (False, True):
+        assert np.isfinite(interp3(V, *node, "cubic", matlab=matlab)[0])
+    assert np.isnan(interp3(V, [3.0], [1.0], [2.0], "cubic")[0])     # the NaN's node
+    # three samples: cubic convolution, not linear
+    W = rng.normal(size=(3, 5, 4))
+    q = _queries(rng, W.shape, 20)
+    assert np.abs(interp3(W, q[1], q[0], q[2], "cubic") - interp3(W, q[1], q[0], q[2], "linear")).max() > 1e-3
+
+
+def test_nan_and_inf_query_points():
+    """MATLAB R2025b's rule (interp_check.m A-C, every method in 2-, 3- and 4-D): a NaN
+    coordinate gives NaN, with an extrap given too -- unless another coordinate is outside, which
+    gives the extrap; outside (+-Inf included) the extrap, or without one NaN, but a spline
+    extrapolates -- at +-Inf in nested Horner form: +-Inf for the outermost dimension (interpn's
+    first, interp3's x), NaN for an inner one."""
     V = np.arange(12.0).reshape(3, 4) ** 2
-    q = [np.array([0.5, np.nan, 2.0, np.inf]), np.array([2.0, 2.0, np.nan, 2.0])]
+    q = [np.array([0.5, np.nan, 2.0, np.inf, np.nan]), np.array([2.0, 2.0, np.nan, 2.0, 0.5])]
     out = interpn(V, q, "spline")
-    assert np.isfinite(out[0]) and np.isnan(out[1:]).all()
+    assert np.isfinite(out[0]) and np.isnan(out[[1, 2, 4]]).all()
+    assert out[3] == np.inf                         # column 2: 1, 25, 81 -- a parabola opening up
     out = interpn(V, q, "spline", -9.0)
-    assert out[0] == -9.0 and out[1] == -9.0 and out[2] == -9.0 and out[3] == -9.0
+    assert out[0] == -9.0 and np.isnan(out[1]) and np.isnan(out[2]) and out[3] == -9.0 and out[4] == -9.0
+    assert np.isnan(interpn(V, [np.array([2.0]), np.array([np.inf])], "spline")[0])     # inner: NaN
+    W = np.random.default_rng(32).normal(size=(5, 6, 4))
+    x = np.array([np.nan, 2.0, 2.0, np.nan, np.nan, np.inf, 2.5])
+    y = np.array([3.0, np.nan, 3.0, np.nan, 3.0, 3.0, 3.5])
+    z = np.array([2.0, 2.0, np.nan, 2.0, 9.0, 2.0, 2.5])
+    for m in ("nearest", "linear", "cubic", "spline"):
+        out = interp3(W, x, y, z, m, -77.0)
+        assert np.isnan(out[:4]).all() and out[4] == -77.0 and out[5] == -77.0 and np.isfinite(out[6])
+        out = interp2(W[:, :, 0], x, y, m, -77.0)
+        assert np.isnan(out[[0, 1, 3, 4]]).all() and out[5] == -77.0 and np.isfinite(out[[2, 6]]).all()
+    for f in (interpn_linear, interpn_nearest):
+        out = f(W, [y, x, z], -77.0)
+        assert np.isnan(out[:4]).all() and out[4] == -77.0 and out[5] == -77.0 and np.isfinite(out[6])
+        np.testing.assert_array_equal(f(LazyLast.of(W), [y, x, z], -77.0), out)
+    # a spline without extrap at Inf: interp3 evaluates x outermost
+    assert np.isinf(interp3(W, [-np.inf], [3.0], [2.0], "spline")[0])
+    assert np.isnan(interp3(W, [2.0], [-np.inf], [2.0], "spline")[0])
+    assert np.isinf(interpn(W, [np.array([-np.inf]), np.array([2.0]), np.array([2.0])], "spline")[0])
 
 
-def test_zero_weights_skip_nan_and_spline_slopes_are_global():
-    """The port's NaN rules (render/interpn.py; MATLAB's answer is in validation/interp_check.m
-    part B): a zero weight skips a NaN sample, so a query on a node beside the NaN is finite for
-    'cubic'; a spline's slopes are global along a line, so the NaN reaches the whole line."""
+def test_cubic_nan_rule_default_and_matlab():
+    """'cubic' with a NaN sample (interp_check.m part B): MATLAB multiplies every stencil sample, a
+    NaN of weight 0 too -- a node within two before / one after the NaN on its lines is NaN
+    (``matlab=True``); by default a weight of exactly 0 is skipped, so such a node keeps its value
+    (and a value that the NaN sample cannot change). A NaN of nonzero weight: NaN in both."""
     V = np.random.default_rng(6).normal(size=(7, 8, 6))
     V[3, 4, 2] = np.nan                                              # (y, x, z) 0-based
-    assert np.isfinite(interpn(V, [np.array([4.0]), np.array([5.0]), np.array([4.0])], "cubic")[0])
-    assert np.isnan(interpn(V, [np.array([4.0]), np.array([5.0]), np.array([3.0])], "cubic")[0])
-    assert np.isfinite(interpn(V, [np.array([2.0]), np.array([2.0]), np.array([2.0])], "cubic")[0])
-    # cubic: a cell whose stencil contains the NaN is NaN, one that does not is finite
-    assert np.isnan(interpn(V, [np.array([4.5]), np.array([5.5]), np.array([3.5])], "cubic")[0])
-    assert np.isfinite(interpn(V, [np.array([1.5]), np.array([1.5]), np.array([1.5])], "cubic")[0])
-    node = [np.array([4.0]), np.array([5.0]), np.array([4.0])]        # a node beside the NaN: values only
-    assert np.isfinite(interpn(V, node, "spline")[0])
-    line = [np.array([4.0]), np.array([5.0]), np.array([5.5])]        # off the NaN's stencil, on its line
-    assert np.isfinite(interpn(V, line, "cubic")[0]) and np.isnan(interpn(V, line, "spline")[0])
-    off = [np.array([1.0]), np.array([1.0]), np.array([1.5])]          # another line: untouched
-    assert np.isfinite(interpn(V, off, "spline")[0])
+    nodes = [(4.0, 5.0, 4.0), (4.0, 6.0, 3.0), (5.0, 5.0, 3.0), (3.0, 5.0, 3.0), (2.0, 5.0, 3.0),
+             (4.0, 5.0, 1.0)]                                        # (y, x, z): on the NaN's lines
+    for y, x, z in nodes:
+        q = [np.array([y]), np.array([x]), np.array([z])]
+        assert np.isfinite(interpn(V, q, "cubic")[0])
+        assert np.isnan(interpn(V, q, "cubic", matlab=True)[0])
+        assert np.isnan(interp3(V, q[1], q[0], q[2], "cubic", matlab=True)[0])
+        Vz = np.where(np.isnan(V), 1e6, V)
+        assert interpn(V, q, "cubic")[0] == interpn(Vz, q, "cubic")[0]
+    far = [np.array([4.0]), np.array([5.0]), np.array([6.0])]        # three nodes after: outside the stencil
+    assert np.isfinite(interpn(V, far, "cubic", matlab=True)[0])
+    for q in ([np.array([4.0]), np.array([5.0]), np.array([3.0])],     # the NaN's node
+              [np.array([4.5]), np.array([5.5]), np.array([3.5])]):    # a cell with the NaN at weight > 0
+        assert np.isnan(interpn(V, q, "cubic")[0]) and np.isnan(interpn(V, q, "cubic", matlab=True)[0])
+    assert np.isfinite(interpn(V, [np.array([1.5]), np.array([1.5]), np.array([1.5])], "cubic", matlab=True)[0])
+    # the module switch
+    from mrpytools.render import interpn as IN
+    old = IN.MATLAB_CUBIC_NAN
+    try:
+        IN.MATLAB_CUBIC_NAN = True
+        assert np.isnan(interpn(V, [np.array([4.0]), np.array([5.0]), np.array([4.0])], "cubic")[0])
+    finally:
+        IN.MATLAB_CUBIC_NAN = old
+    # the lazy last dimension follows the same rules
+    q = [np.array([4.0]), np.array([5.0]), np.array([4.0])]
+    assert np.isfinite(interpn(LazyLast.of(V), q, "cubic")[0])
+    assert np.isnan(interpn(LazyLast.of(V), q, "cubic", matlab=True)[0])
+
+
+def _spline_dropping(V, q, axis):
+    """MATLAB's spline of an array with NaN, independently of the code: every slice across
+    ``axis`` that holds a NaN is dropped and the spline along ``axis`` goes through the others
+    (spline.m's chckxy on a vector-valued spline); the other dimensions as usual. One query
+    point ``q`` (a sequence, one coordinate per dimension)."""
+    V = np.moveaxis(np.asarray(V, dtype=float), axis, -1)
+    qq = list(q)
+    qa = qq.pop(axis)
+    keep = ~np.isnan(V).reshape(-1, V.shape[-1]).any(axis=0)
+    sites = np.flatnonzero(keep) + 1.0
+    line = np.apply_along_axis(lambda f: spline_1d(f[keep], qa, sites), -1, V)
+    return spline_nd(line, qq) if line.ndim else float(line)
+
+
+def test_spline_drops_the_slices_with_a_nan():
+    """MATLAB R2025b (interp_check.m part B: a 7x8x6 volume with one NaN equals this to 4e-15):
+    a 'spline' leaves out every slice across the last griddedInterpolant dimension -- interp3's
+    and interpn's dimension 3, interp2's rows (to be confirmed: part F) -- that holds a NaN; the
+    result is finite, the NaN's own node included; nodes in the dropped slice are no longer the
+    data, nodes of the other slices are."""
+    rng = np.random.default_rng(33)
+    V = rng.normal(size=(6, 7, 6)) * 5
+    V[2, 3, 1] = np.nan
+    V[4, 1, 4] = np.nan                                               # slices z = 2 and z = 5 dropped
+    pts = [(3.0, 4.0, 2.0), (3.0, 4.0, 3.0), (5.0, 2.0, 5.0), (2.5, 3.5, 1.5), (5.5, 6.5, 5.5),
+           (1.0, 1.0, 1.0), (6.0, 7.0, 6.0), (3.3, 2.2, 4.4)]
+    q = [np.array([p[d] for p in pts]) for d in range(3)]
+    got = interpn(V, q, "spline")
+    want = [_spline_dropping(V, p, 2) for p in pts]
+    np.testing.assert_allclose(got, want, rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(interp3(V, q[1], q[0], q[2], "spline"), want, rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(interp3(V, q[1], q[0], q[2], "spline", -5.0), want, rtol=1e-11, atol=1e-11)
+    assert np.isfinite(got).all()
+    y, x, z = _grid(V.shape)
+    at_nodes = interpn(V, [y.ravel(), x.ravel(), z.ravel()], "spline").reshape(V.shape)
+    clean = [0, 2, 3, 5]
+    np.testing.assert_allclose(at_nodes[:, :, clean], V[:, :, clean], atol=1e-11)
+    assert np.abs(at_nodes[:, :, 1] - np.nan_to_num(V[:, :, 1])).max() > 1e-3
+    # a prepared interpolant (interp3_prepare: getNewSpaceOverlay) and complex data do the same
+    np.testing.assert_allclose(interp3(interp3_prepare(V, "spline"), q[1], q[0], q[2], "spline"), want,
+                               rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(interpn(V + 1j * V, q, "spline").imag, want, rtol=1e-11, atol=1e-11)
+    # interp2: griddedInterpolant sees the columns first, so the rows with a NaN are dropped
+    A = rng.normal(size=(6, 7))
+    A[2, 3] = np.nan
+    pts2 = [(3.0, 2.0), (3.0, 4.0), (2.0, 4.0), (2.5, 3.5), (5.5, 6.5)]  # (y, x)
+    got2 = interp2(A, [p[1] for p in pts2], [p[0] for p in pts2], "spline")
+    np.testing.assert_allclose(got2, [_spline_dropping(A, p, 0) for p in pts2], rtol=1e-11, atol=1e-11)
+    assert got2[2] == pytest.approx(A[1, 3], abs=1e-12)                # another row: its data
+    np.testing.assert_allclose(interpn(A, [np.array([p[0] for p in pts2]), np.array([p[1] for p in pts2])],
+                                       "spline"), [_spline_dropping(A, p, 1) for p in pts2],
+                               rtol=1e-11, atol=1e-11)                 # interpn: the last dimension
+    # too few slices left: MATLAB's error
+    W = rng.normal(size=(4, 5, 3))
+    W[0, 0, :2] = np.nan
+    with pytest.raises(ValueError, match="at least two data points"):
+        interpn(W, [np.array([2.0])] * 3, "spline")
+    W[0, 0, :] = rng.normal(size=3)
+    W[0, 0, 1] = np.nan                                               # two left: the line in z
+    np.testing.assert_allclose(interpn(W, [np.array([2.0]), np.array([3.0]), np.array([2.0])], "spline"),
+                               [_spline_dropping(W, (2.0, 3.0, 2.0), 2)], atol=1e-12)
+
+
+def test_spline_lazy_last_drops_frames_with_a_nan():
+    """The time series read frame by frame: a frame that holds a NaN anywhere is left out of the
+    time spline, as the dense array's last dimension; NaN-free series read only what they need,
+    and a NaN in a frame the queries do not reach changes nothing (the dropped site is more than
+    30 frames away: its effect is below double precision)."""
+    rng = np.random.default_rng(34)
+    V = rng.normal(size=(4, 5, 3, 9))
+    V[1, 2, 0, 4] = np.nan
+    q = _queries(rng, V.shape, 80)
+    dense = interpn(V, q, "spline", np.nan)
+    assert np.isfinite(dense).all()
+    np.testing.assert_allclose(interpn(LazyLast.of(V), q, "spline", np.nan), dense, rtol=1e-13, atol=1e-13)
+    pts = [tuple(c[k] for c in q) for k in range(5)]
+    np.testing.assert_allclose(dense[:5], [_spline_dropping(V, p, 3) for p in pts], rtol=1e-11, atol=1e-11)
+    W = rng.normal(size=(3, 4, 3, 80))
+    W[1, 1, 1, 75] = np.nan
+    qw = [rng.uniform(1, n, 30) for n in W.shape[:3]] + [rng.uniform(3, 8, 30)]
+    cnt = _Counting(W)
+    lazy = interpn(LazyLast.of(cnt), qw, "spline", np.nan)
+    assert 75 not in cnt.reads
+    np.testing.assert_allclose(lazy, interpn(W, qw, "spline", np.nan), rtol=1e-13, atol=1e-13)
+    W[0, 0, 0, :] = np.nan                                            # every frame: MATLAB's error
+    with pytest.raises(ValueError, match="at least two data points"):
+        interpn(LazyLast.of(W), qw, "spline", np.nan)
+    # warpAffineInterp3 (spline) on a series with a NaN frame equals the dense interpolation
+    ts = rng.normal(size=(5, 6, 4, 7)) + 50
+    ts[2, 2, 1, 3] = np.nan
+    st = np.array([0.1, -0.2, 0.3, 0.0])
+    out = warp_affine_interp3(ts, 4, A_ROT, st, np.nan, "spline")
+    x, y, z = np.meshgrid(np.arange(1.0, 7), np.arange(1.0, 6), np.arange(1.0, 5))
+    w = A_ROT[:3] @ np.vstack([x.ravel(order="F"), y.ravel(order="F"), z.ravel(order="F"), np.ones(x.size)])
+    tq = (4 - st[None, None, :] * np.ones((5, 6, 4))).ravel(order="F")
+    want = interpn(ts, [w[1], w[0], w[2], tq], "spline", np.nan).reshape((5, 6, 4), order="F")
+    np.testing.assert_allclose(out, want, rtol=1e-12, atol=1e-12)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -533,6 +706,33 @@ def test_warp_affine3_border_cubic_interior_equals_no_border():
     sel = np.zeros(a.shape, bool)
     sel[inner] = True
     np.testing.assert_allclose(a[sel & ok], b[sel & ok], atol=1e-11)
+
+
+def test_warp_affine3_border_nearest_rounds_the_unshifted_coordinate():
+    """warpAffine3 with a border interpolates on MATLAB's grid 1-B .. n+B: 'nearest' rounds the
+    warped coordinate itself (interp_check.m #34: 6.499999999999999 took the voxel at 6 -- shifted
+    by B = 2 first, it rounds to 8.5 and takes the one at 7)."""
+    rng = np.random.default_rng(35)
+    V = rng.normal(size=(6, 7, 5))
+    eps = np.finfo(float).eps
+    A = np.eye(4)
+    A[:3, 3] = [0.5 - 4 * eps, 0.5 + 4 * eps, -0.5]                  # x: just below .5, y: above, z: ties
+    a = warp_affine3(V, A, np.nan, 0, "nearest")
+    # output (r, c, s) samples x = c + 0.4999999999999991 -> c, y = r + 0.5000000000000009 -> r + 1,
+    # z = s - 0.5 -> s (ties up); outside: the last row and column, the first slice
+    np.testing.assert_array_equal(a[:5, :6, 1:], V[1:, :6, 1:])
+    assert np.isnan(a[5]).all() and np.isnan(a[:, 6]).all() and np.isnan(a[:, :, 0]).all()
+    for B in (1, 2, 3):
+        b = warp_affine3(V, A, np.nan, B, "nearest")
+        np.testing.assert_array_equal(b[:5, :6, 1:], a[:5, :6, 1:])
+        np.testing.assert_array_equal(b[:5, 6, 1:], V[1:, 6, 1:])     # column 7 + 0.4999...: inside the border
+    # a NaN transform: NaN, unless another coordinate is outside (badVal)
+    An = A.copy()
+    An[0, 3] = np.nan
+    for m in ("nearest", "linear", "cubic", "spline"):
+        out = warp_affine3(V, An, -5.0, 0, m)
+        assert np.isnan(out[:5, :, 1:]).all() and (out[5] == -5.0).all() and (out[:, :, 0] == -5.0).all()
+        assert np.isnan(warp_affine3(V, An, -5.0, 2, m)).all()           # with the border: all inside
 
 
 # ----------------------------------------------------------------------------------------------

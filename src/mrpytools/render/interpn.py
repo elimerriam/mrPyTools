@@ -1,35 +1,49 @@
 """MATLAB's 'cubic' and 'spline' interpolation of gridded data (``interpn``, ``interp3``, ``interp2``)
-on the default grid 1..n of every dimension, with MATLAB R2025b's semantics.
+on the default grid 1..n of every dimension, with MATLAB R2025b's semantics. Every rule below was
+measured in MATLAB R2025b (validation/interp_check.m, compared by tests/test_interp_reference.py;
+docs/differences.md says which parts still wait for a re-run of its probes).
 
-* ``'cubic'`` is **cubic convolution** (Keys 1981, a = -0.5; since R2014 or so MATLAB's 'cubic' in
-  interp1/interp2/interp3/interpn and griddedInterpolant, no longer pchip). In a cell [i, i+1] the
-  value is a combination of the four samples i-1 .. i+2 with weights that are cubic in
-  t = q - i. At the edges the missing sample is the one the parabola through the three outermost
-  samples gives: ``f(0) = 3 f(1) - 3 f(2) + f(3)`` (Keys' boundary condition, which is what
-  interp2's cubic always did), so quadratics are reproduced right up to the edge. N-D is the
-  tensor product.
-* ``'spline'`` is the **not-a-knot cubic spline** along every dimension (a tensor product): in
-  each dimension the slopes at the samples solve the tridiagonal not-a-knot system, then every
-  cell is a cubic Hermite piece of values and slopes. With three samples it is the parabola
-  through them, with two the line. Without an ``extrapval`` MATLAB extrapolates a spline with the
-  end cells' cubics; 'cubic' (like 'nearest' and 'linear') gives NaN outside [1, n].
-* One-dimensional 'cubic' is MATLAB's pchip (interp1), not cubic convolution: it is not
-  ported and raises NotImplementedError (no caller interpolates a 1-D array; 'spline' in 1-D is
-  the same not-a-knot spline and is allowed).
-* A dimension needs at least two samples (``griddedInterpolant`` errors otherwise).
-
-Queries outside [1, n] in any dimension get ``extrap``; NaN queries give ``extrap`` too (what
-the port's linear interp3 does -- docs/differences.md). A weight that is exactly 0 contributes
-nothing, so a query on a grid node does not take a NaN from a neighbour (the rule measured for
-interp2/interp3 'linear'; for 'cubic' and 'spline' it is the port's assumption -- see
-validation/interp_check.m, which records MATLAB's answer). Spline slopes are global along a line:
-a NaN sample makes every slope on its line NaN, in MATLAB too.
+* ``'cubic'`` is **cubic convolution** (Keys 1981, a = -0.5; MATLAB's 'cubic' in interp2/interp3/
+  interpn and griddedInterpolant). In a cell [i, i+1] the value is a combination of the four samples
+  i-1 .. i+2 with weights that are cubic in t = q - i; at the edges the missing sample is the one
+  the parabola through the three outermost samples gives, ``f(0) = 3 f(1) - 3 f(2) + f(3)``, so
+  quadratics are reproduced right up to the edge. N-D is the tensor product. **With fewer than
+  three samples in any dimension MATLAB's 'cubic' is 'linear' in every dimension** (measured on
+  (2, 4, 4) and (7, 6, 2) volumes: trilinear to 1e-14; three samples: cubic convolution).
+* ``'spline'`` is the **not-a-knot cubic spline** along every dimension, built as MATLAB's spline.m
+  builds a tensor-product spline: the dimensions one after the other, the last (in
+  griddedInterpolant's order) first, each a vector-valued spline over all the other dimensions.
+  With three samples it is the parabola through them, with two the line. Without an ``extrap``
+  MATLAB extrapolates a spline with the end cells' cubics; 'cubic' (like 'nearest' and 'linear')
+  gives NaN outside [1, n].
+* **NaN in the data.** 'spline': spline.m drops a data site at which any of the values is NaN
+  (chckxy), for every line at once -- so every slice across the last dimension (griddedInterpolant
+  order) that holds a NaN anywhere is left out, and the spline along that dimension goes through
+  the remaining slices (unevenly spaced); the result is finite everywhere, even at the NaN's own
+  node, and at the nodes of a dropped slice it is not the data. Fewer than two slices left: MATLAB's
+  error "There should be at least two data points." (measured: a 7x8x6 volume with one NaN equals
+  this rule to 4e-15.) 'cubic': MATLAB multiplies every one of the 4**N stencil samples, also one of
+  weight 0, so a query on a node beside a NaN (up to two nodes before it, one after it, in the
+  NaN's lines) is NaN. **Here, by default, a weight that is exactly 0 contributes nothing** (the rule
+  of MATLAB's own 'linear', and of the port's warpAffine3): a node next to a NaN keeps its value;
+  ``matlab=True`` -- or :data:`MATLAB_CUBIC_NAN` -- gives MATLAB's NaN (docs/differences.md).
+* **Query points.** A point outside [1, n] in any dimension (a comparison, so +-Inf too) gets the
+  ``extrap`` value; otherwise a NaN coordinate gives NaN -- with an ``extrap`` given too (measured
+  for every method in 2-, 3- and 4-D). Without an ``extrap`` a spline is extrapolated; at an
+  infinite coordinate it is what MATLAB's evaluation of the end piece gives: the nested Horner
+  form, the last griddedInterpolant dimension innermost -- +-Inf when only the outermost
+  dimension's coordinate is infinite, NaN when an inner one is (interp3's order is x, y, z).
+* One-dimensional 'cubic' is MATLAB's pchip (interp1), not cubic convolution: it is not ported and
+  raises NotImplementedError (no caller interpolates a 1-D array; 'spline' in 1-D is allowed).
+* A dimension needs at least two samples (MATLAB's error otherwise).
 
 Everything is numpy. :class:`Gridded` prepares one array once (a cubic: the array with its two
 edge samples added in every dimension; a spline: values and slopes along every dimension, 2**N
-times the data) and answers any number of queries; :func:`interpn` is the one-shot call, and
-with a :class:`LazyLast` (a time series read a frame at a time) it reads only what the queries
-need of the last dimension -- nothing but a few frames' worth of memory for a 4-D series.
+times the data) and answers any number of queries; :func:`interpn` is the one-shot call, and with
+a :class:`LazyLast` (a time series read a frame at a time) it reads only what the queries need of
+the last dimension -- nothing but a few frames' worth of memory for a 4-D series (a spline reads
+the frames whose slope coefficients matter; only when one of them holds a NaN is every frame read
+once, to find the frames MATLAB drops).
 """
 
 from __future__ import annotations
@@ -38,15 +52,22 @@ import itertools
 
 import numpy as np
 
-__all__ = ["Gridded", "LazyLast", "interpn", "spline_slope_matrix", "cubic_weights",
-           "hermite_weights", "normalize_method", "INTERP_BLOCK"]
+__all__ = ["Gridded", "LazyLast", "interpn", "spline_slope_matrix", "spline_slope_matrix_sites",
+           "cubic_weights", "hermite_weights", "normalize_method", "INTERP_BLOCK",
+           "MATLAB_CUBIC_NAN"]
 
 #: queries interpolated at a time
 INTERP_BLOCK = 1 << 16
 #: a slope coefficient below this does not change a double (the lazy last dimension drops it)
 _TINY = 1e-17
+#: MATLAB's 'cubic' NaN rule for every call that does not say (``matlab=None``): True -- a NaN
+#: sample of weight 0 makes the value NaN, as in MATLAB; False (the default) -- weights that are
+#: exactly 0 are skipped (docs/differences.md)
+MATLAB_CUBIC_NAN = False
 
 _NOT_PORTED = ("pchip", "makima", "v5cubic", "natural")
+_TOO_FEW_GRID = "Interpolation requires at least two sample points for each grid dimension"
+_TOO_FEW_SITES = "There should be at least two data points."
 
 
 def normalize_method(method) -> str:
@@ -101,7 +122,7 @@ def spline_slope_matrix(n: int) -> np.ndarray:
     if S is not None:
         return S
     if n < 2:
-        raise ValueError("Interpolation requires at least two sample points for each grid dimension")
+        raise ValueError(_TOO_FEW_GRID)
     if n == 2:
         S = np.array([[-1.0, 1.0], [-1.0, 1.0]])
     elif n == 3:
@@ -122,60 +143,191 @@ def spline_slope_matrix(n: int) -> np.ndarray:
     return S
 
 
+_SLOPES_SITES: dict = {}
+
+
+def spline_slope_matrix_sites(sites) -> np.ndarray:
+    """:func:`spline_slope_matrix` for data sites that are not evenly spaced (the slices a spline
+    keeps after dropping those with a NaN): the (k x k) matrix S, ``s = S @ f``, of spline.m's
+    not-a-knot system with spacings h -- interior rows ``h(i) s(i-1) + 2 (h(i-1) + h(i)) s(i) +
+    h(i-1) s(i+1) = 3 (h(i) d(i-1) + h(i-1) d(i))`` (d the divided differences), the end rows
+    ``h(2) s(1) + (x3 - x1) s(2) = ((h1 + 2 (x3 - x1)) h2 d1 + h1^2 d2) / (x3 - x1)`` and its mirror;
+    three sites: the parabola's slopes, two: the line's."""
+    x = np.asarray(sites, dtype=float).ravel()
+    k = x.size
+    if k < 2:
+        raise ValueError(_TOO_FEW_SITES)
+    h = np.diff(x)
+    if np.all(h == 1.0):
+        return spline_slope_matrix(k)
+    key = tuple(x.tolist())
+    S = _SLOPES_SITES.get(key)
+    if S is not None:
+        return S
+    # divided differences as linear maps of f: D[i] @ f = (f[i+1] - f[i]) / h[i]
+    D = np.zeros((k - 1, k))
+    D[np.arange(k - 1), np.arange(k - 1)] = -1.0 / h
+    D[np.arange(k - 1), np.arange(1, k)] = 1.0 / h
+    if k == 2:
+        S = np.vstack([D[0], D[0]])
+    elif k == 3:
+        c2 = (D[1] - D[0]) / (x[2] - x[0])
+        S = np.vstack([D[0] - c2 * h[0], D[0] + c2 * h[0], D[1] + c2 * h[1]])
+    else:
+        A = np.zeros((k, k))
+        B = np.zeros((k, k))
+        for i in range(1, k - 1):
+            A[i, i - 1], A[i, i], A[i, i + 1] = h[i], 2 * (h[i - 1] + h[i]), h[i - 1]
+            B[i] = 3 * (h[i] * D[i - 1] + h[i - 1] * D[i])
+        x31, xn = x[2] - x[0], x[k - 1] - x[k - 3]
+        A[0, 0], A[0, 1] = h[1], x31
+        B[0] = ((h[0] + 2 * x31) * h[1] * D[0] + h[0] ** 2 * D[1]) / x31
+        A[k - 1, k - 2], A[k - 1, k - 1] = xn, h[k - 3]
+        B[k - 1] = (h[k - 2] ** 2 * D[k - 3] + (2 * xn + h[k - 2]) * h[k - 3] * D[k - 2]) / xn
+        S = np.linalg.solve(A, B)
+    S.setflags(write=False)
+    if len(_SLOPES_SITES) > 64:
+        _SLOPES_SITES.clear()
+    _SLOPES_SITES[key] = S
+    return S
+
+
 def _refuse_1d_cubic(method, ndim):
     if method == "cubic" and ndim == 1:
         raise NotImplementedError("1-D 'cubic' is pchip in MATLAB (interp1), which is not ported; "
                                   "use 'spline' or 'linear'")
 
 
+def _kind(method, dims):
+    """What MATLAB evaluates: 'cubic' with fewer than three samples in any dimension is 'linear'
+    (in every dimension)."""
+    if method == "cubic" and min(dims) < 3:
+        return "linear"
+    return method
+
+
 def _cell(q, n):
     """The cell (1..n-1) a query lies in and its position t in it (outside [1, n]: the end cell,
-    t beyond [0, 1] -- what a spline extrapolates with)."""
-    i = np.clip(np.floor(q).astype(np.int64), 1, n - 1)
+    t beyond [0, 1] -- what a spline extrapolates with; +-Inf: the end cell at that side)."""
+    with np.errstate(invalid="ignore"):
+        f = np.floor(q)
+    if not np.all(np.isfinite(f)):
+        f = np.where(np.isfinite(f), f, np.where(q > 0, n - 1, 1))
+    i = np.clip(f, 1, n - 1).astype(np.int64)
     return i, q - i
 
 
-def _stencil(method, q, n):
-    """Rows (4, m) into the axis' prepared data and weights (4, m) of the queries ``q``."""
-    i, t = _cell(q, n)
-    if method == "cubic":                       # extended samples 0..n+1: i-1 .. i+2
-        rows = i[None, :] + np.arange(-1, 3)[:, None]
-        return rows, cubic_weights(t)
-    rows = np.stack([i - 1, n + i - 1, i, n + i])   # values 0..n-1, then slopes n..2n-1
-    return rows, hermite_weights(t)
+def _has_nan(a) -> bool:
+    a = np.asarray(a)
+    return bool(np.issubdtype(a.dtype, np.inexact) and np.isnan(a).any())
 
 
-def _dense_axis(X, axis, method):
-    """The array prepared along one axis: a cubic gets its two edge samples (``3a - 3b + c`` of
-    the outermost three; two samples: the line's), a spline its n slopes after its n values."""
-    n = X.shape[axis]
-    if method == "cubic":
-        def tk(k):
-            return np.take(X, [k], axis=axis)
-        if n >= 3:
+def _warn_dropped():
+    """spline.m's command-window warning when chckxy drops data sites (MATLAB's spline.m prints
+    it before its "at least two data points" error; interp_check.m part F records whether
+    griddedInterpolant shows it too). The port's channel for MATLAB's printed warnings is
+    ``mlr.disp``."""
+    try:
+        from ..core.mlr import mlr
+    except ImportError:                                              # (the module used on its own)
+        return
+    mlr.disp("Warning: All data points with NaN in their value will be ignored.")
+
+
+class _Axis:
+    """One dimension of an interpolant: its kind ('cubic', 'linear' -- a 'cubic' of a grid with a
+    dimension of two -- or 'spline'), its n samples and, for a spline whose slices with a NaN were
+    dropped, the (1-based) sites left. The prepared data along it: a cubic's n + 2 samples (the two
+    edge samples added), a linear's n, a spline's k values then k slopes (k = n, or the sites
+    left)."""
+
+    __slots__ = ("kind", "n", "sites", "k", "S")
+
+    def __init__(self, kind, n, sites=None):
+        self.kind, self.n = kind, int(n)
+        self.sites = None
+        self.k = self.n
+        self.S = None
+        if kind == "spline":
+            if sites is not None and len(sites) != self.n:
+                self.sites = np.asarray(sites, dtype=float).ravel()
+                self.k = self.sites.size
+                self.S = spline_slope_matrix_sites(self.sites)
+            else:
+                self.S = spline_slope_matrix(self.n)
+
+    def prepare(self, X, axis):
+        """X prepared along ``axis`` (for a spline with dropped slices X holds only the k kept)."""
+        if self.kind == "linear":
+            return X
+        if self.kind == "cubic":
+            n = self.n
+
+            def tk(j):
+                return np.take(X, [j], axis=axis)
             g0 = 3 * tk(0) - 3 * tk(1) + tk(2)
             g1 = 3 * tk(n - 1) - 3 * tk(n - 2) + tk(n - 3)
-        else:
-            g0 = 2 * tk(0) - tk(1)
-            g1 = 2 * tk(1) - tk(0)
-        return np.concatenate([g0, X, g1], axis=axis)
-    slopes = np.moveaxis(np.tensordot(spline_slope_matrix(n), X, axes=(1, axis)), 0, axis)
-    return np.concatenate([X, slopes], axis=axis)
+            return np.concatenate([g0, X, g1], axis=axis)
+        slopes = np.moveaxis(np.tensordot(self.S, X, axes=(1, axis)), 0, axis)
+        return np.concatenate([X, slopes], axis=axis)
+
+    def stencil(self, q):
+        """Rows (r, m) into the prepared data and weights (r, m) of the queries ``q``."""
+        if self.kind == "spline" and self.sites is not None:
+            rows, s, h = self.local(q)
+            t = s / h
+            w = hermite_weights(t)
+            w[1] *= h
+            w[3] *= h
+            return rows, w
+        i, t = _cell(q, self.n)
+        if self.kind == "cubic":                       # extended samples 0..n+1: i-1 .. i+2
+            return i[None, :] + np.arange(-1, 3)[:, None], cubic_weights(t)
+        if self.kind == "linear":                      # samples i, i+1
+            return np.stack([i - 1, i]), np.stack([1 - t, t])
+        n = self.n                                     # values 0..n-1, then slopes n..2n-1
+        return np.stack([i - 1, n + i - 1, i, n + i]), hermite_weights(t)
+
+    def local(self, q):
+        """A spline's rows (4, m), local coordinate s = q - left site and spacing h of its cells."""
+        if self.sites is None:
+            i, t = _cell(q, self.n)
+            n = self.n
+            return np.stack([i - 1, n + i - 1, i, n + i]), t, np.ones(t.shape)
+        k = self.k
+        j = np.clip(np.searchsorted(self.sites, q, side="right") - 1, 0, k - 2)
+        return (np.stack([j, k + j, j + 1, k + j + 1]), q - self.sites[j],
+                self.sites[j + 1] - self.sites[j])
+
+    def row_spec(self, r):
+        """[(frame, coefficient)] (0-based frames) of prepared row r (a lazy last dimension)."""
+        n = self.n
+        if self.kind == "cubic":
+            if r == 0:
+                return [(0, 3.0), (1, -3.0), (2, 1.0)]
+            if r == n + 1:
+                return [(n - 1, 3.0), (n - 2, -3.0), (n - 3, 1.0)]
+            return [(r - 1, 1.0)]
+        if self.kind == "linear":
+            return [(r, 1.0)]
+        k = self.k
+        frames = (np.arange(n) if self.sites is None else self.sites.astype(np.int64) - 1)
+        if r < k:
+            return [(int(frames[r]), 1.0)]
+        row = self.S[r - k]
+        return [(int(frames[j]), float(c)) for j, c in enumerate(row) if abs(c) >= _TINY]
 
 
-def _row_spec(method, n, r):
-    """[(frame, coefficient)] (0-based frames) of prepared row r of the last axis."""
-    if method == "cubic":
-        if r == 0:
-            return [(0, 3.0), (1, -3.0), (2, 1.0)] if n >= 3 else [(0, 2.0), (1, -1.0)]
-        if r == n + 1:
-            return ([(n - 1, 3.0), (n - 2, -3.0), (n - 3, 1.0)] if n >= 3
-                    else [(1, 2.0), (0, -1.0)])
-        return [(r - 1, 1.0)]
-    if r < n:
-        return [(r, 1.0)]
-    row = spline_slope_matrix(n)[r - n]
-    return [(j, float(c)) for j, c in enumerate(row) if abs(c) >= _TINY]
+def _power_matrices(h):
+    """(m, 4, 4): the coefficients c0..c3 of c0 + c1 s + c2 s^2 + c3 s^3 (s = q - left site) from
+    a cell's Hermite data (value, slope, value, slope) at spacing h -- spline.m's pp form."""
+    h = np.asarray(h, dtype=float)
+    P = np.zeros((h.size, 4, 4))
+    P[:, 0, 0] = 1.0
+    P[:, 1, 1] = 1.0
+    P[:, 2] = np.stack([-3 / h ** 2, -2 / h, 3 / h ** 2, -1 / h], axis=1)
+    P[:, 3] = np.stack([2 / h ** 3, 1 / h ** 2, -2 / h ** 3, 1 / h ** 2], axis=1)
+    return P
 
 
 # ----------------------------------------------------------------------------------------------
@@ -186,13 +338,15 @@ class LazyLast:
     the sub-array ``V[..., j]``. ``shape`` is the full shape. :meth:`of` wraps an array (or any
     object indexed ``a[..., j]``, e.g. a memory map), optionally through ``index_map`` -- the
     source frame of each frame, how warpAffineInterp3 repeats the first and last frame without
-    copying the series."""
+    copying the series. A LazyLast's frames are taken not to change (:meth:`nan_frames`
+    remembers what it found)."""
 
     def __init__(self, get_frame, shape, dtype=None):
         self._get = get_frame
         self.shape = tuple(int(s) for s in shape)
         self.ndim = len(self.shape)
         self._dtype = None if dtype is None else np.dtype(dtype)
+        self._nan_frames = None
 
     @property
     def dtype(self):
@@ -213,12 +367,22 @@ class LazyLast:
     def frame(self, j):
         return np.asarray(self._get(int(j)))
 
+    def nan_frames(self):
+        """The (0-based) frames that hold a NaN: every frame read once, the answer remembered."""
+        if self._nan_frames is None:
+            self._nan_frames = tuple(j for j in range(self.shape[-1]) if _has_nan(self.frame(j)))
+        return self._nan_frames
 
-def _lazy_last_array(src: LazyLast, method, needed_rows):
+
+class _NaNFrame(Exception):
+    """A frame read for a spline's last dimension holds a NaN (interpn then drops such frames)."""
+
+
+def _lazy_last_array(src: LazyLast, ax: _Axis, needed_rows, nan_check=False):
     """The prepared last axis of a lazy series, only for the rows ``needed_rows`` (sorted):
-    an array (spatial..., len(needed_rows)), read one frame at a time."""
-    n = src.shape[-1]
-    specs = [_row_spec(method, n, int(r)) for r in needed_rows]
+    an array (spatial..., len(needed_rows)), read one frame at a time. ``nan_check``: raise
+    :class:`_NaNFrame` when a frame read holds a NaN."""
+    specs = [ax.row_spec(int(r)) for r in needed_rows]
     by_frame: dict = {}
     for k, spec in enumerate(specs):
         for j, c in spec:
@@ -230,6 +394,8 @@ def _lazy_last_array(src: LazyLast, method, needed_rows):
         f = f.astype(dt, copy=False)
         if np.iscomplexobj(f) and not np.issubdtype(src.dtype, np.complexfloating):
             raise ValueError("LazyLast: a frame is complex but the series' dtype is not")
+        if nan_check and _has_nan(f):
+            raise _NaNFrame(j)
         if out is None:
             out = np.zeros(f.shape + (len(needed_rows),), dtype=dt)
         for k, c in by_frame[j]:
@@ -243,82 +409,164 @@ def _lazy_last_array(src: LazyLast, method, needed_rows):
 # ----------------------------------------------------------------------------------------------
 # evaluation
 # ----------------------------------------------------------------------------------------------
-def _evaluate(X, rows, wts, dtype):
-    """sum over the 4**N stencil corners of weight * X[rows]; exact-zero weights skipped."""
+def _evaluate(X, rows, wts, dtype, skip_zero=True):
+    """sum over the stencil corners of weight * X[rows]; with ``skip_zero`` a corner whose weight
+    is exactly 0 is left out (a NaN there does not count), else every corner is added."""
     N = len(rows)
     m = rows[0].shape[1]
     acc = np.zeros(m, dtype=dtype)
-    for combo in itertools.product(range(4), repeat=N):
+    for combo in itertools.product(*(range(w.shape[0]) for w in wts)):
         w = wts[0][combo[0]]
         for d in range(1, N):
             w = w * wts[d][combo[d]]
+        idx = tuple(rows[d][combo[d]] for d in range(N))
+        if not skip_zero:
+            acc += w * X[idx]
+            continue
         nz = w != 0
         if not nz.any():
             continue
         if nz.all():
-            acc += w * X[tuple(rows[d][combo[d]] for d in range(N))]
+            acc += w * X[idx]
         else:
-            acc[nz] += w[nz] * X[tuple(rows[d][combo[d]][nz] for d in range(N))]
+            acc[nz] += w[nz] * X[tuple(r[nz] for r in idx)]
     return acc
 
 
-def _query(dims, method, q, extrap, prepare, cplx):
-    """The shared query logic: ``q`` the flat coordinate arrays, ``prepare(rows_last)`` gives
-    ``(X, rows_last_mapped)``."""
-    N = len(dims)
+def _horner(axes, q, prepare, gi_order, dtype):
+    """A spline at queries with an infinite coordinate (no ``extrap``): the cell's tensor-product
+    polynomial in spline.m's pp form, evaluated in nested Horner form -- the last of the
+    griddedInterpolant dimensions ``gi_order`` innermost -- with IEEE arithmetic, as MATLAB does:
+    +-Inf where only the outermost coordinate is infinite, NaN (an Inf times 0, or Inf - Inf)
+    where an inner one is. A dimension of three sites is spline.m's parabola (a pp of order 3),
+    one of two its line (order 2): their Horner form starts at that degree."""
+    N = len(axes)
     m = q[0].size
-    finite = np.ones(m, dtype=bool)
-    inside = np.ones(m, dtype=bool)
-    for d, c in enumerate(q):
-        finite &= np.isfinite(c)
+    loc = [ax.local(c) for ax, c in zip(axes, q)]
+    rows = [lc[0] for lc in loc]
+    X, rows_last, _ = prepare(rows[-1])
+    if rows_last is not None:
+        rows[-1] = rows_last
+    U = np.empty((m,) + (4,) * N, dtype=dtype)
+    for combo in itertools.product(range(4), repeat=N):
+        U[(slice(None),) + combo] = X[tuple(rows[d][combo[d]] for d in range(N))]
+    with np.errstate(invalid="ignore", over="ignore"):
+        for d in range(N):                              # Hermite data -> power coefficients
+            P = _power_matrices(loc[d][2])
+            U = np.moveaxis(np.einsum("qab,qb...->qa...", P, np.moveaxis(U, 1 + d, 1)), 1, 1 + d)
+        U = np.transpose(U, (0,) + tuple(1 + g for g in gi_order))
+        for k in reversed(range(N)):
+            s = loc[gi_order[k]][1].reshape((m,) + (1,) * k)
+            deg = min(3, axes[gi_order[k]].k - 1)
+            v = U[..., deg]
+            for a in range(deg - 1, -1, -1):
+                v = v * s + U[..., a]
+            U = v
+    return U
+
+
+def _query(axes, kind, q, extrap, prepare, cplx, gi_order):
+    """The shared query logic: ``q`` the flat coordinate arrays; ``prepare(rows_last)`` gives
+    ``(X, rows_last_mapped or None, skip_zero)``."""
+    m = q[0].size
+    nanq = np.zeros(m, dtype=bool)
+    outside = np.zeros(m, dtype=bool)
+    for ax, c in zip(axes, q):
+        nanq |= np.isnan(c)
         with np.errstate(invalid="ignore"):
-            inside &= (c >= 1) & (c <= dims[d])
-    if extrap is None:
-        fill = np.nan
-        active = finite if method == "spline" else inside
+            outside |= (c < 1) | (c > ax.n)
+    extrapolates = extrap is None and kind == "spline"
+    if extrapolates:
+        fill, active = np.nan, ~nanq
     else:
-        fill = extrap
-        active = inside
+        fill = np.nan if extrap is None else extrap
+        active = ~(nanq | outside)
     out = np.full(m, fill, dtype=complex if cplx else float)
+    out[nanq & ~outside] = np.nan               # a NaN coordinate: NaN, also with an extrap given
     if not active.any():
         return out
-    qa = [c[active] for c in q]
-    result = np.empty(qa[0].size, dtype=out.dtype)
-    for b0 in range(0, qa[0].size, INTERP_BLOCK):
-        sl = slice(b0, b0 + INTERP_BLOCK)
-        stencils = [_stencil(method, c[sl], dims[d]) for d, c in enumerate(qa)]
-        rows = [s[0] for s in stencils]
-        wts = [s[1] for s in stencils]
-        X, rows_last = prepare(rows[-1])
-        if rows_last is not None:
-            rows[-1] = rows_last
-        result[sl] = _evaluate(X, rows, wts, out.dtype)
-    out[active] = result
+    inf = np.zeros(m, dtype=bool)
+    if extrapolates:
+        for c in q:
+            inf |= np.isinf(c)
+        inf &= active
+    fin = active & ~inf
+    if fin.any():
+        qa = [c[fin] for c in q]
+        result = np.empty(qa[0].size, dtype=out.dtype)
+        for b0 in range(0, qa[0].size, INTERP_BLOCK):
+            sl = slice(b0, b0 + INTERP_BLOCK)
+            stencils = [ax.stencil(c[sl]) for ax, c in zip(axes, qa)]
+            rows = [s[0] for s in stencils]
+            wts = [s[1] for s in stencils]
+            X, rows_last, skip = prepare(rows[-1])
+            if rows_last is not None:
+                rows[-1] = rows_last
+            result[sl] = _evaluate(X, rows, wts, out.dtype, skip)
+        out[fin] = result
+    if inf.any():
+        out[inf] = _horner(axes, [c[inf] for c in q], prepare, gi_order, out.dtype)
     return out
+
+
+def _gi_order(gi_order, ndim):
+    if gi_order is None:
+        return tuple(range(ndim))
+    g = tuple(int(a) for a in gi_order)
+    if sorted(g) != list(range(ndim)):
+        raise ValueError(f"gi_order {gi_order!r} is not an order of the {ndim} dimensions")
+    return g
+
+
+def _check_dims(dims):
+    for n in dims:
+        if n < 2:
+            raise ValueError(_TOO_FEW_GRID)
 
 
 class Gridded:
     """``griddedInterpolant(V, method)`` of an N-D array V (MATLAB's default grid 1..n per
     dimension) for ``method`` 'cubic' or 'spline': the array is prepared once; call the object
     with the query coordinates, one array per dimension (all one shape), and optionally an
-    ``extrap`` value (None: MATLAB's default -- NaN, but the end cubics for a spline)."""
+    ``extrap`` value (None: MATLAB's default -- NaN, but the end cubics for a spline).
 
-    def __init__(self, V, method="cubic"):
+    ``matlab``: MATLAB's 'cubic' NaN rule (a NaN of weight 0 counts) -- None: the module's
+    :data:`MATLAB_CUBIC_NAN`. ``gi_order``: the order in which MATLAB's griddedInterpolant sees
+    V's dimensions (interp3 and interp2 hand it V with x, the columns, first: (1, 0, 2) and
+    (1, 0); interpn V's own order, the default): a spline drops the slices with a NaN across the
+    last of them, and evaluates an infinite coordinate in that nesting."""
+
+    def __init__(self, V, method="cubic", *, matlab=None, gi_order=None):
         self.method = normalize_method(method)
         if self.method not in ("cubic", "spline"):
             raise ValueError("Gridded: 'cubic' or 'spline' only")
         V = np.asarray(V)
         _refuse_1d_cubic(self.method, V.ndim)
         self.dims = tuple(int(s) for s in V.shape)
-        for n in self.dims:
-            if n < 2:
-                raise ValueError("Interpolation requires at least two sample points for each "
-                                 "grid dimension")
+        _check_dims(self.dims)
+        self.gi_order = _gi_order(gi_order, V.ndim)
+        self.matlab = MATLAB_CUBIC_NAN if matlab is None else bool(matlab)
+        self.kind = _kind(self.method, self.dims)
         self.cplx = np.iscomplexobj(V)
         X = V.astype(complex if self.cplx else float)
-        for axis in range(X.ndim):
-            X = _dense_axis(X, axis, self.method)
+        nan_axis = self.gi_order[-1]
+        sites = None
+        if self.kind == "spline" and _has_nan(X):
+            # spline.m: a site with a NaN in any of the values is dropped, for every line at once
+            other = tuple(a for a in range(X.ndim) if a != nan_axis)
+            keep = ~np.isnan(X).any(axis=other) if other else ~np.isnan(X)
+            sites = np.flatnonzero(keep) + 1
+            _warn_dropped()
+            if sites.size < 2:
+                raise ValueError(_TOO_FEW_SITES)
+            X = np.take(X, sites - 1, axis=nan_axis)
+        self.axes = [_Axis(self.kind, n, sites if a == nan_axis else None)
+                     for a, n in enumerate(self.dims)]
+        for axis, ax in enumerate(self.axes):
+            X = ax.prepare(X, axis)
         self.X = X
+        # a weight of 0 changes nothing unless the data hold NaN or Inf
+        self.skip_zero = not (self.kind == "cubic" and self.matlab) or bool(np.isfinite(X).all())
 
     def __call__(self, coords, extrap=None):
         q = [np.asarray(c, dtype=float) for c in coords]
@@ -326,46 +574,65 @@ class Gridded:
             raise ValueError(f"Gridded: {len(self.dims)} coordinate arrays expected")
         shape = q[0].shape
         q = [c.ravel() for c in q]
-        X = self.X
-        out = _query(self.dims, self.method, q, extrap, lambda rows: (X, None), self.cplx)
+        X, skip = self.X, self.skip_zero
+        out = _query(self.axes, self.kind, q, extrap, lambda rows: (X, None, skip), self.cplx,
+                     self.gi_order)
         return out.reshape(shape)
 
 
-def interpn(V, coords, method="cubic", extrap=None):
+def interpn(V, coords, method="cubic", extrap=None, *, matlab=None):
     """``interpn(V, q1, q2, ..., method, extrap)`` on the default grid for 'cubic' and 'spline':
     V an N-D array -- or a :class:`LazyLast`, whose last dimension is read a frame at a time --
     ``coords`` one array of query positions per dimension (1-based, all of one shape); the result
-    has that shape. Positions outside [1, n] (and NaN) give ``extrap`` (None: NaN; a spline
-    extrapolates)."""
+    has that shape. Positions outside [1, n] give ``extrap`` (None: NaN; a spline extrapolates),
+    a NaN coordinate NaN. ``matlab``: MATLAB's 'cubic' NaN rule (:class:`Gridded`)."""
     method = normalize_method(method)
     if method not in ("cubic", "spline"):
         raise ValueError("interpn here is for 'cubic' and 'spline'")
     q = [np.asarray(c, dtype=float) for c in coords]
     shape = q[0].shape
     q = [c.ravel() for c in q]
-    if isinstance(V, LazyLast):
-        dims = V.shape
-        _refuse_1d_cubic(method, len(dims))
-        if len(q) != len(dims):
-            raise ValueError(f"interpn: {len(dims)} coordinate arrays expected")
-        for n in dims:
-            if n < 2:
-                raise ValueError("Interpolation requires at least two sample points for each "
-                                 "grid dimension")
-        cache: dict = {}
+    if not isinstance(V, LazyLast):
+        return Gridded(V, method, matlab=matlab)(q, extrap).reshape(shape)
+    dims = V.shape
+    _refuse_1d_cubic(method, len(dims))
+    if len(q) != len(dims):
+        raise ValueError(f"interpn: {len(dims)} coordinate arrays expected")
+    _check_dims(dims)
+    kind = _kind(method, dims)
+    use_matlab = MATLAB_CUBIC_NAN if matlab is None else bool(matlab)
+    axes = [_Axis(kind, n) for n in dims]
+    cplx = np.issubdtype(V.dtype, np.complexfloating)
+    gi = tuple(range(len(dims)))
+    cache: dict = {}
+    state = {"nan_check": kind == "spline"}
 
-        def prepare(rows_last):
-            # the rows of the last axis this block needs; the other axes are prepared densely
-            needed = np.unique(rows_last)
-            key = tuple(needed.tolist())
-            if key not in cache:
-                cache.clear()
-                X = _lazy_last_array(V, method, needed)
-                for axis in range(X.ndim - 1):
-                    X = _dense_axis(X, axis, method)
-                cache[key] = X
-            return cache[key], np.searchsorted(needed, rows_last)
-        cplx = np.issubdtype(V.dtype, np.complexfloating)
-        out = _query(dims, method, q, extrap, prepare, cplx)
-        return out.reshape(shape)
-    return Gridded(V, method)(q, extrap).reshape(shape)
+    def prepare(rows_last):
+        # the rows of the last axis this block needs; the other axes are prepared densely
+        needed = np.unique(rows_last)
+        key = tuple(needed.tolist())
+        if key not in cache:
+            cache.clear()
+            X = _lazy_last_array(V, axes[-1], needed, state["nan_check"])
+            for axis in range(X.ndim - 1):
+                X = axes[axis].prepare(X, axis)
+            skip = not (kind == "cubic" and use_matlab) or bool(np.isfinite(X).all())
+            cache[key] = (X, skip)
+        X, skip = cache[key]
+        return X, np.searchsorted(needed, rows_last), skip
+
+    try:
+        out = _query(axes, kind, q, extrap, prepare, cplx, gi)
+    except _NaNFrame:
+        # a frame the spline reads holds a NaN: as spline.m, drop every frame with a NaN (each
+        # frame read once) and interpolate along the last axis through the others
+        bad = set(V.nan_frames())
+        sites = np.array([j + 1 for j in range(dims[-1]) if j not in bad])
+        _warn_dropped()
+        if sites.size < 2:
+            raise ValueError(_TOO_FEW_SITES) from None
+        axes[-1] = _Axis(kind, dims[-1], sites)
+        cache.clear()
+        state["nan_check"] = False
+        out = _query(axes, kind, q, extrap, prepare, cplx, gi)
+    return out.reshape(shape)

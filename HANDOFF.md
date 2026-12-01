@@ -9,7 +9,9 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-01 (midday), session 12 part 3: his GUI tests and the three mrAlign MATLAB
+Last updated: 2026-12-01 (afternoon), session 12 part 4: his interp_check and combinebase_check
+compared and fixed ("What session 12 part 4 did"); three MATLAB re-runs and three decisions of his
+are Open items 00. Before: 2026-12-01 (midday), session 12 part 3: his GUI tests and the three mrAlign MATLAB
 scripts ran; the 22 differences fixed; the example anatomy anat01_mr_0050.nii, overwritten by
 Claude's copy command, was restored by him from Box and verified (the phase1 / phase2 references
 compare again); the full suite passes (3346 passed, 48 skipped) and part 3 is committed ("What
@@ -57,9 +59,9 @@ MATLAB's to 3e-16); next the click-through.
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-01 (midday, after session 12 part 3): 3346 passed, 48 skipped, every one of the 22
+   On 2026-12-01 (afternoon, after session 12 part 4): 3363 passed, 41 skipped, every one of the 24
    MATLAB reference files present comparing, with the three data folders and ~/proj connected
-   (the six missing: phase0, phase4, phase5, motion, combinebase, interp). A part cut off by the ~180 s limit (exit
+   (the four missing: phase0, phase4, phase5, motion). A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
    pytest from the repository's `.venv` (the Mac's venv: the sandbox has no pytest) and, for the
@@ -80,6 +82,37 @@ MATLAB's to 3e-16); next the click-through.
    `--read-only`, and even then an analysis run saves its file; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 12 part 4 did (2026-12-01, afternoon): his interp_check and combinebase_check
+
+He ran the two MATLAB scripts of session 12 part 1 (15:38, 15:39). interp: 2 of 9 tests agreed,
+combinebase: 3 of 3 failed at their first comparison. Two Fable fixers; every recorded case now
+agrees (interp 9 tests, combinebase 4; the probes added for what is still inferred skip until the
+re-runs); the whole suite: 3363 passed, 41 skipped, every one of the 24 reference files comparing.
+
+- **Interpolation** (render/interpn.py, imgproc.py, analysis/registration.py): a NaN query
+  coordinate gives NaN even with an extrapolation value (+-Inf counts as outside); the
+  'nearest' / 'linear' paths follow the same NaN rule (bit-identical on finite queries).
+  MATLAB's 'cubic' has no zero-weight skipping -- a NaN sample makes the nodes around it NaN (the
+  halo) -- **the port keeps the skip by default** (as for warpAffine3's linear, session 11 part
+  3; `matlab=True` / `render.interpn.MATLAB_CUBIC_NAN = True` reproduce MATLAB: his question).
+  MATLAB's 'spline' with NaN data works as spline.m with vector values: the last dimension first,
+  **every z-slice holding any NaN dropped for every line**, the spline through the remaining
+  slices (finite everywhere, nodes in a dropped slice no longer the data; "All data points with
+  NaN in their value will be ignored."; fewer than two slices left: "There should be at least two
+  data points.") -- reproduced as MATLAB's; on the example's Averages corAnal amp/ph (51 NaN
+  voxels in slices 1-33 and 54) any spline resampling extrapolates slices 1-33 from 34-53
+  (median relative error 1e4), in MATLAB too: **his question** whether to fix that by default.
+  'cubic' on a dimension of 2 samples is linear in every dimension (MATLAB); warpAffine3 'nearest'
+  with a border rounds the unshifted coordinate (four voxels differed). New part F of
+  interp_check probes the rest.
+- **Combine/Transform baseSpace** (edit/combinebase.py): the forward resampling and both exports
+  agree with MATLAB (header, values, clip, range, mrSession.mat, files); **every baseSpace run
+  without export fails in R2025b** (combineTransformOverlays.m:443, sub2ind refuses the NaN
+  subscripts: "Out of range subscript.") -- the port's put-back is a crash fix; new part B2 records
+  MATLAB's put-back through a stand-in sub2ind. Port fix: the exported base's sidecar is saved
+  before clip [0 1] / rotate 0, as MATLAB's (its .mat keeps loadAnat's clip and rotate 90). The
+  docs' "empty scan: MATLAB makes an all-NaN array" was wrong (MATLAB fails; A2 probes it).
 
 ## What session 12 part 3 did (2026-12-01, late morning): his MATLAB runs of mrAlign
 
@@ -452,6 +485,22 @@ their four failures):
 ## Open items
 
 ### Awaiting the user
+
+00. **After his runs of 2026-12-01 (session 12 parts 3 and 4).**
+   1. Three MATLAB re-runs, each adding cases (README; mrLoadRet and mrAlign not running,
+      `addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation`):
+      `mralignfile_check` (initSform / initCodes0 through the Advanced menu's button, 15 more
+      str2double texts), `interp_check` (part F), `combinebase_check('~/data/s001720171026')`
+      (parts A2, B2). Then `python tools/reference_manifest.py --update mralignfile interp
+      combinebase` and the three suites' tests (`-rs`: read the skip reasons).
+   2. The GUI tests of session 12 part 1 (not run on the Mac yet): `python -m pytest -m gui
+      tests/test_gui.py -k "average_time_series or motion_comp or crop_picker" -rs`, and its
+      click-through ("What session 12 did", last bullet).
+   3. His decisions (each changes what a scientist reads; Claude's recommendation in brackets):
+      spline interpolation of data with NaN -- keep MATLAB's dropped slices, or fix by default;
+      cubic's NaN halo -- the port's zero-weight skip by default (as now) or MATLAB's halo; a
+      constant image drawn mid-grey (imagesc's [c-1 c+1]) in every image window or only in Check
+      Alignment and the Joint Histogram (as now).
 
 0. **mrAlign on the Mac and in MATLAB (session 12 part 2, 2026-12-01).** Status after his runs of
    2026-12-01 morning (part 3 below): steps 1-3 done, the anatomy restored and verified, part 3

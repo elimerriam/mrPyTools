@@ -21,6 +21,15 @@ function interp_check
 %              border B = 0 and 2, outSize;
 %           E. warpAffineInterp3 with the four methods on a time series with slice times, for a
 %              middle frame and for the first and last frame (replicated frames).
+%           F. (added 2026-12-01, after the first run) probes of the rules derived from A-E:
+%              NaN query points with another coordinate outside, 'nearest'/'linear' NaN queries in
+%              interp3 / interp2 / interpn, which slices a spline drops for a NaN (interp2's
+%              dimension, several NaN slices, too few left, the last slice, a NaN frame in 4-D),
+%              the 'cubic' NaN halo in 2-D and at a corner, the linear fallback of 'cubic' (a
+%              dimension of two) with NaN, Inf in the data, a spline at +-Inf in each dimension
+%              order and with three or two samples, 'cubic' with two frames, warpAffine3's border
+%              with 'nearest' near .5. Each probe also records MATLAB's last warning (spline.m's
+%              "All data points with NaN in their value will be ignored." shows its chckxy path).
 %           Every call is in try/catch: an error is recorded as its message (the Python tests
 %           then expect an error too). Read-only: no session, no file but the reference is
 %           written, no figure. Needs mrTools on the path (warpAffine3.m, warpAffineInterp3.m,
@@ -122,12 +131,14 @@ for iM = 1:numel(methods)
     j = j + 1;
     nanCases(j).method = methods{iM};
     nanCases(j).extrap = ex;
+    lastwarn('');
     try
       o = interp3(Vn, nanQ(:,2), nanQ(:,1), nanQ(:,3), methods{iM}, ex);
       nanCases(j).out3 = o(:)'; nanCases(j).err3 = '';
     catch e
       nanCases(j).out3 = []; nanCases(j).err3 = e.message;
     end
+    [nanCases(j).warnMsg, nanCases(j).warnId] = lastwarn;
   end
 end
 ref.nanV = Vn;
@@ -357,6 +368,131 @@ end
 ref.ts = ts;
 ref.warpInterp = wi;
 
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% F. probes of the rules derived from parts A-E (see the header). Query matrices hold one column
+%    per coordinate in the order of the function's arguments: interp3 [x y z], interp2 [x y],
+%    interpn [x1 x2 ...]; [] as extrap = not given.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+P = {};
+allMethods = {'nearest', 'linear', 'cubic', 'spline'};
+% F1. NaN and Inf query points -- one NaN, several, a NaN with another coordinate outside (low,
+%     high, +-Inf) -- every method, extrap -77 and not given, interp3 / interpn 3-D / interp2 /
+%     interpn 4-D
+V3 = rand(5, 6, 4) * 10;                                   % (y, x, z): x <= 6, y <= 5, z <= 4
+Q3 = [NaN 3 2; 2 NaN 2; 2 3 NaN; NaN NaN 2; NaN 3 0.5; NaN 3 9; NaN Inf 2; NaN -Inf NaN; ...
+      Inf 3 2; -Inf 3 2; 2 3 Inf; 0.5 3 2; 6.5 3 2; 2.5 3.5 2.5; 1 1 1; 6 5 4];
+A2f = rand(5, 6) * 10;
+Q2 = [NaN 3; 2 NaN; NaN NaN; NaN 0.5; 0.5 NaN; NaN Inf; Inf 3; 2 -Inf; 0.5 3; 2.5 3.5; 6 5];
+V4f = rand(5, 6, 4, 7) * 10;
+Q4 = [3 NaN 2 4; 3 2 2 NaN; NaN 2 2 0.5; 3 NaN 9 4; 3 2 2 Inf; 3 2 2 -Inf; 0.5 2 2 4; ...
+      2.5 3.5 2.5 4.5];
+for iM = 1:numel(allMethods)
+  for ex = {-77, []}
+    P{end+1} = runProbe('F1 NaN/Inf queries', 'interp3', V3, Q3, allMethods{iM}, ex{1});
+    P{end+1} = runProbe('F1 NaN/Inf queries', 'interpn', V3, Q3(:, [2 1 3]), allMethods{iM}, ex{1});
+    P{end+1} = runProbe('F1 NaN/Inf queries', 'interp2', A2f, Q2, allMethods{iM}, ex{1});
+    P{end+1} = runProbe('F1 NaN/Inf queries 4-D', 'interpn', V4f, Q4, allMethods{iM}, ex{1});
+  end
+end
+% F2a. one NaN in a matrix, every node and every cell centre: does interp2's spline change the
+%      NaN's row or its column (griddedInterpolant's last dimension)? the cubic halo in 2-D
+Af = rand(6, 7) * 10; Af(3, 4) = NaN;
+[xn, yn] = meshgrid(1:7, 1:6);
+[xc, yc] = meshgrid(1.5:1:6.5, 1.5:1:5.5);
+Qn2 = [xn(:) yn(:); xc(:) yc(:)];
+for m = {'spline', 'cubic', 'linear'}
+  P{end+1} = runProbe(['F2a NaN in a matrix ' m{1}], 'interp2', Af, Qn2, m{1}, []);
+  P{end+1} = runProbe(['F2a NaN in a matrix ' m{1}], 'interpn', Af, Qn2(:, [2 1]), m{1}, []);
+end
+% F2b. NaN in two slices (z = 2 and 5), every node and a few between
+Vf = rand(5, 6, 6) * 10; Vf(2, 3, 2) = NaN; Vf(4, 5, 5) = NaN;
+[xn, yn, zn] = meshgrid(1:6, 1:5, 1:6);
+Qn3 = [xn(:) yn(:) zn(:); 2.5 2.5 2.5; 3.5 4.5 5.5; 3 2 1.5; 5 4 5.5];
+for m = allMethods
+  P{end+1} = runProbe(['F2b NaN in two slices ' m{1}], 'interp3', Vf, Qn3, m{1}, []);
+end
+P{end+1} = runProbe('F2b NaN in two slices spline', 'interpn', Vf, Qn3(:, [2 1 3]), 'spline', []);
+% F2c. how many slices a spline keeps: NaN in slices 2 and 4 (parabola through 1 3 5), 2-4 (the
+%      line through 1 and 5), 1-4 (one slice left), 5 (the last: z in (4, 5] beyond the sites),
+%      1 and 5
+Vf = rand(4, 5, 5) * 10;
+Qc = [2.5 2.5 1.5; 2.5 2.5 2.5; 2.5 2.5 3; 3 2 4.5; 1 1 5; 5 4 1; 2 3 4; 2 3 4.75];
+nanSets = {[2 4], [2 3 4], [1 2 3 4], 5, [1 5]};
+for iS = 1:numel(nanSets)
+  Vc = Vf; Vc(2, 2, nanSets{iS}) = NaN;
+  nm = sprintf('F2c spline NaN in slices %s', mat2str(nanSets{iS}));
+  P{end+1} = runProbe(nm, 'interp3', Vc, Qc, 'spline', []);
+  P{end+1} = runProbe(nm, 'interp3', Vc, Qc, 'spline', -77);
+end
+% F2d. a NaN in one frame of a time series (4-D interpn, warpAffineInterp3's call)
+Vf = rand(4, 5, 3, 7) * 10; Vf(2, 3, 1, 4) = NaN;
+[y4, x4, z4, t4] = ndgrid(1:4, 1:5, 1:3, [3 3.5 4 4.5 5]);
+P{end+1} = runProbe('F2d NaN frame spline', 'interpn', Vf, [y4(:) x4(:) z4(:) t4(:)], 'spline', NaN);
+P{end+1} = runProbe('F2d NaN frame cubic', 'interpn', Vf, [y4(:) x4(:) z4(:) t4(:)], 'cubic', NaN);
+% F2e. Inf in the data
+Vf = rand(5, 6, 5) * 10; Vf(3, 4, 3) = Inf;
+[xn, yn, zn] = meshgrid(1:6, 1:5, 1:5);
+Qe = [xn(:) yn(:) zn(:); 2.5 2.5 2.5; 4.5 3.5 3.5];
+for m = {'spline', 'cubic', 'linear'}
+  P{end+1} = runProbe(['F2e Inf in the data ' m{1}], 'interp3', Vf, Qe, m{1}, []);
+end
+% F3b. 'cubic' (and 'spline') with a NaN at a corner: the edge samples 3f1-3f2+f3
+Vf = rand(6, 6, 5) * 10; Vf(1, 1, 1) = NaN;
+[xn, yn, zn] = meshgrid(1:4, 1:4, 1:3);
+Qb = [xn(:) yn(:) zn(:); 1.5 1.5 1.5; 2.5 3.5 1.5; 4.5 4.5 3.5];
+P{end+1} = runProbe('F3b NaN at a corner cubic', 'interp3', Vf, Qb, 'cubic', []);
+P{end+1} = runProbe('F3b NaN at a corner spline', 'interp3', Vf, Qb, 'spline', []);
+% F3c. 'cubic' of a volume with two rows (MATLAB's linear) and a NaN: a NaN of weight 0?
+Vf = rand(2, 5, 4) * 10; Vf(1, 3, 2) = NaN;
+[xn, yn, zn] = meshgrid(1:5, 1:2, 1:4);
+Qc2 = [xn(:) yn(:) zn(:); 2.5 1.5 1.5; 3 1 2.5];
+P{end+1} = runProbe('F3c two rows, NaN cubic', 'interp3', Vf, Qc2, 'cubic', []);
+P{end+1} = runProbe('F3c two rows, NaN linear', 'interp3', Vf, Qc2, 'linear', []);
+% F3d. 'cubic' with two frames (linear?), and a NaN beside the time nodes of a 4-D series
+Vf = rand(4, 5, 4, 2) * 10;
+Q = [2.5 3.5 2.5 1.5; 1 1 1 1; 4 5 4 2; 2.2 3.7 1.4 1.9; 2 3 2 2.5];
+P{end+1} = runProbe('F3d two frames cubic', 'interpn', Vf, Q, 'cubic', []);
+P{end+1} = runProbe('F3d two frames cubic', 'interpn', Vf, Q, 'cubic', -77);
+Vf = rand(4, 5, 4, 7) * 10; Vf(2, 3, 2, 4) = NaN;
+t = (1:7)';
+Q = [repmat([2 3 2], 7, 1) t; repmat([2 3 3], 7, 1) t; 2 3 2 3.5; 2.5 3 2 4];
+P{end+1} = runProbe('F3d 4-D NaN, time nodes cubic', 'interpn', Vf, Q, 'cubic', NaN);
+P{end+1} = runProbe('F3d 4-D NaN, time nodes linear', 'interpn', Vf, Q, 'linear', NaN);
+% F4. a spline at +-Inf without extrap: which dimension is evaluated outermost (interp3 x, interpn
+%     its first), several infinite coordinates, three and two samples
+Vf = rand(5, 6, 4) * 10;
+Qi = [-Inf 3 2; Inf 3 2; 2 -Inf 2; 2 Inf 3; 2 3 Inf; 2 3 -Inf; Inf Inf 2; -Inf 3 Inf; ...
+      2.5 Inf 2.5; Inf 3.5 2.5; 2.5 3.5 Inf; Inf 2.5 Inf];
+P{end+1} = runProbe('F4 spline at Inf', 'interp3', Vf, Qi, 'spline', []);
+P{end+1} = runProbe('F4 spline at Inf', 'interpn', Vf, Qi(:, [2 1 3]), 'spline', []);
+Af = rand(5, 6) * 10;
+Qi2 = [-Inf 3; 3 -Inf; Inf 2.5; 2.5 Inf; Inf Inf; -Inf -Inf];
+P{end+1} = runProbe('F4 spline at Inf', 'interp2', Af, Qi2, 'spline', []);
+P{end+1} = runProbe('F4 spline at Inf', 'interpn', Af, Qi2(:, [2 1]), 'spline', []);
+Vf = rand(3, 2, 4) * 10;                         % three rows (a parabola), two columns (a line)
+Qs = [Inf 2 2; -Inf 2 2; 1.5 Inf 2; 1 -Inf 2; 1 2 Inf];
+P{end+1} = runProbe('F4 spline at Inf, 3x2x4', 'interp3', Vf, Qs, 'spline', []);
+Vf = rand(4, 5, 3, 6) * 10;
+Q = [Inf 2 2 3; 2 -Inf 2 3; 2 2 Inf 3; 2 2 2 Inf; 2 2 2 -Inf];
+P{end+1} = runProbe('F4 spline at Inf, 4-D', 'interpn', Vf, Q, 'spline', []);
+ref.probes = [P{:}];
+% F5. warpAffine3's border with 'nearest': coordinates a few ulps from .5
+vol5 = rand(6, 7, 5) * 10;
+At = [1 0 0 (0.5 - 4*eps); 0 1 0 (0.5 + 4*eps); 0 0 1 -0.5; 0 0 0 1];
+warps2 = struct('method', {}, 'A', {}, 'badVal', {}, 'B', {}, 'outSize', {}, 'out', {}, 'err', {});
+for B = [0 1 2]
+  j = numel(warps2) + 1;
+  warps2(j).method = 'nearest'; warps2(j).A = At; warps2(j).badVal = NaN; warps2(j).B = B;
+  warps2(j).outSize = size(vol5);
+  try
+    warps2(j).out = warpAffine3(vol5, At, NaN, B, 'nearest'); warps2(j).err = '';
+  catch e
+    warps2(j).out = []; warps2(j).err = e.message;
+  end
+end
+ref.vol5 = vol5;
+ref.warps2 = warps2;
+
 save(fullfile(thisDir, 'reference_interp.mat'), 'ref', '-v7');
 disp(['wrote ' fullfile(thisDir, 'reference_interp.mat')]);
 
@@ -385,3 +521,26 @@ y = [y; 1.5; 1.5];
 x = [x; NaN; 1.5];
 z = [z; 1.5; NaN];
 xq = x; yq = y; zq = z;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function p = runProbe(name, fn, V, Q, method, extrap)
+% one probe of part F: fn 'interp3' (Q = [x y z]), 'interp2' (Q = [x y]) or 'interpn' (one
+% column per dimension); extrap [] = not given. Records the output (a row), the error message
+% and the last warning.
+p.name = name; p.fn = fn; p.V = V; p.sz = size(V); p.Q = Q; p.method = method;
+p.hasExtrap = ~isempty(extrap);
+if isempty(extrap), p.extrap = 0; else, p.extrap = extrap; end
+args = num2cell(Q, 1);
+if p.hasExtrap, args = [args, {method, extrap}]; else, args = [args, {method}]; end
+lastwarn('');
+try
+  switch fn
+    case 'interp3', o = interp3(V, args{:});
+    case 'interp2', o = interp2(V, args{:});
+    otherwise,      o = interpn(V, args{:});
+  end
+  p.out = o(:)'; p.err = '';
+catch e
+  p.out = []; p.err = e.message;
+end
+[p.warnMsg, p.warnId] = lastwarn;

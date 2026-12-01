@@ -2,7 +2,9 @@
 'interp' of tests/_reference.py; the tests skip while validation/reference_interp.mat is missing).
 Nothing is assumed in the port that MATLAB's file does not settle: every case MATLAB records is
 compared, and where MATLAB raised an error the port has to raise one too (ValueError or
-NotImplementedError).
+NotImplementedError). The port's one deliberate difference -- 'cubic' skips a NaN sample of weight
+exactly 0, MATLAB makes the value NaN -- is compared with ``matlab=True`` (MATLAB's rule) and the
+default is checked to differ only there.
 
 A. interp3 / interpn on random volumes of several sizes (also with a dimension of 1, 2 or 3),
    'cubic' and 'spline', extrap NaN / -77 / not given, at interior points, grid nodes, the boundary,
@@ -12,6 +14,9 @@ C. interp2 and 4-D interpn (dense and with the last dimension read frame by fram
    and 'linear' at deliberate .5 coordinates; a sliceTimeCorrect-style query of every grid point.
 D. warpAffine3 with the four methods, badVal NaN / -5, border 0 / 2, outSize.
 E. warpAffineInterp3 with the four methods, slice times, a middle, the first and the last frame.
+F. (added after the first run; skip until interp_check is run again) probes of the rules derived
+   from A-E: NaN query points with another coordinate outside, the slices a spline drops, the
+   'cubic' NaN halo, Inf in the data, a spline at +-Inf, warpAffine3's border near .5.
 
 Cubic and the other methods are compared to 1e-9 (the arithmetic is the same up to the order of the
 sums); a message lists every case that differs."""
@@ -115,14 +120,38 @@ def test_random_volumes(ref):
 
 
 def test_nan_in_the_data(ref):
+    """MATLAB's NaN rules (render/interpn.py): 'spline' drops the slices across dimension 3 that
+    hold a NaN (finite everywhere, the default); 'cubic' counts a NaN of weight 0 -- the port's
+    ``matlab=True``. The default 'cubic' keeps MATLAB's number wherever MATLAB has one and, where
+    MATLAB's is NaN only because of a NaN at weight 0, the value no NaN can change."""
     bad = []
     Vn = np.asarray(ref.nanV, dtype=float)
     q = np.asarray(ref.nanQ, dtype=float)
     for c in _items(ref.nanCases):
         extrap = float(c.extrap)
-        label = f"NaN data {c.method} extrap={extrap}"
-        _compare(label, lambda: interp3(Vn, q[:, 1], q[:, 0], q[:, 2], str(c.method), extrap),
+        m = str(c.method)
+        label = f"NaN data {m} extrap={extrap}"
+        _compare(label + " matlab=True",
+                 lambda: interp3(Vn, q[:, 1], q[:, 0], q[:, 2], m, extrap, matlab=True),
                  c.out3, _err(c, "err3"), bad)
+        if _err(c, "err3"):
+            continue
+        got = interp3(Vn, q[:, 1], q[:, 0], q[:, 2], m, extrap)
+        want = _row(c.out3)
+        fin = ~np.isnan(want)
+        _compare(label + " (default, where MATLAB is finite)", lambda: got[fin], want[fin], "", bad)
+        extra = np.isnan(want) & ~np.isnan(got)
+        if m == "spline":
+            if extra.any():
+                bad.append(f"{label}: the default differs from MATLAB's spline at {np.flatnonzero(extra)}")
+            continue
+        assert extra.any(), "the recorded nodes beside the NaN should be NaN in MATLAB's 'cubic'"
+        # those values cannot depend on the NaN sample: any number in its place gives the same
+        for fill in (0.0, 1e6):
+            Vf = np.where(np.isnan(Vn), fill, Vn)
+            alt = interp3(Vf, q[:, 1], q[:, 0], q[:, 2], m, extrap)
+            if not np.array_equal(alt[extra], got[extra]):
+                bad.append(f"{label}: default value at {np.flatnonzero(extra)} depends on the NaN sample")
     _report(bad)
 
 
@@ -232,4 +261,58 @@ def test_interpn_full_array_query(ref):
         _compare(f"full-array {m}", fn, want, _err(c, "err"), bad)
         _compare(f"full-array {m} (lazy)", fl, want, _err(c, "err"), bad)
         assert shape == (5, 6, 4)
+    _report(bad)
+
+
+def _probe_fn(p):
+    """The port's call of one part-F probe (MATLAB's rules: ``matlab=True``)."""
+    V = np.asarray(p.V, dtype=float).reshape([int(s) for s in np.ravel(p.sz)])
+    Q = np.asarray(p.Q, dtype=float).reshape(-1, V.ndim if str(p.fn) == "interpn"
+                                             else (3 if str(p.fn) == "interp3" else 2))
+    cols = [Q[:, k] for k in range(Q.shape[1])]
+    m = str(p.method)
+    has = bool(np.ravel(p.hasExtrap)[0])
+    extrap = float(np.ravel(p.extrap)[0]) if has else None
+    fn = str(p.fn)
+    if fn == "interp3":
+        return lambda: interp3(V, cols[0], cols[1], cols[2], m, extrap, matlab=True)
+    if fn == "interp2":
+        return lambda: interp2(V, cols[0], cols[1], m, extrap, matlab=True)
+    if m in ("nearest", "linear"):
+        f = interpn_nearest if m == "nearest" else interpn_linear
+        return lambda: f(V, cols, np.nan if extrap is None else extrap)
+    return lambda: interpn(V, cols, m, extrap, matlab=True)
+
+
+def test_probes_of_the_derived_rules(ref):
+    """interp_check.m part F (added after the first run): the rules render/interpn.py derived
+    from parts A-E -- NaN query points with another coordinate outside, the NaN query rule of
+    'nearest' / 'linear' in interp3 / interp2, the slices a spline drops (interp2's dimension,
+    several, too few, the last), the 'cubic' NaN halo, the linear fallback, Inf in the data, a
+    spline at +-Inf, 'cubic' with two frames -- through the port with MATLAB's switch."""
+    if "probes" not in ref:
+        pytest.skip("reference_interp.mat predates interp_check.m part F: re-run interp_check")
+    bad = []
+    for k, p in enumerate(_items(ref.probes)):
+        label = (f"probe {k + 1} {p.name}: {p.fn} {p.method} "
+                 f"extrap={float(np.ravel(p.extrap)[0]) if bool(np.ravel(p.hasExtrap)[0]) else None}")
+        _compare(label, _probe_fn(p), p.out, _err(p, "err"), bad)
+    _report(bad)
+
+
+def test_warp_affine3_border_near_ties(ref):
+    """interp_check.m part F5: warpAffine3 'nearest' with coordinates a few ulps from .5, border 0,
+    1 and 2 (the port rounds the unshifted coordinate, as MATLAB's grid 1-B..n+B)."""
+    if "warps2" not in ref:
+        pytest.skip("reference_interp.mat predates interp_check.m part F: re-run interp_check")
+    bad = []
+    vol = np.asarray(ref.vol5, dtype=float)
+    for k, w in enumerate(_items(ref.warps2)):
+        A = np.asarray(w.A, dtype=float)
+        bv = float(np.ravel(w.badVal)[0])
+        B = int(np.ravel(w.B)[0])
+        out_size = [int(s) for s in np.ravel(w.outSize)]
+        _compare(f"warpAffine3 near ties #{k + 1} B={B}",
+                 lambda: warp_affine3(vol, A, bv, B, str(w.method), out_size), w.out,
+                 _err(w, "err"), bad)
     _report(bad)
