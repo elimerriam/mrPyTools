@@ -15,8 +15,9 @@ float array. Struct values (MatStruct, MatStructArray) are recognised by their `
 ``size`` attributes, so this module does not need to import them.
 
 numbers     mround (round), mcolon (a:d:b), mlength (length)
-text        num2str, sprintf_g (sprintf('%.<n>g', x)), sprintf_i (sprintf('%i', x))
+text        num2str, str2double, sprintf_g (sprintf('%.<n>g', x)), sprintf_i (sprintf('%i', x))
 statistics  hist ([counts, centers] = hist(y, n)), nanmean, prctile, iqr
+optimization fminsearch (MATLAB's Nelder-Mead, fminsearch.m), eps_of (eps(x))
 arrays      as_row, as_floats, drop_trailing_singletons (MATLAB size)
 cells       iscell, cell_items (c{:}), as_cell_items, cell_row ({a, b, c})
 colormaps   gray, hot, hsv, jet, cool, pink, bone, copper, flag, hsv2rgb, rgb2hsv
@@ -576,3 +577,426 @@ def series_color(k: int, order=COLOR_ORDER) -> tuple:
     ``ColorOrder(mod(k-1, n)+1, :)`` of the default colour order (:data:`COLOR_ORDER`, or the
     ``order`` given)."""
     return tuple(float(c) for c in order[(int(k) - 1) % len(order)])
+
+
+# ----------------------------------------------------------------------------------------------
+# optimization: fminsearch (MATLAB's Nelder-Mead simplex search)
+# ----------------------------------------------------------------------------------------------
+__all__ += ["fminsearch", "eps_of"]
+
+_FMINSEARCH_HEADER = " Iteration   Func-count     min f(x)         Procedure"
+_FMINSEARCH_PRINT = {"notify": 1, "notify-detailed": 1, "none": 0, "off": 0, "iter": 3,
+                     "iter-detailed": 3, "final": 2, "final-detailed": 2, "simplex": 4}
+
+
+def eps_of(x) -> float:
+    """MATLAB's ``eps(x)`` of a real double scalar: the distance from ``abs(x)`` to the next
+    larger double, ``2^(floor(log2(abs(x)))-52)``; ``eps(0)`` and the subnormals' are
+    ``2^-1074``; NaN for NaN and +-Inf."""
+    x = abs(float(x))
+    if not np.isfinite(x):
+        return float("nan")
+    if x == 0.0:
+        return 5e-324
+    import math
+    _m, e = math.frexp(x)                       # x = m * 2^e, 0.5 <= m < 1
+    return max(math.ldexp(1.0, e - 53), 5e-324)
+
+
+def _max_omitnan(a) -> float:
+    """MATLAB's ``max(a(:))`` of a real array: NaN values left out; NaN when all are NaN."""
+    a = np.asarray(a, dtype=float).ravel()
+    a = a[~np.isnan(a)]
+    return float(a.max()) if a.size else float("nan")
+
+
+def _max2(a: float, b: float) -> float:
+    """MATLAB's ``max(a, b)`` of two real scalars: a NaN loses to a number."""
+    if a != a:
+        return b
+    if b != b:
+        return a
+    return a if a >= b else b
+
+
+def _sprintf_f(x: float, spec: str) -> str:
+    """``sprintf(spec, x)`` for '%f' / '%e' / '%12.6g' with MATLAB's NaN / Inf spelling."""
+    if x != x:
+        return "NaN"
+    if x in (float("inf"), float("-inf")):
+        return "Inf" if x > 0 else "-Inf"
+    return spec % x
+
+
+def fminsearch(fun, x0, options=None, *args, disp=None):
+    """MATLAB's ``[x, fval, exitflag, output] = fminsearch(fun, x0, options, varargin{:})``: the
+    Nelder-Mead simplex search of fminsearch.m (Lagarias, Reeds, Wright & Wright 1998), step by
+    step as MathWorks' file does it, so that the sequence of points -- and so the result -- is
+    MATLAB's:
+
+    * the initial simplex: ``x0`` and ``n`` points with one coordinate changed -- by 5 %
+      (``(1 + 0.05)*x(j)``) where it is not 0, set to 0.00025 where it is 0;
+    * each iteration, after MATLAB's stable ``sort`` of the n+1 values (ties keep their order,
+      NaN last): the convergence test ``max(abs(fv(1)-fv(2:n+1))) <= max(TolFun,
+      10*eps(fv(1)))`` and ``max(max(abs(v(:,2:n+1)-v(:,1)))) <= max(TolX,
+      10*eps(max(v(:,1))))`` (MATLAB's max, which leaves NaN out); then reflect (rho 1),
+      expand (chi 2) if the reflection beats the best point, keep the reflection if it beats
+      the n-th, else contract outside (psi 0.5, kept if not worse than the reflection) or
+      inside (kept if better than the worst point), else shrink every point but the best
+      towards it (sigma 0.5, n evaluations in order);
+    * the centroid ``xbar = sum(v(:,1:n), 2)/n`` summed left to right; the loop runs while
+      ``func_evals < MaxFunEvals && itercount < MaxIter``.
+
+    ``fun(x, *args)`` gets ``x`` in the shape of ``x0`` (a fresh array each call, filled in
+    column-major order as MATLAB's ``x(:) = ...``) and returns a real scalar. ``options``: a dict
+    with optimset's names (case-insensitive; a missing or None / empty value takes the default):
+    'TolX' and 'TolFun' (1e-4), 'MaxFunEvals' and 'MaxIter' (``200*numel(x0)``; the string
+    '200*numberofvariables' too), 'Display' ('notify' -- the default: a message only when a
+    limit stops the search --, 'off'/'none', 'iter', 'final', 'simplex', and their '-detailed'
+    forms), 'FunValCheck' ('on': an error when ``fun`` returns NaN). 'OutputFcn' and 'PlotFcns'
+    are not ported (NotImplementedError). What MATLAB prints goes to ``disp`` (one call per line
+    MATLAB's disp / fprintf writes; default ``print``).
+
+    Returns ``(x, fval, exitflag, output)``: ``x`` in the shape of ``x0``, ``fval`` a float,
+    ``exitflag`` 1 (converged) or 0 (MaxFunEvals or MaxIter reached), ``output`` a dict with
+    'iterations', 'funcCount', 'algorithm' ('Nelder-Mead simplex direct search') and 'message'
+    (MATLAB's text). Differences: ``x0`` of any real type is taken as double (MATLAB refuses a
+    non-double x0); a complex function value raises ValueError (MATLAB would compare real parts
+    and sort by modulus); the 'simplex' display prints numpy's text of v and fv, not MATLAB's
+    'format short e'."""
+    opts = {} if options is None else {str(k).lower(): val for k, val in dict(options).items()}
+
+    def option(name, default):
+        val = opts.get(name.lower())
+        if val is None or (not isinstance(val, str) and np.size(val) == 0):
+            return default
+        return val
+
+    if disp is None:
+        disp = print
+    x0 = np.array(x0, dtype=float)
+    shape = x0.shape
+    n = int(x0.size)
+    tolx = float(np.asarray(option("TolX", 1e-4)).item())
+    tolf = float(np.asarray(option("TolFun", 1e-4)).item())
+    maxfun = option("MaxFunEvals", 200 * n)
+    maxiter = option("MaxIter", 200 * n)
+    if isinstance(maxfun, str):
+        if maxfun.lower() != "200*numberofvariables":
+            raise ValueError("Option 'MaxFunEvals' must be an integer value if not the default.")
+        maxfun = 200 * n
+    if isinstance(maxiter, str):
+        if maxiter.lower() != "200*numberofvariables":
+            raise ValueError("Option 'MaxIter' must be an integer value if not the default.")
+        maxiter = 200 * n
+    maxfun = np.asarray(maxfun).item()
+    maxiter = np.asarray(maxiter).item()
+    prnt = _FMINSEARCH_PRINT.get(str(option("Display", "notify")).lower(), 1)
+    fun_val_check = str(option("FunValCheck", "off")).lower() == "on"
+    if option("OutputFcn", None) is not None or option("PlotFcns", None) is not None:
+        raise NotImplementedError("fminsearch: OutputFcn and PlotFcns are not ported")
+    fname = getattr(fun, "__name__", repr(fun))
+
+    def evaluate(column):
+        x = np.array(column, dtype=float).reshape(shape, order="F")
+        f = np.asarray(fun(x, *args))
+        if f.size != 1:
+            raise ValueError("fminsearch: the function must return a scalar")
+        f = f.reshape(()).item()
+        if isinstance(f, complex):
+            if fun_val_check:
+                raise ValueError(f"User function '{fname}' returned a complex value when "
+                                 "evaluated;\n FMINSEARCH cannot continue.")
+            raise ValueError("fminsearch: complex function values are not supported")
+        f = float(f)
+        if fun_val_check and f != f:
+            raise ValueError(f"User function '{fname}' returned NaN when evaluated;\n "
+                             "FMINSEARCH cannot continue.")
+        return f
+
+    def iter_line(itercount, func_evals, f, how):
+        disp(" %5.0f        %5.0f     %s         %s" % (itercount, func_evals,
+                                                         _sprintf_f(f, "%12.6g").rjust(12), how))
+
+    def simplex_display(how, v, fv, func_evals):
+        disp(" ")
+        disp(how)
+        disp("v = ")
+        disp(str(v))
+        disp("fv = ")
+        disp(str(fv))
+        disp("func_evals = ")
+        disp(str(func_evals))
+
+    rho, chi, psi, sigma = 1, 2, 0.5, 0.5
+    xin = x0.ravel(order="F").copy()
+    v = np.zeros((n, n + 1))
+    fv = np.zeros(n + 1)
+    v[:, 0] = xin
+    fv[0] = evaluate(xin)
+    func_evals = 1
+    itercount = 0
+    how = ""
+    if prnt == 3:
+        disp(" ")
+        disp(_FMINSEARCH_HEADER)
+        iter_line(itercount, func_evals, fv[0], how)
+    elif prnt == 4:
+        simplex_display(how, v, fv, func_evals)
+
+    # the rest of the initial simplex (L. Pfeffer's suggestion)
+    usual_delta = 0.05
+    zero_term_delta = 0.00025
+    for j in range(n):
+        y = xin.copy()
+        if y[j] != 0:
+            y[j] = (1 + usual_delta) * y[j]
+        else:
+            y[j] = zero_term_delta
+        v[:, j + 1] = y
+        fv[j + 1] = evaluate(y)
+    order = np.argsort(fv, kind="stable")
+    fv = fv[order]
+    v = v[:, order]
+    how = "initial simplex"
+    itercount += 1
+    func_evals = n + 1
+    if prnt == 3:
+        iter_line(itercount, func_evals, fv[0], how)
+    elif prnt == 4:
+        simplex_display(how, v, fv, func_evals)
+
+    while func_evals < maxfun and itercount < maxiter:
+        if (_max_omitnan(np.abs(fv[0] - fv[1:])) <= _max2(tolf, 10 * eps_of(fv[0]))
+                and _max_omitnan(np.abs(v[:, 1:] - v[:, :1]))
+                <= _max2(tolx, 10 * eps_of(_max_omitnan(v[:, 0])))):
+            break
+        # xbar = the average of the n (not n+1) best points: sum(v(:,1:n), 2)/n, left to right
+        total = np.zeros(n)
+        for k in range(n):
+            total = total + v[:, k]
+        xbar = total / n
+        xr = (1 + rho) * xbar - rho * v[:, -1]
+        fxr = evaluate(xr)
+        func_evals += 1
+        if fxr < fv[0]:
+            xe = (1 + rho * chi) * xbar - rho * chi * v[:, -1]
+            fxe = evaluate(xe)
+            func_evals += 1
+            if fxe < fxr:
+                v[:, -1] = xe
+                fv[-1] = fxe
+                how = "expand"
+            else:
+                v[:, -1] = xr
+                fv[-1] = fxr
+                how = "reflect"
+        else:                                   # fv(1) <= fxr
+            if fxr < fv[n - 1]:
+                v[:, -1] = xr
+                fv[-1] = fxr
+                how = "reflect"
+            else:                               # fxr >= fv(n): contract
+                if fxr < fv[-1]:                # outside
+                    xc = (1 + psi * rho) * xbar - psi * rho * v[:, -1]
+                    fxc = evaluate(xc)
+                    func_evals += 1
+                    if fxc <= fxr:
+                        v[:, -1] = xc
+                        fv[-1] = fxc
+                        how = "contract outside"
+                    else:
+                        how = "shrink"
+                else:                           # inside
+                    xcc = (1 - psi) * xbar + psi * v[:, -1]
+                    fxcc = evaluate(xcc)
+                    func_evals += 1
+                    if fxcc < fv[-1]:
+                        v[:, -1] = xcc
+                        fv[-1] = fxcc
+                        how = "contract inside"
+                    else:
+                        how = "shrink"
+                if how == "shrink":
+                    for j in range(1, n + 1):
+                        v[:, j] = v[:, 0] + sigma * (v[:, j] - v[:, 0])
+                        fv[j] = evaluate(v[:, j])
+                    func_evals += n
+        order = np.argsort(fv, kind="stable")
+        fv = fv[order]
+        v = v[:, order]
+        itercount += 1
+        if prnt == 3:
+            iter_line(itercount, func_evals, fv[0], how)
+        elif prnt == 4:
+            simplex_display(how, v, fv, func_evals)
+
+    x = v[:, 0].reshape(shape, order="F").copy()
+    fval = float(fv[0])
+    if func_evals >= maxfun:
+        msg = ("Exiting: Maximum number of function evaluations has been exceeded\n"
+               "         - increase MaxFunEvals option.\n"
+               f"         Current function value: {_sprintf_f(fval, '%f')} \n")
+        if prnt > 0:
+            disp(" ")
+            disp(msg)
+        exitflag = 0
+    elif itercount >= maxiter:
+        msg = ("Exiting: Maximum number of iterations has been exceeded\n"
+               "         - increase MaxIter option.\n"
+               f"         Current function value: {_sprintf_f(fval, '%f')} \n")
+        if prnt > 0:
+            disp(" ")
+            disp(msg)
+        exitflag = 0
+    else:
+        msg = ("Optimization terminated:\n"
+               f" the current x satisfies the termination criteria using OPTIONS.TolX of "
+               f"{_sprintf_f(tolx, '%e')} \n"
+               f" and F(X) satisfies the convergence criteria using OPTIONS.TolFun of "
+               f"{_sprintf_f(tolf, '%e')} \n")
+        if prnt > 1:
+            disp(" ")
+            disp(msg)
+        exitflag = 1
+    output = {"iterations": itercount, "funcCount": func_evals,
+              "algorithm": "Nelder-Mead simplex direct search", "message": msg}
+    return x, fval, exitflag, output
+
+
+# ----------------------------------------------------------------------------------------------
+# str2double
+# ----------------------------------------------------------------------------------------------
+__all__ += ["str2double"]
+
+import re as _re  # noqa: E402  (this section's own helper)
+
+#: what MATLAB's sscanf '%f' reads: an optional sign, then digits with an optional decimal point
+#: (or a decimal point and digits) and an optional exponent e / E -- not d / D: str2double('1d3')
+#: is NaN although 1d3 is a MATLAB literal --, or Inf / NaN in any case
+_SCAN_FLOAT = _re.compile(r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[iI][nN][fF]|[nN][aA][nN])")
+_WHITE = " \t\n\v\f\r"
+
+
+def _sscanf(s: str, fmt):
+    """MATLAB's ``[a,count,errmsg,nextindex] = sscanf(s, fmt, numel(fmt))`` for the formats
+    str2double uses -- a list of 'f' (``%f``: leading white space skipped, then a number),
+    ' ' (white space in the format: any amount, also none) and a string of characters
+    (``%1[...]``: one of them, white space not skipped) -- as ``(values, complete)``: the
+    values read (a character as itself), and whether the whole text was read without a
+    matching failure (``isempty(errmsg) && nextindex > numel(s)``; running out of text before
+    the format is not a failure)."""
+    p, n, out = 0, len(s), []
+    for tok in fmt:
+        if tok == " ":
+            while p < n and s[p] in _WHITE:
+                p += 1
+            continue
+        if tok == "f":
+            q = p
+            while q < n and s[q] in _WHITE:
+                q += 1
+            if q >= n:
+                return out, True                    # (the text ran out: no failure)
+            m = _SCAN_FLOAT.match(s, q)
+            if m is None:
+                return out, False
+            out.append(float(m.group(0)))
+            p = m.end()
+            continue
+        if p >= n:
+            return out, True
+        if s[p] not in tok:
+            return out, False
+        out.append(s[p])
+        p += 1
+    return out, p >= n
+
+
+def _sign(c: str) -> float:
+    """``-(c - 44)`` of a '+' (43) or a '-' (45): str2double.m's sign of a character read."""
+    return 1.0 if c == "+" else -1.0
+
+
+def _imag(x: float) -> complex:
+    """``x * i`` as MATLAB computes it (a real times the imaginary unit: ``x*0 + x*1 i``)."""
+    return complex(x * 0.0, x)
+
+
+def _str2double_one(s):
+    if not isinstance(s, str):
+        return float("nan")                       # (str2double of a number, [] or {} is NaN)
+    # the simple case, something like 5.75: one number and nothing else
+    a, complete = _sscanf(s, ["f"])
+    if complete and len(a) == 1:
+        return a[0]
+    s = s.rstrip(_WHITE + "\x00")                 # deblank
+    if not s:
+        return float("nan")
+    s = s.replace(",", "")                        # commas -- thousands separators -- go
+    # 123, 123i, 123i + 45, or 123i - 45
+    a, complete = _sscanf(s, ["f", " ", "ij", " ", "+-", " ", "f"])
+    if complete:
+        if len(a) == 1:
+            return a[0]
+        if len(a) == 2:
+            return _imag(a[0])
+        if len(a) == 4:
+            return complex(_sign(a[2]) * a[3], a[0])
+        return float("nan")
+    # 123 + 23i or 123 - 23i
+    a, complete = _sscanf(s, ["f", " ", "+-", " ", "f", " ", "ij"])
+    if complete:
+        return complex(a[0], _sign(a[1]) * a[2]) if len(a) == 4 else float("nan")
+    # i, i + 45, or i - 45
+    a, complete = _sscanf(s, [" ", "ij", " ", "+-", " ", "f"])
+    if complete:
+        if len(a) == 1:
+            return complex(0.0, 1.0)
+        if len(a) == 3:
+            return complex(_sign(a[1]) * a[2], 1.0)
+        return float("nan")
+    # 123 + i or 123 - i
+    a, complete = _sscanf(s, ["f", " ", "+-", " ", "ij"])
+    if complete:
+        if len(a) == 1:
+            return a[0]
+        if len(a) == 3:
+            return complex(a[0], _sign(a[1]))
+        return float("nan")
+    # -i, -i + 45, or -i - 45
+    a, complete = _sscanf(s, [" ", "+-", " ", "ij", " ", "+-", " ", "f"])
+    if complete:
+        if len(a) == 2:
+            return _imag(_sign(a[0]))
+        if len(a) == 4:
+            return complex(_sign(a[2]) * a[3], _sign(a[0]))
+        return float("nan")
+    # 123 + 23*i or 123 - 23*i
+    a, complete = _sscanf(s, ["f", " ", "+-", " ", "f", " ", "*", " ", "ij"])
+    if complete:
+        return complex(a[0], _sign(a[1]) * a[2]) if len(a) == 5 else float("nan")
+    return float("nan")
+
+
+def str2double(s):
+    """MATLAB's ``str2double``: the number a text holds -- a ``float``, or a ``complex`` for
+    text that holds a complex number --, NaN when it holds none.
+
+    MATLAB's documented rules, by the steps of its str2double.m (the M-file it was before it
+    became built in): text that reads as one number as sscanf's ``%f`` reads it (white space
+    before it) is that number; otherwise trailing white space is dropped, every comma is taken
+    out (thousands separators -- also misplaced ones: '4,01' gives 401) and the forms ``a``,
+    ``bi``, ``bi+a``, ``a+bi``, ``i``, ``i+a``, ``a+i``, ``-i``, ``-i+a`` and ``a+b*i`` are tried
+    (white space allowed around the sign and before the unit, ``i`` or ``j``). A number has an
+    optional sign, digits with an optional decimal point ('5.', '.5') and an optional exponent
+    with e or E -- not d or D ('1d3' is NaN, though 1d3 is a MATLAB literal) --, or is Inf or NaN
+    in any case. Hexadecimal ('0x10'), underscores ('1_0') or anything else make it NaN. Text that
+    is not a str (a number, None) is NaN. A list, tuple or object array of texts gives a float
+    array of their values (complex when one is), the input's shape."""
+    if isinstance(s, (list, tuple)) or (isinstance(s, np.ndarray) and s.dtype == object):
+        arr = np.asarray(s, dtype=object)
+        vals = [_str2double_one(x) for x in arr.ravel(order="F")]
+        dtype = complex if any(isinstance(v, complex) for v in vals) else float
+        return np.array(vals, dtype=dtype).reshape(arr.shape, order="F")
+    return _str2double_one(s)

@@ -16,6 +16,9 @@ check-session <session>      report groups with more auxParams than scans, which
                              anatomy header storing pixdim(6:8) other than 1 (MATLAB's File >
                              Import flat); changes nothing; exit status 1 if found
 gui [session] [--read-only]  open the mrLoadRet window (needs the 'gui' extra)
+align [dest] [src] [--read-only]
+                             open the mrAlign window, loading the destination (volume) and
+                             source (inplane) files given (needs the 'gui' extra)
 """
 
 from __future__ import annotations
@@ -428,6 +431,17 @@ def main(argv=None):
     pg.add_argument("--read-only", action="store_true", help="do not save mrLastView.mat on quit")
     pg.set_defaults(func=lambda a: __import__("mrpytools.gui.app", fromlist=["main"]).main(
         [a.session] + (["--read-only"] if a.read_only else [])))
+    pa = sub.add_parser("align", help="open the mrAlign window (align a source anatomy to a "
+                                      "destination volume)")
+    pa.add_argument("destination", nargs="?", default=None,
+                    help="destination (volume) NIfTI file, loaded as File > Load Destination")
+    pa.add_argument("source", nargs="?", default=None,
+                    help="source (inplane) NIfTI file, loaded as File > Load Source")
+    pa.add_argument("--read-only", action="store_true",
+                    help="refuse every command that writes a file")
+    pa.set_defaults(func=lambda a: __import__("mrpytools.align.app", fromlist=["main"]).main(
+        (["--read-only"] if a.read_only else [])
+        + [x for x in (a.destination, a.source) if x is not None]))
     args = p.parse_args(argv)
     return args.func(args)
 

@@ -197,53 +197,304 @@ def sqrtm_real(M):
     return np.real(Y)
 
 
-def est_motion3(vol1, vol2, rot_flag=True, robust_flag=False, phase_flag=False, crop=None, CB=None, SC=None):
-    """``M = estMotion3(vol1, vol2, rotFlag, robustFlag, phaseFlag, crop, CB, SC)``: one Gauss-Newton step
-    of the gradient-based rigid (``rot_flag``) or affine motion estimate between two volumes (y, x, z).
-    ``crop`` = [[y0 x0 z0], [y1 x1 z1]] (1-based, inclusive)."""
+def _conv_valid_at(a, k, axis, pos):
+    """:func:`conv_valid` along ``axis`` evaluated only at the output positions ``pos`` (a slice
+    of the 'valid' output's indices): the same additions in the same order, so bit-identical to
+    that part of the whole result."""
+    k = np.asarray(k, dtype=float)
+    m = len(k)
+    out = 0
+    for j in range(m):
+        sl = [slice(None)] * a.ndim
+        sl[axis] = slice(pos.start + m - 1 - j, pos.stop + m - 1 - j, pos.step)
+        out = out + k[j] * a[tuple(sl)]
+    return out
+
+
+def _derivatives3_chunks(vol1, vol2, iy, ix, iz, phase_flag=False, chunk_slices=8):
+    """``[fx,fy,fz,ft] = computeDerivatives3(vol1, vol2, 'valid')`` at the positions ``iy`` x
+    ``ix`` x ``iz`` only (0-based indices into the 'valid' arrays, each an arithmetic sequence of
+    step 2, as estMotion3 subsamples them), a few of the ``iz`` at a time: yields ``(c0, c1, fx,
+    fy, fz, ft)`` for ``iz[c0:c1]``, Fortran-ordered. The same convolutions in the same order as
+    :func:`compute_derivatives3` on the whole volumes, so bit-identical to its values there. With
+    ``phase_flag`` the volumes are ``exp(1i*vol)`` and the derivatives complex, as MATLAB's
+    (compute_derivatives3 casts complex input to real)."""
+    def as_slice(idx):
+        return slice(int(idx[0]), int(idx[-1]) + 1, 2 if len(idx) > 1 else 1)
+
+    if len(iy) == 0 or len(ix) == 0 or len(iz) == 0:
+        return
+    ysl, xsl = as_slice(iy), as_slice(ix)
+    cplx = bool(phase_flag) or np.iscomplexobj(vol1) or np.iscomplexobj(vol2)
+
+    def one(slab, zsl):
+        if phase_flag:
+            v = np.exp(1j * np.asarray(slab, dtype=float))
+        elif cplx:
+            v = np.asarray(slab, dtype=complex)
+        else:
+            v = np.asarray(slab, dtype=float)
+        dz = _conv_valid_at(_conv_valid_at(_conv_valid_at(v, _DFILTER, 2, zsl), _FILTER, 1, xsl),
+                            _FILTER, 0, ysl)
+        t = _conv_valid_at(v, _FILTER, 2, zsl)
+        dx = _conv_valid_at(_conv_valid_at(t, _DFILTER, 1, xsl), _FILTER, 0, ysl)
+        tf = _conv_valid_at(t, _FILTER, 1, xsl)
+        dy = _conv_valid_at(tf, _DFILTER, 0, ysl)
+        blur = _conv_valid_at(tf, _FILTER, 0, ysl)
+        return dx, dy, dz, blur
+
+    for c0 in range(0, len(iz), chunk_slices):
+        kz = iz[c0:c0 + chunk_slices]
+        lo, hi = int(kz[0]), int(kz[-1]) + len(_FILTER)       # the input slices kz .. kz+4
+        zsl = slice(0, int(kz[-1]) - lo + 1, 2 if len(kz) > 1 else 1)
+        dx1, dy1, dz1, b1 = one(vol1[:, :, lo:hi], zsl)
+        dx2, dy2, dz2, b2 = one(vol2[:, :, lo:hi], zsl)
+        yield (c0, c0 + len(kz), np.asfortranarray((dx1 + dx2) / 2),
+               np.asfortranarray((dy1 + dy2) / 2), np.asfortranarray((dz1 + dz2) / 2),
+               np.asfortranarray(b2 - b1))
+
+
+#: est_motion3's systems with more equations than this are solved blockwise (_weighted_step)
+BLOCKWISE_ROWS = 1_000_000
+
+
+def _weighted_step(A, w, b, pant, rcond):
+    """robust_mest's weighted least-squares step ``pinv(A.*w) * ((b - A*pant).*w)``.
+
+    Up to :data:`BLOCKWISE_ROWS` equations: ``np.linalg.pinv(Aw, rcond=rcond) @ bw`` with numpy's
+    pinv operations in numpy's order (the same numbers as robust_mest), holding less at a time --
+    ``Aw`` is let go once its SVD is made, ``u`` once the result's factor is formed. More
+    equations (mrAlign's fine alignment of a high-resolution source: 2.7 million): the same
+    pseudo-inverse solution from a blockwise QR of ``[Aw bw]`` (TSQR, 200 000 rows at a time) --
+    ``Aw = Q*R``, ``pinv(Aw)*bw = pinv(R)*(Q'*bw)``, R's SVD with pinv's cutoff ``rcond*max(s)`` --
+    which agrees to rounding (~1e-14 relative) and needs no m x n copy of the system (numpy's SVD
+    of the whole matrix holds four)."""
+    m = A.shape[0]
+    if m > BLOCKWISE_ROWS and not np.iscomplexobj(A) and A.shape[1] > 0:
+        return _weighted_step_blockwise(A, w, b, pant, rcond)
+    Aw = A * w[:, None]
+    bw = (b - A @ pant) * w
+    if Aw.shape[0] == 0 or Aw.shape[1] == 0 or np.iscomplexobj(Aw):
+        return np.linalg.pinv(Aw, rcond=rcond) @ bw
+    u, s, vt = np.linalg.svd(Aw, full_matrices=False)
+    del Aw
+    rc = np.asarray(rcond)
+    cutoff = rc[..., np.newaxis] * np.amax(s, axis=-1, keepdims=True)
+    large = s > cutoff
+    s = np.divide(1, s, where=large, out=s)
+    s[~large] = 0
+    t = np.multiply(s[..., np.newaxis], np.transpose(u))
+    del u
+    res = np.matmul(np.transpose(vt), t)
+    del t
+    return res @ bw
+
+
+def _weighted_step_blockwise(A, w, b, pant, rcond, block=200_000):
+    """:func:`_weighted_step` for a tall system, by a blockwise QR (see there)."""
+    m, n = A.shape
+    tri = []
+    for i in range(0, m, block):
+        Ai = A[i:i + block]
+        wi = w[i:i + block]
+        aug = np.empty((Ai.shape[0], n + 1))
+        aug[:, :n] = Ai * wi[:, None]
+        aug[:, n] = (b[i:i + block] - Ai @ pant) * wi
+        tri.append(np.linalg.qr(aug, mode="r"))
+    R_aug = np.linalg.qr(np.vstack(tri), mode="r")
+    R = R_aug[:n, :n]
+    c = R_aug[:n, n]                                # Q' * bw
+    u, s, vt = np.linalg.svd(R)
+    cutoff = np.asarray(rcond) * np.amax(s)
+    large = s > cutoff
+    sinv = np.zeros_like(s)
+    sinv[large] = 1 / s[large]
+    return vt.T @ (sinv * (u.T @ c))
+
+
+def _robust_mest_lean(A, b, CB=None, SC=None):
+    """:func:`robust_mest` with its least-squares step as :func:`_weighted_step`: up to
+    :data:`BLOCKWISE_ROWS` equations the same numbers (tests/test_align_compute.py compares the
+    two bit for bit) with a few hundred MB less held for large systems; beyond, the blockwise
+    solution (the same to rounding). (robust_mest itself is left as it was: motion compensation
+    calls it.)"""
+    CB = 4.685 if CB is None or np.size(CB) == 0 else CB
+    SC = 1.4826 if SC is None or np.size(SC) == 0 else SC
+    ne, ni = A.shape
+    maxiter = 100
+    eps = np.finfo(float).eps
+    eant, eact = np.inf, [1e20]
+    w = np.ones(ne)
+    r = w.copy()
+    niter = 1
+    pact = np.zeros(ni)
+    rcond = max(A.shape) * eps
+    want = w
+    pant = pact
+    while eant > eact[niter - 1] and niter < maxiter and eact[niter - 1] > eps:
+        niter += 1
+        eant = eact[niter - 2]
+        pant = pact
+        want = w
+        if niter > 2:
+            sigma = SC * np.median(np.abs(r - np.median(r)))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                r = r / sigma
+                w = (1 - np.abs(r / CB) ** 2) * (np.abs(r) <= CB)
+            if not np.all(np.isfinite(w)):
+                # MATLAB: r/sigma with sigma = 0 makes NaN weights and svd errors on them
+                raise np.linalg.LinAlgError(
+                    "robustMest: the residuals' median absolute deviation is 0 (more than half "
+                    "of the equations are fitted exactly), the robust weights are NaN")
+        pact = pant + _weighted_step(A, w, b, pant, rcond)
+        r = b - A @ pact
+        with np.errstate(invalid="ignore", divide="ignore"):
+            eact.append(float(np.sum((w * np.abs(r)) ** 2) / np.sum(w ** 2)))
+    if eact[niter - 1] > eant:
+        return pant, want
+    return pact, w
+
+
+def _rows_up(a, src, dst, n, block=65536):
+    """``a[dst:dst+n] = a[src:src+n]`` in place, for ``dst <= src`` (est_motion3's imaginary
+    rows moved up behind the real ones): a block of rows at a time from the top -- a block never
+    overwrites a row not yet copied, and numpy copies a block that overlaps its own source
+    through a temporary of the block's size."""
+    if src == dst or n == 0:
+        return
+    for i in range(0, n, block):
+        j = min(i + block, n)
+        a[dst + i:dst + j] = a[src + i:src + j]
+
+
+def est_motion3(vol1, vol2, rot_flag=True, robust_flag=False, phase_flag=False, crop=None, CB=None, SC=None,
+                mask=None, return_weights=False):
+    """``[M, w] = estMotion3(vol1, vol2, rotFlag, robustFlag, phaseFlag, crop, CB, SC, mask)``: one Gauss-Newton
+    step of the gradient-based rigid (``rot_flag``) or affine motion estimate between two volumes (y, x, z).
+    ``crop`` = [[y0 x0 z0], [y1 x1 z1]] (1-based, inclusive).
+
+    ``mask`` (MATLAB's ninth argument; mrAlign's Ignore Zero Voxels): an array of the volumes' size whose
+    false (0) voxels take no part -- MATLAB cuts it to the 'valid' derivatives' size (``mask(3:end-2,
+    3:end-2, 3:end-2)``) and sets the derivatives there to NaN, which leaves those voxels out. None or empty:
+    no mask (as before). ``phase_flag``: the volumes are phases, the estimate made on ``exp(1i*vol)``.
+
+    The derivatives are computed only at the voxels the estimate uses (every second one inside the crop),
+    each with the arithmetic of :func:`compute_derivatives3` on the whole volumes -- the result is
+    bit-identical, and a 320 x 320 x 224 pair needs ~150 MB instead of ~2 GB of temporaries. With complex
+    derivatives (the phase flag) the real and imaginary parts of the equations are written into one real
+    array in MATLAB's ``[real(A); imag(A)]`` order, bit for bit what stacking a complex A gives, without
+    the complex copy (half the system's memory: ~260 MB less on mrAlign's fine run of a 0.7 mm source).
+
+    Returns ``M`` (4x4); with ``return_weights`` ``(M, w)``, ``w`` MATLAB's second output: the robust
+    estimator's weights on the subsampled grid (``w3d = zeros(dimsS); w3d(pts) = w``), None without
+    ``robust_flag`` (MATLAB's [])."""
     vol1, vol2 = np.asarray(vol1), np.asarray(vol2)
     shape = vol1.shape
     if crop is None or np.size(crop) == 0:
         crop = np.array([[1, 1, 1], list(shape)], dtype=float)
     crop = np.array(crop, dtype=float)
-    if phase_flag:
-        vol1, vol2 = np.exp(1j * vol1), np.exp(1j * vol2)
-    fx, fy, fz, ft = compute_derivatives3(vol1, vol2)
     ninvalid = 2
     crop[0] = np.maximum(crop[0] - ninvalid, [1, 1, 1])
     crop[1] = np.minimum(crop[1] - ninvalid, np.array(shape) - 2 * ninvalid)
     iy = np.arange(int(crop[0, 0]), int(crop[1, 0]) + 1, 2) - 1
     ix = np.arange(int(crop[0, 1]), int(crop[1, 1]) + 1, 2) - 1
     iz = np.arange(int(crop[0, 2]), int(crop[1, 2]) + 1, 2) - 1
-    sel = np.ix_(iy, ix, iz)
-    fx, fy, fz, ft = fx[sel], fy[sel], fz[sel], ft[sel]
-    ygrid, xgrid, zgrid = (a.astype(float) for a in np.meshgrid(iy + 3, ix + 3, iz + 3, indexing="ij"))
-    good = ~(np.isnan(fx) | np.isnan(fy) | np.isnan(fz) | np.isnan(ft))
-    # MATLAB find() / pts(:) order is column-major, irrelevant for the least squares but kept
-    sel_idx = np.flatnonzero(good.ravel(order="F"))
-    fxv, fyv, fzv, ftv = (a.ravel(order="F")[sel_idx] for a in (fx, fy, fz, ft))
-    xv, yv, zv = (a.ravel(order="F")[sel_idx] for a in (xgrid, ygrid, zgrid))
-    if rot_flag:
-        A = np.column_stack([fxv, fyv, fzv, fzv * yv - fyv * zv, fxv * zv - fzv * xv, fyv * xv - fxv * yv])
+    m = None
+    if mask is not None and np.size(mask) > 0:
+        # mask = mask(3:end-2, 3:end-2, 3:end-2): the 'valid' derivatives' size
+        m = np.asarray(mask)
+        m = m[ninvalid:m.shape[0] - ninvalid, ninvalid:m.shape[1] - ninvalid, ninvalid:m.shape[2] - ninvalid]
+        if m.shape != tuple(s - 2 * ninvalid for s in shape):
+            raise ValueError("estMotion3: the mask must have the volumes' size")
+    # The equations, slab of subsampled slices after slab: the points of a slab are a block of the
+    # column-major order (z varies slowest), so the rows come in MATLAB's order -- pts = find(...)
+    # over the subsampled, cropped grid --, each row computed as from the whole arrays.
+    dims_s = (len(iy), len(ix), len(iz))
+    ny_s, nx_s = dims_s[0], dims_s[1]
+    per_slice = ny_s * nx_s
+    cplx = bool(phase_flag) or np.iscomplexobj(vol1) or np.iscomplexobj(vol2)
+    ncol = 6 if rot_flag else 12
+    nmax = int(np.prod(dims_s))
+    # Complex derivatives (the phase flag, complex volumes): MATLAB solves A = [real(A); imag(A)],
+    # b = [real(b); imag(b)]. The two parts go straight into one real array -- the real parts of
+    # the rows from row 0, the imaginary parts from row nmax, moved up behind the real ones at the
+    # end -- with no complex copy of the system (each part of a product of a complex derivative
+    # and a real coordinate is that part times the coordinate, as MATLAB computes it).
+    A = np.empty((2 * nmax if cplx else nmax, ncol))   # (untouched rows cost nothing)
+    b = np.empty(A.shape[0])
+    sel_parts = []
+    n = 0
+    for c0, c1, fx, fy, fz, ft in _derivatives3_chunks(vol1, vol2, iy, ix, iz, phase_flag):
+        if m is not None:
+            # fxVol(~mask) = NaN; fyVol(~mask) = NaN; ... (at the points used)
+            off = ~m[np.ix_(iy, ix, iz[c0:c1])].astype(bool)
+            for a in (fx, fy, fz, ft):
+                a[off] = np.nan
+        good = ~(np.isnan(fx) | np.isnan(fy) | np.isnan(fz) | np.isnan(ft))
+        sel = np.flatnonzero(good.ravel(order="F"))          # column-major within the slab
+        k = sel.size
+        if k == 0:
+            continue
+        # xgrid(pts), ygrid(pts), zgrid(pts): meshgrid's whole numbers, from the indices
+        yv = (iy[sel % ny_s] + 3).astype(float)
+        xv = (ix[(sel // ny_s) % nx_s] + 3).astype(float)
+        zv = (iz[c0 + sel // per_slice] + 3).astype(float)
+        fxv, fyv, fzv, ftv = (a.ravel(order="F")[sel] for a in (fx, fy, fz, ft))
+        if cplx:
+            parts = ((fxv.real, fyv.real, fzv.real, ftv.real, n),
+                     (fxv.imag, fyv.imag, fzv.imag, ftv.imag, nmax + n))
+        else:
+            parts = ((fxv, fyv, fzv, ftv, n),)
+        for gx, gy, gz, gt, r0 in parts:
+            rows = A[r0:r0 + k]
+            if rot_flag:
+                rows[:, 0] = gx
+                rows[:, 1] = gy
+                rows[:, 2] = gz
+                rows[:, 3] = gz * yv - gy * zv
+                rows[:, 4] = gx * zv - gz * xv
+                rows[:, 5] = gy * xv - gx * yv
+            else:
+                for c, col in enumerate((xv * gx, yv * gx, zv * gx, gx, xv * gy, yv * gy,
+                                         zv * gy, gy, xv * gz, yv * gz, zv * gz, gz)):
+                    rows[:, c] = col
+            b[r0:r0 + k] = -gt
+        del fxv, fyv, fzv, ftv, parts
+        if return_weights:
+            sel_parts.append(sel + c0 * per_slice)
+        n += k
+    if cplx:
+        _rows_up(A, nmax, n, n)
+        _rows_up(b, nmax, n, n)
+        A = A[:2 * n]
+        b = b[:2 * n]
     else:
-        A = np.column_stack([xv * fxv, yv * fxv, zv * fxv, fxv, xv * fyv, yv * fyv, zv * fyv, fyv,
-                             xv * fzv, yv * fzv, zv * fzv, fzv])
-    b = -ftv
-    complex_flag = np.iscomplexobj(A) or np.iscomplexobj(b)
-    if complex_flag:
-        A = np.vstack([A.real, A.imag])
-        b = np.concatenate([b.real, b.imag])
+        A = A[:n]
+        b = b[:n]
+    sel_idx = np.concatenate(sel_parts) if sel_parts else np.zeros(0, dtype=np.int64)
+    complex_flag = cplx
+    w3d = None
     if robust_flag:
-        p, _ = robust_mest(A, b, CB, SC)
+        p, w = _robust_mest_lean(A, b, CB, SC)
+        if return_weights:
+            if complex_flag:
+                # rearrange the weights and return them in complex form
+                half = len(w) // 2
+                w = w[:half] + 1j * w[half:]
+            # w3d = zeros(dimsS); w3d(pts) = w (pts: column-major indices)
+            flat = np.zeros(int(np.prod(dims_s)), dtype=w.dtype)
+            flat[sel_idx] = w
+            w3d = flat.reshape(dims_s, order="F")
     else:
         p = np.linalg.lstsq(A, b, rcond=None)[0]
     if rot_flag:
         M = np.eye(4)
         M[:3, :3] = quat_r2mat(quat_rot(p[3:6]))
         M[:3, 3] = p[:3]
-        return M
-    return np.array([[1 + p[0], p[1], p[2], p[3]], [p[4], 1 + p[5], p[6], p[7]],
-                     [p[8], p[9], 1 + p[10], p[11]], [0, 0, 0, 1.0]])
+    else:
+        M = np.array([[1 + p[0], p[1], p[2], p[3]], [p[4], 1 + p[5], p[6], p[7]],
+                      [p[8], p[9], 1 + p[10], p[11]], [0, 0, 0, 1.0]])
+    return (M, w3d) if return_weights else M
 
 
 def est_motion_iter3(vol1, vol2, num_iters=3, Minitial=None, rot_flag=True, robust_flag=False, phase_flag=False,

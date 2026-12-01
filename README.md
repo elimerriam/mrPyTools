@@ -74,6 +74,9 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | mlrvol | mlrvol_check.m | `mlrvol_check('~/data/s001720171026')` | test_mlrvol_reference.py |
 | projection | projection_check.m | `projection_check` | test_projection_reference.py |
 | flatviewer | flatviewer_check.m | `flatviewer_check('~/dataLocal/freesurfer/s0017b/surfRelax', '~/data/s001720171026')` | test_flatviewer_reference.py |
+| mralign | mralign_check.m | `mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img', '~/data/s001720171026/Anatomy/anat01_mr_0050.nii')` | test_align_reference.py |
+| mralignfile | mralignfile_check.m | `mralignfile_check` | test_align_file_reference.py |
+| mraligndisplay | mraligndisplay_check.m | `mraligndisplay_check` | test_align_display_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -638,3 +641,69 @@ axes' View, YDir and CameraUpVector after each (the view-state model: MATLAB's p
 closes by itself with Cancel (a second timer cancels any dialog still open, at the latest after 10
 minutes): do not press its buttons; it takes a minute or two. Nothing is written, and
 ~/.mrDefaults.mat is put back. Without the second argument parts A and C run.
+
+## mrAlign validation against MATLAB (three scripts)
+
+mrAlign is a program of its own (`python -m mrpytools.align`, or `mrpytools align`), as in
+MATLAB. Its three check scripts run with mrLoadRet and mrAlign not running, after
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+```
+
+**The computations**:
+`mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img', '~/data/s001720171026/Anatomy/anat01_mr_0050.nii')`
+writes `validation/reference_mralign.mat` for `pytest tests/test_align_reference.py -rs`:
+(A) synthetic data it makes and keeps: fminsearch cases and its iterative display, errGaussRob,
+intensityContrastCorrection with every step recomputed by a literal copy, mrReduceVolume /
+convXYZsep, interpVolume, estMotion3 with and without its mask (robust, affine, crop, phase),
+imageMosaic, hist2, mutualInformation, clipRange, getGuiXform; (B) the real pair, read only:
+mrAlignGUI opened invisibly, the volumes loaded through its own callbacks, the alignment from the
+qforms, then computeAlignment coarse, fine (NIter 20) and checkAlignment(1), with estMotion3 and
+intensityContrastCorrection shadowed by recorders. Dialogs are stand-ins that note what they were
+asked (questdlg answers its default). Nothing is saved but the reference; the path,
+~/.mrDefaults.mat and the figures are restored. Part B takes about 10-20 minutes. The whole fine
+run in Python: `MRPY_SLOW_TESTS=1 python -m pytest tests/test_align_reference.py -k fine_run -s`.
+
+**The File, Manual Alignment and Compute Alignment menus, Export to mrLoadRet-4.5 and Export
+Talairach**: `mralignfile_check` writes `validation/reference_mralignfile.mat` for
+`pytest tests/test_align_file_reference.py -rs`: (A) getGuiXform in five states, num2str /
+str2double texts and the arrows; (B) about 75 cases of mrAlign's callbacks, called through
+`mrAlignGUI('<callback>', hObject, [], handles)` in a freshly opened window, on 32 files it writes
+into a temporary folder (their bytes are kept, so the Python test reads the same files): loads,
+saves (the bytes written), imports, exports, the manual items, Set Base Coordinate Frame, Write
+Tif, undo, stop, the orientation buttons, crop, the Advanced menu; (C) Export to mrLoadRet-4.5
+and Export Talairach on a session it makes. Stand-in dialogs record every question. Nothing is
+written outside the temporary folder; ~/.mrDefaults.mat is put back.
+
+**The image, the Talairach tool and Check Alignment**: `mraligndisplay_check` writes
+`validation/reference_mraligndisplay.mat` for `pytest tests/test_align_display_reference.py -rs`:
+(A) refreshAlignDisplay on mrAlign's own window for 17 states (orientations, alpha, Overlay,
+Transpose, Flip, rotated / scaled xforms, NaN, a constant clip, single precision, edges); (B)
+talairach on a volume it writes into a temporary folder, driven by a timer through its dialog's
+callbacks and its mouse handler, harvested after every step in seven runs (OK, Cancel, a view
+closed, the dialog's close button then Cancel, a talinfo with a turned vol2view, a click outside
+then an edit, a 4-D volume); (C) Set
+Talairach Tranform from scratch, from a talInfo, from a vol2tal and on a path with a blank (the
+last two fail in MATLAB), and Cancel, with the base .mat saved into the temporary folder; (D)
+checkAlignmentGUI's figure for the three corrections on 5 slices, on 12 slices and with a constant
+first slice; (E) setTalXform_Callback's arithmetic; (F)
+MATLAB's default ticks. Its windows open and close by themselves in about a minute: don't touch
+them. Nothing is written outside the temporary folder; ~/.mrDefaults.mat is put back.
+
+After `mralignfile_check` has run, check once in MATLAB that a mrLastView.mat from which the port
+removed bases (Export to mrLoadRet-4.5's "Choose bases to remove") still loads: on a COPY of a
+session, run the export in mrPyTools' mrAlign choosing a base to remove, then in MATLAB
+`load('mrLastView.mat')` in that copy (the removed bases' graphics handles stay unreferenced in
+the file's subsystem data, as in every mrLastView.mat MATLAB itself reads with
+`load(...,'viewSettings')`).
+
+The window's position is saved into ~/.mrDefaults.mat (figloc.mrAlignGUI) in MATLAB's characters,
+converted with an assumed character size of 5 x 13 pixels (`MATLAB_CHAR_SIZE` in
+src/mrpytools/align/runner.py). Measure it once in MATLAB on the Mac and put the two numbers there:
+
+```matlab
+set(0,'Units','pixels'); p = get(0,'ScreenSize');
+set(0,'Units','characters'); c = get(0,'ScreenSize');
+set(0,'Units','pixels'); p(3:4) ./ c(3:4)     % pixels per character [width height]
+```

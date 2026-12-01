@@ -14,8 +14,10 @@
 #   tools/sandbox_tests.sh s-z             ... test_[s-z]*.py
 #   tools/sandbox_tests.sh g1 (g2, g3, g4) test_g*.py in four parts: with the GLM_v2 MATLAB
 #                                          references present (2026-11-29) test_[g-g] alone
-#                                          runs past the limit. The eleven parts that fit:
-#                                          a-d e-f g1 g2 g3 g4 h-m n-p q-r s-s t-z
+#                                          runs past the limit. The twelve parts that fit:
+#                                          a-d al e-f g1 g2 g3 g4 h-m n-p q-r s-s t-z
+#                                          (a-d leaves out test_align*.py, which is part al:
+#                                          mrAlign's tests, 2026-12-01)
 #                                          (any letter range works; these five take 35-125 s
 #                                          each with the eight MATLAB references of the work
 #                                          Mac, 2026-11-28; e-m in one part takes ~125 s alone
@@ -101,6 +103,8 @@ run() {
 
 case "${1:-}" in
     setup) setup ;;
+    a-d) shift; run $(ls "$REPO"/tests/test_[a-d]*.py | grep -v '/test_align') "$@" ;;
+    al) shift; run "$REPO"/tests/test_align*.py "$@" ;;
     [a-z]-[a-z]) part="$1"; shift; run "$REPO"/tests/test_[$part]*.py "$@" ;;
     # test_g* alone runs past the ~170 s limit once the GLM_v2 MATLAB references are present:
     # its four parts

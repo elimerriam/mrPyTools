@@ -245,6 +245,28 @@ SUITES: dict = {s.name: s for s in (
                 "mrFlatViewer on a view in memory, part C on a real flat, each driven by a timer "
                 "and ended with Cancel (a watchdog cancels a dialog left open): nothing is "
                 "written; ~/.mrDefaults.mat put back"),
+    Suite("mralign", "reference_mralign.mat", "mralign_check.m",
+          "mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img', "
+          "'~/data/s001720171026/Anatomy/anat01_mr_0050.nii')",
+          ("tests/test_align_reference.py",),
+          notes="mrLoadRet and mrAlign not running; addpath(genpath('~/proj/mrTools')) first; "
+                "part A needs no data; part B (the real pair, read only) opens mrAlignGUI "
+                "invisibly and runs computeAlignment coarse and fine (fine NIter 20, the third "
+                "argument: 10-20 minutes) and checkAlignment(1), with stand-in dialogs and "
+                "recorders (estMotion3, intensityContrastCorrection) on the path; nothing is "
+                "saved but the reference; ~/.mrDefaults.mat put back"),
+    Suite("mralignfile", "reference_mralignfile.mat", "mralignfile_check.m", "mralignfile_check",
+          ("tests/test_align_file_reference.py",),
+          notes="mrLoadRet and mrAlign not running; addpath(genpath('~/proj/mrTools')) first; "
+                "needs no session: mrAlign's callbacks on NIfTI files and a session it makes in a "
+                "temporary folder (stand-in dialogs; the mrAlign window reopened for each case); "
+                "~/.mrDefaults.mat put back"),
+    Suite("mraligndisplay", "reference_mraligndisplay.mat", "mraligndisplay_check.m",
+          "mraligndisplay_check", ("tests/test_align_display_reference.py",),
+          notes="mrLoadRet and mrAlign not running; addpath(genpath('~/proj/mrTools')) first; "
+                "needs no session: refreshAlignDisplay on mrAlign's window, talairach and "
+                "setTalXform_Callback driven by a timer (the base .mat they save goes into a "
+                "temporary folder), checkAlignmentGUI's figure; ~/.mrDefaults.mat put back"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

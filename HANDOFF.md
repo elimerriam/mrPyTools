@@ -9,8 +9,11 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-30 (night), session 12 (dialog gaps round 2, see "What session 12 did"; not run
-on the Mac or in MATLAB yet). Before that, 2026-11-30 (evening), session 11 part 3: the user's Mac runs of the menu round
+Last updated: 2026-12-01 (early morning), session 12 part 2: **the full port of mrAlign** (done
+overnight while the user slept, at his request; see "What session 12 part 2 did"), commit "mrAlign:
+full port ..."; not run on the Mac or in MATLAB yet. Before it, 2026-11-30 (night), session 12 part 1
+(dialog gaps round 2, see "What session 12 did"; not run on the Mac or in MATLAB yet either). Before
+that, 2026-11-30 (evening), session 11 part 3: the user's Mac runs of the menu round
 and the dialog gaps' round 1 (GUI tests, all six MATLAB scripts) and their fixes, his answers to
 questions (a)-(j) implemented, mrprint_check's part C made and passing (every printed image as
 MATLAB's to 3e-16); next the click-through.
@@ -24,11 +27,14 @@ MATLAB's to 3e-16); next the click-through.
    is connected, describes a different project (mrtools-python): its conventions (scipy, nibabel,
    black/ruff, tests/unit, ...) do NOT apply here; this repository's CLAUDE.md says so too.
 2. Ask the user what to work on and suggest from "Open items" (his pending checks are items 1-5
-   there -- the menu round's and the dialog gaps' click-through (his questions (a)-(j) are
+   there; **first the Mac/MATLAB runs of session 12** -- mrAlign's three MATLAB scripts, its GUI
+   tests and click-through (Open items 0), and session 12 part 1's two scripts, GUI tests and
+   click-through ("What session 12 did", its last bullet) --, then the menu round's and the dialog
+   gaps' click-through (his questions (a)-(j) are
    answered; every MATLAB script of session 11 is made and passes) --; the rest of the
    dialog gaps is Development candidates item 1). On a computer
    other than the work Mac also ask: has he pulled the latest commit (the newest should be
-   "HANDOFF: end of session 11 ...", or a later one that updated this file); is the venv
+   "mrAlign: full port ..." / "HANDOFF: ...", or a later one that updated this file); is the venv
    current (after a pull that changed pyproject.toml: `pip install -e '.[test,gui]'`); where are
    the example data and the MATLAB reference files ("Setting up another machine"); is MATLAB
    R2025b with mrTools there.
@@ -42,19 +48,22 @@ MATLAB's to 3e-16); next the click-through.
    sandbox's file share for good), and never `/home/...`: the user's home is `/Users/merriamep`,
    and /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
-   `... a-d`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... q-r`,
-   `... s-s`, `... t-z` as eleven separate shell commands (`<mnt>` is the sandbox's mount point,
-   /sessions/<id>/mnt, where the connected folders appear under their own names; each part takes
-   20-110 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the limit).
-   On 2026-11-30 (evening, after mrprint_check was made again): 2670 passed, 31 skipped, with the
-   three data folders and ~/proj connected and the nineteen MATLAB reference files of the work
-   Mac. A part cut off by the ~180 s limit (exit
+   `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`,
+   `... q-r`, `... s-s`, `... t-z` as twelve separate shell commands (`<mnt>` is the sandbox's
+   mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
+   part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
+   limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
+   On 2026-12-01 (after the mrAlign port): 3191 passed, 187 skipped (142 of them the three mrAlign
+   MATLAB references not made yet), with the three data folders and ~/proj connected and the
+   nineteen MATLAB reference files of the work Mac. A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
    pytest from the repository's `.venv` (the Mac's venv: the sandbox has no pytest) and, for the
    sandbox's Python 3.10, tomli and exceptiongroup from the same `.venv` or from
    ~/proj/mrtools-python's venv; if it says they are missing, ask the user to run
-   `pip install -e '.[test,gui]'` in the venv.
+   `pip install -e '.[test,gui]'` in the venv. Quick runs of single files:
+   `cd <mnt>/mrPyTools && PYTHONPATH=src:/tmp/pp-$(id -u) python3 -m pytest tests/x.py -q -p
+   no:cacheprovider` (never `python3 -I`: it drops PYTHONPATH).
 5. Git: the sandbox cannot push (no GitHub access); the user pushes from the computer he works on
    and pulls on the next one. Before any git command, ask for delete permission on the repository
    (allow_cowork_file_delete with the sandbox path `<mnt>/mrPyTools/.git/index.lock`); use `git
@@ -67,6 +76,93 @@ MATLAB's to 3e-16); next the click-through.
    `--read-only`, and even then an analysis run saves its file; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 12 part 2 did (2026-11-30 night to 12-01 morning): the full port of mrAlign
+
+The user, going to sleep: "While I am asleep, could you create a full port of mrAlign? Again,
+please use Fable agents." Done without questions to him (he was asleep): every decision below is
+a main-session or agent call **open to his veto**. Plan: a shared skeleton written by the main
+session (src/mrpytools/align/__init__.py, state.py: MATLAB's `global ALIGN` + the controls of
+mrAlignGUI.fig as `AlignState` / `AlignGui`, the .fig's menu table MENU_TAGS), then wave 1 -- three
+Fable implementers on disjoint Qt-free modules --, wave 2 -- the Qt window (one Fable implementer)
+while three Fable reviews read wave 1 --, three fixers, a review of the window, its fixer. Every
+review found real problems, none a wrong number (see below). ~6100 + ~3000 lines of code, 365 new
+Qt-free tests (sandbox part `al`) and 27 GUI tests (tests/test_gui_align.py, only on the Mac).
+**Nothing of it has run on the Mac or in MATLAB yet** (Open items 0).
+
+- **The program**: `python -m mrpytools.align [--read-only] [destination] [source]`, also
+  `mrpytools align ...` -- a program of its own as in MATLAB (mrLoadRet has no menu item for it);
+  the optional files load as File > Load Destination / Load Source would (an extension:
+  MATLAB's mrAlign takes no argument); `--read-only` refuses every command that writes, before
+  its dialogs. The window (gui/alignwindow.py) is a replica of mrAlignGUI.fig: the image on top
+  (gray destination slice, hot source over it, 'axis image'), the radio buttons, Slice and Alpha
+  sliders (MATLAB's step semantics), Transpose / Flip / Overlay, the Translation and Rotation
+  fields with < > (Shift-click 10, Cmd-click 0.1), every menu of the .fig with its labels (also
+  MATLAB's 'Set Talairach Tranform'). File > Quit saves the window position (figloc.mrAlignGUI, in
+  MATLAB's characters, so the shared ~/.mrDefaults.mat stays MATLAB's), the close button saves
+  nothing (MATLAB's closereq).
+- **Computations** (align/numerics.py, compute.py; mlab.fminsearch): computeAlignment as a
+  resumable `AlignmentRun` (worker thread, MATLAB's questions asked in the GUI thread, Stop from
+  the menu, the Advanced menu or the wait bar), intensityContrastCorrection with an exact
+  transcription of MATLAB's fminsearch (Rosenbrock: MATLAB's documented 85 iterations / 159
+  evaluations), mrReduceVolume / convXYZsep, interpVolume (in slabs: the real 320x320x224 source),
+  estMotion3's mask (analysis/registration.py est_motion3, bit-identical to before for motion
+  compensation; the phase flag kept the imaginary part only since this session -- a port bug),
+  checkAlignment, the mosaic, hist2, mutualInformation, clipRange. On the real pair (the example
+  session's anat01_mr_0050.nii onto s0017b's 0017b_mprage_pp.img), in the sandbox: coarse 3.7 s
+  (6 iterations), fine 8-14 s per iteration (not converged after 8; within ~0.25 mm of the stored
+  alignment).
+- **Menus** (align/manual.py, fileops.py, session_export.py): all of File (loads with the base
+  .mat, the 4-D frame dialog; Save Alignment, to File(s), Resampled Source / Destination; Import /
+  Export incl. mrAlign-4.2, mrLoadRet-3.1 and FLIRT; Set Base Coordinate Frame; Write Tif; Quit),
+  Edit > Preferences, Manual Alignment, Compute Alignment (incl. the crop selector of
+  plot/cropregion.py and the modeless Advanced Alignment Menu), Export to mrLoadRet-4.5
+  (saveSform: every scan header of the chosen groups, mrSession.mat, the bases to remove from
+  mrLastView.mat -- removed byte for byte, the kept bases' graphics handles untouched) and Export
+  Talairach to mrLR4.5 (exportTal2mrLR). **Fixed by default** (`matlab=True` reproduces): header
+  writes change only the sform bytes and code (MATLAB rebuilds the whole header: resets
+  scl_slope/scl_inter -- a scaled int16 file then reads other values -- and clears descrip, cal,
+  intent, slice fields); a destination without a .mat no longer inherits the previous
+  destination's vol2mag / vol2tal / talInfo (MATLAB then writes the wrong volume's Talairach
+  transform); a cancelled 4-D dialog no longer leaves the new path with the old header; the
+  identity's 'Flip X'; compose; the 'mrLoadRet is open on session X? Ok to close and open on X'
+  question MATLAB asks after every file-dialog pick (a trailing-separator comparison; asked here
+  only when this process really has another session open). Crashes fixed: paths with blanks
+  (eval save), Cancel in imports, myErrorDlg undefined, Save Resampled Destination's byteswritten,
+  exportTal2mrLR's any(...) and empty vol2tal, the Joint Histogram (regInplanes does not exist in
+  mrTools: the menu item always fails in MATLAB). Safety: every header backed up and restored when
+  a later write fails; mrSession.mat through the session guard, re-read after the dialogs; the
+  base .mat pre-checked; nothing written in read-only mode.
+- **Image, Talairach, Check Alignment** (align/display.py, talairach.py, checkfig.py):
+  refreshAlignDisplay bit for bit (the 1e-7 rounding, NaN shows white as in MATLAB; 4-8 ms per
+  redraw); talairach.m as three view windows + the modeless 'Set Talairach Points' dialog (fixed:
+  talairach.m:152 `pos(3)=currentPos(2)` -- the axial view followed currentY --, the vol2tal-
+  initialised points as columns (OK failed), a click outside the image, the 4-D Cancel; the
+  dialog's close button = Cancel); Set Talairach Tranform saves the destination's base .mat
+  (refused when the destination changed while the tool was open -- MATLAB saves the old points
+  into the new volume's .mat); Check Alignment's window (three images, slider, the three recompute
+  buttons -- disabled during a run --, OK); the joint histogram window closes at a key press.
+- **Validation**: three MATLAB check scripts, suites `mralign` (numerics + the real pair, read
+  only, coarse and fine runs with estMotion3 / intensityContrastCorrection shadowed by recorders:
+  10-20 min), `mralignfile` (~75 callback cases on files and a session it makes in tempname), and
+  `mraligndisplay` (refreshAlignDisplay states, the Talairach tool driven by timers, Check
+  Alignment's figure) -- README "mrAlign validation against MATLAB"; their 142 Python tests skip
+  until the files exist. The real-pair comparisons feed MATLAB's recorded fminsearch fits into the
+  port's corrections (two-ulp changes in a fit move the coarse result by up to 4e-4 voxel, a
+  1e-4 fit offset by up to 0.09 voxel: derived on the real pair), then compare every iteration's
+  M (1e-6) and the result (1e-3 voxel).
+- **Main-session and agent calls open to his veto** (docs/differences.md "mrAlign"): the program
+  and its two optional file arguments; `--read-only`; the session question asked only when real
+  (`matlab=True` keeps MATLAB's); the header-only writes; a fresh base per destination; the
+  Talairach guard and its cancel when another destination loads; the crop selector's guard (a
+  crop drawn on a source that was replaced is not set); Check Alignment's recompute buttons
+  disabled during a run (also loads, imports, saves of the alignment, Manual Alignment); the run's
+  questions wait while a modal dialog is open; the Joint Histogram uses the alignment shown
+  (guiXform*xform; `matlab_xform=True`: ALIGN.xform as MATLAB's -- which crashes anyway); a typed
+  complex number uses its real part (to be confirmed by mralignfile_check); MATLAB's character size
+  assumed 5 x 13 pixels for the figloc (`MATLAB_CHAR_SIZE` in align/runner.py: **measure it**, README
+  gives the commands); a window at its minimum width saves the width it opened with; the
+  Talairach views and Check Alignment have the graph windows' File menu (MATLAB: none).
 
 ## What session 12 did (2026-11-30, night): the dialog gaps, round 2
 
@@ -306,11 +402,73 @@ their four failures):
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
-| not ported | pRF (a plugin: Analysis menu item), mrAlign (a separate program); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
+| mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; 365 Qt-free tests pass in the sandbox; **the three MATLAB scripts (mralign, mralignfile, mraligndisplay), the 27 GUI tests and the click-through are pending** (Open items 0) |
+| not ported | pRF (a plugin: Analysis menu item); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
+
+0. **mrAlign on the Mac and in MATLAB (session 12 part 2, 2026-12-01).** Nothing has run outside
+   the sandbox. In this order:
+   1. Pull, then the GUI tests (tcsh): `cd ~/proj/mrPyTools; source .venv/bin/activate.csh;
+      rehash; python -m pytest -m gui tests/test_gui_align.py -rs` (27 tests; also run the whole
+      suite once: `python -m pytest -rs`). If any fails: `--junitxml=validation/out/gui_align.xml`
+      and tell Claude.
+   2. The three MATLAB scripts (README "mrAlign validation against MATLAB"; mrLoadRet and mrAlign
+      not running; `addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation`):
+      `mraligndisplay_check` (about a minute, its windows open and close by themselves: don't touch
+      them), `mralignfile_check`, then
+      `mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img',
+      '~/data/s001720171026/Anatomy/anat01_mr_0050.nii')` (10-20 minutes, several GB of RAM);
+      each with `diary('~/proj/mrPyTools/validation/out/<script>.log')` around it. Then
+      `python tools/reference_manifest.py --update mralign mralignfile mraligndisplay` and
+      `python -m pytest tests/test_align_reference.py tests/test_align_file_reference.py
+      tests/test_align_display_reference.py -rs` (read the skip reasons: "part X failed in MATLAB").
+      Several MATLAB behaviours were guessed and are recorded by these scripts (fminsearch's
+      message texts; str2double of '1,000' / '1_0' / a complex text; SliderStep above 1; whether
+      the Talairach dialog's close button does anything; constant-slice colours in Check
+      Alignment; whether exist([]) errors in R2025b).
+   3. MATLAB's character size for the window position (README, end of the mrAlign section): put
+      the two numbers into `MATLAB_CHAR_SIZE` in src/mrpytools/align/runner.py (assumed 5 x 13).
+   4. The click-through. Copies only for anything that writes:
+      `mkdir /tmp/mralign; cp ~/data/s001720171026/Anatomy/anat01_mr_0050.*
+      ~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.* /tmp/mralign/`, then
+      `python -m mrpytools.align /tmp/mralign/0017b_mprage_pp.img /tmp/mralign/anat01_mr_0050.nii`
+      (title "mrAlign: anat01_mr_0050.nii -> 0017b_mprage_pp.img"; `python -m mrpytools.align`
+      alone: "mrAlignGUI" and a white square). Controls: the Slice slider (arrow keys 1, trough
+      10), Alpha (0.01 / 0.1), the radio buttons (slice direction and slider range), Overlay /
+      Transpose / Flip, the fields (Return or Tab), the arrows (click 1, Shift-click 10, Cmd-click
+      0.1). Manual Alignment: Set Alignment to Identity, Flip X/Y/Z, Swap XY/YZ/XZ (the fields
+      reset to 0), Set sform (three grey 4x4 and an editable srcSform; memory only), Set src to dest
+      xform. Compute Alignment: Initialize from Header (qform) (visibly misaligned), Compute Coarse
+      Alignment (wait bar, steps drawn, seconds), Compute Alignment (fine: 8-14 s per iteration;
+      Stop Computing after a few -> "Keep Computed Xform ?"), Undo Last Alignment, Set / Reset
+      Crop Region (the crop selector), Advanced Alignment Menu (modeless, 14 rows; Stop -> "No
+      Alignment Computation is running"; its buttons disabled during a run). During a run: Stop
+      while "interpolating slices" shows (no iteration runs); close the window in a run's last
+      phase (the alignment is kept); Check Alignment's buttons are disabled; Dock > Quit while
+      Preferences is open is refused. Check Alignment: Show Mosaic (three images, slider, three
+      recompute buttons, OK), Joint Histogram (any key closes it). Talairach: Set Talairach
+      Tranform (three views + 'Set Talairach Points': a click moves the red point, setPoint stores
+      a yellow one, the currentZ arrows move the axial slice, displayPlane cyan, straighten,
+      showPoint; OK **writes** /tmp/mralign/0017b_mprage_pp.mat and enables Export Talairach;
+      Cancel or the dialog's close button saves nothing); load another destination while it is
+      open: the tool ends, nothing saved; Load Source while the crop selector is open: the crop is
+      not set. File (all **write**: /tmp paths only): Save Alignment (only the sform bytes change;
+      reload shows the moved alignment), Save Alignment to File(s), Save Resampled Source /
+      Destination, Export Alignment and Import Alignment of it (round trip), Export to
+      mrLoadRet-3.1 then Import from mrAlign-4.2 (one voxel off, as MATLAB), Set Base Coordinate
+      Frame (/tmp/mralign/0017b_mprage_pp.hdr and .mat), Write Tif Image; Edit > Preferences (OK
+      writes ~/.mrDefaults.mat). The session exports only on a copy (`cp -Rc ~/dataLocal/s001720171026
+      ~/dataLocal/s0017_copy`), mrAlign started in that folder: Export > Export to mrLoadRet-4.5
+      -> "Save alignment to s0017_copy?" -> Yes -> the groups dialog -> every scan header gets the
+      sform -> "Choose bases to remove" (choose one: afterwards `load('mrLastView.mat')` in MATLAB in
+      the copy must work -- README); Talairach > Export Talairach to mrLR4.5 (after a vol2tal).
+      `--read-only`: Save Alignment and Set Talairach Tranform refuse in the status bar, before any
+      dialog. File > Quit: reopen at the same place and size (MATLAB's mrAlign too); the close
+      button saves nothing; closing during a run asks first.
+   5. His veto on the calls listed in "What session 12 part 2 did" (last bullet).
 
 1. **The menu round and the dialog gaps' round 1 on the Mac (session 11).** His runs of
    2026-11-30 and their fixes: "Session 11, part 3" above. All six MATLAB scripts are made and
@@ -789,6 +947,13 @@ manifest).
    before any GPU work; an import-direction (layering) test; colormaps in the registry; an
    overlay-level Merge guard; viewGet's reads of GUI widget state (gui_state) moved onto the view.
 7. Phase 7 polish (PLAN.md §4).
+8. mrAlign follow-ups (after his Mac/MATLAB runs, Open items 0): what the three reference files
+   show (the guessed MATLAB behaviours); speed of the fine alignment (8-14 s per iteration on the
+   real pair in the sandbox: a dedicated trilinear interpolation would save ~1.5 s, the intensity
+   correction's convolutions another chunk); MATLAB_CHAR_SIZE once measured; MATLAB's mutual-
+   information registration is not ported (unreachable in MATLAB: no menu item, 'not yet
+   implemented'); robust_mest could share est_motion3's block solver; two copies of estFilIntGrad
+   (analysis/registration.py, align/numerics.py: 4e-16 apart) could become one.
 
 ## How we work (validated in sessions 7 to 11)
 
@@ -968,6 +1133,18 @@ manifest).
   outside (e: `mask_nan` default; `mask_nan=False` / `matlab=True` MATLAB's), a failed
   concatenation takes out the empty group it made (i); the graph windows' File menu is enough
   for now (g).
+- Session 12 part 1 (2026-11-30, night): he said "continue" and agreed the Fable loop ("use the
+  most advanced Fable agents, as before"); with no item named, Development candidates 1 (dialog gaps
+  round 2) was done. Calls open to his veto: "What session 12 did" (cubic/spline unverified until
+  interp_check; Slice Time Correction (only) shows the Full Motion Comp dialog since motionCompGUI
+  cannot start in mrTools; Combine's baseSpace fixes with `matlab=True`; a same-name overlay
+  refused).
+- **mrAlign** (2026-11-30, his words before sleeping): "While I am asleep, could you create a full
+  port of mrAlign? Again, please use Fable agents." Ported in full overnight (session 12 part 2):
+  a program of its own (`python -m mrpytools.align`), every menu and control of mrAlignGUI.fig,
+  the bug policy as everywhere (fixes by default, `matlab=True` reproduces MATLAB where a number or
+  a file changes). The calls made without him are listed in "What session 12 part 2 did" (last
+  bullet) and docs/differences.md "mrAlign": all open to his veto.
 - Import name `mrpytools`; repo github.com/elimerriam/mrPyTools (`~/proj/mrPyTools`).
 
 ## Facts about the user's setup
