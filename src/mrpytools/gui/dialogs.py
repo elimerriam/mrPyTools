@@ -477,6 +477,15 @@ class QtUI(WindowsUI):
         dlg = CorAnalDialog(group_name, params, descs, self.window)
         return dlg.params() if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted else None
 
+    def average_gui(self, model):
+        """averageTSeriesGUI: its figure (gui/mcdialogs.py) over ``model``, modal; True for OK."""
+        from .mcdialogs import AverageTSeriesDialog
+        dlg = AverageTSeriesDialog(model, self.window)
+        try:
+            return dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted
+        finally:
+            dlg.deleteLater()
+
     # -- progress and the window ---------------------------------------------------------------
     def progress(self, text, *, cancellable=False, background=False):
         return QtProgress(self, text, cancellable=cancellable, background=background)

@@ -4,8 +4,8 @@ the transform, any other grid (importOverlay's 'useSform').
 
 The arithmetic is MATLAB's: the transform rounded to 1e-7, base (or new) coordinates mapped
 slice by slice, a slice skipped (left NaN) when none of its points lands inside the overlay,
-``interp3(overlay, c2, c1, c3, interpMethod, NaN)`` (render/imgproc.py, MATLAB's 'nearest' and
-'linear'). For a volume base the coordinate grid of each slice is made when it is needed instead
+``interp3(overlay, c2, c1, c3, interpMethod, NaN)`` (render/imgproc.py: MATLAB's 'nearest', 'linear',
+'cubic' and 'spline'). For a volume base the coordinate grid of each slice is made when it is needed instead
 of MATLAB's whole meshgrid (three base-sized double arrays: ~550 MB for the example session's
 0.7 mm anatomy); the numbers are the same.
 """
@@ -17,7 +17,7 @@ import numpy as np
 from ..core.mlr import mlr
 from ..io.matfile import is_empty
 from ..mlab import drop_trailing_singletons, mround
-from .imgproc import interp3, mr_im_rotate
+from .imgproc import interp3, interp3_prepare, mr_im_rotate
 
 __all__ = ["get_new_space_overlay", "get_base_space_overlay", "interp_method_or_default",
            "flat_depths"]
@@ -40,11 +40,11 @@ def interp_method_or_default(interp_method=None) -> str:
 
 def _check_method(method):
     m = method.lower().lstrip("*")
-    if m not in ("nearest", "linear", "trilinear"):
+    if m not in ("nearest", "linear", "trilinear", "cubic", "spline"):
         raise NotImplementedError(
             f"(getNewSpaceOverlay) interpolation method '{method}' is not ported (interp3's "
-            "'nearest' and 'linear' are): choose one of those -- for exports, in the "
-            "interpMethod preference (Edit > Preferences)")
+            "'nearest', 'linear', 'cubic' and 'spline' are): choose one of those -- for exports, in "
+            "the interpMethod preference (Edit > Preferences)")
 
 
 def _as4(data) -> np.ndarray:
@@ -66,18 +66,33 @@ def _resample(data4, xform, slice_shape, n_slices, coords_of, method, progress):
     xform = mround(np.asarray(xform, dtype=float) / _EPSILON) * _EPSILON
     scan_dims = np.array(data4.shape[:3], dtype=float)[:, None]
     npix = r * c
-    for k in range(int(n_slices)):
-        x, y, z = coords_of(k)
-        h = np.vstack([np.reshape(x, (1, npix), order="F"), np.reshape(y, (1, npix), order="F"),
-                       np.reshape(z, (1, npix), order="F"), np.ones((1, npix))])
-        oc = xform @ h
+    smooth = method.lower().lstrip("*") in ("cubic", "spline")
+    prepared = [None] * n_overlays
+    # 'cubic' and 'spline' prepare a whole overlay volume once (its edge samples / slopes: up to
+    # 8 times the data), so they go overlay by overlay, keeping one prepared at a time
+    order = [(i, k) for i in range(n_overlays) for k in range(int(n_slices))] if smooth else \
+            [(i, k) for k in range(int(n_slices)) for i in range(n_overlays)]
+    total = max(1, len(order))
+    cached_k, oc = None, None
+    for step, (i, k) in enumerate(order):
+        if k != cached_k:
+            x, y, z = coords_of(k)
+            h = np.vstack([np.reshape(x, (1, npix), order="F"), np.reshape(y, (1, npix), order="F"),
+                           np.reshape(z, (1, npix), order="F"), np.ones((1, npix))])
+            oc = xform @ h
+            cached_k = k
         in_scan = (oc[:3] >= 0) & (oc[:3] <= scan_dims)
         if np.any(np.all(in_scan, axis=0)):            # this slice has data: interpolate it
-            for i in range(n_overlays):
-                vals = interp3(data4[:, :, :, i], oc[1], oc[0], oc[2], method, np.nan)
-                out[:, :, k, i] = np.reshape(vals, (r, c), order="F")
+            if prepared[i] is None:
+                prepared = [None] * n_overlays if smooth else prepared   # one prepared at a time
+                prepared[i] = interp3_prepare(data4[:, :, :, i], method)
+            vals = interp3(prepared[i], oc[1], oc[0], oc[2], method, np.nan)
+            out[:, :, k, i] = np.reshape(vals, (r, c), order="F")
         if progress is not None:
-            progress((k + 1) / max(1, int(n_slices)))
+            if smooth:
+                progress((step + 1) / total)
+            elif i == n_overlays - 1:
+                progress((k + 1) / max(1, int(n_slices)))
     return drop_trailing_singletons(out)
 
 

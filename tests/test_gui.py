@@ -6240,3 +6240,292 @@ def test_concatenate_item_projects_out_and_the_interrogator_draws(scan_win, qtbo
                                                       "Projection vector (Scan 1)",
                                                       "tSeries before projection (Scan 1)"]
     h.close()
+
+
+# ------------- Motion Compensation's crop region and per-scan rows, Average Time Series' figure
+# (analysis/averagegui.py, analysis/motioncompgui.py, plot/cropregion.py, gui/mcdialogs.py).
+# Nothing here runs an analysis (the example session is not written): the commands are run with
+# just_get_params, which shows the dialogs and returns what an analysis would be given.
+def _answer_widgets_soon(win, cls, fn, tries=300):
+    """Call ``fn(widget)`` once a visible ``cls`` widget (a child of ``win``) is up: the polls run
+    in the event loop of the modal dialog that is waiting. Gives up after ``tries`` polls (30 ms)
+    and then rejects any such widget, so that a test fails rather than hangs. Returns a list that
+    holds one item once ``fn`` was called."""
+    from PySide6 import QtCore
+    from shiboken6 import isValid
+    left, done = [tries], []
+
+    def poll():
+        if done or left[0] <= -100 or not isValid(win):
+            return
+        left[0] -= 1
+        QtCore.QTimer.singleShot(30, poll)
+        found = [w for w in win.findChildren(cls) if w.isVisible()]
+        if left[0] < 0:
+            for w in found:
+                w.reject()
+            return
+        if found:
+            done.append(1)
+            fn(found[0])
+    QtCore.QTimer.singleShot(0, poll)
+    return done
+
+
+def _use_raw_group(win):
+    from mrpytools.core.view import view_get, view_set
+    view_set(win.v, "curGroup", view_get(win.v, "groupNum", "Raw"))
+
+
+@pytest.mark.session
+def test_average_time_series_dialog_is_averagetseriesguis_figure(win, qtbot):
+    """gui/mcdialogs.py AverageTSeriesDialog over AverageGuiModel (averageTSeriesGUI.fig): the
+    controls top to bottom, the per-scan include / shift / reverse boxes follow the scan in the
+    Scan box, '<' '>' step it (kept between 1 and nScans), Copy copies to every scan, a number
+    typed and not committed is committed by the next button, Return commits and keeps the dialog
+    open, Esc does nothing, 'New' in the group popup asks for a name (Cancel keeps the group),
+    OK returns the params, Cancel and the close button return none."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.analysis.averagegui import AverageGuiModel
+    from mrpytools.gui.mcdialogs import AverageTSeriesDialog
+    model = AverageGuiModel("Raw")
+    assert model.n_scans > 2
+    names = []
+    dlg = AverageTSeriesDialog(model, win, ask_name=lambda: names.pop(0) if names else None)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert dlg.windowTitle() == "averageTSeries" and dlg.isModal()
+    labels = [w.text() for w in dlg.findChildren(QtWidgets.QLabel)]
+    assert labels[:3] == ["ave group", "interpolation method", "base scan"] and "shift" in labels
+    assert [dlg.ave_group_popup.itemText(i) for i in range(dlg.ave_group_popup.count())] == model.ave_groups
+    assert dlg.ave_group_popup.currentText() == "Averages" and model.ave_groups[0] == "New"
+    assert dlg.interp_popup.currentText() == "nearest"
+    assert dlg.base_scan_popup.count() == model.n_scans and dlg.base_scan_popup.currentText() == "1"
+    assert dlg.scan_edit.text() == "1" and dlg.include_box.isChecked() and dlg.shift_edit.text() == "0"
+    assert not dlg.reverse_box.isChecked() and dlg.description_label.text() == model.description_text
+    # scan 1: stepping back stays at 1; '>' goes to scan 2, whose boxes are its own
+    dlg.back_button.click()
+    assert dlg.scan_edit.text() == "1"
+    dlg.forward_button.click()
+    assert dlg.scan_edit.text() == "2"
+    dlg.include_box.setChecked(False)
+    dlg.reverse_box.setChecked(True)
+    assert model.include[1] == 0 and model.reverse[1] == 1 and model.include[0] == 1
+    # a shift typed and not committed (no Return): the '>' button commits it for scan 2
+    dlg.shift_edit.selectAll()
+    qtbot.keyClicks(dlg.shift_edit, "5")
+    assert model.shift[1] == 0
+    dlg.forward_button.click()
+    assert model.shift[1] == 5 and dlg.scan_edit.text() == "3" and dlg.shift_edit.text() == "0"
+    # Return in a number box commits it and the dialog stays; Esc does nothing
+    dlg.shift_edit.selectAll()
+    qtbot.keyClicks(dlg.shift_edit, "-2.6")
+    qtbot.keyClick(dlg.shift_edit, QtCore.Qt.Key.Key_Return)
+    assert dlg.isVisible() and model.shift[2] == -3 and dlg.shift_edit.text() == "-3"
+    qtbot.keyClick(dlg, QtCore.Qt.Key.Key_Escape)
+    assert dlg.isVisible() and not model.cancelled
+    # a shift that is no number goes back to the old one
+    dlg.shift_edit.selectAll()
+    qtbot.keyClicks(dlg.shift_edit, "x")
+    qtbot.keyClick(dlg.shift_edit, QtCore.Qt.Key.Key_Return)
+    assert dlg.shift_edit.text() == "-3" and model.shift[2] == -3
+    # the scan box: 99 is the last scan, text that is no number is scan 1
+    dlg.scan_edit.selectAll()
+    qtbot.keyClicks(dlg.scan_edit, "99")
+    qtbot.keyClick(dlg.scan_edit, QtCore.Qt.Key.Key_Return)
+    assert dlg.scan_edit.text() == str(model.n_scans) and dlg.isVisible()
+    dlg.scan_edit.selectAll()
+    qtbot.keyClicks(dlg.scan_edit, "abc")
+    qtbot.keyClick(dlg.scan_edit, QtCore.Qt.Key.Key_Return)
+    assert dlg.scan_edit.text() == "1"
+    # the popups; 'New' with Cancel keeps the group, with a name adds and selects it
+    dlg.interp_popup.setCurrentIndex(1)
+    dlg.interp_popup.activated.emit(1)
+    dlg.base_scan_popup.setCurrentIndex(2)
+    dlg.base_scan_popup.activated.emit(2)
+    dlg.ave_group_popup.setCurrentIndex(0)
+    dlg.ave_group_popup.activated.emit(0)                   # (no name: Cancel)
+    assert dlg.ave_group_popup.currentText() == "Averages"
+    names.append("MyAverage")
+    dlg.ave_group_popup.setCurrentIndex(0)
+    dlg.ave_group_popup.activated.emit(0)
+    assert dlg.ave_group_popup.currentText() == "MyAverage" and dlg.ave_group_popup.itemText(0) == "New"
+    # Copy: scan 1's settings (included, no shift, no reverse) for every scan
+    dlg.copy_button.click()
+    assert model.include.tolist() == [1.0] * model.n_scans and model.shift.tolist() == [0.0] * model.n_scans
+    dlg.include_box.setChecked(False)                          # scan 1 out of the average
+    dlg.ok_button.click()
+    p = model.params()
+    assert dlg.result() == QtWidgets.QDialog.DialogCode.Accepted
+    assert p.aveGroupName == "MyAverage" and p.interpMethod == model.interp_methods[1]
+    assert p.baseScan == 3 and list(np.ravel(p.scanList)) == list(range(2, model.n_scans + 1))
+    # Cancel, and the window's close button, give none
+    for end in ("cancel", "close"):
+        m2 = AverageGuiModel("Raw")
+        d2 = AverageTSeriesDialog(m2, win)
+        qtbot.addWidget(d2)
+        d2.show()
+        if end == "cancel":
+            d2.cancel_button.click()
+        else:
+            d2.close()
+        assert m2.cancelled and m2.params() is None and not d2.isVisible()
+
+
+@pytest.mark.session
+def test_average_time_series_command_shows_the_figure_modally(win, qtbot):
+    """average_tseries (Analysis > Average Time Series asks for its params so) shows the figure
+    through QtUI.average_gui and returns what the user set (just_get_params: nothing computed or
+    written); Cancel gives none."""
+    from mrpytools.analysis.average import average_tseries
+    from mrpytools.gui.mcdialogs import AverageTSeriesDialog
+    _use_raw_group(win)
+
+    def set_scans(dlg):
+        dlg.forward_button.click()
+        dlg.include_box.setChecked(False)               # scan 2 out
+        dlg.reverse_box.setChecked(True)                # (scan 2 only: it is not in the average)
+        dlg.ok_button.click()
+    done = _answer_widgets_soon(win, AverageTSeriesDialog, set_scans)
+    p = average_tseries(win.v, just_get_params=True)
+    assert done and 2 not in list(np.ravel(p.scanList)) and p.scanList[0, 0] == 1
+    assert p.groupName == "Raw" and p.aveGroupName == "Averages"
+    n = np.size(p.scanList)
+    assert np.shape(p.shiftList) == (1, n) and np.shape(p.reverseList) == (1, n)
+    assert not np.ravel(p.reverseList).any()
+    done = _answer_widgets_soon(win, AverageTSeriesDialog, lambda dlg: dlg.cancel_button.click())
+    assert average_tseries(win.v, just_get_params=True) is None and done
+
+
+def _tile_centre(sel, k):
+    geo = sel._geo
+    r, c = divmod(k - 1, geo["n"])
+    return c * geo["cell_w"] + (geo["tw"] + 1) / 2, r * geo["cell_h"] + (geo["th"] + 1) / 2
+
+
+@pytest.mark.session
+def test_motion_comp_dialog_has_per_scan_rows_and_a_crop_region_button(win, qtbot):
+    """motionCompGUImrParams in the real parameter dialog: 'Set crop region' (greyed until
+    gradIntensityCorrection is ticked) opens the picker window beside the dialog, which stays
+    usable; the scan selector shows each scan's include box, file name and description (the
+    callbacks of analysis/motioncompgui.py through QtUI's field callbacks and params_set); the
+    returned params hold the scans left ticked and the crop picked by clicks."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.analysis import motioncomp as mc
+    from mrpytools.core.view import view_get
+    from mrpytools.plot.cropregion import WINDOW_NAME
+    _use_raw_group(win)
+    g = view_get(win.v, "groupNum", "Raw")
+    seen = {}
+
+    def answer(dlg):
+        rows = dlg._rows
+        seen["order"] = [n for n in ("crop", "robust", "include", "scanNum", "tseriesfiles", "descriptions")
+                         if n in rows]
+        seen["main window disabled"] = not win.isEnabled()
+        rows["gradIntensityCorrection"].setChecked(False)
+        seen["crop off"] = not rows["crop"].isEnabled() and not rows["robust"].isEnabled()
+        rows["gradIntensityCorrection"].setChecked(True)
+        seen["crop on"] = rows["crop"].isEnabled() and rows["robust"].isEnabled()
+        # scan 1 is shown; scan 2 next: its own file and description, its include box ticked
+        seen["file 1"] = rows["tseriesfiles"].text()
+        edit = rows["scanNum"].findChild(QtWidgets.QLineEdit)
+        edit.selectAll()
+        qtbot.keyClicks(edit, "2")
+        qtbot.keyClick(edit, QtCore.Qt.Key.Key_Return)
+        seen["file 2"] = rows["tseriesfiles"].text()
+        seen["desc 2"] = rows["descriptions"].text()
+        seen["include 2"] = rows["include"].isChecked()
+        rows["include"].click()                              # scan 2 out
+        seen["include 2 cleared"] = not rows["include"].isChecked()
+        edit.selectAll()
+        qtbot.keyClicks(edit, "1")
+        qtbot.keyClick(edit, QtCore.Qt.Key.Key_Return)
+        seen["include 1"] = rows["include"].isChecked() and rows["tseriesfiles"].text() == seen["file 1"]
+        # the crop button: the picker opens (the dialog stays open), click through its steps
+        rows["crop"].click()
+        h = win._ui.current_figure(WINDOW_NAME)
+        seen["picker"] = h is not None and h.spec.name == "Click on the first slice."
+        seen["dialog open"] = dlg.isVisible() and not dlg._finished
+        sel = h.spec.on_click.__self__
+        n = sel.n_images
+        seen["slice dim"], seen["n"] = sel.slice_dim, n
+        h.click(0, *_tile_centre(sel, 2))
+        h.click(0, *_tile_centre(sel, min(n, 4)))
+        h.click(0, *_tile_centre(sel, 3))
+        rows_, cols = sel.a_size
+        h.click(0, 2.0, 3.0)
+        h.click(0, float(cols - 1), float(rows_ - 2))
+        seen["confirm"] = h.spec.name == "Confirm crop"
+        h.click(1, 0.5, 0.5)                                  # Yes
+        seen["picker closed"] = h.closed
+        dlg.accept()
+    pending = _answer_dialogs_soon(win, [("Set motionComp parameters", answer)])
+    p = mc.motion_comp(win.v, just_get_params=True)
+    assert not pending
+    assert seen["order"] == ["crop", "robust", "include", "scanNum", "tseriesfiles", "descriptions"]
+    assert seen["main window disabled"] and seen["crop off"] and seen["crop on"]
+    assert seen["file 1"] == view_get(None, "tseriesFile", 1, g)
+    assert seen["file 2"] == view_get(None, "tseriesFile", 2, g)
+    assert seen["desc 2"].startswith("motion comp of Raw scan 2")
+    assert seen["include 2"] and seen["include 2 cleared"] and seen["include 1"]
+    assert seen["picker"] and seen["dialog open"] and seen["confirm"] and seen["picker closed"]
+    assert 2 not in list(np.ravel(p.targetScans)) and 1 in list(np.ravel(p.targetScans))
+    assert p.crop.shape == (2, 3) and p.gradIntensityCorrection == 1
+    assert p.crop[:, seen["slice dim"]].tolist() == [2, min(4, seen["n"])]
+    assert len(np.ravel(p.tseriesfiles)) == np.size(p.targetScans)
+
+
+@pytest.mark.session
+def test_motion_comp_dialog_cancel_closes_the_picker(win, qtbot):
+    """Cancel with the crop picker still open ends the command and closes the picker window; so
+    does OK (the crop it had is kept)."""
+    from mrpytools.analysis import motioncomp as mc
+    from mrpytools.plot.cropregion import WINDOW_NAME
+    _use_raw_group(win)
+    seen = {}
+
+    def open_picker(dlg, end):
+        dlg._rows["gradIntensityCorrection"].setChecked(True)
+        dlg._rows["crop"].click()
+        seen["h"] = win._ui.current_figure(WINDOW_NAME)
+        getattr(dlg, end)()
+    pending = _answer_dialogs_soon(win, [("Set motionComp parameters",
+                                          lambda dlg: open_picker(dlg, "reject"))])
+    assert mc.motion_comp(win.v, just_get_params=True) is None
+    assert not pending and seen["h"] is not None and seen["h"].closed
+    pending = _answer_dialogs_soon(win, [("Set motionComp parameters",
+                                          lambda dlg: open_picker(dlg, "accept"))])
+    p = mc.motion_comp(win.v, just_get_params=True)
+    assert not pending and seen["h"].closed and p.crop is None
+
+
+def test_crop_picker_window_clicks_reach_the_selector(bare_ui, qtbot):
+    """plot/cropregion.py CropSelector in a real graph window: every step's window title (MATLAB's
+    figure name), the clicks (through the handle; the graph window's own mouse mapping is
+    tested with the graph windows), Yes ends and closes the window, and the window's close button
+    ends the selection with no result."""
+    from mrpytools.plot.cropregion import CropSelector, WINDOW_NAME
+    vol = np.random.default_rng(0).random((12, 10, 6)) + 1.0
+    done = []
+    sel = CropSelector(vol, on_done=done.append)
+    h = sel.start()
+    qtbot.waitUntil(lambda: h.window.isVisible(), timeout=5000)
+    w = h.window
+    qtbot.waitUntil(lambda: w.windowTitle() == "Click on the first slice.", timeout=5000)
+    h.click(0, *_tile_centre(sel, 2))
+    h.click(0, *_tile_centre(sel, 5))
+    qtbot.waitUntil(lambda: w.windowTitle() == "Click on an image to crop.", timeout=5000)
+    h.click(0, *_tile_centre(sel, 3))
+    qtbot.waitUntil(lambda: w.windowTitle() == "Crop the image.", timeout=5000)
+    h.click(0, 3.0, 2.0)
+    h.click(0, 8.0, 9.0)
+    qtbot.waitUntil(lambda: w.windowTitle() == "Confirm crop", timeout=5000)
+    h.click(1, 0.5, 0.5)
+    assert h.closed and done and done[0].tolist() == [[2, 3, 2], [9, 8, 5]]
+    sel2 = CropSelector(vol, on_done=done.append)
+    h2 = sel2.start()
+    qtbot.waitUntil(lambda: h2.window.isVisible(), timeout=5000)
+    h2.window.close()
+    assert done[-1] is None and sel2.finished
+    assert bare_ui.current_figure(WINDOW_NAME) is None

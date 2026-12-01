@@ -224,7 +224,32 @@ def test_windowed_interpolation_is_registrations(frame, st):
                                           "nearest")
     assert np.array_equal(near, interpn_nearest_transcription(ts, frame, A, st), equal_nan=True)
     with pytest.raises(NotImplementedError):
-        AMC.warp_affine_interp3_frames(frames, 6, ts.shape[:3], frame, A, st, np.nan, "cubic")
+        AMC.warp_affine_interp3_frames(frames, 6, ts.shape[:3], frame, A, st, np.nan, "pchip")
+
+
+@pytest.mark.parametrize("method", ["cubic", "spline"])
+@pytest.mark.parametrize("frame,st", [(3, np.linspace(-0.5, 0.4, 7)), (1, np.linspace(0.1, 0.9, 7)),
+                                      (6, np.linspace(-0.9, -0.1, 7)), (4, np.zeros(7))])
+def test_cubic_and_spline_interpolation_are_registrations(method, frame, st):
+    """'cubic' and 'spline' go through the frame adapter: registration.warp_affine_interp3 on the
+    whole series bit for bit, each frame read one at a time, a cubic only the frames it needs."""
+    rng = np.random.default_rng(frame + 10)
+    ts = rng.random((9, 8, 7, 6)) * 100
+    A = np.array([[0.999, -0.03, 0.01, 0.6], [0.03, 0.999, 0.0, -0.4], [0.0, 0.0, 1.0, 0.3],
+                  [0, 0, 0, 1.0]])
+    reads = []
+
+    def frames(a, b):
+        reads.append((a, b))
+        return ts[..., a - 1:b]
+    got = AMC.warp_affine_interp3_frames(frames, 6, ts.shape[:3], frame, A, st, np.nan, method)
+    want = REG.warp_affine_interp3(ts, frame, A, st, np.nan, method)
+    assert np.array_equal(got, want, equal_nan=True)
+    assert all(a == b for a, b in reads)                         # one frame at a time
+    if method == "cubic":
+        assert len(reads) <= 4 + 1
+    else:
+        assert {a for a, _ in reads} == set(range(1, 7)) and len(reads) <= 7   # (a repeated end frame twice)
 
 
 # ==============================================================================================
@@ -341,6 +366,22 @@ def test_slice_time_correction(tmp_path, headless_ui, convention, interp):
         close_session()
 
 
+@pytest.mark.parametrize("interp", ["cubic", "spline"])
+@pytest.mark.parametrize("stc", [0.0, 1.0])
+def test_cubic_and_spline_through_the_command(tmp_path, headless_ui, interp, stc):
+    v = make_session(str(tmp_path / "s"), [_scan(0), _scan(1)], junk=0)
+    try:
+        mp = _motion_params(sliceTimeCorrection=stc, interpMethod=interp)
+        add_motion_comp_scans(v, [1], [_transforms(6)], [mp])
+        AMC.apply_motion_comp_transform(v, _params(motionCorrectedScanList=[1],
+                                                   targetScanList=[2]))
+        g, _ = _new_scans(v)
+        np.testing.assert_array_equal(load_tseries(v, 1, None, None, None, None, "single", g),
+                                      matlab_warps(v, 2, _transforms(6), mp))
+    finally:
+        close_session()
+
+
 def test_nearest_without_slice_time_correction(tmp_path, headless_ui):
     v = make_session(str(tmp_path / "s"), [_scan(0), _scan(1)], junk=0)
     try:
@@ -411,7 +452,7 @@ def test_what_matlab_meets_half_way_is_refused_first(sess, headless_ui, monkeypa
     v, _ = sess
     files = sorted(os.listdir(view_get(v, "tseriesdir", 2)))
     for bad, match, header in (
-            (_motion_params(interpMethod="cubic"), "only 'nearest' and 'linear'", False),
+            (_motion_params(interpMethod="pchip"), "only 'nearest', 'linear', 'cubic'", False),
             (_motion_params(sliceTimeCorrection=1.0, sliceTimeString="noon"),
              "Invalid slice times", False),
             (_motion_params(baseScan=7.0), "base scan 7", True)):

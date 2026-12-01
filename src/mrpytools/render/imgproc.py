@@ -12,8 +12,9 @@ from ..core import memo
 # MATLAB round and gray(m) live in mlab; re-exported because many modules import them from here.
 from ..mlab import gray as matlab_gray
 from ..mlab import mround
+from .interpn import Gridded, normalize_method
 
-__all__ = ["mround", "interp2", "interp3", "mr_im_rotate", "conv2_same", "gaussian_kernel_2d",
+__all__ = ["mround", "interp2", "interp3", "interp3_prepare", "mr_im_rotate", "conv2_same", "gaussian_kernel_2d",
            "rescale2rgb", "matlab_gray", "strel_disk", "strel_disk_lines", "strel_square",
            "imdilate", "imerode", "imfill_holes", "bwperim"]
 
@@ -21,11 +22,13 @@ __all__ = ["mround", "interp2", "interp3", "mr_im_rotate", "conv2_same", "gaussi
 # ----------------------------------------------------------------------------------------------
 # interp2 on the default grid (x = 1..ncols, y = 1..nrows)
 # ----------------------------------------------------------------------------------------------
-def interp2(A, xq, yq, method: str = "linear", extrapval=np.nan) -> np.ndarray:
-    """``interp2(1:ncols, 1:nrows, A, xq, yq, method, extrapval)`` for 'nearest' and 'linear'
-    (also accepts 'bilinear', as mrImRotate passes it).
+def interp2(A, xq, yq, method: str = "linear", extrapval=None) -> np.ndarray:
+    """``interp2(1:ncols, 1:nrows, A, xq, yq, method, extrapval)`` for 'nearest', 'linear' (also
+    accepts 'bilinear', as mrImRotate passes it), 'cubic' (cubic convolution) and 'spline'
+    (not-a-knot; render/interpn.py, which says what is and is not checked against MATLAB).
 
-    Query points outside ``[1, n]`` on either axis get ``extrapval``. 'nearest' picks
+    Query points outside ``[1, n]`` on either axis get ``extrapval`` (None: MATLAB's default --
+    NaN, except 'spline', which extrapolates with the end cubics). 'nearest' picks
     ``floor(q + 0.5)`` (ties go up). 'linear' is bilinear on the enclosing cell; corners whose
     weight is exactly 0 do not contribute, so a query on a grid node returns that node's value
     and NaN propagates only from contributing neighbours. Both rules were measured in MATLAB
@@ -35,6 +38,10 @@ def interp2(A, xq, yq, method: str = "linear", extrapval=np.nan) -> np.ndarray:
     xq = np.asarray(xq, dtype=float)
     yq = np.asarray(yq, dtype=float)
     nr, nc = A.shape[0], A.shape[1]
+    if normalize_method(method) in ("cubic", "spline"):
+        return Gridded(A, method)([yq, xq], extrapval)
+    if extrapval is None:
+        extrapval = np.nan
     out_dtype = np.result_type(A.dtype, np.float64)
     out = np.full(xq.shape, extrapval, dtype=out_dtype)
     inside = (xq >= 1) & (xq <= nc) & (yq >= 1) & (yq <= nr)
@@ -50,7 +57,7 @@ def interp2(A, xq, yq, method: str = "linear", extrapval=np.nan) -> np.ndarray:
         out[inside] = A[r - 1, c - 1]
         return out
     if method not in ("linear", "bilinear"):
-        raise NotImplementedError(f"interp2 method {method!r}")
+        raise ValueError(f"interp2 method {method!r}")
     c0 = np.floor(xi).astype(np.int64)
     r0 = np.floor(yi).astype(np.int64)
     if nc > 1:
@@ -84,17 +91,37 @@ def _term(a, w):
 # ----------------------------------------------------------------------------------------------
 # interp3 on the default grid
 # ----------------------------------------------------------------------------------------------
-def interp3(V, xq, yq, zq, method: str = "linear", extrapval=np.nan) -> np.ndarray:
+def interp3_prepare(V, method: str = "linear"):
+    """What :func:`interp3` can be given in place of V when one volume is sampled many times
+    (getNewSpaceOverlay's slice loop): for 'cubic' and 'spline' the :class:`~.interpn.Gridded`
+    interpolant of V (its edge samples or slopes made once), otherwise V itself."""
+    if normalize_method(method) in ("cubic", "spline"):
+        return Gridded(V, method)
+    return V
+
+
+def interp3(V, xq, yq, zq, method: str = "linear", extrapval=None) -> np.ndarray:
     """``interp3(V, xq, yq, zq, method, extrapval)`` on the default grid: x = column (dim 2),
     y = row (dim 1), z = page (dim 3), all 1-based. So ``interp3(V, c2, c1, c3)`` samples
-    ``V(c1, c2, c3)``. Points outside ``[1, n]`` on any axis get ``extrapval``. 'nearest' picks
+    ``V(c1, c2, c3)``. Points outside ``[1, n]`` on any axis get ``extrapval`` (None: NaN, as
+    MATLAB's default -- except 'spline', which extrapolates). 'nearest' picks
     ``floor(q + 0.5)``; 'linear' is trilinear, zero-weight corners ignored (as interp2);
-    complex data allowed."""
+    'cubic' is cubic convolution and 'spline' the not-a-knot spline (render/interpn.py: the
+    edge rule, the NaN rule and the sizes below 4 are the part of them MATLAB's own output has
+    to confirm, validation/interp_check.m); complex data allowed. V may be the result of
+    :func:`interp3_prepare` (then ``method`` is its)."""
+    if isinstance(V, Gridded):
+        xq = np.asarray(xq, dtype=float)
+        return V([np.asarray(yq, dtype=float), xq, np.asarray(zq, dtype=float)], extrapval)
     V = np.asarray(V)
     xq = np.asarray(xq, dtype=float)
     yq = np.asarray(yq, dtype=float)
     zq = np.asarray(zq, dtype=float)
     nr, nc, npg = V.shape[0], V.shape[1], V.shape[2]
+    if normalize_method(method) in ("cubic", "spline"):
+        return Gridded(V, method)([yq, xq, zq], extrapval)
+    if extrapval is None:
+        extrapval = np.nan
     out = np.full(xq.shape, extrapval, dtype=np.result_type(V.dtype, np.float64))
     inside = ((xq >= 1) & (xq <= nc) & (yq >= 1) & (yq <= nr) & (zq >= 1) & (zq <= npg))
     if not np.any(inside):

@@ -971,11 +971,21 @@ _INTERP_BLOCK = 1 << 20
 def _interpn3(frame, q1, q2, q3, method):
     """MATLAB ``interpn(V, X1, X2, X3, method)`` of a 3-D V on its default grid (X1 indexes
     dimension 1, ...; 1-based), NaN outside -- render/imgproc.py interp3 with x and y swapped
-    (its x is dimension 2). 'nearest' and 'linear' (what interp3 has; MATLAB also has 'cubic',
-    'spline', 'pchip', 'makima'). A dimension of length 1 is allowed (MATLAB's griddedInterpolant
-    refuses it)."""
+    (its x is dimension 2). 'nearest', 'linear', 'cubic' (cubic convolution) and 'spline'
+    (not-a-knot; render/interpn.py); 'pchip' and 'makima' raise NotImplementedError. A dimension
+    of length 1 is allowed for 'nearest' and 'linear' (MATLAB's griddedInterpolant refuses it; so
+    do 'cubic' and 'spline' here). ``frame`` may be the result of
+    :func:`~mrpytools.render.imgproc.interp3_prepare` (a cubic's edge samples, a spline's slopes,
+    made once for a loop over blocks of query points)."""
     from ..render.imgproc import interp3
     return interp3(frame, q2, q1, q3, method, np.nan)
+
+
+def _prepare3(frame, method):
+    """The frame as :func:`_interpn3` takes it for many blocks: prepared once for 'cubic' and
+    'spline' (interp3_prepare), the frame itself otherwise."""
+    from ..render.imgproc import interp3_prepare
+    return interp3_prepare(frame, method)
 
 
 class _Shift(FrameOp):
@@ -994,13 +1004,14 @@ class _Shift(FrameOp):
         f = f.reshape(f.shape + (1,) * (3 - f.ndim)) if f.ndim < 3 else f
         out = np.empty(self.shape(f.shape), dtype=np.result_type(f.dtype, np.float64))
         q1, q2 = np.meshgrid(self.x, self.y, indexing="ij")
+        prepared = _prepare3(f, self.method)
         per = max(1, _INTERP_BLOCK // max(1, q1.size))
         for k0 in range(0, self.z.size, per):
             zs = self.z[k0:k0 + per]
             a1 = np.repeat(q1[:, :, None], zs.size, axis=2)
             a2 = np.repeat(q2[:, :, None], zs.size, axis=2)
             a3 = np.broadcast_to(zs[None, None, :], a1.shape)
-            out[:, :, k0:k0 + zs.size] = _interpn3(f, a1, a2, a3, self.method)
+            out[:, :, k0:k0 + zs.size] = _interpn3(prepared, a1, a2, a3, self.method)
         return out
 
     def __repr__(self):
@@ -1030,6 +1041,7 @@ class _Rotate(FrameOp):
         y = np.arange(1, ny + 1, dtype=float) - ny / 2
         z = np.arange(1, nz + 1, dtype=float) - nz / 2
         gx, gy = np.meshgrid(x, y, indexing="ij")
+        prepared = _prepare3(f, self.method)
         per = max(1, _INTERP_BLOCK // max(1, gx.size))
         r = self.rot
         for k0 in range(0, nz, per):
@@ -1043,7 +1055,7 @@ class _Rotate(FrameOp):
             c1 = c[0] + nx / 2
             c2 = c[1] + ny / 2
             c3 = c[2] + nz / 2
-            vals = _interpn3(f, c1, c2, c3, self.method)
+            vals = _interpn3(prepared, c1, c2, c3, self.method)
             out[:, :, k0:k0 + n] = vals.reshape((nx, ny, n), order="F")
         return out
 

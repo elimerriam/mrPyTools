@@ -411,6 +411,10 @@ class UserInterface:
     coranal_dialog = None        # fn(groupName, params) -> params | None            (corAnalGUI)
     eventrelated_dialog = None   # fn(groupName, scanList, useDefault) -> params | None
     glm_dialog = None            # fn(groupName, scanList, useDefault) -> params | None
+    #: averageTSeriesGUI's figure (analysis/averagegui.py): fn(model) -> True for OK, False for
+    #: Cancel; the model is an AverageGuiModel (QtUI shows it as gui/mcdialogs.py's
+    #: AverageTSeriesDialog). None: analysis/average.py asks through params_dialog.
+    average_gui = None
 
     def __init__(self):
         #: The values of the widgets viewGet's GUI branches read (MATLAB reads them from the

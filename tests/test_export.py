@@ -210,8 +210,11 @@ def test_new_space_overlay_identity_translation_and_rounding():
     lin = B.get_new_space_overlay(data, np.diag([0.5, 0.5, 0.5, 1.0]), X, Y, Z, "linear",
                                   progress=lambda f: None)
     assert lin.shape == data.shape and lin[1, 1, 1] == pytest.approx(data[0, 0, 0])
-    with pytest.raises(NotImplementedError, match="spline"):
-        B.get_new_space_overlay(data, np.eye(4), X, Y, Z, "spline", progress=lambda f: None)
+    with pytest.raises(NotImplementedError, match="pchip"):
+        B.get_new_space_overlay(data, np.eye(4), X, Y, Z, "pchip", progress=lambda f: None)
+    for method in ("cubic", "spline"):                      # ported (tests/test_interp_cubic.py)
+        same = B.get_new_space_overlay(data, np.eye(4), X, Y, Z, method, progress=lambda f: None)
+        np.testing.assert_allclose(same, data, atol=1e-9)
 
 
 def test_new_space_overlay_skips_slices_outside_and_keeps_several_overlays():

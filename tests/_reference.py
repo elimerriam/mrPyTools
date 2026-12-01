@@ -149,6 +149,17 @@ SUITES: dict = {s.name: s for s in (
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "
                 "Statistics Toolbox (clusterComMax also the Image Processing Toolbox); the "
                 "argument (the session) is optional"),
+    Suite("combinebase", "reference_combinebase.mat", "combinebase_check.m",
+          "combinebase_check('~/data/s001720171026')", ("tests/test_combine_basespace.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; the left flat "
+                "and the Averages corAnal; read only on the session, the export part runs on a "
+                "copy it makes in a temporary folder"),
+    Suite("interp", "reference_interp.mat", "interp_check.m", "interp_check",
+          ("tests/test_interp_reference.py",),
+          notes="mrLoadRet need not be closed; addpath(genpath('~/proj/mrTools')) first; needs no "
+                "session and no toolbox: interp3 / interpn / interp2 / warpAffine3 / warpAffineInterp3 "
+                "with 'cubic' and 'spline' on random volumes it makes (errors recorded, not raised); "
+                "nothing is saved but the reference"),
     Suite("export", "reference_export.mat", "export_check.m",
           "export_check('~/data/s001720171026')", ("tests/test_export_reference.py",),
           notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs the "

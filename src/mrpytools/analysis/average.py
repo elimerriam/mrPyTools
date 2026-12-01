@@ -18,9 +18,27 @@ from ..mlab import as_row, cell_row
 from .registration import warp_affine3
 
 __all__ = ["average_tseries", "average_reconcile_params", "num2str_row", "INTERP_METHODS",
-           "added_scan_file"]
+           "added_scan_file", "warp_methods", "average_dialog"]
 
-INTERP_METHODS = ["nearest", "linear"]
+#: the entries of averageTSeriesGUI's (and motionCompGUImrParams') interpolation popup
+INTERP_METHODS = ["nearest", "linear", "cubic", "spline"]
+
+
+def warp_methods():
+    """The interpolation methods of :data:`INTERP_METHODS` that ``warp_affine3`` can do now (a
+    method it does not port raises ``NotImplementedError``: probed on a small volume), in the
+    popup's order -- so that a dialog never offers a method the run would refuse."""
+    probe, eye = np.zeros((4, 4, 4)), np.eye(4)
+    out = []
+    for m in INTERP_METHODS:
+        try:
+            warp_affine3(probe, eye, np.nan, 0, m)
+        except NotImplementedError:
+            continue
+        except Exception:  # noqa: BLE001  (any other trouble is not 'not ported')
+            pass
+        out.append(m)
+    return out
 
 
 def num2str_row(values) -> str:
@@ -88,7 +106,18 @@ def _parse_ints(text, what):
 
 
 def average_dialog(group_name, params):
-    """The parameter dialog (``averageTSeriesGUI``): returns reconciled params or None."""
+    """The parameter dialog (``averageTSeriesGUI``): returns reconciled params or None.
+
+    With a window (``mlr.ui.average_gui``, gui/dialogs.py QtUI) MATLAB's own figure: its
+    controls and per-scan settings, analysis/averagegui.py. Without one -- scripts, tests --
+    the generic dialog below (typed lists), which without a GUI answers its defaults."""
+    gui = getattr(mlr.ui, "average_gui", None)
+    if gui is not None:
+        from .averagegui import AverageGuiModel
+        model = AverageGuiModel(group_name, params)
+        if not gui(model):
+            model.cancel()
+        return model.params()
     group_num = view_get(None, "groupNum", group_name)
     n = int(view_get(None, "nscans", group_num))
     names = list(view_get(None, "groupNames") or [])
@@ -102,7 +131,7 @@ def average_dialog(group_name, params):
              "Scan that the others are warped to"],
             ["aveGroupName", params.aveGroupName, "type=string",
              "Group the average is put into (created if needed). Existing groups: " + ", ".join(names)],
-            ["interpMethod", [params.interpMethod] + [m for m in INTERP_METHODS if m != params.interpMethod],
+            ["interpMethod", [params.interpMethod] + [m for m in warp_methods() if m != params.interpMethod],
              "type=popupmenu", "Interpolation used when scans are warped to the base scan"],
             ["description", params.description, "type=string", "Description of the new scan"]]
     defaults = {k: e[1] if not isinstance(e[1], list) else e[1][0] for k, e in ((e[0], e) for e in info)}
@@ -142,6 +171,10 @@ def average_tseries(v, params=None, *, just_get_params=False, default_params=Fal
         return None
     if just_get_params:
         return params
+    if np.size(params.scanList) == 0:
+        # (MATLAB fails at scanList(1) -- the window's OK with no scan included)
+        mlr.warn("(averageTSeries) No scans selected to average")
+        return None
     # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
     # computed or written, rather than when the new scan is saved (core/mlr.py)
     check_session_file("Average time series")

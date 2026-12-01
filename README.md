@@ -59,6 +59,8 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | plots | plots_check.m | `plots_check('~/data/s001720171026', '~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_plots_reference.py |
 | spikes | spikes_check.m | `spikes_check('~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3', '~/data/s001720171026')` | test_spikes_reference.py |
 | combine | combine_check.m | `combine_check('~/data/s001720171026')` | test_combine_reference.py |
+| combinebase | combinebase_check.m | `combinebase_check('~/data/s001720171026')` | test_combine_basespace.py |
+| interp | interp_check.m | `interp_check` | test_interp_reference.py |
 | export | export_check.m | `export_check('~/data/s001720171026')` | test_export_reference.py |
 | render3d | render3d_check.m | `render3d_check('~/data/s001720171026')` | test_render3d_reference.py |
 | anatomy | anatomy_check.m | `anatomy_check('~/data/s001720171026', '~/dataLocal/freesurfer/s0017b/surfRelax')` | test_anatomy_reference.py, test_multibase_reference.py |

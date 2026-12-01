@@ -95,8 +95,10 @@ crashes and data errors; list every deviation here.
 | corAnal computes slice by slice with a MATLAB waitbar | slice by slice with a progress dialog (`mlr.progress`); the vestigial 'Surface'/'Flat' viewType branches are not ported (volume views only) | analysis/coranal.py |
 | Analysis > View/Modify Params & Recompute calls the analysis' GUI function | the analysis registry finds the current analysis by its guiFunction (by its type if it has none) and reruns it through its own dialog (seeded as the Analysis-menu item seeds it): corAnal, erAnal, glmAnal/glmcAnal; other analyses say they are not available (see "Analysis registry" below) | plugins/registry.py |
 
-| Average / Time Series Statistics / Motion Compensation use dedicated figure GUIs (averageTSeriesGUI, motionCompGUI with a per-scan table and a crop-region picker) | one generic parameter dialog each (`mlr.params_dialog`): scan lists, shifts and the motion-comp "include" list are typed as numbers (`1 2 3`), the crop region as six numbers `y0 x0 z0 y1 x1 z1` instead of being drawn. (Concatenate is not one of them: mrTools 987169c094 has no concatTSeriesGUI -- the menu item calls concatTSeries(view), whose mrParamsDialog, selectInList of the scans and warp-base-scan dialog the port shows as MATLAB does) | analysis/{average,motioncomp}.py |
-| Warps accept interpMethod 'nearest', 'linear', 'cubic', 'spline' (interpn) | only 'nearest' and 'linear' (own trilinear/4-D linear in render/imgproc + analysis/registration); 'cubic'/'spline' raise `NotImplementedError` in motion compensation; slice-time interpolation is linear | analysis/registration.py, analysis/motioncomp.py |
+| Average / Motion Compensation (/ Time Series Statistics) dialogs | **updated 2026-11-30** (section "Motion Compensation and Average Time Series: the dialogs" below). Average Time Series: averageTSeriesGUI's own figure (a Qt dialog over a Qt-free model: scan stepping, per-scan include / shift / reverse, Copy, 'New' group) instead of typed lists -- the typed generic dialog stays for scripts and tests without a GUI. Motion Compensation (Full, Within, Between): MATLAB's dialog is motionCompGUImrParams' mrParamsDialog, not the motionCompGUI figure (which cannot start in MATLAB); the port's has its per-scan rows (scan selector, include box, file and description of the scan shown) and 'Set crop region', a picker on the base scan's first frame (selectCropRegion's steps in one window), instead of the typed `include` list and the six typed crop numbers. Time Series Statistics has no GUI function in MATLAB (timeSeriesStatsGUI does not exist). (Concatenate is not one of them: mrTools 987169c094 has no concatTSeriesGUI -- the menu item calls concatTSeries(view), whose mrParamsDialog, selectInList of the scans and warp-base-scan dialog the port shows as MATLAB does) | analysis/{average,averagegui,motioncomp,motioncompgui}.py, plot/cropregion.py, gui/mcdialogs.py |
+| Warps accept interpMethod 'nearest', 'linear', 'cubic', 'spline' (interp3 / interpn); warpAffine3's border B (addBorder method 3) | all four, and the border (2026-11-30): 'cubic' is cubic convolution (Keys, a = -1/2, the edge sample the parabola's: `3 f1 - 3 f2 + f3`), 'spline' the tensor-product not-a-knot spline, in every dimension -- the time axis of warpAffineInterp3 and sliceTimeCorrect too (render/interpn.py). **Written from MATLAB's documentation and from what its code was known to do, no MATLAB at hand**: validation/interp_check.m records interp3 / interpn / warpAffine3 / warpAffineInterp3 for the two methods (edges, outside, NaN, sizes 1-3) and tests/test_interp_reference.py compares them (suite 'interp'); until that file exists the edge rule, the NaN rule (below) and the smallest sizes are the port's assumptions. Two limits: 1-D 'cubic' is MATLAB's pchip (interp1) and raises NotImplementedError here (no caller interpolates a 1-D array; 1-D 'spline' is allowed); interp2's default extrapval is None like interp3's (NaN, but a 'spline' extrapolates with its end cubics, as MATLAB's does). The 4-D 'nearest' / 'linear' ties at .5 and a sliceTimeCorrect-style full-array query are in interp_check.m part C. sliceTimeCorrect reads its series frame by frame from the file (float32 output; the file is the same bytes as with the whole series in memory). A time series is read frame by frame as floats (a spline needs every frame for its time slopes, and 2^3 volumes of spatial arrays); a border of B voxels is MATLAB's `addBorder(.,B,B,3)`, whose four BxB corners stay 0 (kept: they are in what MATLAB interpolates) | analysis/registration.py, render/interpn.py, render/imgproc.py, analysis/motioncomp.py |
+| 'cubic' / 'spline' with NaN in the data: whether a zero weight still multiplies a NaN sample, and how far a NaN reaches along a spline's line -- not known here (validation/interp_check.m, part B, records MATLAB's answer) | a weight that is exactly 0 contributes nothing (the rule measured for interp2 / interp3 'linear'), so a query on a node beside a NaN is finite for 'cubic'; a spline's slopes along a line are global, so a NaN reaches the whole line. An assumption until part B has been compared | render/interpn.py |
+| NaN or Inf query points with an extrapval ('cubic' / 'spline') -- not known here (interp_check.m part B) | the extrapval (as the port's linear interp3) | render/interpn.py |
 | Concatenate: the tSense notch filter from the GUI | not ported (the dialog does not offer it; `notchFilterForTSense` can be given as an explicit param). Its projectOutMeanVector option is ported (2026-11-29): section "Concatenate: projectOutMeanVector" | analysis/concat.py |
 | Motion Compensation > Between Scans (and the mean-volume preprocessing generally) keeps slice-time correction on while preprocessing a single mean volume, so with sliceTimeCorrection=1 and baseFrame 'first' `baseF = max(2,1)` indexes past the single frame (error) | slice-time correction is switched off for the mean volumes (they have no slice timing) | analysis/motioncomp.py (`_volume_params`) |
 | saveNewTSeries names files `tseries-yymmdd-HHMMSS`; two scans saved in the same second overwrite each other | a taken name moves on one second | io/tseries.py |
@@ -800,7 +802,7 @@ What users see differently:
 
 | MATLAB | mrPyTools |
 |---|---|
-| baseSpace and exportToNewGroup (flat maps only: resample to the flat's base space, combine, project back or export to a new group) | not ported: the checkboxes are disabled (with a note in their help) and params asking for them raise NotImplementedError |
+| baseSpace, baseSpaceInterp and exportToNewGroup (flat maps only: resample to the flat's base space, combine, project back or export to a new group) | ported (below, 'baseSpace, baseSpaceInterp and exportToNewGroup'): the checkboxes are enabled for a flat map as in MATLAB (a volume, a surface or no base: disabled, and params asking for them raise NotImplementedError, as MATLAB's code does not work for them either) |
 | the dialog loops (`while askForParams`) until valid params, or an overlay selection, are given | the same in the window; without a GUI (the dialog answers its defaults), the same answer twice is taken as Cancel instead of looping forever |
 | 'Print combineFunction Help' prints MATLAB's help in the command window | a text window with the port's help (MATLAB's help text plus what the port changes); for a built-in, its line of builtins.py; for coherenceToP on a corAnal, also the effective n of its coherence |
 | coherenceToP with additionalArgs left empty: an error (n is required) | on a corAnal whose scans share frames, cycles and detrending, the dialog reopens once with the effective number of frames filled in (150.6 for the example session) and a message saying so; additionalArgs' help shows it too (scans that differ: their values, nothing filled in). Stored as text in additionalArgs, so MATLAB reruns it (with its own formula) |
@@ -820,6 +822,76 @@ constant result makes clip [c c], which masks everything); clipAcrossOverlays ma
 overlay of the analysis; the interrogator ''; params as mrParamsDialog returns them, paramInfo
 included (its printHelp callback is a function handle, written to files as []), baseSpaceInterp
 [] while baseSpace is off.
+
+**baseSpace, baseSpaceInterp and exportToNewGroup (2026-11-30; edit/combinebase.py).** With
+`baseSpace` on a flat map, every selected overlay of every scan is resampled to the flat's pixels
+at each of the corticalDepthBins cortical depths (getBaseSpaceOverlay: render/basespace.py, the
+renderer's own code; 'Same as display' is the interpMethod preference, 'nearest' by default;
+'cubic' and 'spline' go to interp3 as MATLAB passes them), `clip` / `alphaClip` mask there
+(maskOverlay with combineTransformOverlays' boxInfo: the overlays resampled again at the flat's
+coordinates at the view's slice and rotation, with corAnal's complex interpolation for amp and
+ph; render/overlay.py `mask_overlay`, called one depth at a time because its getOverlayBox takes
+the *view's* displayed depth range where MATLAB's boxInfo asks for [0 1]: the same values), the
+function runs on the (pixels x pixels x depths) arrays, and the result is put back into each scan:
+every scan voxel takes the sum of the values of the flat pixels -- all depths -- whose coordinates
+round to it, divided by their number (NaN where there is none, or where one of them is NaN; METHOD 2
+of combineTransformOverlays.m:357-404, 455-481, vectorised with bincount). With `exportToNewGroup`
+the result stays in the flat's space and is installed in a group '<base>Volume' instead: a scan
+(the flat's image, as the display caches it, repeated at every depth, float32, written to
+<group>/TSeries/<group><ext>; its header the base's with the estimated voxel size -- the two
+in-plane sizes averaged -- as qform and sform without offset, "an arbitrary space"), a volume base
+of that name (loadAnat of the scan, clip [0 1], rotate 0, saveAnat into Anatomy), the dummy analysis
+'combineTransformOverlays' (clipAcrossOverlays 0) and the overlays; a second export goes into the
+group that is there (its current analysis, or a dummy one). The window ends on the new group,
+base and analysis. Compared with MATLAB by tests/test_combine_basespace.py against the put-back
+transcribed statement by statement (METHOD 2's loop of unique(), on sparse columns) and, with
+validation/combinebase_check.m (suite 'combinebase', not run yet: the Python tests skip until
+its file exists), against MATLAB's own output for 11 runs on the example's left flat, the forward
+resampling, and an export on a copy of the session made by the script.
+
+Fixed on purpose, `matlab=True` reproduces MATLAB:
+
+| MATLAB | mrPyTools |
+|---|---|
+| getBaseSpaceOverlay is called with scanNum [] (the *current* scan's base2scan for every scan), the put-back uses the current scan's base2scan for every scan and the dimensions of the *last* scan of an earlier loop (`scanDims`), the mask's boxInfo.base2overlay is the current scan's: scans of a group that differ in position or size are resampled and put back with the wrong transform (or fail) | each scan's own base2scan and dimensions |
+| the put-back leaves out the flat's pixels off the patch (coordinates 0) with `all(~overlayCoordsMap,2)` -- made on the *transformed* coordinates, where the anatomy's origin is the base2scan translation, never 0: the off-patch pixels count when that point is inside the scan (their values then fill that voxel; usually it is far outside the scan and they drop out as out of range) | the test is made on the flat's coordinates: the pixels off the patch never count |
+| exportToNewGroup: saveAnat is given the scan's file name with its extension (`getLastDir(newPathStr)`), so the base is written as `<name>.img.img` (`.nii.nii`) with the sidecar `<name>.img.mat` while the base is called `<name>` | `<name><ext>` and `<name>.mat` |
+
+Crashes and half-made results fixed (no switch: MATLAB stops or installs nothing):
+
+| MATLAB | mrPyTools |
+|---|---|
+| exportToNewGroup with a group of more than one scan: the new group has one scan, so after the group, the scan file, the base and the analysis are written (and mrSession.mat saved) newOverlay refuses the overlays ('Incorrect number of scans') | refused before anything is written, unless the group made earlier has as many scans (each scan's result into its scan) |
+| exportToNewGroup without baseSpace (script params; the dialog does not offer it): `voxelSize` is undefined and the code fails after the group is made | ValueError before anything is done |
+| the group '<base>Volume' exists but its dummy analysis does not (it lives in memory until saved): newOverlay fails on the missing analysis | the dummy analysis is made |
+| a failure half-way (a full disk, a refused save, a base of that name already loaded) leaves the group, its folder, the scan, the base files and the analysis | everything this command made is taken out again (the group with remove_group as Concatenate's rollback does, mrSession.mat saved again, the folders it made when empty, the scan and base files it wrote, the base and analysis in the view) and a warning says so; a base of the name already loaded, the files of the scan or a group's data that would be overwritten, or an Anatomy file the overwrite policy asks about, are checked (and asked) first |
+| the scan file is written over any file of that name (cbiWriteNifti) | refused if it exists (a group removed without its files): nothing is overwritten silently |
+| `any(any((base2scan - eye(4))>1e-6))` (no abs) decides whether the result is put back: a base2scan whose differences from the identity are all negative installs the base-space arrays as overlays of the scan (wrong size, refused by newOverlay) | the result is always put back (or exported) |
+| a result whose size is not the base space's: the put-back's indexing fails with an unhelpful error | a ValueError saying so, before anything is installed |
+| exportToNewGroup into a group that is there: newOverlay replaces an overlay of the same name in the group's *current* analysis (merging the scans that have data when the params are equal) -- an earlier export's result is overwritten without a word | refused with a message before anything is installed (the overlay is not replaced or merged; give the output another name with outputName, or delete the old overlay); two outputs of one run with one name are refused too |
+| exportToNewGroup into a group that is there: newOverlay installs overlay by overlay and `return`s or `continue`s on a bad one (wrong number of scans, wrong size, no data), leaving the ones before it installed | the overlays are checked first (valid, one data cell per scan of the group, at least one scan with data, the flat's size) and refused whole; should newOverlay still stop half-way, the overlays above the number the analysis had are deleted again; none of the selected input overlays having data in any scan is refused before anything is written |
+| exportToNewGroup over an existing `<name>.img/.hdr/.mat` in Anatomy (the user answered Yes, or the policy is Overwrite): overwritten | moved aside (`<file>.mrpytools-backup`, a number added if that name is taken) before saveAnat writes, put back if the command fails later, deleted when it succeeds |
+| the dialog's rotate 0 and clipAcrossOverlays 0 (viewSet 'rotate', 'clipAcrossOverlays') that MATLAB's own comments say "don't work" | the same calls are made, nothing more: they take effect or not as the port's viewSet does; the exported base's clip is set explicitly to [0 1] |
+| saveAnat's overwrite question tests `exist([pathStr '.mat'],'file')`, which never matches (the sidecar is `<stem>.mat`, pathStr has the extension), so exportToNewGroup never asks and always overwrites | asks ("... already exists. Overwrite?") when one of the three files is there, unless the overwritePolicy preference is Overwrite; 'No' stops before anything is written |
+| `hdr.qform44 = diag([voxelSize 0])` | a 1 at (4,4) (the file stores only three rows: the same file) |
+| a new analysis (the dummy one, Edit > Analysis > New Analysis) names the reconcile function dummyAnalysisReconcileParams, which the port did not have: feval warned 'Unknown reconcile/merge function' | the function exists (`[]`, `[]` as MATLAB's) |
+
+Differences noted, left as they are: a scan without data (an empty array) stays empty in the port,
+where MATLAB's resampling makes an all-NaN array of the base space's size of it (so its put-back is
+an all-NaN scan, and an exported overlay has data in every scan); the new overlay's clip and range
+are taken over the interpolated values of *every* pixel of the flat's space, including those off
+the patch (the resampling returns values at their coordinate 0, as MATLAB's does), so the range
+can be wider than the patch's.
+
+Kept as MATLAB's: the new overlay's clip and range are the minimum and maximum of the result *in the
+flat's space* (taken before the put-back: wider than the averaged values it stores, never
+narrower); a voxel with any NaN pixel -- masked by clip, or outside the scan after the rounding --
+is NaN; every depth counts equally; the exported scan's TR is 0 (pixdim(5) = 0); the exported
+group has one scan whatever the group of the overlays has; 'Same as display' follows the
+interpMethod preference; the volume base is loadAnat's (reoriented to LPI like any volume).
+Not done: a volume or surface base (MATLAB: the dialog disables the option; for a volume its code
+stops at `keyboard %not implemented`, for a surface getBaseSpaceOverlay warns and returns nothing),
+and exporting overlays of a group with several scans into a new group of several.
 
 Statistics checked besides the audit: fdrAdjustment is Benjamini-Hochberg's step-up (R's
 p.adjust 'BH': ties equal, m = the non-NaN p values of each volume); the Hommel adjustment is
@@ -913,7 +985,7 @@ What users see differently:
 | importGroupScans swaps MLR for the other session (switchSession) while its dialogs are up | the other session is read while mrPyTools' is set aside, with no dialog open meanwhile (edit/imports.py switched_session); everything is put back, also after an error |
 | importGroupScans pauses one second per scan so that file names differ | no pause: io/tseries.py new_tseries_name moves the time on while a file of that name exists |
 | importOverlay's 'useSform' box is disabled when the dimensions or the sform decide it | the box can be clicked (core/paramsinfo.py ignores 'enable=0'); its value is forced afterwards, as MATLAB restores it |
-| interpMethod 'spline' or 'cubic' (mrExport2SR's preference, importOverlay's popup) | refused with a message: interp3 is ported for 'nearest' and 'linear' |
+| interpMethod 'spline' or 'cubic' (mrExport2SR's preference, importOverlay's popup) | interp3 'cubic' / 'spline' (render/interpn.py, see "Warps accept interpMethod": until interp_check.m is compared, MATLAB's edge and NaN rules are assumptions); getNewSpaceOverlay prepares each overlay's volume once and goes overlay by overlay (a spline holds 8 times the volume). An overlay with NaN outside its mask gives NaN along whole lines with 'spline' (as MATLAB's global spline does) |
 | the montage figure ('Exported Montage', selectGraphWin + montage) | a FigureSpec image in a graph window |
 | -- | importTSeries and importGroupScans check mrSession.mat before copying anything (core/mlr.py check_session_file); importOverlay saves nothing, as MATLAB |
 
@@ -1018,6 +1090,52 @@ standard errors (n - k) count none of a concatenation's preprocessing -- the hig
 already, a projection one more degree of freedom per run (two after 'None') --, and
 Combine/Transform's coherenceToP suggestion of n models corAnal's own detrending of one run, not a
 concatenation's.
+
+## Motion Compensation and Average Time Series: the dialogs (2026-11-30)
+
+What the user sees in MATLAB (mrTools as in ~/proj/mrTools):
+
+* **Analysis > Motion Compensation > Full Motion Comp / Within Scans / Between Scans** call
+  motionCompGUImrParams: an mrParamsDialog ('Set motionComp parameters') whose last rows are
+  `group=scanNum` rows -- include, scanNum, tseriesfiles, descriptions: the dialog shows those of the
+  scan in the scan selector -- and whose `crop` row is the push button 'Set crop region' (enabled with
+  gradIntensityCorrection, like robust), which runs selectCropRegion on the base scan's first frame.
+  **motionCompGUI.m / motionCompGUI.fig** (a figure with a per-scan table and a 'Crop' button) is called
+  only by sliceTimeCorrect.m -- Analysis > Motion Compensation > Slice Time Correction (only) -- and
+  cannot start: its OpeningFcn reads `params.correctIntensityContrast` (line 156), a field no params
+  struct has since gradIntensityCorrection replaced it, and its OutputFcn would leave
+  motionCompReconcileParams without gradIntensityCorrection and driftCorrection. It is **not ported**
+  (an earlier note here and HANDOFF's candidate 1 took it for the Motion Compensation dialog).
+* **Analysis > Average Time Series** calls averageTSeriesGUI: a modal figure (averageTSeriesGUI.fig).
+
+| MATLAB | mrPyTools | Class |
+|---|---|---|
+| Slice Time Correction (only): motionCompGUI errors at its first lines ("Reference to non-existent field 'correctIntensityContrast'") | the same dialog as Full Motion Comp (motionCompGUImrParams') | Fixed (crash) |
+| Full / Within / Between: the `include` list was typed as numbers and the crop as six numbers (the port's old generic dialog) | MATLAB's rows in MATLAB's order: the scan selector with each scan's include box, file name and description (the callbacks of analysis/motioncompgui.py run through the dialog's field callbacks and `mlr.ui.params_set`, so no table of its own); 'Set crop region' and robust greyed until gradIntensityCorrection is ticked. scanNum is rounded (`round=1`; MATLAB's has only minmax). The descriptions shown are MATLAB's: a scan outside params.targetScans reads 'Motion compensation of <group> scan <n>' | As MATLAB (the port's old rows were the deviation) |
+| selectCropRegion blocks (waitforbuttonpress, ginput) in the button's callback; its figure, one axes per slice, names each step in the figure's title; questdlg 'Does this look OK?' (Yes / No / Cancel) | plot/cropregion.py: the same steps in one named window ('selectCropRegion'), the step in the window title as MATLAB's. It does not block: the dialog beside it stays usable; OK or Cancel in the dialog closes the picker and keeps the crop the dialog had; closing the picker's window changes nothing. The question is three buttons under the montage (a QMessageBox from a window beside a disabled main window cannot be answered). The montage is one image of tiles scaled one by one (imagesc each; brighten(0.6) of gray), its tiles decimated beyond 2400 pixels (a 256-slice volume would be 65536 wide) and laid out for a 1440 x 900 screen (MATLAB asks the monitor); the first corner and the rectangle are drawn (ginput draws nothing) | Deviation (display) |
+| Cancel at 'Does this look OK?' returns `[1 1 1; size(volume)]` ('Crop aborted') | the same | Kept |
+| thisSelectCropRegion loads the base scan from a `newView`'s current group (the first group; the view is never deleted) | the group being compensated (the crop is used on that group's scans; the same when it is Raw), no temporary view | Fixed (data: the volume the crop is drawn on; no switch) |
+| the interpolation popup lists nearest, linear, cubic, spline | the methods the warps can do now (`average.warp_methods()`, probing warpAffine3): all four since 'cubic' and 'spline' were ported (row above) | As MATLAB |
+| averageTSeriesGUI: the port's old dialog typed scanList, shiftList and reverseList | the figure: 'ave group' popup, 'interpolation method', 'base scan', 'Scan' number with '<' '>' and 'Copy', the scan's description, 'include in average', 'shift', 'reverse', OK, Cancel (analysis/averagegui.py; gui/mcdialogs.py AverageTSeriesDialog, modal). Scripts and tests without a GUI keep the typed generic dialog, which answers its defaults; `params` given to the drivers are used exactly as before | As MATLAB |
+| shift typed as text that is no number: `round(str2double)` is NaN, stored; circshift fails at the run | the old shift is put back in the box | Fixed (crash) |
+| 'New' in the ave group popup with Cancel in inputdlg: 'New' stays selected and the run makes a group named 'New'; an empty name is appended and fails in newGroup | the group selected before stays; a name already in the list selects that group | Fixed (data: a stray group; crash) |
+| OK with no scan included: the run fails at `scanList(1)` | a warning "(averageTSeries) No scans selected to average", nothing run, nothing made (also for a script's empty scanList) | Fixed (crash) |
+| the Scan box: text that is no number gives scan 1 (`min(max(1, NaN), nScans)`), a number is rounded and kept between 1 and nScans | the same | Kept |
+| the figures have no key handler: Return in a number box commits it, Esc does nothing; the window's close button ends the dialog with `[]` | the same (the buttons are not default buttons). OK, '<', '>' and Copy first commit a number typed and not yet committed (MATLAB's edit box commits when another uicontrol is clicked; a macOS button does not take the focus) | As MATLAB |
+| averageTSeriesGUI.m:93 prints the params (no semicolon) | not printed | Cosmetic |
+| averageTSeriesGUI's figure cannot be resized | the dialog is fixed-size (the layout's size; Qt's SetFixedSize) | As MATLAB |
+| selectCropRegion: a click on the green 'First slice' / 'Last slice' text does nothing (gco is the text, whose Tag is empty, so the loop waits for the next click) | the click selects the tile beneath the text (the picker looks at the position only) | Deviation (harmless: one click more or less) |
+| First and last slice the same tile: 'Last slice' and 'First slice' are written over each other at the tile's centre | the same (two texts at one place) | As MATLAB |
+
+The hooks: `UserInterface.average_gui` (core/ui.py; None without a GUI, then analysis/average.py asks
+through `params_dialog`) and its QtUI method (gui/dialogs.py) that shows gui/mcdialogs.py's dialog.
+Motion compensation needs none: its dialog is the generic one. Nothing here changes a number an analysis
+computes; `motionComp(view, params)` and the other drivers are given params as before.
+
+Checked against the MATLAB sources only (no MATLAB reference run: the dialogs have no numbers to compare,
+and selectCropRegion's clicks are GUI): tests/test_motioncompgui.py replays the steps through the
+figure's handlers and the dialog's callbacks through core/ui.py's real FieldCallbacks; tests/test_gui.py
+(the last tests) drives the Qt views. Click-through list: the report of this change.
 
 ## Guard against a second writer of mrSession.mat (2026-11-25)
 
@@ -2135,8 +2253,12 @@ after compute had finished removes its temporary folder when it is dropped); if 
 a scan, the scans before it stay saved, the failing scan leaves no file in TSeries unless it was
 added, and the temporary files left are removed. What MATLAB meets half-way -- after saving the
 scans before it -- is found in prepare, before anything is written: a sliceTimeString that is none
-of the three (mrErrorDlg 'Invalid slice times'), a 'cubic' or 'spline' motion compensation (not
-ported, as in motion compensation), a niftiFileExtension no NIfTI file has, and -- with
+of the three (mrErrorDlg 'Invalid slice times'), a motion compensation whose interpMethod is not
+ported ('pchip', 'makima'; 'cubic' and 'spline' are accepted since 2026-11-30: this command's
+frame-by-frame warp, ``warp_affine_interp3_frames``, hands registration.warp_affine_interp3 an
+adapter that reads one frame at a time -- a cubic reads the frames around the ones it needs, a
+spline every frame for each warped frame when slice times are corrected, as its time slopes are
+global), a niftiFileExtension no NIfTI file has, and -- with
 ``matlab_header=True`` -- a motion compensation base scan that is not a scan of the target group
 (MATLAB fails in cbiSetNiftiQform after warping). The session guard asks first
 (check_session_file), as the motion compensation commands do.
@@ -2314,7 +2436,7 @@ MATLAB's harvest does not hold: the displayInterpolated row below).
 | mlrImageXform's rotation turns the data about voxel `dim/2` (1-based, :147-166) but the qform and sform about `dim/2` in the 0-based coordinates they take -- voxel `dim/2+1` (:169-170): a rotated image's header is off by `(I-R)*[1 1 1]'` voxels (up to two voxels for 90 degrees) | the header turns about the data's centre; the data as MATLAB's; `matlab=True` reproduces MATLAB (io/mlrimage.py xform_plan) | Fixed (data: a saved header) |
 | the crop (adjustDims, :239-250) moves the qform's origin, not the sform's | both move; `matlab=True` reproduces MATLAB | Fixed (data: a saved header, the Talairach and canonical coordinates) |
 | a crop of an image without a qform errors (`[] * [xMin yMin zMin 1]'`, :245); a rotation with applyToData=0 errors (rotMatrix undefined, :170); the shift and rotation of a 4-D image error (interpn is given three coordinate arrays for four dimensions, :136, :165) -- the Controls' shift and rotate fields fail on every time series -- and of a one-slice image (griddedInterpolant needs two points per dimension; to be confirmed by mlrvol_check.m section B) | the crop leaves the qform empty; the header turns; every frame is shifted or rotated; a one-slice image too; `matlab=True` raises where MATLAB errors | Fixed (crash) |
-| interpMethod 'cubic' or 'spline' (the interpMethod preference) for a shift, a rotation, the alignment overlay | 'nearest' and 'linear' (render/imgproc.py interp3); 'cubic' and 'spline' fall back to 'linear' with a message (until 2026-11-29 they raised NotImplementedError -- with two volumes while loading, so the display could not open) | Not ported |
+| interpMethod 'cubic' or 'spline' (the interpMethod preference) for a shift, a rotation, the alignment overlay, the tethered volume's slices | all four (render/imgproc.py interp3, render/interpn.py; since 2026-11-30 -- before, 'cubic' and 'spline' fell back to 'linear' with a message, and until 2026-11-29 they raised NotImplementedError); only a preference file edited to 'pchip' / 'makima' still falls back to 'linear' with a message. A shift or rotation with the preference at 'cubic' / 'spline' prepares the frame once per block of slices (a spline: 8 times the frame) | Done (MATLAB's numbers to be compared: interp_check.m) |
 | shift and rotate arguments given with the file name (`mlrVol('x.nii', 'shiftX=0.5')`): mlrImageLoad passes its own default interpMethod 'linear' (mlrImageLoad.m:39, :195), not the preference | the same (until 2026-11-29 the interpMethod preference, 'nearest' by default) | Kept |
 | Save volume: uiputfile ('Nifti format' or BSI stimulate format), starting at the volume's file, then mlrImageSave -- the file's own datatype (its NIfTI header's), and `<name>.mat` with the header's base when it has one (mlrImageHeaderSave), written in place: the .mat first, a '.gz' name's old file deleted first and `<name>.nii` written and gzipped beside it (mlrImageSave.m:27-40, :86-89); saving over the file shown replaces it (MATLAB holds the data); Save alignment's dialog starts at the second volume's file | the same names (a '.gz' name is a .nii.gz, 'x.img.gz' too, as MATLAB's; a dot in a folder's name does not count as the extension, MATLAB's getext takes it), written frame by frame (an integer datatype in one piece, up to 256 MB) into a temporary folder beside the target and moved onto it once complete (io/mlrimage.py image_save): a failed save -- a full disk, a frame that cannot be read -- leaves the old files as they were, and a file beside a .nii.gz is not touched. No file an open mlrVol display reads -- in any display, compared by identity (device and inode), so a hard link, a symbolic link or a case variant of the name (the Mac's case-insensitive disk) counts -- nor the .mat holding a shown image's header, is written over: a warning, nothing written (until 2026-11-29 the names' realpaths of the current display only were compared: on the Mac a case variant of the shown time series' name passed, the writer emptied the file and its clean-up deleted it; saving scan.img as scan.nii rewrote scan.mat). Save alignment may write over the second volume's own file when its frames are read straight from it (no load-time transformation, not complex): the display reads it again (refused until 2026-11-29). BSI stimulate format not offered | Deviation (data safety) |
 | Edit header (editVolHeader, :1063-1065): mrParamsClose first -- one parameter dialog at a time -- so the Controls go and are opened again with the button | the Controls stay open | Deviation (GUI) |

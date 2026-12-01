@@ -1491,17 +1491,19 @@ def test_load_time_shift_interpolates_linearly(tmp_path):
 
 
 def test_unported_interp_method_falls_back_to_linear(headless_ui):
-    """The interpMethod preference 'cubic' or 'spline' (MATLAB's interp3 has them; not ported):
+    """The interpMethod preference: 'cubic' and 'spline' are ported (interp3, render/interpn.py);
+    a preference file edited to 'pchip' or 'makima' (MATLAB's interp3 has them; not ported) gives
     'linear' with a message -- the two-volume display opens (it raised NotImplementedError while
     loading), the shifts and the alignment interpolate."""
     from mrpytools.core.prefs import get_pref, set_pref
     old = get_pref("interpMethod")
     try:
-        for method in ("cubic", "spline"):
+        for method, ported in (("cubic", True), ("spline", True), ("pchip", False), ("makima", False)):
             set_pref("interpMethod", method)
+            headless_ui.messages.clear()
             disp, d1, d2, h1, h2 = _two()
-            assert disp.interp_method == "linear" and disp.handle is not None
-            assert any("%r is not ported" % method in t for t in headless_ui.messages)
+            assert disp.interp_method == (method if ported else "linear") and disp.handle is not None
+            assert any("%r is not ported" % method in t for t in headless_ui.messages) != ported
             disp.adjust_alignment("shiftX", {"shiftX": 1.0, "shiftY": 0.0, "shiftZ": 0.0,
                                              "rotateXY": 0.0, "rotateXZ": 0.0, "rotateYZ": 0.0})
             one = _open(d1, h1)

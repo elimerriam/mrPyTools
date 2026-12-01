@@ -184,10 +184,65 @@ def test_slice_time_correct_interpolates_between_frames(sess):
     assert not np.isnan(out[..., 0, :]).all() or True
 
 
-def test_cubic_not_ported(sess):
+def _old_slice_time_correct(tseries, st, method):
+    """sliceTimeCorrect as it was written before the frames were read lazily: the whole series
+    as double, the last frame appended by np.concatenate, one dense interpn per frame."""
+    from mrpytools.analysis.registration import interpn_linear
+    from mrpytools.render.interpn import LazyLast, interpn
+    ts = np.concatenate([tseries, tseries[..., -1:]], axis=3)
+    total = tseries.shape[3]
+    ny, nx, nz, _ = ts.shape
+    yg, xg, zg = np.meshgrid(np.arange(1.0, ny + 1), np.arange(1.0, nx + 1), np.arange(1.0, nz + 1),
+                             indexing="ij")
+    warped = np.zeros(tseries.shape)
+    for f in range(total):
+        tgrid = (f + 1) - st[None, None, :] + 0 * yg
+        if method == "nearest":
+            tgrid = np.floor(tgrid + 0.5)
+        query = [yg.ravel(order="F"), xg.ravel(order="F"), zg.ravel(order="F"), tgrid.ravel(order="F")]
+        if method in ("cubic", "spline"):
+            res = interpn(LazyLast.of(ts), query, method, np.nan)
+        else:
+            res = interpn_linear(ts, query, np.nan)
+        warped[..., f] = res.reshape((ny, nx, nz), order="F")
+    return warped.astype(np.float32)
+
+
+@pytest.mark.parametrize("method", ["nearest", "linear", "cubic", "spline"])
+@pytest.mark.parametrize("convention", ["end of TR", "middle of TR"])
+def test_slice_time_correct_unchanged_by_lazy_reading(sess, method, convention):
+    """The frame-by-frame reading and the float32 output give the file the dense version made, bit for bit."""
     v, _ = sess
-    with pytest.raises(NotImplementedError):
-        mc.motion_comp_within_scan(v, _params(v, interpMethod="cubic"))
+    p = _params(v, sliceTimeCorrection=1.0, sliceTimeString=convention, interpMethod=method,
+                motionCompGroupName="STC", targetScans=np.array([[1.0]]))
+    mc.slice_time_correct(v, p)
+    g = view_get(v, "groupNum", "STC")
+    got = load_tseries(v, 1, None, None, None, None, "single", g)
+    tseries = np.asarray(load_tseries(v, 1), dtype=float)
+    st = np.ravel(np.asarray(view_get(v, "sliceTimes", 1), dtype=float))
+    st = st if convention == "end of TR" else st - 0.5
+    want = _old_slice_time_correct(tseries, st, method)
+    assert np.array_equal(got, want, equal_nan=True)
+    assert np.isfinite(got).any()
+
+
+def test_lazy_series_reads_frames_one_at_a_time_and_repeats_the_last(sess, monkeypatch):
+    v, _ = sess
+    reads = []
+    real = mc.read_tseries
+    monkeypatch.setattr(mc, "read_tseries", lambda *a, **k: (reads.append(a[2]), real(*a, **k))[1])
+    ts = mc._lazy_series(v, 1, T)
+    assert ts.shape == tuple(int(x) for x in np.ravel(view_get(v, "scanDims", 1))[:3]) + (T + 1,)
+    assert reads == []
+    np.testing.assert_array_equal(ts.frame(T), ts.frame(T - 1))
+    assert reads == [T] and ts.frame(0).shape == ts.shape[:3]
+
+
+def test_unknown_interp_method_is_refused(sess):
+    v, _ = sess
+    for method in ("pchip", "bogus"):
+        with pytest.raises(ValueError, match="interpMethod"):
+            mc.motion_comp_within_scan(v, _params(v, interpMethod=method))
 
 
 def test_dialog_roundtrip_and_cancel(sess, monkeypatch):
@@ -197,13 +252,13 @@ def test_dialog_roundtrip_and_cancel(sess, monkeypatch):
     def dlg(title, info, defaults, **kw):
         seen["names"] = [e[0] for e in info]
         out = dict(defaults)
-        out.update(niters=3.0, include="2", baseFrame="mean", crop="3 3 3 20 20 8")
+        out.update(niters=3.0, include=0, baseFrame="mean")      # (scan 1 shown, its box cleared)
         return out
     monkeypatch.setattr(mlr, "params_dialog", dlg)
     p = mc.motion_comp_within_scan(v, just_get_params=True)
     assert p.niters == 3 and list(np.ravel(p.targetScans)) == [2] and p.baseFrame == "mean"
-    assert p.crop.tolist() == [[3, 3, 3], [20, 20, 8]]
-    assert list(np.ravel(p.tseriesfiles)) == ["run02.nii"]
+    assert p.crop is None                       # (the crop is the 'Set crop region' button's:
+    assert list(np.ravel(p.tseriesfiles)) == ["run02.nii"]       #  tests/test_motioncompgui.py)
     assert seen["names"][0] == "motionCompGroupName"
     monkeypatch.setattr(mlr, "params_dialog", lambda *a, **k: None)
     assert mc.motion_comp(v, just_get_params=True) is None

@@ -9,7 +9,8 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-11-30 (evening), session 11 part 3: the user's Mac runs of the menu round
+Last updated: 2026-11-30 (night), session 12 (dialog gaps round 2, see "What session 12 did"; not run
+on the Mac or in MATLAB yet). Before that, 2026-11-30 (evening), session 11 part 3: the user's Mac runs of the menu round
 and the dialog gaps' round 1 (GUI tests, all six MATLAB scripts) and their fixes, his answers to
 questions (a)-(j) implemented, mrprint_check's part C made and passing (every printed image as
 MATLAB's to 3e-16); next the click-through.
@@ -66,6 +67,50 @@ MATLAB's to 3e-16); next the click-through.
    `--read-only`, and even then an analysis run saves its file; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 12 did (2026-11-30, night): the dialog gaps, round 2
+
+The user said "continue" and agreed the Fable loop again; with no item named, the recommended one
+(Development candidates 1) was done. Three Fable implementers on disjoint files, three independent
+Fable reviews (none found a number or data error; real gaps found and fixed: the combine export's
+rollback, a same-name overlay silently replaced, an overwritten anatomy file not restorable,
+corticalDepthBins=1 crash, weak tests, a check script without a mrErrorDlg stand-in), three fixers.
+Whole suite in the sandbox: 2826 passed, 21+ skipped (all eleven parts, with the three data folders
+and ~/proj connected). **Nothing of it has run on the Mac or in MATLAB yet.**
+
+- **'cubic' and 'spline' interpolation** (render/interpn.py new: Keys cubic convolution a=-0.5,
+  not-a-knot tensor spline, lazy time axis; render/imgproc.py interp2/interp3; analysis/
+  registration.py warp_affine3 / warp_affine_interp3 with the B border; applymotioncomp via an
+  adapter; render/basespace.py, plot/mlrvol.py, io/mlrimage.py; slice_time_correct reads lazily).
+  Enables Motion Compensation, Average, Concatenate, Apply MotionComp Transforms, Export,
+  importOverlay and mlrVol with those methods. **UNVERIFIED against MATLAB**: the cubic edge rule
+  (3f1-3f2+f3), the zero-weight/NaN rule, NaN/Inf queries, grids of 2-3 samples, 4-D nearest ties --
+  `validation/interp_check.m` records them (suite `interp`, README); the reviewer thinks the spline's
+  zero-weight skip (a NaN on a line should give NaN at a node) is probably wrong (65%): flip
+  `interpn.py` ~l.235 for spline if MATLAB's reference says so. 1-D 'cubic' (pchip in MATLAB) is
+  refused. sliceTimeCorrect's output is still written from an array (float32), not frame by frame.
+- **Average Time Series figure and Motion Compensation dialogs** (analysis/averagegui.py,
+  motioncompgui.py, plot/cropregion.py, gui/mcdialogs.py): averageTSeriesGUI as a modal figure;
+  motionCompGUImrParams' per-scan rows and the 'Set crop region' picker (selectCropRegion's click
+  sequence, a FigureSpec). **motionCompGUI.m itself cannot start in current mrTools**
+  (params.correctIntensityContrast, motionCompGUI.m:156): Slice Time Correction (only) shows the
+  Full Motion Comp dialog instead (a crash fix, differences.md). Crop volume from the compensated
+  group (MATLAB: group 1).
+- **Combine/Transform Overlays baseSpace, baseSpaceInterp, exportToNewGroup** (edit/combinebase.py
+  new, edit/combine.py): flat bases only; the forward resample, MATLAB's 'METHOD 2' put-back, the
+  export to a new one-scan group (checks first, full rollback incl. anatomy backups); fixes by
+  default with `matlab=True`: the current scan's base2scan used for all scans, the off-patch test on
+  transformed coordinates, '.img.img'; refuses a same-name overlay in an existing group; a group of
+  more than one scan refuses (MATLAB writes then installs nothing). `validation/combinebase_check.m`
+  (suite `combinebase`; its export part runs on a temp copy).
+- **New Mac-side items** (add to Open items 1): run `interp_check` and `combinebase_check` in
+  MATLAB (README commands), run the GUI tests (`python -m pytest -m gui tests/test_gui.py -rs`), and
+  the click-through: Analysis > Average Time Series (figure: `<` `>` Copy, shift, reverse; Return
+  keeps it open); Analysis > Motion Compensation > Full Motion Comp (per-scan rows; tick
+  gradIntensityCorrection, 'Set crop region': first slice, last slice, an image, two corners,
+  Confirm; compare the crop numbers with MATLAB's selectCropRegion on a volume whose smallest
+  dimension is not the third); Overlays > Combine/Transform Overlays on the left flat with baseSpace
+  (and exportToNewGroup in a COPY of the example session: the group `<flat>Volume`).
 
 ## What session 11 did (2026-11-29): every remaining menu item
 
@@ -690,7 +735,11 @@ manifest).
 
 ### Development candidates (roughly in the order they'd pay off)
 
-1. **The rest of the dialog gaps** (his decision of 2026-11-29: "after the menu items"; round 1
+1. **The rest of the dialog gaps** -- ROUND 2 DONE in session 12 (cubic/spline, the Average and
+   Motion Compensation dialogs with the crop picker, Combine's baseSpace/exportToNewGroup; see
+   "What session 12 did"); what is left of it: Apply MotionComp's frame-by-frame output write, the
+   interp_check / combinebase_check results. The text below is the pre-session-12 list, kept for
+   its details (his decision of 2026-11-29: "after the menu items"; round 1
    -- Concatenate's projectOutMeanVector and makeFlat's 3-D viewer -- done in session 11 part 2):
    options inside ported dialogs that are refused or typed instead of drawn (docs/differences.md
    rows say where each stops). Analysis > Motion Compensation: the 'cubic' and 'spline' warps

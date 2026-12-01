@@ -879,7 +879,9 @@ class MlrVol:
         else:
             m = apply_origin_xform(_minv(vol.xform))
             frame = vol.data.frame(int(own[3]), int(own[4]))
-            from ..render.imgproc import interp3
+            from ..render.imgproc import interp3, interp3_prepare
+            # 'cubic' / 'spline': the volume's edge samples or slopes made once for the 3 slices
+            frame = interp3_prepare(frame, self.interp_method)
             slices = []
             for view in range(3):
                 grids = []
@@ -2077,15 +2079,16 @@ def _coord_name(i) -> str:
 
 
 def _ported_interp(method) -> str:
-    """An interpolation method interp3 has here ('nearest', 'linear'); the interpMethod
-    preference's other choices ('spline', 'cubic', which MATLAB's interp3 and interpn have) are
-    not ported: 'linear' instead, with a message -- the shifts, rotations and the alignment
-    overlay would raise NotImplementedError (and a second volume could not even be shown)."""
+    """An interpolation method interp3 has here ('nearest', 'linear', 'cubic', 'spline': the
+    interpMethod preference's four choices); anything else (a preference file edited by hand to
+    'pchip' or 'makima', which MATLAB's interp3 has) is not ported: 'linear' instead, with a
+    message -- the shifts, rotations and the alignment overlay would raise an error (and a second
+    volume could not even be shown)."""
     m = str(method)
-    if m.lower().lstrip("*") in ("nearest", "linear"):
+    if m.lower().lstrip("*") in ("nearest", "linear", "cubic", "spline"):
         return m
-    mlr.disp("(mlrVol) The interpolation method %r is not ported (only 'nearest' and "
-             "'linear'): using 'linear'" % m)
+    mlr.disp("(mlrVol) The interpolation method %r is not ported (only 'nearest', 'linear', "
+             "'cubic' and 'spline'): using 'linear'" % m)
     return "linear"
 
 

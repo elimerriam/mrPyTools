@@ -43,8 +43,8 @@ keep their own; ``matlab_header=True`` reproduces MATLAB); with params given the
 nothing and the command is cancelled (MATLAB's way back to the previous dialog would then ask
 the same for ever); what MATLAB meets
 half-way -- an invalid slice-time convention, a base scan missing from the target group (with
-``matlab_header``), a 'cubic' or 'spline' motion compensation (not ported, as in
-analysis/motioncomp.py) -- is found before anything is written; a motion-compensated scan without
+``matlab_header``), a motion compensation with an interpolation method that is not ported
+('pchip', 'makima', ...) -- is found before anything is written; a motion-compensated scan without
 motion compensation parameters (made by this command) is skipped with a warning (MATLAB fails on
 params.baseScan); the new scan's originalFileName is the target alone (MATLAB's
 ``originalFileName{1} = ...`` keeps a multi-scan target's other originals); 'nearest'
@@ -73,7 +73,8 @@ from ..io import nifti
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import read_tseries, save_new_tseries
 from ..mlab import cell_items, cell_row, mlength, num2str
-from .registration import warp_affine3
+from ..render.interpn import normalize_method
+from .registration import warp_affine3, warp_affine_interp3
 
 __all__ = ["apply_motion_comp_transform", "prepare_apply_motion_comp_transform",
            "compute_apply_motion_comp_transform", "install_apply_motion_comp_transform",
@@ -285,10 +286,16 @@ def warp_affine_interp3_frames(frames, n_frames, shape, frame, A, slice_times=No
     repeated when frame 1 is interpolated before itself and the last when the last frame is
     interpolated after itself (warpAffineInterp3.m:37-47). 'nearest' (MATLAB's interpn
     'nearest', which registration.py does not port) takes the sample nearest each point -- ties
-    up, as interp3's nearest (render/imgproc.py) -- and badVal outside [1, n] on any axis."""
-    if method not in ("linear", "nearest"):
-        raise NotImplementedError(f"warpAffineInterp3: interpolation method {method!r} is not "
-                                  "ported (use 'linear' or 'nearest')")
+    up, as interp3's nearest (render/imgproc.py) -- and badVal outside [1, n] on any axis.
+
+    'cubic' and 'spline' are registration.warp_affine_interp3 on a :class:`_FramesSeries` (an
+    object with ``shape`` = shape + (n_frames,) whose ``[..., k]`` reads frame k+1): 'cubic' reads
+    the frames around the ones asked for, 'spline' every frame of the series for each warped
+    frame (its time slopes are global), one frame at a time."""
+    method = normalize_method(method)
+    if method in ("cubic", "spline"):
+        series = _FramesSeries(frames, n_frames, shape)
+        return warp_affine_interp3(series, frame, A, slice_times, bad_val, method)
     ny, nx, nz = (int(s) for s in shape)
     st = (np.zeros(nz) if slice_times is None or np.size(slice_times) == 0
           else np.ravel(np.asarray(slice_times, dtype=float)))
@@ -360,6 +367,25 @@ def warp_affine_interp3_frames(frames, n_frames, shape, frame, A, slice_times=No
             acc[nz_] += weight[nz_] * vals
     out[inside] = acc
     return out.reshape((ny, nx, nz), order="F")
+
+
+class _FramesSeries:
+    """A time series read through ``frames(first, last)`` as the 4-D array warp_affine_interp3
+    (and render/interpn.py's LazyLast) want: ``shape`` = shape + (n_frames,), ``a[..., k]`` the
+    0-based frame k as floats. Nothing but the requested frame is ever read."""
+
+    dtype = np.dtype(float)
+
+    def __init__(self, frames, n_frames, shape):
+        self._frames = frames
+        self.shape = tuple(int(s) for s in shape) + (int(n_frames),)
+        self.ndim = 4
+
+    def __getitem__(self, key):
+        if not (isinstance(key, tuple) and len(key) == 2 and key[0] is Ellipsis):
+            raise IndexError("_FramesSeries is indexed [..., frame]")
+        k = int(key[1])
+        return np.asarray(self._frames(k + 1, k + 1), dtype=float)[..., 0]
 
 
 class _Frames:
@@ -608,10 +634,12 @@ def prepare_apply_motion_comp_transform(v, params, *, matlab_header=False):
                          f" baseScan), which differ (sform origins {shift:.3g} mm apart)")
         interp = str(motion.interpMethod)
         stc = bool(np.ravel(motion.sliceTimeCorrection)[0])
-        if interp not in ("linear", "nearest"):
-            raise NotImplementedError(f"(applyMotionCompTransform) the motion compensation of "
-                                      f"scan {mc} used interpMethod {interp!r}: only 'nearest' "
-                                      "and 'linear' are ported")
+        try:
+            interp = normalize_method(interp)
+        except (NotImplementedError, ValueError) as exc:
+            raise type(exc)(f"(applyMotionCompTransform) the motion compensation of scan {mc} "
+                            f"used interpMethod {interp!r}: only 'nearest', 'linear', 'cubic' "
+                            "and 'spline' are ported") from None
         new_slice_times = None
         if stc:
             slice_times = np.ravel(np.asarray(view_get(v, "sliceTimes", target, targets_group),

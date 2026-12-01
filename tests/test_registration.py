@@ -126,7 +126,7 @@ def test_output_size_and_rotation_by_90():
     swap = np.array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0]], float)
     np.testing.assert_array_equal(warp_affine3(sq, swap, np.nan, 0, "nearest")[:, :, 0], sq[:, :, 0].T)
     with pytest.raises(NotImplementedError):
-        warp_affine3(v, np.eye(4), 0, 0, "cubic")
+        warp_affine3(v, np.eye(4), 0, 0, "pchip")           # MATLAB has it; 'cubic' and 'spline' are ported
 
 
 def test_event_related_detrend_and_hipass():

@@ -2,8 +2,10 @@
 ``motionCompWithinScan``, ``motionCompBetweenScans`` and ``sliceTimeCorrect``, plus the parameter
 reconciliation, preprocessing, mask and dialog helpers.
 
-Differences from MATLAB (see docs/differences.md): the warp interpolation methods are 'nearest' and
-'linear' only ('cubic'/'spline' raise ``NotImplementedError``); the crop region is typed, not drawn."""
+Differences from MATLAB (see docs/differences.md): the crop region is picked on the image by
+plot/cropregion.py (selectCropRegion's steps in one window); the dialog's per-scan rows and that
+button are analysis/motioncompgui.py. The warp
+interpolation methods are all four of MATLAB's ('nearest', 'linear', 'cubic', 'spline')."""
 
 from __future__ import annotations
 
@@ -17,9 +19,10 @@ from ..core.view import delete_view, new_view, view_get, view_set
 from ..io import matfile
 from ..io import nifti
 from ..io.matfile import MatStruct, is_empty
-from ..io.tseries import load_tseries, save_new_tseries
+from ..io.tseries import load_tseries, read_tseries, save_new_tseries
 from ..mlab import cell_row
-from .average import added_scan_file, num2str_row
+from .average import added_scan_file
+from ..render.interpn import LazyLast, interpn as interpn_smooth
 from .registration import (est_fil_int_grad, est_motion_interp3, est_motion_iter3, interpn_linear,
                            warp_affine3, warp_affine_interp3)
 
@@ -29,7 +32,7 @@ __all__ = ["motion_comp", "motion_comp_within_scan", "motion_comp_between_scans"
 
 BASE_FRAMES = ["first", "last", "mean"]
 SLICE_TIME_STRINGS = ["beginning of TR", "middle of TR", "end of TR"]
-INTERP_METHODS = ["nearest", "linear", "cubic", "spline"]       # only the first two are implemented
+INTERP_METHODS = ["nearest", "linear", "cubic", "spline"]
 SWAP_XY = np.array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]])
 
 
@@ -101,27 +104,24 @@ def _top(item, options):
     return [item] + [o for o in options if o != item]
 
 
-def _parse_nums(text, what):
-    try:
-        return [float(t) for t in str(text).replace(",", " ").replace("[", " ").replace("]", " ")
-                .replace(";", " ").split()]
-    except ValueError:
-        raise ValueError(f"{what}: numbers expected")
-
-
 def motion_comp_dialog(v, group_name, params, *, title="Set motionComp parameters", default_params=False,
                        scan_list=None):
-    """``motionCompGUImrParams``: returns reconciled params, or None if cancelled."""
+    """``motionCompGUImrParams``: returns reconciled params, or None if cancelled.
+
+    The rows are MATLAB's, in its order. The scans to include are its ``group=scanNum`` rows
+    (include, scanNum, tseriesfiles, descriptions: the dialog shows those of the scan in scanNum)
+    and the crop region is the 'Set crop region' button (enabled with gradIntensityCorrection)
+    that picks it on the base scan's first frame -- both kept by a
+    :class:`~mrpytools.analysis.motioncompgui.MotionCompDialogState` through the rows' callbacks.
+    Without a GUI the dialog answers its defaults (``mlr.params_dialog``)."""
+    from .average import warp_methods
+    from .motioncompgui import MotionCompDialogState
     group_num = view_get(None, "groupNum", group_name)
     if is_empty(group_num):
         raise ValueError(f"group {group_name} not found.")
     n = int(view_get(None, "nscans", group_num))
     params = motion_comp_reconcile_params(group_name, params)
-    include = np.zeros(n)
-    include[(np.ravel(params.targetScans).astype(int) - 1)] = 1
-    if scan_list is not None:
-        include[:] = 0
-        include[np.asarray(scan_list, dtype=int) - 1] = 1
+    state = MotionCompDialogState(group_name, group_num, n, params, scan_list=scan_list)
     names = list(view_get(None, "groupNames") or [])
     if "MotionComp" not in names:
         names.append("MotionComp")
@@ -130,11 +130,10 @@ def motion_comp_dialog(v, group_name, params, *, title="Set motionComp parameter
     mc_name = params.motionCompGroupName
     if mc_name not in names:
         names.append(mc_name)
-    crop = params.crop
     info = [["motionCompGroupName", _top(mc_name, names), "type=popupmenu",
              "Group name to put the motion compensated scans into"],
-            ["interpMethod", _top(params.interpMethod, INTERP_METHODS), "type=popupmenu",
-             "Interpolation method used to warp the images ('nearest' and 'linear' are implemented)"],
+            ["interpMethod", _top(params.interpMethod, warp_methods()), "type=popupmenu",
+             "Interpolation method used to warp the images"],
             ["baseScan", float(np.ravel(params.baseScan)[0]), "incdec=[-1 1]", f"minmax=[1 {n}]", "round=1",
              "Specifies the scan that everything else will be aligned to"],
             ["baseFrame", _top(params.baseFrame, BASE_FRAMES), "type=popupmenu",
@@ -153,12 +152,17 @@ def motion_comp_dialog(v, group_name, params, *, title="Set motionComp parameter
              "Half width of a boxcar window for temporal smoothing before estimating motion"],
             ["gradIntensityCorrection", bool(params.gradIntensityCorrection), "type=checkbox",
              "Compensate for the intensity gradient before motion estimation (uses the crop region)"],
-            ["crop", "" if is_empty(crop) else num2str_row(np.ravel(crop)), "type=string",
-             "Crop region as 6 numbers: y0 x0 z0 y1 x1 z1 (blank: whole volume)"],
-            ["robust", bool(params.robust), "type=checkbox", "Robust contrast estimator (noisy images)"],
-            ["include", num2str_row(np.flatnonzero(include) + 1), "type=string",
-             "Scans to include: " + "; ".join(f"{s}: {view_get(None, 'tseriesFile', s, group_num)}"
-                                              for s in range(1, n + 1))]]
+            ["crop", 0, "type=pushbutton", "buttonString=Set crop region", "callback",
+             state.set_crop_region, "passParams=1", "contingent=gradIntensityCorrection",
+             "Crop the images. This affects the gradIntensityCorrection. Important for high-res images. "
+             "The selected crop region is used to sample the intensities and should be drawn in a small "
+             "region of the brain. This does not mean that only the crop region will be used for motion "
+             "comp (the whole volume will be used). If you want to crop so that only some small region of "
+             "the volume is used for motion comp you should use the mask option which will be visible if "
+             "you have an ROI loaded."],
+            ["robust", bool(params.robust), "type=checkbox", "contingent=gradIntensityCorrection",
+             "Robust contrast estimator, should be used if images are noisy with lots of outliers. This "
+             "applies to gradIntensityCorrection"]] + state.scan_rows()
     roi_names = list(view_get(v, "roiNames") or []) if v is not None else []
     if roi_names:
         info.append(["useMask", bool(params.get("useMask", 0)), "type=checkbox",
@@ -166,12 +170,16 @@ def motion_comp_dialog(v, group_name, params, *, title="Set motionComp parameter
         info.append(["maskROI", _top(params.get("maskROI", roi_names[0]), roi_names), "type=popupmenu",
                      "The ROI used as the mask", "contingent=useMask"])
     defaults = {e[0]: (e[1][0] if isinstance(e[1], list) else e[1]) for e in info}
-    if default_params:
-        out = defaults
-    else:
-        out = mlr.params_dialog(title, info, defaults, modal=True)
-    if out is None:
-        return None
+    try:
+        if default_params:
+            out = defaults
+        else:
+            out = mlr.params_dialog(title, info, defaults, modal=True)
+        if out is None:
+            return None
+        state.finish(out)
+    finally:
+        state.close()                       # (a crop picker still open)
     q = MatStruct()
     q.groupName = group_name
     mc = out["motionCompGroupName"]
@@ -192,22 +200,15 @@ def motion_comp_dialog(v, group_name, params, *, title="Set motionComp parameter
     q.driftCorrection = float(bool(out["driftCorrection"]))
     q.tSmooth = float(out["tSmooth"])
     q.gradIntensityCorrection = float(bool(out["gradIntensityCorrection"]))
-    c = _parse_nums(out["crop"], "crop") if str(out["crop"]).strip() else []
-    if c and len(c) != 6:
-        mlr.warn("(motionComp) crop must have 6 numbers")
-        return None
-    q.crop = np.array(c).reshape(2, 3) if c else None
+    q.crop = state.crop
     q.robust = float(bool(out["robust"]))
     if "useMask" in out:
         q.useMask = float(bool(out["useMask"]))
         q.maskROI = out.get("maskROI")
-    inc = [int(x) for x in _parse_nums(out["include"], "include") if 1 <= x <= n]
-    q.targetScans = np.array(sorted(set(inc)), dtype=float).reshape(1, -1)
-    files = [view_get(None, "tseriesFile", s, group_num) for s in range(1, n + 1)]
-    q.tseriesfiles = cell_row([files[int(s) - 1] for s in np.ravel(q.targetScans)])
-    q.descriptions = cell_row([f"motion comp of {group_name} scan {int(s)}: "
-                               f"{view_get(None, 'description', int(s), group_num)}"
-                               for s in np.ravel(q.targetScans)])
+    targets = state.target_scans
+    q.targetScans = np.array(targets, dtype=float).reshape(1, -1)
+    q.tseriesfiles = cell_row([state.tseriesfiles[s - 1] for s in targets])
+    q.descriptions = cell_row([state.descriptions[s - 1] for s in targets])
     set_pref("motionCompDefaultParams", q)
     return _ordered(q)
 
@@ -323,14 +324,34 @@ def _volume_params(params):
 
 
 def _check_interp(params):
-    if params.interpMethod not in ("nearest", "linear"):
-        raise NotImplementedError(f"(motionComp) interpMethod {params.interpMethod!r} is not ported: use "
-                                  "'nearest' or 'linear'")
+    if params.interpMethod not in INTERP_METHODS:
+        raise ValueError(f"(motionComp) Invalid interpMethod {params.interpMethod!r}: use one of "
+                         f"{', '.join(INTERP_METHODS)}")
 
 
 def _load4(view, scan):
     dims = [int(x) for x in np.ravel(view_get(view, "scanDims", scan))[:3]]
     return np.asarray(load_tseries(view, scan), dtype=float).reshape(*dims, -1)
+
+
+def _lazy_series(view, scan, total, cache_frames=6):
+    """The scan's series plus its last frame once more, as a :class:`LazyLast` of ``total + 1``
+    frames (ny, nx, nz as _load4 gives them) read one at a time from the file -- loadTSeries'
+    reading and precision, made double -- with the last few frames kept for the next query."""
+    dims = [int(x) for x in np.ravel(view_get(view, "scanDims", scan))[:3]]
+    path = view_get(view, "tseriesPathStr", scan)
+    precision = get_pref("defaultPrecision")
+    cache: dict = {}
+
+    def frame(j):
+        j = min(j, total - 1)                              # the repeated last frame
+        if j not in cache:
+            if len(cache) >= cache_frames:
+                del cache[next(iter(cache))]
+            data = read_tseries(path, None, j + 1, None, None, precision, nframes=total)
+            cache[j] = np.asarray(data, dtype=float).reshape(*dims)
+        return cache[j]
+    return LazyLast(frame, tuple(dims) + (total + 1,), np.float64)
 
 
 def _get_params(v, params, fn_label, just_get_params, default_params, scan_list):
@@ -643,17 +664,19 @@ def slice_time_correct(v, params=None, *, default_params=False, scan_list=None, 
     if not params.sliceTimeCorrection:
         mlr.disp("Slice time correction cancelled")
         return None
-    if params.interpMethod not in ("nearest", "linear"):
-        raise NotImplementedError("sliceTimeCorrect: only 'nearest' and 'linear' are ported")
+    _check_interp(params)
     # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
     # computed or written, rather than when the first new scan is saved (core/mlr.py)
     check_session_file("Slice time correction")
     S = _Setup(v, params)
     try:
         for scan in S.targets:
-            tseries = _load4(S.view_base, scan)
             total = int(view_get(S.view_base, "totalFrames", scan))
-            ts = np.concatenate([tseries, tseries[..., -1:]], axis=3)
+            # the series is never held whole: ``ts`` reads one frame at a time from the file (as
+            # floats, in the defaultPrecision loadTSeries uses) and repeats the last frame once
+            # (MATLAB's ts(:,:,:,end+1) = ts(:,:,:,end)), the warped series is float32 -- what
+            # save_new_tseries writes -- so no conversion copy is made either
+            ts = _lazy_series(S.view_base, scan, total)
             st = np.ravel(np.asarray(view_get(S.view_base, "sliceTimes", scan), dtype=float))
             sts = params.sliceTimeString
             st = st if sts == "end of TR" else (st - 0.5 if sts == "middle of TR" else st - 1)
@@ -662,14 +685,19 @@ def slice_time_correct(v, params=None, *, default_params=False, scan_list=None, 
             ny, nx, nz, _ = ts.shape
             yg, xg, zg = np.meshgrid(np.arange(1.0, ny + 1), np.arange(1.0, nx + 1), np.arange(1.0, nz + 1),
                                      indexing="ij")
-            warped = np.zeros(tseries.shape)
+            warped = np.zeros((ny, nx, nz, total), dtype=np.float32)
             for f in range(total):
                 progress(f"Computing slice time correction for scan {scan}", (f + 1) / total)
                 tgrid = (f + 1) - st[None, None, :] + 0 * yg
                 if params.interpMethod == "nearest":
                     tgrid = np.floor(tgrid + 0.5)
-                warped[..., f] = interpn_linear(ts, [yg.ravel(order="F"), xg.ravel(order="F"), zg.ravel(order="F"),
-                                                    tgrid.ravel(order="F")], np.nan).reshape((ny, nx, nz), order="F")
+                query = [yg.ravel(order="F"), xg.ravel(order="F"), zg.ravel(order="F"), tgrid.ravel(order="F")]
+                if params.interpMethod in ("cubic", "spline"):
+                    # interpn(tseries, ygrid, xgrid, zgrid, tgrid, method, NaN): all four dimensions
+                    res = interpn_smooth(ts, query, params.interpMethod, np.nan)
+                else:
+                    res = interpn_linear(ts, query, np.nan)
+                warped[..., f] = res.reshape((ny, nx, nz), order="F")
             S.save(warped, scan, "Within", "sliceTimeCorrect", {}, desc=S.descs[S.targets.index(scan)])
         return params
     finally:

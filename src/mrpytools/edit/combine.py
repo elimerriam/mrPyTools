@@ -21,8 +21,11 @@ MATLAB can read and rerun them). The dialog and every option are MATLAB's:
 * nOutputOverlays, additionalArrayArgs, additionalArgs (MATLAB's parseArguments: split at commas,
   each evaluated), passView, clip / alphaClip (mask with the overlays' or their alpha overlays'
   clip ranges, maskOverlay), outputName.
-* baseSpace and exportToNewGroup (flat maps only in MATLAB) are not ported: the checkboxes are
-  disabled, and params asking for them are refused with a message.
+* baseSpace, baseSpaceInterp and exportToNewGroup (flat maps only, as in MATLAB: the checkboxes
+  are disabled for any other base; edit/combinebase.py): the overlays are resampled to the flat
+  map's pixels at every cortical depth, masked (clip, alphaClip), combined there and put back
+  into each scan -- or, with exportToNewGroup, exported as overlays of a new group '<base>Volume'
+  (one scan: the flat map as a volume). Params asking for them with another base are refused.
 
 Script use, as MATLAB's::
 
@@ -50,13 +53,14 @@ from ..combine import functions as CF
 from ..combine.mexpr import (AnonymousFunction, MatlabExprError, call_function, evalargs,
                              func2str, is_function_handle, mat2str, msize, num2str,
                              parse_arguments, str2func)
-from ..core.mlr import mlr
+from ..core.mlr import check_session_file, mlr
 from ..core.mrinit import put_on_top_of_list
 from ..core.paramsinfo import defaults_of, parse_params_info
 from ..core.prefs import get_pref
 from ..core.view import view_get, view_set
 from ..io.matfile import MatOpaque, MatStruct, as_list, is_empty
 from ..mlab import cell_items
+from . import combinebase as CB
 
 __all__ = ["combine_transform_overlays", "combine_transform_overlays_command",
            "INPUT_OUTPUT_TYPES", "COMBINATION_MODES", "BASE_SPACE_INTERP", "mask_overlay_volume"]
@@ -74,9 +78,6 @@ PARAM_FIELDS = ("combineFunction", "customCombineFunction", "inputOutputType", "
                 "nOutputOverlays", "additionalArrayArgs", "additionalArgs", "passView", "clip",
                 "alphaClip", "baseSpace", "baseSpaceInterp", "exportToNewGroup", "outputName",
                 "printHelp")
-
-_BASE_SPACE_NOTE = (" Not available in mrPyTools yet (MATLAB: flat maps only): this option is "
-                    "disabled.")
 
 
 # ==============================================================================================
@@ -144,7 +145,8 @@ def _coherence_n_suggestion(v):
                   "Combine/Transform once per setting, or give the n of the scans you look at")
 
 
-def _params_info(functions_menu, io_menu, mode_menu, interp_menu, p, coherence=None):
+def _params_info(functions_menu, io_menu, mode_menu, interp_menu, p, coherence=None,
+                 base_space_available=0):
     note = coherence[1] if coherence else None
     args_help = ("constant scalar arguments for functions that take both arrays and scalars. "
                  "These arguments will be input at the end of each function call. They must be "
@@ -195,18 +197,19 @@ def _params_info(functions_menu, io_menu, mode_menu, interp_menu, p, coherence=N
         ["clip", p["clip"], "type=checkbox", "Mask overlays according to clip values"],
         ["alphaClip", p["alphaClip"], "type=checkbox",
          "Mask overlays according to alpha overlay clip values"],
-        ["baseSpaceAvailable", 0, "type=checkbox", "visible=0", "(mrPyTools: base space "
-         "conversion is not ported)"],
+        ["baseSpaceAvailable", int(bool(base_space_available)), "type=checkbox", "visible=0",
+         "(mrPyTools: 1 when the current base is a flat map, MATLAB's baseSpaceOption "
+         "enable=1/0)"],
         ["baseSpace", p["baseSpace"], "type=checkbox", "contingent=baseSpaceAvailable",
          "Transforms overlays into the current base volume before applying the transform/combine "
          "function, and back into overlay space afterwards. Only implemented for flat maps (all "
-         "cortical depths are used)." + _BASE_SPACE_NOTE],
+         "cortical depths are used)."],
         ["baseSpaceInterp", interp_menu, "type=popupmenu", "contingent=baseSpace",
          "Type of base space interpolation "],
         ["exportToNewGroup", p["exportToNewGroup"], "type=checkbox", "contingent=baseSpace",
          "Exports results in base sapce to new group, scan and analysis. Warning: for flat maps, "
          "the data is exported to a volume in an arbitrary space. ROIs and overlays defined "
-         "outside this new group will not be in register." + _BASE_SPACE_NOTE],
+         "outside this new group will not be in register."],
         ["outputName", p["outputName"], "radical of the output overlay names"],
         ["printHelp", 0, "type=pushbutton", "callback", help_callback, "passParams=1",
          "buttonString=Print combineFunction Help",
@@ -217,14 +220,16 @@ def _params_info(functions_menu, io_menu, mode_menu, interp_menu, p, coherence=N
 def _stored_param_info(info):
     """The paramsInfo as it goes into params.paramInfo: MATLAB stores the cell it passed to
     mrParamsDialog, whose printHelp callback is a function handle (written to files as []); the
-    port's hidden helper row is left out."""
+    port's hidden helper row is left out, and the baseSpace row carries MATLAB's baseSpaceOption
+    ('enable=1' for a flat map, else 'enable=0') where the port has its contingent."""
     out = []
+    available = next((int(bool(e[1])) for e in info if e[0] == "baseSpaceAvailable"), 0)
     for entry in info:
         if entry[0] == "baseSpaceAvailable":
             continue
         e = [MatOpaque("function_handle") if callable(x) and not isinstance(x, str) else x
              for x in entry]
-        e = [x for x in e if x != "contingent=baseSpaceAvailable"]
+        e = [f"enable={available}" if x == "contingent=baseSpaceAvailable" else x for x in e]
         out.append(e)
     return out
 
@@ -258,10 +263,12 @@ def _ask_params(v, default_params):
          "additionalArgs": "", "clip": 0, "alphaClip": 0, "passView": 0, "baseSpace": 0,
          "exportToNewGroup": 0, "outputName": ""}
     coherence = _coherence_n_suggestion(v)
+    base_space_available = int(_base_type(v) == 1)      # baseSpaceOption: enable=1 for a flat map
     proposed = False
     last = None
     while True:
-        info = _params_info(functions_menu, io_menu, mode_menu, interp_menu, p, coherence)
+        info = _params_info(functions_menu, io_menu, mode_menu, interp_menu, p, coherence,
+                            base_space_available)
         if default_params:
             values, _ = _defaults_like_mrparamsdefault(info)
         else:
@@ -270,7 +277,7 @@ def _ask_params(v, default_params):
                 return None, None
             values = dict(values)
             # mrParamsGet: a disabled parameter is returned empty
-            if not values.get("baseSpaceAvailable"):
+            if not base_space_available:
                 values["baseSpace"] = None
             if not values.get("baseSpace"):
                 values["baseSpaceInterp"] = None
@@ -561,10 +568,12 @@ def _combine(v, params, matlab=False):
     """The computation and installation (combineTransformOverlays lines 138-621). Returns the
     names of the overlays installed ([] with nOutputOverlays = 0), or None if it stopped with a
     warning, as MATLAB's returns."""
-    if params.get("baseSpace") or params.get("exportToNewGroup"):
-        raise NotImplementedError("(combineTransformOverlays) baseSpace and exportToNewGroup "
-                                  "(conversion to a flat map's base space) are not ported to "
-                                  "mrPyTools yet")
+    export = bool(params.get("exportToNewGroup"))
+    if export and not params.get("baseSpace"):
+        raise ValueError("(combineTransformOverlays) exportToNewGroup needs baseSpace (the "
+                         "results are exported in the base's space): MATLAB's dialog only offers "
+                         "it with baseSpace, and its code fails without")
+    bs = CB.prepare(v, params, matlab) if params.get("baseSpace") else None
     io_type = str(params["inputOutputType"])
     mode = str(params["combinationMode"])
     if io_type not in INPUT_OUTPUT_TYPES:
@@ -594,10 +603,29 @@ def _combine(v, params, matlab=False):
             row.append(None if is_empty(d) else np.array(d, dtype=float))   # (a copy)
         data.append(row)
 
+    plan = None
+    if export:
+        # not in MATLAB: everything that makes exportToNewGroup refuse -- and the questions it
+        # asks -- comes before anything is computed or written (edit/combinebase.py)
+        try:
+            check_session_file("Combine/Transform Overlays")
+            plan = CB.export_plan(v, bs, n_scans, matlab, has_data=any(
+                d is not None for row in data for d in row))
+        except CB.ExportCancelled as e:
+            mlr.warn(f"(combineTransformOverlays) {e}")
+            return None
+    # transform the overlays into the flat's base space (all cortical depths)
+    if bs is not None:
+        for s in range(n_scans):
+            converted = bs.to_base_space(v, s + 1, [data[i][s] for i in range(len(selected))])
+            for i in range(len(selected)):
+                data[i][s] = converted[i]
+
     # mask the overlay data if needed
     scans = list(range(1, n_scans + 1))
     if params.get("clip"):
-        masks = mask_overlay_volume(v, overlay_list, scans)
+        masks = bs.masks(v, overlay_list, scans) if bs is not None \
+            else mask_overlay_volume(v, overlay_list, scans)
         for s in range(n_scans):
             for i in range(len(selected)):
                 if data[i][s] is not None:
@@ -608,7 +636,8 @@ def _combine(v, params, matlab=False):
             num = None if is_empty(o.get("alphaOverlay")) else \
                 view_get(v, "overlayNum", o.get("alphaOverlay"))
             alpha_nums.append(0 if is_empty(num) else int(np.ravel(num)[0]))
-        masks = mask_overlay_volume(v, alpha_nums, scans)
+        masks = bs.masks(v, alpha_nums, scans) if bs is not None \
+            else mask_overlay_volume(v, alpha_nums, scans)
         for s in range(n_scans):
             for i in range(len(selected)):
                 if alpha_nums[i] and data[i][s] is not None:
@@ -707,7 +736,7 @@ def _combine(v, params, matlab=False):
     if not nout:
         return []
     names = _output_names(params, overlay_names, n_inputs, n_ops, array_args, extra_args)
-    group_name = view_get(v, "groupName")
+    group_name = plan["name"] if export else view_get(v, "groupName")
     # which arithmetic made the values, when a function the port fixes ran (MATLAB ignores the
     # field; a value copied in with the params of an older overlay is not kept)
     variant = CF.statistics_variant(fixed_used)
@@ -737,12 +766,10 @@ def _combine(v, params, matlab=False):
                 for f, val in ret.items():
                     if f not in o:
                         o[f] = val
-                o["data"] = _to_cell(_scans_of(ret["data"], n_scans))
-                scan_data = [d for d in ret["data"] if d is not None]
+                per_scan = _scans_of(ret["data"], n_scans)
             else:
                 per_scan = [output[(s, k, op)] for s in range(n_scans)]
-                o["data"] = _to_cell(per_scan)
-                scan_data = [d for d in per_scan if d is not None]
+            scan_data = [d for d in per_scan if d is not None]
             # maxValue = max(allScansData(allScansData<inf)); minValue = min(allScansData(... >
             # -inf)), scan by scan instead of on cell2mat of all scans
             highs, lows = [], []
@@ -759,8 +786,22 @@ def _combine(v, params, matlab=False):
                 lo, hi = float(min(lows)), float(max(highs))
                 o["clip"] = np.array([[lo, hi]])
                 o["range"] = np.array([[lo, hi]])
+            # (clip and range above are those of the values in the base's space, as MATLAB
+            # takes them before it puts the data back into the scan)
+            if bs is not None and not export:      # put back into each scan's space
+                per_scan = [None if d is None else bs.project_back(v, s + 1, d)
+                            for s, d in enumerate(per_scan)]
+            o["data"] = _to_cell(per_scan)
             o["name"] = names[k][op]
             new_overlays.append(o)
+    if export:
+        try:
+            installed = CB.export_to_new_group(v, bs, new_overlays, n_scans, matlab, plan)
+        except CB.ExportCancelled as e:
+            mlr.warn(f"(combineTransformOverlays) {e}")
+            return None
+        mlr.refresh_display(view_get(v, "viewNum"))
+        return installed
     view_set(v, "newOverlay", new_overlays)
     mlr.refresh_display(view_get(v, "viewNum"))
     return [str(o["name"]) for o in new_overlays]
@@ -831,7 +872,7 @@ def _run(v, params=None, *args, just_get_params=None, default_params=None, overl
                        ("combinationMode", COMBINATION_MODES[0]), ("nOutputOverlays", 1.0),
                        ("additionalArrayArgs", ""), ("additionalArgs", ""), ("passView", 0.0),
                        ("clip", 0.0), ("alphaClip", 0.0), ("baseSpace", 0.0),
-                       ("exportToNewGroup", 0.0), ("outputName", "")):
+                       ("baseSpaceInterp", None), ("exportToNewGroup", 0.0), ("outputName", "")):
         if f not in params:
             params[f] = default
     names = _combine(v, params, matlab=matlab)
