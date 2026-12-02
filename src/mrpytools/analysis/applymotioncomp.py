@@ -274,7 +274,7 @@ def _top(item, items):
 # the warps
 # ==============================================================================================
 def warp_affine_interp3_frames(frames, n_frames, shape, frame, A, slice_times=None, bad_val=0.0,
-                               method="linear"):
+                               method="linear", *, warn=None):
     """``warpAffineInterp3(tseries,frame,A,sliceTimes,badVal,method)`` of a time series of
     ``n_frames`` frames of ``shape`` (ny, nx, nz) that is read a few frames at a time:
     ``frames(first, last)`` returns frames first..last (1-based, inclusive) as an array (ny, nx,
@@ -291,11 +291,13 @@ def warp_affine_interp3_frames(frames, n_frames, shape, frame, A, slice_times=No
     'cubic' and 'spline' are registration.warp_affine_interp3 on a :class:`_FramesSeries` (an
     object with ``shape`` = shape + (n_frames,) whose ``[..., k]`` reads frame k+1): 'cubic' reads
     the frames around the ones asked for, 'spline' every frame of the series for each warped
-    frame (its time slopes are global), one frame at a time."""
+    frame (its time slopes are global), one frame at a time -- and when one of them holds a NaN,
+    registration's 'linear' instead (the port's rule, render/interpn.py: the same numbers as
+    'linear' here), its warning said through ``warn`` (None: ``mlr.warn``)."""
     method = normalize_method(method)
     if method in ("cubic", "spline"):
         series = _FramesSeries(frames, n_frames, shape)
-        return warp_affine_interp3(series, frame, A, slice_times, bad_val, method)
+        return warp_affine_interp3(series, frame, A, slice_times, bad_val, method, warn=warn)
     ny, nx, nz = (int(s) for s in shape)
     st = (np.zeros(nz) if slice_times is None or np.size(slice_times) == 0
           else np.ravel(np.asarray(slice_times, dtype=float)))
@@ -682,16 +684,18 @@ def prepare_apply_motion_comp_transform(v, params, *, matlab_header=False):
     return job
 
 
-def _warp_frame(s, frames, frame):
+def _warp_frame(s, frames, frame, warn=None):
     """applyMotionCompTransform.m:179-183: frame ``frame`` of the target warped by its transform
     -- warpAffine3(tseries(:,:,:,frame),transforms{frame},NaN,0,interpMethod), or with slice-time
     correction warpAffineInterp3(tseries,frame,transforms{frame},newSliceTimes,NaN,interpMethod)
-    -- in double; ``frames`` reads the target's frames (:class:`_Frames`)."""
+    -- in double; ``frames`` reads the target's frames (:class:`_Frames`). ``warn``: where the
+    warps say that a 'spline' of data with NaN was 'linear' (compute: ``job.messages.warn``)."""
     transform = s.transforms[frame - 1]
     if s.slice_times is not None:
         return warp_affine_interp3_frames(frames, s.total_frames, s.dims, frame, transform,
-                                          s.slice_times, np.nan, s.interp_method)
-    return warp_affine3(frames(frame, frame)[..., 0], transform, np.nan, 0, s.interp_method)
+                                          s.slice_times, np.nan, s.interp_method, warn=warn)
+    return warp_affine3(frames(frame, frame)[..., 0], transform, np.nan, 0, s.interp_method,
+                        warn=warn)
 
 
 def compute_apply_motion_comp_transform(job, progress, cancelled):
@@ -716,7 +720,8 @@ def compute_apply_motion_comp_transform(job, progress, cancelled):
                 for frame in range(1, s.total_frames + 1):
                     check_cancelled(cancelled)
                     progress(done / total, text)
-                    out.write(_warp_frame(s, frames, frame).astype(np.float32))
+                    # (compute may run off the GUI thread: the warps' warnings go to the job)
+                    out.write(_warp_frame(s, frames, frame, job.messages.warn).astype(np.float32))
                     done += 1
             files.append(path)
         progress(1.0, "(applyMotionCompTransform) done")

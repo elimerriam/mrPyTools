@@ -16,14 +16,32 @@ docs/differences.md says which parts still wait for a re-run of its probes).
   With three samples it is the parabola through them, with two the line. Without an ``extrap``
   MATLAB extrapolates a spline with the end cells' cubics; 'cubic' (like 'nearest' and 'linear')
   gives NaN outside [1, n].
-* **NaN in the data.** 'spline': spline.m drops a data site at which any of the values is NaN
-  (chckxy), for every line at once -- so every slice across the last dimension (griddedInterpolant
-  order) that holds a NaN anywhere is left out, and the spline along that dimension goes through
-  the remaining slices (unevenly spaced); the result is finite everywhere, even at the NaN's own
-  node, and at the nodes of a dropped slice it is not the data. Fewer than two slices left: MATLAB's
-  error "There should be at least two data points." (measured: a 7x8x6 volume with one NaN equals
-  this rule to 4e-15.) 'cubic': MATLAB multiplies every one of the 4**N stencil samples, also one of
-  weight 0, so a query on a node beside a NaN (up to two nodes before it, one after it, in the
+* **NaN in the data, 'spline'.** MATLAB's spline.m drops a data site at which any of the values is
+  NaN (chckxy), for every line at once -- so every slice across the last dimension
+  (griddedInterpolant order) that holds a NaN anywhere is left out, and the spline along that
+  dimension goes through the remaining slices (unevenly spaced): one NaN voxel changes a whole
+  slice, and data with NaN in many slices are extrapolated from the few left (the example
+  session's Averages corAnal amp/ph: slices 1-33 from slices 34-53, off by orders of magnitude).
+  **Here, by default, a spline of data that hold a NaN is 'linear' instead** (the user's decision
+  of 2026-12-01; docs/differences.md): exactly what the same function gives for 'linear' --
+  interp3's or interp2's (render/imgproc.py), interpn's :func:`interpn_linear`, warpAffine3's own
+  (analysis/registration.py) -- and the function says so once per call through ``mlr.warn`` (or
+  the ``warn`` it is given: a compute stage's ``job.messages.warn``), e.g. "(interp3) Data with
+  NaN interpolated with 'linear' instead of 'spline' (MATLAB's spline would drop every slice
+  holding a NaN; matlab=True reproduces it)" (:func:`spline_nan_message`). Being linear, it gives
+  NaN outside [1, n] where a spline without ``extrap`` would extrapolate (the ``extrap`` value
+  when one is given), and NaN where a NaN sample has a weight. Data without NaN: the spline,
+  unchanged. A series read frame by frame (:class:`LazyLast`) falls back when a frame the spline
+  reads holds a NaN: every frame of a short series; of a long one, the frames whose slope
+  coefficients matter, within ~30 frames of the query times (a NaN frame farther away changes the
+  spline by less than 1e-17 of a value, MATLAB's dropped frame as little). ``matlab=True`` -- or
+  :data:`MATLAB_SPLINE_NAN` -- gives MATLAB's rule as measured: finite everywhere, even at the
+  NaN's own node, at the nodes of a dropped slice not the data, spline.m's "All data points with
+  NaN in their value will be ignored." printed, and with fewer than two slices left MATLAB's error
+  "There should be at least two data points." (a 7x8x6 volume with one NaN equals this rule to
+  4e-15).
+* **NaN in the data, 'cubic'.** MATLAB multiplies every one of the 4**N stencil samples, also one
+  of weight 0, so a query on a node beside a NaN (up to two nodes before it, one after it, in the
   NaN's lines) is NaN. **Here, by default, a weight that is exactly 0 contributes nothing** (the rule
   of MATLAB's own 'linear', and of the port's warpAffine3): a node next to a NaN keeps its value;
   ``matlab=True`` -- or :data:`MATLAB_CUBIC_NAN` -- gives MATLAB's NaN (docs/differences.md).
@@ -39,11 +57,14 @@ docs/differences.md says which parts still wait for a re-run of its probes).
 
 Everything is numpy. :class:`Gridded` prepares one array once (a cubic: the array with its two
 edge samples added in every dimension; a spline: values and slopes along every dimension, 2**N
-times the data) and answers any number of queries; :func:`interpn` is the one-shot call, and with
-a :class:`LazyLast` (a time series read a frame at a time) it reads only what the queries need of
-the last dimension -- nothing but a few frames' worth of memory for a 4-D series (a spline reads
-the frames whose slope coefficients matter; only when one of them holds a NaN is every frame read
-once, to find the frames MATLAB drops).
+times the data; a spline of data with NaN: the data, for the linear fallback) and answers any
+number of queries; :func:`interpn` is the one-shot call, and with a :class:`LazyLast` (a time
+series read a frame at a time) it reads only what the queries need of the last dimension --
+nothing but a few frames' worth of memory for a 4-D series (a spline reads the frames whose slope
+coefficients matter; when one of them holds a NaN, the linear fallback reads the two frames around
+each query time -- MATLAB's rule reads every frame once, to find the frames it drops).
+MATLAB's interpn 'linear' and 'nearest' are here too (:func:`interpn_linear`,
+:func:`interpn_nearest`; analysis/registration.py, where they were first, re-exports them).
 """
 
 from __future__ import annotations
@@ -52,9 +73,10 @@ import itertools
 
 import numpy as np
 
-__all__ = ["Gridded", "LazyLast", "interpn", "spline_slope_matrix", "spline_slope_matrix_sites",
-           "cubic_weights", "hermite_weights", "normalize_method", "INTERP_BLOCK",
-           "MATLAB_CUBIC_NAN"]
+__all__ = ["Gridded", "LazyLast", "interpn", "interpn_linear", "interpn_nearest",
+           "spline_slope_matrix", "spline_slope_matrix_sites", "cubic_weights", "hermite_weights",
+           "normalize_method", "INTERP_BLOCK", "MATLAB_CUBIC_NAN", "MATLAB_SPLINE_NAN",
+           "spline_nan_fallback", "spline_nan_message", "warn_spline_nan"]
 
 #: queries interpolated at a time
 INTERP_BLOCK = 1 << 16
@@ -64,6 +86,11 @@ _TINY = 1e-17
 #: sample of weight 0 makes the value NaN, as in MATLAB; False (the default) -- weights that are
 #: exactly 0 are skipped (docs/differences.md)
 MATLAB_CUBIC_NAN = False
+#: MATLAB's 'spline' NaN rule for every call that does not say (``matlab=None``): True -- every
+#: slice across the last griddedInterpolant dimension that holds a NaN is dropped, as MATLAB's
+#: spline.m does; False (the default, the user's decision of 2026-12-01) -- data that hold a NaN
+#: are interpolated 'linear', with a warning (:func:`spline_nan_fallback`, docs/differences.md)
+MATLAB_SPLINE_NAN = False
 
 _NOT_PORTED = ("pchip", "makima", "v5cubic", "natural")
 _TOO_FEW_GRID = "Interpolation requires at least two sample points for each grid dimension"
@@ -232,6 +259,96 @@ def _warn_dropped():
     except ImportError:                                              # (the module used on its own)
         return
     mlr.disp("Warning: All data points with NaN in their value will be ignored.")
+
+
+# ----------------------------------------------------------------------------------------------
+# 'spline' of data with NaN: 'linear' instead (the port's rule; MATLAB's behind matlab=True)
+# ----------------------------------------------------------------------------------------------
+_SPLINE_NAN_TEXT = ("({caller}) Data with NaN interpolated with 'linear' instead of 'spline' "
+                    "(MATLAB's spline would drop every {unit} holding a NaN; matlab=True "
+                    "reproduces it)")
+
+
+def spline_nan_message(caller="interp3", unit="slice") -> str:
+    """The warning of a 'spline' that is 'linear' because its data hold a NaN
+    (:func:`spline_nan_fallback`): ``caller`` the function named, ``unit`` what MATLAB's spline
+    would drop ('slice', 'row', 'frame', ...)."""
+    return _SPLINE_NAN_TEXT.format(caller=caller, unit=unit)
+
+
+#: seconds within which the same spline-with-NaN warning is said once: the display redraws an
+#: overlay at every slider step and motion compensation warps frame by frame, each a call of its own
+SPLINE_NAN_REPEAT_SECONDS = 60.0
+_spline_nan_said: dict = {}
+
+
+def warn_spline_nan(caller="interp3", unit="slice", warn=None):
+    """Say :func:`spline_nan_message` once: through ``warn`` (a callable taking the text, e.g. a
+    compute stage's ``job.messages.warn`` -- compute may run off the GUI thread) or else the
+    port's channel, ``mlr.warn``. The same text said within :data:`SPLINE_NAN_REPEAT_SECONDS`
+    is not said again (a redraw or a frame of a series each calls this)."""
+    import time
+    msg = spline_nan_message(caller, unit)
+    now = time.monotonic()
+    last = _spline_nan_said.get(msg)
+    if last is not None and now - last < SPLINE_NAN_REPEAT_SECONDS:
+        return
+    _spline_nan_said[msg] = now
+    if warn is None:
+        try:
+            from ..core.mlr import mlr
+        except ImportError:                                          # (the module used on its own)
+            import warnings
+            warnings.warn(msg, stacklevel=3)
+            return
+        warn = mlr.warn
+    warn(msg)
+
+
+def spline_nan_fallback(method, V, matlab=None, grid=None) -> bool:
+    """Whether a 'spline' of ``V`` is interpolated 'linear' instead -- the port's rule for NaN
+    in a spline's data (the user's decision of 2026-12-01): ``method`` is 'spline', ``V`` holds a
+    NaN, MATLAB's rule is not asked for (``matlab``; None: :data:`MATLAB_SPLINE_NAN`) and the grid
+    the spline would be made on -- ``grid``, a shape; by default ``V``'s -- has two samples at
+    least in every dimension (with fewer the spline's error stands, with NaN as without)."""
+    if normalize_method(method) != "spline":
+        return False
+    if MATLAB_SPLINE_NAN if matlab is None else bool(matlab):
+        return False
+    shape = tuple(np.shape(V)) if grid is None else tuple(int(s) for s in grid)
+    if not shape or min(shape) < 2:
+        return False
+    return _has_nan(V)
+
+
+def _dropped_unit(axis, ndim) -> str:
+    """What MATLAB's spline drops for a NaN -- the slices across ``axis`` (0-based) of an
+    ``ndim``-D array -- in the warning's words."""
+    if ndim == 1:
+        return "sample"
+    return {0: "row", 1: "column", 2: "slice", 3: "frame"}.get(
+        axis, f"slice across dimension {axis + 1}")
+
+
+def _caller_of(gi_order) -> str:
+    """The function whose griddedInterpolant order ``gi_order`` is (named in Gridded's warning;
+    its 'linear' is the fallback: :func:`_linear_fallback`)."""
+    return {(1, 0, 2): "interp3", (1, 0): "interp2"}.get(tuple(gi_order), "interpn")
+
+
+def _linear_fallback(X, q, extrap, gi_order):
+    """The 'linear' a spline of data with NaN is given: that of the function whose order
+    ``gi_order`` is -- interp3's (render/imgproc.py) for (1, 0, 2), interp2's for (1, 0), else
+    interpn's (:func:`interpn_linear`) -- at the flat queries ``q`` (in ``X``'s dimension
+    order); ``extrap`` None: NaN outside, as those functions' default."""
+    order = tuple(gi_order)
+    if X.ndim == 3 and order == (1, 0, 2):
+        from .imgproc import _interp3_grid
+        return _interp3_grid(X, q[1], q[0], q[2], "linear", extrap)
+    if X.ndim == 2 and order == (1, 0):
+        from .imgproc import _interp2_grid
+        return _interp2_grid(X, q[1], q[0], "linear", extrap)
+    return interpn_linear(X, q, np.nan if extrap is None else extrap)
 
 
 class _Axis:
@@ -530,13 +647,18 @@ class Gridded:
     with the query coordinates, one array per dimension (all one shape), and optionally an
     ``extrap`` value (None: MATLAB's default -- NaN, but the end cubics for a spline).
 
-    ``matlab``: MATLAB's 'cubic' NaN rule (a NaN of weight 0 counts) -- None: the module's
-    :data:`MATLAB_CUBIC_NAN`. ``gi_order``: the order in which MATLAB's griddedInterpolant sees
-    V's dimensions (interp3 and interp2 hand it V with x, the columns, first: (1, 0, 2) and
+    ``matlab``: MATLAB's NaN rules -- 'cubic' counts a NaN of weight 0, 'spline' drops the slices
+    that hold a NaN -- None: the module's :data:`MATLAB_CUBIC_NAN` and :data:`MATLAB_SPLINE_NAN`.
+    Without MATLAB's spline rule, a 'spline' of data that hold a NaN is the 'linear' of the
+    function ``gi_order`` stands for -- interp3's, interp2's or interpn's, NaN outside without an
+    ``extrap`` (:func:`spline_nan_fallback`) --: ``fallback`` is then True and ``kind`` 'linear',
+    and making the interpolant says so once, naming ``caller`` (None: that function), through
+    ``warn`` (None: ``mlr.warn``). ``gi_order``: the order in which MATLAB's griddedInterpolant
+    sees V's dimensions (interp3 and interp2 hand it V with x, the columns, first: (1, 0, 2) and
     (1, 0); interpn V's own order, the default): a spline drops the slices with a NaN across the
     last of them, and evaluates an infinite coordinate in that nesting."""
 
-    def __init__(self, V, method="cubic", *, matlab=None, gi_order=None):
+    def __init__(self, V, method="cubic", *, matlab=None, gi_order=None, warn=None, caller=None):
         self.method = normalize_method(method)
         if self.method not in ("cubic", "spline"):
             raise ValueError("Gridded: 'cubic' or 'spline' only")
@@ -546,13 +668,25 @@ class Gridded:
         _check_dims(self.dims)
         self.gi_order = _gi_order(gi_order, V.ndim)
         self.matlab = MATLAB_CUBIC_NAN if matlab is None else bool(matlab)
+        self.matlab_spline = MATLAB_SPLINE_NAN if matlab is None else bool(matlab)
         self.kind = _kind(self.method, self.dims)
         self.cplx = np.iscomplexobj(V)
         X = V.astype(complex if self.cplx else float)
         nan_axis = self.gi_order[-1]
+        self.fallback = spline_nan_fallback(self.method, X, self.matlab_spline)
+        if self.fallback:
+            # the port's rule: the same function's 'linear' (kept: the data), said once
+            warn_spline_nan(caller or _caller_of(self.gi_order), _dropped_unit(nan_axis, X.ndim),
+                            warn)
+            self.kind = "linear"
+            self.axes = [_Axis("linear", n) for n in self.dims]
+            self.X = X
+            self.skip_zero = True
+            return
         sites = None
         if self.kind == "spline" and _has_nan(X):
-            # spline.m: a site with a NaN in any of the values is dropped, for every line at once
+            # MATLAB's rule (matlab=True): spline.m drops a site with a NaN in any of the values,
+            # for every line at once
             other = tuple(a for a in range(X.ndim) if a != nan_axis)
             keep = ~np.isnan(X).any(axis=other) if other else ~np.isnan(X)
             sites = np.flatnonzero(keep) + 1
@@ -574,18 +708,24 @@ class Gridded:
             raise ValueError(f"Gridded: {len(self.dims)} coordinate arrays expected")
         shape = q[0].shape
         q = [c.ravel() for c in q]
+        if self.fallback:
+            return _linear_fallback(self.X, q, extrap, self.gi_order).reshape(shape)
         X, skip = self.X, self.skip_zero
         out = _query(self.axes, self.kind, q, extrap, lambda rows: (X, None, skip), self.cplx,
                      self.gi_order)
         return out.reshape(shape)
 
 
-def interpn(V, coords, method="cubic", extrap=None, *, matlab=None):
+def interpn(V, coords, method="cubic", extrap=None, *, matlab=None, warn=None, caller="interpn"):
     """``interpn(V, q1, q2, ..., method, extrap)`` on the default grid for 'cubic' and 'spline':
     V an N-D array -- or a :class:`LazyLast`, whose last dimension is read a frame at a time --
     ``coords`` one array of query positions per dimension (1-based, all of one shape); the result
     has that shape. Positions outside [1, n] give ``extrap`` (None: NaN; a spline extrapolates),
-    a NaN coordinate NaN. ``matlab``: MATLAB's 'cubic' NaN rule (:class:`Gridded`)."""
+    a NaN coordinate NaN. ``matlab``: MATLAB's NaN rules (:class:`Gridded`). Without MATLAB's
+    spline rule a 'spline' of data that hold a NaN is :func:`interpn_linear` (NaN outside without
+    an ``extrap``), said once naming ``caller`` through ``warn`` (None: ``mlr.warn``); a
+    LazyLast falls back when a frame the spline reads holds a NaN (a long series' frames far from
+    the query times are not read: they change the spline by less than 1e-17)."""
     method = normalize_method(method)
     if method not in ("cubic", "spline"):
         raise ValueError("interpn here is for 'cubic' and 'spline'")
@@ -593,7 +733,7 @@ def interpn(V, coords, method="cubic", extrap=None, *, matlab=None):
     shape = q[0].shape
     q = [c.ravel() for c in q]
     if not isinstance(V, LazyLast):
-        return Gridded(V, method, matlab=matlab)(q, extrap).reshape(shape)
+        return Gridded(V, method, matlab=matlab, warn=warn, caller=caller)(q, extrap).reshape(shape)
     dims = V.shape
     _refuse_1d_cubic(method, len(dims))
     if len(q) != len(dims):
@@ -601,6 +741,7 @@ def interpn(V, coords, method="cubic", extrap=None, *, matlab=None):
     _check_dims(dims)
     kind = _kind(method, dims)
     use_matlab = MATLAB_CUBIC_NAN if matlab is None else bool(matlab)
+    matlab_spline = MATLAB_SPLINE_NAN if matlab is None else bool(matlab)
     axes = [_Axis(kind, n) for n in dims]
     cplx = np.issubdtype(V.dtype, np.complexfloating)
     gi = tuple(range(len(dims)))
@@ -624,15 +765,126 @@ def interpn(V, coords, method="cubic", extrap=None, *, matlab=None):
     try:
         out = _query(axes, kind, q, extrap, prepare, cplx, gi)
     except _NaNFrame:
-        # a frame the spline reads holds a NaN: as spline.m, drop every frame with a NaN (each
-        # frame read once) and interpolate along the last axis through the others
+        cache.clear()
+        if not matlab_spline:
+            # the port's rule: a frame the spline reads holds a NaN -- the series' 'linear',
+            # which reads the two frames around each query time, said once
+            warn_spline_nan(caller, _dropped_unit(len(dims) - 1, len(dims)), warn)
+            return interpn_linear(V, q, np.nan if extrap is None else extrap).reshape(shape)
+        # MATLAB's rule (matlab=True): as spline.m, drop every frame with a NaN (each frame read
+        # once) and interpolate along the last axis through the others
         bad = set(V.nan_frames())
         sites = np.array([j + 1 for j in range(dims[-1]) if j not in bad])
         _warn_dropped()
         if sites.size < 2:
             raise ValueError(_TOO_FEW_SITES) from None
         axes[-1] = _Axis(kind, dims[-1], sites)
-        cache.clear()
         state["nan_check"] = False
         out = _query(axes, kind, q, extrap, prepare, cplx, gi)
     return out.reshape(shape)
+
+
+# ----------------------------------------------------------------------------------------------
+# interpn 'linear' and 'nearest' (moved here from analysis/registration.py, which re-exports them)
+# ----------------------------------------------------------------------------------------------
+def _nan_query_points(out, q, shape, inside):
+    """MATLAB's rule for NaN query points (interpn, every method; measured in R2025b,
+    validation/interp_check.m -- a NaN beside an outside coordinate is inferred, its part F
+    probes it): a point with a NaN coordinate is NaN -- also with an extrap value -- unless
+    another coordinate is outside [1, size], which gives the extrap. In place."""
+    if inside.all():
+        return
+    nanq = np.zeros(inside.shape, dtype=bool)
+    outside = np.zeros(inside.shape, dtype=bool)
+    for d, c in enumerate(q):
+        nanq |= np.isnan(c)
+        with np.errstate(invalid="ignore"):
+            outside |= (c < 1) | (c > shape[d])
+    out[nanq & ~outside] = np.nan
+
+
+def interpn_linear(V, coords, extrap=np.nan):
+    """``interpn(V, y, x, z, t, 'linear', extrap)`` on the default grid (1-based): multilinear
+    interpolation of the n-D array ``V`` at ``coords`` (one array of query positions per
+    dimension); points outside [1, size] in any dimension get ``extrap``, a NaN coordinate NaN
+    (MATLAB's rule). ``V`` may be a :class:`LazyLast` (a time series read a frame at a time): only
+    the frames the queries reach are read, as floats, and the arithmetic is the same. Complex data
+    give a complex result (real data: float64, as always). The 'linear' that an interpn 'spline'
+    of data with NaN is given (:func:`interpn`)."""
+    lazy = isinstance(V, LazyLast)
+    dt = np.dtype(np.float64)
+    if not lazy:
+        V = np.asarray(V)
+        if np.issubdtype(V.dtype, np.complexfloating):
+            dt = np.dtype(np.complex128)
+        V = np.asarray(V, dtype=dt)
+    q = [np.asarray(c, dtype=float).ravel() for c in coords]
+    out = np.full(q[0].shape, extrap, dtype=float)
+    inside = np.ones(q[0].shape, dtype=bool)
+    for d, c in enumerate(q):
+        inside &= (c >= 1) & (c <= V.shape[d])
+    _nan_query_points(out, q, V.shape, inside)
+    if not inside.any():
+        return out.astype(dt) if dt != out.dtype else out
+    lo, w = [], []
+    for d, c in enumerate(q):
+        c = c[inside]
+        n = V.shape[d]
+        i0 = np.minimum(np.floor(c).astype(np.int64), max(n - 1, 1))
+        i0 = np.maximum(i0, 1)
+        lo.append(i0)
+        w.append(c - i0)
+    nd = len(q)
+    if lazy:
+        need = np.unique(np.concatenate([lo[-1], np.minimum(lo[-1] + 1, V.shape[-1])])) - 1
+        frames = [V.frame(j) for j in need]
+        if any(np.issubdtype(f.dtype, np.complexfloating) for f in frames):
+            dt = np.dtype(np.complex128)
+        block = np.stack([f.astype(dt) for f in frames], axis=-1)
+        del frames
+    if dt != out.dtype:
+        out = out.astype(dt)
+    acc = np.zeros(inside.sum(), dtype=dt)
+    for corner in range(2 ** nd):
+        weight = np.ones(acc.shape)
+        idx = []
+        for d in range(nd):
+            bit = (corner >> d) & 1
+            weight = weight * (w[d] if bit else 1 - w[d])
+            idx.append(np.minimum(lo[d] + bit, V.shape[d]) - 1)
+        nz = weight != 0
+        if nz.any():
+            if lazy:
+                vals = block[tuple(i[nz] for i in idx[:-1]) + (np.searchsorted(need, idx[-1][nz]),)]
+            else:
+                vals = V[tuple(i[nz] for i in idx)]
+            acc[nz] += weight[nz] * vals
+    out[inside] = acc
+    return out
+
+
+def interpn_nearest(V, coords, extrap=np.nan):
+    """``interpn(V, y, x, z, t, 'nearest', extrap)`` on the default grid: each query takes the
+    sample nearest to it in every dimension (``floor(q + 0.5)``: ties go up, as interp3's
+    nearest); points outside [1, size] get ``extrap``, a NaN coordinate NaN (MATLAB's rule).
+    ``V`` may be a :class:`LazyLast`."""
+    lazy = isinstance(V, LazyLast)
+    if not lazy:
+        V = np.asarray(V)
+    q = [np.asarray(c, dtype=float).ravel() for c in coords]
+    out = np.full(q[0].shape, extrap, dtype=float)
+    inside = np.ones(q[0].shape, dtype=bool)
+    for d, c in enumerate(q):
+        inside &= (c >= 1) & (c <= V.shape[d])
+    _nan_query_points(out, q, V.shape, inside)
+    if not inside.any():
+        return out
+    idx = [np.clip(np.floor(c[inside] + 0.5).astype(np.int64), 1, V.shape[d]) - 1
+           for d, c in enumerate(q)]
+    if lazy:
+        need = np.unique(idx[-1])
+        block = np.stack([V.frame(j) for j in need], axis=-1)
+        out[inside] = block[tuple(idx[:-1]) + (np.searchsorted(need, idx[-1]),)]
+    else:
+        out[inside] = V[tuple(idx)]
+    return out

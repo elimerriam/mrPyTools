@@ -155,8 +155,10 @@ def test_auto_clim_is_matlabs_rule():
         assert np.array_equal(rgb, np.broadcast_to(mlab.gray(256)[128], (3, 4, 3)))
     assert auto_clim(np.array([[4.0, np.nan, np.inf]])) == (3.0, 5.0)
     assert auto_clim(np.full((2, 2), np.nan)) == (0.0, 1.0)
-    # the default rule is unchanged: a constant image without limits takes the first colour
-    assert np.array_equal(image_rgb(Image(np.full((2, 2), 7.0), cmap="gray"))[0, 0], [0, 0, 0])
+    # the default rule is MATLAB's too since the user's decision of 2026-12-01: a constant image
+    # without limits takes the middle colour, as with clim=auto_clim(...)
+    assert np.array_equal(image_rgb(Image(np.full((2, 2), 7.0), cmap="gray"))[0, 0],
+                          mlab.gray(256)[128])
 
 
 def test_constant_slice_is_mid_grey():

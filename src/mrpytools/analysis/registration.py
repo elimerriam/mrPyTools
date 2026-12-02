@@ -7,7 +7,11 @@ from __future__ import annotations
 import numpy as np
 
 from ..render.imgproc import interp3
-from ..render.interpn import LazyLast, interpn as interpn_smooth, normalize_method
+# interpn 'linear' and 'nearest' live in render/interpn.py (with the 'cubic' / 'spline' engine,
+# whose 'spline' of data with NaN falls back to interpn_linear); imported here for this module's
+# callers, which have always found them here
+from ..render.interpn import (LazyLast, interpn as interpn_smooth, interpn_linear, interpn_nearest,
+                              normalize_method, spline_nan_fallback, warn_spline_nan)
 
 __all__ = ["warp_affine3", "add_border3"]
 
@@ -28,13 +32,14 @@ def add_border3(im, B):
     return out
 
 
-def warp_affine3(inp, A, bad_val=0.0, B=0, method="linear", out_size=None, *, matlab=None):
+def warp_affine3(inp, A, bad_val=0.0, B=0, method="linear", out_size=None, *, matlab=None,
+                 warn=None):
     """``result = warpAffine3(in, A, badVal, B, method, outSize)``: for every output voxel
     (x, y, z) the input is sampled at ``A * [x y z 1]'`` (A is 3x4 or 4x4; x = column, y = row).
     Points outside the input get ``bad_val``. ``method``: 'nearest', 'linear' (the
     ``myCinterp3`` MEX: trilinear on [1, n], see below), 'cubic' (cubic convolution) or 'spline'
     (not-a-knot), the last three through interp3 (render/imgproc.py, render/interpn.py; ``matlab``
-    is interp3's switch for MATLAB's 'cubic' NaN rule).
+    is interp3's switch for MATLAB's NaN rules).
     ``B``: border of ``B`` voxels that replicates the edge voxels (``addBorder`` method 3, whose
     corners stay 0; the first and last slice repeated ``B`` times), so that points up to ``B``
     voxels outside the input are interpolated too -- with a border every method, 'linear'
@@ -52,7 +57,18 @@ def warp_affine3(inp, A, bad_val=0.0, B=0, method="linear", out_size=None, *, ma
     weight 0 (an exact voxel shift beside NaN) makes the value NaN; here it is left out (as
     interp3, render/imgproc.py). A NaN warped coordinate (a NaN transform) gives NaN, as interp3
     (myCinterp3 would cast the NaN to an index). 'cubic' and 'spline' need two voxels at least
-    in every dimension (interp3 errors on fewer: ValueError)."""
+    in every dimension (interp3 errors on fewer: ValueError).
+
+    'spline' of a volume that holds a NaN (the port's rule, render/interpn.py): this function's
+    own 'linear' instead -- the volume interpMethod 'linear' gives, bit for bit: myCinterp3's
+    arithmetic with its 1e-8 edge move, with a border interp3's -- and one warning through
+    ``warn`` (None: ``mlr.warn``; a compute stage passes its ``job.messages.warn``). Its own, not
+    interp3's 'linear': a run asked for 'spline' then gives what the same run asked for 'linear'
+    gives, and MATLAB's 'linear' warp to the bit; interp3's would differ from both by 1e-8 of a
+    neighbour on the last column, row and slice. Outside the input ``bad_val``, as always (a
+    warp's interp3 always has an extrapval). ``matlab=True`` (or
+    ``render.interpn.MATLAB_SPLINE_NAN``): MATLAB's spline, which drops every slice holding a
+    NaN."""
     inp = np.asarray(inp)
     if inp.ndim == 2:
         inp = inp[:, :, None]
@@ -60,6 +76,12 @@ def warp_affine3(inp, A, bad_val=0.0, B=0, method="linear", out_size=None, *, ma
     if A.shape[0] > 3:
         A = A[:3]
     method = normalize_method(method)
+    if method == "spline":
+        # the grid interp3 would make the spline on: the input, or the input with its border
+        grid = tuple(int(s) + 2 * int(B) for s in inp.shape) if B else inp.shape
+        if spline_nan_fallback(method, inp, matlab, grid):
+            warn_spline_nan("warpAffine3", "slice", warn)
+            method = "linear"
     ny, nx, nz = (int(x) for x in (out_size if out_size is not None else inp.shape)[:3])
     # meshgrid(1:Nx, 1:Ny, 1:Nz) flattened column-major: y fastest, then x, then z
     xg, yg, zg = np.meshgrid(np.arange(1, nx + 1, dtype=float), np.arange(1, ny + 1, dtype=float),
@@ -546,108 +568,23 @@ def est_motion_iter3(vol1, vol2, num_iters=3, Minitial=None, rot_flag=True, robu
     return M
 
 
-def _nan_query_points(out, q, shape, inside):
-    """MATLAB's rule for NaN query points (interpn, every method; measured in R2025b,
-    validation/interp_check.m -- a NaN beside an outside coordinate is inferred, its part F
-    probes it): a point with a NaN coordinate is NaN -- also with an extrap value -- unless
-    another coordinate is outside [1, size], which gives the extrap. In place."""
-    if inside.all():
-        return
-    nanq = np.zeros(inside.shape, dtype=bool)
-    outside = np.zeros(inside.shape, dtype=bool)
-    for d, c in enumerate(q):
-        nanq |= np.isnan(c)
-        with np.errstate(invalid="ignore"):
-            outside |= (c < 1) | (c > shape[d])
-    out[nanq & ~outside] = np.nan
-
-
-def interpn_linear(V, coords, extrap=np.nan):
-    """``interpn(V, y, x, z, t, 'linear', extrap)`` on the default grid (1-based): multilinear interpolation of
-    the n-D array ``V`` at ``coords`` (one array of query positions per dimension); points outside [1, size]
-    in any dimension get ``extrap``, a NaN coordinate NaN (MATLAB's rule). ``V`` may be a
-    :class:`~mrpytools.render.interpn.LazyLast` (a time series read a frame at a time): only the frames the
-    queries reach are read, as floats, and the arithmetic is the same."""
-    lazy = isinstance(V, LazyLast)
-    if not lazy:
-        V = np.asarray(V, dtype=float)
-    q = [np.asarray(c, dtype=float).ravel() for c in coords]
-    out = np.full(q[0].shape, extrap, dtype=float)
-    inside = np.ones(q[0].shape, dtype=bool)
-    for d, c in enumerate(q):
-        inside &= (c >= 1) & (c <= V.shape[d])
-    _nan_query_points(out, q, V.shape, inside)
-    if not inside.any():
-        return out
-    lo, w = [], []
-    for d, c in enumerate(q):
-        c = c[inside]
-        n = V.shape[d]
-        i0 = np.minimum(np.floor(c).astype(np.int64), max(n - 1, 1))
-        i0 = np.maximum(i0, 1)
-        lo.append(i0)
-        w.append(c - i0)
-    nd = len(q)
-    if lazy:
-        need = np.unique(np.concatenate([lo[-1], np.minimum(lo[-1] + 1, V.shape[-1])])) - 1
-        block = np.stack([V.frame(j).astype(float) for j in need], axis=-1)
-    acc = np.zeros(inside.sum())
-    for corner in range(2 ** nd):
-        weight = np.ones(acc.shape)
-        idx = []
-        for d in range(nd):
-            bit = (corner >> d) & 1
-            weight = weight * (w[d] if bit else 1 - w[d])
-            idx.append(np.minimum(lo[d] + bit, V.shape[d]) - 1)
-        nz = weight != 0
-        if nz.any():
-            if lazy:
-                vals = block[tuple(i[nz] for i in idx[:-1]) + (np.searchsorted(need, idx[-1][nz]),)]
-            else:
-                vals = V[tuple(i[nz] for i in idx)]
-            acc[nz] += weight[nz] * vals
-    out[inside] = acc
-    return out
-
-
-def interpn_nearest(V, coords, extrap=np.nan):
-    """``interpn(V, y, x, z, t, 'nearest', extrap)`` on the default grid: each query takes the sample nearest to
-    it in every dimension (``floor(q + 0.5)``: ties go up, as interp3's nearest); points outside [1, size] get
-    ``extrap``, a NaN coordinate NaN (MATLAB's rule). ``V`` may be a
-    :class:`~mrpytools.render.interpn.LazyLast`."""
-    lazy = isinstance(V, LazyLast)
-    if not lazy:
-        V = np.asarray(V)
-    q = [np.asarray(c, dtype=float).ravel() for c in coords]
-    out = np.full(q[0].shape, extrap, dtype=float)
-    inside = np.ones(q[0].shape, dtype=bool)
-    for d, c in enumerate(q):
-        inside &= (c >= 1) & (c <= V.shape[d])
-    _nan_query_points(out, q, V.shape, inside)
-    if not inside.any():
-        return out
-    idx = [np.clip(np.floor(c[inside] + 0.5).astype(np.int64), 1, V.shape[d]) - 1 for d, c in enumerate(q)]
-    if lazy:
-        need = np.unique(idx[-1])
-        block = np.stack([V.frame(j) for j in need], axis=-1)
-        out[inside] = block[tuple(idx[:-1]) + (np.searchsorted(need, idx[-1]),)]
-    else:
-        out[inside] = V[tuple(idx)]
-    return out
-
-
-def warp_affine_interp3(tseries, frame, A, slice_times=None, bad_val=0.0, method="linear", *, matlab=None):
+def warp_affine_interp3(tseries, frame, A, slice_times=None, bad_val=0.0, method="linear", *, matlab=None,
+                        warn=None):
     """``warpAffineInterp3(tseries, frame, A, sliceTimes, badVal, method)``: warp one frame of a 4-D time
     series by the transform ``A`` while interpolating in time to correct for slice timing (each slice is
     sampled at ``frame - sliceTimes(slice)``). ``interpn`` of the 4-D series: 'nearest', 'linear'
-    (multilinear), 'cubic' (cubic convolution in all four dimensions, time too; 'linear' in all four when a
-    dimension has two samples, as MATLAB) or 'spline' (not-a-knot spline in all four: its time slopes depend
-    on every frame; as MATLAB's, a frame that holds a NaN anywhere is left out of the time spline). The
-    series is read frame by frame as floats (never converted whole; the repeated first/last frame of
-    warpAffineInterp3.m:37-47 is not copied): 'cubic' reads the frames around the ones asked for, 'spline'
-    the frames whose slope coefficients matter (all of them for a short series; a few multiplies each, more
-    than one frame's worth of memory only for the spatial arrays: 2**3 times a volume). ``matlab``:
-    MATLAB's 'cubic' NaN rule (render/interpn.py)."""
+    (multilinear: :func:`interpn_linear`), 'cubic' (cubic convolution in all four dimensions, time too;
+    'linear' in all four when a dimension has two samples, as MATLAB) or 'spline' (not-a-knot spline in all
+    four: its time slopes depend on every frame). The series is read frame by frame as floats (never
+    converted whole; the repeated first/last frame of warpAffineInterp3.m:37-47 is not copied): 'cubic'
+    reads the frames around the ones asked for, 'spline' the frames whose slope coefficients matter (all of
+    them for a short series; a few multiplies each, more than one frame's worth of memory only for the
+    spatial arrays: 2**3 times a volume). 'spline' when a frame it reads holds a NaN (the port's rule,
+    render/interpn.py): this function's 'linear' instead -- :func:`interpn_linear` of the same series, which
+    reads the two frames around each slice's time -- and one warning through ``warn`` (None: ``mlr.warn``;
+    a compute stage passes its ``job.messages.warn``). ``matlab``: MATLAB's NaN rules (render/interpn.py):
+    'cubic' counts a NaN of weight 0, and a 'spline' leaves every frame that holds a NaN anywhere out of
+    the time spline (each frame read once to find them)."""
     method = normalize_method(method)
     ts = tseries if hasattr(tseries, "shape") and hasattr(tseries, "__getitem__") else np.asarray(tseries)
     nz = ts.shape[2]
@@ -674,7 +611,8 @@ def warp_affine_interp3(tseries, frame, A, slice_times=None, bad_val=0.0, method
     elif method == "nearest":
         res = interpn_nearest(series, q, bad_val)
     else:
-        res = interpn_smooth(series, q, method, bad_val, matlab=matlab)
+        res = interpn_smooth(series, q, method, bad_val, matlab=matlab, warn=warn,
+                             caller="warpAffineInterp3")
     return res.reshape((ny, nx, nz), order="F")
 
 

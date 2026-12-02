@@ -2,9 +2,10 @@
 'interp' of tests/_reference.py; the tests skip while validation/reference_interp.mat is missing).
 Nothing is assumed in the port that MATLAB's file does not settle: every case MATLAB records is
 compared, and where MATLAB raised an error the port has to raise one too (ValueError or
-NotImplementedError). The port's one deliberate difference -- 'cubic' skips a NaN sample of weight
-exactly 0, MATLAB makes the value NaN -- is compared with ``matlab=True`` (MATLAB's rule) and the
-default is checked to differ only there.
+NotImplementedError). The port's two deliberate differences are compared with ``matlab=True``
+(MATLAB's rules) and the default is checked where it differs: 'cubic' skips a NaN sample of weight
+exactly 0, where MATLAB makes the value NaN; a 'spline' of data that hold a NaN is interp3's
+'linear' (the user's decision of 2026-12-01), where MATLAB drops every slice holding a NaN.
 
 A. interp3 / interpn on random volumes of several sizes (also with a dimension of 1, 2 or 3),
    'cubic' and 'spline', extrap NaN / -77 / not given, at interior points, grid nodes, the boundary,
@@ -29,9 +30,11 @@ from mrpytools.analysis.registration import (interpn_linear, interpn_nearest, wa
                                              warp_affine_interp3)
 from mrpytools.io.matfile import MatStructArray, is_empty
 from mrpytools.render.imgproc import interp2, interp3
-from mrpytools.render.interpn import Gridded, LazyLast, interpn
+from mrpytools.render.interpn import Gridded, LazyLast, interpn, spline_nan_message
 
-pytestmark = pytest.mark.matlab_reference("interp")
+pytestmark = [pytest.mark.matlab_reference("interp"),
+              # the port's default for a spline of data with NaN says it is 'linear' (checked here)
+              pytest.mark.filterwarnings("ignore:.*interpolated with 'linear' instead of 'spline'")]
 
 RTOL, ATOL = 1e-9, 1e-9
 ERRORS = (ValueError, NotImplementedError)
@@ -42,6 +45,15 @@ def ref():
     if "interp" not in SUITES:
         pytest.skip("suite 'interp' not registered in tests/_reference.py yet")
     return reference("interp")
+
+
+@pytest.fixture(autouse=True)
+def _every_call_warns(monkeypatch):
+    """The comparisons check the default's spline-with-NaN warning case by case: no
+    once-a-minute rule here (render/interpn.py SPLINE_NAN_REPEAT_SECONDS)."""
+    from mrpytools.render import interpn as _interpn
+    monkeypatch.setattr(_interpn, "SPLINE_NAN_REPEAT_SECONDS", 0.0)
+
 
 
 def _items(x):
@@ -119,11 +131,13 @@ def test_random_volumes(ref):
     _report(bad)
 
 
-def test_nan_in_the_data(ref):
-    """MATLAB's NaN rules (render/interpn.py): 'spline' drops the slices across dimension 3 that
-    hold a NaN (finite everywhere, the default); 'cubic' counts a NaN of weight 0 -- the port's
-    ``matlab=True``. The default 'cubic' keeps MATLAB's number wherever MATLAB has one and, where
-    MATLAB's is NaN only because of a NaN at weight 0, the value no NaN can change."""
+def test_nan_in_the_data(ref, headless_ui):
+    """MATLAB's NaN rules (render/interpn.py), compared with ``matlab=True``: 'spline' drops the
+    slices across dimension 3 that hold a NaN (finite everywhere); 'cubic' counts a NaN of weight
+    0. The defaults: a 'spline' of data with a NaN is interp3's 'linear', bit for bit, said once
+    per call (the user's decision of 2026-12-01); 'cubic' keeps MATLAB's number wherever MATLAB has
+    one and, where MATLAB's is NaN only because of a NaN at weight 0, the value no NaN can
+    change."""
     bad = []
     Vn = np.asarray(ref.nanV, dtype=float)
     q = np.asarray(ref.nanQ, dtype=float)
@@ -136,15 +150,22 @@ def test_nan_in_the_data(ref):
                  c.out3, _err(c, "err3"), bad)
         if _err(c, "err3"):
             continue
+        headless_ui.calls.clear()
         got = interp3(Vn, q[:, 1], q[:, 0], q[:, 2], m, extrap)
         want = _row(c.out3)
+        if m == "spline":
+            # the port's default: interp3's 'linear' where MATLAB's spline drops slices
+            lin = interp3(Vn, q[:, 1], q[:, 0], q[:, 2], "linear", extrap)
+            if not np.array_equal(got, lin, equal_nan=True):
+                bad.append(f"{label}: the default is not interp3's 'linear'")
+            if headless_ui.warnings != [spline_nan_message("interp3", "slice")]:
+                bad.append(f"{label}: the default's warnings {headless_ui.warnings}")
+            if np.allclose(got[~np.isnan(got)], want[~np.isnan(got)], rtol=RTOL, atol=ATOL):
+                bad.append(f"{label}: MATLAB's spline equals 'linear' here: the case tests nothing")
+            continue
         fin = ~np.isnan(want)
         _compare(label + " (default, where MATLAB is finite)", lambda: got[fin], want[fin], "", bad)
         extra = np.isnan(want) & ~np.isnan(got)
-        if m == "spline":
-            if extra.any():
-                bad.append(f"{label}: the default differs from MATLAB's spline at {np.flatnonzero(extra)}")
-            continue
         assert extra.any(), "the recorded nodes beside the NaN should be NaN in MATLAB's 'cubic'"
         # those values cannot depend on the NaN sample: any number in its place gives the same
         for fill in (0.0, 1e6):
@@ -156,15 +177,23 @@ def test_nan_in_the_data(ref):
 
 
 def test_nan_and_inf_queries(ref):
+    """NaN / Inf query points on clean data and on data with a NaN; there a 'spline' compares
+    MATLAB's rule (``matlab=True``) and the default is interp3's 'linear'."""
     bad = []
     q = np.asarray(ref.infQ, dtype=float)
     for V, cases, name in ((np.asarray(ref.nanV, dtype=float), ref.infCases, "NaN data"),
                            (np.asarray(ref.infV, dtype=float), ref.infCases2, "clean data")):
         for c in _items(cases):
             extrap = float(c.extrap) if bool(np.ravel(c.hasExtrap)[0]) else None
-            label = f"NaN/Inf queries, {name}, {c.method} extrap={extrap}"
-            _compare(label, lambda: interp3(V, q[:, 1], q[:, 0], q[:, 2], str(c.method), extrap),
+            m = str(c.method)
+            label = f"NaN/Inf queries, {name}, {m} extrap={extrap}"
+            mat = True if (m == "spline" and np.isnan(V).any()) else None
+            _compare(label, lambda: interp3(V, q[:, 1], q[:, 0], q[:, 2], m, extrap, matlab=mat),
                      c.out3, _err(c, "err3"), bad)
+            if mat and not np.array_equal(interp3(V, q[:, 1], q[:, 0], q[:, 2], m, extrap),
+                                          interp3(V, q[:, 1], q[:, 0], q[:, 2], "linear", extrap),
+                                          equal_nan=True):
+                bad.append(f"{label}: the default is not interp3's 'linear'")
     _report(bad)
 
 

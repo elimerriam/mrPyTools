@@ -152,9 +152,11 @@ class Image:
     * ``data``: rows x cols values, or rows x cols x 3 true colour (0-1 floats, or uint8).
     * ``cmap``: a colormap name ('gray', 'hot', 'jet', an mrTools colormap function, ...;
       :func:`colormap`) or an N x 3 array. Unused for true colour.
-    * ``clim``: imagesc's colour limits (``caxis``); None: the data's finite min and max (a
-      constant image then takes the first colour; :func:`auto_clim` gives MATLAB's automatic
-      limits, constant data included).
+    * ``clim``: imagesc's colour limits (``caxis``); None: MATLAB's automatic limits
+      (:func:`auto_clim`: the data's finite min and max; for constant data ``c`` the limits
+      ``c - 1 ... c + 1``, so a constant image takes the colormap's middle colour, as MATLAB
+      draws it -- the user's decision of 2026-12-01; before, the port drew it in the first
+      colour).
     * ``direct``: ``image``'s direct mapping -- value v is colormap row ``floor(v)`` (1-based,
       clamped to the colormap) -- instead of scaling between the limits.
     * ``xdata`` / ``ydata``: the centres of the first and last column / row (MATLAB's XData /
@@ -470,7 +472,7 @@ def _mapped(img, d, table):
     lut = table(cmap)
     lo = hi = None
     if not img.direct:
-        lo, hi = img.clim if img.clim is not None else _data_limits(d)
+        lo, hi = img.clim if img.clim is not None else auto_clim(d)
         lo, hi = float(lo), float(hi)
     out = np.empty(d.shape + (3,), dtype=lut.dtype)
     for rows in _row_blocks(d.shape[0], d.shape[1]):
@@ -517,8 +519,7 @@ def auto_clim(data) -> tuple:
     ``c``, ``(c - 1, c + 1)`` (MATLAB R2025b: CLim [6 8], [-1 1] and [-3.5 -1.5] for constant 7,
     0 and -2.5 -- validation/mraligndisplay_check.m part D), so a constant image takes the
     colormap's middle colour, row ``fix(N/2) + 1`` (gray(256): 0.502); (0, 1) when nothing is
-    finite. ``Image(clim=auto_clim(data))`` draws what MATLAB draws; ``Image(clim=None)`` takes
-    the same limits except for constant data, which it draws in the colormap's first colour."""
+    finite. What every scaled image without a ``clim`` is drawn with (``Image(clim=None)``)."""
     lo, hi = _data_limits(data)
     if lo == hi:
         return lo - 1.0, hi + 1.0
@@ -553,10 +554,11 @@ def panel_ydir(panel: Panel) -> str:
 
 def colorbar_scale(img: Image) -> tuple:
     """``(lo, hi, colors)``: the value range the colorbar of ``img`` spans and its N x 3 colours,
-    lowest value first. A scaled image (imagesc): its colour limits -- ``clim``, or the data's
-    finite range as :func:`image_rgb` takes it -- each colour covering (hi - lo)/N; a direct
-    image (``image``): the colormap rows, 1 ... N + 1 (colour k covers [k, k + 1), as MATLAB's
-    colorbar shows a direct mapping). A constant image's range is widened to lo ... lo + 1.
+    lowest value first. A scaled image (imagesc): its colour limits -- ``clim``, or MATLAB's
+    automatic limits as :func:`image_rgb` takes them (:func:`auto_clim`: the data's finite range;
+    a constant image's ``c - 1 ... c + 1``) -- each colour covering (hi - lo)/N; a direct image
+    (``image``): the colormap rows, 1 ... N + 1 (colour k covers [k, k + 1), as MATLAB's colorbar
+    shows a direct mapping). Equal limits given as ``clim`` are widened to lo ... lo + 1.
     ValueError for a true-colour image, which has no colormap."""
     d = np.asarray(img.data)
     if d.ndim == 3:
@@ -564,7 +566,7 @@ def colorbar_scale(img: Image) -> tuple:
     cmap = colormap(img.cmap, img.n_colors)
     if img.direct:
         return 1.0, float(cmap.shape[0] + 1), cmap
-    lo, hi = img.clim if img.clim is not None else _data_limits(d)
+    lo, hi = img.clim if img.clim is not None else auto_clim(d)
     lo, hi = float(lo), float(hi)
     if not hi > lo:
         hi = lo + 1.0

@@ -10,8 +10,8 @@ from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the 
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
 Last updated: 2026-12-01 (afternoon), session 12 part 4: his interp_check and combinebase_check
-compared and fixed ("What session 12 part 4 did"); three MATLAB re-runs and three decisions of his
-are Open items 00. Before: 2026-12-01 (midday), session 12 part 3: his GUI tests and the three mrAlign MATLAB
+compared and fixed, his three answers implemented ("What session 12 part 4 did"); three MATLAB
+re-runs and session 12 part 1's GUI tests are Open items 00. Before: 2026-12-01 (midday), session 12 part 3: his GUI tests and the three mrAlign MATLAB
 scripts ran; the 22 differences fixed; the example anatomy anat01_mr_0050.nii, overwritten by
 Claude's copy command, was restored by him from Box and verified (the phase1 / phase2 references
 compare again); the full suite passes (3346 passed, 48 skipped) and part 3 is committed ("What
@@ -59,7 +59,8 @@ MATLAB's to 3e-16); next the click-through.
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-01 (afternoon, after session 12 part 4): 3363 passed, 41 skipped, every one of the 24
+   On 2026-12-01 (afternoon, after session 12 part 4 and his three answers): 3385 passed, 41
+   skipped, every one of the 24
    MATLAB reference files present comparing, with the three data folders and ~/proj connected
    (the four missing: phase0, phase4, phase5, motion). A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
@@ -113,6 +114,12 @@ re-runs); the whole suite: 3363 passed, 41 skipped, every one of the 24 referenc
   MATLAB's put-back through a stand-in sub2ind. Port fix: the exported base's sidecar is saved
   before clip [0 1] / rotate 0, as MATLAB's (its .mat keeps loadAnat's clip and rotate 90). The
   docs' "empty scan: MATLAB makes an all-NaN array" was wrong (MATLAB fails; A2 probes it).
+- **His three answers, implemented the same afternoon** ("Decisions agreed with the user"): the
+  spline-with-NaN fallback to linear in every path (interp3 / interp2 / interpn / Gridded /
+  interp3_prepare, warpAffine3 -- its own 'linear', myCinterp3's with the edge move --,
+  warpAffineInterp3 dense and frame by frame, Apply MotionComp Transforms: one Fable agent;
+  tests/test_interp_spline_nan.py), the warning once a minute (Claude), MATLAB's imagesc limits
+  in every image window (Claude; tests/test_figure.py). Suite: 3385 passed, 41 skipped.
 
 ## What session 12 part 3 did (2026-12-01, late morning): his MATLAB runs of mrAlign
 
@@ -496,11 +503,10 @@ their four failures):
    2. The GUI tests of session 12 part 1 (not run on the Mac yet): `python -m pytest -m gui
       tests/test_gui.py -k "average_time_series or motion_comp or crop_picker" -rs`, and its
       click-through ("What session 12 did", last bullet).
-   3. His decisions (each changes what a scientist reads; Claude's recommendation in brackets):
-      spline interpolation of data with NaN -- keep MATLAB's dropped slices, or fix by default;
-      cubic's NaN halo -- the port's zero-weight skip by default (as now) or MATLAB's halo; a
-      constant image drawn mid-grey (imagesc's [c-1 c+1]) in every image window or only in Check
-      Alignment and the Joint Histogram (as now).
+   3. ANSWERED 2026-12-01 (his choices = Claude's recommendations; "Decisions agreed with the
+      user"): spline of data with NaN falls back to linear by default; cubic keeps the port's
+      zero-weight skip; every auto-scaled image window draws a constant image mid-grey as
+      MATLAB's imagesc. Implemented the same afternoon.
 
 0. **mrAlign on the Mac and in MATLAB (session 12 part 2, 2026-12-01).** Status after his runs of
    2026-12-01 morning (part 3 below): steps 1-3 done, the anatomy restored and verified, part 3
@@ -1248,6 +1254,16 @@ manifest).
   the bug policy as everywhere (fixes by default, `matlab=True` reproduces MATLAB where a number or
   a file changes). The calls made without him are listed in "What session 12 part 2 did" (last
   bullet) and docs/differences.md "mrAlign": all open to his veto.
+- His answers of 2026-12-01 afternoon (session 12 part 4; each his choice of Claude's
+  recommendation): **spline interpolation of data that hold a NaN falls back to linear** -- exactly
+  what the same function gives for 'linear', with a warning "(interp3) Data with NaN interpolated
+  with 'linear' instead of 'spline' (MATLAB's spline would drop every slice holding a NaN;
+  matlab=True reproduces it)" said at most once a minute per text
+  (render/interpn.py `SPLINE_NAN_REPEAT_SECONDS`); `matlab=True` or
+  `render.interpn.MATLAB_SPLINE_NAN = True` give MATLAB's dropped slices; **cubic keeps the port's
+  zero-weight skip** (MATLAB's NaN halo with `matlab=True` / `MATLAB_CUBIC_NAN`); **every
+  auto-scaled image window uses MATLAB's automatic colour limits**, a constant image mid-grey
+  (plot/figure.py: `Image(clim=None)` = `auto_clim`).
 - Import name `mrpytools`; repo github.com/elimerriam/mrPyTools (`~/proj/mrPyTools`).
 
 ## Facts about the user's setup

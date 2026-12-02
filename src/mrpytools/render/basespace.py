@@ -5,7 +5,9 @@ the transform, any other grid (importOverlay's 'useSform').
 The arithmetic is MATLAB's: the transform rounded to 1e-7, base (or new) coordinates mapped
 slice by slice, a slice skipped (left NaN) when none of its points lands inside the overlay,
 ``interp3(overlay, c2, c1, c3, interpMethod, NaN)`` (render/imgproc.py: MATLAB's 'nearest', 'linear',
-'cubic' and 'spline'). For a volume base the coordinate grid of each slice is made when it is needed instead
+'cubic' and 'spline'; a 'spline' of an overlay that holds a NaN is 'linear', said once per overlay
+when it is prepared -- the port's rule, render/interpn.py). For a volume base the coordinate grid of
+each slice is made when it is needed instead
 of MATLAB's whole meshgrid (three base-sized double arrays: ~550 MB for the example session's
 0.7 mm anatomy); the numbers are the same.
 """

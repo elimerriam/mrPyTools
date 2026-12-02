@@ -201,6 +201,15 @@ def _isolated_registry():
     registry.restore(state)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_spline_nan_warnings():
+    """render/interpn.py says its spline-with-NaN warning once a minute: every test starts as if it
+    had not been said."""
+    from mrpytools.render import interpn
+    interpn._spline_nan_said.clear()
+    yield
+
+
 def _er_session_dir():
     env = os.environ.get("MRPY_TEST_ER_SESSION")
     for p in ([env] if env else DEFAULT_ER_SESSION):

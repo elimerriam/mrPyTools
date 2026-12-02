@@ -28,9 +28,10 @@ def test_scaled_image_follows_caxis():
     np.testing.assert_array_equal(rgb[0, 0], [0, 0, 0])
     np.testing.assert_array_equal(rgb[0, 1], [1, 1, 1])
     np.testing.assert_array_equal(rgb[1, 0], [0.5, 0.5, 0.5])
-    # a constant image: the first colour
+    # a constant image: MATLAB's automatic limits c-1 ... c+1, the colormap's middle colour,
+    # row fix(N/2)+1 (the user's decision of 2026-12-01; MATLAB R2025b: mraligndisplay_check D)
     np.testing.assert_array_equal(F.image_rgb(F.Image(np.full((2, 2), 7.0), cmap="hot")),
-                                  np.broadcast_to(mlab.hot(256)[0], (2, 2, 3)))
+                                  np.broadcast_to(mlab.hot(256)[128], (2, 2, 3)))
 
 
 def test_direct_image_indexes_the_colormap():
@@ -52,7 +53,7 @@ def test_infinite_values_take_the_clamped_colour():
     rgb = F.image_rgb(F.Image(d, cmap=cmap, direct=True))
     np.testing.assert_array_equal(rgb[0], cmap[[7, 0, 0, 0, 0]])
     rgb = F.image_rgb(F.Image(np.array([[2.0, np.inf, 2.0]]), cmap=cmap))       # constant
-    np.testing.assert_array_equal(rgb[0], cmap[[0, 7, 0]])
+    np.testing.assert_array_equal(rgb[0], cmap[[4, 7, 4]])      # limits 1 ... 3: the middle
     rgb = F.image_rgb(F.Image(np.array([[2.0, 4.0], [3.0, np.inf]]), cmap="gray", n_colors=3))
     np.testing.assert_array_equal(rgb[1, 1], [1, 1, 1])
 
@@ -199,7 +200,8 @@ def test_colorbar_scale():
     np.testing.assert_array_equal(cmap, mlab.gray(256))
     lo, hi, _ = F.colorbar_scale(F.Image(np.array([[2.0, 5.0], [np.inf, 3.0]]), cmap="hot"))
     assert (lo, hi) == (2.0, 5.0)
-    assert F.colorbar_scale(F.Image(np.full((2, 2), 4.0)))[:2] == (4.0, 5.0)    # constant
+    assert F.colorbar_scale(F.Image(np.full((2, 2), 4.0)))[:2] == (3.0, 5.0)    # constant: c-1, c+1
+    assert F.colorbar_scale(F.Image(np.full((2, 2), 4.0), clim=(4.0, 4.0)))[:2] == (4.0, 5.0)
     lo, hi, cmap = F.colorbar_scale(F.Image(np.zeros((2, 2)), cmap="jet", direct=True,
                                             n_colors=64))
     assert (lo, hi) == (1.0, 65.0) and cmap.shape == (64, 3)

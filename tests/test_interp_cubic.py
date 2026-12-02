@@ -8,9 +8,11 @@ its polynomial pieces, also on unevenly spaced sites), exact reproduction of pol
 convolution: quadratics, with the edge rule; spline: cubics, extrapolation included), scipy where it
 is mathematically the same (RegularGridInterpolant's 'cubic' is a tensor not-a-knot spline, i.e.
 MATLAB's 'spline', not MATLAB's 'cubic'), and the properties the port promises: MATLAB R2025b's
-rules as measured by validation/interp_check.m (NaN and Inf query points, the slices a spline drops
-for a NaN, 'cubic' as 'linear' with two samples, the 'cubic' NaN rule behind ``matlab=True``), lazy
-reading of a time series. MATLAB's own numbers are compared in tests/test_interp_reference.py."""
+rules as measured by validation/interp_check.m (NaN and Inf query points, 'cubic' as 'linear' with
+two samples; the slices a spline drops for a NaN and the 'cubic' NaN rule, both behind
+``matlab=True`` -- the port's default for a spline of data with NaN, 'linear', is
+tests/test_interp_spline_nan.py), lazy reading of a time series. MATLAB's own numbers are compared
+in tests/test_interp_reference.py."""
 
 import numpy as np
 import pytest
@@ -363,7 +365,8 @@ def _spline_dropping(V, q, axis):
 
 
 def test_spline_drops_the_slices_with_a_nan():
-    """MATLAB R2025b (interp_check.m part B: a 7x8x6 volume with one NaN equals this to 4e-15):
+    """MATLAB R2025b's rule, ``matlab=True`` (interp_check.m part B: a 7x8x6 volume with one NaN
+    equals this to 4e-15; the port's default is 'linear' there: tests/test_interp_spline_nan.py):
     a 'spline' leaves out every slice across the last griddedInterpolant dimension -- interp3's
     and interpn's dimension 3, interp2's rows (to be confirmed: part F) -- that holds a NaN; the
     result is finite, the NaN's own node included; nodes in the dropped slice are no longer the
@@ -375,75 +378,80 @@ def test_spline_drops_the_slices_with_a_nan():
     pts = [(3.0, 4.0, 2.0), (3.0, 4.0, 3.0), (5.0, 2.0, 5.0), (2.5, 3.5, 1.5), (5.5, 6.5, 5.5),
            (1.0, 1.0, 1.0), (6.0, 7.0, 6.0), (3.3, 2.2, 4.4)]
     q = [np.array([p[d] for p in pts]) for d in range(3)]
-    got = interpn(V, q, "spline")
+    got = interpn(V, q, "spline", matlab=True)
     want = [_spline_dropping(V, p, 2) for p in pts]
     np.testing.assert_allclose(got, want, rtol=1e-11, atol=1e-11)
-    np.testing.assert_allclose(interp3(V, q[1], q[0], q[2], "spline"), want, rtol=1e-11, atol=1e-11)
-    np.testing.assert_allclose(interp3(V, q[1], q[0], q[2], "spline", -5.0), want, rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(interp3(V, q[1], q[0], q[2], "spline", matlab=True), want, rtol=1e-11,
+                               atol=1e-11)
+    np.testing.assert_allclose(interp3(V, q[1], q[0], q[2], "spline", -5.0, matlab=True), want,
+                               rtol=1e-11, atol=1e-11)
     assert np.isfinite(got).all()
     y, x, z = _grid(V.shape)
-    at_nodes = interpn(V, [y.ravel(), x.ravel(), z.ravel()], "spline").reshape(V.shape)
+    at_nodes = interpn(V, [y.ravel(), x.ravel(), z.ravel()], "spline", matlab=True).reshape(V.shape)
     clean = [0, 2, 3, 5]
     np.testing.assert_allclose(at_nodes[:, :, clean], V[:, :, clean], atol=1e-11)
     assert np.abs(at_nodes[:, :, 1] - np.nan_to_num(V[:, :, 1])).max() > 1e-3
     # a prepared interpolant (interp3_prepare: getNewSpaceOverlay) and complex data do the same
-    np.testing.assert_allclose(interp3(interp3_prepare(V, "spline"), q[1], q[0], q[2], "spline"), want,
-                               rtol=1e-11, atol=1e-11)
-    np.testing.assert_allclose(interpn(V + 1j * V, q, "spline").imag, want, rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(interp3(interp3_prepare(V, "spline", matlab=True), q[1], q[0], q[2],
+                                       "spline"), want, rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(interpn(V + 1j * V, q, "spline", matlab=True).imag, want, rtol=1e-11,
+                               atol=1e-11)
     # interp2: griddedInterpolant sees the columns first, so the rows with a NaN are dropped
     A = rng.normal(size=(6, 7))
     A[2, 3] = np.nan
     pts2 = [(3.0, 2.0), (3.0, 4.0), (2.0, 4.0), (2.5, 3.5), (5.5, 6.5)]  # (y, x)
-    got2 = interp2(A, [p[1] for p in pts2], [p[0] for p in pts2], "spline")
+    got2 = interp2(A, [p[1] for p in pts2], [p[0] for p in pts2], "spline", matlab=True)
     np.testing.assert_allclose(got2, [_spline_dropping(A, p, 0) for p in pts2], rtol=1e-11, atol=1e-11)
     assert got2[2] == pytest.approx(A[1, 3], abs=1e-12)                # another row: its data
     np.testing.assert_allclose(interpn(A, [np.array([p[0] for p in pts2]), np.array([p[1] for p in pts2])],
-                                       "spline"), [_spline_dropping(A, p, 1) for p in pts2],
+                                       "spline", matlab=True), [_spline_dropping(A, p, 1) for p in pts2],
                                rtol=1e-11, atol=1e-11)                 # interpn: the last dimension
     # too few slices left: MATLAB's error
     W = rng.normal(size=(4, 5, 3))
     W[0, 0, :2] = np.nan
     with pytest.raises(ValueError, match="at least two data points"):
-        interpn(W, [np.array([2.0])] * 3, "spline")
+        interpn(W, [np.array([2.0])] * 3, "spline", matlab=True)
     W[0, 0, :] = rng.normal(size=3)
     W[0, 0, 1] = np.nan                                               # two left: the line in z
-    np.testing.assert_allclose(interpn(W, [np.array([2.0]), np.array([3.0]), np.array([2.0])], "spline"),
+    np.testing.assert_allclose(interpn(W, [np.array([2.0]), np.array([3.0]), np.array([2.0])], "spline",
+                                       matlab=True),
                                [_spline_dropping(W, (2.0, 3.0, 2.0), 2)], atol=1e-12)
 
 
 def test_spline_lazy_last_drops_frames_with_a_nan():
-    """The time series read frame by frame: a frame that holds a NaN anywhere is left out of the
-    time spline, as the dense array's last dimension; NaN-free series read only what they need,
-    and a NaN in a frame the queries do not reach changes nothing (the dropped site is more than
-    30 frames away: its effect is below double precision)."""
+    """MATLAB's rule (``matlab=True``) for a time series read frame by frame: a frame that holds a
+    NaN anywhere is left out of the time spline, as the dense array's last dimension; NaN-free
+    series read only what they need, and a NaN in a frame the queries do not reach changes nothing
+    (the dropped site is more than 30 frames away: its effect is below double precision)."""
     rng = np.random.default_rng(34)
     V = rng.normal(size=(4, 5, 3, 9))
     V[1, 2, 0, 4] = np.nan
     q = _queries(rng, V.shape, 80)
-    dense = interpn(V, q, "spline", np.nan)
+    dense = interpn(V, q, "spline", np.nan, matlab=True)
     assert np.isfinite(dense).all()
-    np.testing.assert_allclose(interpn(LazyLast.of(V), q, "spline", np.nan), dense, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(interpn(LazyLast.of(V), q, "spline", np.nan, matlab=True), dense,
+                               rtol=1e-13, atol=1e-13)
     pts = [tuple(c[k] for c in q) for k in range(5)]
     np.testing.assert_allclose(dense[:5], [_spline_dropping(V, p, 3) for p in pts], rtol=1e-11, atol=1e-11)
     W = rng.normal(size=(3, 4, 3, 80))
     W[1, 1, 1, 75] = np.nan
     qw = [rng.uniform(1, n, 30) for n in W.shape[:3]] + [rng.uniform(3, 8, 30)]
     cnt = _Counting(W)
-    lazy = interpn(LazyLast.of(cnt), qw, "spline", np.nan)
+    lazy = interpn(LazyLast.of(cnt), qw, "spline", np.nan, matlab=True)
     assert 75 not in cnt.reads
-    np.testing.assert_allclose(lazy, interpn(W, qw, "spline", np.nan), rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(lazy, interpn(W, qw, "spline", np.nan, matlab=True), rtol=1e-13, atol=1e-13)
     W[0, 0, 0, :] = np.nan                                            # every frame: MATLAB's error
     with pytest.raises(ValueError, match="at least two data points"):
-        interpn(LazyLast.of(W), qw, "spline", np.nan)
+        interpn(LazyLast.of(W), qw, "spline", np.nan, matlab=True)
     # warpAffineInterp3 (spline) on a series with a NaN frame equals the dense interpolation
     ts = rng.normal(size=(5, 6, 4, 7)) + 50
     ts[2, 2, 1, 3] = np.nan
     st = np.array([0.1, -0.2, 0.3, 0.0])
-    out = warp_affine_interp3(ts, 4, A_ROT, st, np.nan, "spline")
+    out = warp_affine_interp3(ts, 4, A_ROT, st, np.nan, "spline", matlab=True)
     x, y, z = np.meshgrid(np.arange(1.0, 7), np.arange(1.0, 6), np.arange(1.0, 5))
     w = A_ROT[:3] @ np.vstack([x.ravel(order="F"), y.ravel(order="F"), z.ravel(order="F"), np.ones(x.size)])
     tq = (4 - st[None, None, :] * np.ones((5, 6, 4))).ravel(order="F")
-    want = interpn(ts, [w[1], w[0], w[2], tq], "spline", np.nan).reshape((5, 6, 4), order="F")
+    want = interpn(ts, [w[1], w[0], w[2], tq], "spline", np.nan, matlab=True).reshape((5, 6, 4), order="F")
     np.testing.assert_allclose(out, want, rtol=1e-12, atol=1e-12)
 
 
