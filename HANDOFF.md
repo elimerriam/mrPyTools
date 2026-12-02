@@ -500,14 +500,11 @@ their four failures):
       str2double texts), `interp_check` (part F), `combinebase_check('~/data/s001720171026')`
       (parts A2, B2). Then `python tools/reference_manifest.py --update mralignfile interp
       combinebase` and the three suites' tests (`-rs`: read the skip reasons).
-   2. The GUI tests of session 12 part 1: his run of 2026-12-01 21:20 passed the Average and crop
-      picker tests; the two motion-comp dialog tests failed because they pressed 'Set crop region'
-      on group Raw, whose files are not on the work Mac (the port's error dialog named the missing
-      file, as it should; the fixture fails a test with an error dialog). Fixed in the tests (a
-      group with data: Retinotopy), replayed on his session without Qt; **to re-run**:
-      `python -m pytest -m gui tests/test_gui.py -k motion_comp -rs
-      --junitxml=validation/out/gui_mc.xml` (one line). Then the click-through ("What session 12
-      did", last bullet).
+   2. DONE 2026-12-01: the GUI tests of session 12 part 1 pass on the work Mac -- the Average and
+      crop picker tests at 21:20; the two motion-comp dialog tests, which had pressed 'Set crop
+      region' on group Raw (no files on the work Mac; the port's error dialog named the missing
+      file), pass at 21:36 on a group with data (2afb496: `_use_group_with_data`). Left: the
+      click-through ("What session 12 did", last bullet).
    3. ANSWERED 2026-12-01 (his choices = Claude's recommendations; "Decisions agreed with the
       user"): spline of data with NaN falls back to linear by default; cubic keeps the port's
       zero-weight skip; every auto-scaled image window draws a constant image mid-grey as
