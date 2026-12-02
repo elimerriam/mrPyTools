@@ -500,9 +500,14 @@ their four failures):
       str2double texts), `interp_check` (part F), `combinebase_check('~/data/s001720171026')`
       (parts A2, B2). Then `python tools/reference_manifest.py --update mralignfile interp
       combinebase` and the three suites' tests (`-rs`: read the skip reasons).
-   2. The GUI tests of session 12 part 1 (not run on the Mac yet): `python -m pytest -m gui
-      tests/test_gui.py -k "average_time_series or motion_comp or crop_picker" -rs`, and its
-      click-through ("What session 12 did", last bullet).
+   2. The GUI tests of session 12 part 1: his run of 2026-12-01 21:20 passed the Average and crop
+      picker tests; the two motion-comp dialog tests failed because they pressed 'Set crop region'
+      on group Raw, whose files are not on the work Mac (the port's error dialog named the missing
+      file, as it should; the fixture fails a test with an error dialog). Fixed in the tests (a
+      group with data: Retinotopy), replayed on his session without Qt; **to re-run**:
+      `python -m pytest -m gui tests/test_gui.py -k motion_comp -rs
+      --junitxml=validation/out/gui_mc.xml` (one line). Then the click-through ("What session 12
+      did", last bullet).
    3. ANSWERED 2026-12-01 (his choices = Claude's recommendations; "Decisions agreed with the
       user"): spline of data with NaN falls back to linear by default; cubic keeps the port's
       zero-weight skip; every auto-scaled image window draws a constant image mid-grey as
@@ -1276,7 +1281,11 @@ manifest).
 - Data on the work Mac (local copies; the originals of the FreeSurfer subjects are on the NFS
   mount; the example session's master copy is in Box): `~/data/s001720171026` is a symlink to
   `~/dataLocal/s001720171026`
-  (retinotopy, corAnal, two MATLAB-made flat bases; Raw and MotionComp junk 8 frames);
+  (retinotopy, corAnal, two MATLAB-made flat bases; **its Raw and MotionComp groups list 16 scans
+  each whose files are not in the work Mac's copy** -- no Raw/ or MotionComp/ folder; only
+  Averages (1 scan) and Retinotopy (2 scans) hold time series: a test that reads Raw data fails
+  there with "File .../Raw/TSeries/... not found" -- tests/test_gui.py `_use_group_with_data`
+  picks a group with data, 2026-12-01);
   `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3` (7T event-related,
   carries MATLAB's erAnal, has a MotionComp group); `~/dataLocal/freesurfer/s0017b` (1 mm; its
   anatomy header stores pixdim(6:8) = 0) and `CBPatient4_7T` (0.7 mm): FreeSurfer subjects with

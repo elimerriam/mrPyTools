@@ -6403,6 +6403,24 @@ def _tile_centre(sel, k):
     return c * geo["cell_w"] + (geo["tw"] + 1) / 2, r * geo["cell_h"] + (geo["th"] + 1) / 2
 
 
+def _use_group_with_data(win, min_scans=2):
+    """Put the window on the first group whose first ``min_scans`` scans have their files (the crop
+    button reads the base scan's first frame): the example session's Raw and MotionComp groups list
+    16 scans whose files are not in the work Mac's copy (only Averages and Retinotopy hold data;
+    found 2026-12-01: the motion-comp tests failed on Raw with "File .../Raw/TSeries/... not
+    found"). Returns the group's name; skips when no group qualifies."""
+    import os
+    from mrpytools.core.view import view_get, view_set
+    for name in ("Raw", *[n for n in view_get(win.v, "groupNames") if n != "Raw"]):
+        g = view_get(win.v, "groupNum", name)
+        if g is None or view_get(win.v, "nScans", g) < min_scans:
+            continue
+        if all(os.path.isfile(view_get(None, "tseriesPath", s, g)) for s in range(1, min_scans + 1)):
+            view_set(win.v, "curGroup", g)
+            return name
+    pytest.skip(f"no group of the example session has {min_scans} scans with their files")
+
+
 @pytest.mark.session
 def test_motion_comp_dialog_has_per_scan_rows_and_a_crop_region_button(win, qtbot):
     """motionCompGUImrParams in the real parameter dialog: 'Set crop region' (greyed until
@@ -6414,8 +6432,8 @@ def test_motion_comp_dialog_has_per_scan_rows_and_a_crop_region_button(win, qtbo
     from mrpytools.analysis import motioncomp as mc
     from mrpytools.core.view import view_get
     from mrpytools.plot.cropregion import WINDOW_NAME
-    _use_raw_group(win)
-    g = view_get(win.v, "groupNum", "Raw")
+    group = _use_group_with_data(win)
+    g = view_get(win.v, "groupNum", group)
     seen = {}
 
     def answer(dlg):
@@ -6467,7 +6485,7 @@ def test_motion_comp_dialog_has_per_scan_rows_and_a_crop_region_button(win, qtbo
     assert seen["main window disabled"] and seen["crop off"] and seen["crop on"]
     assert seen["file 1"] == view_get(None, "tseriesFile", 1, g)
     assert seen["file 2"] == view_get(None, "tseriesFile", 2, g)
-    assert seen["desc 2"].startswith("motion comp of Raw scan 2")
+    assert seen["desc 2"].startswith(f"motion comp of {group} scan 2")
     assert seen["include 2"] and seen["include 2 cleared"] and seen["include 1"]
     assert seen["picker"] and seen["dialog open"] and seen["confirm"] and seen["picker closed"]
     assert 2 not in list(np.ravel(p.targetScans)) and 1 in list(np.ravel(p.targetScans))
@@ -6482,7 +6500,7 @@ def test_motion_comp_dialog_cancel_closes_the_picker(win, qtbot):
     does OK (the crop it had is kept)."""
     from mrpytools.analysis import motioncomp as mc
     from mrpytools.plot.cropregion import WINDOW_NAME
-    _use_raw_group(win)
+    _use_group_with_data(win, min_scans=1)
     seen = {}
 
     def open_picker(dlg, end):
