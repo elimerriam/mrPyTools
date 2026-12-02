@@ -9,12 +9,15 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-02 (afternoon), session 12 part 6: his six decisions (five on pRF and
+Last updated: 2026-12-02 (afternoon), session 12 part 7: his GUI tests and MATLAB runs checked --
+interp_check's F2f agrees, one GUI test's own error fixed, both pRF scripts fixed for two
+MATLAB-side problems and to be run again, MATLAB's mgl 3 redraws equal the port's 'metal'
+renderer bit for bit ("What session 12 part 7 did", Open items 00.2). Before: 2026-12-02
+(afternoon), session 12 part 6: his six decisions (five on pRF and
 interpolation after the 'go back' that rewound the conversation, then the DoG-CSS power) implemented,
 reviewed and fixed with Fable agents -- 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a
 sign-preserving power, **--read-only now writes nothing into the session**, a spline of data with
-Inf falls back to linear -- "What session 12 part 6 did"; nothing of it has run on the Mac or in
-MATLAB yet (Open items 00). Before: 2026-12-02 (early morning), session 12 part 5: **the pRFv2 port** (Analysis > pRF
+Inf falls back to linear -- "What session 12 part 6 did". Before: 2026-12-02 (early morning), session 12 part 5: **the pRFv2 port** (Analysis > pRF
 Analysis (v2); not run on the Mac or in MATLAB yet) and his three re-runs compared (all agree)
 -- "What session 12 part 5 did", Open items 00. Before: 2026-12-01 (afternoon), session 12 part 4: his interp_check and combinebase_check
 compared and fixed, his three answers implemented ("What session 12 part 4 did"); three MATLAB
@@ -66,8 +69,9 @@ MATLAB's to 3e-16); next the click-through.
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-02 (afternoon, after session 12 part 6): 3674 passed, 62 skipped (26 of them the two
-   pRF references not made yet), every one of the 24
+   On 2026-12-02 (afternoon, after session 12 part 7): 3692 passed, 39 skipped, 5 failed -- the
+   five tests of the pRF scripts' parts MATLAB lost (Open items 00.2: they need prffit_check and
+   prf_check run again) --, every one of the 26
    MATLAB reference files present comparing, with the three data folders and ~/proj connected
    (the four missing: phase0, phase4, phase5, motion). A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
@@ -96,6 +100,54 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 12 part 7 did (2026-12-02, afternoon): his runs checked
+
+He ran the GUI tests (the whole file), interp_check, prffit_check and prf_check (12:45-12:58) and
+`reference_manifest.py --update` (its new entries are in this commit); he pasted no output, so
+the failures were read from his `.pytest_cache/v/cache/lastfailed` and the references.
+- **interp_check part F2f: every probe agrees**: the Inf rules inferred from F2e are MATLAB's
+  (test_f2f_the_inf_rules_inferred_from_f2e passes; docs and render/interpn.py say "confirmed").
+- **GUI tests: all pass but one**, test_read_only_window_refuses_its_own_writing_items_and_makeflat:
+  its literal list of titles was not in Python's sort order ('Save ROIs' sorts before 'Save all
+  ...'); the test sorts both sides now.
+- **prffit_check: part A complete (passing); part B lost**: every pRFFit call stopped with
+  'Unrecognized field name "verbose"': pRFFit.m's serial prefit loop calls `disppercent(i/n)`
+  without starting one unless verbose is 1 (line 177), and in a fresh MATLAB session the global
+  gDisppercent has no field verbose (inside mrLoadRet an earlier call always started one, so users
+  never see it). Both scripts start one disppercent first now (`startDisppercent`, recording which
+  disppercent ran); docs/differences.md has a row (the port keeps no such global).
+- **prf_check: parts B-E complete; part A partly**: the stim cells stopped the same way. The
+  redraws: run 1 (stim04) stopped -- the session's first mgl window grabbed frames of another
+  size (`stim.im(1:w,1:h,i) = im'`) --; runs 2-4 (stim05-07) **equal the port's 'metal' renderer
+  bit for bit** (0 of 3,483,648 pixels differ; stim05's wedges are mgl 3's strip-polygon caps:
+  82,614 pixels set where the saved images have 379,176); the bar runs stop as expected (no
+  backgroundType). prf_check now draws scan 1 once before the runs (thrown away), tries a redraw
+  that stopped for another reason once more (`redrawFirstError` kept), ends the frame grab and
+  closes mgl after an error, and records the distinct lines a redraw printed (mglFrameGrab prints
+  each frame's size) -- through a helper that returns the error rather than throwing it, since
+  evalc drops what it captured when its expression throws.
+- **Test fixes (no MATLAB re-run needed for them)**: test_prf_plot_figure read MATLAB's two-line
+  title (a cell) as "[['...']]" and compared the port's own fit's title to two decimals: the cell's
+  lines are joined now, and the port's own fit is compared to the fits' tolerance (polarAngle's in
+  degrees; x, y with eccentricity's and the angle's), while the title and model line drawn with
+  MATLAB's parameters stay exact (the line to 1e-4 of its scale). test_driver_against_matlab[Raw]
+  failed in the sandbox only (his Mac passed it): **all six of prf_check's voxels fit 130-195 deg
+  off the screen with the default, unbounded nelder-mead -- MATLAB's fits too** --, where the
+  objective is flat; the sandbox's fit of [65 25 14] stopped at 189 deg (MATLAB's at 185), where
+  the model's singular value in scaleAndOffset's [model ones] is under pinv's tolerance (1.62e-13
+  < 2.98e-13; MATLAB's end 2.998e-13, 0.5 % above), so r2 came out NaN at the same -corr
+  (-0.91106). The test now applies test_prf_fit_reference.py's rule (`_far`: both ends > 30 deg
+  from the centre -- parameters free, r2's NaN may differ; r compared). A Fable reviewer checked
+  the script and test changes; its three points were taken.
+- **Not explained yet: test_residual failed on his Mac** (prffit part A). Here it passes with
+  every value far inside its tolerances (rfModel at 0.018 of it), also with DeprecationWarnings
+  as errors; PyPI is blocked in the sandbox, so numpy 2.5 cannot be tried. His traceback is needed
+  (Open items 00.2 (ii)). test_mrprint_reference::test_print_figures_are_matlabs, the first entry
+  of his cache, is probably an old one (it passes here); the same run checks it.
+- Suite: 3692 passed, 39 skipped, 5 failed -- the five tests of MATLAB parts lost to the
+  disppercent / mgl problems (test_rf_types, test_concatenation_hdr_and_css, test_redraw_against_matlab,
+  test_stim_cell x 2); they need prffit_check and prf_check run again.
 
 ## What session 12 part 6 did (2026-12-02): his six decisions, implemented, reviewed, fixed
 
@@ -589,24 +641,27 @@ their four failures):
 
 ### Awaiting the user
 
-00. **After his runs of 2026-12-01 (session 12 parts 3-6).**
+00. **After his runs of 2026-12-01 and 12-02 (session 12 parts 3-7).**
    1. DONE 2026-12-01 21:06-21:12: the three MATLAB re-runs (interp_check part F,
       combinebase_check A2 / B2, mralignfile_check); all agree after session 12 part 5's fixes.
-   2. **pRF (v2)** (session 12 parts 5 and 6) **and the read-only rule (part 6)**: the GUI tests
-      -- the whole file now, since part 6 changed fixtures and added the read-only loops: `python
-      -m pytest -m gui tests/test_gui.py -rs` (one line; on a failure add
-      `--junitxml=validation/out/gui_part6.xml`); the MATLAB scripts: `interp_check` once more (its
-      new part F2f, scriptVersion 3: the Inf rules inferred from F2e), and the two pRF scripts
-      (prffit_check now also records `dogCss`: MATLAB's pRF_DoG_CSS.m called directly) -- README
-      "pRF (v2)"; mrLoadRet not running;
-      `addpath(genpath('~/proj/mrTools'))`, for prf_check also `addpath(genpath('~/proj/mgl'))`,
-      then `addpath ~/proj/mrPyTools/validation`): `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')`
-      (~12-15 min; the Optimization Toolbox for its lsqnonlin parts) and
-      `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~10 min; opens an mgl window
-      eight times: leave it alone); both read only on the session; then `python
-      tools/reference_manifest.py --update prffit prf` and `python -m pytest
-      tests/test_prf_fit_reference.py tests/test_prf_reference.py -rs`. Click-through (copies
-      only for what writes; one file per command, a new folder):
+   2. **pRF (v2)** (session 12 parts 5 and 6) **and the read-only rule (part 6)**. His runs of
+      2026-12-02 12:45-12:58 ("What session 12 part 7 did"): the GUI tests all pass but one (a
+      test's error, fixed); interp_check's part F2f agrees with every inferred rule (DONE); both pRF
+      scripts lost parts to two MATLAB-side problems (pRFFit's disppercent in a fresh session, mgl's
+      first window), both fixed in the scripts. **Left, in this order**: (i) the two pRF scripts
+      once more -- README "pRF (v2)"; mrLoadRet not running; `addpath(genpath('~/proj/mrTools'))`,
+      `addpath(genpath('~/proj/mgl'))`, `addpath ~/proj/mrPyTools/validation`, then
+      `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~12-15 min now that part
+      B runs; the Optimization Toolbox for its lsqnonlin parts) and
+      `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~5 min; opens an mgl window
+      nine times: leave it alone); both read only on the session; then `python
+      tools/reference_manifest.py --update prffit prf`; (ii) `python -m pytest
+      tests/test_prf_fit_reference.py tests/test_prf_reference.py tests/test_mrprint_reference.py
+      -rs --junitxml=validation/out/prf_ref.xml` (one line; the XML gives Claude the failures:
+      test_residual failed on his Mac only and is not explained yet; test_mrprint_reference's entry
+      in his pytest cache is probably old); (iii) `python -m pytest -m gui tests/test_gui.py -k
+      read_only_window -rs` (the fixed GUI test and its neighbours). Then the click-through
+      (copies only for what writes; one file per command, a new folder):
       ```
       mkdir ~/prfcopy
       mkdir ~/prfcopy/Raw
@@ -1706,6 +1761,8 @@ recorded ones.
 | View in mlrVol (session 11) | transcriptions of mlrVol.m (every pixel of every view maps back to its voxel, six kinds of qform); mlrvol_check.m (his run, 2026-11-30) | 8 tests pass (after 226e081: two steps' second row redrawn outside the harvested figure compared on row 1; adjustAlignment without MATLAB's assumed error) |
 | Concatenate's projectOutMeanVector, mrDispOverlay, projectOutMeanVectorPlot (session 11 part 2) | literal transcriptions of projectOutMeanVector.m and concatTSeries' order inside the tests (synthetic sessions: warped, unequal runs, concatenations of concatenations, ROI and whole-scan targets), GLM_v2's noise model applied to the voxels' input (float32 precision); projection_check.m (his run, 2026-11-30 afternoon: 11 concatenations, the dialogs, 18 figures) | 14 tests pass (after 765e537: warpAffine3's 1e-8 edge move reproduced -- the warped concatenation's data then equal MATLAB's to the bit, its projection magnitudes to 3e-13 --; the legend's trailing blank) |
 | makeFlat's 3-D viewer (session 11 part 2) | makeFlatFromRadius on s0017b against an independent Dijkstra and patch cut (distances bit for bit; radii 75, 45, 1, below eps); makeFlat's params unchanged (tests/test_makeflat.py); flatviewer_check.m (his run, 2026-11-30: A the radius patches, B mrFlatViewer driven through its dialog, C a real flat's view states) | 5 tests pass: A bit for bit; B and C the same pictures at every step (the test now reads MATLAB's camera with its YDir) |
+| pRF (v2): the stimulus redraw (session 12 parts 5-7) | prf_check.m part A (his run, 2026-12-02 12:53: MATLAB R2025b, mgl 3) | the port's 'metal' renderer equals MATLAB's redraw on stim05-07: 0 of 3,483,648 pixels differ each; stim04 lost to mgl's first window (re-run pending); the saved mgl 2 images against the 'opengl' renderer: 0.007-0.040 % (docs/differences.md) |
+| interpolation: the Inf rules inferred from F2e (session 12 part 6) | interp_check.m part F2f (his run, 2026-12-02 12:49) | every probe as inferred |
 
 ## Archive: notes from sessions 1–10
 

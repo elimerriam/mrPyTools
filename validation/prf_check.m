@@ -23,9 +23,16 @@ function prf_check(sessionDir, pRFv2Dir, nVox)
 %              path; the window closes after each run), recorded whole (logical, compressed) with
 %              its t, x, y, the mgl parameters it drew with (visualAngleCalibProportion,
 %              visualAngleSquarePixels, deviceWidth / deviceHeight after the draw) or its error;
+%              a first redraw of scan 1's stimfile, thrown away, starts mgl before them (the
+%              first window of a MATLAB session grabbed frames of another size, 2026-12-02), and
+%              a redraw that stops for another reason than the bar stimfiles' missing
+%              backgroundType is tried once more (redrawFirstError keeps the first error);
 %              then the stim cell of Raw scan 1 and of Concatenation scan 1 as pRFFit returns it
 %              with 'returnPrefit',true (a quick prefit: the stimulus does not depend on it):
 %              per run the image's size, class, checksums, t, x, y; concatInfo and paramsInfo.
+%              (One disppercent is started first, as mrLoadRet's calls would have: pRFFit.m's
+%              prefit loop calls disppercent(i/n) without starting one, line 177, which stops
+%              in a fresh MATLAB session.)
 %           B. pRFGUI's dialogs through a recording mrParamsDialog stand-in (it answers the
 %              defaults; buttondlg -- selectScans -- answers scan 1): the rows (name, value as
 %              text, options) of 'Set pRF parameters', the params it returns; the same with
@@ -129,6 +136,12 @@ cd(sessionDir);
 v = newView;
 usePaths(pRFv2Dir, standInDir);           % (newView may put mrTools' folders first again)
 viewNum = viewGet(v, 'viewNum');
+% pRFFit's serial prefit loop calls disppercent(i/n) with no disppercent(-inf) before it unless
+% fitParams.verbose is 1 (pRFFit.m line 177): in a MATLAB session in which nothing has started
+% a disppercent yet, the global gDisppercent has no field verbose and that call stops (the stim
+% cells of part A in the run of 2026-12-02). mrLoadRet's own calls start one long before pRF.m
+% calls pRFFit; the check starts one here, as they would.
+ref.disppercent = startDisppercent();
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % A. stimulus images
@@ -136,6 +149,20 @@ viewNum = viewGet(v, 'viewNum');
 A = struct('error', '', 'runs', {{}});
 try
   v = viewSet(v, 'curGroup', 'Raw');
+  % The first mgl window of a MATLAB session gave a frame of another size than the window's in
+  % the run of 2026-12-02 (scan 1's redraw stopped at pRFGetStimImageFromStimfile's
+  % stim.im(1:screenWidth,1:screenHeight,iImage) = im'); every later window drew right. So a
+  % first redraw of scan 1's stimfile, thrown away, starts mgl (A.warmUp), and a redraw that
+  % stops for another reason than the bar stimfiles' missing stimulus.backgroundType is tried
+  % once more after the loop (its first error kept as redrawFirstError).
+  A.warmUp = struct('error', '');
+  try
+    names = viewGet(v, 'stimFileName', 1);
+    A.warmUp.stimfile = names{1};
+    A.warmUp = redrawRun(A.warmUp, false);
+  catch err
+    A.warmUp.error = err.message;
+  end
   for scanNum = 1:8
     r = struct('scan', scanNum, 'error', '', 'redrawError', '');
     try
@@ -145,26 +172,34 @@ try
       if isfield(s, 'pRFStimImage')
         r.saved = imageInfo(s.pRFStimImage, false);
       end
-      try
-        r.mglBefore = mglParams();
-        evalc('st = pRFGetStimImageFromStimfile(r.stimfile,''recomputeStimImage=1'',''saveStimImage=0'',''yFlip=1'',''verbose=0'')');
-        r.mglAfter = mglParams();
-        if isempty(st)
-          r.redrawError = 'empty result';
-        else
-          r.redraw = imageInfo(st, true);
-        end
-      catch err
-        r.redrawError = err.message;
-        r.redrawStack = err.stack;
-        try, mglClose; catch, end
-      end
+      r = redrawRun(r, true);
     catch err
       r.error = err.message;
       r.stack = err.stack;
     end
     A.runs{end+1} = r;
     fprintf('(prf_check) A: Raw scan %i done (%.1f s)\n', scanNum, toc(tTotal));
+  end
+  for k = 1:numel(A.runs)
+    r = A.runs{k};
+    if ~isempty(r.redrawError) && isfield(r, 'stimfile') && ...
+        isempty(strfind(r.redrawError, 'backgroundType')) && ...
+        isempty(strfind(r.redrawError, 'backgroundColor'))
+      r.redrawFirstError = r.redrawError;
+      r.redrawFirstPrinted = r.redrawPrinted;
+      if isfield(r, 'redrawStack')
+        r.redrawFirstStack = r.redrawStack;
+        r = rmfield(r, 'redrawStack');
+      end
+      r.redrawError = '';
+      r = redrawRun(r, true);
+      A.runs{k} = r;
+      if isempty(r.redrawError)
+        fprintf('(prf_check) A: Raw scan %i drawn again: done\n', r.scan);
+      else
+        fprintf('(prf_check) A: Raw scan %i drawn again: %s\n', r.scan, r.redrawError);
+      end
+    end
   end
   A.stimCell = struct;
   A.stimCell.raw = stimCellCase(v, 'Raw', 1);
@@ -367,6 +402,66 @@ for i = 1:numel(names)
   catch
     p.(names{i}) = [];
   end
+end
+
+function r = redrawRun(r, keepImage)
+% MATLAB's redraw of r.stimfile (pRFGetStimImageFromStimfile with recomputeStimImage, which
+% opens an mgl window and closes it when done): the mgl parameters before and after, the image
+% (imageInfo; the image itself when keepImage) or the error with its stack -- after which the
+% frame grab is ended and mgl closed, so that the next redraw starts clean -- and the distinct
+% lines it printed (mglFrameGrab prints the size of each frame it grabs)
+r.redrawError = '';
+r.redrawPrinted = '';
+txt = '';
+try
+  r.mglBefore = mglParams();
+  % (redrawCall returns pRFGetStimImageFromStimfile's error instead of throwing it: evalc loses
+  % everything it captured when the expression throws)
+  [txt, st, e] = evalc('redrawCall(r.stimfile)');
+  if ~isempty(e), rethrow(e); end
+  r.mglAfter = mglParams();
+  if isempty(st)
+    r.redrawError = 'empty result';
+  else
+    r.redraw = imageInfo(st, keepImage);
+  end
+catch err
+  r.redrawError = err.message;
+  r.redrawStack = err.stack;
+  try, evalc('mglFrameGrab(''end'')'); catch, end
+  try, mglClose; catch, end
+end
+r.redrawPrinted = distinctLines(txt);
+
+function [st, err] = redrawCall(stimfile)
+% part A's redraw, its error returned (not thrown)
+st = [];
+err = [];
+try
+  st = pRFGetStimImageFromStimfile(stimfile, 'recomputeStimImage=1', 'saveStimImage=0', ...
+                                   'yFlip=1', 'verbose=0');
+catch err
+end
+
+function txt = distinctLines(txt)
+% the distinct lines of a printed text, in order (at most 4000 characters)
+if isempty(txt), txt = ''; return, end
+parts = strsplit(txt, newline);
+parts = parts(~cellfun(@isempty, strtrim(parts)));
+[~, first] = unique(parts, 'stable');
+txt = strjoin(reshape(parts(first), 1, []), newline);
+if numel(txt) > 4000, txt = txt(1:4000); end
+
+function s = startDisppercent
+% one disppercent started and ended, as any mrLoadRet call before pRF.m would have done: the
+% global gDisppercent then has the fields pRFFit.m's bare disppercent(i/n) reads (mrTools' and
+% mgl's disppercent share that global; which one runs is recorded)
+s = struct('which', which('disppercent'), 'error', '');
+try
+  disppercent(-inf, '(prf_check) disppercent started');
+  disppercent(inf);
+catch err
+  s.error = err.message;
 end
 
 function c = stimCellCase(v, groupName, scanNum)

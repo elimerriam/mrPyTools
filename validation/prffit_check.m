@@ -55,10 +55,13 @@ function prffit_check(sessionDir, nTop, nLow)
 %
 %           mrErrorDlg raises; questdlg, askuser and mrParamsDialog answer their defaults and are
 %           noted; mrWarnDlg is noted: stand-ins in a temporary folder. Each case is in
-%           try/catch with err.message and the stack. The path, ~/.mrDefaults.mat (put back as
-%           it was; deleted if the check made it), the figures, the globals are restored at
-%           the end. Run it with mrLoadRet not running. ref.meta (referenceMeta.m) records the
-%           MATLAB version, the mrTools commit, the date and the arguments.
+%           try/catch with err.message and the stack. Part B starts (and ends) one disppercent
+%           first, as mrLoadRet's calls would have: pRFFit.m's prefit loop calls disppercent(i/n)
+%           without starting one (line 177), which stops in a fresh MATLAB session. The path,
+%           ~/.mrDefaults.mat (put back as it was; deleted if the check made it), the figures,
+%           the globals are restored at the end. Run it with mrLoadRet not running. ref.meta
+%           (referenceMeta.m) records the MATLAB version, the mrTools commit, the date and the
+%           arguments.
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
@@ -168,6 +171,13 @@ else
     if ~strcmp(fileparts(which('pRFFit')), pRFv2Dir) || ~strcmp(fileparts(which('mrErrorDlg')), standInDir)
       error('(prffit_check) the path changed under newView: which(''pRFFit'') = %s', which('pRFFit'));
     end
+    % pRFFit's serial prefit loop calls disppercent(i/n) with no disppercent(-inf) before it
+    % unless fitParams.verbose is 1 (pRFFit.m line 177): in a MATLAB session in which nothing
+    % has started a disppercent yet, the global gDisppercent has no field verbose and that call
+    % stops ('Unrecognized field name "verbose"': every case of part B in the run of
+    % 2026-12-02). mrLoadRet's own calls start one long before pRF.m calls pRFFit; the check
+    % starts one here, as they would.
+    ref.b.disppercent = startDisppercent();
     [vox, how, r2sel] = chooseVoxels(v, sessionDir, nTop, nLow);
     ref.b.voxels = vox;
     ref.b.voxelChoice = how;
@@ -209,6 +219,18 @@ fprintf('(prffit_check) wrote %s (%.1f min)\n', saveFile, ref.totalTime/60);
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % part A
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function s = startDisppercent
+% one disppercent started and ended, as any mrLoadRet call before pRF.m would have done: the
+% global gDisppercent then has the fields pRFFit.m's bare disppercent(i/n) reads (mrTools' and
+% mgl's disppercent share that global; which one runs is recorded)
+s = struct('which', which('disppercent'), 'error', '');
+try
+  disppercent(-inf, '(prffit_check) disppercent started');
+  disppercent(inf);
+catch err
+  s.error = err.message;
+end
+
 function s = runPart(fn)
 % one part in try/catch: what it recorded before an error is lost, the error is kept
 try

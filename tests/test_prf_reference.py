@@ -50,6 +50,22 @@ DRAWN_RUNS = ("240228_stim04.mat", "240228_stim05.mat", "240228_stim06.mat",
               "240228_stim07.mat")
 #: MATLAB's redraw of an image may differ from mgl 3's model in this share of its pixels at most
 REDRAW_TOLERANCE = 1e-3
+#: an RF centre this far from the screen's centre (deg; the screen is 28.6 x 16.2 deg) meets the
+#: stimulus with its tail only: the objective is flat there (moving the RF out and widening it
+#: changes the correlation by rounding), so the fit's parameters are where fminsearch's path
+#: stopped, not a minimum, and its model is ~1e-14 -- below pinv's tolerance beside the ones
+#: column of scaleAndOffset, which then decides by rounding whether r2 is NaN. (Raw voxel
+#: [65 25 14]: MATLAB's end at 185 deg eccentricity, its singular value 0.5 % above pinv's
+#: tolerance -- r2 0.83 --, the sandbox's at 189 deg, below it -- r2 NaN --, both at -corr
+#: -0.91106.) test_prf_fit_reference.py's _far, the same rule.
+FAR_DEG = 30.0
+#: the overlays and r of a fit at MATLAB's: the fits' tolerance
+FIT_RTOL = FIT_ATOL = 1e-3
+
+
+def _far(params) -> bool:
+    p = np.ravel(np.asarray(params, dtype=float))
+    return bool(np.hypot(p[0], p[1]) > FAR_DEG)
 
 
 @pytest.fixture(scope="module")
@@ -83,7 +99,8 @@ def _cells(x):
 
 
 def _text(x) -> str:
-    """A MATLAB char value (or '' / [] / None) as a str."""
+    """A MATLAB char value (or '' / [] / None) as a str; a cell of them (a title of several
+    lines, as pRFPlot's) as its lines joined by newlines."""
     if x is None:
         return ""
     if isinstance(x, str):
@@ -93,6 +110,8 @@ def _text(x) -> str:
         return ""
     if a.dtype.kind in "US":
         return "\n".join(str(s).rstrip() for s in a.ravel())
+    if a.dtype == object and a.ndim > 0:
+        return "\n".join(_text(item).rstrip() for item in a.ravel(order="F"))
     return str(x)
 
 
@@ -158,13 +177,23 @@ def test_redraw_against_matlab(ref, prf_session_dir):
     drawn with the mgl parameters MATLAB drew with: t, x, y bit for bit, the class as MATLAB's,
     at most REDRAW_TOLERANCE of the pixels differing, every wedge and ring run compared; the bar
     runs MATLAB cannot redraw (no stimulus.backgroundType) raise the same with matlab=True. The
-    port's 'opengl' renderer (mgl 2, which made the saved images) is reported beside it."""
+    port's 'opengl' renderer (mgl 2, which made the saved images) is reported beside it.
+    prf_check draws scan 1's stimfile once before the runs, thrown away (the first mgl window of
+    a MATLAB session grabbed frames of another size on 2026-12-02: that run stopped), and draws
+    a run that stopped for another reason once more: its first error is reported, the second
+    drawing compared."""
     _fail_on(ref.stim.error, "part A")
     runs = _cells(ref.stim.runs)
     report, compared = [], []
+    warm = ref.stim.get("warmUp")
+    if warm is not None and _text(warm.get("redrawError")):
+        report.append(("mgl warm-up", "MATLAB: " + _text(warm.redrawError)))
     for r in runs:
         name = os.path.basename(_text(r.stimfile))
         path = os.path.join(prf_session_dir, "Etc", name)
+        first = _text(r.get("redrawFirstError"))
+        if first:
+            report.append((name, "MATLAB's first drawing: " + first))
         err = _text(r.redrawError)
         if err:
             if name in DRAWN_RUNS or not ("backgroundType" in err or "backgroundColor" in err):
@@ -296,6 +325,10 @@ def _prfcheck_roi(v, vox):
 
 @pytest.mark.parametrize("group", ["Raw", "Concatenation"])
 def test_driver_against_matlab(ref, prf_session_dir, group, no_saving):
+    """pRF on MATLAB's voxels, read only: linearCoords, d's fields, the overlays at the voxels
+    and r to the fits' tolerance (FIT_RTOL) -- where both fits ran far off the screen (FAR_DEG:
+    their parameters undetermined) r, and r2 where neither is NaN, only --, the colormaps, the
+    canonical model, the ROIs after the run and saveAnalysis' request."""
     _fail_on(ref.driver.error, "part C")
     case = ref.driver.raw if group == "Raw" else ref.driver.concat
     _fail_on(case.error, f"pRF on {group} scan 1")
@@ -308,17 +341,22 @@ def test_driver_against_matlab(ref, prf_session_dir, group, no_saving):
     assert list(d.keys())[:11] == [str(x) for x in _cells(md.fieldNames)][:11]
     a = view_get(v, "analysis")
     lin = np.ravel(md.linearCoords).astype(int) - 1
+    pp = np.asarray(d.params, dtype=float)                 # (the voxels in linearCoords' order)
+    pm = np.asarray(md.params, dtype=float)
+    far = np.array([_far(pp[:, k]) and _far(pm[:, k]) for k in range(pm.shape[1])])
     for k, o in enumerate(a.overlays):
         mo = _cells(case.analysis.overlays)[k]
         got = np.ravel(o.data[0, 0], order="F")[lin]
         want = np.ravel(mo.valuesAtVoxels)
-        ok = np.isfinite(want) & np.isfinite(got)
-        assert np.array_equal(np.isnan(want), np.isnan(got)), o.name
-        assert np.allclose(got[ok], want[ok], rtol=1e-3, atol=1e-3), (o.name, got, want)
+        compared = np.ones(got.size, bool) if o.name == "r2" else ~far
+        same_nan = np.isnan(want) == np.isnan(got)
+        assert np.all(same_nan[compared] | far[compared]), (o.name, got, want)
+        ok = compared & np.isfinite(want) & np.isfinite(got)
+        assert np.allclose(got[ok], want[ok], rtol=FIT_RTOL, atol=FIT_ATOL), (o.name, got, want)
         assert np.array_equal(np.asarray(o.colormap), np.asarray(mo.colormap))
     assert np.allclose(np.ravel(d.canonicalModel.hrf), np.ravel(md.canonicalModel.hrf),
                        rtol=1e-12, atol=1e-14)
-    assert np.allclose(d.r, np.asarray(md.r, dtype=float).reshape(d.r.shape), atol=1e-3,
+    assert np.allclose(d.r, np.asarray(md.r, dtype=float).reshape(d.r.shape), atol=FIT_ATOL,
                        equal_nan=True)
     assert bool(np.ravel(md.concatInfo.isConcat)[0]) == bool(d.concatInfo.isConcat)
     # the ROIs after the run: the port's view keeps only the ROI it was given; MATLAB's
@@ -341,6 +379,43 @@ def _axes_titled(axes, prefix):
     return [a for a in axes if _text(a.title).startswith(prefix)]
 
 
+_TITLE = re.compile(r"\[(\d+) (\d+) (\d+)\] r\^2=(\S+) polarAngle=(\S+) eccentricity=(\S+) "
+                    r"rfHalfWidth=(\S+) (\S+) \[x=(\S+) y=(\S+)\]")
+
+
+def _title_fields(line):
+    """pRFPlot's first title line: ([x y z], r2, [polarAngle eccentricity rfHalfWidth x y],
+    rfType)."""
+    m = _TITLE.fullmatch(line.strip())
+    assert m, line
+    g = m.groups()
+    return [int(q) for q in g[:3]], float(g[3]), [float(q) for q in g[4:7] + g[8:10]], g[7]
+
+
+def _same_title_line(got, want, far):
+    """The port's own fit's title line against MATLAB's: the voxel and rfType exactly; r2 and
+    the parameters to the fits' tolerance (FIT_RTOL / FIT_ATOL: the overlays' -- polarAngle's
+    in radians, printed in degrees; x and y, ecc*cos and ecc*sin of it, take eccentricity's and
+    the angle's) plus the printing's rounding (two decimals each side) -- the parameters not
+    where both fits ran far off the screen (FAR_DEG: undetermined), nor a NaN r2 there."""
+    gv, gr2, gp, gt = _title_fields(got)
+    wv, wr2, wp, wt = _title_fields(want)
+    assert (gv, gt) == (wv, wt), (got, want)
+    rounding = 0.01
+    if np.isnan(gr2) or np.isnan(wr2):
+        assert far or (np.isnan(gr2) and np.isnan(wr2)), (got, want)
+    else:
+        assert abs(gr2 - wr2) <= rounding + FIT_ATOL + FIT_RTOL * abs(wr2), (got, want)
+    if not far:
+        ecc = abs(wp[1])
+        d_ecc = FIT_ATOL + FIT_RTOL * ecc
+        atol = [np.degrees(FIT_ATOL), d_ecc, FIT_ATOL + FIT_RTOL * abs(wp[2]),
+                d_ecc + ecc * FIT_ATOL, d_ecc + ecc * FIT_ATOL]
+        for g, w, tol, name in zip(gp, wp, atol, ("polarAngle", "eccentricity", "rfHalfWidth",
+                                                  "x", "y")):
+            assert abs(g - w) <= tol + rounding + FIT_RTOL * abs(w), (name, got, want)
+
+
 def test_prf_plot_figure(ref, prf_session_dir, no_saving):
     from mrpytools.analysis.prf.fit import pRFFit
     from mrpytools.plot.prfplot import PRFPlot, prf_plot
@@ -357,22 +432,34 @@ def test_prf_plot_figure(ref, prf_session_dir, no_saving):
     ts_axes = [a for a in axes if "r^2=" in _text(a.title)]
     assert ts_axes, [_text(a.title) for a in axes]
     want_title = _text(ts_axes[0].title)
-    assert spec.panels[0].title.split("\n")[0] == want_title.split("\n")[0]
-    lines = _cells(ts_axes[0].lines)
-    tseries = [ln for ln in lines if _text(ln.marker) == "."]
-    model = [ln for ln in lines if _text(ln.marker) == "none" and len(np.ravel(ln.y)) > 10]
-    assert np.allclose(spec.panels[0].traces[1].y, np.ravel(tseries[0].y), rtol=1e-6)
-    assert np.allclose(spec.panels[0].traces[2].y, np.ravel(model[0].y), rtol=1e-4, atol=1e-4)
-    assert tuple(spec.panels[0].xlim) == tuple(np.ravel(ts_axes[0].xlim))
-    stim_titles = sorted(_text(a.title) for a in axes if _text(a.title).startswith("t="))
-    assert stim_titles == sorted(p.title for p in spec.panels[3:])
-    # the images, drawn with MATLAB's own fitted parameters for the voxel (the port's fit agrees
-    # only to the fits' tolerance): the RF and the five stimulus images
+    # the port's own fit of the voxel (the title's numbers to the fits' tolerance)
     a = view_get(v, "analysis")
     d = a.d[0, 0]
     md = ref.driver.raw.d
     k = int(np.flatnonzero(np.ravel(md.linearCoords) == np.ravel(d.linearCoords)[0])[0])
     params = np.asarray(md.params, dtype=float)[:, k]
+    far = _far(params) and _far(np.asarray(d.params, dtype=float)[:, 0])
+    _same_title_line(spec.panels[0].title.split("\n")[0], want_title.split("\n")[0], far)
+    lines = _cells(ts_axes[0].lines)
+    tseries = [ln for ln in lines if _text(ln.marker) == "."]
+    model = [ln for ln in lines if _text(ln.marker) == "none" and len(np.ravel(ln.y)) > 10]
+    assert np.allclose(spec.panels[0].traces[1].y, np.ravel(tseries[0].y), rtol=1e-6)
+    want_model = np.ravel(model[0].y)
+    scale = float(np.max(np.abs(want_model)))
+    # the port's own fit's model line: to the fits' tolerance of the line's scale (where both
+    # fits ran far off the screen, ten times that: the ends differ along the flat valley; and
+    # not at all where only one r2 is NaN -- pinv dropped that fit's model, its line is the
+    # constant: the line with MATLAB's parameters below is compared all the same)
+    g_r2 = _title_fields(spec.panels[0].title.split("\n")[0])[1]
+    w_r2 = _title_fields(want_title.split("\n")[0])[1]
+    if not (far and np.isnan(g_r2) != np.isnan(w_r2)):
+        assert np.allclose(spec.panels[0].traces[2].y, want_model, rtol=0,
+                           atol=(10 if far else 1) * FIT_ATOL * scale)
+    assert tuple(spec.panels[0].xlim) == tuple(np.ravel(ts_axes[0].xlim))
+    stim_titles = sorted(_text(a.title) for a in axes if _text(a.title).startswith("t="))
+    assert stim_titles == sorted(p.title for p in spec.panels[3:])
+    # the images, drawn with MATLAB's own fitted parameters for the voxel (the port's fit agrees
+    # only to the fits' tolerance): the RF and the five stimulus images
     m = pRFFit(v, 1, x, y, z, stim=d.stim, getModelResponse=1, params=params.reshape(1, -1),
                concatInfo=d.concatInfo, fitTypeParams=a.params.pRFFit, paramsInfo=d.paramsInfo)
     mo = _cells(ref.driver.raw.analysis.overlays)
@@ -380,6 +467,9 @@ def test_prf_plot_figure(ref, prf_session_dir, no_saving):
     exact = PRFPlot(d, m, (x, y, z), values, str(a.params.pRFFit.rfType),
                     np.asarray(md.r, dtype=float)[k, :]).spec()
     assert exact.panels[0].title == want_title
+    # with MATLAB's parameters the model line as every model time course: single-precision
+    # stimulus sums in another order, 1e-4 of its scale (test_prf_fit_reference.py)
+    assert np.allclose(exact.panels[0].traces[2].y, want_model, rtol=0, atol=1e-4 * scale)
     rf_axes = [ax for ax in axes if not _text(ax.title) and _cells(ax.images)
                and np.asarray(_cells(ax.images)[0].cdata).ndim == 2]
     assert len(rf_axes) == 1

@@ -6826,10 +6826,10 @@ def test_read_only_window_refuses_its_own_writing_items_and_makeflat(win, qtbot,
         monkeypatch.setattr(win, name, lambda *a, _n=name, **k: ran.append(_n))
     asked = _record_dialogs(monkeypatch)
     titles = sorted(set(win._session_actions.values()))
-    assert titles == ["Delete group", "Edit group", "Edit mrSession", "New group",
-                      "Save all analyses", "Save all overlays", "Save analysis",
-                      "Save base anatomy", "Save mrSession", "Save overlay", "Save ROIs",
-                      "Write Readme.txt"]
+    assert titles == sorted(["Delete group", "Edit group", "Edit mrSession", "New group",
+                             "Save all analyses", "Save all overlays", "Save analysis",
+                             "Save base anatomy", "Save mrSession", "Save overlay", "Save ROIs",
+                             "Write Readme.txt"])
     assert len(win._session_actions) == 14                 # (Save ROIs: three items)
     for action, title in win._session_actions.items():
         assert action.isEnabled(), title

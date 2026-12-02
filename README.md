@@ -676,7 +676,7 @@ lets NaN through, so that MATLAB's put-back numbers are recorded), and exportToN
 the session it makes in a temporary folder (C). The real session is checked unchanged afterwards.
 The tests that need parts A2 / B2 / F skip until the scripts have been run again after
 2026-12-01, those of interp_check's part F2f until it has been run again after 2026-12-02
-(`ref.scriptVersion`).
+(`ref.scriptVersion`; the user's runs of 2026-12-01 21:06-21:12 and 2026-12-02 12:49 made them).
 
 ## mrAlign validation against MATLAB (three scripts)
 
@@ -768,11 +768,16 @@ expected to stop).
 `MRPY_SLOW_TESTS=1` redoes every voxel's fits in Python.
 
 `prf_check` writes `validation/reference_prf.mat` for `pytest tests/test_prf_reference.py -rs`
-(about 10 minutes; it opens an mgl window eight times -- part A's redraws: leave it alone): (A) the
+(about 10 minutes; it opens an mgl window nine times -- part A's redraws, the first a warm-up
+whose image is thrown away (the first mgl window of a MATLAB session grabbed frames of another
+size on 2026-12-02): leave it alone): (A) the
 eight Raw runs' saved pRFStimImage and the images mgl redraws now, and the stim cell of Raw scan 1
 and Concatenation scan 1 as pRFFit returns it; (B) pRFGUI's rows through a recording dialog
 stand-in; (C) pRF.m on a 6-voxel ROI made in memory, with saveAnalysis shadowed by a recorder (the
 installed analysis recorded); (D) pRFPlot's figure for one voxel; (E) a literal transcription of
 getVoxelRestriction on the session's surface base (loaded read only) and a flat made from it. The
 Parallel Computing Toolbox's Pool.AutoCreate is switched off for the run and restored;
-~/.mrDefaults.mat is put back. Then `python tools/reference_manifest.py --update prffit prf`.
+~/.mrDefaults.mat is put back. Both scripts start one disppercent before they call pRFFit, as
+mrLoadRet's own calls would have: pRFFit.m's prefit loop calls disppercent(i/n) without starting
+one, which stops in a fresh MATLAB session ('Unrecognized field name "verbose"', the first runs of
+2026-12-02). Then `python tools/reference_manifest.py --update prffit prf`.

@@ -1,8 +1,8 @@
 """MATLAB's 'cubic' and 'spline' interpolation of gridded data (``interpn``, ``interp3``, ``interp2``)
 on the default grid 1..n of every dimension, with MATLAB R2025b's semantics. Every rule below was
 measured in MATLAB R2025b (validation/interp_check.m, compared by tests/test_interp_reference.py)
-but those marked inferred, which its part F2f probes until the user re-runs it
-(docs/differences.md says which parts still wait for a re-run of its probes).
+-- those first inferred from part F2e, too: part F2f measured them in the user's run of
+2026-12-02 (docs/differences.md).
 
 * ``'cubic'`` is **cubic convolution** (Keys 1981, a = -0.5; MATLAB's 'cubic' in interp2/interp3/
   interpn and griddedInterpolant). In a cell [i, i+1] the value is a combination of the four samples
@@ -52,8 +52,8 @@ but those marked inferred, which its part F2f probes until the user re-runs it
 * **+-Inf in the data, 'spline'.** In MATLAB one Inf makes every value of the spline NaN: its NaN
   slopes reach every coefficient (measured, interp_check.m part F2e, the user's run of
   2026-12-01: one +Inf in a 5x6x5 volume, interp3 without an ``extrap``, all 152 queries -- every
-  one inside -- NaN). **Inferred from F2e, not measured yet** (interp_check.m part F2f probes
-  each; its tests skip until the user re-runs it): a -Inf does the same; an ``extrap`` given
+  one inside -- NaN). **Inferred from F2e, and confirmed by part F2f** (the user's run of
+  2026-12-02, every probe): a -Inf does the same; an ``extrap`` given
   stays outside; interp2 and 4-D interpn do the same; with NaN too, the slices holding a NaN are
   dropped first and an Inf left in the slices kept does the same -- inside the kept sites' range,
   beyond which the ``extrap`` value stays (part F2c's measured rule) --, while an Inf only in a
@@ -951,7 +951,7 @@ class Gridded:
         # MATLAB's spline of data that hold +-Inf: the Inf's NaN slopes reach every coefficient,
         # so every value inside is NaN (interp_check.m part F2e, the user's run of 2026-12-01: one
         # Inf in a 5x6x5 volume, all 152 queries NaN); outside -- after dropped slices, beyond the
-        # kept sites (part F2c) -- an extrap value given stays (inferred; part F2f probes it).
+        # kept sites (part F2c) -- an extrap value given stays (part F2f, the run of 2026-12-02).
         # Only MATLAB's rule gets here with an Inf (the port's falls back to 'linear' above), and
         # nothing needs preparing then
         self.inf_poisoned = (self.kind == "spline" and self.matlab_spline
