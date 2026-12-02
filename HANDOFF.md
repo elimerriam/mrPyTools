@@ -9,7 +9,9 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-01 (afternoon), session 12 part 4: his interp_check and combinebase_check
+Last updated: 2026-12-02 (early morning), session 12 part 5: **the pRFv2 port** (Analysis > pRF
+Analysis (v2); not run on the Mac or in MATLAB yet) and his three re-runs compared (all agree)
+-- "What session 12 part 5 did", Open items 00. Before: 2026-12-01 (afternoon), session 12 part 4: his interp_check and combinebase_check
 compared and fixed, his three answers implemented ("What session 12 part 4 did"); three MATLAB
 re-runs and session 12 part 1's GUI tests are Open items 00. Before: 2026-12-01 (midday), session 12 part 3: his GUI tests and the three mrAlign MATLAB
 scripts ran; the 22 differences fixed; the example anatomy anat01_mr_0050.nii, overwritten by
@@ -54,13 +56,13 @@ MATLAB's to 3e-16); next the click-through.
    sandbox's file share for good), and never `/home/...`: the user's home is `/Users/merriamep`,
    and /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
-   `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`,
+   `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... prf`,
    `... q-r`, `... s-s`, `... t-z` as twelve separate shell commands (`<mnt>` is the sandbox's
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-01 (afternoon, after session 12 part 4 and his three answers): 3385 passed, 41
-   skipped, every one of the 24
+   On 2026-12-02 (after session 12 part 5, the pRFv2 port): 3547 passed, 60 skipped (25 the two
+   pRF references not made yet), every one of the 26
    MATLAB reference files present comparing, with the three data folders and ~/proj connected
    (the four missing: phase0, phase4, phase5, motion). A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
@@ -83,6 +85,56 @@ MATLAB's to 3e-16); next the click-through.
    `--read-only`, and even then an analysis run saves its file; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 12 part 5 did (2026-12-01 evening to 12-02): the pRFv2 port; his re-runs
+
+**pRF (v2)** -- his words: "I don't want to port the main pRF analysis. Instead, I want to port
+version 2, which is currently a plugin" (gru/plugins/pRFv2, ~6100 MATLAB lines). His answers:
+scope "Core + Levenberg-Marquardt" (no cluster splitting: pRFSplit, pRFRunSplits, pRFController,
+mlrRunPRF, machines/, pRFMergeSplits); stimulus images both read (a stimfile's saved
+pRFStimImage) and drawn in numpy (mglRetinotopy's wedges / rings / bars, no mgl); validation on
+his 7T retinotopy session (~/dataLocal/CB_data/CBPatient4_scan2_retinotopy, read only: Raw 1-8
+mglRetinotopy runs whose stimfiles hold MATLAB's pRFStimImage, Raw 9-10 an MT localizer,
+Concatenation 1 = Raw 1-8; tests: fixture `prf_session_dir`, env MRPY_TEST_PRF_SESSION, watched by
+the data guard); "exact model, derived tolerance" for the fits. Main session: the skeleton
+(src/mrpytools/analysis/prf/__init__.py with the interface), then two Fable implementers (F: fit.py,
+models.py, hrf.py, optim.py; S: stimulus.py, driver.py, merge.py, gui.py, plot/prfplot.py,
+plugins/pRFv2.py), two Fable reviews (real problems both: the constraint dialog opened from the
+compute thread, --read-only still saving, the driver part of prf_check.m reading pRF's view as
+its params, Cancel ignored during the prefit, a per-process double-precision stimulus cache), two
+fixers (three contracts between them: fit.prepare_fit_constraints run in prepare,
+pRFFit(concatInfoIsOwn=True), models.prepare_stim / StimOperator.arrays for memory-mapped
+workers). Analysis > "pRF Analysis (v2)" after Correlation Analysis (the plugin loads from his
+selectedPlugins); the fits in a 'spawn' ProcessPoolExecutor (results identical for any number of
+workers; preference pRFNumWorkers, default the CPU count up to 8; Cancel kills the pool, installs
+nothing; a dead worker ends the run with an error); interrogators pRFPlot and pRFFit. Sandbox
+speed: prefit 1.7 s (Raw scan) / 6.7 s (concatenation), 0.24-0.55 s per voxel. **Not run on the
+Mac or in MATLAB yet** (Open items 00).
+- Findings (docs/differences.md "pRF analysis (v2)"): MATLAB's 'levenberg-marquardt' runs
+  lsqnonlin's default trust-region-reflective (no 'Algorithm' option); in single precision (the
+  saved stimulus is single) its finite-difference Jacobian is mostly rounding noise (196-570 %
+  column errors) so its fits stop early (r2 0.801 vs 0.810 on his concatenation voxel) -- the port
+  computes that algorithm's model in double by default (`MATLAB_LM_SINGLE` reproduces); MATLAB's
+  'gaussian-DoG-CSS' runs the divNorm model (the dispatch's catch-all; kept, `DOG_CSS_MODEL`);
+  gaussian-hdr on a concatenation errors in MATLAB from run 2 on (fixed); the interrogator reused
+  its prefit across scans and groups (fixed); the 'crossval' checkbox is used only by MATLAB's
+  cluster runner, so MATLAB's local pRF ignores it (kept, with a warning); the saved stimulus
+  images were drawn by the old OpenGL mgl (60-gon disk, mgl's default 0.148732 deg/pixel): the
+  numpy drawing matches them to 99.96-99.99 % of pixels (the rest single rows of pixels whose
+  centres sit on an edge); --read-only refuses pRF before any dialog (corAnal and GLM still save
+  in a read-only window).
+- **His re-runs of 2026-12-01 21:06-21:12** (interp_check, combinebase_check, mralignfile_check,
+  each with the cases added that afternoon): combinebase 7 of 7 at once; mralignfile 81 of 82 --
+  R2025b's str2double reads C hexadecimal floating point ('0x1.8' is 1.5, '0x1p3' is 8; mlab
+  str2double now as strtod), then 82 of 82; interp 10 of 11 -- part F's probes: after dropped
+  slices the valid range is the kept sites' (beyond: the extrap value), one Inf in the data makes
+  every MATLAB spline value NaN, an infinite coordinate along a dimension of fewer than 4 samples
+  gives NaN (the cubic coefficient an exact 0) -- all three implemented for `matlab=True`
+  (render/interpn.py), then 11 of 11. The manifest records the three new files. Open: whether a
+  spline of data with Inf (no NaN) should fall back to linear as NaN does (his NaN decision does
+  not cover it; now: the spline is evaluated, the Inf spreading along its lines).
+- Suite (13 sandbox parts now: `prf` = tests/test_prf*.py, left out of n-p): 3547 passed, 60
+  skipped (25 the two pRF references not made yet).
 
 ## What session 12 part 4 did (2026-12-01, afternoon): his interp_check and combinebase_check
 
@@ -487,13 +539,62 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
-| not ported | pRF (a plugin: Analysis menu item); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
+| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 155 sandbox tests; **GUI tests, prffit_check / prf_check and the click-through pending** (Open items 00); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
+| not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
-00. **After his runs of 2026-12-01 (session 12 parts 3 and 4).**
+00. **After his runs of 2026-12-01 (session 12 parts 3-5).**
+   1. DONE 2026-12-01 21:06-21:12: the three MATLAB re-runs (interp_check part F,
+      combinebase_check A2 / B2, mralignfile_check); all agree after session 12 part 5's fixes.
+   2. **pRF (v2)** (session 12 part 5): the GUI tests (`python -m pytest -m gui tests/test_gui.py
+      -k prf -rs`, four tests); the two MATLAB scripts (README "pRF (v2)"; mrLoadRet not running;
+      `addpath(genpath('~/proj/mrTools'))`, for prf_check also `addpath(genpath('~/proj/mgl'))`,
+      then `addpath ~/proj/mrPyTools/validation`): `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')`
+      (~12-15 min; the Optimization Toolbox for its lsqnonlin parts) and
+      `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~10 min; opens an mgl window
+      eight times: leave it alone); both read only on the session; then `python
+      tools/reference_manifest.py --update prffit prf` and `python -m pytest
+      tests/test_prf_fit_reference.py tests/test_prf_reference.py -rs`. Click-through (copies
+      only for what writes; one file per command, a new folder):
+      ```
+      mkdir ~/prfcopy
+      mkdir ~/prfcopy/Raw
+      mkdir ~/prfcopy/Raw/TSeries
+      mkdir ~/prfcopy/Etc
+      mkdir ~/prfcopy/ROIs
+      mkdir ~/prfcopy/Anatomy
+      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/mrSession.mat ~/prfcopy/
+      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Raw/TSeries/Reg01.nii ~/prfcopy/Raw/TSeries/
+      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Etc/240228_stim04.mat ~/prfcopy/Etc/
+      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/ROIs/brainRestrict.mat ~/prfcopy/ROIs/
+      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Anatomy/CBPatient4_7T_right_WM.hdr ~/prfcopy/Anatomy/
+      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Anatomy/CBPatient4_7T_right_WM.img ~/prfcopy/Anatomy/
+      cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Anatomy/CBPatient4_7T_right_WM.mat ~/prfcopy/Anatomy/
+      ```
+      (a) `python -m mrpytools.gui ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy --read-only`,
+      Analysis > pRF Analysis (v2): refused in the status bar, no dialog. (b) `python -m
+      mrpytools.gui ~/prfcopy`, group Raw, scan 1, load ROI brainRestrict; Analysis > pRF Analysis
+      (v2) (right after Correlation Analysis): the dialog (restrict ROI: brainRestrict, quickPrefit
+      and prefitOnly ticked), Display stimulus (mlrVol on the stimulus frames), Display HDR; OK ->
+      progress bar; Cancel: nothing installed, no python workers left (Activity Monitor); run
+      again to the end: overlays r2, polarAngle, eccentricity, rfHalfWidth, ~/prfcopy/Raw/pRFAnal/
+      pRF.mat. (c) Interrogate Overlay with pRFPlot on a fitted voxel: time series, model, RF,
+      HRF, five stimulus panels following the mouse (the axis stays). (d) levenberg-marquardt with
+      defaultConstraints unticked on a small drawn ROI: 'Set parameter constraints' after the
+      scan list, before the progress bar. Delete ~/prfcopy in the Finder afterwards.
+   3. His decisions on pRF (each open; the port's current default first): 'gaussian-DoG-CSS'
+      fits divNorm as his MATLAB does (or run pRF_DoG_CSS.m); 'levenberg-marquardt' in double
+      precision (MATLAB's single stops early); pRF refused in a read-only window (corAnal / GLM
+      still save there); 'crossval' ignored as MATLAB's local pRF does (or a local leave-one-run-
+      out); a spline of data with Inf falls back to linear too (now: not).
+   (Earlier: 3. ANSWERED 2026-12-01 -- spline+NaN -> linear, cubic skip, imagesc grey.)
+   4. The GUI tests of session 12 part 1: DONE (2026-12-01 21:36, all pass). Left: their
+      click-through ("What session 12 did", last bullet).
+
+00-old. **After his runs of 2026-12-01 (session 12 parts 3 and 4).**
    1. Three MATLAB re-runs, each adding cases (README; mrLoadRet and mrAlign not running,
       `addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation`):
       `mralignfile_check` (initSform / initCodes0 through the Advanced menu's button, 15 more
@@ -1024,7 +1125,8 @@ manifest).
    ROI menu's other items (Combine, Restrict, Undo, Remove, Find Current ROI) into the /ROI
    registry section (notes/05's rule); Cancel and background running for the motion compensation
    commands (Apply MotionComp Transforms' temporary-file pattern).
-3. pRF as a plugin. His MATLAB has pRF, pRFNext and pRFv2: ask which. Agree the validation rule
+3. DONE (session 12 part 5): pRFv2 -- his choice of the three. Left of it: his MATLAB runs and decisions (Open items 00).
+   (Old note:) pRF as a plugin. His MATLAB has pRF, pRFNext and pRFv2: ask which. Agree the validation rule
    for non-deterministic fits first (notes/07).
 4. FreeSurfer's mris_flatten as a fourth flattening method (one registration in
    flatmesh/methods.py; FreeSurfer is installed on the work Mac).
@@ -1266,6 +1368,13 @@ manifest).
   zero-weight skip** (MATLAB's NaN halo with `matlab=True` / `MATLAB_CUBIC_NAN`); **every
   auto-scaled image window uses MATLAB's automatic colour limits**, a constant image mid-grey
   (plot/figure.py: `Image(clim=None)` = `auto_clim`).
+- **pRF (v2)** (2026-12-01, his words and answers): "I don't want to port the main pRF analysis.
+  Instead, I want to port version 2, which is currently a plugin" (gru/plugins/pRFv2), with Fable
+  agents; scope "Core + Levenberg-Marquardt" (no cluster splitting); stimulus images saved and
+  drawn ("Both"); validation on his retinotopy session
+  ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy (read only); fits checked "exact model, derived
+  tolerance" (model time courses, HRFs, prefit grid and objective to rounding, the same prefit
+  point, parameters and r2 within derived tolerances, parameter recovery on synthetic data).
 - viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
   its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
   three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display
@@ -1289,7 +1398,13 @@ manifest).
   there with "File .../Raw/TSeries/... not found" -- tests/test_gui.py `_use_group_with_data`
   picks a group with data, 2026-12-01);
   `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3` (7T event-related,
-  carries MATLAB's erAnal, has a MotionComp group); `~/dataLocal/freesurfer/s0017b` (1 mm; its
+  carries MATLAB's erAnal, has a MotionComp group);
+  `~/dataLocal/CB_data/CBPatient4_scan2_retinotopy` (7T retinotopy, 36 GB, the pRFv2 port's data
+  since 2026-12-01: Raw 1-8 mglRetinotopy runs, 120x120x52, 4 x 168 + 4 x 143 frames, TR 1.5 s,
+  stimfiles Etc/240228_stim04..12 with MATLAB-saved pRFStimImage; Raw 9-10 an MT localizer;
+  Concatenation 1 = Raw 1-8, 3.7 GB float32; ROIs brain, brainRestrict; a pRFNext analysis --
+  another plugin's; read only for the tests: fixture prf_session_dir, the data guard watches it;
+  connect it in the sandbox; never load a whole scan there); `~/dataLocal/freesurfer/s0017b` (1 mm; its
   anatomy header stores pixdim(6:8) = 0) and `CBPatient4_7T` (0.7 mm): FreeSurfer subjects with
   MATLAB-made surfRelax folders and flat patches. `~/dataLocal/freesurfer/s0108cm/surfRelax` is a
   symlink into Box: leave it alone.

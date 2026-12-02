@@ -97,8 +97,8 @@ crashes and data errors; list every deviation here.
 
 | Average / Motion Compensation (/ Time Series Statistics) dialogs | **updated 2026-11-30** (section "Motion Compensation and Average Time Series: the dialogs" below). Average Time Series: averageTSeriesGUI's own figure (a Qt dialog over a Qt-free model: scan stepping, per-scan include / shift / reverse, Copy, 'New' group) instead of typed lists -- the typed generic dialog stays for scripts and tests without a GUI. Motion Compensation (Full, Within, Between): MATLAB's dialog is motionCompGUImrParams' mrParamsDialog, not the motionCompGUI figure (which cannot start in MATLAB); the port's has its per-scan rows (scan selector, include box, file and description of the scan shown) and 'Set crop region', a picker on the base scan's first frame (selectCropRegion's steps in one window), instead of the typed `include` list and the six typed crop numbers. Time Series Statistics has no GUI function in MATLAB (timeSeriesStatsGUI does not exist). (Concatenate is not one of them: mrTools 987169c094 has no concatTSeriesGUI -- the menu item calls concatTSeries(view), whose mrParamsDialog, selectInList of the scans and warp-base-scan dialog the port shows as MATLAB does) | analysis/{average,averagegui,motioncomp,motioncompgui}.py, plot/cropregion.py, gui/mcdialogs.py |
 | Warps accept interpMethod 'nearest', 'linear', 'cubic', 'spline' (interp3 / interpn); warpAffine3's border B (addBorder method 3) | all four, and the border (2026-11-30), **compared with MATLAB R2025b on 2026-12-01** (validation/interp_check.m, tests/test_interp_reference.py: every recorded value equal to 1e-12, every NaN and Inf as MATLAB's): 'cubic' is cubic convolution (Keys, a = -1/2, the edge sample the parabola's: `3 f1 - 3 f2 + f3`; three samples are enough), and -- MATLAB's own fallback -- 'linear' in every dimension when any dimension has two samples; 'spline' the tensor-product not-a-knot spline (the line for two samples, the parabola for three), in every dimension -- the time axis of warpAffineInterp3 and sliceTimeCorrect too (render/interpn.py). NaN in the data and NaN / Inf query points: the two rows below. Two limits: 1-D 'cubic' is MATLAB's pchip (interp1) and raises NotImplementedError here (no caller interpolates a 1-D array; 1-D 'spline' is allowed); interp2's default extrapval is None like interp3's (NaN, but a 'spline' extrapolates with its end cubics, as MATLAB's does). With a border MATLAB interpolates on the grid `1-B .. n+B`: 'nearest' rounds the warped coordinate itself (the port shifted it by B first, which rounded 6.499999999999999 + 2 up and took the next voxel: fixed 2026-12-01, case #34). sliceTimeCorrect reads its series frame by frame from the file (float32 output; the file is the same bytes as with the whole series in memory). A time series is read frame by frame as floats (a spline the frames whose time-slope coefficients matter, and 2^3 volumes of spatial arrays; when one of them holds a NaN the spline is 'linear' instead -- the row below --, which reads the two frames around each query time; MATLAB's rule, `matlab=True`, reads every frame once, to find the frames it drops); a border of B voxels is MATLAB's `addBorder(.,B,B,3)`, whose four BxB corners stay 0 (kept: they are in what MATLAB interpolates). Still to be confirmed by interp_check.m's part F (a re-run): the rules the two rows below mark as inferred | analysis/registration.py, render/interpn.py, render/imgproc.py, analysis/motioncomp.py |
-| 'cubic' / 'spline' with NaN in the data (measured, interp_check.m part B: a 7x8x6 volume with one NaN) | MATLAB: **'spline'** builds the tensor product as spline.m does, the last griddedInterpolant dimension first, each a vector-valued spline that drops every data site at which any value is NaN (chckxy) -- so every slice across dimension 3 (interp3, interpn; interp2: every row; a time series: every frame) that holds a NaN anywhere is left out and interpolated from the other slices: the result is finite everywhere, the NaN's own node included, but in that slice it is no longer the data (equal to MATLAB to 4e-15); with fewer than two slices left MATLAB errors "There should be at least two data points." -- e.g. an overlay with NaN in every slice (outside a mask). One NaN voxel changes a whole slice: the example session's Averages corAnal amp and ph hold 51 NaN voxels in slices 1-33 and 54, so a 'spline' resampling of them keeps slices 34-53 and *extrapolates* slices 1-33 from them -- at the grid nodes a median relative error of 1e4. **'cubic'** multiplies all 4^N stencil samples, a NaN of weight 0 too: on a NaN's lines the grid positions up to two before and one after it are NaN (exact grid positions arise when a resampling keeps the slices). The port: **'spline' of data that hold a NaN is 'linear' instead, by default** (fixed, the user's decision of 2026-12-01) -- exactly what the same function gives for 'linear', bit for bit: interp3's, interp2's, interpn's (`interpn_linear`), warpAffine3's own 'linear' (myCinterp3's arithmetic with its 1e-8 edge move, with a border interp3's: what interpMethod 'linear' gives, and MATLAB's 'linear' warp to the bit -- interp3's 'linear' would differ from both by 1e-8 of a neighbour on the last column, row and slice), warpAffineInterp3's (interpn 'linear' of the series). Being linear it is NaN only where a NaN sample has a weight, and **NaN outside [1, n] where a spline without extrapval would extrapolate** (the extrapval where one is given -- the warps always give badVal, so nothing changes outside for them). Each call says so once through mlr.warn (the GUI: the command window and the status bar; a compute stage, Apply MotionComp Transforms: its job's messages, said when compute is done): "(interp3) Data with NaN interpolated with 'linear' instead of 'spline' (MATLAB's spline would drop every slice holding a NaN; matlab=True reproduces it)" -- naming interp2 ('row'), interpn, warpAffine3 or warpAffineInterp3 ('frame') as the case is; a prepared volume (getNewSpaceOverlay: exports, importOverlay, Combine's baseSpaceInterp; mlrImageXform, mlrVol) warns once, when it is prepared; the warps of motion compensation, Average and Concatenate, which go frame by frame, warn for every frame, and the display (interpMethod 'spline') at every redraw. A time series read frame by frame falls back when a frame the spline reads holds a NaN: every frame of a short series, of a long one those within ~30 frames of the query times (a NaN frame farther away changes the spline by less than 1e-17 of a value -- MATLAB's dropped frame as little -- so there the spline stays). A grid a spline cannot take (a dimension of one sample) still errors, with NaN as without. Data without NaN: the spline, bit for bit as before. `matlab=True` (interp3, interp2, interpn, Gridded, interp3_prepare, warp_affine3, warp_affine_interp3) or `render.interpn.MATLAB_SPLINE_NAN = True` reproduce MATLAB's rule as before: the slices dropped, spline.m's "Warning: All data points with NaN in their value will be ignored." printed (part F records whether MATLAB's griddedInterpolant prints it), its error with fewer than two slices left; the commands' own `matlab=True` (Combine, Concatenate, mlrVol, mlrImageXform) do not switch either NaN rule. 'cubic' skips a weight that is exactly 0 by default -- the rule of MATLAB's own 'linear' and of the port's warpAffine3 'linear' --, so a grid position beside a NaN keeps its value; `matlab=True` (the same functions) or `render.interpn.MATLAB_CUBIC_NAN = True` gives MATLAB's NaN. Inferred, to be confirmed (part F2/F3): interp2's spline drops the rows (griddedInterpolant sees the columns first), the time series' frames, the fallback 'linear' of a two-sample 'cubic' skips a NaN of weight 0; not reproduced: Inf in the data (spline.m keeps it, so its NaN coefficients make the next dimension drop sites: the port spreads Inf/NaN along the lines) | render/interpn.py, render/imgproc.py, analysis/registration.py, analysis/applymotioncomp.py |
-| NaN or Inf query points (measured: every method in interp2, interp3, 3-D and 4-D interpn) | MATLAB: a NaN coordinate gives NaN, also with an extrapval; +-Inf is outside: the extrapval, without one NaN -- but a spline extrapolates, and at +-Inf its nested Horner evaluation gives +-Inf when only the outermost dimension's coordinate is infinite (interp3's x, interpn's first), NaN otherwise. The port the same, for every method (2026-12-01; before, NaN coordinates got the extrapval -- 'nearest' and 'linear' changed only there: finite queries give the same bits as before). Inferred, to be confirmed (part F1, F4): a NaN coordinate with another one outside gives the extrapval (interp3 applying it to the points outside by comparison); interp3's / interp2's 'nearest' and 'linear' NaN rule (measured with interpn); the Horner order for several infinite coordinates. A NaN warped coordinate in warpAffine3 'linear' (a NaN transform; myCinterp3 would cast the NaN to an index) is NaN | render/interpn.py, render/imgproc.py, analysis/registration.py |
+| 'cubic' / 'spline' with NaN in the data (measured, interp_check.m part B: a 7x8x6 volume with one NaN) | MATLAB: **'spline'** builds the tensor product as spline.m does, the last griddedInterpolant dimension first, each a vector-valued spline that drops every data site at which any value is NaN (chckxy) -- so every slice across dimension 3 (interp3, interpn; interp2: every row; a time series: every frame) that holds a NaN anywhere is left out and interpolated from the other slices: the result is finite everywhere, the NaN's own node included, but in that slice it is no longer the data (equal to MATLAB to 4e-15); with fewer than two slices left MATLAB errors "There should be at least two data points." -- e.g. an overlay with NaN in every slice (outside a mask). One NaN voxel changes a whole slice: the example session's Averages corAnal amp and ph hold 51 NaN voxels in slices 1-33 and 54, so a 'spline' resampling of them keeps slices 34-53 and *extrapolates* slices 1-33 from them -- at the grid nodes a median relative error of 1e4. **'cubic'** multiplies all 4^N stencil samples, a NaN of weight 0 too: on a NaN's lines the grid positions up to two before and one after it are NaN (exact grid positions arise when a resampling keeps the slices). The port: **'spline' of data that hold a NaN is 'linear' instead, by default** (fixed, the user's decision of 2026-12-01) -- exactly what the same function gives for 'linear', bit for bit: interp3's, interp2's, interpn's (`interpn_linear`), warpAffine3's own 'linear' (myCinterp3's arithmetic with its 1e-8 edge move, with a border interp3's: what interpMethod 'linear' gives, and MATLAB's 'linear' warp to the bit -- interp3's 'linear' would differ from both by 1e-8 of a neighbour on the last column, row and slice), warpAffineInterp3's (interpn 'linear' of the series). Being linear it is NaN only where a NaN sample has a weight, and **NaN outside [1, n] where a spline without extrapval would extrapolate** (the extrapval where one is given -- the warps always give badVal, so nothing changes outside for them). Each call says so once through mlr.warn (the GUI: the command window and the status bar; a compute stage, Apply MotionComp Transforms: its job's messages, said when compute is done): "(interp3) Data with NaN interpolated with 'linear' instead of 'spline' (MATLAB's spline would drop every slice holding a NaN; matlab=True reproduces it)" -- naming interp2 ('row'), interpn, warpAffine3 or warpAffineInterp3 ('frame') as the case is; a prepared volume (getNewSpaceOverlay: exports, importOverlay, Combine's baseSpaceInterp; mlrImageXform, mlrVol) warns once, when it is prepared; the warps of motion compensation, Average and Concatenate, which go frame by frame, warn for every frame, and the display (interpMethod 'spline') at every redraw. A time series read frame by frame falls back when a frame the spline reads holds a NaN: every frame of a short series, of a long one those within ~30 frames of the query times (a NaN frame farther away changes the spline by less than 1e-17 of a value -- MATLAB's dropped frame as little -- so there the spline stays). A grid a spline cannot take (a dimension of one sample) still errors, with NaN as without. Data without NaN: the spline, bit for bit as before. `matlab=True` (interp3, interp2, interpn, Gridded, interp3_prepare, warp_affine3, warp_affine_interp3) or `render.interpn.MATLAB_SPLINE_NAN = True` reproduce MATLAB's rule as before: the slices dropped, spline.m's "Warning: All data points with NaN in their value will be ignored." printed (part F records whether MATLAB's griddedInterpolant prints it), its error with fewer than two slices left; the commands' own `matlab=True` (Combine, Concatenate, mlrVol, mlrImageXform) do not switch either NaN rule. 'cubic' skips a weight that is exactly 0 by default -- the rule of MATLAB's own 'linear' and of the port's warpAffine3 'linear' --, so a grid position beside a NaN keeps its value; `matlab=True` (the same functions) or `render.interpn.MATLAB_CUBIC_NAN = True` gives MATLAB's NaN. Confirmed by part F (the user's run of 2026-12-01 21:06; every probe agrees): interp2's spline drops the rows (griddedInterpolant sees the columns first), the time series' frames, the fallback 'linear' of a two-sample 'cubic' skips a NaN of weight 0; after the slices with a NaN are dropped the valid range is the kept sites' -- a query beyond the last kept site gets the extrap value (F2c); one +-Inf in the data makes every value of MATLAB's spline NaN inside (F2e: its NaN slopes reach every coefficient), reproduced with `matlab=True` (dense arrays; a time series read frame by frame does not check Inf); without it a spline of data with Inf (and no NaN) is still evaluated (the Inf spreads along its lines) -- open to his decision whether Inf should fall back to linear as NaN does | render/interpn.py, render/imgproc.py, analysis/registration.py, analysis/applymotioncomp.py |
+| NaN or Inf query points (measured: every method in interp2, interp3, 3-D and 4-D interpn) | MATLAB: a NaN coordinate gives NaN, also with an extrapval; +-Inf is outside: the extrapval, without one NaN -- but a spline extrapolates, and at +-Inf its nested Horner evaluation gives +-Inf when only the outermost dimension's coordinate is infinite (interp3's x, interpn's first), NaN otherwise. The port the same, for every method (2026-12-01; before, NaN coordinates got the extrapval -- 'nearest' and 'linear' changed only there: finite queries give the same bits as before). Confirmed by part F (2026-12-01 21:06): a NaN coordinate with another one outside gives the extrapval (interp3 applying it to the points outside by comparison); interp3's / interp2's 'nearest' and 'linear' NaN rule; the Horner order for several infinite coordinates; and an infinite coordinate along a dimension of fewer than four samples gives NaN, also the outermost one (its cubic coefficient is an exact 0: 0 * Inf; F4). A NaN warped coordinate in warpAffine3 'linear' (a NaN transform; myCinterp3 would cast the NaN to an index) is NaN | render/interpn.py, render/imgproc.py, analysis/registration.py |
 | Concatenate: the tSense notch filter from the GUI | not ported (the dialog does not offer it; `notchFilterForTSense` can be given as an explicit param). Its projectOutMeanVector option is ported (2026-11-29): section "Concatenate: projectOutMeanVector" | analysis/concat.py |
 | Motion Compensation > Between Scans (and the mean-volume preprocessing generally) keeps slice-time correction on while preprocessing a single mean volume, so with sliceTimeCorrection=1 and baseFrame 'first' `baseF = max(2,1)` indexes past the single frame (error) | slice-time correction is switched off for the mean volumes (they have no slice timing) | analysis/motioncomp.py (`_volume_params`) |
 | saveNewTSeries names files `tseries-yymmdd-HHMMSS`; two scans saved in the same second overwrite each other | a taken name moves on one second | io/tseries.py |
@@ -3186,3 +3186,525 @@ tests/test_align_manual.py has the crop region's source check; tests/test_gui_al
 
 - mrAlignGUI.m's mutualInformationMenuItem_Callback has no menu item in mrAlignGUI.fig (MATLAB
   cannot reach it either).
+
+## pRF analysis (v2) (2026-12-01 / 12-02): the port of the gru plugin pRFv2
+
+Analysis > pRF Analysis (v2), from gru/plugins/pRFv2 (not mrTools' own Plugin/pRF: the user's decision). Two parts: the fitting core (analysis/prf/fit.py, models.py, hrf.py, optim.py) and the application side (analysis/prf/stimulus.py, driver.py, merge.py, gui.py, plot/prfplot.py, plugins/pRFv2.py). MATLAB check scripts: validation/prffit_check.m and prf_check.m (README), on the user's 7T retinotopy session, read only.
+
+### pRF (v2): the fitting core -- differences from MATLAB
+
+(Part F of the pRFv2 port, 2026-12-01: `src/mrpytools/analysis/prf/fit.py`, `models.py`,
+`hrf.py`, `optim.py`. To be merged into docs/differences.md by the main session.)
+
+What is ported: gru/plugins/pRFv2's `pRFFit.m` except its stimulus part (getStim,
+checkStimForAverages, pRFGetStimImageFromStimfile: analysis/prf/stimulus.py) -- parseArgs (both
+calling conventions), setFitParams with the constraint dialog, the prefit, getModelResidual, the
+three algorithms, the outputs, dispModelFit, the interrogator form -- the seven model files
+(`models/pRF_*.m`), the HRFs (getCanonicalHRF, getGammaHRF, thisGamma, rmHrfTwogammas),
+scaleAndOffset, applyConcatFiltering, `fminsearch/fminsearchbnd.m` (transcribed on top of
+mlab.fminsearch) and the lsqnonlin that 'levenberg-marquardt' runs. Not ported:
+`fminsearch/fminsearchcon.m` (nothing in pRFv2 calls it).
+
+API: `pRFFit(v, scanNum, x, y, z, **kw)` with MATLAB's varargin names as keywords (`prf_fit` is
+the same function), returning MATLAB's fit struct as a MatStruct or None; `pRFFit(v, overlayNum,
+scan, x, y, s, roi, fitTypeParams=..., shift_down=...)` is the interrogator form, and
+`prf_fit_interrogator(v, overlayNum, scan, x, y, s, roi, shift_down=False)` the function to
+register as the 'pRFFit' interrogator (it returns None: the figure is shown by dispModelFit).
+Python-only keywords: `matlab=True` (MATLAB's behaviour where the port fixes something, below),
+`disp=` / `warn=` (message sinks; default `mlr.disp` / `mlr.warn` with a view, the logging module
+without one), `progress=` (`progress(fraction, text)` while the prefit is computed: MATLAB's
+disppercent), `optim_info=` (a dict filled with the optimizer's other outputs, which pRFFit
+drops: fval or resnorm, exitflag, output), `concatInfoIsOwn=` (below). `stim` may also be a
+`models.StimOperator` (below). For the driver: `fit.prepare_fit_constraints`,
+`fit.fit_in_double`, `fit.SCAN_LENGTH_WARNING`, `models.prepare_stim`, `models.clear_caches`;
+switches `fit.MATLAB_LM_SINGLE`, `fit.MATLAB_INTERROGATOR_PREFIT`, `models.DOG_CSS_MODEL`.
+
+#### Worker calls
+
+Given `stim`, `concatInfo`, `prefit`, `tSeries`, `framePeriod`, `junkFrames` and `paramsInfo` --
+pRF.m's per-voxel call -- pRFFit touches neither `mlr` nor a view (`v` may be None), and imports
+nothing of `mrpytools.core` (tests/test_prf_fit.py runs such a call in a spawned process). All
+inputs and outputs are picklable. No module-level state is read or written on that path.
+
+* A call without a view never asks and never draws: where setFitParams would show the
+  'Set parameter constraints' dialog (defaultConstraints off, 'levenberg-marquardt' or
+  'nelder-mead-bnd', no initParams given) it raises RuntimeError, and dispFit draws nothing.
+  The driver asks first, on the GUI thread, with
+  `fit.prepare_fit_constraints(v, scanNum, fitTypeParams, stim, concatInfo=None)`: setFitParams
+  up to and including the model's setParams, the dialog and MATLAB's printed '(pRFFit)
+  Parameter x [min:... max:...] (1:...)' lines (or the constraints-ignored message) -- what
+  MATLAB's first pRFFit call does inside pRF.m --; it returns the paramsInfo (minParams,
+  maxParams, initParams, paramNames, paramDescriptions) to pass to every later call, which
+  then neither asks nor prints them again (MATLAB's setFitParams skips the block when
+  initParams is given). Cancel keeps the default constraints, as MATLAB ('(pRFFit) Using
+  default constraints'); None only without a stimulus (MATLAB's pRFFit returns [] before
+  setFitParams then).
+* `concatInfoIsOwn=True` (a Python-only keyword): the concatInfo given is the one pRFFit would
+  have made itself -- the driver builds it in its prepare stage, MATLAB's first call (which
+  passes none) makes it --, so its isConcat is kept (false for a plain scan); without it a
+  concatInfo passed in is marked isConcat true, as MATLAB marks the one pRF.m passes to the
+  voxels' calls (kept below).
+* MATLAB's global `gpRFFitStimImage` (getStim's stimulus cache) is analysis/prf/stimulus.py's.
+* MATLAB's global `gpRFFitTypeParams` -- the interrogator's parameters, and the last prefit -- is
+  kept for the interrogator form only, in a registered memo cache ("pRFFit interrogator",
+  cleared by close_session; MATLAB keeps it until `clear global`).
+* The stimulus as matrices: `models.prepare_stim(stim, double=False)` returns a
+  `StimOperator` -- the stim cell with each `im` Fortran-ordered (single kept single) and its
+  frames as pixels x frames matrices (views of the images; with `double=True` double copies,
+  made there, once) -- which pRFFit takes as its `stim`. `StimOperator.arrays()` gives the
+  operator as named arrays ('x1', 'y1', 't1', 'im1', ..., and 'mat1', ... for a double operator
+  on single frames) and `StimOperator.from_arrays(d)` rebuilds it, also from np.memmap
+  arrays without a copy: the driver writes them once per job to .npy files and the workers
+  memory-map them. For 'levenberg-marquardt' the driver prepares a double operator
+  (`prepare_stim(stim, double=fit.fit_in_double(fitTypeParams, matlab))`); given a plain stim
+  cell, pRFFit converts the frames to double for each call (the right numbers, only slower).
+  There is no process-wide cache of double copies any more (until 2026-12-02 a registered memo
+  cache kept them per process: up to ~1.7 GB in the GUI process, ~210 MB in each worker);
+  `models.clear_caches()`, which the driver calls when a job ends, empties any cache the core
+  registers (none now).
+* The scan-length warning (pRFFit's mrWarnDlg "Data length of ... does not match stimfile
+  length ...") is given by every call with the mismatch -- the first call and each voxel's
+  (MATLAB's parfor workers print it once per voxel) -- with the same text for every voxel of a
+  scan (`fit.SCAN_LENGTH_WARNING` is its start): a driver relays each warning text once per
+  scan.
+* The prefit-only result keeps MATLAB's `fit.modelResponse` = the whole prefit matrix (7623 x
+  frames: 76 MB for the concatenation) -- a driver should not send it back from a worker.
+
+#### Numerics
+
+* `stim.im` is single in MATLAB (pRFGetStimImageFromStimfile saves it so) and MATLAB's `double
+  .* single` is single: `sum(sum(rfModel.*stim.im(:,:,k)))` rounds the RF to single and sums in
+  single. The port does the same -- the RF rounded to float32, the products and sums float32 in
+  a BLAS matrix product -- so a model time course agrees with MATLAB's to single-precision
+  rounding (the order of the sums differs), not bit for bit; everything after the stimulus
+  products is double in MATLAB's order of operations. A double stimulus (synthetic tests) is
+  computed in double. The prefit's 7623 model responses are computed as matrix products in
+  batches of 256 (`PREFIT_BATCH`; MATLAB's parfor over getModelResidual).
+* `median` is MATLAB's (an even count: `a + (b-a)/2`); colons (`0:sampleRate:25`, the prefit
+  grid, eventRelatedDetrend's `0:1/(n-1):1`) are MATLAB's bit for bit (`mlab.mcolon`); `pinv`
+  keeps MATLAB's rank rule `max(size)*eps(norm)`; `corr` is the Statistics Toolbox's Pearson
+  (centred by `sum/n`, NaN for a constant series); applyConcatFiltering is transcribed
+  (signalproc's eventRelatedDetrend computes the same regression another way).
+* getCanonicalHRF is computed again for every run of every evaluation in MATLAB; the port keeps
+  the last one per call (the same arguments give the same HRF).
+* Subnormal singles: on Raw scan 1, 8 of the 7623 prefit grid points (narrow RFs far from every
+  stimulated pixel) have stimulus products that are all subnormal singles (nonzero, below
+  2^-126). A BLAS that flushes subnormals to zero (Apple's Accelerate may, MATLAB's may) makes
+  such a row 0 -- NaN after the normalisation, never the prefit's choice --, one that does not
+  (OpenBLAS in the sandbox) a finite row. The reference test counts these rows and allows
+  exactly them to differ.
+
+#### Fixes by default (`matlab=True` gives MATLAB's)
+
+| what | MATLAB | port |
+|---|---|---|
+| **'levenberg-marquardt' with a single stimulus** | lsqnonlin's forward finite-difference Jacobian (step `sqrt(eps)*|x|`) of a model computed in single precision is rounding noise: measured with the port computing in single as MATLAB (`matlab=True`) on his concatenation, the Jacobian's columns are off by 245-570 %, and the fits stop early (step tolerance) at worse points -- e.g. voxel [68 19 16] rfHalfWidth 0.74 against the optimum's 1.06, r2 0.801 against 0.810 (MATLAB's own fits: the check script) | the fit's model (every evaluation of the nonlinear fit, the final r2, getModelResponse) is computed with the stimulus products in double for 'levenberg-marquardt'; the fits then reach the optimum: on his concatenation the three algorithms agree (parameters within ~2e-3 on the voxels with signal, r2 within 1e-5); on Raw scan 1 'nelder-mead', unconstrained, leaves the screen (x = 87-148 deg on three of four voxels tried, r2 NaN on one), while 'levenberg-marquardt' and 'nelder-mead-bnd' end at the same bound (x = 14.3 or y = 8.1: the stimulus extent rounded) and agree with each other. The prefit stays single (it only picks the start). The other algorithms stay single as MATLAB: their tolerances (1e-4) are far above single rounding. pRFGUI's help says "Levenberg-marquardt seems to get stuck in local minimum": this is probably why. MATLAB's single precision alone (without matlab=True's crashes): `fit.MATLAB_LM_SINGLE = True`. **Open to his decision** (below) |
+| gaussian-hdr (pRF_gaussianhdr.m) on a concatenation | the model of run i is given `runTransition(i,2)` frames -- the run's END in the concatenation -- so from run 2 on its length is not the run's, and getModelResidual's resample indexes stimT past its end: MATLAB stops ("Index exceeds the number of array elements") | the run's own frame count (the same for a single scan). The same line in pRF_DoG_CSS.m |
+| betaEachScan with applyFiltering off and a model that is resampled (its length not the run's) | resample gives the run's model as a column (squeeze of the timeseries' Data; the check script records the orientation, misc.resampleRowData), scaleAndOffset gets `thisModelResponse'` -- a row -- and `pinv(designMatrix)*tSeries` stops (incorrect dimensions) | every run's model and series are columns: it fits |
+| the interrogator's prefit | MATLAB's global keeps the last prefit and reuses it for any scan of any group while quickPrefit matches: wrong start points between scans of the same length, an error between scans of different lengths (Raw 168 frames, the concatenation 1244) | reused only for the same group, scan, rfType, flips, time shift, filtering, HRF parameters (canonicalFunction and canonicalParams too) and junk frames (`fit.MATLAB_INTERROGATOR_PREFIT = True` gives MATLAB's reuse) |
+| pRF.m's prefit in the interrogator's global | every pRFFit call with a prefit stores it in `gpRFFitTypeParams.prefit`, pRF.m's calls too: after a pRF run with the global empty, the next pRFFit interrogator click took that struct (holding only a prefit) for its parameters and failed (no diffOfGamma field) | not ported: only the interrogator stores its prefit |
+| setFitParams' constraint dialog for divNorm (and gaussian-DoG-CSS, which runs it) | the model sets no paramMin / paramMax (its lines are commented out): MATLAB stops when defaultConstraints is off | the dialog shows no limits (minmax -Inf..Inf) |
+| no 'algorithm' field (an API call) | setFitParams reads it before setting its default: MATLAB stops (only in the setParams block: a call given initParams -- the voxels' calls -- does not stop; an empty 'algorithm' does not stop either: the constraints-ignored message names no algorithm, then the default is set) | the default 'nelder-mead-bnd' is used. `matlab=True` stops where MATLAB stops, and only there |
+| a model longer than the stimulus times (resample) | resamples run i's model on `stim{1}.t`, the first run's times | run i's own `stim{i}.t`; an index error past their end as MATLAB |
+| a run's time series and model of different lengths | `keyboard` (the debugger) | ValueError with MATLAB's message |
+| an unknown rfType | prints a header, then fails inside the model with an empty RF | ValueError after the header |
+| pRF_DoG_CSS.m (reachable only through `models.DOG_CSS_MODEL`) | a negative drive to a non-integer exponent is complex | NaN (the objective is then NaN: the simplex moves away) |
+
+#### Kept as MATLAB
+
+* **'gaussian-DoG-CSS' fits the divNorm model**: prfModel's `otherwise` runs `@pRF_divNorm` --
+  its comment says `% 'gaussian-DoG-CSS'`, and "Only need to change this line to specify a new
+  model" was changed to divNorm when divNorm was added, so pRF_DoG_CSS.m is never run (the
+  fitted parameters are divNorm's eight). The port runs what MATLAB runs;
+  `models.DOG_CSS_MODEL = "pRF_DoG_CSS"` runs the DoG-CSS file (which also has the hdr
+  model's frame-count bug, fixed above, and goes complex for a negative drive). **Open to his
+  decision** (below).
+* **'levenberg-marquardt' is lsqnonlin's default algorithm, trust-region-reflective**: pRFFit
+  passes `optimset('MaxIter',inf,'Display',...)` with no 'Algorithm'. The port reconstructs it
+  in numpy (optim.py: definev scaling, the 2-D subspace of the scaled Newton step and gradient
+  solved exactly by trust/seceqn/rfzero, truncation by `theta = max(.95,1-optnrm)` and the
+  reflection, perturb, the ratio test and radius update, forward differences, TolFun = TolX =
+  1e-6, MaxFunEvals 100*n). Taken from MATLAB itself (snls.m of R2013a, whose lines a public
+  profiler report shows, and the iterative display of lsqnonlin's documentation, where
+  Func-count grows by n+1 at every iteration, rejected ones too: funcCount =
+  (n+1)*(iterations+1) in its examples): **the Jacobian is computed at every trial point,
+  accepted or not** -- so MaxFunEvals (100*n) stops MATLAB after about 100*n/(n+1) iterations,
+  and the port counts and stops alike (until 2026-12-02 the port computed it only at accepted
+  points: more iterations before MaxFunEvals, a smaller funcCount) --; **a trial residual with
+  an Inf, NaN or complex element** (snls' "fault tolerance") is rejected and shrinks the
+  region, `delta = min(nrmsx/20,delta/20)`, keeping the last ratio (the port had shrunk it
+  4 x more and set the ratio to -Inf); LAMBDA is the gradient at the bounds within
+  ActiveConstrTol (sqrt(eps)) of x, lower `g`, upper `-g` (the port had |g| within 1e-6).
+  Assumed, not visible in what is public: **the scaled Newton direction is the minimum-norm
+  least-squares solution** of `(D*J'*J*D + DG) v = -D*J'*f` (the least-squares problem
+  `[J*D; sqrt(DG)] v = -[f; 0]`: what MATLAB's full-bandwidth preconditioner factorises --
+  lsqnonlin's default PrecondBandWidth Inf, SubproblemAlgorithm 'factorization' --; MATLAB
+  regularises that preconditioner when the matrix is singular, and its conjugate gradients
+  stay in the range), with posdef from the matrix's smallest eigenvalue (0 only for negative
+  curvature beyond rounding, which a sum of squares cannot have). Until 2026-12-02 the port
+  used a Cholesky factorisation: a singular matrix -- a parameter the residual does not depend
+  on, a zero Jacobian column -- set posdef 0, which also switched off the first-order exit, and
+  the step went along the null direction (an exponential fit with an unused fourth parameter
+  stopped with exitflag 3 at a sum of squares of 2.9e-7 instead of 6e-23, the unused parameter
+  drifting to 1008); now that parameter stays at its start and the fit is the 3-parameter one,
+  iteration for iteration. Also uncertain: the start point's shift into the bounds (the port
+  replaces an infeasible start by the box centre, startx) and whether the step test is
+  relative in R2025b (its message says "relative size of the current step"; the port tests
+  the absolute step against TolX). The check script settles what it can: it records
+  output.algorithm, iterations, funcCount (the reference test asserts MATLAB's =
+  (n+1)*(iterations+1)), exitflag, firstorderopt, message, resnorm and the solution on clean
+  test problems, and one call in pRFFit's own seven-argument form (the objective's extra
+  arguments after the options, which R2023a+ could also read as linear constraints); the voxel
+  fits are compared at their ends.
+* A concatInfo passed in is marked `isConcat = true`, also pRF.m's own single-scan concatInfo
+  returned by the first call: in the per-voxel calls pRF_css / pRF_diffGaussian /
+  pRF_divGaussian then drop `concatInfo.junkFrames(i)` frames, in the first call (the prefit)
+  not. Invisible on his data (no junk frames). (The driver's first call passes its own
+  concatInfo with `concatInfoIsOwn=True`, which keeps MATLAB's first-call value.)
+* The nelder-mead fits get `(tSeries-mean(tSeries))/var(tSeries.^2)` (a scale: correlation does
+  not see it); r2 is then `corr(model, tSeries)^2` with the unscaled series. For an RF run so far
+  off the screen that its model is ~1e-14, pinv drops the model (MATLAB's rank rule) and the
+  sign of its weight is rounding noise: a negative one is clipped to 0 and r2 is NaN -- as in
+  MATLAB, though not necessarily for the same voxels.
+* 'nelder-mead' is unconstrained: fits can leave the screen (the port's fit of Raw scan 1
+  voxel [68 19 16] ends at x = 147 deg).
+* The prefit normalises each response by the norm of the response before its mean is taken out
+  (`./sqrt(sum(modelResponse.^2))`); the time series likewise.
+* parseArgs reads a 'quickPrefit' argument but uses only fitTypeParams' field; setFitParams'
+  flip defaults are fields 'xFlip' / 'yFlip' (unused); the scan-length warning prints
+  `runTransition(i,2)` where it says "Data length"; the prefit message says "using 1
+  processors" (the port's batches run in one process).
+* pRFGUI's HRF fields contingent on diffOfGamma (amplitudeRatio, timelag2, tau2, exponent2) are
+  [] while it is off: the model files copy them into `p.canonical` as they are and getGammaHRF
+  never reads them (until 2026-12-02 the port raised KeyError for them: every run from the
+  dialog with its defaults failed). Only a missing field is MATLAB's error. pRF.m's
+  `rawParams(:,1)` (a column) is read as the row it equals.
+* dispModelFit (the interrogator's live figure, 'pRFFit_getModelResidual') is redrawn at every
+  evaluation in MATLAB; the port redraws at most 20 times a second and always shows the last
+  evaluation; without a GUI only the last figure is kept; a call without a view draws nothing.
+  Its RF panel uses MATLAB's default colormap (plot/prfplot.py's parula) with imagesc's axes
+  (`flipud(rfModel')`, the y axis labelled from -y at the top, as MATLAB's).
+* The interrogator's parameters are asked through pRFGUI (`analysis/prf/gui.py`:
+  `pRFGUI(pRFFitParamsOnly=1, v=v)`); a shift-click asks again (MATLAB: CurrentModifier).
+
+#### Open to his decision (behaviour unchanged until he answers)
+
+* **'gaussian-DoG-CSS'**: keep MATLAB's dispatch to the divNorm model (the default), or make it
+  run pRF_DoG_CSS.m (`models.DOG_CSS_MODEL = "pRF_DoG_CSS"`)?
+* **'levenberg-marquardt' in double**: keep the fix as the default (the fit's model with double
+  stimulus products: the fits reach the optimum), or MATLAB's single precision (its
+  finite-difference Jacobian is rounding noise and the fits stop early at worse points;
+  `fit.MATLAB_LM_SINGLE = True` gives it now, without matlab=True's other behaviour)?
+
+#### Validation
+
+* tests/test_prf_models.py: every model file's setParams / getFitParams / getModelResponse
+  against literal transcriptions written in the tests (loops over frames, as MATLAB), runs 1
+  and 2, isConcat on and off, both frame-count rules; batches equal single evaluations; single
+  precision within its bound; the HRFs, scaleAndOffset, applyConcatFiltering, corr, median,
+  pinv, resample; pRFGUI's [] HRF fields copied, a missing field MATLAB's error; params as a
+  row, a column or a vector; prepare_stim and the StimOperator (views, the double copies made
+  once, arrays() / from_arrays() through memory-mapped .npy files without a copy, no
+  process-wide cache).
+* tests/test_prf_optim.py: fminsearchbnd's transformation transcribed, every bound class, fixed
+  and infeasible variables, unbounded = fminsearch exactly; lsqnonlin on linear and nonlinear,
+  bounded and unbounded problems (stationarity and KKT signs), counts and limits (funcCount =
+  (n+1)*(iterations+1), MaxFunEvals), a parameter the residual ignores (the minimum-norm Newton
+  direction: it stays put, the fit is the 3-parameter one iteration for iteration), an
+  undefined trial point, the helpers (definev, trust against brute force on the disk, quad1d,
+  perturb, startx, the Newton direction); scipy's 'trf' as a cross-check when installed.
+* tests/test_prf_fit.py: parameter recovery on a synthetic bar experiment for every rfType
+  (noise-free: r2 = 1, centre and width -- and css's exponent, the hdr's lag and width --
+  recovered) and every algorithm (with and without noise, a two-run concatenation); the prefit
+  picks the true grid point; worker calls (v None, and in a spawned process) equal the view
+  calls on his session; the constraint dialog; prepare_fit_constraints (asked once on the GUI
+  thread, Cancel = defaults, no dialog with its paramsInfo, RuntimeError without a view);
+  concatInfoIsOwn; a StimOperator as stim (also memory-mapped) fits exactly as the stim cell;
+  pRFGUI's [] HRF fields; the single-precision Jacobian's columns off by more than 50 %, the
+  double one's within 1e-5, MATLAB_LM_SINGLE = matlab=True's fit; the scan-length warning's
+  text the same for every voxel; betaEachScan without filtering on a resampled model; the other
+  call forms; the interrogator (asked once, kept, shift, the keyed prefit); dispModelFit's
+  figure (with a view only).
+* validation/prffit_check.m (suite 'prffit') and tests/test_prf_fit_reference.py: the module
+  docstring of the test gives the tolerances and why. The check script never writes anything
+  but the reference (pRFFit calls only; every fitTypeParams has saveStimImage = 0 and
+  recomputeStimImage = 0).
+
+#### Speed and memory (the sandbox: 4 cores, one process, multithreaded BLAS)
+
+| scan | prefit (7623 models) | nelder-mead | nelder-mead-bnd | levenberg-marquardt |
+|---|---|---|---|---|
+| Raw scan 1 (168 frames) | 1.7 s | 0.35 s / voxel (413 evaluations) | 0.24 s (266) | 0.06 s (45; double) |
+| Concatenation scan 1 (1244 frames, 8 runs) | 6.7 s | 0.55 s / voxel (104) | 0.55 s (105) | 0.22 s (23; double) |
+
+(top 10 pRFNext voxels; MATLAB's times come from the check script's tic/toc; the
+levenberg-marquardt evaluations counted as MATLAB counts them, the Jacobian at every trial
+point, measured again 2026-12-02.) Memory of one process fitting the concatenation: the
+stimulus 103 MB (single), the prefit matrix 76 MB, a double StimOperator for
+'levenberg-marquardt' 206 MB (the caller's: the driver's workers memory-map one file of it);
+peak RSS 485 MB (770 MB with the double operator and the first call's prefit in one process).
+
+### pRF analysis (v2): the application side -- differences from MATLAB
+
+The port of gru/plugins/pRFv2's stimulus images (helpers/pRFGetStimImageFromStimfile.m and
+pRFFit.m's getStim / checkStimForAverages: `analysis/prf/stimulus.py`), the driver (pRF.m:
+`analysis/prf/driver.py`), pRFMergeParams (`analysis/prf/merge.py`), pRFGUI
+(`analysis/prf/gui.py`), pRFPlot (`plot/prfplot.py`) and the plugin (pRFv2Plugin.m:
+`plugins/pRFv2.py`). The fitting core (pRFFit.m, the models, the optimizers) has its own
+document (the fitting core above). Validation: tests/test_prf_stimulus.py,
+test_prf_driver.py, test_prf_gui_logic.py (Qt-free), the four GUI tests at the end of
+tests/test_gui.py (Mac), and validation/prf_check.m (suite 'prf', tests/test_prf_reference.py:
+a part MATLAB could not run fails its test, but for the two errors MATLAB is known to make --
+the bar stimfiles' redraw and a restriction to a base that is not loaded --, which are checked
+as such).
+
+#### Stimulus images
+
+##### What the saved images are, and how the port draws them
+
+The 7T session's eight runs (Raw scans 1-8, stimfiles Etc/240228_stim04..12) hold a
+`pRFStimImage` MATLAB saved (Mar 1 and May 28 2024): 192 x 108 x 168 (wedges, rings) or x 143
+(bars) single, the stimulus at one time per volume, images as mglFrameGrab returns them (row 1 =
+the top of the screen), not yet flipped. Measured against those images, MATLAB drew them with
+**mgl 2 (OpenGL)**:
+
+* the stimfiles are from an older mglRetinotopy: a wedge mask is one 270-degree pie (centre,
+  271 arc points, centre); filled as OpenGL's GL_POLYGON -- a fan of triangles from the first
+  vertex -- it leaves the 90-degree wedge. mgl 3's mglPolygon (Metal) zips the vertices into a
+  triangle strip, right only for convex polygons: the pie becomes its arc's convex hull and the
+  visible wedge a small cap of the disk. The saved wedges are whole 90-degree sectors;
+* the stimulus disk (createMaskImage's mglFillOval) is gluDisk's 60-sided polygon (mgl 2's
+  mglFillOval.c: 60 slices), not mgl 3's exact circle;
+* the screen's visual angle is mglVisualAngleCoordinates with mgl's defaults --
+  visualAngleCalibProportion 0.5, square pixels: 0.148732 degrees per pixel in x and y --
+  not the display's own settings the stimfile records (calibration proportion 0.36, no square
+  pixels: imageWidth 28.636 x imageHeight 16.228 degrees), with which stim.x / stim.y are made.
+  (A MATLAB inconsistency, kept: the images are drawn at 28.557 x 16.063 degrees, the grid that
+  labels them spans 28.636 x 16.228, edge to edge.)
+* a pixel is covered when its centre is inside a polygon or on its edge, with the vertices on
+  OpenGL's 1/256-pixel grid.
+
+`MglScreen(renderer='opengl')` (the default) draws so. Drawn again from the stimfiles (the mask
+phase and blank traces, the trials, mglRetinotopy's stored masks and bar centres), the images
+agree with the saved ones -- t, x and y bit for bit:
+
+| run | stimulus | pixels that differ | of | share |
+|---|---|---|---|---|
+| 240228_stim04 | wedges | 252 | 3,483,648 | 0.007 % |
+| 240228_stim05 | wedges | 252 | 3,483,648 | 0.007 % |
+| 240228_stim06 | rings | 1118 | 3,483,648 | 0.032 % |
+| 240228_stim07 | rings | 1066 | 3,483,648 | 0.031 % |
+| 240228_stim09 | bars | 1200 | 2,965,248 | 0.040 % |
+| 240228_stim10 | bars | 1200 | 2,965,248 | 0.040 % |
+| 240228_stim11 | bars | 1200 | 2,965,248 | 0.040 % |
+| 240228_stim12 | bars | 1200 | 2,965,248 | 0.040 % |
+
+What remains are single lines of pixels whose centres lie within a few hundredths of a pixel of
+an edge: the wedges' radial edges at multiples of 22.5 degrees (3 pixels a mask), the ring masks'
+73-gon near the pixel centres on it, and in 8 frames of each bar run the line next to the screen's
+centre when a bar edge is at +-0.375 degrees (0.021 pixel from a pixel centre: the saved images
+cover it, the geometry does not). No snapping or tie rule tried (none, 1/16, 1/256 pixel;
+inclusive, top-left; a dilation of the masks) removes all of them at once: they come from how
+that GPU rounded, which is not recorded. `renderer='metal'` draws as mgl 3 would (strip
+polygons, exact circles, the top-left rule); validation/prf_check.m records what MATLAB draws now
+(part A) so that the reference test can tell how close it is.
+
+One image costs 192 x 108 x frames x 4 bytes: 13.9 MB a 168-volume run, 103 MB for the
+concatenation's eight runs (single, as MATLAB's).
+
+The class of a drawn image is MATLAB's: ``stim.im(1:w,1:h,iImage) = im'`` makes stim.im at the
+first image, of that image's class, and casts the later ones to it -- single (mglFrameGrab's)
+when the first volume is drawn, double when it is a blank (createMaskImage's
+``zeros(size(maskImage))``) or missing from the stimfile (``zeros(screenWidth,screenHeight)``).
+The wedge and ring runs come out single; the bar runs, whose first trial is a blank (barAngle
+-1), double when drawn again -- their saved images are single all the same: an earlier version
+of the code made them. (Only the products' precision in the models follows: 0 and 1 either way.)
+
+##### Fixed by default (`matlab=True` reproduces MATLAB where it does not stop)
+
+* The bar stimfiles (an older mglRetinotopy) have no `stimulus.backgroundType` and no
+  `myscreen.backgroundColor`: MATLAB's redraw (updateRetinotopyStimulus2) stops ('Unrecognized
+  field name'); the port takes backgroundType 1 (nothing drawn behind the bars) and myscreen.gray.
+* A stimfile of today's mglRetinotopy keeps a wedge mask as two semicircles ({topX, bottomX}):
+  MATLAB adds xOffset to the cell and stops; the port draws both.
+* checkStimfile reads task 2's name before it checks that there is a task 2 (a barsTask run has
+  one task): MATLAB stops; and pRFGetStimImageFromStimfile.m:70 then uses task 2 whatever
+  checkStimfile found -- the port uses the task found.
+* Blank trials of wedges and rings: MATLAB prints 'Blank trials not yet coded here' and stops
+  in the debugger (keyboard); the port draws the volume blank when the stimfile's blank trace
+  (stimulus.blank at every segment) says so.
+* A volume missing from the stimfile is drawn blank as `zeros(screenWidth,screenHeight)`, which
+  MATLAB then transposes into the screenWidth x screenHeight image: it stops unless the screen is
+  square; the port draws the blank image of the right shape.
+* createMaskImage draws the stimulus disk at (0,0) also when mglRetinotopy's masks are offset
+  (xOffset / yOffset): the disk follows the offset.
+* The stimfile's own tick times are used when makeTraces made them before (myscreen.makeTraces
+  = 1): MATLAB's makeTraces run again starts its ramp at 0 (plot/editstimfile.py, as Edit
+  Stimfile).
+* barsTask / barsFix frames: MATLAB draws the bars' random dots (and a fixation cross), which
+  cannot be drawn again (and its threshold turns the whole screen into stimulus); the port
+  draws the bar's aperture.
+* getStim's cache (MATLAB's global gpRFFitStimImage) is keyed by scan, group, flips and time
+  shift only: another session's scan of the same numbers got the old images; the key holds the
+  session's folder too. It is a registered memo cache (core/memo.py): closing the session or
+  deleting a view empties it.
+* checkStimForAverages stops in the debugger for an average with a shiftList / reverseList and
+  for an average of concatenations (keyboard): the port raises an error with MATLAB's message
+  (shiftList / reverseList) or returns nothing after it (the concatenation cases, as MATLAB
+  returns [] after its keyboard).
+
+Kept as MATLAB's error, with a message that says it: a concatenation's volTrigRatio that is a
+number, or a cell with fewer values than stimfiles (MATLAB's ``volTrigRatio{i}``: 'Brace indexing
+is not supported' / 'Index exceeds ...'): a StimError.
+
+Kept: the y flip MATLAB makes by default (fliplr of each image unless yFlip -- 'yFlipStimulus'
+ticked means *no* flip); xFlip flips x (flipud of each x-by-y image); timeShift is circshift
+along time; the stimulus disk has no hole at minRadius and no fixation disk (MATLAB's model of the
+aperture, which the subject saw with both: a question for the user); stim.x / stim.y as above.
+
+##### saveStimImage
+
+MATLAB loads the stimfile and saves it again whole (`save(filename,'-struct','s')`, its default
+MAT format). The port adds or replaces only the variable `pRFStimImage` (compressed, before the
+subsystem element), keeps every other variable's bytes, writes a temporary file, reads it back
+and compares before it replaces the stimfile -- through a symbolic link, the file it points to
+(as MATLAB's save; the link stays). It does not save -- MATLAB's 'Could not load stimfile ...
+Unable to save stim image back to stimfile' message with the reason, and the analysis goes on --
+when the file is not writable or cannot be rewritten so (a v7.3 (HDF5) or big-endian MAT file,
+which MATLAB would save again as v7). In a window opened read-only (``--read-only``) the save is
+refused before anything is drawn (status bar: "The session is open read-only: saveStimImage
+refused ..."); the stimulus is drawn and used (Display stimulus, pRFFit's interrogator) all the
+same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`) is not saved.
+
+#### pRF driver (pRF.m)
+
+* **A read-only window refuses the analysis** (mrPyTools' own: MATLAB has no read-only mode).
+  The GUI's `--read-only` keeps mrLastView.mat unwritten; Correlation analysis and the GLM
+  still compute and save their file in such a window. pRF Analysis (v2) refuses instead --
+  before any dialog, with "(pRF) The session is open read-only (--read-only): pRF Analysis (v2)
+  saves its analysis into the session, so it does not run here ..." in the status bar --:
+  refusing the save is the safer reading of read-only, and a run that cannot be saved would
+  waste its hours. `justGetParams` and `save=False` (scripts; nothing written) run. The
+  stimulus' saveStimImage is refused the same way (above).
+* **Prepare / compute / install** (core/jobs.py): the dialog and the reconciliation, then the
+  stages; compute runs in a worker thread in the GUI with progress and Cancel. prepare changes
+  nothing in the view: MATLAB's pRF sets the view's group first (viewSet curGroup) -- install
+  does here -- and getStim / framePeriod read the view's current group and scan; the port names
+  the group (`get_stim(..., group_num=)`) and takes the analysed scan's frame period and, for
+  pRFFit's concatInfo of a scan that is no concatenation, its junk frames (MATLAB: the view's
+  current scan's -- after its viewSet curGroup, the scan that group was left on; `matlab=True`).
+* **The constraint dialog in prepare**: MATLAB asks 'Set parameter constraints'
+  (defaultConstraints off with 'levenberg-marquardt' / 'nelder-mead-bnd') inside pRFFit's first
+  call of each scan, and prints the '(pRFFit) Parameter ... [min max]' lines there; here prepare
+  does both (fit.py prepare_fit_constraints, on the GUI thread), and every pRFFit call of the
+  computation -- the first one too -- gets those parameters: compute never asks anything or
+  draws (dispFit, which params from a script may ask for, is turned off for the computation's
+  calls). Cancel in the dialog keeps the default constraints, as MATLAB.
+* **The fits in a process pool** (MATLAB's parfor): a concurrent.futures ProcessPoolExecutor of
+  'spawn' processes, used for all the blocks of a scan; the stimulus -- models.prepare_stim's
+  operator, made once per scan, its frames in double for 'levenberg-marquardt' (fit.py
+  fit_in_double) -- and the prefit's model responses go to them as memory-mapped .npy files in a
+  temporary folder (written once; removed afterwards, also when the pool fails to start); each
+  voxel is fitted alone, so any number of workers gives the same numbers (tested: 1 against 2
+  and 3, every value and message equal). A worker never touches mlr, a view or Qt; its messages
+  come back and are said in voxel order -- pRFFit's scan-length warning, which every voxel's call
+  gives (MATLAB prints it per voxel too), once per scan; pRFFit's NaN message with the group's
+  name, which a worker's call (no view) cannot ask for. Only each voxel's six results come back
+  (a prefit-only fit's modelResponse, the whole prefit, stays in the worker). Workers: the
+  preference `pRFNumWorkers` (mrPyTools' own) or the CPUs, at most 8. Cancel -- also while the
+  prefit computes (polled every 256 grid points) and before the processes start -- terminates
+  the processes; nothing is installed. A worker that dies (killed, out of memory) ends the run
+  with an error ('A worker process of the pRF fits ended unexpectedly ...'), the other processes
+  terminated, nothing installed (a multiprocessing.Pool waited for ever). The parent's main
+  script is hidden from the children while they start (an unguarded script would run again in
+  each).
+* **Blocks of 240 voxels, as loadROITSeries orders them**: getROICoordinates' unique rows sort
+  each block by x, y, z, and the analysis' linearCoords, params and r follow that order -- the
+  port sorts the same way. MATLAB reads each block's whole bounding box (up to the whole time
+  series); the port reads only the block's voxels (the same double values with the file's
+  scaling). MATLAB's getROICoordinates installs each block ROI ('ROI<n>') in its own copy of the
+  view, which pRF.m's next viewSet replaces with pRF's copy: no block ROI should stay
+  (prf_check records the ROI names after the run; the test accepts only such ROIs there); the
+  port installs none.
+* **pRFFit's first call**: MATLAB's passes no concatInfo, so pRFFit makes its own (isConcat
+  false for a scan that is no concatenation); compute passes the concatInfo prepared the same way
+  with ``concatInfoIsOwn`` (fit.py), so it keeps that isConcat -- the prefit (and the stored
+  d.concatInfo) as MATLAB's; the voxels' calls get it back and mark it isConcat true, as
+  MATLAB's do (which changes which junk frames gaussian-css / diffs / divs drop).
+* **The canonical model** (MATLAB's `global canonIdx`, cleared at the start of a run): after
+  each block, pRFFit's getModelResponse on voxel canonIdx, the next voxels when that gives no
+  fit. MATLAB passes the first voxel's params whatever voxel it tries (NaN params when that fit
+  failed), prints the voxel after the one found, keeps canonIdx past the end of a later scan's
+  voxels (an index error), and stops when no voxel gives a fit: fixed (the found voxel's params,
+  canonIdx back to 1 for a scan with fewer voxels, an empty canonicalModel with a warning);
+  `matlab=True` reproduces MATLAB.
+* **crossval** (pRFGUI's last row) is read only by pRFv2's cluster split runner (pRFSplit /
+  pRFRunSplits), which is not ported: MATLAB's pRF ignores it and so does the port, with a
+  warning that says why.
+* **saveAnalysis**: a continued analysis (`params.mergeAnalysis`) saves with Merge without
+  touching the overwritePolicy preference (MATLAB sets it to 'Merge' and back); pRFMergeParams
+  is registered for saveAnalysis' Merge (edit/filesave.py refuses a merge function it does not
+  have).
+* **The returned d**: MATLAB adds each scan's r2 in a loop over `length(d)` of the still-empty
+  `d`, so it never does; the port adds it (`matlab=True`: without). As MATLAB, d is the new
+  analysis' -- before saveAnalysis merged it with the file's.
+* **Messages**: the elapsed times as mlrDispElapsedTime writes them ('1 min 5 sec 230 ms');
+  '(pRF) Running on scans Raw:1 2 (restrict ...)' without the blank num2str's format leaves
+  (num2str trims it).
+* **A restriction to a base that is not loaded** ('Base: <name>' of a continued analysis whose
+  base is gone): MATLAB's getVoxelRestriction indexes the empty scanCoords and stops ('Index in
+  position 1 exceeds array bounds', prf_check part E); the port says '(pRF) Could not find base
+  to restrict to: ...' and finds no voxels ('No voxels to analyze ...'): fixed, no switch.
+* Kept: 'No voxels to analyze with current restriction' ends the whole run, also after scans
+  that were fitted (nothing installed); 'Base: ALL' needs two flat or surface bases; the
+  restriction 'None' fits every voxel in x-fastest order; computedVoxels dropped by setdiff
+  (then in linear order); the 'Base:' restrictions -- every flat and surface base at the cortical
+  depths 0:0.1:1, unique, in linear order -- as pRF.m's (prf_check part E on the session's
+  surface base and a flat made from it; synthetic flats and surfaces against a transcription in
+  tests/test_prf_driver.py).
+
+#### pRFGUI
+
+* Kept (visible): the list of analyses to continue puts the current analysis' name on top
+  (putOnTopOfList adds it when it is not one of them): with any analysis loaded -- a correlation
+  analysis, another plugin's pRFNext -- 'Continue existing analysis?' comes first and lists it.
+  Continuing one that is no pRF analysis fails in MATLAB's pRF; the port stops with a message.
+* Kept: after OK the view goes to the chosen group (viewSet groupName); the scans are chosen in
+  selectScans' list (buttondlg: none ticked); pRFFit's params get an empty paramInfo
+  (pRFGUI.m:195-196 truncates params.paramInfo before it copies the rest); with params pRFGUI
+  only shows them read-only and returns [] -- so View/Modify Params & Recompute only displays
+  (the registry's recompute is that display).
+* Display stimulus: the runs' images concatenated, flipped in y, in mlrVol (plot/mlrvol.py) with
+  imageOrientation 1, as MATLAB's. Display HDR: the named window 'pRFGUIDispHDR'.
+
+#### pRFPlot
+
+* The figure as MATLAB's subplot(5,5,...) grid: time series with the model and the grey
+  rectangle, RF, HRF, five stimulus panels (t = 46..50 at first); the mouse over the time series
+  (WindowButtonMotionFcn) is the figure's on_move. The time series' axis is MATLAB's ``axis
+  tight`` of the first drawing (around the time series and the rectangle at t = 50, before the
+  model is drawn): it stays as the rectangle moves, and the mouse is followed inside it. The
+  runs' boundaries and the zero lines are vline / hline's dotted black. MATLAB's imagesc of the
+  RF uses the default colormap parula: the port's `parula()` interpolates eleven anchors of
+  MATLAB's table (within ~0.01; MathWorks' exact table is not public).
+* A voxel the analysis did not fit -- or any voxel with Shift -- is fitted by pRFFit's
+  interrogator and the four overlays get its values (overlayDataReplace), as MATLAB does.
+* pRFPlotROI ('pRFPlotROI' window): drawn again only when the ROIs, the r2 minimum, the analysis,
+  the scan or the group changed (MATLAB's global gpRFPlotROI); the analysis is compared by name
+  and date (MATLAB compares the whole struct). MATLAB's ``axis square`` -- a square box with the
+  stimulus' limits, so the RF circles come out as ellipses -- has no FigureSpec equivalent: the
+  coverage and centre panels keep the limits with free units (they take their grid cell's
+  shape); the eccentricity panel's limits are equal, so its axis square is axis equal. (A
+  'square' panel option in plot/figure.py and gui/graphwindow.py would make it exact.) The
+  gaussian-hdr histograms get jgMatlab's plotmean, which pRFPlotROI calls when it is on the path
+  (it is on the user's): an arrow at the mean from 2/20 to 5/20 of the height below the top, and
+  the mean with two decimals more than its leading zeros; arrow.m sizes the head in pixels, here
+  it is 1/20 of the height. The histograms' y limits: 0 to the largest count rounded up to
+  MATLAB's ticks (the plotmean positions depend on them).
+
+#### The plugin
+
+`plugins/pRFv2.py` (loaded at start when selectedPlugins names 'pRFv2', listed in Edit > Select
+Plugins with pRFv2Plugin('help')): Analysis > 'pRF Analysis (v2)' right after Correlation
+Analysis (mlrAdjustGUI 'add','menu'), the interrogators pRFFit (pRFv2Plugin's 'add',
+'interrogator') and pRFPlot (the overlays'), pRFMergeParams.

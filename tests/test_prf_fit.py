@@ -1,0 +1,836 @@
+"""Tests of analysis/prf/fit.py (pRFv2's pRFFit.m): parseArgs, setFitParams, the prefit,
+getModelResidual, the fits, the other call forms, the interrogator; parameter recovery on a
+synthetic retinotopy experiment for every rfType and algorithm; worker calls (v None, and in a
+spawned process) equal to the calls with a view on the user's retinotopy session (read only).
+MATLAB's numbers: tests/test_prf_fit_reference.py."""
+
+import multiprocessing as mp
+import os
+
+import numpy as np
+import pytest
+
+from mrpytools.analysis.prf import fit as F
+from mrpytools.analysis.prf import models as M
+from mrpytools.io.matfile import MatStruct, loadmat
+from mrpytools.mlab import mcolon
+
+PRF_FIT_PARAMS = dict(rfType="gaussian", betaEachScan=0, algorithm="nelder-mead",
+                      defaultConstraints=1, prefitOnly=0, quickPrefit=0, verbose=0,
+                      yFlipStimulus=0, xFlipStimulus=0, timeShiftStimulus=0, timelag=1.0,
+                      tau=0.6, exponent=6.0, diffOfGamma=0, amplitudeRatio=0.3, timelag2=2.0,
+                      tau2=1.2, exponent2=6.0, saveStimImage=0, recomputeStimImage=0,
+                      applyFiltering=1, stimImageDiffTolerance=5)
+
+
+def ftp(**kw):
+    d = dict(PRF_FIT_PARAMS)
+    d.update(kw)
+    return d
+
+
+def quiet(_):
+    pass
+
+
+# ----------------------------------------------------------------------------------------------
+# a synthetic retinotopy experiment: bars sweeping in four directions with blanks
+# ----------------------------------------------------------------------------------------------
+def bar_stim(n_runs=1, dtype=np.float64):
+    xs = mcolon(-10, 20 / 32, 10).ravel()
+    ys = mcolon(-6.5, 13 / 20, 6.5).ravel()
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    frames = []
+    for c in np.linspace(9, -9, 14):                  # leftwards
+        frames.append(np.abs(X - c) <= 1.25)
+    frames += [np.zeros_like(X, bool)] * 3
+    for c in np.linspace(-6, 6, 11):                  # upwards
+        frames.append(np.abs(Y - c) <= 1.0)
+    frames += [np.zeros_like(X, bool)] * 3
+    for c in np.linspace(-9, 9, 14):                  # rightwards
+        frames.append(np.abs(X - c) <= 1.25)
+    for c in np.linspace(6, -6, 11):                  # downwards
+        frames.append(np.abs(Y - c) <= 1.0)
+    frames += [np.zeros_like(X, bool)] * 4
+    im = np.stack(frames, axis=2).astype(dtype)
+    n = im.shape[2]
+    t = (np.arange(n) * 1.5 + 1 / 60).reshape(1, -1)
+    stim = []
+    for r in range(n_runs):
+        stim.append(MatStruct(x=X, y=Y, t=t, im=np.asfortranarray(np.roll(im, 5 * r, axis=2))))
+    return stim
+
+
+def single_concat_info(n):
+    return MatStruct(isConcat=False, n=1.0, whichScan=np.ones((1, n)),
+                     whichVolume=np.arange(1, n + 1.0).reshape(1, -1),
+                     runTransition=np.array([[1.0, float(n)]]), junkFrames=0.0,
+                     totalJunkedFrames=0.0)
+
+
+def concat_info(stim):
+    lens = [s.im.shape[2] for s in stim]
+    ends = np.cumsum(lens)
+    rt = np.column_stack([ends - np.array(lens) + 1, ends]).astype(float)
+    filters = np.empty((1, len(stim)), dtype=object)
+    for k, n in enumerate(lens):
+        filters[0, k] = np.ones((1, n))
+    return MatStruct(n=float(len(stim)), runTransition=rt, filterType="Detrend and highpass",
+                     hipassfilter=filters, junkFrames=np.zeros((1, len(stim))),
+                     totalJunkedFrames=np.zeros((1, len(stim))),
+                     whichScan=np.concatenate([np.full(n, k + 1.0) for k, n in enumerate(lens)])[None],
+                     whichVolume=np.concatenate([np.arange(1, n + 1.0) for n in lens])[None])
+
+
+def first_call(stim, ci, **kw):
+    return F.pRFFit(None, 1, None, None, None, stim=stim, concatInfo=ci,
+                    fitTypeParams=ftp(**kw), returnPrefit=True, framePeriod=1.5, junkFrames=0.0,
+                    disp=quiet, warn=quiet)
+
+
+def model_series(fit0, params, **kw):
+    """The model time course the port fits (getModelResidual, justGetModel) for ``params``."""
+    fp = MatStruct()
+    for k, v in ftp(**kw).items():
+        fp[k] = v
+    fp.stim = fit0.stim
+    fp.concatInfo = fit0.concatInfo.copy(deep=False)
+    fp.framePeriod = 1.5
+    fp.optimDisplay = "off"
+    fp.dispFit = 0
+    F.set_fit_params(fp, disp=quiet)
+    _r, m, _rf, _ = F.get_model_residual(np.asarray(params, float), None, fp, True)
+    return m
+
+
+def voxel_fit(fit0, ts, optim_info=None, **kw):
+    return F.pRFFit(None, 1, 10, 20, 3, stim=fit0.stim, concatInfo=fit0.concatInfo,
+                    prefit=fit0.prefit, fitTypeParams=ftp(**kw), tSeries=ts, framePeriod=1.5,
+                    junkFrames=0.0, paramsInfo=fit0.paramsInfo, disp=quiet, warn=quiet,
+                    optim_info=optim_info)
+
+
+# ----------------------------------------------------------------------------------------------
+# parseArgs, setFitParams, the prefit grid
+# ----------------------------------------------------------------------------------------------
+def test_prefit_grid():
+    g = F.prefit_grid(False)
+    assert g.n == 7623 and g.x.shape == (7623, 1)
+    xs = mcolon(-0.4, 0.025, 0.4).ravel()
+    np.testing.assert_array_equal(g.x[:33, 0], xs)                 # x fastest (ndgrid's (:))
+    np.testing.assert_array_equal(g.y[::33, 0][:33], xs)
+    np.testing.assert_array_equal(np.unique(g.rfHalfWidth), [0.0125, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75])
+    q = F.prefit_grid(True)
+    assert q.n == 196
+    np.testing.assert_array_equal(q.x[:7, 0], mcolon(-0.375, 0.125, 0.375).ravel())
+
+
+def test_set_fit_params_defaults_and_rounding():
+    stim = bar_stim()
+    fp = MatStruct(stim=stim, algorithm="levenberg-marquardt", optimDisplay="off", verbose=1,
+                   timelag=1.0, tau=0.6, exponent=6.0, diffOfGamma=0, amplitudeRatio=0.3,
+                   timelag2=2.0, tau2=1.2, exponent2=6.0)
+    said = []
+    F.set_fit_params(fp, disp=said.append)
+    assert fp.rfType == "gaussian"
+    np.testing.assert_array_equal(fp.stimExtents, [[-10, -6.5, 10, 6.5]])
+    assert fp.stimWidth == 20 and fp.stimHeight == 13
+    np.testing.assert_array_equal(fp.minParams, [[-10, -6.5, 0]])
+    assert fp.nParams == 3 and fp.optimParams == {"MaxIter": np.inf, "Display": "off"}
+    assert fp.nFrames == stim[0].im.shape[2] and fp.xFlip == 0 and fp.timeShiftStimulus == 0
+    assert said[0].startswith("(pRFFit) Parameter x [min:-10.000000 max:10.000000] (1:RF x")
+    # constraints rounded to 0.1 (stimExtents +-14.318 -> +-14.3)
+    stim[0]["x"] = stim[0].x * 1.4318
+    fp2 = MatStruct(stim=stim, algorithm="nelder-mead", optimDisplay="off", verbose=1,
+                    timelag=1.0, tau=0.6, exponent=6.0, diffOfGamma=0, amplitudeRatio=0.3,
+                    timelag2=2.0, tau2=1.2, exponent2=6.0)
+    said.clear()
+    F.set_fit_params(fp2, disp=said.append)
+    np.testing.assert_array_equal(fp2.minParams, [[-14.3, -6.5, 0]])
+    assert "Fit constraints ignored for algorithm: nelder-mead" in said[0]
+    assert "levenberg-marquardtnelder-mead-bnd" in said[0]          # cell2mat's join
+    # no algorithm: MATLAB stops (matlab=True); the port sets the default first
+    fp3 = MatStruct(stim=stim, optimDisplay="off", verbose=0, timelag=1.0, tau=0.6, exponent=6.0,
+                    diffOfGamma=0, amplitudeRatio=0.3, timelag2=2.0, tau2=1.2, exponent2=6.0)
+    F.set_fit_params(fp3.copy(deep=False), disp=quiet)
+    with pytest.raises(KeyError):
+        F.set_fit_params(fp3.copy(deep=False), matlab=True, disp=quiet)
+
+
+def test_constraint_dialog(headless_ui, monkeypatch):
+    stim = bar_stim()
+    base = dict(stim=stim, algorithm="nelder-mead-bnd", optimDisplay="off", verbose=0,
+                defaultConstraints=0, timelag=1.0, tau=0.6, exponent=6.0, diffOfGamma=0,
+                amplitudeRatio=0.3, timelag2=2.0, tau2=1.2, exponent2=6.0)
+    fp = MatStruct(**base)
+    F.set_fit_params(fp, disp=quiet)
+    call = [c for c in headless_ui.calls if c.name == "params_dialog"][-1]
+    assert call.args[0] == "Set parameter constraints"
+    np.testing.assert_array_equal(fp.minParams, [[-10, -6.5, 0]])  # headless: the defaults
+    # the answer goes into the constraints
+    answer = {"minx": -1.0, "maxx": 1.0, "miny": -2.0, "maxy": 2.0, "minrfWidth": 0.5,
+              "maxrfWidth": 9.0}
+    monkeypatch.setattr(headless_ui, "params_dialog",
+                        lambda title, info, defaults=None, **k: {
+                            row[0]: answer.get(row[0], row[1]) for row in info})
+    fp = MatStruct(**base)
+    F.set_fit_params(fp, disp=quiet)
+    np.testing.assert_array_equal(fp.minParams, [[-1, -2, 0.5]])
+    np.testing.assert_array_equal(fp.maxParams, [[1, 2, 9]])
+    # divNorm sets no paramMin/paramMax: MATLAB stops, the port shows no limits
+    fp = MatStruct(**dict(base, rfType="divNorm"))
+    F.set_fit_params(fp, disp=quiet)
+    with pytest.raises(KeyError):
+        F.set_fit_params(MatStruct(**dict(base, rfType="divNorm")), matlab=True, disp=quiet)
+
+
+def test_prepare_fit_constraints(headless_ui, monkeypatch, tmp_path):
+    """The driver's prepare stage (GUI thread): setFitParams' setParams, the constraint dialog
+    and the printed constraints, once; its paramsInfo goes to every later call, which then
+    neither asks nor prints. Cancel keeps the defaults (MATLAB's 'Using default constraints').
+    Without a view a call that would need the dialog raises."""
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    params = ftp(algorithm="nelder-mead-bnd", defaultConstraints=0, quickPrefit=1)
+    v = a_view(tmp_path, monkeypatch)
+    dialogs = lambda: [c for c in headless_ui.calls if c.name == "params_dialog"]  # noqa: E731
+    answer = {"minx": -1.0, "maxx": 1.0, "minrfWidth": 0.5, "maxrfWidth": 9.0}
+    monkeypatch.setattr(headless_ui, "params_dialog",
+                        lambda title, info, defaults=None, **k: headless_ui.calls.append(
+                            type("C", (), {"name": "params_dialog", "args": (title,)})()) or {
+                            row[0]: answer.get(row[0], row[1]) for row in info})
+    said = []
+    info = F.prepare_fit_constraints(v, 1, params, stim, disp=said.append)
+    assert len(dialogs()) == 1
+    assert list(info.keys()) == ["minParams", "maxParams", "initParams", "paramNames",
+                                 "paramDescriptions"]
+    np.testing.assert_array_equal(info.minParams, [[-1, -6.5, 0.5]])
+    np.testing.assert_array_equal(info.maxParams, [[1, 6.5, 9]])
+    np.testing.assert_array_equal(info.initParams, [[0, 0, 4]])
+    assert said == ["(pRFFit) Parameter x [min:-1.000000 max:1.000000] (1:RF x position)",
+                    "(pRFFit) Parameter y [min:-6.500000 max:6.500000] (2:RF y position)",
+                    "(pRFFit) Parameter rfWidth [min:0.500000 max:9.000000] (3:RF width (std of "
+                    "gaussian))"]
+    # the later calls, without a view, with the paramsInfo: no dialog, no constraint lines
+    said.clear()
+    fit0 = F.pRFFit(None, 1, None, None, None, stim=stim, concatInfo=ci, fitTypeParams=params,
+                    returnPrefit=True, framePeriod=1.5, junkFrames=0.0, paramsInfo=info,
+                    disp=said.append, warn=quiet)
+    np.testing.assert_array_equal(fit0.paramsInfo.minParams, info.minParams)
+    ts = 100 + model_series(fit0, [0.6, -1.625, 1.0], quickPrefit=1)
+    fit = F.pRFFit(None, 1, 10, 20, 3, stim=stim, concatInfo=fit0.concatInfo, prefit=fit0.prefit,
+                   fitTypeParams=params, tSeries=ts, framePeriod=1.5, junkFrames=0.0,
+                   paramsInfo=info, disp=said.append, warn=quiet)
+    assert len(dialogs()) == 1 and not [s for s in said if "Parameter" in s]
+    assert -1 <= fit.x <= 1 and fit.r2 > 0.99
+    # a call without a view that would need the dialog: RuntimeError, nothing asked
+    with pytest.raises(RuntimeError, match="prepare_fit_constraints"):
+        F.pRFFit(None, 1, None, None, None, stim=stim, concatInfo=ci, fitTypeParams=params,
+                 returnPrefit=True, framePeriod=1.5, junkFrames=0.0, disp=quiet, warn=quiet)
+    with pytest.raises(RuntimeError):
+        F.prepare_fit_constraints(None, 1, params, stim, disp=quiet)
+    assert len(dialogs()) == 1
+    # Cancel: the default constraints, as MATLAB
+    monkeypatch.setattr(headless_ui, "params_dialog", lambda *a, **k: None)
+    said.clear()
+    info = F.prepare_fit_constraints(v, 1, params, M.prepare_stim(stim), disp=said.append)
+    assert said[0] == "(pRFFit) Using default constraints"
+    np.testing.assert_array_equal(info.minParams, [[-10, -6.5, 0]])
+    # default constraints or an unconstrained algorithm: no dialog; MATLAB's message
+    said.clear()
+    info = F.prepare_fit_constraints(v, 1, ftp(algorithm="nelder-mead", verbose=1), stim,
+                                     disp=said.append)
+    assert said[0].startswith("(pRFFit) !!! Fit constraints ignored for algorithm: nelder-mead")
+    np.testing.assert_array_equal(info.maxParams, [[10, 6.5, np.inf]])
+    assert F.prepare_fit_constraints(v, 1, params, [], disp=quiet) is None
+
+
+def test_concat_info_is_own():
+    """The driver's first call passes the concatInfo pRFFit would have made itself
+    (concatInfoIsOwn): its isConcat is kept (a plain scan: false), as in MATLAB's first call,
+    which makes its own; without the keyword a concatInfo passed in is marked a concatenation
+    (MATLAB's voxels' calls)."""
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    kw = dict(stim=stim, fitTypeParams=ftp(quickPrefit=1), returnPrefit=True, framePeriod=1.5,
+              junkFrames=0.0, disp=quiet, warn=quiet)
+    own = F.pRFFit(None, 1, None, None, None, concatInfo=ci, concatInfoIsOwn=True, **kw)
+    assert own.concatInfo.isConcat is False and ci.isConcat is False
+    passed = F.pRFFit(None, 1, None, None, None, concatInfo=own.concatInfo, **kw)
+    assert passed.concatInfo.isConcat is True and own.concatInfo.isConcat is False
+    # a concatenation's own concatInfo (made with isConcat true) stays true
+    cc = concat_info(bar_stim(n_runs=2))
+    cc.isConcat = True
+    out = F.pRFFit(None, 1, None, None, None, concatInfo=cc, concatInfoIsOwn=True,
+                   **dict(kw, stim=bar_stim(n_runs=2)))
+    assert out.concatInfo.isConcat is True
+    # no isConcat field: MATLAB's marking
+    del cc.isConcat
+    out = F.pRFFit(None, 1, None, None, None, concatInfo=cc, concatInfoIsOwn=True,
+                   **dict(kw, stim=bar_stim(n_runs=2)))
+    assert out.concatInfo.isConcat is True
+
+
+@pytest.mark.parametrize("algorithm", ["nelder-mead-bnd", "levenberg-marquardt"])
+def test_stim_operator_as_stim(algorithm, tmp_path):
+    """pRFFit given a StimOperator (prepare_stim, or from_arrays of memory-mapped files as the
+    driver's workers get it) fits exactly as given the stim cell: for 'levenberg-marquardt' a
+    double operator (fit_in_double), for the others a single one."""
+    stim32 = bar_stim(dtype=np.float32)
+    ci = single_concat_info(stim32[0].im.shape[2])
+    params = ftp(algorithm=algorithm, quickPrefit=1)
+    fit0 = first_call(stim32, ci, algorithm=algorithm, quickPrefit=1)
+    ts = 1000 + 10 * model_series(fit0, [2.3, -1.4, 1.3], quickPrefit=1)
+    double = F.fit_in_double(params)
+    assert double == (algorithm == "levenberg-marquardt")
+    op = M.prepare_stim(stim32, double=double)
+    maps = {}
+    for k, a in op.arrays().items():
+        np.save(str(tmp_path / f"{k}.npy"), a)
+        maps[k] = np.load(str(tmp_path / f"{k}.npy"), mmap_mode="r")
+    mapped = M.StimOperator.from_arrays(maps)
+    fits = []
+    for stim in (fit0.stim, op, mapped):
+        fits.append(F.pRFFit(None, 1, 10, 20, 3, stim=stim, concatInfo=fit0.concatInfo,
+                             prefit=fit0.prefit, fitTypeParams=params, tSeries=ts,
+                             framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo,
+                             disp=quiet, warn=quiet))
+    for f in fits[1:]:
+        np.testing.assert_array_equal(f.params, fits[0].params)
+        assert f.r2 == fits[0].r2
+    # an operator of the other precision gives the same numbers too (converted for the call)
+    other = F.pRFFit(None, 1, 10, 20, 3, stim=M.prepare_stim(stim32, double=not double),
+                     concatInfo=fit0.concatInfo, prefit=fit0.prefit, fitTypeParams=params,
+                     tSeries=ts, framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo,
+                     disp=quiet, warn=quiet)
+    np.testing.assert_array_equal(other.params, fits[0].params)
+    # the first call (the prefit: single) with an operator equals the one with the cell
+    pre = F.pRFFit(None, 1, None, None, None, stim=mapped, concatInfo=ci, fitTypeParams=params,
+                   returnPrefit=True, framePeriod=1.5, junkFrames=0.0, disp=quiet, warn=quiet)
+    np.testing.assert_array_equal(pre.prefit.modelResponse, fit0.prefit.modelResponse)
+    # a fitParams holding an operator (setFitParams, getModelResidual called directly)
+    fp = MatStruct(**params)
+    fp.stim = op
+    fp.concatInfo = fit0.concatInfo.copy(deep=False)
+    fp.framePeriod = 1.5
+    fp.optimDisplay = "off"
+    fp.dispFit = 0
+    F.set_fit_params(fp, disp=quiet)
+    m = F.get_model_residual(np.array([2.3, -1.4, 1.3]), None, fp, True)[1]
+    np.testing.assert_array_equal(m, model_series(fit0, [2.3, -1.4, 1.3], algorithm=algorithm,
+                                                  quickPrefit=1))
+
+
+def test_empty_hrf_fields_and_empty_algorithm():
+    """pRFGUI's defaults (amplitudeRatio / timelag2 / tau2 / exponent2 [] while diffOfGamma is
+    off) fit as in MATLAB; matlab=True with an empty 'algorithm' does not stop (MATLAB stops only
+    when the field is missing)."""
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    empty = dict(amplitudeRatio=None, timelag2=None, tau2=None, exponent2=None)
+    for rf_type in ("gaussian", "gaussian-hdr", "gaussian-css"):
+        fit0 = first_call(stim, ci, quickPrefit=1, rfType=rf_type, **empty)
+        truth = RECOVERY[rf_type]
+        ts = 1000 + 10 * model_series(fit0, truth, rfType=rf_type)
+        fit = voxel_fit(fit0, ts, quickPrefit=1, rfType=rf_type, **empty)
+        assert fit.r2 > 0.999 and fit.canonical.get("amplitudeRatio", None) is None
+    fp = MatStruct(stim=stim, algorithm="", optimDisplay="off", verbose=1, timelag=1.0, tau=0.6,
+                   exponent=6.0, diffOfGamma=0, amplitudeRatio=0.3, timelag2=2.0, tau2=1.2,
+                   exponent2=6.0)
+    said = []
+    F.set_fit_params(fp, matlab=True, disp=said.append)
+    assert said[0].startswith("(pRFFit) !!! Fit constraints ignored for algorithm:  (if")
+    assert said[1] == "(pRFFit) No algorithm provided. Using Default: Nelder-Mead-Bnd"
+    assert fp.algorithm == "nelder-mead-bnd"
+    # a missing field with initParams given (the voxels' calls): MATLAB reads it only in the
+    # block initParams skips -- no error either
+    fp2 = MatStruct(stim=stim, optimDisplay="off", verbose=0, initParams=np.array([[0, 0, 4.0]]))
+    F.set_fit_params(fp2, matlab=True, disp=quiet)
+    assert fp2.algorithm == "nelder-mead-bnd"
+
+
+def test_interrogator_prefit_key_includes_canonical_params():
+    base = MatStruct(**ftp())
+    base.initParams = np.array([[0, 0, 4.0]])
+    a = base.copy(deep=False)
+    a.canonicalFunction = "rmHrfTwoGammas"
+    a.canonicalParams = np.array([[5.4, 5.2, 10.8, 7.35, 0.35]])
+    b = a.copy(deep=False)
+    b.canonicalParams = np.array([[5.0, 5.2, 10.8, 7.35, 0.35]])
+    keys = {F._interrogator_prefit_key(None, 1, s) for s in (base, a, b)}
+    assert len(keys) == 3
+
+
+def test_scan_length_warning_and_beta_each_scan_resampled():
+    """A stimulus longer than the run: pRFFit's mrWarnDlg text is the same for every voxel of
+    the scan (a driver relays it once per scan: SCAN_LENGTH_WARNING), and the model is resampled
+    to the run. betaEachScan with applyFiltering off on such a resampled model fits (MATLAB's
+    scaleAndOffset gets a row there and stops)."""
+    stim = bar_stim()
+    n_stim = stim[0].im.shape[2]
+    n_run = n_stim - 6
+    # (stimulus times from 0: a run time before the first stimulus time would resample to NaN,
+    # as MATLAB's timeseries resample does not extrapolate)
+    stim[0]["t"] = (np.arange(n_stim) * 1.5).reshape(1, -1)
+    ci = single_concat_info(n_run)
+    warned = []
+    fit0 = F.pRFFit(None, 1, None, None, None, stim=stim, concatInfo=ci,
+                    fitTypeParams=ftp(quickPrefit=1), returnPrefit=True, framePeriod=1.5,
+                    junkFrames=0.0, disp=quiet, warn=warned.append)
+    want = "(pRFFit) Data length of %i for scan 1 (concatNum:1) does not match stimfile length " \
+           "%i" % (n_run, n_stim)
+    assert warned == [want] and want.startswith(F.SCAN_LENGTH_WARNING)
+    assert fit0.prefit.modelResponse.shape == (196, n_run)
+    for kw in ({}, {"betaEachScan": 1, "applyFiltering": 0}):
+        for vox, truth in ((7, [2.3, -1.4, 1.3]), (8, [-3.0, 2.0, 2.0])):
+            ts = 100 + model_series(fit0, truth, quickPrefit=1, **kw)
+            warned.clear()
+            fit = F.pRFFit(None, 1, vox, 20, 3, stim=stim, concatInfo=fit0.concatInfo,
+                           prefit=fit0.prefit, fitTypeParams=ftp(quickPrefit=1, **kw), tSeries=ts,
+                           framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo,
+                           disp=quiet, warn=warned.append)
+            assert warned == [want]
+            if kw:
+                # (the model only mean-removed while the series is detrended: not an exact fit)
+                assert np.isfinite(fit.r2) and fit.r2 > 0.9, fit.r2
+                np.testing.assert_allclose(np.ravel(fit.params)[:2], truth[:2], atol=0.5)
+            else:
+                assert fit.r2 > 0.999, (kw, fit.r2)
+
+
+def test_parse_args_forms():
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    said = []
+    fit = F.pRFFit(None, 1, None, None, None, stim=stim, concatInfo=ci, getModelResponse=1,
+                   fitTypeParams=ftp(), framePeriod=1.5, junkFrames=0.0, disp=said.append,
+                   returnPrefit=True)
+    assert "(pRFFit) Must pass in params when using getModelResponse" in said
+    assert "prefit" in fit
+    # fewer than five arguments: MATLAB's help, nothing returned
+    assert F.pRFFit(None, 1, disp=quiet) is None
+    # justGetStimImage returns the stim cell
+    out = F.pRFFit(None, 1, None, None, None, stim=stim, concatInfo=ci, justGetStimImage=1,
+                   fitTypeParams=ftp(), framePeriod=1.5, junkFrames=0.0, disp=quiet)
+    assert out == stim
+    # the dispstr (MATLAB's two sprintfs)
+    lines = []
+    fit0 = first_call(stim, ci, quickPrefit=1)
+    ts = 100 + model_series(fit0, [2.5, -1.625, 1.0])
+    F.pRFFit(None, 1, 10, 20, 3, stim=stim, concatInfo=fit0.concatInfo, prefit=fit0.prefit,
+             fitTypeParams=ftp(quickPrefit=1, verbose=1), tSeries=ts, framePeriod=1.5,
+             junkFrames=0.0, paramsInfo=fit0.paramsInfo, dispIndex=7, dispN=250,
+             disp=lines.append)
+    assert lines[-1].startswith("Voxel   7/250: [10 20  3] r2=1.00 polarAngle=")
+
+
+def test_concat_info_quirks():
+    """A concatInfo passed in is marked isConcat (MATLAB's pRFFit does so for pRF.m's own single
+    scan concatInfo too) -- on a copy: the caller's struct is not changed. Junk frames given are
+    dropped and added to totalJunkedFrames once."""
+    stim = bar_stim()
+    n = stim[0].im.shape[2]
+    ci = single_concat_info(n)
+    fit0 = first_call(stim, ci, quickPrefit=1)
+    assert fit0.concatInfo.isConcat is True and ci.isConcat is False
+    # (percentTSeries runs before the junk frames are dropped, as in MATLAB: junk at the
+    # baseline leaves the rest's normalisation unchanged)
+    ts = np.concatenate([[100.0, 100.0], 100 + model_series(fit0, [2.5, -1.625, 1.0])])
+    said = []
+    stim2 = [s.copy(deep=False) for s in stim]
+    fit = F.pRFFit(None, 1, 10, 20, 3, stim=stim2, concatInfo=ci, prefit=fit0.prefit,
+                   fitTypeParams=ftp(quickPrefit=1), tSeries=ts, framePeriod=1.5, junkFrames=2.0,
+                   paramsInfo=fit0.paramsInfo, disp=said.append)
+    assert "(pRFFit) Dropping 2 junk frames" in said
+    assert fit.r2 > 0.999
+
+
+def test_nan_tseries_and_unknown_algorithm():
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    fit0 = first_call(stim, ci, quickPrefit=1)
+    ts = 100 + model_series(fit0, [2.5, -1.625, 1.0])
+    bad = ts.copy()
+    bad[4] = np.nan
+    said = []
+    assert F.pRFFit(None, 1, 10, 20, 3, stim=stim, concatInfo=ci, prefit=fit0.prefit,
+                    fitTypeParams=ftp(quickPrefit=1, verbose=1), tSeries=bad, framePeriod=1.5,
+                    junkFrames=0.0, paramsInfo=fit0.paramsInfo, disp=said.append) is None
+    assert "Nan found in tSeries for voxel [10 20 3]" in said[-1]
+    # an unknown algorithm: MATLAB's message, the fit struct as far as it got (no r2)
+    said.clear()
+    out = voxel_fit(fit0, ts, quickPrefit=1, algorithm="simplex")
+    assert "r2" not in out and "prefit" in out
+
+
+# ----------------------------------------------------------------------------------------------
+# the prefit
+# ----------------------------------------------------------------------------------------------
+def test_prefit_picks_the_true_grid_point():
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    fit0 = first_call(stim, ci, quickPrefit=1)
+    pre = fit0.prefit
+    assert pre.modelResponse.shape == (196, stim[0].im.shape[2])
+    np.testing.assert_allclose(pre.x[:7, 0], mcolon(-0.375, 0.125, 0.375).ravel() * 20)
+    k = 3 + 7 * 2 + 49 * 1                          # x = 0*20 ... the grid point (0, -3.25, 1)
+    truth = [pre.x[k, 0], pre.y[k, 0], pre.rfHalfWidth[k, 0]]
+    ts = 100 + model_series(fit0, truth)
+    # the voxel's normalised series as pRFFit makes it (percentTSeries for a single scan)
+    from mrpytools.analysis.signalproc import percent_tseries
+    pts = percent_tseries(ts, detrend="Linear", spatial_normalization="Divide by mean",
+                          subtract_mean="Yes", temporal_normalization="No")
+    maxr, best, r = F.best_prefit(pre.modelResponse, pts)
+    assert best == k + 1 and maxr == pytest.approx(1.0, abs=1e-12)
+    fit = voxel_fit(fit0, ts, quickPrefit=1, prefitOnly=1)
+    np.testing.assert_array_equal(fit.params, [truth])
+    assert fit.bestFitVoxel == k + 1 and fit.r2 == pytest.approx(1.0)
+    assert fit.modelResponse is pre.modelResponse   # MATLAB returns the whole prefit matrix
+
+
+def test_prefit_rows_normalised_as_matlab():
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    fit0 = first_call(stim, ci, quickPrefit=1)
+    pre = fit0.prefit
+    for k in (0, 50, 195):
+        m = model_series(fit0, [pre.x[k, 0], pre.y[k, 0], pre.rfHalfWidth[k, 0]], quickPrefit=1)
+        want = (m - m.mean()) / np.sqrt(np.sum(m ** 2))
+        np.testing.assert_allclose(pre.modelResponse[k], want, rtol=1e-12, atol=1e-15)
+
+
+def test_percent_tseries_linear_equals_signalproc():
+    from mrpytools.analysis.signalproc import percent_tseries
+    rng = np.random.default_rng(5)
+    ts = 1000 + 5 * rng.standard_normal(168) + np.linspace(0, 20, 168)
+    np.testing.assert_allclose(F.percent_tseries_linear(ts), percent_tseries(
+        ts, detrend="Linear", spatial_normalization="Divide by mean", subtract_mean="Yes",
+        temporal_normalization="No"), rtol=1e-12, atol=1e-12)
+    said = []
+    F.percent_tseries_linear(-ts, warn=said.append)
+    assert said and "negative value" in said[0]
+
+
+def test_best_prefit_nan_and_ties():
+    M_ = np.array([[np.nan, np.nan], [1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    maxr, best, r = F.best_prefit(M_, [3.0, -1.0])
+    assert best == 2                                # the first of equal values, NaN left out
+    maxr, best, r = F.best_prefit(np.full((3, 2), np.nan), [1.0, 2.0])
+    assert np.isnan(maxr) and best == 1
+
+
+# ----------------------------------------------------------------------------------------------
+# parameter recovery
+# ----------------------------------------------------------------------------------------------
+RECOVERY = {
+    "gaussian": [2.3, -1.4, 1.3],
+    "gaussian-hdr": [2.3, -1.4, 1.3, 1.6, 0.9],
+    "gaussian-css": [2.3, -1.4, 1.3, 0.6],
+    "gaussian-diffs": [2.3, -1.4, 1.3, 2.5, 1.0, 0.3],
+    "gaussian-divs": [2.3, -1.4, 1.3, 2.5, 0.5],
+    "divNorm": [2.3, -1.4, 1.3, 4.0, 1.0, 0.5, 10.0, 100.0],
+}
+
+
+@pytest.mark.parametrize("rf_type", list(RECOVERY))
+def test_recovery_noise_free(rf_type):
+    """A time series made from known parameters (the model the port fits) is fitted back by
+    nelder-mead to r2 = 1; the centre and width -- and the exponent, the HRF's lag and width --
+    are recovered (the gains of the surround models trade off against each other)."""
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    fit0 = first_call(stim, ci, quickPrefit=1, rfType=rf_type)
+    truth = RECOVERY[rf_type]
+    ts = 1000 + 10 * model_series(fit0, truth, rfType=rf_type)
+    info = {}
+    fit = voxel_fit(fit0, ts, info, quickPrefit=1, rfType=rf_type)
+    assert fit.r2 > 0.9999, (rf_type, fit.r2, fit.params)
+    got = np.ravel(fit.params)
+    tol = {"gaussian": 2e-3, "gaussian-css": 2e-2, "gaussian-hdr": 2e-2}.get(rf_type, 0.15)
+    np.testing.assert_allclose(got[:3], truth[:3], atol=tol, err_msg=rf_type)
+    if rf_type in ("gaussian-hdr", "gaussian-css"):
+        np.testing.assert_allclose(got[3:], truth[3:], atol=0.05, err_msg=rf_type)
+    assert fit.polarAngle == pytest.approx(np.arctan2(got[1], got[0]))
+    assert fit.eccentricity == pytest.approx(np.hypot(got[0], got[1]))
+    assert fit.std == got[2] and fit.rfType == rf_type
+
+
+@pytest.mark.parametrize("algorithm", ["nelder-mead", "nelder-mead-bnd", "levenberg-marquardt"])
+def test_recovery_algorithms_with_noise(algorithm):
+    stim = bar_stim(n_runs=2)
+    ci = concat_info(stim)
+    fit0 = first_call(stim, ci)
+    truth = [-3.1, 2.2, 1.8]
+    clean = model_series(fit0, truth)
+    rng = np.random.default_rng(7)
+    for noise, tol in ((0.0, 2e-3), (0.15 * clean.std(), 0.25)):
+        ts = 3 * clean + noise * rng.standard_normal(clean.size)
+        info = {}
+        fit = voxel_fit(fit0, ts, info, algorithm=algorithm)
+        np.testing.assert_allclose(np.ravel(fit.params), truth, atol=tol, err_msg=(algorithm, noise))
+        if noise == 0:
+            assert fit.r2 > 0.99999
+        assert fit.r.shape == (1, 2)
+        assert info["exitflag"] in (1, 2, 3)
+        if algorithm == "levenberg-marquardt":
+            assert info["output"]["algorithm"] == "trust-region-reflective"
+
+
+def _lm_jacobians(fit0, ts, at, single, step=None):
+    """The 'levenberg-marquardt' residual's Jacobian at ``at``: forward differences with
+    lsqnonlin's step (sqrt(eps)*max(|x|,1)) on the model computed with single or double
+    stimulus products -- or, with ``step``, central differences in double (the reference)."""
+    from mrpytools.analysis.prf import optim as O
+    fp = MatStruct()
+    for k, v in ftp(algorithm="levenberg-marquardt").items():
+        fp[k] = v
+    fp.stim = fit0.stim
+    fp.concatInfo = fit0.concatInfo.copy(deep=False)
+    fp.framePeriod = 1.5
+    fp.optimDisplay = "off"
+    fp.dispFit = 0
+    for k, v in fit0.paramsInfo.items():
+        fp[k] = v
+    F.set_fit_params(fp, disp=quiet)
+    ctx = F._Ctx(False, quiet, quiet, None)
+    ctx.double = not single
+    t = F.percent_tseries_linear(ts)
+    fun = lambda p: F.get_model_residual(np.ravel(p), t, fp, ctx=ctx)[0]  # noqa: E731
+    x = np.asarray(at, dtype=float)
+    if step is None:
+        n = x.size
+        return O._fd_jacobian(fun, x, fun(x), np.full(n, -np.inf), np.full(n, np.inf),
+                              np.ones(n), (), x.shape)
+    J = np.empty((t.size, x.size))
+    for j in range(x.size):
+        h = step * max(1.0, abs(x[j]))
+        e = np.zeros(x.size)
+        e[j] = h
+        J[:, j] = (fun(x + e) - fun(x - e)) / (2 * h)
+    return J
+
+
+def test_lm_single_precision_jacobian_is_noise():
+    """The finding behind the 'levenberg-marquardt' fix: with a single stimulus (MATLAB's) the
+    forward-difference Jacobian of the residual is rounding noise -- every column off by more
+    than half its size --; computed in double (the port's default for lsqnonlin) it is the
+    derivative to 1e-5. MATLAB_LM_SINGLE (or matlab=True) keeps single: the same fit."""
+    stim32 = bar_stim(dtype=np.float32)
+    ci = single_concat_info(stim32[0].im.shape[2])
+    fit0 = first_call(stim32, ci, algorithm="levenberg-marquardt")
+    ts = 1000 + 10 * model_series(fit0, [2.3, -1.4, 1.3])
+    at = [2.0, -1.0, 1.6]
+    ref = _lm_jacobians(fit0, ts, at, single=False, step=1e-5)
+    err = lambda J: np.linalg.norm(J - ref, axis=0) / np.linalg.norm(ref, axis=0)  # noqa: E731
+    e_single = err(_lm_jacobians(fit0, ts, at, single=True))
+    e_double = err(_lm_jacobians(fit0, ts, at, single=False))
+    assert np.all(e_single > 0.5), e_single
+    assert np.all(e_double < 1e-5), e_double
+    a = voxel_fit(fit0, ts, algorithm="levenberg-marquardt")
+    b = F.pRFFit(None, 1, 10, 20, 3, stim=fit0.stim, concatInfo=fit0.concatInfo,
+                 prefit=fit0.prefit, fitTypeParams=ftp(algorithm="levenberg-marquardt"),
+                 tSeries=ts, framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo,
+                 disp=quiet, warn=quiet, matlab=True)
+    np.testing.assert_allclose(np.ravel(a.params), [2.3, -1.4, 1.3], atol=1e-3)
+    assert a.r2 >= b.r2 - 1e-9
+    old = F.MATLAB_LM_SINGLE
+    try:
+        F.MATLAB_LM_SINGLE = True
+        assert not F.fit_in_double(ftp(algorithm="levenberg-marquardt"))
+        c = voxel_fit(fit0, ts, algorithm="levenberg-marquardt")
+    finally:
+        F.MATLAB_LM_SINGLE = old
+    np.testing.assert_array_equal(c.params, b.params)
+    assert c.r2 == b.r2
+    assert F.fit_in_double(ftp(algorithm="levenberg-marquardt"))
+    assert not F.fit_in_double(ftp(algorithm="levenberg-marquardt"), matlab=True)
+    assert not F.fit_in_double(ftp(algorithm="nelder-mead-bnd"))
+
+
+# ----------------------------------------------------------------------------------------------
+# getModelResponse, the hdr model on a concatenation, the figure, the interrogator
+# ----------------------------------------------------------------------------------------------
+def test_get_model_response_form():
+    stim = bar_stim(n_runs=2)
+    ci = concat_info(stim)
+    fit0 = first_call(stim, ci, quickPrefit=1)
+    m = model_series(fit0, [1.0, 2.0, 1.5])
+    out = F.pRFFit(None, 1, 10, 20, 3, stim=stim, getModelResponse=1, params=[1.0, 2.0, 1.5],
+                   concatInfo=fit0.concatInfo, fitTypeParams=ftp(), paramsInfo=fit0.paramsInfo,
+                   tSeries=3 * m + 1, framePeriod=1.5, junkFrames=0.0, disp=quiet)
+    # MATLAB's order: [residual fit.modelResponse fit.rfModel] = ..., then fit.p, fit.canonical,
+    # fit.tSeries
+    assert list(out.keys()) == ["modelResponse", "rfModel", "p", "canonical", "tSeries"]
+    np.testing.assert_allclose(out.modelResponse.ravel(), 3 * m + 1, rtol=1e-12)
+    assert out.rfModel.shape == stim[0].x.shape
+    assert out.canonical.time.shape[0] == 1 and out.p.std == 1.5
+    # pRF.m passes rawParams(:,1), a column: the same as the row
+    col = F.pRFFit(None, 1, 10, 20, 3, stim=stim, getModelResponse=1,
+                   params=np.array([[1.0], [2.0], [1.5]]), concatInfo=fit0.concatInfo,
+                   fitTypeParams=ftp(), paramsInfo=fit0.paramsInfo, tSeries=3 * m + 1,
+                   framePeriod=1.5, junkFrames=0.0, disp=quiet)
+    np.testing.assert_array_equal(col.modelResponse, out.modelResponse)
+    assert (col.p.x, col.p.y, col.p.std) == (1.0, 2.0, 1.5)
+
+
+def test_hdr_model_on_a_concatenation():
+    """MATLAB stops (index error in getModelResidual's resample): matlab=True raises; the port
+    gives each run of a concatenation its own frames."""
+    stim = bar_stim(n_runs=2)
+    ci = concat_info(stim)
+    fit0 = first_call(stim, ci, quickPrefit=1, rfType="gaussian-hdr")
+    assert fit0.prefit.modelResponse.shape[1] == ci.runTransition[-1, 1]
+    with pytest.raises(IndexError):
+        F.pRFFit(None, 1, None, None, None, stim=stim, concatInfo=ci,
+                 fitTypeParams=ftp(quickPrefit=1, rfType="gaussian-hdr"), returnPrefit=True,
+                 framePeriod=1.5, junkFrames=0.0, disp=quiet, matlab=True)
+
+
+def a_view(tmp_path, monkeypatch):
+    """A view on a tiny synthetic session (tests/_session_factory.py, in tmp_path): pRFFit
+    calls with a view may ask and draw; the calls here pass everything, so its data are not
+    read."""
+    from _session_factory import make_session
+    data = 100 + np.random.default_rng(3).standard_normal((3, 3, 2, 12))
+    return make_session(str(tmp_path / "s"), [data], junk=0, monkeypatch=monkeypatch)
+
+
+def test_disp_model_fit_figure(headless_ui, tmp_path, monkeypatch):
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    fit0 = first_call(stim, ci, quickPrefit=1)
+    ts = 100 + model_series(fit0, [2.5, -1.625, 1.0])
+    args = dict(stim=stim, concatInfo=fit0.concatInfo, prefit=fit0.prefit,
+                fitTypeParams=ftp(quickPrefit=1), tSeries=ts, framePeriod=1.5, junkFrames=0.0,
+                paramsInfo=fit0.paramsInfo, dispFit=1, disp=quiet, warn=quiet)
+    # without a view (a worker, a compute stage): never drawn
+    F.pRFFit(None, 1, 10, 20, 3, **args)
+    assert not [c for c in headless_ui.calls if c.name in ("show_figure", "figure_update")]
+    v = a_view(tmp_path, monkeypatch)
+    fit = F.pRFFit(v, 1, 10, 20, 3, **args)
+    shown = [c for c in headless_ui.calls if c.name in ("show_figure", "figure_update")]
+    assert len(shown) == 1                       # headless: only the last evaluation is drawn
+    spec = headless_ui.figures[-1].spec
+    assert spec.name == "pRFFit_getModelResidual" and (spec.nrows, spec.ncols) == (4, 4)
+    p1, p2, p3 = spec.panels
+    assert (p1.row, p1.col, p1.rowspan, p1.colspan) == (0, 0, 4, 3)
+    assert (p2.row, p2.col, p2.rowspan) == (1, 3, 3)
+    # (mlrnum2str gives at least one decimal: MATLAB's getSigFigs starts at 1)
+    assert p1.title.startswith("x: ") and "\n(timelag: 1.0 tau: 0.6 exponent: 6.0)" in p1.title
+    np.testing.assert_array_equal(p2.image.data, np.flipud(
+        M.gaussian_rf(stim[0].x, stim[0].y, fit.x, fit.y, fit.std).T))
+    assert p2.image.xdata == (-10.0, 10.0) and p2.image.ydata == (-6.5, 6.5)
+    assert p1.xlabel == "Time (sec)" and p1.ylabel == "BOLD (% sig change)"
+
+
+def test_interrogator(headless_ui, monkeypatch, prf_session_dir):
+    from mrpytools.core.mlr import open_session
+    from mrpytools.core.view import new_view, view_set
+    open_session(prf_session_dir)
+    v = new_view()
+    view_set(v, "curGroup", 1)
+    stim = saved_stim(prf_session_dir, "240228_stim04.mat")
+    from mrpytools.analysis.prf import stimulus as S_
+    monkeypatch.setattr(S_, "get_stim", lambda v_, scan, fp, **k: [s.copy(deep=False) for s in stim])
+    F.clear_interrogator_state()
+    asked = []
+
+    def ask(v_):
+        asked.append(1)
+        return ftp(quickPrefit=1)
+
+    monkeypatch.setattr(F, "_ask_fit_type_params", ask)
+    computed = []
+    real = F.prefit_model_responses
+    monkeypatch.setattr(F, "prefit_model_responses",
+                        lambda *a, **k: computed.append(1) or real(*a, **k))
+    said = []
+    fit = F.pRFFit(v, 1, 1, 68, 19, 16, [], disp=said.append)
+    assert asked == [1] and computed == [1] and fit.r2 > 0.3
+    spec = headless_ui.figures[-1].spec
+    assert spec.name == "pRFFit_getModelResidual"
+    # the next click: the parameters asked before, the prefit kept (same scan and settings)
+    fit2 = F.pRFFit(v, 1, 1, 60, 26, 15, [], disp=said.append)
+    assert asked == [1] and computed == [1] and fit2 is not None
+    assert any("Using already set parameters" in s for s in said)
+    # shift asks again; another rfType computes its own prefit
+    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_: asked.append(2) or
+                        ftp(quickPrefit=1, rfType="gaussian-css"))
+    F.pRFFit(v, 1, 1, 68, 19, 16, [], shift_down=True, disp=quiet)
+    assert asked == [1, 2] and computed == [1, 1]
+    # cancelled: nothing
+    F.clear_interrogator_state()
+    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_: None)
+    assert F.prf_fit_interrogator(v, 1, 1, 68, 19, 16, []) is None
+
+
+# ----------------------------------------------------------------------------------------------
+# the user's retinotopy session (read only): worker calls equal view calls
+# ----------------------------------------------------------------------------------------------
+def saved_stim(session, name):
+    """pRFGetStimImageFromStimfile's stim for a stimfile holding pRFStimImage, flips off: the
+    saved image, each frame fliplr'ed (MATLAB's default y flip)."""
+    m = loadmat(os.path.join(session, "Etc", name))
+    st = m["pRFStimImage"].copy(deep=False)
+    st["im"] = np.asfortranarray(st.im[:, ::-1, :])
+    return st
+
+
+def test_worker_calls_equal_view_calls(prf_session_dir):
+    from mrpytools.core.mlr import open_session
+    from mrpytools.core.view import new_view, view_set
+    from mrpytools.io.tseries import load_tseries
+    open_session(prf_session_dir)
+    v = new_view()
+    view_set(v, "curGroup", 1)
+    stim = [saved_stim(prf_session_dir, "240228_stim04.mat")]
+    params = ftp(quickPrefit=1, algorithm="nelder-mead-bnd")
+    # pRF.m's first call with the view; then the same with everything passed (v None)
+    a0 = F.pRFFit(v, 1, None, None, None, stim=stim, fitTypeParams=params, returnPrefit=True,
+                  disp=quiet)
+    assert a0.concatInfo.isConcat is False and a0.concatInfo.runTransition.tolist() == [[1, 168]]
+    b0 = F.pRFFit(None, 1, None, None, None, stim=stim, fitTypeParams=params, returnPrefit=True,
+                  concatInfo=single_concat_info(168), framePeriod=1.5, junkFrames=0.0, disp=quiet)
+    np.testing.assert_array_equal(a0.prefit.modelResponse, b0.prefit.modelResponse)
+    raw = np.ravel(load_tseries(v, 1, 16, None, 68, 19))
+    a = F.pRFFit(v, 1, 68, 19, 16, stim=stim, fitTypeParams=params, disp=quiet,
+                 concatInfo=a0.concatInfo, prefit=a0.prefit, paramsInfo=a0.paramsInfo)
+    b = F.pRFFit(None, 1, 68, 19, 16, stim=stim, concatInfo=a0.concatInfo, prefit=a0.prefit,
+                 fitTypeParams=params, tSeries=raw, framePeriod=1.5, junkFrames=0.0,
+                 paramsInfo=a0.paramsInfo, disp=quiet)
+    np.testing.assert_array_equal(a.params, b.params)
+    assert a.r2 == b.r2 and np.array_equal(a.r, b.r)
+    # in a spawned worker process: the same numbers
+    ctx = mp.get_context("spawn")
+    with ctx.Pool(1) as pool:
+        c = pool.apply(_worker_fit, (stim, a0.concatInfo, a0.prefit, params, raw, a0.paramsInfo))
+    np.testing.assert_array_equal(c[0], b.params)
+    assert c[1] == b.r2 and c[2] == []
+
+
+def _worker_fit(stim, ci, prefit, params, raw, info):
+    import sys
+    from mrpytools.analysis.prf.fit import pRFFit
+    fit = pRFFit(None, 1, 68, 19, 16, stim=stim, concatInfo=ci, prefit=prefit,
+                 fitTypeParams=params, tSeries=raw, framePeriod=1.5, junkFrames=0.0,
+                 paramsInfo=info, disp=lambda s: None, warn=lambda s: None)
+    # nothing of mlr or the view model was even imported in the worker
+    touched = sorted(m for m in sys.modules if m.startswith("mrpytools.core")
+                     and m != "mrpytools.core.memo")
+    return fit.params, fit.r2, touched
+
+
+def test_session_stim_matches_get_stim(prf_session_dir):
+    """S's get_stim (analysis/prf/stimulus.py) gives the saved image as this test's loader does."""
+    stimulus = pytest.importorskip("mrpytools.analysis.prf.stimulus")
+    from mrpytools.core.mlr import open_session
+    from mrpytools.core.view import new_view, view_set
+    open_session(prf_session_dir)
+    v = new_view()
+    view_set(v, "curGroup", 1)
+    stimulus.clear_stim_cache()
+    got = stimulus.get_stim(v, 1, MatStruct(**ftp()))
+    want = saved_stim(prf_session_dir, "240228_stim04.mat")
+    assert len(got) == 1
+    np.testing.assert_array_equal(got[0]["im"], want.im)
+    np.testing.assert_array_equal(np.ravel(got[0]["t"]), np.ravel(want.t))

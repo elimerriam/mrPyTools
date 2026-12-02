@@ -77,6 +77,8 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | mralign | mralign_check.m | `mralign_check('~/dataLocal/freesurfer/s0017b/surfRelax/0017b_mprage_pp.img', '~/data/s001720171026/Anatomy/anat01_mr_0050.nii')` | test_align_reference.py |
 | mralignfile | mralignfile_check.m | `mralignfile_check` | test_align_file_reference.py |
 | mraligndisplay | mraligndisplay_check.m | `mraligndisplay_check` | test_align_display_reference.py |
+| prffit | prffit_check.m | `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_fit_reference.py |
+| prf | prf_check.m | `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
@@ -733,3 +735,36 @@ in src/mrpytools/align/runner.py), measured from `mraligndisplay_check`'s record
 checkAlignmentGUI's figure in pixels and characters (2026-12-01;
 tests/test_align_display_reference.py checks it). On another Mac, or after a change of MATLAB's
 default font, the same record gives the new numbers.
+
+## pRF (v2) validation against MATLAB (two scripts)
+
+Analysis > pRF Analysis (v2), the port of the gru plugin pRFv2, is validated on the user's 7T
+retinotopy session, **read only** (neither script writes into it: no pRF.m without a stand-in for
+saveAnalysis, never saveStimImage). With mrLoadRet not running:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath(genpath('~/proj/mgl')); addpath ~/proj/mrPyTools/validation
+prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')
+prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')
+```
+
+`prffit_check` writes `validation/reference_prffit.mat` for `pytest tests/test_prf_fit_reference.py
+-rs` (about 12-15 minutes; the Statistics Toolbox for corr, the Optimization Toolbox for the
+lsqnonlin parts, which skip without it): (A) synthetic inputs it makes and keeps -- the HRFs, each
+model file's commands, scaleAndOffset, applyConcatFiltering, getModelResidual, fminsearchbnd,
+lsqnonlin (which algorithm it runs, also in pRFFit's seven-argument form), resample, corr, median;
+(B) the session: voxels chosen with the pRFNext r2 overlay, Raw scan 1 and Concatenation scan 1
+fitted as pRF.m calls pRFFit (through a temporary copy of pRFFit.m with recorder lines, checked
+against the original on one voxel) -- the prefit, gaussian with all three algorithms, the seven
+rfTypes on Raw scan 1, gaussian-hdr on the concatenation (where MATLAB is expected to stop).
+`MRPY_SLOW_TESTS=1` redoes every voxel's fits in Python.
+
+`prf_check` writes `validation/reference_prf.mat` for `pytest tests/test_prf_reference.py -rs`
+(about 10 minutes; it opens an mgl window eight times -- part A's redraws: leave it alone): (A) the
+eight Raw runs' saved pRFStimImage and the images mgl redraws now, and the stim cell of Raw scan 1
+and Concatenation scan 1 as pRFFit returns it; (B) pRFGUI's rows through a recording dialog
+stand-in; (C) pRF.m on a 6-voxel ROI made in memory, with saveAnalysis shadowed by a recorder (the
+installed analysis recorded); (D) pRFPlot's figure for one voxel; (E) a literal transcription of
+getVoxelRestriction on the session's surface base (loaded read only) and a flat made from it. The
+Parallel Computing Toolbox's Pool.AutoCreate is switched off for the run and restored;
+~/.mrDefaults.mat is put back. Then `python tools/reference_manifest.py --update prffit prf`.

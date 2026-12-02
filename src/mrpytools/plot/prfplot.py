@@ -1,0 +1,473 @@
+"""pRFv2's ``pRFPlot.m``: the interrogator of the pRF analysis' overlays (r2, polarAngle,
+eccentricity, rfHalfWidth name it), registered by plugins/pRFv2.py.
+
+A click on a voxel the analysis fitted shows, in the graph window (selectGraphWin):
+
+* the voxel's time series ('k.-') with the model's response ('r-'), the runs' boundaries of a
+  concatenation, and the two-line title -- [x y z], r^2, polarAngle (degrees), eccentricity,
+  rfHalfWidth, rfType, the RF centre [x= y=] and the correlation of each run --, with the grey
+  rectangle that marks the five volumes shown below;
+* the RF (imagesc of the model's RF on the stimulus' degrees, axis equal and tight, white dotted
+  axes at 0);
+* the canonical HRF ('lag: tau:');
+* the stimulus of five volumes (t-4 .. t, starting at t = 50) in grey with the RF in red over
+  it: moving the mouse over the time series moves the rectangle and the five volumes
+  (pRFPlotMoveMouse) -- the figure's ``on_move``.
+
+The model comes from analysis/prf/fit.py pRFFit (getModelResponse with the voxel's stored
+params). A voxel the analysis did not fit -- or any voxel with Shift held down -- is fitted
+now (pRFFit's interrogator form: with Shift its parameter dialog asks again) and the four
+overlays get its values (overlayDataReplace), as MATLAB does; no figure then (pRFFit's own
+'pRFFit_getModelResidual' window shows the fit).
+
+When the click is inside ROIs (and without Shift), the window 'pRFPlotROI' shows each ROI's
+voxels above the r2 overlay's minimum (pRFPlotROI): the RF coverage (circles of rfHalfWidth,
+darker for higher r2), the RF centres, eccentricity against rfHalfWidth with an r2-weighted
+line fitted within 6 degrees, and for gaussian-hdr the histograms of the HRF parameters with
+jgMatlab's plotmean (an arrow and the mean's value: :func:`plot_mean`). As MATLAB's global
+gpRFPlotROI, it is drawn again only when the ROIs, the r2 minimum, the analysis, the scan or
+the group changed. MATLAB's ``axis square`` there (a square box with the stimulus' limits) has
+no FigureSpec equivalent: the coverage and centre panels keep MATLAB's limits and take their
+grid cell's shape (docs/differences.md, "pRF analysis (v2)").
+
+The time series' axis is MATLAB's ``axis tight`` once, when the figure is drawn -- around the
+time series and the rectangle at :data:`START_T` --, and pRFPlotMoveMouse follows the mouse
+inside that axis; vline / hline are MATLAB's dotted black ('k:') by default.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ..core.mlr import mlr
+from ..core.view import view_get, view_set
+from ..io.matfile import MatStruct, is_empty
+from ..mlab import as_cell_items, mcolon, mround
+from .figure import BLACK, FigureSpec, Image, Panel, Trace
+
+__all__ = ["prf_plot", "pRFPlot", "PRFPlot", "prf_plot_roi_spec", "r2d", "plot_circle", "parula",
+           "plot_mean", "ROI_WINDOW", "START_T"]
+
+#: mlrSmartfig('pRFPlotROI','reuse')
+ROI_WINDOW = "pRFPlotROI"
+#: gpRFPlot.t: the first volume of the stimulus panels ('FIX: Start time')
+START_T = 50
+WHITE = (1.0, 1.0, 1.0)
+RECT_GRAY = (0.7, 0.7, 0.7)
+
+_ROI_STATE: dict = {}             # MATLAB's global gpRFPlotROI
+
+# MATLAB's default colormap since R2014b, parula, which imagesc uses in pRFPlot's RF panel: its
+# exact 256 entries are MathWorks' table; these anchors (every tenth of the map, read off
+# parula(11) to four decimals) interpolated linearly give a map within ~0.01 of it.
+_PARULA_ANCHORS = np.array([
+    [0.2422, 0.1504, 0.6603], [0.2803, 0.2782, 0.9221], [0.2440, 0.4358, 0.9988],
+    [0.1540, 0.5902, 0.9218], [0.0297, 0.7082, 0.8163], [0.1938, 0.7758, 0.6251],
+    [0.5044, 0.7993, 0.3480], [0.8634, 0.7406, 0.1596], [0.9892, 0.8136, 0.1885],
+    [0.9572, 0.9070, 0.1182], [0.9769, 0.9839, 0.0805]])
+
+
+def parula(m=256) -> np.ndarray:
+    """MATLAB's parula(m), approximated (see _PARULA_ANCHORS)."""
+    pos = np.linspace(0, 1, _PARULA_ANCHORS.shape[0])
+    q = np.linspace(0, 1, int(m))
+    return np.column_stack([np.interp(q, pos, _PARULA_ANCHORS[:, k]) for k in range(3)])
+
+
+def _num(x, default=None):
+    if x is None or is_empty(x):
+        return default
+    a = np.ravel(np.asarray(x, dtype=float))
+    return float(a[0]) if a.size else default
+
+
+def r2d(angle):
+    """pRFPlot.m's r2d: radians to degrees, wrapped into [-360, 360]."""
+    deg = np.asarray(angle, dtype=float) / (2 * np.pi) * 360
+    while np.sum(deg > 360):
+        deg = deg - (deg > 360) * 360
+    while np.sum(deg < -360):
+        deg = deg + (deg < -360) * 360
+    return deg
+
+
+def plot_circle(xc, yc, radius, color) -> Trace:
+    """plotCircle: the circle of points 0:0.01:2*pi, 'k-' in ``color``."""
+    a = mcolon(0, 0.01, 2 * np.pi).ravel()
+    return Trace(xc + radius * np.cos(a), yc + radius * np.sin(a), "line", tuple(color))
+
+
+def _sprintf_list(r) -> str:
+    """num2str(r,'%0.2f ') of a row: the numbers each with two decimals, separated by blanks
+    (MATLAB's num2str trims the format's trailing blank)."""
+    return " ".join("%0.2f" % float(x) for x in np.ravel(r))
+
+
+def _overlay_data(v, scan, name):
+    num = view_get(v, "overlayNum", name)
+    if num is None or is_empty(num):
+        return None
+    return view_get(v, "overlayData", scan, num)
+
+
+# ==============================================================================================
+# the figure
+# ==============================================================================================
+class PRFPlot:
+    """MATLAB's global gpRFPlot and the figure it draws: ``spec()`` builds it for the current
+    time ``t``; ``on_move`` (pRFPlotMoveMouse) follows the mouse over the time series."""
+
+    def __init__(self, d, model, xyz, values, rf_type, r):
+        self.d = d
+        self.model = model
+        self.xyz = xyz
+        self.values = values               # (r2, polarAngle, eccentricity, rfHalfWidth)
+        self.rf_type = rf_type
+        self.r = np.ravel(np.asarray(r, dtype=float)) if r is not None else np.zeros(0)
+        self.t = START_T
+        self.tseries = np.ravel(np.asarray(model.tSeries, dtype=float))
+        self.response = np.ravel(np.asarray(model.modelResponse, dtype=float))
+        self.rf = np.asarray(model.rfModel, dtype=float)
+        self._fixed = None
+        # MATLAB's axis tight, once, after the rectangle (at START_T) and the time series were
+        # drawn (the model, drawn after it, does not widen it): the axis pRFPlotMoveMouse's test
+        # reads at every move
+        n = self.tseries.size
+        self.lo = float(np.nanmin(self.tseries)) if n else 0.0
+        self.hi = float(np.nanmax(self.tseries)) if n else 0.0
+        self.xlim = (min(1.0, START_T - 4.0), float(max(n, START_T)))
+        self.ylim = (self.lo, self.hi) if self.hi > self.lo else None
+
+    # -- the panels ---------------------------------------------------------------------------
+    def _ts_panel(self) -> Panel:
+        ts = self.tseries
+        n = ts.size
+        lo, hi = self.lo, self.hi
+        t = self.t
+        rect = Trace(np.array([t - 4, t, t, t - 4, t - 4], dtype=float),
+                     np.array([lo, lo, hi, hi, lo]), "fill", RECT_GRAY, edgecolor=RECT_GRAY)
+        frames = np.arange(1, n + 1, dtype=float)
+        traces = [rect, Trace(frames, ts, "linepoints", BLACK, symbol="."),
+                  Trace(np.arange(1, self.response.size + 1, dtype=float), self.response,
+                        "line", (1.0, 0.0, 0.0))]
+        ci = self.d.concatInfo
+        vlines = []
+        if int(_num(ci.n, 1)) > 1:
+            rt = np.asarray(ci.runTransition, dtype=float).reshape(-1, 2)
+            vlines = [(float(x), BLACK, ":") for x in rt[1:, 0]]      # (vline's 'k:')
+        r2, pa, ecc, hw = self.values
+        x0 = ecc * np.cos(pa)
+        y0 = ecc * np.sin(pa)
+        title = ("[%i %i %i] r^2=%0.2f polarAngle=%0.2f eccentricity=%0.2f rfHalfWidth=%0.2f %s "
+                 "[x=%0.2f y=%0.2f]\n%s" % (self.xyz[0], self.xyz[1], self.xyz[2], r2,
+                                            float(r2d(pa)), ecc, hw, self.rf_type, x0, y0,
+                                            _sprintf_list(self.r)))
+        return Panel(0, 0, rowspan=4, colspan=4, title=title, xlabel="Time (volumes)",
+                     ylabel="BOLD (%)", traces=traces, vlines=vlines, xlim=self.xlim,
+                     ylim=self.ylim, tag="tseries")
+
+    def _rf_panel(self) -> Panel:
+        sx = np.asarray(self.d.stimX, dtype=float)
+        sy = np.asarray(self.d.stimY, dtype=float)
+        img = np.flipud(self.rf.T)
+        image = Image(img, cmap=parula(256), xdata=(float(sx[0, 0]), float(sx[-1, 0])),
+                      ydata=(float(sy[0, 0]), float(sy[0, -1])))
+        y0, y1 = float(sy[0, 0]), float(sy[0, -1])
+        return Panel(1, 4, rowspan=3, image=image, equal=True, hlines=[(0.0, WHITE, ":")],
+                     traces=[Trace(np.array([0.0, 0.0]), np.array([y0, y1]), "line", WHITE,
+                                   linestyle=":")], tag="rf")
+
+    def _hrf_panel(self) -> Panel:
+        c = self.model.canonical
+        p = self.model.p.canonical
+        return Panel(0, 4, title="lag: %0.2f tau: %0.2f" % (_num(p.timelag), _num(p.tau)),
+                     traces=[Trace(np.ravel(np.asarray(c.time, dtype=float)),
+                                   np.ravel(np.asarray(c.hrf, dtype=float)), "line", BLACK)],
+                     tag="hrf")
+
+    def stim_panels(self, t) -> list:
+        """plotStim(t): the five volumes t-4 .. t, the stimulus in grey (0.7) with the RF (0.3)
+        added in red, flipped as MATLAB's flipud of the transposed images."""
+        panels = []
+        ci = self.d.concatInfo
+        which_scan = np.ravel(np.asarray(ci.whichScan, dtype=float))
+        which_vol = np.ravel(np.asarray(ci.whichVolume, dtype=float))
+        tjf = np.ravel(np.asarray(ci.get("totalJunkedFrames", 0), dtype=float))
+        stims = list(as_cell_items(self.d.stim))
+        sx = np.asarray(self.d.stimX, dtype=float)
+        sy = np.asarray(self.d.stimY, dtype=float)
+        for i in range(1, 6):
+            thist = int(t - 5 + i)
+            panel = Panel(4, i - 1, tag=f"stim{i}")
+            if 1 <= thist <= which_scan.size:
+                scan = int(which_scan[thist - 1])
+                vol = int(which_vol[thist - 1])
+                junk = int(tjf[min(scan, tjf.size) - 1]) if tjf.size else 0
+                im = np.asarray(stims[scan - 1].im, dtype=float)[:, :, vol + junk - 1]
+                gray = np.flipud(0.7 * im.T)
+                red = np.flipud(0.7 * im.T + 0.3 * self.rf.T)
+                rgb = np.stack([red, gray, gray], axis=2)
+                panel = Panel(4, i - 1, title="t=%i" % thist, equal=True,
+                              image=Image(np.clip(rgb, 0, 1), direct=False,
+                                          xdata=(float(sx[0, 0]), float(sx[-1, 0])),
+                                          ydata=(float(sy[0, 0]), float(sy[0, -1]))),
+                              hlines=[(0.0, WHITE, ":")],
+                              traces=[Trace(np.array([0.0, 0.0]),
+                                            np.array([float(sy[0, 0]), float(sy[0, -1])]),
+                                            "line", WHITE, linestyle=":")],
+                              tag=f"stim{i}")
+            panels.append(panel)
+        return panels
+
+    def spec(self) -> FigureSpec:
+        if self._fixed is None:
+            self._fixed = (self._rf_panel(), self._hrf_panel())
+        rf, hrf = self._fixed
+        panels = [self._ts_panel(), rf, hrf] + self.stim_panels(self.t)
+        return FigureSpec("pRFPlot", 5, 5, panels, on_move=self.on_move)
+
+    def on_move(self, panel_index, x, y):
+        """pRFPlotMoveMouse: over the time series -- inside its axis, which axis tight fixed when
+        the figure was drawn --, the rectangle and the five volumes follow the mouse's volume
+        (round(x))."""
+        if panel_index != 0 or x is None or y is None:
+            return None
+        coord = int(mround(x))
+        y_round = float(mround(y))
+        (x0, x1), (y0, y1) = self.xlim, self.ylim or (self.lo, self.hi)
+        if not (x0 <= coord <= x1 and y0 <= y_round <= y1):
+            return None
+        if coord == self.t:
+            return None
+        self.t = coord
+        return self.spec()
+
+
+# ==============================================================================================
+# pRFPlotROI
+# ==============================================================================================
+def prf_plot_roi_spec(v, rois, d, a, r2, eccentricity, polar_angle, rf_half_width, minr2):
+    """pRFPlotROI's figure for the ROIs ``rois`` (structs with ``name``): per ROI the RF
+    coverage, the RF centres, eccentricity against rfHalfWidth and, for gaussian-hdr, the HRF
+    parameters' histograms. A FigureSpec for the window 'pRFPlotROI'."""
+    from ..core.roi_coords import get_roi_coordinates
+    sx = np.asarray(d.stimX, dtype=float)
+    sy = np.asarray(d.stimY, dtype=float)
+    min_x, max_x, min_y, max_y = sx.min(), sx.max(), sy.min(), sy.max()
+    fit = a.params.pRFFit
+    if fit.get("rfType") == "gaussian-hdr":
+        rows_per_roi = 2
+        if _num(fit.get("diffOfGamma"), 0):
+            plot_params = [4, 5, 6, 7, 8]
+            names = ["timelag", "tau", "amplitudeRatio", "timelag2", "tau2"]
+            ncols = 5
+        else:
+            plot_params, names, ncols = [4, 5], ["timelag", "tau"], 3
+    else:
+        rows_per_roi, ncols, plot_params, names = 1, 3, [], []
+    dims = [int(x) for x in np.ravel(view_get(v, "scanDims"))[:3]]
+    r2f, eccf = np.asarray(r2, dtype=float).ravel(order="F"), \
+        np.asarray(eccentricity, dtype=float).ravel(order="F")
+    paf, hwf = np.asarray(polar_angle, dtype=float).ravel(order="F"), \
+        np.asarray(rf_half_width, dtype=float).ravel(order="F")
+    panels = []
+    for k, roi in enumerate(rois):
+        name = roi.name if isinstance(roi, MatStruct) else str(roi)
+        coords, _ = get_roi_coordinates(v, name)
+        if coords is None:
+            continue
+        lin = ((coords[0] - 1) + dims[0] * (coords[1] - 1) + dims[0] * dims[1] * (coords[2] - 1)
+               ).astype(np.int64)
+        this = r2f[lin]
+        lin = lin[this > minr2]
+        order = np.argsort(r2f[lin], kind="stable")
+        lin = lin[order]
+        tr2, tecc, tpa, thw = r2f[lin], eccf[lin], paf[lin], hwf[lin]
+        tx, ty = tecc * np.cos(tpa), tecc * np.sin(tpa)
+        top = np.nanmax(tr2) if tr2.size else 1.0
+        row = k * rows_per_roi
+        circles, dots, scat = [], [], []
+        for i in range(tx.size):
+            if np.isnan(tr2[i]):
+                continue
+            c = tuple(float(q) for q in (1 - np.ones(3) * tr2[i] / top))
+            circles.append(plot_circle(tx[i], ty[i], thw[i], c))
+            dots.append(Trace(np.array([tx[i]]), np.array([ty[i]]), "points", c, symbol="."))
+            scat.append(Trace(np.array([tecc[i]]), np.array([thw[i]]), "points", c, symbol="."))
+        zero = [(0.0, BLACK, ":")]                     # (hline(0) / vline(0): 'k:')
+        # MATLAB's axis square -- a square box, the limits kept, so x and y units differ: a
+        # FigureSpec has no box aspect, so these two panels take their grid cell's shape with
+        # the limits as MATLAB's (equal=False: not axis equal, which would lock the units)
+        panels.append(Panel(row, 0, title="%s rf (r2 cutoff: %0.2f)" % (name, minr2),
+                            xlabel="x (deg)", ylabel="y (deg)", traces=circles,
+                            xlim=(min_x, max_x), ylim=(min_y, max_y), hlines=zero,
+                            vlines=zero))
+        panels.append(Panel(row, 1, title="%s centers" % name, xlabel="x (deg)",
+                            ylabel="y (deg)", traces=dots, xlim=(min_x, max_x),
+                            ylim=(min_y, max_y), hlines=zero, vlines=zero))
+        ind = tecc <= 6
+        third = Panel(row, 2, traces=scat)
+        if np.any(ind):
+            w = np.diag(tr2[ind])
+            X = np.column_stack([tecc[ind], np.ones(int(ind.sum()))])
+            yv = thw[ind]
+            try:
+                beta = np.linalg.inv(X.T @ w @ X) @ (X.T @ w) @ yv
+            except np.linalg.LinAlgError:
+                beta = None
+            top_axis = min(max_x, max_y)
+            if beta is not None:
+                scat = scat + [Trace(np.array([0.0, top_axis]),
+                                     np.array([0.0, top_axis]) * beta[0] + beta[1], "line",
+                                     BLACK)]
+            third = Panel(row, 2, traces=scat, xlim=(0.0, top_axis), ylim=(0.0, top_axis),
+                          xlabel="Eccentricity (deg)", ylabel="RF half width (deg)",
+                          equal=True)                   # (axis square of equal limits)
+        else:
+            mlr.disp("(pRFPlot) No matching fits to plot with eccentricity less than %f" % 6)
+        panels.append(third)
+        if plot_params:
+            d_lin = np.ravel(np.asarray(d.linearCoords, dtype=float)).astype(np.int64) - 1
+            _, d_idx, _ = np.intersect1d(d_lin, lin, return_indices=True)
+            params = np.asarray(d.params, dtype=float)
+            for i, (pnum, pname) in enumerate(zip(plot_params, names)):
+                vals = params[pnum - 1, d_idx] if params.shape[0] >= pnum else np.zeros(0)
+                counts, edges = _hist10(vals)
+                centres = (edges[:-1] + edges[1:]) / 2
+                ylim = _hist_ylim(counts)
+                traces = [Trace(centres, counts, "bars", BLACK,
+                                width=float(edges[1] - edges[0]) if edges.size > 1 else 1.0)]
+                arrow, texts = plot_mean(vals, (float(edges[0]), float(edges[-1])), ylim)
+                panels.append(Panel(row + 1, i, xlabel=pname, ylabel="n", ylim=ylim,
+                                    traces=traces + arrow, texts=texts))
+    return FigureSpec(ROI_WINDOW, max(1, len(rois) * rows_per_roi), ncols, panels)
+
+
+def _hist_ylim(counts) -> tuple:
+    """The y limits of hist's bars: from 0 to the largest count, rounded up to MATLAB's ticks
+    (plot/editstimfile.py auto_limits' model of MATLAB's automatic limits)."""
+    from .editstimfile import auto_limits
+    top = float(np.max(counts)) if np.size(counts) else 0.0
+    if top <= 0:
+        return (0.0, 1.0)
+    return (0.0, float(auto_limits(0.0, top, 5)[1]))
+
+
+def plot_mean(vals, xlim, ylim):
+    """jgMatlab's plotmean(dist) as pRFPlotROI calls it after each HRF parameter's histogram
+    (``if exist('plotmean')==2``: jgMatlab is on the user's path): an arrow at the mean
+    (nanmean) pointing down, from 2/20 to 5/20 of the axis height below its top, and the mean as
+    a text centred 1/20 below the top, with two decimals more than its leading zeros
+    (``'%0.<i+2>f'``). Returns (traces, texts) for the panel; nothing for no value. (arrow.m
+    sizes its head in pixels; here the head is 1/20 of the height long and 1/30 of the width
+    wide.)"""
+    from .figure import Text
+    v = np.ravel(np.asarray(vals, dtype=float))
+    if v.size == 0:
+        return [], []
+    m = float(np.nanmean(v)) if v.size > 1 else float(v[0])
+    if not np.isfinite(m):
+        return [], []
+    y0, y1 = ylim
+    h = y1 - y0
+    ytexttop, ytop, ybot = y1 - h / 20, y1 - 2 * h / 20, y1 - 5 * h / 20
+    i = 0
+    while i < 10 and np.floor(m * 10.0 ** i) == 0:      # (~floor(m*10^i)>0)
+        i += 1
+    text = "%0.*f" % (i + 2, m)
+    half = (xlim[1] - xlim[0]) / 60 if xlim[1] > xlim[0] else 0.05
+    head = Trace(np.array([m - half, m + half, m]), np.array([ybot + h / 20, ybot + h / 20, ybot]),
+                 "fill", BLACK, edgecolor=BLACK)
+    stem = Trace(np.array([m, m]), np.array([ytop, ybot + h / 20]), "line", BLACK)
+    return [stem, head], [Text(m, ytexttop, text, halign="center", valign="middle")]
+
+
+def _hist10(vals):
+    from ..mlab import hist
+    vals = np.ravel(np.asarray(vals, dtype=float))
+    if vals.size == 0:
+        return np.zeros(10), np.linspace(0, 1, 11)
+    counts, centres = hist(vals, 10)
+    centres = np.ravel(np.asarray(centres, dtype=float))
+    step = centres[1] - centres[0] if centres.size > 1 else 1.0
+    edges = np.concatenate([centres - step / 2, [centres[-1] + step / 2]])
+    return np.ravel(np.asarray(counts, dtype=float)), edges
+
+
+def _plot_roi(v, roi, d, a, r2, eccentricity, polar_angle, rf_half_width, shift_down):
+    """pRFPlotROI: the ROI window, drawn again only when something it shows changed."""
+    if not roi:
+        return None
+    minr2 = _num(view_get(v, "overlayMin", "r2"), 0.0)
+    state = {"roi": tuple(r.name if isinstance(r, MatStruct) else str(r) for r in roi),
+             "minr2": minr2, "a": (a.get("name"), a.get("date")),
+             "scanNum": view_get(v, "curScan"), "groupNum": view_get(v, "curGroup")}
+    replot = shift_down or any(_ROI_STATE.get(k) != val for k, val in state.items())
+    _ROI_STATE.update(state)
+    if not replot:
+        return None
+    mlr.disp("(pRFPlot) Displaying ROI fig")
+    spec = prf_plot_roi_spec(v, roi, d, a, r2, eccentricity, polar_angle, rf_half_width, minr2)
+    return mlr.ui.show_figure(spec, name=ROI_WINDOW)
+
+
+# ==============================================================================================
+# the interrogator
+# ==============================================================================================
+def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=True):
+    """pRFPlot(v, overlayNum, scanNum, x, y, z, roi): the figure (module docstring) as a
+    FigureSpec, or None where MATLAB prints why and returns, or when the voxel is fitted now.
+    ``show=False``: the spec only (no ROI window)."""
+    from ..analysis.prf.fit import pRFFit
+    roi = list(roi or [])
+    a = view_get(v, "analysis")
+    if a is None or a.get("type") != "pRFAnal":
+        mlr.disp("(pRFPlot) pRF analysis has not been run on this scan")
+        return None
+    d = view_get(v, "d", scan)
+    if d is None or is_empty(d):
+        mlr.disp("(pRFPlot) Could not find d structure for this scan")
+        return None
+    r2 = _overlay_data(v, scan, "r2")
+    if r2 is None or is_empty(r2):
+        mlr.disp("(pRFPlot) pRF analysis has not been run on this scan")
+        return None
+    pa = _overlay_data(v, scan, "polarAngle")
+    ecc = _overlay_data(v, scan, "eccentricity")
+    hw = _overlay_data(v, scan, "rfHalfWidth")
+    xi, yi, zi = int(x) - 1, int(y) - 1, int(z) - 1
+    values = tuple(float(np.asarray(o, dtype=float)[xi, yi, zi]) for o in (r2, pa, ecc, hw))
+    if not shift_down and show:
+        _plot_roi(v, roi, d, a, r2, ecc, pa, hw, shift_down)
+    dims = [int(q) for q in np.ravel(view_get(v, "scanDims", scan))[:3]]
+    lin = xi + dims[0] * yi + dims[0] * dims[1] * zi + 1
+    which = np.flatnonzero(np.ravel(np.asarray(d.linearCoords, dtype=float)) == lin)
+    fit_params = a.params.pRFFit
+    if which.size == 0 or shift_down:
+        if shift_down:
+            fit = pRFFit(v, overlay_num, scan, x, y, z, roi, shift_down=True)
+        else:
+            fit = pRFFit(v, overlay_num, scan, x, y, z, roi, fitTypeParams=fit_params)
+        if fit is None:
+            return None
+        for name, value in (("r2", fit.r2), ("polarAngle", fit.polarAngle),
+                            ("eccentricity", fit.eccentricity), ("rfHalfWidth", fit.std)):
+            data = np.array(_overlay_data(v, scan, name), dtype=float, copy=True)
+            data[xi, yi, zi] = float(np.ravel(value)[0])
+            view_set(v, "overlayDataReplace", data, name)
+        mlr.refresh_display(view_get(v, "viewNum"))
+        return None
+    k = int(which[0])
+    r = np.asarray(d.r, dtype=float)[k, :] if np.size(d.r) else np.zeros(0)
+    params = np.asarray(d.params, dtype=float)[:, k]
+    params_info = d.get("paramsInfo")
+    m = pRFFit(v, scan, x, y, z, stim=d.stim, getModelResponse=1, params=params.reshape(1, -1),
+               concatInfo=d.concatInfo, fitTypeParams=fit_params, paramsInfo=params_info)
+    if m is None:
+        return None
+    plot = PRFPlot(d, m, (int(x), int(y), int(z)), values, str(fit_params.get("rfType", "")), r)
+    return plot.spec()
+
+
+#: MATLAB's name of :func:`prf_plot`
+pRFPlot = prf_plot

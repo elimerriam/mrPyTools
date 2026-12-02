@@ -267,6 +267,24 @@ SUITES: dict = {s.name: s for s in (
                 "needs no session: refreshAlignDisplay on mrAlign's window, talairach and "
                 "setTalXform_Callback driven by a timer (the base .mat they save goes into a "
                 "temporary folder), checkAlignmentGUI's figure; ~/.mrDefaults.mat put back"),
+    Suite("prffit", "reference_prffit.mat", "prffit_check.m",
+          "prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')",
+          ("tests/test_prf_fit_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first (the script puts "
+                "gru/plugins/pRFv2 first on the path itself); pRFFit calls only, read only on the "
+                "session (never pRF.m, never saveStimImage); needs the Statistics Toolbox (corr), "
+                "the Optimization Toolbox for the lsqnonlin parts (skipped without); ~12-15 min"),
+    Suite("prf", "reference_prf.mat", "prf_check.m",
+          "prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')",
+          ("tests/test_prf_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) and "
+                "addpath(genpath('~/proj/mgl')) first; the retinotopy session READ ONLY: part A "
+                "redraws the eight Raw runs' stimuli with mgl (opens an mgl window), part C runs "
+                "pRF.m on a 6-voxel ROI made in memory with saveAnalysis shadowed by a recorder, "
+                "part E a literal transcription of getVoxelRestriction on the session's surface "
+                "base (loaded read only) and a flat made from it; the Parallel Computing "
+                "Toolbox's Pool.AutoCreate switched off for the run and restored: nothing written "
+                "but the reference; ~10 minutes; ~/.mrDefaults.mat put back"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

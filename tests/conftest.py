@@ -23,6 +23,14 @@ DEFAULT_ER_SESSION = [
     os.path.expanduser("~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3"),
 ]
 
+# A third: a 7T retinotopy session (Raw scans 1-8 with mglRetinotopy stimfiles that hold
+# MATLAB-saved pRFStimImage variables, scans 9-10 an MT localizer; Concatenation scan 1 = Raw 1-8),
+# the data of the pRFv2 port (2026-12-01). Set MRPY_TEST_PRF_SESSION to point somewhere else.
+DEFAULT_PRF_SESSION = [
+    os.path.expanduser("~/data/CB_data/CBPatient4_scan2_retinotopy"),
+    os.path.expanduser("~/dataLocal/CB_data/CBPatient4_scan2_retinotopy"),
+]
+
 
 def _session_dir():
     p = os.environ.get("MRPY_TEST_SESSION", DEFAULT_SESSION)
@@ -84,7 +92,7 @@ _DATA_CHANGES: list = []
 
 
 def _data_roots() -> list:
-    roots = [_session_dir(), _er_session_dir()]
+    roots = [_session_dir(), _er_session_dir(), _prf_session_dir()]
     for env, default in (("MRPY_TEST_SURFRELAX", "~/dataLocal/freesurfer/s0017b/surfRelax"),
                          ("MRPY_TEST_FREESURFER", "~/dataLocal/freesurfer/CBPatient4_7T")):
         p = os.environ.get(env) or os.path.expanduser(default)
@@ -216,6 +224,24 @@ def _er_session_dir():
         if os.path.isfile(os.path.join(p, "mrSession.mat")):
             return p
     return None
+
+
+def _prf_session_dir():
+    env = os.environ.get("MRPY_TEST_PRF_SESSION")
+    for p in ([env] if env else DEFAULT_PRF_SESSION):
+        if os.path.isfile(os.path.join(p, "mrSession.mat")):
+            return p
+    return None
+
+
+@pytest.fixture(scope="session")
+def prf_session_dir():
+    """The retinotopy session of the pRFv2 port (DEFAULT_PRF_SESSION; read only: the data guard
+    watches it)."""
+    p = _prf_session_dir()
+    if p is None:
+        pytest.skip("retinotopy session not available (set MRPY_TEST_PRF_SESSION)")
+    return p
 
 
 @pytest.fixture(scope="session")

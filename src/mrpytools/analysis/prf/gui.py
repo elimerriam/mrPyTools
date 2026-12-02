@@ -1,0 +1,541 @@
+"""pRFv2's ``pRFGUI.m``: the parameter dialog of the pRF analysis, its 'Continue existing
+analysis?' dialog, the read-only parameter display of an existing analysis (its guiFunction:
+Analysis > View/Modify Params & Recompute), and the dialog's two buttons, Display stimulus
+(pRFGUIDispStimulus: the stimulus images in mlrVol) and Display HDR (pRFGUIDispHDR: the gamma
+function, as a figure).
+
+``pRFGUI(params=None, groupNum=None, defaultParams=0, scanList=None, v=None,
+pRFFitParamsOnly=0)`` has MATLAB's arguments:
+
+* with ``params``: dispParams -- the analysis' parameters in a read-only dialog 'pRF parameters'
+  -- and None (MATLAB's pRFGUI returns ``[]`` then: View/Modify Params & Recompute only shows);
+* otherwise, when the view holds an analysis (MATLAB's list puts the current analysis' name on
+  top of the pRF analyses' -- also when it is no pRF analysis, as MATLAB's putOnTopOfList adds
+  it) and not ``defaultParams``: the 'Continue existing analysis?' dialog (continueAnalysis,
+  continueWhich, restrict); continuing returns the old analysis' params with the new restrict,
+  ``mergeAnalysis`` and the voxels it computed (``computedVoxels``);
+* then 'Set pRF parameters' (or its defaults, mrParamsDefault, with ``defaultParams``): groupName,
+  saveName, restrict (None, every flat and surface base, 'Base: ALL' with two or more, every ROI;
+  the current base and ROI on top) and pRFFit's rows -- rfType, betaEachScan, algorithm,
+  defaultConstraints, prefitOnly, quickPrefit, verbose, yFlipStimulus, xFlipStimulus,
+  timeShiftStimulus, Display stimulus with dispStimScan, the HDR's timelag, tau, exponent,
+  diffOfGamma, amplitudeRatio, timelag2, tau2, exponent2, Display HDR, saveStimImage,
+  recomputeStimImage, applyFiltering, stimImageDiffTolerance, crossval; ``pRFFitParamsOnly``
+  shows only pRFFit's rows and returns them as they are (pRFFit's interrogator asks so);
+* the view goes to the chosen group (viewSet groupName, as MATLAB's), the scans are
+  ``scanList``, all of them with ``defaultParams``, or chosen (selectScans' 'Choose scans'), and
+  the rows from rfType on move into ``params.pRFFit`` (with MATLAB's empty ``paramInfo`` there:
+  pRFGUI.m:195-196 truncates params.paramInfo before it copies the rest).
+
+Fixed (docs/differences.md, "pRF analysis (v2)"): continuing an analysis that is no pRF analysis (the
+current analysis MATLAB lists) stops with a message instead of MATLAB's error in pRF.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ...core.mlr import mlr
+from ...core.mrinit import put_on_top_of_list
+from ...core.paramsinfo import mr_params_default, mr_params_get
+from ...core.view import view_get, view_set
+from ...io.matfile import MatOpaque, MatStruct, is_empty
+from ...mlab import as_cell_items, mround
+
+__all__ = ["pRFGUI", "prf_gui", "restrict_choices", "prf_analyses", "fit_params_info",
+           "top_params_info", "continue_params_info", "disp_params", "disp_params_info",
+           "disp_hdr", "hdr_figure", "disp_stimulus", "stimulus_volume", "recompute_prf",
+           "FIT_PARAM_NAMES", "DIALOG_TITLE", "CONTINUE_TITLE", "DISPLAY_TITLE", "HDR_WINDOW"]
+
+DIALOG_TITLE = "Set pRF parameters"
+CONTINUE_TITLE = "Continue existing analysis?"
+DISPLAY_TITLE = "pRF parameters"
+HDR_WINDOW = "pRFGUIDispHDR"
+
+RF_TYPES = ["gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
+            "gaussian-DoG-CSS", "divNorm"]
+ALGORITHMS = ["nelder-mead", "levenberg-marquardt", "nelder-mead-bnd"]
+
+
+def _num(x, default=None):
+    if x is None or is_empty(x):
+        return default
+    a = np.ravel(np.asarray(x, dtype=float))
+    return float(a[0]) if a.size else default
+
+
+def _get(s, name, default=None):
+    if s is None:
+        return default
+    if isinstance(s, dict):
+        return s.get(name, default)
+    try:
+        return s[name] if name in s else default
+    except TypeError:
+        return getattr(s, name, default)
+
+
+# ==============================================================================================
+# the rows
+# ==============================================================================================
+def restrict_choices(v) -> list:
+    """The restrict popup's entries: 'None', 'Base: <name>' for every flat or surface base,
+    'Base: ALL' when there are two or more, 'ROI: <name>' for every ROI; the current base (if it
+    is one of them) and then the current ROI put on top."""
+    restrict = ["None"]
+    put_on_top = []
+    n_bases = 0
+    cur_base = view_get(v, "curBase")
+    for i_base in range(1, int(view_get(v, "numBase") or 0) + 1):
+        btype = _num(view_get(v, "baseType", i_base), 0)
+        if btype > 0:
+            restrict.append(f"Base: {view_get(v, 'baseName', i_base)}")
+            if cur_base is not None and _num(cur_base) == i_base:
+                if put_on_top:
+                    put_on_top[0] = restrict[-1]
+                else:
+                    put_on_top.append(restrict[-1])
+            n_bases += 1
+    if n_bases >= 2:
+        restrict.append("Base: ALL")
+    roi_names = view_get(v, "roiNames") or []
+    cur_roi = view_get(v, "curROI")
+    cur = np.ravel(np.asarray(cur_roi, dtype=float)) if cur_roi is not None \
+        and not is_empty(cur_roi) else np.zeros(0)
+    for i_roi, name in enumerate(roi_names, start=1):
+        restrict.append(f"ROI: {name}")
+        if cur.size and np.all(cur == i_roi):           # (if iRoi == curROI)
+            put_on_top.append(restrict[-1])
+    for top in put_on_top:
+        restrict = put_on_top_of_list(top, restrict)
+    return list(restrict)
+
+
+def prf_analyses(v) -> list:
+    """The analyses pRFGUI offers to continue: the view's pRF analyses ('pRFAnal'), with the
+    current analysis' name put on top -- by putOnTopOfList, which adds it when it is not one of
+    them (MATLAB's list then names a correlation analysis too)."""
+    names = view_get(v, "analysisNames") or []
+    out = []
+    for i, name in enumerate(names, start=1):
+        if view_get(v, "analysisType", i) == "pRFAnal":
+            out.append(name)
+        out = list(put_on_top_of_list(view_get(v, "analysisName"), out))
+    return out
+
+
+def top_params_info(v, group_num=None) -> list:
+    """The dialog's first three rows: groupName (the given group on top), saveName, restrict."""
+    group_names = list(put_on_top_of_list(view_get(v, "groupName", group_num),
+                                          view_get(v, "groupNames") or []))
+    return [
+        ["groupName", group_names, "Name of group from which to do pRF analysis"],
+        ["saveName", "pRF", "File name to try to save as"],
+        ["restrict", restrict_choices(v), "Restrict to the analysis to some subset of voxels. "
+         "If you choose a base anatomy then it will restrict to the voxels that are on the base. "
+         "If you choose an roi it will restrict the analysis to the voxels in the roi"],
+    ]
+
+
+def fit_params_info(v=None) -> list:
+    """pRFFit's rows, from rfType to crossval (pRFGUI.m:119-148); the Display stimulus button and
+    dispStimScan only with a view."""
+    rows = [
+        ["rfType", list(RF_TYPES), "Type of pRF fit. Gaussian fits a gaussian with x,y,width as "
+         "parameters to each voxel. gaussian-hdr fits also the hemodynamic response with the "
+         "parameters of the hdr as below. gaussian-css incorporates a compressive spatial "
+         "summation exponent non-linearity when calculating neuron response, gaussian-diffs "
+         "calculates response as the difference between a center and a surround gaussians. "
+         "gaussian-divs takes the quotient of center and surround gaussians."],
+        ["betaEachScan", False, "type=checkbox", "Compute a separate beta weight (scaling) for "
+         "each scan in the concanetation. This may be useful if there is some reason to believe "
+         "that different scans have different magnitude responses, this will allow the fit to "
+         "scale the magnitude for each scan"],
+        ["algorithm", list(ALGORITHMS), "Which algorithm to use for optimization. "
+         "Levenberg-marquardt seems to get stuck in local minimum, so the default is "
+         "nelder-mead. However, levenberg-marquardt can set bounds for parameters, so may be "
+         "better for when you are trying to fit the hdr along with the rf, since the hdr "
+         "parameters can fly off to strange values."],
+        ["defaultConstraints", 1, "type=checkbox", "Sets how to constrain the search (i.e. what "
+         "are the allowed range of stimulus parameters). The default is to constrain so that the "
+         "x,y of the RF has to be within the stimulus extents (other parameter constrains will "
+         "print to the matlab window). If you click this off a dialog box will come up after the "
+         "stimulus has been calculated from the stimfiles allowing you to specify the "
+         "constraints on the parameters of the model. You may want to custom constrain the "
+         "parameters if you know something about the RFs you are trying to model (like how big "
+         "they are) to keep the nonlinear fits from finding unlikely parameter estimates. Note "
+         "that nelder-mead is an unconstrained fit so this will not do anything."],
+        ["prefitOnly", False, "type=checkbox", "Check this if you want to ONLY do a prefit and "
+         "not optimize further. The prefit computes a preset set of model parameters "
+         "(x,y,rfHalfWidth) and picks the one that produces a mdoel with the highest correlation "
+         "with the time series. You may want to do this to get a quick but accurate fit so that "
+         "you can draw a set of ROIs for a full analysis"],
+        ["quickPrefit", False, "type=checkbox", "Check this if you want to do a quick prefit - "
+         "this samples fewer x,y and rfWidth points. It is faster (especially if coupled with "
+         "prefitOnly for a fast check), but the optimization routines may be more likely to get "
+         "trapped into local minima or have to search a long time for the minimum"],
+        ["verbose", True, "type=checkbox", "Display verbose information during fits"],
+        ["yFlipStimulus", 0, "type=checkbox", "Flip the stimulus image in the y-dimension. "
+         "Useful if the subject viewed a stimulus through a mirror which caused the stimulus to "
+         "be upside down in the y-dimension"],
+        ["xFlipStimulus", 0, "type=checkbox", "Flip the stimulus image in the x-dimension. "
+         "Useful if the subject viewed a stimulus which was flipped in the x-dimension"],
+        ["timeShiftStimulus", 0, "incdec=[-1 1]", "Time shift the stimulus, this is useful if "
+         "the stimulus created is not correct and needs to be shifted in time (i.e. number of "
+         "volumes)"],
+    ]
+    if v is not None:
+        n_scans = int(view_get(v, "nScans") or 0)
+        rows.append(["dispStim", 0, "type=pushbutton", "buttonString=Display stimulus",
+                     "Display the stimulus for scan number: dispStimScan with the current "
+                     "parameters", "callback", _disp_stimulus_button, "passParams=1",
+                     "callbackArg", v])
+        rows.append(["dispStimScan", view_get(v, "curScan"), "incdec=[-1 1]",
+                     f"minmax=[1 {n_scans}]", "round=1",
+                     "Sets which scans stimulus will be displayed when you press Display "
+                     "stimulus button"])
+    rows += [
+        ["timelag", 1, "minmax=[0 inf]", "incdec=[-0.5 0.5]", "The timelag of the gamma "
+         "function used to model the HDR. If using gaussian-hdr, this is just the initial value "
+         "and the actual value will be fit."],
+        ["tau", 0.6, "minmax=[0 inf]", "incdec=[-0.1 0.1]", "The tau (width) of the gamma "
+         "function used to model the HDR. If using gaussian-hdr, this is just the initial value "
+         "and the actual value will be fit."],
+        ["exponent", 6, "minmax=[0 inf]", "incdec=[-1 1]", "The exponent of the gamma function "
+         "used to model the HDR. This is always a fixed param."],
+        ["diffOfGamma", False, "type=checkbox", "Set to true if you want the HDR to be a "
+         "difference of gamma functions - i.e. have a positive and a delayed negative "
+         "component"],
+        ["amplitudeRatio", 0.3, "minmax=[0 inf]", "incdec=[-0.1 0.1]", "Ratio of amplitude of "
+         "1st gamma to second gamma", "contingent=diffOfGamma"],
+        ["timelag2", 2, "minmax=[0 inf]", "incdec=[-0.5 0.5]", "Time lag of 2nd ggamma for when "
+         "you are using a difference of gamma functions", "contingent=diffOfGamma"],
+        ["tau2", 1.2, "minmax=[0 inf]", "incdec=[-0.1 0.1]", "The tau (width) of the second "
+         "gamma function.", "contingent=diffOfGamma"],
+        ["exponent2", 6, "minmax=[0 inf]", "incdec=[-1 1]", "The exponent of the 2nd gamma "
+         "function.", "contingent=diffOfGamma"],
+        ["dispHDR", 0, "type=pushbutton", "buttonString=Display HDR", "Display the HDR with the "
+         "current parameters", "callback", _disp_hdr_button, "passParams=1"],
+        ["saveStimImage", 0, "type=checkbox", "Save the stim image back to the stimfile. This is "
+         "useful in that the next time the stim image will not have to be recomputed but can be "
+         "directly read from the file (it will get saved as a variable called stimImage"],
+        ["recomputeStimImage", 0, "type=checkbox", "Even if there is an already computed stim "
+         "image (see saveStimImage) above, this will force a recompute of the image. This is "
+         "useful if there is an update to the code that creates the stim images and need to "
+         "make sure that the stim image is recreated"],
+        ["applyFiltering", 1, "type=checkbox", "If set to 1 then applies the same filtering that "
+         "concatenation does to the model. Does not do any filtering applied by averages. If "
+         "this is not a concat then does nothing besides mean subtraction. If turned off, will "
+         "still do mean substraction on model."],
+        ["stimImageDiffTolerance", 5, "minmax=[0 100]", "incdec=[-1 1]", "When averaging the "
+         "stim images should be the same, but some times we are off by a frame here and there "
+         "due to inconsequential timing inconsistenices. Set this to a small value, like 5 to "
+         "ignore that percentage of frames of the stimulus that differ within an average. If "
+         "this threshold is exceeded, the code will ask you if you want to continue - otherwise "
+         "it will just print out to the buffer the number of frames that have the problem"],
+        ["crossval", False, "type=checkbox", "Check this to run leave-one-run-out "
+         "cross-validation."],
+    ]
+    return rows
+
+
+#: the names of pRFFit's rows, in order (with the view's two Display stimulus rows)
+FIT_PARAM_NAMES = (
+    "rfType", "betaEachScan", "algorithm", "defaultConstraints", "prefitOnly", "quickPrefit",
+    "verbose", "yFlipStimulus", "xFlipStimulus", "timeShiftStimulus", "dispStim",
+    "dispStimScan", "timelag", "tau", "exponent", "diffOfGamma", "amplitudeRatio", "timelag2",
+    "tau2", "exponent2", "dispHDR", "saveStimImage", "recomputeStimImage", "applyFiltering",
+    "stimImageDiffTolerance", "crossval")
+
+
+def continue_params_info(analyses, restrict_row) -> list:
+    """The 'Continue existing analysis?' rows: continueAnalysis, continueWhich and the restrict
+    row, both contingent on continueAnalysis."""
+    return [
+        ["continueAnalysis", 0, "type=checkbox", "Continue running a previously run analysis "
+         "with same parameters. This is usually done on a different restriction set and will "
+         "look at the old analysis to make sure not to compute voxels that have already been "
+         "run. In the end will merge the analyses"],
+        ["continueWhich", list(analyses), "Which analysis to continue",
+         "contingent=continueAnalysis"],
+        list(restrict_row) + ["contingent=continueAnalysis"],
+    ]
+
+
+# ==============================================================================================
+# pRFGUI
+# ==============================================================================================
+def _ask(params_info, title, use_default):
+    if use_default:
+        return mr_params_default(params_info)
+    values = mlr.ui.params_dialog(title, params_info, None, modal=True)
+    if values is None:
+        return None
+    return mr_params_get(params_info, dict(values))
+
+
+def _continue(v, params_info, default_params):
+    """The 'Continue existing analysis?' step: the params to continue with, or None (go on to
+    the main dialog), or False (MATLAB would fail: stop)."""
+    analyses = prf_analyses(v)
+    if not analyses or default_params:
+        return None
+    info = continue_params_info(analyses, params_info[2])
+    cp = _ask(info, CONTINUE_TITLE, False)
+    if cp is None or not _num(cp.get("continueAnalysis"), 0):
+        return None
+    num = view_get(v, "analysisNum", cp.continueWhich)
+    a = view_get(v, "analysis", num) if num is not None else None
+    if a is None or a.get("type") != "pRFAnal" or "pRFFit" not in (a.get("params") or {}):
+        mlr.warn(f"(pRFGUI) {cp.continueWhich} is not a pRF analysis: it cannot be continued "
+                 "(MATLAB lists the current analysis here whatever its type, and then fails)")
+        return False
+    params = view_get(v, "analysisParams", num)
+    params = params.copy(deep=False)
+    params.restrict = cp.restrict
+    params.mergeAnalysis = True
+    d = a.get("d")
+    if d is not None and not is_empty(d):
+        cells = as_cell_items(d)
+        computed = []
+        for i, di in enumerate(cells):
+            if isinstance(di, MatStruct) and "linearCoords" in di:
+                while len(computed) <= i:
+                    computed.append(None)
+                computed[i] = di.linearCoords
+        if computed:
+            out = np.empty((1, len(computed)), dtype=object)
+            for i, c in enumerate(computed):
+                out[0, i] = c
+            params.computedVoxels = out
+    return params
+
+
+def _select_scans(v, title="Choose scans"):
+    """selectScans(v): the scans chosen (buttondlg: none ticked at first); [] when cancelled."""
+    n = int(view_get(v, "nScans") or 0)
+    if n == 0:
+        raise RuntimeError("No scans found!")
+    names = ["%i:%s (%s)" % (i, view_get(v, "description", i), view_get(v, "tSeriesFile", i))
+             for i in range(1, n + 1)]
+    chosen = mlr.ui.select_from_list(title, names, [])
+    if not chosen:
+        return []
+    return [int(c) for c in chosen if 1 <= int(c) <= n]
+
+
+def pRFGUI(params=None, groupNum=None, defaultParams=0, scanList=None, v=None,
+           pRFFitParamsOnly=0, *, matlab=False):
+    """``params = pRFGUI('params',..,'groupNum',..,'defaultParams',..,'scanList',..,'v',v,
+    'pRFFitParamsOnly',..)`` (module docstring): the params struct or None (cancelled, or a
+    display of ``params``)."""
+    from ...core.view import delete_view, new_view
+    if params is not None:
+        disp_params(params)
+        return None
+    delete_on_exit = False
+    if v is None:
+        v = new_view()
+        delete_on_exit = True
+    try:
+        info = []
+        if not pRFFitParamsOnly:
+            info = top_params_info(v, groupNum)
+            cont = _continue(v, info, defaultParams)
+            if cont is False:
+                return None
+            if cont is not None:
+                return cont
+        n_top = len(info)
+        info = info + fit_params_info(v)
+        params = _ask(info, DIALOG_TITLE, bool(defaultParams))
+        if params is None:
+            return None
+        if pRFFitParamsOnly:
+            return params
+        view_set(v, "groupName", params.groupName)
+        if scanList is not None and not is_empty(scanList):
+            scans = [int(s) for s in np.ravel(np.asarray(scanList, dtype=float))]
+        elif defaultParams:
+            scans = list(range(1, int(view_get(v, "nScans") or 0) + 1))
+        else:
+            scans = _select_scans(v)
+        if not scans:
+            return None
+        params.scanNum = np.asarray(scans, dtype=float).reshape(1, -1)
+        return _split_fit_params(params, info, n_top)
+    finally:
+        if delete_on_exit:
+            delete_view(v)
+
+
+#: snake_case name of :func:`pRFGUI`
+prf_gui = pRFGUI
+
+
+def _split_fit_params(params, info, n_top):
+    """pRFGUI.m:184-199: the rows from rfType on move into ``params.pRFFit``; params.paramInfo
+    keeps the first rows, and pRFFit's paramInfo is the empty rest of the truncated list (MATLAB's
+    order of the two assignments)."""
+    out = MatStruct()
+    fit = MatStruct()
+    moving = False
+    names = [r[0] for r in info]
+    for name in list(params.keys()):
+        if name in names and names.index(name) >= n_top:
+            continue
+        out[name] = params[name]
+    for i, name in enumerate(names):
+        if moving or name == "rfType":
+            fit[name] = params[name] if name in params else None
+            moving = True
+            if name == "rfType":
+                pi = params.get("paramInfo")
+                kept = list(as_cell_items(pi))[:i] if pi is not None else []
+                cell = np.empty((1, len(kept)), dtype=object)
+                for k, row in enumerate(kept):
+                    cell[0, k] = row
+                out.paramInfo = cell
+                fit.paramInfo = np.empty((1, 0), dtype=object)
+    out.pRFFit = fit
+    return out
+
+
+# ==============================================================================================
+# dispParams and View/Modify Params
+# ==============================================================================================
+def _row_list(row) -> list:
+    if isinstance(row, np.ndarray) and row.dtype == object:
+        return list(row.ravel(order="F"))
+    return list(row)
+
+
+def disp_params_info(params) -> list:
+    """dispParams' rows: the analysis' top rows (paramInfo) with their values, then every field of
+    ``params.pRFFit`` but paramInfo, dispHDR and dispStim -- all not editable."""
+    rows = []
+    pinfo = params.get("paramInfo") if isinstance(params, MatStruct) else None
+    if pinfo is not None and not is_empty(pinfo):
+        for row in as_cell_items(pinfo):
+            r = _row_list(row)
+            if r and isinstance(r[0], str) and r[0] in params:
+                r = [x for x in r if not isinstance(x, MatOpaque)]
+                r[1] = params[r[0]]
+                rows.append(r + ["editable=0"])
+    fit = params.get("pRFFit") if isinstance(params, MatStruct) else None
+    if fit is not None and not is_empty(fit):
+        fit = fit if isinstance(fit, MatStruct) else list(fit)[0]
+        for name in list(fit.keys()):
+            if name not in ("paramInfo", "dispHDR", "dispStim"):
+                rows.append([name, fit[name], "editable=0"])
+    return rows
+
+
+def disp_params(params):
+    """dispParams(params): the read-only 'pRF parameters' dialog. Returns None (MATLAB's
+    ``retval = []``)."""
+    mlr.ui.params_dialog(DISPLAY_TITLE, disp_params_info(params), None, modal=True)
+    return None
+
+
+def recompute_prf(v, analysis, runner=None):
+    """Analysis > View/Modify Params & Recompute for a pRF analysis: MATLAB evals its guiFunction
+    with its params -- ``pRFGUI('params',params)`` --, which shows them read-only and returns
+    ``[]``, so nothing is computed. Returns None."""
+    return pRFGUI(params=analysis.params)
+
+
+# ==============================================================================================
+# the two buttons
+# ==============================================================================================
+def hdr_figure(params):
+    """pRFGUIDispHDR's figure: the HDR -- thisGamma (t = 0:0.1:25) with timelag, tau, exponent,
+    less the second gamma for diffOfGamma, normalised to its maximum -- 'k.-', its parameters in
+    the title. A FigureSpec for the named window 'pRFGUIDispHDR'."""
+    from ...mlab import mcolon
+    from ...plot.figure import BLACK, FigureSpec, Panel, Trace
+    from .hrf import this_gamma
+    t = mcolon(0, 0.1, 25).ravel()
+    p = {k: _num(_get(params, k)) for k in ("timelag", "tau", "exponent", "amplitudeRatio",
+                                            "timelag2", "tau2", "exponent2")}
+    hdr = this_gamma(t, 1, p["timelag"], 0, p["tau"], p["exponent"])
+    title = "(timelag: %s tau: %s exponent: %s)" % (_mlrnum2str(p["timelag"]),
+                                                     _mlrnum2str(p["tau"]),
+                                                     _mlrnum2str(p["exponent"]))
+    if _num(_get(params, "diffOfGamma"), 0):
+        hdr = hdr - this_gamma(t, p["amplitudeRatio"], p["timelag2"], 0, p["tau2"],
+                               p["exponent2"])
+        title = "%s - %s x (timelag2: %s tau2: %s exponent2: %s)" % (
+            title, _mlrnum2str(p["amplitudeRatio"]), _mlrnum2str(p["timelag2"]),
+            _mlrnum2str(p["tau2"]), _mlrnum2str(p["exponent2"]))
+    hdr = np.asarray(hdr, dtype=float) / np.max(hdr)
+    panel = Panel(0, 0, title=title, xlabel="Time (sec)", ylabel="Amplitude",
+                  traces=[Trace(t, hdr, style="linepoints", color=BLACK, symbol=".")])
+    return FigureSpec(HDR_WINDOW, 1, 1, [panel])
+
+
+def _mlrnum2str(x) -> str:
+    """mrTools' mlrnum2str(x) (io/mlrimage.py: two decimals at most, trailing zeros dropped)."""
+    from ...io.mlrimage import mlrnum2str
+    return mlrnum2str(x)
+
+
+def disp_hdr(params):
+    """pRFGUIDispHDR(params): shows :func:`hdr_figure` (mlrSmartfig('pRFGUIDispHDR','reuse')).
+    Returns None (MATLAB's retval)."""
+    mlr.ui.show_figure(hdr_figure(params), name=HDR_WINDOW)
+    return None
+
+
+def _disp_hdr_button(params):
+    try:
+        disp_hdr(params)
+    except Exception as e:  # noqa: BLE001  (a button's error must not close the dialog)
+        from ...core.ui import report_error
+        report_error(e, "(pRFGUI) Display HDR")
+    return None
+
+
+def stimulus_volume(v, params):
+    """What pRFGUIDispStimulus shows: the stimulus of scan ``params.dispStimScan`` with the
+    dialog's flips and time shift (pRFFit's justGetStimImage -- its stim cell), the runs'
+    images concatenated in time and flipped in y (mlrImageXform 'flipY': as presented). None
+    when there is no stimulus. The dialog's saveStimImage writes the drawn images into the
+    stimfiles as MATLAB's does -- except in a window opened read-only, where the save is refused
+    before anything is drawn (stimulus.py get_stim) and the stimulus is shown all the same."""
+    from .stimulus import get_stim
+    from .driver import first_fit_concat_info
+    scan = int(mround(_num(_get(params, "dispStimScan"), _num(view_get(v, "curScan"), 1))))
+    group_num = int(view_get(v, "curGroup"))
+    fp = MatStruct()
+    for k in ("xFlipStimulus", "yFlipStimulus", "timeShiftStimulus", "verbose",
+              "saveStimImage", "recomputeStimImage", "stimImageDiffTolerance"):
+        if _get(params, k) is not None:
+            fp[k] = _get(params, k)
+    fp.concatInfo = first_fit_concat_info(v, scan, group_num)
+    stim = get_stim(v, scan, fp)
+    if not stim:
+        return None
+    im = np.concatenate([np.asarray(s.im) for s in stim], axis=2)
+    mlr.disp("(pRFGUI) Flipping image in y dimension so that appears in mlrVol the way it was "
+             "presented")
+    return np.asfortranarray(im[:, ::-1, :])
+
+
+def disp_stimulus(v, params):
+    """pRFGUIDispStimulus(v, params): the stimulus volume (:func:`stimulus_volume`) in mlrVol
+    (``mlrVol(im,'imageOrientation=1')``). Returns None."""
+    im = stimulus_volume(v, params)
+    if im is not None:
+        from ...plot.mlrvol import mlr_vol
+        mlr_vol(im, imageOrientation=1)
+    return None
+
+
+def _disp_stimulus_button(v, params):
+    try:
+        disp_stimulus(v, params)
+    except Exception as e:  # noqa: BLE001
+        from ...core.ui import report_error
+        report_error(e, "(pRFGUI) Display stimulus")
+    return None

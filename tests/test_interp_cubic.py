@@ -286,12 +286,14 @@ def test_nan_and_inf_query_points():
     coordinate gives NaN, with an extrap given too -- unless another coordinate is outside, which
     gives the extrap; outside (+-Inf included) the extrap, or without one NaN, but a spline
     extrapolates -- at +-Inf in nested Horner form: +-Inf for the outermost dimension (interpn's
-    first, interp3's x), NaN for an inner one."""
+    first, interp3's x), NaN for an inner one; and NaN along a dimension of fewer than four
+    samples, whose cubic coefficient is an exact 0 (0 * Inf: interp_check.m part F4, the user's
+    run of 2026-12-01)."""
     V = np.arange(12.0).reshape(3, 4) ** 2
     q = [np.array([0.5, np.nan, 2.0, np.inf, np.nan]), np.array([2.0, 2.0, np.nan, 2.0, 0.5])]
     out = interpn(V, q, "spline")
     assert np.isfinite(out[0]) and np.isnan(out[[1, 2, 4]]).all()
-    assert out[3] == np.inf                         # column 2: 1, 25, 81 -- a parabola opening up
+    assert np.isnan(out[3])                         # column 2: 1, 25, 81 -- a parabola: 0 * Inf
     out = interpn(V, q, "spline", -9.0)
     assert out[0] == -9.0 and np.isnan(out[1]) and np.isnan(out[2]) and out[3] == -9.0 and out[4] == -9.0
     assert np.isnan(interpn(V, [np.array([2.0]), np.array([np.inf])], "spline")[0])     # inner: NaN

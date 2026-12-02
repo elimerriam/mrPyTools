@@ -86,33 +86,33 @@
     },
     "combinebase": {
       "file": "reference_combinebase.mat",
-      "sha256": "0635ed74cba7ce8b0cdce60fc5221c2cd67f88444b9a7d420731503e53b84c8a",
-      "size": 43027602,
-      "created": "2026-12-01 15:39:21",
+      "sha256": "23f6fa3ebc950747c701baa98a897446bbb63d84a8269e96485a910a671d0bf6",
+      "size": 49957811,
+      "created": "2026-12-01 21:09:17",
       "platform": "MACA64",
       "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
       "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
       "mrtools_modified": false,
-      "mrpytools_commit": "93187d7f46796469a9e37d453f131631dcd8897c",
+      "mrpytools_commit": "6ad0b6995db51968235018f698bb4ce6eb220b42",
       "script": "combinebase_check.m",
       "arguments": [
         "~/data/s001720171026"
       ],
-      "recorded": "2026-12-01 16:42:09-05:00"
+      "recorded": "2026-12-02 01:13:10-05:00"
     },
     "interp": {
       "file": "reference_interp.mat",
-      "sha256": "f5ca83d1520554ceb5c5628695223a16092a73c64e08e32088379e1d5829fcb2",
-      "size": 531596,
-      "created": "2026-12-01 15:38:35",
+      "sha256": "70d69f99a9ab525684ab22ba7867580afa2fc42b89be16aa1de8221335d54d57",
+      "size": 660601,
+      "created": "2026-12-01 21:06:47",
       "platform": "MACA64",
       "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
       "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
       "mrtools_modified": false,
-      "mrpytools_commit": "93187d7f46796469a9e37d453f131631dcd8897c",
+      "mrpytools_commit": "6ad0b6995db51968235018f698bb4ce6eb220b42",
       "script": "interp_check.m",
       "arguments": [],
-      "recorded": "2026-12-01 16:42:09-05:00"
+      "recorded": "2026-12-02 01:13:10-05:00"
     },
     "export": {
       "file": "reference_export.mat",
@@ -358,17 +358,17 @@
     },
     "mralignfile": {
       "file": "reference_mralignfile.mat",
-      "sha256": "829762e1ec8b12d37d203ce84eb07ee126634d826ce13dac67ff6c2cd453a7a2",
-      "size": 540304,
-      "created": "2026-12-01 10:37:55",
+      "sha256": "a171697f8db5d57c2946041f22fb3af8400a70c1ca7a85788c3fca7877610457",
+      "size": 544402,
+      "created": "2026-12-01 21:12:49",
       "platform": "MACA64",
       "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
       "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
       "mrtools_modified": false,
-      "mrpytools_commit": "01f9d29ca196124127bacabbb4aeff02b0c28fee",
+      "mrpytools_commit": "6ad0b6995db51968235018f698bb4ce6eb220b42",
       "script": "mralignfile_check.m",
       "arguments": [],
-      "recorded": "2026-12-01 14:58:39-05:00"
+      "recorded": "2026-12-02 01:13:10-05:00"
     },
     "mraligndisplay": {
       "file": "reference_mraligndisplay.mat",

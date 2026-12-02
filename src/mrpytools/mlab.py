@@ -894,22 +894,26 @@ import re as _re  # noqa: E402  (this section's own helper)
 
 #: what MATLAB's sscanf '%f' reads: an optional sign, then digits with an optional decimal point
 #: (or a decimal point and digits) and an optional exponent e / E -- not d / D: str2double('1d3')
-#: is NaN although 1d3 is a MATLAB literal --, or Inf / NaN in any case, or hexadecimal: 0x / 0X
-#: and hexadecimal digits, the last not e / E (str2double('0x10') is 16 in R2025b; text ending in
-#: e / E is NaN, its e taken for an exponent without digits -- see str2double)
-_SCAN_FLOAT = _re.compile(r"[+-]?(?:0[xX][0-9a-fA-F]*[0-9a-dfA-DF](?![0-9a-fA-F])"
+#: is NaN although 1d3 is a MATLAB literal --, or Inf / NaN in any case, or hexadecimal as C's
+#: strtod reads it: 0x / 0X, hexadecimal digits with an optional point and an optional binary
+#: exponent p / P ('0x1.8' is 1.5, '0x1p3' is 8 in R2025b), except that without a p exponent the
+#: last digit must not be e / E (str2double('0x10') is 16; text ending in e / E is NaN, its e
+#: taken for an exponent without digits -- see str2double; all recorded by mralignfile_check)
+_SCAN_FLOAT = _re.compile(r"[+-]?(?:0[xX](?:(?:[0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)"
+                          r"[pP][+-]?\d+"
+                          r"|(?:[0-9a-fA-F]*\.)?[0-9a-fA-F]*[0-9a-dfA-DF](?![0-9a-fA-F.pP]))"
                           r"|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[iI][nN][fF]|[nN][aA][nN])")
 _WHITE = " \t\n\v\f\r"
 
 
 def _scan_value(t: str) -> float:
-    """The value of a number :data:`_SCAN_FLOAT` matched (a hexadecimal one from its digits,
-    Inf beyond the largest double, as strtod)."""
+    """The value of a number :data:`_SCAN_FLOAT` matched (a hexadecimal one as strtod reads it,
+    rounded to the nearest double; Inf beyond the largest double, as strtod)."""
     body = t.lstrip("+-")
     if body[:2] not in ("0x", "0X"):
         return float(t)
     try:
-        v = float(int(body[2:], 16))
+        v = float.fromhex(body)
     except OverflowError:
         v = float("inf")
     return -v if t.startswith("-") else v
@@ -1037,9 +1041,10 @@ def str2double(s):
     undocumented, and not as MATLAB's 0x / 0b literals (R2019b) are read: MATLAB users report NaN
     for hexadecimal text whose last digit is e or E ('0x0E', '0x123e' -- the e taken for an
     exponent without digits; MATLAB Answers 1450524 and 2162895), as here, while an e elsewhere
-    is a digit ('0x1e2' is 482). Taken as NaN here, not yet recorded (mralignfile_check records
-    them at its next run): a hexadecimal point or p exponent ('0x1.8', '0x1p3'), binary
-    ('0b101') and the literals' integer-type suffixes ('0x10u8', '0x2As32')."""
+    is a digit ('0x1e2' is 482). A hexadecimal point and a binary p exponent are read as C's
+    strtod reads them ('0x1.8' is 1.5, '0x1p3' is 8); binary ('0b101'), the literals'
+    integer-type suffixes ('0x10u8', '0x2As32'), '0x' alone and '00x10' are NaN -- all recorded
+    by mralignfile_check, the user's run of 2026-12-01 21:12."""
     if isinstance(s, (list, tuple)) or (isinstance(s, np.ndarray) and s.dtype == object):
         arr = np.asarray(s, dtype=object)
         vals = [_str2double_one(x) for x in arr.ravel(order="F")]

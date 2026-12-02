@@ -6547,3 +6547,154 @@ def test_crop_picker_window_clicks_reach_the_selector(bare_ui, qtbot):
     h2.window.close()
     assert done[-1] is None and sel2.finished
     assert bare_ui.current_figure(WINDOW_NAME) is None
+
+
+# ------------- pRF analysis (v2): the plugin's menu item, the analysis in the background, the
+# interrogator's figure, Display HDR (analysis/prf, plot/prfplot.py, plugins/pRFv2.py). The
+# window is on a mini session cut from the 7T retinotopy session into tmp_path (the real session
+# is only read; the analysis saves into the copy, so the window is a writable one: a read-only
+# window refuses the analysis -- test_prf_refused_in_a_read_only_window).
+@pytest.fixture
+def prf_win(qtbot, tmp_path, prf_session_dir, monkeypatch):
+    """A writable window on 12 voxels of the 7T session's Raw scan 1 with its stimfile, copied
+    into tmp_path, the pRFv2 plugin registered before the window is built (as the GUI loads
+    selected plugins at start), two worker processes."""
+    from test_prf_driver import make_mini_session
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.prefs import set_pref
+    from mrpytools.gui.mainwindow import MainWindow
+    from mrpytools.plugins import pRFv2
+    pRFv2.register()
+    set_pref("pRFNumWorkers", 2.0)
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(),
+                                                          box.detailedText())))
+    make_mini_session(str(tmp_path / "s"), prf_session_dir, scans=(1,))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.show()
+    w.open_view()
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    yield w, tmp_path / "s"
+    w.v = None
+    mlr.reset()
+    if dialogs:
+        pytest.fail("error dialog(s) shown during the test:\n\n"
+                    + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
+
+
+def _run_prf_from_the_menu(w, qtbot, monkeypatch):
+    """Analysis > pRF Analysis (v2) with the dialog answered (its defaults -- the HRF rows
+    contingent on diffOfGamma [] as MATLAB's dialog gives them --, a quick prefit, quiet) and
+    scan 1 chosen; waits until the analysis is installed."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.paramsinfo import defaults_of, note_dialog_end, parse_params_info
+    from mrpytools.core.view import view_get
+    asked = []
+
+    def params_dialog(title, params_info, defaults=None, **kwargs):
+        asked.append(title)
+        values = defaults_of(parse_params_info(params_info))
+        values.update(quickPrefit=1, verbose=0)
+        note_dialog_end("ok")
+        return values
+
+    def select_from_list(title, items, preselected=None, **kwargs):
+        asked.append(title)
+        note_dialog_end("ok")
+        return [1]
+    monkeypatch.setattr(mlr.ui, "params_dialog", params_dialog)
+    monkeypatch.setattr(mlr.ui, "select_from_list", select_from_list)
+    w._update_registered_actions()
+    act = w._registered_actions["pRF"]
+    assert act.isEnabled() and act.text() == "pRF Analysis (v2)"
+    act.trigger()
+    qtbot.waitUntil(lambda: "pRF" in (view_get(w.v, "analysisNames") or []), timeout=120000)
+    return asked
+
+
+def test_prf_menu_item_runs_the_analysis(prf_win, qtbot, monkeypatch):
+    """The plugin's item sits right after Correlation Analysis; it asks with 'Set pRF parameters'
+    and selectScans' list, fits in the background (two worker processes) and installs the four
+    overlays, saved into the session (its copy)."""
+    w, root = prf_win
+    labels = [a.text() for a in _top_menu(w, "Analysis").actions() if not a.isSeparator()]
+    assert labels[labels.index("Correlation Analysis") + 1] == "pRF Analysis (v2)"
+    asked = _run_prf_from_the_menu(w, qtbot, monkeypatch)
+    assert asked == ["Set pRF parameters", "Choose scans"]
+    qtbot.waitUntil(lambda: w.statusBar().currentMessage() == "pRF analysis (v2) done",
+                    timeout=30000)
+    qtbot.waitUntil(lambda: [w.overlayList.item(i).text()
+                             for i in range(w.overlayList.count())]
+                    == ["r2", "polarAngle", "eccentricity", "rfHalfWidth"], timeout=10000)
+    assert (root / "Raw" / "pRFAnal" / "pRF.mat").is_file()
+
+
+def test_prf_plot_interrogator_window(prf_win, qtbot, monkeypatch):
+    """pRFPlot on a fitted voxel in a graph window: the time series, the RF, the HRF and five
+    stimulus panels; a mouse move over the time series redraws the five panels."""
+    from mrpytools.core.view import view_get
+    from mrpytools.plot.interrogators import run_interrogator
+    w, _root = prf_win
+    _run_prf_from_the_menu(w, qtbot, monkeypatch)
+    d = view_get(w.v, "analysis").d[0, 0]
+    dims = [int(q) for q in np.ravel(view_get(w.v, "scanDims", 1))[:3]]
+    lin = int(np.ravel(d.linearCoords)[0]) - 1
+    x, y, z = lin % dims[0] + 1, (lin // dims[0]) % dims[1] + 1, lin // (dims[0] * dims[1]) + 1
+    spec = run_interrogator(w.v, "pRFPlot", [x, y, z])
+    assert spec is not None and spec.name == "pRFPlot" and len(spec.panels) == 8
+    h = w._ui.show_figure(spec)
+    qtbot.waitUntil(lambda: h.window.isVisible(), timeout=5000)
+    assert h.window.windowTitle() == "pRFPlot"
+    h.move(0, 90.0, float(np.mean(spec.panels[0].traces[1].y)))
+    qtbot.waitUntil(lambda: h.spec.panels[-1].title == "t=90", timeout=5000)
+    h.close()
+
+
+def test_prf_display_hdr_window(bare_ui, qtbot):
+    """pRFGUI's Display HDR: the named window 'pRFGUIDispHDR' with the normalised gamma."""
+    from mrpytools.analysis.prf.gui import disp_hdr
+    disp_hdr({"timelag": 1, "tau": 0.6, "exponent": 6, "diffOfGamma": 0})
+    h = bare_ui.current_figure("pRFGUIDispHDR")
+    qtbot.waitUntil(lambda: h is not None and h.window.isVisible(), timeout=5000)
+    assert h.window.windowTitle() == "pRFGUIDispHDR"
+    h.close()
+
+
+def test_prf_refused_in_a_read_only_window(qtbot, tmp_path, prf_session_dir, monkeypatch):
+    """A window opened with --read-only: Analysis > pRF Analysis (v2) refuses before any dialog
+    -- the status bar says why -- and nothing is computed or saved (the analysis would save its
+    file into the session)."""
+    from test_prf_driver import make_mini_session
+    from mrpytools.analysis.prf.driver import READ_ONLY_MESSAGE
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.mainwindow import MainWindow
+    from mrpytools.plugins import pRFv2
+    pRFv2.register()
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text())))
+    root = tmp_path / "s"
+    make_mini_session(str(root), prf_session_dir, scans=(1,))
+    w = MainWindow(read_only=True)
+    qtbot.addWidget(w)
+    w.show()
+    w.open_view()
+    asked = []
+    monkeypatch.setattr(mlr.ui, "params_dialog", lambda title, *a, **k: asked.append(title))
+    monkeypatch.setattr(mlr.ui, "select_from_list", lambda title, *a, **k: asked.append(title))
+    try:
+        w._update_registered_actions()
+        act = w._registered_actions["pRF"]
+        assert act.isEnabled()
+        act.trigger()
+        qtbot.waitUntil(lambda: w.statusBar().currentMessage() == READ_ONLY_MESSAGE,
+                        timeout=5000)
+        assert asked == [] and dialogs == []
+        assert "pRF" not in (view_get(w.v, "analysisNames") or [])
+        assert not (root / "Raw" / "pRFAnal").exists()
+    finally:
+        w.v = None
+        mlr.reset()

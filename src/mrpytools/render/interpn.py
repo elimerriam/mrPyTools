@@ -555,8 +555,11 @@ def _horner(axes, q, prepare, gi_order, dtype):
     polynomial in spline.m's pp form, evaluated in nested Horner form -- the last of the
     griddedInterpolant dimensions ``gi_order`` innermost -- with IEEE arithmetic, as MATLAB does:
     +-Inf where only the outermost coordinate is infinite, NaN (an Inf times 0, or Inf - Inf)
-    where an inner one is. A dimension of three sites is spline.m's parabola (a pp of order 3),
-    one of two its line (order 2): their Horner form starts at that degree."""
+    where an inner one is. Every dimension is evaluated as a cubic from its cubic coefficient: a
+    dimension of three sites (the parabola) or two (the line) has an exact 0 there, so an
+    infinite coordinate along it gives NaN (0 * Inf), also for the outermost one
+    (interp_check.m part F4, the user's run of 2026-12-01: a 3x2x4 volume, x = +-Inf and
+    y = +Inf all NaN)."""
     N = len(axes)
     m = q[0].size
     loc = [ax.local(c) for ax, c in zip(axes, q)]
@@ -574,10 +577,11 @@ def _horner(axes, q, prepare, gi_order, dtype):
         U = np.transpose(U, (0,) + tuple(1 + g for g in gi_order))
         for k in reversed(range(N)):
             s = loc[gi_order[k]][1].reshape((m,) + (1,) * k)
-            deg = min(3, axes[gi_order[k]].k - 1)
-            v = U[..., deg]
-            for a in range(deg - 1, -1, -1):
-                v = v * s + U[..., a]
+            short = axes[gi_order[k]].k < 4             # a parabola or a line: exact zeros above
+            v = np.zeros_like(U[..., 3]) if short else U[..., 3]
+            for a in range(2, -1, -1):
+                c = np.zeros_like(U[..., a]) if (short and a > axes[gi_order[k]].k - 2) else U[..., a]
+                v = v * s + c
             U = v
     return U
 
@@ -590,8 +594,12 @@ def _query(axes, kind, q, extrap, prepare, cplx, gi_order):
     outside = np.zeros(m, dtype=bool)
     for ax, c in zip(axes, q):
         nanq |= np.isnan(c)
+        # a spline whose slices with a NaN were dropped (MATLAB's rule) has the kept sites' range:
+        # a query beyond the last kept site gets the extrap value (interp_check.m part F2c, the
+        # user's run of 2026-12-01: NaN in slice 5 of 5 -- z 4.5, 4.75, 5 give the extrap value)
+        lo, hi = (1, ax.n) if ax.sites is None else (ax.sites[0], ax.sites[-1])
         with np.errstate(invalid="ignore"):
-            outside |= (c < 1) | (c > ax.n)
+            outside |= (c < lo) | (c > hi)
     extrapolates = extrap is None and kind == "spline"
     if extrapolates:
         fill, active = np.nan, ~nanq
@@ -696,6 +704,10 @@ class Gridded:
             X = np.take(X, sites - 1, axis=nan_axis)
         self.axes = [_Axis(self.kind, n, sites if a == nan_axis else None)
                      for a, n in enumerate(self.dims)]
+        # MATLAB's spline of data that hold +-Inf: the Inf's NaN slopes reach every coefficient,
+        # so every value inside is NaN (interp_check.m part F2e, the user's run of 2026-12-01: one
+        # Inf in a 5x6x5 volume, all 152 queries NaN); outside, an extrap value given stays
+        self.inf_poisoned = self.kind == "spline" and bool(np.isinf(X).any())
         for axis, ax in enumerate(self.axes):
             X = ax.prepare(X, axis)
         self.X = X
@@ -713,6 +725,15 @@ class Gridded:
         X, skip = self.X, self.skip_zero
         out = _query(self.axes, self.kind, q, extrap, lambda rows: (X, None, skip), self.cplx,
                      self.gi_order)
+        if self.inf_poisoned:
+            if extrap is None:
+                out[:] = np.nan
+            else:
+                inside = np.ones(out.size, dtype=bool)
+                for ax, c in zip(self.axes, q):
+                    with np.errstate(invalid="ignore"):
+                        inside &= ~((c < 1) | (c > ax.n))
+                out[inside] = np.nan
         return out.reshape(shape)
 
 
