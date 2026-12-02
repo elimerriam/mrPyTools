@@ -127,6 +127,16 @@ least recently used entry goes first (since 2026-11-28; before, the oldest) -- a
 alive.
 Each memo is covered by a test that edits the underlying data and checks the result follows.
 
+MATLAB's display caches themselves are therefore not ported: viewGet's `roiCacheID`,
+`baseCacheID` and `overlayCacheID` -- the string keys mrCache looks up, built from the base, ROI
+and overlay state, whose only callers are viewGet's and viewSet's own `roiCache` / `baseCache` /
+`overlayCache` -- are the only names of viewGet.m and viewSet.m without a port (checked
+2026-12-01 against every `case` label: viewSet's 149 names all ported, viewGet's 291 of 294), and
+the port's `roiCache` / `baseCache` / `overlayCache` (core/caches.py) keep values under a key the
+caller gives instead of computing it from the view, so `viewGet(v,'roiCache')` returns nothing;
+they exist so that ported code calling `viewSet(v,'baseCache','init')` keeps working. Not needed
+by the port (the user's decision of 2026-12-01: not to be ported).
+
 | cached | why | invalidated by |
 |---|---|---|
 | `_depth_coords` (viewGet baseCoordMap): `inner + d*(outer-inner)` per cortical depth | MATLAB recomputes it on every viewGet because the result goes into a *copy* of the coordMap; ~50 ms a call on a 140k-vertex surface, twice per redraw | new inner/outer coords arrays |

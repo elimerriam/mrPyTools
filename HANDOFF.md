@@ -1266,6 +1266,11 @@ manifest).
   zero-weight skip** (MATLAB's NaN halo with `matlab=True` / `MATLAB_CUBIC_NAN`); **every
   auto-scaled image window uses MATLAB's automatic colour limits**, a constant image mid-grey
   (plot/figure.py: `Image(clim=None)` = `auto_clim`).
+- viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
+  its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
+  three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display
+  caches), **not to be ported** (his decision: the port does not need them; docs/differences.md
+  "Display performance").
 - Import name `mrpytools`; repo github.com/elimerriam/mrPyTools (`~/proj/mrPyTools`).
 
 ## Facts about the user's setup
