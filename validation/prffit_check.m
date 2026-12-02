@@ -43,7 +43,10 @@ function prffit_check(sessionDir, nTop, nLow)
 %              'levenberg-marquardt' (the last only with the Optimization Toolbox), the model
 %              response for the fitted parameters ('getModelResponse'), the residual at the
 %              prefit's start; tic/toc per fit. Raw scan 1 also: the seven rfTypes with
-%              'nelder-mead' and a quick prefit on the first five voxels; the Concatenation:
+%              'nelder-mead' and a quick prefit on the first five voxels; models/pRF_DoG_CSS.m
+%              called directly on its stimulus (MATLAB's pRFFit never runs that file: its
+%              'gaussian-DoG-CSS' fits divNorm) for six parameter vectors, a complex output
+%              kept as real and imaginary parts; the Concatenation:
 %              'gaussian-hdr' (MATLAB is expected to stop: recorded) and 'gaussian-css' on two.
 %           Estimated time: 12-15 minutes on one core (the two full prefits: ~0.5 and ~4 min;
 %           the rfTypes ~4 min). mlrNumWorkers is kept from starting a pool (the global
@@ -179,6 +182,8 @@ else
         {'gaussian', 'gaussian-hdr', 'gaussian-css', 'gaussian-diffs', 'gaussian-divs', ...
          'gaussian-DoG-CSS', 'divNorm'}));
     fprintf('(prffit_check) the rfTypes done (%.1f s)\n', toc(tTotal));
+    ref.b.dogCss = runPart(@() partDoGCSS(v, 'Raw', 1));
+    fprintf('(prffit_check) pRF_DoG_CSS.m on Raw scan 1 done (%.1f s)\n', toc(tTotal));
     ref.b.concat = runPart(@() partScan(v, 'Concatenation', 1, vox, algorithms, false));
     fprintf('(prffit_check) Concatenation scan 1 done (%.1f s)\n', toc(tTotal));
     ref.b.concatTypes = runPart(@() partRfTypes(v, 'Concatenation', 1, vox(1:min(2, size(vox,1)),:), ...
@@ -898,6 +903,83 @@ end
 
 function x = getfieldDefault(s, name, default)
 if isfield(s, name), x = s.(name); else, x = default; end
+
+function s = partDoGCSS(v, groupName, scanNum)
+% models/pRF_DoG_CSS.m called directly: MATLAB's pRFFit never runs it -- 'gaussian-DoG-CSS'
+% dispatches to pRF_divNorm (prfModel's catch-all) -- so this records what the file itself
+% computes (setParams, getFitParams, getModelResponse) on the session's stimulus of one Raw scan
+% (one run: the file's runTransition(i,2) frame count is right there) for several parameter
+% vectors. Where a drive is negative and the exponent no integer, power is complex: kept as real
+% and imaginary parts. fitParams are setFitParams' of the scan's first call with rfType
+% 'gaussian-DoG-CSS' and a quick prefit (pRFFit runs divNorm there: only its stimulus, concatInfo,
+% stimulus extents and HRF fields are used here).
+global gPrffitCheck
+s = struct('groupName', groupName, 'scanNum', scanNum, 'error', '');
+v = viewSet(v, 'curGroup', viewGet(v, 'groupNum', groupName));
+v = viewSet(v, 'curScan', scanNum);
+params = defaultParams(v);
+ftp = params.pRFFit;
+ftp.verbose = 0;
+ftp.algorithm = 'nelder-mead';
+ftp.rfType = 'gaussian-DoG-CSS';
+ftp.quickPrefit = 1;
+ftp.saveStimImage = 0;            % (read only)
+ftp.recomputeStimImage = 0;
+s.fitTypeParams = ftp;
+s.which = which('pRF_DoG_CSS');
+gPrffitCheck.cur = struct;
+fit0 = pRFFitProbe('pRFFitMain', v, scanNum, [], [], [], 'fitTypeParams', ftp, 'returnPrefit', true);
+s.dispatchedParamNames = fit0.paramsInfo.paramNames;     % (divNorm's: what pRFFit ran)
+fp = gPrffitCheck.cur.fitParams;
+fp.stim = fit0.stim;
+fp.stimX = fit0.stimX;
+fp.stimY = fit0.stimY;
+s.stimChecks = stimChecks(fit0.stim);
+s.concatInfo = fp.concatInfo;
+s.stimExtents = fp.stimExtents;
+s.stimDeltaT = median(diff(fp.stimT));
+sp = pRF_DoG_CSS('setParams', fp);
+s.setParams = keepFields(sp, {'paramNames', 'paramDescriptions', 'paramIncDec', 'paramMin', ...
+                              'paramMax', 'minParams', 'maxParams', 'initParams'});
+% MATLAB's power with mixed signs: complex (principal value) for a negative base and a
+% non-integer exponent, real for an integer one
+s.powerBase = [-2 -0.5 0 0.5 2];
+z = power(s.powerBase, 0.7);
+s.powerReal = real(z);
+s.powerImag = imag(z);
+z = power(s.powerBase, 3);
+s.power3Real = real(z);
+s.power3IsReal = double(isreal(z));
+% x, y, centre width, surround width, centre amplitude, surround amplitude, exponent
+s.params = [2 -1 1.5 4 1 0 0.7; ...       % no surround: the drive is never negative
+            0 0 4 4 1 0 1; ...            % the prefit's form (initParams, x = y = 0)
+            -3 2 2.5 6 1.2 -0.3 1; ...    % an integer exponent: real, also where the drive < 0
+            -3 2 2.5 6 1.2 -0.3 2; ...
+            2 -1 1.5 4 1 -0.1 0.8; ...    % a weak surround, a non-integer exponent: about
+            5 3 1 3 1 -0.6 0.5];          % 40 % of the frames complex; a strong one: all
+s.cases = cell(1, size(s.params, 1));
+for k = 1:size(s.params, 1)
+  c = struct('params', s.params(k,:), 'error', '');
+  try
+    p = pRF_DoG_CSS('getFitParams', fp, s.params(k,:));
+    c.p = p;
+    rfModel = pRFFitProbe('getRFModel', p, fp);
+    c.rfModelSum = sum(rfModel(:));
+    hrf = pRFFitProbe('getCanonicalHRF', p.canonical, s.stimDeltaT);
+    c.hrf = hrf.hrf;
+    r = pRF_DoG_CSS('getModelResponse', fp, rfModel, hrf, p, 1);
+    c.real = real(double(r));
+    c.imag = imag(double(r));
+    c.isreal = double(isreal(r));
+    c.nComplex = nnz(imag(r) ~= 0);
+    c.class = class(r);
+  catch err
+    c.error = err.message;
+    c.stack = stackText(err);
+  end
+  s.cases{k} = c;
+  fprintf('(prffit_check) pRF_DoG_CSS case %i: %s\n', k, c.error);
+end
 
 function s = partOriginal(v, vox)
 % the probe against the original pRFFit: one voxel of Raw scan 1, nelder-mead

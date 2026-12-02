@@ -780,6 +780,10 @@ def mr_slice_export(v, imrange=None, slice_list=None, fname=None, n_rows=None, s
     pathname, name = os.path.split(os.fspath(fname))
     if not pathname:
         pathname = _pwd()
+    # (a session open read-only: a folder inside it is refused before anything is made or deleted
+    # there -- io/writeguard.py; elsewhere the export goes on)
+    from ..io.writeguard import check_write
+    check_write(os.path.join(pathname, name), what="Export images")
     if not os.path.isdir(pathname):
         os.makedirs(pathname)
         mlr.disp(f"(mrSliceExport) Created directory {pathname}")

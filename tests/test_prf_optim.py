@@ -216,8 +216,22 @@ def test_quad1d_perturb_startx():
     assert tau == pytest.approx(0.4) and nx[0] + 0.1 == pytest.approx(0.5)
     nx, tau = O._quad1d(np.array([0.1, 0.0]), np.array([0.1, 0.0]), 0.5)
     assert tau == 1.0
-    with pytest.raises(ArithmeticError):          # MATLAB's error for a zero start (b = 0)
-        O._quad1d(np.array([1.0, 0.0]), np.array([0.0, 0.0]), 0.5)
+    # a zero step to the bound (b = 0: a parameter exactly on its bound, the step pointing out):
+    # MATLAB's sign(0) = 0 loses the positive root and errors; here sign(0) is +1, so tau is the
+    # step to the trust region's boundary, delta/||x||
+    with pytest.raises(ArithmeticError, match="Square root error in trdog/quad1d"):
+        O._quad1d(np.array([1.0, 0.0]), np.array([0.0, 0.0]), 0.5, matlab=True)
+    nx, tau = O._quad1d(np.array([1.0, 0.0]), np.array([0.0, 0.0]), 0.5)
+    assert tau == 0.5 and nx.tolist() == [0.5, 0.0]
+    nx, tau = O._quad1d(np.array([3.0, 4.0]), np.array([0.0, 0.0]), 2.0)
+    assert tau == pytest.approx(0.4) and np.linalg.norm(nx) == pytest.approx(2.0)
+    nx, tau = O._quad1d(np.array([0.1, 0.0]), np.array([0.0, 0.0]), 0.5)
+    assert tau == 1.0                                # (the boundary farther than the step: 1)
+    # b != 0: the same numbers with and without matlab
+    for x, ss, delta in (([1.0, 2.0], [0.3, -0.1], 1.5), ([-1.0, 0.5], [0.2, 0.2], 0.9)):
+        a1 = O._quad1d(np.array(x), np.array(ss), delta)
+        a2 = O._quad1d(np.array(x), np.array(ss), delta, matlab=True)
+        assert a1[1] == a2[1] and np.array_equal(a1[0], a2[0])
     x, moved = O._perturb(np.array([1.0, 0.5]), np.array([0.0, 0.0]), np.array([1.0, 1.0]))
     assert moved and x[0] == 1.0 - 100 * np.finfo(float).eps and x[1] == 0.5
     np.testing.assert_array_equal(O._startx(np.array([10.0, np.inf, 3.0, np.inf]),

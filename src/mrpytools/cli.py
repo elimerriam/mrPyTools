@@ -428,7 +428,12 @@ def main(argv=None):
     pc.set_defaults(func=cmd_check_session)
     pg = sub.add_parser("gui", help="open the mrLoadRet main window")
     pg.add_argument("session", nargs="?", default=".")
-    pg.add_argument("--read-only", action="store_true", help="do not save mrLastView.mat on quit")
+    pg.add_argument("--read-only", action="store_true",
+                    help="write nothing into the session: the commands that would write (the "
+                         "analyses, motion compensation, Average, Concatenate, the imports that "
+                         "add scans, the Save items, ...) refuse with a message in the status "
+                         "bar, and mrLastView.mat is not saved when the last window is closed (or "
+                         "File > Quit); the windows Window > New Window opens are read-only too")
     pg.set_defaults(func=lambda a: __import__("mrpytools.gui.app", fromlist=["main"]).main(
         [a.session] + (["--read-only"] if a.read_only else [])))
     pa = sub.add_parser("align", help="open the mrAlign window (align a source anatomy to a "

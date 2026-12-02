@@ -34,7 +34,7 @@ from ..io import nifti as nifti_io
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
 from ..mlab import cell_row, mlength, mround
 from . import memo, xforms
-from .mlr import mlr, save_session
+from .mlr import check_writable, mlr, save_session
 from .mlrutil import fix_bad_chars
 from .prefs import get_pref
 from .registry import setter, arg, set_get_scan_and_group, set_get_base_num, _scalar
@@ -413,6 +413,8 @@ def _set_renamegroup(v, param, val, args):
         return None
     old_group_dirname = view_get(v, "datadir", group_num)
     new_group_dirname = os.path.join(view_get(v, "homeDir"), val)
+    # (a session open read-only: refused before its folders are touched -- io/writeguard.py)
+    check_writable(what=f"Rename group to {val}")
     # MATLAB's viewGet 'datadir' creates the old directory if missing, so the move then
     # always has a source; reproduce that here (we are writing anyway).
     if not os.path.isdir(old_group_dirname):
@@ -454,6 +456,8 @@ def _set_newgroup(v, param, val, args):
     if val in (view_get(v, "groupNames") or []):
         mlr.warn(f"(viewSet:newGroup) Group {val} already exists")
         return None
+    # (a session open read-only: refused before the group is added or its folder made)
+    check_writable(what=f"New group {val}")
     newgroup.scanParams = None
     newgroup.auxParams = None
     newgroup = _isgroup2(newgroup)
@@ -481,6 +485,9 @@ def _set_deletegroup(v, param, val, args):
     """view = viewSet(view,'deleteGroup',groupNum);  (refuses 'Raw', asks, saves)"""
     groupnum = _num(view_get(v, "groupNum", val))
     group_name = view_get(v, "groupName", groupnum)
+    # (a session open read-only: refused before the question and before any view or MLR.groups
+    # changes -- the save at the end would be refused -- io/writeguard.py)
+    check_writable(what=f"Delete group {group_name}")
     # MATLAB quirk: counts the scans of the *current* group, not of the group being deleted
     n_scans = view_get(v, "nScans")
     if n_scans > 0:
@@ -505,7 +512,10 @@ def remove_group(v, groupnum, *, save=True, matlab_fill=True):
     view whose loadedAnalyses is shorter than the number of groups an entry per group -- a
     switch to the last group and back, which reinstalls every analysis of the view's group;
     False (Concatenate's rollback, analysis/concat.py, taking out the empty group it made, the
-    last one, which every view would otherwise visit): the short list is padded instead."""
+    last one, which every view would otherwise visit): the short list is padded instead. With
+    ``save``, a session open read-only refuses first (ReadOnlySessionError: nothing changes)."""
+    if save:
+        check_writable(what=f"Delete group {view_get(v, 'groupName', groupnum)}")
     numgroups = view_get(v, "numberofgroups")
     groups_to_keep = [groupnum != i for i in range(1, numgroups + 1)]
     group_names = view_get(v, "groupNames")
@@ -549,7 +559,9 @@ def remove_group(v, groupnum, *, save=True, matlab_fill=True):
 # ----------------------------------------------------------------------------------------------
 @setter("stimfilename")
 def _set_stimfilename(v, param, val, args):
-    """view = viewSet(view,'stimFilename',stimFilename,scanNum,groupNum);  (saves)"""
+    """view = viewSet(view,'stimFilename',stimFilename,scanNum,groupNum);  (saves; a session
+    open read-only refuses before anything changes)"""
+    check_writable(what="Stimfile name (viewSet stimFilename)")
     s, g = set_get_scan_and_group(v, args)
     if _scan_ok(v, s, g):
         _aux_set(g, s, "stimFileName", None if is_empty(val) else val)
@@ -740,7 +752,10 @@ def _set_newscan(v, param, val, args):
     """view = viewSet(view,'newScan',scanParams);  view = viewSet(view,'updateScan',scanParams,scanNum);
 
     scanParams.fileName must name a NIfTI file in the current group's TSeries directory; the
-    header is read and the scanParams rebuilt from it (the file is not written here)."""
+    header is read and the scanParams rebuilt from it (the file is not written here). Both save
+    mrSession.mat: a session open read-only refuses before anything changes."""
+    check_writable(what="New scan (viewSet newScan)" if param == "newscan"
+                   else "Updated scan (viewSet updateScan)")
     scan_params = val.copy().orderfields()
     if "fileName" not in scan_params:
         raise MatlabError("scanParams.fileName must be specified")
@@ -843,8 +858,10 @@ def _set_deletescan(v, param, val, args):
     their params (reconcileAnalyses) and their current scan moved as the calling view's is
     (one back when it was after the deleted scan or the last one); MATLAB's loop
     (viewSet.m:686-692) only tells their windows the number of scans, so their d keeps the old
-    scan numbers and their current scan may be past the end."""
+    scan numbers and their current scan may be past the end. A session open read-only refuses
+    before anything changes (the save at the end would be refused: io/writeguard.py)."""
     from . import viewset_analysis
+    check_writable(what="Delete scan (viewSet deleteScan)")
     scannum = _num(val)
     if scannum is None:
         # MATLAB: [] ~= [1:numscans] -> size mismatch error

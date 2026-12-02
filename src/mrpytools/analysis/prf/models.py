@@ -4,6 +4,15 @@ interface) and pRFFit.m's model plumbing: ``prfModel`` (which model file an rfTy
 ``scaleAndOffset``, ``applyConcatFiltering`` and MATLAB's ``corr`` / ``pinv`` as pRFFit uses
 them.
 
+Which model an rfType runs (:func:`prf_model_name`): prfModel's switch, except that
+'gaussian-DoG-CSS' runs pRF_DoG_CSS.m (:data:`DOG_CSS_MODEL`; the user's decision of
+2026-12-02) where MATLAB's catch-all runs pRF_divNorm (``matlab=True`` or DOG_CSS_MODEL =
+'pRF_divNorm' reproduce it) -- with a sign-preserving power where the file's would be complex
+(:func:`dog_css_power`; his decision of 2026-12-02 too: :data:`DOG_CSS_LITERAL_POWER` or
+``matlab=True`` give the file's formula, NaN there). An analysis' own fits name their model by
+their parameters (:func:`model_from_params`, :func:`analysis_model`): the callers compute an
+analysis with the model its voxels were fitted with.
+
 Each model file answers three commands, here three methods of a :class:`Model`:
 
 * ``setParams``  -- :meth:`Model.set_params`: paramNames, paramDescriptions, paramIncDec,
@@ -12,7 +21,8 @@ Each model file answers three commands, here three methods of a :class:`Model`:
   (x, y, std, the model's own fields and the ``canonical`` HRF parameters);
 * ``getModelResponse`` -- :meth:`Model.get_model_response`: run ``i``'s model time course --
   the RF(s) times each stimulus frame, the model's combination, the HRF convolution and the
-  junk frames dropped, as the file does.
+  junk frames dropped, as the file does (``literal_power``: pRF_DoG_CSS's power, the others
+  ignore it).
 
 The model responses are computed for a *batch* of parameter sets at once (one row each): the
 prefit's 7623 grid points go through the same code as one evaluation of a fit (a batch of
@@ -37,11 +47,14 @@ import numpy as np
 from ...io.matfile import MatStruct
 from ...mlab import mround
 
-__all__ = ["RF_TYPES", "MODEL_FILES", "DOG_CSS_MODEL", "prf_model_name", "get_model",
-           "Model", "StimOperator", "prepare_stim", "clear_caches", "make_rf_gaussian",
-           "gaussian_rf", "convolve_model_with_stimulus", "convolve_model_response_with_hrf",
-           "scale_and_offset", "apply_concat_filtering", "event_related_detrend", "corr",
-           "pinv", "resample_timeseries", "median", "cart2pol", "r2d", "round_constraint"]
+__all__ = ["RF_TYPES", "MODEL_FILES", "DOG_CSS_MODEL", "DOG_CSS_WARNING", "DOG_CSS_SAVE_NOTE",
+           "DOG_CSS_LITERAL_POWER", "dog_css_power", "prf_model_name",
+           "get_model", "model_candidates", "model_from_params", "analysis_model",
+           "param_names", "Model", "StimOperator", "prepare_stim", "clear_caches",
+           "make_rf_gaussian", "gaussian_rf", "convolve_model_with_stimulus",
+           "convolve_model_response_with_hrf", "scale_and_offset", "apply_concat_filtering",
+           "event_related_detrend", "corr", "pinv", "resample_timeseries", "median", "cart2pol",
+           "r2d", "round_constraint"]
 
 #: pRFGUI's rfType choices, in its order.
 RF_TYPES = ("gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
@@ -52,23 +65,151 @@ MODEL_FILES = {"gaussian": "pRF_gaussian", "gaussian-hdr": "pRF_gaussianhdr",
                "gaussian-diffs": "pRF_diffGaussian", "gaussian-divs": "pRF_divGaussian",
                "gaussian-css": "pRF_css"}
 
-#: What prfModel's ``otherwise`` runs -- every other rfType: 'divNorm', and 'gaussian-DoG-CSS'
-#: too (MATLAB's comment says ``otherwise % 'gaussian-DoG-CSS'``, but its next line, "Only need
-#: to change this line to specify a new model", was changed to @pRF_divNorm when divNorm was
-#: added: in the user's MATLAB 'gaussian-DoG-CSS' fits the divisive normalization model and
-#: models/pRF_DoG_CSS.m is never run). The port runs what MATLAB runs; set this to
-#: "pRF_DoG_CSS" to run the DoG-CSS file for 'gaussian-DoG-CSS' (docs/differences.md).
-DOG_CSS_MODEL = "pRF_divNorm"
+#: What 'gaussian-DoG-CSS' runs: models/pRF_DoG_CSS.m, the model its name says (the user's
+#: decision of 2026-12-02), with that file's two bugs fixed -- each run of a concatenation gets
+#: its own frame count (:func:`_alloc_frames`), and the power keeps the drive's sign
+#: (:func:`dog_css_power`; the user's decision of 2026-12-02, :data:`DOG_CSS_LITERAL_POWER`).
+#: MATLAB's pRFv2 runs pRF_divNorm for it: prfModel's ``otherwise`` (its
+#: comment says ``otherwise % 'gaussian-DoG-CSS'``, but its next line, "Only need to change
+#: this line to specify a new model", was changed to @pRF_divNorm when divNorm was added), so
+#: every analysis MATLAB made with this rfType holds divNorm fits. "pRF_divNorm" -- or
+#: ``matlab=True`` (pRFFit's, pRF's) -- reproduces MATLAB. Where an analysis already holds fits,
+#: its own model (its parameter names tell it: :func:`analysis_model`) is used whatever this
+#: says: pRFPlot, Continue and saveAnalysis' Merge never mix two models (docs/differences.md).
+DOG_CSS_MODEL = "pRF_DoG_CSS"
+
+#: pRF_DoG_CSS.m's power, ``power(pPlus*p.B1 + pMinus*p.B2, p.exp)``, applied after the HRF
+#: convolution: wherever that drive is negative -- a surround that outweighs the centre, the
+#: undershoot of a difference-of-gammas HRF -- a non-integer exponent gives a complex number in
+#: MATLAB. False (default; the user's decision of 2026-12-02): the sign-preserving power
+#: ``sign(drive)*abs(drive)^exponent`` (:func:`dog_css_power`), still after the HRF -- equal to
+#: the file's wherever MATLAB's is real with an odd integer exponent (1 included), and wherever
+#: the drive is not negative; different for a negative drive with an even integer exponent
+#: (MATLAB's ``|drive|^exponent``) and where MATLAB's is complex. True: the file's formula, NaN
+#: where MATLAB's power is complex (the rest of pRFFit is real; a run's model is then NaN after
+#: its mean is removed, so a fit cannot use such parameters: with a difference-of-gammas HRF
+#: every fit failed, and a negative surround amplitude was never fitted) -- also with
+#: ``matlab=True``. The driver reads it when a run is prepared and passes it to its worker
+#: processes (pRFFit's ``literal_power``), where a switch set in the GUI process does not reach.
+DOG_CSS_LITERAL_POWER = False
+
+#: What a run says once when 'gaussian-DoG-CSS' fits pRF_DoG_CSS.m (``%s``: who says it, e.g.
+#: '(pRF)', '(pRFFit)').
+DOG_CSS_WARNING = ("%s 'gaussian-DoG-CSS' fits pRF_DoG_CSS.m; MATLAB's pRFv2 fits the divNorm "
+                   "model for this rfType (its prfModel's catch-all), so analyses made by MATLAB "
+                   "with it are divNorm fits (models.DOG_CSS_MODEL = 'pRF_divNorm' reproduces "
+                   "MATLAB)")
+
+#: What pRF's prepare adds to :data:`DOG_CSS_WARNING` when the run saves its analysis: MATLAB
+#: cannot use it (its pRFPlot -- pRF_divNorm's getFitParams reads params(8) -- stops on the
+#: seven parameters, and its Continue fits divNorm and stops at the merge).
+DOG_CSS_SAVE_NOTE = (". MATLAB's pRFPlot and its Continue cannot use the analysis this run saves "
+                     "(its pRFPlot computes divNorm from these seven parameters and stops; its "
+                     "Continue fits divNorm and stops at the merge)")
 
 
-def prf_model_name(rf_type: str) -> str:
-    """The model file pRFFit.m's ``prfModel`` dispatches ``rf_type`` to (its switch)."""
+def dog_css_power(drive, exponent, literal=False):
+    """pRF_DoG_CSS.m's ``power(drive, exponent)`` (rows of ``drive``; ``exponent`` a scalar or
+    a column of one per row). Default: the sign-preserving power ``sign(drive)*|drive|^exponent``
+    (:data:`DOG_CSS_LITERAL_POWER` False) -- computed as ``|drive|^exponent`` negated where the
+    drive is negative, so that a drive of exactly 0 gives the file's ``0^exponent`` (1 for an
+    exponent of 0, Inf below 0) where ``sign(0)`` would give 0 or NaN. ``literal``: the file's
+    formula, NaN where MATLAB's power is complex (a negative drive, an exponent that is no
+    integer). NaN drives stay NaN."""
+    d = np.asarray(drive, dtype=float)
+    e = np.asarray(exponent, dtype=float)
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        if literal:
+            return np.power(d, e)
+        a = np.power(np.abs(d), e)
+        return np.where(d < 0, -a, a)
+
+
+def prf_model_name(rf_type: str, matlab: bool = False) -> str:
+    """The model file ``rf_type`` runs: pRFFit.m prfModel's switch, its ``otherwise``
+    (pRF_divNorm) for every other rfType -- except 'gaussian-DoG-CSS', which runs
+    :data:`DOG_CSS_MODEL` (pRF_DoG_CSS.m) unless ``matlab`` (MATLAB's pRF_divNorm)."""
     name = MODEL_FILES.get(rf_type)
     if name is not None:
         return name
-    if rf_type == "gaussian-DoG-CSS" and DOG_CSS_MODEL != "pRF_divNorm":
+    if rf_type == "gaussian-DoG-CSS" and not matlab:
         return DOG_CSS_MODEL
     return "pRF_divNorm"
+
+
+def model_candidates(rf_type) -> tuple:
+    """The model files an analysis of ``rf_type`` can hold fits of: the one its dispatch runs --
+    for 'gaussian-DoG-CSS' two: pRF_DoG_CSS (the port's default) and pRF_divNorm (MATLAB's
+    pRFv2, and the port with DOG_CSS_MODEL = 'pRF_divNorm' or matlab=True)."""
+    name = MODEL_FILES.get(rf_type)
+    if name is not None:
+        return (name,)
+    if rf_type == "gaussian-DoG-CSS":
+        out = []
+        for n in (DOG_CSS_MODEL, "pRF_DoG_CSS", "pRF_divNorm"):
+            if n in _MODELS and n not in out:
+                out.append(n)
+        return tuple(out)
+    return ("pRF_divNorm",)
+
+
+def param_names(x) -> list:
+    """A paramNames value (a MATLAB cell of strings: an object array, a list) as a list of
+    str; [] for None or anything else."""
+    if x is None:
+        return []
+    if isinstance(x, str):
+        return [x]
+    if isinstance(x, np.ndarray):
+        items = list(x.ravel(order="F")) if x.dtype == object else (
+            [str(s) for s in x.ravel()] if x.dtype.kind in "US" else [])
+    elif isinstance(x, (list, tuple)):
+        items = list(x)
+    else:
+        return []
+    return [str(s) for s in items]
+
+
+def model_from_params(rf_type, names=None, n_params=None):
+    """The model file whose fits parameters are: among :func:`model_candidates` of
+    ``rf_type`` -- the only one; for 'gaussian-DoG-CSS' the one whose parameter names are
+    ``names`` (paramsInfo.paramNames), else the one with ``n_params`` parameters (pRF_DoG_CSS
+    7, pRF_divNorm 8). None when neither tells (nothing given, or no candidate matches)."""
+    cands = model_candidates(rf_type)
+    if len(cands) == 1:
+        return cands[0]
+    got = param_names(names)
+    if got:
+        for c in cands:
+            if got == list(_MODELS[c].param_names):
+                return c
+    if n_params is not None:
+        hits = [c for c in cands if len(_MODELS[c].param_names) == int(n_params)]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def analysis_model(rf_type, d):
+    """The model file the voxels of one scan of a pRF analysis were fitted with: from the
+    scan's ``d`` -- :func:`model_from_params` of ``d.paramsInfo.paramNames`` and the number of
+    parameters (the rows of ``d.params``, else the length of paramsInfo.initParams) --, what
+    pRFPlot, Continue and the merge compute with (an analysis made by MATLAB's pRFv2 with
+    'gaussian-DoG-CSS' holds divNorm fits: eight parameters named as divNorm's). None when
+    ``d`` holds neither (no fits) and the rfType has two candidates."""
+    if d is None or not hasattr(d, "get"):
+        return model_from_params(rf_type)
+    info = d.get("paramsInfo")
+    names = info.get("paramNames") if hasattr(info, "get") else None
+    n = None
+    prm = d.get("params")
+    if prm is not None and np.size(prm):
+        a = np.asarray(prm)
+        n = int(a.shape[0]) if a.ndim == 2 else int(a.size)
+    elif hasattr(info, "get") and info.get("initParams") is not None \
+            and np.size(info.get("initParams")):
+        n = int(np.size(info.get("initParams")))
+    return model_from_params(rf_type, names, n)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -594,7 +735,11 @@ class Model:
         return c
 
     # getModelResponse
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False):
+    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
+        """``<model>('getModelResponse', fitParams, rfModel, hrf, p, i)``: run ``i``'s model
+        time course(s), B x frames. ``matlab``: the file's own frame count and (pRF_DoG_CSS)
+        power; ``literal_power``: pRF_DoG_CSS's power, the file's formula (None: the module
+        switch :data:`DOG_CSS_LITERAL_POWER`) -- the other models ignore it."""
         raise NotImplementedError
 
 
@@ -664,7 +809,7 @@ class _Gaussian(Model):
             c[k] = v
         return c
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False):
+    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         resp = convolve_model_with_stimulus(op, rf, i)
         resp = convolve_model_response_with_hrf(resp, hrf)
         # (pRF_gaussian drops no junk frames: thisModelResponse(1:end) when isConcat)
@@ -718,7 +863,7 @@ class _GaussianHdr(Model):
             c.offset2 = 0.0
         return c
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False):
+    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         resp = convolve_model_with_stimulus(op, rf, i, _alloc_frames(fp, i, op, matlab))
         resp = convolve_model_response_with_hrf(resp, hrf)
         return _drop(resp, _ci_item(fp, "totalJunkedFrames", i))
@@ -739,7 +884,7 @@ class _CSS(Model):
     def fields(self, p, col):
         p.css = col(3)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False):
+    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         resp = convolve_model_with_stimulus(op, rf, i)
         if _get(fp, "rfType") == "gaussian-css":
             # if ~isnan(thisModelResponse): true only when no value is NaN
@@ -773,7 +918,7 @@ class _DiffGaussian(Model):
         p.B1 = col(4)
         p.B2 = col(5)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False):
+    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         rf2 = gaussian_rf(fp.stimX, fp.stimY, p.x, p.y,
                           np.asarray(p.std, dtype=float) * np.asarray(p.stdRatio, dtype=float))
         r_plus = convolve_model_with_stimulus(op, rf, i)
@@ -806,7 +951,7 @@ class _DivGaussian(Model):
         p.stdRatio = col(3)
         p.b1 = col(4)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False):
+    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         rf2 = gaussian_rf(fp.stimX, fp.stimY, p.x, p.y,
                           np.asarray(p.std, dtype=float) * np.asarray(p.stdRatio, dtype=float))
         r_plus = convolve_model_with_stimulus(op, rf, i)
@@ -821,6 +966,16 @@ class _DivGaussian(Model):
 
 
 class _DoGCSS(Model):
+    """models/pRF_DoG_CSS.m (what 'gaussian-DoG-CSS' runs: :data:`DOG_CSS_MODEL`): a centre
+    and a surround Gaussian, each times the stimulus and convolved with the HRF, weighted (B1,
+    B2) and summed -- the drive --, raised to the exponent (the file's ``power(pPlus*p.B1 +
+    pMinus*p.B2, p.exp)``), the junk frames dropped. Two fixes: each run of a concatenation is
+    given its own frame count (MATLAB's runTransition(i,2): ``matlab=True``,
+    :func:`_alloc_frames`), and the power keeps the drive's sign, ``sign(drive)*|drive|^exp``
+    (:func:`dog_css_power`), where MATLAB's is complex for a negative drive and a non-integer
+    exponent -- the file's formula, NaN there, with ``literal_power`` (None: the module switch
+    :data:`DOG_CSS_LITERAL_POWER`) or ``matlab=True``. Its file sets paramMin / paramMax (the
+    constraint dialog shows them)."""
     name = "pRF_DoG_CSS"
     param_names = ("x", "y", "rfWidth", "surroundWidth", "centerAmplitude",
                    "surroundAmplitude", "exponent")
@@ -841,7 +996,7 @@ class _DoGCSS(Model):
         p.B2 = col(5)
         p.exp = col(6)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False):
+    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         rf2 = gaussian_rf(fp.stimX, fp.stimY, p.x, p.y, p.std2)
         n = _alloc_frames(fp, i, op, matlab)
         r_plus = convolve_model_with_stimulus(op, rf, i, n)
@@ -851,9 +1006,9 @@ class _DoGCSS(Model):
         b1 = np.asarray(p.B1, dtype=float).reshape(-1, 1)
         b2 = np.asarray(p.B2, dtype=float).reshape(-1, 1)
         e = np.asarray(p.exp, dtype=float).reshape(-1, 1)
-        with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
-            # MATLAB's power of a negative drive to a non-integer exponent is complex; NaN here
-            resp = np.power(p_plus * b1 + p_minus * b2, e)
+        literal = bool(matlab) or (DOG_CSS_LITERAL_POWER if literal_power is None
+                                   else bool(literal_power))
+        resp = dog_css_power(p_plus * b1 + p_minus * b2, e, literal=literal)
         return _drop(resp, _ci_item(fp, "totalJunkedFrames", i))
 
 
@@ -881,7 +1036,7 @@ class _DivNorm(Model):
         p.actConst = col(6)
         p.divConst = col(7)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False):
+    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         rf2 = gaussian_rf(fp.stimX, fp.stimY, p.x, p.y, p.stdSurround)
         r_plus = convolve_model_with_stimulus(op, rf, i)
         r_minus = convolve_model_with_stimulus(op, rf2, i)
@@ -907,9 +1062,10 @@ _MODELS = {m.name: m for m in (_Gaussian(), _GaussianHdr(), _CSS(), _DiffGaussia
                                _DivGaussian(), _DoGCSS(), _DivNorm())}
 
 
-def get_model(rf_type: str) -> Model:
-    """The :class:`Model` that pRFFit.m's prfModel runs for ``rf_type``."""
-    return _MODELS[prf_model_name(rf_type)]
+def get_model(rf_type: str, matlab: bool = False) -> Model:
+    """The :class:`Model` ``rf_type`` runs (:func:`prf_model_name`; ``matlab``: MATLAB's
+    pRF_divNorm for 'gaussian-DoG-CSS')."""
+    return _MODELS[prf_model_name(rf_type, matlab)]
 
 
 def model_by_name(name: str) -> Model:

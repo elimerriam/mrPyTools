@@ -338,7 +338,11 @@ def find_roi(v):
 def save_roi(v, roi=None, confirm=None, path=None):
     """saveROI: write ROI ``roi`` (number or name; default current) to ``<roiDir>/<name>.mat``.
     ``confirm``: ask (mlr.ask) before overwriting an existing file (default: unless the
-    'overwritePolicy' preference is 'Overwrite'). Returns the file path, or None if not saved."""
+    'overwritePolicy' preference is 'Overwrite'). Returns the file path, or None if not saved.
+    A session open read-only (the GUI's --read-only) refuses the session's ROI folder -- and a
+    ``path`` inside the session's folder -- before anything is asked or written
+    (ReadOnlySessionError: io/writeguard.py)."""
+    from ..core.mlr import check_writable
     from ..core.prefs import get_pref
     n = _roi_index(v, roi)
     if n is None:
@@ -346,6 +350,11 @@ def save_roi(v, roi=None, confirm=None, path=None):
     if confirm is None:
         confirm = get_pref("overwritePolicy") != "Overwrite"
     r = view_get(v, "roi", n)
+    if path is None:
+        check_writable(what=f"ROI {r.name}")
+    else:
+        check_writable(os.path.join(os.fspath(path), fix_bad_chars(r.name) + ".mat"),
+                       what=f"ROI {r.name}")
     directory = path if path is not None else view_get(v, "roiDir")
     target = os.path.join(os.fspath(directory), fix_bad_chars(r.name) + ".mat")
     if os.path.exists(target) and confirm:

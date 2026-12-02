@@ -599,8 +599,11 @@ def save_view(view, path, bgcolor=None, *, title="", scale=RASTER_SCALE) -> str:
     vectors, images at their own resolution --, '.svg' (the same, as SVG), or a raster
     ('.png', '.tif', '.tiff', '.jpg', '.jpeg', '.bmp') with ``scale`` x the window's pixels.
     ``bgcolor``: the figure's colour; ``title``: the document's title. Returns the path;
-    ValueError for another extension, OSError when the file cannot be written."""
+    ValueError for another extension, OSError when the file cannot be written. Inside the folder
+    of a session open read-only nothing is written (ReadOnlySessionError: io/writeguard.py)."""
+    from ..io.writeguard import check_write
     path = os.fspath(path)
+    check_write(path)
     ext = os.path.splitext(path)[1].lower()
     w, h = _view_size(view)
     target = QtCore.QRectF(0, 0, w, h)

@@ -40,7 +40,21 @@ error, below), ``disp``, ``warn``, ``progress`` (``progress(fraction, text)`` wh
 model responses are computed: MATLAB's disppercent), ``shift_down`` (the interrogator),
 ``optim_info``, ``concatInfoIsOwn`` (True: the concatInfo given is the one pRFFit would have
 made itself -- pRF.m's first call passes none --, so its isConcat is kept, false for a plain
-scan, instead of being set true as for a concatInfo passed in).
+scan, instead of being set true as for a concatInfo passed in), ``model`` (the model file to
+fit, e.g. 'pRF_divNorm': one of models.model_candidates(rfType) -- for 'gaussian-DoG-CSS'
+pRF_DoG_CSS or pRF_divNorm; the driver and pRFPlot pass an analysis' own), ``literal_power``
+(pRF_DoG_CSS's power as its file writes it: None reads models.DOG_CSS_LITERAL_POWER) and
+``double`` (the fit's model with double stimulus products: None decides by
+:func:`fit_in_double`) -- the driver passes these two to its worker processes, which do not see
+the GUI process' module switches.
+
+**Which model** (models.py): ``model`` when given; else the one the parameters given name --
+paramsInfo's paramNames (or their count; for getModelResponse without paramsInfo the count of
+``params``), as an analysis' d stores them: a 'gaussian-DoG-CSS' analysis MATLAB made holds
+divNorm's eight --; else the rfType's dispatch, models.prf_model_name: 'gaussian-DoG-CSS' runs
+pRF_DoG_CSS.m (MATLAB's catch-all runs pRF_divNorm: ``matlab=True`` or models.DOG_CSS_MODEL =
+'pRF_divNorm'). A fit that runs pRF_DoG_CSS.m by that dispatch warns once
+(models.DOG_CSS_WARNING; the interrogator once per parameters asked).
 
 **Numerics** (models.py): the stimulus products are single precision as in MATLAB (stim.im is
 single), the sums in another order, so model time courses agree with MATLAB's to single
@@ -48,21 +62,30 @@ precision rounding; everything after them is double, in MATLAB's order of operat
 
 Fixes by default (``matlab=True`` gives MATLAB's), docs/differences.md:
 
+* 'gaussian-DoG-CSS' fits pRF_DoG_CSS.m, the model its name says (the user's decision of
+  2026-12-02) -- MATLAB's prfModel runs pRF_divNorm for it (its catch-all) --, with that file's
+  two bugs fixed (models.py: each run of a concatenation its own frames; the power of the drive
+  sign-preserving, ``sign(drive)*|drive|^exp``, where MATLAB's is complex for a negative drive
+  and a non-integer exponent -- his decision of 2026-12-02 too: models.DOG_CSS_LITERAL_POWER,
+  ``literal_power=True`` or ``matlab=True`` give the file's formula, NaN there). ``matlab=True``
+  or models.DOG_CSS_MODEL = 'pRF_divNorm' give MATLAB's divNorm; parameters given (paramsInfo)
+  keep their own model;
 * 'levenberg-marquardt': the fit's model is computed with the stimulus products in double --
   MATLAB's single stimulus image makes lsqnonlin's finite-difference Jacobian rounding noise
   (its columns off by several hundred percent on the user's data) and the fits stop early at
   worse points; the prefit and the other algorithms stay single, as MATLAB. MATLAB's single
   precision: ``MATLAB_LM_SINGLE = True`` (alone: without matlab=True's crashes), or
-  ``matlab=True``;
+  ``matlab=True`` (``double=False`` for one call);
 * gaussian-hdr (pRF_gaussianhdr.m) on a concatenation: the model of run 2 and on was given as
   many frames as the run's END index, and MATLAB stops with an index error -- the run's frames;
 * the interrogator reused the last prefit for any scan of any group (MATLAB's global): wrong
   start points, or an error between scans of different lengths -- reused only for the same
-  scan and settings (``MATLAB_INTERROGATOR_PREFIT`` gives MATLAB's reuse);
+  scan and settings (``MATLAB_INTERROGATOR_PREFIT`` gives MATLAB's reuse, but never across
+  models: MATLAB has one model per rfType);
 * MATLAB's pRF.m run also stored its prefit in that global, which made the next pRFFit
   interrogator click fail (the global then held only the prefit) -- not ported;
-* setFitParams' constraint dialog for divNorm (and gaussian-DoG-CSS, which runs it): the model
-  sets no paramMin / paramMax and MATLAB stops -- no limits shown;
+* setFitParams' constraint dialog for divNorm (which sets no paramMin / paramMax) -- MATLAB
+  stops there -- shows no limits (pRF_DoG_CSS.m sets them: its dialog shows them);
 * an unknown rfType / a model longer than the stimulus times: MATLAB's errors, raised;
 * a missing 'algorithm' field with default constraints: MATLAB stops before setting its
   default 'nelder-mead-bnd' -- the default is set first (an empty one does not stop MATLAB:
@@ -73,10 +96,10 @@ Fixes by default (``matlab=True`` gives MATLAB's), docs/differences.md:
   ``pinv(designMatrix)*tSeries`` stops (incorrect dimensions) -- every run is a column here,
   so it fits.
 
-Kept as MATLAB (visible behaviour): 'gaussian-DoG-CSS' runs the divNorm model (models.py
-DOG_CSS_MODEL); 'levenberg-marquardt' runs lsqnonlin's default trust-region-reflective
-algorithm (optim.py); a concatInfo passed in is marked ``isConcat = true`` even for a single
-scan (pRF.m passes the first call's back), which changes which junk frames some models drop;
+Kept as MATLAB (visible behaviour): 'levenberg-marquardt' runs lsqnonlin's default
+trust-region-reflective algorithm (optim.py); a concatInfo passed in is marked ``isConcat =
+true`` even for a single scan (pRF.m passes the first call's back), which changes which junk
+frames some models drop;
 the nelder-mead fits pass ``(tSeries-mean(tSeries))/var(tSeries.^2)``; the prefit normalises by
 the norm of the un-centred response; the 'quickPrefit' argument is read but only fitTypeParams'
 field is used; the scan-length warning is given at every call (a driver shows each text once
@@ -105,14 +128,16 @@ __all__ = ["pRFFit", "prf_fit", "prf_fit_interrogator", "set_fit_params", "get_m
 _log = logging.getLogger(__name__)
 
 #: True: the interrogator reuses its last prefit whenever quickPrefit matches, as MATLAB's
-#: global gpRFFitTypeParams.prefit (for any scan of any group); False (default): only for the
-#: same scan, group and settings.
+#: global gpRFFitTypeParams.prefit (for any scan of any group) -- but only one of the same model
+#: (MATLAB has one model per rfType); False (default): only for the same scan, group and
+#: settings.
 MATLAB_INTERROGATOR_PREFIT = False
 
 #: True: 'levenberg-marquardt' computes the fit's model with MATLAB's single-precision stimulus
 #: products, whose finite-difference Jacobian is rounding noise (MATLAB's fits stop early at
 #: worse points); False (default): in double (:func:`fit_in_double`). ``matlab=True`` gives
-#: single precision too, but also MATLAB's crashes; this switch gives only the numerics.
+#: single precision too, but also MATLAB's crashes; this switch gives only the numerics. (The
+#: driver reads it in the GUI process and tells its workers: pRFFit's ``double``.)
 MATLAB_LM_SINGLE = False
 
 #: How many prefit model responses are computed at once (memory: about 2 x 8 bytes x pixels per
@@ -228,6 +253,10 @@ class _Ctx:
         self.pending_spec = None
         self.last_draw = 0.0
         self.optim_info = None
+        self.model_name = None                  # the ``model`` keyword (an explicit model file)
+        self.fit_type_params = None             # the interrogator's parameters (its warning)
+        self.literal_power = None               # pRF_DoG_CSS's power: the file's (None: the switch)
+        self.double_given = None                # the ``double`` keyword (None: fit_in_double)
 
     def stim_operator(self, fp, double=None):
         """The stimulus as matrices, single as MATLAB's or double (default: the call's
@@ -266,6 +295,66 @@ def _hashable(v):
     if isinstance(v, MatStruct):
         return tuple((k, _hashable(x)) for k, x in v.items())
     return v
+
+
+# ----------------------------------------------------------------------------------------------
+# which model (models.py: the dispatch, and the model of parameters given)
+# ----------------------------------------------------------------------------------------------
+def _rf_type(fp) -> str:
+    rf = fp.get("rfType") if hasattr(fp, "get") else None
+    return "gaussian" if rf is None or _empty(rf) else str(rf)
+
+
+def _model_name(fp, ctx=None, model=None) -> str:
+    """The model file of fitParams ``fp``: ``model`` (or the call's ``model`` keyword, in
+    ``ctx``) when given; else the one its parameters name -- paramNames and the count of
+    initParams, which the model's setParams set or paramsInfo gave (an analysis' own: a
+    'gaussian-DoG-CSS' analysis MATLAB made names divNorm's eight) --; else the rfType's
+    dispatch (models.prf_model_name; MATLAB's with ``ctx.matlab``)."""
+    explicit = model if model is not None else (ctx.model_name if ctx is not None else None)
+    if explicit is not None:
+        return explicit
+    rf = _rf_type(fp)
+    names = fp.get("paramNames") if _isfield(fp, "paramNames") else None
+    init = fp.get("initParams") if _isfield(fp, "initParams") else None
+    n = _row(init).size if init is not None and not _empty(init) else None
+    name = M.model_from_params(rf, names, n) if (names is not None or n is not None) else None
+    if name is None:
+        name = M.prf_model_name(rf, matlab=bool(ctx.matlab) if ctx is not None else False)
+    return name
+
+
+def _check_model(fp, model):
+    """An explicit ``model`` must be one the rfType can run (models.model_candidates) and agree
+    with the parameters given (paramsInfo), if any."""
+    if model is None:
+        return
+    rf = _rf_type(fp)
+    cands = M.model_candidates(rf)
+    if model not in cands:
+        raise ValueError("(pRFFit) rfType '%s' cannot run the model %s (it runs %s)"
+                         % (rf, model, " or ".join(cands)))
+    if _isfield(fp, "initParams"):
+        names = fp.get("paramNames") if _isfield(fp, "paramNames") else None
+        given = M.model_from_params(rf, names, _row(fp.initParams).size)
+        if given is not None and given != model:
+            raise ValueError("(pRFFit) the parameters given (paramsInfo: %s) are %s's, not the "
+                             "model asked for, %s's" % (
+                                 " ".join(M.param_names(names)) or "%i values"
+                                 % _row(fp.initParams).size, given, model))
+
+
+def _warn_dog_css(fp, ctx):
+    """models.DOG_CSS_WARNING when 'gaussian-DoG-CSS' fits pRF_DoG_CSS.m by the dispatch: once
+    per call -- the interrogator once per parameters asked (MATLAB's global gpRFFitTypeParams
+    keeps them for the next clicks)."""
+    if _rf_type(fp) != "gaussian-DoG-CSS" or _model_name(fp, ctx) != "pRF_DoG_CSS":
+        return
+    if ctx.interrogator and ctx.fit_type_params is not None:
+        if _state_get("dogCssWarned") is ctx.fit_type_params:
+            return
+        _state_put("dogCssWarned", ctx.fit_type_params)
+    ctx.warn(M.DOG_CSS_WARNING % "(pRFFit)")
 
 
 def _default_disp(v):
@@ -390,6 +479,7 @@ def _parse_args(args, kw, ctx, shift_down):
             # the parameters asked for before (MATLAB's global gpRFFitTypeParams); shift asks again
             if shift_down:
                 _state_put("fitTypeParams", None)
+                _state_put("dogCssWarned", None)
             fit_type_params = _state_get("fitTypeParams")
             if _empty(fit_type_params):
                 fit_type_params = _ask_fit_type_params(v)
@@ -399,6 +489,7 @@ def _parse_args(args, kw, ctx, shift_down):
             else:
                 ctx.disp("(pRFFit) Using already set parameters to compute pRFFit. If you want to "
                          "use different parameters, hold shift down as you click the next voxel")
+        ctx.fit_type_params = fit_type_params
         _copy_fields(fp, fit_type_params)
     elif len(args) >= 5:
         v, scan_num, x, y, z = args[:5]
@@ -488,18 +579,23 @@ def _ask_fit_type_params(v):
 # ----------------------------------------------------------------------------------------------
 # setFitParams
 # ----------------------------------------------------------------------------------------------
-def set_fit_params(fp, *, matlab=False, disp=None, allow_dialog=True):
+def set_fit_params(fp, *, matlab=False, disp=None, allow_dialog=True, model=None):
     """pRFFit.m's ``fitParams = setFitParams(fitParams)`` (modifies and returns ``fp``): rfType
     default, the stimulus grid and extents, the model's parameters (setParams) with the
     constraints rounded to 0.1 and -- for the algorithms with constraints when
     defaultConstraints is off -- the constraint dialog (mlr.ui.params_dialog), nParams, the
     algorithm default and optimParams, nFrames, the flip / shift defaults. ``allow_dialog``
-    False (pRFFit without a view): where the dialog would be shown, RuntimeError instead."""
+    False (pRFFit without a view): where the dialog would be shown, RuntimeError instead.
+    ``model``: the model file whose setParams runs (default: the rfType's dispatch,
+    models.prf_model_name with ``matlab``); with parameters given (initParams: paramsInfo) it
+    must be theirs."""
     disp = disp or _log.info
     _stim_fields(fp)
+    _check_model(fp, model)
     stim = _cell_list(fp.stim)
     if not _isfield(fp, "initParams"):
-        _set_params_and_constraints(fp, matlab=matlab, disp=disp, allow_dialog=allow_dialog)
+        _set_params_and_constraints(fp, matlab=matlab, disp=disp, allow_dialog=allow_dialog,
+                                    model=model)
     fp.nParams = float(_row(fp.initParams).size)
     if not _isfield(fp, "algorithm") or _empty(fp.algorithm):
         fp.algorithm = "nelder-mead-bnd"
@@ -528,10 +624,11 @@ def _stim_fields(fp):
     fp.stimHeight = float(ext[3] - ext[1])
 
 
-def _set_params_and_constraints(fp, *, matlab, disp, allow_dialog):
-    """setFitParams' ``if ~isfield(fitParams,'initParams')`` block: the model's setParams, the
-    constraints rounded, the constraint dialog (algorithms with constraints, defaultConstraints
-    off) and the printed constraints -- or the constraints-ignored message."""
+def _set_params_and_constraints(fp, *, matlab, disp, allow_dialog, model=None):
+    """setFitParams' ``if ~isfield(fitParams,'initParams')`` block: the model's setParams (of
+    ``model``, default the rfType's dispatch), the constraints rounded, the constraint dialog
+    (algorithms with constraints, defaultConstraints off) and the printed constraints -- or the
+    constraints-ignored message."""
     if not _isfield(fp, "algorithm"):
         if matlab:
             raise KeyError("Reference to non-existent field 'algorithm'. (MATLAB's setFitParams "
@@ -543,8 +640,8 @@ def _set_params_and_constraints(fp, *, matlab, disp, allow_dialog):
         algorithm = "" if matlab else "nelder-mead-bnd"
     else:
         algorithm = str(fp.algorithm)
-    model = M.get_model(fp.rfType)
-    model.set_params(fp)
+    the_model = M.model_by_name(model) if model is not None else M.get_model(fp.rfType, matlab)
+    the_model.set_params(fp)
     fp.minParams = M.round_constraint(fp.minParams)
     fp.maxParams = M.round_constraint(fp.maxParams)
     if any(algorithm == a for a in ALGORITHMS_WITH_CONSTRAINTS):
@@ -573,7 +670,7 @@ _PARAMS_INFO_FIELDS = ("minParams", "maxParams", "initParams", "paramNames", "pa
 
 
 def prepare_fit_constraints(v, scanNum, fitTypeParams, stim, concatInfo=None, *, matlab=False,
-                            disp=None):
+                            disp=None, model=None):
     """The constraints of pRF.m's run, asked for on the GUI thread before the fits: setFitParams
     up to and including the model's setParams and the 'Set parameter constraints' dialog (when
     defaultConstraints is off and the algorithm allows constraints: 'levenberg-marquardt',
@@ -588,7 +685,10 @@ def prepare_fit_constraints(v, scanNum, fitTypeParams, stim, concatInfo=None, *,
 
     ``stim``: the stim cell or a StimOperator; ``scanNum`` and ``concatInfo`` are not read
     (setFitParams does not need them; accepted to mirror the first call). Without a view (``v``
-    None) a dialog that would be needed raises RuntimeError."""
+    None) a dialog that would be needed raises RuntimeError. ``model``: the model file whose
+    parameters these are (default: the rfType's dispatch, models.prf_model_name with
+    ``matlab``) -- the driver passes a continued analysis' own; the paramsInfo returned names
+    it (its paramNames), and the later calls given it fit that model."""
     disp = disp or _default_disp(v)
     stim_list = stim.stim if isinstance(stim, M.StimOperator) else _cell_list(stim)
     if _empty(stim_list):
@@ -600,8 +700,10 @@ def prepare_fit_constraints(v, scanNum, fitTypeParams, stim, concatInfo=None, *,
     fp.stim = stim_list
     fp.optimDisplay = "off"
     _stim_fields(fp)
+    _check_model(fp, model)
     if not _isfield(fp, "initParams"):
-        _set_params_and_constraints(fp, matlab=matlab, disp=disp, allow_dialog=v is not None)
+        _set_params_and_constraints(fp, matlab=matlab, disp=disp, allow_dialog=v is not None,
+                                    model=model)
     info = MatStruct()
     for name in _PARAMS_INFO_FIELDS:
         info[name] = fp[name]
@@ -654,9 +756,11 @@ def _constraint_dialog(fp, *, matlab, disp):
 # ----------------------------------------------------------------------------------------------
 # getFitParams, the model time courses, getModelResidual
 # ----------------------------------------------------------------------------------------------
-def get_fit_params(params, fp) -> MatStruct:
-    """pRFFit.m's ``p = getFitParams(params,fitParams)``: the model's getFitParams."""
-    return M.get_model(fp.rfType).get_fit_params(fp, params)
+def get_fit_params(params, fp, model=None) -> MatStruct:
+    """pRFFit.m's ``p = getFitParams(params,fitParams)``: the model's getFitParams -- of
+    ``model``, default the model of ``fp`` (its parameters' names, else the rfType's
+    dispatch)."""
+    return M.model_by_name(_model_name(fp, None, model)).get_fit_params(fp, params)
 
 
 _KNOWN_RF = ("gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
@@ -669,7 +773,7 @@ def _model_time_courses(P, fp, ctx, double=None):
     resample when its length is not the run's, the concatenation's filtering (or the mean
     removed) -- concatenated. ``double``: the stimulus products in double (None: the call's
     choice, ctx.double). Returns (modelResponse (B x T), rfModel, p, runTransition)."""
-    model = M.get_model(fp.rfType)
+    model = M.model_by_name(_model_name(fp, ctx))
     p = model.get_fit_params(fp, P)
     if fp.rfType not in _KNOWN_RF:
         ctx.disp("")
@@ -686,7 +790,8 @@ def _model_time_courses(P, fp, ctx, double=None):
     pieces = []
     apply_filtering = _isfield(fp, "applyFiltering") and _true(fp.applyFiltering)
     for i in range(1, n_runs + 1):
-        resp = model.get_model_response(fp, rf, hrf, p, i, op, matlab=ctx.matlab)
+        resp = model.get_model_response(fp, rf, hrf, p, i, op, matlab=ctx.matlab,
+                                        literal_power=ctx.literal_power)
         n_vols = int(rt[i - 1, 1] - rt[i - 1, 0] + 1)
         if resp.shape[1] != n_vols:
             times = stim_t if ctx.matlab else _row(_cell_list(fp.stim)[i - 1]["t"])
@@ -827,7 +932,7 @@ def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, 
     last is kept. Returns the spec."""
     from ...io.mlrimage import mlrnum2str
     from ...plot.figure import BLACK, RED, FigureSpec, Image, Panel, Trace
-    p = get_fit_params(params, fp)
+    p = get_fit_params(params, fp, model=_model_name(fp, ctx))
     c = p.canonical
     title = "x: %s y: %s rfHalfWidth: %s" % (mlrnum2str(p.x), mlrnum2str(p.y), mlrnum2str(p.std))
     title += "\n(timelag: %s tau: %s exponent: %s)" % (
@@ -902,7 +1007,8 @@ def _flush_fit_figure(ctx):
 # pRFFit
 # ----------------------------------------------------------------------------------------------
 def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=False,
-           optim_info=None, concatInfoIsOwn=False, **kw):
+           optim_info=None, concatInfoIsOwn=False, model=None, literal_power=None, double=None,
+           **kw):
     """pRFFit(v, scanNum, x, y, z, **kw) -> fit (MatStruct) or None; or the interrogator form
     pRFFit(v, overlayNum, scan, x, y, s, roi, fitTypeParams=..., shift_down=...). See the module
     docstring. ``optim_info``: a dict the nonlinear fit fills with what the optimizer reported
@@ -910,12 +1016,21 @@ def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=
     (iterations, funcCount, ...). ``concatInfoIsOwn``: the ``concatInfo`` given is the one this
     call would have made itself (the driver's first call: pRF.m passes none), so its isConcat is
     kept; without it a concatInfo passed in is marked isConcat true, as MATLAB marks the one
-    pRF.m passes to the voxels' calls."""
+    pRF.m passes to the voxels' calls. ``model``: the model file to fit (module docstring,
+    'Which model'). ``literal_power``: pRF_DoG_CSS's power as the file writes it, NaN where
+    MATLAB's is complex (None: models.DOG_CSS_LITERAL_POWER; ``matlab=True`` too). ``double``:
+    the fit's model with the stimulus products in double (None: :func:`fit_in_double`). A
+    driver passes both explicitly to its worker processes, where module switches set in the
+    GUI process do not reach."""
     v0 = args[0] if args else None
     ctx = _Ctx(matlab, disp or _default_disp(v0), warn or _default_warn(v0), progress)
     ctx.optim_info = optim_info
     ctx.has_view = v0 is not None
     ctx.concat_info_is_own = bool(concatInfoIsOwn)
+    ctx.model_name = None if model is None or _empty(model) else str(model)
+    ctx.literal_power = bool(M.DOG_CSS_LITERAL_POWER) if literal_power is None \
+        else bool(literal_power)
+    ctx.double_given = None if double is None else bool(double)
     try:
         return _prf_fit(args, kw, ctx, shift_down)
     except _Abort:
@@ -930,7 +1045,8 @@ prf_fit = pRFFit
 def prf_fit_interrogator(v, overlay_num, scan, x, y, s, roi=None, shift_down=False, **kw):
     """The pRFFit interrogator (pRFv2Plugin's ``mlrAdjustGUI(v,'add','interrogator',
     {'pRFFit'})``) for the interrogator registry: pRFFit in its interrogator form on the clicked
-    voxel; returns None (dispModelFit shows the 'pRFFit_getModelResidual' figure)."""
+    voxel; returns None (dispModelFit shows the 'pRFFit_getModelResidual' figure). Keywords
+    (``matlab``, ``model``, ...) go to pRFFit."""
     pRFFit(v, overlay_num, scan, x, y, s, roi if roi is not None else [],
            shift_down=shift_down, **kw)
     return None
@@ -1019,10 +1135,24 @@ def _prf_fit(args, kw, ctx, shift_down):
             ci.totalJunkedFramesIncludesJunked = 1.0
 
     # (fitParams.nVols = viewGet(v,'nFrames',scanNum): never used; not read)
-    set_fit_params(fp, matlab=ctx.matlab, disp=ctx.disp, allow_dialog=ctx.has_view)
+    # the model: the one asked for, the one the parameters given name (paramsInfo; for
+    # getModelResponse without it, the count of the params: an old analysis without
+    # d.paramsInfo), else the rfType's dispatch (module docstring, 'Which model')
+    given_params = _isfield(fp, "initParams")
+    if ctx.model_name is None and not given_params and _true(fp.get("getModelResponse")) \
+            and not _empty(fp.get("params")):
+        ctx.model_name = M.model_from_params(_rf_type(fp), None, _row(fp.params).size) \
+            if len(M.model_candidates(_rf_type(fp))) > 1 else None
+    set_fit_params(fp, matlab=ctx.matlab, disp=ctx.disp, allow_dialog=ctx.has_view,
+                   model=ctx.model_name)
+    if not given_params and ctx.model_name is None and not _true(fp.getModelResponse):
+        _warn_dog_css(fp, ctx)
+    model_name = _model_name(fp, ctx)
     # the fit's model in double for 'levenberg-marquardt' (MATLAB: single, from the single
-    # stimulus image -- its finite-difference Jacobian is then rounding noise; module docstring)
-    ctx.double = fit_in_double(fp, matlab=ctx.matlab)
+    # stimulus image -- its finite-difference Jacobian is then rounding noise; module docstring);
+    # a driver's workers are told (``double``), as the GUI process' MATLAB_LM_SINGLE is not theirs
+    ctx.double = fit_in_double(fp, matlab=ctx.matlab) if ctx.double_given is None \
+        else ctx.double_given
 
     # just the model response for already calculated params
     if _true(fp.getModelResponse):
@@ -1030,7 +1160,7 @@ def _prf_fit(args, kw, ctx, shift_down):
         _res, model_response, rf, _r = get_model_residual(fp.params, t_series, fp, ctx=ctx)
         fit.modelResponse = model_response.reshape(-1, 1)
         fit.rfModel = rf
-        fit.p = get_fit_params(fp.params, fp)
+        fit.p = get_fit_params(fp.params, fp, model=model_name)
         fit.canonical = get_canonical_hrf(fit.p.canonical, _scalar(fp.framePeriod))
         fit.tSeries = t_series.reshape(-1, 1)
         return fit
@@ -1063,10 +1193,13 @@ def _prf_fit(args, kw, ctx, shift_down):
         key = None
         reused = False
         if ctx.interrogator and not _isfield(pre, "modelResponse"):
-            key = _interrogator_prefit_key(v, scan_num, fp)
+            key = _interrogator_prefit_key(v, scan_num, fp, model_name, _literal(ctx, model_name))
             kept = _state_get("prefit")
-            if kept is not None and (MATLAB_INTERROGATOR_PREFIT or kept[0] == key) and \
-                    _scalar(kept[1].quickPrefit) == _scalar(fp.quickPrefit):
+            if kept is not None and _scalar(kept[1].quickPrefit) == _scalar(fp.quickPrefit) and (
+                    kept[0] == key or (MATLAB_INTERROGATOR_PREFIT
+                                       and _key_model(kept[0]) == _key_model(key))):
+                # (MATLAB's reuse -- whenever quickPrefit matches -- never meets another model:
+                # MATLAB has one per rfType; the model stays part of the key under the switch)
                 pre = kept[1]
                 fp.prefit = pre
                 reused = True
@@ -1081,7 +1214,8 @@ def _prf_fit(args, kw, ctx, shift_down):
             pre.modelResponse = prefit_model_responses(fp, ctx, progress=ctx.progress)
         if ctx.interrogator and not reused:
             _state_put("prefit", (key if key is not None else
-                                  _interrogator_prefit_key(v, scan_num, fp), pre))
+                                  _interrogator_prefit_key(v, scan_num, fp, model_name,
+                                                           _literal(ctx, model_name)), pre))
         fit.prefit = pre
         if _true(fp.returnPrefit):
             return fit
@@ -1092,7 +1226,7 @@ def _prf_fit(args, kw, ctx, shift_down):
         init[2] = _row(pre.rfHalfWidth)[best - 1]
         fp.initParams = init.reshape(1, -1)
         if _true(fp.prefitOnly):
-            fit = get_fit_params(fp.initParams, fp)
+            fit = get_fit_params(fp.initParams, fp, model=model_name)
             fit.modelResponse = pre.modelResponse
             fit.tSeries = t_series.reshape(-1, 1)
             fit.rfType = fp.rfType
@@ -1119,7 +1253,7 @@ def _prf_fit(args, kw, ctx, shift_down):
     if algorithm == "levenberg-marquardt":
         params, resnorm, _res, exitflag, output, _lam, _jac = lsqnonlin(
             objective, init, fp.minParams, fp.maxParams, fp.optimParams, t_series, fp,
-            disp=ctx.disp)
+            disp=ctx.disp, matlab=True if ctx.matlab else None)
         fit_info = {"resnorm": resnorm, "exitflag": exitflag, "output": output}
     elif algorithm == "nelder-mead":
         scaled = _nelder_mead_tseries(t_series)
@@ -1137,7 +1271,7 @@ def _prf_fit(args, kw, ctx, shift_down):
         return fit
 
     params = np.asarray(params, dtype=float).reshape(1, -1)
-    fit = get_fit_params(params, fp)
+    fit = get_fit_params(params, fp, model=model_name)
     fit.rfType = fp.rfType
     fit.params = params
     fit.canonicalModel = get_canonical_hrf(fit.canonical, _scalar(fp.framePeriod))
@@ -1216,8 +1350,24 @@ def _nelder_mead_tseries(t_series):
         return (ts - np.mean(ts)) / var
 
 
-def _interrogator_prefit_key(v, scan_num, fp):
-    """What the interrogator's prefit was computed from (the port keeps it for these only)."""
+def _literal(ctx, model_name):
+    """Whether this call computes pRF_DoG_CSS's power as the file writes it (None for the other
+    models, which have no such choice)."""
+    if model_name != "pRF_DoG_CSS":
+        return None
+    literal = M.DOG_CSS_LITERAL_POWER if ctx.literal_power is None else ctx.literal_power
+    return bool(ctx.matlab or literal)
+
+
+def _key_model(key):
+    """The model part of an interrogator prefit key: the model file and its power choice."""
+    return key[2:4]
+
+
+def _interrogator_prefit_key(v, scan_num, fp, model=None, literal=None):
+    """What the interrogator's prefit was computed from (the port keeps it for these only): the
+    group, scan, the model file (default: fp's) and -- pRF_DoG_CSS -- its power (``literal``),
+    the settings that shape the model responses."""
     group = None
     if v is not None:
         try:
@@ -1230,4 +1380,5 @@ def _interrogator_prefit_key(v, scan_num, fp):
              "junkFrames")
     vals = tuple((n, _hashable(fp.get(n))) for n in names)
     return (group, _scalar(scan_num) if not _empty(scan_num) else None,
+            model if model is not None else _model_name(fp), literal,
             _hashable(_row(fp.initParams)[3:])) + vals

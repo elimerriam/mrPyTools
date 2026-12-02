@@ -22,9 +22,9 @@ from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_tseries, read_tseries, save_new_tseries
 from ..mlab import cell_row
 from .average import added_scan_file
-from ..render.interpn import LazyLast, interpn as interpn_smooth
+from ..render.interpn import LazyLast, interpn as interpn_smooth, series_fallback, warn_spline_nan
 from .registration import (est_fil_int_grad, est_motion_interp3, est_motion_iter3, interpn_linear,
-                           warp_affine3, warp_affine_interp3)
+                           warp_affine3, warp_affine_interp3, warp_series_method)
 
 __all__ = ["motion_comp", "motion_comp_within_scan", "motion_comp_between_scans", "slice_time_correct",
            "motion_comp_reconcile_params", "motion_comp_preprocessing", "motion_comp_get_mask",
@@ -443,6 +443,10 @@ def _estimate_within(tseries_tmp, base_vol, base_f, junk, total, params, st, cro
     stc = bool(params.sliceTimeCorrection)
     warped = np.zeros(warp_source.shape)
     transforms = []
+    # a 'spline' of a series holding a NaN or an Inf anywhere is 'linear' for every frame, said
+    # once (render/interpn.py, the rule for a series); the LazyLast remembers its frames' check
+    series = LazyLast.of(warp_source)
+    interp = warp_series_method(series, interp, in_time=stc)
     M = np.eye(4)
     for frame in range(1, total + 1):
         progress(label, frame / total)
@@ -460,7 +464,7 @@ def _estimate_within(tseries_tmp, base_vol, base_f, junk, total, params, st, cro
                 M = est_motion_iter3(base_vol, tseries_tmp[..., frame - 1], niters, Minit, True, robust, False, crop)
         transforms.append(M)
         if stc:
-            warped[..., frame - 1] = warp_affine_interp3(warp_source, frame, M, st, np.nan, interp)
+            warped[..., frame - 1] = warp_affine_interp3(series, frame, M, st, np.nan, interp)
         else:
             warped[..., frame - 1] = warp_affine3(warp_source[..., frame - 1], M, np.nan, 0, interp)
     return warped, transforms
@@ -564,8 +568,10 @@ def motion_comp_between_scans(v, params=None, *, just_get_params=False, default_
                 tmean = motion_comp_preprocessing(tmean, _volume_params(params), 0, 1, 1, None, mask)[0][..., 0]
                 mlr.disp(f"Computing motion estimates for scan {scan} ...")
                 transform = est_motion_iter3(base_mean, tmean, niters, Minit, True, robust, False, crop)
+                # (the rule for a series: 'spline' of a scan with a NaN or an Inf -> 'linear', once)
+                interp_scan = warp_series_method(tseries, interp)
                 for f in range(total):
-                    warped[..., f] = warp_affine3(tseries[..., f], transform, np.nan, 0, interp)
+                    warped[..., f] = warp_affine3(tseries[..., f], transform, np.nan, 0, interp_scan)
             S.save(warped, scan, "Between", "motionCompBetweenScans", {"transform": transform},
                    hdr_from_base=base_scan, junk_zero=True, n_frames=nfr, desc=S.descs[S.targets.index(scan)])
         return params
@@ -638,13 +644,18 @@ def motion_comp(v, params=None, *, just_get_params=False, default_params=False, 
                 transforms.append(M)
             del tmp
             out = np.zeros(tseries.shape)
+            # (the rule for a series: 'spline' of a scan with a NaN or an Inf -> 'linear', once;
+            # the LazyLast remembers its frames' check for every warpAffineInterp3 below)
+            series = LazyLast.of(tseries)
+            interp_scan = warp_series_method(series, interp, in_time=stc)
             for frame in range(1, total + 1):
                 progress(f"(motionComp) Warping image volumes for scan {scan}", frame / total)
                 if stc:
-                    out[..., frame - 1] = warp_affine_interp3(tseries, frame, transforms[frame - 1], new_st,
-                                                              np.nan, interp)
+                    out[..., frame - 1] = warp_affine_interp3(series, frame, transforms[frame - 1], new_st,
+                                                              np.nan, interp_scan)
                 else:
-                    out[..., frame - 1] = warp_affine3(tseries[..., frame - 1], transforms[frame - 1], np.nan, 0, interp)
+                    out[..., frame - 1] = warp_affine3(tseries[..., frame - 1], transforms[frame - 1], np.nan, 0,
+                                                       interp_scan)
             S.save(out, scan, "Full", "motionComp", {"transforms": _transforms_cell(transforms)},
                    hdr_from_base=base_scan, desc=S.descs[S.targets.index(scan)])
         return params
@@ -686,15 +697,23 @@ def slice_time_correct(v, params=None, *, default_params=False, scan_list=None, 
             yg, xg, zg = np.meshgrid(np.arange(1.0, ny + 1), np.arange(1.0, nx + 1), np.arange(1.0, nz + 1),
                                      indexing="ij")
             warped = np.zeros((ny, nx, nz, total), dtype=np.float32)
+            # the rule for a series (render/interpn.py): a 'spline' of a scan whose frames hold a
+            # NaN or an Inf anywhere is 'linear' for every frame, said once -- each frame read once
+            # here, and ``ts`` remembers it for the spline's interpolations below
+            method = params.interpMethod
+            what = series_fallback(method, ts)
+            if what:
+                warn_spline_nan("interpn", "frame", None, what)
+                method = "linear"
             for f in range(total):
                 progress(f"Computing slice time correction for scan {scan}", (f + 1) / total)
                 tgrid = (f + 1) - st[None, None, :] + 0 * yg
                 if params.interpMethod == "nearest":
                     tgrid = np.floor(tgrid + 0.5)
                 query = [yg.ravel(order="F"), xg.ravel(order="F"), zg.ravel(order="F"), tgrid.ravel(order="F")]
-                if params.interpMethod in ("cubic", "spline"):
+                if method in ("cubic", "spline"):
                     # interpn(tseries, ygrid, xgrid, zgrid, tgrid, method, NaN): all four dimensions
-                    res = interpn_smooth(ts, query, params.interpMethod, np.nan)
+                    res = interpn_smooth(ts, query, method, np.nan)
                 else:
                     res = interpn_linear(ts, query, np.nan)
                 warped[..., f] = res.reshape((ny, nx, nz), order="F")

@@ -377,6 +377,10 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
 
     if os.path.isfile(session_file):
         if _askuser("(mrInit) mrSession.mat already exists. Overwrite?", "No"):
+            # (a session open read-only refuses before the old file is moved: io/writeguard.py)
+            from ..io.writeguard import check_write
+            check_write(session_file, what="mrSession.mat")
+            check_write(os.path.join(home, "mrSession.old.mat"), what="mrSession.old.mat")
             mlr.disp("(mrInit) Copying old mrSession.mat mrSession.old.mat")
             os.replace(session_file, os.path.join(home, "mrSession.old.mat"))
             mlr.disp("(mrInit) Saving new mrSession")
@@ -586,9 +590,12 @@ def _fmt_g(x) -> str:
 
 def mr_readme(session: MatStruct, groups, home_dir=None):
     """mrReadme(session, groups): write ``<home_dir>/Readme.txt`` (session fields and a table of
-    the scans in each group)."""
+    the scans in each group). Inside the folder of a session open read-only nothing is asked or
+    written (ReadOnlySessionError: io/writeguard.py)."""
+    from ..io.writeguard import check_write
     home = os.fspath(home_dir) if home_dir else os.getcwd()
     path = os.path.join(home, "Readme.txt")
+    check_write(path)
     if os.path.exists(path):
         if not _askuser("(mrReadme) Readme.txt already exists. Do you want to create a new file "
                         "called Readme.txt?", "No"):

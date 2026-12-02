@@ -14,6 +14,7 @@ from ..core.roi_coords import get_roi_coordinates
 from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, is_empty
 from ..io.nifti import read_nifti
+from ..io.writeguard import check_write
 
 __all__ = ["load_tseries", "read_tseries", "load_roi_tseries", "save_new_tseries",
            "save_new_tseries_file", "copy_nifti_file", "link_file", "move_file",
@@ -160,6 +161,7 @@ def link_file(from_filename, to_filename, link_type=1):
     in, so through a directory link whose real target lies at another depth MATLAB's relative
     link does not resolve. (The source's own name is kept: a source that is itself a link is
     linked to, as by MATLAB.) A link that still does not resolve is made absolute."""
+    check_write(to_filename)            # (inside a read-only session's folder: refused)
     src = os.path.abspath(os.fspath(from_filename))
     dst = os.fspath(to_filename)
     if os.path.lexists(dst):
@@ -210,6 +212,8 @@ def move_file(src, dst):
     ``src`` is removed. An existing ``dst`` is replaced (the callers ask first)."""
     import errno
     import shutil
+    check_write(dst)                    # (both ends: the source goes too)
+    check_write(src)
     try:
         _rename(src, dst)
         return
@@ -238,6 +242,9 @@ def copy_nifti_file(from_filename, to_filename, make_link=False, caller="copyNif
     when done."""
     import shutil
     from_filename, to_filename = os.fspath(from_filename), os.fspath(to_filename)
+    check_write(to_filename)            # (inside a read-only session's folder: refused)
+    if move:
+        check_write(from_filename)
     stem_from = os.path.splitext(from_filename)[0]
     stem_to = os.path.splitext(to_filename)[0]
     extensions = _copy_extensions(from_filename)
@@ -328,6 +335,7 @@ def save_new_tseries_file(v, tseries_path, scan_params=None, make_link=False, *,
     TSeries); a scan that was added keeps them, also when its save of mrSession.mat was
     declined."""
     from .mlrimage import read_nifti_header
+    check_write(None, what="New scan (saveNewTSeries)")   # (a read-only session: refused)
     sp = MatStruct(fileName=None, junkFrames=0.0, description="") if scan_params is None \
         else scan_params.copy(deep=False)
     directory = view_get(v, "tseriesdir")
@@ -386,6 +394,7 @@ def save_new_tseries(v, tseries, scan_params=None, hdr=None, make_link=False, *,
     keeps its file, also when its save of mrSession.mat was declined. A file of that name that
     was there before is not removed (MATLAB writes over it)."""
     from . import nifti
+    check_write(None, what="New scan (saveNewTSeries)")   # (a read-only session: refused)
     if isinstance(tseries, (str, os.PathLike)):
         return v, save_new_tseries_file(v, tseries, scan_params, make_link,
                                         protect_scan_files=protect_scan_files, move=move)
@@ -422,6 +431,7 @@ def append_tseries(v, tseries, scan_num, scan_params, hdr=None):
     (x, y, z, t) to the end of scan ``scan_num``'s file, update the header and the scan's params
     (``viewSet updateScan``)."""
     from . import nifti
+    check_write(None, what="Time series appended to a scan (saveTSeries)")    # (read-only: refused)
     sp = scan_params.copy()
     path = os.path.join(view_get(v, "tseriesdir"), sp.fileName)
     arr = np.asarray(tseries)

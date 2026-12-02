@@ -411,7 +411,7 @@ def test_spline_drops_the_slices_with_a_nan():
     # too few slices left: MATLAB's error
     W = rng.normal(size=(4, 5, 3))
     W[0, 0, :2] = np.nan
-    with pytest.raises(ValueError, match="at least two data points"):
+    with pytest.raises(ValueError, match="Insufficient finite values"):
         interpn(W, [np.array([2.0])] * 3, "spline", matlab=True)
     W[0, 0, :] = rng.normal(size=3)
     W[0, 0, 1] = np.nan                                               # two left: the line in z
@@ -422,9 +422,10 @@ def test_spline_drops_the_slices_with_a_nan():
 
 def test_spline_lazy_last_drops_frames_with_a_nan():
     """MATLAB's rule (``matlab=True``) for a time series read frame by frame: a frame that holds a
-    NaN anywhere is left out of the time spline, as the dense array's last dimension; NaN-free
-    series read only what they need, and a NaN in a frame the queries do not reach changes nothing
-    (the dropped site is more than 30 frames away: its effect is below double precision)."""
+    NaN anywhere is left out of the time spline, as the dense array's last dimension. Every frame
+    is checked once (the rule for a series, 2026-12-02): a NaN in a frame the queries do not reach
+    is found by that check and dropped as MATLAB drops it (more than 30 frames away, its effect on
+    the values is below double precision; until 2026-12-02 such a frame was not read at all)."""
     rng = np.random.default_rng(34)
     V = rng.normal(size=(4, 5, 3, 9))
     V[1, 2, 0, 4] = np.nan
@@ -440,10 +441,10 @@ def test_spline_lazy_last_drops_frames_with_a_nan():
     qw = [rng.uniform(1, n, 30) for n in W.shape[:3]] + [rng.uniform(3, 8, 30)]
     cnt = _Counting(W)
     lazy = interpn(LazyLast.of(cnt), qw, "spline", np.nan, matlab=True)
-    assert 75 not in cnt.reads
+    assert cnt.reads.count(75) == 1
     np.testing.assert_allclose(lazy, interpn(W, qw, "spline", np.nan, matlab=True), rtol=1e-13, atol=1e-13)
     W[0, 0, 0, :] = np.nan                                            # every frame: MATLAB's error
-    with pytest.raises(ValueError, match="at least two data points"):
+    with pytest.raises(ValueError, match="Insufficient finite values"):
         interpn(LazyLast.of(W), qw, "spline", np.nan, matlab=True)
     # warpAffineInterp3 (spline) on a series with a NaN frame equals the dense interpolation
     ts = rng.normal(size=(5, 6, 4, 7)) + 50

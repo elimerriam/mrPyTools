@@ -36,7 +36,8 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
 
 * A window opened read-only (``--read-only``) refuses the analysis -- before any dialog, with a
   message in its status bar --, because it saves its analysis file into the session; MATLAB has
-  no read-only mode. (Correlation analysis and the GLM still compute and save there.)
+  no read-only mode. (Since 2026-12-02 every command that writes into the session refuses in
+  such a window: plugins/registry.py ``writes_session``, io/writeguard.py.)
 * ``crossval`` (pRFGUI's last row) is read only by pRFv2's cluster split runner (pRFSplit /
   pRFRunSplits, not ported), so MATLAB's pRF ignores it, and so does this one -- with a warning
   that says why.
@@ -53,7 +54,27 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   model of the voxel found valid, with its own parameters (MATLAB uses the first voxel's -- NaN
   when that fit failed -- and stops when no voxel is valid or ``canonIdx`` runs past the voxels
   of a later scan); the returned ``d`` with its ``r2`` (MATLAB's loop over ``length(d)`` of the
-  still-empty ``d`` never adds it).
+  still-empty ``d`` never adds it); 'gaussian-DoG-CSS' fits pRF_DoG_CSS.m (MATLAB's pRFv2:
+  pRF_divNorm, its prfModel's catch-all; models.py DOG_CSS_MODEL), said once per run
+  (models.DOG_CSS_WARNING, in prepare; with DOG_CSS_SAVE_NOTE -- MATLAB's pRFPlot and Continue
+  cannot use the analysis -- when the run saves), with the sign-preserving power
+  (models.DOG_CSS_LITERAL_POWER, read in prepare: the job's ``literal_power``).
+* The worker processes get every choice as a value -- the model file, pRF_DoG_CSS's power and
+  the fit's precision (fit.fit_in_double: fit.MATLAB_LM_SINGLE) --, since a module switch set
+  in the GUI process does not reach a spawned process.
+* One analysis holds the fits of one model: a continued analysis (pRFGUI's 'Continue existing
+  analysis?', ``params.mergeAnalysis``) fits its new voxels with the model its voxels were
+  fitted with -- pRF_divNorm for a 'gaussian-DoG-CSS' analysis MATLAB made --, saying so once:
+  the model of the file saveAnalysis' Merge will join them with, when the run saves and the
+  file exists, else of the view's analysis. prepare refuses before anything is computed
+  (:func:`_scan_models`, :func:`_refuse_other_parameters`) when the view's analysis and the
+  file hold different fits, when the analysis already holds two models or parameter sets,
+  when it holds another rfType's model, and when these settings give other parameters
+  (gaussian-hdr with diffOfGamma switched) -- every case where the merge would refuse after
+  the computation. saveAnalysis' Merge refuses to join two models' fits (merge.py), reported
+  as its other refusals. MATLAB continues with whatever its settings run (and its
+  pRFMergeParams then stops at params of different lengths, or mixes two models of the same
+  length).
 """
 
 from __future__ import annotations
@@ -85,7 +106,8 @@ __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf
            "get_voxel_restriction", "prf_overlays", "first_fit_concat_info", "fit_pool", "FitPool",
            "read_voxels", "loadroitseries_order", "PRFJob", "PRFScanJob", "PRFResult",
            "PRF_VERSION", "BLOCK_SIZE", "MAX_WORKERS", "CHUNK_VOXELS", "default_workers",
-           "OVERLAY_NAMES", "elapsed_text", "READ_ONLY_MESSAGE", "BROKEN_POOL_MESSAGE"]
+           "OVERLAY_NAMES", "elapsed_text", "READ_ONLY_MESSAGE", "BROKEN_POOL_MESSAGE",
+           "analysis_to_continue", "continue_models"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
@@ -97,10 +119,12 @@ MAX_WORKERS = 8
 CHUNK_VOXELS = 4
 #: the overlays, in pRF.m's order
 OVERLAY_NAMES = ("r2", "polarAngle", "eccentricity", "rfHalfWidth")
-#: what a read-only window (the GUI's --read-only) says instead of running the analysis
-READ_ONLY_MESSAGE = ("(pRF) The session is open read-only (--read-only): pRF Analysis (v2) saves "
-                     "its analysis into the session, so it does not run here. Open the session "
-                     "without --read-only to run it.")
+#: what a read-only session (the GUI's --read-only) says instead of running the analysis: the
+#: message every command that writes into the session gives there (core/mlr.py
+#: read_only_message with the registration's title, which the window shows before calling pRF)
+READ_ONLY_MESSAGE = ("pRF analysis (v2): not run -- the session is open read-only (--read-only), "
+                     "and it writes into the session. Open the session without --read-only to "
+                     "run it.")
 #: the error a worker process that died ends the run with
 BROKEN_POOL_MESSAGE = ("(pRF) A worker process of the pRF fits ended unexpectedly (killed, or out "
                        "of memory?): the fits were stopped and nothing was installed")
@@ -154,8 +178,11 @@ def _header(text="") -> str:
 
 
 def _refuse_read_only(v) -> bool:
-    """True -- after :data:`READ_ONLY_MESSAGE` in the status bar -- when the window of ``v`` (or
-    the asking window) was opened read-only: the analysis would save into the session."""
+    """True -- after :data:`READ_ONLY_MESSAGE` in the status bar -- when the session is open
+    read-only (core/mlr.py ``mlr.read_only``, the GUI's --read-only) or the window of ``v`` (else
+    the asking window) was opened so (stimulus.py window_read_only): the analysis would save into
+    the session. The driver's own second line: the window refuses the menu item before it calls
+    pRF (plugins/registry.py read_only_refusal, the same message)."""
     from .stimulus import window_read_only
     if not window_read_only(v):
         return False
@@ -407,7 +434,9 @@ def first_fit_concat_info(v, scanNum, group_num, *, matlab=False):
 @dataclass(eq=False)
 class PRFScanJob:
     """One scan of a pRF job: what pRF.m's loop reads with viewGet, and the model's parameters
-    and constraints (pRFFit's paramsInfo: prepare asks the constraint dialog)."""
+    and constraints (pRFFit's paramsInfo: prepare asks the constraint dialog) -- of ``model``,
+    the model file the scan's voxels are fitted with (models.prf_model_name, or a continued
+    analysis' own: :func:`continue_models`)."""
     scan: int
     x: np.ndarray
     y: np.ndarray
@@ -419,17 +448,21 @@ class PRFScanJob:
     junk_frames: Any
     tseries_path: str
     params_info: Any = None
+    model: Any = None
 
 
 @dataclass(eq=False, kw_only=True)
 class PRFJob(Job):
-    """pRF's job (core/jobs.py Job)."""
+    """pRF's job (core/jobs.py Job). ``literal_power``: pRF_DoG_CSS's power as its file writes
+    it (models.DOG_CSS_LITERAL_POWER when the run was prepared; every pRFFit call of the run,
+    the worker processes' too, gets it)."""
     params: Any
     n_scans: int
     scans: list
     save: bool = True
     n_workers: int = 1
     matlab: bool = False
+    literal_power: bool = False
     date: str = ""
     stop: str = ""                    # a message: MATLAB's pRF returns before installing
 
@@ -452,14 +485,183 @@ def _compute_fit_params(params):
     return fp
 
 
+# ---------------------------------------------------------------------------- the model to fit
+def _view_analysis_named(v, name, group_num):
+    """The group's pRF analysis called ``name`` in the view, or None."""
+    try:
+        n = int(_num(view_get(v, "numberofAnalyses", group_num), 0))
+    except Exception:  # noqa: BLE001  (no analyses for that group)
+        n = 0
+    for i in range(1, n + 1):
+        a = view_get(v, "analysis", i, group_num)
+        if a is not None and a.get("name") == name and a.get("type") == "pRFAnal":
+            return a
+    return None
+
+
+def _file_analysis_named(v, name, group_num):
+    """``(path, analysis)`` of ``<group>/pRFAnal/<name>.mat`` -- the file saveAnalysis' Merge
+    joins a continued run with --; the analysis None when the file is missing, unreadable (said)
+    or holds no pRF analysis."""
+    data_dir = view_get(v, "datadir", group_num)
+    path = os.path.join(data_dir, "pRFAnal", name + ".mat") if data_dir else ""
+    if not path or not os.path.isfile(path):
+        return path, None
+    from ...io.session import load_analysis_file
+    try:
+        a = load_analysis_file(path)
+    except Exception as e:  # noqa: BLE001  (an unreadable file: the merge will say)
+        mlr.disp("(pRF) Could not read %s to see which model its voxels were fitted with: %s"
+                 % (path, e))
+        return path, None
+    return path, (a if a.get("type") == "pRFAnal" else None)
+
+
+def analysis_to_continue(v, params, group_num, *, save=True):
+    """The analysis whose model a continued run (``params.mergeAnalysis``) fits its new voxels
+    with: the one saveAnalysis' Merge joins them with -- ``<group>/pRFAnal/<params.saveName>.mat``
+    -- when the run saves and that file exists; else the group's pRF analysis of that name in
+    the view (pRFGUI's 'Continue existing analysis?' continues one of the view's), else the
+    file's. None when there is neither. (:func:`_scan_models` refuses the run when the view's
+    and the file's analyses hold different fits.)"""
+    name = str(_get(params, "saveName", "") or "")
+    if not name:
+        return None
+    _path, in_file = _file_analysis_named(v, name, group_num)
+    if save and in_file is not None:
+        return in_file
+    in_view = _view_analysis_named(v, name, group_num)
+    return in_view if in_view is not None else in_file
+
+
+def continue_models(a) -> dict:
+    """``{scan: model file}`` of the scans of the pRF analysis ``a`` that hold fits: the model
+    each scan's voxels were fitted with (models.analysis_model of its d, with the analysis' own
+    rfType: an analysis MATLAB made with 'gaussian-DoG-CSS' holds pRF_divNorm fits)."""
+    from . import models as M
+    out = {}
+    if a is None:
+        return out
+    rf_type = str(_get(_fit_params(a.get("params")), "rfType", "") or "gaussian")
+    d = a.get("d")
+    if d is None or is_empty(d):
+        return out
+    for i, di in enumerate(mlab.as_cell_items(d), start=1):
+        if isinstance(di, MatStruct) and ("params" in di or "paramsInfo" in di):
+            name = M.analysis_model(rf_type, di)
+            if name is not None:
+                out[i] = name
+    return out
+
+
+def _scan_models(v, params, group_num, scans, *, matlab=False, save=True):
+    """The model file each scan of the run fits, and the fits a continued analysis holds:
+    ``({scan: model}, old_fits)``. The rfType's model (models.prf_model_name -- for
+    'gaussian-DoG-CSS' pRF_DoG_CSS.m, MATLAB's pRF_divNorm with ``matlab``) for every scan, but
+    for a continued run (``params.mergeAnalysis``) the model the analysis' voxels were fitted
+    with (one analysis holds the fits of one model), said once; ``old_fits`` (merge.fits_of; []
+    for a new analysis) are what each scan's parameters must then match
+    (:func:`_refuse_other_parameters`). A continued run concerns the file saveAnalysis' Merge
+    joins it with (``<group>/pRFAnal/<saveName>.mat``) when the run saves and the file exists --
+    its model decides --, and the view's analysis of that name. Returns None -- the reason
+    said, before anything is asked or computed -- when those hold the fits of more than one
+    model or parameter set (the view's analysis and the file disagree, or one of them is
+    mixed), or of a model these settings cannot run (another rfType's). Also says
+    models.DOG_CSS_WARNING once when the run fits pRF_DoG_CSS.m (and, when the run saves,
+    models.DOG_CSS_SAVE_NOTE: MATLAB cannot use that analysis)."""
+    from . import merge as MG
+    from . import models as M
+    rf_type = str(_get(_fit_params(params), "rfType", "") or "gaussian")
+    settings = M.prf_model_name(rf_type, matlab)
+    out = {s: settings for s in scans}
+    old_fits = []
+    if bool(_num(_get(params, "mergeAnalysis"), 0)):
+        name = str(_get(params, "saveName", "") or "")
+        in_view = _view_analysis_named(v, name, group_num) if name else None
+        path, in_file = _file_analysis_named(v, name, group_num) if name else ("", None)
+        sources = []
+        if in_file is not None and (save or in_view is None):
+            merged = " (which saveAnalysis' Merge joins the new voxels with)" if save else ""
+            sources.append(("its file %s%s" % (path, merged), in_file))
+        if in_view is not None:
+            sources.append(("the analysis in the view", in_view))
+        for who, a in sources:
+            old_fits += MG.fits_of(who, a.get("params"), a.get("d"))
+        bad = MG.first_mismatch(old_fits)
+        if bad is not None:
+            one, other = bad
+            hint = ""
+            if one[0] != other[0]:
+                hint = (" (Save the view's analysis under another name -- File > Analysis > Save "
+                        "-- or load the file's, and continue that one.)")
+            mlr.warn("(pRF) Analysis '%s' cannot be continued: %s holds %s, %s holds %s -- one "
+                     "analysis holds the fits of one model and parameter set. Nothing was "
+                     "computed.%s" % (name, one[0], MG.describe_fits(one), other[0],
+                                      MG.describe_fits(other), hint))
+            return None
+        known = [f for f in old_fits if f[3][0] is not None]
+        if known:
+            model, old_rf = known[0][3][0], known[0][2]
+            if model not in M.model_candidates(rf_type):
+                mlr.warn("(pRF) Analysis '%s' cannot be continued with these settings: its "
+                         "voxels were fitted with %s.m (rfType '%s') and rfType '%s' fits %s -- "
+                         "one analysis holds the fits of one model. Nothing was computed."
+                         % (name, model, old_rf, rf_type,
+                            " or ".join(c + ".m" for c in M.model_candidates(rf_type))))
+                return None
+            out = {s: model for s in scans}
+            if model != settings:
+                why = ""
+                if rf_type == "gaussian-DoG-CSS" and model == "pRF_divNorm":
+                    why = (" (MATLAB's pRFv2 fits the divNorm model for 'gaussian-DoG-CSS': its "
+                           "prfModel's catch-all)")
+                mlr.warn("(pRF) Continuing analysis '%s': its voxels were fitted with %s.m%s, so "
+                         "the new voxels are fitted with it too -- one analysis holds the fits of "
+                         "one model (a new analysis with these settings would fit %s.m)"
+                         % (name, model, why, settings))
+    if rf_type == "gaussian-DoG-CSS" and "pRF_DoG_CSS" in out.values():
+        mlr.warn(M.DOG_CSS_WARNING % "(pRF)" + (M.DOG_CSS_SAVE_NOTE if save else ""))
+    return out, old_fits
+
+
+def _refuse_other_parameters(params, old_fits, scan, model, params_info) -> bool:
+    """True -- the reason said -- when a continued run's parameters for ``scan`` (the paramNames
+    of prepare_fit_constraints' paramsInfo) are not those of the fits the analysis holds
+    (``old_fits``: :func:`_scan_models`): saveAnalysis' Merge would refuse to join them after
+    the computation (e.g. gaussian-hdr with diffOfGamma switched: 8 parameters against 5)."""
+    if not old_fits:
+        return False
+    from . import merge as MG
+    from . import models as M
+    rf_type = str(_get(_fit_params(params), "rfType", "") or "gaussian")
+    names = tuple(M.param_names(params_info.get("paramNames") if params_info is not None
+                                else None))
+    new = ("these settings", scan, rf_type, (model, names, len(names) if names else None))
+    bad = MG.first_mismatch(old_fits + [new])
+    if bad is None:
+        return False
+    old = bad[0] if bad[1] is new else bad[1]
+    mlr.warn("(pRF) Analysis '%s' cannot be continued with these settings: %s holds %s, these "
+             "settings would add %s -- saveAnalysis' Merge would not join them (one analysis "
+             "holds the fits of one model and parameter set). Nothing was computed."
+             % (str(_get(params, "saveName", "")), old[0], MG.describe_fits(old),
+                MG.describe_fits(new)))
+    return True
+
+
 def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None):
     """pRF's prepare stage (GUI thread; ``params`` reconciled and checked): per scan the voxel
     restriction, the stimulus, pRFFit's concatInfo, the model's parameters and constraints
     (fit.py prepare_fit_constraints: the constraint dialog when defaultConstraints is off with an
-    algorithm that has constraints), the frame period, junk frames and time-series file. Changes
-    nothing in the view. Returns a :class:`PRFJob`, or None: a scan has no voxels (MATLAB's 'No
-    voxels to analyze with current restriction' and return: nothing installed), the constraint
-    dialog was cancelled, or -- with ``save`` -- the window is read-only."""
+    algorithm that has constraints) -- of the model the scan fits (the rfType's, a continued
+    analysis' own: :func:`_scan_models`) --, the frame period, junk frames and time-series file;
+    pRF_DoG_CSS's power (models.DOG_CSS_LITERAL_POWER, read here for the whole run).
+    Changes nothing in the view. Returns a :class:`PRFJob`, or None: a scan has no voxels
+    (MATLAB's 'No voxels to analyze with current restriction' and return: nothing installed), the
+    constraint dialog was cancelled, the analysis to continue holds the fits of another model or
+    parameter set than these settings fit (or of two: the view's analysis and its file
+    disagree), or -- with ``save`` -- the window is read-only."""
+    from . import models as M
     from .fit import prepare_fit_constraints
     from .stimulus import get_stim
     if save and _refuse_read_only(v):
@@ -477,8 +679,13 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     # (num2str(params.scanNum,'%i '): the format's trailing blank is trimmed)
     disp("(pRF) Running on scans %s:%s (restrict %s)" % (
         group, " ".join(mlab.sprintf_i(s) for s in _vec(params.scanNum)), params.restrict))
+    scan_list = [int(s) for s in _vec(params.scanNum)]
+    found = _scan_models(v, params, group_num, scan_list, matlab=matlab, save=save)
+    if found is None:
+        return None
+    models, old_fits = found
     scans = []
-    for scan in [int(s) for s in _vec(params.scanNum)]:
+    for scan in scan_list:
         x, y, z = get_voxel_restriction(v, params, scan, disp=disp)
         if x.size == 0:
             disp("(pRF) No voxels to analyze with current restriction")
@@ -491,8 +698,10 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
         if stim is None:
             return None
         params_info = prepare_fit_constraints(v, scan, fit_type_params, stim, concatInfo=ci,
-                                              matlab=matlab, disp=disp)
+                                              matlab=matlab, disp=disp, model=models[scan])
         if params_info is None:                  # (no stimulus: MATLAB's pRFFit returns [])
+            return None
+        if _refuse_other_parameters(params, old_fits, scan, models[scan], params_info):
             return None
         if matlab:
             # MATLAB's viewGet(v,'framePeriod'): the current scan's (of the group pRF set)
@@ -503,11 +712,13 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
         scans.append(PRFScanJob(
             scan=scan, x=x, y=y, z=z, scan_dims=dims, stim=stim, concat_info=ci,
             frame_period=_num(frame_period), junk_frames=view_get(v, "junkFrames", scan, group_num),
-            tseries_path=view_get(v, "tseriesPathStr", scan, group_num), params_info=params_info))
+            tseries_path=view_get(v, "tseriesPathStr", scan, group_num), params_info=params_info,
+            model=models[scan]))
     return PRFJob(group_name=group, params=params, n_scans=int(view_get(v, "nScans", group_num)),
                   scans=scans, save=save,
                   n_workers=default_workers() if n_workers is None else max(1, int(n_workers)),
-                  matlab=matlab, date=datestr_now())
+                  matlab=matlab, literal_power=bool(M.DOG_CSS_LITERAL_POWER),
+                  date=datestr_now())
 
 
 # ---------------------------------------------------------------------------------- the fits
@@ -541,6 +752,8 @@ def _fit_voxels(static, task):
                      tSeries=np.asarray(ts[k], dtype=float).reshape(-1, 1),
                      framePeriod=static["framePeriod"], junkFrames=static["junkFrames"],
                      paramsInfo=static["paramsInfo"], matlab=static["matlab"],
+                     model=static.get("model"), literal_power=static.get("literalPower"),
+                     double=static.get("double"),
                      disp=lambda m: msgs.append(("disp", _name_group(m, group))),
                      warn=lambda m: msgs.append(("warn", m)))
         if fit is None:
@@ -816,8 +1029,9 @@ def _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, messages):
                       fitTypeParams=static["fitTypeParams"], dispIndex=float(n),
                       dispN=float(n), framePeriod=sj.frame_period, junkFrames=sj.junk_frames,
                       paramsInfo=static["paramsInfo"], getModelResponse=1,
-                      tSeries=ts_of(idx), matlab=job.matlab, disp=messages.disp,
-                      warn=messages.warn)
+                      tSeries=ts_of(idx), matlab=job.matlab, model=static.get("model"),
+                      literal_power=static.get("literalPower"), double=static.get("double"),
+                      disp=messages.disp, warn=messages.warn)
 
     if state.get("canonIdx") is None:
         state["canonIdx"] = 1
@@ -909,8 +1123,9 @@ def compute_prf(job, progress, cancelled):
             first = pRFFit(None, sj.scan, [], [], [], stim=op, concatInfo=sj.concat_info,
                            concatInfoIsOwn=True, fitTypeParams=fit_params, returnPrefit=True,
                            framePeriod=sj.frame_period, junkFrames=sj.junk_frames,
-                           paramsInfo=sj.params_info, matlab=job.matlab, disp=say.disp,
-                           warn=say.warn, progress=prefit_progress)
+                           paramsInfo=sj.params_info, matlab=job.matlab, model=sj.model,
+                           literal_power=job.literal_power, double=double,
+                           disp=say.disp, warn=say.warn, progress=prefit_progress)
             if first is None:
                 result.aborted = True
                 return result
@@ -943,10 +1158,14 @@ def compute_prf(job, progress, cancelled):
             msgs.disp("(pRF) Computing %s fits using %s for %i voxels"
                       % (_get(fit, "rfType", ""), algorithm, n))
             msgs.disp(_header())
+            # (the workers get the model, its power and the fit's precision as values: the
+            # module switches models.DOG_CSS_LITERAL_POWER and fit.MATLAB_LM_SINGLE, read here
+            # and in prepare, do not reach a spawned process)
             static = {"scan": sj.scan, "groupName": job.group_name, "stim": op,
                       "concatInfo": concat_info, "prefit": prefit, "fitTypeParams": fit_params,
                       "n": n, "framePeriod": sj.frame_period, "junkFrames": sj.junk_frames,
-                      "paramsInfo": params_info, "matlab": job.matlab}
+                      "paramsInfo": params_info, "matlab": job.matlab, "model": sj.model,
+                      "literalPower": bool(job.literal_power), "double": double}
             lin_all = []
             t0 = time.time()
             n_tasks = -(-min(n, BLOCK_SIZE) // CHUNK_VOXELS)
@@ -1083,8 +1302,10 @@ def prf_overlays(group_name, n_scans, date):
 def install_prf(v, result):
     """pRF's install stage (GUI thread): the view on the job's group, the analysis struct and its
     overlays (viewSet newAnalysis), saveAnalysis -- Merge for a continued analysis, without
-    touching the overwritePolicy preference --, the redraw. Returns MATLAB's ``d`` (None when
-    MATLAB's pRF returned before installing)."""
+    touching the overwritePolicy preference; a merge pRFMergeParams refuses (the file holds
+    another model's fits, written there since prepare checked) is said and saves nothing, the
+    analysis staying in the view --, the redraw. Returns MATLAB's ``d`` (None when MATLAB's pRF
+    returned before installing)."""
     from ...io.matfile import MatStructArray
     job = result.job
     if result.aborted:

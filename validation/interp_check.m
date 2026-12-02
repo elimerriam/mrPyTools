@@ -30,12 +30,20 @@ function interp_check
 %              order and with three or two samples, 'cubic' with two frames, warpAffine3's border
 %              with 'nearest' near .5. Each probe also records MATLAB's last warning (spline.m's
 %              "All data points with NaN in their value will be ignored." shows its chckxy path).
-%           Every call is in try/catch: an error is recorded as its message (the Python tests
-%           then expect an error too). Read-only: no session, no file but the reference is
+%              F2f (added 2026-12-02, after the second run; ref.scriptVersion 3): what F2e's one
+%              +Inf left inferred -- a -Inf, an extrap with points outside, interpn, +Inf and -Inf
+%              in one cell, interp2 and 4-D interpn with an Inf, a NaN in the last slice and an
+%              Inf in slice 2 (the kept range 1-4: z 4.5, 4.75 and 5 beyond it), a NaN in the
+%              first slice and an Inf in slice 3, a NaN and an Inf in the same slice (the middle
+%              one, the last one) -- each 'spline' probe with a 'linear' twin.
+%           Every call is in try/catch: an error is recorded as its message (part F: and the
+%           first frames of its stack, errStack; the Python tests then expect an error too).
+%           Read-only: no session, no file but the reference is
 %           written, no figure. Needs mrTools on the path (warpAffine3.m, warpAffineInterp3.m,
 %           addBorder.m, ieNotDefined.m), no toolbox. mrLoadRet need not be closed.
 %           ref.meta (referenceMeta.m) records the MATLAB version, the mrTools commit, the date
-%           for validation/reference_manifest.json.
+%           for validation/reference_manifest.json; ref.scriptVersion which parts the file has
+%           (1: A-E, 2026-11-30; 2: part F, 2026-12-01; 3: part F2f, 2026-12-02).
 %
 %   example:
 %     addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
@@ -46,6 +54,7 @@ ref = struct;
 if exist('referenceMeta', 'file') == 2
   ref.meta = referenceMeta(mfilename, {});
 end
+ref.scriptVersion = 3;          % 1: parts A-E; 2: part F (2026-12-01); 3: part F2f (2026-12-02)
 ref.matlabVersion = version;
 ref.date = datestr(now);
 
@@ -475,6 +484,62 @@ P{end+1} = runProbe('F4 spline at Inf, 3x2x4', 'interp3', Vf, Qs, 'spline', []);
 Vf = rand(4, 5, 3, 6) * 10;
 Q = [Inf 2 2 3; 2 -Inf 2 3; 2 2 Inf 3; 2 2 2 Inf; 2 2 2 -Inf];
 P{end+1} = runProbe('F4 spline at Inf, 4-D', 'interpn', Vf, Q, 'spline', []);
+% F2f. (added 2026-12-02) Inf in the data beyond F2e (one +Inf, interp3, no extrap, every query
+%      inside). Each 'spline' probe has a 'linear' twin on the same data, queries and extrap (the
+%      port's default for these is the function's 'linear').
+% a -Inf; nodes, between, outside in each dimension, a NaN and an Inf query; extrap not given and
+% -77; interp3 and interpn
+Vf = rand(5, 6, 5) * 10; Vf(2, 3, 4) = -Inf;
+[xn, yn, zn] = meshgrid(1:6, 1:5, 1:5);
+Qa = [xn(:) yn(:) zn(:); 2.5 2.5 2.5; 4.5 3.5 3.5; 0.5 3 3; 6.5 3 3; 3 0.5 3; 3 5.5 3; ...
+      3 3 0.2; 3 3 5.5; NaN 3 3; 3 3 NaN; Inf 3 3];
+for m = {'spline', 'linear'}
+  for ex = {[], -77}
+    P{end+1} = runProbe(['F2f -Inf ' m{1}], 'interp3', Vf, Qa, m{1}, ex{1});
+  end
+  P{end+1} = runProbe(['F2f -Inf ' m{1}], 'interpn', Vf, Qa(:, [2 1 3]), m{1}, -77);
+end
+% +Inf and -Inf side by side (x = 3 and 4 at y = 3, z = 3): Inf - Inf in their cell
+Vf = rand(5, 6, 5) * 10; Vf(3, 3, 3) = Inf; Vf(3, 4, 3) = -Inf;
+Qb = [3 3 3; 4 3 3; 3.5 3 3; 3.25 3.5 3; 2.5 3 3; 4.5 3 3; 3.5 3 3.5; 1 1 1; 2 2 2; 0.5 3 3];
+for m = {'spline', 'linear'}
+  P{end+1} = runProbe(['F2f +Inf and -Inf in one cell ' m{1}], 'interp3', Vf, Qb, m{1}, -77);
+end
+% interp2 with an Inf: every node and cell centre, outside, a NaN query
+Af = rand(6, 7) * 10; Af(3, 4) = Inf;
+[xn, yn] = meshgrid(1:7, 1:6);
+[xc, yc] = meshgrid(1.5:1:6.5, 1.5:1:5.5);
+Qc = [xn(:) yn(:); xc(:) yc(:); 0.5 3; 7.5 3; 3 0.5; 3 6.5; NaN 3];
+for m = {'spline', 'linear'}
+  for ex = {[], -77}
+    P{end+1} = runProbe(['F2f Inf in a matrix ' m{1}], 'interp2', Af, Qc, m{1}, ex{1});
+  end
+end
+% 4-D interpn with an Inf in frame 4: a grid of points, times on and between frames, outside
+Vf = rand(4, 5, 3, 7) * 10; Vf(2, 3, 2, 4) = Inf;
+[y4, x4, z4, t4] = ndgrid([1 2.5 4], [1 3 4.5], [1 2 3], [1 3.5 4 6.5 7]);
+Qd = [y4(:) x4(:) z4(:) t4(:); 0.5 3 2 4; 2 3 2 7.5; 2 3 2 0.9; 2 NaN 2 4];
+for m = {'spline', 'linear'}
+  for ex = {[], -77}
+    P{end+1} = runProbe(['F2f Inf in a 4-D series ' m{1}], 'interpn', Vf, Qd, m{1}, ex{1});
+  end
+end
+% a NaN in one slice and an Inf in another or the same one: {NaN slice, Inf slice} = the last
+% and 2 (kept range 1-4: z 4.5, 4.75, 5 beyond it), the first and 3 (kept 2-5), 2 and 2, 5 and 5
+% (dropped together: no Inf left)
+Vbase = rand(4, 5, 5) * 10;
+Qe = [2 2 1; 2 2 1.5; 2 2 2; 2 2 2.5; 2 2 3; 2 2 4; 2 2 4.5; 2 2 4.75; 2 2 5; 2.5 3.5 4.5; ...
+      2 3 0.5; 2 3 5.5];
+nanInf = {[5 2], [1 3], [2 2], [5 5]};
+for iS = 1:numel(nanInf)
+  Vc = Vbase; Vc(2, 2, nanInf{iS}(1)) = NaN; Vc(3, 4, nanInf{iS}(2)) = Inf;
+  nm = sprintf('F2f NaN in slice %d, Inf in slice %d', nanInf{iS}(1), nanInf{iS}(2));
+  for m = {'spline', 'linear'}
+    for ex = {-77, []}
+      P{end+1} = runProbe([nm ' ' m{1}], 'interp3', Vc, Qe, m{1}, ex{1});
+    end
+  end
+end
 ref.probes = [P{:}];
 % F5. warpAffine3's border with 'nearest': coordinates a few ulps from .5
 vol5 = rand(6, 7, 5) * 10;
@@ -525,14 +590,15 @@ xq = x; yq = y; zq = z;
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 function p = runProbe(name, fn, V, Q, method, extrap)
 % one probe of part F: fn 'interp3' (Q = [x y z]), 'interp2' (Q = [x y]) or 'interpn' (one
-% column per dimension); extrap [] = not given. Records the output (a row), the error message
-% and the last warning.
+% column per dimension); extrap [] = not given. Records the output (a row), the error message and
+% the first frames of its stack, and the last warning.
 p.name = name; p.fn = fn; p.V = V; p.sz = size(V); p.Q = Q; p.method = method;
 p.hasExtrap = ~isempty(extrap);
 if isempty(extrap), p.extrap = 0; else, p.extrap = extrap; end
 args = num2cell(Q, 1);
 if p.hasExtrap, args = [args, {method, extrap}]; else, args = [args, {method}]; end
 lastwarn('');
+p.errStack = '';
 try
   switch fn
     case 'interp3', o = interp3(V, args{:});
@@ -541,6 +607,14 @@ try
   end
   p.out = o(:)'; p.err = '';
 catch e
-  p.out = []; p.err = e.message;
+  p.out = []; p.err = e.message; p.errStack = stackText(e);
 end
 [p.warnMsg, p.warnId] = lastwarn;
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function t = stackText(err)
+% the first five frames of an error's stack, 'name:line ' each
+t = '';
+for i = 1:min(5, length(err.stack))
+  t = [t sprintf('%s:%i ', err.stack(i).name, err.stack(i).line)];
+end

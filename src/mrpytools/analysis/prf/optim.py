@@ -54,12 +54,16 @@ import numpy as np
 
 from ...mlab import fminsearch
 
-__all__ = ["fminsearchbnd", "lsqnonlin", "LSQNONLIN_ALGORITHM"]
+__all__ = ["fminsearchbnd", "lsqnonlin", "LSQNONLIN_ALGORITHM", "MATLAB_QUAD1D"]
 
 _EPS = np.finfo(float).eps
 
 #: What lsqnonlin runs with pRFFit's options (no 'Algorithm'): its default.
 LSQNONLIN_ALGORITHM = "trust-region-reflective"
+#: quad1d's ``sign(0)``: False (default) -- taken as +1, so a reflected step from a parameter
+#: sitting exactly on its bound is computed (:func:`_quad1d`); True -- MATLAB's 0, which stops
+#: lsqnonlin there with "Square root error in trdog/quad1d." (also lsqnonlin's ``matlab=True``)
+MATLAB_QUAD1D = False
 
 
 # ----------------------------------------------------------------------------------------------
@@ -424,12 +428,26 @@ def _trust(g, H, delta):
     return s, val, posdef, lam
 
 
-def _quad1d(x, ss, delta):
-    """quad1d.m: ``tau = min(1, step to the trust-region boundary)`` along ``x`` from ``ss``."""
+def _quad1d(x, ss, delta, matlab=None):
+    """quad1d.m: ``tau = min(1, step to the trust-region boundary)`` along ``x`` from ``ss``:
+    the positive root of ``||ss + tau*x||^2 = delta^2``, by the stable formula ``-(b +
+    sign(b)*sqrt(b^2-4ac))``.
+
+    Not MATLAB's by default: MATLAB's ``sign(0)`` is 0, so when ``b`` is exactly 0 -- a
+    parameter sitting exactly on its bound with a step pointing out of it, which makes the step
+    to the bound (``ss``) zero -- the formula loses the positive root, tau is 0 and lsqnonlin
+    stops with "Square root error in trdog/quad1d." (the whole pRF run with it). Here ``sign(0)``
+    is taken as +1, which gives the roots ``-+sqrt(-c/a)`` and so the positive one, ``delta/||x||``
+    -- the reflected step to the trust region's boundary the reflection is for (reached by
+    'gaussian-DoG-CSS' levenberg-marquardt fits whose surroundWidth sits on its bound 0;
+    2026-12-02). ``matlab=True`` (None: :data:`MATLAB_QUAD1D`) keeps MATLAB's error."""
+    if matlab is None:
+        matlab = MATLAB_QUAD1D
     a = float(x @ x)
     b = 2 * float(ss @ x)
     c = float(ss @ ss) - delta ** 2
-    numer = -(b + np.sign(b) * math.sqrt(max(b * b - 4 * a * c, 0.0)))
+    sgn = float(np.sign(b)) if (matlab or b != 0) else 1.0
+    numer = -(b + sgn * math.sqrt(max(b * b - 4 * a * c, 0.0)))
     r1 = numer / (2 * a)
     r2 = c / (a * r1) if r1 != 0 else -np.inf
     tau = min(1.0, max(r1, r2))
@@ -466,7 +484,7 @@ def _newton_direction(A, fvec, d, DG, grad):
     return v1, 1
 
 
-def _trdog(x, g, A, fvec, D, delta, dv, theta, l, u):
+def _trdog(x, g, A, fvec, D, delta, dv, theta, l, u, matlab=None):
     """trdog.m: the trial step -- the best (by the quadratic model) of the 2-D subspace
     solution, its reflection off the first bound it meets and the scaled gradient step, each
     truncated by ``theta`` to stay strictly feasible. ``A`` the Jacobian, ``fvec`` the residual
@@ -546,7 +564,7 @@ def _trdog(x, g, A, fvec, D, delta, dv, theta, l, u):
             nss[ipt] = -nss[ipt]
             ZZ = (nss / np.linalg.norm(nss))[:, None]
             MMr, nrhs = reduced(ZZ, ngrad)
-            nss, tau = _quad1d(nss, ssssave, delta)
+            nss, tau = _quad1d(nss, ssssave, delta, matlab)
             nst = np.array([tau / np.linalg.norm(nss)]) if np.linalg.norm(nss) else np.zeros(1)
             ns = np.abs(d) * nss
             if np.any(np.isnan(ns)):
@@ -616,7 +634,7 @@ def _fd_jacobian(fun, x, f0, l, u, typical_x, args, xshape, rel_step=math.sqrt(_
     return J
 
 
-def lsqnonlin(fun, x0, lb=None, ub=None, options=None, *args, disp=None):
+def lsqnonlin(fun, x0, lb=None, ub=None, options=None, *args, disp=None, matlab=None):
     """``[x,resnorm,residual,exitflag,output,lambda,jacobian] = lsqnonlin(fun,x0,lb,ub,options,
     p1,p2,...)`` with MATLAB's default algorithm, trust-region-reflective (module docstring).
 
@@ -632,7 +650,8 @@ def lsqnonlin(fun, x0, lb=None, ub=None, options=None, *args, disp=None):
     ``-g`` at the upper bounds within sqrt(eps) of x, 0 elsewhere); ``funcCount`` counts the
     Jacobian's evaluations at every trial point (MATLAB's);
     exitflag 1 (first-order optimality), 2 (step below TolX), 3 (change of the sum of squares
-    below TolFun), 0 (MaxIter / MaxFunEvals), -2 (bounds inconsistent: lb > ub)."""
+    below TolFun), 0 (MaxIter / MaxFunEvals), -2 (bounds inconsistent: lb > ub). ``matlab``:
+    quad1d's MATLAB ``sign(0)`` (None: :data:`MATLAB_QUAD1D`; :func:`_quad1d`)."""
     opts = {} if options is None else {str(k).lower(): v for k, v in dict(options).items()}
     alg = _option(opts, "Algorithm", LSQNONLIN_ALGORITHM)
     if str(alg).lower() != LSQNONLIN_ALGORITHM:
@@ -760,7 +779,7 @@ def lsqnonlin(fun, x0, lb=None, ub=None, options=None, *args, disp=None):
             break
         D = np.diag(np.sqrt(np.abs(v)))
         theta = max(.95, 1 - optnrm)
-        sx, snod, qp, posdef_new = _trdog(x, g, A, fvec, D, delta, dv, theta, l, u)
+        sx, snod, qp, posdef_new = _trdog(x, g, A, fvec, D, delta, dv, theta, l, u, matlab)
         posdef = posdef_new
         nrmsx = float(np.linalg.norm(snod))
         xcurr = x + sx

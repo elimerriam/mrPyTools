@@ -45,6 +45,14 @@ the viewSet callbacks it registers -- is :func:`register_view_install`'d; core/l
 mr_open_window runs the installs (:func:`run_view_installs`) when a view is opened with a window,
 before mrLastView.mat is restored, as mrOpenWindow does.
 
+Read-only (the GUI's ``--read-only``, core/mlr.py ``mlr.read_only``): an entry marked
+``writes_session`` -- every analysis, and the commands that add scans or groups or save
+mrSession.mat -- is refused before it runs (:func:`read_only_refusal`, asked by the window), as is
+a click with an interrogator registered with ``writes_session`` (makeFlat:
+:func:`interrogator_read_only_refusal`). View/Modify Params & Recompute shows the analysis'
+parameters all the same -- its dialogs run -- and only the recompute after OK is refused
+(:func:`recompute_analysis`, :func:`recompute_writes_session`).
+
 Functions are given as callables or as ``'package.module:attribute'`` strings. A string is
 imported when the function is first needed and looked up again at every call: analysis modules
 load only when used, this module imports none of them (no import cycles), and a monkeypatched
@@ -73,7 +81,10 @@ __all__ = ["ANALYSIS_MENU", "REGISTRY_MENUS", "WINDOW_MENUS", "AnalysisType", "M
            "menu_entries", "entry_enabled", "entry_label", "recompute_analysis",
            "recompute_done", "check_registry", "check_analysis_struct", "resolve", "snapshot",
            "restore", "load_plugins", "available_plugins", "is_plugin_name", "NOT_PLUGINS",
-           "NO_PLUGIN_HELP", "register_view_install", "view_installs", "run_view_installs"]
+           "NO_PLUGIN_HELP", "register_view_install", "view_installs", "run_view_installs",
+           "entry_writes_session", "read_only_refusal", "recompute_writes_session",
+           "recompute_read_only_message", "interrogator_writes_session",
+           "interrogator_read_only_refusal"]
 
 log = logging.getLogger("mrpytools.plugins")
 
@@ -246,6 +257,18 @@ class MenuEntry:
     * ``concurrent``: the item may run while an analysis computes in the background (a command
       that only reads and plots, as the interrogators); the others wait for it (one analysis at
       a time; their items are disabled meanwhile).
+    * ``writes_session``: running the item writes into the session -- an analysis, a new scan or
+      group, mrSession.mat: a session open read-only (the GUI's --read-only, core/mlr.py
+      ``mlr.read_only``) refuses it before it runs, before any dialog, with a status-bar message
+      (:func:`read_only_refusal`; the item stays enabled, so that choosing it says why). True or
+      False -- an :class:`AnalysisType` writes by default, a :class:`MenuCommand` not -- or a rule
+      ``writes_session(view) -> bool`` for an item that writes only in some states, or whose
+      writing part is refused later (Spike detection computes and saves only for a scan without
+      stored spike information -- a stored one is shown; View/Modify Params & Recompute shows
+      the parameters and refuses only the recompute: :func:`recompute_writes_session`). Items
+      that write only a file the user chooses (the exports, Save As...) or the preferences are
+      no writers here: io/writeguard.py refuses such a file inside the session's folder all the
+      same.
     """
     name: str
     label: str
@@ -262,6 +285,7 @@ class MenuEntry:
     done: Optional[Callable[[Any], Optional[str]]] = None
     background: bool = False
     concurrent: bool = False
+    writes_session: Any = False
 
     def __post_init__(self):
         cls = self.__class__.__name__
@@ -290,6 +314,11 @@ class MenuEntry:
         for f in ("background", "concurrent"):
             if not isinstance(getattr(self, f), bool):
                 raise TypeError(f"{what}: {f} must be True or False")
+        if not isinstance(self.writes_session, bool):
+            if self.writes_session is None or isinstance(self.writes_session, (int, float)):
+                raise TypeError(f"{what}: writes_session must be True, False or a rule "
+                                "writes_session(view) -> bool")
+            _check_ref(self.writes_session, f"{what} writes_session")
         if self.title is None:
             object.__setattr__(self, "title", self.label)
 
@@ -361,6 +390,15 @@ class AnalysisType(MenuEntry):
       without touching ``mlr``, a view or Qt (in a worker thread in the GUI), and
       ``install(view, result)`` installs, redraws and saves (GUI thread) and returns what ``run``
       returns. :meth:`run_stages` runs them with given params, without the dialog.
+    * ``writes_session``: True by default -- every analysis saves its file into the session, so
+      a session open read-only refuses it (:class:`MenuEntry`).
+    * ``recompute_writes_session``: View/Modify Params & Recompute of its analyses writes into
+      the session (True: it computes and saves again); False for a ``recompute`` that only shows
+      the parameters (pRF's, as MATLAB's pRFGUI('params',...)). A session open read-only runs
+      the recompute all the same when it only shows the parameters, or when it is ``background``
+      -- its dialogs show them; the computation it then hands the job runner is refused
+      (:func:`recompute_analysis`) --, and refuses it before any dialog otherwise
+      (:func:`recompute_writes_session`).
     """
     type: str
     other_types: tuple = ()
@@ -376,12 +414,16 @@ class AnalysisType(MenuEntry):
     prepare: Optional[FunctionRef] = None
     compute: Optional[FunctionRef] = None
     install: Optional[FunctionRef] = None
+    writes_session: Any = True
+    recompute_writes_session: bool = True
 
     def __post_init__(self):
         super().__post_init__()
         what = f"AnalysisType {self.name!r}"
         if self.run is None:
             raise ValueError(f"{what}: an analysis needs run (its driver)")
+        if not isinstance(self.recompute_writes_session, bool):
+            raise TypeError(f"{what}: recompute_writes_session must be True or False")
         if not isinstance(self.type, str) or not self.type:
             raise ValueError(f"{what}: type must be a non-empty string")
         others = (self.other_types,) if isinstance(self.other_types, str) else self.other_types
@@ -444,6 +486,8 @@ class _Registry:
         self.interrogators = FunctionTable("interrogator")
         self.functions = FunctionTable("reconcile/merge function")
         self.view_installs: dict = {}      # plugin name -> install(view), in registration order
+        #: interrogator name -> True or what it writes (register_interrogator writes_session)
+        self.interrogator_writes: dict = {}
 
 
 _registry = _Registry()
@@ -471,7 +515,8 @@ def _register_into(table, name, fn, replace, options=None):
         table.options[name] = dict(options)
 
 
-def register_interrogator(name: str, fn, *, replace: bool = False, background: bool = False):
+def register_interrogator(name: str, fn, *, replace: bool = False, background: bool = False,
+                          writes_session=False):
     """Make ``fn`` the interrogator called ``name`` (mlrAdjustGUI 'add','interrogator'; a click
     with Plots > Interrogate Overlay on calls ``fn(view, overlayNum, scan, x, y, z, rois,
     shift_down=...)``, see plot/interrogators.py). New names are added at the end of the
@@ -479,11 +524,24 @@ def register_interrogator(name: str, fn, *, replace: bool = False, background: b
 
     ``background=True``: the interrogator acts rather than plots (makeFlat makes a flat base):
     it is also passed ``runner=`` (the GUI's job runner, core/jobs.py) to compute in the
-    background, returns no figure, and no graph window opens for it (:func:`interrogator_acts`)."""
+    background, returns no figure, and no graph window opens for it (:func:`interrogator_acts`).
+
+    ``writes_session``: a click writes data (makeFlat: a flat patch beside the surfaces, and a
+    base), so a session open read-only refuses it before it runs, with a status-bar message
+    (:func:`interrogator_read_only_refusal`). True, or a text saying what it writes for that
+    message ('it writes a flat patch ...')."""
     if not isinstance(background, bool):
         raise TypeError(f"(register_interrogator) {name!r}: background must be True or False")
+    if not (isinstance(writes_session, bool) or (isinstance(writes_session, str)
+                                                 and writes_session.strip())):
+        raise TypeError(f"(register_interrogator) {name!r}: writes_session must be True, False "
+                        "or a text saying what it writes")
     _register_into(INTERROGATORS, name, fn, replace,
                    {"background": True} if background else None)
+    if writes_session:
+        _registry.interrogator_writes[name] = writes_session
+    else:
+        _registry.interrogator_writes.pop(name, None)
 
 
 def register_function(name: str, fn, *, replace: bool = False):
@@ -725,6 +783,28 @@ def interrogator_acts(name) -> bool:
     return bool(getattr(INTERROGATORS[name], "background", False))
 
 
+def interrogator_writes_session(name) -> bool:
+    """True for an interrogator registered with ``writes_session`` (makeFlat): a session open
+    read-only refuses its click (:func:`interrogator_read_only_refusal`). False for an unknown
+    name."""
+    name = str(name).strip()
+    return name in INTERROGATORS and bool(_registry.interrogator_writes.get(name))
+
+
+def interrogator_read_only_refusal(name) -> Optional[str]:
+    """The status-bar message with which a session open read-only (core/mlr.py
+    ``mlr.read_only``) refuses a click with the interrogator ``name`` -- core/mlr.py
+    read_only_message, saying what it writes (the text it was registered with) -- or None: the
+    session is writable, or the interrogator writes nothing (:func:`interrogator_writes_session`).
+    gui/mainwindow.py asks before it calls the interrogator."""
+    from ..core.mlr import mlr, read_only_message
+    name = str(name).strip()
+    if not mlr.read_only or not interrogator_writes_session(name):
+        return None
+    what = _registry.interrogator_writes.get(name)
+    return read_only_message(name, what if isinstance(what, str) else None)
+
+
 def get_function(name):
     """The reconcile/merge function MATLAB code names ``name``, or None."""
     return FUNCTIONS.get(name) if isinstance(name, str) else None
@@ -897,6 +977,41 @@ def entry_label(entry, view=None) -> Optional[str]:
     return text if isinstance(text, str) and text else entry.label
 
 
+def entry_writes_session(entry, view=None) -> bool:
+    """Whether running the menu entry ``entry`` (an entry or its name) writes into the session:
+    its ``writes_session`` -- True or False, or its rule's answer for ``view``. A rule that
+    raises counts as True (a read-only session then refuses the item: the safe side; the
+    traceback goes to the log). False for an unknown name."""
+    if isinstance(entry, str):
+        entry = menu_entry(entry)
+    if entry is None:
+        return False
+    writes = entry.writes_session
+    if isinstance(writes, bool):
+        return writes
+    try:
+        return bool(resolve(writes)(view))
+    except Exception as e:  # noqa: BLE001
+        from ..core.ui import report_error
+        report_error(e, f"({entry.name} writes_session)", quiet=True)
+        return True
+
+
+def read_only_refusal(entry, view=None) -> Optional[str]:
+    """The status-bar message with which a session open read-only (core/mlr.py
+    ``mlr.read_only``: the GUI's --read-only) refuses the menu entry ``entry`` (an entry or its
+    name) on ``view`` -- core/mlr.py read_only_message with the entry's title -- or None: the
+    session is writable, or the entry writes nothing into it (:func:`entry_writes_session`).
+    gui/mainwindow.py's _run_registered asks first: a refused item runs nothing and opens no
+    dialog."""
+    from ..core.mlr import mlr, read_only_message
+    if isinstance(entry, str):
+        entry = menu_entry(entry)
+    if entry is None or not mlr.read_only or not entry_writes_session(entry, view):
+        return None
+    return read_only_message(entry.title)
+
+
 # ----------------------------------------------------------------------------------------------
 # View/Modify Params & Recompute
 # ----------------------------------------------------------------------------------------------
@@ -939,7 +1054,18 @@ def recompute_analysis(v, runner=None) -> Recomputed:
     by default the driver, which asks with its dialog; a function gets the view and the analysis.
     Either gets ``runner`` (a job runner, core/jobs.py; the GUI passes its own) when it can
     compute in the background (``background``). Raises RuntimeError when there is no analysis or
-    nothing registered can recompute it."""
+    nothing registered can recompute it.
+
+    In a session open read-only (core/mlr.py ``mlr.read_only``: the GUI's --read-only) a
+    recompute that computes and saves (``recompute_writes_session``) still shows the analysis'
+    parameters -- its dialogs run, as MATLAB's -- when it is ``background``: it gets a job runner
+    that refuses what it hands over (:class:`_RecomputeRefused`), so that after OK nothing is
+    computed, installed or saved -- ReadOnlySessionError with
+    :func:`recompute_read_only_message`, a warning in the status bar --, and Cancel just
+    cancels. One that is not background is refused before its dialog (the window's rule,
+    :func:`recompute_writes_session`, refuses it first). pRF's, which only shows the parameters,
+    runs as always."""
+    from ..core.mlr import mlr
     from ..core.view import view_get
     a = view_get(v, "analysis")
     if a is None:
@@ -947,6 +1073,11 @@ def recompute_analysis(v, runner=None) -> Recomputed:
     at = recompute_type_of(a)
     if at is None or at.recompute is False:
         raise RuntimeError(_not_recomputable(a))
+    if mlr.read_only and at.recompute_writes_session:
+        if not at.background:
+            from ..io.writeguard import ReadOnlySessionError
+            raise ReadOnlySessionError(recompute_read_only_message(at.title, shown=False))
+        runner = _RecomputeRefused(at.title)
     if at.recompute is True:
         if runner is not None and at.background:
             return Recomputed(at, at.call(v, runner=runner))
@@ -956,6 +1087,35 @@ def recompute_analysis(v, runner=None) -> Recomputed:
     return Recomputed(at, resolve(at.recompute)(v, a))
 
 
+class _RecomputeRefused:
+    """The job runner :func:`recompute_analysis` hands a background recompute in a session open
+    read-only: the analysis' dialogs have shown its parameters (and its prepare stage, which
+    changes nothing, has run); the task it submits -- the computation, then the install that
+    saves -- is refused: ReadOnlySessionError (declined: a warning), nothing computed, installed
+    or saved. (core/jobs.py run_task asks only ``submit`` of a runner.)"""
+
+    busy = False
+    job = None
+
+    def __init__(self, title):
+        self.title = title
+
+    def submit(self, task):
+        from ..io.writeguard import ReadOnlySessionError
+        raise ReadOnlySessionError(recompute_read_only_message(self.title))
+
+
+def recompute_read_only_message(title, shown=True) -> str:
+    """The status-bar message with which a session open read-only refuses to recompute the
+    analysis ``title`` (its registration's title: 'Correlation analysis') -- ``shown``: after its
+    parameters were shown (a background recompute), else before (not background)."""
+    what = ("its parameters were only shown: nothing was computed or saved" if shown
+            else "nothing was shown, computed or saved")
+    return (f"View/Modify Params & Recompute: {title} not recomputed -- the session is open "
+            f"read-only (--read-only), and recomputing writes into the session ({what}). Open "
+            "the session without --read-only to recompute it.")
+
+
 def recompute_done(result) -> Optional[str]:
     """The status-bar message after View/Modify Params & Recompute: '<analysis title> done' (None
     while the analysis computes in the background: the job runner says it when it ends)."""
@@ -963,6 +1123,30 @@ def recompute_done(result) -> Optional[str]:
     if result is None or result.result is None or is_background_job(result.result):
         return None
     return f"{result.analysis_type.title} done"
+
+
+def recompute_writes_session(view) -> bool:
+    """View/Modify Params & Recompute's ``writes_session`` rule: whether a session open read-only
+    refuses the command before it runs -- only when the registration that recomputes the view's
+    current analysis (:func:`recompute_type_of`) computes and saves
+    (``recompute_writes_session``) without a job runner (not ``background``). A background one --
+    every built-in that recomputes: corAnal, GLM analysis (v2) and the GLM and event-related
+    analyses it takes over -- runs: its dialogs show the analysis' parameters, and
+    :func:`recompute_analysis` refuses only the computation after OK (as Spike detection shows a
+    stored result and refuses only to compute); pRF's only shows the parameters. False when the
+    view has no analysis or nothing registered recomputes it (the command then only says so);
+    True without a view."""
+    from ..core.view import view_get
+    from ..io.matfile import is_empty
+    if view is None:
+        return True
+    a = view_get(view, "analysis")
+    if a is None or is_empty(a):
+        return False
+    at = recompute_type_of(a)
+    if at is None or at.recompute is False:
+        return False
+    return bool(at.recompute_writes_session and not at.background)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -993,6 +1177,8 @@ def check_registry() -> list:
         check(f"view install {name!r}", ref)
     for e in _registry.entries.values():
         fields = ["run", "enable_if", "label_for"]
+        if not isinstance(e.writes_session, bool):
+            fields.append("writes_session")
         if isinstance(e, AnalysisType):
             fields += ["recompute", "prepare", "compute", "install"]
         for f in fields:
@@ -1056,11 +1242,11 @@ def check_analysis_struct(analysis) -> list:
 
 def snapshot():
     """The registry's contents, for :func:`restore` (tests/conftest.py undoes each test's
-    registrations with the two): entries, the two function tables, the interrogators' options
-    and the plugins' view installs."""
+    registrations with the two): entries, the two function tables, the interrogators' options,
+    the plugins' view installs and the interrogators that write."""
     return (dict(_registry.entries), dict(INTERROGATORS._refs), dict(FUNCTIONS._refs),
             {k: dict(o) for k, o in INTERROGATORS.options.items()},
-            dict(_registry.view_installs))
+            dict(_registry.view_installs), dict(_registry.interrogator_writes))
 
 
 def restore(state):
@@ -1069,6 +1255,7 @@ def restore(state):
     entries, interrogators, functions = state[:3]
     options = state[3] if len(state) > 3 else {}
     installs = state[4] if len(state) > 4 else {}
+    writes = state[5] if len(state) > 5 else {}
     _registry.entries.clear()
     _registry.entries.update(entries)
     INTERROGATORS._refs.clear()
@@ -1079,6 +1266,8 @@ def restore(state):
     FUNCTIONS._refs.update(functions)
     _registry.view_installs.clear()
     _registry.view_installs.update(installs)
+    _registry.interrogator_writes.clear()
+    _registry.interrogator_writes.update(writes)
 
 
 # ----------------------------------------------------------------------------------------------

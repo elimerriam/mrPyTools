@@ -36,6 +36,7 @@ import zlib
 from .matfile import (MatFileError, MatOpaque, _Reader, _read_header, _valid_varname, _Writer,
                       loadmat, mat_diff, miCOMPRESSED, miINT8, miINT32, miMATRIX, mxOPAQUE,
                       mxSTRUCT)
+from .writeguard import check_write
 
 __all__ = ["replace_struct_fields", "top_level_elements", "remove_struct_array_elements",
            "struct_array_deletion_problem", "struct_array_layout", "read_struct_field"]
@@ -154,7 +155,9 @@ def replace_struct_fields(src_path, dst_path, var_name: str, fields: dict, *,
     new offset. With ``verify`` the written file is read back before it replaces ``dst_path``:
     the replaced fields must read back equal to ``fields`` and everything else equal to the
     source. ``src_path`` and ``dst_path`` may be the same file (it is replaced atomically).
-    Returns ``{'replaced': [...], 'added': [...], 'compressed': bool}``."""
+    Returns ``{'replaced': [...], 'added': [...], 'compressed': bool}``. Inside the folder of a
+    session open read-only nothing is written (io/writeguard.py)."""
+    check_write(dst_path)
     buf, e, _ = _read_header(src_path)
     if e != "<":
         raise MatFileError("a big-endian MAT file cannot be edited in place")
@@ -547,7 +550,9 @@ def remove_struct_array_elements(src_path, dst_path, var_name: str, field: str, 
     big-endian or v7.3 file, a variable that is not a 1x1 struct or a field that is not a struct
     array raise MatFileError before anything is written; with no index nothing is written.
     Returns ``{'kept': [0-based indices left], 'shape': (rows, cols), 'compressed': bool,
-    'written': bool}``."""
+    'written': bool}``. Inside the folder of a session open read-only nothing is written
+    (io/writeguard.py)."""
+    check_write(dst_path)
     src_path = os.fspath(src_path)
     dst = os.path.realpath(os.fspath(dst_path))
     tmp = None

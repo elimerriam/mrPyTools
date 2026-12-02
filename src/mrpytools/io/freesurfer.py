@@ -270,9 +270,22 @@ def _off_vertices(vertices, volume_size, pixel_size) -> np.ndarray:
     return v
 
 
+def _refuse_read_only(path, what=None):
+    """Before each write of the FreeSurfer conversion: these files go into a subject's surfRelax
+    folder -- the session's data outside its folder (at work the NFS master copy) --, so while
+    the session is open read-only (the GUI's --read-only) nothing is written, wherever the file
+    is: ReadOnlySessionError (io/writeguard.py ``anywhere``). Nothing otherwise."""
+    from .writeguard import check_write
+    path = os.fspath(path)
+    check_write(path, what=what or f"FreeSurfer conversion: {os.path.basename(path)}",
+                anywhere=True)
+
+
 def _write_off_binary(path, vtcs, tris0, n_vtcs=None, n_tris=None):
     """The OFF BINARY layout freeSurfer2off and writeOFF write: big endian, int32 counts
-    [Nvtcs Ntris 0], float32 x y z per vertex, then per face int32 [3 i j k 0] (0-based)."""
+    [Nvtcs Ntris 0], float32 x y z per vertex, then per face int32 [3 i j k 0] (0-based). A
+    session open read-only refuses it first (:func:`_refuse_read_only`)."""
+    _refuse_read_only(path)
     tris0 = np.asarray(tris0, dtype=float)
     n = tris0.shape[0]
     faces = np.column_stack([np.full(n, 3.0), tris0, np.zeros(n)])
@@ -356,9 +369,11 @@ def save_vff(filename, data):
     header records ``value=32767 <scale>`` with scale printed by ``%f`` -- six decimals, so a
     small scale loses digits. loadVFF (io/surface.py) decodes ``(v - (65535 - 32767))*scale``,
     i.e. one quantum below the value saved: both MATLAB quirks, kept so the files match.
-    All-zero data give scale 0, NaN values and, as in fwrite, zeros in the file.
+    All-zero data give scale 0, NaN values and, as in fwrite, zeros in the file. A session open
+    read-only refuses it first (:func:`_refuse_read_only`).
     """
     filename = setext(os.fspath(filename), "vff")          # sprintf('%s.vff',stripext(filename))
+    _refuse_read_only(filename)
     data = np.squeeze(np.asarray(data, dtype=float))
     datalen = mlength(data)
     max_value = 2 ** 15 - 1
@@ -521,9 +536,12 @@ def mri_write_nifti(mri, fname):
     dim(5:8) and scl_slope take MATLAB's cbiCreateNiftiHeader values (that file's header was
     last written by MATLAB, so what mri_convert itself puts in those three is still unknown;
     they do not affect reading). ``descrip`` cannot match mri_convert's "FreeSurfer <build
-    date>"; this writes "mrpytools mri_convert".
+    date>"; this writes "mrpytools mri_convert". A session open read-only refuses it first
+    (:func:`_refuse_read_only`).
     """
     single, hdr_name, img_name = nifti_io.nifti_paths(os.fspath(fname))
+    for p in dict.fromkeys((hdr_name, img_name)):
+        _refuse_read_only(p)
     vol = np.asarray(mri.vol)
     _, _, datatype, bitpix = _MGH_TYPES[int(mri.type)]
     nframes = vol.shape[3] if vol.ndim > 3 else 1
@@ -625,9 +643,17 @@ def mlr_import_freesurfer(freesurfer_dir=None, *, out_dir=None, wm_file="smoothw
     the directory created is ``outDir`` (MATLAB creates the default ``<pwd>/surfRelax`` even when
     another outDir was chosen); a missing anatomy falls back to 1 mm voxels, as MATLAB means to
     (it fails on a misspelt variable name). Unverified parts: see :func:`mri_reorient_ras`.
+    While the open session is read-only (the GUI's --read-only, ``mlr.read_only``) nothing is
+    converted: ReadOnlySessionError -- the subject's surfRelax folder is the user's data (at work
+    the FreeSurfer master copy), refused as makeFlat's patch is.
     """
+    from ..core.mlr import read_only_message
     from ..core.prefs import get_pref
+    from .writeguard import ReadOnlySessionError
 
+    if mlr.read_only:
+        raise ReadOnlySessionError(read_only_message(
+            "Import FreeSurfer subject", "converting the subject writes its surfRelax files"))
     freesurfer_dir = os.path.abspath(os.fspath(freesurfer_dir or os.getcwd()))
     if not os.path.isdir(os.path.join(freesurfer_dir, "surf")):
         mlr.disp("(mlrImportFreeSurfer) Could not find surf directory")

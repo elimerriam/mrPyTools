@@ -88,8 +88,9 @@ def first_call(stim, ci, **kw):
                     disp=quiet, warn=quiet)
 
 
-def model_series(fit0, params, **kw):
-    """The model time course the port fits (getModelResidual, justGetModel) for ``params``."""
+def model_series(fit0, params, literal_power=None, **kw):
+    """The model time course the port fits (getModelResidual, justGetModel) for ``params``
+    (``literal_power``: pRF_DoG_CSS's power; None: the module switch)."""
     fp = MatStruct()
     for k, v in ftp(**kw).items():
         fp[k] = v
@@ -99,7 +100,9 @@ def model_series(fit0, params, **kw):
     fp.optimDisplay = "off"
     fp.dispFit = 0
     F.set_fit_params(fp, disp=quiet)
-    _r, m, _rf, _ = F.get_model_residual(np.asarray(params, float), None, fp, True)
+    ctx = F._Ctx(False, quiet, quiet, None)
+    ctx.literal_power = literal_power
+    _r, m, _rf, _ = F.get_model_residual(np.asarray(params, float), None, fp, True, ctx=ctx)
     return m
 
 
@@ -528,6 +531,9 @@ RECOVERY = {
     "gaussian-css": [2.3, -1.4, 1.3, 0.6],
     "gaussian-diffs": [2.3, -1.4, 1.3, 2.5, 1.0, 0.3],
     "gaussian-divs": [2.3, -1.4, 1.3, 2.5, 0.5],
+    # pRF_DoG_CSS (what 'gaussian-DoG-CSS' runs): no surround here -- nelder-mead's unbounded
+    # simplex recovers a surround too slowly (test_dog_css_surround_and_diff_of_gamma_fit)
+    "gaussian-DoG-CSS": [2.3, -1.4, 1.3, 3.0, 1.0, 0.0, 0.7],
     "divNorm": [2.3, -1.4, 1.3, 4.0, 1.0, 0.5, 10.0, 100.0],
 }
 
@@ -550,6 +556,8 @@ def test_recovery_noise_free(rf_type):
     np.testing.assert_allclose(got[:3], truth[:3], atol=tol, err_msg=rf_type)
     if rf_type in ("gaussian-hdr", "gaussian-css"):
         np.testing.assert_allclose(got[3:], truth[3:], atol=0.05, err_msg=rf_type)
+    if rf_type == "gaussian-DoG-CSS":
+        assert len(got) == 7 and abs(got[6] - truth[6]) < 0.05, got     # (the exponent)
     assert fit.polarAngle == pytest.approx(np.arctan2(got[1], got[0]))
     assert fit.eccentricity == pytest.approx(np.hypot(got[0], got[1]))
     assert fit.std == got[2] and fit.rfType == rf_type
@@ -762,6 +770,339 @@ def test_interrogator(headless_ui, monkeypatch, prf_session_dir):
     F.clear_interrogator_state()
     monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_: None)
     assert F.prf_fit_interrogator(v, 1, 1, 68, 19, 16, []) is None
+
+
+# ----------------------------------------------------------------------------------------------
+# which model: 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m (the user's decision of 2026-12-02)
+# ----------------------------------------------------------------------------------------------
+DOG = "gaussian-DoG-CSS"
+DOG_NAMES = ["x", "y", "rfWidth", "surroundWidth", "centerAmplitude", "surroundAmplitude",
+             "exponent"]
+DIVNORM_NAMES = ["x", "y", "centerWidth", "surroundWidth", "centerAmplitude", "surroundAmplitude",
+                 "actConst", "divConst"]
+
+
+def _first_dog(warns, **kw):
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    args = dict(stim=stim, concatInfo=ci, returnPrefit=True, framePeriod=1.5, junkFrames=0.0,
+                disp=quiet, warn=warns.append)
+    args.update(kw)
+    fit_kw = args.pop("fit", {})
+    return F.pRFFit(None, 1, None, None, None, fitTypeParams=ftp(quickPrefit=1, rfType=DOG,
+                                                                 **fit_kw), **args)
+
+
+def test_dog_css_dispatch_default_and_matlab():
+    """'gaussian-DoG-CSS' fits pRF_DoG_CSS.m by default -- its seven parameters, its constraints
+    and initParams, its prefit -- and says so once (models.DOG_CSS_WARNING); matlab=True and
+    models.DOG_CSS_MODEL = 'pRF_divNorm' fit MATLAB's divNorm (eight parameters), silently."""
+    warns = []
+    fit0 = _first_dog(warns)
+    assert list(fit0.paramsInfo.paramNames) == DOG_NAMES and fit0.nParams == 7
+    np.testing.assert_array_equal(fit0.paramsInfo.initParams, [[0, 0, 4, 4, 1, 0, 1]])
+    np.testing.assert_array_equal(fit0.paramsInfo.minParams, [[-10, -6.5, 0, 0, 0, -np.inf, -5]])
+    np.testing.assert_array_equal(fit0.paramsInfo.maxParams, [[10, 6.5, np.inf, np.inf, np.inf, 0,
+                                                               5]])
+    assert warns == [M.DOG_CSS_WARNING % "(pRFFit)"]
+    assert "MATLAB's pRFv2 fits the divNorm model" in warns[0]
+    warns = []
+    fit_m = _first_dog(warns, matlab=True)
+    assert list(fit_m.paramsInfo.paramNames) == DIVNORM_NAMES and warns == []
+    old = M.DOG_CSS_MODEL
+    try:
+        M.DOG_CSS_MODEL = "pRF_divNorm"
+        warns = []
+        fit_d = _first_dog(warns)
+        assert list(fit_d.paramsInfo.paramNames) == DIVNORM_NAMES and warns == []
+        np.testing.assert_array_equal(fit_d.prefit.modelResponse, fit_m.prefit.modelResponse)
+    finally:
+        M.DOG_CSS_MODEL = old
+    # the prefit of pRF_DoG_CSS (initParams(4:end) = [4 1 0 1]: no surround, exponent 1) is the
+    # gaussian's, bit for bit
+    g = first_call(bar_stim(), single_concat_info(60), quickPrefit=1)
+    np.testing.assert_array_equal(fit0.prefit.modelResponse, g.prefit.modelResponse)
+    assert not np.array_equal(fit_m.prefit.modelResponse, g.prefit.modelResponse, equal_nan=True)
+
+
+def test_dog_css_warning_once_per_run():
+    """The warning comes with a run's first call (no parameters given); the voxels' calls (which
+    get its paramsInfo), getModelResponse and calls naming their model say nothing."""
+    warns = []
+    fit0 = _first_dog(warns)
+    assert len(warns) == 1
+    truth = RECOVERY[DOG]
+    ts = 1000 + 10 * model_series(fit0, truth, rfType=DOG)
+    for _ in range(3):
+        fit = F.pRFFit(None, 1, 10, 20, 3, stim=fit0.stim, concatInfo=fit0.concatInfo,
+                       prefit=fit0.prefit, fitTypeParams=ftp(quickPrefit=1, rfType=DOG),
+                       tSeries=ts, framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo,
+                       disp=quiet, warn=warns.append)
+        assert np.ravel(fit.params).size == 7
+    F.pRFFit(None, 1, 10, 20, 3, stim=fit0.stim, getModelResponse=1, params=truth,
+             concatInfo=fit0.concatInfo, fitTypeParams=ftp(rfType=DOG), tSeries=ts,
+             framePeriod=1.5, junkFrames=0.0, disp=quiet, warn=warns.append)
+    _first_dog(warns, model="pRF_DoG_CSS")
+    assert len(warns) == 1
+
+
+def test_model_keyword_and_parameters_given():
+    """``model`` names the model (one the rfType can run); parameters given name theirs: a voxel
+    call given divNorm's paramsInfo under 'gaussian-DoG-CSS' -- an analysis MATLAB made -- fits
+    divNorm; getModelResponse without paramsInfo goes by the count of the params (an old
+    analysis without d.paramsInfo); a model that disagrees with the parameters is refused."""
+    warns = []
+    fit_dn = _first_dog(warns, model="pRF_divNorm")
+    assert list(fit_dn.paramsInfo.paramNames) == DIVNORM_NAMES and warns == []
+    with pytest.raises(ValueError, match="cannot run the model pRF_css"):
+        _first_dog(warns, model="pRF_css")
+    with pytest.raises(ValueError, match="cannot run the model pRF_divNorm"):
+        F.pRFFit(None, 1, None, None, None, stim=bar_stim(), concatInfo=single_concat_info(60),
+                 returnPrefit=True, fitTypeParams=ftp(quickPrefit=1), framePeriod=1.5,
+                 junkFrames=0.0, disp=quiet, model="pRF_divNorm")
+    with pytest.raises(ValueError, match="are pRF_divNorm's"):
+        _first_dog(warns, model="pRF_DoG_CSS", paramsInfo=fit_dn.paramsInfo)
+    # divNorm's paramsInfo under the port's default: divNorm fitted, no warning
+    truth = RECOVERY["divNorm"]
+    ts = 1000 + 10 * model_series(fit_dn, truth, rfType="divNorm")
+    fit = F.pRFFit(None, 1, 10, 20, 3, stim=fit_dn.stim, concatInfo=fit_dn.concatInfo,
+                   prefit=fit_dn.prefit, fitTypeParams=ftp(quickPrefit=1, rfType=DOG),
+                   tSeries=ts, framePeriod=1.5, junkFrames=0.0, paramsInfo=fit_dn.paramsInfo,
+                   disp=quiet, warn=warns.append)
+    assert np.ravel(fit.params).size == 8 and "divConst" in fit and warns == []
+    assert fit.r2 > 0.999
+    # getModelResponse: 8 parameters are divNorm's, 7 pRF_DoG_CSS's
+    for params, field in ((truth, "divConst"), (RECOVERY[DOG], "std2")):
+        out = F.pRFFit(None, 1, 10, 20, 3, stim=fit_dn.stim, getModelResponse=1, params=params,
+                       concatInfo=fit_dn.concatInfo, fitTypeParams=ftp(rfType=DOG), tSeries=ts,
+                       framePeriod=1.5, junkFrames=0.0, disp=quiet, warn=warns.append)
+        assert field in out.p
+    # set_fit_params / get_fit_params take the model too
+    fp = MatStruct(**ftp(rfType=DOG))
+    fp.stim = bar_stim()
+    fp.optimDisplay = "off"
+    F.set_fit_params(fp, disp=quiet, model="pRF_divNorm")
+    assert list(fp.paramNames) == DIVNORM_NAMES
+    assert "divConst" in F.get_fit_params(truth, fp)                  # (its paramNames tell)
+    assert "std2" in F.get_fit_params(RECOVERY[DOG], fp, model="pRF_DoG_CSS")
+
+
+def test_dog_css_constraint_dialog(headless_ui, monkeypatch):
+    """The constraint dialog (defaultConstraints off) shows pRF_DoG_CSS.m's own limits (its
+    file sets paramMin / paramMax: [-inf -inf 0 0 -inf -inf -inf] .. inf) and its constraints;
+    with matlab=True the model is divNorm, which sets none: MATLAB stops."""
+    base = dict(stim=bar_stim(), algorithm="nelder-mead-bnd", optimDisplay="off", verbose=0,
+                defaultConstraints=0, rfType=DOG, timelag=1.0, tau=0.6, exponent=6.0,
+                diffOfGamma=0, amplitudeRatio=0.3, timelag2=2.0, tau2=1.2, exponent2=6.0)
+    seen = {}
+
+    def dialog(title, info, defaults=None, **k):
+        seen["title"], seen["info"] = title, info
+        return {row[0]: row[1] for row in info}
+
+    monkeypatch.setattr(headless_ui, "params_dialog", dialog)
+    said = []
+    fp = MatStruct(**base)
+    F.set_fit_params(fp, disp=said.append)
+    rows = {row[0]: row for row in seen["info"]}
+    assert seen["title"] == "Set parameter constraints" and len(rows) == 14
+    assert rows["minrfWidth"][4] == "minmax=[0.000000 Inf]"
+    assert rows["minsurroundAmplitude"][1] == -np.inf
+    assert rows["minsurroundAmplitude"][4] == "minmax=[-Inf Inf]"
+    assert rows["maxsurroundAmplitude"][1] == 0.0 and rows["maxexponent"][1] == 5.0
+    assert rows["minexponent"][2] == ("Minimum for parameter exponent (Exponent static "
+                                      "nonlinearity)")
+    assert said[-1] == ("(pRFFit) Parameter exponent [min:-5.000000 max:5.000000] (7:Exponent "
+                        "static nonlinearity)")
+    # MATLAB's model (matlab=True) is divNorm, whose file sets no limits: MATLAB stops; the
+    # port's divNorm (DOG_CSS_MODEL) shows none
+    with pytest.raises(KeyError):
+        F.set_fit_params(MatStruct(**base), matlab=True, disp=quiet)
+    old = M.DOG_CSS_MODEL
+    try:
+        M.DOG_CSS_MODEL = "pRF_divNorm"
+        F.set_fit_params(MatStruct(**base), disp=quiet)
+    finally:
+        M.DOG_CSS_MODEL = old
+    rows = {row[0]: row for row in seen["info"]}
+    assert len(rows) == 16 and rows["mindivConst"][4] == "minmax=[-Inf Inf]"
+
+
+def test_interrogator_dog_css_warning_and_prefit(headless_ui, tmp_path, monkeypatch):
+    """The pRFFit interrogator with 'gaussian-DoG-CSS': the warning once per parameters asked (the
+    next click keeps them and says nothing; shift asks again: said again); its prefit is kept
+    per model (a click naming divNorm -- pRFPlot's for a MATLAB-made analysis -- computes its
+    own)."""
+    from _session_factory import make_session
+    from mrpytools.analysis.prf import stimulus as S_
+    stim = bar_stim()
+    n = stim[0].im.shape[2]
+    fit0 = first_call(stim, single_concat_info(n), quickPrefit=1)
+    data = np.zeros((2, 2, 1, n))
+    data[0, 0, 0] = 1000 + 10 * model_series(fit0, [2.3, -1.4, 1.3])
+    data[1, 0, 0] = 1000 + 10 * model_series(fit0, [-3.0, 2.0, 2.0])
+    data[:, 1, 0] = data[:, 0, 0] + 1.0
+    v = make_session(str(tmp_path / "s"), [data], junk=0, monkeypatch=monkeypatch)
+    monkeypatch.setattr(S_, "get_stim",
+                        lambda v_, scan, fp, **k: [s.copy(deep=False) for s in stim])
+    F.clear_interrogator_state()
+    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_: ftp(quickPrefit=1, rfType=DOG))
+    computed = []
+    real = F.prefit_model_responses
+    monkeypatch.setattr(F, "prefit_model_responses",
+                        lambda *a, **k: computed.append(1) or real(*a, **k))
+    warns = []
+    fit = F.pRFFit(v, 1, 1, 1, 1, 1, [], disp=quiet, warn=warns.append)
+    assert np.ravel(fit.params).size == 7 and len(warns) == 1 and computed == [1]
+    F.pRFFit(v, 1, 1, 2, 1, 1, [], disp=quiet, warn=warns.append)
+    assert len(warns) == 1 and computed == [1]
+    # shift: asked again -- said again (the prefit of the same settings is kept)
+    F.pRFFit(v, 1, 1, 1, 1, 1, [], shift_down=True, disp=quiet, warn=warns.append)
+    assert len(warns) == 2 and computed == [1]
+    fit = F.pRFFit(v, 1, 1, 1, 1, 1, [], fitTypeParams=ftp(quickPrefit=1, rfType=DOG),
+                   model="pRF_divNorm", disp=quiet, warn=warns.append)
+    assert np.ravel(fit.params).size == 8 and len(warns) == 2 and computed == [1, 1]
+    keys = {F._interrogator_prefit_key(None, 1, MatStruct(**ftp(rfType=DOG), initParams=
+                                                          np.zeros((1, 7))), m)
+            for m in ("pRF_DoG_CSS", "pRF_divNorm")}
+    assert len(keys) == 2
+
+
+def test_interrogator_prefit_reuse_keeps_the_model(headless_ui, tmp_path, monkeypatch):
+    """MATLAB_INTERROGATOR_PREFIT (MATLAB's reuse whenever quickPrefit matches) never reuses
+    another model's prefit: a divNorm click after a pRF_DoG_CSS one -- of the same rfType --
+    computes its own (MATLAB has one model per rfType); the same model's is reused across scans
+    as MATLAB does. The key holds pRF_DoG_CSS's power too."""
+    from _session_factory import make_session
+    from mrpytools.analysis.prf import stimulus as S_
+    stim = bar_stim()
+    n = stim[0].im.shape[2]
+    fit0 = first_call(stim, single_concat_info(n), quickPrefit=1)
+    data = np.zeros((2, 1, 1, n))
+    data[0, 0, 0] = 1000 + 10 * model_series(fit0, [2.3, -1.4, 1.3])
+    data[1, 0, 0] = 1000 + 10 * model_series(fit0, [-3.0, 2.0, 2.0])
+    v = make_session(str(tmp_path / "s"), [data, data], junk=0, monkeypatch=monkeypatch)
+    monkeypatch.setattr(S_, "get_stim",
+                        lambda v_, scan, fp, **k: [s.copy(deep=False) for s in stim])
+    F.clear_interrogator_state()
+    computed = []
+    real = F.prefit_model_responses
+    monkeypatch.setattr(F, "prefit_model_responses",
+                        lambda *a, **k: computed.append(1) or real(*a, **k))
+    monkeypatch.setattr(F, "MATLAB_INTERROGATOR_PREFIT", True)
+    params = ftp(quickPrefit=1, rfType=DOG)
+    F.pRFFit(v, 1, 1, 1, 1, 1, [], fitTypeParams=params, disp=quiet, warn=quiet)
+    assert computed == [1]
+    F.pRFFit(v, 1, 2, 1, 1, 1, [], fitTypeParams=params, disp=quiet, warn=quiet)
+    assert computed == [1]                          # (another scan: MATLAB's reuse)
+    fit = F.pRFFit(v, 1, 1, 1, 1, 1, [], fitTypeParams=params, model="pRF_divNorm",
+                   disp=quiet, warn=quiet)
+    assert np.ravel(fit.params).size == 8 and computed == [1, 1]
+    k = F._interrogator_prefit_key(None, 1, MatStruct(**params, initParams=np.zeros((1, 7))),
+                                   "pRF_DoG_CSS", False)
+    k2 = F._interrogator_prefit_key(None, 1, MatStruct(**params, initParams=np.zeros((1, 7))),
+                                    "pRF_DoG_CSS", True)
+    assert F._key_model(k) != F._key_model(k2)
+
+
+# ----------------------------------------------------------------------------------------------
+# pRF_DoG_CSS's power (the user's decision of 2026-12-02): sign-preserving by default, so that
+# a negative drive -- a surround that outweighs the centre, a difference-of-gammas HRF's
+# undershoot -- can be fitted; models.DOG_CSS_LITERAL_POWER / literal_power the file's formula
+# ----------------------------------------------------------------------------------------------
+DOG_SURROUND = [2.3, -1.4, 1.3, 3.0, 1.0, -0.05, 0.7]
+
+
+def _dog_fit(diff_of_gamma, truth, algorithm, literal_power=None):
+    """A pRF_DoG_CSS time series made from ``truth`` with the default (sign-preserving) power,
+    fitted with ``algorithm`` -- and pRF_DoG_CSS's power ``literal_power`` (None: the module
+    switch). Returns (first call, model, fit, optim_info)."""
+    stim = bar_stim()
+    ci = single_concat_info(stim[0].im.shape[2])
+    fit0 = first_call(stim, ci, quickPrefit=1, rfType=DOG, diffOfGamma=diff_of_gamma,
+                      algorithm=algorithm)
+    model = model_series(fit0, truth, literal_power=False, rfType=DOG,
+                         diffOfGamma=diff_of_gamma)
+    ts = 1000 + 10 * model
+    info = {}
+    fit = F.pRFFit(None, 1, 10, 20, 3, stim=fit0.stim, concatInfo=fit0.concatInfo,
+                   prefit=fit0.prefit, fitTypeParams=ftp(quickPrefit=1, rfType=DOG,
+                                                         diffOfGamma=diff_of_gamma,
+                                                         algorithm=algorithm),
+                   tSeries=ts, framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo,
+                   disp=quiet, warn=quiet, optim_info=info, literal_power=literal_power)
+    return fit0, model, fit, info
+
+
+def _assert_dog_recovered(fit, truth, tol):
+    got = np.ravel(fit.params)
+    assert fit.r2 > 1 - 1e-8, (fit.r2, got)
+    # x, y, centre and surround widths, exponent; the amplitudes only by their ratio (the
+    # time series' scale is fitted: (B1*drive)^exp scales by B1^exp)
+    np.testing.assert_allclose(got[[0, 1, 2, 3, 6]], np.asarray(truth)[[0, 1, 2, 3, 6]],
+                               atol=tol, err_msg=str(got))
+    assert abs(got[5] / got[4] - truth[5] / truth[4]) < tol, got
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_dog_css_surround_and_diff_of_gamma_fit():
+    """The sign-preserving power fits what the file's could not (the reviewer's measurement of
+    2026-12-02): 'levenberg-marquardt' recovers a true model with a negative surround
+    (surroundAmplitude -0.05, exponent 0.7) -- with MATLAB's power that drive is negative, hence
+    complex, in many frames, the model NaN --, also with a difference-of-gammas HRF, whose
+    undershoot makes even a surround-free drive negative (diffOfGamma: every fit used to fail);
+    nelder-mead fits a diffOfGamma model too."""
+    for dog in (0, 1):
+        _fit0, model, fit, info = _dog_fit(dog, DOG_SURROUND, "levenberg-marquardt")
+        assert np.all(np.isfinite(model))
+        _assert_dog_recovered(fit, DOG_SURROUND, 1e-3)
+        assert info["exitflag"] in (1, 2, 3)
+    truth = RECOVERY[DOG]
+    _fit0, model, fit, _info = _dog_fit(1, truth, "nelder-mead")
+    assert np.all(np.isfinite(model))
+    assert fit.r2 > 0.9999, (fit.r2, fit.params)
+    got = np.ravel(fit.params)
+    np.testing.assert_allclose(got[[0, 1, 2, 6]], np.asarray(truth)[[0, 1, 2, 6]], atol=2e-2)
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_dog_css_literal_power_gives_the_old_nan():
+    """models.DOG_CSS_LITERAL_POWER (or pRFFit's literal_power): the file's power, NaN where
+    MATLAB's is complex -- the old behaviour: a diffOfGamma model is NaN at every frame (its
+    mean removed after the NaN frames) and its fits fail ('levenberg-marquardt' ends where it
+    started, the prefit's point); a negative surround cannot be fitted ('levenberg-marquardt'
+    ends with surroundAmplitude at its bound 0, worse than the default's fit). An explicit
+    literal_power=False wins over the switch (the driver's workers get the job's choice)."""
+    old = M.DOG_CSS_LITERAL_POWER
+    try:
+        for how in ("switch", "keyword"):
+            M.DOG_CSS_LITERAL_POWER = how == "switch"
+            literal = None if how == "switch" else True
+            fit0 = first_call(bar_stim(), single_concat_info(60), quickPrefit=1, rfType=DOG,
+                              diffOfGamma=1)
+            m = model_series(fit0, RECOVERY[DOG], literal_power=literal, rfType=DOG,
+                             diffOfGamma=1)
+            assert np.all(np.isnan(m)), how
+            for algorithm in ("nelder-mead", "levenberg-marquardt"):
+                fit0, m_ts, fit, info = _dog_fit(1, RECOVERY[DOG], algorithm, literal)
+                assert not fit.r2 > 0.999, (how, algorithm, fit.r2)
+                if algorithm == "levenberg-marquardt":
+                    # (every trial point's model NaN: its residual is the time series itself,
+                    # never better -- the fit ends at its start, the prefit's point)
+                    pre = fit0.prefit
+                    _r, best, _ = F.best_prefit(pre.modelResponse,
+                                                F.percent_tseries_linear(1000 + 10 * m_ts))
+                    start = [float(np.ravel(pre.x)[best - 1]), float(np.ravel(pre.y)[best - 1]),
+                             float(np.ravel(pre.rfHalfWidth)[best - 1]), 4, 1, 0, 1]
+                    np.testing.assert_array_equal(np.ravel(fit.params), start)
+            _fit0, _m, fit, _info = _dog_fit(0, DOG_SURROUND, "levenberg-marquardt", literal)
+            assert abs(np.ravel(fit.params)[5]) < 1e-9 and fit.r2 < 0.999, (how, fit.r2,
+                                                                          fit.params)
+        M.DOG_CSS_LITERAL_POWER = True
+        _fit0, _m, fit, _info = _dog_fit(0, DOG_SURROUND, "levenberg-marquardt", False)
+    finally:
+        M.DOG_CSS_LITERAL_POWER = old
+    _assert_dog_recovered(fit, DOG_SURROUND, 1e-3)
 
 
 # ----------------------------------------------------------------------------------------------

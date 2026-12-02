@@ -14,9 +14,12 @@ anything but Yes changes nothing). Yes: MATLAB's viewSets -- 'scanSform' + 'sfor
 'scan2base' (the scan's sform, code 1), 'baseSform' + 'baseSformCode', 'base2scan' (the base's
 sform, code 1) --, saveSession (core/mlr.py save_session: the session guard asks first if another
 program changed mrSession.mat; the base dialogs save it too, as MATLAB, though a base lives in
-the view: File > Base anatomy > Save writes it into its file), the roi/overlay/base caches
-cleared as MATLAB clears them -- the port's display keeps no such caches (its memos are keyed on
-the arrays and transforms themselves), so this changes nothing there --, and the redraw.
+the view: File > Base anatomy > Save writes it into its file -- except in a session open
+read-only, the GUI's --read-only, where a base dialog changes the base in memory only and says
+that nothing was saved, while the window refuses the scan dialogs, whose change is
+mrSession.mat's), the roi/overlay/base caches cleared as MATLAB clears them -- the port's
+display keeps no such caches (its memos are keyed on the arrays and transforms themselves), so
+this changes nothing there --, and the redraw.
 
 Called from a script with the values (``edit_scan_sform(v, sform, 1)``), a command asks nothing:
 no dialog, no question. What differs from MATLAB (docs/differences.md, "File and Edit menu
@@ -39,14 +42,15 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..core.mlr import mlr, save_session
+from ..core.mlr import check_writable, mlr, save_session
 from ..core.view import view_get, view_set
 from ..core.viewset_session import set_base_sform, set_scan_sform
 from ..io.matfile import is_empty
 
 __all__ = ["edit_transform", "edit_scan_sform", "edit_scan2base", "edit_base_sform",
            "edit_base2scan", "scan_sform_params", "scan2base_params", "base_sform_params",
-           "base2scan_params", "SCAN_QUESTION", "BASE_QUESTION", "TITLES"]
+           "base2scan_params", "SCAN_QUESTION", "BASE_QUESTION", "TITLES",
+           "READ_ONLY_NOT_SAVED"]
 
 #: the question of the scan dialogs (mrLoadRetGUI.m:1187, :1213), MATLAB's text as it is
 SCAN_QUESTION = ("Are you sure you want to change the sform (Normally you should fix problems "
@@ -137,17 +141,26 @@ def _ask(title, info):
     return mlr.params_dialog(title, info, None, modal=True)
 
 
-def _finish(v):
+def _finish(v, *, base=False) -> bool:
     """saveSession, the caches MATLAB clears (roiCache, overlayCache, baseCache: the port's
     display has none, core/caches.py keeps MATLAB's names working) and refreshMLRDisplay. The
     redraw happens also when the session guard's question was answered Cancel (the change is in
-    memory; the guard's SessionChangedError then goes on to the caller)."""
+    memory; the guard's SessionChangedError then goes on to the caller). Returns whether
+    mrSession.mat was saved: a base dialog's save (``base``) -- MATLAB's, incidental: a base lives
+    in the view, not in mrSession.mat -- is skipped while the session is open read-only (core/mlr.py
+    ``mlr.read_only``, the GUI's --read-only): the base's change stays in memory, as Paste sform's
+    does, and nothing is written. (A scan dialog's save is refused there: the window refuses those
+    items before their dialogs.)"""
+    saved = False
     try:
-        save_session()
+        if not (base and mlr.read_only):
+            save_session()
+            saved = True
     finally:
         for cache in ("roiCache", "overlayCache", "baseCache"):
             view_set(v, cache, "init")
         mlr.refresh_display(view_get(v, "viewNum"))
+    return saved
 
 
 def _scan_label(v) -> str:
@@ -178,6 +191,9 @@ def edit_scan_sform(v, sform=None, sform_code=None, *, matlab: bool = False):
         mlr.warn("(mrLoadRetGUI) No scan in group %s: no sform to change"
                  % view_get(v, "groupName"))
         return None
+    # the scan's sform lives in mrSession.mat: a session open read-only refuses before anything
+    # changes in memory (the window refuses the menu item itself before this)
+    check_writable(what="the scan's sform (mrSession.mat)")
     if sform is None and sform_code is None:
         params = _ask(TITLES["scan sform"], scan_sform_params(v))
         if params is None or not _sure(SCAN_QUESTION):
@@ -233,6 +249,7 @@ def edit_scan2base(v, scan2base=None):
     or None."""
     if not _transform_ready(v, "scan2base", "base2mag"):
         return None
+    check_writable(what="the scan's sform (mrSession.mat)")      # (as edit_scan_sform)
     if scan2base is None:
         params = _ask(TITLES["scan2base"], scan2base_params(v))
         if params is None or not _sure(SCAN_QUESTION):
@@ -251,7 +268,15 @@ def base_sform_params(v):
              _CODE_HELP]]
 
 
-def _in_memory(v) -> str:
+#: what a base dialog's status-bar text adds in a session open read-only (its incidental save of
+#: mrSession.mat skipped: _finish)
+READ_ONLY_NOT_SAVED = ("nothing saved: the session is open read-only (--read-only); File > Base "
+                       "anatomy > Save As... can write the base outside the session's folder")
+
+
+def _in_memory(v, saved=True) -> str:
+    if not saved:
+        return "in memory only -- " + READ_ONLY_NOT_SAVED
     return ("in memory: File > Base anatomy > Save writes %s into its file" % _base_label(v))
 
 
@@ -261,8 +286,9 @@ def edit_base_sform(v, sform=None, sform_code=None, *, matlab: bool = False):
     'baseSform' and 'baseSformCode', saveSession and the redraw. Given ``sform`` and/or
     ``sform_code`` (a script): no dialog, no question. The base's voxel size follows the new
     sform only when its sform code is then 1 or 3 (``matlab=True``: always, as MATLAB). The base
-    changes in memory (File > Base anatomy > Save writes it). Returns the status-bar text, or
-    None."""
+    changes in memory (File > Base anatomy > Save writes it); in a session open read-only the
+    save of mrSession.mat is skipped and the text says that nothing was saved (_finish). Returns
+    the status-bar text, or None."""
     if not _has_base(v):
         mlr.warn("(mrLoadRetGUI) No base anatomy: no sform to change")
         return None
@@ -280,9 +306,9 @@ def edit_base_sform(v, sform=None, sform_code=None, *, matlab: bool = False):
     set_base_sform(v, sform, reset_voxel_size=matlab or _used(final))
     if code is not None:
         view_set(v, "baseSformCode", code)
-    _finish(v)
+    saved = _finish(v, base=True)
     return "Changed the sform of %s (sform code %s; %s)" % (
-        _base_label(v), "%g" % final if final is not None else "none", _in_memory(v))
+        _base_label(v), "%g" % final if final is not None else "none", _in_memory(v, saved))
 
 
 def base2scan_params(v):
@@ -297,8 +323,9 @@ def edit_base2scan(v, base2scan=None):
     from the current base to the current scan, edited in 'base2scan transformation', then --
     after MATLAB's question -- viewSet 'base2scan' (the base's sform becomes ``scan2mag *
     base2scan * inv(shiftOriginXform)``, its code 1, its voxel size from that sform),
-    saveSession and the redraw. Given ``base2scan`` (a script): no dialog, no question. Returns
-    the status-bar text, or None."""
+    saveSession and the redraw. Given ``base2scan`` (a script): no dialog, no question. In a
+    session open read-only the save of mrSession.mat is skipped (the base changes in memory;
+    _finish). Returns the status-bar text, or None."""
     if not _transform_ready(v, "base2scan", "scan2mag"):
         return None
     if base2scan is None:
@@ -307,9 +334,9 @@ def edit_base2scan(v, base2scan=None):
             return None
         base2scan = params["base2scan"]
     view_set(v, "base2scan", _matrix(base2scan, "base2scan"))
-    _finish(v)
+    saved = _finish(v, base=True)
     return "Changed the sform of %s from its base2scan (sform code 1; %s)" % (
-        _base_label(v), _in_memory(v))
+        _base_label(v), _in_memory(v, saved))
 
 
 _COMMANDS = {"scan sform": edit_scan_sform, "scan2base": edit_scan2base,

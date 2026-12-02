@@ -9,7 +9,12 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-02 (early morning), session 12 part 5: **the pRFv2 port** (Analysis > pRF
+Last updated: 2026-12-02 (afternoon), session 12 part 6: his six decisions (five on pRF and
+interpolation after the 'go back' that rewound the conversation, then the DoG-CSS power) implemented,
+reviewed and fixed with Fable agents -- 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a
+sign-preserving power, **--read-only now writes nothing into the session**, a spline of data with
+Inf falls back to linear -- "What session 12 part 6 did"; nothing of it has run on the Mac or in
+MATLAB yet (Open items 00). Before: 2026-12-02 (early morning), session 12 part 5: **the pRFv2 port** (Analysis > pRF
 Analysis (v2); not run on the Mac or in MATLAB yet) and his three re-runs compared (all agree)
 -- "What session 12 part 5 did", Open items 00. Before: 2026-12-01 (afternoon), session 12 part 4: his interp_check and combinebase_check
 compared and fixed, his three answers implemented ("What session 12 part 4 did"); three MATLAB
@@ -61,8 +66,8 @@ MATLAB's to 3e-16); next the click-through.
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-02 (after session 12 part 5, the pRFv2 port): 3547 passed, 60 skipped (25 the two
-   pRF references not made yet), every one of the 26
+   On 2026-12-02 (afternoon, after session 12 part 6): 3674 passed, 62 skipped (26 of them the two
+   pRF references not made yet), every one of the 24
    MATLAB reference files present comparing, with the three data folders and ~/proj connected
    (the four missing: phase0, phase4, phase5, motion). A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
@@ -82,9 +87,45 @@ MATLAB's to 3e-16); next the click-through.
 6. Safety rules for the main session too (sub-agents get them in their briefs): never save into
    the example data -- no analysis driver, save_analysis or makeFlat on the real sessions, also
    not from a quick script (they save by default); the GUI on a real session only with
-   `--read-only`, and even then an analysis run saves its file; ask before deleting anything in
+   `--read-only`, which since 2026-12-02 writes nothing into the session: every command that would
+   write refuses with a status-bar message before its dialog (the analyses, motion compensation,
+   Average, Concatenate, the imports that add scans, Edit > Scan's and Edit > Group's writers, the
+   Save items, makeFlat, Import FreeSurfer subject's conversion), and the writers refuse whatever
+   calls them (io/writeguard.py, `ReadOnlySessionError`); exports to a file chosen outside the
+   session folder still write, and a script is read-only only if it sets `mlr.read_only = True`
+   itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 12 part 6 did (2026-12-02): his six decisions, implemented, reviewed, fixed
+
+The conversation of part 5 was rewound by an accidental 'go back' (the work on disk stayed:
+commit 1e00a6b); the five open questions were asked again and answered, then a sixth arose (the
+DoG-CSS power). Answers and the main-session calls open to his veto: "Decisions agreed with the
+user", "His six answers of 2026-12-02". Three Fable implementers in parallel (DoG-CSS; read-only;
+spline+Inf), three independent Fable reviews (none found a wrong number in a finished result;
+each found real gaps: the DoG-CSS power's NaN failures, Continue reading the view while the merge
+joins the file, MATLAB_LM_SINGLE never reaching the workers; the guard's string-only path match
+and a few writers outside it; the series' reach rule mixing spline and linear within one scan,
+matlab=True's series never checked for Inf), three fixers, then the main session: lsqnonlin's
+quad1d sign(0) (a crash in MATLAB too, reached by DoG-CSS levenberg-marquardt fits;
+`optim.MATLAB_QUAD1D`), Average and Concatenate decided once per scan, two script-only guards
+(mrInit's move of mrSession.mat, the scan Transforms). Suite: 3674 passed, 62 skipped.
+- **pRF**: analysis/prf/models.py (DOG_CSS_MODEL "pRF_DoG_CSS", DOG_CSS_LITERAL_POWER, the model
+  inferred from analyses), fit.py (`model=`, `literal_power=`, `double=`), driver.py (per-scan
+  models, Continue's rules, the workers get model, power and precision as values), merge.py
+  (ModelMismatch), plot/prfplot.py, edit/filesave.py (MergeRefused), optim.py (quad1d);
+  validation/prffit_check.m part B `dogCss` (MATLAB's pRF_DoG_CSS.m called directly on Raw scan 1).
+- **Read-only**: core/mlr.py `mlr.read_only` + `check_writable`, plugins/registry.py
+  `writes_session` (a value or a rule of the view), gui/mainwindow.py (`_run_registered`,
+  `_session_command`), io/writeguard.py (path match by string, NFC/casefold, and the session
+  folder's device+inode against the target's ancestors), guards in every session and generic
+  writer, tests/test_read_only.py, tests/test_gui.py (writable synthetic fixtures where tests save;
+  loops over every refused item; the conftest fixture resetting the flag).
+- **Spline + Inf**: render/interpn.py (non-finite fallback, `series_fallback`, matlab=True's
+  series checked for Inf, the kept sites' range), analysis/registration.py
+  (`warp_series_method`), motioncomp.py, applymotioncomp.py, average.py, concat.py; complex
+  'linear' keeps the other part beside an Inf; validation/interp_check.m part F2f (scriptVersion 3).
 
 ## What session 12 part 5 did (2026-12-01 evening to 12-02): the pRFv2 port; his re-runs
 
@@ -121,8 +162,8 @@ Mac or in MATLAB yet** (Open items 00).
   cluster runner, so MATLAB's local pRF ignores it (kept, with a warning); the saved stimulus
   images were drawn by the old OpenGL mgl (60-gon disk, mgl's default 0.148732 deg/pixel): the
   numpy drawing matches them to 99.96-99.99 % of pixels (the rest single rows of pixels whose
-  centres sit on an edge); --read-only refuses pRF before any dialog (corAnal and GLM still save
-  in a read-only window).
+  centres sit on an edge); --read-only refuses pRF before any dialog (then corAnal and GLM still
+  saved in a read-only window; since session 12 part 6 every writing command refuses there).
 - **His re-runs of 2026-12-01 21:06-21:12** (interp_check, combinebase_check, mralignfile_check,
   each with the cases added that afternoon): combinebase 7 of 7 at once; mralignfile 81 of 82 --
   R2025b's str2double reads C hexadecimal floating point ('0x1.8' is 1.5, '0x1p3' is 8; mlab
@@ -130,9 +171,10 @@ Mac or in MATLAB yet** (Open items 00).
   slices the valid range is the kept sites' (beyond: the extrap value), one Inf in the data makes
   every MATLAB spline value NaN, an infinite coordinate along a dimension of fewer than 4 samples
   gives NaN (the cubic coefficient an exact 0) -- all three implemented for `matlab=True`
-  (render/interpn.py), then 11 of 11. The manifest records the three new files. Open: whether a
-  spline of data with Inf (no NaN) should fall back to linear as NaN does (his NaN decision does
-  not cover it; now: the spline is evaluated, the Inf spreading along its lines).
+  (render/interpn.py), then 11 of 11. The manifest records the three new files. Answered
+  2026-12-02 (part 6): a spline of data with Inf falls back to linear as NaN does. (Correction:
+  before that an array's default already gave MATLAB's NaN everywhere; only a series read frame by
+  frame evaluated the spline through the Inf.)
 - Suite (13 sandbox parts now: `prf` = tests/test_prf*.py, left out of n-p): 3547 passed, 60
   skipped (25 the two pRF references not made yet).
 
@@ -337,7 +379,8 @@ and ~/proj connected). **Nothing of it has run on the Mac or in MATLAB yet.**
   (suite `combinebase`; its export part runs on a temp copy).
 - **New Mac-side items** (add to Open items 1): run `interp_check` and `combinebase_check` in
   MATLAB (README commands), run the GUI tests (`python -m pytest -m gui tests/test_gui.py -rs`), and
-  the click-through: Analysis > Average Time Series (figure: `<` `>` Copy, shift, reverse; Return
+  the click-through (since session 12 part 6 a --read-only window refuses Average and Motion
+  Compensation before their dialogs: do these two in s0017_copy, ending with Cancel): Analysis > Average Time Series (figure: `<` `>` Copy, shift, reverse; Return
   keeps it open); Analysis > Motion Compensation > Full Motion Comp (per-scan rows; tick
   gradIntensityCorrection, 'Set crop region': first slice, last slice, an image, two corners,
   Confirm; compare the crop numbers with MATLAB's selectCropRegion on a volume whose smallest
@@ -539,18 +582,23 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
-| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 155 sandbox tests; **GUI tests, prffit_check / prf_check and the click-through pending** (Open items 00); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
+| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); 186 sandbox tests; **GUI tests, prffit_check / prf_check and the click-through pending** (Open items 00); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
 | not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
-00. **After his runs of 2026-12-01 (session 12 parts 3-5).**
+00. **After his runs of 2026-12-01 (session 12 parts 3-6).**
    1. DONE 2026-12-01 21:06-21:12: the three MATLAB re-runs (interp_check part F,
       combinebase_check A2 / B2, mralignfile_check); all agree after session 12 part 5's fixes.
-   2. **pRF (v2)** (session 12 part 5): the GUI tests (`python -m pytest -m gui tests/test_gui.py
-      -k prf -rs`, four tests); the two MATLAB scripts (README "pRF (v2)"; mrLoadRet not running;
+   2. **pRF (v2)** (session 12 parts 5 and 6) **and the read-only rule (part 6)**: the GUI tests
+      -- the whole file now, since part 6 changed fixtures and added the read-only loops: `python
+      -m pytest -m gui tests/test_gui.py -rs` (one line; on a failure add
+      `--junitxml=validation/out/gui_part6.xml`); the MATLAB scripts: `interp_check` once more (its
+      new part F2f, scriptVersion 3: the Inf rules inferred from F2e), and the two pRF scripts
+      (prffit_check now also records `dogCss`: MATLAB's pRF_DoG_CSS.m called directly) -- README
+      "pRF (v2)"; mrLoadRet not running;
       `addpath(genpath('~/proj/mrTools'))`, for prf_check also `addpath(genpath('~/proj/mgl'))`,
       then `addpath ~/proj/mrPyTools/validation`): `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')`
       (~12-15 min; the Optimization Toolbox for its lsqnonlin parts) and
@@ -584,12 +632,23 @@ their four failures):
       pRF.mat. (c) Interrogate Overlay with pRFPlot on a fitted voxel: time series, model, RF,
       HRF, five stimulus panels following the mouse (the axis stays). (d) levenberg-marquardt with
       defaultConstraints unticked on a small drawn ROI: 'Set parameter constraints' after the
-      scan list, before the progress bar. Delete ~/prfcopy in the Finder afterwards.
-   3. His decisions on pRF (each open; the port's current default first): 'gaussian-DoG-CSS'
-      fits divNorm as his MATLAB does (or run pRF_DoG_CSS.m); 'levenberg-marquardt' in double
-      precision (MATLAB's single stops early); pRF refused in a read-only window (corAnal / GLM
-      still save there); 'crossval' ignored as MATLAB's local pRF does (or a local leave-one-run-
-      out); a spline of data with Inf falls back to linear too (now: not).
+      scan list, before the progress bar. (e) rfType 'gaussian-DoG-CSS' on the small ROI: one
+      warning (it fits pRF_DoG_CSS.m; MATLAB's pRFv2 fits divNorm for it, and MATLAB's pRFPlot and
+      Continue cannot use the analysis); seven parameters; with diffOfGamma ticked and
+      levenberg-marquardt the fits finish. Delete ~/prfcopy in the Finder afterwards.
+      Read-only click-through (part 6), `python -m mrpytools.gui ~/data/s001720171026 --read-only`:
+      Analysis > Correlation Analysis, GLM analysis (v2), Average Time Series, Motion Compensation >
+      Full Motion Comp, pRF Analysis (v2): no dialog, the status-bar message; File > Analysis > Save
+      and Edit > Group > New Group: the message; View/Modify Params & Recompute on the corAnal: its
+      dialog shows the parameters, OK says 'not recomputed'; Edit > Base Anatomy > Transforms >
+      sform, OK, Yes: changed in memory, 'nothing saved'; Edit > Scan > View in mlrVol, Controls >
+      Save volume into the session folder: a status-bar warning, nothing written (into ~/Desktop it
+      writes); a makeFlat click on the flat: refused; Window > New Window: the new window refuses
+      too; Quit: mrLastView.mat's date unchanged.
+   3. ANSWERED 2026-12-02 (part 6; "Decisions agreed with the user"): 'gaussian-DoG-CSS' runs
+      pRF_DoG_CSS.m, with a sign-preserving power (his sixth answer); levenberg-marquardt in double
+      (kept); a read-only window refuses every analysis -- every writer (implemented in general);
+      'crossval' ignored with a warning (kept); a spline of data with Inf falls back to linear.
    (Earlier: 3. ANSWERED 2026-12-01 -- spline+NaN -> linear, cubic skip, imagesc grey.)
    4. The GUI tests of session 12 part 1: DONE (2026-12-01 21:36, all pass). Left: their
       click-through ("What session 12 did", last bullet).
@@ -757,7 +816,8 @@ their four failures):
        question (No preselected) names Etc/240228_stim17.mat, its backup and the file written ->
        Yes: the stimfile rewritten, 240228_stim17_backup_<date>.mat beside it.
    The dialog gaps' round 1:
-   16. Viewing only (the example session, --read-only): Plots > Interrogate Overlay, makeFlat in
+   16. In s0017_copy (since session 12 part 6 a --read-only window refuses the makeFlat click):
+       Plots > Interrogate Overlay, makeFlat in
        the interrogator popup, click inside lV1 on the flat: the window 'makeFlat (mrFlatViewer)'
        (the outer surface, the patch in red) and the dialog 'Set parameters for flat patch'
        floating beside the greyed main window; the 3-D window turns with the mouse. Radius 45 +
@@ -1375,6 +1435,39 @@ manifest).
   ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy (read only); fits checked "exact model, derived
   tolerance" (model time courses, HRFs, prefit grid and objective to rounding, the same prefit
   point, parameters and r2 within derived tolerances, parameter recovery on synthetic data).
+- **His six answers of 2026-12-02** (session 12 part 6; asked again after an accidental 'go back'
+  rewound the conversation; each but the first his choice of Claude's recommendation):
+  (1) **'gaussian-DoG-CSS' runs pRF_DoG_CSS.m** (MATLAB's pRFv2 runs pRF_divNorm for it, prfModel's
+  catch-all): `models.DOG_CSS_MODEL = "pRF_divNorm"` or `matlab=True` give MATLAB's divNorm; one
+  analysis holds one model -- pRFPlot computes an analysis' own model (from d.paramsInfo's names,
+  else the params' rows), Continue fits new voxels with the model of the file the merge joins
+  (divNorm for his MATLAB analyses, with a message) and refuses before computing when the view's
+  analysis and the file disagree, when the analysis holds two models or parameter sets, or when
+  the settings' parameters differ; saveAnalysis' Merge refuses two models (filesave.MergeRefused,
+  reported as a warning); the run's warning says MATLAB's pRFPlot and Continue cannot use the
+  analysis it saves. (6) **pRF_DoG_CSS.m's power keeps the drive's sign**, `sign(x)*|x|^exponent`,
+  still after the HRF (the file's `power` is complex wherever the convolved drive is negative --
+  a dominant surround, a difference-of-gammas HRF's undershoot -- which made every diffOfGamma fit
+  fail, stopped levenberg-marquardt early and never fitted a negative surround):
+  `models.DOG_CSS_LITERAL_POWER = True` / `matlab=True` give the file's formula (NaN there).
+  (2) **levenberg-marquardt computes its model in double** (kept; `fit.MATLAB_LM_SINGLE`, now also
+  reaching the worker processes). (3) **A window opened with --read-only writes nothing into the
+  session** -- every analysis and every other writing command refuses before its dialog
+  (plugins/registry.py `writes_session`, gui/mainwindow.py), the writers refuse whatever calls
+  them (io/writeguard.py `ReadOnlySessionError`, a status-bar warning); main-session calls open to
+  his veto: View/Modify Params & Recompute shows the parameters and refuses only the recompute;
+  Edit > Base Anatomy > Transforms > sform / base2scan change the base in memory (nothing saved);
+  makeFlat and Import FreeSurfer subject's conversion stay refused although they write outside the
+  session (the subject's surfRelax folder, at work the NFS master copy). (4) **'crossval' ignored
+  with a warning** (kept: only pRFv2's cluster runner reads it). (5) **A spline of data holding
+  +-Inf falls back to linear**, as NaN does ("Data with Inf interpolated with 'linear' instead of
+  'spline' (MATLAB's spline would be NaN everywhere; matlab=True reproduces it)"); main-session
+  call open to his veto: a time series is decided once -- any NaN or Inf in any frame makes the
+  whole series 'linear', one warning per series (motion compensation, slice-time correction, Apply
+  MotionComp Transforms, Average, Concatenate). Also a main-session call: lsqnonlin's quad1d takes
+  MATLAB's `sign(0)` as +1, so a reflected step from a parameter sitting exactly on its bound is
+  computed (MATLAB stops with "Square root error in trdog/quad1d"; `optim.MATLAB_QUAD1D` /
+  `matlab=True` keep MATLAB's error).
 - viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
   its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
   three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display

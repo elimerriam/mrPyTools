@@ -284,19 +284,56 @@ MODEL_PARAMS = {
 
 
 def test_prf_model_dispatch():
+    """prfModel's switch, but 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m (the user's decision of
+    2026-12-02); MATLAB's catch-all (divNorm) with matlab=True or DOG_CSS_MODEL."""
     assert M.prf_model_name("gaussian") == "pRF_gaussian"
     assert M.prf_model_name("gaussian-css") == "pRF_css"
-    # MATLAB's prfModel 'otherwise': divNorm, also for gaussian-DoG-CSS (docs)
     assert M.prf_model_name("divNorm") == "pRF_divNorm"
-    assert M.prf_model_name("gaussian-DoG-CSS") == "pRF_divNorm"
+    assert M.DOG_CSS_MODEL == "pRF_DoG_CSS"
+    assert M.prf_model_name("gaussian-DoG-CSS") == "pRF_DoG_CSS"
+    assert M.get_model("gaussian-DoG-CSS").name == "pRF_DoG_CSS"
+    # MATLAB's prfModel 'otherwise': divNorm, also for gaussian-DoG-CSS
+    assert M.prf_model_name("gaussian-DoG-CSS", matlab=True) == "pRF_divNorm"
+    assert M.get_model("gaussian-DoG-CSS", matlab=True).name == "pRF_divNorm"
     assert M.prf_model_name("anything") == "pRF_divNorm"
+    assert M.prf_model_name("gaussian", matlab=True) == "pRF_gaussian"
     old = M.DOG_CSS_MODEL
     try:
-        M.DOG_CSS_MODEL = "pRF_DoG_CSS"
-        assert M.prf_model_name("gaussian-DoG-CSS") == "pRF_DoG_CSS"
+        M.DOG_CSS_MODEL = "pRF_divNorm"
+        assert M.prf_model_name("gaussian-DoG-CSS") == "pRF_divNorm"
         assert M.prf_model_name("divNorm") == "pRF_divNorm"
+        assert M.model_candidates("gaussian-DoG-CSS") == ("pRF_divNorm", "pRF_DoG_CSS")
     finally:
         M.DOG_CSS_MODEL = old
+    assert M.model_candidates("gaussian-DoG-CSS") == ("pRF_DoG_CSS", "pRF_divNorm")
+    assert M.model_candidates("gaussian-hdr") == ("pRF_gaussianhdr",)
+    assert M.model_candidates("divNorm") == ("pRF_divNorm",)
+
+
+def test_model_from_params():
+    """The model of stored fits: the rfType's only model, or -- for 'gaussian-DoG-CSS' -- the one
+    the parameter names (else their count) say; None when nothing tells."""
+    dn = np.array(M.model_by_name("pRF_divNorm").param_names, dtype=object).reshape(1, -1)
+    dog = list(M.model_by_name("pRF_DoG_CSS").param_names)
+    assert M.model_from_params("gaussian-DoG-CSS", dn) == "pRF_divNorm"
+    assert M.model_from_params("gaussian-DoG-CSS", dog) == "pRF_DoG_CSS"
+    assert M.model_from_params("gaussian-DoG-CSS", None, 8) == "pRF_divNorm"
+    assert M.model_from_params("gaussian-DoG-CSS", None, 7) == "pRF_DoG_CSS"
+    assert M.model_from_params("gaussian-DoG-CSS", ["a", "b"], 8) == "pRF_divNorm"
+    assert M.model_from_params("gaussian-DoG-CSS") is None
+    assert M.model_from_params("gaussian-DoG-CSS", ["a"], 3) is None
+    assert M.model_from_params("gaussian", None, 99) == "pRF_gaussian"
+    # an analysis' d: paramsInfo's names, else the rows of params, else initParams' length
+    d = MatStruct(paramsInfo=MatStruct(paramNames=dn), params=np.zeros((8, 3)))
+    assert M.analysis_model("gaussian-DoG-CSS", d) == "pRF_divNorm"
+    assert M.analysis_model("gaussian-DoG-CSS", MatStruct(params=np.zeros((7, 2)))) == "pRF_DoG_CSS"
+    assert M.analysis_model("gaussian-DoG-CSS", MatStruct(
+        paramsInfo=MatStruct(initParams=np.zeros((1, 8))))) == "pRF_divNorm"
+    assert M.analysis_model("gaussian-DoG-CSS", MatStruct()) is None
+    assert M.analysis_model("gaussian-DoG-CSS", None) is None
+    assert M.analysis_model("gaussian-css", None) == "pRF_css"
+    assert M.param_names(dn) == list(M.model_by_name("pRF_divNorm").param_names)
+    assert M.param_names(None) == [] and M.param_names("x") == ["x"]
 
 
 def test_set_params_literal_values():
@@ -390,8 +427,10 @@ def _t_model_response(name, fp, params, i, matlab_alloc=True):
         rf2 = t_gauss(X, Y, p[0], p[1], p[3])
         pp_ = t_conv_cut(t_stim_response(rf1, im, n_frames), h)
         pm = t_conv_cut(t_stim_response(rf2, im, n_frames), h)
+        drive = pp_ * p[4] + pm * p[5]
+        # (matlab: the file's power; the port's default keeps the sign: t_signed_power)
         with np.errstate(invalid="ignore"):
-            r = np.power(pp_ * p[4] + pm * p[5], p[6])[tjunk:]
+            r = (np.power(drive, p[6]) if matlab_alloc else t_signed_power(drive, p[6]))[tjunk:]
     else:
         rf2 = t_gauss(X, Y, p[0], p[1], p[3])
         pp_ = t_conv_cut(t_stim_response(rf1, im), h)
@@ -429,6 +468,242 @@ def test_hdr_models_frames_of_a_concatenation():
     op = M.StimOperator(fp.stim)
     assert model.get_model_response(fp, rf, hrf, p, 2, op, matlab=True).shape[1] == 60 - 1
     assert model.get_model_response(fp, rf, hrf, p, 2, op, matlab=False).shape[1] == 30 - 1
+
+
+# ----------------------------------------------------------------------------------------------
+# pRF_DoG_CSS.m: what 'gaussian-DoG-CSS' runs (the user's decision of 2026-12-02), with the
+# sign-preserving power by default (his decision of 2026-12-02 too)
+# ----------------------------------------------------------------------------------------------
+def t_matlab_power(base, e):
+    """MATLAB's ``power(base, e)`` of a real row: an integer exponent gives a real result (also
+    for a negative base); otherwise a negative base gives the principal complex value,
+    exp(e*log(x)) with log(x) = log|x| + i*pi, and the whole result is complex as soon as one
+    element is (the nonnegative ones with imaginary part 0)."""
+    e = float(e)
+    if e.is_integer():
+        return np.array([float(x) ** e for x in base])
+    out = np.array([complex(x) ** e if x < 0 else complex(float(x) ** e) for x in base])
+    return out if np.any(out.imag != 0) else out.real
+
+
+def t_signed_power(base, e):
+    """The sign-preserving power the port computes by default: ``sign(x)*|x|^e`` element by
+    element -- for x >= 0 the file's x^e (a drive of exactly 0 to a negative exponent: Inf, as
+    MATLAB's 0^e), for x < 0 minus |x|^e."""
+    e = float(e)
+    out = []
+    for x in np.ravel(np.asarray(base, dtype=float)):
+        if x == 0 and e < 0:
+            out.append(np.inf)
+        elif x < 0:
+            out.append(-(abs(x) ** e))
+        else:
+            out.append(x ** e)
+    return np.array(out)
+
+
+def t_dog_css(fp, params, i, matlab_frames=True, power="matlab"):
+    """models/pRF_DoG_CSS.m's getModelResponse, statement by statement (loops over frames):
+    rfModel2 from p.std2, ``nFrames = fitParams.concatInfo.runTransition(i,2)``
+    (``matlab_frames``; False: the run's own count, the port's fix), rPlus / rMinus =
+    convolveModelWithStimulus (zeros(1,nFrames), frame k = sum(sum(rfModel.*im(:,:,k)))), pPlus /
+    pMinus = conv with the HRF cut to n, ``power(pPlus*p.B1 + pMinus*p.B2, p.exp)`` -- the file's
+    power (``power='matlab'``: complex for a negative drive to a non-integer exponent) or the
+    port's default (``'signed'``) --, the totalJunkedFrames(i) first frames dropped. Returns
+    (model, drive)."""
+    p = list(params)
+    X, Y = fp.stimX, fp.stimY
+    model = M.model_by_name("pRF_DoG_CSS")
+    pp = model.get_fit_params(fp, params)
+    h = H.get_canonical_hrf(pp.canonical, 1.5).hrf.ravel()
+    rf_model1 = t_gauss(X, Y, p[0], p[1], p[2])                    # makeRFGaussian
+    rf_model2 = np.exp(-(((X - p[0]) ** 2) / (2 * (p[3] ** 2))
+                         + ((Y - p[1]) ** 2) / (2 * (p[3] ** 2))))
+    ci = fp.concatInfo
+    rt = np.asarray(ci.runTransition, dtype=float).reshape(-1, 2)
+    n_frames = int(rt[i - 1, 1]) if matlab_frames else int(rt[i - 1, 1] - rt[i - 1, 0] + 1)
+    im = np.asarray(fp.stim[i - 1].im, dtype=float)
+    r_plus = t_stim_response(rf_model1, im, n_frames)
+    r_minus = t_stim_response(rf_model2, im, n_frames)
+    p_plus = t_conv_cut(r_plus, h)
+    p_minus = t_conv_cut(r_minus, h)
+    drive = p_plus * p[4] + p_minus * p[5]
+    out = t_matlab_power(drive, p[6]) if power == "matlab" else t_signed_power(drive, p[6])
+    tjunk = int(np.ravel(ci.totalJunkedFrames)[i - 1])
+    return out[tjunk:], drive[tjunk:]
+
+
+def _dog_css(fp, params, i, matlab, **kw):
+    model = M.model_by_name("pRF_DoG_CSS")
+    p = model.get_fit_params(fp, params)
+    rf = M.make_rf_gaussian(p, fp)
+    hrf = H.get_canonical_hrf(p.canonical, 1.5)
+    return model.get_model_response(fp, rf, hrf, p, i, M.StimOperator(fp.stim), matlab=matlab,
+                                    **kw)[0]
+
+
+#: parameter vectors whose drive is never negative where the exponent is no integer
+DOG_CSS_REAL = ([1.5, -2, 2.5, 4.0, 1.0, 0.0, 0.7],       # no surround
+                [0.0, 0.0, 4.0, 4.0, 1.0, 0.0, 1.0],       # the prefit's form
+                [1.5, -2, 1.0, 4.0, 1.0, -0.6, 1.0],       # a negative drive, exponent 1
+                [1.5, -2, 1.0, 4.0, 1.0, -0.6, 2.0])       # ... and 2: real in MATLAB too
+#: a surround and a non-integer exponent: negative drives where the stimulus falls on the surround
+#: rather than the centre -- complex in MATLAB. (Gaussians of unit height: a surround 3 times as
+#: wide sums 9 times as much stimulus, so even a surround amplitude of -0.04 outweighs the centre
+#: in about half the frames.)
+DOG_CSS_NEGATIVE = [1.5, -2, 1.0, 3.0, 1.0, -0.04, 0.5]
+
+
+def _close(got, want, msg=""):
+    np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-13 * np.max(np.abs(want)),
+                               err_msg=msg)
+
+
+@pytest.mark.parametrize("params", DOG_CSS_REAL)
+@pytest.mark.parametrize("is_concat", [True, False])
+def test_dog_css_transcription(params, is_concat):
+    """The port's pRF_DoG_CSS against the literal transcription of the file, both runs of a
+    concatenation: MATLAB's frame count with matlab=True, the run's own with the default (the
+    fix: below). MATLAB's results are real here (including negative drives to integer
+    exponents): matlab=True and the literal power (DOG_CSS_LITERAL_POWER, literal_power=True)
+    give them; the default's sign-preserving power gives them too, but for a negative drive to
+    an even exponent (MATLAB's |drive|^2, the port's -|drive|^2)."""
+    fp = synth_fp("gaussian-DoG-CSS", is_concat=is_concat)
+    for i in (1, 2):
+        for matlab in (True, False):
+            want, drive = t_dog_css(fp, params, i, matlab_frames=matlab)
+            assert not np.iscomplexobj(want)
+            got = _dog_css(fp, params, i, matlab)
+            assert got.shape == want.shape, (params, i, matlab)
+            if matlab:
+                _close(got, want, f"{params} run {i} matlab")
+                continue
+            signed, _ = t_dog_css(fp, params, i, matlab_frames=False, power="signed")
+            _close(got, signed, f"{params} run {i} default")
+            same = (drive >= 0) | (params[6] % 2 == 1)
+            if same.any():
+                _close(got[same], want[same], f"{params} run {i}: where the two powers agree")
+            if params[6] == 2.0:
+                neg = drive < 0
+                assert neg.any()
+                _close(got[neg], -want[neg])
+            # the literal power: the file's real values
+            _close(_dog_css(fp, params, i, False, literal_power=True), want,
+                   f"{params} run {i} literal")
+    # a negative drive appears in the third and fourth cases: their exponents are integers
+    _, drive = t_dog_css(fp, params, 1)
+    if params[5] < 0:
+        assert np.any(drive < 0)
+
+
+def test_dog_css_negative_drive_signed_by_default():
+    """pRF_DoG_CSS.m's power of a negative drive to a non-integer exponent is complex in MATLAB
+    (its principal value, of magnitude |drive|^exp). The port's default keeps the drive's sign,
+    ``sign(drive)*|drive|^exp`` -- finite everywhere, minus that magnitude at exactly those
+    frames, the transcription's real values elsewhere; the literal power (the module switch
+    DOG_CSS_LITERAL_POWER, pRFFit's literal_power, or matlab=True) gives the file's formula: NaN
+    at exactly those frames (the rest of pRFFit is real)."""
+    fp = synth_fp("gaussian-DoG-CSS")
+    for i in (1, 2):
+        want, drive = t_dog_css(fp, DOG_CSS_NEGATIVE, i, matlab_frames=False)
+        assert np.iscomplexobj(want)
+        neg = drive < 0
+        assert neg.any() and (~neg).any()
+        assert np.array_equal(want.imag != 0, neg)           # complex exactly where drive < 0
+        got = _dog_css(fp, DOG_CSS_NEGATIVE, i, False)
+        assert np.all(np.isfinite(got)) and np.array_equal(got < 0, neg)
+        _close(got[neg], -np.abs(want[neg]))                    # minus MATLAB's magnitude
+        _close(got[~neg], want.real[~neg])
+        signed, _ = t_dog_css(fp, DOG_CSS_NEGATIVE, i, matlab_frames=False, power="signed")
+        _close(got, signed)
+        # the literal power: NaN where MATLAB's is complex
+        old = M.DOG_CSS_LITERAL_POWER
+        try:
+            M.DOG_CSS_LITERAL_POWER = True
+            switched = _dog_css(fp, DOG_CSS_NEGATIVE, i, False)
+            # (an explicit literal_power wins over the switch, as the driver's workers need)
+            assert np.array_equal(_dog_css(fp, DOG_CSS_NEGATIVE, i, False, literal_power=False),
+                                  got)
+        finally:
+            M.DOG_CSS_LITERAL_POWER = old
+        for lit in (switched, _dog_css(fp, DOG_CSS_NEGATIVE, i, False, literal_power=True)):
+            assert np.array_equal(np.isnan(lit), neg)
+            _close(lit[~neg], want.real[~neg])
+        lit = _dog_css(fp, DOG_CSS_NEGATIVE, i, True)          # (matlab: MATLAB's frame count)
+        want_m, drive_m = t_dog_css(fp, DOG_CSS_NEGATIVE, i, matlab_frames=True)
+        assert np.array_equal(np.isnan(lit), drive_m < 0)
+        _close(lit[drive_m >= 0], want_m.real[drive_m >= 0])
+    # the transcription's power is MATLAB's: power([-2 -0.5 0 0.5 2], 0.7) and (.., 3)
+    z = t_matlab_power([-2.0, -0.5, 0.0, 0.5, 2.0], 0.7)
+    assert np.iscomplexobj(z) and z.imag[2] == 0 and z.imag[3] == 0 and z.imag[0] != 0
+    assert z[0] == pytest.approx(2 ** 0.7 * complex(np.cos(0.7 * np.pi), np.sin(0.7 * np.pi)))
+    assert not np.iscomplexobj(t_matlab_power([-2.0, 0.5], 3.0))
+
+
+def test_dog_css_power_function():
+    """models.dog_css_power: sign(x)*|x|^e -- the file's power wherever MATLAB's is real with an
+    odd integer exponent and wherever the drive is not negative (exponent 1 exactly; pow of a
+    negative base to another odd integer is minus pow of its magnitude, to rounding at most),
+    minus MATLAB's |x|^e for an even one; a drive of exactly 0 keeps the file's 0^e (1, Inf);
+    NaN stays NaN; rows with their own exponents. ``literal``: numpy's power, NaN where
+    MATLAB's is complex."""
+    x = np.array([[-2.5, -0.3, 0.0, 0.4, 3.0, np.nan]])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for e in (1.0, -1.0, 3.0, 5.0, -3.0):
+            got = M.dog_css_power(x, e)
+            want = np.power(x, e)
+            if abs(e) == 1:
+                assert np.array_equal(got, want, equal_nan=True), e
+            else:
+                np.testing.assert_allclose(got, want, rtol=4e-16, atol=0, equal_nan=True)
+        mag = np.power(np.abs(x), 2.0)
+    got = M.dog_css_power(x, 2.0)
+    assert np.array_equal(got, np.where(x < 0, -mag, mag), equal_nan=True)
+    assert got[0, 0] == -6.25 and got[0, 4] == 9.0
+    got = M.dog_css_power(x, 0.7)
+    np.testing.assert_allclose(got[0, :5], t_signed_power(x[0, :5], 0.7), rtol=4e-16, atol=0)
+    assert np.isnan(got[0, 5])
+    assert M.dog_css_power(np.zeros((1, 1)), 0.0)[0, 0] == 1.0
+    assert M.dog_css_power(np.zeros((1, 1)), -0.5)[0, 0] == np.inf
+    lit = M.dog_css_power(x, 0.7, literal=True)
+    assert np.array_equal(np.isnan(lit[0]), [True, True, False, False, False, True])
+    # a batch: one exponent per row
+    rows = M.dog_css_power(np.vstack([x[:, :5], x[:, :5]]), np.array([[0.5], [3.0]]))
+    np.testing.assert_allclose(rows[0], t_signed_power(x[0, :5], 0.5), rtol=4e-16, atol=0)
+    np.testing.assert_allclose(rows[1], np.power(x[0, :5], 3.0), rtol=4e-16, atol=0)
+
+
+def test_dog_css_frames_of_a_concatenation():
+    """The other fixed bug of pRF_DoG_CSS.m (the hdr model's too): ``nFrames =
+    concatInfo.runTransition(i,2)`` -- for run 2 of a concatenation its END (60), not its length
+    (30): the model then has 60 - 1 frames (zeros after the stimulus, convolved), not the run's
+    30 - 1, and getModelResidual's resample indexes past the stimulus times -- MATLAB stops. The
+    port's default gives the run its own frames; matlab=True keeps MATLAB's. One run (a Raw
+    scan): the two are the same."""
+    fp = synth_fp("gaussian-DoG-CSS")
+    params = DOG_CSS_REAL[0]
+    assert _dog_css(fp, params, 2, True).shape[0] == 60 - 1
+    assert _dog_css(fp, params, 2, False).shape[0] == 30 - 1
+    want_fixed, _ = t_dog_css(fp, params, 2, matlab_frames=False)
+    np.testing.assert_allclose(_dog_css(fp, params, 2, False), want_fixed, rtol=1e-12,
+                               atol=1e-13 * np.max(np.abs(want_fixed)))
+    # run 1 (runTransition [1 30]): both rules give 30 frames, the same values
+    np.testing.assert_array_equal(_dog_css(fp, params, 1, True), _dog_css(fp, params, 1, False))
+    # MATLAB's longer model makes getModelResidual stop (an index error past stimT's end)
+    from mrpytools.analysis.prf import fit as F
+    fp2 = synth_fp("gaussian-DoG-CSS")
+    fp2.concatInfo.junkFrames = np.zeros((1, 2))
+    fp2.concatInfo.totalJunkedFrames = np.zeros((1, 2))
+    fp2.algorithm = "nelder-mead"
+    fp2.optimDisplay = "off"
+    fp2.betaEachScan = 0.0
+    fp2.verbose = 0.0
+    F.set_fit_params(fp2, disp=lambda s: None)
+    ctx = F._Ctx(True, lambda s: None, lambda s: None, None)
+    with pytest.raises(IndexError):
+        F.get_model_residual(np.asarray(params), None, fp2, True, ctx=ctx)
+    m = F.get_model_residual(np.asarray(params), None, fp2, True)[1]
+    assert m.size == 30 + 30 and np.all(np.isfinite(m))
 
 
 @pytest.mark.parametrize("name", list(MODEL_PARAMS))

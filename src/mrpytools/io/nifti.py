@@ -27,6 +27,7 @@ import warnings
 import numpy as np
 
 from .matfile import MatStruct
+from .writeguard import check_write
 from ..mlab import drop_trailing_singletons, mround
 
 __all__ = [
@@ -570,8 +571,10 @@ def _header_bytes(h: MatStruct, endian: str) -> bytes:
 
 
 def write_header(hdr: MatStruct, fname) -> MatStruct:
-    """cbiWriteNiftiHeader for a hdr/img pair or (header part of) a .nii file."""
+    """cbiWriteNiftiHeader for a hdr/img pair or (header part of) a .nii file. (Inside the folder
+    of a session open read-only nothing is written: io/writeguard.py.)"""
     single, hdr_name, img_name = nifti_paths(fname)
+    check_write(hdr_name)
     h = hdr.copy()
     h.single_file, h.hdr_name, h.img_name = float(single), hdr_name, img_name
     h.magic = ("n+1" if single else "ni1") + "\x00"
@@ -636,9 +639,11 @@ def write_nifti(fname, data, hdr: MatStruct | None = None, prec: str | None = No
     (cbiReadNifti does read -32768 in an int16 file as NaN.)
 
     Includes the 1-D surface hack: a 1xN image with N > 32767 is stored as
-    ceil(N/32767) x 32767 padded with NaN and ``"<N>:"`` prefixed to descrip.
+    ceil(N/32767) x 32767 padded with NaN and ``"<N>:"`` prefixed to descrip. Inside the folder
+    of a session open read-only nothing is written (io/writeguard.py).
     """
     fname = os.fspath(fname)
+    check_write(fname)
     data = np.asarray(data)
     if data.ndim == 0:
         data = data.reshape(1, 1)
@@ -730,6 +735,7 @@ class NiftiFrameWriter:
 
     def __init__(self, fname, shape, hdr: MatStruct | None = None, prec: str = "float32"):
         fname = os.fspath(fname)
+        check_write(fname)                  # (a session open read-only: nothing written)
         shape = tuple(int(s) for s in shape)
         if len(shape) not in (3, 4):
             raise ValueError(f"(NiftiFrameWriter) a 3-D or 4-D shape is needed, got {shape}")

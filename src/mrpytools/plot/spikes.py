@@ -641,7 +641,9 @@ def mlr_spike_detector(v, scan_num=None, group_num=None, *, criterion=DEFAULT_CR
     installed. Returns the spikeInfo shown (None if cancelled or nothing was computed), or the
     background job. A stored spikeInfo is shown whatever the runner is doing; computing while
     it runs another job raises :class:`~mrpytools.core.jobs.JobBusy` before the dialog opens
-    (one job at a time). ``matlab_frame`` / ``matlab_boxes``: :class:`SpikeFigure`."""
+    (one job at a time). ``matlab_frame`` / ``matlab_boxes``: :class:`SpikeFigure`. In a session
+    open read-only (the GUI's --read-only) computing -- which saves -- is refused before the
+    dialog (core/mlr.py read_only_message as a warning; None); a stored spikeInfo is shown."""
     if scan_num is None or is_empty(scan_num):
         scan_num = view_get(v, "curScan")
     if group_num is None or is_empty(group_num):
@@ -652,6 +654,10 @@ def mlr_spike_detector(v, scan_num=None, group_num=None, *, criterion=DEFAULT_CR
     options = {"matlab_frame": matlab_frame, "matlab_boxes": matlab_boxes}
     spike_info = view_get(v, "spikeInfo", scan_num, group_num)
     if is_empty(spike_info) or recompute:
+        from ..core.mlr import read_only_message
+        if save and mlr.read_only:          # (the figure's Recompute too: the menu refuses first)
+            mlr.warn(read_only_message("Spike detection"))
+            return None
         _refuse_if_busy(runner)
         progress = old_style_progress(progress)
         if params is None:

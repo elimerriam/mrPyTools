@@ -31,6 +31,22 @@ application's Quit event (the Dock's Quit, logging out) is File > Quit of the as
 (_application_quit). While a window's command waits half-way in a nested event loop (its
 progress bar, a dialog it floats, the points it picks), quitting, closing that window and the
 other windows' commands that change the session refuse (core/windows.py WindowSet.busy_window).
+
+A window opened read-only (``--read-only``; Window > New Window's windows take it) makes the
+session read-only for the whole process (core/mlr.py ``mlr.read_only``, set in open_view):
+nothing is written into it. The commands that would write refuse before they run -- no dialog,
+the status bar says why (core/mlr.py read_only_message): the registry's items marked
+``writes_session`` (_run_registered, plugins/registry.py read_only_refusal: every analysis,
+motion compensation, Average, Concatenate, the scan-adding imports, Edit > Scan's writers, ...),
+a click with the makeFlat interrogator (_interrogate_coords), and the window's own items that
+write (_session_act / _session_command: File > ... Save, Write Readme.txt, Save mrSession, Edit
+mrSession, Edit > Group's New / Delete / Edit Group). View/Modify Params & Recompute shows the
+analysis' parameters and refuses only the recompute after OK (plugins/registry.py
+recompute_analysis); Edit > Base Anatomy > Transforms > sform / base2scan change the base in
+memory only and say that nothing was saved (edit/transforms.py). The items stay enabled (a
+disabled item reads as not ported), and mrLastView.mat is not saved when the last window closes.
+Below the commands the writers refuse whatever calls them (io/writeguard.py): such a refusal is
+a warning in the status bar, not an error dialog (core/ui.py report_error, ``declined``).
 """
 
 from __future__ import annotations
@@ -120,6 +136,20 @@ class MainWindow(QtWidgets.QMainWindow):
     _scene_out = None
     _surface_marks = ()             # an interrogator's marks on the surface: this redraw's items
     _surface_preview = ()           # the surface ROI tool's feedback: scene items
+    _read_only = False              # opened with --read-only (the read_only property)
+
+    @property
+    def read_only(self) -> bool:
+        """The window was opened read-only (``--read-only``; Window > New Window's windows take
+        it) or the session is (core/mlr.py ``mlr.read_only``, which such a window sets when it
+        opens its view): mrLastView.mat is not saved when it closes, and every command that
+        writes into the session refuses (_run_registered, _session_command)."""
+        from ..core.mlr import mlr
+        return bool(self._read_only or mlr.read_only)
+
+    @read_only.setter
+    def read_only(self, value):
+        self._read_only = bool(value)
 
     def __init__(self, read_only: bool = False):
         super().__init__()
@@ -142,6 +172,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._tool = None                         # active ROI drawing tool (roi/tools.py)
         self._picking = None                      # getpts in progress (pick_points): tool, loop, points
         self._registered_actions = {}             # registry entry name -> QAction
+        #: the window's own items that write into the session (_session_act): QAction -> its
+        #: title in the read-only refusal (_session_command)
+        self._session_actions = {}
         self._registry_menus = {}                 # registry submenu path -> QMenu
         # the plugins' panels (core/panels.py): the View menu's item per panel, and the listener
         # that follows the panel model from open_view until the window closes (one bound
@@ -403,6 +436,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return parent.addMenu(title)
 
         act = self._act
+        # the window's own items that write into the session: refused in a read-only one
+        # (_session_act, _session_command)
+        sact = self._session_act
 
         f = menu(mb, "File")
         # File > Base anatomy and File > ROI: the window's Load and Save items (their Qt file
@@ -414,40 +450,48 @@ class MainWindow(QtWidgets.QMainWindow):
         act(b, "Load", self._load_anat)
         act(b, "Load from volume directory", lambda: self._load_anat(volume_dir=True))
         self._add_registry_items(b, "/File/Base anatomy")
-        act(b, "Save", lambda: self._file_command(FS.save_base, "Saved base anatomy"), sep=True)
+        # Save As... writes the file the user names (inside the session's folder refused:
+        # io/writeguard.py)
+        sact(b, "Save", "Save base anatomy", "_file_command", lambda v: FS.save_base(v),
+             "Saved base anatomy", sep=True)
         act(b, "Save As...", self._save_base_as)
         b.aboutToShow.connect(self._update_registered_actions)
         a = menu(f, "Analysis")
         act(a, "Load", self._load_analysis)
-        act(a, "Save", lambda: self._file_command(lambda v: FS.save_analysis(v, confirm=True), "Saved analysis"), sep=True)
-        act(a, "Save All", lambda: self._file_command(lambda v: FS.save_all_analyses(v, confirm=True), "Saved all analyses"))
+        sact(a, "Save", "Save analysis", "_file_command",
+             lambda v: FS.save_analysis(v, confirm=True), "Saved analysis", sep=True)
+        sact(a, "Save All", "Save all analyses", "_file_command",
+             lambda v: FS.save_all_analyses(v, confirm=True), "Saved all analyses")
         o = menu(f, "Overlay")
         act(o, "Load", self._load_overlay)
-        act(o, "Save", lambda: self._file_command(lambda v: FS.save_overlay(v, confirm=True), "Saved overlay"))
-        act(o, "Save All", lambda: self._file_command(lambda v: FS.save_all_overlays(v, confirm=True), "Saved all overlays"))
+        sact(o, "Save", "Save overlay", "_file_command",
+             lambda v: FS.save_overlay(v, confirm=True), "Saved overlay")
+        sact(o, "Save All", "Save all overlays", "_file_command",
+             lambda v: FS.save_all_overlays(v, confirm=True), "Saved all overlays")
         r = menu(f, "ROI")
         act(r, "Load", self._load_roi)
         self._add_registry_items(r, "/File/ROI")
-        act(r, "Save selected ROI(s)", lambda: self._save_rois("selected"), sep=True)
-        act(r, "Save Many", lambda: self._save_rois("many"))
-        act(r, "Save All", lambda: self._save_rois("all"))
+        sact(r, "Save selected ROI(s)", "Save ROIs", "_save_rois", "selected", sep=True)
+        sact(r, "Save Many", "Save ROIs", "_save_rois", "many")
+        sact(r, "Save All", "Save ROIs", "_save_rois", "all")
         r.aboutToShow.connect(self._update_registered_actions)
         f.addSeparator()
         self._add_registry_submenu(f, "Import", "/File/Import")
         self._add_registry_submenu(f, "Export", "/File/Export")
-        act(f, "Write Readme.txt", lambda: self._file_command(self._write_readme, "Wrote Readme.txt"), sep=True)
-        act(f, "Save mrSession", self._save_session)
+        sact(f, "Write Readme.txt", "Write Readme.txt", "_file_command",
+             lambda v: self._write_readme(v), "Wrote Readme.txt", sep=True)
+        sact(f, "Save mrSession", "Save mrSession", "_save_session")
         act(f, "Print...", lambda: self._print_figure(), sep=True)   # mrPrint (plot/mrprint.py)
         act(f, "Quit", self._quit, QtGui.QKeySequence.StandardKey.Quit, sep=True,
             role=QtGui.QAction.MenuRole.QuitRole)
         f.aboutToShow.connect(self._update_registered_actions)
 
         ed = menu(mb, "Edit")
-        act(ed, "Edit mrSession", lambda: self._roi_command(EO.edit_session))
+        sact(ed, "Edit mrSession", "Edit mrSession", "_roi_command", lambda v: EO.edit_session(v))
         g = menu(ed, "Group")
-        act(g, "New Group", lambda: self._roi_command(EO.new_group))
-        act(g, "Delete Group", lambda: self._roi_command(EO.delete_group))
-        act(g, "Edit Group", lambda: self._roi_command(EO.edit_group))
+        sact(g, "New Group", "New group", "_roi_command", lambda v: EO.new_group(v))
+        sact(g, "Delete Group", "Delete group", "_roi_command", lambda v: EO.delete_group(v))
+        sact(g, "Edit Group", "Edit group", "_roi_command", lambda v: EO.edit_group(v))
         act(g, "Info", lambda: self._roi_command(INFO.group_info), sep=True)
         self._add_registry_submenu(ed, "Scan", "/Edit/Scan")
         bb = menu(ed, "Base Anatomy")
@@ -457,7 +501,10 @@ class MainWindow(QtWidgets.QMainWindow):
         bt = menu(bb, "Transforms")
         # GLM_v2Plugin.m:225-226 adds Copy sform and then Paste sform, each at the top of the
         # submenu: Paste sform above Copy sform, above mrLoadRet's sform and base2scan (the
-        # editable dialogs of mrLoadRetGUI.m:1634 and :1667: edit/transforms.py)
+        # editable dialogs of mrLoadRetGUI.m:1634 and :1667: edit/transforms.py). sform and
+        # base2scan save mrSession.mat (MATLAB's, though a base lives in the view): in a
+        # read-only session they change the base in memory only, as Paste sform does, and say
+        # that nothing was saved (edit/transforms.py _finish)
         act(bt, "Paste sform", lambda: self._roi_command(EO.paste_base_sform))
         act(bt, "Copy sform", lambda: self._roi_command(EO.copy_base_sform))
         act(bt, "sform", lambda: self._edit_transform("base sform"))
@@ -663,12 +710,15 @@ class MainWindow(QtWidgets.QMainWindow):
         first anatomy, coronal at its middle slice, the last group, no analyses or ROIs:
         core/lastview.py load_first_anatomy). The window follows the panel model from now on
         (_panel_event): the plugins' installs, which mr_open_window runs before the restore, add
-        their panels to the view."""
+        their panels to the view. A window opened read-only makes the session read-only first
+        (core/mlr.py ``mlr.read_only``: nothing is written into it from now on, by any window)."""
         from ..core.lastview import mr_open_window
         from ..core.mlr import mlr
         from .dialogs import QtUI
         self._closed = False
         self._closing = False
+        if self._read_only and mlr.is_open:
+            mlr.read_only = True
         if self._ui is None:
             if ui is None:
                 ui = mlr.ui
@@ -686,6 +736,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.v = mr_open_window(figure=self, last_view=last_view)
         if self.v is None:
             raise RuntimeError("could not open a view (no mrSession.mat?)")
+        if self._read_only:                     # (also a session mr_open_window opened itself)
+            mlr.read_only = True
         if self.isActiveWindow():               # (activated before it joined: changeEvent)
             self._ui.windows.activated(self)
         self._adopt_panels()
@@ -1624,13 +1676,20 @@ class MainWindow(QtWidgets.QMainWindow):
         registered with ``background=True``) gets the window's job runner -- refused while
         another job runs, as Analysis-menu items are -- and no graph window; if it changed the
         view without a job (synchronously) the window resyncs and redraws, otherwise the job
-        runner does when the job ends (_job_state)."""
+        runner does when the job ends (_job_state). One that writes (makeFlat: registered with
+        ``writes_session``) is refused in a session open read-only -- nothing runs, the status
+        bar says why (plugins/registry.py interrogator_read_only_refusal)."""
         from ..core.jobs import is_background_job
         from ..plot.figure import FigureSpec
+        from ..plugins.registry import interrogator_read_only_refusal
         shift = bool(QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
         acts = L.interrogator_acts(self._interrogator)
         jobs = self._jobs
         if self.v is None or jobs is None:
+            return
+        refusal = interrogator_read_only_refusal(self._interrogator)
+        if refusal is not None:
+            self.show_message(refusal)
             return
         if acts and jobs.busy:
             self.show_message(f"{jobs.job.task.title} is still running: wait for it to "
@@ -1820,10 +1879,18 @@ class MainWindow(QtWidgets.QMainWindow):
         command half-way in a nested event loop: _wait_for_others).
         While an entry runs here the window does not resync or redraw -- a synchronous command's
         progress bar processes events, and the zero-delay timers would read a half-updated view.
-        Afterwards the session's other windows resync and redraw too (_others_follow)."""
-        from ..plugins.registry import entry_enabled, entry_label, menu_entry
+        Afterwards the session's other windows resync and redraw too (_others_follow).
+
+        A session open read-only (``--read-only``: core/mlr.py ``mlr.read_only``) refuses an
+        entry that writes into it (``writes_session``: plugins/registry.py read_only_refusal)
+        first of all -- nothing runs, no dialog opens, the status bar says why."""
+        from ..plugins.registry import entry_enabled, entry_label, menu_entry, read_only_refusal
         entry = menu_entry(name)
         if self.v is None or entry is None or entry.run is None:
+            return
+        refusal = read_only_refusal(entry, self.v)
+        if refusal is not None:
+            self.show_message(refusal)
             return
         jobs = self._jobs
         if jobs.busy and not entry.concurrent:
@@ -1890,6 +1957,39 @@ class MainWindow(QtWidgets.QMainWindow):
         files = [out] if isinstance(out, str) else list(out or [])
         if files:
             self.show_message((done_message or "Saved") + ": " + ", ".join(os.path.basename(f) for f in files))
+
+    def _read_only_refuses(self, title, what=None) -> bool:
+        """True -- the command does not run, the status bar says why (core/mlr.py
+        read_only_message) -- when the session is open read-only (``mlr.read_only``: --read-only)
+        and the command ``title`` would write into it."""
+        from ..core.mlr import mlr, read_only_message
+        if not mlr.read_only:
+            return False
+        self.show_message(read_only_message(title, what))
+        return True
+
+    def _session_command(self, title, slot, *args):
+        """One of the window's own menu items that write into the session -- File > Base
+        anatomy / Analysis / Overlay / ROI > Save items, Write Readme.txt, Save mrSession, Edit >
+        Edit mrSession, Edit > Group > New / Delete / Edit Group (_session_act): ``slot(*args)``,
+        unless the session is open read-only: then nothing runs, no dialog opens, and the status
+        bar says why (_read_only_refuses; the registry's items: _run_registered). (Edit > Base
+        Anatomy > Transforms > sform / base2scan run there: they change the base in memory and
+        skip their save of mrSession.mat, edit/transforms.py.)"""
+        if self._read_only_refuses(title):
+            return None
+        return slot(*args)
+
+    def _session_act(self, menu, text, title, slot, *args, **kw):
+        """Add one of the window's own items that write into the session to ``menu``: its
+        action runs ``_session_command(title, <the window's method named slot>, *args)`` -- the
+        method looked up when it is chosen, as the other items' lambdas do -- and is recorded in
+        ``_session_actions`` with ``title``, its name in the read-only refusal. ``kw``: _act's
+        (sep, shortcut). Returns the action."""
+        action = self._act(menu, text,
+                           lambda: self._session_command(title, getattr(self, slot), *args), **kw)
+        self._session_actions[action] = title
+        return action
 
     def _save_base_as(self):
         from ..core.prefs import get_pref
@@ -2138,9 +2238,12 @@ class MainWindow(QtWidgets.QMainWindow):
         """Edit > Base Anatomy > Transforms > sform / base2scan (mrLoadRetGUI.m:1634, :1667):
         MATLAB's editable dialogs (edit/transforms.py) -- the matrix and the sform code, the
         'Are you sure ...' question, then the change, saveSession (through the session guard)
-        and the redraw; the status bar says what changed. They change the session, so they wait
-        for a background analysis, as the registry's items that are not ``concurrent`` do (Edit
-        > Scan > Transforms is one of those), and for another window that is busy."""
+        and the redraw; the status bar says what changed. In a session open read-only they run
+        too -- the base lives in the view, not in mrSession.mat --: the change stays in memory, as
+        Paste sform's, the save is skipped and the status bar says that nothing was saved. They
+        change the session, so they wait for a background analysis, as the registry's items that
+        are not ``concurrent`` do (Edit > Scan > Transforms is one of those), and for another
+        window that is busy."""
         if self.v is None or self._wait_for_others():
             return
         jobs = self._jobs

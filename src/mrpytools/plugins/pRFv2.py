@@ -44,7 +44,8 @@ def register():
         merge_function="pRFMergeParams", functions=("pRFMergeParams",),
         interrogators=("pRFPlot", "pRFFit"), recompute=_PRF + "gui:recompute_prf",
         background=True, prepare=_PRF + "driver:prepare_prf",
-        compute=_PRF + "driver:compute_prf", install=_PRF + "driver:install_prf"),
+        compute=_PRF + "driver:compute_prf", install=_PRF + "driver:install_prf",
+        recompute_writes_session=False),    # (its Recompute only shows the parameters)
         replace=True)
 
 

@@ -110,6 +110,46 @@ def test_merge_with_an_analysis_made_by_another_function_is_refused(sess, monkey
     assert FS.save_analysis(v, method="Merge") == path
 
 
+def test_a_refused_merge_is_reported_and_save_all_goes_on(sess, monkeypatch):  # noqa: F811
+    """A merge function that refuses -- filesave.MergeRefused, which pRFMergeParams raises for
+    two models' fits (analysis/prf/merge.py ModelMismatch) -- is reported as saveAnalysis' other
+    refusals: its message said, None returned, the file unchanged, the analysis kept in the
+    view, nothing raised. Save All skips that analysis and saves the next one."""
+    import copy
+
+    from mrpytools.plugins.registry import FUNCTIONS
+    v, _ = sess
+    monkeypatch.setattr(mlr, "warn", lambda m: None)
+    path = FS.save_analysis(v)
+    before = open(path, "rb").read()
+    own_merge = view_get(v, "analysis").get("mergeFunction")
+
+    def refuse(groupName, oldParams, newParams, oldData=None, newData=None):
+        raise FS.MergeRefused("(testRefusingMerge) Not merged: the two analyses disagree")
+
+    monkeypatch.setitem(FUNCTIONS, "testRefusingMerge", refuse)
+    second = copy.deepcopy(view_get(v, "analysis"))
+    view_set(v, "analysisMergeFunction", "testRefusingMerge")
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    assert FS.save_analysis(v, method="Merge") is None
+    assert warned == ["(testRefusingMerge) Not merged: the two analyses disagree"]
+    assert open(path, "rb").read() == before
+    assert view_get(v, "analysisNames") == ["corAnal"]
+    assert view_get(v, "analysis").mergeFunction == "testRefusingMerge"
+    # Save All: the refused analysis skipped, the next one saved
+    second.name = "second"
+    second.mergeFunction = own_merge
+    view_set(v, "newAnalysis", second)
+    assert view_get(v, "analysisNames") == ["corAnal", "second"]
+    warned.clear()
+    paths = FS.save_all_analyses(v, method="Merge")
+    assert len(paths) == 1 and paths[0].endswith(os.path.join("corAnal", "second.mat"))
+    assert os.path.isfile(paths[0]) and warned == [
+        "(testRefusingMerge) Not merged: the two analyses disagree"]
+    assert open(path, "rb").read() == before
+
+
 def test_save_and_load_overlays(sess, monkeypatch, tmp_path):  # noqa: F811
     v, _ = sess
     p = FS.save_overlay(v)                                               # current overlay 'ph'

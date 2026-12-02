@@ -45,6 +45,7 @@ import numpy as np
 from ..io import matfile
 from ..io import session as session_io
 from ..io.matfile import MatStruct, MatStructArray, as_list, is_empty
+from ..io.writeguard import ReadOnlySessionError
 from .mlr import mlr, mr_globals
 from .mlrutil import setext, stripext
 from .prefs import set_pref
@@ -351,7 +352,9 @@ def mr_save_view(v: View, home_dir=None, compress: bool = False) -> str | None:
     the file's groups (by name) and scans (by file name), and the analyses of a current group
     the file lacks are left out, with a warning (:func:`fit_view_to_groups`): MATLAB (viewSet
     curGroup -> mrErrorDlg) could not open the session otherwise. If that file cannot be read
-    (a MAT v7.3 file), mrLastView.mat is not written: a warning, and None is returned.
+    (a MAT v7.3 file), mrLastView.mat is not written: a warning, and None is returned. A failed
+    write raises MatlabError (mrErrorDlg's text), except in a session open read-only, whose
+    ReadOnlySessionError goes on as it is -- nothing written, reported as a warning (declined).
     """
     # (mrSetFigLoc('mrLoadRetGUI', figure position): GUI)
     from .panels import panels_cells
@@ -383,6 +386,8 @@ def mr_save_view(v: View, home_dir=None, compress: bool = False) -> str | None:
     view_settings.version = 2.0
     try:
         return session_io.save_last_view(home_dir, view, view_settings, compress=compress)
+    except ReadOnlySessionError:
+        raise                # (a session open read-only: kept as it is -- 'declined', a warning)
     except Exception as e:   # MATLAB: mrErrorDlg('(mrQuit) Could not save mrLastView.mat')
         from .viewget_analysis import MatlabError
         raise MatlabError(f"(mrQuit) Could not save mrLastView.mat: {e}") from e

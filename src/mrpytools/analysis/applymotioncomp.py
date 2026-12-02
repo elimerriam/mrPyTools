@@ -73,8 +73,8 @@ from ..io import nifti
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import read_tseries, save_new_tseries
 from ..mlab import cell_items, cell_row, mlength, num2str
-from ..render.interpn import normalize_method
-from .registration import warp_affine3, warp_affine_interp3
+from ..render.interpn import LazyLast, normalize_method
+from .registration import warp_affine3, warp_affine_interp3, warp_series_method
 
 __all__ = ["apply_motion_comp_transform", "prepare_apply_motion_comp_transform",
            "compute_apply_motion_comp_transform", "install_apply_motion_comp_transform",
@@ -274,7 +274,7 @@ def _top(item, items):
 # the warps
 # ==============================================================================================
 def warp_affine_interp3_frames(frames, n_frames, shape, frame, A, slice_times=None, bad_val=0.0,
-                               method="linear", *, warn=None):
+                               method="linear", *, warn=None, series=None):
     """``warpAffineInterp3(tseries,frame,A,sliceTimes,badVal,method)`` of a time series of
     ``n_frames`` frames of ``shape`` (ny, nx, nz) that is read a few frames at a time:
     ``frames(first, last)`` returns frames first..last (1-based, inclusive) as an array (ny, nx,
@@ -288,15 +288,19 @@ def warp_affine_interp3_frames(frames, n_frames, shape, frame, A, slice_times=No
     'nearest', which registration.py does not port) takes the sample nearest each point -- ties
     up, as interp3's nearest (render/imgproc.py) -- and badVal outside [1, n] on any axis.
 
-    'cubic' and 'spline' are registration.warp_affine_interp3 on a :class:`_FramesSeries` (an
-    object with ``shape`` = shape + (n_frames,) whose ``[..., k]`` reads frame k+1): 'cubic' reads
-    the frames around the ones asked for, 'spline' every frame of the series for each warped
-    frame (its time slopes are global), one frame at a time -- and when one of them holds a NaN,
-    registration's 'linear' instead (the port's rule, render/interpn.py: the same numbers as
-    'linear' here), its warning said through ``warn`` (None: ``mlr.warn``)."""
+    'cubic' and 'spline' are registration.warp_affine_interp3 on a :class:`_FramesSeries` (a
+    :class:`~mrpytools.render.interpn.LazyLast` whose frame k is frame k+1 read alone; ``series``:
+    the one to use -- the caller's, made once per scan, so that what its frames hold is checked
+    once for every warped frame; None: a new one): 'cubic' reads the frames around the ones asked
+    for, 'spline' every frame of the series for each warped frame (its time slopes are global),
+    one frame at a time -- and when any frame of the series holds a NaN or an Inf, registration's
+    'linear' instead (the port's rule for a series, render/interpn.py: the same numbers as
+    'linear' here), its warning said through ``warn`` (None: ``mlr.warn``). Compute decides that
+    once per scan, before its loop (:func:`compute_apply_motion_comp_transform`)."""
     method = normalize_method(method)
     if method in ("cubic", "spline"):
-        series = _FramesSeries(frames, n_frames, shape)
+        if series is None:
+            series = _FramesSeries(frames, n_frames, shape)
         return warp_affine_interp3(series, frame, A, slice_times, bad_val, method, warn=warn)
     ny, nx, nz = (int(s) for s in shape)
     st = (np.zeros(nz) if slice_times is None or np.size(slice_times) == 0
@@ -371,22 +375,17 @@ def warp_affine_interp3_frames(frames, n_frames, shape, frame, A, slice_times=No
     return out.reshape((ny, nx, nz), order="F")
 
 
-class _FramesSeries:
-    """A time series read through ``frames(first, last)`` as the 4-D array warp_affine_interp3
-    (and render/interpn.py's LazyLast) want: ``shape`` = shape + (n_frames,), ``a[..., k]`` the
-    0-based frame k as floats. Nothing but the requested frame is ever read."""
-
-    dtype = np.dtype(float)
+class _FramesSeries(LazyLast):
+    """A time series read through ``frames(first, last)`` as the series warp_affine_interp3 wants:
+    a :class:`~mrpytools.render.interpn.LazyLast` of shape + (n_frames,) whose frame k (0-based;
+    ``a[..., k]`` too) is frame k+1 as floats. Nothing but the requested frame is ever read, and
+    what each frame holds (a NaN, an Inf) is remembered once checked (the rule for a series)."""
 
     def __init__(self, frames, n_frames, shape):
         self._frames = frames
-        self.shape = tuple(int(s) for s in shape) + (int(n_frames),)
-        self.ndim = 4
+        super().__init__(self._read, tuple(int(s) for s in shape) + (int(n_frames),), float)
 
-    def __getitem__(self, key):
-        if not (isinstance(key, tuple) and len(key) == 2 and key[0] is Ellipsis):
-            raise IndexError("_FramesSeries is indexed [..., frame]")
-        k = int(key[1])
+    def _read(self, k):
         return np.asarray(self._frames(k + 1, k + 1), dtype=float)[..., 0]
 
 
@@ -684,18 +683,23 @@ def prepare_apply_motion_comp_transform(v, params, *, matlab_header=False):
     return job
 
 
-def _warp_frame(s, frames, frame, warn=None):
+def _warp_frame(s, frames, frame, warn=None, *, method=None, series=None):
     """applyMotionCompTransform.m:179-183: frame ``frame`` of the target warped by its transform
     -- warpAffine3(tseries(:,:,:,frame),transforms{frame},NaN,0,interpMethod), or with slice-time
     correction warpAffineInterp3(tseries,frame,transforms{frame},newSliceTimes,NaN,interpMethod)
-    -- in double; ``frames`` reads the target's frames (:class:`_Frames`). ``warn``: where the
-    warps say that a 'spline' of data with NaN was 'linear' (compute: ``job.messages.warn``)."""
+    -- in double; ``frames`` reads the target's frames (:class:`_Frames`). ``method``: the
+    interpolation method to use (None: the motion compensation's, ``s.interp_method``; compute
+    passes 'linear' for a 'spline' of a target holding a NaN or an Inf: the rule for a series);
+    ``series``: the target as a :class:`_FramesSeries` made once per scan (its frames' check
+    remembered). ``warn``: where the warps say that a 'spline' of data with NaN or Inf was
+    'linear' (compute: ``job.messages.warn``)."""
     transform = s.transforms[frame - 1]
+    method = s.interp_method if method is None else method
     if s.slice_times is not None:
         return warp_affine_interp3_frames(frames, s.total_frames, s.dims, frame, transform,
-                                          s.slice_times, np.nan, s.interp_method, warn=warn)
-    return warp_affine3(frames(frame, frame)[..., 0], transform, np.nan, 0, s.interp_method,
-                        warn=warn)
+                                          s.slice_times, np.nan, method, warn=warn,
+                                          series=series)
+    return warp_affine3(frames(frame, frame)[..., 0], transform, np.nan, 0, method, warn=warn)
 
 
 def compute_apply_motion_comp_transform(job, progress, cancelled):
@@ -703,8 +707,11 @@ def compute_apply_motion_comp_transform(job, progress, cancelled):
     the target warped by its transform (:func:`_warp_frame`), made single (saveNewTSeries'
     single()) and appended to the new scan's NIfTI file -- written as cbiWriteNifti writes it,
     header first (io/nifti.py NiftiFrameWriter) -- in a temporary folder in ``job.temp_dir``.
-    Reads the time series itself (no view, no mlr). A failure -- a full disk is an OSError of
-    the write -- or Cancel removes the folder. Returns an :class:`ApplyMotionCompResult`."""
+    Reads the time series itself (no view, no mlr). A 'spline' of a target whose frames hold a
+    NaN or an Inf anywhere is 'linear' for every frame of that scan, said once (the rule for a
+    series, render/interpn.py; registration.warp_series_method -- for 'spline' each frame is read
+    once more, before the loop). A failure -- a full disk is an OSError of the write -- or Cancel
+    removes the folder. Returns an :class:`ApplyMotionCompResult`."""
     folder = tempfile.mkdtemp(prefix="mrpytools-applymotioncomp-", dir=job.temp_dir)
     try:
         files = []
@@ -715,13 +722,20 @@ def compute_apply_motion_comp_transform(job, progress, cancelled):
                     f"{num2str(s.target_scan)}.  Please wait...")
             path = os.path.join(folder, f"scan{k + 1}{job.extension}")
             frames = _Frames(s.path, job.precision, s.dims, s.total_frames)
+            # one series per scan: a 'spline' is decided on all its frames, once (its check is
+            # remembered for every warpAffineInterp3 below); the warning goes to the job, as
+            # compute may run off the GUI thread
+            series = _FramesSeries(frames, s.total_frames, s.dims)
+            method = warp_series_method(series, s.interp_method,
+                                        in_time=s.slice_times is not None,
+                                        warn=job.messages.warn)
             with nifti.NiftiFrameWriter(path, s.dims + (s.total_frames,), s.scan_params.niftiHdr,
                                         "float32") as out:
                 for frame in range(1, s.total_frames + 1):
                     check_cancelled(cancelled)
                     progress(done / total, text)
-                    # (compute may run off the GUI thread: the warps' warnings go to the job)
-                    out.write(_warp_frame(s, frames, frame, job.messages.warn).astype(np.float32))
+                    out.write(_warp_frame(s, frames, frame, job.messages.warn, method=method,
+                                          series=series).astype(np.float32))
                     done += 1
             files.append(path)
         progress(1.0, "(applyMotionCompTransform) done")

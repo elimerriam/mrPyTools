@@ -23,7 +23,7 @@ import os
 import numpy as np
 
 from ..analysis.reconcile import feval, has_function
-from ..core.mlr import mlr
+from ..core.mlr import check_writable, mlr
 from ..core.mlrutil import fix_bad_chars, stripext
 from ..core.prefs import get_pref
 from ..core.view import view_get, view_set
@@ -32,9 +32,17 @@ from ..io import session as session_io
 from ..io.matfile import as_list, is_empty
 
 __all__ = ["save_analysis", "save_all_analyses", "save_overlay", "save_all_overlays", "load_overlays", "save_base",
-           "SAVE_METHODS"]
+           "SAVE_METHODS", "MergeRefused"]
 
 SAVE_METHODS = ("Merge", "Rename", "Overwrite")
+
+
+class MergeRefused(ValueError):
+    """A merge function (an analysis' or overlay's mergeFunction) refuses to join the old and
+    the new analysis -- e.g. pRFMergeParams for the fits of two models (analysis/prf/merge.py
+    ModelMismatch). saveAnalysis' Merge says the message (mlr.warn) and saves nothing, as its
+    other refusals: the file unchanged, the new analysis kept in the view; Save All goes on with
+    the other analyses."""
 
 
 def _save_method(filename, confirm, method):
@@ -74,7 +82,9 @@ def _function_name(analysis):
 def _merge_analyses(v, analysis_num, old, filename="", *, fix_function_mismatch=True):
     """Merge branch of saveAnalysis: returns the merged analysis or None (mismatch). The old
     file's analysis must have the new one's type and group (saveAnalysis.m:78) -- and, unless
-    ``fix_function_mismatch`` is False (MATLAB), have been made by the same function."""
+    ``fix_function_mismatch`` is False (MATLAB), have been made by the same function. A merge
+    function that refuses (:class:`MergeRefused`, e.g. pRFMergeParams for two models' fits) is
+    reported as the other refusals: its message said, None returned (nothing saved)."""
     current = view_get(v, "analysis", analysis_num)
     if old.type != current.type or old.groupName != current.groupName:
         mlr.warn("(saveAnalysis) Merge failed. Save analysis aborted.")
@@ -95,24 +105,29 @@ def _merge_analyses(v, analysis_num, old, filename="", *, fix_function_mismatch=
         mlr.warn(f"(saveAnalysis) Merge function {new.get('mergeFunction')} is not available, so "
                  "the old and new analyses cannot be merged. Save analysis aborted.")
         return None
-    old_p, old_d = feval(old.reconcileFunction, old.groupName, old.params, old.get("d"))
-    new_p, new_d = feval(new.reconcileFunction, new.groupName, new.params, new.get("d"))
-    merged_p, merged_d = feval(new.mergeFunction, new.groupName, old_p, new_p, old_d, new_d)
-    new.params, new.d = merged_p, merged_d
-    new_overlays = list(as_list(new.overlays)) if not is_empty(new.overlays) else []
-    for oo in (as_list(old.overlays) if not is_empty(old.overlays) else []):
-        matched = False
-        for k, no in enumerate(new_overlays):
-            if oo.type == no.type and oo.groupName == no.groupName:
-                matched = True
-                op, od = feval(oo.reconcileFunction, oo.groupName, oo.params, oo.data)
-                np_, nd = feval(no.reconcileFunction, no.groupName, no.params, no.data)
-                mp, md = feval(no.mergeFunction, no.groupName, op, np_, od, nd)
-                no.params, no.data = mp, md
-                mlr.disp(f"(saveAnalysis) Merged overlay {oo.name} from old analysis")
-        if not matched:
-            new_overlays.append(oo)
-            mlr.disp(f"(saveAnalysis) Added overlay {oo.name} from old analysis")
+    try:
+        old_p, old_d = feval(old.reconcileFunction, old.groupName, old.params, old.get("d"))
+        new_p, new_d = feval(new.reconcileFunction, new.groupName, new.params, new.get("d"))
+        merged_p, merged_d = feval(new.mergeFunction, new.groupName, old_p, new_p, old_d, new_d)
+        new.params, new.d = merged_p, merged_d
+        new_overlays = list(as_list(new.overlays)) if not is_empty(new.overlays) else []
+        for oo in (as_list(old.overlays) if not is_empty(old.overlays) else []):
+            matched = False
+            for k, no in enumerate(new_overlays):
+                if oo.type == no.type and oo.groupName == no.groupName:
+                    matched = True
+                    op, od = feval(oo.reconcileFunction, oo.groupName, oo.params, oo.data)
+                    np_, nd = feval(no.reconcileFunction, no.groupName, no.params, no.data)
+                    mp, md = feval(no.mergeFunction, no.groupName, op, np_, od, nd)
+                    no.params, no.data = mp, md
+                    mlr.disp(f"(saveAnalysis) Merged overlay {oo.name} from old analysis")
+            if not matched:
+                new_overlays.append(oo)
+                mlr.disp(f"(saveAnalysis) Added overlay {oo.name} from old analysis")
+    except MergeRefused as e:
+        # (the merge function's own message: why, and that the file is unchanged)
+        mlr.warn(str(e))
+        return None
     from ..io.matfile import MatStructArray
     new.overlays = MatStructArray(new_overlays, new_overlays[0].fieldnames) if new_overlays else None
     return new
@@ -121,11 +136,13 @@ def _merge_analyses(v, analysis_num, old, filename="", *, fix_function_mismatch=
 def save_analysis(v, analysis=None, confirm=False, method=None, *, fix_function_mismatch=True):
     """saveAnalysis: write ``<analysisDir>/<name>.mat``. Returns the path or None.
     ``fix_function_mismatch=False``: Merge as MATLAB, by type and group alone (module
-    docstring)."""
+    docstring). A session open read-only (the GUI's --read-only) raises ReadOnlySessionError
+    before anything is asked or written (io/writeguard.py)."""
     num = _analysis_index(v, analysis)
     if num is None:
         raise RuntimeError(f"Bad analysis name: {analysis}")
     name = view_get(v, "analysisName", num)
+    check_writable(what=f"Analysis {name}")
     directory = view_get(v, "analysisdir", None, num)
     filename = name + ".mat"
     if os.path.isfile(os.path.join(directory, filename)):
@@ -156,10 +173,16 @@ def save_analysis(v, analysis=None, confirm=False, method=None, *, fix_function_
 
 
 def save_all_analyses(v, confirm=False, method=None, *, fix_function_mismatch=True):
+    """saveAllAnalyses: save_analysis of every analysis of the view, in order. Returns the paths
+    written. An analysis whose merge is refused (said by _merge_analyses: its file unchanged)
+    or whose save is cancelled is skipped, and the others are saved all the same."""
     n = int(view_get(v, "numberofAnalyses") or 0)
-    return [p for p in (save_analysis(v, i, confirm, method,
-                                      fix_function_mismatch=fix_function_mismatch)
-                        for i in range(1, n + 1)) if p]
+    paths = []
+    for i in range(1, n + 1):
+        p = save_analysis(v, i, confirm, method, fix_function_mismatch=fix_function_mismatch)
+        if p:
+            paths.append(p)
+    return paths
 
 
 def _overlay_index(v, overlay, analysis_num):
@@ -172,13 +195,15 @@ def _overlay_index(v, overlay, analysis_num):
 
 
 def save_overlay(v, overlay=None, analysis=None, confirm=False, method=None):
-    """saveOverlay: write ``<overlayDir>/<analysisName>-<overlayName>.mat``. Returns the path or None."""
+    """saveOverlay: write ``<overlayDir>/<analysisName>-<overlayName>.mat``. Returns the path or
+    None. (A session open read-only: ReadOnlySessionError, nothing asked or written.)"""
     a_num = _analysis_index(v, analysis)
     o_num = _overlay_index(v, overlay, a_num)
     if o_num is None or is_empty(o_num):
         raise RuntimeError(f"Bad overlay name: {overlay}")
     o_num = int(np.ravel(o_num)[0])
     oname = view_get(v, "overlayName", o_num, a_num)
+    check_writable(what=f"Overlay {oname}")
     aname = view_get(v, "analysisName", a_num)
     directory = view_get(v, "overlaydir", None, a_num)
     filename = f"{aname}-{oname}.mat"
@@ -245,7 +270,9 @@ def load_overlays(v, files, start_path=None):
 
 def save_base(v, base=None, confirm=None, save_as=None):
     """saveAnat: write the base as a NIfTI file plus its ``.mat`` sidecar into the anatomy directory (or
-    ``save_as`` = a full file path). Returns the path or None."""
+    ``save_as`` = a full file path). Returns the path or None. A session open read-only refuses
+    the anatomy directory -- and a ``save_as`` inside its folder -- before anything is asked or
+    written (ReadOnlySessionError); a ``save_as`` elsewhere is written."""
     from ..io import nifti
     num = view_get(v, "currentBase") if base is None else (
         (view_get(v, "baseNames") or []).index(base) + 1 if isinstance(base, str) else int(base))
@@ -256,6 +283,10 @@ def save_base(v, base=None, confirm=None, save_as=None):
     bv = view_get(v, "baseVolume", num)
     ext = get_pref("niftiFileExtension") or ".img"
     name = view_get(v, "baseName", num)
+    if save_as:
+        check_writable(os.fspath(save_as), what=f"Base anatomy {name}")
+    else:
+        check_writable(what=f"Base anatomy {name}")
     path = os.fspath(save_as) if save_as else os.path.join(view_get(v, "anatomydir"), name + ext)
     if os.path.isfile(stripext(path) + ".mat") and confirm:
         if mlr.ask(f"{path} already exists. Overwrite?", ["Yes", "No"], "No") != "Yes":

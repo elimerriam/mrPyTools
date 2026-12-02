@@ -25,6 +25,7 @@ import struct
 import numpy as np
 
 from ..mlab import mround
+from .writeguard import check_write
 
 __all__ = ["write_tiff", "read_tiff", "im2uint8", "tiff_tags", "STRIP_SIZE_DEFAULT",
            "TAG_NAMES"]
@@ -74,7 +75,9 @@ def write_tiff(path, img, *, resolution=72.0, software=None, description=None,
     with :func:`im2uint8` first, as imwrite does. ``resolution`` (dots per inch, imwrite's
     'Resolution'), ``software`` and ``description`` (the Software and ImageDescription tags,
     written only when given) and ``rows_per_strip`` (default libtiff's, about 8 kB per strip).
-    Returns ``path``."""
+    Returns ``path``. Inside the folder of a session open read-only nothing is written
+    (io/writeguard.py)."""
+    check_write(path)
     a = im2uint8(img)
     if a.ndim == 3 and a.shape[2] == 1:
         a = a[:, :, 0]

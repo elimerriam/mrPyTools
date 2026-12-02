@@ -45,6 +45,8 @@ from collections.abc import Iterable
 
 import numpy as np
 
+from .writeguard import check_write
+
 __all__ = [
     "MatStruct",
     "MatStructArray",
@@ -883,7 +885,10 @@ def savemat(path, variables: dict, compress: bool = True, atomic: bool = True,
     ``compress=True`` matches MATLAB's default ``save`` (v7); ``compress=False`` matches
     ``save -v6`` (used for mrLastView.mat). Writes to a temporary file and renames it into
     place when ``atomic``. Returns the number of opaque values that were written as ``[]``.
+    Inside the folder of a session open read-only (the GUI's --read-only) nothing is written:
+    io/writeguard.py raises ``ReadOnlySessionError`` first.
     """
+    check_write(path)
     w = _Writer()
     chunks = [_header_bytes(header_text)]
     for name, value in variables.items():

@@ -257,8 +257,11 @@ def read_label(filename) -> np.ndarray:
 
 def _save_rois(save_dir, rois):
     """mlrImportFreesurferLabel's saveROI: each ROI into <saveDir>/<name>.mat as the variable
-    fixBadChars(name) with '.' made '_'."""
+    fixBadChars(name) with '.' made '_'. A saveDir inside the folder of a session open
+    read-only is refused before the folder is made (ReadOnlySessionError: io/writeguard.py)."""
     from ..io import matfile
+    from ..io.writeguard import check_write
+    check_write(save_dir, what="Import Freesurfer Label: saveDir")
     os.makedirs(save_dir, exist_ok=True)
     for roi in rois:
         savename = fix_bad_chars(roi.name, None, [(".", "_")])

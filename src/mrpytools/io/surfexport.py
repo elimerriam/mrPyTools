@@ -179,6 +179,8 @@ def mlr_export_off(filename, off, vertex_colors=None):
         text = stl_text(off.vtcs, off.tris, surface_name)
     else:
         text = obj_text(off.vtcs, off.tris, colors)
+    from .writeguard import check_write
+    check_write(filename)               # (inside a read-only session's folder: refused)
     try:
         with open(filename, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)

@@ -12,7 +12,7 @@ from ..core import memo
 # MATLAB round and gray(m) live in mlab; re-exported because many modules import them from here.
 from ..mlab import gray as matlab_gray
 from ..mlab import mround
-from .interpn import Gridded, normalize_method
+from .interpn import Gridded, _cmul_real, normalize_method
 
 __all__ = ["mround", "interp2", "interp3", "interp3_prepare", "mr_im_rotate", "conv2_same", "gaussian_kernel_2d",
            "rescale2rgb", "matlab_gray", "strel_disk", "strel_disk_lines", "strel_square",
@@ -55,12 +55,13 @@ def interp2(A, xq, yq, method: str = "linear", extrapval=None, *, matlab=None,
     picks ``floor(q + 0.5)`` (ties go up). 'linear' is bilinear on the enclosing cell; corners
     whose weight is exactly 0 do not contribute, so a query on a grid node returns that node's
     value and NaN propagates only from contributing neighbours. Both rules were measured in MATLAB
-    (validation/phase2_check.m primitives). A 'spline' of an ``A`` that holds a NaN is this
-    function's 'linear' (NaN outside without an extrapval), with one warning through ``warn``
-    (None: ``mlr.warn``) -- the port's rule (render/interpn.py). ``matlab``: MATLAB's NaN rules
-    (render/interpn.py :class:`~.interpn.Gridded`): 'cubic' counts a NaN of weight 0, and a
-    'spline' drops the rows that hold a NaN (griddedInterpolant sees A's columns first, rows last
-    -- interp_check.m part F confirms it).
+    (validation/phase2_check.m primitives). A 'spline' of an ``A`` that holds a NaN or an Inf is
+    this function's 'linear' (NaN outside without an extrapval), with one warning through ``warn``
+    (None: ``mlr.warn``) naming what ``A`` holds -- the port's rule (render/interpn.py).
+    ``matlab``: MATLAB's NaN rules (render/interpn.py :class:`~.interpn.Gridded`): 'cubic' counts a
+    NaN of weight 0, and a 'spline' drops the rows that hold a NaN (griddedInterpolant sees A's
+    columns first, rows last -- interp_check.m part F confirms it) and is NaN everywhere inside
+    when the rows it keeps hold an Inf.
     """
     A = np.asarray(A)
     xq = np.asarray(xq, dtype=float)
@@ -73,7 +74,7 @@ def interp2(A, xq, yq, method: str = "linear", extrapval=None, *, matlab=None,
 
 def _interp2_grid(A, xq, yq, method, extrapval):
     """interp2's 'nearest' and 'linear' of the array ``A`` at the float arrays ``xq``, ``yq`` --
-    also the 'linear' that a 'spline' of data with NaN is given (render/interpn.py)."""
+    also the 'linear' that a 'spline' of data with NaN or Inf is given (render/interpn.py)."""
     nr, nc = A.shape[0], A.shape[1]
     if extrapval is None:
         extrapval = np.nan
@@ -113,16 +114,19 @@ def _interp2_grid(A, xq, yq, method, extrapval):
     a01 = A[r0 - 1, c1 - 1]
     a10 = A[r1 - 1, c0 - 1]
     a11 = A[r1 - 1, c1 - 1]
-    top = _term(a00, 1 - tx) + _term(a01, tx)
-    bot = _term(a10, 1 - tx) + _term(a11, tx)
-    out[inside] = _term(top, 1 - ty) + _term(bot, ty)
+    with np.errstate(invalid="ignore"):                  # (an Inf and a -Inf in a cell: NaN)
+        top = _term(a00, 1 - tx) + _term(a01, tx)
+        bot = _term(a10, 1 - tx) + _term(a11, tx)
+        out[inside] = _term(top, 1 - ty) + _term(bot, ty)
     return out
 
 
 def _term(a, w):
-    """a*w, but 0 where the weight is exactly 0 (MATLAB: zero-weight NaN corners don't count)."""
+    """a*w, but 0 where the weight is exactly 0 (MATLAB: zero-weight NaN corners don't count).
+    Complex ``a``: numpy's product, except that an Inf in one part leaves the other part its
+    value (numpy's ``Inf * 0`` would make it NaN; render/interpn.py ``_cmul_real``)."""
     with np.errstate(invalid="ignore"):
-        return np.where(w == 0, 0, a * w)
+        return np.where(w == 0, 0, _cmul_real(a, w) if np.iscomplexobj(a) else a * w)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -132,8 +136,8 @@ def interp3_prepare(V, method: str = "linear", *, matlab=None, warn=None):
     """What :func:`interp3` can be given in place of V when one volume is sampled many times
     (getNewSpaceOverlay's slice loop): for 'cubic' and 'spline' the :class:`~.interpn.Gridded`
     interpolant of V (its edge samples or slopes made once, interp3's semantics -- a 'spline' of
-    a V with a NaN: V, for interp3's 'linear', the warning said here, once, through ``warn``),
-    otherwise V itself."""
+    a V with a NaN or an Inf: V, for interp3's 'linear', the warning said here, once, through
+    ``warn``), otherwise V itself."""
     if normalize_method(method) in ("cubic", "spline"):
         return Gridded(V, method, matlab=matlab, gi_order=_GI_ORDER_3D, warn=warn)
     return V
@@ -148,12 +152,14 @@ def interp3(V, xq, yq, zq, method: str = "linear", extrapval=None, *, matlab=Non
     with an extrapval -- MATLAB R2025b's rule, :func:`_nan_queries`).
     'nearest' picks ``floor(q + 0.5)``; 'linear' is trilinear, zero-weight corners ignored (as
     interp2); 'cubic' is cubic convolution ('linear' when a dimension has two samples) and
-    'spline' the not-a-knot spline; complex data allowed. A 'spline' of a V that holds a NaN is
-    this function's 'linear' (NaN outside without an extrapval), with one warning through
-    ``warn`` (None: ``mlr.warn``) -- the port's rule, render/interpn.py. ``matlab``: MATLAB's NaN
-    rules (render/interpn.py): 'cubic' counts a NaN of weight 0, a 'spline' drops the slices
-    (dim 3) that hold a NaN. V may be the result of :func:`interp3_prepare` (then ``method``,
-    ``matlab`` and ``warn`` are its)."""
+    'spline' the not-a-knot spline; complex data allowed (in 'linear' an Inf in one part of a
+    sample leaves the other part its value: render/interpn.py, "Complex data"). A 'spline' of a V
+    that holds a NaN or an Inf is this function's 'linear' (NaN outside without an extrapval),
+    with one warning through ``warn`` (None: ``mlr.warn``) naming what V holds -- the port's rule,
+    render/interpn.py. ``matlab``: MATLAB's NaN rules (render/interpn.py): 'cubic' counts a NaN
+    of weight 0, a 'spline' drops the slices (dim 3) that hold a NaN and is NaN everywhere inside
+    (the kept slices' range) when the slices it keeps hold an Inf. V may be the result of
+    :func:`interp3_prepare` (then ``method``, ``matlab`` and ``warn`` are its)."""
     if isinstance(V, Gridded):
         xq = np.asarray(xq, dtype=float)
         return V([np.asarray(yq, dtype=float), xq, np.asarray(zq, dtype=float)], extrapval)
@@ -169,7 +175,8 @@ def interp3(V, xq, yq, zq, method: str = "linear", extrapval=None, *, matlab=Non
 
 def _interp3_grid(V, xq, yq, zq, method, extrapval):
     """interp3's 'nearest' and 'linear' of the array ``V`` at the float arrays ``xq``, ``yq``,
-    ``zq`` -- also the 'linear' that a 'spline' of data with NaN is given (render/interpn.py)."""
+    ``zq`` -- also the 'linear' that a 'spline' of data with NaN or Inf is given
+    (render/interpn.py)."""
     nr, nc, npg = V.shape[0], V.shape[1], V.shape[2]
     if extrapval is None:
         extrapval = np.nan
@@ -197,10 +204,11 @@ def _interp3_grid(V, xq, yq, zq, method, extrapval):
     r1, c1, p1 = np.minimum(r0 + 1, nr), np.minimum(c0 + 1, nc), np.minimum(p0 + 1, npg)
     ty, tx, tz = y - r0, x - c0, z - p0
     acc = 0
-    for rr, wr in ((r0, 1 - ty), (r1, ty)):
-        for cc, wc in ((c0, 1 - tx), (c1, tx)):
-            for pp, wp in ((p0, 1 - tz), (p1, tz)):
-                acc = acc + _term(V[rr - 1, cc - 1, pp - 1], wr * wc * wp)
+    with np.errstate(invalid="ignore"):                  # (an Inf and a -Inf in a cell: NaN)
+        for rr, wr in ((r0, 1 - ty), (r1, ty)):
+            for cc, wc in ((c0, 1 - tx), (c1, tx)):
+                for pp, wp in ((p0, 1 - tz), (p1, tz)):
+                    acc = acc + _term(V[rr - 1, cc - 1, pp - 1], wr * wc * wp)
     out[inside] = acc
     return out
 

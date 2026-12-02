@@ -661,7 +661,11 @@ samples), warpAffine3 and warpAffineInterp3 with every method, and (part F, adde
 user's first run of 2026-12-01) probes of what that run left inferred: a NaN coordinate with
 another one outside, interp2's spline with NaN rows, several NaN slices, Inf in the data, the
 cubic NaN halo, the Horner order at infinite coordinates, 'nearest' a few ulps from .5 with a
-border. Errors are recorded, not raised; nothing is saved but the reference.
+border; part F2f (added 2026-12-02, `ref.scriptVersion` 3) probes what part F's one +Inf left
+inferred: a -Inf, an extrap with points outside, interpn, interp2 and 4-D interpn with an Inf,
++Inf and -Inf in one cell, a NaN in the first or last slice with an Inf in a kept one, a NaN and
+an Inf in one slice -- each spline probe with a 'linear' twin. Errors are recorded, not raised
+(part F: with the first frames of their stack); nothing is saved but the reference.
 
 `combinebase_check` writes `validation/reference_combinebase.mat` for `pytest
 tests/test_combine_basespace.py -rs`: on the example session's left flat, read only, the forward
@@ -671,7 +675,8 @@ sub2ind's "Out of range subscript." for NaN subscripts; B2 repeats them with a s
 lets NaN through, so that MATLAB's put-back numbers are recorded), and exportToNewGroup on a copy of
 the session it makes in a temporary folder (C). The real session is checked unchanged afterwards.
 The tests that need parts A2 / B2 / F skip until the scripts have been run again after
-2026-12-01 (`ref.scriptVersion`).
+2026-12-01, those of interp_check's part F2f until it has been run again after 2026-12-02
+(`ref.scriptVersion`).
 
 ## mrAlign validation against MATLAB (three scripts)
 
@@ -756,7 +761,10 @@ lsqnonlin (which algorithm it runs, also in pRFFit's seven-argument form), resam
 (B) the session: voxels chosen with the pRFNext r2 overlay, Raw scan 1 and Concatenation scan 1
 fitted as pRF.m calls pRFFit (through a temporary copy of pRFFit.m with recorder lines, checked
 against the original on one voxel) -- the prefit, gaussian with all three algorithms, the seven
-rfTypes on Raw scan 1, gaussian-hdr on the concatenation (where MATLAB is expected to stop).
+rfTypes on Raw scan 1, models/pRF_DoG_CSS.m called directly on Raw scan 1's stimulus (MATLAB's
+pRFFit never runs that file: its 'gaussian-DoG-CSS' fits divNorm, where the port's default fits
+pRF_DoG_CSS.m -- docs/differences.md), gaussian-hdr on the concatenation (where MATLAB is
+expected to stop).
 `MRPY_SLOW_TESTS=1` redoes every voxel's fits in Python.
 
 `prf_check` writes `validation/reference_prf.mat` for `pytest tests/test_prf_reference.py -rs`

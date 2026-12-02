@@ -15,7 +15,7 @@ from ..io.matfile import MatStruct, is_empty
 from ..io.mlrimage import read_nifti_header
 from ..io.tseries import load_tseries, save_new_tseries
 from ..mlab import as_row, cell_row
-from .registration import warp_affine3
+from .registration import warp_affine3, warp_series_method
 
 __all__ = ["average_tseries", "average_reconcile_params", "num2str_row", "INTERP_METHODS",
            "added_scan_file", "warp_methods", "average_dialog"]
@@ -238,8 +238,11 @@ def _average(v, view_base, view_ave, params, scan_list, shift_list, reverse_list
             mlr.disp(f"Transforming {group_name}:{scan} to match {group_name}:{base_scan} with transformation: "
                      + str(np.round(M, 2).tolist()))
             warped = np.empty(scan_dims + [n_frames])
+            # a scan is decided once: 'spline' with a NaN or Inf in any frame is 'linear' for every
+            # frame (registration.warp_series_method), said once -- never part spline, part linear
+            interp_scan = warp_series_method(ts, interp)
             for f in range(n_frames):
-                warped[:, :, :, f] = warp_affine3(ts[:, :, :, f], M, np.nan, 0, interp, scan_dims)
+                warped[:, :, :, f] = warp_affine3(ts[:, :, :, f], M, np.nan, 0, interp_scan, scan_dims)
                 progress(f"Warping image volumes for scan {scan}", (f + 1) / n_frames)
             ts = warped
         # Deviation (docs/differences.md, "Fixed on purpose"): averageTSeries.m adds the scans with

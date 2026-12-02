@@ -15,10 +15,13 @@ A click on a voxel the analysis fitted shows, in the graph window (selectGraphWi
   (pRFPlotMoveMouse) -- the figure's ``on_move``.
 
 The model comes from analysis/prf/fit.py pRFFit (getModelResponse with the voxel's stored
-params). A voxel the analysis did not fit -- or any voxel with Shift held down -- is fitted
-now (pRFFit's interrogator form: with Shift its parameter dialog asks again) and the four
-overlays get its values (overlayDataReplace), as MATLAB does; no figure then (pRFFit's own
-'pRFFit_getModelResidual' window shows the fit).
+params) -- computed with the model the analysis' voxels were fitted with, which its d names
+(:func:`analysis_model`: a 'gaussian-DoG-CSS' analysis MATLAB made holds pRF_divNorm fits, one
+the port made pRF_DoG_CSS fits; said once per analysis when it is not what the rfType runs
+now). A voxel the analysis did not fit -- or any voxel with Shift held down -- is fitted
+now (pRFFit's interrogator form, with the analysis' model; with Shift its parameter dialog asks
+again, and those parameters decide) and the four overlays get its values (overlayDataReplace),
+as MATLAB does; no figure then (pRFFit's own 'pRFFit_getModelResidual' window shows the fit).
 
 When the click is inside ROIs (and without Shift), the window 'pRFPlotROI' shows each ROI's
 voxels above the r2 overlay's minimum (pRFPlotROI): the RF coverage (circles of rfHalfWidth,
@@ -39,6 +42,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import memo
 from ..core.mlr import mlr
 from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, is_empty
@@ -46,7 +50,7 @@ from ..mlab import as_cell_items, mcolon, mround
 from .figure import BLACK, FigureSpec, Image, Panel, Trace
 
 __all__ = ["prf_plot", "pRFPlot", "PRFPlot", "prf_plot_roi_spec", "r2d", "plot_circle", "parula",
-           "plot_mean", "ROI_WINDOW", "START_T"]
+           "plot_mean", "analysis_model", "ROI_WINDOW", "START_T"]
 
 #: mlrSmartfig('pRFPlotROI','reuse')
 ROI_WINDOW = "pRFPlotROI"
@@ -108,6 +112,13 @@ def _overlay_data(v, scan, name):
     if num is None or is_empty(num):
         return None
     return view_get(v, "overlayData", scan, num)
+
+
+def _as3d(a) -> np.ndarray:
+    """An overlay as x by y by z: MATLAB drops trailing singleton dimensions (a one-slice scan's
+    overlay is 2-D) and indexes ``r2(x,y,z)`` all the same."""
+    a = np.asarray(a, dtype=float)
+    return a.reshape(a.shape + (1,) * (3 - a.ndim)) if a.ndim < 3 else a
 
 
 # ==============================================================================================
@@ -414,10 +425,55 @@ def _plot_roi(v, roi, d, a, r2, eccentricity, polar_angle, rf_half_width, shift_
 # ==============================================================================================
 # the interrogator
 # ==============================================================================================
-def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=True):
+#: the analyses (name, date) whose model pRFPlot has named already (said once per analysis): a
+#: registered memo cache (core/memo.py), emptied with the others by close_session / delete_view
+_MODEL_SAID = memo.register("plot.prfplot.model_said", limit=64)
+
+
+def analysis_model(a, scan):
+    """The model file the voxels of the pRF analysis ``a`` were fitted with, for scan ``scan``:
+    models.analysis_model of its d (the analysis' rfType and the d's parameter names, else the
+    rows of its params) -- else the one model its other scans hold --, None when nothing tells
+    (then pRFFit's dispatch decides). An analysis MATLAB's pRFv2 made with 'gaussian-DoG-CSS'
+    holds pRF_divNorm fits."""
+    from ..analysis.prf import models as M
+    fit = a.params.get("pRFFit") if a.get("params") is not None else None
+    rf_type = str(fit.get("rfType", "") or "gaussian") if fit is not None else "gaussian"
+    cells = list(as_cell_items(a.get("d"))) if a.get("d") is not None else []
+    if 1 <= scan <= len(cells):
+        name = M.analysis_model(rf_type, cells[scan - 1]) if cells[scan - 1] is not None \
+            else None
+        if name is not None:
+            return name
+    others = {M.analysis_model(rf_type, c) for c in cells if isinstance(c, MatStruct)}
+    others.discard(None)
+    return others.pop() if len(others) == 1 else None
+
+
+def _say_model(a, model, rf_type, matlab):
+    """Name the analysis' model once when it is not what its rfType runs now."""
+    from ..analysis.prf import models as M
+    if model is None or model == M.prf_model_name(rf_type, matlab):
+        return
+    key = (a.get("name"), a.get("date"))
+    if key in _MODEL_SAID:
+        return
+    _MODEL_SAID.put(key, True)
+    why = (" (MATLAB's pRFv2 fits the divNorm model for 'gaussian-DoG-CSS')"
+           if rf_type == "gaussian-DoG-CSS" and model == "pRF_divNorm" else "")
+    mlr.disp("(pRFPlot) The voxels of analysis '%s' (rfType '%s') were fitted with %s.m%s: its "
+             "model time courses and fits are computed with it" % (a.get("name"), rf_type, model,
+                                                                  why))
+
+
+def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=True,
+             matlab=False):
     """pRFPlot(v, overlayNum, scanNum, x, y, z, roi): the figure (module docstring) as a
     FigureSpec, or None where MATLAB prints why and returns, or when the voxel is fitted now.
-    ``show=False``: the spec only (no ROI window)."""
+    ``show=False``: the spec only (no ROI window). The model is the one the analysis' voxels
+    were fitted with (:func:`analysis_model`) -- for the stored voxels and for a voxel fitted
+    now --; with Shift the parameters asked again decide. ``matlab``: pRFFit's (MATLAB's
+    dispatch where the analysis does not tell)."""
     from ..analysis.prf.fit import pRFFit
     roi = list(roi or [])
     a = view_get(v, "analysis")
@@ -436,25 +492,31 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     ecc = _overlay_data(v, scan, "eccentricity")
     hw = _overlay_data(v, scan, "rfHalfWidth")
     xi, yi, zi = int(x) - 1, int(y) - 1, int(z) - 1
-    values = tuple(float(np.asarray(o, dtype=float)[xi, yi, zi]) for o in (r2, pa, ecc, hw))
+    values = tuple(float(_as3d(o)[xi, yi, zi]) for o in (r2, pa, ecc, hw))
     if not shift_down and show:
         _plot_roi(v, roi, d, a, r2, ecc, pa, hw, shift_down)
     dims = [int(q) for q in np.ravel(view_get(v, "scanDims", scan))[:3]]
     lin = xi + dims[0] * yi + dims[0] * dims[1] * zi + 1
     which = np.flatnonzero(np.ravel(np.asarray(d.linearCoords, dtype=float)) == lin)
     fit_params = a.params.pRFFit
+    rf_type = str(fit_params.get("rfType", "") or "gaussian")
+    model = analysis_model(a, int(scan))
+    if not shift_down:
+        _say_model(a, model, rf_type, matlab)
     if which.size == 0 or shift_down:
         if shift_down:
-            fit = pRFFit(v, overlay_num, scan, x, y, z, roi, shift_down=True)
+            fit = pRFFit(v, overlay_num, scan, x, y, z, roi, shift_down=True, matlab=matlab)
         else:
-            fit = pRFFit(v, overlay_num, scan, x, y, z, roi, fitTypeParams=fit_params)
+            fit = pRFFit(v, overlay_num, scan, x, y, z, roi, fitTypeParams=fit_params,
+                         model=model, matlab=matlab)
         if fit is None:
             return None
         for name, value in (("r2", fit.r2), ("polarAngle", fit.polarAngle),
                             ("eccentricity", fit.eccentricity), ("rfHalfWidth", fit.std)):
-            data = np.array(_overlay_data(v, scan, name), dtype=float, copy=True)
+            old = np.asarray(_overlay_data(v, scan, name), dtype=float)
+            data = _as3d(old).copy()
             data[xi, yi, zi] = float(np.ravel(value)[0])
-            view_set(v, "overlayDataReplace", data, name)
+            view_set(v, "overlayDataReplace", data.reshape(old.shape), name)
         mlr.refresh_display(view_get(v, "viewNum"))
         return None
     k = int(which[0])
@@ -462,7 +524,8 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     params = np.asarray(d.params, dtype=float)[:, k]
     params_info = d.get("paramsInfo")
     m = pRFFit(v, scan, x, y, z, stim=d.stim, getModelResponse=1, params=params.reshape(1, -1),
-               concatInfo=d.concatInfo, fitTypeParams=fit_params, paramsInfo=params_info)
+               concatInfo=d.concatInfo, fitTypeParams=fit_params, paramsInfo=params_info,
+               model=model, matlab=matlab)
     if m is None:
         return None
     plot = PRFPlot(d, m, (int(x), int(y), int(z)), values, str(fit_params.get("rfType", "")), r)

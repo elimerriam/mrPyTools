@@ -6,6 +6,13 @@ user interface: core/windows.py). The application ends when the last window clos
 it, File > Quit in any window, or the application's Quit (the Dock's, logging out: File > Quit of
 the asking window) is mrQuit (mrLastView.mat saved unless --read-only). Every main window is
 deleted when it closes (WA_DeleteOnClose): the first one too, which another window may outlive.
+
+``--read-only``: nothing is written into the session (core/mlr.py ``mlr.read_only``, for the
+whole process): every command that would write -- the analyses, motion compensation, Average,
+Concatenate, the imports that add scans, Edit > Scan's and Edit > Group's writers, the File
+menu's Save items, makeFlat, ... -- refuses before it runs, with a message in the status bar, and
+mrLastView.mat is not saved; files the user names outside the session's folder (the exports)
+are still written.
 """
 
 from __future__ import annotations
@@ -41,8 +48,11 @@ def main(argv=None) -> int:
                                 description="mrLoadRet main window (mrpytools)")
     p.add_argument("session", nargs="?", default=".", help="session directory (with mrSession.mat)")
     p.add_argument("--read-only", action="store_true",
-                   help="do not save mrLastView.mat when the last window is closed (or File > "
-                        "Quit); the windows Window > New Window opens are read-only too")
+                   help="write nothing into the session: the commands that would write (the "
+                        "analyses, motion compensation, Average, Concatenate, the imports that "
+                        "add scans, the Save items, ...) refuse with a message in the status "
+                        "bar, and mrLastView.mat is not saved when the last window is closed (or "
+                        "File > Quit); the windows Window > New Window opens are read-only too")
     args = p.parse_args(argv)
     home = os.path.abspath(os.path.expanduser(args.session))
     if not os.path.isfile(os.path.join(home, "mrSession.mat")):
@@ -63,7 +73,7 @@ def main(argv=None) -> int:
     log.debug("mrpytools %s GUI on %s (Python %s, Qt %s); log file %s", __version__, home,
               sys.version.split()[0], QtCore.qVersion(), log_file)
 
-    from ..core.mlr import open_session
+    from ..core.mlr import mlr, open_session
     from ..edit.plugins import load_selected_plugins
     from .mainwindow import MainWindow
     # mlrPlugin(v): the plugins selected in the selectedPlugins preference (Edit > Select
@@ -72,6 +82,9 @@ def main(argv=None) -> int:
     load_selected_plugins()
     os.chdir(home)                      # mrLoadRet runs in the session directory
     open_session(home)
+    # --read-only: the session is read-only from now on, for every window (the window sets it
+    # too when it opens its view)
+    mlr.read_only = bool(args.read_only)
     win = MainWindow(read_only=args.read_only)
     # deleted when it closes, as the windows New Window opens: closed while another window stays
     # open, it would otherwise only be hidden, keeping its 3-D scene, image and GPU buffers

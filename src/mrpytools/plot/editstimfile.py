@@ -830,10 +830,14 @@ class EditStimfile:
         stimfile (os.replace): the stimfile has its name all along, and a failure leaves it as it
         was (the backup just made removed). The question says when the file changed on disk
         since it was loaded. Returns ``{'path': ..., 'backup': ...}`` (backup None when there was
-        no original), or None."""
+        no original), or None. A stimfile inside the folder of a session open read-only (the GUI's
+        --read-only) is refused before the question -- ReadOnlySessionError, nothing written
+        (io/writeguard.py)."""
         i = self.index
         short = self.short[i]
         path = setext(self.stim_filenames[i], "mat")
+        from ..io.writeguard import check_write
+        check_write(path, what=f"Edit Stimfile: Save {short}")
         exists = os.path.isfile(path)
         fields = self.saved_fields()
         stem = self._backup_stem(path, now)

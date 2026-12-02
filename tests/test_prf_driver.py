@@ -713,3 +713,496 @@ def test_dialog_defaults_run_as_given(tmp_path, prf_session_dir):
     assert params.pRFFit.amplitudeRatio is None
     d = D.pRF(v, params, n_workers=1, save=False)
     assert d is not None and d.params.shape == (3, 12)
+
+
+# ----------------------------------------------------------------------------------------------
+# which model: 'gaussian-DoG-CSS' fits pRF_DoG_CSS.m (the user's decision of 2026-12-02), and an
+# analysis keeps the model its voxels were fitted with (continue, pRFPlot, merge)
+# ----------------------------------------------------------------------------------------------
+DOG = "gaussian-DoG-CSS"
+DOG_NAMES = ["x", "y", "rfWidth", "surroundWidth", "centerAmplitude", "surroundAmplitude",
+             "exponent"]
+DIVNORM_NAMES = ["x", "y", "centerWidth", "surroundWidth", "centerAmplitude", "surroundAmplitude",
+                 "actConst", "divConst"]
+
+
+def dog_session(tmp_path, monkeypatch, n_vox=4):
+    """A synthetic session (tmp_path) of ``n_vox`` voxels in a row, made from Gaussian RFs
+    convolved with pRFFit's canonical HRF, the bar stimulus (make_bar_stim) as every scan's.
+    Returns (view, warnings said, messages said): mlr.warn / mlr.disp recorded."""
+    from _session_factory import make_session
+    from mrpytools.analysis.prf.hrf import get_canonical_hrf
+    stim = make_bar_stim()
+    hrf = get_canonical_hrf(MatStruct(lengthInSeconds=25.0, timelag=1.0, tau=0.6, exponent=6.0,
+                                      offset=0.0, diffOfGamma=0.0), 1.5)
+    n = stim.im.shape[2]
+    data = np.zeros((n_vox, 1, 1, n), dtype=np.float32)
+    for k in range(n_vox):
+        cx, cy = -4.0 + 2.5 * k, 3.0 - 2.0 * k
+        rf = np.exp(-((stim.x - cx) ** 2 + (stim.y - cy) ** 2) / (2 * 1.5 ** 2))
+        resp = np.tensordot(rf, stim.im.astype(float), axes=([0, 1], [0, 1]))
+        resp = np.convolve(resp, np.ravel(hrf.hrf))[:n]
+        data[k, 0, 0] = 100 + 2 * resp / resp.max()
+    v = make_session(str(tmp_path / "dog"), [data], junk=0, tr=1.5, monkeypatch=monkeypatch)
+    monkeypatch.setattr(S, "get_stim", lambda *a, **k: [stim])
+    warns, said = [], []
+    mlr.warn, mlr.disp = warns.append, said.append
+    return v, warns, said
+
+
+def _cell(values):
+    c = np.empty((1, 1), dtype=object)
+    c[0, 0] = values
+    return c
+
+
+def _continue_params(v, restrict="None"):
+    """What pRFGUI's 'Continue existing analysis?' returns for the view's analysis."""
+    a = view_get(v, "analysis")
+    cont = a.params.copy(deep=False)
+    cont.restrict = restrict
+    cont.mergeAnalysis = True
+    cont.computedVoxels = _cell(a.d[0, 0].linearCoords)
+    return cont
+
+
+def matlab_made_dog_css(v, monkeypatch, coords=((1, 1, 1), (2, 1, 1))):
+    """An analysis as MATLAB's pRFv2 makes it with rfType 'gaussian-DoG-CSS': divNorm fits
+    (its prfModel's catch-all; models.DOG_CSS_MODEL = 'pRF_divNorm' is that dispatch), on the
+    ROI 'part', saved as Raw/pRFAnal/pRF.mat. Returns its d."""
+    from mrpytools.analysis.prf import models as M
+    _add_roi(v, "part", [list(c) for c in coords])
+    params = quick_params(v, [1], rfType=DOG, prefitOnly=1.0)
+    params.restrict = "ROI: part"
+    monkeypatch.setattr(M, "DOG_CSS_MODEL", "pRF_divNorm")
+    try:
+        d = D.pRF(v, params, n_workers=1)
+    finally:
+        monkeypatch.setattr(M, "DOG_CSS_MODEL", "pRF_DoG_CSS")
+    assert d.params.shape == (8, len(coords))
+    assert [str(s) for s in d.paramsInfo.paramNames] == DIVNORM_NAMES
+    return d
+
+
+def _spy_spawn(monkeypatch):
+    """Record each worker pool the driver starts (the processes' number): a list."""
+    spawned = []
+    real = D._spawn_executor
+
+    def spawn(n, static_file):
+        spawned.append(n)
+        return real(n, static_file)
+
+    monkeypatch.setattr(D, "_spawn_executor", spawn)
+    return spawned
+
+
+def test_dog_css_fits_its_own_model(tmp_path, monkeypatch):
+    """pRF with 'gaussian-DoG-CSS' fits pRF_DoG_CSS.m -- seven parameters, its paramsInfo, the
+    overlays from its centre (polarAngle, eccentricity) and centre width (rfHalfWidth) -- and
+    says models.DOG_CSS_WARNING once per run (with DOG_CSS_SAVE_NOTE when the run saves: MATLAB's
+    pRFPlot and Continue cannot use the analysis), also with two worker processes -- one voxel a
+    task, so that they start: said once, in prepare, never by a worker; the workers fit the
+    model the job names (a module switch set in the GUI process does not reach them, the job's
+    model does); matlab=True fits MATLAB's divNorm and says nothing."""
+    from mrpytools.analysis.prf import models as M
+    v, warns, _said = dog_session(tmp_path, monkeypatch)
+    params = quick_params(v, [1], rfType=DOG, prefitOnly=1.0)
+    d = D.pRF(v, params, n_workers=1, save=False)
+    assert d.params.shape == (7, 4) and [str(s) for s in d.paramsInfo.paramNames] == DOG_NAMES
+    assert warns.count(M.DOG_CSS_WARNING % "(pRF)") == 1 and len(warns) == 1
+    a = view_get(v, "analysis")
+    r2, pa, ecc, hw = (np.asarray(o.data[0, 0]).ravel(order="F") for o in a.overlays)
+    lin = d.linearCoords.ravel().astype(int) - 1
+    np.testing.assert_allclose(hw[lin], d.params[2], rtol=0)
+    np.testing.assert_allclose(ecc[lin], np.hypot(d.params[0], d.params[1]), rtol=1e-15)
+    np.testing.assert_allclose(pa[lin], np.arctan2(d.params[1], d.params[0]), rtol=1e-15)
+    assert np.all(r2[lin] > 0.5)
+    assert d.canonicalModel is not None
+    # a run that saves: the warning says what MATLAB cannot do with that analysis
+    warns.clear()
+    D.pRF(v, params, n_workers=1)
+    assert warns == [M.DOG_CSS_WARNING % "(pRF)" + M.DOG_CSS_SAVE_NOTE]
+    assert "MATLAB's pRFPlot and its Continue cannot use the analysis this run saves" in warns[0]
+    warns.clear()
+    d_m = D.pRF(v, params, n_workers=1, save=False, matlab=True)
+    assert d_m.params.shape == (8, 4) and warns == []
+    # two worker processes (one voxel a task: four tasks, so the processes start)
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 1)
+    spawned = _spy_spawn(monkeypatch)
+    d_2 = D.pRF(v, params, n_workers=2, save=False)
+    assert spawned == [2]
+    assert warns == [M.DOG_CSS_WARNING % "(pRF)"]          # (prepare's; no worker's)
+    np.testing.assert_array_equal(d_2.params, d.params)
+    # ... the switch set here: the job's model (divNorm) is fitted there too
+    monkeypatch.setattr(M, "DOG_CSS_MODEL", "pRF_divNorm")
+    warns.clear()
+    d_w = D.pRF(v, params, n_workers=2, save=False)
+    assert spawned == [2, 2] and d_w.params.shape == (8, 4) and warns == []
+    np.testing.assert_array_equal(d_w.params, d_m.params)
+
+
+def test_workers_get_the_precision_and_the_power(tmp_path, monkeypatch):
+    """The worker processes fit as the computing thread does under the GUI process' module
+    switches -- the job gives them the choices as values: fit.MATLAB_LM_SINGLE (MATLAB's
+    single-precision 'levenberg-marquardt') and models.DOG_CSS_LITERAL_POWER (pRF_DoG_CSS's power
+    as its file writes it, NaN where MATLAB's is complex). Two workers (one voxel a task: the
+    processes start) give one worker's numbers, and the switches change the numbers (else the
+    comparison would prove nothing)."""
+    from mrpytools.analysis.prf import fit as F
+    from mrpytools.analysis.prf import models as M
+    v, _warns, _said = dog_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 1)
+    spawned = _spy_spawn(monkeypatch)
+
+    def run(params, nw):
+        d = D.pRF(v, params, n_workers=nw, save=False)
+        return np.asarray(d.params), np.asarray(view_get(v, "analysis").overlays[0].data[0, 0])
+
+    lm = quick_params(v, [1], algorithm="levenberg-marquardt")
+    double, _ = run(lm, 1)
+    monkeypatch.setattr(F, "MATLAB_LM_SINGLE", True)
+    single1, r2_1 = run(lm, 1)
+    single2, r2_2 = run(lm, 2)
+    monkeypatch.setattr(F, "MATLAB_LM_SINGLE", False)
+    assert spawned == [2]
+    np.testing.assert_array_equal(single1, single2)
+    np.testing.assert_array_equal(r2_1, r2_2)
+    assert not np.array_equal(single1, double)
+    # pRF_DoG_CSS with a difference-of-gammas HRF: the literal power's models are NaN.
+    # (nelder-mead-bnd: 'levenberg-marquardt' stops on one of these voxels with lsqnonlin's
+    # "Square root error in trdog/quad1d" -- MATLAB's too -- when a parameter sits exactly on a
+    # bound: reported to the main session)
+    dog = quick_params(v, [1], rfType=DOG, diffOfGamma=1.0, algorithm="nelder-mead-bnd")
+    signed, r2_s = run(dog, 1)
+    monkeypatch.setattr(M, "DOG_CSS_LITERAL_POWER", True)
+    literal1, r2_l1 = run(dog, 1)
+    literal2, r2_l2 = run(dog, 2)
+    monkeypatch.setattr(M, "DOG_CSS_LITERAL_POWER", False)
+    assert spawned == [2, 2]
+    np.testing.assert_array_equal(literal1, literal2)
+    np.testing.assert_array_equal(r2_l1, r2_l2)
+    assert not np.array_equal(literal1, signed, equal_nan=True)
+    lin = np.arange(4)
+    assert np.all(r2_s.ravel()[lin] > 0.5) and not np.any(r2_l1.ravel()[lin] > 0.5)
+
+
+def test_dog_css_lm_from_a_parameter_on_its_bound(tmp_path, monkeypatch):
+    """'gaussian-DoG-CSS' with a difference-of-gammas HRF fitted with 'levenberg-marquardt': a
+    voxel whose surroundWidth sits exactly on its bound 0 with a step pointing out of it reaches
+    quad1d with b = 0 -- MATLAB's sign(0) stops lsqnonlin there ("Square root error in
+    trdog/quad1d", the whole run with it: optim.MATLAB_QUAD1D / matlab=True); the port takes the
+    reflected step, and every voxel is fitted."""
+    from mrpytools.analysis.prf import optim as O
+    v, _warns, _said = dog_session(tmp_path, monkeypatch)
+    calls = []
+    real = O._quad1d
+
+    def spy(x, ss, delta, matlab=None):
+        calls.append(float(ss @ x))
+        return real(x, ss, delta, matlab)
+    monkeypatch.setattr(O, "_quad1d", spy)
+    lm = quick_params(v, [1], rfType=DOG, diffOfGamma=1.0, algorithm="levenberg-marquardt")
+    d = D.pRF(v, lm, n_workers=1, save=False)
+    r2 = np.asarray(view_get(v, "analysis").overlays[0].data[0, 0]).ravel()[np.arange(4)]
+    assert 0.0 in calls                                    # (the b = 0 case was reached)
+    assert np.all(np.isfinite(np.asarray(d.params))) and np.all(r2 > 0.5)
+    monkeypatch.setattr(O, "MATLAB_QUAD1D", True)
+    with pytest.raises(ArithmeticError, match="trdog/quad1d"):
+        D.pRF(v, lm, n_workers=1, save=False)
+
+
+def test_continue_a_matlab_made_dog_css_analysis(tmp_path, monkeypatch):
+    """Continuing an analysis MATLAB made with 'gaussian-DoG-CSS' (divNorm fits) fits the new
+    voxels with divNorm too -- saying why, without the pRF_DoG_CSS warning -- and the merge
+    joins them: the file holds every voxel, all divNorm (eight parameters)."""
+    from mrpytools.analysis.prf import models as M
+    v, warns, _said = dog_session(tmp_path, monkeypatch)
+    from mrpytools.plugins import pRFv2
+    pRFv2.register()
+    d1 = matlab_made_dog_css(v, monkeypatch)
+    warns.clear()
+    d2 = D.pRF(v, _continue_params(v), n_workers=1)
+    assert d2.params.shape == (8, 2) and [str(s) for s in d2.paramsInfo.paramNames] == DIVNORM_NAMES
+    said = [w for w in warns if w.startswith("(pRF) Continuing analysis 'pRF'")]
+    assert len(said) == 1 and "pRF_divNorm.m" in said[0] and "pRF_DoG_CSS.m" in said[0]
+    assert "MATLAB's pRFv2 fits the divNorm model for 'gaussian-DoG-CSS'" in said[0]
+    assert M.DOG_CSS_WARNING % "(pRF)" not in warns
+    merged = view_get(v, "analysis")
+    assert merged.d[0, 0].params.shape == (8, 4)
+    assert sorted(merged.d[0, 0].linearCoords.ravel()) == [1, 2, 3, 4]
+    saved = loadmat(os.path.join(view_get(v, "homeDir"), "Raw", "pRFAnal", "pRF.mat"))["pRF"]
+    assert saved.d[0, 0].params.shape == (8, 4)
+    assert not set(d2.linearCoords.ravel()) & set(d1.linearCoords.ravel())
+    # the analysis is found in its file when the view does not hold it
+    view_set(v, "deleteAnalysis", view_get(v, "analysisNum", "pRF"))
+    a = D.analysis_to_continue(v, _continue_params_of(saved), 1)
+    assert a is not None and D.continue_models(a) == {1: "pRF_divNorm"}
+
+
+def _continue_params_of(a):
+    p = a.params.copy(deep=False)
+    p.mergeAnalysis = True
+    return p
+
+
+def test_continue_refuses_another_rftypes_model(tmp_path, monkeypatch):
+    """A continued analysis whose voxels hold another rfType's model than the settings can fit
+    (a script's params) is refused before anything is computed, saying why; the file stays."""
+    v, warns, _said = dog_session(tmp_path, monkeypatch)
+    _add_roi(v, "part", [[1, 1, 1], [2, 1, 1]])
+    params = quick_params(v, [1], prefitOnly=1.0)
+    params.restrict = "ROI: part"
+    D.pRF(v, params, n_workers=1)
+    path = os.path.join(view_get(v, "homeDir"), "Raw", "pRFAnal", "pRF.mat")
+    before = open(path, "rb").read()
+    cont = _continue_params(v)
+    cont.pRFFit = cont.pRFFit.copy(deep=False)
+    cont.pRFFit.rfType = "gaussian-css"
+    warns.clear()
+    assert D.pRF(v, cont, n_workers=1) is None
+    assert len(warns) == 1 and "cannot be continued with these settings" in warns[0]
+    assert "pRF_gaussian.m (rfType 'gaussian')" in warns[0] and "pRF_css.m" in warns[0]
+    assert open(path, "rb").read() == before
+
+
+def test_prf_plot_computes_the_analysis_model(tmp_path, monkeypatch):
+    """pRFPlot on an analysis MATLAB made with 'gaussian-DoG-CSS' computes its stored voxels'
+    model with divNorm (what d.paramsInfo names), saying so once per analysis, and fits a voxel
+    the analysis did not fit with divNorm too; on an analysis the port made it computes
+    pRF_DoG_CSS (no message: the rfType's own)."""
+    from mrpytools.analysis.prf import fit as F
+    from mrpytools.plot import prfplot as P
+    v, warns, said = dog_session(tmp_path, monkeypatch)
+    from mrpytools.plugins import pRFv2
+    pRFv2.register()
+    matlab_made_dog_css(v, monkeypatch)
+    P._MODEL_SAID.clear()
+    calls = []
+    real = F.pRFFit
+
+    def spy(*a, **k):
+        calls.append(k.get("model"))
+        return real(*a, **k)
+
+    monkeypatch.setattr(F, "pRFFit", spy)
+    said.clear()
+    spec = P.prf_plot(v, 1, 1, 1, 1, 1, [], show=False)
+    assert spec is not None and calls == ["pRF_divNorm"]
+    note = [s for s in said if s.startswith("(pRFPlot) The voxels of analysis 'pRF'")]
+    assert len(note) == 1 and "pRF_divNorm.m" in note[0]
+    # the model trace is divNorm's for the voxel's eight parameters
+    d = view_get(v, "d", 1)
+    k = list(d.linearCoords.ravel()).index(1)
+    m = real(v, 1, 1, 1, 1, stim=d.stim, getModelResponse=1, params=d.params[:, k],
+             concatInfo=d.concatInfo, fitTypeParams=view_get(v, "analysis").params.pRFFit,
+             paramsInfo=d.paramsInfo, model="pRF_divNorm", disp=lambda s: None)
+    np.testing.assert_array_equal(spec.panels[0].traces[2].y, np.ravel(m.modelResponse))
+    P.prf_plot(v, 1, 1, 2, 1, 1, [], show=False)
+    assert len([s for s in said if s.startswith("(pRFPlot) The voxels")]) == 1
+    # a voxel the analysis did not fit: fitted now with the analysis' model (its values go to
+    # the overlays by overlayDataReplace, which -- as MATLAB's -- refuses a one-slice scan's 2-D
+    # overlay: not checked here)
+    calls.clear()
+    assert P.prf_plot(v, 1, 1, 3, 1, 1, [], show=False) is None
+    assert calls == ["pRF_divNorm"]
+    # an analysis the port made: pRF_DoG_CSS, no message
+    params = quick_params(v, [1], rfType=DOG, prefitOnly=1.0)
+    params.saveName = "pRFdog"
+    D.pRF(v, params, n_workers=1, save=False)
+    calls.clear()
+    said.clear()
+    P.prf_plot(v, 1, 1, 1, 1, 1, [], show=False)
+    assert calls == ["pRF_DoG_CSS"] and not [s for s in said if "were fitted with" in s]
+    # what it named is a registered memo cache: closing the session empties it
+    from mrpytools.core import memo
+    assert memo.registered()["plot.prfplot.model_said"] is P._MODEL_SAID
+    assert len(P._MODEL_SAID) == 1
+    close_session()
+    assert len(P._MODEL_SAID) == 0
+
+
+def test_merge_refuses_two_models(tmp_path, monkeypatch):
+    """saveAnalysis' Merge of a pRF_DoG_CSS analysis into a file holding MATLAB's divNorm fits of
+    the same rfType: pRFMergeParams refuses (ModelMismatch, a filesave.MergeRefused) and
+    saveAnalysis reports it as its other refusals -- the message, naming both models, said;
+    None returned, nothing written, nothing raised; pRFMergeParams alone: two models refused,
+    one model merged."""
+    from mrpytools.edit.filesave import MergeRefused, save_analysis
+    v, warns, _said = dog_session(tmp_path, monkeypatch)
+    from mrpytools.plugins import pRFv2
+    pRFv2.register()
+    matlab_made_dog_css(v, monkeypatch)
+    path = os.path.join(view_get(v, "homeDir"), "Raw", "pRFAnal", "pRF.mat")
+    before = open(path, "rb").read()
+    params = quick_params(v, [1], rfType=DOG, prefitOnly=1.0)
+    d = D.pRF(v, params, n_workers=1, save=False)                    # (installed: 'pRF')
+    assert d.params.shape == (7, 4)
+    warns.clear()
+    assert save_analysis(v, "pRF", method="Merge") is None
+    assert len(warns) == 1
+    text = warns[0]
+    assert text.startswith("(pRFMergeParams) Not merged")
+    assert "pRF_divNorm.m" in text and "pRF_DoG_CSS.m" in text and "file is unchanged" in text
+    assert "MATLAB's pRFv2 fits the divNorm model for 'gaussian-DoG-CSS'" in text
+    assert open(path, "rb").read() == before
+    assert view_get(v, "analysis").d[0, 0].params.shape == (7, 4)        # (kept in the view)
+    assert issubclass(MG.ModelMismatch, MergeRefused)
+    # pRFMergeParams on its own
+    p_old = MatStruct(scanNum=np.array([[1.0]]), tseriesFile=np.array([["a"]], object),
+                      pRFFit=MatStruct(rfType=DOG))
+    d_dn = MatStruct(linearCoords=np.array([[1.0, 2.0]]), params=np.zeros((8, 2)),
+                     paramsInfo=MatStruct(paramNames=np.array(DIVNORM_NAMES, object)[None]),
+                     r=np.zeros((2, 1)))
+    d_dog = MatStruct(linearCoords=np.array([[3.0]]), params=np.zeros((7, 1)),
+                      paramsInfo=MatStruct(paramNames=np.array(DOG_NAMES, object)[None]),
+                      r=np.zeros((1, 1)))
+    with pytest.raises(MG.ModelMismatch):
+        MG.pRFMergeParams("Raw", p_old, p_old, _cell(d_dn), _cell(d_dog))
+    # (no paramsInfo: the parameter counts tell)
+    with pytest.raises(MG.ModelMismatch):
+        MG.pRFMergeParams("Raw", p_old, p_old, _cell(MatStruct(linearCoords=d_dn.linearCoords,
+                                                               params=d_dn.params, r=d_dn.r)),
+                          _cell(MatStruct(linearCoords=d_dog.linearCoords, params=d_dog.params,
+                                          r=d_dog.r)))
+    d_dn2 = d_dn.copy(deep=False)
+    d_dn2.linearCoords = np.array([[3.0]])
+    d_dn2.params = np.ones((8, 1))
+    d_dn2.r = np.ones((1, 1))
+    _mp, md = MG.pRFMergeParams("Raw", p_old, p_old, _cell(d_dn), _cell(d_dn2))
+    assert md[0, 0].params.shape == (8, 3)
+    # another rfType's model, on another scan: refused as well (one analysis, one model)
+    p_g = MatStruct(scanNum=np.array([[2.0]]), tseriesFile=np.array([["b"]], object),
+                    pRFFit=MatStruct(rfType="gaussian"))
+    old2 = np.empty((1, 2), dtype=object)
+    old2[0, 1] = MatStruct(linearCoords=np.array([[1.0]]), params=np.zeros((3, 1)),
+                           r=np.zeros((1, 1)))
+    with pytest.raises(MG.ModelMismatch, match="pRF_gaussian.m"):
+        MG.pRFMergeParams("Raw", p_g, p_old, old2, _cell(d_dn))
+    # every pair is compared: a scan that names neither its model nor its parameters does not
+    # hide a difference between two others
+    vague = MatStruct(linearCoords=np.array([[4.0]]), paramsInfo=MatStruct())
+    three = np.empty((1, 3), dtype=object)
+    three[0, 0], three[0, 1], three[0, 2] = vague, d_dn, d_dog
+    assert MG.first_mismatch(MG.fits_of("x", p_old, three)) is not None
+
+
+def _count_calls(monkeypatch, module, name):
+    """Count the calls of ``module.name`` (still calling it): a list of 1s."""
+    calls = []
+    real = getattr(module, name)
+    monkeypatch.setattr(module, name, lambda *a, **k: calls.append(1) or real(*a, **k))
+    return calls
+
+
+def test_continue_refuses_when_the_view_and_the_file_disagree(tmp_path, monkeypatch):
+    """The view holds a pRF_DoG_CSS analysis 'pRF' that was not saved; its file holds MATLAB's
+    divNorm fits. Continuing it in a run that saves -- whose Merge joins the file's analysis,
+    not the view's -- is refused before anything is read, asked or computed, naming both; the
+    file stays. Without saving (no merge) the view's analysis is continued, with its model.
+    analysis_to_continue: the file's when the run saves, else the view's."""
+    from mrpytools.plugins import pRFv2
+    v, warns, _said = dog_session(tmp_path, monkeypatch)
+    pRFv2.register()
+    matlab_made_dog_css(v, monkeypatch)                         # (file and view: divNorm)
+    path = os.path.join(view_get(v, "homeDir"), "Raw", "pRFAnal", "pRF.mat")
+    before = open(path, "rb").read()
+    params = quick_params(v, [1], rfType=DOG, prefitOnly=1.0)
+    params.restrict = "ROI: part"
+    D.pRF(v, params, n_workers=1, save=False)                   # the view's 'pRF': DoG-CSS
+    cont = _continue_params(v)
+    assert D.continue_models(D.analysis_to_continue(v, cont, 1)) == {1: "pRF_divNorm"}
+    assert D.continue_models(D.analysis_to_continue(v, cont, 1, save=False)) == \
+        {1: "pRF_DoG_CSS"}
+    stims = _count_calls(monkeypatch, S, "get_stim")
+    warns.clear()
+    assert D.pRF(v, cont, n_workers=1) is None
+    assert len(warns) == 1 and warns[0].startswith("(pRF) Analysis 'pRF' cannot be continued:")
+    assert "pRF_DoG_CSS.m" in warns[0] and "pRF_divNorm.m" in warns[0]
+    assert "the analysis in the view" in warns[0] and path in warns[0]
+    assert "Nothing was computed" in warns[0]
+    assert stims == [] and open(path, "rb").read() == before
+    # no save, no merge: the view's analysis is continued
+    warns.clear()
+    d = D.pRF(v, cont, n_workers=1, save=False)
+    assert d.params.shape == (7, 2) and open(path, "rb").read() == before
+
+
+def test_continue_refuses_other_parameters(tmp_path, monkeypatch):
+    """gaussian-hdr fitted without diffOfGamma (five parameters), continued with it switched on
+    (eight): refused in prepare, before any voxel is fitted -- saveAnalysis' Merge would refuse
+    afterwards (MATLAB's horzcat of 5 and 8 rows stops) --, the file unchanged; with the same
+    settings it is continued and merged. An analysis whose scans already hold two parameter
+    sets is refused before anything is read or asked."""
+    from mrpytools.io import session as session_io
+    from mrpytools.plugins import pRFv2
+    v, warns, _said = dog_session(tmp_path, monkeypatch)
+    pRFv2.register()
+    _add_roi(v, "part", [[1, 1, 1], [2, 1, 1]])
+    params = quick_params(v, [1], rfType="gaussian-hdr", prefitOnly=1.0)
+    params.restrict = "ROI: part"
+    D.pRF(v, params, n_workers=1)
+    path = os.path.join(view_get(v, "homeDir"), "Raw", "pRFAnal", "pRF.mat")
+    before = open(path, "rb").read()
+    cont = _continue_params(v)
+    cont.pRFFit = cont.pRFFit.copy(deep=False)
+    cont.pRFFit.diffOfGamma = 1.0
+    pools = _count_calls(monkeypatch, D, "FitPool")
+    warns.clear()
+    assert D.pRF(v, cont, n_workers=1) is None
+    assert len(warns) == 1 and "cannot be continued with these settings" in warns[0]
+    assert "x y rfWidth timelag tau)" in warns[0]
+    assert "x y rfWidth timelag tau amp2 timelag2 tau2)" in warns[0]
+    assert pools == [] and open(path, "rb").read() == before
+    d = D.pRF(v, _continue_params(v), n_workers=1)
+    assert d.params.shape == (5, 2) and view_get(v, "analysis").d[0, 0].params.shape == (5, 4)
+    # two parameter sets in one analysis (a second scan's d of eight rows): refused at once
+    a = session_io.load_analysis_file(path)
+    d1 = a.d[0, 0]
+    d2 = d1.copy(deep=False)
+    d2.params = np.zeros((8, np.asarray(d1.params).shape[1]))
+    info = d1.paramsInfo.copy(deep=False)
+    info.paramNames = np.array(["x", "y", "rfWidth", "timelag", "tau", "amp2", "timelag2",
+                                "tau2"], dtype=object)[None]
+    d2.paramsInfo = info
+    two = np.empty((1, 2), dtype=object)
+    two[0, 0], two[0, 1] = d1, d2
+    a.d = two
+    session_io.save_analysis_file(a, path)
+    view_set(v, "deleteAnalysis", view_get(v, "analysisNum", "pRF"))
+    stims = _count_calls(monkeypatch, S, "get_stim")
+    warns.clear()
+    assert D.pRF(v, _continue_params_of(a), n_workers=1) is None
+    assert len(warns) == 1 and warns[0].startswith("(pRF) Analysis 'pRF' cannot be continued:")
+    assert "scan 1: x y rfWidth timelag tau)" in warns[0] and "scan 2: x y rfWidth" in warns[0]
+    assert stims == []
+
+
+def test_install_reports_a_refused_merge(tmp_path, monkeypatch):
+    """A merge pRFMergeParams refuses at install -- the file got another model's fits after
+    prepare had checked it (another window's run) -- is said, saves nothing and raises nothing:
+    the new analysis is installed in the view and d returned."""
+    from mrpytools.io import session as session_io
+    from mrpytools.plugins import pRFv2
+    v, warns, _said = dog_session(tmp_path, monkeypatch)
+    pRFv2.register()
+    matlab_made_dog_css(v, monkeypatch)
+    job = D.prepare_prf(v, _continue_params(v), n_workers=1)
+    assert job is not None and job.scans[0].model == "pRF_divNorm"
+    path = os.path.join(view_get(v, "homeDir"), "Raw", "pRFAnal", "pRF.mat")
+    a = session_io.load_analysis_file(path)
+    d0 = a.d[0, 0].copy(deep=False)
+    d0.params = np.zeros((7, np.asarray(d0.params).shape[1]))
+    info = d0.paramsInfo.copy(deep=False)
+    info.paramNames = np.array(DOG_NAMES, dtype=object)[None]
+    d0.paramsInfo = info
+    a.d = _cell(d0)
+    session_io.save_analysis_file(a, path)
+    before = open(path, "rb").read()
+    result = D.compute_prf(job, lambda f=None, t=None: None, lambda: False)
+    warns.clear()
+    d = D.install_prf(v, result)
+    assert d is not None and d.params.shape == (8, 2)
+    assert [w for w in warns if w.startswith("(pRFMergeParams) Not merged")]
+    assert open(path, "rb").read() == before
+    assert view_get(v, "analysis").d[0, 0].params.shape == (8, 2)

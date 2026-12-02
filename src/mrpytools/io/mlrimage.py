@@ -1660,8 +1660,12 @@ def image_save(filename, data, h, *, shape=None, frames=None):
     be read -- leaves the files that were there as they were. MATLAB writes in place: it deletes
     an old .gz first (mlrImageSave.m:30), writes ``<name>.mat`` before the image and, for a
     '.gz' name, writes and then gzips ``<name>.nii`` beside it (an existing x.nii next to the
-    x.nii.gz is overwritten and removed); here nothing beside the targets is touched."""
+    x.nii.gz is overwritten and removed); here nothing beside the targets is touched. Inside the
+    folder of a session open read-only nothing is written -- not even the temporary folder --:
+    io/writeguard.py raises first."""
     filename = os.fspath(filename)
+    from .writeguard import check_write
+    check_write(filename)
     name, ext, compress = _save_names(filename)
     tf, h = is_header(h)
     if not tf:

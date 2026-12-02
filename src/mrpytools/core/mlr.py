@@ -42,6 +42,20 @@ there leaves ``mlr.unsaved_change`` set until a later save succeeds: the window 
 before it closes (:func:`confirm_quit`), and core/lastview.py's ``mr_save_view`` fits
 mrLastView.mat to the session on disk. Commands that save while they work (Average, Concatenate,
 motion compensation) ask once, before they start (:func:`check_session_file`).
+
+Read-only (not in MATLAB, which has no such mode): ``mlr.read_only`` -- set by the GUI started
+with ``--read-only`` (gui/app.py, and gui/mainwindow.py when a read-only window opens its view),
+cleared with the session (:meth:`MLRState.reset`) -- means that nothing is written into the
+session. The window refuses the commands that would write before their dialogs, with
+:func:`read_only_message` in the status bar (plugins/registry.py ``writes_session``,
+``read_only_refusal``); below them every writer the window can reach refuses whatever calls it
+(io/writeguard.py lists them): io/writeguard.py's
+:func:`~mrpytools.io.writeguard.check_write`, whose guard this module installs
+(:func:`check_writable` is the same check), raises :class:`ReadOnlySessionError` for a write into
+the session or to a path inside its folder -- and, for the session's data outside its folder
+(``anywhere``: makeFlat's patch, Import FreeSurfer subject's files), wherever it goes --, and
+:func:`save_session` / :func:`check_session_file` refuse at once. Scripts and tests never set the
+flag unless they mean it, so they write as before.
 """
 
 from __future__ import annotations
@@ -51,14 +65,17 @@ import os
 
 from ..io import matfile
 from ..io import session as session_io
+from ..io import writeguard
 from ..io.matfile import MatStruct, MatStructArray, as_list
 from ..io.session import SessionChangedError
+from ..io.writeguard import ReadOnlySessionError
 from . import memo
 from .ui import UserInterface
 
 __all__ = ["MLRState", "mlr", "mr_globals", "open_session", "save_session", "close_session",
            "as_struct_array", "SessionChangedError", "OVERWRITE", "CANCEL", "check_session_file",
-           "confirm_quit", "QUIT_WITHOUT_SAVING"]
+           "confirm_quit", "QUIT_WITHOUT_SAVING", "ReadOnlySessionError", "READ_ONLY_WHAT",
+           "read_only_message", "check_writable"]
 
 
 def as_struct_array(x) -> MatStructArray | None:
@@ -145,6 +162,11 @@ class MLRState:
         #: then holds changes the file lacks, until a save succeeds. confirm_quit asks about it;
         #: core/lastview.py mr_save_view fits mrLastView.mat to the file
         self.unsaved_change = None
+        #: the session is open read-only (the GUI's --read-only: gui/app.py, and gui/mainwindow.py
+        #: when a read-only window opens its view): nothing is written into it -- the window
+        #: refuses the commands that would write, and the writers refuse whatever calls them
+        #: (ReadOnlySessionError: io/writeguard.py, save_session). Goes with the session
+        self.read_only: bool = False
         self.version: float = 4.7
         self.views: list = []          # index = viewNum - 1; deleted views are None
         self.caches: list = []
@@ -334,7 +356,11 @@ def save_session(backup: bool = True, *, force: bool = False):
     change. A session that was never read from a file has no stamp to compare with -- one built
     in memory by a script or test -- and is written as before (mrInit writes its new
     mrSession.mat itself; opening the session afterwards stamps it); after viewSet homeDir the
-    new directory's mrSession.mat, if there is one, is compared with the stamp all the same."""
+    new directory's mrSession.mat, if there is one, is compared with the stamp all the same.
+
+    A session open read-only (``mlr.read_only``) is not written: :class:`ReadOnlySessionError`,
+    before anything else (the change stays in memory; ``mlr.unsaved_change`` is not set -- there
+    is nothing to ask about when the window closes)."""
     return _save_session(backup, force)
 
 
@@ -346,7 +372,11 @@ def check_session_file(command: str):
     :class:`SessionChangedError` before anything is computed or written (``command`` -- e.g.
     'Average time series' -- is named in the question and in the message). A Cancel here leaves
     no change of mrPyTools' in memory, so ``mlr.unsaved_change`` is not set. Nothing happens if
-    the file is unchanged (or the session has no stamp)."""
+    the file is unchanged (or the session has no stamp). A session open read-only
+    (``mlr.read_only``) raises :class:`ReadOnlySessionError` with :func:`read_only_message`
+    instead -- the command is not run, nothing is written."""
+    if mlr.is_open and mlr.read_only:
+        raise ReadOnlySessionError(read_only_message(command))
     if not mlr.is_open or mlr.session_stamp is None:
         return
     if session_io.session_change(mlr.home_dir, mlr.session_stamp) is None:
@@ -357,6 +387,7 @@ def check_session_file(command: str):
 def _save_session(backup, force, command=None):
     if not mlr.is_open:
         raise RuntimeError("no session open")
+    check_writable(what="mrSession.mat")        # (read-only: refused, nothing written)
     home, recorded = mlr.home_dir, mlr.session_stamp
     pending = session_io.PendingSessionFile(home, mlr.session, mlr.groups)
     overwritten, kept = None, None
@@ -591,3 +622,47 @@ def close_session():
         remove_panels()
     mlr.reset()
     memo.clear_all()
+
+
+# ----------------------------------------------------------------------------------------------
+# read-only (the GUI's --read-only): nothing is written into the session
+# ----------------------------------------------------------------------------------------------
+#: what :func:`read_only_message` says a command would do, unless told otherwise
+READ_ONLY_WHAT = "it writes into the session"
+
+
+def read_only_message(title, what=None) -> str:
+    """The status-bar message of a command that a session open read-only refuses before it runs:
+    ``title`` is its name in messages (a registry entry's ``title``: 'Correlation analysis'),
+    ``what`` why it is refused (default :data:`READ_ONLY_WHAT`)."""
+    return (f"{title}: not run -- the session is open read-only (--read-only), and "
+            f"{what or READ_ONLY_WHAT}. Open the session without --read-only to run it.")
+
+
+def check_writable(path=None, *, what=None, anywhere=False):
+    """Raise :class:`ReadOnlySessionError` -- write nothing -- when the session is open
+    read-only (``mlr.read_only``) and ``path`` is inside its folder (io/writeguard.py inside), or
+    ``path`` is None (a write into the session itself: mrSession.mat, a scan, an analysis, an ROI
+    of the session), or ``anywhere`` (the session's data outside its folder: makeFlat's patch,
+    Import FreeSurfer subject's files); ``what`` names it in the message. Nothing otherwise.
+    (io/writeguard.py check_write, whose guard is :func:`_read_only_guard`.)"""
+    writeguard.check_write(path, what=what, anywhere=anywhere)
+
+
+def _read_only_guard(path, what, anywhere=False):
+    """The guard io/writeguard.py's check_write asks while this module is loaded: while the
+    session is open read-only it refuses a write into the session (``path`` None), to a path
+    inside its folder, and -- ``anywhere`` -- to any path: :class:`ReadOnlySessionError`, with
+    io/writeguard.py's message. (A path is compared with the folder only while the session is
+    read-only: the comparison stats the path's folders.)"""
+    if not mlr.read_only:
+        return
+    if path is None:
+        raise ReadOnlySessionError(writeguard.not_written(what), None)
+    in_folder = bool(mlr.home_dir) and writeguard.inside(path, mlr.home_dir)
+    if not (in_folder or anywhere):
+        return
+    raise ReadOnlySessionError(writeguard.not_written(what, path, outside=not in_folder), path)
+
+
+writeguard.install(_read_only_guard)

@@ -529,7 +529,14 @@ def write_patch_off(surf, params):
     parent surface's path and dimensions, the patch's, and the parent vertex of each patch vertex)
     then the OFF BINARY big-endian body: counts (int32), vertices (x, y, 0; float32), faces
     (3, a, b, c, 0; int32, 0-based). Byte for byte what MATLAB writes for the same patch.
-    Returns the file's path."""
+    Returns the file's path. While the session is open read-only (the GUI's --read-only) nothing
+    is written, wherever the surfaces' folder is -- the subject's surfRelax folder, outside the
+    session (at work the NFS master copy) --: ReadOnlySessionError (io/writeguard.py
+    ``anywhere``; the window refuses the makeFlat click before this)."""
+    from ..io.writeguard import check_write
+    filename = _fullfile(params.path, params.flatFileName)
+    check_write(filename, what=f"makeFlat: the flat patch {os.path.basename(filename)}",
+                anywhere=True)
     flat = surf.flat
     locs = np.asarray(flat.locs2d, dtype=float)
     faces = np.asarray(flat.uniqueFaceIndexList, dtype=np.int64)
@@ -540,7 +547,6 @@ def write_patch_off(surf, params):
     tris = np.zeros((n_f, 5), dtype=np.int64)
     tris[:, 0] = 3
     tris[:, 1:4] = faces
-    filename = _fullfile(params.path, params.flatFileName)
     lines = ["#PATCH",
              "#parent_surface=%s" % _fullfile(params.path, params.innerCoordsFileName),
              "#parent_dimensions=%s %s %s" % (_fmt_i(_num(surf.inner.Nvtcs)),

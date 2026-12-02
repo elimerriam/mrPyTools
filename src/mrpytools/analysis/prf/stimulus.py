@@ -111,9 +111,12 @@ def clear_stim_cache():
 
 
 def window_read_only(v=None) -> bool:
-    """Whether the window showing view ``v`` -- else the asking window -- was opened read-only
-    (the GUI's ``--read-only``: gui/mainwindow.py MainWindow.read_only). False without windows
-    (scripts, tests)."""
+    """Whether the session is open read-only -- core/mlr.py ``mlr.read_only``, which the GUI's
+    ``--read-only`` sets for the whole process -- or the window showing view ``v`` (else the
+    asking window) was opened so (gui/mainwindow.py MainWindow.read_only, which agrees with it).
+    False for a writable session without such a window (scripts, tests)."""
+    if mlr.read_only:
+        return True
     ui = mlr.ui
     win = None
     if v is not None:
@@ -1008,12 +1011,18 @@ def write_stim_image(path, stim, *, var_name="pRFStimImage"):
     compared (the new variable as given, every other one as before), then moved into place --
     onto the file a symbolic link ``path`` points to (the link stays). Raises
     :class:`~mrpytools.io.matfile.MatFileError` for a file it cannot rewrite so (v7.3, big-endian)
-    -- nothing is written then."""
+    -- nothing is written then. A stimfile inside the folder of a session open read-only -- as
+    written, or the file its link points to, where the temporary file would go -- is refused
+    first (ReadOnlySessionError: io/writeguard.py)."""
     from ...io.matfile import _read_header, _Reader, _Writer, mat_diff
     from ...io.matsplice import top_level_elements
+    from ...io.writeguard import check_write
     import struct as _struct
     path = os.fspath(path)
     real = os.path.realpath(path)
+    name = f"saveStimImage: {os.path.basename(path)}"
+    check_write(path, what=name)            # (inside() resolves the link too)
+    check_write(real, what=name)            # (the real target: the temporary file goes there)
     buf, endian, _ = _read_header(real)
     if endian != "<":
         raise MatFileError("a big-endian MAT file cannot be edited in place")

@@ -996,7 +996,10 @@ def install_excepthook():
         try:
             if value.__traceback__ is None and tb is not None:
                 value = value.with_traceback(tb)
-            report_error(value, "(uncaught exception)")
+            # (something the user chose not to do -- a write refused in a session open
+            # read-only, a declined save -- is a warning, not a bug: its text alone)
+            report_error(value, None if getattr(value, "declined", False)
+                         else "(uncaught exception)")
         except BaseException:  # noqa: BLE001  (the hook itself must never fail)
             previous(etype, value, tb)
 

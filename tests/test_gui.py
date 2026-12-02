@@ -329,8 +329,11 @@ def test_analysis_menu_items_run_the_analyses(win, qtbot, monkeypatch):
     """Analysis > Motion Compensation (submenu), Average, Concatenate, Time Series Statistics,
     Correlation Analysis, Event Related Analysis and GLM Analysis call the Qt-free analyses with
     the window's view (their dialogs are tested separately), and View/Modify Params & Recompute
-    reruns the current analysis (the example session's corAnal) through the registry."""
+    reruns the current analysis (the example session's corAnal) through the registry. (Every
+    analysis is replaced here: the read-only window's session is made writable for the test,
+    _allow_session_writes.)"""
     calls = []
+    _allow_session_writes()
     import mrpytools.analysis.average as A, mrpytools.analysis.concat as C, mrpytools.analysis.motioncomp as M
     import mrpytools.analysis.tsstats as S
     import mrpytools.analysis.coranal as CA, mrpytools.analysis.eventrelated as ER
@@ -538,11 +541,14 @@ def test_handler_exception_shows_an_error_dialog_with_the_traceback(win, qtbot, 
 def _background_tsstats(win, monkeypatch, compute=None, slices=2):
     """Analysis > Time Series Statistics on scan 1 of the window's group (its scan dialog
     answered), on its first ``slices`` slices only, saving nothing into the example session.
-    ``compute`` replaces the compute stage. Returns (saved, jobs, compute threads)."""
+    ``compute`` replaces the compute stage. Returns (saved, jobs, compute threads). (The
+    read-only window's session is made writable for the test -- its save is replaced:
+    _allow_session_writes.)"""
     import threading
     import mrpytools.analysis.tsstats as S
     from mrpytools.core.mlr import mlr
     saved, jobs, threads = [], [], []
+    _allow_session_writes()
     monkeypatch.setattr("mrpytools.edit.filesave.save_analysis", lambda *a, **k: saved.append(1))
     monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1])       # the scan dialog
     real_prepare, real_compute = S.prepare_time_series_stats, S.compute_time_series_stats
@@ -756,7 +762,11 @@ def _fake_make_flat_stages(win, monkeypatch, started=None):
 
 
 def _choose_make_flat(win):
+    """makeFlat as the window's interrogator (Interrogate Overlay on). makeFlat writes a patch,
+    so the read-only window's session is made writable for the test (_allow_session_writes): the
+    tests fake its stages or cancel its dialog -- nothing is written."""
     from mrpytools.render.display import refresh_display
+    _allow_session_writes()
     q = refresh_display(win.v).roi[0]
     win._interrogate_action.trigger()                    # Plots > Interrogate Overlay on
     win.interrogatorEdit.setText("makeFlat")
@@ -1001,6 +1011,7 @@ def test_plots_menu_spike_detection(win, qtbot, monkeypatch):
     import mrpytools.core.mlr as M
     from mrpytools.core.view import view_get
     from mrpytools.plot import spikes as S
+    _allow_session_writes()               # (its save is replaced: computing is allowed then)
     monkeypatch.setattr(M, "save_session", lambda *a, **k: None)      # never the example session
     real_prepare = S.prepare_spike_detector
 
@@ -1156,8 +1167,9 @@ def test_new_graph_window_becomes_the_current_one(win, qtbot):
 def test_edit_scan_items_from_the_registry(win, monkeypatch):
     """Edit > Scan > Info and Transforms > sform run as registry items (the sform dialog is
     MATLAB's editable 'scanSform', edit/transforms.py; cancelled here: nothing asked, nothing
-    saved)."""
+    saved -- the read-only window's session is made writable for it: _allow_session_writes)."""
     from mrpytools.core.mlr import mlr
+    _allow_session_writes()
     seen = []
     monkeypatch.setattr(mlr, "params_dialog", lambda title, info, defaults=None, **k: seen.append(title))
     monkeypatch.setattr(mlr, "ask", lambda *a, **k: pytest.fail("no question after a Cancel"))
@@ -1640,7 +1652,9 @@ def test_marks_layer_on_images_and_surfaces(win, qtbot):
 
 @pytest.fixture
 def scan_win(qtbot, tmp_path, monkeypatch):
-    """A window on a small synthetic session in tmp_path (Edit > Scan writes files)."""
+    """A window on a small synthetic session in tmp_path (Edit > Scan writes files): a writable
+    window -- a read-only one refuses every command that writes into the session (--read-only,
+    since 2026-12-02); a mrLastView.mat, if one is written, goes into tmp_path too."""
     from _session_factory import make_session
     from mrpytools.core.mlr import mlr
     from mrpytools.gui.mainwindow import MainWindow
@@ -1650,7 +1664,7 @@ def scan_win(qtbot, tmp_path, monkeypatch):
     rng = np.random.default_rng(0)
     make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)
                                  for _ in range(2)], monkeypatch=monkeypatch)
-    w = MainWindow(read_only=True)
+    w = MainWindow(read_only=False)
     qtbot.addWidget(w)
     w.show()
     w.open_view()
@@ -3345,9 +3359,12 @@ def test_import_group_cancelled_keeps_the_panel(anat_win, qtbot, monkeypatch, se
     """File > Import > Group reads the chosen session before its dialog (here the example session
     itself: reading only); cancelling the dialog leaves the panel as it was -- its frame docked,
     its View menu item checked, the window still following it (closing the session it read
-    used to remove the open session's panels: the column and the item went for good)."""
+    used to remove the open session's panels: the column and the item went for good). (Import
+    Group writes into the session: the read-only window's session is made writable for the test,
+    whose dialog is cancelled -- _allow_session_writes.)"""
     from mrpytools.core import panels as P
     w = anat_win
+    _allow_session_writes()
     frame = _panel_shown(w, qtbot)
     (panel,) = P.view_panels(w.v)
     asked = []
@@ -4053,7 +4070,7 @@ def test_graph_window_draws_plotstims_filled(bare_ui, qtbot):
 def glm_win(qtbot, tmp_path, monkeypatch):
     """A window on a synthetic session in tmp_path (GLM_v2's analysis saves its file there): two
     scans of 4 x 5 x 3 voxels, 40 frames after a junk frame, linked to a stimvol stimfile with
-    two conditions (A, B)."""
+    two conditions (A, B). A writable window: a read-only one refuses the analysis."""
     from _session_factory import make_session
     from mrpytools.core.mlr import mlr
     from mrpytools.core.view import view_set
@@ -4076,7 +4093,7 @@ def glm_win(qtbot, tmp_path, monkeypatch):
     for s in (1, 2):
         view_set(v, "curScan", s)
         view_set(v, "stimfilename", "stim.mat")
-    w = MainWindow(read_only=True)
+    w = MainWindow(read_only=False)                 # (the analysis saves into tmp_path)
     qtbot.addWidget(w)
     w.show()
     w.open_view()
@@ -6698,3 +6715,320 @@ def test_prf_refused_in_a_read_only_window(qtbot, tmp_path, prf_session_dir, mon
     finally:
         w.v = None
         mlr.reset()
+
+
+# ------------------------------------------------- --read-only: nothing is written (2026-12-02)
+# A window opened read-only makes the session read-only (core/mlr.py mlr.read_only): the commands
+# that would write refuse before they run -- no dialog, the status bar says why -- and the writers
+# below them refuse whatever calls them (io/writeguard.py; tests/test_read_only.py). The win
+# fixture's window is such a window, on the example session: every saver these tests could reach
+# is replaced by a recorder too, so that nothing could be written even if a refusal failed.
+def _allow_session_writes():
+    """The read-only window of a test that runs a command which writes -- with every saver it
+    reaches replaced by the test, or its dialog cancelled -- makes the session writable for that
+    test (core/mlr.py ``mlr.read_only``, which the window set when it opened its view); the window
+    keeps its own read_only, so closing it still saves no mrLastView.mat. The fixtures' close of
+    the session clears the flag anyway (mlr.reset)."""
+    from mrpytools.core.mlr import mlr
+    mlr.read_only = False
+
+
+def _record_dialogs(monkeypatch):
+    """Every dialog the window's user interface could open, recorded instead (QtUI's services):
+    the list of (service, title)."""
+    asked = []
+    for service in ("params_dialog", "select_from_list", "ask_question", "ask_params",
+                    "get_file", "put_file", "get_directory", "info_dialog", "text_window"):
+        monkeypatch.setattr(QtUI, service,
+                            lambda self, *a, _s=service, **k: asked.append((_s, a[0] if a else None)))
+    return asked
+
+
+@pytest.mark.session
+def test_read_only_window_refuses_the_analyses_before_any_dialog(win, qtbot, monkeypatch):
+    """--read-only: Analysis > Correlation Analysis, GLM Analysis, GLM analysis (v2), Average
+    Time Series, Time Series Statistics, Motion Compensation, Concatenate -- and pRF Analysis
+    (v2) -- refuse before anything runs: no dialog, no driver called, nothing written, the status
+    bar '<title>: not run -- the session is open read-only (--read-only) ...'; the items stay
+    enabled (choosing one says why). Spike detection refuses only to compute (it saves); the
+    items that only read run; a second window (New Window) of the session refuses too."""
+    import importlib
+    from mrpytools.core.mlr import mlr, read_only_message
+    from mrpytools.plugins import pRFv2
+    from mrpytools.plugins.builtin import spike_detection_writes
+    from mrpytools.plugins.registry import menu_entry
+    assert win.read_only and mlr.read_only                # (the window made the session so)
+    ran = []
+    for module, fn in (("analysis.coranal", "cor_anal"), ("analysis.glm", "event_related_glm"),
+                       ("analysis.glmv2.analysis", "glm_analysis"),
+                       ("analysis.average", "average_tseries"),
+                       ("analysis.tsstats", "time_series_stats"),
+                       ("analysis.motioncomp", "motion_comp"),
+                       ("analysis.concat", "concat_tseries"),
+                       ("analysis.eventrelated", "event_related"),
+                       ("analysis.prf.driver", "pRF"),
+                       ("plot.spikes", "spike_detection_command")):
+        monkeypatch.setattr(importlib.import_module("mrpytools." + module), fn,
+                            lambda *a, _n=fn, **k: ran.append(_n))
+    monkeypatch.setattr("mrpytools.edit.filesave.save_analysis",
+                        lambda *a, **k: ran.append("save_analysis"))
+    monkeypatch.setattr("mrpytools.core.mlr.save_session", lambda *a, **k: ran.append("save"))
+    asked = _record_dialogs(monkeypatch)
+    win._update_registered_actions()
+    for name in ("corAnal", "eventRelatedGlm", "glmAnalysis", "averageTSeries",
+                 "timeSeriesStats", "motionComp", "concatTSeries", "eventRelated"):
+        action = win._registered_actions[name]
+        assert action.isEnabled(), name
+        action.trigger()
+        assert win.statusBar().currentMessage() == read_only_message(menu_entry(name).title), name
+    pRFv2.register()                                       # (no item in this window: by name)
+    win._run_registered("pRF")
+    assert win.statusBar().currentMessage() == read_only_message("pRF analysis (v2)")
+    assert ran == [] and asked == [] and not win._jobs.busy
+    computes = spike_detection_writes(win.v)
+    win._registered_actions["plotSpikeDetection"].trigger()
+    if computes:
+        assert ran == [] and win.statusBar().currentMessage() == \
+            read_only_message("Spike detection")
+    else:
+        assert ran == ["spike_detection_command"]          # (a stored one is only shown)
+    win._registered_actions["infoScanMenuItem"].trigger()  # (only reads: it runs)
+    assert asked == [("params_dialog", "Scan info")]
+    w2 = _new_window_from_menu(win)
+    try:
+        assert w2.read_only and mlr.read_only
+        w2._run_registered("corAnal")
+        assert w2.statusBar().currentMessage() == read_only_message("Correlation analysis")
+        assert "cor_anal" not in ran
+    finally:
+        w2.close()
+
+
+@pytest.mark.session
+def test_read_only_window_refuses_its_own_writing_items_and_makeflat(win, qtbot, monkeypatch):
+    """--read-only: every one of the window's own items that write into the session (the
+    window's record of them, ``_session_actions``: File > Base anatomy / Analysis / Overlay /
+    ROI > Save items, Write Readme.txt, Save mrSession, Edit > Edit mrSession, Edit > Group >
+    New / Delete / Edit Group) refuses before its dialog -- the status bar says why, nothing
+    runs; a click with the makeFlat interrogator refuses too (no job, no file). What they would
+    run -- the window's command methods and the savers -- are recorders: nothing could be written
+    even if a refusal failed. (Edit > Base Anatomy > Transforms > sform / base2scan are no longer
+    among them: they change the base in memory, test_read_only_window_base_transforms_in_memory.)"""
+    from mrpytools.core.mlr import mlr, read_only_message
+    ran = []
+    for target in ("mrpytools.edit.filesave.save_analysis", "mrpytools.edit.filesave.save_base",
+                   "mrpytools.roi.commands.cmd_save_rois", "mrpytools.core.mlr.save_session",
+                   "mrpytools.core.mrinit.mr_readme", "mrpytools.edit.objects.edit_session",
+                   "mrpytools.edit.objects.new_group", "mrpytools.edit.objects.delete_group",
+                   "mrpytools.edit.objects.edit_group", "mrpytools.analysis.makeflat.make_flat"):
+        monkeypatch.setattr(target, lambda *a, _t=target, **k: ran.append(_t))
+    for name in ("_file_command", "_roi_command", "_save_rois", "_save_session"):
+        monkeypatch.setattr(win, name, lambda *a, _n=name, **k: ran.append(_n))
+    asked = _record_dialogs(monkeypatch)
+    titles = sorted(set(win._session_actions.values()))
+    assert titles == ["Delete group", "Edit group", "Edit mrSession", "New group",
+                      "Save all analyses", "Save all overlays", "Save analysis",
+                      "Save base anatomy", "Save mrSession", "Save overlay", "Save ROIs",
+                      "Write Readme.txt"]
+    assert len(win._session_actions) == 14                 # (Save ROIs: three items)
+    for action, title in win._session_actions.items():
+        assert action.isEnabled(), title
+        win.statusBar().clearMessage()
+        action.trigger()
+        assert win.statusBar().currentMessage() == read_only_message(title), title
+    assert ran == [] and asked == []
+    # the makeFlat interrogator: refused at the click (not through _choose_make_flat, which
+    # makes the session writable)
+    from mrpytools.render.display import refresh_display
+    q = refresh_display(win.v).roi[0]
+    win._interrogate_action.trigger()
+    win.interrogatorEdit.setText("makeFlat")
+    win.interrogatorEdit.editingFinished.emit()
+    assert win._interrogator == "makeFlat"
+    win._mouse_clicked(int(q.x[0]), int(q.y[0]))
+    assert win.statusBar().currentMessage() == read_only_message(
+        "makeFlat", "it writes a flat patch into the surfaces' folder and installs it as a base")
+    assert ran == [] and not win._jobs.busy and mlr.read_only
+    win._interrogate_action.trigger()                      # (Interrogate Overlay off again)
+
+
+@pytest.mark.session
+def test_read_only_window_refuses_every_writer_of_the_registry(win, qtbot, monkeypatch):
+    """--read-only: every registry entry marked ``writes_session`` (True: the analyses -- pRF
+    (v2) too --, motion compensation, Apply MotionComp Transforms, Average, Concatenate, the
+    imports that add scans or groups, Edit > Scan's writers) refuses before it runs: no dialog,
+    nothing called (every entry's call is a recorder here), the status bar '<title>: not run --
+    the session is open read-only ...'; the items stay enabled."""
+    from mrpytools.core.mlr import read_only_message
+    from mrpytools.plugins import pRFv2
+    from mrpytools.plugins import registry as R
+    pRFv2.register()                                       # (no item in this window: by name)
+    ran = []
+    monkeypatch.setattr(R.MenuEntry, "call", lambda self, *a, **k: ran.append(self.name))
+    asked = _record_dialogs(monkeypatch)
+    win._update_registered_actions()
+    writers = [e for e in list(R.analysis_types()) + list(R.commands())
+               if e.writes_session is True and e.run is not None]
+    assert {e.name for e in writers} >= {"corAnal", "glmAnalysis", "pRF", "motionComp",
+                                          "averageTSeries", "concatTSeries", "addScanMenuItem",
+                                          "deleteScanMenuItem", "importGroupMenuItem"}
+    for e in writers:
+        action = win._registered_actions.get(e.name)
+        win.statusBar().clearMessage()
+        if action is not None:
+            assert action.isEnabled(), e.name
+            action.trigger()
+        else:
+            win._run_registered(e.name)
+        assert win.statusBar().currentMessage() == read_only_message(e.title), e.name
+    assert ran == [] and asked == [] and not win._jobs.busy and win.error_dialogs == []
+
+
+def _ro_tree(root):
+    """Every file and folder under ``root``: {relative path: (size, mtime_ns)} (as
+    tests/test_read_only.py's _tree)."""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            p = os.path.join(dirpath, name)
+            st = os.lstat(p)
+            out[os.path.relpath(p, root)] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+@pytest.fixture
+def ro_scan_win(qtbot, tmp_path, monkeypatch):
+    """scan_win's small synthetic session in tmp_path, in a read-only window: a refusal that
+    failed would write into tmp_path, never into the example data. Error dialogs are recorded
+    in ``w.error_dialogs`` (a test that leaves one there fails)."""
+    from _session_factory import make_session
+    from mrpytools.core.mlr import mlr
+    from mrpytools.gui.mainwindow import MainWindow
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(), box.detailedText())))
+    rng = np.random.default_rng(0)
+    make_session(str(tmp_path), [rng.normal(100, 5, (4, 5, 3, 8)).astype(np.float32)
+                                 for _ in range(2)], monkeypatch=monkeypatch)
+    w = MainWindow(read_only=True)
+    qtbot.addWidget(w)
+    w.show()
+    w.open_view()
+    w.error_dialogs = dialogs
+    yield w, tmp_path
+    w.v = None
+    mlr.reset()
+    if dialogs:
+        pytest.fail("error dialog(s) shown during the test:\n\n"
+                    + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
+
+
+def test_read_only_writer_refusal_is_a_status_bar_warning(ro_scan_win, qtbot, monkeypatch):
+    """A refusal below the commands -- mlrVol's Save volume (Edit > Scan > View in mlrVol,
+    Controls) aimed at a file inside the read-only session's folder: io/writeguard.py refuses
+    in mlrImageSave -- arrives as a warning in the status bar ('saved.nii: not written -- the
+    session is open read-only ...', no '(uncaught exception)'), not as an error dialog, and
+    nothing is written."""
+    from mrpytools.core.mlr import mlr
+    from mrpytools.plot import mlrvol as MV
+    w, root = ro_scan_win
+    assert w.read_only and mlr.read_only
+    target = root / "Raw" / "TSeries" / "saved.nii"
+    monkeypatch.setattr(w._ui, "put_file", lambda *a, **k: str(target))
+    w._update_registered_actions()
+    w._registered_actions["scanViewInMlrVolMenuItem"].trigger()
+    disp = MV.open_displays()[-1]
+    qtbot.waitUntil(disp.handle.window.isVisible, timeout=10000)
+    dlg = _mlrvol_dialog(w, "mlrVol coordinates")
+    assert dlg is not None
+    try:
+        dlg._rows["controls"].click()
+        ctl = _mlrvol_dialog(w, "mlrVol Controls")
+        assert ctl is not None
+        before = _ro_tree(root)
+        w.statusBar().clearMessage()
+        ctl._rows["save"].click()
+        qtbot.waitUntil(lambda: w.statusBar().currentMessage().startswith(
+            "saved.nii: not written -- the session is open read-only (--read-only)"),
+            timeout=5000)
+        assert "uncaught" not in w.statusBar().currentMessage()
+        assert w.error_dialogs == [] and not target.exists() and _ro_tree(root) == before
+    finally:
+        dlg._rows["close"].click()
+    qtbot.waitUntil(lambda: disp.closed, timeout=5000)
+
+
+@pytest.mark.session
+def test_read_only_window_view_modify_params_shows_and_refuses_recompute(win, qtbot,
+                                                                         monkeypatch):
+    """--read-only, View/Modify Params & Recompute on the restored corAnal (the main session's
+    call of 2026-12-02, open to the user's veto): the corAnal dialog opens with the analysis'
+    parameters; OK is refused before anything is computed -- the status bar 'View/Modify Params
+    & Recompute: Correlation analysis not recomputed -- the session is open read-only ...', no
+    job, nothing saved, the analysis unchanged --; Cancel cancels quietly."""
+    from mrpytools.core.view import view_get
+    from mrpytools.plugins import registry as R
+    ran = []
+    monkeypatch.setattr("mrpytools.edit.filesave.save_analysis",
+                        lambda *a, **k: ran.append("save_analysis"))
+    monkeypatch.setattr("mrpytools.core.mlr.save_session", lambda *a, **k: ran.append("save"))
+    asked = _record_dialogs(monkeypatch)
+    shown = []
+    monkeypatch.setattr(QtUI, "coranal_dialog",
+                        lambda self, group, params: shown.append(params) or params)
+    analysis = view_get(win.v, "analysis")
+    assert analysis.type == "corAnal"
+    win._update_registered_actions()
+    action = win._registered_actions["recomputeAnalysis"]
+    assert action.isEnabled()
+    win.statusBar().clearMessage()
+    action.trigger()
+    assert len(shown) == 1 and shown[0].groupName == "Averages"
+    assert win.statusBar().currentMessage() == R.recompute_read_only_message(
+        "Correlation analysis")
+    assert not win._jobs.busy and ran == [] and asked == [] and win.error_dialogs == []
+    assert view_get(win.v, "analysis") is analysis
+    monkeypatch.setattr(QtUI, "coranal_dialog",
+                        lambda self, group, params: shown.append(params))       # (Cancel)
+    win.statusBar().clearMessage()
+    action.trigger()
+    assert len(shown) == 2 and win.statusBar().currentMessage() == ""
+    assert not win._jobs.busy and ran == [] and win.error_dialogs == []
+
+
+@pytest.mark.session
+def test_read_only_window_base_transforms_in_memory(win, qtbot, monkeypatch):
+    """--read-only, Edit > Base Anatomy > Transforms > sform and base2scan (the main session's
+    call of 2026-12-02, open to the user's veto): the dialogs and the question run, the base --
+    the view's, not mrSession.mat's -- changes in memory as Paste sform's does, MATLAB's
+    incidental save of mrSession.mat is skipped (a recorder here: not called) and the status bar
+    says that nothing was saved. (Edit > Scan > Transforms, whose change is mrSession.mat's,
+    stays refused: test_read_only_window_refuses_every_writer_of_the_registry.)"""
+    from mrpytools.core.view import view_get
+    from mrpytools.edit import transforms as TR
+    saved = []
+    monkeypatch.setattr(TR, "save_session", lambda *a, **k: saved.append(1))
+    new = np.array(view_get(win.v, "baseSform"), dtype=float)
+    new[:3, 3] += [1.0, 2.0, 3.0]
+    b2s = np.array(view_get(win.v, "base2scan"), dtype=float)
+    answers = {"baseSform": {"sform": new}, "base2scan transformation": {"base2scan": b2s}}
+    titles = []
+
+    def dialog(title, info, defaults=None, **k):
+        titles.append(title)
+        values = {r[0]: r[1] for r in info}
+        values.update(answers.get(title, {}))
+        return values
+    monkeypatch.setattr(win._ui, "params_dialog", dialog)
+    monkeypatch.setattr(win._ui, "ask_question", lambda question, choices, default=None: "Yes")
+    xf = _submenu(_submenu(_top_menu(win, "Edit"), "Base Anatomy"), "Transforms")
+    by_text = {a.text(): a for a in xf.actions()}
+    assert not any(a in win._session_actions for a in by_text.values())
+    by_text["sform"].trigger()
+    np.testing.assert_array_equal(view_get(win.v, "baseSform"), new)
+    message = win.statusBar().currentMessage()
+    assert message.startswith("Changed the sform of ") and TR.READ_ONLY_NOT_SAVED in message
+    by_text["base2scan"].trigger()
+    assert TR.READ_ONLY_NOT_SAVED in win.statusBar().currentMessage()
+    assert titles == ["baseSform", "base2scan transformation"] and saved == []
+    assert win.error_dialogs == []

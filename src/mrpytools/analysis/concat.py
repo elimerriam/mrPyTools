@@ -60,7 +60,7 @@ from ..mlab import cell_row, hot
 from ..roi.commands import select_in_list
 from .projection import check_rois, project_out_mean_vector, project_out_mean_vector_params
 from .reconcile import default_reconcile_params
-from .registration import warp_affine3
+from .registration import warp_affine3, warp_series_method
 from .signalproc import apply_hipass, event_related_detrend, hipass_filter
 
 __all__ = ["concat_tseries", "concat_params_info", "concat_reconcile_params", "FILTER_TYPES",
@@ -510,8 +510,11 @@ def _concat_scans(v, view_base, view_concat, params, group_num, progress, matlab
                 # Fortran order, as the scans are read: each frame one block, and the whole the
                 # voxels x frames matrix projectOutMeanVector reshapes it into without a copy
                 data = np.empty(dims + [nfr], order="F")
+                # decided once per scan (registration.warp_series_method): 'spline' with a NaN or
+                # Inf in any frame is 'linear' for every frame, said once
+                interp_scan = warp_series_method(ts, params.warpInterpMethod)
                 for f in range(nfr):
-                    data[:, :, :, f] = warp_affine3(ts[:, :, :, f], M, np.nan, 0, params.warpInterpMethod, dims)
+                    data[:, :, :, f] = warp_affine3(ts[:, :, :, f], M, np.nan, 0, interp_scan, dims)
                 warped = True
         del ts                                 # (the series as read: once warped, not needed)
         ftype = str(params.filterType).lower()

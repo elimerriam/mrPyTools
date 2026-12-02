@@ -218,6 +218,17 @@ def _fresh_spline_nan_warnings():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _session_writable_after_the_test():
+    """core/mlr.py ``mlr.read_only`` (the GUI's --read-only) ends with the test that set it --
+    one that failed before its own ``finally``, or a read-only window whose close was refused,
+    would otherwise leave every later test's writes refused. (Torn down after the other fixtures,
+    the windows' included: autouse fixtures are set up first.)"""
+    yield
+    from mrpytools.core.mlr import mlr
+    mlr.read_only = False
+
+
 def _er_session_dir():
     env = os.environ.get("MRPY_TEST_ER_SESSION")
     for p in ([env] if env else DEFAULT_ER_SESSION):

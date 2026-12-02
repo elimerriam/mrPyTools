@@ -9,8 +9,9 @@ median. Part B (the user's retinotopy session, read only; MATLAB's raw voxel tim
 the reference, the stimulus is read from the stimfiles and checked against MATLAB's checksums):
 the first call's prefit, then per voxel the normalised series, the prefit's correlations and
 choice, the fits, the model response for fixed parameters, the objective at the prefit's start;
-the seven rfTypes; gaussian-hdr on the concatenation (MATLAB stops); the probe against the
-original pRFFit.
+the seven rfTypes; models/pRF_DoG_CSS.m called directly on Raw scan 1's stimulus (MATLAB's
+pRFFit never runs it: its 'gaussian-DoG-CSS' fits divNorm; the port's default runs it);
+gaussian-hdr on the concatenation (MATLAB stops); the probe against the original pRFFit.
 
 Tolerances, from where the two computations differ:
 
@@ -200,16 +201,71 @@ def _compare_model_response(got, want, label, single):
     want = np.asarray(want).ravel()
     got = np.asarray(got, dtype=float).ravel()
     assert got.size == want.size, f"{label}: {got.size} frames vs MATLAB {want.size}"
-    if np.iscomplexobj(want):
-        # pRF_DoG_CSS: a negative drive to a non-integer power -- complex in MATLAB, NaN here
-        real = np.imag(want) == 0
-        assert np.all(np.isnan(got[~real])), f"{label}: MATLAB complex where the port is not NaN"
-        want, got = np.real(want[real]), got[real]
+    # (only pRF_DoG_CSS's power is complex in MATLAB: compared by _check_dog_css)
+    assert not np.iscomplexobj(want), f"{label}: a complex MATLAB result"
     scale = _scale(want)
     if single:
         _close(got, want, label, atol=1e-4 * scale)
     else:
         _close(got, want, label, rtol=1e-12, atol=1e-12 * scale)
+
+
+def _dog_css_drive(fp, rf, hrf, pp, i, matlab, rel):
+    """pRF_DoG_CSS's drive for run ``i`` -- ``pPlus*B1 + pMinus*B2``, the junk frames dropped,
+    MATLAB's frame count with ``matlab`` -- with the stimulus products in double: the reference
+    for where the drive's sign is sure. Returns (drive, delta): ``delta`` = ``rel`` times the
+    drive's terms' scale, the bound of the products' error (1e-4: single precision, as every
+    model time course here; 1e-12: double)."""
+    op_double = M.StimOperator(fp.stim, double=True)
+    n = M._alloc_frames(fp, i, op_double, matlab)
+    junk = M._ci_item(fp, "totalJunkedFrames", i)
+    rf2 = M.gaussian_rf(fp.stimX, fp.stimY, pp.x, pp.y, pp.std2)
+    p_plus = M.convolve_model_response_with_hrf(
+        M.convolve_model_with_stimulus(op_double, rf, i, n), hrf)[0][junk:]
+    p_minus = M.convolve_model_response_with_hrf(
+        M.convolve_model_with_stimulus(op_double, rf2, i, n), hrf)[0][junk:]
+    drive = p_plus * pp.B1 + p_minus * pp.B2
+    delta = rel * (abs(pp.B1) * np.max(np.abs(p_plus)) + abs(pp.B2) * np.max(np.abs(p_minus)))
+    return drive, delta
+
+
+def _check_dog_css(got, want, drive, delta, exponent, label, literal):
+    """The port's pRF_DoG_CSS model ``got`` against MATLAB's ``want`` (complex where MATLAB's
+    power of a negative drive to a non-integer exponent is). Frames whose drive is within
+    ``delta`` of 0 are 'unsure' for a non-integer exponent: the two may see the drive's sign
+    differently there. ``literal`` (matlab=True, DOG_CSS_LITERAL_POWER: the file's formula): NaN
+    exactly where MATLAB is complex, but on unsure frames, and MATLAB's real values elsewhere.
+    The default (the sign-preserving power): ``sign(drive)`` times MATLAB's magnitude
+    ``hypot(real, imag)`` on every sure frame -- MATLAB's value where it is real (but minus it
+    for a negative drive to an even exponent), minus its principal value's magnitude where it is
+    complex --, and that magnitude on unsure frames. Values within what moving the drive by
+    ``delta`` moves ``|drive|^exponent`` (:func:`_matlab_power_mask_bound`)."""
+    want = np.asarray(want).ravel()
+    got = np.asarray(got, dtype=float).ravel()
+    assert got.size == want.size == drive.size, \
+        f"{label}: {got.size} frames vs MATLAB {want.size} (drive {drive.size})"
+    w_re, w_im = np.real(want).astype(float), np.imag(want).astype(float)
+    complex_frames = w_im != 0
+    unsure = (np.abs(drive) <= delta) & (not float(exponent).is_integer())
+    bound = _matlab_power_mask_bound(drive, float(exponent), delta)
+    magnitude = np.hypot(w_re, w_im)
+    scale = _scale(magnitude)
+    if literal:
+        nan = np.isnan(got)
+        bad = (nan != complex_frames) & ~unsure
+        assert not bad.any(), f"{label}: NaN where MATLAB is real or real where MATLAB is " \
+                              f"complex at frames {np.flatnonzero(bad) + 1}"
+        both = ~nan & ~complex_frames
+        err = np.abs(got[both] - w_re[both])
+        assert np.all(err <= bound[both] + 1e-12 * scale), \
+            f"{label}: model off by up to {err.max():.3g} (bound {bound[both].max():.3g})"
+        return
+    assert not np.isnan(got).any(), f"{label}: the sign-preserving power gave NaN"
+    expect = np.sign(drive) * magnitude
+    err = np.where(unsure, np.abs(np.abs(got) - magnitude), np.abs(got - expect))
+    bad = err > bound + 1e-12 * scale
+    assert not bad.any(), f"{label}: the signed power off at frames {np.flatnonzero(bad) + 1} " \
+                          f"(by up to {err[bad].max():.3g}, bound {bound[bad].max():.3g})"
 
 
 def test_models(ref):
@@ -261,7 +317,20 @@ def test_models(ref):
                 got = model.get_model_response(fpk, rf, hrf, pp, i, op, matlab=True)[0]
                 want = c[variant][f"run{i}"]
                 assert str(c[variant][f"class{i}"]) == "double", (label, variant, i)
-                _compare_model_response(got, want, f"{label} {variant} run {i}", single)
+                if name != "pRF_DoG_CSS":
+                    _compare_model_response(got, want, f"{label} {variant} run {i}", single)
+                    continue
+                # pRF_DoG_CSS: complex in MATLAB where its drive is negative (a surround
+                # amplitude of -0.3, exponent 0.8). matlab=True: the file's power, NaN there;
+                # the default, sign-preserving, on run 1 (run 2's frame count is the port's own
+                # there: test_dog_css_frames_of_a_concatenation in tests/test_prf_models.py)
+                drive, delta = _dog_css_drive(fpk, rf, hrf, pp, i, True, 1e-4 if single else 1e-12)
+                _check_dog_css(got, want, drive, delta, pp.exp, f"{label} {variant} run {i}",
+                               literal=True)
+                if i == 1:
+                    got = model.get_model_response(fpk, rf, hrf, pp, 1, op)[0]
+                    _check_dog_css(got, want, drive, delta, pp.exp,
+                                   f"{label} {variant} run 1 (signed)", literal=False)
 
 
 def test_scale_and_offset(ref):
@@ -504,7 +573,9 @@ def _ftp(rec):
 
 
 def _first(session, part, group, scan):
-    """The port's first call (pRF.m's, returnPrefit) on the view, with MATLAB's fitTypeParams."""
+    """The port's first call (pRF.m's, returnPrefit) on the view, with MATLAB's fitTypeParams
+    -- and MATLAB's model: its dispatch (``matlab=True``'s), which fits divNorm for
+    'gaussian-DoG-CSS' where the port's default fits pRF_DoG_CSS.m (test_dog_css_model_file)."""
     key = ("first", group, scan, str(part.fitTypeParams.rfType), int(_f(part.fitTypeParams.quickPrefit)))
     if key in session["cache"]:
         return session["cache"][key]
@@ -513,7 +584,8 @@ def _first(session, part, group, scan):
     view_set(v, "curGroup", view_get(v, "groupNum", group))
     stim = _stim(session, group, scan)
     fit0 = F.pRFFit(v, scan, None, None, None, stim=stim, fitTypeParams=_ftp(part.fitTypeParams),
-                    returnPrefit=True, disp=lambda s: None, warn=lambda s: None)
+                    returnPrefit=True, disp=lambda s: None, warn=lambda s: None,
+                    model=M.prf_model_name(str(part.fitTypeParams.rfType), matlab=True))
     session["cache"][key] = fit0
     return fit0
 
@@ -883,8 +955,10 @@ def _model_response_and_start(session, part, fit0, group, scan):
 
 
 def test_rf_types(session):
-    """The seven rfTypes (quick prefit, nelder-mead) on Raw scan 1. gaussian-DoG-CSS fits the
-    divNorm model in MATLAB too (its parameter names are divNorm's)."""
+    """The seven rfTypes (quick prefit, nelder-mead) on Raw scan 1. MATLAB fits the divNorm
+    model for gaussian-DoG-CSS (its parameter names are divNorm's): the port's calls here
+    reproduce MATLAB's dispatch (_first; the voxels' calls follow the paramsInfo given), while
+    its default fits pRF_DoG_CSS.m (test_dog_css_model_file)."""
     b = session["b"]
     part = b.get("rfTypes")
     if part is None or _err(part):
@@ -958,3 +1032,99 @@ def test_probe_is_pRFFit(ref):
     if b is None or "original" not in b or _err(b.original):
         pytest.skip("no comparison of the probe with the original recorded")
     assert int(_f(b.original.prefitEqual)) == 1 and int(_f(b.original.fitEqual)) == 1
+
+
+def _matlab_power_mask_bound(x, p, delta):
+    """How far ``|x|**p`` can move when the drive x moves by up to ``delta``: |f(|x|+delta) -
+    f(max(|x|-delta,0))| with f(t) = t**p (monotone for t >= 0)."""
+    a = np.abs(x)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        return np.abs((a + delta) ** p - np.maximum(a - delta, 0.0) ** p)
+
+
+def test_dog_css_model_file(session):
+    """models/pRF_DoG_CSS.m as MATLAB computes it, called directly (prffit_check's part B
+    'dogCss': MATLAB's pRFFit never runs that file -- its 'gaussian-DoG-CSS' fits divNorm, which
+    the paramsInfo of its first call recorded there confirms) on Raw scan 1's stimulus:
+    setParams with the session's stimulus extents, getFitParams, the RF, the HRF, and
+    getModelResponse for six parameter vectors. The products are single precision in both
+    (stim.im is single), summed in another order: the drive (centre and surround responses
+    weighted and summed) agrees to 1e-4 of its scale, as every model time course here, and the
+    model -- the drive to the exponent -- within what that moves ``|drive|**exp``. Where MATLAB's
+    power is complex (a negative drive, an exponent that is no integer) the port's default (the
+    sign-preserving power, the user's decision of 2026-12-02) gives minus the magnitude of
+    MATLAB's value, hypot(real, imag) = |drive|^exp, and the file's formula (matlab=True,
+    literal_power=True) NaN -- but for frames whose drive is within that rounding of 0, whose
+    sign the two may see differently (_check_dog_css). One run: the file's frame count
+    (runTransition(1,2)) is right, so the port's default and matlab=True count alike."""
+    b = session["b"]
+    part = b.get("dogCss")
+    if part is None or _err(part):
+        pytest.skip("MATLAB's dogCss part failed or missing: "
+                    f"{None if part is None else _err(part)}")
+    assert "pRF_DoG_CSS" in str(part.which)
+    names = [str(s) for s in _items(part.dispatchedParamNames)]
+    assert names == list(M.model_by_name("pRF_divNorm").param_names), \
+        "MATLAB's pRFFit was expected to run divNorm for 'gaussian-DoG-CSS'"
+    # MATLAB's power as the literal transcription in tests/test_prf_models.py computes it
+    base = _r(part.powerBase)
+    z = np.array([complex(q) ** 0.7 if q < 0 else complex(q ** 0.7) for q in base])
+    _close(z.real, part.powerReal, "power(base, 0.7) real", rtol=1e-14, atol=1e-15)
+    _close(z.imag, part.powerImag, "power(base, 0.7) imaginary", rtol=1e-14, atol=1e-15)
+    assert int(_f(part.power3IsReal)) == 1
+    _close(base ** 3, part.power3Real, "power(base, 3)", rtol=1e-15)
+    stim = _stim(session, "Raw", 1)
+    sc = part.stimChecks
+    for i, (shape, s, w) in enumerate(_stim_checks(stim)):
+        assert list(shape) == [int(q) for q in _f(sc.sz)[i]], "Raw 1 stimulus size"
+        assert s == _r(sc.sum)[i] and w == _r(sc.weighted)[i], "Raw 1 stimulus differs"
+    fp = _struct(part.fitTypeParams)
+    fp.rfType = "gaussian-DoG-CSS"
+    fp.stim = stim
+    fp.stimX, fp.stimY, fp.stimT = stim[0].x, stim[0].y, stim[0].t
+    fp.stimExtents = _f(part.stimExtents).reshape(1, -1)
+    fp.concatInfo = _struct(part.concatInfo)
+    model = M.model_by_name("pRF_DoG_CSS")
+    sp = model.set_params(fp.copy(deep=False))
+    want = part.setParams
+    assert [str(s) for s in _items(want.paramNames)] == list(sp.paramNames)
+    assert [str(s) for s in _items(want.paramDescriptions)] == list(sp.paramDescriptions)
+    for field in ("paramIncDec", "paramMin", "paramMax", "minParams", "maxParams", "initParams"):
+        _close(sp[field], want[field], f"pRF_DoG_CSS setParams {field}")
+    stim_dt = float(_f(part.stimDeltaT))
+    assert M.median(np.diff(_r(fp.stimT))) == stim_dt
+    op = M.StimOperator(stim)
+    for c in _items(part.cases):
+        prm = _r(c.params)
+        label = f"pRF_DoG_CSS {prm}"
+        assert not _err(c), f"{label}: MATLAB failed: {_err(c)}"
+        pp = model.get_fit_params(fp, prm)
+        for k, val in c.p.items():
+            if k == "canonical":
+                for kk, vv in val.items():
+                    if isinstance(vv, str):
+                        assert pp.canonical[kk] == vv, (label, kk)
+                    elif not is_empty(vv):
+                        _close(pp.canonical[kk], vv, f"{label} p.canonical.{kk}")
+            elif isinstance(val, str):
+                assert pp[k] == val, (label, k)
+            else:
+                _close(pp[k], val, f"{label} p.{k}")
+        rf = M.make_rf_gaussian(pp, fp)
+        np.testing.assert_allclose(rf.sum(), float(_f(c.rfModelSum)), rtol=1e-12, err_msg=label)
+        hrf = H.get_canonical_hrf(pp.canonical, stim_dt)
+        _close(hrf.hrf, c.hrf, f"{label} hrf", rtol=1e-12, atol=1e-15)
+        # the drive, in double (the reference for where a sign can flip)
+        drive, delta = _dog_css_drive(fp, rf, hrf, pp, 1, False, 1e-4)
+        want = _r(c.real) + 1j * _r(c.imag)
+        assert want.size == drive.size, f"{label}: {drive.size} frames vs MATLAB {want.size}"
+        assert int(np.sum(_r(c.imag) != 0)) == int(_f(c.nComplex))
+        for matlab in (False, True):
+            got = model.get_model_response(fp, rf, hrf, pp, 1, op, matlab=matlab)[0]
+            assert got.shape == drive.shape, (label, matlab)
+            _check_dog_css(got, want, drive, delta, pp.exp, f"{label} matlab={matlab}",
+                           literal=matlab)
+        # the file's power by its switch alone (models.DOG_CSS_LITERAL_POWER, pRFFit's
+        # literal_power): as matlab=True on one run
+        got = model.get_model_response(fp, rf, hrf, pp, 1, op, literal_power=True)[0]
+        _check_dog_css(got, want, drive, delta, pp.exp, f"{label} literal", literal=True)

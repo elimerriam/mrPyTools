@@ -23,11 +23,23 @@ reconcileFunction, mergeFunction, the overlays' interrogator) into the analysis 
 the tests check that they match the registrations here. The five analyses run in three stages
 (core/jobs.py), named by their ``prepare``/``compute``/``install``; ``background=True`` lets the
 GUI compute them in a worker thread with a Cancel button.
+
+``writes_session`` marks what a session open read-only (the GUI's --read-only) refuses before it
+runs (plugins/registry.py read_only_refusal): every analysis (an AnalysisType writes by
+default), motion compensation, Apply MotionComp Transforms, Average, Concatenate, Spike
+detection when it would compute (and save) the spike information, File > Import > Group and Time
+Series, Edit > Scan's Add / Paste / Delete Scan, Transforms, Link / Unlink Stimfile; the makeFlat
+interrogator. View/Modify Params & Recompute runs: the analysis' dialogs show its parameters and
+only the recompute after OK is refused (registry.recompute_analysis; refused before its dialog
+only for a recompute that computes without the job runner -- none of the built-ins). What only
+reads, installs in memory (Combine/Transform, ROI > Transform, the base and ROI imports, Import
+Overlay) or writes a file the user chooses (the exports, Edit Stimfile's and mlrVol's own Save)
+stays: io/writeguard.py refuses such a file inside the session's folder.
 """
 
 from .registry import (AnalysisType, MenuCommand, recompute_analysis, recompute_done,
-                       register_analysis, register_command, register_function,
-                       register_interrogator)
+                       recompute_writes_session, register_analysis, register_command,
+                       register_function, register_interrogator)
 
 _A = "mrpytools.analysis."
 _I = "mrpytools.plot.interrogators:"
@@ -81,6 +93,18 @@ def _no_transforms(result):
     return "No associated motion correction transforms" if result is None else None
 
 
+def spike_detection_writes(v) -> bool:
+    """Plots > Spike detection's ``writes_session`` rule: it writes into the session when the
+    current scan has no stored spike information -- mlrSpikeDetector then computes it and saves
+    it into mrSession.mat (viewSet spikeinfo, saveSession); a stored one is only shown."""
+    from ..core.view import view_get
+    from ..io.matfile import is_empty
+    if v is None:
+        return True
+    info = view_get(v, "spikeInfo", view_get(v, "curScan"), view_get(v, "curGroup"))
+    return info is None or is_empty(info)
+
+
 # -- reconcile / merge functions (feval): isanalysis' and isoverlay's defaults. corAnal's own two
 #    come with its registration below.
 register_function("defaultReconcileParams", _R + "default_reconcile_params")
@@ -90,10 +114,14 @@ register_function("defaultMergeParams", _R + "default_merge_params")
 #    (mrGetPref('systemInterrogators'), which defaultInterrogators always includes: timecoursePlot,
 #    makeFlat, searchForVoxel), then the analyses' (each analysis below names its own). makeFlat
 #    acts rather than plots: it makes a flat base in the background (analysis/makeflat.py), so it
-#    is given the GUI's job runner and no graph window opens for it. searchForVoxel opens its own
-#    dialog and marks the voxel on the main image (plot/searchvoxel.py); it returns no figure
+#    is given the GUI's job runner and no graph window opens for it -- and it writes a flat patch
+#    beside the surfaces (the subject's surfRelax folder) and installs it: a session open read-only
+#    refuses the click. searchForVoxel opens its own dialog and marks the voxel on the main image
+#    (plot/searchvoxel.py); it returns no figure
 register_interrogator("timecoursePlot", _I + "time_course_plot")
-register_interrogator("makeFlat", _A + "makeflat:make_flat", background=True)
+register_interrogator("makeFlat", _A + "makeflat:make_flat", background=True,
+                      writes_session="it writes a flat patch into the surfaces' folder and "
+                                     "installs it as a base")
 register_interrogator("searchForVoxel", "mrpytools.plot.searchvoxel:search_for_voxel")
 register_interrogator("corAnalPlot", _I + "cor_anal_plot")
 register_interrogator("timeSeriesStatsPlot", _I + "time_series_stats_plot")
@@ -133,28 +161,30 @@ register_interrogator("roisConfidenceInterval",
 _MC = "/Analysis/Motion Compensation"
 register_command(MenuCommand(
     name="motionComp", label="Full Motion Comp", menu=_MC, title="Motion compensation",
-    run=_A + "motioncomp:motion_comp", wait_cursor=True))
+    run=_A + "motioncomp:motion_comp", wait_cursor=True, writes_session=True))
 register_command(MenuCommand(
     name="motionCompWithinScan", label="Within Scans", menu=_MC,
     title="Within-scan motion compensation", run=_A + "motioncomp:motion_comp_within_scan",
-    wait_cursor=True))
+    wait_cursor=True, writes_session=True))
 register_command(MenuCommand(
     name="motionCompBetweenScans", label="Between Scans", menu=_MC,
     title="Between-scan motion compensation", run=_A + "motioncomp:motion_comp_between_scans",
-    wait_cursor=True))
+    wait_cursor=True, writes_session=True))
 register_command(MenuCommand(
     name="sliceTimeCorrect", label="Slice Time Correction (only)", menu=_MC,
-    title="Slice time correction", run=_A + "motioncomp:slice_time_correct", wait_cursor=True))
+    title="Slice time correction", run=_A + "motioncomp:slice_time_correct", wait_cursor=True,
+    writes_session=True))
 register_command(MenuCommand(               # GLM_v2Plugin.m:235 -> applyMotionCompTransform: its
     name="applyMotionCompTransform", label="Apply MotionComp Transforms", menu=_MC,   # dialogs,
     title="Apply motion compensation transforms",       # then the warps in the background
-    run=_A + "applymotioncomp:apply_motion_comp_transform", background=True))
+    run=_A + "applymotioncomp:apply_motion_comp_transform", background=True,
+    writes_session=True))
 register_command(MenuCommand(
     name="averageTSeries", label="Average Time Series", title="Average time series",
-    run=_A + "average:average_tseries", wait_cursor=True))
+    run=_A + "average:average_tseries", wait_cursor=True, writes_session=True))
 register_command(MenuCommand(
     name="concatTSeries", label="Concatenate Time Series", title="Concatenate time series",
-    run=_A + "concat:concat_tseries", wait_cursor=True))
+    run=_A + "concat:concat_tseries", wait_cursor=True, writes_session=True))
 
 register_analysis(AnalysisType(
     name="timeSeriesStats", type="timeSeriesStats", label="Time Series Statistics",
@@ -198,7 +228,9 @@ register_analysis(AnalysisType(
 
 register_command(MenuCommand(
     name="recomputeAnalysis", label="View/Modify Params & Recompute", separator=True,
-    run=recompute_analysis, done=recompute_done, background=True))
+    run=recompute_analysis, done=recompute_done, background=True,
+    writes_session=recompute_writes_session))     # (read-only: shows the parameters, refuses
+#                                                    only the recompute after OK)
 
 # ==============================================================================================
 # the Plots menu (mrLoadRetGUI.fig; GLM_v2Plugin.m:271 adds 3D Viewer after Flat Viewer). The
@@ -242,7 +274,8 @@ register_command(MenuCommand(               # mrLoadRetGUI.m:2633 -> mlrSpikeDet
     name="plotSpikeDetection", label="Spike detection", menu="/Plots",   # in the background;
     title="Spike detection", run="mrpytools.plot.spikes:spike_detection_command",
     done=_no_message, background=True,      # shows a stored spikeInfo while another job runs,
-    concurrent=True))                       # refuses (JobBusy, a warning) only to compute
+    concurrent=True,                        # refuses (JobBusy, a warning) only to compute; a
+    writes_session=spike_detection_writes))  # read-only session refuses only to compute (saves)
 register_command(MenuCommand(               # mrLoadRetGUI.m:2642 -> mrFlatViewer / mrSurfViewer
     name="flatViewerMenuItem", label="Flat Viewer", menu="/Plots", title="Flat viewer",
     run="mrpytools.plot.viewers:flat_viewer_command", done=_no_message, concurrent=True,
@@ -354,10 +387,11 @@ _IE = "mrpytools.edit.imports:"
 _EX = "mrpytools.edit.exports:"
 register_command(MenuCommand(               # mrLoadRetGUI.m:912 -> importGroupScans
     name="importGroupMenuItem", label="Group", menu="/File/Import", title="Import group",
-    run=_IE + "import_group_scans", done=_scans_imported))
+    run=_IE + "import_group_scans", done=_scans_imported, writes_session=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:921 -> importTSeries
     name="importTSeriesMenuItem", label="Time Series", menu="/File/Import",
-    title="Import time series", run=_IE + "import_tseries", done=_scans_imported))
+    title="Import time series", run=_IE + "import_tseries", done=_scans_imported,
+    writes_session=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:927 -> importOverlay
     name="importOverlayMenuItem", label="Overlay", menu="/File/Import", title="Import overlay",
     run=_IE + "import_overlay", done=_overlays_imported))
@@ -423,29 +457,30 @@ _ES = "/Edit/Scan"
 _S = "mrpytools.edit.scans:"
 register_command(MenuCommand(               # mrLoadRetGUI.m:1086 addScanMenuItem_Callback
     name="addScanMenuItem", label="Add Scan", menu=_ES, title="Add scan", run=_S + "add_scan",
-    done=_scan_added))
+    done=_scan_added, writes_session=True))
 register_command(MenuCommand(               # GLM_v2Plugin.m:528 copyScanCallback (only reads)
     name="copyScanMenuItem", label="Copy scan(s)...", menu=_ES, title="Copy scans",
     run=_S + "copy_scans", done=_scans_copied, concurrent=True))
 register_command(MenuCommand(               # GLM_v2Plugin.m:555 pasteScanCallback
     name="pasteScanMenuItem", label="Paste Scan", menu=_ES, title="Paste scan",
-    run=_S + "paste_scans", done=_scans_pasted, wait_cursor=True))
+    run=_S + "paste_scans", done=_scans_pasted, wait_cursor=True, writes_session=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:1156 -> deleteScans
     name="deleteScanMenuItem", label="Delete Scan", menu=_ES, title="Delete scan",
-    run=_S + "delete_scans", done=_scans_deleted))
+    run=_S + "delete_scans", done=_scans_deleted, writes_session=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:1171 sformScanMenuItem_Callback and
     name="sformScanMenuItem", label="sform", menu=_ES + "/Transforms", title="Scan sform",  # :1203
     run=_E + "transforms:edit_transform", args=("scan sform",),   # scan2BaseMenuItem_Callback:
-    done=lambda text: text))                # editable dialogs that save mrSession.mat (not
-register_command(MenuCommand(               # concurrent: they change the session)
+    done=lambda text: text, writes_session=True))   # editable dialogs that save mrSession.mat
+register_command(MenuCommand(               # (not concurrent: they change the session)
     name="scan2BaseMenuItem", label="scan2base", menu=_ES + "/Transforms", title="scan2base",
-    run=_E + "transforms:edit_transform", args=("scan2base",), done=lambda text: text))
+    run=_E + "transforms:edit_transform", args=("scan2base",), done=lambda text: text,
+    writes_session=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:1253 linkStimfileMenuItem_Callback
     name="linkStimfileMenuItem", label="Link Stimfile", menu=_ES, separator=True,
-    title="Link stimfile", run=_S + "link_stimfile", done=_stimfile_linked))
+    title="Link stimfile", run=_S + "link_stimfile", done=_stimfile_linked, writes_session=True))
 register_command(MenuCommand(               # GLM_v2Plugin.m:572 unlinkStimfileMenuItem_Callback
     name="unlinkStimfileMenuItem", label="Unlink Stimfile", menu=_ES, title="Unlink stimfile",
-    run=_S + "unlink_stimfile", done=_stimfile_unlinked))
+    run=_S + "unlink_stimfile", done=_stimfile_unlinked, writes_session=True))
 register_command(MenuCommand(               # mrLoadRetGUI.m:2773 editStimfileMenuItem_Callback ->
     name="editStimfileMenuItem", label="Edit Stimfile", menu=_ES,   # mgl's editStimfile(v), ported:
     title="Edit stimfile", run="mrpytools.plot.editstimfile:edit_stimfile_command",  # always on,

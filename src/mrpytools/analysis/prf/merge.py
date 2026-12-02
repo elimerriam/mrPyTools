@@ -13,16 +13,34 @@ their mergeFunction).
 
 A scan only in the old file whose ``d`` is missing (MATLAB errors indexing it) keeps the new
 analysis' ``d``; an old analysis without ``d`` for a scan both computed keeps the new one's.
+
+**Two models' fits are not merged** (mrPyTools' own; :class:`ModelMismatch`): every scan's
+``d`` names the model its voxels were fitted with (models.analysis_model: its rfType and
+paramsInfo's parameter names, else the rows of its params) -- e.g. pRF_divNorm for a
+'gaussian-DoG-CSS' analysis MATLAB made, pRF_DoG_CSS for one the port made. When the file's and
+the new analysis' scans name different models (or different parameter sets), the merge refuses
+instead of joining them -- :class:`ModelMismatch`, a ``filesave.MergeRefused``: saveAnalysis'
+Merge says why (mlr.warn) and saves nothing, the file unchanged, the new analysis kept in the
+view. MATLAB's horzcat of the two params stops when their lengths differ (7 against 8) and
+silently mixes two models of the same length. The driver's Continue makes the same comparison
+before it computes anything (:func:`fits_of`, :func:`first_mismatch`).
 """
 
 from __future__ import annotations
 
 import numpy as np
 
+from ...edit.filesave import MergeRefused
 from ...io.matfile import MatStruct, is_empty
 from ...mlab import as_cell_items, cell_row
 
-__all__ = ["pRFMergeParams", "prf_merge_params"]
+__all__ = ["pRFMergeParams", "prf_merge_params", "ModelMismatch", "check_models", "fits_of",
+           "first_mismatch", "describe_fits"]
+
+
+class ModelMismatch(MergeRefused):
+    """pRFMergeParams refuses to join the fits of two models into one analysis (saveAnalysis'
+    Merge reports it and saves nothing: edit/filesave.py MergeRefused)."""
 
 
 def _iscell(x) -> bool:
@@ -57,9 +75,100 @@ def _vec(x) -> np.ndarray:
     return np.ravel(np.asarray(x, dtype=float), order="F")
 
 
+def _rf_type(params) -> str:
+    fit = params.get("pRFFit") if isinstance(params, MatStruct) else None
+    if fit is not None and not isinstance(fit, MatStruct):
+        items = _items(fit)
+        fit = items[0] if items else None
+    rf = fit.get("rfType") if isinstance(fit, MatStruct) else None
+    return "gaussian" if rf is None or _empty(rf) else str(rf)
+
+
+def _fits(rf_type, d):
+    """What one scan's ``d`` holds fits of: (model file or None, parameter names, number of
+    parameters or None) -- None when it holds none (no params, no paramsInfo)."""
+    from .models import analysis_model, param_names
+    if not isinstance(d, MatStruct):
+        return None
+    info = d.get("paramsInfo")
+    prm = d.get("params")
+    if _empty(prm) and (info is None or not isinstance(info, MatStruct)):
+        return None
+    names = tuple(param_names(info.get("paramNames"))) if isinstance(info, MatStruct) else ()
+    n = None
+    if not _empty(prm):
+        a = np.asarray(prm)
+        n = int(a.shape[0]) if a.ndim == 2 else int(a.size)
+    elif names:
+        n = len(names)
+    return analysis_model(rf_type, d), names, n
+
+
+def _differ(a, b) -> bool:
+    (ma, na, ka), (mb, nb, kb) = a, b
+    return ((ma is not None and mb is not None and ma != mb) or (na and nb and na != nb)
+            or (ka is not None and kb is not None and ka != kb))
+
+
+def fits_of(who, params, data) -> list:
+    """The fits an analysis holds, one entry per scan of its ``data`` (its d cell) that holds
+    any: ``(who, scan, rfType, (model file or None, parameter names, number of parameters or
+    None))`` -- ``who`` names the analysis in messages (:func:`describe_fits`)."""
+    rf = _rf_type(params)
+    out = []
+    for s, d in enumerate(_items(data), start=1):
+        f = _fits(rf, d)
+        if f is not None:
+            out.append((who, s, rf, f))
+    return out
+
+
+def first_mismatch(seen):
+    """The first two entries of ``seen`` (:func:`fits_of`'s) whose fits are of different models
+    or parameter sets -- every pair compared: an entry that names neither its model nor its
+    parameters agrees with any -- or None when they all agree."""
+    for k, a in enumerate(seen):
+        for b in seen[k + 1:]:
+            if _differ(a[3], b[3]):
+                return a, b
+    return None
+
+
+def describe_fits(x) -> str:
+    """'fits of pRF_divNorm.m (rfType 'gaussian-DoG-CSS', scan 1: x y centerWidth ...)' for an
+    entry of :func:`fits_of`."""
+    _who, scan, rf, (model, names, n) = x
+    model_text = (model + ".m") if model is not None else "an unknown model"
+    detail = " ".join(names) if names else ("%i parameters" % n if n is not None else "")
+    return "fits of %s (rfType '%s', scan %i: %s)" % (model_text, rf, scan, detail)
+
+
+def check_models(oldParams, newParams, oldData, newData):
+    """Raise :class:`ModelMismatch` when the old analysis' scans (``oldData``, its d cell) and
+    the new one's (``newData``) hold fits of different models or parameter sets (module
+    docstring); nothing when they agree or hold none."""
+    seen = (fits_of("the analysis in the file", oldParams, oldData)
+            + fits_of("this analysis", newParams, newData))
+    bad = first_mismatch(seen)
+    if bad is not None:
+        raise ModelMismatch(_mismatch_text(*bad))
+
+
+def _mismatch_text(a, b) -> str:
+    text = ("(pRFMergeParams) Not merged: %s holds %s, %s holds %s -- one analysis cannot hold "
+            "the fits of two models." % (a[0], describe_fits(a), b[0], describe_fits(b)))
+    if {a[3][0], b[3][0]} == {"pRF_divNorm", "pRF_DoG_CSS"}:
+        text += (" (MATLAB's pRFv2 fits the divNorm model for 'gaussian-DoG-CSS'; "
+                 "models.DOG_CSS_MODEL = 'pRF_divNorm' fits it here too.)")
+    return text + (" The file is unchanged; the new analysis stays in the view (File > Analysis "
+                   "> Save can save it under another name).")
+
+
 def pRFMergeParams(groupName, oldParams, newParams, oldData=None, newData=None):
     """``[mergedParams mergedData] = pRFMergeParams(groupName,oldParams,newParams,oldData,
-    newData)`` -> ``(mergedParams, mergedData)`` (module docstring)."""
+    newData)`` -> ``(mergedParams, mergedData)`` (module docstring). Raises
+    :class:`ModelMismatch` (a filesave.MergeRefused, which saveAnalysis reports) when the two
+    analyses hold fits of different models."""
     if _iscell(newParams):
         merged_p = _items(newParams)
         merged_d = _items(newData)
@@ -88,6 +197,8 @@ def pRFMergeParams(groupName, oldParams, newParams, oldData=None, newData=None):
                 merged_d[k - 1] = cur
         return cell_row(merged_p), cell_row(merged_d)
 
+    if isinstance(oldParams, MatStruct) and isinstance(newParams, MatStruct):
+        check_models(oldParams, newParams, oldData, newData)    # (two models: ModelMismatch)
     merged_p = newParams.copy(deep=False) if isinstance(newParams, MatStruct) else newParams
     merged_d = _items(newData) if newData is not None else None
     if isinstance(oldParams, MatStruct) and isinstance(newParams, MatStruct):

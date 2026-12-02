@@ -28,6 +28,11 @@ would discard. core/mlr.py's ``save_session`` serialises the session first
 (:class:`PendingSessionFile`), checks the file immediately before renaming the new one into
 place, asks before overwriting a changed file and raises :class:`SessionChangedError` when it may
 not.
+
+Read-only (the GUI's --read-only): every writer here asks io/writeguard.py first, with the path
+it is about to write; inside the folder of a session open read-only it raises
+``ReadOnlySessionError`` and writes nothing (files elsewhere -- a test's tmp_path, an ROI saved
+into another folder -- are written).
 """
 
 from __future__ import annotations
@@ -47,6 +52,7 @@ import numpy as np
 
 from . import matfile
 from .matfile import MatStruct, MatStructArray, MatOpaque, as_list, is_empty
+from .writeguard import check_write
 from ..core.mlrutil import fix_bad_chars, stripext, get_last_dir
 from ..core.validate import isscan
 
@@ -365,6 +371,7 @@ def keep_overwritten_copy(home_dir, stamp: SessionStamp | None = None) -> str | 
     agreed to overwrite --, else the file on disk is copied. Returns the copy's path, or None if
     there is nothing to keep."""
     path = _session_file(home_dir)
+    check_write(path, what="mrSession.mat (the copy kept before overwriting it)")
     if stamp is None or stamp.data is None:
         if not os.path.isfile(path):
             return None
@@ -422,6 +429,7 @@ class PendingSessionFile:
         self.target = os.path.realpath(self.path)
         self.tmp = None
         self.backup_problem = None
+        check_write(self.path, what="mrSession.mat")    # (before the temporary file is made)
         mode = (os.stat(self.target).st_mode & 0o7777 if os.path.exists(self.target)
                 else 0o666 & ~_umask())
         fd, self.tmp = tempfile.mkstemp(prefix=".mrpy_", suffix=".mat",
@@ -561,6 +569,7 @@ def save_analysis_file(analysis: MatStruct, path=None, home_dir=None) -> str:
         if home_dir is None:
             raise ValueError("give path or home_dir")
         path = analysis_path(home_dir, analysis)
+    check_write(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     var = fix_bad_chars(analysis.name)
     matfile.savemat(path, {var: analysis})
@@ -586,8 +595,9 @@ def load_roi_file(path) -> MatStruct:
 def save_roi_file(roi: MatStruct, roi_dir) -> str:
     """The write part of saveROI: <roiDir>/<fixBadChars(name)>.mat with that variable name."""
     var = fix_bad_chars(roi.name)
-    os.makedirs(os.fspath(roi_dir), exist_ok=True)
     path = os.path.join(os.fspath(roi_dir), var + ".mat")
+    check_write(path)
+    os.makedirs(os.fspath(roi_dir), exist_ok=True)
     matfile.savemat(path, {var: roi})
     return path
 
@@ -609,13 +619,14 @@ def load_base_sidecar(image_path) -> MatStruct | None:
 
 def save_base_sidecar(base: MatStruct, image_path) -> str:
     """saveAnat's sidecar: ``base`` with data=[] and hdr=[] and handle fields emptied."""
+    mat = stripext(os.fspath(image_path)) + ".mat"
+    check_write(mat)
     b = base.copy(deep=False)
     b.data = None
     b.hdr = None
     for f in ("h", "hROI"):
         if f in b:
             b[f] = None
-    mat = stripext(os.fspath(image_path)) + ".mat"
     matfile.savemat(mat, {"base": b})
     return mat
 
@@ -670,9 +681,10 @@ def save_last_view(home_dir, view: MatStruct, view_settings: MatStruct | None = 
     MATLAB writes this file with ``-V6`` (uncompressed); ``compress=True`` writes a much
     smaller v7 file that MATLAB also reads.
     """
+    path = os.path.join(os.fspath(home_dir), "mrLastView.mat")
+    check_write(path)
     vs = view_settings.copy(deep=False) if view_settings is not None else MatStruct(panels=None)
     vs.version = 2.0
     v = _clear_handles(view)
-    path = os.path.join(os.fspath(home_dir), "mrLastView.mat")
     matfile.savemat(path, {"view": v, "viewSettings": vs}, compress=compress)
     return path

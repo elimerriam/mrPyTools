@@ -76,9 +76,13 @@ def add_scan(v, path=None):
     own header: its data type is kept). The file becomes a new scan (viewSet newScan: description
     '', no junk frames, all frames; mrSession.mat saved), then Edit Group's dialog asks for the
     descriptions, junk frames and frames (saved again on OK). Returns the scan's file name, or
-    None if cancelled. Raises for a path that is not a file ('Invalid nifti file')."""
+    None if cancelled. Raises for a path that is not a file ('Invalid nifti file'). A session
+    open read-only (the GUI's --read-only) raises ReadOnlySessionError first: nothing asked or
+    written."""
+    from ..core.mlr import check_writable
     from ..io.nifti import read_nifti, write_nifti
     from .objects import edit_group
+    check_writable(what="Add scan")
     tseries_dir = view_get(v, "tseriesDir")
     ext = get_pref("niftiFileExtension") or ".img"
     if path is None:

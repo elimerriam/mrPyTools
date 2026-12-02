@@ -1292,7 +1292,26 @@ class MlrVol:
         alignment controls of two -- plus altCoord (with extra coordinate spaces) and
         dispComplex (complex data). Two rows are the port's: 'applyToHeader' (MATLAB applies a
         transformation to the image only while the shift key is held) and 'dispAllSteps' (the
-        same for 'Display alignment steps')."""
+        same for 'Display alignment steps'). The two Save buttons report their failures
+        themselves (``reported``): a write refused in a session open read-only -- a file inside
+        its folder -- is a warning in the status bar, another error the error dialog titled
+        mlrVol, instead of an exception into Qt."""
+
+        def reported(fn):
+            """A Save button's callback: ``fn()``; an error goes to report_error (a declined one,
+            ReadOnlySessionError, as a warning) instead of into Qt (plot/editstimfile.py's
+            _button). Called by the dialog with no argument."""
+            def press(*args):
+                if self.closed:
+                    return None
+                try:
+                    return fn()
+                except Exception as e:  # noqa: BLE001  (MATLAB's callbacks print their errors)
+                    from ..core.ui import report_error
+                    report_error(e, title="mlrVol")
+                    return None
+            return press
+
         info = []
         if self.n > 1:
             v1, v2 = self.vols[0], self.vols[1]
@@ -1340,7 +1359,8 @@ class MlrVol:
                 ["dispHeader", 0, "type=pushbutton", "callback", self.disp_vol_header,
                  "callbackArg", [1, 2], "buttonString=Display header",
                  f"Display the header for {v2.h.filename}"],
-                ["saveAlignment", 0, "type=pushbutton", "callback", self.save_alignment,
+                ["saveAlignment", 0, "type=pushbutton", "callback",
+                 reported(self.save_alignment),
                  "buttonString=Save alignment", f"Save the alignment to {v2.h.filename}"],
                 ["dispAllSteps", int(self.disp_all_steps), "type=checkbox",
                  "Display alignment steps lists every command rather than a summary (MATLAB: "
@@ -1353,7 +1373,7 @@ class MlrVol:
             v1 = self.vols[0]
             dim = v1.dim
             info += [
-                ["save", 0, "type=pushbutton", "callback", self.save_vol,
+                ["save", 0, "type=pushbutton", "callback", reported(self.save_vol),
                  "buttonString=Save volume", "Save the volume"],
                 ["orient", 0, "type=pushbutton", "callback", self.orient_vol,
                  "buttonString=Convert to LPI",
