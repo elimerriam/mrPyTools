@@ -386,39 +386,39 @@
     },
     "prffit": {
       "file": "reference_prffit.mat",
-      "sha256": "228baa39bea15ae01d092efce28b6007c983e6110a838a93f433165e4207f98a",
-      "size": 65116,
-      "created": "2026-12-02 12:49:33",
+      "sha256": "3250dfdcd418108bc30f1a3748d453c5e675803bfce5c0caa01b633295f36a6f",
+      "size": 7024956,
+      "created": "2026-12-02 15:36:06",
       "platform": "MACA64",
       "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
       "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
       "mrtools_modified": false,
-      "mrpytools_commit": "6277ff9ff3f0792e51375ecfb1688dd5364ef723",
+      "mrpytools_commit": "398fc882816b6428123521f87c30d6a0a677cc94",
       "script": "prffit_check.m",
       "arguments": [
         "~/dataLocal/CB_data/CBPatient4_scan2_retinotopy",
         "10.0",
         "3.0"
       ],
-      "recorded": "2026-12-02 12:58:31-05:00"
+      "recorded": "2026-12-02 17:02:02-05:00"
     },
     "prf": {
       "file": "reference_prf.mat",
-      "sha256": "0d63960df7821eb41b2ead7c97937ea78a0e325d31e24a67c3a45e38d0853ed3",
-      "size": 1362040,
-      "created": "2026-12-02 12:53:28",
+      "sha256": "af520ba41957b2db6cc54cffa2c72a682c0f32a82371d25c70003e210141be86",
+      "size": 1698064,
+      "created": "2026-12-02 16:04:19",
       "platform": "MACA64",
       "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
       "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
       "mrtools_modified": false,
-      "mrpytools_commit": "6277ff9ff3f0792e51375ecfb1688dd5364ef723",
+      "mrpytools_commit": "398fc882816b6428123521f87c30d6a0a677cc94",
       "script": "prf_check.m",
       "arguments": [
         "~/dataLocal/CB_data/CBPatient4_scan2_retinotopy",
         "~/proj/gru/plugins/pRFv2",
         "6.0"
       ],
-      "recorded": "2026-12-02 12:58:31-05:00"
+      "recorded": "2026-12-02 17:02:02-05:00"
     }
   }
 }

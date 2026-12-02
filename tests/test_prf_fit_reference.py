@@ -30,9 +30,16 @@ Tolerances, from where the two computations differ:
   about TolFun of its minimum -- the objective values within KAPPA*TolFun of each other, the
   parameter difference within the ellipse 1/2 dp'H dp <= 4*KAPPA*TolFun of the objective's
   Hessian at MATLAB's end (central differences, the model in double; flat directions allow any
-  difference), r2 within 2*KAPPA*TolFun. 'nelder-mead' is unconstrained and leaves the screen
+  difference), or, where that quadratic model misleads (divNorm's eight parameters: a
+  finite-difference eigenvalue of 3.7e5 the objective along dp does not show), the two ends in
+  one basin -- the objective along the segment between them within KAPPA*TolFun of the better
+  end --; r2 within 2*KAPPA*TolFun. 'nelder-mead' is unconstrained and leaves the screen
   on some voxels (the ends are then compared by r2 only, see _check_nm_fit), so
   'nelder-mead-bnd' runs on every voxel too;
+* -corr with a model that scaleAndOffset made constant (its slope 0: a model orthogonal to the
+  series, or one so small -- an RF off the stimulus -- that pinv drops its column) is 0/0 up to
+  rounding: NaN where the constant's mean comes out exact, of order 1e-17 where not, MATLAB's
+  and numpy's rounding apart (ROUNDING_CORR);
 * lsqnonlin: on clean double problems (part A) the solution to 1e-4 and the sum of squares to
   1e-6 relative; on the voxels the port's default (the model in double) reaches the
   constrained optimum: it is compared with MATLAB's nelder-mead-bnd end (the same bounds) as a
@@ -64,6 +71,28 @@ F32 = float(np.finfo(np.float32).eps)
 PREFIT_R_ATOL = 2e-5
 #: the objective (-corr) and the per-run correlations at the same parameters
 OBJECTIVE_ATOL = 1e-5
+#: -corr with a scaled model that is constant -- scaleAndOffset's slope 0 -- is 0/0 up to
+#: rounding: NaN where the constant's mean comes out exact, a few 1e-17 where it does not.
+#: Which one depends on how the mean rounds: getModelResidual's third synthetic parameters
+#: (an RF only run 2's bar crosses, the series flat there) gave MATLAB 1.9e-17, numpy 2.2 8e-18,
+#: the Mac's numpy 2.5 NaN; the prefit's start of Raw [67 28 31] (an RF of 0.36 deg off the
+#: stimulus: its model ~1e-14, under pinv's tolerance) MATLAB 5.9e-18, the port NaN
+ROUNDING_CORR = 1e-12
+
+
+def _constant(x) -> bool:
+    """A finite vector constant up to rounding: its spread within a few ulps of its size."""
+    x = np.asarray(x, dtype=float).ravel()
+    if x.size == 0 or not np.all(np.isfinite(x)):
+        return False
+    size = max(float(np.max(np.abs(x))), float(np.finfo(float).tiny))
+    return float(np.ptp(x)) <= 8 * float(np.spacing(size))
+
+
+def _rounding_corr(v) -> bool:
+    """NaN, or a correlation (or -corr) within ROUNDING_CORR of 0."""
+    v = float(np.asarray(v, dtype=float).ravel()[0])
+    return bool(np.isnan(v) or abs(v) <= ROUNDING_CORR)
 
 
 @pytest.fixture(scope="module")
@@ -385,9 +414,16 @@ def test_residual(ref):
         for j in range(params.shape[0]):
             res, mr, rf, r = F.get_model_residual(params[j], ts, fp)
             want_res = _items(c.residual)[j]
-            _close(res, want_res, f"{label} residual {j + 1}", rtol=1e-11, atol=1e-12 * _scale(ts))
-            _close(mr, _items(c.modelResponse)[j], f"{label} model {j + 1}", rtol=1e-11,
-                   atol=1e-12 * _scale(ts))
+            want_mr = _items(c.modelResponse)[j]
+            if np.size(res) == 1 and (_constant(mr) or _constant(want_mr)):
+                # -corr with a constant scaled model: 0/0 up to rounding (ROUNDING_CORR)
+                assert _constant(mr) and _constant(want_mr), f"{label} model {j + 1} constant"
+                assert _rounding_corr(res) and _rounding_corr(want_res), \
+                    f"{label} residual {j + 1}: {res} vs MATLAB {want_res}"
+            else:
+                _close(res, want_res, f"{label} residual {j + 1}", rtol=1e-11,
+                       atol=1e-12 * _scale(ts))
+            _close(mr, want_mr, f"{label} model {j + 1}", rtol=1e-11, atol=1e-12 * _scale(ts))
             _close(r, _items(c.r)[j], f"{label} r {j + 1}", atol=1e-12)
             if j == 0:
                 _close(rf, c.rfModel, f"{label} rfModel", rtol=1e-14, atol=1e-300)
@@ -679,6 +715,16 @@ def _objective(fp, algorithm, double=True):
     return lambda p, ts: F.get_model_residual(np.ravel(p), ts, fpa, ctx=ctx)[0]
 
 
+def _scaled_model(fp, params, ts, double=False):
+    """getModelResidual's scaled model (after scaleAndOffset) at ``params``, nelder-mead's."""
+    ctx = F._Ctx(False, lambda s: None, lambda s: None, None)
+    ctx.double = double
+    fpa = fp.copy(deep=False)
+    fpa.algorithm = "nelder-mead"
+    fpa.dispFit = 0.0
+    return F.get_model_residual(np.ravel(params), ts, fpa, ctx=ctx)[1]
+
+
 def _hessian(f, p, ts):
     p = np.ravel(np.asarray(p, dtype=float))
     n = p.size
@@ -708,13 +754,26 @@ def _fit_fp(fit0, matlab_fp, stim):
     return fp
 
 
+def _segment_rise(f, a, b, ts, n=9):
+    """How far the objective rises above the better end on the segment from ``a`` to ``b`` (n
+    points): about 0 for two ends in one basin, the height of the barrier between two basins
+    (inf where the objective is undefined on the way)."""
+    a, b = np.ravel(a), np.ravel(b)
+    vals = np.array([f(a + t * (b - a), ts) for t in np.linspace(0.0, 1.0, n)], dtype=float)
+    if not np.all(np.isfinite(vals)):
+        return float("inf")
+    return float(vals.max() - min(vals[0], vals[-1]))
+
+
 def _check_nm_fit(label, got_params, got_r2, case, f, ts, f_single=None):
     """A nelder-mead(-bnd) end against MATLAB's, with the derived tolerances (module doc). ``f``
     is the objective with the stimulus products in double (smooth, for the Hessian);
     ``f_single`` the single-precision one MATLAB minimised. Where the double objective is
     undefined at an end (an RF run so far off the screen that its scaled model is constant,
     -corr 0/0), the ends are compared by the single objective and r2 only: the surface there is
-    flat and its parameters undetermined."""
+    flat and its parameters undetermined. Where the Hessian's quadratic model puts the ends
+    apart but the objective does not rise between them (_segment_rise), they lie in one basin:
+    the quadratic model misled (divNorm, 2026-12-02)."""
     pm = _r(case.params)
     pp = _r(got_params)
     fm, fpp = f(pm, ts), f(pp, ts)
@@ -726,15 +785,21 @@ def _check_nm_fit(label, got_params, got_r2, case, f, ts, f_single=None):
         Hm = _hessian(f, pm, ts)
         d = pp - pm
         q = 0.5 * d @ Hm @ d
-        assert q <= 4 * KAPPA * TOLFUN, f"{label}: params {pp} vs MATLAB {pm} (1/2 dp'H dp = {q:.3g})"
+        if q > 4 * KAPPA * TOLFUN:
+            rise = _segment_rise(f, pm, pp, ts)
+            assert rise <= KAPPA * TOLFUN, \
+                f"{label}: params {pp} vs MATLAB {pm} (1/2 dp'H dp = {q:.3g}; the objective " \
+                f"rises {rise:.3g} between them)"
     r2m = float(_f(case.r2))
     if np.isnan(r2m) or np.isnan(got_r2):
         # r2 comes from the unscaled series, the fit from the scaled one: for an RF run far off
         # the screen the model is ~1e-14 and pinv drops it (MATLAB's rank rule), the sign of its
         # weight is then rounding noise and a negative one, clipped to 0, makes r2 NaN -- in
-        # MATLAB as here, but not necessarily for the same voxel
+        # MATLAB as here, but not necessarily for the same voxel; and a constant scaled model
+        # gives 0/0 up to rounding on either side (ROUNDING_CORR)
         far = lambda p: float(np.hypot(p[0], p[1])) > 30.0  # noqa: E731
-        assert (np.isnan(r2m) and np.isnan(got_r2)) or (far(pm) and far(pp)), (label, got_r2, r2m)
+        rounding = all(np.isnan(v) or abs(v) <= ROUNDING_CORR ** 2 for v in (r2m, got_r2))
+        assert rounding or (far(pm) and far(pp)), (label, got_r2, r2m)
     else:
         assert abs(got_r2 - r2m) <= 2 * KAPPA * TOLFUN, (label, got_r2, r2m)
 
@@ -870,13 +935,27 @@ def _part_b(session, name, group, scan, slow_voxels=None):
             if start is None:
                 start = _r(c.fitParams.initParams).copy()
                 start[:3] = [_r(fit0.prefit[q])[mb - 1] for q in ("x", "y", "rfHalfWidth")]
-            f_opt = min(f(_r(fit.params), sc), f(_r(nmb.params), sc))
             f_start = f(start, sc)
-            for who, prm in (("the port (MATLAB_LM_SINGLE)", fit_s.params), ("MATLAB", c.params),
-                             ("the port (double)", fit.params)):
-                fv = f(_r(prm), sc)
-                assert f_opt - KAPPA * TOLFUN <= fv <= f_start + KAPPA * TOLFUN, \
-                    f"{label}: {who}'s end {fv} outside [{f_opt}, {f_start}]"
+            ends = (("the port (MATLAB_LM_SINGLE)", fit_s.params, fit_s.r2),
+                    ("MATLAB", c.params, float(_f(c.r2))), ("the port (double)", fit.params, fit.r2))
+            if np.isfinite(f_start):
+                f_opt = float(np.nanmin([f(_r(fit.params), sc), f(_r(nmb.params), sc)]))
+                for who, prm, _r2 in ends:
+                    fv = f(_r(prm), sc)
+                    assert f_opt - KAPPA * TOLFUN <= fv <= f_start + KAPPA * TOLFUN, \
+                        f"{label}: {who}'s end {fv} outside [{f_opt}, {f_start}]"
+            else:
+                # the prefit's start is a model that scaleAndOffset makes constant (an RF off the
+                # stimulus, under pinv's tolerance: -corr 0/0 there, ROUNDING_CORR), so the
+                # objective tells nothing about the ends: LM's r2 (1 - SSres/SStot, 0 for a
+                # constant model) lies between the start's 0 and the best end known (MATLAB's
+                # nelder-mead-bnd). (Raw [67 28 31]: MATLAB's single-precision Jacobian -- noise
+                # -- took its fit to the bounds' corner [-14.3 -8.1 0], the port's, exactly 0
+                # there, stays at the start; r2 0 both)
+                best = float(_f(nmb.r2))
+                for who, _prm, r2 in ends:
+                    assert -2 * KAPPA * TOLFUN <= r2 <= best + 2 * KAPPA * TOLFUN, \
+                        f"{label}: {who}'s r2 {r2} outside [0, {best}] (a degenerate start)"
             lm_report.append((label, float(_f(c.r2)), fit_s.r2, fit.r2, float(_f(nmb.r2)),
                               int(_f(c.optim.output.funcCount)), info_s["output"]["funcCount"],
                               info["output"]["funcCount"]))
@@ -946,8 +1025,17 @@ def _model_response_and_start(session, part, fit0, group, scan):
         if ir is not None and nm is not None:
             fp = _fit_fp(fit0, nm.fitParams, stim)
             f = _objective(fp, "nelder-mead", double=False)
-            np.testing.assert_allclose(f(_r(ir.params), _r(ir.scaledTSeries)), float(_f(ir.residual)),
-                                       atol=1e-5, err_msg=f"{label} residual at the start")
+            got = f(_r(ir.params), _r(ir.scaledTSeries))
+            want = float(_f(ir.residual))
+            if np.isnan(got) or np.isnan(want):
+                # 0/0 up to rounding: the scaled model is constant at the start (ROUNDING_CORR)
+                scaled = _scaled_model(fp, _r(ir.params), _r(ir.scaledTSeries))
+                assert _constant(scaled), f"{label} residual at the start: {got} vs MATLAB {want}"
+                assert _rounding_corr(got) and _rounding_corr(want), \
+                    f"{label} residual at the start: {got} vs MATLAB {want}"
+            else:
+                np.testing.assert_allclose(got, want, atol=1e-5,
+                                           err_msg=f"{label} residual at the start")
             lm = _objective(fp, "levenberg-marquardt", double=False)
             want = _r(vc.initResidualLM.residual)
             _close(lm(_r(ir.params), _r(nm.tSeries)), want, f"{label} LM residual at the start",

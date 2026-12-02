@@ -754,7 +754,7 @@ prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')
 ```
 
 `prffit_check` writes `validation/reference_prffit.mat` for `pytest tests/test_prf_fit_reference.py
--rs` (about 12-15 minutes; the Statistics Toolbox for corr, the Optimization Toolbox for the
+-rs` (about 10 minutes on the work Mac, 2026-12-02; the Statistics Toolbox for corr, the Optimization Toolbox for the
 lsqnonlin parts, which skip without it): (A) synthetic inputs it makes and keeps -- the HRFs, each
 model file's commands, scaleAndOffset, applyConcatFiltering, getModelResidual, fminsearchbnd,
 lsqnonlin (which algorithm it runs, also in pRFFit's seven-argument form), resample, corr, median;
@@ -768,7 +768,7 @@ expected to stop).
 `MRPY_SLOW_TESTS=1` redoes every voxel's fits in Python.
 
 `prf_check` writes `validation/reference_prf.mat` for `pytest tests/test_prf_reference.py -rs`
-(about 10 minutes; it opens an mgl window nine times -- part A's redraws, the first a warm-up
+(about 5 minutes on the work Mac; it opens an mgl window nine times -- part A's redraws, the first a warm-up
 whose image is thrown away (the first mgl window of a MATLAB session grabbed frames of another
 size on 2026-12-02): leave it alone): (A) the
 eight Raw runs' saved pRFStimImage and the images mgl redraws now, and the stim cell of Raw scan 1

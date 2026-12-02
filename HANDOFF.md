@@ -9,7 +9,11 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-02 (afternoon), session 12 part 7: his GUI tests and MATLAB runs checked --
+Last updated: 2026-12-02 (evening), session 12 part 8: his re-runs checked -- **pRF (v2) is
+validated against his MATLAB** (every prf test passes on his Mac; three prffit tests' tolerances
+fixed, one confirmation run left) -- and **the example session's mrLastView.mat was found
+rewritten by mrPyTools at 17:10:46: restore it from Box first** (Open items 000; "What session 12
+part 8 did"). Before: 2026-12-02 (afternoon), session 12 part 7: his GUI tests and MATLAB runs checked --
 interp_check's F2f agrees, one GUI test's own error fixed, both pRF scripts fixed for two
 MATLAB-side problems and to be run again, MATLAB's mgl 3 redraws equal the port's 'metal'
 renderer bit for bit ("What session 12 part 7 did", Open items 00.2). Before: 2026-12-02
@@ -69,9 +73,10 @@ MATLAB's to 3e-16); next the click-through.
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-02 (afternoon, after session 12 part 7): 3692 passed, 39 skipped, 5 failed -- the
-   five tests of the pRF scripts' parts MATLAB lost (Open items 00.2: they need prffit_check and
-   prf_check run again) --, every one of the 26
+   On 2026-12-02 (evening, session 12 part 8): 3675 passed, 35 skipped, 17 failed, 9 errors --
+   every failure and error from the example session's mrLastView.mat, which mrPyTools rewrote at
+   17:10:46 (Open items 000); with MATLAB's file restored: 3701 passed, 35 skipped expected --,
+   every one of the 26
    MATLAB reference files present comparing, with the three data folders and ~/proj connected
    (the four missing: phase0, phase4, phase5, motion). A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
@@ -100,6 +105,38 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 12 part 8 did (2026-12-02, evening): his re-runs checked; pRF (v2) validated
+
+He re-ran prffit_check (15:26-15:36, 9.7 min) and prf_check (16:04, 5.2 min), updated the
+manifest (its entries are in this commit) and ran the reference tests with --junitxml and the
+read-only GUI tests (17:02-17:04).
+- **prf_check: complete, and every prf test passes on his Mac** (and here): the warm-up redraw
+  went through this time, and **MATLAB's mgl 3 redraws of all four wedge and ring runs (stim04-07)
+  equal the port's 'metal' renderer bit for bit** (0 of 3,483,648 pixels each); the stim cells,
+  pRFGUI's dialogs, pRF on both groups, pRFPlot's figure and getVoxelRestriction agree.
+- **prffit_check: complete** (13 voxels on Raw scan 1 and 13 on the concatenation with three
+  algorithms, every fit converged; the seven rfTypes on five voxels; pRF_DoG_CSS.m directly; the
+  probe equal to the original pRFFit). On his Mac 12 of 15 tests passed; the three failures were
+  the tests', fixed: (1) **test_residual** (his Mac only) and (2) **test_raw_scan's residual at the
+  start of [67 28 31]** (both platforms): -corr with a scaled model that scaleAndOffset made
+  constant -- slope 0: a model orthogonal to the series (the synthetic third parameters), or one
+  so small that pinv drops it (an RF of 0.36 deg off the stimulus) -- is 0/0 up to rounding: NaN
+  where the constant's mean comes out exact, ~1e-17 where not (MATLAB 1.9e-17 and 5.9e-18; numpy
+  2.2 8e-18; the Mac's numpy 2.5 NaN): `ROUNDING_CORR`, `_constant`; (3) **test_rf_types'
+  divNorm fit of [68 19 16]** (MATLAB's dispatch of 'gaussian-DoG-CSS'): the ends agree in -corr
+  to 2e-6 and the objective rises by at most 2e-6 between them, but the finite-difference Hessian
+  at MATLAB's end (an eigenvalue of 3.7e5 the objective along dp does not show) put them 0.05
+  apart in its quadratic form against 0.0012 allowed: where the quadratic model fails, the ends
+  must lie in one basin (`_segment_rise` <= KAPPA*TolFun). With MRPY_SLOW_TESTS=1 (every voxel)
+  one more case: LM from that degenerate start -- MATLAB's single-precision Jacobian (noise) took
+  it to the bounds' corner, the port's (exactly 0) stays; r2 0 both: compared by r2 there.
+- **The example session's mrLastView.mat was rewritten by mrPyTools at 17:10:46** (Open items
+  000): 17 failures and 9 errors in the sandbox suite come from it, none from the code. Five
+  commands in this file had `--read-only` wrapped onto their next line -- all put on one line
+  (in code blocks), as "Commands for the user" asks.
+- Suite (with the rewritten mrLastView.mat): 3675 passed, 35 skipped, 17 failed, 9 errors; with
+  MATLAB's file back it should be 3701 passed, 35 skipped.
 
 ## What session 12 part 7 did (2026-12-02, afternoon): his runs checked
 
@@ -634,34 +671,51 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
-| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); 186 sandbox tests; **GUI tests, prffit_check / prf_check and the click-through pending** (Open items 00); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
+| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes -- one confirmation run of the prffit tests on his Mac left -- and his GUI tests pass); **the click-through pending** (Open items 00); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
 | not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
-00. **After his runs of 2026-12-01 and 12-02 (session 12 parts 3-7).**
+000. **FIRST: restore the example session's mrLastView.mat from Box** (found 2026-12-02 evening,
+   session 12 part 8). `~/dataLocal/s001720171026/mrLastView.mat` -- MATLAB's file, which 26
+   tests compare against (the view it restores: the left flat current, five bases with their
+   graphics handles, Averages, lV1) -- was **rewritten by mrPyTools at 2026-12-02 17:10:46**
+   (its header: "Platform: mrpytools"): the tseries base current, slice 115, the handles gone.
+   Only the main window's quit writes that file (gui/mainwindow.py closeEvent: not in a
+   --read-only window, and io/writeguard.py refuses it in a read-only session), and no pytest run
+   was recorded after 17:04, so a GUI window on the real session opened **without --read-only**
+   is the likely writer -- five commands in this file had `--read-only` wrapped onto the next
+   line (a copy of the first line opens the session writable; all on one line now). **Ask him
+   what ran at 17:10.** Restore the file from Box as he restored the anatomy on 2026-12-01 (the
+   Finder, or one `cp` of that one file), then Claude checks it: the 17 failures and 9 errors of
+   the sandbox suite (test_lastview, test_calcdist, test_anat, test_align_export, test_gui_logic,
+   test_glmv2_interrogators, test_phase1/2_reference, test_render, test_render3d,
+   test_roi_convert, test_searchvoxel, test_viewers, test_viewget_base_roi) should all pass.
+00. **After his runs of 2026-12-01 and 12-02 (session 12 parts 3-8).**
    1. DONE 2026-12-01 21:06-21:12: the three MATLAB re-runs (interp_check part F,
       combinebase_check A2 / B2, mralignfile_check); all agree after session 12 part 5's fixes.
    2. **pRF (v2)** (session 12 parts 5 and 6) **and the read-only rule (part 6)**. His runs of
       2026-12-02 12:45-12:58 ("What session 12 part 7 did"): the GUI tests all pass but one (a
       test's error, fixed); interp_check's part F2f agrees with every inferred rule (DONE); both pRF
       scripts lost parts to two MATLAB-side problems (pRFFit's disppercent in a fresh session, mgl's
-      first window), both fixed in the scripts. **Left, in this order**: (i) the two pRF scripts
+      first window), both fixed in the scripts. His re-runs of 15:26-17:04 ("What session 12 part 8
+      did"): **(i)-(iii) DONE** -- prffit_check and prf_check complete; on his Mac every prf test
+      and 12 of 15 prffit tests passed, the three others were the tests' tolerances (fixed: all 15
+      pass here, also with MRPY_SLOW_TESTS=1); the read-only GUI tests pass; mrprint's cache entry
+      was old. **Left**: one confirmation on the Mac (one line:
+      `python -m pytest tests/test_prf_fit_reference.py -rs --junitxml=validation/out/prf_ref.xml`);
+      then the click-through (copies only for what writes; one file per command, a new folder). The
+      earlier steps, for the record: (i) the two pRF scripts
       once more -- README "pRF (v2)"; mrLoadRet not running; `addpath(genpath('~/proj/mrTools'))`,
       `addpath(genpath('~/proj/mgl'))`, `addpath ~/proj/mrPyTools/validation`, then
-      `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~12-15 min now that part
-      B runs; the Optimization Toolbox for its lsqnonlin parts) and
+      `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~10 min) and
       `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` (~5 min; opens an mgl window
       nine times: leave it alone); both read only on the session; then `python
-      tools/reference_manifest.py --update prffit prf`; (ii) `python -m pytest
-      tests/test_prf_fit_reference.py tests/test_prf_reference.py tests/test_mrprint_reference.py
-      -rs --junitxml=validation/out/prf_ref.xml` (one line; the XML gives Claude the failures:
-      test_residual failed on his Mac only and is not explained yet; test_mrprint_reference's entry
-      in his pytest cache is probably old); (iii) `python -m pytest -m gui tests/test_gui.py -k
-      read_only_window -rs` (the fixed GUI test and its neighbours). Then the click-through
-      (copies only for what writes; one file per command, a new folder):
+      tools/reference_manifest.py --update prffit prf`; (ii) the reference tests with
+      `--junitxml=validation/out/prf_ref.xml`; (iii) `python -m pytest -m gui tests/test_gui.py
+      -k read_only_window -rs`. The click-through:
       ```
       mkdir ~/prfcopy
       mkdir ~/prfcopy/Raw
@@ -678,8 +732,8 @@ their four failures):
       cp -n ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy/Anatomy/CBPatient4_7T_right_WM.mat ~/prfcopy/Anatomy/
       ```
       (a) `python -m mrpytools.gui ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy --read-only`,
-      Analysis > pRF Analysis (v2): refused in the status bar, no dialog. (b) `python -m
-      mrpytools.gui ~/prfcopy`, group Raw, scan 1, load ROI brainRestrict; Analysis > pRF Analysis
+      Analysis > pRF Analysis (v2): refused in the status bar, no dialog. (b)
+      `python -m mrpytools.gui ~/prfcopy`, group Raw, scan 1, load ROI brainRestrict; Analysis > pRF Analysis
       (v2) (right after Correlation Analysis): the dialog (restrict ROI: brainRestrict, quickPrefit
       and prefitOnly ticked), Display stimulus (mlrVol on the stimulus frames), Display HDR; OK ->
       progress bar; Cancel: nothing installed, no python workers left (Activity Monitor); run
@@ -798,8 +852,10 @@ their four failures):
    asks for another name; a synthetic base without curCoords), fixed in 9360da3; after his runs of
    2026-11-30 afternoon his pytest cache lists no failure left (the GUI tests and the morning's
    seven reference entries passed; the last, mrprint's figures, was the test, fixed in 783cb86).
-   Left: the click-through. Viewing only, `python -m mrpytools.gui ~/data/s001720171026
-   --read-only` (the left flat, group Averages, ROI lV1):
+   Left: the click-through. Viewing only (the left flat, group Averages, ROI lV1), one line:
+   ```
+   python -m mrpytools.gui ~/data/s001720171026 --read-only
+   ```
    1. ROI > Convert > Convert cortical depth (enabled on a flat or surface base): 'ROI cortical
       depth conversion' (conversionType, referenceDepth, minDepth, depthStep, maxDepth,
       excludeOtherVoxels), then 'Select ROIs to convert cortical depth', lV1. Project through
@@ -850,8 +906,10 @@ their four failures):
        coordinate dialog's close button closes the viewer.
    11. Edit > Scan > Edit Stimfile: "(editStimfile) No stimfiles to load" in the status bar (the
        example session has none).
-   Viewing only on the 7T session, `python -m mrpytools.gui
-   ~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3 --read-only`:
+   Viewing only on the 7T session, one line:
+   ```
+   python -m mrpytools.gui ~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3 --read-only
+   ```
    12. Group Raw, scan 1, Edit > Scan > Edit Stimfile: the 'editStimfile' window (the volume trace,
        every tenth volume numbered, volume 1 in red; the segment traces numbered with the volume
        each trial started in) and the 'Edit Stimfile' dialog. volnum 5: the red line moves; a click
@@ -999,16 +1057,22 @@ their four failures):
    menus -- included), and the whole suite but the section-E test fixed since (the expected
    counts: "Running the tests"). If a 3-D view stays blank all the same -- a surface, the multi-axis
    3-D panel, a viewer, the 3D Viewer, an import preview; vispy logs an OpenGL error -- start the
-   window with `env MRPY_SCENE_MESH=vispy python -m mrpytools.gui ~/data/s001720171026
-   --read-only`: every mesh is then drawn with vispy's own MeshVisual (the same pictures, slower
+   window with (one line)
+   ```
+   env MRPY_SCENE_MESH=vispy python -m mrpytools.gui ~/data/s001720171026 --read-only
+   ```
+   every mesh is then drawn with vispy's own MeshVisual (the same pictures, slower
    recolours: ~24 MB uploaded per overlay change on a hemisphere instead of ~2 MB); tell Claude
    (gui/sceneview.py, "the safety valve"). Notes from the session-8 run: vispy's
    QMouseEvent.pos() deprecation warnings are filtered in pyproject.toml; 33 warnings in
    tests/test_nifti.py + test_combine.py against 13 in the sandbox, not looked at yet.
    **Still to do: the check by hand** -- open the window and try each item yourself; the tests
-   cannot judge whether a plot looks right or a dialog makes sense. Window for viewing: `python -m
-   mrpytools.gui ~/data/s001720171026 --read-only` (it opens on the left flat, group Averages, ROI
-   lV1); for the items that save, a copy of the real folder (on the work Mac
+   cannot judge whether a plot looks right or a dialog makes sense. Window for viewing (it opens on
+   the left flat, group Averages, ROI lV1), one line:
+   ```
+   python -m mrpytools.gui ~/data/s001720171026 --read-only
+   ```
+   for the items that save, a copy of the real folder (on the work Mac
    `cp -Rc ~/dataLocal/s001720171026 ~/dataLocal/s0017_copy` -- not of the ~/data symlink, which
    cp would copy as a link), then `python -m mrpytools.gui ~/dataLocal/s0017_copy`. The surface
    and flat bases name the NFS surfRelax folder (their coordMap.path): at work they read the
@@ -1089,8 +1153,10 @@ their four failures):
        then the left GM surface of s0017b's surfRelax folder: a new ROI lh.V1_exvivo on the left
        hemisphere (9,786 voxels; it is not saved unless you save ROIs).
    23. Start ROI > Add > Rectangle, then click MultiDisplay: the tool ends (as for any command).
-   24. Optional: `env MRPY_SCENE_MESH=vispy python -m mrpytools.gui ~/data/s001720171026
-       --read-only` looks the same (slower recolours).
+   24. Optional (one line) -- looks the same, slower recolours:
+       ```
+       env MRPY_SCENE_MESH=vispy python -m mrpytools.gui ~/data/s001720171026 --read-only
+       ```
    In the copy (these save): 25. Uncheck View > Multiple base display, quit, reopen the copy: the
    panel comes back hidden, the item unchecked. 26. File > Import > Group, choose a session,
    Cancel: the panel and its View item are still there.
@@ -1197,8 +1263,8 @@ manifest).
   files are not on the work Mac -- if a computer has them, `--update phase0 motion`; motion's
   comparison of 2026-11-21 predates warpAffine3's edge move of 765e537, so compare it again);
   phase4 and
-  phase5 (never run). phase0 first needs `mrpytools roundtrip ~/data/s001720171026
-  /tmp/s0017_pycopy` in the venv; phase4 runs twice (README.md).
+  phase5 (never run). phase0 first needs, in the venv, one line:
+  `mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy`; phase4 runs twice (README.md).
 - Optionally re-run phase1, phase2 and glm so the manifest records the mrTools commit.
 - Load files written by mrPyTools in mrLoadRet (never checked for analyses): corAnal.mat,
   erAnal.mat, glmAnal.mat, GLM_v2's glmAnalStats/<name>.mat (with glmPlot on it) and a Recompute's
@@ -1761,7 +1827,8 @@ recorded ones.
 | View in mlrVol (session 11) | transcriptions of mlrVol.m (every pixel of every view maps back to its voxel, six kinds of qform); mlrvol_check.m (his run, 2026-11-30) | 8 tests pass (after 226e081: two steps' second row redrawn outside the harvested figure compared on row 1; adjustAlignment without MATLAB's assumed error) |
 | Concatenate's projectOutMeanVector, mrDispOverlay, projectOutMeanVectorPlot (session 11 part 2) | literal transcriptions of projectOutMeanVector.m and concatTSeries' order inside the tests (synthetic sessions: warped, unequal runs, concatenations of concatenations, ROI and whole-scan targets), GLM_v2's noise model applied to the voxels' input (float32 precision); projection_check.m (his run, 2026-11-30 afternoon: 11 concatenations, the dialogs, 18 figures) | 14 tests pass (after 765e537: warpAffine3's 1e-8 edge move reproduced -- the warped concatenation's data then equal MATLAB's to the bit, its projection magnitudes to 3e-13 --; the legend's trailing blank) |
 | makeFlat's 3-D viewer (session 11 part 2) | makeFlatFromRadius on s0017b against an independent Dijkstra and patch cut (distances bit for bit; radii 75, 45, 1, below eps); makeFlat's params unchanged (tests/test_makeflat.py); flatviewer_check.m (his run, 2026-11-30: A the radius patches, B mrFlatViewer driven through its dialog, C a real flat's view states) | 5 tests pass: A bit for bit; B and C the same pictures at every step (the test now reads MATLAB's camera with its YDir) |
-| pRF (v2): the stimulus redraw (session 12 parts 5-7) | prf_check.m part A (his run, 2026-12-02 12:53: MATLAB R2025b, mgl 3) | the port's 'metal' renderer equals MATLAB's redraw on stim05-07: 0 of 3,483,648 pixels differ each; stim04 lost to mgl's first window (re-run pending); the saved mgl 2 images against the 'opengl' renderer: 0.007-0.040 % (docs/differences.md) |
+| pRF (v2): the stimulus redraw (session 12 parts 5-8) | prf_check.m part A (his runs, 2026-12-02 12:53 and 16:04: MATLAB R2025b, mgl 3) | the port's 'metal' renderer equals MATLAB's redraw on stim04-07: 0 of 3,483,648 pixels differ each; the saved mgl 2 images against the 'opengl' renderer: 0.007-0.040 % (docs/differences.md) |
+| pRF (v2): the fitting core and the application (session 12 parts 5-8) | prffit_check.m and prf_check.m (his runs, 2026-12-02 15:36 and 16:04) | HRFs, model files, scaleAndOffset, filtering, residuals to 1e-11-1e-12; fminsearchbnd, lsqnonlin; 26 voxels x 3 algorithms and 7 rfTypes x 5 voxels within the derived tolerances (tests/test_prf_fit_reference.py); pRF_DoG_CSS.m directly; the probe = the original pRFFit; stim cells, dialogs, pRF on both groups, pRFPlot, getVoxelRestriction (tests/test_prf_reference.py) |
 | interpolation: the Inf rules inferred from F2e (session 12 part 6) | interp_check.m part F2f (his run, 2026-12-02 12:49) | every probe as inferred |
 
 ## Archive: notes from sessions 1–10

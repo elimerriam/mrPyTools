@@ -3645,10 +3645,11 @@ inclusive, top-left; a dilation of the masks) removes all of them at once: they 
 that GPU rounded, which is not recorded. `renderer='metal'` draws as mgl 3 would (strip
 polygons, exact circles, the top-left rule); validation/prf_check.m records what MATLAB draws now
 (part A) so that the reference test can tell how close it is. Measured on his MATLAB R2025b with
-mgl 3 (2026-12-02): the 'metal' renderer equals MATLAB's redraw **bit for bit** on stim05, stim06
-and stim07 -- no pixel differs; stim05's wedges are mgl 3's small caps, 82,614 pixels set where
-the saved images have 379,176 --; stim04's redraw stopped in MATLAB, the first mgl window of the
-session grabbing frames of another size (prf_check now draws once before the runs), and the bar
+mgl 3 (2026-12-02): the 'metal' renderer equals MATLAB's redraw **bit for bit** on all four wedge
+and ring runs, stim04-07 -- no pixel differs; stim04's and stim05's wedges are mgl 3's small caps,
+82,614 pixels set where the saved images have 379,176 -- (in the first run stim04's redraw
+stopped, the session's first mgl window grabbing frames of another size: prf_check now draws
+once before the runs, and in the run of 16:04 every redraw went through), and the bar
 runs MATLAB cannot draw again (no stimulus.backgroundType: "Fixed by default", below).
 
 One image costs 192 x 108 x frames x 4 bytes: 13.9 MB a 168-volume run, 103 MB for the
