@@ -10,8 +10,8 @@ from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the 
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
 Last updated: 2026-12-02 (night), session 12 part 8: his re-runs checked -- **pRF (v2) is
-validated against his MATLAB** (every prf test passes on his Mac; four prffit test tolerances
-fixed, one more confirmation run left) -- and the example session's mrLastView.mat, rewritten by
+validated against his MATLAB**: every prf and prffit test passes on his Mac (22:00; five test
+tolerances derived again on the way), only the click-through left -- and the example session's mrLastView.mat, rewritten by
 mrPyTools at 17:10:46 (his GUI run without --read-only), restored from Box at 21:13: the suite
 passes whole, 3701 passed, 35 skipped (Open items 000, 00.2; "What session 12 part 8 did"). Before: 2026-12-02 (afternoon), session 12 part 7: his GUI tests and MATLAB runs checked --
 interp_check's F2f agrees, one GUI test's own error fixed, both pRF scripts fixed for two
@@ -677,7 +677,7 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
-| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes -- one confirmation run of the prffit tests on his Mac left -- and his GUI tests pass); **the click-through pending** (Open items 00); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
+| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
 | not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
@@ -712,9 +712,8 @@ their four failures):
       end reaches -0.93841; the sandbox's converged at -0.93843): ends of the budget, not minima,
       where the path decides. Such fits are now compared by their improvement on the common
       start alone (`_budget_stop`); 15 of 15 here, also with MRPY_SLOW_TESTS=1.
-      **Left**: one more confirmation on the Mac (one line:
-      `python -m pytest tests/test_prf_fit_reference.py -rs --junitxml=validation/out/prf_ref.xml`);
-      then the click-through (copies only for what writes; one file per command, a new folder). The
+      DONE 2026-12-02 22:00: **15 of 15 on his Mac** (his pytest cache empty: no failure left
+      anywhere). **Left**: the click-through (copies only for what writes; one file per command, a new folder). The
       earlier steps, for the record: (i) the two pRF scripts
       once more -- README "pRF (v2)"; mrLoadRet not running; `addpath(genpath('~/proj/mrTools'))`,
       `addpath(genpath('~/proj/mgl'))`, `addpath ~/proj/mrPyTools/validation`, then
