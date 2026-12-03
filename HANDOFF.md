@@ -9,11 +9,11 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-02 (evening), session 12 part 8: his re-runs checked -- **pRF (v2) is
-validated against his MATLAB** (every prf test passes on his Mac; three prffit tests' tolerances
-fixed, one confirmation run left) -- and **the example session's mrLastView.mat was found
-rewritten by mrPyTools at 17:10:46: restore it from Box first** (Open items 000; "What session 12
-part 8 did"). Before: 2026-12-02 (afternoon), session 12 part 7: his GUI tests and MATLAB runs checked --
+Last updated: 2026-12-02 (night), session 12 part 8: his re-runs checked -- **pRF (v2) is
+validated against his MATLAB** (every prf test passes on his Mac; four prffit test tolerances
+fixed, one more confirmation run left) -- and the example session's mrLastView.mat, rewritten by
+mrPyTools at 17:10:46 (his GUI run without --read-only), restored from Box at 21:13: the suite
+passes whole, 3701 passed, 35 skipped (Open items 000, 00.2; "What session 12 part 8 did"). Before: 2026-12-02 (afternoon), session 12 part 7: his GUI tests and MATLAB runs checked --
 interp_check's F2f agrees, one GUI test's own error fixed, both pRF scripts fixed for two
 MATLAB-side problems and to be run again, MATLAB's mgl 3 redraws equal the port's 'metal'
 renderer bit for bit ("What session 12 part 7 did", Open items 00.2). Before: 2026-12-02
@@ -73,10 +73,8 @@ MATLAB's to 3e-16); next the click-through.
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-02 (evening, session 12 part 8): 3675 passed, 35 skipped, 17 failed, 9 errors --
-   every failure and error from the example session's mrLastView.mat, which mrPyTools rewrote at
-   17:10:46 (Open items 000); with MATLAB's file restored: 3701 passed, 35 skipped expected --,
-   every one of the 26
+   On 2026-12-02 (night, session 12 part 8, after the restore of mrLastView.mat): 3701 passed,
+   35 skipped, every one of the 26
    MATLAB reference files present comparing, with the three data folders and ~/proj connected
    (the four missing: phase0, phase4, phase5, motion). A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
@@ -135,8 +133,13 @@ read-only GUI tests (17:02-17:04).
   000): 17 failures and 9 errors in the sandbox suite come from it, none from the code. Five
   commands in this file had `--read-only` wrapped onto their next line -- all put on one line
   (in code blocks), as "Commands for the user" asks.
-- Suite (with the rewritten mrLastView.mat): 3675 passed, 35 skipped, 17 failed, 9 errors; with
-  MATLAB's file back it should be 3701 passed, 35 skipped.
+- Suite (with the rewritten mrLastView.mat): 3675 passed, 35 skipped, 17 failed, 9 errors.
+- Later that night: he had opened the GUI on the real session without --read-only (his words) and
+  restored MATLAB's mrLastView.mat from Box (21:13); his confirmation run (21:13): 14 of 15, the
+  prefit correlations of a divNorm voxel 4e-5 from MATLAB's at one of 196 grid points, over
+  PREFIT_R_ATOL 2e-5 -- a value set from the sandbox's OpenBLAS alone (within 2.6e-6) --: now
+  1e-4, the model time courses' 1e-4 carried to the correlation. Suite: **3701 passed, 35
+  skipped**, every one of the 26 reference files comparing.
 
 ## What session 12 part 7 did (2026-12-02, afternoon): his runs checked
 
@@ -678,21 +681,13 @@ their four failures):
 
 ### Awaiting the user
 
-000. **FIRST: restore the example session's mrLastView.mat from Box** (found 2026-12-02 evening,
-   session 12 part 8). `~/dataLocal/s001720171026/mrLastView.mat` -- MATLAB's file, which 26
-   tests compare against (the view it restores: the left flat current, five bases with their
-   graphics handles, Averages, lV1) -- was **rewritten by mrPyTools at 2026-12-02 17:10:46**
-   (its header: "Platform: mrpytools"): the tseries base current, slice 115, the handles gone.
-   Only the main window's quit writes that file (gui/mainwindow.py closeEvent: not in a
-   --read-only window, and io/writeguard.py refuses it in a read-only session), and no pytest run
-   was recorded after 17:04, so a GUI window on the real session opened **without --read-only**
-   is the likely writer -- five commands in this file had `--read-only` wrapped onto the next
-   line (a copy of the first line opens the session writable; all on one line now). **Ask him
-   what ran at 17:10.** Restore the file from Box as he restored the anatomy on 2026-12-01 (the
-   Finder, or one `cp` of that one file), then Claude checks it: the 17 failures and 9 errors of
-   the sandbox suite (test_lastview, test_calcdist, test_anat, test_align_export, test_gui_logic,
-   test_glmv2_interrogators, test_phase1/2_reference, test_render, test_render3d,
-   test_roi_convert, test_searchvoxel, test_viewers, test_viewget_base_roi) should all pass.
+000. DONE 2026-12-02 21:13: **the example session's mrLastView.mat restored from Box** (found
+   rewritten by mrPyTools at 17:10:46 that day: he had opened the GUI on the real session without
+   --read-only and quit -- his words; the read-only rule held). The file back is MATLAB's
+   (header "Platform: MACI64, Created on: Thu Nov 19 21:48:45 2026", 219,203,680 bytes); the 26
+   tests that read it pass again (the whole suite: 3701 passed, 35 skipped). Five commands in
+   this file that had `--read-only` wrapped onto their next line are on one line now all the
+   same.
 00. **After his runs of 2026-12-01 and 12-02 (session 12 parts 3-8).**
    1. DONE 2026-12-01 21:06-21:12: the three MATLAB re-runs (interp_check part F,
       combinebase_check A2 / B2, mralignfile_check); all agree after session 12 part 5's fixes.
@@ -704,7 +699,11 @@ their four failures):
       did"): **(i)-(iii) DONE** -- prffit_check and prf_check complete; on his Mac every prf test
       and 12 of 15 prffit tests passed, the three others were the tests' tolerances (fixed: all 15
       pass here, also with MRPY_SLOW_TESTS=1); the read-only GUI tests pass; mrprint's cache entry
-      was old. **Left**: one confirmation on the Mac (one line:
+      was old. His confirmation run (21:13): 14 of 15; test_rf_types' prefit correlations of a
+      divNorm voxel differed from MATLAB's by 4e-5 at one of 196 grid points, over PREFIT_R_ATOL
+      2e-5 (set from the sandbox's OpenBLAS alone, within 2.6e-6): now 1e-4, the model time
+      courses' 1e-4 carried to the correlation (tests/test_prf_fit_reference.py docstring).
+      **Left**: one more confirmation on the Mac (one line:
       `python -m pytest tests/test_prf_fit_reference.py -rs --junitxml=validation/out/prf_ref.xml`);
       then the click-through (copies only for what writes; one file per command, a new folder). The
       earlier steps, for the record: (i) the two pRF scripts

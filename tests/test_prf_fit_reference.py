@@ -18,9 +18,14 @@ Tolerances, from where the two computations differ:
 * double arithmetic in another order (conv, FFT, BLAS, libm's exp and pow): 1e-12 relative;
 * the stimulus products: single precision in both (stim.im is single), summed in another
   order: model time courses to 1e-4 of their scale (the bound of a single sum of up to 20736
-  terms is n*eps32 ~ 2.5e-3; the measured differences are far below), prefit correlations to
-  2e-5 (so the port's correlation at MATLAB's chosen grid point is within 2 x 2e-5 of the
-  port's maximum), the objective and the per-run correlations at MATLAB's parameters to 1e-5;
+  terms is n*eps32 ~ 1.2e-3 of the terms' sum in any order; lambda*sqrt(n)*eps32 ~ 1e-4 for
+  lambda ~ 12 by Higham & Mary's probabilistic bound), prefit correlations to the same 1e-4
+  (the model's relative accuracy carried to the correlation: |dr| <= 2 |dm| |s| / |m|, of the
+  order of the model's relative error) (so the port's correlation at MATLAB's chosen grid
+  point is within 2e-4 of the port's maximum; measured: the sandbox's OpenBLAS within 2.6e-6 of
+  MATLAB, the Mac's numpy 2.5 within 4e-5 -- one of 196 grid points of a divNorm voxel, where
+  2e-5 had been set from the sandbox alone), the objective and the per-run correlations at
+  MATLAB's parameters to 1e-5;
   the prefit's NaN rows (a model response that is exactly 0: 0/0) may differ only where every
   product of the row is a subnormal single (below 2^-126): a BLAS that flushes subnormals to
   zero (Apple's Accelerate may) makes those rows 0 -- the test counts such rows on the grid
@@ -67,8 +72,10 @@ pytestmark = pytest.mark.matlab_reference("prffit")
 KAPPA = 3.0
 TOLFUN = 1e-4
 F32 = float(np.finfo(np.float32).eps)
-#: the prefit's correlations: single-precision products summed in another order
-PREFIT_R_ATOL = 2e-5
+#: the prefit's correlations: single-precision products summed in another order -- the model
+#: time courses' 1e-4 of their scale carried to the correlation (module docstring; 2e-5, set from
+#: the sandbox's OpenBLAS alone, failed on the Mac by 4e-5 at one grid point, 2026-12-02)
+PREFIT_R_ATOL = 1e-4
 #: the objective (-corr) and the per-run correlations at the same parameters
 OBJECTIVE_ATOL = 1e-5
 #: -corr with a scaled model that is constant -- scaleAndOffset's slope 0 -- is 0/0 up to
