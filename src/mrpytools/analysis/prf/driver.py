@@ -1,6 +1,7 @@
 """The pRF analysis (pRFv2's ``pRF.m``): population receptive field fits of every voxel of a
 restriction, as the analysis 'pRFAnal' with the overlays r2, polarAngle, eccentricity and
-rfHalfWidth, Analysis > "pRF Analysis (v2)" (plugins/pRFv2.py).
+rfHalfWidth -- and, for the port's own rfType 'gaussian-elliptical', sigmaRatio, theta and
+radialDeviation after them --, Analysis > "pRF Analysis (v2)" (plugins/pRFv2.py).
 
 ``pRF(v, params=None, justGetParams=0, defaultParams=0, scanList=None, groupNum=None)`` is the
 MATLAB function: without params pRFGUI's dialog (analysis/prf/gui.py) asks; the params are
@@ -35,9 +36,9 @@ it runs in the three stages of notes/05 (core/jobs.py):
   that 1 against N workers could differ at rounding level wherever a BLAS result depends on
   its threads: :class:`FitPool`), and after each block the canonical HRF model (MATLAB's
   ``global canonIdx``).
-* :func:`install_prf` (GUI thread): the analysis struct, its four overlays, saveAnalysis -- with
-  the overwritePolicy 'Merge' for a continued analysis (``params.mergeAnalysis``) --, the redraw;
-  returns MATLAB's ``d``.
+* :func:`install_prf` (GUI thread): the analysis struct, its overlays (pRF.m's four, and the
+  scans' model's own: :func:`overlay_names`), saveAnalysis -- with the overwritePolicy 'Merge'
+  for a continued analysis (``params.mergeAnalysis``) --, the redraw; returns MATLAB's ``d``.
 
 Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
 
@@ -90,6 +91,22 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   as its other refusals. MATLAB continues with whatever its settings run (and its
   pRFMergeParams then stops at params of different lengths, or mixes two models of the same
   length).
+* 'gaussian-elliptical' (mrPyTools' own rfType, models.py pRF_elliptical; MATLAB's pRFv2 has no
+  such model; docs/differences.md, "the port's own rfType 'gaussian-elliptical'"): its analysis
+  has pRF.m's four overlays and the model's own after them (``Model.extra_overlays``:
+  sigmaRatio, theta and radialDeviation, as :data:`EXTRA_OVERLAY_SPECS` shows them), the scans'
+  model's only (:func:`overlay_names`: one analysis, one model). rfHalfWidth and the model's own
+  overlays come from the model's ``overlay_values`` of each fit's (canonical) parameters --
+  rfHalfWidth the equal-area SD rfWidth*sqrt(sigmaRatio), theta and radialDeviation in degrees;
+  for the model files ``overlay_values`` gives params[2], the fit's std pRF.m stores, bit for
+  bit. A run says once, at the end of prepare: when it saves, that MATLAB's pRFPlot (a voxel's
+  figure) and Continue cannot use the analysis, which MATLAB loads and whose overlays it shows
+  (:data:`ELLIPTICAL_SAVE_NOTE`); and, when it fits (not prefit-only), whatever the algorithm,
+  that noise elongates the fitted pRFs -- small ones often end as needles -- so that the shape
+  is read only above the sigmaRatio tools/prf_elliptical_recovery.py gives for circles
+  (:data:`ELLIPTICAL_NOISE_WARNING`, last). Continue and saveAnalysis' Merge carry the model's
+  overlays as the four (paired by name; pRFMergeParams' rule for every overlay: the new run's
+  value wherever it has one, the file's elsewhere).
 """
 
 from __future__ import annotations
@@ -124,7 +141,9 @@ __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf
            "read_voxels", "loadroitseries_order", "PRFJob", "PRFScanJob", "PRFResult",
            "PRF_VERSION", "BLOCK_SIZE", "CHUNK_VOXELS", "default_workers", "NUM_WORKERS_PARAM",
            "BLAS_THREAD_VARIABLES", "OVERLAY_NAMES", "elapsed_text", "READ_ONLY_MESSAGE",
-           "BROKEN_POOL_MESSAGE", "analysis_to_continue", "continue_models"]
+           "BROKEN_POOL_MESSAGE", "analysis_to_continue", "continue_models", "overlay_names",
+           "EXTRA_OVERLAY_SPECS", "ELLIPTICAL_SAVE_NOTE", "ELLIPTICAL_NOISE_WARNING",
+           "ELLIPTICAL_FLOOR_SENTENCE"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
@@ -140,8 +159,61 @@ NUM_WORKERS_PARAM = "numWorkers"
 #: each worker process by the process itself (core/cpus.py worker_start, :class:`FitPool`'s
 #: ``blas_threads``)
 BLAS_THREAD_VARIABLES = cpus.BLAS_THREAD_VARIABLES
-#: the overlays, in pRF.m's order
+#: the overlays, in pRF.m's order (a model's own follow them: :func:`overlay_names`)
 OVERLAY_NAMES = ("r2", "polarAngle", "eccentricity", "rfHalfWidth")
+#: the overlays a model adds to pRF.m's four (models.Model.extra_overlays, after them in the
+#: model's order), each as (range, clip, colormap): pRF_elliptical's sigmaRatio -- the major SD
+#: over the minor, >= 1 (1: a circle) -- from 1 to 4, MATLAB's cool(256) (cyan round to magenta
+#: elongated), and its theta and radialDeviation -- degrees in [-90, 90): an orientation, an
+#: axial angle -- hsv(256), whose cyclic map gives -90 and 90 (the same orientation) the same
+#: colour. colormapType 'normal', interrogator pRFPlot, mergeFunction pRFMergeParams, as the four.
+EXTRA_OVERLAY_SPECS = {
+    "sigmaRatio": ((1.0, 4.0), (1.0, np.inf), "cool"),
+    "theta": ((-90.0, 90.0), (-90.0, 90.0), "hsv"),
+    "radialDeviation": ((-90.0, 90.0), (-90.0, 90.0), "hsv"),
+}
+#: the model of the port's own rfType 'gaussian-elliptical' (models.py; no MATLAB file)
+_ELLIPTICAL = "pRF_elliptical"
+#: What a run of 'gaussian-elliptical' says once when it saves its analysis (``%s``: who says it,
+#: '(pRF)'), as models.DOG_CSS_SAVE_NOTE for 'gaussian-DoG-CSS'. The model is mrPyTools' own,
+#: which MATLAB's pRFv2 does not have; its prfModel's catch-all runs pRF_divNorm for an rfType
+#: it does not know. Read from pRFv2's code (not run in MATLAB): pRFPlot on a voxel the analysis
+#: holds stops in pRF_divNorm's getFitParams (params(6) of five); on a voxel it does not hold, and
+#: Continue (pRF.m:153, pRFFit's first call), divNorm's setParams gives eight parameters and
+#: getRFModel an empty RF for the unknown rfType, at which the first model response stops.
+#: Loading the analysis (viewSet newAnalysis: defaultReconcileParams, its overlays), pRFPlotROI's
+#: circles of rfHalfWidth and View/Modify Params (pRFGUI's read-only display) depend on no model.
+ELLIPTICAL_SAVE_NOTE = (
+    "%s 'gaussian-elliptical' is mrPyTools' own model (pRF_elliptical), which MATLAB's pRFv2 "
+    "does not have: MATLAB's pRFPlot (a voxel's figure) and its Continue cannot use the "
+    "analysis this run saves (they run pRF_divNorm, its prfModel's catch-all, and stop); MATLAB "
+    "loads it and shows its overlays")
+#: The default floor of the minor SD (the user's decision of 2026-12-03: models.py
+#: _Elliptical.limits, one stimulus pixel), in one sentence (no final period; '%' as '%%'), which
+#: ends ELLIPTICAL_NOISE_WARNING (the simulations it quotes ran before the floor existed).
+ELLIPTICAL_FLOOR_SENTENCE = (
+    "By default levenberg-marquardt and nelder-mead-bnd keep the minor SD at one stimulus pixel "
+    "or more (the constraint dialog can lower that minimum), so that their needles end as "
+    "ellipses with a minor SD of about one pixel; nelder-mead ignores constraints")
+#: What every run of 'gaussian-elliptical' that fits (not a prefit-only one) says once (``%s``:
+#: who says it), whatever the algorithm -- last, so that the status bar keeps it. The evidence
+#: (docs/differences.md, "the port's own rfType 'gaussian-elliptical'", its paragraph "The
+#: application side"): tools/prf_elliptical_recovery.py, 10,440 synthetic fits with his stimuli's
+#: 0.15-deg pixels and pRFGUI's full prefit -- noise-free, needles in 1 of 1400
+#: levenberg-marquardt fits, 0 of 1320 nelder-mead, 0 of 800 nelder-mead-bnd; with noise of 0.5-1
+#: times the signal, circles of 1-2 deg came back with median sigmaRatios from 1.06 (the
+#: concatenation of eight runs, 2 deg, noise 0.5) to 3.8 (synthetic bars, 1 deg, noise 1), and
+#: needles -- a minor SD under one pixel; their sigmaRatio's median 21, 72 % of them 10 or more,
+#: 99 % under 500 -- in up to 76 % of the fits of pRFs of 0.5 deg, under levenberg-marquardt and
+#: nelder-mead alike, on the same voxels (577 and 616 of 2560 paired fits).
+ELLIPTICAL_NOISE_WARNING = (
+    "%s 'gaussian-elliptical': noise elongates fitted pRFs, with every algorithm. Simulated "
+    "circles of 1-2 deg came back with median sigmaRatios of 1.06-3.8 (noise 0.5-1 times the "
+    "signal, r2 0.5-0.8), and up to three quarters of the pRFs of 1 deg or less as needles (a "
+    "minor SD under one pixel, a sigmaRatio mostly of 10 to several hundred). Read sigmaRatio, "
+    "theta and radialDeviation only where sigmaRatio exceeds what "
+    "tools/prf_elliptical_recovery.py gives for circles with your stimulus and noise"
+    + (". " + ELLIPTICAL_FLOOR_SENTENCE if ELLIPTICAL_FLOOR_SENTENCE else ""))
 #: what a read-only session (the GUI's --read-only) says instead of running the analysis: the
 #: message every command that writes into the session gives there (core/mlr.py
 #: read_only_message with the registration's title, which the window shows before calling pRF)
@@ -736,6 +808,62 @@ def _refuse_other_parameters(params, old_fits, scan, model, params_info) -> bool
     return True
 
 
+# --------------------------------------------------------------------- the model's overlays
+def overlay_names(model) -> tuple:
+    """The overlays of an analysis whose voxels ``model`` fits (a models.Model, or its file's
+    name): pRF.m's four (:data:`OVERLAY_NAMES`), then the model's own (``Model.extra_overlays``:
+    pRF_elliptical's sigmaRatio, theta and radialDeviation; none for the model files)."""
+    from . import models as M
+    if isinstance(model, str):
+        model = M.model_by_name(model)
+    return OVERLAY_NAMES + tuple(model.extra_overlays)
+
+
+def _extra_spec(name):
+    """(range, clip, colormap name) of a model's own overlay (:data:`EXTRA_OVERLAY_SPECS`)."""
+    spec = EXTRA_OVERLAY_SPECS.get(name)
+    if spec is None:
+        raise ValueError("(pRF) The model's overlay %r has no display settings: add them to "
+                         "driver.EXTRA_OVERLAY_SPECS" % name)
+    return spec
+
+
+def _scan_model(job, sj):
+    """The models.Model a scan's voxels are fitted with: the job's model file of the scan
+    (``PRFScanJob.model``: :func:`_scan_models`), else the rfType's (models.get_model)."""
+    from . import models as M
+    if sj.model is not None:
+        return M.model_by_name(sj.model)
+    rf_type = str(_get(_fit_params(job.params), "rfType", "") or "gaussian")
+    return M.get_model(rf_type, job.matlab)
+
+
+def _job_overlay_names(job) -> tuple:
+    """The overlays of the analysis a job makes: :func:`overlay_names` of its scans' model (one
+    analysis holds the fits of one model: every scan's is the same, :func:`_scan_models`)."""
+    names = {overlay_names(_scan_model(job, sj)) for sj in job.scans}
+    if len(names) > 1:
+        raise ValueError("(pRF) The scans of one run fit models with different overlays: %s"
+                         % sorted(names))
+    return names.pop() if names else OVERLAY_NAMES
+
+
+def _model_notes(params, models, save):
+    """What a run of the port's own 'gaussian-elliptical' (its scans' model pRF_elliptical) says
+    once, at the end of prepare (mlr.warn, as the other warnings of prepare: the GUI's status bar
+    and command window): :data:`ELLIPTICAL_SAVE_NOTE` when it saves its analysis, then
+    :data:`ELLIPTICAL_NOISE_WARNING` when it fits -- with any algorithm; not for a prefit-only
+    run, whose fits are the prefit's circles (sigmaRatio 1) -- last, so that the status bar keeps
+    the one that asks for something. Nothing for the other models."""
+    if _ELLIPTICAL not in models.values():
+        return
+    fit = _fit_params(params)
+    if save:
+        mlr.warn(ELLIPTICAL_SAVE_NOTE % "(pRF)")
+    if not bool(_num(_get(fit, "prefitOnly"), 0)):
+        mlr.warn(ELLIPTICAL_NOISE_WARNING % "(pRF)")
+
+
 def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None):
     """pRF's prepare stage (GUI thread; ``params`` reconciled and checked): per scan the voxel
     restriction, the stimulus, pRFFit's concatInfo, the model's parameters and constraints
@@ -745,7 +873,8 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     pRF_DoG_CSS's power (models.DOG_CSS_LITERAL_POWER, read here for the whole run); the worker
     processes (``n_workers``, else the params' ``numWorkers``, else :func:`default_workers`),
     the job's params without ``numWorkers`` (:func:`_analysis_params`: the analysis never keeps
-    it). Changes nothing in the view. Returns a :class:`PRFJob`, or None: a scan has no voxels
+    it). Changes nothing in the view. The port's own 'gaussian-elliptical' says its notes once,
+    at the end (:func:`_model_notes`). Returns a :class:`PRFJob`, or None: a scan has no voxels
     (MATLAB's 'No voxels to analyze with current restriction' and return: nothing installed), the
     constraint dialog was cancelled, the analysis to continue holds the fits of another model or
     parameter set than these settings fit (or of two: the view's analysis and its file
@@ -806,6 +935,12 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
             frame_period=_num(frame_period), junk_frames=view_get(v, "junkFrames", scan, group_num),
             tseries_path=view_get(v, "tseriesPathStr", scan, group_num), params_info=params_info,
             model=models[scan]))
+    # (the overlays the analysis will have, checked before anything is computed: a model's own
+    # overlay without display settings stops here, not at the install after the fits)
+    for model in set(models.values()):
+        for name in overlay_names(model)[len(OVERLAY_NAMES):]:
+            _extra_spec(name)
+    _model_notes(params, models, save)
     return PRFJob(group_name=group, params=params, n_scans=int(view_get(v, "nScans", group_num)),
                   scans=scans, save=save, n_workers=n_workers,
                   matlab=matlab, literal_power=bool(M.DOG_CSS_LITERAL_POWER),
@@ -1349,7 +1484,8 @@ def compute_prf(job, progress, cancelled):
             n_runs = int(_num(concat_info.n))
             raw_params = np.full((n_params, n), np.nan)
             r = np.full((n, n_runs), np.nan)
-            vals = {name: np.full(n, np.nan) for name in OVERLAY_NAMES}
+            # (pRF.m's four overlays, and the scan's model's own: pRF_elliptical's shape)
+            vals = {name: np.full(n, np.nan) for name in overlay_names(_scan_model(job, sj))}
             fit = fit_params
             algorithm = "prefit-only" if bool(_num(_get(fit, "prefitOnly"), 0)) else \
                 str(_get(fit, "algorithm", ""))
@@ -1429,8 +1565,9 @@ def _fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params,
     k -- whose search reads x, y, z and raw_params of voxels outside the block, of later blocks
     in their order before sorting --, and only then block k+1's turn: x, y, z reordered, its
     linear coordinates, its NaN and '% done' messages. Progress counts every voxel whose fit
-    ended, whatever its block."""
+    ended, whatever its block. The overlay values come from the scan's model (:func:`_put_in`)."""
     fitted = [0]
+    model = _scan_model(job, sj)
 
     def on_done(k, _res, tasks):
         fitted[0] += len(tasks[k][0])
@@ -1483,7 +1620,7 @@ def _fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params,
         if block_end < n:
             ahead = read_ahead(block_end)           # (queued before this block is collected)
         results = pool.collect(blk.batch, cancelled=cancelled)
-        _put_in(blk.tasks, results, msgs, vals, raw_params, r, n_params, n_runs)
+        _put_in(blk.tasks, results, msgs, vals, raw_params, r, n_params, n_runs, model=model)
         msgs.disp(_header())
         msgs.disp("(pRF) Fitting %i voxels took %s." % (n, elapsed_text(time.time() - t0)))
         msgs.disp(_header())
@@ -1499,25 +1636,37 @@ def _fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params,
     return canonical
 
 
-def _put_in(tasks, results, msgs, vals, raw_params, r, n_params, n_runs):
+def _put_in(tasks, results, msgs, vals, raw_params, r, n_params, n_runs, model=None):
     """A block's results taken in, in task order: each task's worker messages, then its voxels'
-    overlay values, parameters and r (a voxel whose fit gave nothing stays NaN)."""
+    overlay values, parameters and r (a voxel whose fit gave nothing stays NaN). r2, polarAngle
+    and eccentricity as the fit gives them; rfHalfWidth and the model's own overlays from
+    ``model.overlay_values`` of the fit's (canonical) parameters and polarAngle -- for the model
+    files params[2], the fit's std that pRF.m stores (the same double); pRF_elliptical's
+    equal-area SD, sigmaRatio, theta, radialDeviation. ``model`` None: the fit's std."""
     for task, (res, task_msgs) in zip(tasks, results):
         for kind, m in task_msgs:
             (msgs.warn if kind == "warn" else msgs.disp)(m)
         for i, one in zip(task[0], res):
             if one is None:
                 continue
-            vals["r2"][i], vals["polarAngle"][i], vals["eccentricity"][i], \
-                vals["rfHalfWidth"][i], p, rr = one
+            r2, pa, ecc, std, p, rr = one
+            vals["r2"][i], vals["polarAngle"][i], vals["eccentricity"][i] = r2, pa, ecc
+            if model is None:
+                vals["rfHalfWidth"][i] = std
+            else:
+                for name, value in model.overlay_values(p, pa).items():
+                    vals[name][i] = value
             raw_params[:, i] = p[:n_params]
             r[i, :] = rr[:n_runs]
 
 
-def prf_overlays(group_name, n_scans, date):
+def prf_overlays(group_name, n_scans, date, extra=()):
     """pRF.m's four overlay structs (r2, polarAngle, eccentricity, rfHalfWidth) before data:
     their names, ranges, clips, colormaps (hot(312)'s last 256 rows, hsv, copper, pink),
-    colormapTypes, interrogator pRFPlot and merge function pRFMergeParams."""
+    colormapTypes, interrogator pRFPlot and merge function pRFMergeParams -- then, for an
+    analysis whose model has overlays of its own (``extra``: models.Model.extra_overlays,
+    pRF_elliptical's sigmaRatio, theta and radialDeviation), those, with the four's fields and
+    the range, clip and colormap :data:`EXTRA_OVERLAY_SPECS` gives (colormapType 'normal')."""
     r2 = MatStruct()
     r2.name = "r2"
     r2.groupName = group_name
@@ -1551,12 +1700,23 @@ def prf_overlays(group_name, n_scans, date):
     hw.clip = np.array([[0.0, np.inf]])
     hw.colormapType = "normal"
     hw.colormap = mlab.pink(256)
-    return [r2, pa, ecc, hw]
+    out = [r2, pa, ecc, hw]
+    for name in extra:
+        rng, clip, cmap = _extra_spec(name)
+        o = r2.copy(deep=False)
+        o.name = name
+        o.range = np.array([list(rng)], dtype=float)
+        o.clip = np.array([list(clip)], dtype=float)
+        o.colormapType = "normal"
+        o.colormap = getattr(mlab, cmap)(256)
+        out.append(o)
+    return out
 
 
 def install_prf(v, result):
     """pRF's install stage (GUI thread): the view on the job's group, the analysis struct and its
-    overlays (viewSet newAnalysis), saveAnalysis -- Merge for a continued analysis, without
+    overlays (viewSet newAnalysis: pRF.m's four and the scans' model's own,
+    :func:`overlay_names`), saveAnalysis -- Merge for a continued analysis, without
     touching the overwritePolicy preference; a merge pRFMergeParams refuses (the file holds
     another model's fits, written there since prepare checked) is said and saves nothing, the
     analysis staying in the view --, the redraw. Returns MATLAB's ``d`` (None when MATLAB's pRF
@@ -1569,7 +1729,9 @@ def install_prf(v, result):
     group_num = int(view_get(v, "groupNum", job.group_name))
     if group_num != int(view_get(v, "curGroup")):
         view_set(v, "curGroup", group_num)
-    overlays = prf_overlays(job.group_name, job.n_scans, job.date)
+    names = _job_overlay_names(job)
+    overlays = prf_overlays(job.group_name, job.n_scans, job.date,
+                            extra=names[len(OVERLAY_NAMES):])
     max_scan = max([job.n_scans] + list(result.scans))
     dcell = [None] * max(result.scans) if result.scans else []
     for o in overlays:
@@ -1582,9 +1744,9 @@ def install_prf(v, result):
         zi = sres["z"].astype(int) - 1
         this = MatStruct()
         this.scanNum = float(scan)
-        for o, name in zip(overlays, OVERLAY_NAMES):
+        for o in overlays:
             data = np.full(dims, np.nan)
-            data[xi, yi, zi] = sres["vals"][name]
+            data[xi, yi, zi] = sres["vals"][o.name]
             cell = o.data.copy()
             cell[0, scan - 1] = data
             o.data = cell

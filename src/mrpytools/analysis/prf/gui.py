@@ -36,7 +36,10 @@ processes of the fits, 1 to this computer's cores, which its help names; the val
 kept for the session (the preference ``pRFNumWorkers``, never saved) and is not kept in the
 analysis (the driver leaves the field and its paramInfo row out). A row MATLAB's dialog does not
 have: a departure from the rule agreed with the user, "same controls and rows" (HANDOFF.md,
-"Decisions agreed with the user").
+"Decisions agreed with the user"). And the rfType popup's last choice, 'gaussian-elliptical'
+(:data:`PORT_ONLY_RF_TYPES`, after MATLAB's seven in their order; the row's help says what it is:
+:data:`ELLIPTICAL_HELP`): the port's own elliptical pRF (docs/differences.md, "the port's own
+rfType 'gaussian-elliptical'").
 """
 
 from __future__ import annotations
@@ -54,15 +57,35 @@ __all__ = ["pRFGUI", "prf_gui", "restrict_choices", "prf_analyses", "fit_params_
            "top_params_info", "num_workers_row", "continue_params_info", "disp_params",
            "disp_params_info", "disp_hdr", "hdr_figure", "disp_stimulus", "stimulus_volume",
            "recompute_prf", "FIT_PARAM_NAMES", "PORT_ONLY_ROWS", "DIALOG_TITLE", "CONTINUE_TITLE",
-           "DISPLAY_TITLE", "HDR_WINDOW"]
+           "DISPLAY_TITLE", "HDR_WINDOW", "RF_TYPES", "MATLAB_RF_TYPES", "PORT_ONLY_RF_TYPES",
+           "ELLIPTICAL_HELP"]
 
 DIALOG_TITLE = "Set pRF parameters"
 CONTINUE_TITLE = "Continue existing analysis?"
 DISPLAY_TITLE = "pRF parameters"
 HDR_WINDOW = "pRFGUIDispHDR"
 
-RF_TYPES = ["gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
-            "gaussian-DoG-CSS", "divNorm"]
+#: MATLAB's pRFGUI's rfType choices, in its order
+MATLAB_RF_TYPES = ["gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
+                   "gaussian-DoG-CSS", "divNorm"]
+#: the rfType choices that are mrPyTools' own, after MATLAB's: the elliptical Gaussian pRF
+#: (models.py pRF_elliptical; MATLAB's pRFv2 has no such model)
+PORT_ONLY_RF_TYPES = ("gaussian-elliptical",)
+#: the rfType popup's choices: MATLAB's seven in its order, then mrPyTools' own
+RF_TYPES = MATLAB_RF_TYPES + list(PORT_ONLY_RF_TYPES)
+#: what the rfType row's help says of mrPyTools' own choice, after MATLAB's text (no '=' in it:
+#: tests/test_prf_reference.py compares the rows' 'key=value' options with MATLAB's). Nothing
+#: in it says the port's theta is AFNI's in sign or orientation: validation/afni_prf6_check.tcsh,
+#: which would compare the two, has not been run yet.
+ELLIPTICAL_HELP = ("gaussian-elliptical (mrPyTools' own: MATLAB's pRFv2 cannot fit it, and its "
+                   "pRFPlot and Continue cannot use the analysis) fits an elliptical gaussian "
+                   "with Conv_PRF_6's parameterisation (Silson et al. 2018, corrected), in "
+                   "degrees: x, y, rfWidth (the std along the minor axis), sigmaRatio (the major "
+                   "std over the minor, at least 1) and theta (the major axis' angle "
+                   "counter-clockwise from horizontal, in radians; its overlay in degrees). "
+                   "Noise elongates the fits, with every algorithm, and small pRFs (1 deg or "
+                   "less) often end as needles: read the shape only where sigmaRatio exceeds "
+                   "what tools/prf_elliptical_recovery.py gives for circles with your stimulus.")
 ALGORITHMS = ["nelder-mead", "levenberg-marquardt", "nelder-mead-bnd"]
 
 
@@ -179,7 +202,8 @@ def fit_params_info(v=None) -> list:
          "parameters of the hdr as below. gaussian-css incorporates a compressive spatial "
          "summation exponent non-linearity when calculating neuron response, gaussian-diffs "
          "calculates response as the difference between a center and a surround gaussians. "
-         "gaussian-divs takes the quotient of center and surround gaussians."],
+         "gaussian-divs takes the quotient of center and surround gaussians. "
+         + ELLIPTICAL_HELP],
         ["betaEachScan", False, "type=checkbox", "Compute a separate beta weight (scaling) for "
          "each scan in the concanetation. This may be useful if there is some reason to believe "
          "that different scans have different magnitude responses, this will allow the fit to "

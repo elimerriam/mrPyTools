@@ -13,6 +13,32 @@ Which model an rfType runs (:func:`prf_model_name`): prfModel's switch, except t
 their parameters (:func:`model_from_params`, :func:`analysis_model`): the callers compute an
 analysis with the model its voxels were fitted with.
 
+**'gaussian-elliptical'** (2026-12-03, the user's decision) is mrPyTools' own rfType -- there is
+no MATLAB file: 'pRF_elliptical' is the port's name for it. MATLAB's pRFv2 cannot fit it (its
+prfModel's ``otherwise`` would run pRF_divNorm), and MATLAB's pRFPlot (a voxel's figure) and its
+Continue cannot use an analysis of it (they run pRF_divNorm and stop); MATLAB loads the analysis
+and shows its overlays. Its RF is the elliptical Gaussian of Silson, Reynolds, Kravitz & Baker
+(2018, J Neurosci 38:2294) as corrected (J Neurosci 38:9303): the shape and parameters of AFNI's
+Conv_PRF_6 version 1.2 (20 Jun 2018) as its documentation defines them, in degrees --
+:func:`elliptical_rf`: x, y, the minor axis' SD (Conv_PRF_6's sigma), the ratio of the major SD
+to the minor (its sigrat, >= 1) and the counter-clockwise angle of the major axis from +x
+(theta, radians) -- fitted by pRFv2's own machinery (the prefit, the HRF, the filtering, the
+three optimizers, scaleAndOffset / corr) so that it compares with the other rfTypes. Everything
+but the RF is pRF_gaussian's, so 'gaussian-elliptical' at sigmaRatio 1 and theta 0 IS 'gaussian'
+(nested models: the same model responses, bit for bit). Its default constraints: rfWidth at
+least one stimulus pixel (:func:`stimulus_pixel`; the user's decision of 2026-12-03),
+sigmaRatio at least 1 (levenberg-marquardt and nelder-mead-bnd; plain nelder-mead ignores
+constraints, as MATLAB's). Its fits need five hooks the other models leave at their defaults
+(:class:`Model`): :meth:`Model.rf` (the RF from ``p``), ``separable_rf`` (lean.py's separable RF
+only for the Gaussians; for the others :meth:`Model.rf_widths` guards lean.py's RF on the kept
+pixels), :meth:`Model.unround_constraints` (constraints setFitParams must not round to 0.1),
+:meth:`Model.start_candidates` (a shape grid after the circular prefit: pRFFit evaluates its
+candidates and starts the optimizer at the best) and :meth:`Model.canonical_params` (sigmaRatio
+>= 1 and theta in [-pi/2, pi/2): the same ellipse), and two for the driver's overlays,
+``extra_overlays`` and :meth:`Model.overlay_values` (rfHalfWidth the equal-area SD, sigmaRatio,
+theta and radialDeviation in degrees). docs/differences.md, "the port's own rfType
+'gaussian-elliptical'".
+
 Each model file answers three commands, here three methods of a :class:`Model`:
 
 * ``setParams``  -- :meth:`Model.set_params`: paramNames, paramDescriptions, paramIncDec,
@@ -60,19 +86,23 @@ __all__ = ["RF_TYPES", "MODEL_FILES", "DOG_CSS_MODEL", "DOG_CSS_WARNING", "DOG_C
            "DOG_CSS_LITERAL_POWER", "dog_css_power", "prf_model_name",
            "get_model", "model_candidates", "model_from_params", "analysis_model",
            "param_names", "Model", "StimOperator", "prepare_stim", "clear_caches",
-           "make_rf_gaussian", "gaussian_rf", "convolve_model_with_stimulus",
+           "make_rf_gaussian", "gaussian_rf", "elliptical_rf", "stimulus_pixel",
+           "convolve_model_with_stimulus",
            "convolve_model_response_with_hrf", "scale_and_offset", "apply_concat_filtering",
            "event_related_detrend", "corr", "pinv", "resample_timeseries", "median", "cart2pol",
            "r2d", "round_constraint"]
 
-#: pRFGUI's rfType choices, in its order.
+#: pRFGUI's rfType choices, in its order -- and the port's own 'gaussian-elliptical' at the end
+#: (no MATLAB file; module docstring).
 RF_TYPES = ("gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
-            "gaussian-DoG-CSS", "divNorm")
+            "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical")
 
-#: pRFFit.m prfModel's switch: the model file each rfType runs.
+#: pRFFit.m prfModel's switch: the model file each rfType runs -- and the port's own
+#: 'gaussian-elliptical', whose model 'pRF_elliptical' has no MATLAB file (MATLAB's prfModel
+#: would run its catch-all, pRF_divNorm, for it; ``matlab=True`` does not change it here).
 MODEL_FILES = {"gaussian": "pRF_gaussian", "gaussian-hdr": "pRF_gaussianhdr",
                "gaussian-diffs": "pRF_diffGaussian", "gaussian-divs": "pRF_divGaussian",
-               "gaussian-css": "pRF_css"}
+               "gaussian-css": "pRF_css", "gaussian-elliptical": "pRF_elliptical"}
 
 #: What 'gaussian-DoG-CSS' runs: models/pRF_DoG_CSS.m, the model its name says (the user's
 #: decision of 2026-12-02), with that file's two bugs fixed -- each run of a concatenation gets
@@ -137,7 +167,8 @@ def dog_css_power(drive, exponent, literal=False):
 def prf_model_name(rf_type: str, matlab: bool = False) -> str:
     """The model file ``rf_type`` runs: pRFFit.m prfModel's switch, its ``otherwise``
     (pRF_divNorm) for every other rfType -- except 'gaussian-DoG-CSS', which runs
-    :data:`DOG_CSS_MODEL` (pRF_DoG_CSS.m) unless ``matlab`` (MATLAB's pRF_divNorm)."""
+    :data:`DOG_CSS_MODEL` (pRF_DoG_CSS.m) unless ``matlab`` (MATLAB's pRF_divNorm). The port's own
+    'gaussian-elliptical' runs pRF_elliptical (:data:`MODEL_FILES`), with ``matlab`` too."""
     name = MODEL_FILES.get(rf_type)
     if name is not None:
         return name
@@ -704,6 +735,90 @@ def make_rf_gaussian(p, fit_params):
                        _get(p, "y"), _get(p, "std"))
 
 
+def elliptical_rf(stim_x, stim_y, x, y, s, ratio, theta):
+    """The RF of the port's 'gaussian-elliptical' (pRF_elliptical; no MATLAB file): the
+    elliptical Gaussian of AFNI's Conv_PRF_6 v1.2 as its documentation defines it, in degrees,
+    ``exp(-(u^2/(2*(ratio*s)^2) + v^2/(2*s^2)))`` with ``u = dx*cos(theta) + dy*sin(theta)``,
+    ``v = -dx*sin(theta) + dy*cos(theta)``, ``dx = stimX - x``, ``dy = stimY - y``: ``s`` the
+    SD along the minor axis (Conv_PRF_6's sigma), ``ratio`` the SD along the major axis over
+    ``s`` (its sigrat), ``theta`` the counter-clockwise angle of the major axis from +x, radians (x
+    right, y up: the direction (cos(theta), sin(theta)) is the major axis). ``x``, ``y``, ``s``,
+    ``ratio``, ``theta`` scalars (an RF of the grid's shape, nx x ny for pRFFit's stimX / stimY)
+    or arrays of B values (B x the grid's shape), as :func:`gaussian_rf`; the grid may be any
+    shape (lean.py passes the kept pixels' coordinates).
+
+    Bit for bit :func:`gaussian_rf` where ``ratio`` is 1 and ``theta`` 0: cos(0) = 1 and sin(0) =
+    0 exactly, so ``u = dx*1`` and ``v = dy*1`` are dx and dy, ``ratio*s`` is s, and the rest is
+    gaussian_rf's arithmetic in its order (``d1 = 2*((ratio*s)^2)``, ``d2 = 2*(s^2)``). Where
+    sin(theta) is exactly 0 the cross terms are left out -- an infinite dx or dy times 0 would be
+    NaN where gaussian_rf gives 0 --, so non-finite parameters give what gaussian_rf gives there
+    (NaN propagates; an infinite centre or width: 0 or 1; s = 0: 0, NaN at a pixel on the
+    centre); floating-point exceptions are quiet, as gaussian_rf's."""
+    X = np.asarray(stim_x, dtype=float)
+    Y = np.asarray(stim_y, dtype=float)
+    x, y, s, ratio, theta = (np.asarray(v, dtype=float) for v in (x, y, s, ratio, theta))
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        if x.ndim == 0 and y.ndim == 0 and s.ndim == 0 and ratio.ndim == 0 and theta.ndim == 0:
+            c, sn = np.cos(theta), np.sin(theta)
+            dx = X - x
+            dy = Y - y
+            if sn == 0:
+                u = dx * c
+                v = dy * c
+            else:
+                u = dx * c + dy * sn
+                v = dy * c - dx * sn
+            # (np.asarray: an array's ** 2 is np.square, as gaussian_rf's s ** 2 -- a numpy
+            # scalar's would be C's pow)
+            d1 = 2 * (np.asarray(ratio * s) ** 2)
+            d2 = 2 * (s ** 2)
+            return np.exp(-((u ** 2) / d1 + (v ** 2) / d2))
+        x, y, s, ratio, theta = np.broadcast_arrays(x.ravel(), y.ravel(), s.ravel(), ratio.ravel(),
+                                                    theta.ravel())
+        lead = (slice(None),) + (None,) * X.ndim          # B values against the grid's axes
+        c = np.cos(theta)
+        sn = np.sin(theta)
+        dx = X[None] - x[lead]
+        dy = Y[None] - y[lead]
+        u = dx * c[lead]
+        v = dy * c[lead]
+        cross = sn != 0
+        if np.any(cross):
+            k = np.flatnonzero(cross)
+            snk = sn[k][lead]
+            u[k] = u[k] + dy[k] * snk
+            v[k] = v[k] - dx[k] * snk
+        d1 = (2 * ((ratio * s) ** 2))[lead]
+        d2 = (2 * (s ** 2))[lead]
+        return np.exp(-((u ** 2) / d1 + (v ** 2) / d2))
+
+
+def stimulus_pixel(fp) -> float:
+    """One stimulus pixel, in degrees: the smallest spacing of the stimulus grid -- of its x and
+    of its y coordinates (pixel to pixel along each image axis), over every run of fitParams'
+    ``stim`` (pRFFit computes every run's products with the first run's stimX / stimY; else, with
+    no stim, fitParams' stimX / stimY) -- for the user's stimulus images (192 x 108 pixels,
+    x 0.14993 and y 0.15166 deg apart) 0.14993 deg. 0 when no axis has two pixels.
+    pRF_elliptical's default minimum of rfWidth (the user's decision of 2026-12-03)."""
+    runs = _cell_list(_get(fp, "stim"))
+    grids = [(_get(st, "x"), _get(st, "y")) for st in runs] or [(_get(fp, "stimX"),
+                                                                 _get(fp, "stimY"))]
+    best = np.inf
+    for grid in grids:
+        for g in grid:
+            if g is None:
+                continue
+            a = np.asarray(g, dtype=float)
+            for axis in range(a.ndim):
+                if a.shape[axis] < 2:
+                    continue
+                d = np.abs(np.diff(a, axis=axis)).ravel()
+                d = d[np.isfinite(d) & (d > 0)]            # (an ndgrid's other axis: exact copies)
+                if d.size:
+                    best = min(best, float(d.min()))
+    return best if np.isfinite(best) else 0.0
+
+
 def convolve_model_with_stimulus(op: StimOperator, rf, i: int, n_frames=None) -> np.ndarray:
     """The model files' ``convolveModelWithStimulus(rfModel,stim{i},nFrames)``: B x n, the RF
     times each stimulus frame. ``n_frames`` None: ``zeros(1,nStimFrames)`` (pRF_gaussian,
@@ -748,7 +863,15 @@ class Model:
     (the HRF among the fitted parameters), :meth:`combine` (the nonlinearity: how the stimulus
     responses make the response) and :meth:`junk` (the junk frames dropped).
     :meth:`get_model_response` runs them in the file's order; the lean objective of the
-    nonlinear fits (lean.py) runs the same pieces, the linear ones as matrices."""
+    nonlinear fits (lean.py) runs the same pieces, the linear ones as matrices.
+
+    Hooks for the port's own pRF_elliptical (module docstring), whose defaults keep every model
+    file bit for bit what it was: :meth:`rf` (the RF from ``p``: makeRFGaussian),
+    ``separable_rf`` (True: lean.py may build the RF separably), :meth:`rf_widths` (the SDs the
+    RF divides by: [p.std]), :meth:`unround_constraints` (nothing: setFitParams' rounding of the
+    constraints stands), :meth:`canonical_params` (the fit's parameters as they are),
+    :meth:`start_candidates` (None: the optimizer starts at the prefit's point),
+    ``extra_overlays`` (none) and :meth:`overlay_values` (rfHalfWidth = the width, fit.std)."""
 
     name = ""
     param_names: tuple = ()
@@ -761,6 +884,57 @@ class Model:
     hrf_first = False
     #: the HRF's parameters are fitted (pRF_gaussianhdr), else the HRF is fitParams'
     hrf_fitted = False
+    #: the RF is a circular Gaussian of p.x, p.y, p.std (and the surround's, :meth:`surround_std`)
+    #: -- :meth:`rf` is makeRFGaussian --, which lean.py builds separably on a separable grid;
+    #: False: lean.py builds it with :meth:`rf` (pRF_elliptical)
+    separable_rf = True
+    #: the overlays the model adds to pRF.m's four (r2, polarAngle, eccentricity, rfHalfWidth),
+    #: in the driver's order; their values: :meth:`overlay_values`
+    extra_overlays: tuple = ()
+
+    # the RF, and the hooks of pRF_elliptical (the defaults: every model file's)
+    def rf(self, fp, p):
+        """pRFFit's ``rfModel`` for the parameters ``p`` (getFitParams' struct; a batch's fields
+        give B RFs) on fitParams' ``stimX`` / ``stimY``: makeRFGaussian -- what pRFFit's
+        getModelResidual computes for every model file (:func:`make_rf_gaussian`, the same call).
+        pRF_elliptical: :func:`elliptical_rf`."""
+        return make_rf_gaussian(p, fp)
+
+    def rf_widths(self, p) -> list:
+        """The SDs whose ``2*sd^2`` :meth:`rf` divides by: [p.std]. lean.py uses the RF of a
+        model that is not separable (``separable_rf`` False) on the kept pixels only where each
+        gives a positive, finite ``2*sd^2`` -- the RF then has no NaN at any pixel, dropped ones
+        included. pRF_elliptical: [p.std, p.sigmaRatio*p.std] (the minor and major SDs)."""
+        return [_get(p, "std")]
+
+    def canonical_params(self, params):
+        """The canonical form of a fit's parameters, which pRFFit takes for the optimizer's
+        result before it computes what it reports (getFitParams, getModelResidual, r2): here
+        ``params`` itself, the same object. pRF_elliptical: a copy with sigmaRatio >= 1 and theta
+        in [-pi/2, pi/2) (the same ellipse)."""
+        return params
+
+    def unround_constraints(self, fp, min_params, max_params):
+        """setFitParams rounds the constraints setParams made to 0.1 (``round(x*10)/10``,
+        MATLAB's, for every model file); this puts back the model's own values that must not be
+        rounded, from ``min_params`` / ``max_params`` (setParams' minParams / maxParams before
+        the rounding) into ``fp``: here nothing. pRF_elliptical: rfWidth's minimum, one stimulus
+        pixel (0.14993 deg would be rounded to 0.1)."""
+
+    def start_candidates(self, init, lower=None):
+        """Start points for the nonlinear fit from the prefit's start ``init`` (a parameter
+        vector), of which pRFFit starts the optimizer at the one with the best objective value:
+        None here -- the optimizer starts at the prefit's point, as MATLAB's. ``lower``: the
+        minParams of an algorithm with constraints (levenberg-marquardt, nelder-mead-bnd), None
+        for one without. pRF_elliptical: the shape grid (its docstring)."""
+        return None
+
+    def overlay_values(self, params, polar_angle) -> dict:
+        """The overlay values of one fit -- 'rfHalfWidth' and each of ``extra_overlays`` --
+        from its (canonical) parameter vector ``params`` and its polarAngle (radians, cart2pol's
+        ``atan2(y, x)``): here ``{'rfHalfWidth': params[2]}``, the width -- what pRF.m stores
+        (fit.std)."""
+        return {"rfHalfWidth": float(np.asarray(params, dtype=float).ravel()[2])}
 
     # setParams
     def set_params(self, fp):
@@ -1211,6 +1385,178 @@ class _DivNorm(Model):
         return _ci_item(fp, "totalJunkedFrames", i)
 
 
+def _wrap_angle(a, period):
+    """``a`` minus the multiple of ``period`` that brings it into [-period/2, period/2) --
+    values already there unchanged (so the wrap is idempotent), NaN and Inf as they are."""
+    a = np.asarray(a, dtype=float)
+    half = period / 2
+    out = np.isfinite(a) & ((a < -half) | (a >= half))
+    if not np.any(out):
+        return a.copy()
+    w = np.remainder(a + half, period) - half
+    w = np.where(w >= half, w - period, w)          # (remainder can round up to the period)
+    w = np.where(w < -half, w + period, w)
+    return np.where(out, w, a)
+
+
+class _Elliptical(_Gaussian):
+    """The port's own rfType 'gaussian-elliptical' (no MATLAB file: 'pRF_elliptical' is
+    mrPyTools' name; the user's decision of 2026-12-03): Silson, Reynolds, Kravitz & Baker (2018)
+    as corrected -- AFNI's Conv_PRF_6 v1.2 shape as its documentation defines it,
+    :func:`elliptical_rf` -- in pRFv2's machinery. Parameters x, y, rfWidth (the minor axis' SD:
+    Conv_PRF_6's sigma), sigmaRatio (the major SD over the minor: its sigrat) and theta (the major
+    axis' counter-clockwise angle from +x, radians). Everything but the RF is pRF_gaussian's --
+    the frames, the HRF after the RF (with canonicalFunction / canonicalParams), no junk frames
+    dropped --, so at sigmaRatio 1 and theta 0 it IS pRF_gaussian, bit for bit: its
+    initParams(4:end) = [1 0] make the prefit pRF_gaussian's (circles: the prefit grid has no
+    shapes, and at sigmaRatio 1 the fit has no gradient in theta), and the shape comes from
+    :meth:`start_candidates` (the shape grid) and the nonlinear fit. Its fits are reported in the
+    canonical form (:meth:`canonical_params`); its overlays (:meth:`overlay_values`): rfHalfWidth
+    the equal-area SD ``rfWidth*sqrt(sigmaRatio)``, sigmaRatio, theta and radialDeviation in
+    degrees.
+
+    Its constraints (minParams; levenberg-marquardt and nelder-mead-bnd honour them, pRFv2's
+    plain nelder-mead ignores them, as MATLAB's): **rfWidth at least one stimulus pixel**
+    (:func:`stimulus_pixel`; the user's decision of 2026-12-03, "Floor at 1 pixel": a needle --
+    a minor SD far below a pixel, which noise often gives small pRFs -- becomes an ellipse with a
+    minor SD of one pixel), not rounded to 0.1 as setFitParams rounds the others
+    (:meth:`unround_constraints`); its paramMin stays 0, the absolute limit, so the constraint
+    dialog can lower the floor. **sigmaRatio at least 1**, AFNI's domain (paramMin 1 too): the
+    canonical form then never swaps the axes of a bounded fit -- a swap would report rfWidth*R,
+    below rfWidth's bound, for an end with R < 1 (with a minimum of 0, as here before 2026-12-03,
+    a 0.6-deg circle fitted with rfWidth >= 1 and sigmaRatio <= 1.5 came back with an rfWidth of
+    0.35-0.52). At the bound fminsearchbnd's transformation ``sigmaRatio = 1 + z^2`` is flat (z = 0
+    is a stationary point of nelder-mead-bnd's objective, not a barrier), and fminsearch's
+    initial simplex moves a coordinate that is 0 by only 0.00025: a start exactly at sigmaRatio
+    1 usually stays a circle. So :meth:`start_candidates` puts a bounded algorithm's candidates
+    :data:`START_MARGIN` above the lower bounds of rfWidth and sigmaRatio -- the circle at
+    sigmaRatio 1.1. A simplex that comes down to sigmaRatio 1 from above can still stop there:
+    nelder-mead-bnd returns a circle for a few mild ellipses (docs/differences.md, "the port's
+    own rfType 'gaussian-elliptical'")."""
+
+    name = "pRF_elliptical"
+    param_names = ("x", "y", "rfWidth", "sigmaRatio", "theta")
+    descriptions = ("RF x position", "RF y position",
+                    "RF width (std of gaussian along its minor axis, Conv_PRF_6's sigma; its "
+                    "default minimum is one stimulus pixel, 0 allows needles narrower than a "
+                    "pixel)",
+                    "Ratio of the std along the major axis to the std along the minor axis "
+                    "(Conv_PRF_6's sigrat, at least 1)",
+                    "Orientation of the major axis (radians counter-clockwise from the "
+                    "horizontal, +x: Conv_PRF_6's theta, Silson et al. 2018, corrected)")
+    inc_dec = (1, 1, 1, 0.5, 0.1)
+    param_min = (-np.inf, -np.inf, 0, 1, -np.inf)
+    param_max = (np.inf,) * 5
+    separable_rf = False
+    extra_overlays = ("sigmaRatio", "theta", "radialDeviation")
+    #: the shape grid (:meth:`start_candidates`): the circle's theta (not 0: fminsearch's initial
+    #: simplex moves a coordinate that is 0 by only 0.00025, one that is not by 5 %), the ratios
+    #: and the orientations (degrees; 45 degrees apart, every orientation within 22.5 of one)
+    CIRCLE_THETA = np.pi / 8
+    SHAPE_RATIOS = (1.5, 2.0, 3.0)
+    SHAPE_ANGLES = (-67.5, -22.5, 22.5, 67.5)
+    #: how far above a positive lower bound a bounded algorithm's start candidates put rfWidth
+    #: and sigmaRatio: at least (1 + START_MARGIN) times the minimum -- the circle at sigmaRatio
+    #: 1.1 (:meth:`start_candidates`; the choice: docs/differences.md)
+    START_MARGIN = 0.1
+
+    def limits(self, fp, ext):
+        # (rfWidth's minimum one stimulus pixel, sigmaRatio's 1: the class docstring)
+        return ([ext[0], ext[1], stimulus_pixel(fp), 1, -np.inf],
+                [ext[2], ext[3], np.inf, np.inf, np.inf], [0, 0, 4, 1, 0])
+
+    def unround_constraints(self, fp, min_params, max_params):
+        lo = np.array(_row(fp.minParams), dtype=float)
+        lo[2] = _row(min_params)[2]                     # (one pixel, as limits gave it)
+        fp.minParams = lo.reshape(1, -1)
+
+    def fields(self, p, col):
+        p.sigmaRatio = col(3)
+        p.theta = col(4)
+
+    def rf(self, fp, p):
+        return elliptical_rf(_get(fp, "stimX"), _get(fp, "stimY"), _get(p, "x"), _get(p, "y"),
+                             _get(p, "std"), _get(p, "sigmaRatio"), _get(p, "theta"))
+
+    def rf_widths(self, p) -> list:
+        # (elliptical_rf's d2 = 2*(s^2) and d1 = 2*((ratio*s)^2): the same product)
+        return [_get(p, "std"), _get(p, "sigmaRatio") * _get(p, "std")]
+
+    def canonical_params(self, params):
+        """A canonical copy of ``params`` (one vector -- 1-D, a row or a column -- or B x 5
+        rows), the same shape, describing the same ellipse: rfWidth -> |rfWidth|, sigmaRatio ->
+        |sigmaRatio| (the RF depends on their squares); where 0 < sigmaRatio < 1 the axes are
+        swapped -- rfWidth <- rfWidth*sigmaRatio, sigmaRatio <- 1/sigmaRatio, theta <- theta +
+        pi/2 --; theta wrapped into [-pi/2, pi/2) (a rotation by pi is no change). NaN, Inf and 0
+        are left as they are (no swap for a sigmaRatio of 0, NaN or Inf; no wrap of a NaN or
+        infinite theta). A canonical vector comes back unchanged (in-range values are not
+        touched). (Only an unconstrained fit -- plain nelder-mead -- ends with sigmaRatio below
+        1: under the default constraints sigmaRatio's minimum is 1.)"""
+        P = np.array(params, dtype=float)               # (a copy)
+        shape = P.shape
+        V = P.reshape(1, -1) if (P.ndim == 1 or (P.ndim == 2 and 1 in P.shape)) else P
+        s = np.abs(V[:, 2])
+        r = np.abs(V[:, 3])
+        th = V[:, 4]
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            swap = (r > 0) & (r < 1)
+            s = np.where(swap, s * r, s)
+            th = np.where(swap, th + np.pi / 2, th)
+            r = np.where(swap, 1 / r, r)
+        V[:, 2] = s
+        V[:, 3] = r
+        V[:, 4] = _wrap_angle(th, np.pi)
+        return V.reshape(shape)
+
+    def start_candidates(self, init, lower=None):
+        """The shape grid after the circular prefit: from the prefit's start ``init`` = [x0 y0
+        s0 ...] (sigmaRatio 1: a circle) the rows [x0 y0 s0 1 pi/8] -- the circle, with a theta
+        that is not 0 (:data:`CIRCLE_THETA`) -- and, for sigmaRatio R in 1.5, 2, 3 and theta in
+        -67.5, -22.5, 22.5, 67.5 degrees, [x0 y0 s0/sqrt(R) R theta] (the prefit circle's area:
+        minor SD times major SD = s0^2): 13 x 5. pRFFit evaluates them with the optimizer's own
+        objective and starts at the best. ``lower``: the minParams of an algorithm with
+        constraints (levenberg-marquardt, nelder-mead-bnd) -- each candidate's rfWidth and
+        sigmaRatio are then at least (1 + :data:`START_MARGIN`) times their minimum where that
+        is positive, so that none starts on or just above a lower bound, where nelder-mead-bnd's
+        transformation is flat (the class docstring): with the default constraints the circle
+        at sigmaRatio 1.1, and an rfWidth of at least 1.1 pixel (the user's stimulus: never
+        reached, its prefit's smallest s0/sqrt(3) is 1.4 pixel; a coarse grid's, or a raised
+        minimum's, is). None (nelder-mead): the grid as it is."""
+        P = np.asarray(init, dtype=float).ravel()
+        x0, y0, s0 = P[0], P[1], P[2]
+        rows = [[x0, y0, s0, 1.0, self.CIRCLE_THETA]]
+        for r in self.SHAPE_RATIOS:
+            for deg in self.SHAPE_ANGLES:
+                rows.append([x0, y0, s0 / np.sqrt(r), r, np.deg2rad(deg)])
+        rows = np.array(rows, dtype=float)
+        if lower is not None:
+            lo = _row(lower)
+            for k in (2, 3):                            # rfWidth, sigmaRatio
+                if np.isfinite(lo[k]) and lo[k] > 0:
+                    rows[:, k] = np.maximum(rows[:, k], lo[k] * (1 + self.START_MARGIN))
+        return rows
+
+    def overlay_values(self, params, polar_angle) -> dict:
+        """The overlays of one fit, from its parameters (taken in the canonical form) and its
+        polarAngle (radians): 'rfHalfWidth' the SD of the circle of the same area,
+        ``rfWidth*sqrt(sigmaRatio)``; 'sigmaRatio'; 'theta' in degrees counter-clockwise from the
+        horizontal, in [-90, 90); 'radialDeviation' -- theta minus the polar angle of the RF's
+        centre, in degrees wrapped to [-90, 90): 0 where the major axis points at the fovea
+        (radial), +-90 where it is tangential. theta and radialDeviation are NaN where the
+        orientation is undefined: sigmaRatio exactly 1 (a circle), or 0 or NaN."""
+        P = self.canonical_params(np.asarray(params, dtype=float).ravel())
+        s, r, th = float(P[2]), float(P[3]), float(P[4])
+        with np.errstate(invalid="ignore", over="ignore"):
+            half_width = float(s * np.sqrt(r))
+        if r > 1:
+            theta = float(_wrap_angle(np.degrees(th), 180.0))
+            dev = float(_wrap_angle(np.degrees(th - float(polar_angle)), 180.0))
+        else:
+            theta = dev = float("nan")
+        return {"rfHalfWidth": half_width, "sigmaRatio": r, "theta": theta,
+                "radialDeviation": dev}
+
+
 def _flag(fp, name) -> bool:
     """MATLAB's ``if fitParams.(name)``: false for ``[]`` (None) or a zero, MATLAB's error when
     the field is missing."""
@@ -1221,7 +1567,7 @@ def _flag(fp, name) -> bool:
 
 
 _MODELS = {m.name: m for m in (_Gaussian(), _GaussianHdr(), _CSS(), _DiffGaussian(),
-                               _DivGaussian(), _DoGCSS(), _DivNorm())}
+                               _DivGaussian(), _DoGCSS(), _DivNorm(), _Elliptical())}
 
 
 def get_model(rf_type: str, matlab: bool = False) -> Model:

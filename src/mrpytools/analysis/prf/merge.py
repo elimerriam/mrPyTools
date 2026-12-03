@@ -5,7 +5,9 @@ their mergeFunction).
 * For the overlays (params and data are cells, one per scan): a scan the new analysis did not
   compute takes the old one's params and data; for a scan both computed, the old values fill the
   new overlay's NaN voxels (a continued analysis computed other voxels: pRFGUI's
-  continueAnalysis).
+  continueAnalysis). Whatever the overlay -- saveAnalysis pairs the two analyses' overlays by
+  type, their name --: pRF.m's four and a model's own alike (the port's 'gaussian-elliptical':
+  sigmaRatio, theta, radialDeviation; tests/test_prf_elliptical_app.py).
 * For the analysis (params a struct, data its ``d`` cell): a scan only the old analysis had is
   added to the merged scan list (with its tseriesFile and scanParams) with its ``d``; for a scan
   both had, the merged ``d`` holds the new voxels' linearCoords, params and r followed by those of

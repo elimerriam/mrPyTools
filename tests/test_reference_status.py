@@ -99,21 +99,36 @@ def test_every_reference_test_goes_through_the_registry():
 def test_the_suites():
     readme = open(os.path.join(REPO, "README.md"), encoding="utf-8").read()
     for name, s in R.SUITES.items():
-        assert s.file == f"reference_{name}.mat"
-        assert os.path.isfile(os.path.join(REPO, "validation", s.script)), s.script
-        assert s.command.startswith(s.script[:-2]), s.command
+        script = os.path.join(REPO, "validation", s.script)
+        assert os.path.isfile(script), s.script
         for t in s.tests:
             assert os.path.isfile(os.path.join(REPO, t)), t
-        assert s.script[:-2] in readme, f"README.md has no procedure for {s.script}"
-        assert "referenceMeta(mfilename" in open(os.path.join(REPO, "validation", s.script)).read()
+        if s.matlab:
+            assert s.file == f"reference_{name}.mat" and not s.sidecar
+            assert s.command.startswith(s.script[:-2]), s.command
+            assert s.script[:-2] in readme, f"README.md has no procedure for {s.script}"
+            assert "referenceMeta(mfilename" in open(script).read()
+        else:
+            # made by a shell script with another program: a NIfTI and its JSON sidecar, both
+            # written by the script (named in it), the shell command in README.md
+            assert s.file == f"reference_{name}.nii" and s.sidecar == f"reference_{name}.json"
+            assert s.command.endswith(f"validation/{s.script}"), s.command
+            assert s.command in readme, f"README.md has no procedure for {s.script}"
+            text = open(script, encoding="utf-8").read()
+            assert s.file in text and s.sidecar in text, s.script
     assert R.missing_reason("phase4") == (
         "MATLAB reference 'phase4' missing: validation/reference_phase4.mat -- run "
         "phase4_check('~/data/s001720171026') in MATLAB")
+    assert R.missing_reason(R.Suite("x", "reference_x.nii", "x_check.tcsh",
+                                    "tcsh validation/x_check.tcsh", tool="AFNI",
+                                    sidecar="reference_x.json")) == (
+        "AFNI reference 'x' missing: validation/reference_x.nii -- run tcsh "
+        "validation/x_check.tcsh in the repository's folder (AFNI on the PATH)")
 
 
 def test_the_committed_manifest():
     """validation/reference_manifest.json: readable, entries only for registered suites, each
-    with the fields of tests/_reference.py ENTRY_FIELDS."""
+    with the fields of tests/_reference.py ENTRY_FIELDS (a sidecar suite's also its own)."""
     path = os.path.join(REPO, "validation", "reference_manifest.json")
     doc = json.load(open(path, encoding="utf-8"))
     assert doc["format"] == R.MANIFEST_FORMAT and "--update" in doc["about"]
@@ -123,6 +138,9 @@ def test_the_committed_manifest():
         assert e["file"] == R.SUITES[name].file and e["script"] == R.SUITES[name].script
         assert re.fullmatch(r"[0-9a-f]{64}", e["sha256"]) and e["size"] > 0
         assert e["matlab_version"] is None or "R20" in e["matlab_version"]
+        if R.SUITES[name].sidecar:
+            assert e["sidecar"] == R.SUITES[name].sidecar
+            assert re.fullmatch(r"[0-9a-f]{64}", e["sidecar_sha256"])
 
 
 # ----------------------------------------------------------------------------- the helper
@@ -287,6 +305,145 @@ def test_require_reference_fails_a_present_file_nothing_was_compared_with(fake):
     assert "skipped: a2 -- event-related example session not available" in text
     assert "reference 'beta'" not in text                # (not selected: not run)
     assert [m for line, m in lines if line.lstrip().startswith("alpha")] == [{"red": True}]
+
+
+# ----------------------------------------------------------------------------- a sidecar suite
+#: a sidecar as validation/afni_prf6_check.tcsh writes one (the fields tests/_reference.py reads)
+SIDECAR = {"format": 1, "suite": "delta", "script": "delta_check.tcsh", "script_version": 1,
+           "arguments": [], "date": "2026-12-04 10:11:12", "utc_offset": "-0500",
+           "platform": "Darwin arm64",
+           "afni_version": "Precompiled binary macos_13_ARM_clang: Mar 18 2026 (Version "
+                           "AFNI_26.0.10 'Claudius')\nanother line",
+           "mrpytools_commit": COMMIT, "mrpytools_modified": False, "failed": ["e_t0/bad"]}
+
+
+def _write_sidecar_reference(vdir, name="delta", **changes):
+    """A reference as a sidecar suite's shell script writes it: a NIfTI and its JSON sidecar."""
+    from mrpytools.io import nifti
+    arr = np.arange(24, dtype=np.float32).reshape(2, 3, 1, 4, order="F")
+    nifti.write_nifti(str(vdir / f"reference_{name}.nii"), arr)
+    meta = dict(SIDECAR, **changes)
+    (vdir / f"reference_{name}.json").write_text(json.dumps(meta), encoding="utf-8")
+    return arr, meta
+
+
+@pytest.fixture
+def fake_mixed(tmp_path, monkeypatch):
+    """A MATLAB suite and an AFNI-like suite with a sidecar, in a temporary validation folder."""
+    suites = {s.name: s for s in (
+        R.Suite("alpha", "reference_alpha.mat", "alpha_check.m", "alpha_check('~/x')"),
+        R.Suite("delta", "reference_delta.nii", "delta_check.tcsh",
+                "tcsh validation/delta_check.tcsh", ("tests/test_delta.py",), tool="AFNI",
+                sidecar="reference_delta.json"))}
+    vdir = tmp_path / "validation"
+    vdir.mkdir()
+    monkeypatch.setitem(R.CONFIG, "validation_dir", str(vdir))
+    monkeypatch.setitem(R.CONFIG, "manifest", None)
+    monkeypatch.setitem(R.CONFIG, "suites", suites)
+    monkeypatch.setattr(R.TRACKER, "loaded", {})
+    monkeypatch.setattr(R.TRACKER, "required", False)
+    return vdir
+
+
+def test_a_sidecar_suite_is_missing_until_both_files_are_there(fake_mixed):
+    with pytest.raises(pytest.skip.Exception) as e:
+        R.reference("delta")
+    assert str(e.value.msg) == (f"AFNI reference 'delta' missing: {R._shown(fake_mixed)}/"
+                                "reference_delta.nii -- run tcsh validation/delta_check.tcsh in "
+                                "the repository's folder (AFNI on the PATH)")
+    _write_sidecar_reference(fake_mixed)
+    os.remove(fake_mixed / "reference_delta.json")
+    with pytest.raises(pytest.skip.Exception, match=r"'delta' missing: .*reference_delta\.json"):
+        R.reference("delta")
+    assert R.suite_status(R.CONFIG["suites"]["delta"], {}).state == "missing"
+    # the tracker counts the AFNI skip reason as a missing file
+    t = R.Tracker()
+    t.collected([_item("d1", "delta")])
+    t.report(_report("d1", "setup", "skipped", R.missing_reason("delta")))
+    assert dict(t.counts["delta"]) == {"missing": 1}
+
+
+def test_a_sidecar_reference_loads_and_records_both_files(fake_mixed):
+    import hashlib
+    arr, meta = _write_sidecar_reference(fake_mixed)
+    ref = R.reference("delta")
+    assert isinstance(ref, R.SidecarReference) and ref.meta == meta
+    assert np.array_equal(np.asarray(ref.data).reshape(arr.shape, order="F"), arr)
+    nii = open(fake_mixed / "reference_delta.nii", "rb").read()
+    side = open(fake_mixed / "reference_delta.json", "rb").read()
+    rec = R.TRACKER.loaded["delta"]
+    assert rec["sha256"] == hashlib.sha256(nii).hexdigest() == ref.sha256
+    assert rec["sidecar_sha256"] == hashlib.sha256(side).hexdigest()
+    assert rec["created"] == "2026-12-04 10:11:12" and rec["platform"] == "Darwin arm64"
+    assert rec["afni_version"].endswith("(Version AFNI_26.0.10 'Claudius')")
+    assert rec["mrpytools_commit"] == COMMIT and rec["mrpytools_modified"] is False
+    assert rec["script"] == "delta_check.tcsh" and rec["failed"] == ["e_t0/bad"]
+    text = R.describe_file(R.suite_status(R.CONFIG["suites"]["delta"], {}, rec))
+    assert "AFNI_26.0.10" in text and "mrPyTools 0123456789" in text
+    assert "1 run FAILED in AFNI (e_t0/bad)" in text and "MATLAB" not in text
+
+
+def test_the_manifest_tool_records_a_sidecar_suite(fake_mixed):
+    def tool(*args):
+        out = io.StringIO()
+        return R.main(list(args), out=out), out.getvalue()
+    _write_reference(fake_mixed / "reference_alpha.mat")
+    _write_sidecar_reference(fake_mixed)
+    code, text = tool()
+    assert code == 0 and text.startswith("MATLAB and AFNI reference files in")
+    assert re.search(r"delta\s+unrecorded\s+sha256 [0-9a-f]{12}, .*AFNI_26\.0\.10", text)
+    assert "tcsh validation/delta_check.tcsh" in text
+    assert text.rstrip().endswith("2 of 2 present (0 as the manifest records them), 0 missing.")
+    code, text = tool("--update=delta")
+    assert code == 0 and "delta: recorded" in text and "alpha" not in text.split("wrote")[0]
+    e = json.load(open(fake_mixed / "reference_manifest.json"))["references"]["delta"]
+    assert list(e)[:len(R.ENTRY_FIELDS)] == list(R.ENTRY_FIELDS)
+    assert e["file"] == "reference_delta.nii" and e["script"] == "delta_check.tcsh"
+    assert e["matlab_version"] is None and e["afni_version"].startswith("Precompiled binary")
+    assert e["sidecar"] == "reference_delta.json" and e["failed"] == ["e_t0/bad"]
+    assert e["created"] == "2026-12-04 10:11:12" and e["arguments"] == []
+    assert re.search(r"delta\s+recorded", tool()[1])
+    # the sidecar made again (the NIfTI unchanged): the reference differs from the manifest
+    _write_sidecar_reference(fake_mixed, date="2026-12-05 09:00:00")
+    code, text = tool()
+    assert re.search(r"delta\s+differs", text) and "DIFFERS from the manifest" in text
+    assert "AFNI_26.0.10)" in text and "--update delta" in text
+    assert "delta: updated" in tool("--update", "delta")[1]
+    # the sidecar gone: the entry is kept, and the missing file is the one named
+    os.remove(fake_mixed / "reference_delta.json")
+    code, text = tool("--update", "delta")
+    assert "delta: reference_delta.json is not on this machine -- its entry is kept" in text
+    assert re.search(r"delta\s+missing\s+\S*reference_delta\.json -- run tcsh "
+                     r"validation/delta_check\.tcsh in the repository's folder", text)
+    # the closing line says what to do first, for the tools of the missing files only
+    assert text.rstrip().endswith(
+        "1 of 2 present (0 as the manifest records them), 1 missing. AFNI (delta): its command "
+        "above in a shell, in the repository's folder, with AFNI on the PATH.")
+    os.remove(fake_mixed / "reference_alpha.mat")
+    assert tool()[1].rstrip().endswith(
+        "0 of 2 present (0 as the manifest records them), 2 missing. In MATLAB first: addpath "
+        "~/proj/mrPyTools/validation, with mrTools on the MATLAB path. AFNI (delta): its command "
+        "above in a shell, in the repository's folder, with AFNI on the PATH.")
+
+
+def test_the_summary_names_both_tools(fake_mixed):
+    _write_reference(fake_mixed / "reference_alpha.mat")
+    _write_sidecar_reference(fake_mixed)
+    R.main(["--update"], out=io.StringIO())
+    R.reference("delta")
+    t = R.Tracker()
+    t.loaded = dict(R.TRACKER.loaded)
+    t.collected([_item("a1", "alpha"), _item("d1", "delta")])
+    for r in (_report("a1", "call", "passed"), _report("d1", "call", "passed")):
+        t.report(r)
+    t.configure(required=True)
+    assert t.finish() == []
+    text = "\n".join(line for line, _ in t.summary_lines())
+    assert re.search(r"delta\s+compared\s+1 passed: sha256 [0-9a-f]{12}, .*AFNI_26\.0\.10, "
+                     r"mrPyTools 0123456789.*; = manifest", text), text
+    assert "2 of 2 MATLAB and AFNI reference suites compared." in text
+    assert "FAILED" not in text.replace("1 run FAILED in AFNI", "")
+    assert "no comparison with MATLAB or AFNI in this run" in R.Tracker().summary_lines()[0][0]
 
 
 # ----------------------------------------------------------------------------- end to end

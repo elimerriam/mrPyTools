@@ -9,4 +9,9 @@ dist/
 # local MATLAB preference copies and validation dumps
 mrDefaults_reference.mat
 validation/reference_*.mat
+# the AFNI reference (validation/afni_prf6_check.tcsh): a NIfTI and its JSON sidecar; the
+# manifest is committed
+validation/reference_*.nii
+validation/reference_*.json
+!validation/reference_manifest.json
 validation/out/

@@ -9,7 +9,14 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-03, session 13: **pRF (v2) speed for whole-brain fits** -- a Fable
+Last updated: 2026-12-03 (later), session 14: **an elliptical pRF model, 'gaussian-elliptical'**
+-- his request "a new model that allows for elongated, elliptical pRFs ... following Silson et
+al." -- after Silson et al. 2018 as corrected (AFNI Conv_PRF_6 v1.2's parameters) inside pRFv2's
+machinery; his five answers (Decisions, "His answers on the elliptical model"); an AFNI reference
+check he runs once, a recovery / noise-floor simulation tool (the Lerma-Usabiaga test passes:
+circles come back circular; noise inflates sigmaRatio for small pRFs under every optimizer);
+reviewed and fixed with Fable agents; suite 3832 passed, 43 skipped ("What session 14 did"; his
+runs: Open items 0000). Before: 2026-12-03, session 13: **pRF (v2) speed for whole-brain fits** -- a Fable
 performance review, then (his answers: "I use all of the rfTypes", try the lean evaluation and
 the zero-pixel pruning, the worker count settable with the machine's cores printed) the lean
 objective (analysis/prf/lean.py, 1.5-3.5 x per voxel), the worker count as a dialog row with no
@@ -86,9 +93,13 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
-   On 2026-12-03 (session 13): 3753 passed, 35 skipped, every one of the 26
+   On 2026-12-03 (session 14): 3832 passed, 43 skipped (the 8 tests of the AFNI suite afniprf6
+   skip until he has run its script), every one of the 26
    MATLAB reference files present comparing, with the four data folders and ~/proj connected
-   (the four missing: phase0, phase4, phase5, motion). Before, on 2026-12-02 (night, session 12
+   (the four missing: phase0, phase4, phase5, motion). prf2 also runs the elliptical model's
+   differential test against the source before session 14 when MRPY_PRF_SOURCE_BEFORE names
+   such a copy (it skips otherwise; the copy lived in that session's outputs folder). Before,
+   session 13: 3753 passed, 35 skipped. Before, on 2026-12-02 (night, session 12
    part 8, after the restore of mrLastView.mat): 3701 passed, 35 skipped. A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
@@ -116,6 +127,78 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 14 did (2026-12-03, later): the elliptical pRF model 'gaussian-elliptical'
+
+His request: "can you add a new model that allows for elongated, elliptical pRF's (not confined
+to be circular Gaussians)? Following the approach outlined by Silson et al. from Chris Baker's
+lab at NIH." Research first (web search; told him before building): Silson, Reynolds, Kravitz &
+Baker (2018, J Neurosci 38:2294) fit AFNI 3dNLfim's Conv_PRF_6 (written by Rick Reynolds for
+them, 2014); AFNI found an error in its ellipse formula in June 2018 (model_conv_PRF_6 v1.2,
+20 Jun 2018; history: "fix rotation term, B should be 2*B"; the old model kept as
+get_afni_model_PRF_6_BAD) and Silson et al. published a correction (J Neurosci 38:9303,
+conclusions unchanged); v1.2: sigma = the MINOR-axis SD, sigrat R = major/minor >= 1, theta =
+the major axis' counter-clockwise angle from +x, in [-pi/2, pi/2). Lerma-Usabiaga, Winawer &
+Wandell (2021, J Neurosci 41:2420) found the corrected AFNI fits return aspect ratios 2.5-3 for
+noise-free CIRCULAR ground truth, and noise inflates ratios for small pRFs; their conclusion: V1-V3
+pRFs are nearly circular. Then his answers (Decisions, "His answers on the elliptical model"), four
+Fable implementers (core; AFNI check; application; simulation tool), two independent Fable reviews
+(no wrong number; real findings in all parts), three fixers, the main session's checks.
+- **The model** (analysis/prf/models.py `elliptical_rf`, `_Elliptical` = 'pRF_elliptical'; Model
+  hooks rf, separable_rf, rf_widths, canonical_params, start_candidates, extra_overlays,
+  overlay_values, unround_constraints, all defaults bit for bit the old behaviour): parameters x,
+  y, rfWidth (minor SD), sigmaRatio, theta (radians); in degrees on the stimulus; pRF_gaussian's
+  frames, HRF and filtering, so **'gaussian-elliptical' at R = 1, theta = 0 is 'gaussian' bit
+  for bit** (nested: his planned model comparison). pRFv2's machinery (prefit, HRF, filtering,
+  the three optimizers, scaleAndOffset/correlation), not AFNI's 3dNLfim. After pRFv2's circular
+  prefit a **shape grid** of 13 starts (the circle at R = 1.1, and R 1.5/2/3 x 4 orientations at
+  the prefit circle's area) is evaluated with the optimizer's own objective and the best starts the
+  fit; afterwards the parameters are put in AFNI's canonical form (R >= 1, theta in
+  [-pi/2, pi/2)); prefitOnly stays the circular prefit. Default constraints: sigmaRatio >= 1 and
+  **rfWidth >= one stimulus pixel** (his decision; 0.1499 deg on his stimulus; setFitParams'
+  0.1 rounding undone for it); levenberg-marquardt and nelder-mead-bnd honour them, pRFv2's
+  nelder-mead does not (as MATLAB). fit.py: `_best_start`, `_outside`; lean.py: the elliptical
+  RF on the kept pixels (non-separable). Existing models: a differential check against the source
+  before showed every value of the seven models identical (getModelResidual, prefits,
+  getModelResponse, whole fits, every algorithm, both precisions, matlab on/off, concatenations).
+- **Application** (driver.py, gui.py, plot/prfplot.py): an elliptical analysis has the four
+  overlays plus sigmaRatio (cool, [1 4]), theta and radialDeviation (degrees, hsv over [-90 90]);
+  **rfHalfWidth is the equal-area SD rfWidth*sqrt(R)**; theta/radialDeviation NaN only at R
+  exactly 1 (in practice prefit-only runs: fitted circles get an arbitrary angle -- threshold the
+  orientation maps on sigmaRatio). pRFGUI: the eighth rfType choice (MATLAB's seven keep their
+  order). pRFPlot: title with sigmaRatio and theta; pRFPlotROI draws ellipses from the overlays.
+  Two run messages: the save note (MATLAB's pRFPlot and Continue cannot use the analysis; MATLAB
+  loads it and shows its overlays) and the noise warning (every algorithm; the floor sentence).
+  A differential test (tests/test_prf_elliptical_app.py, MRPY_PRF_SOURCE_BEFORE) ran 17 driver
+  runs of the old and new code: identical apart from dates.
+- **AFNI reference** (validation/afni_prf6_check.tcsh; suite 'afniprf6' -- tests/_reference.py
+  now handles non-MATLAB suites with a sidecar; tests/test_prf_elliptical_afni.py): AFNI's own
+  Gaussian images and time courses for 14 designed cases, v1.2 and (if built) _BAD; the test infers
+  AFNI's pixel->(x, y) mapping from circular cases only and verifies every other case against
+  elliptical_rf to AFNI's float32 rounding. **Not run yet** (Open items 0000): it settles the
+  expected mapping, AFNI's y direction on screen (the source recommends an LSA stimulus, in which
+  +y would point down: then AFNI's counter-clockwise theta is clockwise on screen -- to be
+  confirmed), and what the pre-2018 model drew (expected: its reported ratios and angles describe
+  other ellipses, e.g. AFNI's help example (0.05, 5, 22.5 deg) drew ratio 2.53 at 76.7 deg).
+- **Simulation** (tools/prf_elliptical_recovery.py; 10,440 fits in the sandbox, before the floor
+  existed; docs/differences.md "Recovery and the noise floor"): noise-free, circles come back
+  circular with every algorithm (median 1.00; the Lerma-Usabiaga test passes) and ellipses are
+  recovered; with noise sigmaRatio is inflated, strongly at <= 1 deg, the same under
+  levenberg-marquardt and nelder-mead on the same voxels; detectability with a guaranteed
+  false-positive bound: on his 8-run concatenation R = 2 is detected at >= 1 deg up to noise 1
+  (r2 0.5), on one bar run only at >= 2 deg and low noise; under horizontal/vertical bars ONLY the
+  two marginal SDs are identified (ratio and orientation lost: a 45-degree ellipse equals a
+  circle) -- his bars sweep in 8 directions and his other runs are wedges/rings, so his data
+  identify both. With the floor, needles end at one pixel (sigmaRatio 1.3-11.5 instead of up to
+  590); the inflation stays.
+- Corrected on the way: a first claim that nelder-mead makes needles where levenberg-marquardt
+  does not came from the core tests' QUICK prefit on a 0.625-deg pixel grid (0 needles with the
+  full prefit); no algorithm is recommended against spurious ellipticity. nelder-mead-bnd
+  occasionally ends a weak ellipse (R <= 1.35) on the R = 1 bound (0-2 of 84 noise-free; toward
+  circular); a restart there would halve it for ~25 % more evaluations (not done: his call).
+- Suite: **3832 passed, 43 skipped**. prf_bench's synthetic stimulus is 143 x 192 pixels with 108
+  frames; his bar runs are 192 x 108 pixels with 143 frames (the same pixels x frames product, so
+  its timings stand).
 
 ## What session 13 did (2026-12-03): pRF (v2) speed for whole-brain fits
 
@@ -764,41 +847,70 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
-| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
+| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
 | not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
-0000. **Session 13 (pRF speed, 2026-12-03): his runs** (none writes into a session).
-   (i) The benchmark once more, now the lean objective against the existing one, full field and
-   disc aperture, 1 and 20 workers (~2 min; the next session reads validation/out/prf_bench_*.json):
+0000. **Sessions 13 and 14 (pRF speed; the elliptical model, 2026-12-03): his runs** (none
+   writes into a session). Session 14 first (its AFNI run settles open conventions), then 13's.
+   (a) Session 14, the AFNI reference (tcsh, AFNI on the PATH; ~1 minute, untimed; writes only
+   validation/reference_afniprf6.nii and .json -- README "Elliptical pRF: the AFNI reference"):
    ```
    cd ~/proj/mrPyTools
    ```
    ```
-   python tools/prf_bench.py
+   tcsh validation/afni_prf6_check.tcsh
    ```
-   (ii) The pRF tests on his Mac (numpy 2.5.5 / Accelerate: the lean objective's agreement tests
-   and the MATLAB reference tests, ~3-5 min):
+   then in the venv (the `=` keeps the suite's name on the command if it is cut):
    ```
-   python -m pytest tests/test_prf*.py -rs --junitxml=validation/out/prf_session13.xml
+   python tools/reference_manifest.py --update=afniprf6
    ```
-   (iii) The GUI tests (pRFGUI has a new row):
+   ```
+   python -m pytest tests/test_prf_elliptical_afni.py --require-reference -rs
+   ```
+   If a case fails, the next session reads the sidecar's error text (validation/reference_afniprf6.json)
+   and the test's message (what AFNI's image holds). Then docs/differences.md's "The AFNI
+   reference (suite afniprf6) -- NOT RUN YET" paragraph and the AFNI-orientation remarks are
+   rewritten from the result (incl. whether AFNI's +y is down on screen, i.e. its theta's sense).
+   (b) The pRF tests, sessions 13 and 14 together (numpy 2.5.5 / Accelerate: the lean
+   objective's and the elliptical model's agreement tests, the MATLAB references, ~4-6 min):
+   ```
+   python -m pytest tests/test_prf*.py -rs --junitxml=validation/out/prf_session14.xml
+   ```
+   (c) The GUI tests (pRFGUI has the numWorkers row and the eighth rfType choice; a new test
+   test_prf_dialog_lists_the_elliptical_rftype):
    ```
    python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui_results.xml
    ```
-   (iv) Click-through additions, in the copy ~/prfcopy of item 00.2 (b) (never the real session
-   without --read-only): Analysis > pRF Analysis (v2) shows numWorkers right after restrict, 20,
-   arrows 1-20, its help naming "20 cores (16 performance, 4 efficiency)"; run with 12: the log
-   says "(pRF) This computer has 20 cores (16 performance, 4 efficiency); fitting with up to 12
-   processes", then "running on 12 processor(s)"; Activity Monitor: 12 python processes busy
+   (d) The benchmark (session 13; ~2 min; the next session reads validation/out/prf_bench_*.json):
+   ```
+   python tools/prf_bench.py
+   ```
+   (e) Optional, the simulation on his own stimulus (read only on the session; a few minutes on
+   20 cores; validation/out/prf_elliptical_recovery_*.json): README "Elliptical pRF: what it can
+   recover (simulation)", the --session command for the Concatenation.
+   (f) Click-through, in the copy ~/prfcopy of item 00.2 (b) (never the real session unless
+   opened read-only). Session 13: Analysis > pRF Analysis (v2) shows numWorkers right after restrict,
+   20, arrows 1-20, its help naming "20 cores (16 performance, 4 efficiency)"; run with 12: the
+   log says "(pRF) This computer has 20 cores (16 performance, 4 efficiency); fitting with up to
+   12 processes", then "running on 12 processor(s)"; Activity Monitor: 12 python processes busy
    throughout, no dip every 240 voxels; the dialog again: 12; after restarting the app: 20, and
    ~/.mrDefaults.mat unchanged; View/Modify Params & Recompute: no numWorkers row; Cancel
    mid-run: the processes vanish, nothing installed, the progress bar never went back.
-   (v) Open to his veto (Decisions, "His answers of 2026-12-03"): the dialog row, every core as
-   the default, the pruning on by default (a switch for it alone: Development candidates 0).
+   Session 14: rfType 'gaussian-elliptical' is the last choice (hover: its help); run it with
+   levenberg-marquardt on a small ROI: the noise warning and (saving) the save note appear once;
+   seven overlays (sigmaRatio in cool, theta and radialDeviation in hsv); click a fitted voxel:
+   the title shows sigmaRatio and theta, the RF panel is elliptical; Interrogate inside the ROI:
+   pRFPlotROI draws ellipses; a voxel outside the restriction is fitted now and all seven overlays
+   update there; Continue on another restriction merges all seven; once with 'gaussian': four
+   overlays, circles. 'Set parameter constraints' (defaultConstraints off): rfWidth's minimum is
+   one pixel (~0.15), sigmaRatio's 1.
+   (g) Open to his veto (Decisions): session 13's dialog row, every core as the default, the
+   pruning on by default; session 14's circle start at R = 1.1, the overlays' colormaps and
+   ranges, no restart for nelder-mead-bnd on the R = 1 bound.
 000. DONE 2026-12-02 21:13: **the example session's mrLastView.mat restored from Box** (found
    rewritten by mrPyTools at 17:10:46 that day: he had opened the GUI on the real session without
    --read-only and quit -- his words; the read-only rule held). The file back is MATLAB's
@@ -1421,7 +1533,14 @@ manifest).
    autocorrelated, so AIC/BIC would be overconfident; cross-validation across runs (fit on some
    runs, r2 on the left-out ones: pRFGUI's crossval, which MATLAB uses only in the cluster split
    runner) is the more robust route. Design it with him first (which statistic, per voxel or per
-   ROI, how the models' nesting is used).
+   ROI, how the models' nesting is used). Since session 14 'gaussian' and 'gaussian-elliptical'
+   are an exactly nested pair (R = 1 is 'gaussian' bit for bit): the natural first comparison --
+   and Silson et al.'s own (their correction compared variance explained, t(11) = 2.10) --; the
+   simulation tool's circles give the null distribution of the elliptical model's gain for a
+   stimulus. Elliptical follow-ups: rewrite the AFNI paragraph from his run (Open items 0000 (a));
+   optionally restart nelder-mead-bnd when it ends on sigmaRatio's bound (halves the weak-ellipse
+   collapses for ~25 % more evaluations); a MATLAB model file (pRF_elliptical.m) only if he wants
+   MATLAB's pRFPlot/Continue to read these analyses (it would need his gru pRFFit's prfModel).
 1. **The rest of the dialog gaps** -- ROUND 2 DONE in session 12 (cubic/spline, the Average and
    Motion Compensation dialogs with the crop picker, Combine's baseSpace/exportToNewGroup; see
    "What session 12 did"); what is left of it: Apply MotionComp's frame-by-frame output write, the
@@ -1746,6 +1865,18 @@ manifest).
   efficiency cores included (his bench: 20 workers 10.9 ms/voxel against 12.1 with 16); the
   pruning on by default (it moves single-precision nelder-mead ends within the optimizer's
   tolerance wherever a stimulus has an aperture; no switch for it alone yet).
+- **His answers on the elliptical model, 2026-12-03** (session 14; each his choice of Claude's
+  recommendation): rfType 'gaussian-elliptical' (model pRF_elliptical) with the corrected
+  Conv_PRF_6 parameters (Silson et al. 2018 / J Neurosci 38:9303) inside pRFv2's machinery; the
+  rfHalfWidth overlay = the equal-area SD rfWidth*sqrt(sigmaRatio); extra overlays sigmaRatio,
+  theta and radialDeviation (degrees); a per-voxel shape grid after the circular prefit; AFNI is
+  installed on his Mac (the AFNI reference check); after the evidence on needles: **"Floor at 1
+  pixel"** -- rfWidth's default minimum one stimulus pixel. Main-session calls open to his veto:
+  sigmaRatio's minimum 1 (AFNI's domain, so that the canonical form keeps every bound) with the
+  circle start at R = 1.1 (nelder-mead-bnd's flat transform at R = 1); no restart of
+  nelder-mead-bnd on the R = 1 bound; the overlays' ranges and colormaps (sigmaRatio cool [1 4];
+  theta, radialDeviation hsv [-90 90]); prefitOnly stays circular; theta in radians in the
+  parameters, degrees in its overlays.
 - viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
   its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
   three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display

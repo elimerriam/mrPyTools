@@ -63,6 +63,25 @@ pRF_DoG_CSS.m (MATLAB's catch-all runs pRF_divNorm: ``matlab=True`` or models.DO
 'pRF_divNorm'). A fit that runs pRF_DoG_CSS.m by that dispatch warns once
 (models.DOG_CSS_WARNING; the interrogator once per parameters asked).
 
+**'gaussian-elliptical'** (the port's own rfType, model pRF_elliptical; models.py and
+docs/differences.md, "the port's own rfType 'gaussian-elliptical'"): AFNI's Conv_PRF_6 v1.2
+elliptical Gaussian in this machinery -- the RF from the model (models.Model.rf), everything
+else pRF_gaussian's. Its default constraints -- rfWidth at least one stimulus pixel, which
+setFitParams leaves unrounded (models.Model.unround_constraints), sigmaRatio at least 1 -- bind
+'levenberg-marquardt' and 'nelder-mead-bnd'; 'nelder-mead' ignores them, as MATLAB's. Its prefit
+is pRF_gaussian's (circles: sigmaRatio 1, theta 0), and so is a prefitOnly fit's result. A
+nonlinear fit then starts at the best of the model's start candidates
+(models.Model.start_candidates: the circle and twelve ellipses of the prefit circle's area; for
+an algorithm with constraints none on or just above a lower bound of rfWidth or sigmaRatio, where
+fminsearchbnd's transformation is flat: the circle at sigmaRatio 1.1), each evaluated with the
+optimizer's own objective (:func:`_best_start`; optim_info 'startCandidate'), and the optimizer's
+result is taken in the model's canonical form (models.Model.canonical_params: sigmaRatio >= 1,
+theta in [-pi/2, pi/2)) before anything is reported -- r2, r, the params, the fields -- unless
+that form leaves the constraints of an algorithm that has them where the result does not (a
+range of theta the user set): then the result as it is. For the model files these hooks do
+nothing (no candidates; the parameters as they are): their fits are what they were, bit for
+bit.
+
 **Numerics** (models.py): the stimulus products are single precision as in MATLAB (stim.im is
 single), the sums in another order, so model time courses agree with MATLAB's to single
 precision rounding; everything after them is double, in MATLAB's order of operations.
@@ -662,8 +681,12 @@ def _set_params_and_constraints(fp, *, matlab, disp, allow_dialog, model=None):
         algorithm = str(fp.algorithm)
     the_model = M.model_by_name(model) if model is not None else M.get_model(fp.rfType, matlab)
     the_model.set_params(fp)
+    exact = (fp.minParams, fp.maxParams)
     fp.minParams = M.round_constraint(fp.minParams)
     fp.maxParams = M.round_constraint(fp.maxParams)
+    # (the model's own constraints that must not be rounded -- pRF_elliptical's rfWidth minimum,
+    # one stimulus pixel --; the model files' hook does nothing)
+    the_model.unround_constraints(fp, *exact)
     if any(algorithm == a for a in ALGORITHMS_WITH_CONSTRAINTS):
         if _isfield(fp, "defaultConstraints") and not _true(fp.defaultConstraints):
             if not allow_dialog:
@@ -784,7 +807,7 @@ def get_fit_params(params, fp, model=None) -> MatStruct:
 
 
 _KNOWN_RF = ("gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
-             "gaussian-DoG-CSS", "divNorm")
+             "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical")
 
 
 def _model_time_courses(P, fp, ctx, double=None):
@@ -792,14 +815,16 @@ def _model_time_courses(P, fp, ctx, double=None):
     B x nParams batch) the model time course of every run -- the model file's response, a
     resample when its length is not the run's, the concatenation's filtering (or the mean
     removed) -- concatenated. ``double``: the stimulus products in double (None: the call's
-    choice, ctx.double). Returns (modelResponse (B x T), rfModel, p, runTransition)."""
+    choice, ctx.double). Returns (modelResponse (B x T), rfModel, p, runTransition). The RF is
+    the model's (models.Model.rf: makeRFGaussian for every model file, pRF_elliptical's
+    elliptical Gaussian)."""
     model = M.model_by_name(_model_name(fp, ctx))
     p = model.get_fit_params(fp, P)
     if fp.rfType not in _KNOWN_RF:
         ctx.disp("")
         ctx.disp("(pRFFit:getRFModel) Unknown rfType: %s" % fp.rfType)
         raise ValueError("(pRFFit:getRFModel) Unknown rfType: %s" % fp.rfType)
-    rf = M.make_rf_gaussian(p, fp)
+    rf = model.rf(fp, p)
     op = ctx.stim_operator(fp, double)
     ci = fp.concatInfo
     n_runs = int(_scalar(ci.n))
@@ -955,6 +980,13 @@ def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, 
     p = get_fit_params(params, fp, model=_model_name(fp, ctx))
     c = p.canonical
     title = "x: %s y: %s rfHalfWidth: %s" % (mlrnum2str(p.x), mlrnum2str(p.y), mlrnum2str(p.std))
+    the_model = M.model_by_name(_model_name(fp, ctx))
+    if the_model.extra_overlays:
+        # (pRF_elliptical: its overlays -- rfHalfWidth the equal-area SD, the shape)
+        ov = the_model.overlay_values(params, M.cart2pol(p.x, p.y)[0])
+        title = "x: %s y: %s rfHalfWidth: %s %s" % (
+            mlrnum2str(p.x), mlrnum2str(p.y), mlrnum2str(ov["rfHalfWidth"]),
+            " ".join("%s: %s" % (k, mlrnum2str(ov[k])) for k in the_model.extra_overlays))
     title += "\n(timelag: %s tau: %s exponent: %s)" % (
         mlrnum2str(c.timelag), mlrnum2str(c.tau), mlrnum2str(c.exponent))
     if _true(c.diffOfGamma):
@@ -1036,7 +1068,11 @@ def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=
     (iterations, funcCount, ...) and 'lean' (the lean objective's evaluations and the ones it
     left to getModelResidual -- together funcCount --, and after how many evaluations it took
     getModelResidual directly for the rest of the fit, lean.GIVE_UP_AFTER fallbacks in a row:
-    ``{'evaluations': n, 'fallbacks': k, 'gaveUpAfter': j or None}``; None without it).
+    ``{'evaluations': n, 'fallbacks': k, 'gaveUpAfter': j or None}``; None without it) -- and,
+    for a model with start candidates (pRF_elliptical's shape grid), 'startCandidate' (the
+    index, 0-based, of the candidate the optimizer started at; None when every candidate's value
+    was NaN: the prefit's point) and 'startCandidateValues' (their objective values; NaN for one
+    outside the constraints) -- the candidates' evaluations are not in 'lean' or funcCount.
     ``concatInfoIsOwn``: the ``concatInfo`` given is the one this
     call would have made itself (the driver's first call: pRF.m passes none), so its isConcat is
     kept; without it a concatInfo passed in is marked isConcat true, as MATLAB marks the one
@@ -1252,6 +1288,8 @@ def _prf_fit(args, kw, ctx, shift_down):
         init[2] = _row(pre.rfHalfWidth)[best - 1]
         fp.initParams = init.reshape(1, -1)
         if _true(fp.prefitOnly):
+            # (pRF_elliptical: the circular prefit's point -- sigmaRatio 1, theta 0 --; the shape
+            # grid belongs to the nonlinear fit)
             fit = get_fit_params(fp.initParams, fp, model=model_name)
             fit.modelResponse = pre.modelResponse
             fit.tSeries = t_series.reshape(-1, 1)
@@ -1271,41 +1309,59 @@ def _prf_fit(args, kw, ctx, shift_down):
     # the nonlinear fit
     algorithm = str(fp.algorithm).lower()
     init = np.asarray(fp.initParams, dtype=float).reshape(1, -1)
+    model = M.model_by_name(model_name)
 
     def objective(prm, ts, fparams):
         return get_model_residual(prm, ts, fparams, ctx=ctx)[0]
 
-    fit_info = {}
-    lean_obj = None
     if algorithm == "levenberg-marquardt":
-        lean_obj = _lean_objective(objective, fp, ctx, algorithm, t_series)
-        params, resnorm, _res, exitflag, output, _lam, _jac = lsqnonlin(
-            lean_obj or objective, init, fp.minParams, fp.maxParams, fp.optimParams, t_series,
-            fp, disp=ctx.disp, matlab=True if ctx.matlab else None)
-        fit_info = {"resnorm": resnorm, "exitflag": exitflag, "output": output}
-    elif algorithm == "nelder-mead":
-        scaled = _nelder_mead_tseries(t_series)
-        lean_obj = _lean_objective(objective, fp, ctx, algorithm, scaled)
-        params, fval, exitflag, output = fminsearch(lean_obj or objective, init, fp.optimParams,
-                                                    scaled, fp, disp=ctx.disp)
-        fit_info = {"fval": fval, "exitflag": exitflag, "output": output}
-    elif algorithm == "nelder-mead-bnd":
-        scaled = _nelder_mead_tseries(t_series)
-        lean_obj = _lean_objective(objective, fp, ctx, algorithm, scaled)
-        params, fval, exitflag, output = fminsearchbnd(lean_obj or objective, init,
-                                                       fp.minParams, fp.maxParams,
-                                                       fp.optimParams, scaled, fp,
-                                                       disp=ctx.disp)
-        fit_info = {"fval": fval, "exitflag": exitflag, "output": output}
+        series = t_series
+    elif algorithm in ("nelder-mead", "nelder-mead-bnd"):
+        series = _nelder_mead_tseries(t_series)
     else:
         ctx.disp("(pRFFit) Unknown optimization algorithm: %s" % fp.algorithm)
         return fit
+    lean_obj = _lean_objective(objective, fp, ctx, algorithm, series)
+    fun = lean_obj or objective
+    fit_info = {}
+    bounded = algorithm in ALGORITHMS_WITH_CONSTRAINTS
+    # the shape grid (pRF_elliptical; None for the model files: the prefit's point): the start
+    # candidate with the best value of the optimizer's own objective -- for an algorithm with
+    # constraints none on or just above a lower bound of rfWidth or sigmaRatio (models.py)
+    cands = model.start_candidates(init.ravel(), _row(fp.minParams) if bounded else None)
+    if cands is not None:
+        init, which, values = _best_start(fun, cands, init, series, fp, algorithm)
+        if lean_obj is not None:
+            lean_obj.restart()                  # (its counts: the optimizer's evaluations)
+        fit_info["startCandidate"] = which
+        fit_info["startCandidateValues"] = values
+    if algorithm == "levenberg-marquardt":
+        params, resnorm, _res, exitflag, output, _lam, _jac = lsqnonlin(
+            fun, init, fp.minParams, fp.maxParams, fp.optimParams, series, fp, disp=ctx.disp,
+            matlab=True if ctx.matlab else None)
+        fit_info.update({"resnorm": resnorm, "exitflag": exitflag, "output": output})
+    elif algorithm == "nelder-mead":
+        params, fval, exitflag, output = fminsearch(fun, init, fp.optimParams, series, fp,
+                                                    disp=ctx.disp)
+        fit_info.update({"fval": fval, "exitflag": exitflag, "output": output})
+    else:
+        params, fval, exitflag, output = fminsearchbnd(fun, init, fp.minParams, fp.maxParams,
+                                                       fp.optimParams, series, fp,
+                                                       disp=ctx.disp)
+        fit_info.update({"fval": fval, "exitflag": exitflag, "output": output})
     fit_info["lean"] = None if lean_obj is None else {"evaluations": lean_obj.n_lean,
                                                       "fallbacks": lean_obj.n_fallback,
                                                       "gaveUpAfter": lean_obj.gave_up}
 
-    # (everything reported is getModelResidual's at the optimizer's parameters)
-    params = np.asarray(params, dtype=float).reshape(1, -1)
+    # (everything reported is getModelResidual's at the optimizer's parameters -- in the model's
+    # canonical form: pRF_elliptical's sigmaRatio >= 1 and theta in [-pi/2, pi/2), the same
+    # ellipse; the model files' parameters as they are -- unless the canonical form of an
+    # algorithm with constraints lies outside them where the optimizer's end does not:
+    # pRF_elliptical's theta wrapped out of a range the user set; then the end as it is)
+    raw = np.asarray(params, dtype=float).reshape(1, -1)
+    params = model.canonical_params(raw)
+    if bounded and params is not raw and _outside(params, fp) and not _outside(raw, fp):
+        params = raw
     fit = get_fit_params(params, fp, model=model_name)
     fit.rfType = fp.rfType
     fit.params = params
@@ -1335,11 +1391,58 @@ def _prf_fit(args, kw, ctx, shift_down):
                          fp.dispstr, _num(x), _num(y), _num(z), fit.r2, M.r2d(fit.polarAngle),
                          fit.eccentricity, fit.std, fit.stdSurround, fit.gainCenter,
                          fit.gainSurround, fit.actConst, fit.divConst))
+        elif fp.rfType == "gaussian-elliptical":
+            # (rfHalfWidth the overlay's: the equal-area SD; theta in degrees, NaN for a circle)
+            ov = model.overlay_values(params, fit.polarAngle)
+            ctx.disp("%s[%2.f %2.f %2.f] r2=%0.2f polarAngle=%6.1f eccentricity=%6.1f "
+                     "rfHalfWidth=%6.1f sigmaRatio=%5.2f theta=%6.1f" % (
+                         fp.dispstr, _num(x), _num(y), _num(z), fit.r2, M.r2d(fit.polarAngle),
+                         fit.eccentricity, ov["rfHalfWidth"], ov["sigmaRatio"], ov["theta"]))
         else:
             ctx.disp("%s[%2.f %2.f %2.f] r2=%0.2f polarAngle=%6.1f eccentricity=%6.1f "
                      "rfHalfWidth=%6.1f" % (fp.dispstr, _num(x), _num(y), _num(z), fit.r2,
                                             M.r2d(fit.polarAngle), fit.eccentricity, fit.std))
     return fit
+
+
+def _best_start(fun, cands, init, series, fp, algorithm):
+    """The start of the nonlinear fit among the model's start candidates (rows of ``cands``):
+    each evaluated with the optimizer's own objective ``fun`` on its own series -- nelder-mead's
+    -corr on the scaled series, levenberg-marquardt's residual vector, whose sum of squares
+    (lsqnonlin's ``fvec'*fvec``) is compared --, the lowest value taken, the first of equal ones;
+    NaN is never taken. A candidate outside the constraints of an algorithm that has them
+    (levenberg-marquardt, nelder-mead-bnd: minParams / maxParams) is not evaluated -- NaN --: its
+    optimizer would never start there (fminsearchbnd moves it onto the bound, lsqnonlin replaces
+    an infeasible start by the box centre); pRF_elliptical's candidates are made above the lower
+    bounds of rfWidth and sigmaRatio for such an algorithm (models.py), so that only a range the
+    user set excludes any. Returns (start row, the candidate's index (0-based) or None when every
+    value is NaN -- the prefit's start ``init`` kept --, the values)."""
+    rows = np.asarray(cands, dtype=float)
+    values = np.full(rows.shape[0], np.nan)
+    lm = algorithm == "levenberg-marquardt"
+    bounded = algorithm in ALGORITHMS_WITH_CONSTRAINTS
+    lo, hi = _row(fp.minParams), _row(fp.maxParams)
+    for k in range(rows.shape[0]):
+        c = rows[k].reshape(1, -1)
+        if bounded and (np.any(c.ravel() < lo) or np.any(c.ravel() > hi)):
+            continue
+        v = fun(c, series, fp)
+        if lm:
+            res = np.asarray(v, dtype=float).ravel()
+            v = res @ res
+        values[k] = float(v)
+    ok = ~np.isnan(values)
+    if not np.any(ok):
+        return init, None, values
+    k = int(np.flatnonzero(ok)[np.argmin(values[ok])])
+    return rows[k].reshape(1, -1).copy(), k, values
+
+
+def _outside(params, fp) -> bool:
+    """Whether a parameter vector lies outside fitParams' constraints (below a minParams or above
+    a maxParams value; NaN is outside neither)."""
+    P = _row(params)
+    return bool(np.any(P < _row(fp.minParams)) or np.any(P > _row(fp.maxParams)))
 
 
 def _num(x) -> float:

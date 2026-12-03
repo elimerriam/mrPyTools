@@ -36,6 +36,19 @@ grid cell's shape (docs/differences.md, "pRF analysis (v2)").
 The time series' axis is MATLAB's ``axis tight`` once, when the figure is drawn -- around the
 time series and the rectangle at :data:`START_T` --, and pRFPlotMoveMouse follows the mouse
 inside that axis; vline / hline are MATLAB's dotted black ('k:') by default.
+
+The port's own rfType 'gaussian-elliptical' (analysis/prf/models.py pRF_elliptical; MATLAB's
+pRFv2 has no such model): the title adds the voxel's sigmaRatio and theta (degrees; NaN for a
+circle) from their overlays after rfHalfWidth (the equal-area SD), MATLAB's line unchanged for
+the other rfTypes; the RF panel shows the model's RF, the ellipse; for an analysis whose model
+has a shape -- the overlays sigmaRatio and theta among its extra_overlays (:data:`SHAPE_OVERLAYS`)
+-- pRFPlotROI draws each RF's 1-SD ellipse from the voxel's overlays alone, semi-axes
+rfHalfWidth*sqrt(sigmaRatio) along theta and rfHalfWidth/sqrt(sigmaRatio) across (at the install
+the fit's rfWidth*sigmaRatio and rfWidth), so that a voxel fitted again with Shift -- whose values
+go into the overlays only -- shows its new shape, and a NaN theta (a circle; a Shift refit with an
+rfType that has no shape) the circle of rfHalfWidth (:class:`_Ellipses`, :func:`plot_ellipse`);
+the other rfTypes keep MATLAB's circles of rfHalfWidth. A voxel fitted now gets rfHalfWidth and
+the model's own overlays from the model's overlay_values, as the driver's.
 """
 
 from __future__ import annotations
@@ -49,13 +62,19 @@ from ..io.matfile import MatStruct, is_empty
 from ..mlab import as_cell_items, mcolon, mround
 from .figure import BLACK, FigureSpec, Image, Panel, Trace
 
-__all__ = ["prf_plot", "pRFPlot", "PRFPlot", "prf_plot_roi_spec", "r2d", "plot_circle", "parula",
-           "plot_mean", "analysis_model", "ROI_WINDOW", "START_T"]
+__all__ = ["prf_plot", "pRFPlot", "PRFPlot", "prf_plot_roi_spec", "r2d", "plot_circle",
+           "plot_ellipse", "parula", "plot_mean", "analysis_model", "ROI_WINDOW", "START_T",
+           "TITLE_SHAPE", "SHAPE_OVERLAYS"]
 
 #: mlrSmartfig('pRFPlotROI','reuse')
 ROI_WINDOW = "pRFPlotROI"
 #: gpRFPlot.t: the first volume of the stimulus panels ('FIX: Start time')
 START_T = 50
+#: the model's own overlays the title shows after rfHalfWidth (pRF_elliptical's shape)
+TITLE_SHAPE = ("sigmaRatio", "theta")
+#: the overlays of a model's shape (models.Model.extra_overlays: pRF_elliptical's) from which,
+#: with rfHalfWidth, pRFPlotROI draws each RF's ellipse (:class:`_Ellipses`)
+SHAPE_OVERLAYS = ("sigmaRatio", "theta")
 WHITE = (1.0, 1.0, 1.0)
 RECT_GRAY = (0.7, 0.7, 0.7)
 
@@ -101,6 +120,29 @@ def plot_circle(xc, yc, radius, color) -> Trace:
     return Trace(xc + radius * np.cos(a), yc + radius * np.sin(a), "line", tuple(color))
 
 
+def plot_ellipse(xc, yc, major, minor, theta, color) -> Trace:
+    """The ellipse around (xc, yc) with the semi-axis ``major`` along the direction ``theta``
+    (radians, counter-clockwise from +x) and ``minor`` across it, at plotCircle's points
+    0:0.01:2*pi, a line in ``color``: pRFPlotROI's coverage of an elliptical pRF (its 1-SD
+    contour: :class:`_Ellipses`). A non-finite theta counts as 0."""
+    a = mcolon(0, 0.01, 2 * np.pi).ravel()
+    th = float(theta) if np.isfinite(theta) else 0.0
+    c, s = np.cos(th), np.sin(th)
+    u = major * np.cos(a)
+    w = minor * np.sin(a)
+    return Trace(xc + u * c - w * s, yc + u * s + w * c, "line", tuple(color))
+
+
+def _matlab_f2(x) -> str:
+    """MATLAB's sprintf('%0.2f', x): NaN, Inf and -Inf as MATLAB writes them."""
+    x = float(x)
+    if np.isnan(x):
+        return "NaN"
+    if np.isinf(x):
+        return "Inf" if x > 0 else "-Inf"
+    return "%0.2f" % x
+
+
 def _sprintf_list(r) -> str:
     """num2str(r,'%0.2f ') of a row: the numbers each with two decimals, separated by blanks
     (MATLAB's num2str trims the format's trailing blank)."""
@@ -126,13 +168,16 @@ def _as3d(a) -> np.ndarray:
 # ==============================================================================================
 class PRFPlot:
     """MATLAB's global gpRFPlot and the figure it draws: ``spec()`` builds it for the current
-    time ``t``; ``on_move`` (pRFPlotMoveMouse) follows the mouse over the time series."""
+    time ``t``; ``on_move`` (pRFPlotMoveMouse) follows the mouse over the time series.
+    ``shape``: (name, value) pairs the title shows after rfHalfWidth -- the elliptical pRF's
+    sigmaRatio and theta (:data:`TITLE_SHAPE`); none (MATLAB's title) for the other rfTypes."""
 
-    def __init__(self, d, model, xyz, values, rf_type, r):
+    def __init__(self, d, model, xyz, values, rf_type, r, shape=()):
         self.d = d
         self.model = model
         self.xyz = xyz
         self.values = values               # (r2, polarAngle, eccentricity, rfHalfWidth)
+        self.shape = tuple(shape)
         self.rf_type = rf_type
         self.r = np.ravel(np.asarray(r, dtype=float)) if r is not None else np.zeros(0)
         self.t = START_T
@@ -169,10 +214,13 @@ class PRFPlot:
         r2, pa, ecc, hw = self.values
         x0 = ecc * np.cos(pa)
         y0 = ecc * np.sin(pa)
-        title = ("[%i %i %i] r^2=%0.2f polarAngle=%0.2f eccentricity=%0.2f rfHalfWidth=%0.2f %s "
-                 "[x=%0.2f y=%0.2f]\n%s" % (self.xyz[0], self.xyz[1], self.xyz[2], r2,
-                                            float(r2d(pa)), ecc, hw, self.rf_type, x0, y0,
-                                            _sprintf_list(self.r)))
+        # (the elliptical pRF's shape after rfHalfWidth -- MATLAB's sprintf of NaN: a circle's
+        # theta --; nothing for the other rfTypes: MATLAB's title as it is)
+        shape = "".join(" %s=%s" % (name, _matlab_f2(value)) for name, value in self.shape)
+        title = ("[%i %i %i] r^2=%0.2f polarAngle=%0.2f eccentricity=%0.2f rfHalfWidth=%0.2f%s "
+                 "%s [x=%0.2f y=%0.2f]\n%s" % (self.xyz[0], self.xyz[1], self.xyz[2], r2,
+                                              float(r2d(pa)), ecc, hw, shape, self.rf_type, x0,
+                                              y0, _sprintf_list(self.r)))
         return Panel(0, 0, rowspan=4, colspan=4, title=title, xlabel="Time (volumes)",
                      ylabel="BOLD (%)", traces=traces, vlines=vlines, xlim=self.xlim,
                      ylim=self.ylim, tag="tseries")
@@ -257,15 +305,74 @@ class PRFPlot:
 # ==============================================================================================
 # pRFPlotROI
 # ==============================================================================================
-def prf_plot_roi_spec(v, rois, d, a, r2, eccentricity, polar_angle, rf_half_width, minr2):
+def _model_of(a, d):
+    """The models.Model whose fits the scan's ``d`` of the pRF analysis ``a`` holds:
+    models.analysis_model of it (with the analysis' rfType), else the rfType's dispatch."""
+    from ..analysis.prf import models as M
+    fit = a.params.get("pRFFit") if a.get("params") is not None else None
+    rf_type = str(fit.get("rfType", "") or "gaussian") if fit is not None else "gaussian"
+    name = M.analysis_model(rf_type, d)
+    return M.model_by_name(name) if name is not None else M.get_model(rf_type)
+
+
+class _Ellipses:
+    """The 1-SD ellipses pRFPlotROI draws for an analysis whose model has a shape (:meth:`of`),
+    from each voxel's overlays alone -- semi-axes rfHalfWidth*sqrt(sigmaRatio) along theta
+    (degrees in the overlay) and rfHalfWidth/sqrt(sigmaRatio) across: rfHalfWidth is the
+    equal-area SD rfWidth*sqrt(sigmaRatio), so at the install these are the fit's
+    rfWidth*sigmaRatio and rfWidth (to rounding), and a voxel pRFPlot fitted later -- one d does
+    not hold, or any voxel with Shift, whose new values go into the overlays only while d keeps
+    the old fit -- shows the shape its overlays now hold. A NaN theta (a circle, sigmaRatio
+    exactly 1; a voxel fitted again with Shift and an rfType that has no shape, NaN in both) or
+    a sigmaRatio that is no finite positive number: the circle of rfHalfWidth, MATLAB's."""
+
+    def __init__(self, overlays):
+        self.overlays = overlays            # (name -> the scan's overlay, flat in MATLAB's order)
+
+    @classmethod
+    def of(cls, v, scan, model):
+        """The ellipses of the view's analysis for ``scan``, or None (MATLAB's circles): when the
+        model of its voxels (``model``, a models.Model) has the shape's overlays among its
+        extra_overlays (:data:`SHAPE_OVERLAYS`) and the analysis holds both for the scan."""
+        if not set(SHAPE_OVERLAYS) <= set(getattr(model, "extra_overlays", ())):
+            return None
+        overlays = {}
+        for name in SHAPE_OVERLAYS:
+            data = _overlay_data(v, scan, name)
+            if data is None or is_empty(data):
+                return None
+            overlays[name] = np.asarray(data, dtype=float).ravel(order="F")
+        return cls(overlays)
+
+    def axes(self, lin, half_width):
+        """(major, minor, theta in radians) of the voxel at linear index ``lin`` (0-based) whose
+        rfHalfWidth is ``half_width``."""
+        hw = float(half_width)
+        ratio = float(self.overlays["sigmaRatio"][int(lin)])
+        theta = float(self.overlays["theta"][int(lin)])
+        if not (np.isfinite(theta) and np.isfinite(ratio) and ratio > 0):
+            return hw, hw, 0.0                                  # (no shape: the circle)
+        root = float(np.sqrt(ratio))
+        return hw * root, hw / root, float(np.deg2rad(theta))
+
+
+def prf_plot_roi_spec(v, rois, d, a, r2, eccentricity, polar_angle, rf_half_width, minr2,
+                      scan=None):
     """pRFPlotROI's figure for the ROIs ``rois`` (structs with ``name``): per ROI the RF
     coverage, the RF centres, eccentricity against rfHalfWidth and, for gaussian-hdr, the HRF
-    parameters' histograms. A FigureSpec for the window 'pRFPlotROI'."""
+    parameters' histograms. A FigureSpec for the window 'pRFPlotROI'. ``r2`` ... ``rf_half_width``
+    and ``d`` are the scan ``scan``'s (pRFPlot's: the interrogated scan; None: the view's current
+    scan). The coverage is MATLAB's circles of rfHalfWidth, and for an analysis whose model has a
+    shape each RF's 1-SD ellipse from the scan's overlays (:func:`plot_ellipse`,
+    :class:`_Ellipses`)."""
     from ..core.roi_coords import get_roi_coordinates
     sx = np.asarray(d.stimX, dtype=float)
     sy = np.asarray(d.stimY, dtype=float)
     min_x, max_x, min_y, max_y = sx.min(), sx.max(), sy.min(), sy.max()
     fit = a.params.pRFFit
+    if scan is None:
+        scan = view_get(v, "curScan")
+    ellipses = _Ellipses.of(v, scan, _model_of(a, d))
     if fit.get("rfType") == "gaussian-hdr":
         rows_per_roi = 2
         if _num(fit.get("diffOfGamma"), 0):
@@ -302,7 +409,11 @@ def prf_plot_roi_spec(v, rois, d, a, r2, eccentricity, polar_angle, rf_half_widt
             if np.isnan(tr2[i]):
                 continue
             c = tuple(float(q) for q in (1 - np.ones(3) * tr2[i] / top))
-            circles.append(plot_circle(tx[i], ty[i], thw[i], c))
+            if ellipses is not None:
+                major, minor, theta = ellipses.axes(lin[i], thw[i])
+                circles.append(plot_ellipse(tx[i], ty[i], major, minor, theta, c))
+            else:
+                circles.append(plot_circle(tx[i], ty[i], thw[i], c))
             dots.append(Trace(np.array([tx[i]]), np.array([ty[i]]), "points", c, symbol="."))
             scat.append(Trace(np.array([tecc[i]]), np.array([thw[i]]), "points", c, symbol="."))
         zero = [(0.0, BLACK, ":")]                     # (hline(0) / vline(0): 'k:')
@@ -405,8 +516,9 @@ def _hist10(vals):
     return np.ravel(np.asarray(counts, dtype=float)), edges
 
 
-def _plot_roi(v, roi, d, a, r2, eccentricity, polar_angle, rf_half_width, shift_down):
-    """pRFPlotROI: the ROI window, drawn again only when something it shows changed."""
+def _plot_roi(v, roi, d, a, r2, eccentricity, polar_angle, rf_half_width, shift_down, scan=None):
+    """pRFPlotROI: the ROI window, drawn again only when something it shows changed. ``d`` and
+    the overlays are the scan ``scan``'s (pRFPlot's interrogated scan)."""
     if not roi:
         return None
     minr2 = _num(view_get(v, "overlayMin", "r2"), 0.0)
@@ -418,7 +530,8 @@ def _plot_roi(v, roi, d, a, r2, eccentricity, polar_angle, rf_half_width, shift_
     if not replot:
         return None
     mlr.disp("(pRFPlot) Displaying ROI fig")
-    spec = prf_plot_roi_spec(v, roi, d, a, r2, eccentricity, polar_angle, rf_half_width, minr2)
+    spec = prf_plot_roi_spec(v, roi, d, a, r2, eccentricity, polar_angle, rf_half_width, minr2,
+                             scan=scan)
     return mlr.ui.show_figure(spec, name=ROI_WINDOW)
 
 
@@ -466,6 +579,25 @@ def _say_model(a, model, rf_type, matlab):
                                                                   why))
 
 
+def _fit_model(fit, model, rf_type, matlab):
+    """The models.Model of a fit pRFPlot made now: the one the fit's rfType and number of
+    parameters name (models.model_from_params) -- with Shift the parameters asked again may name
+    another rfType than the analysis' --, else the analysis' (``model``), else the dispatch."""
+    from ..analysis.prf import models as M
+    fit_rf = str(fit.get("rfType") or rf_type)
+    name = M.model_from_params(fit_rf, None, np.size(fit.get("params")))
+    if name is None:
+        name = model or M.prf_model_name(fit_rf, matlab)
+    return M.model_by_name(name)
+
+
+def _analysis_model_of(model, rf_type, matlab):
+    """The models.Model of the analysis' voxels: ``model`` (:func:`analysis_model`'s name), else
+    the rfType's dispatch."""
+    from ..analysis.prf import models as M
+    return M.model_by_name(model) if model is not None else M.get_model(rf_type, matlab)
+
+
 def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=True,
              matlab=False):
     """pRFPlot(v, overlayNum, scanNum, x, y, z, roi): the figure (module docstring) as a
@@ -473,7 +605,12 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     ``show=False``: the spec only (no ROI window). The model is the one the analysis' voxels
     were fitted with (:func:`analysis_model`) -- for the stored voxels and for a voxel fitted
     now --; with Shift the parameters asked again decide. ``matlab``: pRFFit's (MATLAB's
-    dispatch where the analysis does not tell)."""
+    dispatch where the analysis does not tell). A voxel fitted now gets its r2, polarAngle and
+    eccentricity, and rfHalfWidth and the analysis model's own overlays (pRF_elliptical's shape)
+    from the fit's model's overlay_values -- the fit's std for the model files, as MATLAB's
+    (NaN in an overlay of the analysis' model that the fit's model, asked again with Shift,
+    does not have)."""
+    from ..analysis.prf.driver import OVERLAY_NAMES
     from ..analysis.prf.fit import pRFFit
     roi = list(roi or [])
     a = view_get(v, "analysis")
@@ -494,13 +631,14 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     xi, yi, zi = int(x) - 1, int(y) - 1, int(z) - 1
     values = tuple(float(_as3d(o)[xi, yi, zi]) for o in (r2, pa, ecc, hw))
     if not shift_down and show:
-        _plot_roi(v, roi, d, a, r2, ecc, pa, hw, shift_down)
+        _plot_roi(v, roi, d, a, r2, ecc, pa, hw, shift_down, scan=scan)
     dims = [int(q) for q in np.ravel(view_get(v, "scanDims", scan))[:3]]
     lin = xi + dims[0] * yi + dims[0] * dims[1] * zi + 1
     which = np.flatnonzero(np.ravel(np.asarray(d.linearCoords, dtype=float)) == lin)
     fit_params = a.params.pRFFit
     rf_type = str(fit_params.get("rfType", "") or "gaussian")
     model = analysis_model(a, int(scan))
+    own = _analysis_model_of(model, rf_type, matlab)
     if not shift_down:
         _say_model(a, model, rf_type, matlab)
     if which.size == 0 or shift_down:
@@ -511,11 +649,19 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
                          model=model, matlab=matlab)
         if fit is None:
             return None
-        for name, value in (("r2", fit.r2), ("polarAngle", fit.polarAngle),
-                            ("eccentricity", fit.eccentricity), ("rfHalfWidth", fit.std)):
-            old = np.asarray(_overlay_data(v, scan, name), dtype=float)
+        pa_fit = float(np.ravel(fit.polarAngle)[0])
+        ov = _fit_model(fit, model, rf_type, matlab).overlay_values(
+            np.asarray(fit.params, dtype=float).ravel(), pa_fit)
+        new = {"r2": fit.r2, "polarAngle": fit.polarAngle, "eccentricity": fit.eccentricity,
+               "rfHalfWidth": ov["rfHalfWidth"]}
+        for name in OVERLAY_NAMES + tuple(own.extra_overlays):
+            old = _overlay_data(v, scan, name)
+            if name not in OVERLAY_NAMES and (old is None or is_empty(old)):
+                continue                        # (a model's own overlay the analysis lacks)
+            old = np.asarray(old, dtype=float)
             data = _as3d(old).copy()
-            data[xi, yi, zi] = float(np.ravel(value)[0])
+            data[xi, yi, zi] = float(np.ravel(new[name])[0]) if name in new else \
+                float(ov.get(name, np.nan))
             view_set(v, "overlayDataReplace", data.reshape(old.shape), name)
         mlr.refresh_display(view_get(v, "viewNum"))
         return None
@@ -528,7 +674,14 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
                model=model, matlab=matlab)
     if m is None:
         return None
-    plot = PRFPlot(d, m, (int(x), int(y), int(z)), values, str(fit_params.get("rfType", "")), r)
+    # (the elliptical pRF's sigmaRatio and theta in the title, from their overlays as the four)
+    shape = []
+    for name in (n for n in own.extra_overlays if n in TITLE_SHAPE):
+        data = _overlay_data(v, scan, name)
+        shape.append((name, float(_as3d(data)[xi, yi, zi]) if data is not None
+                      and not is_empty(data) else np.nan))
+    plot = PRFPlot(d, m, (int(x), int(y), int(z)), values, str(fit_params.get("rfType", "")), r,
+                   shape=shape)
     return plot.spec()
 
 

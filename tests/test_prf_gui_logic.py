@@ -56,13 +56,16 @@ def test_default_params_and_split(mini):
 
 def test_rows_as_matlab(mini):
     """The dialog's rows in order, with MATLAB's types and options -- and mrPyTools' numWorkers
-    right after restrict."""
+    right after restrict, and its own rfType 'gaussian-elliptical' after MATLAB's seven."""
     rows = G.top_params_info(mini) + G.fit_params_info(mini)
     names = [r[0] for r in rows]
     assert names == ["groupName", "saveName", "restrict", "numWorkers"] + list(G.FIT_PARAM_NAMES)
     assert G.PORT_ONLY_ROWS == ("numWorkers",)
     by = {r[0]: r for r in rows}
     assert by["rfType"][1] == G.RF_TYPES and by["algorithm"][1] == G.ALGORITHMS
+    assert G.RF_TYPES == ["gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs",
+                          "gaussian-divs", "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical"]
+    assert G.RF_TYPES == G.MATLAB_RF_TYPES + list(G.PORT_ONLY_RF_TYPES)
     assert "type=pushbutton" in by["dispStim"] and "buttonString=Display stimulus" in \
         by["dispStim"] and "passParams=1" in by["dispStim"]
     assert "minmax=[1 2]" in by["dispStimScan"] and "round=1" in by["dispStimScan"]

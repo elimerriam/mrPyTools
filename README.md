@@ -45,7 +45,9 @@ while theirs is missing. The end of every run says which comparisons ran ("Valid
 Every comparison with MATLAB belongs to a *suite* that needs one file, `validation/reference_<suite>.mat`
 (git-ignored: made by a check script in MATLAB, then copied to the other computers --
 validation/reference_manifest.json records which files the validation was proven with). The suites, their check scripts and
-the MATLAB commands are listed in `tests/_reference.py`; the procedures are below.
+the MATLAB commands are listed in `tests/_reference.py`; the procedures are below. One suite,
+afniprf6, compares with AFNI instead of MATLAB: a tcsh script makes its file, a NIfTI, together
+with a JSON sidecar ("Elliptical pRF: the AFNI reference", below); it is handled like the others.
 
 | suite | check script | in MATLAB (after `addpath ~/proj/mrPyTools/validation`) | tests |
 |---|---|---|---|
@@ -79,22 +81,26 @@ the MATLAB commands are listed in `tests/_reference.py`; the procedures are belo
 | mraligndisplay | mraligndisplay_check.m | `mraligndisplay_check` | test_align_display_reference.py |
 | prffit | prffit_check.m | `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_fit_reference.py |
 | prf | prf_check.m | `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_reference.py |
+| afniprf6 | afni_prf6_check.tcsh | not MATLAB: in tcsh with AFNI on the PATH, from the repository's folder, `tcsh validation/afni_prf6_check.tcsh` | test_prf_elliptical_afni.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
-file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known, and
-whether it is the file the manifest records), *MISSING* (how many tests skipped, and the MATLAB
-command that makes the file) or *not run* (none of its tests was in this run). For example:
+file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known -- for
+afniprf6 the AFNI version and the mrPyTools commit, and the AFNI runs that failed --, and
+whether it is the file the manifest records), *MISSING* (how many tests skipped, and the command
+that makes the file) or *not run* (none of its tests was in this run). For example:
 
 ```
-============================== MATLAB references ===============================
+========================= MATLAB and AFNI references ==========================
 phase0  MISSING     5 tests skipped: run phase0_check('~/data/s001720171026', '/tmp/s0017_pycopy') in MATLAB, after mrpytools roundtrip ~/data/s001720171026 /tmp/s0017_pycopy in the venv (...)
 phase1  compared    2 passed: sha256 d5b077c6e9b9, 77 kB, made 2026-11-20 14:51, MATLAB R2025b Update 7, mrTools commit not recorded; = manifest
 ...
-8 of 12 MATLAB reference suites compared, 4 missing (22 tests skipped). Status and manifest: python tools/reference_manifest.py; ...
+8 of 12 MATLAB and AFNI reference suites compared, 4 missing (22 tests skipped). Status and manifest: python tools/reference_manifest.py; ...
 ```
 
 Each skipped test gives the same reason, e.g. `MATLAB reference 'phase4' missing:
-validation/reference_phase4.mat -- run phase4_check('~/data/s001720171026') in MATLAB`.
+validation/reference_phase4.mat -- run phase4_check('~/data/s001720171026') in MATLAB` (`AFNI
+reference 'afniprf6' missing: validation/reference_afniprf6.nii -- run tcsh
+validation/afni_prf6_check.tcsh in the repository's folder (AFNI on the PATH)`).
 
 **`python -m pytest --require-reference`** (or `setenv MRPY_REQUIRE_REFERENCE 1`) is for runs meant
 to prove the validation: a missing reference file fails its tests instead of skipping them, and
@@ -112,7 +118,10 @@ changes), the mrPyTools commit, the check script and its arguments. The check sc
 in the file (`ref.meta`, `validation/referenceMeta.m`); for files made before that, the unknown
 fields are null. MATLAB stores the time in every file it saves, so a file made again -- even with
 the same MATLAB and mrTools -- has another hash and shows as differing from the manifest until the
-manifest is refreshed. An entry whose file is not on this machine is kept.
+manifest is refreshed. An entry whose file is not on this machine is kept. For afniprf6 the entry
+takes its provenance from the sidecar (the AFNI version in `afni_version`, the date, platform,
+script and mrPyTools commit) and also records the sidecar's SHA-256: either file made again makes
+it differ.
 
 **Limit:** the manifest records the `reference_<suite>.mat` files only. Two suites also compare
 against other MATLAB-made files, which it does not record (nor does the end-of-run status): phase1
@@ -793,3 +802,119 @@ the configurations' fitted parameters differ; `--blas both` adds the BLAS librar
 count against one thread per process, `--workers 1,4,8,16`, `--rftype`, `--algorithm`,
 `--aperture`, `--objective` choose others. The results go to `validation/out/prf_bench_*.json`
 (git-ignored), for the next working session to read.
+
+## Elliptical pRF: the AFNI reference
+
+The port's own rfType 'gaussian-elliptical' (`models.elliptical_rf`) has no MATLAB counterpart.
+Its formula and orientation convention are to be checked against AFNI (the script has not been
+run yet), whose model Silson, Reynolds, Kravitz & Baker used (2018, J Neurosci 38:2294;
+correction 38:9303): `validation/afni_prf6_check.tcsh` runs AFNI's `get_afni_model_PRF_6`
+(Conv_PRF_6, version 1.2 of 20 Jun 2018: the corrected ellipse) and, if AFNI has it,
+`get_afni_model_PRF_6_BAD` (the pre-2018 model; a cmake build of AFNI may not make it -- then its
+runs are left out, the sidecar says so and its two tests skip) on a 101 x 101 stimulus it makes
+with 3dcalc, for 14 designed parameter sets, and writes AFNI's own 2-D Gaussian images and model
+time courses into `validation/reference_afniprf6.nii` and its sidecar
+`validation/reference_afniprf6.json` (git-ignored, about 6 MB). It needs no data and no MATLAB,
+reads and writes nothing else (it works in a temporary folder it removes, and switches off AFNI's
+command log `~/.afni.log`) and should take about a minute (not timed yet). In tcsh with AFNI on
+the PATH, one command at a time:
+
+```
+cd ~/proj/mrPyTools
+```
+
+```
+tcsh validation/afni_prf6_check.tcsh
+```
+
+It prints each run, `ok` or `FAILED` with AFNI's error output (which also goes into the sidecar;
+the exit status is then 2). Then, in the venv (`--update=afniprf6`, with the `=`, so that the
+suite's name cannot be cut off the command: `--update` alone records every reference file
+present):
+
+```
+python tools/reference_manifest.py --update=afniprf6
+```
+
+```
+python -m pytest tests/test_prf_elliptical_afni.py --require-reference -rs
+```
+
+The tests infer AFNI's pixel -> (x, y) mapping from the circular cases alone (exactly one of 16
+candidate axis permutations, flips and pixel conventions must fit) and assert that it is the one
+expected from AFNI's source (x from the first pixel index, y from the second, -1 at the centre of
+the first pixel and +1 at the last's), compare every Gaussian image with `models.elliptical_rf` on
+that grid to AFNI's float32 rounding, every time course with the port's stimulus product (one
+scale and AFNI's demeaning; the scale must be A over the RF's sum), and identify the pre-2018
+model's convention among eight candidates -- what the original 2018 analyses computed -- and
+assert that it is the one expected from the v1.2 help (the major axis along y at theta 0,
+clockwise, half the cross term). `get_afni_model_PRF_6_BAD` takes no NT (AFNI added it to
+`get_afni_model_PRF_6` alone, in 2020) and prints a number of values of its own, recorded in the
+sidecar (`n_values`): its first 83 (or all, if fewer -- at least 13) are compared. A failure names
+the case and what AFNI's image holds. Until the script has run, these tests are proven only by the
+file's self-tests, which run without AFNI on fake references in the script's format (with
+`get_afni_model_PRF_6_BAD` printing 100, 83 or 50 values, or absent; broken ones fail).
+
+## Elliptical pRF: what it can recover (simulation)
+
+`tools/prf_elliptical_recovery.py` runs, for the port's 'gaussian-elliptical', the validation
+Lerma-Usabiaga, Winawer & Wandell (2021, J Neurosci 41:2420) ran on the AFNI model of Silson et
+al. (2018): synthetic voxels with known pRFs -- equal-area size, aspect ratio (sigmaRatio),
+orientation, centre, noise (white or AR(1), given as noise SD over signal SD) -- fitted exactly as
+pRF Analysis (v2) fits a voxel (pRFFit through the driver's worker pool, pRFGUI's defaults, the
+prefit and the shape grid). It answers: do circular pRFs come back circular, are elliptical ones
+recovered, and how far does noise inflate sigmaRatio -- by pRF size, noise level and optimizer --
+on synthetic bars in 8 directions like his (`--stimulus bars8`, the default), on cardinal bars
+only (`bars4`: each sweep sees only the RF's marginal along x or along y, so only those two SDs
+are identified -- neither sigmaRatio nor theta: an ellipse at 45 degrees looks like a circle), or
+on the stimulus of a scan of a real session (`--session`, opened **read only**: nothing is written
+into it and no voxel data are read). It prints per condition sigmaRatio's median (95 % CI) and
+IQR, the fractions above 1.25, 1.5 and 2 for circular truth, the bias and the orientation error
+for elliptical truth, size and centre errors, r2 and the "needles" (a fitted minor SD below one
+pixel); then the detectability: per size and noise level, how often an elliptical truth's fitted
+sigmaRatio exceeds a cut that a circle's fit of the same condition exceeds with probability at
+most 5 % -- an order statistic of the run's own circles (their largest for 20 to 39 voxels per
+condition), a bound that holds whatever sigmaRatio's distribution --, with the cut's own
+false-positive rate's 95 % upper bound and 95 % intervals (it needs circles and at least 20
+voxels per condition). It keeps every voxel in
+`validation/out/prf_elliptical_recovery_<host>_<time>.json` (git-ignored). The module docstring
+says exactly what is simulated. In the venv, from the repository's folder, one command at a time:
+
+```
+cd ~/proj/mrPyTools
+```
+
+```
+source .venv/bin/activate.csh
+```
+
+The default design (sizes 0.5-4 deg, sigmaRatio 1-3, noise 0-2, the three algorithms, 50 voxels
+each: 9600 fits; a few minutes on 20 cores):
+
+```
+python tools/prf_elliptical_recovery.py
+```
+
+Cardinal bars only, for sigmaRatio 2 (the same voxels as the default run's 8-direction ones,
+whose table it is compared with):
+
+```
+python tools/prf_elliptical_recovery.py --stimulus bars4 --ratios 2 --noise 0,0.5,1
+```
+
+His concatenation's stimulus (8 runs: wedges, rings, bars), read only:
+
+```
+python tools/prf_elliptical_recovery.py --session ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy --group Concatenation --scan 1 --ratios 1,2 --noise 0,0.5,1,2 --n 20
+```
+
+A design can be run in pieces (`--start 50 --n 50` fits voxels 50-99 of the same design: with a
+first run's voxels 0-49, the voxels one run with `--n 100` would fit) and the pieces joined into
+one table and JSON, naming their files:
+
+```
+python tools/prf_elliptical_recovery.py --merge validation/out/FIRST.json validation/out/SECOND.json
+```
+
+`--sizes`, `--ratios`, `--theta`, `--ecc`, `--noise`, `--ar`, `--algorithms`, `--n`, `--seed`,
+`--quick-prefit`, `--workers` and `--out` change the rest (`--help`).

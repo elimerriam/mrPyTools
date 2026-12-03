@@ -61,6 +61,25 @@ same machine, with the same MATLAB and mrTools -- has another hash. The states:
   ``python tools/reference_manifest.py --update <name>`` and commit the manifest;
 * ``missing``: the comparisons skip (fail with --require-reference). An entry for a file that is
   not on this machine is kept (another machine has the file), and shown.
+
+References made with another program
+------------------------------------
+A suite whose ``tool`` is not 'MATLAB' is made by a shell script with that program (today one:
+'afniprf6', AFNI's elliptical pRF model, validation/afni_prf6_check.tcsh run in tcsh with AFNI
+on the PATH). Its file is a NIfTI and it comes with a JSON ``sidecar`` written in the same run
+(validation/reference_<name>.json): the program's version, the date, the platform, the script,
+the mrPyTools commit, the runs that failed. Everything above applies, with these differences:
+the command is a shell command (how_to_make: "run tcsh validation/... in the repository's
+folder (AFNI on the PATH)"), the skip reason starts with the tool's name ("AFNI reference
+'afniprf6' missing: ..."), the reference counts as present only when both files are, the
+manifest entry takes its provenance from the sidecar (``<tool>_version``, e.g. afni_version, in
+place of matlab_version; created, platform, script, arguments, mrpytools_commit) and records the
+sidecar's SHA-256 too -- a sidecar made again makes the entry 'differs' --, and
+:func:`reference` returns a :class:`SidecarReference` (the NIfTI's data and header as
+mrpytools.io.nifti reads them, and the sidecar as a dict). The end-of-run section and the tool
+name the tools ("MATLAB and AFNI references"); with MATLAB suites alone every text is as it was.
+The tool's closing line says what to do first for the missing files, per tool (MATLAB's addpath;
+an AFNI suite's shell command in the repository's folder with AFNI on the PATH).
 """
 
 from __future__ import annotations
@@ -78,7 +97,7 @@ from dataclasses import dataclass
 __all__ = ["Suite", "SUITES", "CONFIG", "MARKER", "REQUIRE_OPTION", "REQUIRE_ENV", "reference",
            "reference_path", "missing_reason", "file_record", "ref_provenance", "read_manifest",
            "write_manifest", "manifest_entry", "suite_status", "Status", "Tracker", "TRACKER",
-           "main"]
+           "main", "SidecarReference", "read_sidecar_reference", "sidecar_provenance"]
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(TESTS_DIR)
@@ -96,9 +115,12 @@ ENTRY_FIELDS = ("file", "sha256", "size", "created", "platform", "matlab_version
 
 @dataclass(frozen=True)
 class Suite:
-    """One comparison with MATLAB: the reference file (in validation/) its tests need, the check
-    script that writes it, the MATLAB command (after ``addpath ~/proj/mrPyTools/validation``),
-    the test files, what has to be done first outside MATLAB, and conditions worth knowing."""
+    """One comparison with a reference made outside mrPyTools: the reference file (in
+    validation/) its tests need, the script that writes it, the command that runs the script
+    (for MATLAB after ``addpath ~/proj/mrPyTools/validation``), the test files, what has to be
+    done first, and conditions worth knowing. ``tool``: who makes the file -- 'MATLAB' (a MAT
+    file holding ``ref``) or a program run by a shell script ('AFNI': a NIfTI, with the JSON
+    ``sidecar`` written beside it; module docstring, "References made with another program")."""
     name: str
     file: str
     script: str
@@ -106,9 +128,22 @@ class Suite:
     tests: tuple = ()
     first: str = ""
     notes: str = ""
+    tool: str = "MATLAB"
+    sidecar: str = ""
+
+    @property
+    def matlab(self) -> bool:
+        return self.tool == "MATLAB"
+
+    def files(self) -> tuple:
+        """The files the suite needs: its reference file, and its sidecar if it has one."""
+        return (self.file, self.sidecar) if self.sidecar else (self.file,)
 
     def how_to_make(self) -> str:
-        text = f"run {self.command} in MATLAB"
+        if self.matlab:
+            text = f"run {self.command} in MATLAB"
+        else:
+            text = f"run {self.command} in the repository's folder ({self.tool} on the PATH)"
         return text + f", after {self.first}" if self.first else text
 
 
@@ -285,6 +320,15 @@ SUITES: dict = {s.name: s for s in (
                 "base (loaded read only) and a flat made from it; the Parallel Computing "
                 "Toolbox's Pool.AutoCreate switched off for the run and restored: nothing written "
                 "but the reference; ~10 minutes; ~/.mrDefaults.mat put back"),
+    Suite("afniprf6", "reference_afniprf6.nii", "afni_prf6_check.tcsh",
+          "tcsh validation/afni_prf6_check.tcsh", ("tests/test_prf_elliptical_afni.py",),
+          notes="AFNI's get_afni_model_PRF_6 (the elliptical pRF model Conv_PRF_6 v1.2) and, if "
+                "AFNI has it, get_afni_model_PRF_6_BAD (the pre-2018 model; without it its two "
+                "tests skip) on a stimulus it makes with 3dcalc in a temporary folder; needs no "
+                "data and no MATLAB; should take about a minute (untimed: the script has not been "
+                "run yet); writes only the reference and its sidecar (AFNI's ~/.afni.log "
+                "switched off)",
+          tool="AFNI", sidecar="reference_afniprf6.json"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``
@@ -328,25 +372,53 @@ def env_requires() -> bool:
     return os.environ.get(REQUIRE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _tools(suites=None) -> list:
+    """The tools that make the active suites' files, MATLAB first: ['MATLAB'] or ['MATLAB',
+    'AFNI']."""
+    out = []
+    for s in (suites if suites is not None else active_suites()).values():
+        if s.tool not in out:
+            out.append(s.tool)
+    return sorted(out, key=lambda t: (t != "MATLAB", t)) or ["MATLAB"]
+
+
+def _tools_label(joiner="and", suites=None) -> str:
+    """'MATLAB' (MATLAB suites only: every text as it always was), 'MATLAB and AFNI', ..."""
+    t = _tools(suites)
+    return t[0] if len(t) == 1 else ", ".join(t[:-1]) + f" {joiner} " + t[-1]
+
+
+def _missing_file(suite):
+    """The path of the first file of ``suite`` (:meth:`Suite.files`) that is not on this
+    machine, or None."""
+    for name in suite.files():
+        path = os.path.join(validation_dir(), name)
+        if not os.path.isfile(path):
+            return path
+    return None
+
+
 # ==============================================================================================
 # what the tests call
 # ==============================================================================================
 def missing_reason(name_or_suite) -> str:
-    """The one reason every test of a suite gives when its file is missing."""
+    """The one reason every test of a suite gives when its file is missing (a suite with a
+    sidecar names the sidecar when only that one is missing)."""
     s = name_or_suite if isinstance(name_or_suite, Suite) else _suite(name_or_suite)
-    return (f"MATLAB reference '{s.name}' missing: "
-            f"{_shown(os.path.join(validation_dir(), s.file))} -- {s.how_to_make()}")
+    path = _missing_file(s) or os.path.join(validation_dir(), s.file)
+    return f"{s.tool} reference '{s.name}' missing: {_shown(path)} -- {s.how_to_make()}"
 
 
-_MISSING = re.compile(r"MATLAB reference '([^']+)' missing:")
+_MISSING = re.compile(r"\b[A-Za-z][\w-]* reference '([^']+)' missing:")
 
 
 def reference_path(name) -> str:
-    """The path of suite ``name``'s reference file. If it is missing, the calling test is
-    skipped with :func:`missing_reason` -- failed instead with --require-reference."""
+    """The path of suite ``name``'s reference file. If it (or its sidecar) is missing, the
+    calling test is skipped with :func:`missing_reason` -- failed instead with
+    --require-reference."""
     s = _suite(name)
     path = os.path.join(validation_dir(), s.file)
-    if not os.path.isfile(path):
+    if _missing_file(s) is not None:
         import pytest
         if TRACKER.required or env_requires():
             pytest.fail(f"{missing_reason(s)} [{REQUIRE_OPTION}]", pytrace=False)
@@ -355,16 +427,55 @@ def reference_path(name) -> str:
 
 
 def reference(name):
-    """Suite ``name``'s reference: the ``ref`` struct its check script saved (skip/fail as
-    :func:`reference_path` when the file is missing). The SHA-256 of the bytes loaded and the
-    provenance the file holds are kept for the end-of-run summary."""
+    """Suite ``name``'s reference: the ``ref`` struct its MATLAB check script saved -- or, for a
+    suite made with another program, a :class:`SidecarReference` (skip/fail as
+    :func:`reference_path` when a file is missing). The SHA-256 of the bytes loaded and the
+    provenance the file (or its sidecar) holds are kept for the end-of-run summary."""
     path = reference_path(name)
+    s = _suite(name)
     with open(path, "rb") as f:
         data = f.read()
+    if not s.matlab:
+        ref = read_sidecar_reference(s, path, data)
+        TRACKER.loaded[name] = file_record(path, data, ref.meta, suite=s)
+        return ref
     from mrpytools.io import matfile
     ref = matfile.loadmat(data)["ref"]
     TRACKER.loaded[name] = file_record(path, data, ref)
     return ref
+
+
+@dataclass
+class SidecarReference:
+    """A reference made with a program other than MATLAB: its data file (a NIfTI -- ``data``
+    and ``hdr`` as mrpytools.io.nifti.read_nifti returns them, ``sha256`` of its bytes) and the
+    JSON sidecar written with it (``meta``, a dict)."""
+    path: str
+    sidecar_path: str
+    data: object
+    hdr: object
+    meta: dict
+    sha256: str
+
+
+def _sidecar_path(suite, path) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(path)), suite.sidecar)
+
+
+def read_sidecar_reference(suite, path, data=None) -> SidecarReference:
+    """Read a sidecar suite's NIfTI ``path`` and its sidecar (beside it), without recording
+    anything (:func:`reference` records). A sidecar that is not valid JSON raises."""
+    if data is None:
+        with open(path, "rb") as f:
+            data = f.read()
+    spath = _sidecar_path(suite, path)
+    with open(spath, encoding="utf-8") as f:
+        meta = json.load(f)
+    if not isinstance(meta, dict):
+        raise ValueError(f"{_shown(spath)}: not a JSON object")
+    from mrpytools.io import nifti
+    arr, hdr = nifti.read_nifti(path)
+    return SidecarReference(path, spath, arr, hdr, meta, hashlib.sha256(data).hexdigest())
 
 
 # ==============================================================================================
@@ -436,19 +547,86 @@ def ref_provenance(ref) -> dict:
     return out
 
 
-def file_record(path, data=None, ref=None) -> dict:
+def file_record(path, data=None, ref=None, suite=None) -> dict:
     """What is known about a reference file: ``file``, ``sha256``, ``size``, ``created`` and
     ``platform`` (MAT header) and, given the loaded ``ref``, its provenance
-    (:func:`ref_provenance`)."""
+    (:func:`ref_provenance`). For a ``suite`` made with another program, the provenance comes
+    from its sidecar instead (:func:`sidecar_provenance`; ``ref`` may be the sidecar's dict)."""
     if data is None:
         with open(path, "rb") as f:
             data = f.read()
     rec = {"file": os.path.basename(path), "sha256": hashlib.sha256(data).hexdigest(),
            "size": len(data)}
+    if suite is not None and not suite.matlab:
+        rec.update(sidecar_provenance(suite, path, ref if isinstance(ref, dict) else None))
+        return rec
     rec.update(mat_header_info(data))
     if ref is not None:
         rec.update(ref_provenance(ref))
     return rec
+
+
+def _version_key(suite) -> str:
+    """The manifest field of the version of the program that made the file: 'matlab_version',
+    'afni_version', ..."""
+    return f"{suite.tool.lower()}_version"
+
+
+def _sidecar_fields(suite) -> tuple:
+    """The fields a sidecar suite's manifest entry has beyond :data:`ENTRY_FIELDS`."""
+    return (_version_key(suite), "mrpytools_modified", "sidecar", "sidecar_sha256", "failed")
+
+
+def _first_line(x):
+    if x is None:
+        return None
+    for line in str(x).splitlines():
+        if line.strip():
+            return line.strip()
+    return None
+
+
+def sidecar_provenance(suite, path, meta=None) -> dict:
+    """What the sidecar of a suite made with another program says about its data file
+    ``path``: ``created`` (the date it records, local time of the machine that wrote it),
+    ``platform``, the program's version (``<tool>_version``, its first line), the mrPyTools
+    commit (and whether that checkout had local changes), ``script``, ``arguments``, the runs
+    that ``failed`` -- and the sidecar's own name and SHA-256. ``meta``: the sidecar already
+    parsed (it is read for the hash anyway). One that cannot be read or parsed: the fields None
+    and ``unreadable`` set."""
+    spath = _sidecar_path(suite, path)
+    out = {"created": None, "platform": None, _version_key(suite): None,
+           "mrpytools_commit": None, "mrpytools_modified": None, "script": None,
+           "arguments": None, "sidecar": suite.sidecar, "sidecar_sha256": None, "failed": None}
+    try:
+        with open(spath, "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        out["unreadable"] = f"{suite.sidecar}: {e}"
+        return out
+    out["sidecar_sha256"] = hashlib.sha256(raw).hexdigest()
+    if meta is None:
+        try:
+            meta = json.loads(raw.decode("utf-8"))
+            if not isinstance(meta, dict):
+                raise ValueError("not a JSON object")
+        except (ValueError, UnicodeDecodeError) as e:
+            out["unreadable"] = f"{suite.sidecar}: {type(e).__name__}: {e}"
+            return out
+    out["created"] = _text_or_none(meta.get("date"))
+    out["platform"] = _text_or_none(meta.get("platform"))
+    out[_version_key(suite)] = _first_line(meta.get(_version_key(suite)))
+    out["mrpytools_commit"] = _text_or_none(meta.get("mrpytools_commit"))
+    modified = meta.get("mrpytools_modified")
+    out["mrpytools_modified"] = modified if isinstance(modified, bool) else None
+    out["script"] = _text_or_none(meta.get("script"))
+    args = meta.get("arguments")
+    if isinstance(args, list):
+        out["arguments"] = [_tilde(a) for a in args]
+    failed = meta.get("failed")
+    if isinstance(failed, list):
+        out["failed"] = [str(x) for x in failed]
+    return out
 
 
 # ==============================================================================================
@@ -471,11 +649,14 @@ def read_manifest(path=None):
     return entries, None
 
 
-_ABOUT = ("The MATLAB reference files (validation/reference_<name>.mat; git-ignored, made by the "
-          "check scripts in MATLAB) the MATLAB-comparison tests were last proven against: per "
-          "file its SHA-256, size, when and where MATLAB wrote it, the MATLAB version, the "
-          "mrTools commit (mrtools_modified: local changes), the mrPyTools commit of the check "
-          "script, the script and its arguments (null: not known). Made with " + TOOL +
+_ABOUT = ("The reference files the comparison tests were last proven against -- "
+          "validation/reference_<name>.mat (git-ignored, made by the check scripts in MATLAB) "
+          "and, for a suite made with another program, validation/reference_<name>.nii with "
+          "its JSON sidecar (made by a shell script, e.g. with AFNI): per file its SHA-256, "
+          "size, when and where it was written, the MATLAB version (afni_version for an AFNI "
+          "suite), the mrTools commit (mrtools_modified: local changes), the mrPyTools commit "
+          "of the check script, the script and its arguments (null: not known); for a sidecar "
+          "suite also the sidecar's SHA-256 and the runs that failed. Made with " + TOOL +
           " --update [NAME ...]; the suites are in tests/_reference.py, the procedures in "
           "README.md.")
 
@@ -508,10 +689,21 @@ def _now() -> str:
 def manifest_entry(suite, path=None) -> dict:
     """The manifest entry for ``suite``'s file on disk. The file is loaded for the provenance it
     holds; one mrpytools cannot read (a -v7.3 file) is recorded with what its header says, and
-    ``unreadable`` set."""
+    ``unreadable`` set. A suite made with another program takes its provenance from its sidecar
+    (and records the sidecar's SHA-256: :func:`_sidecar_fields`)."""
     path = path or os.path.join(validation_dir(), suite.file)
     with open(path, "rb") as f:
         data = f.read()
+    if not suite.matlab:
+        rec = file_record(path, data, None, suite=suite)
+        if rec.get("script") is None:
+            rec["script"] = suite.script
+        rec["recorded"] = _now()
+        entry = {k: rec.get(k) for k in ENTRY_FIELDS}
+        entry.update({k: rec.get(k) for k in _sidecar_fields(suite)})
+        if "unreadable" in rec:
+            entry["unreadable"] = rec["unreadable"]
+        return entry
     ref, problem = None, None
     try:
         from mrpytools.io import matfile
@@ -555,16 +747,21 @@ class Status:
 
 def suite_status(suite, entries, record=None) -> Status:
     """``suite``'s :class:`Status` against the manifest ``entries``; ``record`` is the
-    :func:`file_record` of the bytes its tests loaded, if they did (else the file is hashed)."""
+    :func:`file_record` of the bytes its tests loaded, if they did (else the file is hashed). A
+    suite with a sidecar is missing when either file is, and recorded only when both are the
+    manifest's."""
     path = os.path.join(validation_dir(), suite.file)
     entry = entries.get(suite.name)
-    if not os.path.isfile(path):
+    if _missing_file(suite) is not None:
         return Status(suite, path, "missing", None, entry)
-    record = record if record is not None else file_record(path)
+    record = record if record is not None else file_record(path, suite=suite)
     if entry is None:
         state = "unrecorded"
     else:
-        state = "recorded" if entry.get("sha256") == record["sha256"] else "differs"
+        same = entry.get("sha256") == record["sha256"]
+        if suite.sidecar:
+            same = same and entry.get("sidecar_sha256") == record.get("sidecar_sha256")
+        state = "recorded" if same else "differs"
     return Status(suite, path, state, record, entry)
 
 
@@ -598,13 +795,39 @@ def _made(created) -> str:
     return f"made {str(created)[:16]}" if created else "date unknown"
 
 
+def _tool_version(suite, version) -> str:
+    """'MATLAB R2025b Update 7' (:func:`_matlab`), or for another program its release, e.g.
+    'AFNI_26.0.10' out of afni -ver's line."""
+    if suite.matlab:
+        return _matlab(version)
+    if not version:
+        return f"{suite.tool} version not recorded"
+    m = re.search(re.escape(suite.tool) + r"_\d+(?:\.\d+)+", str(version))
+    return m.group(0) if m else str(version)[:60]
+
+
 def describe_file(st: Status) -> str:
     """'sha256 d5b077c6e9b9, 77 kB, made 2026-11-20 14:51, MATLAB R2025b Update 7, mrTools commit
-    not recorded'."""
+    not recorded' -- for a suite made with another program 'sha256 ..., AFNI_26.0.10, mrPyTools
+    0123456789', and the runs that failed there."""
     rec = st.record or {}
-    return ", ".join([f"sha256 {str(rec.get('sha256'))[:12]}", _size(rec.get("size")),
-                      _made(st.known("created")), _matlab(st.known("matlab_version")),
-                      _commit(st.known("mrtools_commit"), st.known("mrtools_modified"))])
+    s = st.suite
+    parts = [f"sha256 {str(rec.get('sha256'))[:12]}", _size(rec.get("size")),
+             _made(st.known("created"))]
+    if s.matlab:
+        parts += [_matlab(st.known("matlab_version")),
+                  _commit(st.known("mrtools_commit"), st.known("mrtools_modified"))]
+        return ", ".join(parts)
+    parts += [_tool_version(s, st.known(_version_key(s))),
+              _commit(st.known("mrpytools_commit"), st.known("mrpytools_modified"), "mrPyTools")]
+    failed = st.known("failed")
+    if failed:
+        shown = ", ".join(failed[:4]) + (", ..." if len(failed) > 4 else "")
+        parts.append(f"{len(failed)} run{'s' if len(failed) != 1 else ''} FAILED in {s.tool} "
+                     f"({shown})")
+    if rec.get("unreadable"):
+        parts.append(f"sidecar unreadable ({rec['unreadable']})")
+    return ", ".join(parts)
 
 
 def describe_manifest(st: Status) -> str:
@@ -614,15 +837,16 @@ def describe_manifest(st: Status) -> str:
         return "= manifest"
     if st.state == "unrecorded":
         return "not in the manifest"
+    s = st.suite
     if st.state == "differs":
         e = st.entry or {}
         return (f"DIFFERS from the manifest (it records sha256 {str(e.get('sha256'))[:12]}, "
-                f"{_made(e.get('created'))}, {_matlab(e.get('matlab_version'))})")
+                f"{_made(e.get('created'))}, {_tool_version(s, e.get(_version_key(s)))})")
     e = st.entry
     if e is None:
         return "no manifest entry"
     return (f"the manifest records sha256 {str(e.get('sha256'))[:12]}, {_made(e.get('created'))},"
-            f" {_matlab(e.get('matlab_version'))}")
+            f" {_tool_version(s, e.get(_version_key(s)))}")
 
 
 def _fix_hint(name) -> str:
@@ -749,7 +973,7 @@ class Tracker:
         if not run:
             present = [st.suite.name for st in statuses if st.present]
             absent = [st.suite.name for st in statuses if not st.present]
-            lines.append((f"no comparison with MATLAB in this run (files present: "
+            lines.append((f"no comparison with {_tools_label('or')} in this run (files present: "
                           f"{', '.join(present) or 'none'}; missing: {', '.join(absent) or 'none'})"
                           f" -- {TOOL} shows their status", {}))
             return lines
@@ -793,7 +1017,7 @@ class Tracker:
         total = len(statuses)
         affected = ", ".join(f"{n} test{'s' if n != 1 else ''} {verb}"
                              for n, verb in ((n_skipped, "skipped"), (n_failed, "failed")) if n)
-        lines.append((f"{n_compared} of {total} MATLAB reference suites compared"
+        lines.append((f"{n_compared} of {total} {_tools_label()} reference suites compared"
                       + (f", {n_missing} missing ({affected or 'no test'})" if n_missing else "")
                       + f". Status and manifest: {TOOL}; README.md, 'Validation status'."
                       + ("" if self.required else
@@ -833,7 +1057,7 @@ class Tracker:
     def summary(self, terminalreporter):
         if getattr(terminalreporter.config.option, "collectonly", False):
             return
-        terminalreporter.write_sep("=", "MATLAB references")
+        terminalreporter.write_sep("=", f"{_tools_label()} references")
         for text, markup in self.summary_lines():
             terminalreporter.write_line(text, **markup)
 
@@ -851,7 +1075,8 @@ def _status_lines(statuses, problem, load_unrecorded=True) -> list:
     for st in statuses:
         head = f"{st.suite.name:<{width}}  {st.state:<10}  "
         if not st.present:
-            out.append(head + f"{_shown(st.path)} -- {st.suite.how_to_make()}"
+            out.append(head + f"{_shown(_missing_file(st.suite) or st.path)} -- "
+                       f"{st.suite.how_to_make()}"
                        + (f" ({st.suite.notes})" if st.suite.notes else ""))
             if st.entry is not None:
                 out.append(" " * len(head) + describe_manifest(st) + " (kept: another machine "
@@ -864,10 +1089,15 @@ def _status_lines(statuses, problem, load_unrecorded=True) -> list:
                 out.append(" " * len(head) + f"(could not read it: {e})")
         out.append(head + describe_file(st))
         args = st.known("arguments")
-        script = st.known("script") or st.suite.script
-        call = script[:-2] if script.endswith(".m") else script
-        out.append(" " * len(head) + (f"{call}({', '.join(repr(a) for a in args)})"
-                                      if args is not None else f"{call} (arguments not recorded)"))
+        if st.suite.matlab:
+            script = st.known("script") or st.suite.script
+            call = script[:-2] if script.endswith(".m") else script
+            out.append(" " * len(head) + (f"{call}({', '.join(repr(a) for a in args)})"
+                                          if args is not None
+                                          else f"{call} (arguments not recorded)"))
+        else:
+            out.append(" " * len(head) + st.suite.command
+                       + (f" {' '.join(str(a) for a in args)}" if args else ""))
         if st.state != "recorded":
             out.append(" " * len(head) + describe_manifest(st) + " -- " + _fix_hint(st.suite.name))
     if problem:
@@ -882,11 +1112,14 @@ def main(argv=None, out=None) -> int:
     out = out or sys.stdout
     p = argparse.ArgumentParser(
         prog="python tools/reference_manifest.py",
-        description="Status of the MATLAB reference files (validation/reference_*.mat) and of "
-                    "validation/reference_manifest.json, which records them. --update records "
-                    "the files present.")
+        description="Status of the reference files (validation/reference_*: MATLAB's .mat files, "
+                    "and a NIfTI with its JSON sidecar for a suite made with another program "
+                    "such as AFNI) and of validation/reference_manifest.json, which records "
+                    "them. --update records the files present.")
     p.add_argument("--update", nargs="*", metavar="NAME", default=None,
-                   help="record the files present (all, or only the suites NAME) in the manifest")
+                   help="record the files present (all, or only the suites NAME) in the manifest "
+                        "(--update=NAME for one suite keeps the name attached: a command cut "
+                        "after --update would record every file)")
     p.add_argument("--validation-dir", default=None, help=argparse.SUPPRESS)
     p.add_argument("--manifest", default=None, help=argparse.SUPPRESS)
     args = p.parse_args(argv)
@@ -909,25 +1142,30 @@ def main(argv=None, out=None) -> int:
             s = suites[n]
             path = os.path.join(validation_dir(), s.file)
             old = entries.get(n)
-            if not os.path.isfile(path):
-                print(f"{n}: {s.file} is not on this machine -- "
+            if _missing_file(s) is not None:
+                print(f"{n}: {os.path.basename(_missing_file(s))} is not on this machine -- "
                       + ("its entry is kept" if old else "no entry"), file=out)
                 continue
             new = manifest_entry(s, path)
-            if old is not None and old.get("sha256") == new["sha256"]:
+            if (old is not None and old.get("sha256") == new["sha256"]
+                    and (not s.sidecar or old.get("sidecar_sha256") == new.get("sidecar_sha256"))):
                 print(f"{n}: unchanged (sha256 {new['sha256'][:12]})", file=out)
                 continue
             entries[n] = new
             print(f"{n}: {'updated' if old else 'recorded'}: sha256 {new['sha256'][:12]}"
                   + (f" (was {str(old.get('sha256'))[:12]})" if old else ""), file=out)
             if "unreadable" in new:
-                print(f"{n}: WARNING: mrpytools cannot read {s.file} ({new['unreadable']}); the "
-                      "check scripts must save(f, 'ref', '-v7')", file=out)
+                if s.matlab:
+                    print(f"{n}: WARNING: mrpytools cannot read {s.file} ({new['unreadable']}); "
+                          "the check scripts must save(f, 'ref', '-v7')", file=out)
+                else:
+                    print(f"{n}: WARNING: its sidecar cannot be read ({new['unreadable']}): "
+                          f"run {s.command} again", file=out)
         print(f"wrote {_shown(write_manifest(entries))}", file=out)
         entries, problem = read_manifest()
         print("", file=out)
     statuses = [suite_status(s, entries) for s in suites.values()]
-    print(f"MATLAB reference files in {_shown(validation_dir())}/ (manifest: "
+    print(f"{_tools_label()} reference files in {_shown(validation_dir())}/ (manifest: "
           f"{_shown(manifest_path())})", file=out)
     for line in _status_lines(statuses, problem):
         print(line, file=out)
@@ -938,5 +1176,23 @@ def main(argv=None, out=None) -> int:
     n_present = sum(st.present for st in statuses)
     n_rec = sum(st.state == "recorded" for st in statuses)
     print(f"{n_present} of {len(statuses)} present ({n_rec} as the manifest records them), "
-          f"{len(statuses) - n_present} missing. In MATLAB first: {MATLAB_PATH}.", file=out)
+          f"{len(statuses) - n_present} missing." + _first_steps(statuses), file=out)
     return 0
+
+
+def _first_steps(statuses) -> str:
+    """What to do before running the commands above of the missing files, per tool: for MATLAB
+    the addpath; for another program (AFNI) its shell script in the repository's folder with the
+    program on the PATH. '' when nothing is missing."""
+    missing = {st.suite.name: st.suite for st in statuses if not st.present}
+    if not missing:
+        return ""
+    steps = []
+    for tool in _tools(missing):
+        if tool == "MATLAB":
+            steps.append(f"In MATLAB first: {MATLAB_PATH}.")
+        else:
+            names = ", ".join(n for n, s in missing.items() if s.tool == tool)
+            steps.append(f"{tool} ({names}): its command above in a shell, in the repository's "
+                         f"folder, with {tool} on the PATH.")
+    return " " + " ".join(steps)
