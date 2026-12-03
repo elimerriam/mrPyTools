@@ -781,3 +781,15 @@ Parallel Computing Toolbox's Pool.AutoCreate is switched off for the run and res
 mrLoadRet's own calls would have: pRFFit.m's prefit loop calls disppercent(i/n) without starting
 one, which stops in a fresh MATLAB session ('Unrecognized field name "verbose"', the first runs of
 2026-12-02). Then `python tools/reference_manifest.py --update prffit prf`.
+
+### pRF (v2) speed on this computer
+
+`python tools/prf_bench.py` (in the venv, from the repository's folder; synthetic data only,
+nothing read from or written to a session; one to three minutes) fits the same synthetic voxels
+through the driver's worker pool in a fresh process per configuration -- by default 1 worker and
+every core, the lean objective (the default since 2026-12-03) against the existing one, a
+full-field stimulus and one with a disc aperture -- and prints the time per voxel and how far
+the configurations' fitted parameters differ; `--blas both` adds the BLAS libraries' own thread
+count against one thread per process, `--workers 1,4,8,16`, `--rftype`, `--algorithm`,
+`--aperture`, `--objective` choose others. The results go to `validation/out/prf_bench_*.json`
+(git-ignored), for the next working session to read.

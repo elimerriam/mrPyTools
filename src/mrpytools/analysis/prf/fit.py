@@ -46,7 +46,14 @@ pRF_DoG_CSS or pRF_divNorm; the driver and pRFPlot pass an analysis' own), ``lit
 (pRF_DoG_CSS's power as its file writes it: None reads models.DOG_CSS_LITERAL_POWER) and
 ``double`` (the fit's model with double stimulus products: None decides by
 :func:`fit_in_double`) -- the driver passes these two to its worker processes, which do not see
-the GUI process' module switches.
+the GUI process' module switches --, and ``lean`` (the nonlinear fit's objective evaluated the
+lean way, lean.py; None reads :data:`LEAN_OBJECTIVE`): the numbers reported for given
+parameters do not change, but the optimizer's path may differ at rounding level, so a fit's
+ends -- its params and with them r2, polarAngle, eccentricity, std -- differ within the
+optimizer's tolerance (in single precision with an aperture almost every nelder-mead end
+moves; along flat directions -- gaussian-divs, pRF_DoG_CSS under 'levenberg-marquardt' -- the
+parameters can move a lot at nearly the same r2; for a nelder-mead fit driven far off the
+screen, r2 can turn NaN or finite).
 
 **Which model** (models.py): ``model`` when given; else the one the parameters given name --
 paramsInfo's paramNames (or their count; for getModelResponse without paramsInfo the count of
@@ -123,7 +130,7 @@ __all__ = ["pRFFit", "prf_fit", "prf_fit_interrogator", "set_fit_params", "get_m
            "prefit_grid", "prefit_model_responses", "best_prefit", "get_fit_params",
            "disp_model_fit", "clear_interrogator_state", "prepare_fit_constraints",
            "fit_in_double", "MATLAB_INTERROGATOR_PREFIT", "MATLAB_LM_SINGLE", "PREFIT_BATCH",
-           "ALGORITHMS_WITH_CONSTRAINTS", "SCAN_LENGTH_WARNING"]
+           "ALGORITHMS_WITH_CONSTRAINTS", "SCAN_LENGTH_WARNING", "LEAN_OBJECTIVE"]
 
 _log = logging.getLogger(__name__)
 
@@ -143,6 +150,18 @@ MATLAB_LM_SINGLE = False
 #: How many prefit model responses are computed at once (memory: about 2 x 8 bytes x pixels per
 #: response for the RFs, e.g. 256 x 20736 pixels x 8 = 42 MB, plus the responses).
 PREFIT_BATCH = 256
+
+#: True (default): the optimizers of the nonlinear fit evaluate the objective the lean way
+#: (lean.py: separable RFs on the pixels the stimulus ever covers, the linear steps as
+#: matrices, scaleAndOffset and corr in closed form where they provably agree with
+#: getModelResidual, which is taken everywhere else). The numbers reported for given
+#: parameters do not change (getModelResidual computes them); the optimizer's path may differ
+#: at rounding level, so a fit's ends (params, r2, polarAngle, eccentricity, std) differ within
+#: the optimizer's tolerance -- along flat directions of a model by a lot at nearly the same r2
+#: (the module docstring, ``lean``). False: getModelResidual at every evaluation. pRFFit's
+#: ``lean`` keyword overrides it for one call (a driver passes it to its worker processes, where
+#: a switch set in the GUI process does not reach).
+LEAN_OBJECTIVE = True
 
 #: setFitParams' algorithmsWithConstraints.
 ALGORITHMS_WITH_CONSTRAINTS = ("levenberg-marquardt", "nelder-mead-bnd")
@@ -257,6 +276,7 @@ class _Ctx:
         self.fit_type_params = None             # the interrogator's parameters (its warning)
         self.literal_power = None               # pRF_DoG_CSS's power: the file's (None: the switch)
         self.double_given = None                # the ``double`` keyword (None: fit_in_double)
+        self.lean = False                       # the lean objective (pRFFit's ``lean``)
 
     def stim_operator(self, fp, double=None):
         """The stimulus as matrices, single as MATLAB's or double (default: the call's
@@ -1008,20 +1028,25 @@ def _flush_fit_figure(ctx):
 # ----------------------------------------------------------------------------------------------
 def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=False,
            optim_info=None, concatInfoIsOwn=False, model=None, literal_power=None, double=None,
-           **kw):
+           lean=None, **kw):
     """pRFFit(v, scanNum, x, y, z, **kw) -> fit (MatStruct) or None; or the interrogator form
     pRFFit(v, overlayNum, scan, x, y, s, roi, fitTypeParams=..., shift_down=...). See the module
     docstring. ``optim_info``: a dict the nonlinear fit fills with what the optimizer reported
     (MATLAB's other outputs, which pRFFit drops): 'fval' or 'resnorm', 'exitflag', 'output'
-    (iterations, funcCount, ...). ``concatInfoIsOwn``: the ``concatInfo`` given is the one this
+    (iterations, funcCount, ...) and 'lean' (the lean objective's evaluations and the ones it
+    left to getModelResidual -- together funcCount --, and after how many evaluations it took
+    getModelResidual directly for the rest of the fit, lean.GIVE_UP_AFTER fallbacks in a row:
+    ``{'evaluations': n, 'fallbacks': k, 'gaveUpAfter': j or None}``; None without it).
+    ``concatInfoIsOwn``: the ``concatInfo`` given is the one this
     call would have made itself (the driver's first call: pRF.m passes none), so its isConcat is
     kept; without it a concatInfo passed in is marked isConcat true, as MATLAB marks the one
     pRF.m passes to the voxels' calls. ``model``: the model file to fit (module docstring,
     'Which model'). ``literal_power``: pRF_DoG_CSS's power as the file writes it, NaN where
     MATLAB's is complex (None: models.DOG_CSS_LITERAL_POWER; ``matlab=True`` too). ``double``:
-    the fit's model with the stimulus products in double (None: :func:`fit_in_double`). A
-    driver passes both explicitly to its worker processes, where module switches set in the
-    GUI process do not reach."""
+    the fit's model with the stimulus products in double (None: :func:`fit_in_double`).
+    ``lean``: the nonlinear fit's objective evaluated the lean way (lean.py; None:
+    :data:`LEAN_OBJECTIVE`; what it changes: there). A driver passes these explicitly to its
+    worker processes, where module switches set in the GUI process do not reach."""
     v0 = args[0] if args else None
     ctx = _Ctx(matlab, disp or _default_disp(v0), warn or _default_warn(v0), progress)
     ctx.optim_info = optim_info
@@ -1031,6 +1056,7 @@ def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=
     ctx.literal_power = bool(M.DOG_CSS_LITERAL_POWER) if literal_power is None \
         else bool(literal_power)
     ctx.double_given = None if double is None else bool(double)
+    ctx.lean = bool(LEAN_OBJECTIVE) if lean is None else bool(lean)
     try:
         return _prf_fit(args, kw, ctx, shift_down)
     except _Abort:
@@ -1250,26 +1276,35 @@ def _prf_fit(args, kw, ctx, shift_down):
         return get_model_residual(prm, ts, fparams, ctx=ctx)[0]
 
     fit_info = {}
+    lean_obj = None
     if algorithm == "levenberg-marquardt":
+        lean_obj = _lean_objective(objective, fp, ctx, algorithm, t_series)
         params, resnorm, _res, exitflag, output, _lam, _jac = lsqnonlin(
-            objective, init, fp.minParams, fp.maxParams, fp.optimParams, t_series, fp,
-            disp=ctx.disp, matlab=True if ctx.matlab else None)
+            lean_obj or objective, init, fp.minParams, fp.maxParams, fp.optimParams, t_series,
+            fp, disp=ctx.disp, matlab=True if ctx.matlab else None)
         fit_info = {"resnorm": resnorm, "exitflag": exitflag, "output": output}
     elif algorithm == "nelder-mead":
         scaled = _nelder_mead_tseries(t_series)
-        params, fval, exitflag, output = fminsearch(objective, init, fp.optimParams, scaled, fp,
-                                                    disp=ctx.disp)
+        lean_obj = _lean_objective(objective, fp, ctx, algorithm, scaled)
+        params, fval, exitflag, output = fminsearch(lean_obj or objective, init, fp.optimParams,
+                                                    scaled, fp, disp=ctx.disp)
         fit_info = {"fval": fval, "exitflag": exitflag, "output": output}
     elif algorithm == "nelder-mead-bnd":
         scaled = _nelder_mead_tseries(t_series)
-        params, fval, exitflag, output = fminsearchbnd(objective, init, fp.minParams,
-                                                       fp.maxParams, fp.optimParams, scaled, fp,
+        lean_obj = _lean_objective(objective, fp, ctx, algorithm, scaled)
+        params, fval, exitflag, output = fminsearchbnd(lean_obj or objective, init,
+                                                       fp.minParams, fp.maxParams,
+                                                       fp.optimParams, scaled, fp,
                                                        disp=ctx.disp)
         fit_info = {"fval": fval, "exitflag": exitflag, "output": output}
     else:
         ctx.disp("(pRFFit) Unknown optimization algorithm: %s" % fp.algorithm)
         return fit
+    fit_info["lean"] = None if lean_obj is None else {"evaluations": lean_obj.n_lean,
+                                                      "fallbacks": lean_obj.n_fallback,
+                                                      "gaveUpAfter": lean_obj.gave_up}
 
+    # (everything reported is getModelResidual's at the optimizer's parameters)
     params = np.asarray(params, dtype=float).reshape(1, -1)
     fit = get_fit_params(params, fp, model=model_name)
     fit.rfType = fp.rfType
@@ -1348,6 +1383,19 @@ def _nelder_mead_tseries(t_series):
     var = np.sum(np.abs(sq - np.sum(sq) / n) ** 2) / (n - 1) if n > 1 else 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
         return (ts - np.mean(ts)) / var
+
+
+def _lean_objective(objective, fp, ctx, algorithm, series):
+    """The optimizers' objective the lean way (lean.py), or None: getModelResidual's
+    ``objective`` then. Not with ``ctx.lean`` off, nor where every evaluation is drawn (dispFit
+    with a view: the interrogator's live figure), nor for a fit lean.py has no path for (a
+    resampled model, a filter of another length, ...)."""
+    if not ctx.lean or (_true(fp.get("dispFit")) and ctx.has_view):
+        return None
+    from . import lean
+    return lean.objective(fp, ctx.stim_operator(fp), M.model_by_name(_model_name(fp, ctx)),
+                          algorithm, series, objective, matlab=ctx.matlab,
+                          literal_power=ctx.literal_power)
 
 
 def _literal(ctx, model_name):

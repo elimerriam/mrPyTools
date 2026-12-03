@@ -26,7 +26,13 @@ Each model file answers three commands, here three methods of a :class:`Model`:
 
 The model responses are computed for a *batch* of parameter sets at once (one row each): the
 prefit's 7623 grid points go through the same code as one evaluation of a fit (a batch of
-one), so the two cannot drift apart. The stimulus products are a matrix product
+one), so the two cannot drift apart. Each model's formula is written once, as the pieces of
+:class:`Model` -- which Gaussian RFs it needs (:meth:`Model.surround_std`), how many frames it
+allocates (:meth:`Model.n_alloc`), whether the HRF convolution comes before its nonlinearity
+(``hrf_first``) or after it, how it combines the stimulus responses (:meth:`Model.combine`),
+which junk frames it drops (:meth:`Model.junk`) -- and :meth:`Model.get_model_response` runs
+them in the file's order; the lean objective of the nonlinear fits (lean.py) uses the same
+pieces, with the linear steps as matrices. The stimulus products are a matrix product
 (:class:`StimOperator`): MATLAB's ``sum(sum(rfModel.*stim.im(:,:,frameNum)))`` frame by frame.
 **Precision**: ``stim.im`` is single in MATLAB (pRFGetStimImageFromStimfile saves it so), and
 MATLAB's ``double .* single`` is single -- the RF is rounded to single and the products and
@@ -35,7 +41,10 @@ float32 by BLAS); only the order of the sums differs, so a model time course agr
 MATLAB's to single-precision rounding (about 1e-7 of its scale), not bit for bit. A double
 stimulus (synthetic tests) is computed in double. A double StimOperator (``prepare_stim(stim,
 double=True)``: the frames converted once, by the caller) computes them in double: pRFFit's
-'levenberg-marquardt' (fit.py). Nothing is cached across calls (``clear_caches``).
+'levenberg-marquardt' (fit.py). No process-wide cache (``clear_caches``): what is kept across
+calls belongs to the caller's StimOperator -- its matrices, the frames without the pixels that
+are zero in every frame (:meth:`StimOperator.pruned`, for the lean objective) and the lean
+objective's per-fit constants (lean.py).
 
 Pure numpy, no mlr and no view: pRFFit's worker calls (S's driver, in processes) use this.
 """
@@ -439,7 +448,11 @@ def prepare_stim(stim, double=False):
     for 'levenberg-marquardt': fit.fit_in_double). A driver that hands the same stimulus to
     many fits calls this once and passes the operator as pRFFit's ``stim`` (in a worker:
     :meth:`StimOperator.from_arrays` of the arrays it saved with :meth:`StimOperator.arrays`).
-    A StimOperator given comes back as it is when it already has that precision."""
+    A StimOperator given comes back as it is when it already has that precision. The frames
+    without the pixels that are zero in every frame (:meth:`StimOperator.pruned`: what the lean
+    objective multiplies, lean.py) are not made here: only where the lean objective runs, at
+    its first use (a prefit-only run, the GUI process of a run in worker processes and
+    LEAN_OBJECTIVE off never hold them)."""
     if isinstance(stim, StimOperator):
         if stim.double == bool(double):
             return stim
@@ -482,12 +495,31 @@ class StimOperator:
     'levenberg-marquardt', whose finite-difference Jacobian single precision spoils (fit.py).
     Nothing is cached beyond the operator: a caller that fits many voxels makes one operator
     (prepare_stim) and passes it to every call; pRFFit given a plain stim cell makes its own for
-    that call (for 'levenberg-marquardt' a double copy of the frames at every call)."""
+    that call (for 'levenberg-marquardt' a double copy of the frames at every call).
 
-    def __init__(self, stim, double=False, _mats=None):
+    For the lean objective of the nonlinear fits (lean.py) the operator also holds each run's
+    frames without the pixels that are exactly 0 in every frame (:meth:`pruned`; made at the
+    lean objective's first use, or memory-mapped from the files :meth:`arrays` wrote), and the
+    lean objective keeps its per-fit constants on the operator (a few entries, keyed by
+    everything they depend on): one operator per scan -- in a worker process one for the whole
+    scan -- serves every voxel."""
+
+    def __init__(self, stim, double=False, _mats=None, _pruned=None):
         self.stim = _cell_list(stim)
         self.double = bool(double)
         self._mats = list(_mats) if _mats is not None else [None] * len(self.stim)
+        self._pruned = list(_pruned) if _pruned is not None else [None] * len(self.stim)
+        self._lean = {}                     # lean.py's per-operator and per-fit constants
+
+    def __getstate__(self):
+        state = dict(self.__dict__)
+        state["_lean"] = {}                 # (derived; made again where it is needed)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.__dict__.setdefault("_pruned", [None] * len(self.stim))
+        self.__dict__.setdefault("_lean", {})
 
     def __len__(self):
         return len(self.stim)
@@ -538,14 +570,54 @@ class StimOperator:
             out = flat @ m
         return np.asarray(out, dtype=float)
 
+    def pruned(self, i: int):
+        """Run ``i``'s (1-based) frames without the pixels that are exactly 0 in every frame
+        (a NaN pixel is kept): ``(keep, mat)`` -- the kept pixels' indices (rows of
+        :meth:`matrix`, MATLAB's column-major pixel order) and their frames, kept pixels x
+        frames in the matrix' precision (a copy -- Fortran-ordered for single frames, so that
+        each frame's sum is a dot product as :meth:`response`'s, with its rounding; C-ordered
+        for double, the faster layout there --; :meth:`matrix` itself when no pixel is
+        dropped). What the lean objective multiplies (lean.py: the dropped pixels' products are
+        exact zeros, though the sums run in another order); :meth:`response` keeps the full
+        matrix. Made at the first call and kept on the operator: only the lean objective calls
+        this -- in a worker process on the frames :meth:`arrays` wrote (memory-mapped, no
+        copy), in the computing thread (one worker) made here, once per scan."""
+        pr = self._pruned[i - 1]
+        if pr is None or pr[1] is None:
+            pr = self._prune(i)
+            self._pruned[i - 1] = pr
+        return pr
+
+    def _prune(self, i: int):
+        """:meth:`pruned`'s ``(keep, mat)`` of run ``i``, made (or the kept one), not kept."""
+        pr = self._pruned[i - 1]
+        if pr is not None and pr[1] is not None:
+            return pr
+        m = self.matrix(i)
+        if pr is None:
+            keep = np.flatnonzero(np.any(m != 0, axis=1))
+        else:
+            keep = np.asarray(pr[0])               # (from_arrays: 'keep{i}' without 'pmat{i}')
+        if keep.size == m.shape[0]:
+            return keep, m
+        if m.dtype == np.float32:
+            return keep, np.asfortranarray(m[keep])
+        return keep, np.ascontiguousarray(m[keep])
+
     # -- for worker processes: the operator as files ------------------------------------------
-    def arrays(self) -> dict:
+    def arrays(self, pruned=True) -> dict:
         """The operator as named arrays, to be written once per job (``np.save``) and
         memory-mapped by the workers (``np.load(path, mmap_mode='r')``, then
         :meth:`from_arrays`): per run ``i`` (1-based) ``'x{i}'``, ``'y{i}'``, ``'t{i}'``,
-        ``'im{i}'`` (the frames, Fortran order: single kept single) and, for a double operator
-        on single frames, ``'mat{i}'`` (the frames as double, pixels x frames, Fortran order).
-        The structs' other fields are not kept."""
+        ``'im{i}'`` (the frames, Fortran order: single kept single), for a double operator
+        on single frames ``'mat{i}'`` (the frames as double, pixels x frames, Fortran order),
+        ``'keep{i}'`` (the pixels :meth:`pruned` keeps) and, when it drops any, ``'pmat{i}'``
+        (the pruned frames, in :meth:`pruned`'s order). The pruned frames are made here for the
+        dict (or taken from the operator where it holds them), not kept on the operator: the
+        process that writes the files does not hold them afterwards. ``pruned=False`` leaves
+        out 'keep{i}' and 'pmat{i}' -- for workers that do not run the lean objective (a
+        prefit-only run, LEAN_OBJECTIVE off); a worker that does would make its own copy. The
+        structs' other fields are not kept."""
         d = {}
         for i, st in enumerate(self.stim, 1):
             for name in ("x", "y", "t"):
@@ -555,29 +627,41 @@ class StimOperator:
             m = self.matrix(i)
             if self.double and im.dtype == np.float32:
                 d[f"mat{i}"] = m
+            if pruned:
+                keep, mat = self._prune(i)
+                d[f"keep{i}"] = keep
+                if mat is not m:
+                    d[f"pmat{i}"] = mat
         return d
 
     @classmethod
     def from_arrays(cls, d) -> "StimOperator":
         """The operator back from :meth:`arrays`' dict (the arrays may be np.memmap: nothing is
-        copied when they are laid out as arrays() gives them)."""
-        stim, mats = [], []
+        copied when they are laid out as arrays() gives them). A dict without 'keep{i}'
+        (``arrays(pruned=False)``, or made before the pruned frames existed) gives an operator
+        that makes them at the first use."""
+        stim, mats, pruned = [], [], []
         i = 1
         while f"im{i}" in d:
             stim.append(MatStruct(x=d[f"x{i}"], y=d[f"y{i}"], t=d[f"t{i}"], im=d[f"im{i}"]))
             mats.append(d.get(f"mat{i}"))
+            keep = d.get(f"keep{i}")
+            pruned.append(None if keep is None else (keep, d.get(f"pmat{i}")))
             i += 1
         if not stim:
             raise ValueError("StimOperator.from_arrays: no 'im1' (not an arrays() dict)")
-        return cls(stim, double=any(m is not None for m in mats), _mats=mats)
+        return cls(stim, double=any(m is not None for m in mats), _mats=mats, _pruned=pruned)
 
 
 def clear_caches():
-    """Empty the fitting core's caches (the driver calls this when a job ends). Since
-    2026-12-02 the core keeps nothing across calls -- the double-precision copies of the
-    stimulus belong to the caller's :class:`StimOperator` (:func:`prepare_stim`), not to a
-    process-wide cache (which had kept up to ~1.7 GB in the GUI process and ~210 MB in each
-    worker) --, so there is nothing to empty; a cache added later must be registered in
+    """Empty the fitting core's caches (the driver calls this when a job ends). The core keeps
+    no process-wide cache -- since 2026-12-02 the double-precision copies of the stimulus belong
+    to the caller's :class:`StimOperator` (:func:`prepare_stim`), not to a process-wide cache
+    (which had kept up to ~1.7 GB in the GUI process and ~210 MB in each worker) --, so there is
+    nothing to empty. What the lean objective keeps across voxels (since 2026-12-03: the pruned
+    frames, the separable grid, each fit's matrices and HRF: lean.py) belongs to the operator
+    too -- a few entries per operator, keyed by every input they depend on, gone with the
+    operator when the job ends. A process-wide cache added later must be registered in
     core/memo.py and listed in ``_MEMO_NAMES``, which this empties."""
     if not _MEMO_NAMES:
         return
@@ -658,7 +742,13 @@ class Model:
     """One model file (models/pRF_*.m). Subclasses define ``param_names``, ``descriptions``,
     ``inc_dec``, ``param_min``, ``param_max`` (None where the file sets none), :meth:`limits`
     (minParams, maxParams, initParams from the stimulus extents), :meth:`fields` (the model's
-    own fields of ``p``) and :meth:`get_model_response`."""
+    own fields of ``p``) and the pieces of the file's getModelResponse -- its formula, written
+    once: :meth:`surround_std` (a second Gaussian RF), :meth:`n_alloc` (the frames allocated),
+    ``hrf_first`` (the HRF convolution before the nonlinearity, else after it), ``hrf_fitted``
+    (the HRF among the fitted parameters), :meth:`combine` (the nonlinearity: how the stimulus
+    responses make the response) and :meth:`junk` (the junk frames dropped).
+    :meth:`get_model_response` runs them in the file's order; the lean objective of the
+    nonlinear fits (lean.py) runs the same pieces, the linear ones as matrices."""
 
     name = ""
     param_names: tuple = ()
@@ -666,6 +756,11 @@ class Model:
     inc_dec: tuple = ()
     param_min: tuple | None = ()
     param_max: tuple | None = ()
+    #: the HRF convolution comes before the model's nonlinearity (each stimulus response
+    #: convolved, then combined: pRF_DoG_CSS, pRF_divNorm), else after it
+    hrf_first = False
+    #: the HRF's parameters are fitted (pRF_gaussianhdr), else the HRF is fitParams'
+    hrf_fitted = False
 
     # setParams
     def set_params(self, fp):
@@ -737,10 +832,60 @@ class Model:
     # getModelResponse
     def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         """``<model>('getModelResponse', fitParams, rfModel, hrf, p, i)``: run ``i``'s model
-        time course(s), B x frames. ``matlab``: the file's own frame count and (pRF_DoG_CSS)
-        power; ``literal_power``: pRF_DoG_CSS's power, the file's formula (None: the module
-        switch :data:`DOG_CSS_LITERAL_POWER`) -- the other models ignore it."""
-        raise NotImplementedError
+        time course(s), B x frames -- the RF (and the surround's, :meth:`surround_std`) times
+        each stimulus frame (:meth:`n_alloc` frames), then :meth:`respond`. ``matlab``: the
+        file's own frame count and (pRF_DoG_CSS) power; ``literal_power``: pRF_DoG_CSS's power,
+        the file's formula (None: the module switch :data:`DOG_CSS_LITERAL_POWER`) -- the other
+        models ignore it."""
+        rfs = [rf]
+        s2 = self.surround_std(p)
+        if s2 is not None:
+            rfs.append(gaussian_rf(fp.stimX, fp.stimY, p.x, p.y, s2))
+        n = self.n_alloc(fp, i, op, matlab)
+        drives = [convolve_model_with_stimulus(op, r, i, n) for r in rfs]
+        return self.respond(fp, drives, hrf, p, i, matlab=matlab, literal_power=literal_power)
+
+    def respond(self, fp, drives, hrf, p, i, *, matlab=False, literal_power=None):
+        """What the file does with its stimulus responses ``drives`` (the centre's, and the
+        surround's; B x frames each): :meth:`before` each, :meth:`combine`, :meth:`after`."""
+        drives = [self.before(d, hrf) for d in drives]
+        return self.after(fp, self.combine(fp, drives, p, matlab, literal_power), hrf, i)
+
+    def before(self, x, hrf):
+        """The steps before the nonlinearity: the HRF convolution when ``hrf_first``."""
+        return convolve_model_response_with_hrf(x, hrf) if self.hrf_first else x
+
+    def after(self, fp, x, hrf, i):
+        """The steps after the nonlinearity: the HRF convolution (unless ``hrf_first``), then
+        the junk frames dropped (:meth:`drop_junk`)."""
+        if not self.hrf_first:
+            x = convolve_model_response_with_hrf(x, hrf)
+        return self.drop_junk(fp, x, i)
+
+    def drop_junk(self, fp, x, i):
+        """``thisModelResponse(junk+1:end)`` with :meth:`junk`'s count (nothing when None)."""
+        k = self.junk(fp, i)
+        return x if k is None else _drop(x, k)
+
+    # the formula's pieces (the defaults: pRF_gaussian's)
+    def surround_std(self, p):
+        """The std of the model's second (surround) Gaussian RF, from ``p``; None: no
+        surround."""
+        return None
+
+    def n_alloc(self, fp, i, op, matlab):
+        """convolveModelWithStimulus' ``nFrames`` for run ``i``: None (the stimulus' frames)
+        or a number (:func:`convolve_model_with_stimulus`)."""
+        return None
+
+    def combine(self, fp, drives, p, matlab=False, literal_power=None):
+        """The model's nonlinearity: its response from the stimulus responses ``drives`` (B x
+        frames each, convolved with the HRF when ``hrf_first``)."""
+        return drives[0]
+
+    def junk(self, fp, i):
+        """How many junk frames the model drops from run ``i``'s response; None: none."""
+        return None
 
 
 def _index_error(k, n):
@@ -809,11 +954,8 @@ class _Gaussian(Model):
             c[k] = v
         return c
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
-        resp = convolve_model_with_stimulus(op, rf, i)
-        resp = convolve_model_response_with_hrf(resp, hrf)
-        # (pRF_gaussian drops no junk frames: thisModelResponse(1:end) when isConcat)
-        return resp
+    # getModelResponse: the RF times the stimulus, convolved with the HRF (pRF_gaussian drops no
+    # junk frames: thisModelResponse(1:end) when isConcat) -- Model's defaults
 
 
 class _GaussianHdr(Model):
@@ -825,6 +967,7 @@ class _GaussianHdr(Model):
     inc_dec = (1, 1, 1, 0.1, 0.5)
     param_min = (-np.inf, -np.inf, 0, 0, 0)
     param_max = (np.inf, np.inf, np.inf, np.inf, np.inf)
+    hrf_fitted = True
 
     def set_params(self, fp):
         Model.set_params(self, fp)
@@ -863,10 +1006,14 @@ class _GaussianHdr(Model):
             c.offset2 = 0.0
         return c
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
-        resp = convolve_model_with_stimulus(op, rf, i, _alloc_frames(fp, i, op, matlab))
-        resp = convolve_model_response_with_hrf(resp, hrf)
-        return _drop(resp, _ci_item(fp, "totalJunkedFrames", i))
+    # getModelResponse: the RF times the stimulus in nFrames = runTransition(i,2) frames (the
+    # run's own count unless matlab: _alloc_frames), convolved with the HRF, totalJunkedFrames
+    # dropped
+    def n_alloc(self, fp, i, op, matlab):
+        return _alloc_frames(fp, i, op, matlab)
+
+    def junk(self, fp, i):
+        return _ci_item(fp, "totalJunkedFrames", i)
 
 
 class _CSS(Model):
@@ -884,8 +1031,10 @@ class _CSS(Model):
     def fields(self, p, col):
         p.css = col(3)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
-        resp = convolve_model_with_stimulus(op, rf, i)
+    # getModelResponse: the RF times the stimulus raised to the css exponent (rfType
+    # 'gaussian-css' only), convolved with the HRF, junkFrames(i) dropped when isConcat
+    def combine(self, fp, drives, p, matlab=False, literal_power=None):
+        resp = drives[0]
         if _get(fp, "rfType") == "gaussian-css":
             # if ~isnan(thisModelResponse): true only when no value is NaN
             ok = ~np.any(np.isnan(resp), axis=1)
@@ -894,10 +1043,10 @@ class _CSS(Model):
             with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
                 powered = np.power(resp, css)
             resp = np.where(ok[:, None], powered, resp)
-        resp = convolve_model_response_with_hrf(resp, hrf)
-        if _is_concat(fp):
-            resp = _drop(resp, _ci_item(fp, "junkFrames", i))
         return resp
+
+    def junk(self, fp, i):
+        return _ci_item(fp, "junkFrames", i) if _is_concat(fp) else None
 
 
 class _DiffGaussian(Model):
@@ -918,18 +1067,19 @@ class _DiffGaussian(Model):
         p.B1 = col(4)
         p.B2 = col(5)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
-        rf2 = gaussian_rf(fp.stimX, fp.stimY, p.x, p.y,
-                          np.asarray(p.std, dtype=float) * np.asarray(p.stdRatio, dtype=float))
-        r_plus = convolve_model_with_stimulus(op, rf, i)
-        r_minus = convolve_model_with_stimulus(op, rf2, i)
+    # getModelResponse: centre minus surround (std*stdRatio), each times the stimulus and
+    # weighted, convolved with the HRF, junkFrames(i) dropped when isConcat
+    def surround_std(self, p):
+        return np.asarray(p.std, dtype=float) * np.asarray(p.stdRatio, dtype=float)
+
+    def combine(self, fp, drives, p, matlab=False, literal_power=None):
+        r_plus, r_minus = drives
         b1 = np.asarray(p.B1, dtype=float).reshape(-1, 1)
         b2 = np.asarray(p.B2, dtype=float).reshape(-1, 1)
-        resp = r_plus * b1 - r_minus * b2
-        resp = convolve_model_response_with_hrf(resp, hrf)
-        if _is_concat(fp):
-            resp = _drop(resp, _ci_item(fp, "junkFrames", i))
-        return resp
+        return r_plus * b1 - r_minus * b2
+
+    def junk(self, fp, i):
+        return _ci_item(fp, "junkFrames", i) if _is_concat(fp) else None
 
 
 class _DivGaussian(Model):
@@ -951,18 +1101,19 @@ class _DivGaussian(Model):
         p.stdRatio = col(3)
         p.b1 = col(4)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
-        rf2 = gaussian_rf(fp.stimX, fp.stimY, p.x, p.y,
-                          np.asarray(p.std, dtype=float) * np.asarray(p.stdRatio, dtype=float))
-        r_plus = convolve_model_with_stimulus(op, rf, i)
-        r_minus = convolve_model_with_stimulus(op, rf2, i)
+    # getModelResponse: centre over (1 + gain times surround (std*stdRatio)), each times the
+    # stimulus, convolved with the HRF, junkFrames(i) dropped when isConcat
+    def surround_std(self, p):
+        return np.asarray(p.std, dtype=float) * np.asarray(p.stdRatio, dtype=float)
+
+    def combine(self, fp, drives, p, matlab=False, literal_power=None):
+        r_plus, r_minus = drives
         b1 = np.asarray(p.b1, dtype=float).reshape(-1, 1)
         with np.errstate(divide="ignore", invalid="ignore"):
-            resp = r_plus / (1 + b1 * r_minus)
-        resp = convolve_model_response_with_hrf(resp, hrf)
-        if _is_concat(fp):
-            resp = _drop(resp, _ci_item(fp, "junkFrames", i))
-        return resp
+            return r_plus / (1 + b1 * r_minus)
+
+    def junk(self, fp, i):
+        return _ci_item(fp, "junkFrames", i) if _is_concat(fp) else None
 
 
 class _DoGCSS(Model):
@@ -985,6 +1136,7 @@ class _DoGCSS(Model):
     inc_dec = (1,) * 7
     param_min = (-np.inf, -np.inf, 0, 0, -np.inf, -np.inf, -np.inf)
     param_max = (np.inf,) * 7
+    hrf_first = True
 
     def limits(self, fp, ext):
         return ([ext[0], ext[1], 0, 0, 0, -np.inf, -5], [ext[2], ext[3], np.inf, np.inf, np.inf, 0, 5],
@@ -996,20 +1148,26 @@ class _DoGCSS(Model):
         p.B2 = col(5)
         p.exp = col(6)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
-        rf2 = gaussian_rf(fp.stimX, fp.stimY, p.x, p.y, p.std2)
-        n = _alloc_frames(fp, i, op, matlab)
-        r_plus = convolve_model_with_stimulus(op, rf, i, n)
-        r_minus = convolve_model_with_stimulus(op, rf2, i, n)
-        p_plus = convolve_model_response_with_hrf(r_plus, hrf)
-        p_minus = convolve_model_response_with_hrf(r_minus, hrf)
+    # getModelResponse: centre and surround (std2), each times the stimulus in nFrames frames
+    # (_alloc_frames) and convolved with the HRF, weighted and summed -- the drive --, raised to
+    # the exponent (dog_css_power), totalJunkedFrames dropped
+    def surround_std(self, p):
+        return p.std2
+
+    def n_alloc(self, fp, i, op, matlab):
+        return _alloc_frames(fp, i, op, matlab)
+
+    def combine(self, fp, drives, p, matlab=False, literal_power=None):
+        p_plus, p_minus = drives
         b1 = np.asarray(p.B1, dtype=float).reshape(-1, 1)
         b2 = np.asarray(p.B2, dtype=float).reshape(-1, 1)
         e = np.asarray(p.exp, dtype=float).reshape(-1, 1)
         literal = bool(matlab) or (DOG_CSS_LITERAL_POWER if literal_power is None
                                    else bool(literal_power))
-        resp = dog_css_power(p_plus * b1 + p_minus * b2, e, literal=literal)
-        return _drop(resp, _ci_item(fp, "totalJunkedFrames", i))
+        return dog_css_power(p_plus * b1 + p_minus * b2, e, literal=literal)
+
+    def junk(self, fp, i):
+        return _ci_item(fp, "totalJunkedFrames", i)
 
 
 class _DivNorm(Model):
@@ -1024,6 +1182,7 @@ class _DivNorm(Model):
     # (the file sets no paramMin / paramMax: its lines are commented out)
     param_min = None
     param_max = None
+    hrf_first = True
 
     def limits(self, fp, ext):
         return ([ext[0], ext[1], 0, 0, 0, 0, 0, 0], [ext[2], ext[3]] + [np.inf] * 6,
@@ -1036,17 +1195,20 @@ class _DivNorm(Model):
         p.actConst = col(6)
         p.divConst = col(7)
 
-    def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
-        rf2 = gaussian_rf(fp.stimX, fp.stimY, p.x, p.y, p.stdSurround)
-        r_plus = convolve_model_with_stimulus(op, rf, i)
-        r_minus = convolve_model_with_stimulus(op, rf2, i)
-        p_plus = convolve_model_response_with_hrf(r_plus, hrf)
-        p_minus = convolve_model_response_with_hrf(r_minus, hrf)
+    # getModelResponse: centre and surround (stdSurround), each times the stimulus and convolved
+    # with the HRF, divisively normalised, totalJunkedFrames dropped
+    def surround_std(self, p):
+        return p.stdSurround
+
+    def combine(self, fp, drives, p, matlab=False, literal_power=None):
+        p_plus, p_minus = drives
         gc, gs, ac, dc = (np.asarray(v, dtype=float).reshape(-1, 1)
                           for v in (p.gainCenter, p.gainSurround, p.actConst, p.divConst))
         with np.errstate(divide="ignore", invalid="ignore"):
-            resp = (gc * p_plus + ac) / (gs * p_minus + dc) - ac / dc
-        return _drop(resp, _ci_item(fp, "totalJunkedFrames", i))
+            return (gc * p_plus + ac) / (gs * p_minus + dc) - ac / dc
+
+    def junk(self, fp, i):
+        return _ci_item(fp, "totalJunkedFrames", i)
 
 
 def _flag(fp, name) -> bool:

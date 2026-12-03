@@ -264,6 +264,12 @@ def test_dialog_rows(ref, prf_session_dir):
     assert main, [_text(d.title) for d in dialogs]
     v = _open(prf_session_dir, "Raw")
     rows = G.top_params_info(v, 1) + G.fit_params_info(v)
+    # mrPyTools' own row (numWorkers: the worker processes) sits right after restrict; the
+    # others are MATLAB's, in its order and with its options
+    names = [r[0] for r in rows]
+    assert [n for n in names if n in G.PORT_ONLY_ROWS] == list(G.PORT_ONLY_ROWS) == ["numWorkers"]
+    assert names.index("numWorkers") == names.index("restrict") + 1
+    rows = [r for r in rows if r[0] not in G.PORT_ONLY_ROWS]
     assert _row_names(main[0]) == [r[0] for r in rows]
     for mrow, prow in zip(_cells(main[0].rows), rows):
         m = _cells(mrow)

@@ -774,12 +774,14 @@ def test_prepare_stim_layout():
 def test_stim_operator_arrays_round_trip(tmp_path, double):
     """The operator as files for worker processes: arrays() saved with np.save, memory-mapped
     back (np.load mmap_mode='r') and rebuilt by from_arrays -- the same products, nothing
-    copied."""
+    copied. (Every pixel of this stimulus is stimulated in some frame: 'keep{i}' lists them
+    all and there is no 'pmat{i}'; tests/test_prf_lean.py has an aperture that prunes.)"""
     st = synth_stim(np.float32)
     op = M.prepare_stim(st, double=double)
     d = op.arrays()
-    want = {f"{k}{i}" for i in (1, 2) for k in ("x", "y", "t", "im")}
+    want = {f"{k}{i}" for i in (1, 2) for k in ("x", "y", "t", "im", "keep")}
     assert set(d) == (want | {"mat1", "mat2"} if double else want)
+    np.testing.assert_array_equal(d["keep1"], np.arange(21 * 13))
     maps = {}
     for k, a in d.items():
         np.save(str(tmp_path / f"{k}.npy"), a)

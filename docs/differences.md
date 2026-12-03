@@ -3266,8 +3266,9 @@ single).
   `StimOperator` -- the stim cell with each `im` Fortran-ordered (single kept single) and its
   frames as pixels x frames matrices (views of the images; with `double=True` double copies,
   made there, once) -- which pRFFit takes as its `stim`. `StimOperator.arrays()` gives the
-  operator as named arrays ('x1', 'y1', 't1', 'im1', ..., and 'mat1', ... for a double operator
-  on single frames) and `StimOperator.from_arrays(d)` rebuilds it, also from np.memmap
+  operator as named arrays ('x1', 'y1', 't1', 'im1', ..., 'mat1', ... for a double operator
+  on single frames, and 'keep1', 'pmat1', ... the pruned frames of the lean objective, below)
+  and `StimOperator.from_arrays(d)` rebuilds it, also from np.memmap
   arrays without a copy: the driver writes them once per job to .npy files and the workers
   memory-map them. For 'levenberg-marquardt' the driver prepares a double operator
   (`prepare_stim(stim, double=fit.fit_in_double(fitTypeParams, matlab))`); given a plain stim
@@ -3307,6 +3308,54 @@ single).
   such a row 0 -- NaN after the normalisation, never the prefit's choice --, one that does not
   (OpenBLAS in the sandbox) a finite row. The reference test counts these rows and allows
   exactly them to differ.
+* **The lean objective of the nonlinear fits** (2026-12-03; `analysis/prf/lean.py`,
+  `fit.LEAN_OBJECTIVE`, pRFFit's `lean=`): the optimizers (nelder-mead, nelder-mead-bnd,
+  levenberg-marquardt) evaluate the model's own formula -- models.Model's pieces, which
+  getModelResponse runs too -- with separable Gaussian RFs, the stimulus pixels that are zero in
+  every frame dropped (`StimOperator.pruned`: made at the lean objective's first use and kept on
+  the operator; arrays() adds 'keep{i}' and 'pmat{i}' for the workers, made for the files
+  without being kept, `arrays(pruned=False)` leaves them out), the HRF convolution, junk frames
+  and filtering as matrices built by pushing impulses through the existing functions, and
+  scaleAndOffset / corr in closed form where they provably agree with pinv / corr to rounding --
+  elsewhere getModelResidual itself (a slope clipped at 0 or of uncertain sign, within a factor
+  1024 of pinv's rank cut, NaN / Inf, subnormal products that change the model; a resampled
+  model, a hipass filter of another length or a fitParams value of a type the per-fit cache's
+  fingerprint cannot take exactly: the whole fit; 30 evaluations in a row left to it: the rest
+  of the fit). Its floating-point exceptions are quiet (as gaussian_rf's and
+  convolveModelResponseWithHRF's), so it adds no RuntimeWarning. **Not changed**: every number
+  pRFFit reports for given parameters (r2, r, modelResponse, rfModel, canonicalModel), the
+  prefit, getModelResponse, pRFPlot and the interrogator (which draws every evaluation, so
+  keeps getModelResidual) -- getModelResidual's, bit for bit the code before (23,516 arrays
+  compared, every model, precision, matlab, single scan and concatenation with junk frames;
+  after the review fixes again 28,004 values -- getModelResidual, the prefit, getModelResponse
+  and whole fits with `lean=False` --, also with a blank run).
+  **May differ: the optimizer's path, and so a fit's ends** -- its params and with them r2,
+  polarAngle, eccentricity, std --, within the optimizer's tolerance. In double
+  ('levenberg-marquardt') the lean objective equals getModelResidual's to rounding (-corr
+  within 2e-14; the residual vector within ~5 eps of the series' norm, which is up to 1.4e-12
+  of the residual's own norm for a near-perfect fit); in single (nelder-mead's, MATLAB's
+  precision) the products over the kept pixels are the same dot products in another blocking
+  (~1e-7 of their scale; equal where no pixel is dropped). An end moves where a comparison of
+  objective values is decided by that rounding: in single precision with an aperture almost
+  every nelder-mead end moves (for pRF_gaussian by ~1e-4 of the parameters), within the
+  optimizer's tolerance (test_prf_fit_reference.py's criterion; the MATLAB reference tests
+  pass); along a flat direction of a model the series hardly determines (gaussian-divs'
+  gain, divNorm's constants, pRF_DoG_CSS's surround and amplitudes under levenberg-marquardt)
+  the parameters can move by factors at nearly the same r2 (within ~1e-3 on synthetic voxels);
+  for voxels that the unbounded nelder-mead drives far off the screen, whether the end's r2 is
+  NaN (above, "Kept as MATLAB") may change. Synthetic voxels (143 x 192 pixels, 108 frames,
+  single-threaded, tests/test_prf_lean.py and the benchmark of 2026-12-03): with a disc
+  aperture (58 % of the pixels kept) nelder-mead(-bnd) 2.4-3.5 x faster per voxel,
+  levenberg-marquardt 2.0-2.4 x, 1 of 84 nelder-mead ends identical; with full-field bars
+  (nothing dropped) 1.5-2.2 x and 1.2-1.4 x, 78 of 84 identical; levenberg-marquardt's
+  finite-difference Jacobian magnifies any rounding difference, so its ends differ within its
+  tolerances. A fit where every evaluation falls back (betaEachScan with a blank run) costs ~2 %
+  more than getModelResidual alone (15-20 % before the 30-in-a-row rule). Memory: the pruned
+  copy of the frames (the kept part of the stimulus; none when nothing is dropped), only where
+  the lean objective runs -- in the computing thread (one worker) on the scan's operator, in a
+  worker process memory-mapped from the job's files; the GUI process of a run in worker
+  processes makes it only while it writes those files, and a prefit-only run or LEAN_OBJECTIVE
+  off in the computing thread never.
 
 #### Fixes by default (`matlab=True` gives MATLAB's)
 
@@ -3753,22 +3802,83 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   fit_in_double) -- and the prefit's model responses go to them as memory-mapped .npy files in a
   temporary folder (written once; removed afterwards, also when the pool fails to start); each
   voxel is fitted alone, so any number of workers gives the same numbers (tested: 1 against 2
-  and 3, every value and message equal; and under the switches below). The workers get every
-  choice that changes the numbers as a value -- the scan's model file, pRF_DoG_CSS's power
-  (`models.DOG_CSS_LITERAL_POWER`, read when the run is prepared) and the fit's precision
-  (`fit.fit_in_double`, which reads `fit.MATLAB_LM_SINGLE`) --, since a module switch set in the
-  GUI process does not reach a spawned process. A worker never touches mlr, a view or Qt; its messages
+  and 3, every value and message equal; and under the switches below) -- with one caveat: one
+  worker fits in the GUI process' computing thread, with that process' BLAS threads (see
+  **BLAS threads** below). The workers get every choice that changes the numbers as a value --
+  the scan's model file, pRF_DoG_CSS's power (`models.DOG_CSS_LITERAL_POWER`, read when the run
+  is prepared), the fit's precision (`fit.fit_in_double`, which reads `fit.MATLAB_LM_SINGLE`)
+  and the objective (`fit.LEAN_OBJECTIVE`, read when the run is prepared: the job's `lean`) --,
+  since a module switch set in the GUI process does not reach a spawned process. A worker
+  never touches mlr, a view or Qt; its messages
   come back and are said in voxel order -- pRFFit's scan-length warning, which every voxel's call
   gives (MATLAB prints it per voxel too), once per scan; pRFFit's NaN message with the group's
   name, which a worker's call (no view) cannot ask for. Only each voxel's six results come back
-  (a prefit-only fit's modelResponse, the whole prefit, stays in the worker). Workers: the
-  preference `pRFNumWorkers` (mrPyTools' own) or the CPUs, at most 8. Cancel -- also while the
+  (a prefit-only fit's modelResponse, the whole prefit, stays in the worker). **Workers**: pRF's
+  `n_workers`, else the params' `numWorkers` (pRFGUI's row of mrPyTools' own, below), else the
+  preference `pRFNumWorkers` (mrPyTools' own; the dialog sets it for the session, unsaved), else
+  every CPU this process may use (core/cpus.py: `os.process_cpu_count()`, else the CPU
+  affinity, else `os.cpu_count()`; on Linux at most the CPU quota of the process' cgroup -- a
+  container's CPU limit, rounded up --, which none of those counts; on an Apple-silicon Mac all
+  of its cores, efficiency cores included: a process there fits fewer voxels, and none waits
+  for it). No cap: the old default of at most 8 is gone (it was set while each process' BLAS
+  library ran its own threads).
+  `numWorkers` says how a run is computed, not what it computes: prepare reads it and the
+  analysis never keeps it -- neither the field nor its paramInfo row, in the view or in pRF.mat
+  (driver.py `_analysis_params`) --, so MATLAB's pRF, pRFPlot and Continue read a port-made
+  analysis' params as their own (and defaultReconcileParams finds no row without its field).
+  A run says once, just before MATLAB's first '(pRF) Scan ... running on %i processor(s)'
+  (which stays as it is, with the same number): '(pRF) This computer has 16 cores (12
+  performance, 4 efficiency); fitting with up to 16 processes' (macOS'
+  hw.perflevel0/1.physicalcpu name the two kinds of core; elsewhere '4 cores', or '4 cores
+  usable of 8' under a CPU affinity or quota) -- 'up to': a scan starts at most one process per
+  task of its first block (4 voxels a task: 16 processes from 61 voxels on, none for 4 voxels
+  or fewer, which fit in the computing thread); one worker: '... fitting with 1 process'.
+  **BLAS threads**: each worker process sets OPENBLAS_NUM_THREADS, OMP_NUM_THREADS,
+  MKL_NUM_THREADS, VECLIB_MAXIMUM_THREADS (macOS Accelerate) and NUMEXPR_NUM_THREADS to 1 in
+  its own environment (`FitPool(..., blas_threads=1)`; 0 leaves what it inherits), before numpy
+  -- and so its BLAS library -- is loaded there: the pool's initializer is core/cpus.py
+  `worker_start`, whose module imports no numpy, and which imports the driver only afterwards
+  (named as a string: a function among the initializer's arguments would be unpickled, and
+  numpy imported, first); with the parent's main script hidden (below) nothing else imports
+  numpy in the child before it (tested in real workers). The GUI process' environment is never
+  touched (nothing it starts meanwhile inherits the variables, no other thread sees them). The
+  processes are the parallelism: with OpenBLAS (Linux; measured in the Claude sandbox) BLAS
+  threads on top of them made 4 workers about 10x slower on synthetic data, while on the
+  user's Mac (Apple M1 Ultra, Accelerate) pinned and default threads were within ~5 % for 1 to
+  20 workers (tools/prf_bench.py, 2026-12-03, the objective validated against MATLAB,
+  nelder-mead). The numbers do not change (each voxel is fitted alone; tools/prf_bench.py
+  compares every configuration's parameters) -- but one worker fits in the GUI process'
+  computing thread with that process' own BLAS threads (several by default on Linux: OpenBLAS
+  starts one per CPU; the prefit always runs there), so 1 against N workers could differ at
+  rounding level wherever a BLAS result depends on its thread count: OpenBLAS' float64 dot of
+  27,456 elements differs between 1 and 4 threads, its gemv and gemm at the fits' sizes did
+  not, and the fits of 1, 2 and 3 workers on the 7T session's voxels
+  (test_pool_gives_the_same_numbers) came out equal with OpenBLAS unpinned in the test process
+  too (2026-12-03); the sandbox's test runs pin OPENBLAS_NUM_THREADS=1 in every process and
+  cannot show such a difference. **The next block
+  read ahead**: the block of 240 voxels after the one being fitted is queued -- its coordinates
+  sorted into copies, its time series read -- before that block's results are collected, so the
+  processes never wait at a block's end (the wait cost 3-14 % at 4 workers, more with more);
+  everything that shows keeps its order -- a block's results put in, the workers' messages in
+  task order, 'Fitting %i voxels took', the canonical model after the block (whose search reads
+  x, y, z and the time series of voxels of later blocks, in their order before sorting), and
+  only then the next block's reordering, linearCoords, NaN and '% done' messages --, at most two
+  blocks' time series are in memory, and the progress counts every voxel whose fit ended. A
+  worker's error in the block read ahead is raised at that block's turn (after the block before
+  it, as before) -- when tasks of it failed while the block before was collected, the first of
+  them in task order, at once, without waiting for the block's other tasks --; Cancel and a
+  dead worker end the run at once (tested: one and 3 processes against a transcription of the
+  loop before the read-ahead, every value and message equal in its place -- the times and
+  process counts normalized --, also when the canonical search runs past failing voxels into
+  the next block and with NaN voxels in the blocks read ahead; Cancel and a killed worker while
+  a worker is in a task of the first block, held there by the test, and the next block is
+  queued). Cancel -- also while the
   prefit computes (polled every 256 grid points) and before the processes start -- terminates
   the processes; nothing is installed. A worker that dies (killed, out of memory) ends the run
   with an error ('A worker process of the pRF fits ended unexpectedly ...'), the other processes
   terminated, nothing installed (a multiprocessing.Pool waited for ever). The parent's main
   script is hidden from the children while they start (an unguarded script would run again in
-  each).
+  each, and a script that imports numpy would load it there before the BLAS threads are set).
 * **Blocks of 240 voxels, as loadROITSeries orders them**: getROICoordinates' unique rows sort
   each block by x, y, z, and the analysis' linearCoords, params and r follow that order -- the
   port sorts the same way. MATLAB reads each block's whole bounding box (up to the whole time
@@ -3829,6 +3939,28 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   (the registry's recompute is that display).
 * Display stimulus: the runs' images concatenated, flipped in y, in mlrVol (plot/mlrvol.py) with
   imageOrientation 1, as MATLAB's. Display HDR: the named window 'pRFGUIDispHDR'.
+* **numWorkers** (mrPyTools' own row, right after restrict; MATLAB's parfor uses the open
+  parallel pool and its dialog has no such row): the number of processes that fit the voxels
+  at the same time, 1 to this computer's usable cores (minmax, incdec 1, round), by default the
+  preference `pRFNumWorkers` within them -- the value chosen last in this session: OK in the
+  dialog keeps it as that preference for the session, never written into ~/.mrDefaults.mat
+  (MATLAB's) --, else all of them; its help names the computer's cores ('Number of processes
+  that fit the voxels at the same time (this computer: 16 cores (12 performance, 4
+  efficiency)). Any number gives the same results; fewer keep the computer more responsive.').
+  A top-level param (it never reaches pRFFit or the workers' fitTypeParams); the driver reads it
+  and leaves it -- the field and its paramInfo row -- out of the analysis (section above), and
+  the read-only display (View/Modify Params) does not show it. Not in 'Continue existing
+  analysis?' (MATLAB's three rows): a continued run takes the preference, else all the cores.
+  tests/test_prf_reference.py compares MATLAB's rows with the port's without this one and
+  checks its place. **The row departs from a rule agreed with the user** -- "GUI = mrLoadRet as
+  modified by GLM_v2: same controls and rows, Qt layouts, native macOS look" (HANDOFF.md,
+  "Decisions agreed with the user") --: it is a row MATLAB's dialog does not have (added
+  2026-12-03 with the worker count; without it the count would come from the preference
+  `pRFNumWorkers`, set in a script, else every core). Its help's 'Any number gives the same
+  results' is what the tests show (1, 2 and 3 workers: every value equal), with the caveat of
+  the section above: one worker fits in the GUI process with that process' BLAS threads, so
+  1 against N workers could differ at rounding level wherever a BLAS result depends on its
+  thread count (OpenBLAS', as on Linux, does for some operations).
 
 #### pRFPlot
 

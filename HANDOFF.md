@@ -9,7 +9,13 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-02 (night), session 12 part 8: his re-runs checked -- **pRF (v2) is
+Last updated: 2026-12-03, session 13: **pRF (v2) speed for whole-brain fits** -- a Fable
+performance review, then (his answers: "I use all of the rfTypes", try the lean evaluation and
+the zero-pixel pruning, the worker count settable with the machine's cores printed) the lean
+objective (analysis/prf/lean.py, 1.5-3.5 x per voxel), the worker count as a dialog row with no
+cap of 8 (his Mac: an M1 Ultra, 20 cores), BLAS pinned in each worker, no barrier per block of
+240 voxels, tools/prf_bench.py; reviewed and fixed with Fable agents; suite 3753 passed, 35
+skipped ("What session 13 did"; his runs: Open items 0000). Before: 2026-12-02 (night), session 12 part 8: his re-runs checked -- **pRF (v2) is
 validated against his MATLAB**: every prf and prffit test passes on his Mac (22:00; five test
 tolerances derived again on the way), only the click-through left -- and the example session's mrLastView.mat, rewritten by
 mrPyTools at 17:10:46 (his GUI run without --read-only), restored from Box at 21:13: the suite
@@ -62,21 +68,28 @@ MATLAB's to 3e-16); next the click-through.
    the start): `~/proj` (the MATLAB sources: mrTools, mgl, matlabPyrTools, jgMatlab), the example
    session, the 7T session and the FreeSurfer subjects. On the work Mac these are
    `~/dataLocal/s001720171026` (`~/data/s001720171026` is a symlink to it),
-   `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3` and
+   `~/dataLocal/CB_data/CBPatient4_7T_20240228_scan3/CBPatient4_20240228_scan3`,
+   `~/dataLocal/CB_data/CBPatient4_scan2_retinotopy` (the pRF tests' 7T retinotopy session: part
+   prf1 skips without it) and
    `~/dataLocal/freesurfer`; on another computer ask where they are -- tests that need missing
    data skip. **Never** connect the NFS path `/System/Volumes/Data/misc/...` (listing it hung the
    sandbox's file share for good), and never `/home/...`: the user's home is `/Users/merriamep`,
    and /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
-   `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... prf`,
-   `... q-r`, `... s-s`, `... t-z` as twelve separate shell commands (`<mnt>` is the sandbox's
+   `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... prf1`,
+   `... prf2`, `... q-r`, `... s-s`, `... t-z` as fourteen separate shell commands (`<mnt>` is the sandbox's
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
-   part takes 20-120 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
-   limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01).
-   On 2026-12-02 (night, session 12 part 8, after the restore of mrLastView.mat): 3701 passed,
-   35 skipped, every one of the 26
-   MATLAB reference files present comparing, with the three data folders and ~/proj connected
-   (the four missing: phase0, phase4, phase5, motion). A part cut off by the ~180 s limit (exit
+   part takes 20-150 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
+   limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01; prf1 /
+   prf2 are test_prf*.py's MATLAB reference tests / the rest, split 2026-12-03 when the whole took
+   165 s). Two parts may run in parallel (`( ... ) & ( ... ) & wait`), each with its own TMPDIR --
+   **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
+   `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
+   "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-03 (session 13): 3753 passed, 35 skipped, every one of the 26
+   MATLAB reference files present comparing, with the four data folders and ~/proj connected
+   (the four missing: phase0, phase4, phase5, motion). Before, on 2026-12-02 (night, session 12
+   part 8, after the restore of mrLastView.mat): 3701 passed, 35 skipped. A part cut off by the ~180 s limit (exit
    status 124, no summary line) has to be split into smaller letter ranges or file lists. A
    run fails if a test changed a file in the example data (tests/conftest.py). `setup` copies
    pytest from the repository's `.venv` (the Mac's venv: the sandbox has no pytest) and, for the
@@ -103,6 +116,80 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 13 did (2026-12-03): pRF (v2) speed for whole-brain fits
+
+His request: "focus on the speed and efficiency of the fits ... I would like to be able to run
+the pRF fits on a full brain without it taking forever." A Fable agent reviewed the fitting
+pipeline first (read only, synthetic data; its report and scripts stayed in the session's
+outputs folder -- the gist is here). Then his answers (Decisions, "His answers of 2026-12-03"),
+two Fable implementers in parallel (the driver; the fitting core), two independent Fable reviews
+(no wrong number; real findings in both), two Fable fixers, the main session's wiring and checks.
+- **The review** (sandbox, 143 x 192 pixels, 108 frames, single-threaded): the port copied
+  MATLAB's structure, one optimizer call per voxel in blocks of 240; the prefit was already one
+  batched matrix product (~2 s per scan); > 99 % of the time is the nonlinear fits, of each
+  evaluation only ~40 % the stimulus product -- the rest RF exp, filtering, pinv, convolution
+  loop, Python plumbing. Per voxel: gaussian nelder-mead-bnd 93 ms, levenberg-marquardt 33 ms ...
+  divNorm 1.0 s / 0.7 s. 4 workers with OpenBLAS's default threads ran 10x slower than pinned.
+- **tools/prf_bench.py** (new): synthetic fits through the driver's FitPool, a fresh child
+  process per configuration (workers; BLAS pinned / default; objective lean / existing; aperture
+  full / disc), ms per voxel and the parameter differences between configurations, JSON into
+  validation/out/. His first run (08:50, the old code): his Mac is an **M1 Ultra, 20 cores (16
+  performance + 4 efficiency), 128 GB, Accelerate**; 98.6 ms/voxel with 1 worker, 18.5 with 8
+  (the old cap), 12.1 with 16, 10.9 with 20; BLAS pinned against default within ~5 %; the same
+  parameters in every configuration.
+- **The worker count** (core/cpus.py new, driver.py, gui.py): default the preference
+  pRFNumWorkers, else every usable core (os.process_cpu_count / affinity / os.cpu_count; on
+  Linux capped by the cgroup CPU quota; MAX_WORKERS = 8 gone); pRFGUI's port-only row numWorkers
+  after restrict (1 to the cores; its help names them; remembered for the session, never saved
+  into ~/.mrDefaults.mat; stripped from the params the analysis keeps -- the view's analysis and
+  pRF.mat as before, MATLAB reads them as its own; not in pRFFitParamsOnly's dialog nor the
+  read-only display); pRF(..., n_workers=) > params.numWorkers > the default; the run says once
+  "(pRF) This computer has 20 cores (16 performance, 4 efficiency); fitting with up to N
+  processes" before MATLAB's unchanged "running on %i processor(s)".
+- **BLAS threads**: each worker sets OPENBLAS / OMP / MKL / VECLIB_MAXIMUM / NUMEXPR thread
+  variables in its own environment before numpy loads (`cpus.worker_start`, the executor's
+  numpy-free initializer, the target named as a string; a test asserts numpy was not loaded
+  yet); the GUI process' environment is never touched; `FitPool(..., blas_threads=0)` leaves
+  them. With one worker the fits run in the GUI process with its own BLAS threads (documented
+  caveat: 1 against N workers could differ at rounding level where a BLAS result depends on its
+  thread count -- OpenBLAS's float64 dot of ~27k elements does; gemv at the fits' sizes not).
+- **No barrier per block**: FitPool.submit / collect; _fit_blocks queues block k+1 before
+  collecting block k, every side effect in the old order (results, x/y/z reorder, lin_all, NaN
+  and "% done" messages, the canonical search); a queued block's first failed task is raised at
+  once (as before); Cancel / a dead worker during the read-ahead: processes ended, nothing
+  installed; never more than two blocks of time series. Tests compare 1 and 3 workers against a
+  transcription of the old loop, messages normalized in place.
+- **The lean objective** (analysis/prf/lean.py new; models.py; fit.py `LEAN_OBJECTIVE = True`,
+  pRFFit `lean=`; the job's `lean` reaches the workers as a value): each model's formula is now
+  written once as pieces on models.Model, run by a generic get_model_response -- **the existing
+  path is bit for bit the old code** (28,004 values compared against the source before:
+  getModelResidual, the prefit, getModelResponse, whole fits with lean=False, every model,
+  precision, matlab, single scan and concatenation with junk frames); the optimizers' objective
+  evaluates the same pieces with separable Gaussian RFs, the pixels zero in every frame dropped
+  (StimOperator.pruned; to the workers as keep{i}/pmat{i}, written only when they use it), the
+  HRF / junk-drop / filtering steps as matrices pushed through the existing functions, a
+  closed-form scale / correlation where it provably equals pinv / corr to rounding, else
+  getModelResidual (30 in a row: the rest of the fit); per-fit constants cached on the operator
+  by an exact fingerprint (struct arrays hashed element by element; an unknown type: no lean
+  path). Everything a fit reports for given parameters is computed by getModelResidual as
+  before; **a fit's ends may move within the optimizer's tolerance** (docs/differences.md, the
+  fitting core's item; the MATLAB reference tests pass). Synthetic, single-threaded: disc
+  aperture nelder-mead(-bnd) 2.4-3.5x, LM 2.0-2.4x; full field 1.5-2.2x / 1.2-1.4x; nelder-mead
+  ends identical in 78 of 84 fits with the full field, 1 of 84 with the disc (pruned float32 sums
+  in another order); LM's never (its finite-difference Jacobian magnifies rounding), within its
+  tolerances. The main session's bench (gaussian nelder-mead, 20 voxels): full field 1.9x, 17 of
+  20 identical (the other three pure-noise voxels with std ~0), r2 equal to 6 decimals; disc
+  2.45x, good and weak voxels within 0.0013 deg.
+- **Main session**: the lean wiring (PRFJob.lean, static['lean'], arrays(pruned=...) only for
+  workers that use it); test_driver_on_mini_session's count of finite r2 (11 of its 12 voxels
+  end 100-260 deg off the screen with either objective, where NaN or finite is rounding: one
+  intermediate version gave 5 of the required 6) replaced by "finite within [0, 1], or NaN at a
+  fit > 30 deg off" (test_prf_reference.py's _far rule); sandbox_tests.sh parts prf1 / prf2.
+- Suite: **3753 passed, 35 skipped** (prf1 26 -- both MATLAB references compared --, prf2 238 +
+  1 skipped); the prf tests take 121 s against 165 s (the reference fits use the lean objective).
+  A Fable agent once ran `git status` (only git's stat cache in .git/index refreshed) and one
+  fixer's `rm -rf` of its own scratch hit the shared TMPDIR's tmp.* folders (no harm found).
 
 ## What session 12 part 8 did (2026-12-02, evening): his re-runs checked; pRF (v2) validated
 
@@ -677,13 +764,41 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
-| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
+| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
 | not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
+0000. **Session 13 (pRF speed, 2026-12-03): his runs** (none writes into a session).
+   (i) The benchmark once more, now the lean objective against the existing one, full field and
+   disc aperture, 1 and 20 workers (~2 min; the next session reads validation/out/prf_bench_*.json):
+   ```
+   cd ~/proj/mrPyTools
+   ```
+   ```
+   python tools/prf_bench.py
+   ```
+   (ii) The pRF tests on his Mac (numpy 2.5.5 / Accelerate: the lean objective's agreement tests
+   and the MATLAB reference tests, ~3-5 min):
+   ```
+   python -m pytest tests/test_prf*.py -rs --junitxml=validation/out/prf_session13.xml
+   ```
+   (iii) The GUI tests (pRFGUI has a new row):
+   ```
+   python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui_results.xml
+   ```
+   (iv) Click-through additions, in the copy ~/prfcopy of item 00.2 (b) (never the real session
+   without --read-only): Analysis > pRF Analysis (v2) shows numWorkers right after restrict, 20,
+   arrows 1-20, its help naming "20 cores (16 performance, 4 efficiency)"; run with 12: the log
+   says "(pRF) This computer has 20 cores (16 performance, 4 efficiency); fitting with up to 12
+   processes", then "running on 12 processor(s)"; Activity Monitor: 12 python processes busy
+   throughout, no dip every 240 voxels; the dialog again: 12; after restarting the app: 20, and
+   ~/.mrDefaults.mat unchanged; View/Modify Params & Recompute: no numWorkers row; Cancel
+   mid-run: the processes vanish, nothing installed, the progress bar never went back.
+   (v) Open to his veto (Decisions, "His answers of 2026-12-03"): the dialog row, every core as
+   the default, the pruning on by default (a switch for it alone: Development candidates 0).
 000. DONE 2026-12-02 21:13: **the example session's mrLastView.mat restored from Box** (found
    rewritten by mrPyTools at 17:10:46 that day: he had opened the GUI on the real session without
    --read-only and quit -- his words; the read-only rule held). The file back is MATLAB's
@@ -1285,6 +1400,28 @@ manifest).
 
 ### Development candidates (roughly in the order they'd pay off)
 
+0. **pRF (v2): more speed, then model comparison** (session 13's review ranked these after what
+   it did). Speed: a batched Jacobian for 'levenberg-marquardt' (its n+1 finite-difference
+   evaluations as one matrix product through the lean objective: 1.7-2.3x on LM, measured on a
+   prototype); a two-pass workflow (prefitOnly, then the nonlinear fit only for voxels above a
+   prefit-r2 threshold: 2.5-5x when 20-40 % are kept; the others keep the prefit's values);
+   voxel-lockstep batching of the optimizers (each voxel keeps its exact sequence of points, the
+   evaluations of B voxels grouped into one product: ~3x more, an estimate; 1-2 weeks, rewrites
+   fminsearch/fminsearchbnd/lsqnonlin's control flow); opt-in switches that change numbers, recorded
+   in the analysis params (a 2x down-sampled stimulus 2.3x with ~0.05 deg shifts; looser
+   nelder-mead tolerances 1.4-2.1x); a switch for the zero-pixel pruning alone (bit-identical
+   nelder-mead ends with an aperture at 1.5-2.2x instead of 2.4-3.5x). Whole-brain estimates on
+   his Mac after session 13 (20 workers ~9x one; synthetic voxels, a third good / weak / noise):
+   gaussian nelder-mead ~10 ms/voxel before (500k voxels ~1.5 h), about half to a third with the
+   lean objective -- his re-run of tools/prf_bench.py (Open items 0000) gives the real figure;
+   divNorm stays hours. **Model comparison across rfTypes** (his eventual goal, 2026-12-03): the
+   fits save r2 per voxel; with the series length and each model's free parameters (plus the
+   scale and offset) that gives AIC/BIC under Gaussian residuals -- but the concatenation's
+   detrending and high-pass filter remove degrees of freedom and the residuals are
+   autocorrelated, so AIC/BIC would be overconfident; cross-validation across runs (fit on some
+   runs, r2 on the left-out ones: pRFGUI's crossval, which MATLAB uses only in the cluster split
+   runner) is the more robust route. Design it with him first (which statistic, per voxel or per
+   ROI, how the models' nesting is used).
 1. **The rest of the dialog gaps** -- ROUND 2 DONE in session 12 (cubic/spline, the Average and
    Motion Compensation dialogs with the crop picker, Combine's baseSpace/exportToNewGroup; see
    "What session 12 did"); what is left of it: Apply MotionComp's frame-by-frame output write, the
@@ -1596,6 +1733,19 @@ manifest).
   MATLAB's `sign(0)` as +1, so a reflected step from a parameter sitting exactly on its bound is
   computed (MATLAB stops with "Square root error in trdog/quad1d"; `optim.MATLAB_QUAD1D` /
   `matlab=True` keep MATLAB's error).
+- **His answers of 2026-12-03** (session 13, pRF speed): "I use all of the rfTypes and will
+  eventually want to write code to do formal model comparison, comparing the different rfTypes
+  (given the number of free parameters in each model)" (Development candidates 0); the lean
+  objective and the zero-pixel pruning: "you may try" -- done, on by default (`fit.LEAN_OBJECTIVE`;
+  the MATLAB reference tests pass with it); "make the number of cores a settable parameter ...
+  and print out the max number of cores based on the machine" -- pRFGUI's port-only row
+  numWorkers (after restrict, default all usable cores, remembered for the session, never saved
+  into the analysis) and the run's line "(pRF) This computer has 20 cores (16 performance, 4
+  efficiency); fitting with up to N processes". Main-session calls open to his veto: the extra
+  dialog row (it departs from "same controls and rows" above); the default of every core,
+  efficiency cores included (his bench: 20 workers 10.9 ms/voxel against 12.1 with 16); the
+  pruning on by default (it moves single-precision nelder-mead ends within the optimizer's
+  tolerance wherever a stimulus has an aperture; no switch for it alone yet).
 - viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
   its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
   three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display
@@ -1607,6 +1757,11 @@ manifest).
 
 - MATLAB **R2025b**; tcsh; NIH vision lab. Prefers concise answers with exact commands to run.
   Wants design-level judgment too, not only the next port.
+- The work Mac (tools/prf_bench.py, 2026-12-03): **Apple M1 Ultra, 20 cores (16 performance + 4
+  efficiency), 128 GB**, macOS 27.2; numpy's BLAS is Accelerate -- pinning BLAS to one thread per
+  process changes nothing there (within ~5 %), unlike OpenBLAS in the sandbox (10x); pRF fits
+  scale to all 20 cores (old objective, gaussian nelder-mead, synthetic: 98.6 ms/voxel with 1
+  worker, 18.5 with 8, 12.1 with 16, 10.9 with 20).
 - Home `/Users/merriamep`. On the work Mac: FreeSurfer installed; mrPyTools' venv
   `~/proj/mrPyTools/.venv` (miniforge's Python 3.13; numpy 2.5.5, PySide6 6.12, pyqtgraph 0.14.0,
   vispy 0.17, pytest-qt 4.5). The GUI writes its log to `~/Library/Logs/mrpytools/mrpytools.log`.
@@ -1755,6 +1910,11 @@ recorded ones.
   up as hundreds of OSErrors that look like code bugs (the script cleans up).
 - ~3.9 GB RAM: never hold a whole 4-D time series as double. Don't use `ulimit -v` when a script
   memory-maps a large NIfTI (mmap needs the file's size in address space).
+- A TMPDIR for the test script must have no dot in its path (`mktemp -d /tmp/saXXXXXX`, not
+  plain `mktemp -d`'s `tmp.XXXX`): getext keeps MATLAB's whole-path search, and two export tests
+  of part e-f fail under a dotted directory (session 13). Sub-agents' scratch folders: tell each
+  to use its own and never `rm -rf` a pattern in the shared TMPDIR (one fixer deleted the other's
+  `tmp.*` folders that way, 2026-12-03).
 - No PyPI or GitHub from the sandbox; web_fetch is blocked for every host, web_search works.
 - **vispy can draw in the sandbox** (session 9): tools/sandbox_gl/fakegl.py imports vispy from the
   repository's .venv (the Mac venv's pure-Python parts run on the sandbox's Python), gives vispy's

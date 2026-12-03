@@ -1,14 +1,17 @@
 """analysis/prf/driver.py (pRF.m) and merge.py (pRFMergeParams.m): the driver on a mini session
 cut from the 7T retinotopy session (a few voxels of Raw scans 1-2 with their stimfiles, built in
 tmp_path: the real session is only read) and on synthetic sessions; the process pool against one
-process, Cancel, continue + merge, the voxel restriction, the overlays."""
+process, Cancel, continue + merge, the voxel restriction, the overlays; the worker processes'
+number (core/cpus.py, the dialog's numWorkers), their BLAS threads, the next block read ahead."""
 
 import glob
 import multiprocessing
 import os
+import re
 import shutil
 import signal
 import tempfile
+import time
 
 import numpy as np
 import pytest
@@ -16,7 +19,7 @@ import pytest
 from mrpytools.analysis.prf import driver as D
 from mrpytools.analysis.prf import merge as MG
 from mrpytools.analysis.prf import stimulus as S
-from mrpytools.core.jobs import Cancelled
+from mrpytools.core.jobs import Cancelled, check_cancelled
 from mrpytools.core.mlr import close_session, mlr, open_session
 from mrpytools.core.ui import HeadlessUI
 from mrpytools.core.view import new_view, view_get, view_set
@@ -334,10 +337,19 @@ def test_driver_on_mini_session(tmp_path, prf_session_dir):
     assert r2.shape == (3, 2, 2)
     lin = d.linearCoords.ravel().astype(int) - 1
     vals = r2.ravel(order="F")[lin]
-    # (a fit whose best scaling is negative has a constant model: scaleAndOffset clamps the
-    # beta at 0, and r2 = corr^2 is NaN -- MATLAB's nelder-mead result too)
-    assert np.isfinite(vals).sum() >= 6 and np.all((vals[np.isfinite(vals)] >= 0)
-                                                    & (vals[np.isfinite(vals)] <= 1))
+    # (11 of these 12 voxels' fits -- the default, unbounded nelder-mead -- end 100-260 deg off
+    # the screen, as MATLAB's do (HANDOFF, session 12 part 7): there the model is ~1e-14, and
+    # whether scaleAndOffset's pinv keeps it -- r2 finite -- or drops it -- a constant model,
+    # r2 = corr^2 NaN -- is decided by rounding (a perturbation of 1e-9 of the series moves the
+    # count of finite r2 between 7 and 10; the lean objective, 2026-12-03, moved one). So: every
+    # r2 finite and within [0, 1], or NaN at a fit far off the screen (test_prf_reference.py's
+    # _far rule, > 30 deg); every fit has parameters.)
+    p = np.asarray(d.params, dtype=float)
+    far = np.hypot(p[0], p[1]) > 30.0
+    fin = np.isfinite(vals)
+    assert np.all(np.isfinite(p))
+    assert np.all(fin | far), (vals, np.hypot(p[0], p[1]))
+    assert np.all((vals[fin] >= 0) & (vals[fin] <= 1))
     assert np.array_equal(d.r2, r2, equal_nan=True)
     assert a.overlays[0].params[0, 0].scanNum == 1.0
     saved = loadmat(os.path.join(root, "Raw", "pRFAnal", "pRF.mat"))
@@ -346,8 +358,10 @@ def test_driver_on_mini_session(tmp_path, prf_session_dir):
 
 def test_pool_gives_the_same_numbers(tmp_path, prf_session_dir, monkeypatch):
     """The fits in 2 and 3 worker processes ('spawn', started once for the scan's three blocks
-    of 5 voxels, three tasks a block) against one process: every overlay value, d's params, r
-    and linearCoords equal, and the same messages (but the timings)."""
+    of 5 voxels, three tasks a block, the next block queued before a block is collected)
+    against one process: every overlay value, d's params, r and linearCoords equal, and the
+    same messages in the same places (the timings and the process counts normalized:
+    _timeless)."""
     monkeypatch.setattr(D, "BLOCK_SIZE", 5)
     monkeypatch.setattr(D, "CHUNK_VOXELS", 2)
     results = []
@@ -361,15 +375,13 @@ def test_pool_gives_the_same_numbers(tmp_path, prf_session_dir, monkeypatch):
         results.append((d, view_get(v, "analysis"), msgs))
         close_session()
     (d1, a1, m1) = results[0]
-
-    def plain(m):
-        return [s for s in m if "took" not in s and "processor" not in s and "%" not in s]
     for d2, a2, m2 in results[1:]:
         for f in ("params", "r", "linearCoords"):
             assert np.array_equal(d1[f], d2[f], equal_nan=True), f
         for o1, o2 in zip(a1.overlays, a2.overlays):
             assert np.array_equal(o1.data[0, 0], o2.data[0, 0], equal_nan=True), o1.name
-        assert plain(m1) == plain(m2)
+        assert _timeless(m1) == _timeless(m2)
+    assert sum("<t>" in s for s in _timeless(m1)) == 6       # (3 blocks' took, 2 '% done', total)
     assert multiprocessing.active_children() == []
 
 
@@ -789,9 +801,9 @@ def _spy_spawn(monkeypatch):
     spawned = []
     real = D._spawn_executor
 
-    def spawn(n, static_file):
+    def spawn(n, static_file, *a, **k):
         spawned.append(n)
-        return real(n, static_file)
+        return real(n, static_file, *a, **k)
 
     monkeypatch.setattr(D, "_spawn_executor", spawn)
     return spawned
@@ -1206,3 +1218,722 @@ def test_install_reports_a_refused_merge(tmp_path, monkeypatch):
     assert [w for w in warns if w.startswith("(pRFMergeParams) Not merged")]
     assert open(path, "rb").read() == before
     assert view_get(v, "analysis").d[0, 0].params.shape == (8, 2)
+
+
+# ----------------------------------------------------------------------------------------------
+# the worker processes: how many (this computer's cores, the dialog's numWorkers), their BLAS
+# threads, and the next block queued before a block is collected (no wait at each block's end)
+# ----------------------------------------------------------------------------------------------
+def test_cpu_info(monkeypatch):
+    """core/cpus.py: the text ('16 cores (12 performance, 4 efficiency)', '4 cores', '1 core',
+    '4 cores usable of 8'); this computer's info found once; nothing found -- every way failing
+    -- is 1 usable core and None, never an error; on macOS the two kinds of core come from
+    sysctl (its command when ctypes fails), elsewhere they are not asked; on Linux the cgroup's
+    CPU quota caps the usable cores (test_cgroup_cpu_quota). The platform is replaced where
+    core/cpus.py reads it (cpus._platform), never in sys."""
+    import sys
+    from mrpytools.core import cpus
+    C = cpus.CpuInfo
+    assert C(16, 16, 12, 4).text == "16 cores (12 performance, 4 efficiency)"
+    assert C(4, 4).text == "4 cores" and C(1, 1).text == "1 core" and C(2).text == "2 cores"
+    assert C(4, 8).text == "4 cores usable of 8"
+    assert C(8, 8, 8, None).text == "8 cores"             # (one kind of core named: no split)
+    platform = sys.platform
+    assert cpus._platform() == platform
+    cpus.cpu_info.cache_clear()
+    try:
+        info = cpus.cpu_info()
+        assert info.usable >= 1 and cpus.cpu_info() is info
+        assert info.usable == cpus.usable_cpus()
+
+        def fail(*a, **k):
+            raise OSError("not here")
+        monkeypatch.setattr(os, "process_cpu_count", fail, raising=False)
+        monkeypatch.setattr(os, "sched_getaffinity", fail, raising=False)
+        monkeypatch.setattr(os, "cpu_count", fail)
+        monkeypatch.setattr(cpus, "_platform", lambda: "darwin")
+        monkeypatch.setattr(cpus, "_sysctl_ctypes", fail)
+        monkeypatch.setattr(cpus, "_sysctl_command", fail)
+        cpus.cpu_info.cache_clear()
+        assert cpus.cpu_info() == C(1, None, None, None)
+        assert sys.platform == platform                     # (sys itself untouched)
+        values = {"hw.perflevel0.physicalcpu": 12, "hw.perflevel1.physicalcpu": 4}
+        monkeypatch.setattr(cpus, "_sysctl_command", values.get)
+        monkeypatch.setattr(os, "cpu_count", lambda: 16)
+        monkeypatch.setattr(os, "process_cpu_count", lambda: 16, raising=False)
+        cpus.cpu_info.cache_clear()
+        assert cpus.cpu_info().text == "16 cores (12 performance, 4 efficiency)"
+        monkeypatch.setattr(cpus, "_platform", lambda: "linux")      # (sysctl not asked)
+        monkeypatch.setattr(cpus, "_cgroup_cpu_limit", lambda: None)
+        cpus.cpu_info.cache_clear()
+        assert cpus.cpu_info() == C(16, 16, None, None)
+        monkeypatch.setattr(cpus, "_cgroup_cpu_limit", lambda: 3)     # (a container's limit)
+        cpus.cpu_info.cache_clear()
+        assert cpus.cpu_info() == C(3, 16, None, None)
+        assert cpus.cpu_info().text == "3 cores usable of 16"
+        monkeypatch.setattr(cpus, "_cgroup_cpu_limit", fail)          # (never raises)
+        assert cpus.usable_cpus() == 16
+    finally:
+        cpus.cpu_info.cache_clear()
+
+
+def test_cgroup_cpu_quota(tmp_path, monkeypatch):
+    """Linux: the usable cores at most the cgroup's CPU quota, rounded up -- cgroup v2's
+    cpu.max ('quota period'; 'max': none) of this process' cgroup (/proc/self/cgroup) and of
+    its parents, cgroup v1's cpu.cfs_quota_us / cpu.cfs_period_us (-1: none) of the cpu
+    controller's, also at the file system's root (what a container sees of its own) -- the
+    smallest; nothing there, a malformed file, no /proc, another system: no limit, never an
+    error (a cgroup tree made in tmp_path)."""
+    from mrpytools.core import cpus
+    root = tmp_path / "cgroup"
+    proc = tmp_path / "self_cgroup"
+    monkeypatch.setattr(cpus, "_CGROUP_ROOT", str(root))
+    monkeypatch.setattr(cpus, "_PROC_CGROUP", str(proc))
+    monkeypatch.setattr(cpus, "_platform", lambda: "linux")
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
+
+    def write(rel, text):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    assert cpus._cgroup_cpu_limit() is None and cpus.usable_cpus() == 8     # (nothing there)
+    proc.write_text("0::/user.slice/job\n")
+    write("cpu.max", "max 100000\n")
+    write("user.slice/job/cpu.max", "max 100000\n")
+    assert cpus._cgroup_cpu_limit() is None and cpus.usable_cpus() == 8
+    write("user.slice/job/cpu.max", "250000 100000\n")                     # 2.5 CPUs: 3
+    assert cpus._cgroup_cpu_limit() == 3 and cpus.usable_cpus() == 3
+    write("user.slice/cpu.max", "150000 100000\n")                          # a parent's 1.5: 2
+    assert cpus._cgroup_cpu_limit() == 2
+    write("user.slice/cpu.max", "20000 100000\n")                           # 0.2: at least 1
+    assert cpus.usable_cpus() == 1
+    write("user.slice/cpu.max", "garbage")
+    assert cpus._cgroup_cpu_limit() == 3                                     # (none from it)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 2, raising=False)
+    assert cpus.usable_cpus() == 2                                           # (fewer: kept)
+    shutil.rmtree(root)
+    proc.write_text("12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n")
+    write("cpu,cpuacct/cpu.cfs_quota_us", "-1\n")
+    write("cpu,cpuacct/cpu.cfs_period_us", "100000\n")
+    assert cpus._cgroup_cpu_limit() is None
+    write("cpu,cpuacct/cpu.cfs_quota_us", "400000\n")
+    assert cpus._cgroup_cpu_limit() == 4
+    write("cpu/docker/abc/cpu.cfs_quota_us", "100000\n")
+    write("cpu/docker/abc/cpu.cfs_period_us", "50000\n")
+    assert cpus._cgroup_cpu_limit() == 2
+    proc.unlink()                                                            # (the roots alone)
+    assert cpus._cgroup_cpu_limit() == 4
+    monkeypatch.setattr(cpus, "_platform", lambda: "darwin")
+    assert cpus._cgroup_cpu_limit() is None
+
+
+def test_worker_count(monkeypatch):
+    """The workers: pRF's n_workers, else the params' numWorkers (a positive number), else the
+    preference pRFNumWorkers (a positive number, rounded), else every usable core -- no cap (the
+    old 8 is gone); said as '(pRF) This computer has ...; fitting with up to N processes' (a
+    scan starts at most one per task of its first block), '... with 1 process' for one."""
+    from mrpytools.core import cpus
+    from mrpytools.core.prefs import set_pref
+    monkeypatch.setattr(cpus, "cpu_info", lambda: cpus.CpuInfo(16, 16, 12, 4))
+    assert D.default_workers() == 16 and not hasattr(D, "MAX_WORKERS")
+    for pref, want in ((3.0, 3), ("5", 5), (2.6, 3), (np.array([[7.0]]), 7), (0.0, 16),
+                       (-2.0, 16), (np.nan, 16), ("many", 16), (np.zeros((0, 0)), 16)):
+        set_pref("pRFNumWorkers", pref)
+        assert D.default_workers() == want, pref
+    set_pref("pRFNumWorkers", 6.0)
+    p = MatStruct(numWorkers=2.0)
+    assert D._worker_count(p) == 2 and D._worker_count(p, 4) == 4 and D._worker_count(p, 0) == 1
+    assert D._worker_count(MatStruct()) == 6 and D._worker_count(MatStruct(numWorkers=0.0)) == 6
+    assert D._workers_text(16) == ("(pRF) This computer has 16 cores (12 performance, 4 "
+                                   "efficiency); fitting with up to 16 processes")
+    assert D._workers_text(2).endswith("; fitting with up to 2 processes")
+    assert D._workers_text(1).endswith("; fitting with 1 process")
+
+
+def grid_session(tmp_path, monkeypatch, dims=(3, 2, 2), nan_voxels=(), n_scans=1):
+    """A synthetic session (tmp_path) of ``dims`` voxels, each made from a Gaussian RF (their
+    centres along a line) convolved with pRFFit's canonical HRF, with a little noise; the voxels
+    ``nan_voxels`` (1-based x, y, z) hold a NaN in one frame (their fits fail); the bar stimulus
+    (make_bar_stim) is every scan's. Returns (view, messages said, warnings): mlr.disp and
+    mlr.warn recorded."""
+    from _session_factory import make_session
+    from mrpytools.analysis.prf.hrf import get_canonical_hrf
+    stim = make_bar_stim()
+    hrf = get_canonical_hrf(MatStruct(lengthInSeconds=25.0, timelag=1.0, tau=0.6, exponent=6.0,
+                                      offset=0.0, diffOfGamma=0.0), 1.5)
+    n = stim.im.shape[2]
+    data = np.zeros(tuple(dims) + (n,), dtype=np.float32)
+    rng = np.random.default_rng(3)
+    for k, (z, y, x) in enumerate(np.ndindex(dims[2], dims[1], dims[0])):
+        cx, cy = -6.0 + 1.1 * k, 5.0 - 0.9 * k
+        rf = np.exp(-((stim.x - cx) ** 2 + (stim.y - cy) ** 2) / (2 * 1.5 ** 2))
+        resp = np.tensordot(rf, stim.im.astype(float), axes=([0, 1], [0, 1]))
+        resp = np.convolve(resp, np.ravel(hrf.hrf))[:n]
+        data[x, y, z] = 100 + 2 * resp / resp.max() + rng.normal(0, 0.05, n)
+    for x, y, z in nan_voxels:
+        data[x - 1, y - 1, z - 1, 5] = np.nan
+    v = make_session(str(tmp_path / "grid"), [data] * n_scans, junk=0, tr=1.5,
+                     monkeypatch=monkeypatch)
+    monkeypatch.setattr(S, "get_stim", lambda *a, **k: [stim])
+    said, warns = [], []
+    mlr.disp, mlr.warn = said.append, warns.append
+    return v, said, warns
+
+
+def _row_names(params):
+    from mrpytools import mlab
+    return [D._row_name(r) for r in mlab.as_cell_items(params.paramInfo)]
+
+
+def test_num_workers_sets_the_processes_and_is_not_kept(tmp_path, monkeypatch):
+    """The dialog's numWorkers (mrPyTools' own top-level row) is the number of processes --
+    pRF's n_workers wins over it; without it the preference pRFNumWorkers --, said once per run
+    (two scans here) just before MATLAB's first '(pRF) Scan ... running on %i processor(s)';
+    the analysis -- the view's and pRF.mat's -- keeps neither the field nor its paramInfo row:
+    MATLAB's params as they were (MATLAB's pRF and pRFPlot read them as their own)."""
+    from mrpytools.core import cpus
+    from mrpytools.core.prefs import set_pref
+    from mrpytools.plugins import pRFv2
+    pRFv2.register()
+    monkeypatch.setattr(cpus, "cpu_info", lambda: cpus.CpuInfo(4, 4))
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 3)
+    v, said, _warns = grid_session(tmp_path, monkeypatch, n_scans=2)
+    params = quick_params(v, [1, 2], prefitOnly=1.0)
+    assert params.numWorkers == 4.0 and _row_names(params)[-1] == "numWorkers"
+    params.numWorkers = 2.0
+    spawned = _spy_spawn(monkeypatch)
+    D.pRF(v, params)
+    assert spawned == [2, 2]
+    lines = [s for s in said if s.startswith("(pRF) This computer") or "processor(s)" in s]
+    assert lines == ["(pRF) This computer has 4 cores; fitting with up to 2 processes",
+                     "(pRF) Scan Raw:1 (restrict None) running on 2 processor(s)",
+                     "(pRF) Scan Raw:2 (restrict None) running on 2 processor(s)"]
+    k = said.index(lines[0])
+    assert said[k + 1] == "=" * 60 and said[k + 2] == lines[1]
+    saved = loadmat(os.path.join(view_get(v, "homeDir"), "Raw", "pRFAnal", "pRF.mat"))["pRF"]
+    for p in (view_get(v, "analysis").params, saved.params):
+        assert "numWorkers" not in p
+        assert _row_names(p) == ["groupName", "saveName", "restrict"]
+        assert list(p.keys())[:6] == ["groupName", "saveName", "restrict", "paramInfo",
+                                      "scanNum", "pRFFit"]
+    assert params.numWorkers == 2.0 and _row_names(params)[-1] == "numWorkers"  # (untouched)
+    # n_workers wins over numWorkers; neither: the preference; prepare's params lack the field
+    assert D.prepare_prf(v, params, save=False, n_workers=3).n_workers == 3
+    job = D.prepare_prf(v, params, save=False)
+    assert job.n_workers == 2 and "numWorkers" not in job.params
+    assert _row_names(job.params) == ["groupName", "saveName", "restrict"]
+    set_pref("pRFNumWorkers", 3.0)
+    params.rmfield("numWorkers")
+    assert D.prepare_prf(v, params, save=False).n_workers == 3
+    # 'up to': a scan starts at most one process per task of its first block (two here);
+    # MATLAB's line keeps the number asked for
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 6)
+    spawned.clear()
+    said.clear()
+    D.pRF(v, params, n_workers=3, save=False)
+    assert spawned == [2, 2]
+    assert [s for s in said if s.startswith("(pRF) This computer") or "processor(s)" in s] == [
+        "(pRF) This computer has 4 cores; fitting with up to 3 processes",
+        "(pRF) Scan Raw:1 (restrict None) running on 3 processor(s)",
+        "(pRF) Scan Raw:2 (restrict None) running on 3 processor(s)"]
+
+
+def _scan_pool_input(tmp_path, monkeypatch):
+    """What FitPool gets for the grid session's scan (12 voxels, one voxel a task, prefit only)
+    in a one-process driver run: ``(static, tasks)``."""
+    v, _said, _warns = grid_session(tmp_path, monkeypatch)
+    got = {"tasks": []}
+    real_init, real_submit = D.FitPool.__init__, D.FitPool.submit
+
+    def init(self, static, *a, **k):
+        got["static"] = static
+        real_init(self, static, *a, **k)
+
+    def submit(self, tasks, **k):
+        got["tasks"] += list(tasks)
+        return real_submit(self, tasks, **k)
+
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 1)
+    monkeypatch.setattr(D.FitPool, "__init__", init)
+    monkeypatch.setattr(D.FitPool, "submit", submit)
+    try:
+        D.pRF(v, quick_params(v, [1], prefitOnly=1.0), n_workers=1, save=False)
+    finally:
+        monkeypatch.setattr(D.FitPool, "__init__", real_init)
+        monkeypatch.setattr(D.FitPool, "submit", real_submit)
+    assert len(got["tasks"]) == 12
+    return got["static"], got["tasks"]
+
+
+def _assert_same_fits(a, b):
+    """Two lists of _fit_voxels results (per task: the voxels' results, the messages) equal."""
+    assert len(a) == len(b)
+    for (ra, ma), (rb, mb) in zip(a, b):
+        assert ma == mb and len(ra) == len(rb)
+        for x, y in zip(ra, rb):
+            assert (x is None) == (y is None)
+            for u, w in zip(x or (), y or ()):
+                np.testing.assert_array_equal(u, w)
+
+
+def test_workers_blas_threads(tmp_path, monkeypatch):
+    """FitPool's processes set BLAS_THREAD_VARIABLES to blas_threads themselves -- core/cpus.py
+    worker_start, their initializer, before numpy is imported there: numpy had not been loaded
+    when it began (cpus.worker_state, run through the executor) -- 1 by default (the processes
+    are the parallelism), 2 when asked, and with 0 the variables as the processes inherit them
+    from this one; this process' environment is never touched: not while the processes start
+    (each start seen by a spy), not while they fit, not afterwards. The fits as one process'."""
+    from multiprocessing import context as mp_context
+    from mrpytools.core import cpus
+    static, tasks = _scan_pool_input(tmp_path, monkeypatch)
+    names = cpus.BLAS_THREAD_VARIABLES
+    assert D.BLAS_THREAD_VARIABLES is names
+    assert names == ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "3")
+    for k in names[1:]:
+        monkeypatch.delenv(k, raising=False)
+    before = {k: os.environ.get(k) for k in names}
+
+    def env():
+        return {k: os.environ.get(k) for k in names}
+    at_start = []
+    real_start = mp_context.SpawnProcess.start
+
+    def start(self):
+        at_start.append(env())
+        return real_start(self)
+    monkeypatch.setattr(mp_context.SpawnProcess, "start", start)
+
+    def workers(**kw):
+        at_start.clear()
+        seen = []
+        with D.FitPool(static, 2, None, **kw) as pool:
+            got = pool.run(tasks[:4], cancelled=lambda: False,       # (both processes start)
+                           on_done=lambda k, res: seen.append(env()))
+            futures = [pool.executor.submit(cpus.worker_state) for _ in range(8)]
+            states = [f.result() for f in futures]
+            assert len(multiprocessing.active_children()) == 2
+        assert len(at_start) == 2 and at_start == [before] * 2
+        assert seen == [before] * 4 and env() == before
+        _assert_same_fits(got, [D._fit_voxels(static, t) for t in tasks[:4]])
+        assert all(s["numpy_loaded_at_start"] is False for s in states), states
+        return [s["env"] for s in states]
+
+    assert workers() == [{k: "1" for k in names}] * 8
+    assert workers(blas_threads=2) == [{k: "2" for k in names}] * 8
+    assert workers(blas_threads=0) == [before] * 8
+    assert cpus.NUMPY_LOADED_AT_START is None               # (this process is no such worker)
+    assert multiprocessing.active_children() == []
+
+
+def test_fit_pool_raises_the_first_failed_task_at_once():
+    """A batch some of whose tasks failed while an earlier batch was collected (kept in its
+    ``failed``, here task 2 and then task 0): its collect raises the first of them in task order
+    (task 0's) at once -- not the error of a task that fails meanwhile (task 3's), and without
+    waiting for its other tasks (task 1 never ends) --, then ends the processes; the earlier
+    batch gave its results first. (Futures set by hand -- the order of events is the test's --
+    in a pool of one process given an executor of its own.)"""
+    import concurrent.futures as cf
+
+    class Executor:                         # (what collect and close ask of an executor)
+        _processes: dict = {}
+
+        def __init__(self):
+            self.shutdowns = []
+
+        def shutdown(self, wait=True, cancel_futures=False):
+            self.shutdowns.append(cancel_futures)
+
+    pool = D.FitPool({}, 1)
+    executor = pool.executor = Executor()
+
+    def batch(n, on_done=None):
+        b = D._Batch([None] * n, on_done, local=False)
+        futures = [cf.Future() for _ in range(n)]
+        for k, f in enumerate(futures):
+            b.index[f] = k
+            b.pending.add(f)
+        pool._open.append(b)
+        return b, futures
+
+    def first_done(k, res):                 # (b1's first result in: task 0 of b2 fails)
+        if k == 0:
+            f2[0].set_exception(TypeError("task 0"))
+            f1[1].set_result(([None], []))
+    b1, f1 = batch(2, first_done)
+    b2, f2 = batch(4)
+    f2[2].set_exception(KeyError("task 2"))
+    f1[0].set_result(([None], []))
+    assert pool.collect(b1, cancelled=lambda: False) == [([None], [])] * 2
+    assert [b2.index[f] for f in b2.failed] == [2, 0] and executor.shutdowns == []
+    f2[3].set_exception(ValueError("task 3"))
+    polls = []
+
+    def cancelled():                        # (a pool that waited: Cancelled, not a hang)
+        polls.append(1)
+        return len(polls) > 20
+    with pytest.raises(TypeError, match="task 0"):
+        pool.collect(b2, cancelled=cancelled)
+    assert polls == [] and not f2[1].done()
+    assert pool.executor is None and executor.shutdowns == [True]
+
+
+def test_fit_pool_batches(tmp_path, monkeypatch):
+    """FitPool.submit queues a batch and returns at once, collect waits for it (run: both):
+    two batches queued, then collected, give what one process gives, in task order, every
+    on_done called once in this thread; a worker's error in a later batch's task -- come back
+    before the earlier batch is collected -- is raised by its own batch's collect (as it
+    begins: test_fit_pool_raises_the_first_failed_task_at_once), not before (the earlier batch
+    gives its results), then the processes terminated; an error in the batch collected is
+    raised at once; one worker: the tasks fitted when collected."""
+    import concurrent.futures as cf
+    import threading
+    static, tasks = _scan_pool_input(tmp_path, monkeypatch)
+    one = [D._fit_voxels(static, t) for t in tasks]
+    ended = []
+    me = threading.get_ident()
+
+    def note(batch):
+        return lambda k, res: ended.append((batch, k, threading.get_ident() == me))
+
+    with D.FitPool(static, 2, None) as pool:
+        b1 = pool.submit(tasks[:7], on_done=note(1))
+        b2 = pool.submit(tasks[7:], on_done=note(2))
+        r1 = pool.collect(b1, cancelled=lambda: False)
+        r2 = pool.collect(b2, cancelled=lambda: False)
+    _assert_same_fits(r1 + r2, one)
+    assert sorted(ended) == [(1, k, True) for k in range(7)] + [(2, k, True) for k in range(5)]
+    bad = tasks[0][:4] + (None,)                 # (no time series: the worker's call fails)
+    with D.FitPool(static, 2, None) as pool:
+        b1 = pool.submit(tasks[:4])
+        b2 = pool.submit([bad] + tasks[4:6])
+        cf.wait(list(b2.pending), timeout=120, return_when=cf.FIRST_EXCEPTION)
+        # (b1's collect takes every future that has ended in: b2's error waits in b2)
+        _assert_same_fits(pool.collect(b1, cancelled=lambda: False), one[:4])
+        assert len(b2.failed) == 1 and pool.executor is not None
+        with pytest.raises(TypeError):
+            pool.collect(b2, cancelled=lambda: False)
+        assert pool.executor is None and pool.folder is None
+        assert multiprocessing.active_children() == []
+    with D.FitPool(static, 2, None) as pool:
+        with pytest.raises(TypeError):
+            pool.run([bad] + tasks[:3], cancelled=lambda: False)
+        assert pool.executor is None and multiprocessing.active_children() == []
+    with D.FitPool(static, 1) as local:
+        b = local.submit(tasks[:2])
+        assert b.local and b.results == [None, None]
+        _assert_same_fits(local.collect(b, cancelled=lambda: False), one[:2])
+
+
+#: an elapsed time as driver.elapsed_text (mlrDispElapsedTime) writes it
+_ELAPSED = re.compile(r"(\d+ hours )?(\d+ min )?(\d+ sec )?\d+ ms")
+
+
+def _timeless(lines):
+    """The messages with what tells the time or the number of processes normalized, every
+    message kept in its place: each elapsed time '<t>'; a dispHeader line around a text (60
+    columns of '=' with the text centred, or the text between two lines of 60 '=' when it is
+    too long -- which of them, and the padding, follow the length of the times in it) as
+    '== <text> =='; the numbers of '(pRF) Scan ... running on %i processor(s)' and '(pRF) This
+    computer has ...; fitting with ...' as '<n>'."""
+    out = []
+    for s in lines:
+        m = re.fullmatch(r"={60}\n(.*)\n={60}", s, flags=re.S)
+        text = m.group(1) if m else None
+        m = re.fullmatch(r"(=*) (.+) (=+)", s, flags=re.S)
+        if text is None and m and len(s) == 60 and len(m.group(3)) - len(m.group(1)) in (0, 1):
+            text = m.group(2)
+        if text is not None:
+            s = "== %s ==" % text
+        s = _ELAPSED.sub("<t>", s)
+        s = re.sub(r"running on \d+ processor\(s\)", "running on <n> processor(s)", s)
+        s = re.sub(r"; fitting with (\d+ process|up to \d+ processes)$", "; fitting with <n>", s)
+        out.append(s)
+    return out
+
+
+def test_timeless_normalizes_in_place():
+    """_timeless (the read-ahead's and the pool's message comparisons) keeps every message in
+    its place: the times, both forms of a header around them and the process counts
+    normalized, nothing else."""
+    took = D._header("(pRF) 9.1%% done in %s (Estimated time remaining: %s)" % (
+        D.elapsed_text(0.0123), D.elapsed_text(3725.5)))
+    short = D._header("(pRF) 9.1%% done in %s (Estimated time remaining: %s)" % (
+        D.elapsed_text(0.001), D.elapsed_text(0.002)))
+    assert "\n" in took and "\n" not in short and len(short) == 60
+    lines = [took, short, "=" * 60, "(pRF) Fitting 12 voxels took 1 min 5 sec 230 ms.",
+             "(pRF) Scan Raw:1 (restrict None) running on 3 processor(s)",
+             "(pRF) This computer has 4 cores; fitting with up to 3 processes",
+             "(pRF) This computer has 4 cores; fitting with 1 process", "Voxel  6/12: r2=0.99"]
+    assert _timeless(lines) == [
+        "== (pRF) 9.1% done in <t> (Estimated time remaining: <t>) ==",
+        "== (pRF) 9.1% done in <t> (Estimated time remaining: <t>) ==", "=" * 60,
+        "(pRF) Fitting 12 voxels took <t>.",
+        "(pRF) Scan Raw:1 (restrict None) running on <n> processor(s)",
+        "(pRF) This computer has 4 cores; fitting with <n>",
+        "(pRF) This computer has 4 cores; fitting with <n>", "Voxel  6/12: r2=0.99"]
+
+
+def _assert_same_struct(a, b):
+    assert isinstance(a, MatStruct) and isinstance(b, MatStruct)
+    assert list(a.keys()) == list(b.keys())
+    for k in a.keys():
+        if isinstance(a[k], MatStruct):
+            _assert_same_struct(a[k], b[k])
+        else:
+            np.testing.assert_array_equal(a[k], b[k], err_msg=k)
+
+
+def _sequential_fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params, r,
+                           vals, lin_all, state, msgs, progress, cancelled, done_before, total,
+                           t0):
+    """driver._fit_blocks as it was before the read-ahead (2026-12-02), statement by statement:
+    each block sorted in place, read, fitted (FitPool.run: the pool waits at the block's end),
+    its results and messages, its canonical model -- the reference of the order of everything
+    that shows."""
+    canonical = None
+    for block_start in range(0, n, D.BLOCK_SIZE):
+        check_cancelled(cancelled)
+        block_end = min(block_start + D.BLOCK_SIZE, n)
+        order = D.loadroitseries_order(x[block_start:block_end], y[block_start:block_end],
+                                       z[block_start:block_end])
+        x[block_start:block_end] = x[block_start:block_end][order]
+        y[block_start:block_end] = y[block_start:block_end][order]
+        z[block_start:block_end] = z[block_start:block_end][order]
+        bx, by, bz = x[block_start:block_end], y[block_start:block_end], \
+            z[block_start:block_end]
+        ts = D.read_voxels(sj.tseries_path, bx, by, bz)
+        nan_vox = np.isnan(ts).any(axis=1)
+        if nan_vox.any():
+            msgs.disp("(loadROITSeries) %s %s:%i has %i/%i (%0.2f%%) voxels with NaNs in "
+                      "timeseries" % ("ROI", job.group_name, sj.scan, int(nan_vox.sum()),
+                                      ts.shape[0], 100 * nan_vox.sum() / ts.shape[0]))
+        lin_all.append(D._mr_sub2ind(sj.scan_dims, bx, by, bz))
+        if block_start != 0:
+            el = time.time() - t0
+            msgs.disp(D._header("(pRF) %0.1f%% done in %s (Estimated time remaining: %s)" % (
+                100 * (block_start + 1) / n, D.elapsed_text(el),
+                D.elapsed_text(el * n / (block_start + 1) - el))))
+        idx = np.arange(block_start, block_end)
+        tasks = []
+        for c in range(0, idx.size, D.CHUNK_VOXELS):
+            sel = slice(c, min(c + D.CHUNK_VOXELS, idx.size))
+            tasks.append((idx[sel], bx[sel], by[sel], bz[sel], ts[sel]))
+        results = pool.run(tasks, cancelled=cancelled)
+        for task, (res, task_msgs) in zip(tasks, results):
+            for kind, m in task_msgs:
+                (msgs.warn if kind == "warn" else msgs.disp)(m)
+            for i, one in zip(task[0], res):
+                if one is None:
+                    continue
+                vals["r2"][i], vals["polarAngle"][i], vals["eccentricity"][i], \
+                    vals["rfHalfWidth"][i], p, rr = one
+                raw_params[:, i] = p[:n_params]
+                r[i, :] = rr[:n_runs]
+        msgs.disp(D._header())
+        msgs.disp("(pRF) Fitting %i voxels took %s." % (n, D.elapsed_text(time.time() - t0)))
+        msgs.disp(D._header())
+        block_ts = {int(i): ts[k] for k, i in enumerate(idx)}
+
+        def ts_of(i, block_ts=block_ts, path=sj.tseries_path):
+            if i in block_ts:
+                return np.asarray(block_ts[i], dtype=float).reshape(-1, 1)
+            return D.read_voxels(path, x[i:i + 1], y[i:i + 1], z[i:i + 1]).reshape(-1, 1)
+
+        canonical = D._canonical(job, sj, state, x, y, z, raw_params, ts_of, static, msgs)
+    return canonical
+
+
+def test_read_ahead_changes_nothing(tmp_path, monkeypatch):
+    """The next block queued before a block is collected (blocks of 5, 5 and 2 voxels, two
+    voxels a task): one and 3 worker processes give exactly what the block loop before the
+    read-ahead gave (its transcription, one process) -- every value of d (params, r,
+    linearCoords, the canonical model), every overlay, every message in its place (the times
+    and the process counts normalized: _timeless) and every warning --, also when the
+    canonical search after the first block, all of whose voxels fail (a NaN in each time
+    series), runs into the second block: it reads that block's voxels in their order before
+    sorting (x, y, z, the time series), which the read-ahead must leave so until the block's
+    turn; and with voxels holding a NaN in the blocks read ahead (the second's and the
+    third's), whose loadROITSeries messages come at their block's turn -- after the block
+    before it has been collected, its canonical model found --, not when it is read."""
+    monkeypatch.setattr(D, "BLOCK_SIZE", 5)
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 2)
+    first_block = [(1, 1, 1), (2, 1, 1), (3, 1, 1), (1, 2, 1), (2, 2, 1)]
+    later = [(2, 1, 2), (3, 2, 2)]              # (voxels 8 and 12: the second and third block)
+    v, said, warns = grid_session(tmp_path, monkeypatch, nan_voxels=first_block + later)
+    params = quick_params(v, [1], verbose=1.0)
+    runs = []
+    real = D._fit_blocks
+    for loop, nw in ((_sequential_fit_blocks, 1), (real, 1), (real, 3)):
+        monkeypatch.setattr(D, "_fit_blocks", loop)
+        said.clear()
+        warns.clear()
+        d = D.pRF(v, params, n_workers=nw, save=False)
+        overlays = [np.array(o.data[0, 0]) for o in view_get(v, "analysis").overlays]
+        runs.append((d, overlays, list(said), list(warns)))
+    d0, o0, s0, w0 = runs[0]
+    for d, o, s, w in runs[1:]:
+        for f in ("params", "r", "linearCoords"):
+            np.testing.assert_array_equal(d0[f], d[f], err_msg=f)
+        _assert_same_struct(d0.canonicalModel, d.canonicalModel)
+        for a, b in zip(o0, o):
+            np.testing.assert_array_equal(a, b)
+        assert _timeless(s) == _timeless(s0) and w == w0
+    # (the normalized lines: each block's 'took', the two '% done', the total; the counts)
+    assert sum("<t>" in m for m in _timeless(s0)) == 6
+    assert sum("<n>" in m for m in _timeless(s0)) == 2
+    # each block in loadROITSeries' order; the first block's fits failed, and the later blocks'
+    # voxels with a NaN -- (2 1 2) third of the second block, (3 2 2) last --, no others
+    lin = d0.linearCoords.ravel()
+    assert list(lin) == [1, 4, 2, 5, 3, 7, 10, 8, 9, 6, 11, 12]
+    failed = np.all(np.isnan(d0.params), axis=0)
+    assert list(np.flatnonzero(failed)) == [0, 1, 2, 3, 4, 7, 11]
+    assert np.all(np.isfinite(d0.params[:, ~failed]))
+    # the canonical search after the first block ran on into the second, before its turn: voxel
+    # 7 of 12 is (1 1 2) there (sorted, (1 2 2)); the second and third blocks' NaN messages at
+    # their turns: after the block before them was collected and its canonical search ended
+    text = "\n".join(s0)
+    assert "Current voxel invalid [1 1 1]" in text and "Valid voxel found: [1 1 2]!" in text
+    assert d0.canonicalModel is not None
+    nan_said = [k for k, m in enumerate(s0) if m.startswith("(loadROITSeries)")]
+    assert [s0[k].split(" has ")[1] for k in nan_said] == [
+        "5/5 (100.00%) voxels with NaNs in timeseries",
+        "1/5 (20.00%) voxels with NaNs in timeseries",
+        "1/2 (50.00%) voxels with NaNs in timeseries"]
+    took = [k for k, m in enumerate(s0) if m.startswith("(pRF) Fitting 12 voxels took")]
+    found = [k for k, m in enumerate(s0) if "Valid voxel found" in m or "Using valid" in m]
+    assert took[0] < found[0] < nan_said[1] < took[1] < found[1] < nan_said[2] < took[2]
+
+
+def test_read_ahead_keeps_two_blocks(tmp_path, monkeypatch):
+    """At most two blocks' time series in memory: when a block is read ahead, the time series
+    of the blocks before the one being fitted are gone (their memory's owner freed) -- in 2
+    worker processes and in one."""
+    import gc
+    import weakref
+    monkeypatch.setattr(D, "BLOCK_SIZE", 4)
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 2)
+    v, _said, _warns = grid_session(tmp_path, monkeypatch)            # (3 blocks of 4)
+    real = D.read_voxels
+    owners, alive = [], []
+
+    def read(path, x, y, z):
+        out = real(path, x, y, z)
+        if len(x) > 1:                      # (a block; the canonical search reads one voxel)
+            gc.collect()
+            alive.append(sum(o() is not None for o in owners))
+            owners.append(weakref.ref(out if out.base is None else out.base))
+        return out
+
+    monkeypatch.setattr(D, "read_voxels", read)
+    params = quick_params(v, [1], prefitOnly=1.0)
+    for nw in (2, 1):
+        owners.clear()
+        alive.clear()
+        D.pRF(v, params, n_workers=nw, save=False)
+        assert alive == [0, 1, 1], nw
+
+
+def _spy_submits(monkeypatch):
+    """Record the tasks of each batch FitPool.submit queues (their number): a list."""
+    submits = []
+    real = D.FitPool.submit
+
+    def submit(self, tasks, **kw):
+        submits.append(len(tasks))
+        return real(self, tasks, **kw)
+
+    monkeypatch.setattr(D.FitPool, "submit", submit)
+    return submits
+
+
+def _held_fit(task):
+    """(Run in a worker process, which imports this module to unpickle it: a test's stand-in
+    for driver._worker_fit, which FitPool submits -- _hold_fits.) Leaves the file '<first
+    voxel>_<process id>' in $MRPY_TEST_HELD_FITS -- this process is in this task -- and holds
+    the task until the file 'go' is there (20 s at most), then fits: a fit going on for as long
+    as a test needs to Cancel it or kill its process."""
+    folder = os.environ["MRPY_TEST_HELD_FITS"]
+    open(os.path.join(folder, "%i_%i" % (int(task[0][0]), os.getpid())), "w").close()
+    end = time.time() + 20
+    while time.time() < end and not os.path.exists(os.path.join(folder, "go")):
+        time.sleep(0.01)
+    return D._worker_fit(task)
+
+
+def _hold_fits(tmp_path, monkeypatch):
+    """The worker processes' tasks held as they begin (_held_fit, for the pools started from
+    now on). Returns a function: the (first voxel, process id) of each task a worker has
+    begun."""
+    folder = tmp_path / "held"
+    folder.mkdir()
+    monkeypatch.setenv("MRPY_TEST_HELD_FITS", str(folder))
+    monkeypatch.setattr(D, "_worker_fit", _held_fit)
+
+    def begun():
+        return sorted(tuple(int(s) for s in name.split("_"))
+                      for name in os.listdir(folder) if "_" in name)
+    return begun
+
+
+def test_cancel_while_the_next_block_is_queued(tmp_path, monkeypatch):
+    """Cancel while a worker is in a task of the first block (held there: _held_fit) and the
+    second block is queued: Cancelled at once -- the first block's results never taken in --,
+    the processes terminated, the temporary files removed; compute returns nothing to
+    install."""
+    monkeypatch.setattr(D, "BLOCK_SIZE", 5)
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 1)
+    v, _said, _warns = grid_session(tmp_path, monkeypatch)
+    job = D.prepare_prf(v, quick_params(v, [1]), save=False, n_workers=2)
+    submits = _spy_submits(monkeypatch)
+    begun = _hold_fits(tmp_path, monkeypatch)
+    before = _temp_folders()
+    seen = {}
+
+    def cancelled():
+        fits = begun()
+        if len(submits) < 2 or not fits:
+            return False
+        seen.setdefault("fits", fits)
+        seen.setdefault("children", sorted(p.pid for p in multiprocessing.active_children()))
+        seen.setdefault("collected", any("took" in m for _, m in job.messages.items))
+        return True
+
+    with pytest.raises(Cancelled):
+        D.compute_prf(job, lambda f=None, t=None: None, cancelled)
+    assert submits == [5, 5] and seen["collected"] is False and len(seen["children"]) == 2
+    # (a task of the first block -- voxels 0 to 4 -- in one of the pool's two processes)
+    assert seen["fits"] and all(i < 5 and pid in seen["children"] for i, pid in seen["fits"])
+    assert multiprocessing.active_children() == []
+    assert _temp_folders() <= before
+
+
+def test_dead_worker_while_the_next_block_is_queued(tmp_path, monkeypatch):
+    """A worker process killed while it is in a task of the first block (held there:
+    _held_fit) and the second block is queued: the run ends with the error (no hang), the
+    first block's results never taken in, the other process terminated, the temporary files
+    removed, nothing to install."""
+    monkeypatch.setattr(D, "BLOCK_SIZE", 5)
+    monkeypatch.setattr(D, "CHUNK_VOXELS", 1)
+    v, _said, _warns = grid_session(tmp_path, monkeypatch)
+    job = D.prepare_prf(v, quick_params(v, [1]), save=False, n_workers=2)
+    submits = _spy_submits(monkeypatch)
+    begun = _hold_fits(tmp_path, monkeypatch)
+    before = _temp_folders()
+    killed = []
+
+    def cancelled():
+        fits = begun()
+        if len(submits) >= 2 and fits and not killed:
+            os.kill(fits[0][1], signal.SIGKILL)
+            killed.append(fits[0])
+        return False
+
+    with pytest.raises(RuntimeError, match="ended unexpectedly"):
+        D.compute_prf(job, lambda f=None, t=None: None, cancelled)
+    assert killed and killed[0][0] < 5 and submits == [5, 5]
+    assert not any("took" in m for _, m in job.messages.items)
+    assert multiprocessing.active_children() == []
+    assert _temp_folders() <= before

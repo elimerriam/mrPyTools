@@ -24,10 +24,17 @@ it runs in the three stages of notes/05 (core/jobs.py):
   concurrent.futures ProcessPoolExecutor, used for every block of the scan, which share the
   stimulus -- models.prepare_stim's operator, made once per scan, in double for
   'levenberg-marquardt' -- and the prefit through memory-mapped files and never touch mlr, a
-  view or Qt; Cancel terminates the processes and installs nothing; a worker that dies (killed,
-  out of memory) ends the run with an error, nothing installed; any number of workers gives the
-  same numbers -- each voxel is fitted alone, in the same way), and after each block the
-  canonical HRF model (MATLAB's ``global canonIdx``).
+  view or Qt; their BLAS libraries run one thread each -- :data:`BLAS_THREAD_VARIABLES`, set
+  by each process itself before numpy loads there (core/cpus.py worker_start) --, as the
+  processes themselves are the parallelism; the next block's tasks are queued before a
+  block's results are collected, so that the processes never wait for the blocks' turns;
+  Cancel terminates the processes and installs nothing; a worker that dies (killed, out of
+  memory) ends the run with an error, nothing installed; any number of workers gives the same
+  numbers -- each voxel is fitted alone, in the same way; but one worker fits in the computing
+  thread of this process, with this process' BLAS threads (several by default on Linux), so
+  that 1 against N workers could differ at rounding level wherever a BLAS result depends on
+  its threads: :class:`FitPool`), and after each block the canonical HRF model (MATLAB's
+  ``global canonIdx``).
 * :func:`install_prf` (GUI thread): the analysis struct, its four overlays, saveAnalysis -- with
   the overwritePolicy 'Merge' for a continued analysis (``params.mergeAnalysis``) --, the redraw;
   returns MATLAB's ``d``.
@@ -41,9 +48,16 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
 * ``crossval`` (pRFGUI's last row) is read only by pRFv2's cluster split runner (pRFSplit /
   pRFRunSplits, not ported), so MATLAB's pRF ignores it, and so does this one -- with a warning
   that says why.
-* The worker count: the preference ``pRFNumWorkers`` (mrPyTools' own), else the number of CPUs
-  (at most :data:`MAX_WORKERS`); 1 fits in the computing thread itself. MATLAB's parfor uses
-  the open parallel pool.
+* The worker count (MATLAB's parfor uses the open parallel pool): pRF's ``n_workers``, else
+  the params' ``numWorkers`` -- pRFGUI's own row, after restrict, which the dialog remembers for
+  the session in the preference ``pRFNumWorkers`` --, else that preference, else every CPU this
+  process may use (core/cpus.py); 1 fits in the computing thread itself. ``numWorkers`` says how
+  a run is computed, not what: it is never kept in the analysis (:func:`_analysis_params`: the
+  field and its paramInfo row), so MATLAB reads a port-made analysis' params as its own. Said
+  once per run, before MATLAB's '(pRF) Scan ... running on %i processor(s)': '(pRF) This
+  computer has 16 cores (12 performance, 4 efficiency); fitting with up to 16 processes' (a
+  scan starts at most one process per task of its first block -- none for a scan of
+  :data:`CHUNK_VOXELS` voxels or fewer, which fits in the computing thread).
 * MATLAB's loadROITSeries reads the whole bounding box of each block of 240 voxels (up to the
   whole time series -- 3.7 GB of the 7T concatenation as single, twice that as double); here
   only the block's voxels are read, with the same values (double, the file's scaling).
@@ -59,9 +73,10 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   (models.DOG_CSS_WARNING, in prepare; with DOG_CSS_SAVE_NOTE -- MATLAB's pRFPlot and Continue
   cannot use the analysis -- when the run saves), with the sign-preserving power
   (models.DOG_CSS_LITERAL_POWER, read in prepare: the job's ``literal_power``).
-* The worker processes get every choice as a value -- the model file, pRF_DoG_CSS's power and
-  the fit's precision (fit.fit_in_double: fit.MATLAB_LM_SINGLE) --, since a module switch set
-  in the GUI process does not reach a spawned process.
+* The worker processes get every choice as a value -- the model file, pRF_DoG_CSS's power,
+  the fit's precision (fit.fit_in_double: fit.MATLAB_LM_SINGLE) and the objective
+  (fit.LEAN_OBJECTIVE: the job's ``lean``) --, since a module switch set in the GUI process
+  does not reach a spawned process.
 * One analysis holds the fits of one model: a continued analysis (pRFGUI's 'Continue existing
   analysis?', ``params.mergeAnalysis``) fits its new voxels with the model its voxels were
   fitted with -- pRF_divNorm for a 'gaussian-DoG-CSS' analysis MATLAB made --, saying so once:
@@ -80,6 +95,7 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
 from __future__ import annotations
 
 import concurrent.futures as _cf
+import concurrent.futures.process  # noqa: F401  (_cf.process.BrokenProcessPool before any pool)
 import contextlib
 import math
 import multiprocessing
@@ -95,6 +111,7 @@ from typing import Any
 import numpy as np
 
 from ... import mlab
+from ...core import cpus
 from ...core.jobs import Cancelled, Job, Task, check_cancelled, job_group_num, run_task
 from ...core.mlr import mlr
 from ...core.mlrutil import datestr_now
@@ -105,18 +122,24 @@ from ...io.matfile import MatStruct, is_empty
 __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf_params",
            "get_voxel_restriction", "prf_overlays", "first_fit_concat_info", "fit_pool", "FitPool",
            "read_voxels", "loadroitseries_order", "PRFJob", "PRFScanJob", "PRFResult",
-           "PRF_VERSION", "BLOCK_SIZE", "MAX_WORKERS", "CHUNK_VOXELS", "default_workers",
-           "OVERLAY_NAMES", "elapsed_text", "READ_ONLY_MESSAGE", "BROKEN_POOL_MESSAGE",
-           "analysis_to_continue", "continue_models"]
+           "PRF_VERSION", "BLOCK_SIZE", "CHUNK_VOXELS", "default_workers", "NUM_WORKERS_PARAM",
+           "BLAS_THREAD_VARIABLES", "OVERLAY_NAMES", "elapsed_text", "READ_ONLY_MESSAGE",
+           "BROKEN_POOL_MESSAGE", "analysis_to_continue", "continue_models"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
 #: pRF.m's blockSize (voxels read and fitted at a time)
 BLOCK_SIZE = 240
-#: the most worker processes taken by default
-MAX_WORKERS = 8
 #: voxels a worker fits per task
 CHUNK_VOXELS = 4
+#: the params' field (pRFGUI's row of mrPyTools' own, after restrict) holding the number of
+#: worker processes: read by prepare, never kept in the analysis (:func:`_analysis_params`)
+NUM_WORKERS_PARAM = "numWorkers"
+#: the environment variables that set the threads of numpy's BLAS library -- OpenBLAS, OpenMP
+#: (OpenBLAS' OpenMP build, MKL's), MKL, macOS Accelerate (vecLib) -- and of numexpr: set in
+#: each worker process by the process itself (core/cpus.py worker_start, :class:`FitPool`'s
+#: ``blas_threads``)
+BLAS_THREAD_VARIABLES = cpus.BLAS_THREAD_VARIABLES
 #: the overlays, in pRF.m's order
 OVERLAY_NAMES = ("r2", "polarAngle", "eccentricity", "rfHalfWidth")
 #: what a read-only session (the GUI's --read-only) says instead of running the analysis: the
@@ -201,18 +224,80 @@ def _matlab_current_scan(v, group_num) -> int:
     return 1 if (not s and n) else s
 
 
+def _positive_count(x):
+    """A number of processes given as ``x`` -- a number, a numeric string, a one-element array
+    -- rounded, when it is at least 1; else None (None, empty, 0, negative, NaN, not a
+    number)."""
+    try:
+        value = _num(x)
+    except (TypeError, ValueError):
+        return None
+    if value is None or not np.isfinite(value) or value < 1:
+        return None
+    return int(math.floor(value + 0.5))
+
+
 def default_workers() -> int:
-    """The number of worker processes: the preference ``pRFNumWorkers`` if set, else the
-    number of CPUs, at most :data:`MAX_WORKERS`."""
-    pref = get_pref("pRFNumWorkers")
-    if pref is not None and not is_empty(pref):
-        try:
-            n = int(_num(pref, 1))
-            if n >= 1:
-                return n
-        except (TypeError, ValueError):
-            pass
-    return max(1, min(os.cpu_count() or 1, MAX_WORKERS))
+    """The number of worker processes when neither pRF's ``n_workers`` nor the params'
+    ``numWorkers`` say: the preference ``pRFNumWorkers`` (mrPyTools' own; pRFGUI's dialog sets
+    it for the session) when it is a positive number (rounded), else every CPU this process may
+    use (core/cpus.py: all of an Apple-silicon Mac's cores, efficiency cores included -- a
+    process there fits fewer voxels, none waits for it)."""
+    n = _positive_count(get_pref("pRFNumWorkers"))
+    return n if n is not None else cpus.cpu_info().usable
+
+
+def _worker_count(params, n_workers=None) -> int:
+    """The worker processes of a run: ``n_workers`` (pRF's argument, at least 1) when given,
+    else the params' ``numWorkers`` (pRFGUI's row) when it is a positive number (rounded), else
+    :func:`default_workers`."""
+    if n_workers is not None:
+        return max(1, int(n_workers))
+    n = _positive_count(_get(params, NUM_WORKERS_PARAM))
+    return n if n is not None else default_workers()
+
+
+def _workers_text(n_workers) -> str:
+    """What a run says about its processes, once, before MATLAB's '(pRF) Scan ... running on
+    %i processor(s)': '(pRF) This computer has 16 cores (12 performance, 4 efficiency); fitting
+    with up to 16 processes' (core/cpus.py's text) -- up to: a scan starts at most one process
+    per task of its first block (:class:`FitPool`'s ``n_tasks_hint``), none for one task --;
+    '... fitting with 1 process' for one worker (the computing thread)."""
+    n = int(n_workers)
+    return "(pRF) This computer has %s; fitting with %s" % (
+        cpus.cpu_info().text, "1 process" if n == 1 else "up to %i processes" % n)
+
+
+def _row_name(row):
+    """The name of a paramsInfo row -- a list, or a cell row as a MAT-file holds it --, or
+    None."""
+    if isinstance(row, np.ndarray) and row.dtype == object and row.size:
+        first = row.ravel(order="F")[0]
+    elif isinstance(row, (list, tuple)) and row:
+        first = row[0]
+    else:
+        return None
+    return str(first) if isinstance(first, str) else None
+
+
+def _analysis_params(params):
+    """The params the analysis keeps (its struct in the view, pRF.mat): ``params`` without
+    mrPyTools' :data:`NUM_WORKERS_PARAM` -- the field and pRFGUI's row of it in paramInfo --,
+    which says how a run was computed, not what it computed: MATLAB's pRF, pRFPlot and Continue
+    then read the params as their own (and defaultReconcileParams finds no row without its
+    field). ``params`` itself when it holds neither."""
+    if not isinstance(params, MatStruct):
+        return params
+    info = params.get("paramInfo")
+    rows = mlab.as_cell_items(info)
+    keep = [row for row in rows if _row_name(row) != NUM_WORKERS_PARAM]
+    if NUM_WORKERS_PARAM not in params and len(keep) == len(rows):
+        return params
+    out = params.copy(deep=False)
+    out.rmfield(NUM_WORKERS_PARAM)
+    if len(keep) != len(rows):
+        out.paramInfo = list(keep) if isinstance(info, (list, tuple)) else mlab.cell_row(keep)
+    return out
 
 
 # ==============================================================================================
@@ -455,7 +540,8 @@ class PRFScanJob:
 class PRFJob(Job):
     """pRF's job (core/jobs.py Job). ``literal_power``: pRF_DoG_CSS's power as its file writes
     it (models.DOG_CSS_LITERAL_POWER when the run was prepared; every pRFFit call of the run,
-    the worker processes' too, gets it)."""
+    the worker processes' too, gets it). ``lean``: the fits' objective is the lean one
+    (fit.LEAN_OBJECTIVE when the run was prepared; passed to every pRFFit call the same way)."""
     params: Any
     n_scans: int
     scans: list
@@ -463,6 +549,7 @@ class PRFJob(Job):
     n_workers: int = 1
     matlab: bool = False
     literal_power: bool = False
+    lean: bool = True
     date: str = ""
     stop: str = ""                    # a message: MATLAB's pRF returns before installing
 
@@ -655,17 +742,22 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     (fit.py prepare_fit_constraints: the constraint dialog when defaultConstraints is off with an
     algorithm that has constraints) -- of the model the scan fits (the rfType's, a continued
     analysis' own: :func:`_scan_models`) --, the frame period, junk frames and time-series file;
-    pRF_DoG_CSS's power (models.DOG_CSS_LITERAL_POWER, read here for the whole run).
-    Changes nothing in the view. Returns a :class:`PRFJob`, or None: a scan has no voxels
+    pRF_DoG_CSS's power (models.DOG_CSS_LITERAL_POWER, read here for the whole run); the worker
+    processes (``n_workers``, else the params' ``numWorkers``, else :func:`default_workers`),
+    the job's params without ``numWorkers`` (:func:`_analysis_params`: the analysis never keeps
+    it). Changes nothing in the view. Returns a :class:`PRFJob`, or None: a scan has no voxels
     (MATLAB's 'No voxels to analyze with current restriction' and return: nothing installed), the
     constraint dialog was cancelled, the analysis to continue holds the fits of another model or
     parameter set than these settings fit (or of two: the view's analysis and its file
     disagree), or -- with ``save`` -- the window is read-only."""
+    from . import fit as FIT
     from . import models as M
     from .fit import prepare_fit_constraints
     from .stimulus import get_stim
     if save and _refuse_read_only(v):
         return None
+    n_workers = _worker_count(params, n_workers)
+    params = _analysis_params(params)
     disp = disp or mlr.disp
     group = params.groupName
     group_num = job_group_num(v, group)
@@ -715,10 +807,9 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
             tseries_path=view_get(v, "tseriesPathStr", scan, group_num), params_info=params_info,
             model=models[scan]))
     return PRFJob(group_name=group, params=params, n_scans=int(view_get(v, "nScans", group_num)),
-                  scans=scans, save=save,
-                  n_workers=default_workers() if n_workers is None else max(1, int(n_workers)),
+                  scans=scans, save=save, n_workers=n_workers,
                   matlab=matlab, literal_power=bool(M.DOG_CSS_LITERAL_POWER),
-                  date=datestr_now())
+                  lean=bool(FIT.LEAN_OBJECTIVE), date=datestr_now())
 
 
 # ---------------------------------------------------------------------------------- the fits
@@ -753,7 +844,7 @@ def _fit_voxels(static, task):
                      framePeriod=static["framePeriod"], junkFrames=static["junkFrames"],
                      paramsInfo=static["paramsInfo"], matlab=static["matlab"],
                      model=static.get("model"), literal_power=static.get("literalPower"),
-                     double=static.get("double"),
+                     double=static.get("double"), lean=static.get("lean"),
                      disp=lambda m: msgs.append(("disp", _name_group(m, group))),
                      warn=lambda m: msgs.append(("warn", m)))
         if fit is None:
@@ -770,8 +861,9 @@ _WORKER: dict = {}
 
 
 def _worker_init(static_file):
-    """A worker process' start: the scan's static data -- the stimulus operator's arrays and the
-    prefit's model responses memory-mapped from the job's files."""
+    """A worker process' start (after core/cpus.py worker_start, its initializer, set its BLAS
+    threads and imported this module): the scan's static data -- the stimulus operator's arrays
+    and the prefit's model responses memory-mapped from the job's files."""
     with open(static_file, "rb") as f:
         static = pickle.load(f)
     _restore_arrays(static)
@@ -811,10 +903,15 @@ def _restore_arrays(static):
 def _static_for_workers(static, folder):
     """A copy of ``static`` whose big arrays are .npy files in ``folder``: the stimulus
     operator's arrays (StimOperator.arrays: the frames, and for a double operator the frames in
-    double, written once for all workers) and the prefit's model responses."""
+    double, written once for all workers; the frames without the pixels that are zero in every
+    frame only when the workers' fits use the lean objective -- not for a prefit-only run, nor
+    with ``static['lean']`` false) and the prefit's model responses."""
     out = dict(static)
     paths = {}
-    for name, arr in static["stim"].arrays().items():
+    fit = static.get("fitTypeParams")
+    prefit_only = bool(_num(_get(fit, "prefitOnly"), 0)) if fit is not None else False
+    pruned = static.get("lean") is not False and not prefit_only
+    for name, arr in static["stim"].arrays(pruned=pruned).items():
         path = os.path.join(folder, "stim_%s.npy" % name)
         np.save(path, np.asarray(arr))           # (np.save keeps Fortran order)
         paths[name] = path
@@ -833,9 +930,11 @@ def _static_for_workers(static, folder):
 def _main_hidden():
     """While worker processes start ('spawn'), keep them from importing the parent's main
     script: an unguarded script would run again in every child (and the GUI's would load Qt
-    there). multiprocessing's spawn preparation reads __main__'s __spec__ and __file__ when it
-    starts a process: they are hidden meanwhile. ProcessPoolExecutor starts its processes as
-    tasks are submitted, so the submissions run inside this."""
+    there), and a script that imports numpy would load it before the child's initializer sets
+    its BLAS threads (core/cpus.py worker_start). multiprocessing's spawn preparation reads
+    __main__'s __spec__ and __file__ when it starts a process: they are hidden meanwhile.
+    ProcessPoolExecutor starts its processes as tasks are submitted, so the submissions run
+    inside this (:meth:`FitPool._spawning`)."""
     main = sys.modules.get("__main__")
     saved = {}
     if main is not None:
@@ -854,12 +953,17 @@ def _main_hidden():
                 setattr(main, k, val)
 
 
-def _spawn_executor(n, static_file):
+def _spawn_executor(n, static_file, blas_threads=1):
     """A concurrent.futures ProcessPoolExecutor of ``n`` 'spawn' processes (started as tasks
-    are submitted, each running :func:`_worker_init` first). A process that dies breaks it:
-    every pending task then raises BrokenProcessPool."""
-    return _cf.ProcessPoolExecutor(max_workers=n, mp_context=multiprocessing.get_context("spawn"),
-                                   initializer=_worker_init, initargs=(static_file,))
+    are submitted). Each starts in core/cpus.py worker_start -- which sets its BLAS threads
+    (``blas_threads``; 0 or None: as inherited) in the process itself, before numpy is imported
+    there -- and then runs :func:`_worker_init`, named as a string so that this module (and
+    numpy) is imported only then. A process that dies breaks it: every pending task then raises
+    BrokenProcessPool."""
+    return _cf.ProcessPoolExecutor(
+        max_workers=n, mp_context=multiprocessing.get_context("spawn"),
+        initializer=cpus.worker_start,
+        initargs=(blas_threads, "%s:%s" % (__name__, _worker_init.__name__), static_file))
 
 
 def _end_processes(executor):
@@ -888,18 +992,56 @@ def _end_processes(executor):
             pass
 
 
+class _Batch:
+    """The tasks of one :meth:`FitPool.submit` (a block of voxels) -- their futures, or with one
+    worker the tasks themselves, fitted when the batch is collected -- and their results as they
+    come in."""
+
+    def __init__(self, tasks, on_done, local):
+        self.tasks = list(tasks)
+        self.on_done = on_done
+        self.local = local                  # (one worker: fitted in the collecting thread)
+        self.results = [None] * len(self.tasks)
+        self.index = {}                     # future -> task number
+        self.pending = set()                # futures not taken in yet
+        # futures that failed while an earlier batch was collected (the first of them, in task
+        # order, raised as soon as this one's collect begins), and the broken pool submit found
+        self.failed = []
+        self.error = None
+
+
 class FitPool:
     """The per-voxel fits of one scan: ``n_workers`` 'spawn' processes (a concurrent.futures
     ProcessPoolExecutor) given the scan's static data -- the stimulus operator's arrays and the
     prefit's model responses as memory-mapped files in a temporary folder -- and used for every
-    block, or -- one worker -- this thread. A context manager: leaving it ends the processes and
-    removes the folder (so does a failure while it starts)."""
+    block, or -- one worker -- this thread. ``blas_threads`` (>= 1): the threads of each
+    process' BLAS library, which each process sets itself (core/cpus.py worker_start, its
+    initializer: :data:`BLAS_THREAD_VARIABLES` in its own environment before numpy is imported
+    there; this process' environment is never touched); one by default: the processes are the
+    parallelism -- with OpenBLAS (Linux; measured in the Claude sandbox, 4 CPUs) BLAS threads
+    on top of them made 4 workers ~10x slower, while on the user's Mac (Apple M1 Ultra,
+    Accelerate) pinned and default threads were within ~5 % for 1 to 20 workers --; 0 or None
+    leaves each process' environment as inherited. One worker fits in this thread with this
+    process' own BLAS threads (several by default on Linux: OpenBLAS starts one per CPU), so 1
+    against N workers could differ at rounding level wherever a BLAS result depends on its
+    thread count: OpenBLAS' float64 dot of 27,456 elements (a 143 x 192 frame's pixels)
+    differs between 1 and 4 threads, gemv and gemm at the fits' sizes did not, and the fits of
+    1, 2 and 3 workers in test_pool_gives_the_same_numbers came out equal also with OpenBLAS
+    unpinned in the test process (2026-12-03) -- the sandbox's test runs pin
+    OPENBLAS_NUM_THREADS=1 in every process, so they cannot show such a difference. :meth:`submit`
+    queues a block's tasks and returns at once, :meth:`collect` waits for them -- so the next
+    block's tasks can be queued before a block's results are taken in --; :meth:`run` does
+    both. A context manager: leaving it ends the processes and removes the folder (so does a
+    failure while it starts)."""
 
-    def __init__(self, static, n_workers, n_tasks_hint=None):
+    def __init__(self, static, n_workers, n_tasks_hint=None, *, blas_threads=1):
         self.static = static
         self.n_workers = int(n_workers)
+        self.blas_threads = blas_threads
         self.executor = None
         self.folder = None
+        self._n_processes = 0
+        self._open = []                     # batches submitted, not collected
         if self.n_workers > 1 and (n_tasks_hint is None or n_tasks_hint > 1):
             n = self.n_workers if n_tasks_hint is None else min(self.n_workers, n_tasks_hint)
             try:
@@ -908,7 +1050,8 @@ class FitPool:
                 with open(static_file, "wb") as f:
                     pickle.dump(_static_for_workers(static, self.folder), f,
                                 protocol=pickle.HIGHEST_PROTOCOL)
-                self.executor = _spawn_executor(n, static_file)
+                self.executor = _spawn_executor(n, static_file, blas_threads=blas_threads)
+                self._n_processes = n
             except BaseException:
                 self.close(terminate=True)
                 raise
@@ -924,6 +1067,7 @@ class FitPool:
         """End the processes -- at once with ``terminate``, else after their tasks -- and remove
         the temporary folder."""
         executor, self.executor = self.executor, None
+        self._open = []
         try:
             if executor is not None:
                 if terminate:
@@ -935,43 +1079,99 @@ class FitPool:
                 shutil.rmtree(self.folder, ignore_errors=True)
                 self.folder = None
 
-    def run(self, tasks, *, cancelled, on_done=None):
-        """The results of ``tasks`` (:func:`_fit_voxels`' tasks) in their order. ``cancelled()``
-        is polled while waiting (a Cancel terminates the processes and raises
-        :class:`~mrpytools.core.jobs.Cancelled`); ``on_done(k, result)`` as task k ends. A
-        worker's error is raised here; a worker that died raises RuntimeError
-        (:data:`BROKEN_POOL_MESSAGE`). Either way the processes are terminated."""
-        if self.executor is None:
-            results = []
-            for k, task in enumerate(tasks):
-                check_cancelled(cancelled)
-                res = _fit_voxels(self.static, task)
-                results.append(res)
-                if on_done is not None:
-                    on_done(k, res)
-            return results
-        results = [None] * len(tasks)
+    @contextlib.contextmanager
+    def _spawning(self):
+        """Around submissions: while the executor may still start processes -- it starts them
+        in submit, up to its number --, __main__ hidden (:func:`_main_hidden`); once all have
+        started, nothing. (The processes' BLAS threads are set by the processes themselves:
+        this process' environment is not touched.)"""
+        procs = getattr(self.executor, "_processes", None)
+        if isinstance(procs, dict) and len(procs) >= self._n_processes:
+            yield
+            return
+        with _main_hidden():
+            yield
+
+    def submit(self, tasks, *, on_done=None):
+        """Queue ``tasks`` (:func:`_fit_voxels`' tasks) on the processes and return at once:
+        the batch :meth:`collect` takes. ``on_done(k, result)`` as task k ends -- always in the
+        collecting thread, from :meth:`collect` of this batch or of an earlier one (whose last
+        tasks may end after this batch's first ones). With one worker the tasks are fitted when
+        the batch is collected. A pool found broken here (a worker died) is reported by
+        collect, where the batch's results were awaited."""
+        batch = _Batch(tasks, on_done, local=self.executor is None)
+        if batch.local:
+            return batch
         try:
-            with _main_hidden():
-                futures = [self.executor.submit(_worker_fit, task) for task in tasks]
-            index = {f: k for k, f in enumerate(futures)}
-            pending = set(futures)
-            while pending:
+            with self._spawning():
+                for k, task in enumerate(batch.tasks):
+                    f = self.executor.submit(_worker_fit, task)
+                    batch.index[f] = k
+                    batch.pending.add(f)
+        except _cf.process.BrokenProcessPool as e:
+            batch.error = e
+        self._open.append(batch)
+        return batch
+
+    def collect(self, batch, *, cancelled):
+        """The results of ``batch``'s tasks in their order, once all have ended. ``cancelled()``
+        is polled while waiting (a Cancel terminates the processes and raises
+        :class:`~mrpytools.core.jobs.Cancelled`); the ``on_done`` of every batch queued is
+        called as its tasks end. A worker's error in one of this batch's tasks is raised here:
+        at once when tasks of it failed while an earlier batch was collected (the first of
+        them in task order -- the order the tasks are dispatched in --, without waiting for
+        the batch's other tasks), else as it comes in; one in a later batch's task when that
+        batch is collected: whatever this batch's results lead to comes first, as when the
+        batches ran one after the other. A worker that died raises RuntimeError
+        (:data:`BROKEN_POOL_MESSAGE`). Either way the processes are terminated."""
+        if batch.local:
+            for k, task in enumerate(batch.tasks):
+                check_cancelled(cancelled)
+                batch.results[k] = _fit_voxels(self.static, task)
+                if batch.on_done is not None:
+                    batch.on_done(k, batch.results[k])
+            return batch.results
+        if self.executor is None:
+            raise RuntimeError("(pRF) FitPool.collect: the processes have been ended")
+        try:
+            if batch.error is not None:
+                raise batch.error
+            if batch.failed:                # (failed while an earlier batch was collected)
+                min(batch.failed, key=batch.index.get).result()
+            while batch.pending:
                 if cancelled():
                     raise Cancelled()
-                done, pending = _cf.wait(pending, timeout=0.1, return_when=_cf.FIRST_COMPLETED)
-                for f in sorted(done, key=index.get):
-                    k = index[f]
-                    results[k] = f.result()
-                    if on_done is not None:
-                        on_done(k, results[k])
+                watched = set().union(*(b.pending for b in self._open))
+                done, _ = _cf.wait(watched, timeout=0.1, return_when=_cf.FIRST_COMPLETED)
+                for b in list(self._open):
+                    for f in sorted(done & b.pending, key=b.index.get):
+                        b.pending.discard(f)
+                        if b is not batch and f.exception() is not None:
+                            b.failed.append(f)              # (raised by its own collect)
+                            continue
+                        k = b.index[f]
+                        b.results[k] = f.result()           # (this batch's error: raised)
+                        if b.on_done is not None:
+                            b.on_done(k, b.results[k])
         except _cf.process.BrokenProcessPool as e:
             self.close(terminate=True)
             raise RuntimeError(BROKEN_POOL_MESSAGE) from e
         except BaseException:
             self.close(terminate=True)
             raise
-        return results
+        self._open.remove(batch)
+        return batch.results
+
+    def run(self, tasks, *, cancelled, on_done=None):
+        """The results of ``tasks`` (:func:`_fit_voxels`' tasks) in their order:
+        :meth:`submit`, then :meth:`collect` (Cancel, a worker's error, a dead worker: the
+        processes terminated)."""
+        try:
+            batch = self.submit(tasks, on_done=on_done)
+        except BaseException:
+            self.close(terminate=True)
+            raise
+        return self.collect(batch, cancelled=cancelled)
 
 
 def fit_pool(static, tasks, n_workers, *, cancelled, on_done=None):
@@ -1107,6 +1307,7 @@ def compute_prf(job, progress, cancelled):
     total = sum(sj.x.size for sj in job.scans)
     done_before = 0
     double = bool(fit_in_double(fit_params, matlab=job.matlab))
+    said_workers = False
     try:
         for sj in job.scans:
             check_cancelled(cancelled)
@@ -1152,20 +1353,24 @@ def compute_prf(job, progress, cancelled):
             fit = fit_params
             algorithm = "prefit-only" if bool(_num(_get(fit, "prefitOnly"), 0)) else \
                 str(_get(fit, "algorithm", ""))
+            if not said_workers:                      # (mrPyTools' own line, once per run)
+                msgs.disp(_workers_text(job.n_workers))
+                said_workers = True
             msgs.disp(_header())
             msgs.disp("(pRF) Scan %s:%i (restrict %s) running on %i processor(s)"
                       % (job.group_name, sj.scan, job.params.restrict, job.n_workers))
             msgs.disp("(pRF) Computing %s fits using %s for %i voxels"
                       % (_get(fit, "rfType", ""), algorithm, n))
             msgs.disp(_header())
-            # (the workers get the model, its power and the fit's precision as values: the
-            # module switches models.DOG_CSS_LITERAL_POWER and fit.MATLAB_LM_SINGLE, read here
-            # and in prepare, do not reach a spawned process)
+            # (the workers get the model, its power, the fit's precision and the objective as
+            # values: the module switches models.DOG_CSS_LITERAL_POWER, fit.MATLAB_LM_SINGLE
+            # and fit.LEAN_OBJECTIVE, read here and in prepare, do not reach a spawned process)
             static = {"scan": sj.scan, "groupName": job.group_name, "stim": op,
                       "concatInfo": concat_info, "prefit": prefit, "fitTypeParams": fit_params,
                       "n": n, "framePeriod": sj.frame_period, "junkFrames": sj.junk_frames,
                       "paramsInfo": params_info, "matlab": job.matlab, "model": sj.model,
-                      "literalPower": bool(job.literal_power), "double": double}
+                      "literalPower": bool(job.literal_power), "double": double,
+                      "lean": bool(job.lean)}
             lin_all = []
             t0 = time.time()
             n_tasks = -(-min(n, BLOCK_SIZE) // CHUNK_VOXELS)
@@ -1193,62 +1398,96 @@ def compute_prf(job, progress, cancelled):
     return result
 
 
+@dataclass(eq=False)
+class _Block:
+    """One block of a scan's voxels, read ahead (:func:`_fit_blocks`): its place among the
+    scan's voxels, its coordinates in loadROITSeries' order -- copies: x, y, z themselves are
+    reordered at the block's turn --, its time series, its tasks and the batch they were queued
+    as; or the error reading or queueing it raised, raised at the block's turn (where the block
+    used to be read)."""
+    start: int
+    end: int
+    x: Any = None
+    y: Any = None
+    z: Any = None
+    ts: Any = None
+    tasks: Any = None
+    batch: Any = None
+    error: Any = None
+
+
 def _fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params, r, vals,
                 lin_all, state, msgs, progress, cancelled, done_before, total, t0):
     """pRF.m's block loop for one scan (fills raw_params, r, vals, lin_all; x, y, z reordered
-    in place as loadROITSeries returns each block). Returns the last block's canonical model."""
+    in place as loadROITSeries returns each block). Returns the last block's canonical model.
+
+    The processes never wait for a block's turn: block k+1 is read ahead -- its coordinates
+    sorted into copies, its time series read, its tasks queued (:meth:`FitPool.submit`) --
+    before block k's results are collected, one block ahead (two blocks' time series in memory
+    at most). What shows happens in the old order all the same: block k's results put in, the
+    workers' messages in task order, 'Fitting %i voxels took', the canonical model after block
+    k -- whose search reads x, y, z and raw_params of voxels outside the block, of later blocks
+    in their order before sorting --, and only then block k+1's turn: x, y, z reordered, its
+    linear coordinates, its NaN and '% done' messages. Progress counts every voxel whose fit
+    ended, whatever its block."""
+    fitted = [0]
+
+    def on_done(k, _res, tasks):
+        fitted[0] += len(tasks[k][0])
+        progress((done_before + fitted[0]) / max(total, 1),
+                 "(pRF) Fitting scan %i: %i of %i voxels" % (sj.scan, fitted[0], n))
+
+    def read_ahead(start):
+        check_cancelled(cancelled)                  # (Cancel acts at once: not kept)
+        blk = _Block(start, min(start + BLOCK_SIZE, n))
+        try:
+            sl = slice(blk.start, blk.end)
+            order = loadroitseries_order(x[sl], y[sl], z[sl])
+            blk.x, blk.y, blk.z = x[sl][order], y[sl][order], z[sl][order]
+            blk.ts = read_voxels(sj.tseries_path, blk.x, blk.y, blk.z)
+            idx = np.arange(blk.start, blk.end)
+            blk.tasks = []
+            for c in range(0, idx.size, CHUNK_VOXELS):
+                sel = slice(c, min(c + CHUNK_VOXELS, idx.size))
+                blk.tasks.append((idx[sel], blk.x[sel], blk.y[sel], blk.z[sel], blk.ts[sel]))
+            blk.batch = pool.submit(blk.tasks, on_done=lambda k, res, tasks=blk.tasks:
+                                    on_done(k, res, tasks))
+        except Exception as e:  # noqa: BLE001  (raised at the block's turn)
+            blk.error = e
+        return blk
+
     canonical = None
+    ahead = read_ahead(0) if n else None
     for block_start in range(0, n, BLOCK_SIZE):
         check_cancelled(cancelled)
-        block_end = min(block_start + BLOCK_SIZE, n)
-        order = loadroitseries_order(x[block_start:block_end], y[block_start:block_end],
-                                     z[block_start:block_end])
-        x[block_start:block_end] = x[block_start:block_end][order]
-        y[block_start:block_end] = y[block_start:block_end][order]
-        z[block_start:block_end] = z[block_start:block_end][order]
-        bx, by, bz = x[block_start:block_end], y[block_start:block_end], \
-            z[block_start:block_end]
-        ts = read_voxels(sj.tseries_path, bx, by, bz)
+        blk, ahead = ahead, None
+        if blk.error is not None:
+            raise blk.error
+        block_end = blk.end
+        x[block_start:block_end] = blk.x
+        y[block_start:block_end] = blk.y
+        z[block_start:block_end] = blk.z
+        ts = blk.ts
         nan_vox = np.isnan(ts).any(axis=1)
         if nan_vox.any():
             msgs.disp("(loadROITSeries) %s %s:%i has %i/%i (%0.2f%%) voxels with NaNs in "
                       "timeseries" % ("ROI", job.group_name, sj.scan, int(nan_vox.sum()),
                                       ts.shape[0], 100 * nan_vox.sum() / ts.shape[0]))
         dims = sj.scan_dims
-        lin_all.append(_mr_sub2ind(dims, bx, by, bz))
+        lin_all.append(_mr_sub2ind(dims, blk.x, blk.y, blk.z))
         if block_start != 0:
             el = time.time() - t0
             msgs.disp(_header("(pRF) %0.1f%% done in %s (Estimated time remaining: %s)" % (
                 100 * (block_start + 1) / n, elapsed_text(el),
                 elapsed_text(el * n / (block_start + 1) - el))))
-        idx = np.arange(block_start, block_end)
-        tasks = []
-        for c in range(0, idx.size, CHUNK_VOXELS):
-            sel = slice(c, min(c + CHUNK_VOXELS, idx.size))
-            tasks.append((idx[sel], bx[sel], by[sel], bz[sel], ts[sel]))
-        done_count = [0]
-
-        def on_done(k, res, tasks=tasks, done_count=done_count, base=done_before + block_start):
-            done_count[0] += len(tasks[k][0])
-            progress((base + done_count[0]) / max(total, 1),
-                     "(pRF) Fitting scan %i: %i of %i voxels"
-                     % (sj.scan, block_start + done_count[0], n))
-
-        results = pool.run(tasks, cancelled=cancelled, on_done=on_done)
-        for task, (res, task_msgs) in zip(tasks, results):
-            for kind, m in task_msgs:
-                (msgs.warn if kind == "warn" else msgs.disp)(m)
-            for i, one in zip(task[0], res):
-                if one is None:
-                    continue
-                vals["r2"][i], vals["polarAngle"][i], vals["eccentricity"][i], \
-                    vals["rfHalfWidth"][i], p, rr = one
-                raw_params[:, i] = p[:n_params]
-                r[i, :] = rr[:n_runs]
+        if block_end < n:
+            ahead = read_ahead(block_end)           # (queued before this block is collected)
+        results = pool.collect(blk.batch, cancelled=cancelled)
+        _put_in(blk.tasks, results, msgs, vals, raw_params, r, n_params, n_runs)
         msgs.disp(_header())
         msgs.disp("(pRF) Fitting %i voxels took %s." % (n, elapsed_text(time.time() - t0)))
         msgs.disp(_header())
-        block_ts = {int(i): ts[k] for k, i in enumerate(idx)}
+        block_ts = {int(i): ts[k] for k, i in enumerate(range(block_start, block_end))}
 
         def ts_of(i, block_ts=block_ts, path=sj.tseries_path):
             if i in block_ts:
@@ -1256,7 +1495,23 @@ def _fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params,
             return read_voxels(path, x[i:i + 1], y[i:i + 1], z[i:i + 1]).reshape(-1, 1)
 
         canonical = _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, msgs)
+        del blk, ts, results, block_ts, ts_of       # (this block's time series let go)
     return canonical
+
+
+def _put_in(tasks, results, msgs, vals, raw_params, r, n_params, n_runs):
+    """A block's results taken in, in task order: each task's worker messages, then its voxels'
+    overlay values, parameters and r (a voxel whose fit gave nothing stays NaN)."""
+    for task, (res, task_msgs) in zip(tasks, results):
+        for kind, m in task_msgs:
+            (msgs.warn if kind == "warn" else msgs.disp)(m)
+        for i, one in zip(task[0], res):
+            if one is None:
+                continue
+            vals["r2"][i], vals["polarAngle"][i], vals["eccentricity"][i], \
+                vals["rfHalfWidth"][i], p, rr = one
+            raw_params[:, i] = p[:n_params]
+            r[i, :] = rr[:n_runs]
 
 
 def prf_overlays(group_name, n_scans, date):

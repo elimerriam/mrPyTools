@@ -29,15 +29,19 @@ def mini(tmp_path, prf_session_dir):
 
 
 def test_default_params_and_split(mini):
-    """pRFGUI's defaults (mrParamsDefault): the top fields, scanNum, and pRFFit holding the rows
-    from rfType on -- with its empty paramInfo (pRFGUI.m:195-196) --, in MATLAB's orders and
-    values; the HRF rows contingent on diffOfGamma are [] while it is off."""
+    """pRFGUI's defaults (mrParamsDefault): the top fields -- MATLAB's and mrPyTools'
+    numWorkers --, scanNum, and pRFFit holding the rows from rfType on -- with its empty
+    paramInfo (pRFGUI.m:195-196) --, in MATLAB's orders and values; the HRF rows contingent on
+    diffOfGamma are [] while it is off."""
+    from mrpytools.core import cpus
     p = G.pRFGUI(v=mini, defaultParams=1, scanList=[2])
-    assert list(p.keys()) == ["groupName", "saveName", "restrict", "paramInfo", "scanNum",
-                              "pRFFit"]
+    assert list(p.keys()) == ["groupName", "saveName", "restrict", "numWorkers", "paramInfo",
+                              "scanNum", "pRFFit"]
     assert p.groupName == "Raw" and p.saveName == "pRF" and p.restrict == "None"
+    assert p.numWorkers == float(cpus.cpu_info().usable)       # (no preference: every core)
     assert np.array_equal(p.scanNum, [[2.0]])
-    assert [list(r)[0] for r in p.paramInfo.ravel()] == ["groupName", "saveName", "restrict"]
+    assert [list(r)[0] for r in p.paramInfo.ravel()] == ["groupName", "saveName", "restrict",
+                                                          "numWorkers"]
     f = p.pRFFit
     assert list(f.keys()) == ["rfType", "paramInfo"] + list(G.FIT_PARAM_NAMES[1:])
     assert f.paramInfo.shape == (1, 0)
@@ -51,10 +55,12 @@ def test_default_params_and_split(mini):
 
 
 def test_rows_as_matlab(mini):
-    """The dialog's rows in order, with MATLAB's types and options."""
+    """The dialog's rows in order, with MATLAB's types and options -- and mrPyTools' numWorkers
+    right after restrict."""
     rows = G.top_params_info(mini) + G.fit_params_info(mini)
     names = [r[0] for r in rows]
-    assert names == ["groupName", "saveName", "restrict"] + list(G.FIT_PARAM_NAMES)
+    assert names == ["groupName", "saveName", "restrict", "numWorkers"] + list(G.FIT_PARAM_NAMES)
+    assert G.PORT_ONLY_ROWS == ("numWorkers",)
     by = {r[0]: r for r in rows}
     assert by["rfType"][1] == G.RF_TYPES and by["algorithm"][1] == G.ALGORITHMS
     assert "type=pushbutton" in by["dispStim"] and "buttonString=Display stimulus" in \
@@ -65,6 +71,47 @@ def test_rows_as_matlab(mini):
     assert "type=checkbox" in by["crossval"]
     # without a view: no Display stimulus rows
     assert "dispStim" not in [r[0] for r in G.fit_params_info(None)]
+
+
+def test_num_workers_row_and_memory(mini, monkeypatch):
+    """mrPyTools' numWorkers row (after restrict): 1 to this computer's usable cores, by
+    default the preference pRFNumWorkers within them (else all of them), its help naming the
+    cores; OK in the dialog keeps the value for the session -- the next dialog shows it --
+    without writing the preferences file (MATLAB's); defaultParams (scripts) keeps nothing; the
+    read-only display (View/Modify Params) leaves the row out."""
+    import os
+    from mrpytools.core import cpus, prefs
+    monkeypatch.setattr(cpus, "cpu_info", lambda: cpus.CpuInfo(16, 16, 12, 4))
+    row = G.top_params_info(mini)[3]
+    assert row == G.num_workers_row()
+    assert row[:5] == ["numWorkers", 16.0, "minmax=[1 16]", "incdec=[-1 1]", "round=1"]
+    assert row[5] == ("Number of processes that fit the voxels at the same time (this computer: "
+                      "16 cores (12 performance, 4 efficiency)). Any number gives the same "
+                      "results; fewer keep the computer more responsive.")
+    prefs.set_pref("pRFNumWorkers", 6.0)
+    assert G.num_workers_row()[1] == 6.0
+    prefs.set_pref("pRFNumWorkers", 64.0)
+    assert G.num_workers_row()[1] == 16.0                    # (within the cores)
+    prefs.set_pref("pRFNumWorkers", None)
+    shown = []
+
+    def dialog(title, info, defaults=None, **kw):
+        shown.append({r[0]: r[1] for r in info})
+        return {"numWorkers": 3.0}
+
+    monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
+    monkeypatch.setattr(mlr.ui, "select_from_list", lambda title, items, pre=None, **k: [1])
+    p = G.pRFGUI(v=mini)
+    assert shown[-1]["numWorkers"] == 16.0 and p.numWorkers == 3.0
+    assert prefs.get_pref("pRFNumWorkers") == 3.0
+    assert not os.path.exists(prefs.defaults_filename())     # (this session only)
+    G.pRFGUI(v=mini)
+    assert shown[-1]["numWorkers"] == 3.0                    # the next dialog shows it
+    prefs.set_pref("pRFNumWorkers", 5.0)
+    assert G.pRFGUI(v=mini, defaultParams=1, scanList=[1]).numWorkers == 5.0
+    assert prefs.get_pref("pRFNumWorkers") == 5.0 and len(shown) == 2
+    assert "numWorkers" in [D._row_name(r) for r in p.paramInfo.ravel()]
+    assert "numWorkers" not in [r[0] for r in G.disp_params_info(p)]
 
 
 def test_restrict_choices(mini):

@@ -16,7 +16,8 @@ pRFFitParamsOnly=0)`` has MATLAB's arguments:
   ``mergeAnalysis`` and the voxels it computed (``computedVoxels``);
 * then 'Set pRF parameters' (or its defaults, mrParamsDefault, with ``defaultParams``): groupName,
   saveName, restrict (None, every flat and surface base, 'Base: ALL' with two or more, every ROI;
-  the current base and ROI on top) and pRFFit's rows -- rfType, betaEachScan, algorithm,
+  the current base and ROI on top), mrPyTools' numWorkers (:func:`num_workers_row`) and pRFFit's
+  rows -- rfType, betaEachScan, algorithm,
   defaultConstraints, prefitOnly, quickPrefit, verbose, yFlipStimulus, xFlipStimulus,
   timeShiftStimulus, Display stimulus with dispStimScan, the HDR's timelag, tau, exponent,
   diffOfGamma, amplitudeRatio, timelag2, tau2, exponent2, Display HDR, saveStimImage,
@@ -29,6 +30,13 @@ pRFFitParamsOnly=0)`` has MATLAB's arguments:
 
 Fixed (docs/differences.md, "pRF analysis (v2)"): continuing an analysis that is no pRF analysis (the
 current analysis MATLAB lists) stops with a message instead of MATLAB's error in pRF.
+
+mrPyTools' own (docs/differences.md, "pRFGUI"): the numWorkers row after restrict -- the worker
+processes of the fits, 1 to this computer's cores, which its help names; the value chosen is
+kept for the session (the preference ``pRFNumWorkers``, never saved) and is not kept in the
+analysis (the driver leaves the field and its paramInfo row out). A row MATLAB's dialog does not
+have: a departure from the rule agreed with the user, "same controls and rows" (HANDOFF.md,
+"Decisions agreed with the user").
 """
 
 from __future__ import annotations
@@ -43,9 +51,10 @@ from ...io.matfile import MatOpaque, MatStruct, is_empty
 from ...mlab import as_cell_items, mround
 
 __all__ = ["pRFGUI", "prf_gui", "restrict_choices", "prf_analyses", "fit_params_info",
-           "top_params_info", "continue_params_info", "disp_params", "disp_params_info",
-           "disp_hdr", "hdr_figure", "disp_stimulus", "stimulus_volume", "recompute_prf",
-           "FIT_PARAM_NAMES", "DIALOG_TITLE", "CONTINUE_TITLE", "DISPLAY_TITLE", "HDR_WINDOW"]
+           "top_params_info", "num_workers_row", "continue_params_info", "disp_params",
+           "disp_params_info", "disp_hdr", "hdr_figure", "disp_stimulus", "stimulus_volume",
+           "recompute_prf", "FIT_PARAM_NAMES", "PORT_ONLY_ROWS", "DIALOG_TITLE", "CONTINUE_TITLE",
+           "DISPLAY_TITLE", "HDR_WINDOW"]
 
 DIALOG_TITLE = "Set pRF parameters"
 CONTINUE_TITLE = "Continue existing analysis?"
@@ -125,7 +134,8 @@ def prf_analyses(v) -> list:
 
 
 def top_params_info(v, group_num=None) -> list:
-    """The dialog's first three rows: groupName (the given group on top), saveName, restrict."""
+    """The dialog's top rows: MATLAB's groupName (the given group on top), saveName and
+    restrict, then mrPyTools' own numWorkers (:func:`num_workers_row`)."""
     group_names = list(put_on_top_of_list(view_get(v, "groupName", group_num),
                                           view_get(v, "groupNames") or []))
     return [
@@ -134,7 +144,30 @@ def top_params_info(v, group_num=None) -> list:
         ["restrict", restrict_choices(v), "Restrict to the analysis to some subset of voxels. "
          "If you choose a base anatomy then it will restrict to the voxels that are on the base. "
          "If you choose an roi it will restrict the analysis to the voxels in the roi"],
+        num_workers_row(),
     ]
+
+
+#: the rows of the main dialog that are mrPyTools' own, not MATLAB's pRFGUI's
+PORT_ONLY_ROWS = ("numWorkers",)
+
+
+def num_workers_row() -> list:
+    """mrPyTools' row after restrict: numWorkers, the worker processes of the fits (MATLAB's
+    parfor uses the open parallel pool) -- 1 to this computer's usable cores, by default the
+    preference ``pRFNumWorkers`` (the value chosen last in this session: :func:`pRFGUI` sets it,
+    unsaved) within them, else all of them; the help names the computer's cores (core/cpus.py).
+    A top-level param, so it never reaches pRFFit; the driver reads it and leaves it out of the
+    analysis (driver.py _analysis_params)."""
+    from ...core import cpus
+    from .driver import NUM_WORKERS_PARAM, default_workers
+    info = cpus.cpu_info()
+    n_max = info.usable
+    default = min(max(default_workers(), 1), n_max)
+    return [NUM_WORKERS_PARAM, float(default), f"minmax=[1 {n_max}]", "incdec=[-1 1]", "round=1",
+            "Number of processes that fit the voxels at the same time (this computer: "
+            f"{info.text}). Any number gives the same results; fewer keep the computer more "
+            "responsive."]
 
 
 def fit_params_info(v=None) -> list:
@@ -353,6 +386,8 @@ def pRFGUI(params=None, groupNum=None, defaultParams=0, scanList=None, v=None,
             return None
         if pRFFitParamsOnly:
             return params
+        if not defaultParams:
+            _remember_num_workers(params)
         view_set(v, "groupName", params.groupName)
         if scanList is not None and not is_empty(scanList):
             scans = [int(s) for s in np.ravel(np.asarray(scanList, dtype=float))]
@@ -371,6 +406,17 @@ def pRFGUI(params=None, groupNum=None, defaultParams=0, scanList=None, v=None,
 
 #: snake_case name of :func:`pRFGUI`
 prf_gui = pRFGUI
+
+
+def _remember_num_workers(params):
+    """The numWorkers chosen in the dialog kept for this session as the preference
+    ``pRFNumWorkers`` -- the next dialog shows it, a continued run (which asks no numWorkers)
+    uses it -- and never saved (~/.mrDefaults.mat is MATLAB's)."""
+    from ...core.prefs import set_pref
+    from .driver import NUM_WORKERS_PARAM, _positive_count
+    n = _positive_count(_get(params, NUM_WORKERS_PARAM))
+    if n is not None:
+        set_pref("pRFNumWorkers", float(n), save=False)
 
 
 def _split_fit_params(params, info, n_top):
@@ -412,13 +458,15 @@ def _row_list(row) -> list:
 
 def disp_params_info(params) -> list:
     """dispParams' rows: the analysis' top rows (paramInfo) with their values, then every field of
-    ``params.pRFFit`` but paramInfo, dispHDR and dispStim -- all not editable."""
+    ``params.pRFFit`` but paramInfo, dispHDR and dispStim -- all not editable. mrPyTools' own
+    rows (:data:`PORT_ONLY_ROWS`: numWorkers, which an analysis never keeps) are not shown, also
+    for params straight from the dialog."""
     rows = []
     pinfo = params.get("paramInfo") if isinstance(params, MatStruct) else None
     if pinfo is not None and not is_empty(pinfo):
         for row in as_cell_items(pinfo):
             r = _row_list(row)
-            if r and isinstance(r[0], str) and r[0] in params:
+            if r and isinstance(r[0], str) and r[0] in params and r[0] not in PORT_ONLY_ROWS:
                 r = [x for x in r if not isinstance(x, MatOpaque)]
                 r[1] = params[r[0]]
                 rows.append(r + ["editable=0"])
