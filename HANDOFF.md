@@ -139,7 +139,10 @@ read-only GUI tests (17:02-17:04).
   prefit correlations of a divNorm voxel 4e-5 from MATLAB's at one of 196 grid points, over
   PREFIT_R_ATOL 2e-5 -- a value set from the sandbox's OpenBLAS alone (within 2.6e-6) --: now
   1e-4, the model time courses' 1e-4 carried to the correlation. Suite: **3701 passed, 35
-  skipped**, every one of the 26 reference files comparing.
+  skipped**, every one of the 26 reference files comparing. His next run (21:50): the divNorm
+  fit of [60 26 15] -- MATLAB's and the Mac's both stopped by fminsearch's evaluation limit
+  (exitflag 0), at -0.93841 and -0.93199 -- now compared by the improvement on the start
+  alone (`_budget_stop`).
 
 ## What session 12 part 7 did (2026-12-02, afternoon): his runs checked
 
@@ -703,6 +706,12 @@ their four failures):
       divNorm voxel differed from MATLAB's by 4e-5 at one of 196 grid points, over PREFIT_R_ATOL
       2e-5 (set from the sandbox's OpenBLAS alone, within 2.6e-6): now 1e-4, the model time
       courses' 1e-4 carried to the correlation (tests/test_prf_fit_reference.py docstring).
+      His next run (21:50): 14 of 15 again, one step further: the divNorm fit of [60 26 15]
+      ended at -0.93199 against MATLAB's -0.93841 -- MATLAB's fit had stopped by fminsearch's
+      evaluation limit (1600 = 200 per parameter, exitflag 0), the Mac's too (a restart from its
+      end reaches -0.93841; the sandbox's converged at -0.93843): ends of the budget, not minima,
+      where the path decides. Such fits are now compared by their improvement on the common
+      start alone (`_budget_stop`); 15 of 15 here, also with MRPY_SLOW_TESTS=1.
       **Left**: one more confirmation on the Mac (one line:
       `python -m pytest tests/test_prf_fit_reference.py -rs --junitxml=validation/out/prf_ref.xml`);
       then the click-through (copies only for what writes; one file per command, a new folder). The

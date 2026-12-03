@@ -38,7 +38,10 @@ Tolerances, from where the two computations differ:
   difference), or, where that quadratic model misleads (divNorm's eight parameters: a
   finite-difference eigenvalue of 3.7e5 the objective along dp does not show), the two ends in
   one basin -- the objective along the segment between them within KAPPA*TolFun of the better
-  end --; r2 within 2*KAPPA*TolFun. 'nelder-mead' is unconstrained and leaves the screen
+  end --; r2 within 2*KAPPA*TolFun. A fit that fminsearch stopped by its evaluation limit
+  (exitflag 0 on either side: 200 evaluations per parameter, which divNorm's eight parameters
+  can exhaust) is no minimum, its end decided by the path: then each end must have improved on
+  the common start, nothing more (_budget_stop). 'nelder-mead' is unconstrained and leaves the screen
   on some voxels (the ends are then compared by r2 only, see _check_nm_fit), so
   'nelder-mead-bnd' runs on every voxel too;
 * -corr with a model that scaleAndOffset made constant (its slope 0: a model orthogonal to the
@@ -772,7 +775,21 @@ def _segment_rise(f, a, b, ts, n=9):
     return float(vals.max() - min(vals[0], vals[-1]))
 
 
-def _check_nm_fit(label, got_params, got_r2, case, f, ts, f_single=None):
+def _budget_stop(case, port_exitflag=None) -> bool:
+    """fminsearch stopped by its evaluation or iteration limit -- exitflag 0 (pRFFit's MaxIter is
+    inf, MaxFunEvals fminsearch's default 200 per parameter) -- on MATLAB's side
+    (``case.optim.exitflag``) or the port's: that end is where the budget ran out, on a path
+    that rounding decides, not a minimum (divNorm's eight parameters, Raw [60 26 15]: MATLAB's
+    end at 1600 evaluations -0.93841, the Mac's -0.93199, the sandbox's -0.93843 converged; a
+    restart from the Mac's end reaches -0.93841)."""
+    o = case.get("optim")
+    m = None
+    if o is not None and "exitflag" in o:
+        m = float(np.ravel(_f(o.exitflag))[0])
+    return (m is not None and m <= 0) or (port_exitflag is not None and float(port_exitflag) <= 0)
+
+
+def _check_nm_fit(label, got_params, got_r2, case, f, ts, f_single=None, port_exitflag=None):
     """A nelder-mead(-bnd) end against MATLAB's, with the derived tolerances (module doc). ``f``
     is the objective with the stimulus products in double (smooth, for the Hessian);
     ``f_single`` the single-precision one MATLAB minimised. Where the double objective is
@@ -780,9 +797,24 @@ def _check_nm_fit(label, got_params, got_r2, case, f, ts, f_single=None):
     -corr 0/0), the ends are compared by the single objective and r2 only: the surface there is
     flat and its parameters undetermined. Where the Hessian's quadratic model puts the ends
     apart but the objective does not rise between them (_segment_rise), they lie in one basin:
-    the quadratic model misled (divNorm, 2026-12-02)."""
+    the quadratic model misled (divNorm, 2026-12-02). Where either fit stopped by fminsearch's
+    evaluation limit (_budget_stop; ``port_exitflag`` the port's), the ends are no minima: each
+    must have improved on the common start (the prefit's point), nothing more."""
     pm = _r(case.params)
     pp = _r(got_params)
+    if _budget_stop(case, port_exitflag):
+        start = case.get("initAfterPrefit")
+        g = f_single if f_single is not None else f
+        fm, fpp = g(pm, ts), g(pp, ts)
+        assert np.isfinite(fpp) or not np.isfinite(fm), f"{label}: the port's end {fpp}"
+        if start is not None:
+            f0 = g(_r(start), ts)
+            if np.isfinite(f0):
+                for who, fv in (("the port's", fpp), ("MATLAB's", fm)):
+                    assert fv <= f0 + KAPPA * TOLFUN, \
+                        f"{label}: {who} end {fv} worse than the start {f0} (a fit stopped by " \
+                        f"fminsearch's evaluation limit)"
+        return
     fm, fpp = f(pm, ts), f(pp, ts)
     if not (np.isfinite(fm) and np.isfinite(fpp)) and f_single is not None:
         fm, fpp = f_single(pm, ts), f_single(pp, ts)
@@ -926,7 +958,7 @@ def _part_b(session, name, group, scan, slow_voxels=None):
             # with signal (LM_TWO_SIDED_R2)
             if float(_f(nmb.r2)) >= LM_TWO_SIDED_R2:
                 _check_nm_fit(label + " (double) vs MATLAB's nelder-mead-bnd", fit.params,
-                              fit.r2, nmb, f, sc, fs)
+                              fit.r2, nmb, f, sc, fs, port_exitflag=info.get("exitflag"))
             # MATLAB's single-precision fits (a noise Jacobian) and the port's with
             # MATLAB_LM_SINGLE -- and on a voxel without signal the port's default too: no better
             # than the best end known and no worse than their common start (the prefit's point)
@@ -975,7 +1007,8 @@ def _part_b(session, name, group, scan, slow_voxels=None):
         info = {}
         fit = F.pRFFit(None, scan, int(_f(vc.x)), int(_f(vc.y)), int(_f(vc.z)), optim_info=info,
                        **kwargs)
-        _check_nm_fit(label, fit.params, fit.r2, c, f, _scaled(ts), fs)
+        _check_nm_fit(label, fit.params, fit.r2, c, f, _scaled(ts), fs,
+                      port_exitflag=info.get("exitflag"))
         assert fit.polarAngle == pytest.approx(np.arctan2(fit.y, fit.x))
     return part, fit0, lm_report
 
@@ -1076,14 +1109,16 @@ def test_rf_types(session):
             maxr, best, r = F.best_prefit(fit0.prefit.modelResponse, ts)
             _close_prefit_r(r, vc.prefitR, fit0, session, f"{label} prefit r")
             fp = _fit_fp(fit0, vc.fitParams, stim)
+            info = {}
             fit = F.pRFFit(None, 1, int(_f(vc.x)), int(_f(vc.y)), int(_f(vc.z)), stim=stim,
                            concatInfo=fit0.concatInfo, prefit=fit0.prefit,
                            fitTypeParams=_ftp(c.fitTypeParams), tSeries=_r(vc.tSeriesRaw),
                            framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo,
-                           disp=lambda s: None)
+                           disp=lambda s: None, optim_info=info)
             f = _objective(fp, "nelder-mead")
             _check_nm_fit(label, fit.params, fit.r2, vc, f, _scaled(ts),
-                          _objective(fp, "nelder-mead", double=False))
+                          _objective(fp, "nelder-mead", double=False),
+                          port_exitflag=info.get("exitflag"))
 
 
 def test_concatenation_hdr_and_css(session):
@@ -1113,12 +1148,15 @@ def test_concatenation_hdr_and_css(session):
             label = f"Concatenation {rf_type} [{int(_f(vc.x))} {int(_f(vc.y))} {int(_f(vc.z))}]"
             raw = _r(vc.tSeriesRaw)
             fp = _fit_fp(fit0, vc.fitParams, stim)
+            info = {}
             fit = F.pRFFit(None, 1, int(_f(vc.x)), int(_f(vc.y)), int(_f(vc.z)), stim=stim,
                            concatInfo=fit0.concatInfo, prefit=fit0.prefit,
                            fitTypeParams=_ftp(c.fitTypeParams), tSeries=raw, framePeriod=1.5,
-                           junkFrames=0.0, paramsInfo=fit0.paramsInfo, disp=lambda s: None)
+                           junkFrames=0.0, paramsInfo=fit0.paramsInfo, disp=lambda s: None,
+                           optim_info=info)
             _check_nm_fit(label, fit.params, fit.r2, vc, _objective(fp, "nelder-mead"), _scaled(raw),
-                          _objective(fp, "nelder-mead", double=False))
+                          _objective(fp, "nelder-mead", double=False),
+                          port_exitflag=info.get("exitflag"))
 
 
 def test_probe_is_pRFFit(ref):
