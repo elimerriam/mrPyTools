@@ -420,6 +420,25 @@
       ],
       "recorded": "2026-12-02 17:02:02-05:00"
     },
+    "afniprf6": {
+      "file": "reference_afniprf6.nii",
+      "sha256": "bb4607e02660475b980a6c40098d942bb16df78700b73c866c0620210894ce8b",
+      "size": 5677788,
+      "created": "2026-12-04 08:29:59",
+      "platform": "Darwin arm64",
+      "matlab_version": null,
+      "mrtools_commit": null,
+      "mrtools_modified": null,
+      "mrpytools_commit": "e6a095b0f7f36ac630944f12f655a65b96803fde",
+      "script": "afni_prf6_check.sh",
+      "arguments": [],
+      "recorded": "2026-12-04 08:35:16-05:00",
+      "afni_version": "Precompiled binary macos_13_ARM_clang: Dec  2 2026 (Version AFNI_26.3.14 'Philip the Arab')",
+      "mrpytools_modified": false,
+      "sidecar": "reference_afniprf6.json",
+      "sidecar_sha256": "f0358aedea3c6f09acda3e34daaffd080d05277de832658263dbb432094af674",
+      "failed": []
+    },
     "hrflib": {
       "file": "reference_hrflib.mat",
       "sha256": "00a41e6a2cec6c64ca4fd373e4a20ce90653a09d34e8305ad82d930bce5a4771",

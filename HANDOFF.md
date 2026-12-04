@@ -1001,10 +1001,9 @@ their four failures):
    part 4 did"): (h) hrflib (passes; recorded), (b) the pRF tests (440: all but the AFNI suite's
    4 pass -- one a reader bug fixed since, three the pre-2018 program's crash), (c) the GUI tests
    (176 passed), (a) the AFNI script's first sh run (the corrected model agrees; the pre-2018
-   program crashed). **Left**: (a) once more with script version 4 (the same command below; then
-   the main session records the reference -- `python tools/reference_manifest.py
-   --update=afniprf6` -- and runs the suite: the pre-2018 model's convention, what Silson et
-   al.'s original analyses computed); (e)-(g).
+   program crashed); DONE 08:29: (a) with version 4 -- all 28 AFNI runs ok, the suite 8 of 8,
+   recorded (the pre-2018 model's convention identified: docs/differences.md's table of the
+   ellipses it drew). **Left**: (e)-(g).
    (a) Session 14, the AFNI reference (a POSIX sh script since its tcsh version failed, run with
    sh from tcsh; AFNI on the PATH; ~1 minute, untimed; writes only
    validation/reference_afniprf6.nii and .json, and with the redirect its log -- README

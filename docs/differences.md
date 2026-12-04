@@ -4071,7 +4071,7 @@ tests/test_prf_reference.py, one GUI test in tests/test_gui.py):
   rfType asked, the shape overlays the fit's model does not have get NaN there.
 
 **The AFNI reference (suite afniprf6) -- run by the user on 2026-12-04: the corrected model
-agrees.** validation/afni_prf6_check.sh (a POSIX sh script; README.md, "Elliptical pRF: the AFNI
+agrees, the pre-2018 one is identified.** validation/afni_prf6_check.sh (a POSIX sh script; README.md, "Elliptical pRF: the AFNI
 reference") runs AFNI's get_afni_model_PRF_6 (Conv_PRF_6 v1.2) and, where AFNI has it,
 get_afni_model_PRF_6_BAD (the pre-2018 model) on a 101 x 101 stimulus for 14 designed parameter
 sets (validation/afni_prf6_cases.txt); tests/test_prf_elliptical_afni.py compares AFNI's own
@@ -4099,12 +4099,29 @@ takes no NT and assumes 144 stimulus frames (AFNI added NT to get_afni_model_PRF
 2020). Since the script's version 4 the pre-2018 runs get the 83 designed frames followed by 61
 blank ones (exactly 144; the corrected model keeps its 83), and its stand-in programs reproduce
 both the crash and AFNI 26's output, so that the permanent self-tests would have caught both.
-**Not yet run**: the pre-2018 model's comparisons -- which convention it had (expected from the
-v1.2 help: the major axis along y at theta 0, rotating clockwise, half the cross term), i.e. what
-the original 2018 analyses computed for the parameters they reported -- wait for his run of
-version 4. Its first min(83, printed) values are compared, up to one scale and one offset (its 61
-blank frames change the demeaning); without the program (a cmake build of AFNI may not make it)
-the sidecar says so and the two tests of the pre-2018 model skip.
+**The pre-2018 model** (his run of version 4, 2026-12-04 08:29: all 28 runs succeeded; the suite
+passes whole, 8 of 8; recorded in the manifest): its convention is the one expected from the v1.2
+help -- the ratio along y at theta 0, rotating clockwise, half the cross term -- identified among
+eight candidates from AFNI's own images and its time courses (the first 83 of its 144 values, up
+to one scale and one offset). So the parameters it reported describe another ellipse than the one
+it drew -- what the original 2018 analyses fitted, before Silson et al.'s correction re-ran them
+with the fixed code. The ellipses measured from AFNI's images (second moments, in AFNI's units;
+the requested sigma is the minor SD):
+
+| case | requested sigma, ratio, theta | v1.2 drew | pre-2018 drew |
+|---|---|---|---|
+| e_t0 | 0.080, 2.50, 0.0 deg | 0.0800, 2.50, 0.0 deg | 0.0799, 2.50, -90.0 deg |
+| e_tp4 | 0.070, 3.00, 45.0 deg | 0.0700, 3.00, 45.0 deg | 0.0793, 1.53, 45.0 deg |
+| e_tm4 | 0.070, 3.00, -45.0 deg | 0.0700, 3.00, -45.0 deg | 0.0793, 1.53, -45.0 deg |
+| e_t15 | 0.100, 2.00, 85.9 deg | 0.1000, 2.00, 85.9 deg | 0.1000, 1.99, 2.0 deg |
+| e_small | 0.025, 1.60, 17.2 deg | 0.0250, 1.60, 17.2 deg | 0.0255, 1.50, 80.6 deg |
+| e_oblique | 0.060, 2.00, 68.8 deg | 0.0600, 2.00, 68.8 deg | 0.0622, 1.70, 12.3 deg |
+| afni_help | 0.050, 5.00, 22.5 deg | 0.0500, 4.99, 22.5 deg | 0.0526, 2.53, 76.7 deg |
+
+(The large cases, whose Gaussians run off the image, are left out of the moments.) At theta 0 or
+90 deg the pre-2018 model only turned the ellipse by 90 deg; elsewhere it also shrank the ratio
+(3 at 45 deg drew 1.53) and moved the orientation. Without get_afni_model_PRF_6_BAD (a cmake
+build of AFNI may not make it) the sidecar says so and the two tests of the pre-2018 model skip.
 
 ### pRF (v2): the port's own HRF option 'GLMsingle library' (2026-12-03)
 
