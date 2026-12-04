@@ -8,9 +8,13 @@
 # parameters.
 #
 # Usage, from the repository's folder, with AFNI on the PATH (it needs no data; it should take
-# about a minute -- not timed yet: no version of it has run to its end on a computer with AFNI):
+# about a minute -- not timed yet):
 #
 #     sh validation/afni_prf6_check.sh
+#
+# Version 3 ran to its end on the work Mac on 2026-12-04 (AFNI_26.3.14): get_afni_model_PRF_6
+# worked for every case, and every run of get_afni_model_PRF_6_BAD crashed (exit status 139) --
+# it needs a stimulus of 144 frames, which version 4 gives it (below).
 #
 # POSIX sh (macOS's /bin/sh, dash, bash, zsh), so that it runs the same from any login shell. It
 # replaces a tcsh script that stopped on the user's Mac at its first here-document (tcsh ends one
@@ -29,11 +33,11 @@
 #                                       for each case and model the sub-bricks of the Gauss file
 #                                       AFNI writes (the Gaussian, the first stimulus mask)
 #   validation/reference_afniprf6.json  the sidecar: the AFNI version, the date, the platform,
-#                                       this script's version, the stimulus, the parameter
-#                                       table in AFNI's units, each run's exit status, output
-#                                       (the time course) and the number of values in it, error
-#                                       output and volumes, whether get_afni_model_PRF_6_BAD
-#                                       was there
+#                                       this script's version, the stimuli, the parameter
+#                                       table in AFNI's units, each run's exit status, output,
+#                                       error output (AFNI 26: the time course is in it), the
+#                                       number of values of the time course and the volumes,
+#                                       whether get_afni_model_PRF_6_BAD was there
 #
 # Everything else happens in a new temporary folder (mktemp -d in $TMPDIR, else /tmp), removed at
 # the end -- also on an error or an interrupt (Ctrl-C). A failed AFNI call is recorded in the
@@ -46,31 +50,48 @@
 #
 # How the model is driven (AFNI's help of model_conv_PRF_6.c and get_afni_model_PRF_6):
 #   AFNI_MODEL_PRF_STIM_DSET      a 2-D+time stimulus made here with 3dcalc: 101 x 101 pixels
-#                                 (odd, so that the centre is a pixel), 83 frames
+#                                 (odd, so that the centre is a pixel), 83 frames (stim+orig);
+#                                 for the runs of get_afni_model_PRF_6_BAD alone the same 83
+#                                 frames followed by 61 blank ones (stim_bad+orig: below)
 #   AFNI_CONVMODEL_REF            a delta, the single value 1: the model's time course is then
 #                                 A times the RF summed over each stimulus mask (AFNI demeans it)
 #   AFNI_MODEL_PRF_ON_GRID        NO: the exact parameters, not a precomputed grid
 #   AFNI_MODEL_PRF_PRECOMPUTE_EX  NO: exp computed, not looked up in a table
 #   AFNI_MODEL_PRF_GAUSS_FILE     the dataset the model writes its 2-D Gaussian into
-# get_afni_model_PRF_6 NT A x y sigma sigrat theta prints the time course; the pre-2018
+# get_afni_model_PRF_6 NT A x y sigma sigrat theta (NT = 83) prints the time course; the pre-2018
 # get_afni_model_PRF_6_BAD takes A x y sigma sigrat theta -- no NT, which AFNI added to
-# get_afni_model_PRF_6 alone (21 Jul 2020): how many values it prints is its own (the v1.2
-# model, model_conv_PRF_6.c, fills the first min(that many, the stimulus' frames), leaves the
-# rest 0 and demeans the whole; the pre-2018 model presumably likewise), recorded per run as
-# n_values. get_afni_model_PRF_6_BAD is optional (a cmake build of AFNI may not make it):
-# without it its runs are left out, the sidecar says so (bad_available false) and the tests of
-# the pre-2018 model skip. AFNI's units: x, y in [-1, 1] across the stimulus image, sigma
-# relative to its radius (1 = the radius), sigrat >= 1, theta in [-pi/2, pi/2).
+# get_afni_model_PRF_6 alone (21 Jul 2020): its time series is 144 frames long (tslen 144, as the
+# stimulus 'stim.144...' of AFNI's help example), and its model needs a stimulus of at least that
+# many frames (model_conv_PRF_6.c's reset_stim_aperture_dset refuses one with fewer, printing
+# "** PRF: dset nt = N, tslen = M", and conv_model goes on without it; the pre-2018 model printed
+# the same): given the 83 frames, every run printed "** PRF: dset nt = 83, tslen = 144" and
+# crashed (exit status 139; version 3 of this script, AFNI_26.3.14, 2026-12-04). So its runs get
+# exactly 144 frames, the 83 and then 61 blank ones (made as the rest, with 3dcalc and 3dTcat; the
+# sidecar's stimulus_bad): it should print 144 values, of which the first 83 are compared up to
+# one scale and one offset (the blank frames add nothing but a shift of the mean the model
+# subtracts). get_afni_model_PRF_6 keeps the 83 frames and NT = 83, its results comparable with
+# version 3's. AFNI 26 prints only "-- have nt = N" on stdout, and the
+# time course on stderr, after the model's messages, as one line "result:  v1  v2 ..."; the
+# sidecar records both streams and, per run, the number of values (n_values, counted by
+# afni_prf6_sidecar.awk: those of that line, or of an output of another form -- one value per
+# line, ...). get_afni_model_PRF_6_BAD is optional (a cmake build of AFNI may not make it):
+# without it its runs are left out (and its stimulus is not made), the sidecar says so
+# (bad_available false) and the tests of the pre-2018 model skip. AFNI's units: x, y in [-1, 1]
+# across the stimulus image, sigma relative to its radius (1 = the radius), sigrat >= 1, theta in
+# [-pi/2, pi/2).
 #
 # For tests only: MRPY_AFNI_PRF6_TEST_OUTDIR, when set, names an existing folder the two files
 # are written into instead of validation/ (tests/test_prf_elliptical_afni.py runs this script
 # with stand-in AFNI programs that way). Never set it to make the real reference.
 
 script_name=afni_prf6_check.sh
-script_version=3
+script_version=4
 suite=afniprf6
 n=101
 nt_expected=83
+# the length of get_afni_model_PRF_6_BAD's time series (its tslen: it takes no NT) -- the number
+# of frames its stimulus needs
+nt_bad=144
 
 # whatever the environment holds: the standard field separators, no CDPATH (cd would print the
 # folder and could go elsewhere), no file-name globbing anywhere (set -f: nothing here needs it),
@@ -331,6 +352,33 @@ if [ "$stim_ok" != 1 ]; then
     tail -n 20 log_stim.txt
     exit 1
 fi
+# get_afni_model_PRF_6_BAD's stimulus (its model needs nt_bad frames: the header): those frames,
+# then blank ones, made as they were (bytes, 0); not made without the program
+if [ "$have_bad" = 1 ]; then
+    npad=$((nt_bad - nt))
+    printf "== get_afni_model_PRF_6_BAD's stimulus: %s frames, those %s and %s blank ones (3dcalc, 3dTcat)\n" \
+           "$nt_bad" "$nt" "$npad"
+    3dcalc -a "jRandomDataset:${n},${n},1,${npad}" -datum byte -nscale -prefix stim_pad \
+           -expr "0" >> log_stim.txt 2>&1 < /dev/null || stim_ok=0
+    if [ "$stim_ok" = 1 ]; then
+        3dTcat -prefix stim_bad stim+orig stim_pad+orig >> log_stim.txt 2>&1 < /dev/null \
+            || stim_ok=0
+    fi
+    ntb=""
+    if [ "$stim_ok" = 1 ]; then
+        ntb=$(words "$(3dinfo -nt stim_bad+orig 2>> log_stim.txt < /dev/null)")
+        nvb=$(words "$(3dinfo -nv stim_bad+orig 2>> log_stim.txt < /dev/null)")
+        if [ "$ntb" != "$nt_bad" ] || [ "$nvb" != "$nt_bad" ]; then
+            stim_ok=0
+        fi
+    fi
+    if [ "$stim_ok" != 1 ]; then
+        printf "** making get_afni_model_PRF_6_BAD's stimulus failed (frames: '%s'); nothing was written. The end of its log:\n" \
+               "$ntb"
+        tail -n 20 log_stim.txt
+        exit 1
+    fi
+fi
 
 # the delta 'HRF', and the model's settings
 printf '1\n' > delta.1D
@@ -344,8 +392,14 @@ printf 'r\tny\t%s\n' "$n" >> records.tsv
 printf 'r\tnt\t%s\n' "$nt" >> records.tsv
 printf 'r\tstim_volumes\t[0, %s]\n' "$nt" >> records.tsv
 printf 'r\tstimulus\t%s\n' '{"made_with": "3dcalc -a jRandomDataset:101,101,1,K -datum byte -nscale, then 3dTcat; the reference holds a float copy", "values": "0 or 1", "frames": [{"first": 0, "count": 1, "kind": "marker", "expr": "within(i,70,100)*within(j,0,15)"}, {"first": 1, "count": 1, "kind": "blank", "expr": "0"}, {"first": 2, "count": 1, "kind": "full field", "expr": "1"}, {"first": 3, "count": 80, "kind": "bars", "expr": "within((i-50)*cos(d*PI/4)+(j-50)*sin(d*PI/4)-(10*l-45),-5.5,5.5)", "order": "d = 0..7 (outer), l = 0..9"}]}' >> records.tsv
-printf 'r\tenv\t%s\n' '{"AFNI_CONVMODEL_REF": "delta.1D: the single value 1", "AFNI_MODEL_PRF_STIM_DSET": "stim+orig", "AFNI_MODEL_PRF_ON_GRID": "NO", "AFNI_MODEL_PRF_PRECOMPUTE_EX": "NO", "AFNI_MODEL_DEBUG": "0", "AFNI_MODEL_PRF_GAUSS_FILE": "gauss_CASE_MODEL (AFNI format, one per run)", "AFNI_DONT_LOGFILE": "YES"}' >> records.tsv
-printf 'r\tprograms\t%s\n' '{"fixed": "get_afni_model_PRF_6 NT A x y sigma sigrat theta", "bad": "get_afni_model_PRF_6_BAD A x y sigma sigrat theta (no NT: how many values it prints is its own, n_values)"}' >> records.tsv
+# get_afni_model_PRF_6_BAD's stimulus (not in the reference file: the stimulus, then blank frames)
+if [ "$have_bad" = 1 ]; then
+    printf 'r\tstimulus_bad\t%s\n' '{"frames": 144, "dataset": "stim_bad+orig", "made_with": "3dcalc -a jRandomDataset:101,101,1,61 -datum byte -nscale -expr 0, then 3dTcat stim+orig and those", "parts": [{"first": 0, "count": 83, "kind": "the stimulus (stim_volumes)"}, {"first": 83, "count": 61, "kind": "blank", "expr": "0"}], "used_by": "get_afni_model_PRF_6_BAD alone (AFNI_MODEL_PRF_STIM_DSET for its runs; get_afni_model_PRF_6 keeps stim+orig and NT = 83)", "why": "get_afni_model_PRF_6_BAD takes no NT: its time series is 144 long (tslen) and its model needs at least that many stimulus frames; given the 83 (script version 3, AFNI_26.3.14, 2026-12-04) every run printed ** PRF: dset nt = 83, tslen = 144 and crashed, exit status 139", "compared": "the first 83 of the 144 values it prints, up to one scale and one offset"}' >> records.tsv
+else
+    printf 'r\tstimulus_bad\tnull\n' >> records.tsv
+fi
+printf 'r\tenv\t%s\n' '{"AFNI_CONVMODEL_REF": "delta.1D: the single value 1", "AFNI_MODEL_PRF_STIM_DSET": "stim+orig; stim_bad+orig for the runs of get_afni_model_PRF_6_BAD (stimulus_bad)", "AFNI_MODEL_PRF_ON_GRID": "NO", "AFNI_MODEL_PRF_PRECOMPUTE_EX": "NO", "AFNI_MODEL_DEBUG": "0", "AFNI_MODEL_PRF_GAUSS_FILE": "gauss_CASE_MODEL (AFNI format, one per run)", "AFNI_DONT_LOGFILE": "YES"}' >> records.tsv
+printf 'r\tprograms\t%s\n' '{"fixed": "get_afni_model_PRF_6 NT A x y sigma sigrat theta", "bad": "get_afni_model_PRF_6_BAD A x y sigma sigrat theta (no NT: its time series is 144 long; run on stimulus_bad; the number of values it printed is n_values)"}' >> records.tsv
 
 # ------------------------------------------------------------------- the runs
 # one case per line of afni_prf6_cases.txt (# lines are comments): name, role, A, x, y, sigma,
@@ -396,10 +450,11 @@ while IFS= read -r line || [ -n "$line" ]; do
             st=$?
             errs_fixed="$errs_fixed err_$run.txt"
         else
+            # its own stimulus, for this command alone (an assignment before a program's name)
             prog=get_afni_model_PRF_6_BAD
             args="$A $x $y $sg $sr $th"
-            get_afni_model_PRF_6_BAD "$A" "$x" "$y" "$sg" "$sr" "$th" \
-                > "tc_$run.txt" 2> "err_$run.txt" < /dev/null
+            AFNI_MODEL_PRF_STIM_DSET=stim_bad+orig get_afni_model_PRF_6_BAD "$A" "$x" "$y" \
+                "$sg" "$sr" "$th" > "tc_$run.txt" 2> "err_$run.txt" < /dev/null
             st=$?
             errs_bad="$errs_bad err_$run.txt"
         fi
@@ -419,8 +474,9 @@ while IFS= read -r line || [ -n "$line" ]; do
             why=""
         elif [ -z "$gds" ]; then
             why="no Gauss file (gauss_$run+orig.HEAD or gauss_$run.nii)"
-        elif [ ! -s "tc_$run.txt" ]; then
-            why="no output (the time course)"
+        elif [ ! -s "tc_$run.txt" ] && ! grep -q '^[[:space:]]*result:' "err_$run.txt"; then
+            # (AFNI 26 prints the time course on stderr, as a line 'result: ...')
+            why="no time course: no output, and no line 'result: ...' in the error output"
         else
             nv=$(words "$(3dinfo -nv "$gds" 2> /dev/null < /dev/null)")
             case $nv in

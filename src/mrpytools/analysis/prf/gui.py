@@ -84,8 +84,9 @@ PORT_ONLY_RF_TYPES = ("gaussian-elliptical",)
 RF_TYPES = MATLAB_RF_TYPES + list(PORT_ONLY_RF_TYPES)
 #: what the rfType row's help says of mrPyTools' own choice, after MATLAB's text (no '=' in it:
 #: tests/test_prf_reference.py compares the rows' 'key=value' options with MATLAB's). Nothing
-#: in it says the port's theta is AFNI's in sign or orientation: validation/afni_prf6_check.tcsh,
-#: which would compare the two, has not been run yet.
+#: in it says the port's theta is AFNI's in sign or orientation on a screen (that depends on a
+#: stimulus dataset's layout); on AFNI's own images they agree (validation/afni_prf6_check.sh,
+#: run by the user on 2026-12-04: docs/differences.md, "The AFNI reference").
 ELLIPTICAL_HELP = ("gaussian-elliptical (mrPyTools' own: MATLAB's pRFv2 cannot fit it, and its "
                    "pRFPlot and Continue cannot use the analysis) fits an elliptical gaussian "
                    "with Conv_PRF_6's parameterisation (Silson et al. 2018, corrected), in "

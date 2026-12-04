@@ -3655,8 +3655,9 @@ sin(theta)`, `v = -dx sin(theta) + dy cos(theta)`, `dx = X - x`, `dy = Y - y`
 (`models.elliptical_rf`). Parameters (`paramNames`): x, y, rfWidth = s, the SD along the minor axis
 (Conv_PRF_6's sigma), sigmaRatio = R, the major SD over the minor (its sigrat, >= 1), theta, the
 counter-clockwise angle of the major axis from +x in radians, in [-pi/2, pi/2) in the results (a
-rotation by pi is no change) -- whether that is AFNI's theta in sign and orientation on AFNI's own
-images is what the AFNI reference below will show (not run yet). The model's name is
+rotation by pi is no change) -- AFNI's theta in sign and orientation on AFNI's own images: its
+Conv_PRF_6 v1.2 draws exactly this RF (the AFNI reference below, run by the user on 2026-12-04).
+The model's name is
 pRF_elliptical; there is no MATLAB file. **MATLAB's pRFv2 cannot fit it** (its prfModel's
 `otherwise` would run pRF_divNorm), **and MATLAB's pRFPlot (a voxel's figure) and Continue cannot
 use an analysis of it** (they run pRF_divNorm and stop); MATLAB loads such an analysis and shows
@@ -4045,8 +4046,9 @@ tests/test_prf_reference.py, one GUI test in tests/test_gui.py):
   major axis' angle counter-clockwise from horizontal, in radians; its overlay in degrees). Noise
   elongates the fits, with every algorithm, and small pRFs (1 deg or less) often end as needles:
   read the shape only where sigmaRatio exceeds what tools/prf_elliptical_recovery.py gives for
-  circles with your stimulus." Nothing in it says that the port's theta is AFNI's in sign or
-  orientation: validation/afni_prf6_check.sh, which compares the two, has not run with AFNI yet.
+  circles with your stimulus." (AFNI's own images agree since 2026-12-04: the AFNI reference
+  below; the help still makes no claim about a screen's orientation, which depends on how a
+  stimulus dataset is laid out.)
   tests/test_prf_reference.py's dialog-row test compares MATLAB's recorded choices with the
   port's: MATLAB's seven, then this one.
 * **pRFPlot**: the title's first line adds the voxel's sigmaRatio and theta (degrees; MATLAB's
@@ -4068,31 +4070,41 @@ tests/test_prf_reference.py, one GUI test in tests/test_gui.py):
   `overlay_values` (for the model files params[2], MATLAB's fit.std); with Shift and another
   rfType asked, the shape overlays the fit's model does not have get NaN there.
 
-**The AFNI reference (suite afniprf6) -- NOT RUN YET.** validation/afni_prf6_check.sh (a POSIX sh
-script; README.md, "Elliptical pRF: the AFNI reference") runs AFNI's get_afni_model_PRF_6
-(Conv_PRF_6 v1.2) and, where AFNI has it, get_afni_model_PRF_6_BAD (the pre-2018 model) on a
-101 x 101 stimulus for 14 designed parameter sets (validation/afni_prf6_cases.txt);
-tests/test_prf_elliptical_afni.py compares AFNI's own Gaussian images
-and time courses with the port's. Run, it will prove: AFNI's pixel -> (x, y) mapping, inferred
-from the circular cases alone (one of 16 candidates must fit), and with it that elliptical_rf is
-Conv_PRF_6's RF -- every image to AFNI's float32 rounding, theta's sign and the major axis'
-direction included (the elliptical cases reject theta negated, the major axis along y at theta 0
-and the image transposed by more than 1000 times the tolerance) --; that every time course is the
-port's stimulus product (the scale A over the RF's sum, AFNI's demeaning); and which convention
-the pre-2018 model had -- what the original 2018 analyses computed for the parameters they
-reported. Expected, asserted by the tests from AFNI's source and help, to be confirmed or corrected
-by the run: x from the first pixel index and y from the second, -1 + 2k/(n-1) (model_conv_PRF_6.c's
-wscale = 2/(nx-1)); the pre-2018 model's major axis along y at theta 0, rotating clockwise, with
-half the cross term (the v1.2 help: "Previously y/x had it along the y-axis", "Rotations are now
-CCW", "... + 2*B()() + ..."). get_afni_model_PRF_6_BAD takes no NT (AFNI added it to
-get_afni_model_PRF_6 alone, 21 Jul 2020) and prints a number of values of its own (the sidecar's
-n_values): its first min(83, that) values are compared; without the program (a cmake build of AFNI
-may not make it) the sidecar says so and the two tests of the pre-2018 model skip. Until the run,
-the tests are proven only on fake references made from a transcription of AFNI's source (they
-pass on correct fakes, with and without the pre-2018 program, and fail on broken ones) and on
-the script itself, run with the system's sh and stand-in AFNI programs that draw that
-transcription's ellipse: every test of the suite passes on the reference it writes (which proves
-the script's plumbing -- stimulus, arguments, records, volume order -- not AFNI's numbers).
+**The AFNI reference (suite afniprf6) -- run by the user on 2026-12-04: the corrected model
+agrees.** validation/afni_prf6_check.sh (a POSIX sh script; README.md, "Elliptical pRF: the AFNI
+reference") runs AFNI's get_afni_model_PRF_6 (Conv_PRF_6 v1.2) and, where AFNI has it,
+get_afni_model_PRF_6_BAD (the pre-2018 model) on a 101 x 101 stimulus for 14 designed parameter
+sets (validation/afni_prf6_cases.txt); tests/test_prf_elliptical_afni.py compares AFNI's own
+Gaussian images and time courses with the port's. His run (AFNI_26.3.14 'Philip the Arab',
+macos_13_ARM_clang, his Mac; validation/reference_afniprf6.nii and .json) proves for the
+corrected model: **AFNI's pixel -> (x, y) mapping is the expected one** -- x from the first pixel
+index and y from the second, -1 + 2k/(n-1) (model_conv_PRF_6.c's wscale = 2/(nx-1)), inferred
+from the circular cases alone (one of 16 candidates fits) --; **every Gaussian image is
+elliptical_rf's** at AFNI's parameters converted to that grid, to AFNI's float32 rounding, theta's
+sign and the major axis' direction included (the elliptical cases reject theta negated, the
+major axis along y at theta 0 and the image transposed); and **every time course is the port's
+stimulus product exactly** -- A times the RF summed over each frame's mask over the RF's sum,
+demeaned (AFNI's arithmetic as the test transcribes it reproduces 1156 of AFNI's 1162 printed
+values exactly and the rest to 1e-6). So 'gaussian-elliptical' computes exactly the ellipse of
+Conv_PRF_6 v1.2, the model of Silson et al.'s correction, in AFNI's own (x, y) coordinates of the
+stimulus image. Whether AFNI's +y is up or down on a screen depends on how a stimulus dataset is
+laid out (model_conv_PRF_6.c's help recommends an LSA dataset, 'keeping L and S as negatives':
+then +y would point down on the screen and AFNI's counter-clockwise theta be clockwise in visual
+space): a reader comparing Silson et al.'s published angles with the port's (x right, y up)
+must check that layout. Two things his first run taught: AFNI 26 prints only '-- have nt = N'
+on stdout and the time course on stderr, after its messages, as one line 'result: ...' (the test
+and the sidecar's counting read it there since 2026-12-04); and **get_afni_model_PRF_6_BAD
+crashed** (exit 139, a segfault) after "** PRF: dset nt = 83, tslen = 144": the pre-2018 program
+takes no NT and assumes 144 stimulus frames (AFNI added NT to get_afni_model_PRF_6 alone, 21 Jul
+2020). Since the script's version 4 the pre-2018 runs get the 83 designed frames followed by 61
+blank ones (exactly 144; the corrected model keeps its 83), and its stand-in programs reproduce
+both the crash and AFNI 26's output, so that the permanent self-tests would have caught both.
+**Not yet run**: the pre-2018 model's comparisons -- which convention it had (expected from the
+v1.2 help: the major axis along y at theta 0, rotating clockwise, half the cross term), i.e. what
+the original 2018 analyses computed for the parameters they reported -- wait for his run of
+version 4. Its first min(83, printed) values are compared, up to one scale and one offset (its 61
+blank frames change the demeaning); without the program (a cmake build of AFNI may not make it)
+the sidecar says so and the two tests of the pre-2018 model skip.
 
 ### pRF (v2): the port's own HRF option 'GLMsingle library' (2026-12-03)
 
@@ -4400,8 +4412,18 @@ driver's memory-mapped prefit as they are.
 
 #### MATLAB check of the library (validation/hrflib_check.m, suite 'hrflib')
 
-(Another agent's: to be written with the check's result -- getcanonicalhrflibrary and the
-library file against GLMsingle in MATLAB.)
+**Run by the user on 2026-12-04 (MATLAB R2025b Update 7): the port is GLMsingle's MATLAB.**
+validation/hrflib_check.m records GLMsingle's own getcanonicalhrflibrary (his copy,
+~/proj/GLMsingle, commit 1ab54a6) for 119 designed (duration, TR) pairs -- durations 0-4 s incl.
+0.25 and 1.25 s, where MATLAB's round and round-half-to-even differ, TRs 0.1-3 s incl. ones that
+do not divide 50 s, and (1.5 s, 1.5 s), his stimulus' step --, the stages of three of them, and
+MATLAB's interp1 'pchip' on 27 designed vectors (every branch of pchip's slopes and end
+corrections, flat steps, sign changes, uneven spacing, 2 and 3 points, queries at knots and
+ends); tests/test_prf_hrflibrary_reference.py compares the port with all of it: the library file
+is GLMsingle's (its SHA-256), the query times MATLAB's colon, getcanonicalhrflibrary within 0.06
+eps of the scale (0.0078 of its derived tolerance, 2(k+3) eps), pchip within 1 eps of the
+series' scale (0.125 of its tolerance, 8 eps), the convolution and the stages exact. Recorded in
+validation/reference_manifest.json; the comparison passes on his Mac and here.
 
 #### The application side of the HRF option (driver, pRFGUI, pRFPlot)
 

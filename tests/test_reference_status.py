@@ -308,7 +308,7 @@ def test_require_reference_fails_a_present_file_nothing_was_compared_with(fake):
 
 
 # ----------------------------------------------------------------------------- a sidecar suite
-#: a sidecar as validation/afni_prf6_check.tcsh writes one (the fields tests/_reference.py reads)
+#: a sidecar as validation/afni_prf6_check.sh writes one (the fields tests/_reference.py reads)
 SIDECAR = {"format": 1, "suite": "delta", "script": "delta_check.tcsh", "script_version": 1,
            "arguments": [], "date": "2026-12-04 10:11:12", "utc_offset": "-0500",
            "platform": "Darwin arm64",

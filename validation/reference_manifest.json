@@ -419,6 +419,20 @@
         "6.0"
       ],
       "recorded": "2026-12-02 17:02:02-05:00"
+    },
+    "hrflib": {
+      "file": "reference_hrflib.mat",
+      "sha256": "00a41e6a2cec6c64ca4fd373e4a20ce90653a09d34e8305ad82d930bce5a4771",
+      "size": 2108956,
+      "created": "2026-12-04 07:19:47",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "752d4541e6157e8402ce3bdc57adc667da258d92",
+      "script": "hrflib_check.m",
+      "arguments": [],
+      "recorded": "2026-12-04 08:00:08-05:00"
     }
   }
 }

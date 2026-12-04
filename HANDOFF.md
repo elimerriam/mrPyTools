@@ -9,7 +9,13 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-04 (night), session 14 part 3: **the AFNI script's failure explained and
+Last updated: 2026-12-04 (morning), session 14 part 4: his runs of 07:19-07:26 read --
+**AFNI's own Conv_PRF_6 v1.2 draws exactly the port's elliptical RF** (images to float32
+rounding, the pixel mapping as expected, time courses exact; the pre-2018 program crashed on 83
+frames: script version 4 gives it 144, his re-run pending), **the HRF library is GLMsingle's
+MATLAB to 0.06 eps** (hrflib recorded), every GUI test (176) and every other pRF test passes;
+next: his proposal request for model comparison (notes/08_prf_model_comparison.md). Before:
+2026-12-04 (night), session 14 part 3: **the AFNI script's failure explained and
 the script rewritten in POSIX sh** (tcsh needs a quoted here-document's end line quoted too; the
 sh version runs end to end here with stand-in AFNI programs), and **the GLMsingle HRF library**
 -- his request "use the HRF library from glmsingle to choose the best HRF for each particular
@@ -146,6 +152,34 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 14 part 4 did (2026-12-04, morning): his AFNI and MATLAB runs read
+
+His runs of 07:19-07:26 (validation/reference_afniprf6.nii / .json, validation/reference_hrflib.mat,
+validation/out/prf_session15.xml, gui_results.xml; his data unchanged; the commits pushed):
+- **hrflib**: GLMsingle's MATLAB getcanonicalhrflibrary (119 duration/TR pairs) and interp1
+  'pchip' (27 cases) against the port: within 0.06 eps of the scale and 1 eps; the library file
+  GLMsingle's. Recorded in the manifest; passes on his Mac and here.
+- **AFNI (afniprf6)**: AFNI_26.3.14; the corrected model's 14 runs all succeeded, and **5 of the
+  suite's 8 tests pass**: the pixel -> (x, y) mapping is the expected one, every Gaussian image is
+  elliptical_rf's to float32 rounding (theta's sign and the major axis included), every time
+  course is the port's stimulus product exactly (after a fix of the test's reader: AFNI 26 prints
+  the time course on stderr as one line 'result: ...', stdout only '-- have nt = N'). The other
+  three failed because **get_afni_model_PRF_6_BAD crashed** (exit 139) after "** PRF: dset nt =
+  83, tslen = 144": the pre-2018 program has no NT and assumes 144 frames. A Fable agent made
+  script version 4 (the pre-2018 runs get the 83 frames + 61 blank ones; the corrected model keeps
+  83; the sidecar's value counting reads 'result:' lines; a run whose time course is on stderr
+  counts as OK) and stand-ins that crash like it unless given 144 frames and print like AFNI 26
+  (self-tests: 32 pass; the old behaviour fails them). docs/differences.md's AFNI paragraph
+  rewritten from the result (AFNI's +y on a screen depends on the stimulus dataset's layout: LSA,
+  as AFNI recommends, would make it point down -- a caveat for comparing published angles).
+- The pRF tests otherwise all pass on his Mac (436 of 440: the four AFNI ones above); the GUI
+  tests 176 passed (the hrfType and elliptical rows included).
+- Then (his message during this part): "propose an approach for doing model comparison to
+  compare the various pRF models statistically, given the different numbers of parameters across
+  models. For example, I want to compare the CSS model to the divNorm model, both run with the
+  hrf library (using the particular hrf that maximizes the fit for that particular model)" --
+  notes/08_prf_model_comparison.md.
 
 ## What session 14 part 3 did (2026-12-03 night to 12-04): the AFNI script; the GLMsingle HRF library
 
@@ -963,11 +997,14 @@ their four failures):
 
 0000. **Sessions 13 and 14 (pRF speed; the elliptical model; the HRF library, 2026-12-03/04):
    his runs** (none writes into a session). DONE 2026-12-03 20:16-20:39: the pRF and GUI tests of
-   sessions 13-14 part 2 and the benchmark (d). **Left, in this order**: (a) the AFNI script, now
-   in sh (its tcsh version's failure: "What session 14 part 3 did"); (h) the MATLAB check of the
-   HRF library; (b) and (c) once more, now with the HRF library; then (e)-(g). After (a) and (h)
-   the main session runs the manifest updates and the reference tests itself (the repository is
-   shared with the sandbox).
+   sessions 13-14 part 2 and the benchmark (d). DONE 2026-12-04 07:19-07:26 ("What session 14
+   part 4 did"): (h) hrflib (passes; recorded), (b) the pRF tests (440: all but the AFNI suite's
+   4 pass -- one a reader bug fixed since, three the pre-2018 program's crash), (c) the GUI tests
+   (176 passed), (a) the AFNI script's first sh run (the corrected model agrees; the pre-2018
+   program crashed). **Left**: (a) once more with script version 4 (the same command below; then
+   the main session records the reference -- `python tools/reference_manifest.py
+   --update=afniprf6` -- and runs the suite: the pre-2018 model's convention, what Silson et
+   al.'s original analyses computed); (e)-(g).
    (a) Session 14, the AFNI reference (a POSIX sh script since its tcsh version failed, run with
    sh from tcsh; AFNI on the PATH; ~1 minute, untimed; writes only
    validation/reference_afniprf6.nii and .json, and with the redirect its log -- README

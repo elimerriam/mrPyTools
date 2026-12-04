@@ -355,7 +355,8 @@ def test_prf_gui_lists_the_elliptical_rftype(tmp_path, prf_session_dir, monkeypa
     """pRFGUI's rfType popup: MATLAB's seven choices in its order, then 'gaussian-elliptical'
     (models.RF_TYPES' order); the default stays 'gaussian'; the row's help says what the extra
     choice is -- Conv_PRF_6's parameterisation (Silson et al. 2018, corrected), in degrees; no
-    claim that its theta is AFNI's (validation/afni_prf6_check.tcsh has not been run); noise
+    claim that its theta is AFNI's on a screen (validation/afni_prf6_check.sh compares AFNI's
+    images, not screens); noise
     elongates the fits with every algorithm, the threshold from the simulation tool; no
     algorithm recommended -- with no '=' (the reference test compares the 'key=value'
     options); chosen in the dialog it reaches params.pRFFit."""

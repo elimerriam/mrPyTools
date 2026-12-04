@@ -1,9 +1,10 @@
 """AFNI's elliptical pRF model against mrPyTools': the reference suite 'afniprf6'.
 
-validation/afni_prf6_check.sh -- run once on a Mac with AFNI (README.md, "Elliptical pRF: the
-AFNI reference"; NOT RUN YET: until then these tests are proven only on the fake references
-and the stand-in runs below) -- writes validation/reference_afniprf6.nii and its sidecar
-reference_afniprf6.json:
+validation/afni_prf6_check.sh -- run on a Mac with AFNI (README.md, "Elliptical pRF: the AFNI
+reference"; first on the work Mac on 2026-12-04, version 3 of the script, AFNI_26.3.14: the
+v1.2 model's tests pass on AFNI's output, and every run of get_afni_model_PRF_6_BAD crashed on
+the 83-frame stimulus, which version 4 replaces for it by 144 frames) -- writes
+validation/reference_afniprf6.nii and its sidecar reference_afniprf6.json:
 AFNI's own 2-D Gaussian images (the Gauss file AFNI_MODEL_PRF_GAUSS_FILE names) and model time
 courses (get_afni_model_PRF_6 with a delta 'HRF') of Conv_PRF_6 -- version 1.2 of 20 Jun 2018,
 the ellipse as corrected after Silson, Reynolds, Kravitz & Baker (2018, J Neurosci 38:2294;
@@ -38,24 +39,30 @@ of the pre-2018 model skip with that reason), for a designed table of parameters
    the parameters that convention implies (:func:`convention_parameters`) -- what the original
    2018 analyses computed -- and NOT the port's at the parameters they reported.
    get_afni_model_PRF_6_BAD takes no NT (AFNI added it to get_afni_model_PRF_6 alone, 21 Jul
-   2020) and prints a number of values of its own (the sidecar's n_values): its first
-   min(NT, that number) values are compared (:func:`leading_values`).
+   2020): its time series is 144 long and its model needs a stimulus of at least that many
+   frames (given the 83, AFNI 26.3.14 crashed), so the script gives it the 83 designed frames
+   followed by 61 blank ones; of the values it prints (the sidecar's n_values: 144) the first
+   min(83, that number) are compared (:func:`leading_values`).
 
 Without the reference these tests skip with the suite's reason (fail with --require-reference).
 The self-tests below the class are not part of the suite: they run everywhere and prove the
 checks on fake references made here, in the script's exact format (its JSON writer,
-validation/afni_prf6_sidecar.awk, makes the sidecar), from a transcription of AFNI's source
-(model_conv_PRF_6.c's get_ABC and compute_e_x_grid in float32): the checks -- and the suite's
+validation/afni_prf6_sidecar.awk, makes the sidecar; the programs' output as AFNI 26 prints it,
+and in the other forms the readers accept), from a transcription of AFNI's source
+(model_conv_PRF_6.c's get_ABC and compute_e_x_grid in float32, which reproduces AFNI 26.3.14's
+printed time courses to the last digit: :data:`AFNI26_FIXED`): the checks -- and the suite's
 test methods themselves -- pass on a correct fake (with a flipped axis, and transposed as a
-whole; with get_afni_model_PRF_6_BAD printing 100, 83 or 50 values, or absent: its tests then
+whole; with get_afni_model_PRF_6_BAD printing 144, 83 or 50 values, or absent: its tests then
 skip) and fail on one with the wrong sign of theta, the ratio along the other axis, the
 elliptical images transposed, a pre-2018 model of the corrected convention, or a
 get_afni_model_PRF_6_BAD that printed too few values (a readable message). And they run the
 script itself (where a POSIX sh is: the system's /bin/sh and tools, on a Mac those the user's
 run uses) with stand-in AFNI programs (:data:`STANDIN_SOURCE`, drawing the documented v1.2
-ellipse; never AFNI, never git) and its test-only output folder: the reference it writes, the
-failures it records, the cases where it writes nothing (stimulus or 3dTcat failing, an
-interrupt, no AFNI), and every test of the suite on its output.
+ellipse and printing as AFNI 26 does; their get_afni_model_PRF_6_BAD crashes as AFNI's did
+unless given 144 frames; never AFNI, never git) and its test-only output folder: the reference
+it writes, the failures it records, the cases where it writes nothing (a stimulus or 3dTcat
+failing, an interrupt, no AFNI), every test of the suite on its output -- and version 3's
+stimulus for get_afni_model_PRF_6_BAD failing as it failed with AFNI on 2026-12-04.
 """
 
 import functools
@@ -118,6 +125,13 @@ TRANSFORMS = ("identity", "flip i", "flip j", "flip both", "transpose", "transpo
               "transpose, flip j", "transpose, flip both")
 MODELS = ("fixed", "bad")
 PROGRAMS = {"fixed": "get_afni_model_PRF_6", "bad": "get_afni_model_PRF_6_BAD"}
+#: the length of get_afni_model_PRF_6_BAD's time series (it takes no NT): its model needs a
+#: stimulus of at least that many frames; the script gives it the 83 designed frames followed by
+#: 61 blank ones since version 4 (validation/afni_prf6_check.sh, its header)
+NT_BAD = 144
+#: the models' version lines, as AFNI 26.3.14 prints them on stderr
+MODEL_VERSIONS = {"fixed": "++ model_conv_PRF_6, version 1.2, 20 Jun, 2018",
+                  "bad": "++ model_conv_PRF_6_BAD, version 1.3, 21 Jun, 2018"}
 
 
 # ==============================================================================================
@@ -249,7 +263,9 @@ def measured_form(img, X, Y, x0, y0, floor=1e-3):
     return {"s": s, "ratio": ratio, "theta": theta, "kx": kx, "ky": ky}
 
 
-_NUMBER = re.compile(r"^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$|^[-+]?(?:nan|inf)$", re.I)
+#: a printed number (C's "%f", "%g", nan, inf): validation/afni_prf6_sidecar.awk's isnum
+_NUMBER = re.compile(r"^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$|^[-+]?(?:nan|inf(?:inity)?)$",
+                     re.I)
 _PARTS = re.compile(r"^[-+]?\d*(?:\.(\d*))?(?:[eE]([-+]?\d+))?$")
 
 
@@ -259,6 +275,36 @@ def _quantum(word) -> float:
     if m is None:
         return math.inf
     return 10.0 ** (int(m.group(2) or 0) - len(m.group(1) or ""))
+
+
+_RESULT = re.compile(r"^\s*result:(.*)$")
+#: AFNI's complaint about a stimulus shorter than the model's time series
+#: (model_conv_PRF_6.c's reset_stim_aperture_dset)
+_SHORT_STIMULUS = re.compile(r"\*\* PRF: dset nt = (\d+), tslen = (\d+)")
+
+
+def result_text(stdout, stderr):
+    """The model time course a get_afni_model_PRF_6* program printed, as one line of values: AFNI
+    26.3.14 (the user's run of 2026-12-04) prints only '-- have nt = N' on stdout and the time
+    course on stderr, after the model's own messages, as a line 'result:' followed by all the
+    values (here followed by lines that hold only numbers, should a build wrap it). Without such
+    a line -- in either stream -- the stdout as it is (one value per line, 'index value' lines,
+    one line of values: :func:`parse_values`). validation/afni_prf6_sidecar.awk counts the
+    sidecar's n_values the same way."""
+    for text in (stderr, stdout):
+        lines = (text or "").splitlines()
+        for i, line in enumerate(lines):
+            m = _RESULT.match(line)
+            if m is None:
+                continue
+            words = m.group(1).split()
+            for nxt in lines[i + 1:]:
+                w = nxt.split()
+                if not w or not all(_NUMBER.match(x) for x in w):
+                    break
+                words += w
+            return " ".join(words)
+    return stdout or ""
 
 
 def parse_values(text):
@@ -300,17 +346,21 @@ def parse_time_course(text, nt):
 def leading_values(text, nt, minimum=MIN_VALUES):
     """``(values, quanta, n_printed)``: the first min(nt, n_printed) values of a program that
     prints a number of values of its own -- get_afni_model_PRF_6_BAD has no NT argument (AFNI
-    added it to get_afni_model_PRF_6 alone, 21 Jul 2020). With a delta 'HRF' each value is A
-    times the RF summed over its own frame's mask, minus one mean over all the values the program
-    holds (the v1.2 model, model_conv_PRF_6.c, fills the first min(its length, the stimulus'
-    frames), leaves the rest 0 and demeans the whole): the first values are the stimulus' first
-    frames up to one offset, which the shape check fits; values beyond the stimulus' nt frames
-    are not compared. ValueError, saying what it printed, when it is fewer than ``minimum``."""
+    added it to get_afni_model_PRF_6 alone, 21 Jul 2020): its time series is :data:`NT_BAD`
+    long, and the script gives it a stimulus of as many frames, the stimulus' nt designed ones
+    followed by blank ones. With a delta 'HRF' each value is A times the RF summed over its own
+    frame's mask, minus one mean over all the values the program holds (the v1.2 model,
+    model_conv_PRF_6.c, fills the first min(its length, the stimulus' frames) and demeans the
+    whole; a blank frame's value is 0 before that): the first nt values are the designed frames'
+    up to one offset, which the shape check fits; the values beyond them (blank frames, or no
+    frame) are not compared. ValueError, saying what it printed, when it is fewer than
+    ``minimum``."""
     tc, quanta = parse_values(text)
     if tc.size < minimum:
         raise ValueError(f"the program printed {tc.size} values: at least {minimum} are needed "
-                         f"(the stimulus has {nt} frames; get_afni_model_PRF_6_BAD takes no NT "
-                         "and prints a number of values of its own -- the sidecar's n_values)")
+                         f"(the stimulus has {nt} frames; get_afni_model_PRF_6_BAD takes no NT: "
+                         f"given its stimulus of {NT_BAD} frames it should print {NT_BAD} -- "
+                         "the sidecar's n_values)")
     n = min(nt, tc.size)
     return tc[:n], quanta[:n], int(tc.size)
 
@@ -346,6 +396,13 @@ class Case:
 
     def stdout(self, model) -> str:
         return (self.runs.get(model) or {}).get("stdout") or ""
+
+    def stderr(self, model) -> str:
+        return (self.runs.get(model) or {}).get("stderr") or ""
+
+    def output(self, model) -> str:
+        """The run's time course as text :func:`parse_values` reads (:func:`result_text`)."""
+        return result_text(self.stdout(model), self.stderr(model))
 
     def n_values(self, model):
         """How many values the run printed, as the script counted them (None: not recorded)."""
@@ -414,8 +471,26 @@ class Check:
                     r = c.runs.get(m) or {}
                     err = " / ".join((r.get("stderr") or "no error output").splitlines()[-6:])
                     out.append(f"{c.name}/{m}: {r.get('program', PROGRAMS[m])} "
-                               f"{r.get('arguments', '')} (exit status {r.get('status')}): {err}")
+                               f"{r.get('arguments', '')} (exit status {r.get('status')}): {err}"
+                               + self.short_stimulus(r))
         return out
+
+    def short_stimulus(self, run) -> str:
+        """For a run whose stimulus AFNI found too short ('** PRF: dset nt = N, tslen = M',
+        model_conv_PRF_6.c's reset_stim_aperture_dset; the model then crashes): what it needs --
+        and, for a reference made before version 4 of the script, that version 4 gives
+        get_afni_model_PRF_6_BAD 144 frames. Else ''."""
+        m = _SHORT_STIMULUS.search(run.get("stderr") or "")
+        if m is None or int(m.group(1)) >= int(m.group(2)):
+            return ""
+        note = (f" -- AFNI's model needs a stimulus of at least {m.group(2)} frames, it was given "
+                f"{m.group(1)}")
+        version = self.ref.meta.get("script_version")
+        if isinstance(version, int) and version < 4:
+            note += (f" (version {version} of the script gave get_afni_model_PRF_6_BAD the "
+                     f"{self.ref.nt}-frame stimulus; version 4 gives it {NT_BAD} frames: run sh "
+                     "validation/afni_prf6_check.sh again)")
+        return note
 
     def consistency(self) -> list:
         ref, meta, out = self.ref, self.ref.meta, []
@@ -535,9 +610,9 @@ class Check:
         """Each run's time course against the port's stimulus product with the RF of
         ``convention`` (the model's): the shape (one scale, one offset) always; with ``exact``
         (the corrected model) also AFNI's demeaning and unit-sum scale, A * product / RF sum.
-        get_afni_model_PRF_6 is given NT and must print NT values; get_afni_model_PRF_6_BAD
-        prints a number of its own, whose first min(NT, that) are compared
-        (:func:`leading_values`)."""
+        get_afni_model_PRF_6 is given NT and must print NT values; get_afni_model_PRF_6_BAD (no
+        NT) prints its own number, NT_BAD on its stimulus of NT_BAD frames, of which the first
+        min(NT, that) -- the designed frames -- are compared (:func:`leading_values`)."""
         X, Y = pixel_grids(self.ref.n, mapping)
         op = models.prepare_stim([MatStruct(im=self.frames(layout))], double=True)
         out = []
@@ -546,9 +621,9 @@ class Check:
             rf = models.elliptical_rf(X, Y, c.x, c.y, s, ratio, theta)
             try:
                 if model == "fixed":
-                    tc, quanta = parse_time_course(c.stdout(model), self.ref.nt)
+                    tc, quanta = parse_time_course(c.output(model), self.ref.nt)
                 else:
-                    tc, quanta, _ = leading_values(c.stdout(model), self.ref.nt)
+                    tc, quanta, _ = leading_values(c.output(model), self.ref.nt)
             except ValueError as e:
                 counted = c.n_values(model)
                 out.append(f"{c.name}/{model}: {PROGRAMS[model]}: {e}"
@@ -595,6 +670,10 @@ class Check:
             return None, False, ["no pixel -> (x, y) mapping (above)"], {}
         X, Y = pixel_grids(self.ref.n, mapping)
         cases = self.cases("bad")
+        if not cases:
+            return None, False, ["no run of get_afni_model_PRF_6_BAD succeeded: the pre-2018 "
+                                 "model cannot be checked (test_every_afni_run_succeeded names "
+                                 "the runs and why)"], {}
         loose, tight = {}, {}
         for conv in CONVENTIONS:
             lw = tw = 0.0 if cases else math.inf
@@ -765,9 +844,10 @@ def script_cases() -> list:
 
 
 def script_raw_records() -> dict:
-    """The script's raw JSON records (stimulus, env, programs), as its printf lines hold them."""
-    found = re.findall(r"^printf 'r\\t(\w+)\\t%s\\n' '(\{.*\})' >> records\.tsv$", _script_text(),
-                       re.M)
+    """The script's raw JSON records (stimulus, stimulus_bad, env, programs), as its printf lines
+    hold them (stimulus_bad's inside an if: indented)."""
+    found = re.findall(r"^\s*printf 'r\\t(\w+)\\t%s\\n' '(\{.*\})' >> records\.tsv$",
+                       _script_text(), re.M)
     return dict(found)
 
 
@@ -814,36 +894,119 @@ def afni_gaussian(n, mapping, x0, y0, sigma, sigrat, theta, version="1.2"):
     return (e.astype(np.float64) * (1.0 / expval.sum())).astype(np.float32)
 
 
-def afni_time_course(gauss, frames, A, length=None):
+#: AFNI 26.3.14's own output (macos_13_ARM_clang; the work Mac, 2026-12-04, version 3 of the
+#: script), copied from that run's validation/reference_afniprf6.json -- each stream as the
+#: sidecar holds it, its lines joined by newlines --: case c_xpos (A 100, x 0.437, y 0, sigma
+#: 0.1, sigrat 1, theta 0) with get_afni_model_PRF_6 83 ...: its stdout, and its stderr ending
+#: in the time course, one line 'result: ' and ' %f ' per value, then an empty line
+_AFNI26_C_XPOS_VALUES = (
+    "-11.673326 -11.673326 88.326675 -11.673326 -11.673326 -11.673326 -11.673326 -11.672379 "
+    "-10.524774 26.999495 52.281242 -5.413413 -11.653006 -11.673326 -11.673326 -11.673326 "
+    "-11.673298 -11.547728 3.158394 59.134315 9.411896 -11.402596 -11.673230 -11.673326 "
+    "-11.673326 -11.668644 -8.824439 40.545025 40.545025 -8.824439 -11.668644 -11.673326 "
+    "-11.673326 -11.673230 -11.402596 9.411896 59.134315 3.158394 -11.547728 -11.673298 "
+    "-11.673326 -11.673326 -11.673326 -11.653006 -5.413413 52.281242 26.999495 -10.524774 "
+    "-11.672379 -11.673326 -11.673326 -11.673326 -11.673326 -11.673230 -11.402596 9.411896 "
+    "59.134315 3.158394 -11.547728 -11.673298 -11.673326 -11.673326 -11.673326 -11.673326 "
+    "-11.673326 -11.668644 -8.824439 40.545025 40.545025 -8.824439 -11.668644 -11.673326 "
+    "-11.673326 -11.673326 -11.673326 -11.673326 -11.673298 -11.547728 3.158394 59.134315 "
+    "9.411896 -11.402596 -11.673230 "
+)
+AFNI26_FIXED = {
+    "stdout": "-- have nt = 83",
+    "stderr": ("-- PRF: have REF delta.1D\n-- PRF: have stim stim+orig\n-- PRF: debug 0, iter -1\n"
+               "-- PRF: results on grid: no\n++ model_conv_PRF_6, version 1.2, 20 Jun, 2018\n"
+               "++ writing PRF model curve to gauss_c_xpos_fixed\n\n"
+               "   == model_conv_PRF_6, version 1.2, 20 Jun, 2018\n"
+               "   x = 0.437, y = 0, sigma = 0.1, sigrat = 1, theta = 0\n\n"
+               "++ creating gauss dset (101x101), writing, done\n"
+               "-- fill_array from x=0.437000, y=0.000000, s=0.100000\n"
+               "   at i=72, j=50, k=0\n   sigrat=1.000000, theta=0.000000, exp=9.548\n"
+               "result: " + "".join(f" {w} " for w in _AFNI26_C_XPOS_VALUES.split()) + "\n"),
+}
+#: ... and get_afni_model_PRF_6_BAD 100 0.437 0 0.1 1 0 on the 83-frame stimulus: no stdout, this
+#: stderr, exit status 139 (a segmentation fault) -- the same for all 14 cases
+AFNI26_BAD_CRASH = {
+    "stdout": "",
+    "stderr": ("-- PRF: have REF delta.1D\n-- PRF: have stim stim+orig\n-- PRF: debug 0, iter -1\n"
+               "-- PRF: results on grid: no\n++ model_conv_PRF_6_BAD, version 1.3, 21 Jun, 2018\n"
+               "** PRF: dset nt = 83, tslen = 144"),
+    "status": 139,
+}
+
+
+def afni_time_course(gauss, frames, A, length=None) -> np.ndarray:
     """fill_computed_farray (A * the masked sum of the grid, in float) convolved with the delta
-    (a copy) and demeaned (convolve_by_ref), printed as C's "%f". ``length``: how many values
-    the program holds (None: the stimulus' frames, NT as get_afni_model_PRF_6 is given it) --
-    signal_model fills the first min(length, frames), the rest stays 0, convolve_by_ref demeans
-    all ``length`` (model_conv_PRF_6.c): get_afni_model_PRF_6_BAD, which takes no NT."""
+    (a copy) and demeaned (convolve_by_ref), in float32 (printed with C's "%f":
+    :func:`program_output`). ``length``: how many values the program holds (None: the stimulus'
+    frames, NT as get_afni_model_PRF_6 is given it) -- signal_model fills the first min(length,
+    frames), the rest stays 0, convolve_by_ref demeans all ``length`` (model_conv_PRF_6.c):
+    get_afni_model_PRF_6_BAD, which takes no NT, holds :data:`NT_BAD` values -- on its stimulus
+    of the designed frames and blank ones, whose values are 0 as well."""
     nt = frames.shape[2]
     length = nt if length is None else int(length)
     sums = np.array([gauss.astype(np.float64)[frames[:, :, t] != 0].sum()
                      for t in range(min(nt, length))])
     ts = np.zeros(length, np.float32)
     ts[:sums.size] = (np.float64(np.float32(float(A))) * sums).astype(np.float32)
-    ts = (ts.astype(np.float64) - ts.astype(np.float64).sum() / ts.size).astype(np.float32)
-    return "".join(f"{v:f}\n" for v in ts)
+    return (ts.astype(np.float64) - ts.astype(np.float64).sum() / ts.size).astype(np.float32)
+
+
+#: the forms a model program's output may take (:func:`program_output`); the tests' reader and
+#: the sidecar's writer read each one
+OUTPUT_FORMS = ("afni26", "result on stdout", "wrapped result", "one per line", "index lines",
+                "one line")
+
+
+def program_output(values, model, run, *, form="afni26", n=101):
+    """``(stdout, stderr)`` of a model program that printed ``values`` (C's "%f"), in one of
+    :data:`OUTPUT_FORMS`: 'afni26' as AFNI 26.3.14 prints (:data:`AFNI26_FIXED`): stdout
+    '-- have nt = N' (get_afni_model_PRF_6; what get_afni_model_PRF_6_BAD prints there is not
+    known -- nothing here, as the stand-in's), stderr the model's messages, then 'result: ' and
+    ' %f ' per value on one line, then an empty one; 'result on stdout' that line on stdout;
+    'wrapped result' on stderr, ten values per line, then a message; and without a 'result:'
+    line, on stdout: 'one per line' ("%f\\n"), 'index lines' ("k %f\\n", k from 0), 'one line' (a
+    message, then the values on one line)."""
+    words = [f"{v:f}" for v in values]
+    stim = "stim+orig" if model == "fixed" else "stim_bad+orig"
+    msgs = (f"-- PRF: have REF delta.1D\n-- PRF: have stim {stim}\n-- PRF: debug 0, iter -1\n"
+            f"-- PRF: results on grid: no\n{MODEL_VERSIONS[model]}\n"
+            f"++ writing PRF model curve to gauss_{run}\n"
+            f"++ creating gauss dset ({n}x{n}), writing, done\n")
+    have = f"-- have nt = {len(words)}\n" if model == "fixed" else ""
+    result = "result: " + "".join(f" {w} " for w in words) + "\n\n"
+    if form == "afni26":
+        return have, msgs + result
+    if form == "result on stdout":
+        return have + result, msgs
+    if form == "wrapped result":
+        rows = [" ".join(words[k:k + 10]) for k in range(0, len(words), 10)]
+        return have, msgs + "result: " + "\n".join(rows) + "\n++ done\n"
+    if form == "one per line":
+        return have + "".join(f"{w}\n" for w in words), msgs
+    if form == "index lines":
+        return have + "".join(f"{k} {w}\n" for k, w in enumerate(words)), msgs
+    if form == "one line":
+        return have + "++ the model's time course:\n" + " ".join(words) + "\n", msgs
+    raise ValueError(f"unknown output form {form!r}")
 
 
 def make_fake_reference(root, *, mapping=("-i", "+j", "centres"), theta_sign=1.0,
                         theta_shift=0.0, transpose_ellipses=False, transpose_all=False,
-                        old_version="old", fail=(), bad=True, bad_length=100):
+                        old_version="old", fail=(), bad=True, bad_length=NT_BAD,
+                        output_form="afni26"):
     """A fake reference in the script's exact format, in ``root``/validation: the NIfTI as
     3dTcat writes it (float32, n x n x 1 x N: the stimulus frames, then each run's Gauss file:
     Gaussian, first mask) and the sidecar made by the script's own awk program
-    (validation/afni_prf6_sidecar.awk) from the records the script writes. The fake AFNI computes
+    (validation/afni_prf6_sidecar.awk) from the records the script writes, the programs' output
+    in ``output_form`` (:func:`program_output`; AFNI 26's by default). The fake AFNI computes
     the corrected model with :func:`afni_gaussian` --
     theta multiplied by ``theta_sign`` plus ``theta_shift`` to break it --, the pre-2018 one with
     ``old_version`` ('1.2': as if the pre-2018 model were the corrected one), its time courses
-    ``bad_length`` values long (get_afni_model_PRF_6_BAD takes no NT: how many it prints is its
-    own -- not known before the user's run; 100 here); ``bad`` False: get_afni_model_PRF_6_BAD
-    not on the PATH (the script then leaves its runs out); runs named in ``fail``
-    ('name/model') fail. Returns the NIfTI's path."""
+    ``bad_length`` values long (:data:`NT_BAD`, as on the script's stimulus for it, by default;
+    others to prove the comparison); ``bad`` False: get_afni_model_PRF_6_BAD not on the PATH
+    (the script then leaves its runs out); runs named in ``fail`` ('name/model') fail. Returns
+    the NIfTI's path."""
     awk = shutil.which("awk")
     if awk is None:
         pytest.skip("awk not found: the script's JSON writer cannot run here")
@@ -861,7 +1024,7 @@ def make_fake_reference(root, *, mapping=("-i", "+j", "centres"), theta_sign=1.0
     write("afni_ver.txt", "Precompiled binary fake: Dec  3 2026 (Version AFNI_26.9.99 'Fake')\n")
     write("uname.txt", "Darwin fake 27.2.0 arm64\n")
     rec = ["r\tformat\t1", "s\tsuite\tafniprf6", "s\tscript\tafni_prf6_check.sh",
-           "r\tscript_version\t3", "r\targuments\t[]", "s\tdate\t2026-12-03 12:00:00",
+           "r\tscript_version\t4", "r\targuments\t[]", "s\tdate\t2026-12-03 12:00:00",
            "s\tutc_offset\t-0500", "s\tplatform\tDarwin arm64", "f\tuname\tuname.txt",
            "f\tafni_version\tafni_ver.txt", "r\tmrpytools_commit\tnull",
            "r\tmrpytools_modified\tnull"]
@@ -871,7 +1034,9 @@ def make_fake_reference(root, *, mapping=("-i", "+j", "centres"), theta_sign=1.0
         rec += ["r\tbad_available\tfalse", "s\tbad_missing\tget_afni_model_PRF_6_BAD was not on "
                 "the PATH (a cmake build of AFNI may not make it)"]
     rec += [f"r\tnx\t{n}", f"r\tny\t{n}", f"r\tnt\t{nt}", f"r\tstim_volumes\t[0, {nt}]"]
-    rec += [f"r\t{k}\t{raw[k]}" for k in ("stimulus", "env", "programs")]
+    rec += [f"r\tstimulus\t{raw['stimulus']}",
+            f"r\tstimulus_bad\t{raw['stimulus_bad'] if bad else 'null'}"]
+    rec += [f"r\t{k}\t{raw[k]}" for k in ("env", "programs")]
     vols = [frames[:, :, t] for t in range(nt)]
     for c in cases:
         rec.append("case\t" + "\t".join(c[k] for k in ("name", "role", "A", "x", "y", "sigma",
@@ -884,12 +1049,10 @@ def make_fake_reference(root, *, mapping=("-i", "+j", "centres"), theta_sign=1.0
                                   theta_sign * theta + theta_shift)
                 args = f"{nt} " + " ".join(c[k] for k in ("A", "x", "y", "sigma", "sigrat",
                                                           "theta"))
-                version = "++ model_conv_PRF_6, version 1.2, 20 Jun, 2018"
             else:
                 g = afni_gaussian(n, mapping, c["x"], c["y"], c["sigma"], c["sigrat"], theta,
                                   version=old_version)
                 args = " ".join(c[k] for k in ("A", "x", "y", "sigma", "sigrat", "theta"))
-                version = "++ model_conv_PRF_6_BAD, version 1.1 (fake)"
             mask = frames[:, :, 0]
             if transpose_ellipses and model == "fixed" and float(c["sigrat"]) != 1:
                 g = g.T.copy()
@@ -899,17 +1062,17 @@ def make_fake_reference(root, *, mapping=("-i", "+j", "centres"), theta_sign=1.0
                 rec.append(f"run\t{model}\t{PROGRAMS[model]}\t0\t1\tnull\tnull\ttc_{run}.txt\t"
                            f"err_{run}.txt\t{args}")
                 continue
-            write(f"tc_{run}.txt", afni_time_course(g, frames, c["A"],
-                                                    bad_length if model == "bad" else None))
-            write(f"err_{run}.txt", f"-- PRF: have REF delta.1D\n{version}\n"
-                                    f"++ creating gauss dset ({n}x{n}), writing, done\n")
+            values = afni_time_course(g, frames, c["A"], bad_length if model == "bad" else None)
+            stdout, stderr = program_output(values, model, run, form=output_form, n=n)
+            write(f"tc_{run}.txt", stdout)
+            write(f"err_{run}.txt", stderr)
             rec.append(f"run\t{model}\t{PROGRAMS[model]}\t1\t0\t{len(vols)}\t2\ttc_{run}.txt\t"
                        f"err_{run}.txt\t{args}")
             vols += [g, mask]
-    write("model_version_fixed.txt", "++ model_conv_PRF_6, version 1.2, 20 Jun, 2018\n")
+    write("model_version_fixed.txt", MODEL_VERSIONS["fixed"] + "\n")
     rec.append("f\tmodel_version\tmodel_version_fixed.txt")
     if bad:
-        write("model_version_bad.txt", "++ model_conv_PRF_6_BAD, version 1.1 (fake)\n")
+        write("model_version_bad.txt", MODEL_VERSIONS["bad"] + "\n")
         rec.append("f\tmodel_version_bad\tmodel_version_bad.txt")
     else:
         rec.append("r\tmodel_version_bad\tnull")
@@ -969,9 +1132,16 @@ def test_the_scripts_table_is_valid():
     assert [afni[0][k] for k in ("A", "x", "y", "sigma", "sigrat", "theta")] == \
         ["2", "0.2", "0.5", "0.05", "5", "0.3927"]
     raw = script_raw_records()
-    assert sorted(raw) == ["env", "programs", "stimulus"]
+    assert sorted(raw) == ["env", "programs", "stimulus", "stimulus_bad"]
     for v in raw.values():
         json.loads(v)
+    # get_afni_model_PRF_6_BAD's stimulus: the script's 83 frames, then blank ones, NT_BAD in all
+    stim, stim_bad = json.loads(raw["stimulus"]), json.loads(raw["stimulus_bad"])
+    nt = sum(f["count"] for f in stim["frames"])
+    assert nt == stimulus_frames().shape[2] == 83 and stim_bad["frames"] == NT_BAD
+    assert [(p["first"], p["count"]) for p in stim_bad["parts"]] == [(0, nt), (nt, NT_BAD - nt)]
+    assert f"jRandomDataset:101,101,1,{NT_BAD - nt} " in stim_bad["made_with"]
+    assert re.search(r"^nt_bad=144$", _script_text(), re.M) and NT_BAD == 144
 
 
 def test_the_parameter_conversions():
@@ -1010,16 +1180,24 @@ def test_the_fake_writes_the_scripts_records(tmp_path):
         meta = R.read_sidecar_reference(SUITE, make_fake_reference(str(root), bad=bad)).meta
         assert set(meta) - {"cases", "failed", "n_cases"} == keys, \
             sorted(set(meta).symmetric_difference(keys | {"cases", "failed", "n_cases"}))
+        assert (meta["stimulus_bad"] is None) is not bad and meta["script_version"] == 4
     tc, q = parse_values("1.500000\n-0.250000\n2e-05\n")
     assert tc.tolist() == [1.5, -0.25, 2e-05] and q.tolist() == [1e-6, 1e-6, 1e-5]
     assert parse_values("0 1.5\n1 2.5\n2 3.5\n")[0].tolist() == [1.5, 2.5, 3.5]
     assert parse_values("++ a note\n1.5 2.5 3.5\n")[0].tolist() == [1.5, 2.5, 3.5]
+    # AFNI 26: '-- have nt = N' on stdout, the values on stderr after 'result:'
+    assert result_text("-- have nt = 3", "-- PRF: a note\nresult:  1.5  2.5  -inf \n\n") == \
+        "1.5 2.5 -inf"
+    assert result_text("", "result: 1 2\n3 4\n++ done\n5\n") == "1 2 3 4"
+    with pytest.raises(ValueError, match="cannot read"):
+        parse_values("-- have nt = 3")
     with pytest.raises(ValueError, match="cannot read 4 values .*3 values"):
         parse_time_course("1\n2\n3\n", 4)
     with pytest.raises(ValueError, match="printed 3 values: at least 13"):
         leading_values("1\n2\n3\n", 83)
-    assert leading_values("".join(f"{k}\n" for k in range(100)), 83)[2] == 100
-    assert leading_values("".join(f"{k}\n" for k in range(100)), 83)[0].size == 83
+    assert leading_values("".join(f"{k}\n" for k in range(NT_BAD)), 83)[2] == NT_BAD
+    assert leading_values("".join(f"{k}\n" for k in range(NT_BAD)), 83)[0].tolist() == \
+        list(range(83))
     assert leading_values("".join(f"{k}\n" for k in range(50)), 83)[0].size == 50
 
 
@@ -1039,8 +1217,9 @@ def test_the_scripts_json_writer(tmp_path):
     assert [c["name"] for c in meta["cases"]] == [c["name"] for c in script_cases()]
     c = meta["cases"][0]
     assert c["fixed"]["ok"] is True and c["fixed"]["first_volume"] == 83
-    assert c["fixed"]["stdout"].count("\n") == 82 and "\"" not in c["fixed"]["stdout"]
-    assert c["fixed"]["n_values"] == 83 and c["bad"]["n_values"] == 100
+    assert c["fixed"]["stdout"] == "-- have nt = 83" and "\"" not in c["fixed"]["stderr"]
+    assert c["fixed"]["stderr"].splitlines()[-1].startswith("result:  ")
+    assert c["fixed"]["n_values"] == 83 and c["bad"]["n_values"] == NT_BAD
     bad = [x for x in meta["cases"] if x["name"] == "e_t0"][0]["bad"]
     assert bad["ok"] is False and bad["first_volume"] is None and "FATAL" in bad["stderr"]
     assert bad["n_values"] == 0
@@ -1049,6 +1228,70 @@ def test_the_scripts_json_writer(tmp_path):
         rec["failed"] == ["e_t0/bad"]
     chk = load_fake(nii)
     assert [p for p in chk.failures()] and "e_t0/bad" in chk.failures()[0]
+
+
+@pytest.mark.parametrize("form", OUTPUT_FORMS)
+def test_the_json_writer_counts_what_the_tests_read(tmp_path, form):
+    """Every form a model program may print its time course in (:func:`program_output`: AFNI
+    26's, the 'result:' line on stdout or wrapped over lines, and without it one value per line,
+    'index value' lines or one line of values): the sidecar's n_values, counted by
+    validation/afni_prf6_sidecar.awk, is the number of values the tests read (result_text,
+    parse_values) -- 83 for get_afni_model_PRF_6, NT_BAD for get_afni_model_PRF_6_BAD -- and
+    the tests read the same values from every form."""
+    chk = load_fake(make_fake_reference(str(tmp_path / "form"), mapping=EXPECTED_MAPPING,
+                                        output_form=form))
+    base = load_fake(make_fake_reference(str(tmp_path / "base"), mapping=EXPECTED_MAPPING))
+    for c, b in zip(chk.ref.cases, base.ref.cases, strict=True):
+        for m, nt in (("fixed", 83), ("bad", NT_BAD)):
+            values = parse_values(c.output(m))[0]
+            assert c.n_values(m) == values.size == nt, (c.name, m, c.n_values(m), values.size)
+            assert np.array_equal(values, parse_values(b.output(m))[0]), (c.name, m)
+    if form == "afni26":     # the stdout alone holds no time course (AFNI 26: the old reader's)
+        with pytest.raises(ValueError, match="cannot read"):
+            parse_values(chk.ref.cases[0].stdout("fixed"))
+
+
+def test_the_readers_on_afni_26s_own_output(tmp_path):
+    """AFNI 26.3.14's own output (:data:`AFNI26_FIXED`, :data:`AFNI26_BAD_CRASH`): the tests
+    read get_afni_model_PRF_6's 83 values from its stderr's 'result:' line (none from its stdout
+    alone: the reader's failure of 2026-12-04), the sidecar's writer counts 83 -- and 0 for
+    get_afni_model_PRF_6_BAD's crash --, the fakes print AFNI 26's numbers (to the last digit,
+    give or take one: AFNI's exp and numpy's may differ in a float's last bit), and a crash on a
+    stimulus too short is explained."""
+    tc, _ = parse_time_course(result_text(AFNI26_FIXED["stdout"], AFNI26_FIXED["stderr"]), 83)
+    with pytest.raises(ValueError):
+        parse_time_course(AFNI26_FIXED["stdout"], 83)
+    case = [c for c in script_cases() if c["name"] == "c_xpos"][0]
+    mine = afni_time_course(afni_gaussian(101, EXPECTED_MAPPING, case["x"], case["y"],
+                                          case["sigma"], case["sigrat"], case["theta"]),
+                            stimulus_frames(), case["A"])
+    assert np.abs(np.array([float(f"{v:f}") for v in mine]) - tc).max() <= 1.5e-6
+    awk = shutil.which("awk")
+    if awk is None:
+        pytest.skip("awk not found: the script's JSON writer cannot run here")
+    rec = ["r\tformat\t1", "case\tc_xpos\tmapping\t100\t0.437\t0\t0.1\t1\t0\tAFNI 26.3.14"]
+    for model, run in (("fixed", AFNI26_FIXED), ("bad", AFNI26_BAD_CRASH)):
+        for kind, name in (("stdout", f"tc_{model}.txt"), ("stderr", f"err_{model}.txt")):
+            (tmp_path / name).write_text(run[kind] + ("\n" if run[kind] else ""))
+        rec.append(f"run\t{model}\t{PROGRAMS[model]}\t{int(model == 'fixed')}\t"
+                   f"{run.get('status', 0)}\tnull\tnull\ttc_{model}.txt\terr_{model}.txt\t-")
+    (tmp_path / "records.tsv").write_text("\n".join(rec) + "\n")
+    p = subprocess.run([awk, "-f", SIDECAR_AWK, "records.tsv"], cwd=tmp_path,
+                       env=dict(os.environ, LC_ALL="C"), capture_output=True, text=True,
+                       timeout=60)
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout)["cases"][0]
+    assert (out["fixed"]["n_values"], out["bad"]["n_values"]) == (83, 0)
+    assert (out["fixed"]["stdout"], out["fixed"]["stderr"]) == \
+        (AFNI26_FIXED["stdout"], AFNI26_FIXED["stderr"])
+    ref = AfniReference(np.zeros((101, 101, 83)), {
+        "format": 1, "nx": 101, "ny": 101, "nt": 83, "stim_volumes": [0, 83], "cases": [],
+        "script_version": 3})
+    assert Check(ref).short_stimulus(AFNI26_BAD_CRASH) == (
+        " -- AFNI's model needs a stimulus of at least 144 frames, it was given 83 (version 3 of "
+        "the script gave get_afni_model_PRF_6_BAD the 83-frame stimulus; version 4 gives it 144 "
+        "frames: run sh validation/afni_prf6_check.sh again)")
+    assert Check(ref).short_stimulus(AFNI26_FIXED) == ""
 
 
 def suite_outcomes(chk) -> dict:
@@ -1067,13 +1310,14 @@ def suite_outcomes(chk) -> dict:
     return out
 
 
-@pytest.mark.parametrize("bad_length", [100, 83, 50])
+@pytest.mark.parametrize("bad_length", [NT_BAD, 83, 50])
 def test_the_checks_pass_on_a_fake_reference(tmp_path, bad_length):
     """A fake AFNI with x from the flipped first index: the mapping is found, every image and
     time course agrees with the port, the pre-2018 model is found to be EXPECTED_OLD -- with
-    get_afni_model_PRF_6_BAD printing more values than the stimulus' 83 frames, as many, or
-    fewer (its first 83, or all 50, compared) -- and every test of the suite passes on it but
-    test_the_pixel_to_xy_mapping (the fake's x runs along -i: not the expected mapping)."""
+    get_afni_model_PRF_6_BAD printing more values than the stimulus' 83 frames (NT_BAD, as on
+    the script's stimulus for it), as many, or fewer (its first 83, or all 50, compared) -- and
+    every test of the suite passes on it but test_the_pixel_to_xy_mapping (the fake's x runs
+    along -i: not the expected mapping)."""
     chk = load_fake(make_fake_reference(str(tmp_path), bad_length=bad_length))
     problems = all_problems(chk)
     assert not _flat(problems), "\n".join(_flat(problems))
@@ -1196,19 +1440,29 @@ Each program name on the PATH is a sh wrapper that runs this file with its own n
 do what the script relies on: exit statuses; the files they create (-prefix NAME: NAME+orig.HEAD,
 here a JSON header, and NAME+orig.BRIK, float32 in Fortran order; a prefix ending in .nii: a real
 NIfTI, written with mrpytools.io.nifti from MRPY_STANDIN_SRC); what they print (3dinfo -nt/-nv
-the count, NO-DSET for a missing dataset; afni -ver one line; the model programs the time course
-on stdout, one value per line as C's "%f", AFNI-like notes and the model's version line on
-stderr). 3dcalc evaluates the script's expressions (within, cos, sin, PI, i j k l, a) on its
-grid. The model programs check the AFNI environment the script must set, draw the documented
-ellipse in AFNI's arithmetic (model_conv_PRF_6.c's get_ABC and compute_e_x_grid, version 1.2;
-the pre-2018 model as the v1.2 help describes the fix) with x from the first pixel index and y
-from the second, -1 + 2k/(n-1), write the Gauss file AFNI_MODEL_PRF_GAUSS_FILE names (the
-Gaussian, the first stimulus mask) and print A times the Gaussian summed over each frame's mask,
-demeaned. config.json beside this file: runs that fail, write no Gauss file or block until a
-signal; 3dcalc and 3dTcat prefixes that fail; what 3dinfo prints for a dataset; how many values
-get_afni_model_PRF_6_BAD prints; git's answers (git_commit null: git fails). Every call is
-appended to calls.jsonl beside this file.
+the count, NO-DSET for a missing dataset; afni -ver one line). 3dcalc evaluates the script's
+expressions (within, cos, sin, PI, i j k l, a) on its grid. The model programs check the AFNI
+environment the script must set (get_afni_model_PRF_6 its stimulus stim+orig; its _BAD may have
+another), draw the documented ellipse in AFNI's arithmetic (model_conv_PRF_6.c's get_ABC and
+compute_e_x_grid, version 1.2; the pre-2018 model as the v1.2 help describes the fix) with x from
+the first pixel index and y from the second, -1 + 2k/(n-1), write the Gauss file
+AFNI_MODEL_PRF_GAUSS_FILE names (the Gaussian, the first stimulus mask) and print A times the
+Gaussian summed over each frame's mask, demeaned -- as AFNI 26.3.14 prints (the user's run of
+2026-12-04): on stderr the model's messages, then the values on one line 'result: ' with ' %f '
+per value, then an empty line; on stdout get_afni_model_PRF_6 '-- have nt = NT' and
+get_afni_model_PRF_6_BAD nothing (what AFNI's prints there on success is not known: it never got
+that far; nothing is the case a check of the stdout alone would miss). Their time series is NT
+long (get_afni_model_PRF_6's argument) or 144 (get_afni_model_PRF_6_BAD: no NT), and a stimulus
+of fewer frames ends them as it ended AFNI's: '** PRF: dset nt = N, tslen = M' and exit status
+139 (a crash: reset_stim_aperture_dset refuses the stimulus and the model goes on without it);
+get_afni_model_PRF_6_BAD also ends so unless its stimulus has exactly 144 frames (the script's
+design; AFNI would take the first 144 of more). config.json beside this file: runs that fail,
+write no Gauss file, print no time course (nor a stdout) or block until a signal; 3dcalc and
+3dTcat prefixes that fail; what 3dinfo prints for a dataset; git's answers (git_commit null: git
+fails). Every call is appended to calls.jsonl beside this file, and the stimulus each model run
+read (its name, frames and the SHA-256 of its 0/1 masks) to stims.jsonl.
 """
+import hashlib
 import json
 import math
 import os
@@ -1219,6 +1473,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 VERSION = "++ {prog}: AFNI version=AFNI_26.9.99 (stand-in) [64-bit]"
 AFNI_VER = "Precompiled binary stand-in: Dec  3 2026 (Version AFNI_26.9.99 'Stand-in')"
+#: the models' version lines (AFNI 26.3.14's)
+MODEL_VERSION = {False: "++ model_conv_PRF_6, version 1.2, 20 Jun, 2018",
+                 True: "++ model_conv_PRF_6_BAD, version 1.3, 21 Jun, 2018"}
+#: get_afni_model_PRF_6_BAD's time series (it takes no NT)
+TSLEN_BAD = 144
 ENV = {"AFNI_DONT_LOGFILE": "YES", "AFNI_COMPRESSOR": "NONE", "AFNI_AUTOGZIP": "NO",
        "AFNI_VERSION_CHECK": "NO", "AFNI_MODEL_DEBUG": "0", "AFNI_MODEL_DITER": "-1",
        "AFNI_MODEL_HELP_ALL": "NO", "AFNI_MODEL_HELP_CONV_PRF_6": "NO",
@@ -1271,7 +1530,7 @@ def read_dset(name):
     return data.reshape((h["nx"], h["ny"], h["nz"], h["nv"]), order="F").astype(float), h["datum"]
 
 
-def write_dset(prefix, data, datum):
+def write_dset(prefix, data, datum, quiet=False):
     import numpy as np
     data = np.asarray(data, dtype=float)
     if prefix.endswith(".nii"):
@@ -1290,7 +1549,8 @@ def write_dset(prefix, data, datum):
     nx, ny, nz, nv = data.shape
     with open(head, "w", encoding="utf-8") as f:
         json.dump({"nx": nx, "ny": ny, "nz": nz, "nv": nv, "datum": datum}, f)
-    sys.stderr.write(f"++ Output dataset ./{prefix}+orig.BRIK\n")
+    if not quiet:
+        sys.stderr.write(f"++ Output dataset ./{prefix}+orig.BRIK\n")
 
 
 def options(argv, flags=()):
@@ -1401,17 +1661,31 @@ def gaussian(n, params, version):
     return (e * (1.0 / expval.sum())).astype(np.float32)
 
 
+def crash(message):
+    """A model's end on a stimulus it cannot use: the message, then exit status 139 (what a
+    segmentation fault gives a shell), nothing on stdout."""
+    sys.stderr.write(message + "\n")
+    sys.stderr.flush()
+    os._exit(139)
+
+
 def model(prog, argv):
     bad = prog.endswith("_BAD")
     if len(argv) != (6 if bad else 7):
         die(f"{prog} stand-in: {len(argv)} arguments ({' '.join(argv)})")
-    check_env(ENV)
+    check_env([k for k in ENV if not (bad and k == "AFNI_MODEL_PRF_STIM_DSET")])
     gauss_file = os.environ.get("AFNI_MODEL_PRF_GAUSS_FILE", "")
     run = gauss_file[len("gauss_"):]
-    with open(os.environ["AFNI_CONVMODEL_REF"], encoding="utf-8") as f:
+    ref = os.environ["AFNI_CONVMODEL_REF"]
+    stim_name = os.environ.get("AFNI_MODEL_PRF_STIM_DSET", "")
+    with open(ref, encoding="utf-8") as f:
         if f.read().split() != ["1"]:
             die("stand-in: AFNI_CONVMODEL_REF does not hold the single value 1")
-    sys.stderr.write("-- PRF: have REF delta.1D\n")
+    # model_conv_PRF_6.c's set_env_vars, then conv_model's version line (AFNI 26.3.14's)
+    sys.stderr.write(f"-- PRF: have REF {ref}\n-- PRF: have stim {stim_name}\n"
+                     f"-- PRF: debug 0, iter -1\n-- PRF: results on grid: no\n"
+                     f"{MODEL_VERSION[bad]}\n")
+    sys.stderr.flush()
     cfg = config()
     if run in cfg.get("block_runs", []):
         open(os.path.join(HERE, "blocked"), "w").close()
@@ -1419,21 +1693,40 @@ def model(prog, argv):
     if run in cfg.get("fail_runs", []):
         die(f"stand-in failure of {prog} for {gauss_file}")
     import numpy as np
-    stim, _ = read_dset(os.environ["AFNI_MODEL_PRF_STIM_DSET"])
+    stim, _ = read_dset(stim_name)
     frames = stim[:, :, 0, :] != 0
     n, nt = frames.shape[0], frames.shape[2]
-    length = int(cfg.get("bad_length", 100)) if bad else int(argv[0])
-    sys.stderr.write("++ model_conv_PRF_6_BAD, version 1.1 (stand-in)\n" if bad else
-                     "++ model_conv_PRF_6, version 1.2, 20 Jun, 2018\n")
+    with open(os.path.join(HERE, "stims.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"prog": prog, "run": run, "dset": stim_name, "frames": nt,
+                            "sha256": hashlib.sha256(frames.astype(np.uint8).tobytes(
+                                order="F")).hexdigest()}) + "\n")
+    length = TSLEN_BAD if bad else int(argv[0])
+    if nt < length:
+        crash(f"** PRF: dset nt = {nt}, tslen = {length}")
+    if bad and nt != TSLEN_BAD:
+        crash(f"** stand-in: the stimulus of {prog} has {nt} frames, not exactly {TSLEN_BAD} "
+              f"(the script's design; AFNI would take the first {TSLEN_BAD})")
+    A, x, y, sigma, sigrat, theta = (float(v) for v in argv[-6:])
     g = gaussian(n, argv[-5:], "old" if bad else "1.2")
     if run not in cfg.get("nogauss_runs", []):
+        sys.stderr.write(f"++ writing PRF model curve to {gauss_file}\n\n"
+                         f"   == {MODEL_VERSION[bad][3:]}\n   x = {x:g}, y = {y:g}, sigma = "
+                         f"{sigma:g}, sigrat = {sigrat:g}, theta = {theta:g}\n\n")
         mask = frames[:, :, 0].astype(float)
-        write_dset(gauss_file, np.stack([g, mask], axis=2)[:, :, None, :], "float")
+        write_dset(gauss_file, np.stack([g, mask], axis=2)[:, :, None, :], "float", quiet=True)
+        sys.stderr.write(f"++ creating gauss dset ({n}x{n}), writing, done\n")
+    sys.stderr.write(f"-- fill_array from x={x:f}, y={y:f}, s={sigma:f}\n   at "
+                     f"i={round((x + 1) * (n - 1) / 2)}, j={round((y + 1) * (n - 1) / 2)}, k=0\n"
+                     f"   sigrat={sigrat:f}, theta={theta:f}\n")
     sums = [g.astype(np.float64)[frames[:, :, t]].sum() for t in range(min(nt, length))]
     ts = np.zeros(length, np.float32)
-    ts[:len(sums)] = (np.float64(np.float32(float(argv[-6]))) * np.array(sums)).astype(np.float32)
+    ts[:len(sums)] = (np.float64(np.float32(A)) * np.array(sums)).astype(np.float32)
     ts = (ts.astype(np.float64) - ts.astype(np.float64).sum() / ts.size).astype(np.float32)
-    sys.stdout.write("".join(f"{v:f}\n" for v in ts))
+    if run in cfg.get("notc_runs", []):
+        return 0
+    sys.stderr.write("result: " + "".join(f" {v:f} " for v in ts) + "\n\n")
+    if not bad:
+        sys.stdout.write(f"-- have nt = {length}\n")
     return 0
 
 
@@ -1460,10 +1753,12 @@ def _default_signals():
         signal.signal(s, signal.SIG_DFL)
 
 
-def run_script(root, *, standins=True, bad=True, signal_after_block=None, **config):
-    """Run validation/afni_prf6_check.sh with the system's sh from an empty folder, the
-    stand-ins first on the PATH (else :data:`SYSTEM_PATH` alone), its test-only output folder
-    (MRPY_AFNI_PRF6_TEST_OUTDIR: nothing goes into validation/) and TMPDIR, HOME of their own.
+def run_script(root, *, standins=True, bad=True, signal_after_block=None, script=SCRIPT,
+               **config):
+    """Run validation/afni_prf6_check.sh (or ``script``, a :func:`script_copy`) with the system's
+    sh from an empty folder, the stand-ins first on the PATH (else :data:`SYSTEM_PATH` alone),
+    its test-only output folder (MRPY_AFNI_PRF6_TEST_OUTDIR: nothing goes into validation/) and
+    TMPDIR, HOME of their own.
     ``config``: the stand-ins' config.json (``git_commit`` :data:`STANDIN_COMMIT` by default);
     ``bad`` False: no get_afni_model_PRF_6_BAD; ``standins`` False: no stand-in at all;
     ``signal_after_block``: a signal sent to the script's process group once a run of
@@ -1496,7 +1791,7 @@ def run_script(root, *, standins=True, bad=True, signal_after_block=None, **conf
         json.dump(config, f)
     env = {"PATH": d["bin"] + os.pathsep + SYSTEM_PATH, "HOME": d["home"], "TMPDIR": d["tmproot"],
            "MRPY_AFNI_PRF6_TEST_OUTDIR": d["out"], "MRPY_STANDIN_SRC": os.path.join(REPO, "src")}
-    p = subprocess.Popen([sh, SCRIPT], cwd=d["cwd"], env=env, stdout=subprocess.PIPE,
+    p = subprocess.Popen([sh, script], cwd=d["cwd"], env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, start_new_session=True,
                          preexec_fn=_default_signals)
     try:
@@ -1530,19 +1825,59 @@ def _validation_files():
     return [os.stat(p).st_mtime_ns if os.path.exists(p) else None for p in paths]
 
 
+def script_copy(root, *edits):
+    """A copy of the script with ``edits`` made, pairs (old, new): each text ``old`` (which must
+    occur exactly once) replaced by ``new``; beside copies of the files it reads, in a folder
+    laid out as the repository (the script checks for validation/referenceMeta.m and
+    tests/_reference.py). Its path."""
+    text = _script_text()
+    for old, new in edits:
+        assert text.count(old) == 1, f"{old!r} occurs {text.count(old)} times in the script"
+        text = text.replace(old, new)
+    vdir, tdir = os.path.join(root, "validation"), os.path.join(root, "tests")
+    os.makedirs(vdir)
+    os.makedirs(tdir)
+    for src in (CASES_FILE, SIDECAR_AWK):
+        shutil.copy(src, vdir)
+    for marker in (os.path.join(vdir, "referenceMeta.m"), os.path.join(tdir, "_reference.py")):
+        open(marker, "w").close()
+    path = os.path.join(vdir, os.path.basename(SCRIPT))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
+def _stimulus_sha256(frames) -> str:
+    """The SHA-256 of a stimulus' 0/1 masks (n x n x frames), as the stand-ins record it."""
+    masks = (np.asarray(frames) != 0).astype(np.uint8)
+    return hashlib.sha256(masks.tobytes(order="F")).hexdigest()
+
+
+def _stims(r) -> dict:
+    """The stimulus each stand-in model run read: {run: (program, dataset, frames, sha256)}."""
+    with open(os.path.join(r["bin"], "stims.jsonl"), encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f]
+    return {s["run"]: (s["prog"], s["dset"], s["frames"], s["sha256"]) for s in rows}
+
+
 def test_the_script_makes_a_reference_the_suite_passes(tmp_path):
     """validation/afni_prf6_check.sh itself, with the system's sh and stand-in AFNI programs
-    that draw the documented v1.2 ellipse: exit 0; the two files in its test-only output folder
-    and nothing else anywhere (no temporary folder left, validation/ untouched); the sidecar has
-    exactly the fake references' fields (top level, cases, runs, in order), the script's name and
-    the stand-in git's commit, each run's arguments from validation/afni_prf6_cases.txt; the
-    stimulus is the test's transcription of the script's 3dcalc expressions; every stand-in ran
-    in the temporary folder; and every test of the suite passes on the result."""
+    that draw the documented v1.2 ellipse and print as AFNI 26 does: exit 0; the two files in
+    its test-only output folder and nothing else anywhere (no temporary folder left, validation/
+    untouched); the sidecar has exactly the fake references' fields (top level, cases, runs, in
+    order), the script's name and the stand-in git's commit, each run's arguments from
+    validation/afni_prf6_cases.txt, n_values 83 and 144; the stimulus is the test's transcription
+    of the script's 3dcalc expressions; get_afni_model_PRF_6 read those 83 frames and
+    get_afni_model_PRF_6_BAD (which prints nothing on stdout) the 83 followed by 61 blank ones;
+    the time courses are on stderr alone, c_xpos's AFNI 26's own numbers; every stand-in ran in
+    the temporary folder; and every test of the suite passes on the result."""
     before = _validation_files()
     r = run_script(str(tmp_path / "run"))
     assert r["status"] == 0, r["log"]
     _assert_only_the_outputs(r, written=True)
     assert _validation_files() == before
+    assert "== get_afni_model_PRF_6_BAD's stimulus: 144 frames, those 83 and 61 blank ones" \
+        in r["log"]
     ref = R.read_sidecar_reference(SUITE, os.path.join(r["out"], "reference_afniprf6.nii"))
     meta = ref.meta
     fake = R.read_sidecar_reference(SUITE, make_fake_reference(str(tmp_path / "fake"))).meta
@@ -1551,19 +1886,40 @@ def test_the_script_makes_a_reference_the_suite_passes(tmp_path):
     assert [list(c[m]) for c in meta["cases"] for m in MODELS] == \
         [list(c[m]) for c in fake["cases"] for m in MODELS]
     assert meta["script"] == SUITE.script and meta["suite"] == "afniprf6"
+    assert meta["script_version"] == 4
+    assert meta["stimulus_bad"] == json.loads(script_raw_records()["stimulus_bad"])
     assert meta["mrpytools_commit"] == STANDIN_COMMIT and meta["mrpytools_modified"] is False
     assert meta["afni_version"] == "Precompiled binary stand-in: Dec  3 2026 (Version " \
                                    "AFNI_26.9.99 'Stand-in')"
-    assert meta["model_version"] == "++ model_conv_PRF_6, version 1.2, 20 Jun, 2018"
+    assert (meta["model_version"], meta["model_version_bad"]) == \
+        (MODEL_VERSIONS["fixed"], MODEL_VERSIONS["bad"])
     assert meta["failed"] == [] and meta["bad_available"] is True
     assert meta["nifti_sha256"] == ref.sha256 and meta["n_volumes"] == 83 + 14 * 2 * 2
     for c, row in zip(meta["cases"], script_cases(), strict=True):
         params = " ".join(row[k] for k in ("A", "x", "y", "sigma", "sigrat", "theta"))
         assert (c["name"], c["purpose"]) == (row["name"], row["purpose"])
         assert c["fixed"]["arguments"] == f"83 {params}" and c["bad"]["arguments"] == params
-        assert c["fixed"]["n_values"] == 83 and c["bad"]["n_values"] == 100
+        assert c["fixed"]["n_values"] == 83 and c["bad"]["n_values"] == NT_BAD
+        assert c["fixed"]["stdout"] == "-- have nt = 83" and c["bad"]["stdout"] == ""
+        assert "-- PRF: have stim stim_bad+orig" in c["bad"]["stderr"].splitlines()
+        for m in MODELS:     # the old reader's way, the stdout alone, finds no time course
+            with pytest.raises(ValueError):
+                parse_values(c[m]["stdout"])
+    xpos = [c for c in meta["cases"] if c["name"] == "c_xpos"][0]["fixed"]
+    assert np.abs(parse_time_course(result_text(xpos["stdout"], xpos["stderr"]), 83)[0]
+                  - parse_time_course(result_text(**{k: AFNI26_FIXED[k] for k in (
+                      "stdout", "stderr")}), 83)[0]).max() <= 1.5e-6
     chk = Check(AfniReference.from_sidecar(ref))
     assert np.array_equal(chk.ref.stim, stimulus_frames())
+    designed = stimulus_frames()
+    padded = np.concatenate([designed, np.zeros((101, 101, NT_BAD - 83), np.float32)], axis=2)
+    expected = {}
+    for row in script_cases():
+        expected[f"{row['name']}_fixed"] = (PROGRAMS["fixed"], "stim+orig", 83,
+                                            _stimulus_sha256(designed))
+        expected[f"{row['name']}_bad"] = (PROGRAMS["bad"], "stim_bad+orig", NT_BAD,
+                                          _stimulus_sha256(padded))
+    assert _stims(r) == expected
     with open(os.path.join(r["bin"], "calls.jsonl"), encoding="utf-8") as f:
         where = {json.loads(line)["cwd"] for line in f}
     assert len(where) == 1, where
@@ -1574,22 +1930,75 @@ def test_the_script_makes_a_reference_the_suite_passes(tmp_path):
     assert set(outcomes.values()) == {"passed"} and len(outcomes) == 8, outcomes
 
 
+def test_the_stand_ins_catch_version_3s_stimulus_for_bad(tmp_path):
+    """The script as version 3 ran it on 2026-12-04 -- get_afni_model_PRF_6_BAD on the 83-frame
+    stimulus -- fails with the stand-ins as it failed with AFNI 26.3.14: every run of
+    get_afni_model_PRF_6_BAD exits 139 with AFNI's own error output (:data:`AFNI26_BAD_CRASH`),
+    the rest is written (exit 2), and of the suite's tests the five of the v1.2 model pass while
+    the run test (with AFNI's reason and the remedy) and the two of the pre-2018 model fail -- as
+    on that day's reference."""
+    old = script_copy(str(tmp_path / "repo"),
+                      ("AFNI_MODEL_PRF_STIM_DSET=stim_bad+orig get_afni_model_PRF_6_BAD",
+                       "get_afni_model_PRF_6_BAD"),
+                      ("\nscript_version=4\n", "\nscript_version=3\n"))
+    r = run_script(str(tmp_path / "run"), script=old)
+    assert r["status"] == 2, r["log"]
+    _assert_only_the_outputs(r, written=True)
+    names = [row["name"] for row in script_cases()]
+    for name in names:
+        assert f"** {name}_bad: FAILED, exit status 139" in r["log"]
+        assert f"   {name}_fixed: ok" in r["log"]
+    assert {run: s[2] for run, s in _stims(r).items() if run.endswith("_bad")} == \
+        {f"{name}_bad": 83 for name in names}
+    ref = R.read_sidecar_reference(SUITE, os.path.join(r["out"], "reference_afniprf6.nii"))
+    meta = ref.meta
+    assert meta["failed"] == [f"{name}/bad" for name in names] and meta["script_version"] == 3
+    assert meta["model_version_bad"] == MODEL_VERSIONS["bad"]
+    for c in meta["cases"]:
+        b = c["bad"]
+        assert (b["status"], b["stdout"], b["n_values"], b["first_volume"]) == (139, "", 0, None)
+        assert b["stderr"] == AFNI26_BAD_CRASH["stderr"]
+    outcomes = suite_outcomes(Check(AfniReference.from_sidecar(ref)))
+    failed = {k: v for k, v in outcomes.items() if v != "passed"}
+    assert sorted(failed) == ["test_every_afni_run_succeeded", "test_the_pre_2018_model",
+                              "test_the_pre_2018_time_courses"], outcomes
+    assert "c_xpos/bad: get_afni_model_PRF_6_BAD 100 0.437 0 0.1 1 0 (exit status 139):" in \
+        failed["test_every_afni_run_succeeded"]
+    assert failed["test_every_afni_run_succeeded"].count(
+        "AFNI's model needs a stimulus of at least 144 frames, it was given 83 (version 3 of the "
+        "script gave get_afni_model_PRF_6_BAD the 83-frame stimulus; version 4 gives it 144 "
+        "frames: run sh validation/afni_prf6_check.sh again)") == 14
+    assert failed["test_the_pre_2018_model"].startswith(
+        "failed: no run of get_afni_model_PRF_6_BAD succeeded")
+
+
 def test_the_script_records_failed_runs_and_goes_on(tmp_path):
-    """get_afni_model_PRF_6_BAD absent, git failing, one run failing and one exiting 0 without
-    a Gauss file: exit 2, both files written; the sidecar records the two failures (the second
-    with the script's note why), the missing program and no commit; the suite's run test fails
-    naming them, the two pre-2018 tests skip with the sidecar's reason, the rest pass."""
+    """get_afni_model_PRF_6_BAD absent, git failing, one run failing, one exiting 0 without a
+    Gauss file and one without printing a time course (no stdout, no 'result:' line): exit 2,
+    both files written; the sidecar records the three failures (the last two with the script's
+    note why), the missing program, no stimulus for it (none made) and no commit; the suite's run
+    test fails naming them, the two pre-2018 tests skip with the sidecar's reason, the rest
+    pass."""
     r = run_script(str(tmp_path / "run"), bad=False, git_commit=None,
-                   fail_runs=["c_big_fixed"], nogauss_runs=["e_small_fixed"])
+                   fail_runs=["c_big_fixed"], nogauss_runs=["e_small_fixed"],
+                   notc_runs=["e_t0_fixed"])
     assert r["status"] == 2, r["log"]
     _assert_only_the_outputs(r, written=True)
     assert "** c_big_fixed: FAILED, exit status 1" in r["log"]
     assert "** e_small_fixed: FAILED, exit status 0" in r["log"]
+    assert "** e_t0_fixed: FAILED, exit status 0" in r["log"]
     assert "get_afni_model_PRF_6_BAD is not on the PATH" in r["log"]
+    assert "get_afni_model_PRF_6_BAD's stimulus" not in r["log"]
+    with open(os.path.join(r["bin"], "calls.jsonl"), encoding="utf-8") as f:
+        prefixes = {c["argv"][c["argv"].index("-prefix") + 1] for c in map(json.loads, f)
+                    if "-prefix" in c["argv"]}
+    assert not prefixes & {"stim_pad", "stim_bad"}, prefixes
     ref = R.read_sidecar_reference(SUITE, os.path.join(r["out"], "reference_afniprf6.nii"))
     meta = ref.meta
-    assert meta["failed"] == ["c_big/fixed", "e_small/fixed"] and meta["n_volumes"] == 83 + 12 * 2
+    assert meta["failed"] == ["c_big/fixed", "e_t0/fixed", "e_small/fixed"]
+    assert meta["n_volumes"] == 83 + 11 * 2
     assert meta["bad_available"] is False and meta["model_version_bad"] is None
+    assert meta["stimulus_bad"] is None
     assert meta["bad_missing"].startswith("get_afni_model_PRF_6_BAD was not on the PATH")
     assert meta["mrpytools_commit"] is None and meta["mrpytools_modified"] is None
     assert all("bad" not in c for c in meta["cases"])
@@ -1598,12 +2007,17 @@ def test_the_script_records_failed_runs_and_goes_on(tmp_path):
     assert small["stderr"].splitlines()[-1] == ("** afni_prf6_check.sh: no Gauss file "
                                                 "(gauss_e_small_fixed+orig.HEAD or "
                                                 "gauss_e_small_fixed.nii)")
+    t0 = [c for c in meta["cases"] if c["name"] == "e_t0"][0]["fixed"]
+    assert (t0["ok"], t0["status"], t0["stdout"], t0["n_values"]) == (False, 0, "", 0)
+    assert t0["stderr"].splitlines()[-1] == ("** afni_prf6_check.sh: no time course: no output, "
+                                             "and no line 'result: ...' in the error output")
     outcomes = suite_outcomes(Check(AfniReference.from_sidecar(ref)))
     runs = outcomes.pop("test_every_afni_run_succeeded")
     assert runs.startswith("failed: AFNI runs that failed (the other tests check the rest):")
     assert "c_big/fixed: get_afni_model_PRF_6 83 100 0.05 -0.1 0.6 1 0 (exit status 1)" in runs
     assert "e_small/fixed: get_afni_model_PRF_6 83 100 0.5 0.5 0.025 1.6 0.3 (exit status 0)" \
         in runs and "** afni_prf6_check.sh: no Gauss file" in runs
+    assert "e_t0/fixed: get_afni_model_PRF_6 83 100 0.2 -0.3 0.08 2.5 0 (exit status 0)" in runs
     for name in ("test_the_pre_2018_model", "test_the_pre_2018_time_courses"):
         assert outcomes.pop(name).startswith(
             "skipped: get_afni_model_PRF_6_BAD was not on the PATH (a cmake build")
@@ -1615,6 +2029,13 @@ def test_the_script_records_failed_runs_and_goes_on(tmp_path):
 STOPS = {
     "the stimulus fails": (dict(fail_calc=["stim_bar3"]),
                            "** making the stimulus failed (frames: ''); nothing was written"),
+    "the stimulus of get_afni_model_PRF_6_BAD fails": (
+        dict(fail_calc=["stim_pad"]),
+        "** making get_afni_model_PRF_6_BAD's stimulus failed (frames: ''); nothing was written"),
+    "the stimulus of get_afni_model_PRF_6_BAD has 143 frames": (
+        dict(info_print={"stim_bad+orig": "143"}),
+        "** making get_afni_model_PRF_6_BAD's stimulus failed (frames: '143'); nothing was "
+        "written"),
     "3dTcat fails": (dict(fail_tcat=["ref.nii"], fail_runs="every run"),
                      "** 3dTcat failed; nothing was written"),
     "SIGINT (Ctrl-C)": (dict(block_runs=["c_xneg_fixed"], signal_after_block=signal.SIGINT),
@@ -1629,9 +2050,10 @@ STOPS = {
 @pytest.mark.parametrize("stop", list(STOPS))
 def test_the_script_writes_nothing_when_it_stops(tmp_path, stop):
     """Exit status 1, its message, nothing written and no temporary folder left (the EXIT
-    trap) -- when making the stimulus fails (3dcalc of one bar), when the reference's 3dTcat
-    fails (every run failing too), when interrupted or terminated during a run, and when the
-    AFNI programs are not on the PATH."""
+    trap) -- when making the stimulus fails (3dcalc of one bar), when making
+    get_afni_model_PRF_6_BAD's stimulus fails (3dcalc of its blank frames) or gives other than
+    144 frames, when the reference's 3dTcat fails (every run failing too), when interrupted or
+    terminated during a run, and when the AFNI programs are not on the PATH."""
     kw, message = STOPS[stop]
     if kw.get("fail_runs") == "every run":
         kw = dict(kw, fail_runs=[f"{c['name']}_{m}" for c in script_cases() for m in MODELS])

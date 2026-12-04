@@ -808,8 +808,9 @@ count against one thread per process, `--workers 1,4,8,16`, `--rftype`, `--algor
 ## Elliptical pRF: the AFNI reference
 
 The port's own rfType 'gaussian-elliptical' (`models.elliptical_rf`) has no MATLAB counterpart.
-Its formula and orientation convention are to be checked against AFNI (the script has not run
-with AFNI yet), whose model Silson, Reynolds, Kravitz & Baker used (2018, J Neurosci 38:2294;
+Its formula and orientation convention are checked against AFNI (first run on the work Mac on
+2026-12-04: the v1.2 model agrees; the pre-2018 one awaits version 4 of the script, below), whose
+model Silson, Reynolds, Kravitz & Baker used (2018, J Neurosci 38:2294;
 correction 38:9303): `validation/afni_prf6_check.sh` runs AFNI's `get_afni_model_PRF_6`
 (Conv_PRF_6, version 1.2 of 20 Jun 2018: the corrected ellipse) and, if AFNI has it,
 `get_afni_model_PRF_6_BAD` (the pre-2018 model; a cmake build of AFNI may not make it -- then its
@@ -844,7 +845,7 @@ sh validation/afni_prf6_check.sh >& validation/out/afni_prf6_check.log
 The screen stays empty until it ends (cut before `>&`, the command prints there instead; cut
 after `sh`, an empty sh prompt waits: type `exit`). It logs each run, `ok` or `FAILED` with AFNI's
 error output (which also goes into the sidecar; the exit status is then 2), and exits 1 having
-written nothing if the stimulus or the final 3dTcat fails. Then, in the venv
+written nothing if a stimulus or the final 3dTcat fails. Then, in the venv
 (`--update=afniprf6`, with the `=`, so that the suite's name cannot be cut off the command:
 `--update` alone records every reference file present):
 
@@ -865,16 +866,21 @@ scale and AFNI's demeaning; the scale must be A over the RF's sum), and identify
 model's convention among eight candidates -- what the original 2018 analyses computed -- and
 assert that it is the one expected from the v1.2 help (the major axis along y at theta 0,
 clockwise, half the cross term). `get_afni_model_PRF_6_BAD` takes no NT (AFNI added it to
-`get_afni_model_PRF_6` alone, in 2020) and prints a number of values of its own, recorded in the
-sidecar (`n_values`): its first 83 (or all, if fewer -- at least 13) are compared. A failure names
-the case and what AFNI's image holds. Until the script has run with AFNI, these tests are proven
-only by the file's self-tests, which need no AFNI: on fake references in the script's format
-(with `get_afni_model_PRF_6_BAD` printing 100, 83 or 50 values, or absent; broken ones fail), and
-on the script itself, run with the system's `/bin/sh` and tools (on a Mac those of the real run)
-and stand-in AFNI programs that draw the documented v1.2 ellipse -- the reference it writes passes
-every test of the suite; a failing run is recorded and the rest goes on; a failing stimulus or
-3dTcat, Ctrl-C, or no AFNI leaves nothing behind. Those runs write into a test folder named by
-`MRPY_AFNI_PRF6_TEST_OUTDIR`, which is for the tests only (never set it for the real run).
+`get_afni_model_PRF_6` alone, in 2020): its time series is 144 frames long, and on the 83-frame
+stimulus it crashed (AFNI 26.3.14, 2026-12-04: exit status 139 after `** PRF: dset nt = 83,
+tslen = 144`), so since version 4 the script gives it alone the 83 frames followed by 61 blank
+ones (the sidecar's `stimulus_bad`; `get_afni_model_PRF_6` keeps the 83 frames and NT = 83), and
+of the values it prints, counted in the sidecar (`n_values`), the first 83 are compared (or all,
+if fewer -- at least 13). A failure names the case and what AFNI's image holds. Beyond AFNI's own
+output, these tests are proven by the file's self-tests, which need no AFNI: on fake references in
+the script's format (with `get_afni_model_PRF_6_BAD` printing 144, 83 or 50 values, or absent;
+broken ones fail), and on the script itself, run with the system's `/bin/sh` and tools (on a Mac
+those of the real run) and stand-in AFNI programs that draw the documented v1.2 ellipse and print
+as AFNI 26 does -- the reference it writes passes every test of the suite; a failing run is
+recorded and the rest goes on; a failing stimulus or 3dTcat, Ctrl-C, or no AFNI leaves nothing
+behind; version 3's stimulus for `get_afni_model_PRF_6_BAD` fails as it did with AFNI. Those runs
+write into a test folder named by `MRPY_AFNI_PRF6_TEST_OUTDIR`, which is for the tests only (never
+set it for the real run).
 
 ## Elliptical pRF: what it can recover (simulation)
 

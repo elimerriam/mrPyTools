@@ -327,7 +327,7 @@ SUITES: dict = {s.name: s for s in (
                 "tests skip) on a stimulus it makes with 3dcalc in a temporary folder; a POSIX "
                 "sh script (also from tcsh: sh validation/...) that reads the case table and the "
                 "sidecar's writer beside it; needs no data and no MATLAB; should take about a "
-                "minute (untimed: it has not run with AFNI yet); writes only the reference and "
+                "minute (untimed); writes only the reference and "
                 "its sidecar (AFNI's ~/.afni.log switched off)",
           tool="AFNI", sidecar="reference_afniprf6.json"),
     Suite("hrflib", "reference_hrflib.mat", "hrflib_check.m", "hrflib_check",
