@@ -1710,8 +1710,12 @@ manifest).
    detrending and high-pass filter remove degrees of freedom and the residuals are
    autocorrelated, so AIC/BIC would be overconfident; cross-validation across runs (fit on some
    runs, r2 on the left-out ones: pRFGUI's crossval, which MATLAB uses only in the cluster split
-   runner) is the more robust route. Design it with him first (which statistic, per voxel or per
-   ROI, how the models' nesting is used). Since session 14 'gaussian' and 'gaussian-elliptical'
+   runner) is the more robust route. **Proposal written 2026-12-04 at his request:
+   notes/08_prf_model_comparison.md** (cross-validated prediction across runs as the primary
+   criterion -- 4 balanced folds, cvR2 with the training amplitude, the HRF chosen on training
+   data, per-run sign-flip tests within a subject and random effects across subjects --, a
+   model-recovery simulation with his stimulus first, whitened AICc/BIC and random-effects BMS as
+   cross-checks; five decisions for him at its end). Since session 14 'gaussian' and 'gaussian-elliptical'
    are an exactly nested pair (R = 1 is 'gaussian' bit for bit): the natural first comparison --
    and Silson et al.'s own (their correction compared variance explained, t(11) = 2.10) --; the
    simulation tool's circles give the null distribution of the elliptical model's gain for a
