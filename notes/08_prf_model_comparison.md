@@ -46,7 +46,9 @@ cross-validation sidesteps all three.
 The criterion used for exactly these comparisons in the literature: Kay et al. (2013, J
 Neurophysiol) compared CSS with the linear model by cross-validated variance explained; Aqil,
 Knapen & Dumoulin (2021, PNAS) compared Gaussian, CSS, DoG and divisive-normalization models --
-the DN model is pRFv2's divNorm, (gc*p+ + ac)/(gs*p- + dc) - ac/dc -- by cross-validated R2 (fit
+their DN model has pRFv2's divNorm formula, (a*p+ + b)/(c*p- + d) - b/d, but applies it to the
+neural drives and convolves the result with the HRF, where pRF_divNorm.m convolves the drives
+first (see "divNorm with the HRF library" at the end) -- by cross-validated R2 (fit
 on one half of the data, evaluated on the other).
 
 **Folds over runs.** Runs are the natural independent units (their noise is independent; the
@@ -113,9 +115,9 @@ this for his stimulus before the real data are interpreted.
 
 Two model details to keep in mind when comparing with the literature: pRFv2's divNorm divides the
 HRF-convolved drives (pRF_divNorm.m convolves before its nonlinearity; the port does the same),
-which may differ from the formulation of other implementations (to be checked against Aqil et
-al.'s prfpy before numbers are compared); pRFv2's CSS raises the drive to its exponent before the
-HRF (as Kay et al.).
+while Aqil et al.'s prfpy divides the neural drives and convolves afterwards (checked 2026-12-04;
+with the GLMsingle library this difference matters a great deal: "divNorm with the HRF library"
+at the end); pRFv2's CSS raises the drive to its exponent before the HRF (as Kay et al.).
 
 ## 5. Model-recovery simulation (before trusting the answer)
 
@@ -130,8 +132,8 @@ pipeline; then
 * the null spread of dcvR2 when neither model is better (data from the Gaussian, which both nest),
   for the voxel-wise thresholds of section 3;
 * the calibration of the within-subject test (its false-positive rate under the null);
-* parameter recovery for divNorm (which of its 8 parameters his stimulus identifies), which
-  decides which parameter maps mean anything.
+* parameter recovery for divNorm (which of its 8 parameters his stimulus identifies -- at most 6:
+  "divNorm with the HRF library" at the end), which decides which parameter maps mean anything.
 
 ## 6. Secondary criteria (fast, per voxel; reported next to the cross-validation)
 
@@ -191,3 +193,151 @@ pipeline; then
   -- revisited. NeuroImage 84:971-985.
 * Bengio Y, Grandvalet Y (2004) No unbiased estimator of the variance of K-fold cross-validation.
   J Mach Learn Res 5:1089-1105.
+
+## Implementation status (2026-12-04, after his decisions)
+
+His decisions: cross-validation across runs (primary), 4 folds, cvR2 with the training amplitude
+and cvr next to it, ROIs lV1/rV1, the model-recovery simulation first; folds stratified by
+stimulus type and direction, the difference reported per stimulus type as well as pooled.
+
+**Built: src/mrpytools/analysis/prf/crossval.py** (library code; tests/test_prf_crossval.py, 39
+tests, ~6 s):
+
+* **Run labels** -- `run_labels`, `scan_run_labels(v, scan, group)`: per run its stimulus type and
+  direction group from its stimfile (mglRetinotopy's stimulusType 1-5; wedges/rings
+  `stimulus.direction`; bars the directions of the task's barAngle, blanks left out), else from
+  the images (the frame count; equal image sequences share a label), labels given by the caller
+  first. **His Concatenation 1 (Raw 1-8)**: wedges(+1), wedges(-1), rings(+1), rings(-1) (stim04-07),
+  and four bar runs (stim09-12) each sweeping 0, 45, ..., 315 degrees with two blanks, in four
+  different orders.
+* **Folds** -- `stratified_folds(labels, k=4)` (or explicit folds, validated) with a balance
+  report. His session: **{1, 5}, {2, 6}, {3, 7}, {4, 8}** -- each fold holds out one wedge/ring run
+  and one bar run; every stimulus type is in every training set; the bars' direction group in
+  every training set; each single wedge/ring direction is missing from the one training set that
+  holds it out (unavoidable with one run per direction). 12 or 16 bar runs in 4 direction groups
+  plus 2 + 2 wedge/ring runs: every direction group in every training set, folds of equal size.
+* **Sub-concatenations** -- `sub_concatenation(stim, concatInfo, runs)`: the runs' stimulus
+  operator (sharing the frames), their concatInfo (per-run hipassfilter / projection / junkFrames
+  / totalJunkedFrames / filename / path / nifti kept, runTransition and whichScan renumbered,
+  whichVolume kept, `cvRuns` added) and frame indices. The full concatenation's model time course
+  restricted to the runs equals theirs **bit for bit** when the runs share pRFFit's stimulus grid
+  and time step (tested for every rfType, both hrfTypes, single and double products, junk frames,
+  filters, projections). His runs' stimulus time steps differ slightly (1.49996954 to 1.49997193
+  s, from the frame grabs) and pRFFit samples the HRF at the first run's step, so a
+  sub-concatenation not starting with run 1 differs by up to 1.9e-6 of the model's scale
+  (measured over every fold's sub-concatenations) -- the order of single-precision rounding.
+* **The plan** -- `prepare_cv(stim, concatInfo, fitTypeParams, labels=..., k=4,
+  frame_period=...)` -> folds whose training first call (the prefit from the training runs only)
+  is computed by `fold.prepare()` and released by `fold.release()`, one fold at a time.
+  **Memory per fold** (his folds: 933 of 1244 frames): GLMsingle library, full prefit **0.57 GB**
+  (20 x 7623 x 933 float32; all four at once 2.28 GB; the full concatenation's 0.76 GB);
+  canonical 57 MB; with quickPrefit 15 MB (library). `plan.memory_report()` says it before
+  anything is computed.
+* **One voxel** -- `fold.fit(series)` (pRFFit on the training frames: prefit, shape grid,
+  nonlinear fit, HRF re-check), `fold.evaluate(series, params, hrfIndex)` (beta = scaleAndOffset's
+  clipped slope on the training runs -- equal to pRFFit's getModelResponse at the fit, bit for
+  bit --, each held-out run's SSres, SStot, R2, r), `combine_folds` -> cvR2, cvr, per run, per
+  stimulus type and label; `cv_voxel(plan, series)` does all folds. Many voxels: the driver's
+  FitPool fits a fold from `fold.static(n)` and `fold.tasks(series)` unchanged (tested with 2
+  worker processes: the same numbers as in-process); `fit_results` turns its results into
+  evaluate's arguments.
+* **Statistics** -- `run_differences(a, b)` (per held-out run dR2, the pooled dcvR2, per type),
+  `run_means` (ROI mean per run over voxels), `sign_flip_test` (exact over 2^n flips; 8 runs: p
+  >= 1/128), with the Bengio & Grandvalet caveat in the docstrings.
+* **No leakage** (tested): replacing a held-out run's data, or its stimulus, changes no trained
+  parameter, hrfIndex, beta or the training prefit, bit for bit.
+
+**Calls made here, open to his veto:**
+
+1. **cvr pools the folds' predictions** (beta*m), not the raw model time courses: each fold's
+   parameters give its model its own scale (one of his voxels, (68,19,16): CSS models of RMS 1 to
+   8.5 across the four folds), so pooling raw models mixed scales -- CSS's cvr 0.74 against 0.89
+   pooled as predictions, its per-run r 0.84-0.94. Within one fold it is corr(y, m); it ignores a
+   scale error common to all folds, which cvR2 charges. (A unit taken from the training model's
+   RMS was tried and rejected: identical models then get fold-dependent factors -- a noise-free
+   synthetic voxel's cvr fell to 0.9986.)
+2. A voxel whose fit fails in any fold (a NaN in its training frames) gets cvR2 = cvr = NaN; its
+   held-out runs are listed with NaN scores so that two models' results keep the same runs.
+3. Folds stratified by the full label (type and direction group); by type alone gives the same
+   folds for his session. Labels from images group runs by frame count.
+4. The constraints (paramsInfo) are made once on the full concatenation (they depend only on the
+   stimulus grid), so every fold fits within the same bounds; predictions use pRFFit's
+   getModelResponse precision (single products for nelder-mead, double for levenberg-marquardt).
+5. betaEachScan is refused (one amplitude across the training runs), as are a scan's own junk
+   frames (a concatenation has none).
+
+The pipeline ran end to end on one of his voxels read only ((68,19,16), quickPrefit,
+nelder-mead): Gaussian cvR2 0.795 / cvr 0.892; CSS 0.790 / 0.889; CSS with the library 0.787 /
+0.887 (hrfIndex 7-8 per fold) -- a smoke test, not a result.
+
+**Not built yet:** the model-recovery simulation (tools/, with the V1 truths of
+tools/prf_v1_truths.py), the driver's cross-validated analysis (pRFGUI's crossval box: per fold
+the first call on the training sub-concatenation and its FitPool, cvR2 / cvr overlays, each
+fold's params and hrfIndex in d), a comparison tool (dcvR2 maps, ROI summaries, the tests), and
+section 6's criteria. Suggested change elsewhere: a public `fit.py` function for the unscaled
+model time course of given parameters (getModelResidual's justGetModel after pRFFit's own setup) --
+crossval.py now mirrors pRFFit's parseArgs / setFitParams for that and uses fit.py's private call
+context, pinned to pRFFit's getModelResponse by the tests.
+
+**The V1 truths** (tools/prf_v1_truths.py; outputs of the Claude session, not in the repo): his
+FreeSurfer V1 labels (V1_exvivo.thresh) mapped into Concatenation 1 in memory -- lh 1933, rh 1571
+scan voxels, 96-98 % of those with pRFNext r2 > 0.2 in the contralateral field --, voxels with the
+circular Gaussian's prefit r2 >= 0.2 eligible (lh 422, rh 217), 100 per hemisphere drawn, fitted
+with the library (levenberg-marquardt, quick prefit). Medians: Gaussian r2 0.41, width 1.2 deg,
+eccentricity 3.4 deg, hrfIndex 7 (IQR 5-9); CSS exponent below 1 in 67 % of the voxels; noise SD /
+model SD 1.2; residual AR(1) 0.09 after the filtering (0.155 before it). Default divNorm: see below.
+
+## divNorm with the HRF library: the denominator crosses zero (2026-12-04)
+
+The truths run found divNorm's fits more than 0.005 below the nested Gaussian's r2 in 117 of its
+200 voxels. Twelve of them (6 lh, 6 rh, drawn at random), fitted again under every setting
+(divNorm and the Gaussian with the same HRF type; read only):
+
+| divNorm fitted with | below the Gaussian's r2 by > 0.005 | median r2 difference |
+|---|---|---|
+| canonical HRF, nelder-mead, full prefit (pRFGUI's defaults: MATLAB's setting) | 0 of 12 | +0.004 |
+| canonical HRF, levenberg-marquardt, full prefit | 0 of 12 | +0.004 |
+| canonical HRF, levenberg-marquardt, quick prefit | 0 of 12 | +0.004 |
+| GLMsingle library, levenberg-marquardt, quick prefit | 7 of 12 | -0.154 |
+| GLMsingle library, nelder-mead, quick prefit | 8 of 12 | -0.130 |
+| GLMsingle library, levenberg-marquardt, quick prefit, the division before the HRF | 0 of 12 | +0.006 |
+
+**The cause.** pRF_divNorm.m convolves the centre's and the surround's drives with the HRF and
+then divides, (gc*conv(p+) + ac) / (gs*conv(p-) + dc) - ac/dc. pRFv2's canonical HRF is one gamma
+(no undershoot), so conv(p-) >= 0 and the denominator >= dc > 0. Of the library's 20 HRFs, 17 have
+an undershoot (down to -0.34 of the peak for HRF 1, -0.012 for HRF 17; HRFs 18-20 none worth the
+name: -1e-6, 0, 0, at the 1.5-s step), so conv(p-) dips below 0
+after each stimulation, and with the start's surround gain 1 and divisive constant 100 -- the
+surround drives are sums over pixels, thousands at his 0.15-deg pixels -- the denominator crosses
+0: the model has poles. At the canonical prefit's start point of one voxel ((66,19,20), surround
+SD 4), the denominator's minimum per run was +100 with the canonical HRF, -800 to +5 with library
+HRF 1, -660 to -69 with HRF 6 (that voxel's Gaussian HRF), -308 to +100 with HRF 14 and +82 to +100
+with HRF 17. The joint prefit then picks poor (grid point, HRF) pairs -- mostly late HRFs with small
+undershoots (14, 17) -- and every optimizer stays near them. M2's first explanation (the start is
+dominated by the unnormalised surround) was wrong: the same start works with the canonical HRF.
+Starting at a surround gain of 0 ('divNorm-gs0' in the truths tool) avoids the poles at the start
+(0 of 200 below the Gaussian), but the model keeps them wherever gs times the undershoot exceeds
+dc -- in cross-validation a fold's (gs, dc) can be pole-free on its training runs and not on a
+held-out run.
+
+**Aqil et al.'s DN model divides first**: prfpy's Norm_Iso2DGaussianModel computes the neural time
+course from the stimulus through the two Gaussians and convolves the result with the HRF, so its
+denominator stays >= d > 0 with any HRF. With that order (the port's divNorm with the HRF moved
+after the nonlinearity, in a scratch run) the library fits of the same 12 voxels all reach the
+Gaussian's r2 or more, choose the Gaussian's HRF in 9 of 12 (a neighbouring one in the other 3),
+and come within -0.004 to +0.018 of CSS's r2 (in-sample). In MATLAB the same poles can arise with diffOfGamma (the canonical
+difference of gammas has an undershoot). 'gaussian-DoG-CSS' also convolves first; with an
+undershoot its drive goes negative before the power (no poles).
+
+**divNorm has 6 identifiable parameters, not 8**: (gc*p + ac)/(gs*q + dc) - ac/dc =
+(gc/dc) * ((p + ac/gc)/((gs/dc)*q + 1) - ac/gc), and scaleAndOffset's amplitude and offset absorb
+the factor and the constant -- the time course depends on x, y, the two widths, gs/dc and ac/gc
+(checked on his voxels: scaling gc, gs, ac, dc together, or gc and ac together, changes nothing).
+The raw gains and constants run away along those two directions (fits with gains of 1e5-1e6), and
+the information criteria of section 6 must count 6.
+
+**For him to decide** before the simulation: which divNorm the comparison uses -- (a) a port-only
+variant that divides before the HRF (Aqil et al.'s order; MATLAB's divNorm unchanged; the
+comparison with CSS, whose exponent also acts before the HRF, is then like for like); (b) pRFv2's
+divNorm with the library, started at a surround gain of 0; or (c) both models with the canonical
+HRF only. Optionally later: divNorm fitted in its 6 identified parameters.

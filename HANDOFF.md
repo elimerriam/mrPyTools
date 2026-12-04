@@ -9,7 +9,15 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-04 (morning), session 14 part 4: his runs of 07:19-07:26 read --
+Last updated: 2026-12-04 (afternoon), session 14 part 5: **model comparison begun** -- his five
+decisions on notes/08 (Decisions, "His answers on model comparison"), the cross-validation core
+(src/mrpytools/analysis/prf/crossval.py: stratified folds, sub-concatenations, cvR2 / cvr, the
+sign-flip test; no leakage tested) and realistic truths from 200 of his V1 voxels
+(tools/prf_v1_truths.py, FreeSurfer V1 labels mapped in memory); and **a divNorm problem found
+before the simulation**: pRF_divNorm.m convolves before it divides, so with the library's HRFs
+(17 of 20 have an undershoot) its denominator crosses zero -- **his decision pending** on which
+divNorm the comparison uses (Open items 0000a; notes/08's last section). Before: 2026-12-04
+(morning), session 14 part 4: his runs of 07:19-07:26 read --
 **AFNI's own Conv_PRF_6 v1.2 draws exactly the port's elliptical RF** (images to float32
 rounding, the pixel mapping as expected, time courses exact; the pre-2018 program crashed on 83
 frames: script version 4 gives it 144, his re-run pending), **the HRF library is GLMsingle's
@@ -152,6 +160,48 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 14 part 5 did (2026-12-04, afternoon): model comparison -- the cross-validation core, V1 truths, a divNorm problem
+
+- His decisions on notes/08 (Decisions, "His answers on model comparison") and his question about
+  sessions that mix rings, wedges and bars: folds stratified by stimulus type and direction, the
+  difference reported per stimulus type as well as pooled.
+- **src/mrpytools/analysis/prf/crossval.py** (Fable agent; tests/test_prf_crossval.py, 39 tests,
+  ~6 s): run labels from the stimfiles (else the images; caller's labels first), stratified folds
+  with a balance report (his Concatenation 1: {1,5}, {2,6}, {3,7}, {4,8} -- one wedge/ring and one
+  bar run held out each), sub-concatenations (the full concatenation's model restricted to the
+  runs, bit for bit when the runs share pRFFit's time step; his runs' steps differ by 2e-6 s:
+  <= 1.9e-6 of the scale), prepare_cv with fold.prepare() / release() one fold at a time (memory
+  per fold, library full prefit: 0.57 GB), fold.fit / evaluate, combine_folds (cvR2, cvr, per run,
+  per stimulus type), the driver's FitPool unchanged (fold.static / tasks; 2 workers = in-process
+  bit for bit), run_differences, sign_flip_test (exact). No leakage (tested: a held-out run's data
+  or stimulus changes no trained parameter, hrfIndex, beta or prefit). Calls open to his veto:
+  notes/08 "Implementation status" (cvr pools the folds' predictions beta*m; a voxel failing in a
+  fold gets NaN; betaEachScan refused). Not built: the driver's crossval mode, the comparison tool.
+- **tools/prf_v1_truths.py** (Fable agent; tests/test_prf_v1_truths_tool.py, 3 tests, 12 s, skip
+  without the session): FreeSurfer's lh/rh V1_exvivo.thresh labels mapped into Concatenation 1 in
+  memory (Import Freesurfer Label's conversion, then the scan's transforms; nothing installed or
+  saved; checks: the session's surface base equals the import, V1 at the occipital pole, 96-98 % of
+  pRFNext's good V1 voxels contralateral), selection by the circular Gaussian's prefit r2 >= 0.2,
+  fits with the library (gaussian, gaussian-css, divNorm and 'divNorm-gs0' -- divNorm started at a
+  surround gain of 0 --) with residual SD and AR(1). Ran here (quick prefit, levenberg-marquardt,
+  ~14 min): 200 voxels; the JSON is in that Claude session's outputs folder
+  (prf_model_comparison/v1_truths.json, not in the repo); summary in notes/08. His session and the
+  FreeSurfer subject unchanged (file lists, sizes, mtimes before/after).
+- **divNorm with the library has poles** -- found by checking the truths agent's claim under the
+  real defaults (its explanation, "the start is dominated by the unnormalised surround", was
+  wrong; memory note "check agent claims"): pRF_divNorm.m convolves the drives with the HRF and
+  then divides; 17 of the library's 20 HRFs have an undershoot, so the convolved surround drive
+  dips below 0 and the denominator gs*conv(p-) + dc crosses 0 at the start. On 12 of his V1
+  voxels the default divNorm ends > 0.005 below the nested Gaussian in 7-8 of 12 with the library
+  (either optimizer), 0 of 12 with the canonical HRF (pRFGUI's defaults, MATLAB's setting; also LM,
+  full or quick prefit), 0 of 12 with the division moved before the HRF (Aqil et al.'s / prfpy's
+  order, a scratch run) -- which then lands within -0.004..+0.018 of CSS in-sample. divNorm has 6
+  identifiable parameters (gs/dc and ac/gc, not the four gains and constants). notes/08 "divNorm
+  with the HRF library" (also corrected: Aqil's DN model is NOT pRFv2's divNorm -- same formula,
+  other order). **His decision pending** (Open items 0000a): which divNorm the comparison uses.
+- Tests: prf3 332 passed, 2 skipped with the new files (the rest untouched: no other src change).
+  The model-recovery simulation waits for his decision.
 
 ## What session 14 part 4 did (2026-12-04, morning): his AFNI and MATLAB runs read
 
@@ -995,6 +1045,15 @@ their four failures):
 
 ### Awaiting the user
 
+0000a. **Model comparison (session 14 part 5, 2026-12-04): which divNorm to compare with CSS**
+   (notes/08's last section, "divNorm with the HRF library"): (a) a port-only variant that divides
+   before the HRF (Aqil et al.'s order; MATLAB's 'divNorm' unchanged; recommended), (b) pRFv2's
+   divNorm with the library, started at a surround gain of 0 (pole-free only at the start), or (c)
+   both models with the canonical HRF only. Also open to his veto: crossval.py's calls (notes/08
+   "Implementation status", e.g. cvr pooling the folds' predictions). Then: the model-recovery
+   simulation (CSS vs the chosen divNorm on V1 truths, 4-fold CV), the driver's crossval mode, the
+   comparison tool, lV1/rV1 (he imports the FreeSurfer V1 labels in the GUI).
+
 0000. **Sessions 13 and 14 (pRF speed; the elliptical model; the HRF library, 2026-12-03/04):
    his runs** (none writes into a session). DONE 2026-12-03 20:16-20:39: the pRF and GUI tests of
    sessions 13-14 part 2 and the benchmark (d). DONE 2026-12-04 07:19-07:26 ("What session 14
@@ -1714,7 +1773,9 @@ manifest).
    criterion -- 4 balanced folds, cvR2 with the training amplitude, the HRF chosen on training
    data, per-run sign-flip tests within a subject and random effects across subjects --, a
    model-recovery simulation with his stimulus first, whitened AICc/BIC and random-effects BMS as
-   cross-checks; five decisions for him at its end). Since session 14 'gaussian' and 'gaussian-elliptical'
+   cross-checks; five decisions for him at its end). **Session 14 part 5**: his decisions taken,
+   crossval.py and the V1 truths built; divNorm with the library has poles (notes/08's last
+   section) -- the simulation follows his choice of divNorm (Open items 0000a). Since session 14 'gaussian' and 'gaussian-elliptical'
    are an exactly nested pair (R = 1 is 'gaussian' bit for bit): the natural first comparison --
    and Silson et al.'s own (their correction compared variance explained, t(11) = 2.10) --; the
    simulation tool's circles give the null distribution of the elliptical model's gain for a
@@ -2077,6 +2138,14 @@ manifest).
   full prefit); the re-check on every voxel (it refits some noise voxels for nothing: a cut by r2
   is a candidate); the kernels are one stimulus frame's response (getcanonicalhrflibrary(step,
   step)); the hrfIndex overlay's summer colormap and [1 20] range.
+- **His answers on model comparison, 2026-12-04** (session 14 part 5, on notes/08's five
+  questions; all his choice of the recommendation): (1) cross-validation across runs as the
+  primary criterion; (2) 4 folds; (3) cvR2 with the amplitude from the training fit, cvr next to
+  it; (4) the ROIs lV1 and rV1, from FreeSurfer's V1 labels (V1_exvivo.thresh); (5) the
+  model-recovery simulation first. His example: gaussian-css vs divNorm, both with hrfType
+  'GLMsingle library', each choosing its own HRF per voxel. Sessions mixing stimulus types: the
+  folds stratified by stimulus type and direction (every training set holds every type), the
+  difference reported per type too; leave-one-type-out is a stricter secondary check.
 - viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
   its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
   three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display
