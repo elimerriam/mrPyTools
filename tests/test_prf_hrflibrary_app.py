@@ -589,16 +589,21 @@ def test_the_save_note(tmp_path, prf_session_dir):
         assert D.prepare_prf(v, p, save=save, n_workers=1, matlab=matlab) is not None
         return list(warns)
 
+    # (pRFv2's divNorm -- also 'gaussian-DoG-CSS' with matlab=True -- with the library: its poles'
+    # warning too, last: tests/test_prf_divnorm_neural.py)
+    poles = [D.DIVNORM_UNDERSHOOT_WARNING % ("(pRF)", D.hrf_undershoot(
+        quick_params(v, [1], hrfType=LIB)))]
     for rf in ("gaussian", "gaussian-css", "gaussian-diffs", "gaussian-divs", "divNorm"):
-        assert prepared(rfType=rf, hrfType=LIB) == [SAVE_NOTE], rf
-        assert prepared(save=False, rfType=rf, hrfType=LIB) == [], rf
+        under = poles if rf == "divNorm" else []
+        assert prepared(rfType=rf, hrfType=LIB) == [SAVE_NOTE] + under, rf
+        assert prepared(save=False, rfType=rf, hrfType=LIB) == under, rf
         assert prepared(rfType=rf) == [], rf
     assert prepared(hrfType=LIB, prefitOnly=1.0) == [SAVE_NOTE]
     assert prepared(rfType=ELL, hrfType=LIB) == [D.ELLIPTICAL_SAVE_NOTE % "(pRF)",
                                                  D.ELLIPTICAL_NOISE_WARNING % "(pRF)"]
     dog = M.DOG_CSS_WARNING % "(pRF)" + M.DOG_CSS_SAVE_NOTE
     assert prepared(rfType="gaussian-DoG-CSS", hrfType=LIB) == [dog]
-    assert prepared(rfType="gaussian-DoG-CSS", hrfType=LIB, matlab=True) == [SAVE_NOTE]
+    assert prepared(rfType="gaussian-DoG-CSS", hrfType=LIB, matlab=True) == [SAVE_NOTE] + poles
     for words in ("hrfType 'GLMsingle library' is mrPyTools' own HRF option",
                   "MATLAB's pRFPlot (a voxel's figure)", "canonical gamma HRF",
                   "each voxel's library HRF (d.hrfIndex)", "Continue would fit the new voxels",

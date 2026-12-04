@@ -387,3 +387,78 @@ variant that divides before the HRF (Aqil et al.'s order; MATLAB's divNorm uncha
 comparison with CSS, whose exponent also acts before the HRF, is then like for like); (b) pRFv2's
 divNorm with the library, started at a surround gain of 0; or (c) both models with the canonical
 HRF only. Optionally later: divNorm fitted in its 6 identified parameters.
+
+**His choice (2026-12-04): (a).** Built: the port-only rfType **'divNorm-neural'**
+(models.pRF_divNormNeural: pRF_divNorm.m's parameters, constraints and start, the division on the
+raw drives, then the HRF; docs/differences.md "the port's own rfType 'divNorm-neural'"), and a
+warning when MATLAB's 'divNorm' runs with an HRF that undershoots (the library, or diffOfGamma).
+
+## Model-recovery simulation: results (2026-12-04)
+
+tools/prf_model_comparison_sim.py (README "pRF model comparison: model recovery (simulation)"):
+synthetic voxels from the fits of 'gaussian', 'gaussian-css' and 'divNorm-neural' (library) to
+his 200 V1 voxels -- each true signal the fit's scaled time course on his Concatenation 1, AR(1)
+noise filtered per run as his data and scaled to the fit's residual SD (the simulated residual
+autocorrelation matched his, r = 0.999) --, 100 per truth model; each cross-validated with his
+folds by CSS, divNorm-neural and the Gaussian (library, levenberg-marquardt, **quick prefit** in
+the sandbox: 35 min with 3 workers). Outputs: the Claude session's outputs folder,
+prf_model_comparison/sim.json and v1_truths_dnn.json.
+
+**divNorm-neural on his V1 voxels (in-sample)**: higher r2 than the Gaussian in 173 of 200
+(median +0.008), than CSS in 137 of 200 (median +0.0017); normalisation strength (gs/dc times the
+surround drive while the centre responds) median 2.1, >= 1 in 125 voxels. Below the nested
+Gaussian by > 0.005 in 14 of 200 (local optima; CSS 3 of 200). **With the full prefit** (the GUI's
+default; checked in the main session on those 14 and 10 others): 6 of the 14 still below (by
+0.008-0.017), the other 8 (quick-prefit deficits of 0.011-0.090) at the Gaussian's r2 or above.
+
+**Per voxel** (dcvR2 = cvR2(divNorm-neural) - cvR2(CSS); cvR2 itself ~0.38):
+
+| Truth | median dcvR2 [5-95 %] | dcvR2 > 0 | beyond the Gaussian-truth spread: divNorm-neural / CSS |
+|---|---|---|---|
+| Gaussian | -0.0017 [-0.064, +0.007] | 27 % | 2 % / 2 % (by construction) |
+| CSS | -0.0043 [-0.075, +0.004] | 18 % | 1 % / 2 % |
+| divNorm-neural | +0.0006 [-0.017, +0.049] | 54 % | 26 % / 2 % |
+
+His stimulus barely separates the two per voxel (differences of 0.001-0.005 in held-out R2): a
+voxel-wise "winner" map is not interpretable; CSS truths with an expansive exponent (>= 1) are
+almost never taken for divNorm-neural (3 %).
+
+**Per ROI** (1000 ROIs of 100 voxels resampled per truth; share with p <= 0.05 for "divNorm-neural
+better / CSS better"):
+
+| Test | Gaussian truth | CSS truth | divNorm-neural truth |
+|---|---|---|---|
+| per-run sign flip, mean of dR2w | 0 / 99 % | 0 / 100 % | 31 / 0 % |
+| per-run sign flip, median of dR2w | 0 / 73 % | 0 / 100 % | 59 / 0 % |
+| corrected resampled t, mean / median | 0 / 3-23 % | 0 / 82-87 % | 2-17 / 0 % |
+
+No test called the wrong direction under any truth. "divNorm-neural better" appeared only when it
+was the truth; **"CSS better" also appears under a plain Gaussian truth** (divNorm-neural's extra
+freedom does not pay off there), so it is no evidence for compressive summation -- that needs CSS
+against the Gaussian. The fold-blocked sign flip cannot reach 0.05 with 4 folds.
+
+**Local optima drive part of this**: divNorm-neural's training fit ended below the nested
+Gaussian's in 33, 29 and 12 of 400 folds (Gaussian, CSS, divNorm-neural truths; mostly folds 1-2,
+whose training runs hold a single wedge direction); CSS in at most 7. Re-analysed with each such
+fold given the Gaussian's fold fit (which divNorm-neural reproduces exactly at gs = 0, a proxy for
+a second start), the per-run test's power for divNorm-neural truths rose from 31 % to 98 % (mean)
+/ 71 % (median), and "CSS better" under the Gaussian truth fell from 99 % to 41 % / 10 %. No held-out
+prediction was flagged or non-finite: divNorm-neural has no poles.
+
+**Parameter recovery** (divNorm-neural truths; the folds' median): x, y r = 0.99; centre width r =
+0.83 (17 % error); surround width r = 0.65 (factor 1.6); gs/dc r = 0.67 (factor 4.8, a factor 27
+between folds); ac/gc r = 0.43 (not identified). Under the Gaussian truth the fits still report a
+normalisation strength of 0.19 (IQR 0.04-0.74). Maps worth showing: x, y, centre width, at most a
+coarse normalisation strength.
+
+**Caveats**: the quick prefit (the full prefit has fewer local optima, above); levenberg-marquardt
+only; 100 voxels per truth (voxel fractions +-9 %), ROIs resampled from fixed pools (the 0 %
+wrong-direction rates are conditional on them); independent noise across voxels (spatially
+correlated noise makes ROI power optimistic); one subject's V1. To be confirmed on his Mac with
+--full-prefit (README). Aqil et al. separated DN from CSS with bars of several widths and speeds;
+standard bars, wedges and rings give the comparison little leverage (section 4).
+
+**Next (for him to decide)**: a second start at the nested Gaussian's point for models that nest it
+(divNorm-neural at gs = 0; CSS at exponent 1), keeping the better fit -- the fix the simulation
+points to --, then the simulation again; the driver's cross-validated analysis and the comparison
+tool.

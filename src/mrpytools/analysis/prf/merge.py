@@ -22,7 +22,9 @@ analysis' ``d``; an old analysis without ``d`` for a scan both computed keeps th
 **Two models' fits are not merged** (mrPyTools' own; :class:`ModelMismatch`): every scan's
 ``d`` names the model its voxels were fitted with (models.analysis_model: its rfType and
 paramsInfo's parameter names, else the rows of its params) -- e.g. pRF_divNorm for a
-'gaussian-DoG-CSS' analysis MATLAB made, pRF_DoG_CSS for one the port made. When the file's and
+'gaussian-DoG-CSS' analysis MATLAB made, pRF_DoG_CSS for one the port made; the port's own
+'divNorm-neural' (pRF_divNormNeural, divNorm's parameter names) is named by its rfType alone, so
+a 'divNorm' file and a 'divNorm-neural' analysis are two models. When the file's and
 the new analysis' scans name different models (or different parameter sets), the merge refuses
 instead of joining them -- :class:`ModelMismatch`, a ``filesave.MergeRefused``: saveAnalysis'
 Merge says why (mlr.warn) and saves nothing, the file unchanged, the new analysis kept in the
@@ -210,6 +212,10 @@ def _mismatch_text(a, b) -> str:
     if {a[3][0], b[3][0]} == {"pRF_divNorm", "pRF_DoG_CSS"}:
         text += (" (MATLAB's pRFv2 fits the divNorm model for 'gaussian-DoG-CSS'; "
                  "models.DOG_CSS_MODEL = 'pRF_divNorm' fits it here too.)")
+    if {a[3][0], b[3][0]} == {"pRF_divNorm", "pRF_divNormNeural"}:
+        text += (" ('divNorm' and mrPyTools' 'divNorm-neural' have the same parameters, but "
+                 "'divNorm' convolves the drives with the HRF before it divides them and "
+                 "'divNorm-neural' after: two models.)")
     return text + (" The file is unchanged; the new analysis stays in the view (File > Analysis "
                    "> Save can save it under another name).")
 

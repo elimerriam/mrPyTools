@@ -43,7 +43,8 @@ pieces: :meth:`~.models.Model.surround_std`, ``n_alloc``, ``hrf_first``, ``combi
   objective is made for (:func:`objective`'s ``hrf``) --, the junk frames dropped --, then
   applyConcatFiltering or the mean removed): one matrix filter o drop o conv for the models
   that convolve after their nonlinearity (gaussian, gaussian-css, gaussian-diffs,
-  gaussian-divs, gaussian-elliptical); the convolution per drive and filter o drop after the
+  gaussian-divs, gaussian-elliptical, and divNorm-neural, whose division of its two drives comes
+  before the HRF); the convolution per drive and filter o drop after the
   nonlinearity for
   pRF_DoG_CSS and pRF_divNorm; for gaussian-hdr (its HRF fitted) the HRF and the convolution at
   each evaluation, filter o drop folded. A run whose model would be resampled (its length not
@@ -190,7 +191,7 @@ CACHE_ENTRIES = 4
 GIVE_UP_AFTER = 30
 
 _KNOWN_RF = ("gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
-             "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical")
+             "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical", "divNorm-neural")
 
 _NM = ("nelder-mead", "nelder-mead-bnd")
 

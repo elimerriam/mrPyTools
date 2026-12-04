@@ -178,10 +178,10 @@ TOOL = "prf_v1_truths"
 VERSION = 1
 #: the fits: the three models of the brief -- and 'divNorm-gs0', divNorm started at a surround
 #: gain of 0 (module docstring, "divNorm's start")
-MODELS = ("gaussian", "gaussian-css", "divNorm", "divNorm-gs0")
+MODELS = ("gaussian", "gaussian-css", "divNorm", "divNorm-gs0", "divNorm-neural")
 #: each fit's rfType
 RF_TYPE = {"gaussian": "gaussian", "gaussian-css": "gaussian-css", "divNorm": "divNorm",
-           "divNorm-gs0": "divNorm"}
+           "divNorm-gs0": "divNorm", "divNorm-neural": "divNorm-neural"}
 #: start values that differ from the model file's initParams (the constraints do not change)
 START = {"divNorm-gs0": {"surroundAmplitude": 0.0}}
 LIBRARY = "GLMsingle library"
@@ -199,7 +199,8 @@ RUNAWAY = 100.0                                 # run away: beyond this x max(1,
 #: which model nests which (the nested model's r2 is reachable by the nesting one: CSS at
 #: exponent 1, divNorm with a surround gain of 0) -- a fit more than NESTED_TOL below the nested
 #: model's r2 ended in a local optimum
-NESTS = {("gaussian", "gaussian-css"), ("gaussian", "divNorm"), ("gaussian", "divNorm-gs0")}
+NESTS = {("gaussian", "gaussian-css"), ("gaussian", "divNorm"), ("gaussian", "divNorm-gs0"),
+         ("gaussian", "divNorm-neural")}
 NESTED_TOL = 0.005
 AR_GRID = tuple(round(-0.5 + 0.05 * k, 2) for k in range(30))    # -0.5 .. 0.95
 AR_REPS = 400                                   # series per run and coefficient (the lookup)

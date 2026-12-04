@@ -39,6 +39,23 @@ candidates and starts the optimizer at the best) and :meth:`Model.canonical_para
 theta and radialDeviation in degrees). docs/differences.md, "the port's own rfType
 'gaussian-elliptical'".
 
+**'divNorm-neural'** (2026-12-04, the user's decision) is mrPyTools' own rfType too -- no MATLAB
+file: 'pRF_divNormNeural' is the port's name for it. pRF_divNorm.m's formula, parameters,
+constraints and start, with the division on the neural drives BEFORE the HRF: per run
+``(gc*p+ + ac)/(gs*p- + dc) - ac/dc`` of the raw stimulus products (the centre's and the
+surround's unnormalised Gaussians times each frame, summed over the pixels), then convolved with
+the HRF (fitParams' canonical, or a GLMsingle library kernel), then totalJunkedFrames dropped --
+the order of Aqil, Knapen & Dumoulin (2021, PNAS 118:e2108713118) and of prfpy's
+Norm_Iso2DGaussianModel. pRF_divNorm.m convolves the two drives first and then divides: with an
+HRF that undershoots (17 of the library's 20, the canonical one with diffOfGamma) the convolved
+surround drive dips below 0 and its denominator crosses 0 (poles); here the denominator is
+``gs*p- + dc >= dc`` (p- >= 0: a non-negative stimulus), whatever the HRF. It is
+:class:`_DivNorm` with ``hrf_first`` False and nothing else changed (:class:`_DivNormNeural`):
+the same parameter names as divNorm, so only the saved rfType tells an analysis of it from a
+divNorm one -- never the parameters' names or count (:func:`model_from_params`). MATLAB's pRFv2
+does not know the rfType (its prfModel's ``otherwise`` would run pRF_divNorm, which convolves
+first). docs/differences.md, "the port's own rfType 'divNorm-neural'".
+
 **The HRF option 'GLMsingle library'** (2026-12-03, the port's own; fit.py and hrflibrary.py):
 the HRF a model's response is given -- ``hrf`` of :meth:`Model.get_model_response` /
 :meth:`Model.respond`, a struct with an ``hrf`` row -- is fitParams' canonical HRF or one of
@@ -102,17 +119,19 @@ __all__ = ["RF_TYPES", "MODEL_FILES", "DOG_CSS_MODEL", "DOG_CSS_WARNING", "DOG_C
            "event_related_detrend", "corr", "pinv", "resample_timeseries", "median", "cart2pol",
            "r2d", "round_constraint"]
 
-#: pRFGUI's rfType choices, in its order -- and the port's own 'gaussian-elliptical' at the end
-#: (no MATLAB file; module docstring).
+#: pRFGUI's rfType choices, in its order -- and the port's own 'gaussian-elliptical' and
+#: 'divNorm-neural' at the end (no MATLAB files; module docstring).
 RF_TYPES = ("gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
-            "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical")
+            "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical", "divNorm-neural")
 
 #: pRFFit.m prfModel's switch: the model file each rfType runs -- and the port's own
-#: 'gaussian-elliptical', whose model 'pRF_elliptical' has no MATLAB file (MATLAB's prfModel
-#: would run its catch-all, pRF_divNorm, for it; ``matlab=True`` does not change it here).
+#: 'gaussian-elliptical' and 'divNorm-neural', whose models 'pRF_elliptical' and
+#: 'pRF_divNormNeural' have no MATLAB file (MATLAB's prfModel would run its catch-all,
+#: pRF_divNorm, for them; ``matlab=True`` does not change it here).
 MODEL_FILES = {"gaussian": "pRF_gaussian", "gaussian-hdr": "pRF_gaussianhdr",
                "gaussian-diffs": "pRF_diffGaussian", "gaussian-divs": "pRF_divGaussian",
-               "gaussian-css": "pRF_css", "gaussian-elliptical": "pRF_elliptical"}
+               "gaussian-css": "pRF_css", "gaussian-elliptical": "pRF_elliptical",
+               "divNorm-neural": "pRF_divNormNeural"}
 
 #: What 'gaussian-DoG-CSS' runs: models/pRF_DoG_CSS.m, the model its name says (the user's
 #: decision of 2026-12-02), with that file's two bugs fixed -- each run of a concatenation gets
@@ -178,7 +197,8 @@ def prf_model_name(rf_type: str, matlab: bool = False) -> str:
     """The model file ``rf_type`` runs: pRFFit.m prfModel's switch, its ``otherwise``
     (pRF_divNorm) for every other rfType -- except 'gaussian-DoG-CSS', which runs
     :data:`DOG_CSS_MODEL` (pRF_DoG_CSS.m) unless ``matlab`` (MATLAB's pRF_divNorm). The port's own
-    'gaussian-elliptical' runs pRF_elliptical (:data:`MODEL_FILES`), with ``matlab`` too."""
+    'gaussian-elliptical' and 'divNorm-neural' run pRF_elliptical and pRF_divNormNeural
+    (:data:`MODEL_FILES`), with ``matlab`` too."""
     name = MODEL_FILES.get(rf_type)
     if name is not None:
         return name
@@ -224,7 +244,10 @@ def model_from_params(rf_type, names=None, n_params=None):
     """The model file whose fits parameters are: among :func:`model_candidates` of
     ``rf_type`` -- the only one; for 'gaussian-DoG-CSS' the one whose parameter names are
     ``names`` (paramsInfo.paramNames), else the one with ``n_params`` parameters (pRF_DoG_CSS
-    7, pRF_divNorm 8). None when neither tells (nothing given, or no candidate matches)."""
+    7, pRF_divNorm 8). None when neither tells (nothing given, or no candidate matches).
+    pRF_divNormNeural ('divNorm-neural') has divNorm's eight names: only its rfType names it --
+    it is no rfType's second candidate, so neither names nor a count ever give it for another
+    rfType."""
     cands = model_candidates(rf_type)
     if len(cands) == 1:
         return cands[0]
@@ -1408,6 +1431,35 @@ class _DivNorm(Model):
         return _ci_item(fp, "totalJunkedFrames", i)
 
 
+class _DivNormNeural(_DivNorm):
+    """The port's own rfType 'divNorm-neural' (no MATLAB file: 'pRF_divNormNeural' is
+    mrPyTools' name; the user's decision of 2026-12-04): models/pRF_divNorm.m with the division
+    on the neural drives BEFORE the HRF -- the order of Aqil, Knapen & Dumoulin (2021) and of
+    prfpy's Norm_Iso2DGaussianModel (the neural time course from the stimulus through the two
+    Gaussians, then convolved with the HRF). Per run: the centre's and the surround's
+    (stdSurround) unnormalised Gaussians times each stimulus frame, summed over the pixels --
+    pRF_divNorm's drives, its frames (``zeros(1,nStimFrames)``) --, divisively normalised,
+    ``(gc*p+ + ac)./(gs*p- + dc) - ac/dc``, THEN convolved with the HRF (fitParams' canonical, or
+    with hrfType 'GLMsingle library' the voxel's library kernel) and totalJunkedFrames dropped,
+    as pRF_divNorm.m drops them. Its parameters -- names, descriptions, the stimulus extents for
+    x and y, widths, gains and constants >= 0, initParams [0 0 4 4 1 1 10 100], no paramMin /
+    paramMax -- are pRF_divNorm.m's, in pRFv2's units (the drives are sums over pixels; prfpy's
+    are integrals, the sum times the pixel's area), and so is what they identify: the time course
+    depends on x, y, the two widths, gs/dc and ac/gc (scaleAndOffset absorbs the factor gc/dc and
+    the constant). The only difference is ``hrf_first`` False: :meth:`Model.respond` combines the
+    raw drives, :meth:`Model.after` convolves. With a stimulus that is never negative the
+    denominator is at least dc, so the model has no poles with any HRF -- pRF_divNorm's, whose
+    surround drive is convolved first, crosses 0 where the HRF undershoots (the library's
+    kernels, the canonical difference of gammas). docs/differences.md, "the port's own rfType
+    'divNorm-neural'"."""
+
+    name = "pRF_divNormNeural"
+    hrf_first = False
+
+    # getModelResponse: centre and surround (stdSurround), each times the stimulus, divisively
+    # normalised, convolved with the HRF, totalJunkedFrames dropped -- _DivNorm's pieces
+
+
 def _wrap_angle(a, period):
     """``a`` minus the multiple of ``period`` that brings it into [-period/2, period/2) --
     values already there unchanged (so the wrap is idempotent), NaN and Inf as they are."""
@@ -1590,7 +1642,8 @@ def _flag(fp, name) -> bool:
 
 
 _MODELS = {m.name: m for m in (_Gaussian(), _GaussianHdr(), _CSS(), _DiffGaussian(),
-                               _DivGaussian(), _DoGCSS(), _DivNorm(), _Elliptical())}
+                               _DivGaussian(), _DoGCSS(), _DivNorm(), _Elliptical(),
+                               _DivNormNeural())}
 
 
 def get_model(rf_type: str, matlab: bool = False) -> Model:

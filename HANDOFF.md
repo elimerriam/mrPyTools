@@ -15,8 +15,11 @@ decisions on notes/08 (Decisions, "His answers on model comparison"), the cross-
 sign-flip test; no leakage tested) and realistic truths from 200 of his V1 voxels
 (tools/prf_v1_truths.py, FreeSurfer V1 labels mapped in memory); and **a divNorm problem found
 before the simulation**: pRF_divNorm.m convolves before it divides, so with the library's HRFs
-(17 of 20 have an undershoot) its denominator crosses zero -- **his decision pending** on which
-divNorm the comparison uses (Open items 0000a; notes/08's last section). Before: 2026-12-04
+(17 of 20 have an undershoot) its denominator crosses zero -- his choice: a port-only
+'divNorm-neural' that divides first (built), and **the model-recovery simulation run** (CSS vs
+divNorm-neural: hard to tell apart per voxel; per ROI "divNorm-neural better" is trustworthy,
+"CSS better" is not; divNorm-neural's local optima cost power -- his decision pending on a second
+start, Open items 0000a; notes/08's last sections). Suite 4015 passed, 38 skipped. Before: 2026-12-04
 (morning), session 14 part 4: his runs of 07:19-07:26 read --
 **AFNI's own Conv_PRF_6 v1.2 draws exactly the port's elliptical RF** (images to float32
 rounding, the pixel mapping as expected, time courses exact; the pre-2018 program crashed on 83
@@ -119,7 +122,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
-   On 2026-12-04 (session 14 part 3): 3918 passed, 49 skipped (the AFNI suite afniprf6's 8 and the
+   On 2026-12-04 (session 14 part 5): 4015 passed, 38 skipped. Before (part 3): 3918 passed, 49 skipped (the AFNI suite afniprf6's 8 and the
    MATLAB suite hrflib's 6 skip until he has run their scripts; prf1 = the reference tests --
    prffit, prf, hrflib, afniprf6 with the AFNI script's self-tests --, prf2 the driver-level
    ones, prf3 the rest), every one of the 26 MATLAB reference files present comparing. **Disk**:
@@ -202,6 +205,24 @@ MATLAB's to 3e-16); next the click-through.
   other order). **His decision pending** (Open items 0000a): which divNorm the comparison uses.
 - Tests: prf3 332 passed, 2 skipped with the new files (the rest untouched: no other src change).
   The model-recovery simulation waits for his decision.
+- **His decision: (a)** -- the port-only rfType **'divNorm-neural'** (Fable agent; models.py
+  _DivNormNeural = _DivNorm with hrf_first False; fit/lean/gui/driver/merge; a save note for
+  MATLAB; DIVNORM_UNDERSHOOT_WARNING when MATLAB's 'divNorm' runs with the library or a
+  diffOfGamma HRF; the rfType help recommends levenberg-marquardt or nelder-mead-bnd for both
+  divNorm types -- measured: plain nelder-mead drove gs or dc below 0 in simulations;
+  tests/test_prf_divnorm_neural.py, 20 tests; expectations of five existing test files updated
+  for the rfType list; docs/differences.md subsection; a driver-level differential check against
+  the source before it: 45 runs, all 4,230 values identical). crossval.py review fixes (Fable
+  reviewer + fixer, commit d769829).
+- **The model-recovery simulation** (Fable agent; tools/prf_model_comparison_sim.py, README
+  section; 300 synthetic voxels from his V1 fits, quick prefit, 35 min here): his stimulus barely
+  separates CSS from divNorm-neural per voxel; per ROI "divNorm-neural better" is trustworthy (never
+  under another truth), "CSS better" also appears under a Gaussian truth; divNorm-neural's local
+  optima (training fits below the nested Gaussian in ~8 % of folds) cost most of the power -- a
+  second start at the nested Gaussian's point is the fix it points to. The main session checked
+  the local optima with the full prefit: fewer (6 of 14 remain) but not gone. notes/08 "Model-
+  recovery simulation: results".
+- Suite: 4015 passed, 38 skipped (all fifteen parts; the AFNI and hrflib suites now run).
 
 ## What session 14 part 4 did (2026-12-04, morning): his AFNI and MATLAB runs read
 
@@ -1045,14 +1066,16 @@ their four failures):
 
 ### Awaiting the user
 
-0000a. **Model comparison (session 14 part 5, 2026-12-04): which divNorm to compare with CSS**
-   (notes/08's last section, "divNorm with the HRF library"): (a) a port-only variant that divides
-   before the HRF (Aqil et al.'s order; MATLAB's 'divNorm' unchanged; recommended), (b) pRFv2's
-   divNorm with the library, started at a surround gain of 0 (pole-free only at the start), or (c)
-   both models with the canonical HRF only. Also open to his veto: crossval.py's calls (notes/08
-   "Implementation status", e.g. cvr pooling the folds' predictions). Then: the model-recovery
-   simulation (CSS vs the chosen divNorm on V1 truths, 4-fold CV), the driver's crossval mode, the
-   comparison tool, lV1/rV1 (he imports the FreeSurfer V1 labels in the GUI).
+0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
+   the port-only 'divNorm-neural', built) and the model-recovery simulation (notes/08 "Model-recovery
+   simulation: results"). **Open**: (1) his decision on a second start at the nested Gaussian's
+   point (divNorm-neural at gs = 0, CSS at exponent 1; keep the better fit), then the simulation
+   again; (2) his runs on the Mac: the GUI tests (`python -m pytest -m gui tests/test_gui.py -rs`:
+   the rfType list changed) and the pRF tests, optionally the simulation with --full-prefit
+   (README "pRF model comparison: model recovery (simulation)"); (3) next builds: the driver's
+   cross-validated analysis (pRFGUI's crossval box), the comparison tool, lV1/rV1 (he imports the
+   FreeSurfer V1 labels in the GUI); an independent review of the divNorm-neural integration.
+   Also open to his veto: crossval.py's calls (notes/08 "Implementation status").
 
 0000. **Sessions 13 and 14 (pRF speed; the elliptical model; the HRF library, 2026-12-03/04):
    his runs** (none writes into a session). DONE 2026-12-03 20:16-20:39: the pRF and GUI tests of
@@ -2146,6 +2169,10 @@ manifest).
   'GLMsingle library', each choosing its own HRF per voxel. Sessions mixing stimulus types: the
   folds stratified by stimulus type and direction (every training set holds every type), the
   difference reported per type too; leave-one-type-out is a stricter secondary check.
+- **His answer on divNorm for the comparison, 2026-12-04** (session 14 part 5; his choice of the
+  recommendation): **add a port-only divNorm that divides before the HRF** (Aqil et al.'s /
+  prfpy's order) and use it for the CSS comparison with the library; MATLAB's 'divNorm'
+  (pRF_divNorm.m: HRF first) stays as it is.
 - viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
   its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
   three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display

@@ -1038,3 +1038,71 @@ python tools/prf_hrf_recovery.py --merge validation/out/FIRST.json validation/ou
 `--truths`, `--methods`, `--algorithms`, `--sizes`, `--noise`, `--ar`, `--ecc`,
 `--gamma-timelag`, `--gamma-tau`, `--spm-jitter`, `--n`, `--seed`, `--quick-prefit`, `--workers`
 and `--out` change the rest (`--help`).
+
+## pRF model comparison: model recovery (simulation)
+
+`tools/prf_model_comparison_sim.py` is the model-recovery simulation of notes/08 (section 5):
+can his stimulus tell 'gaussian-css' from 'divNorm-neural' (both with the GLMsingle HRF library)
+by 4-fold cross-validation across runs (src/mrpytools/analysis/prf/crossval.py), and how often
+does cross-validation pick the wrong model, per voxel and per ROI? Synthetic voxels follow the
+Gaussian, CSS or divNorm-neural fits of his own V1 voxels (tools/prf_v1_truths.py's JSON): each
+voxel's true signal is that fit's scaled model time course on his concatenation (his amplitude,
+his HRF from the library), its noise AR(1) with the fit's residual SD and autocorrelation,
+filtered per run as concatTSeries filtered his data. Each synthetic voxel is cross-validated with
+'gaussian-css', 'divNorm-neural' and the Gaussian exactly as crossval.py's folds fit a voxel
+(the training prefit, the driver's worker pool, levenberg-marquardt -- which keeps divNorm's gains
+and constants >= 0 --, the held-out runs predicted with the training amplitude). It prints per
+truth model the cvR2 of each model, the distribution of dcvR2 = cvR2(divNorm-neural) -
+cvR2(CSS), the voxel-wise calls beyond the spread of dcvR2 under the Gaussian truth (which both
+models nest), the same by noise, pRF size, eccentricity, CSS exponent and divNorm-neural's
+normalisation strength, the in-sample (training) difference, how often a fold's fit ended below
+the nested Gaussian (local optima), the error rates of crossval.py's within-subject tests on
+resampled ROIs of 50 and 100 voxels (per-run and per-fold sign flips, the corrected t test), the
+same with each fold that ended below the Gaussian replaced by the Gaussian's fold fit (a two-start
+fit, the optimizer assumed to stay at the Gaussian's start), the
+parameter recovery (divNorm-neural's centre and surround widths, gs/dc, ac/gc, normalisation
+strength; CSS's exponent and size) and the flagged held-out predictions. It keeps every
+synthetic voxel in `validation/out/prf_model_comparison_sim_<host>_<time>.json` (git-ignored).
+The session is read only (its file list, sizes and modification times are checked before and
+after); nothing is written into it. The module docstring says exactly what is simulated.
+
+In the venv, from the repository's folder, one command at a time:
+
+```
+cd ~/proj/mrPyTools
+```
+
+```
+source .venv/bin/activate.csh
+```
+
+First the truths: his V1 voxels fitted with the three models, the full prefit and every core (the
+library's full joint prefit takes ~0.8 GB of memory and as much space in the temporary folder,
+per model):
+
+```
+python tools/prf_v1_truths.py --models gaussian,gaussian-css,divNorm-neural --out validation/out/v1_truths_full.json
+```
+
+Then the simulation with those truths, the full prefit and every core (100 synthetic voxels per
+truth model; each fold's full prefit is ~0.6 GB, also written to the temporary folder for the
+workers; an estimate from the sandbox's per-fit times: 10-20 minutes on 20 cores):
+
+```
+python tools/prf_model_comparison_sim.py --truths validation/out/v1_truths_full.json --full-prefit --out validation/out/prf_model_comparison_sim_full.json
+```
+
+A design can be run in pieces (`--start 0 --count 30` makes synthetic voxels 0-29 of the same
+design; `--only-truths` restricts a piece to some truth models) and the pieces joined into one
+report and JSON, naming their files (`--merge` of a merged file alone prints its report again):
+
+```
+python tools/prf_model_comparison_sim.py --merge validation/out/FIRST.json validation/out/SECOND.json
+```
+
+`--truth-models`, `--fit-models`, `--compare`, `--n`, `--seed`, `--noise-scale` (the noise SD
+times this: 0.5 doubles the SNR), `--folds`, `--algorithm`, `--workers`, `--roi-sizes`,
+`--roi-resamples`, `--no-roi`, `--session`, `--group` and `--scan` change the rest (`--help`).
+In the Claude sandbox (4 CPUs, 3 workers, quick prefit, 2026-12-04) the 300 synthetic voxels
+took 35 minutes in 18 pieces -- per voxel, fold and worker 4.1 s for divNorm-neural, 0.46 s for
+CSS, 0.24 s for the Gaussian -- and the merge with 1000 ROIs per truth and size 40 s.

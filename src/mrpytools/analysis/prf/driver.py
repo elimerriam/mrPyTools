@@ -108,6 +108,16 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   (:data:`ELLIPTICAL_NOISE_WARNING`, last). Continue and saveAnalysis' Merge carry the model's
   overlays as the four (paired by name; pRFMergeParams' rule for every overlay: the new run's
   value wherever it has one, the file's elsewhere).
+* 'divNorm-neural' (mrPyTools' own rfType, models.py pRF_divNormNeural: pRFv2's divNorm with the
+  division on the neural drives before the HRF; docs/differences.md, "the port's own rfType
+  'divNorm-neural'"): pRF.m's four overlays, as divNorm's (rfHalfWidth the centre's width,
+  params[2]); a run that saves says once that MATLAB's pRFPlot and Continue cannot use the
+  analysis (:data:`DIVNORM_NEURAL_SAVE_NOTE`); its Continue and saveAnalysis' Merge go by the
+  saved rfType (its parameters have divNorm's names: a 'divNorm' analysis is another model,
+  refused as any other). A run of pRFv2's divNorm (pRF_divNorm, whatever rfType runs it) whose
+  HRF undershoots -- hrfType 'GLMsingle library', or the canonical HRF with diffOfGamma
+  (:func:`hrf_undershoot`) -- says once, at the end of prepare, that its denominator can cross 0
+  and that 'divNorm-neural' has no such poles (:data:`DIVNORM_UNDERSHOOT_WARNING`).
 * hrfType 'GLMsingle library' (mrPyTools' own HRF option, pRFGUI's row hrfType -- params.pRFFit,
   which the worker processes get with the rest of fitTypeParams; 'canonical', pRFv2's gamma
   HRF, is the default and what params without the field mean; hrflibrary.py, fit.py;
@@ -168,7 +178,8 @@ __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf
            "BROKEN_POOL_MESSAGE", "analysis_to_continue", "continue_models", "overlay_names",
            "EXTRA_OVERLAY_SPECS", "ELLIPTICAL_SAVE_NOTE", "ELLIPTICAL_NOISE_WARNING",
            "ELLIPTICAL_FLOOR_SENTENCE", "HRF_INDEX_OVERLAY", "HRF_INDEX_SPEC",
-           "LIBRARY_SAVE_NOTE", "hrf_library_record", "hrf_type_of"]
+           "LIBRARY_SAVE_NOTE", "hrf_library_record", "hrf_type_of", "DIVNORM_NEURAL_SAVE_NOTE",
+           "DIVNORM_UNDERSHOOT_WARNING", "UNDERSHOOT_STEP", "hrf_undershoot"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
@@ -268,8 +279,51 @@ LIBRARY_SAVE_NOTE = (
     "and its Continue would fit the new voxels with that HRF -- wrong model curves and fits, "
     "without an error; MATLAB loads the analysis and shows its overlays")
 #: the port's own models, whose analyses MATLAB's pRFPlot and Continue cannot use at all (their
-#: notes say so: ELLIPTICAL_SAVE_NOTE, models.DOG_CSS_SAVE_NOTE): no LIBRARY_SAVE_NOTE for them
-_MATLAB_CANNOT_USE = ("pRF_elliptical", "pRF_DoG_CSS")
+#: notes say so: ELLIPTICAL_SAVE_NOTE, models.DOG_CSS_SAVE_NOTE, DIVNORM_NEURAL_SAVE_NOTE): no
+#: LIBRARY_SAVE_NOTE for them
+_MATLAB_CANNOT_USE = ("pRF_elliptical", "pRF_DoG_CSS", "pRF_divNormNeural")
+#: pRFv2's divNorm (models/pRF_divNorm.m: the drives convolved with the HRF, then divided) and the
+#: port's own rfType 'divNorm-neural' (models.py pRF_divNormNeural: divided, then convolved; no
+#: MATLAB file)
+_DIVNORM = "pRF_divNorm"
+_DIVNORM_NEURAL = "pRF_divNormNeural"
+#: What a run of 'divNorm-neural' says once when it saves its analysis (``%s``: who says it,
+#: '(pRF)'), as ELLIPTICAL_SAVE_NOTE. Read from pRFv2's code (not run in MATLAB): MATLAB's pRFFit
+#: does not know the rfType -- its prfModel's catch-all runs pRF_divNorm (whose eight parameters
+#: have the same names: its getFitParams reads them), and getRFModel makes no RF for an rfType
+#: outside its list (rfModel = [], with an 'Unknown rfType' header) --, so pRFPlot on a voxel the
+#: analysis holds (getModelResponse) and on one it does not (the interrogator's fit), and Continue
+#: (pRF.m:153, pRFFit's first call: the prefit's model responses), stop at pRF_divNorm's first
+#: stimulus product, ``sum(sum(rfModel.*stim.im(:,:,frameNum)))`` with an empty rfModel. (Were the
+#: rfType added to getRFModel's list, MATLAB would compute pRF_divNorm -- the HRF before the
+#: division, another model -- from these parameters without an error.) Loading the analysis, its
+#: overlays, pRFPlotROI's circles and View/Modify Params depend on no model. The port's pRFPlot,
+#: Continue and saveAnalysis' Merge go by the analysis' saved rfType.
+DIVNORM_NEURAL_SAVE_NOTE = (
+    "%s 'divNorm-neural' is mrPyTools' own model (pRF_divNormNeural: divNorm with the division "
+    "before the HRF), which MATLAB's pRFv2 does not have: MATLAB's pRFPlot (a voxel's figure) "
+    "and its Continue cannot use the analysis this run saves (they run pRF_divNorm, its "
+    "prfModel's catch-all, with no RF for an rfType it does not know, and stop); MATLAB loads it "
+    "and shows its overlays")
+#: What a run of pRFv2's divNorm (pRF_divNorm: rfType 'divNorm'; 'gaussian-DoG-CSS' with
+#: models.DOG_CSS_MODEL = 'pRF_divNorm' or matlab=True, or continuing an analysis MATLAB made with
+#: it) says once at the end of prepare -- before anything is computed -- when its HRF undershoots
+#: (:func:`hrf_undershoot`; ``%s``: who says it, then what undershoots). The evidence
+#: (docs/differences.md, "the port's own rfType 'divNorm-neural'"): with the library's kernels its
+#: denominator crossed 0 at the prefit's start, and on 12 V1 voxels of a 7T retinotopy session the
+#: library fits of divNorm ended more than 0.005 below the nested Gaussian's r2 in 7 (levenberg-
+#: marquardt) and 8 (nelder-mead), with pRFv2's canonical gamma in none, divNorm-neural's in none.
+DIVNORM_UNDERSHOOT_WARNING = (
+    "%s rfType 'divNorm' (pRFv2's pRF_divNorm) convolves the centre's and the surround's drives "
+    "with the HRF and then divides, (gc*conv(p+) + ac)/(gs*conv(p-) + dc) - ac/dc, and %s: the "
+    "convolved surround drive goes below 0 after each stimulation, so the denominator can cross "
+    "0 -- the model has poles there, and its fits can fail (with the GLMsingle library 7 to 8 of "
+    "12 V1 voxels ended below the nested Gaussian's r2; with pRFv2's canonical gamma none). "
+    "mrPyTools' own rfType 'divNorm-neural' divides the drives before the HRF (the order of "
+    "Aqil, Knapen & Dumoulin 2021 and prfpy): its denominator stays positive with any HRF")
+#: the canonical HRF's sampling step for :func:`hrf_undershoot` (seconds): finer than any frame
+#: period, so that an undershoot of the HRF pRFFit samples at the stimulus' time step is seen
+UNDERSHOOT_STEP = 0.1
 #: what a read-only session (the GUI's --read-only) says instead of running the analysis: the
 #: message every command that writes into the session gives there (core/mlr.py
 #: read_only_message with the registration's title, which the window shows before calling pRF)
@@ -471,6 +525,39 @@ def hrf_type_of(params) -> str:
 def _library(params) -> bool:
     """The run's (or the analysis') hrfType is 'GLMsingle library'."""
     return hrf_type_of(params) == HL.LIBRARY
+
+
+def hrf_undershoot(params) -> str:
+    """What makes the HRF of a run with ``params`` undershoot -- go below 0 --, as
+    :data:`DIVNORM_UNDERSHOOT_WARNING` names it, or '' when it does not: hrfType 'GLMsingle
+    library' (17 of the library's 20 kernels have an undershoot, and the joint prefit can give a
+    voxel any of them), or the canonical HRF with diffOfGamma on whose second gamma makes it
+    negative -- pRFv2's getCanonicalHRF of the fields pRF_divNorm.m's getFitParams copies
+    (timelag, tau, exponent, diffOfGamma, amplitudeRatio, timelag2, tau2, exponent2), sampled
+    every :data:`UNDERSHOOT_STEP` s: with amplitudeRatio > 0 and pRFGUI's second gamma, later and
+    wider than the first, it does; with amplitudeRatio <= 0 it never does. pRFv2's single gamma
+    (diffOfGamma off) is never negative. '' too when the fields cannot be read (the run itself
+    then stops in pRFFit, as MATLAB's)."""
+    if _library(params):
+        return ("with hrfType 'GLMsingle library' a voxel's HRF can undershoot (17 of the "
+                "library's 20 do)")
+    fit = _fit_params(params)
+    from . import models as M
+    from .hrf import get_canonical_hrf
+    try:
+        c = M.model_by_name(_DIVNORM).canonical(fit, None, False)
+        if not bool(np.all(np.asarray(c.diffOfGamma if c.diffOfGamma is not None else 0,
+                                      dtype=float) != 0)):
+            return ""
+        with np.errstate(all="ignore"):
+            h = np.ravel(np.asarray(get_canonical_hrf(c, UNDERSHOOT_STEP).hrf, dtype=float))
+    except Exception:  # noqa: BLE001  (fields missing or [] where read: pRFFit says so itself)
+        return ""
+    finite = h[np.isfinite(h)]
+    if finite.size and float(finite.min()) < 0:
+        return ("the canonical HRF with diffOfGamma (minus a second gamma) undershoots, by "
+                "%.2g of its peak" % (-float(finite.min()) / max(float(finite.max()), 1e-300)))
+    return ""
 
 
 def hrf_library_record(stim_t) -> MatStruct:
@@ -1016,9 +1103,19 @@ def _model_notes(params, models, save):
     the one that asks for something. Before them, a run of the port's own hrfType 'GLMsingle
     library' that saves says :data:`LIBRARY_SAVE_NOTE` -- unless its model is one of the port's
     own (:data:`_MATLAB_CANNOT_USE`), whose notes say that MATLAB cannot use the analysis at
-    all. Nothing for the other models with the canonical HRF."""
+    all. A run of the port's own 'divNorm-neural' that saves says :data:`DIVNORM_NEURAL_SAVE_NOTE`;
+    a run of pRFv2's divNorm (pRF_divNorm, whatever rfType runs it) whose HRF undershoots
+    (:func:`hrf_undershoot`) says :data:`DIVNORM_UNDERSHOOT_WARNING`, last -- prefit-only runs
+    too, whose prefit meets the same poles. Nothing for the other models with the canonical
+    HRF."""
     if save and _library(params) and not set(models.values()) & set(_MATLAB_CANNOT_USE):
         mlr.warn(LIBRARY_SAVE_NOTE % "(pRF)")
+    if save and _DIVNORM_NEURAL in models.values():
+        mlr.warn(DIVNORM_NEURAL_SAVE_NOTE % "(pRF)")
+    if _DIVNORM in models.values():
+        why = hrf_undershoot(params)
+        if why:
+            mlr.warn(DIVNORM_UNDERSHOOT_WARNING % ("(pRF)", why))
     if _ELLIPTICAL not in models.values():
         return
     fit = _fit_params(params)

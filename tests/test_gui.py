@@ -6681,10 +6681,10 @@ def test_prf_display_hdr_window(bare_ui, qtbot):
 
 def test_prf_dialog_lists_the_elliptical_rftype(qtbot):
     """pRFGUI's rfType popup: MATLAB's seven choices in its order, then mrPyTools' own
-    'gaussian-elliptical' last (2026-12-03); 'gaussian' selected at first; the row's help (its
-    tooltip) says what the extra choice is (gui.ELLIPTICAL_HELP: noise elongates its fits with
-    every algorithm, the threshold from tools/prf_elliptical_recovery.py); choosing it sets the
-    field."""
+    'gaussian-elliptical' (2026-12-03) and 'divNorm-neural' (2026-12-04); 'gaussian' selected at
+    first; the row's help (its tooltip) says what the extra choices are (gui.ELLIPTICAL_HELP:
+    noise elongates its fits with every algorithm, the threshold from
+    tools/prf_elliptical_recovery.py; gui.DIVNORM_NEURAL_HELP); choosing one sets the field."""
     from PySide6 import QtWidgets
     from mrpytools.analysis.prf import gui as G
     from mrpytools.gui.paramsdialog import ParamsDialog
@@ -6695,13 +6695,16 @@ def test_prf_dialog_lists_the_elliptical_rftype(qtbot):
     assert isinstance(combo, QtWidgets.QComboBox)
     assert [combo.itemText(i) for i in range(combo.count())] == [
         "gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
-        "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical"]
+        "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical", "divNorm-neural"]
     assert combo.currentText() == "gaussian" and dlg.values()["rfType"] == "gaussian"
     assert G.ELLIPTICAL_HELP in combo.toolTip()
     assert "tools/prf_elliptical_recovery.py" in combo.toolTip()
-    combo.setCurrentIndex(combo.count() - 1)
-    combo.activated.emit(combo.count() - 1)
-    assert dlg.values()["rfType"] == "gaussian-elliptical"
+    assert G.DIVNORM_NEURAL_HELP in combo.toolTip()
+    for k, name in ((combo.count() - 2, "gaussian-elliptical"),
+                    (combo.count() - 1, "divNorm-neural")):
+        combo.setCurrentIndex(k)
+        combo.activated.emit(k)
+        assert dlg.values()["rfType"] == name
     dlg.close()
 
 

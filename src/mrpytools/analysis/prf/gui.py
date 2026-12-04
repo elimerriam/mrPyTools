@@ -37,10 +37,12 @@ processes of the fits, 1 to this computer's cores, which its help names; the val
 kept for the session (the preference ``pRFNumWorkers``, never saved) and is not kept in the
 analysis (the driver leaves the field and its paramInfo row out). A row MATLAB's dialog does not
 have: a departure from the rule agreed with the user, "same controls and rows" (HANDOFF.md,
-"Decisions agreed with the user"). And the rfType popup's last choice, 'gaussian-elliptical'
-(:data:`PORT_ONLY_RF_TYPES`, after MATLAB's seven in their order; the row's help says what it is:
-:data:`ELLIPTICAL_HELP`): the port's own elliptical pRF (docs/differences.md, "the port's own
-rfType 'gaussian-elliptical'"). And pRFFit's row hrfType (:func:`hrf_type_row`,
+"Decisions agreed with the user"). And the rfType popup's last choices, 'gaussian-elliptical'
+and 'divNorm-neural' (:data:`PORT_ONLY_RF_TYPES`, after MATLAB's seven in their order; the row's
+help says what they are: :data:`ELLIPTICAL_HELP`, :data:`DIVNORM_NEURAL_HELP`): the port's own
+elliptical pRF (docs/differences.md, "the port's own rfType 'gaussian-elliptical'") and divNorm
+with the division before the HRF (docs/differences.md, "the port's own rfType
+'divNorm-neural'"). And pRFFit's row hrfType (:func:`hrf_type_row`,
 :data:`PORT_ONLY_FIT_ROWS`), just before the HDR's rows (timelag ...): 'canonical' -- pRFv2's
 gamma HRF, the default -- or 'GLMsingle library' -- each voxel's HRF chosen from GLMsingle's 20
 (docs/differences.md, "the port's own HRF option 'GLMsingle library'"). Unlike numWorkers it
@@ -67,7 +69,7 @@ __all__ = ["pRFGUI", "prf_gui", "restrict_choices", "prf_analyses", "fit_params_
            "stimulus_volume", "recompute_prf", "FIT_PARAM_NAMES", "MATLAB_FIT_PARAM_NAMES",
            "PORT_ONLY_ROWS", "PORT_ONLY_FIT_ROWS", "DIALOG_TITLE", "CONTINUE_TITLE",
            "DISPLAY_TITLE", "HDR_WINDOW", "RF_TYPES", "MATLAB_RF_TYPES", "PORT_ONLY_RF_TYPES",
-           "ELLIPTICAL_HELP", "HRF_TYPES", "HRF_TYPE_HELP"]
+           "ELLIPTICAL_HELP", "DIVNORM_NEURAL_HELP", "HRF_TYPES", "HRF_TYPE_HELP"]
 
 DIALOG_TITLE = "Set pRF parameters"
 CONTINUE_TITLE = "Continue existing analysis?"
@@ -78,8 +80,9 @@ HDR_WINDOW = "pRFGUIDispHDR"
 MATLAB_RF_TYPES = ["gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
                    "gaussian-DoG-CSS", "divNorm"]
 #: the rfType choices that are mrPyTools' own, after MATLAB's: the elliptical Gaussian pRF
-#: (models.py pRF_elliptical; MATLAB's pRFv2 has no such model)
-PORT_ONLY_RF_TYPES = ("gaussian-elliptical",)
+#: (models.py pRF_elliptical) and divNorm with the division before the HRF (models.py
+#: pRF_divNormNeural); MATLAB's pRFv2 has neither model
+PORT_ONLY_RF_TYPES = ("gaussian-elliptical", "divNorm-neural")
 #: the rfType popup's choices: MATLAB's seven in its order, then mrPyTools' own
 RF_TYPES = MATLAB_RF_TYPES + list(PORT_ONLY_RF_TYPES)
 #: what the rfType row's help says of mrPyTools' own choice, after MATLAB's text (no '=' in it:
@@ -96,6 +99,24 @@ ELLIPTICAL_HELP = ("gaussian-elliptical (mrPyTools' own: MATLAB's pRFv2 cannot f
                    "Noise elongates the fits, with every algorithm, and small pRFs (1 deg or "
                    "less) often end as needles: read the shape only where sigmaRatio exceeds "
                    "what tools/prf_elliptical_recovery.py gives for circles with your stimulus.")
+#: what the rfType row's help says of mrPyTools' own 'divNorm-neural' (after ELLIPTICAL_HELP; no
+#: '=' in it, as above): what it is and why, the poles of pRFv2's divNorm with an HRF that
+#: undershoots (notes/08, "divNorm with the HRF library"; docs/differences.md, "the port's own
+#: rfType 'divNorm-neural'"), and the algorithm -- measured on synthetic voxels (8-direction
+#: bars, the user's 0.15-deg pixels, Gaussian truths, r2 about 0.45; 2026-12-04): plain
+#: nelder-mead ended divNorm's surround gain below 0 in 20 of 80 canonical fits and its
+#: denominator below 0 in 14 of 40 library fits, divNorm-neural's divisive constant below 0 (the
+#: denominator crossing 0) in 5 of 160 fits; levenberg-marquardt and nelder-mead-bnd, which keep
+#: the gains and constants at 0 or more, in none of 160.
+DIVNORM_NEURAL_HELP = (
+    "divNorm-neural (mrPyTools' own: MATLAB's pRFv2 cannot fit it, and its pRFPlot and Continue "
+    "cannot use the analysis) is divNorm with the division on the neural drives before the HRF, "
+    "the order of Aqil, Knapen and Dumoulin (2021) and prfpy, so that its denominator stays "
+    "positive with any HRF. divNorm convolves the centre and surround drives with the HRF "
+    "first: with an HRF that undershoots (hrfType GLMsingle library, or diffOfGamma) its "
+    "denominator can cross zero and its fits can fail. nelder-mead ignores the constraints and in "
+    "simulations drove the surround gain or the divisive constant of both divNorm types below "
+    "zero: fit them with levenberg-marquardt or nelder-mead-bnd.")
 #: pRFFit's row hrfType (mrPyTools' own): its choices, pRFv2's canonical gamma HRF (the default)
 #: and GLMsingle's library (hrflibrary.HRF_TYPES)
 HRF_TYPES = list(HL.HRF_TYPES)
@@ -255,7 +276,7 @@ def fit_params_info(v=None) -> list:
          "summation exponent non-linearity when calculating neuron response, gaussian-diffs "
          "calculates response as the difference between a center and a surround gaussians. "
          "gaussian-divs takes the quotient of center and surround gaussians. "
-         + ELLIPTICAL_HELP],
+         + ELLIPTICAL_HELP + " " + DIVNORM_NEURAL_HELP],
         ["betaEachScan", False, "type=checkbox", "Compute a separate beta weight (scaling) for "
          "each scan in the concanetation. This may be useful if there is some reason to believe "
          "that different scans have different magnitude responses, this will allow the fit to "

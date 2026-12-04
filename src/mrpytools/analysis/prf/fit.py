@@ -82,6 +82,13 @@ range of theta the user set): then the result as it is. For the model files thes
 nothing (no candidates; the parameters as they are): their fits are what they were, bit for
 bit.
 
+**'divNorm-neural'** (the port's own rfType, model pRF_divNormNeural; models.py and
+docs/differences.md, "the port's own rfType 'divNorm-neural'"): pRF_divNorm.m with the division
+on the neural drives before the HRF (Aqil, Knapen & Dumoulin 2021's / prfpy's order) -- divNorm's
+parameters, constraints, start, prefit and junk frames; only where the HRF (canonical or library
+kernel) enters differs: after the model's nonlinearity, as for the models that are not
+``hrf_first``. Its parameter names are divNorm's: the rfType alone names its model.
+
 **The HRF option** (the port's own, 2026-12-03, the user's decisions; hrflibrary.py and
 docs/differences.md, "the port's own HRF option 'GLMsingle library'"): fitParams.hrfType
 'canonical' -- pRFv2's gamma HRF, the default, also when the field is missing (MATLAB's analyses,
@@ -908,7 +915,7 @@ def get_fit_params(params, fp, model=None) -> MatStruct:
 
 
 _KNOWN_RF = ("gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
-             "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical")
+             "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical", "divNorm-neural")
 
 
 def _model_time_courses(P, fp, ctx, double=None, hrf_index=None):
@@ -1720,7 +1727,8 @@ def _prf_fit(args, kw, ctx, shift_down):
                      "rfHalfWidth=%6.1f exp=%f" % (fp.dispstr, _num(x), _num(y), _num(z), fit.r2,
                                                    M.r2d(fit.polarAngle), fit.eccentricity,
                                                    fit.std, fit.css) + suffix)
-        elif fp.rfType == "divNorm":
+        elif fp.rfType in ("divNorm", "divNorm-neural"):
+            # (the port's own 'divNorm-neural': divNorm's parameters, divNorm's line)
             ctx.disp("%s[%2.f %2.f %2.f] r2=%0.2f polarAngle=%6.1f eccentricity=%6.1f "
                      "stdCenter=%6.1f stdSurround=%6.1f gainCenter=%6.1f gainSurround=%6.1f "
                      "actC=%6.1f divC=%6.1f" % (

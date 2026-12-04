@@ -124,11 +124,14 @@ def voxel(fit0, op, ci, ts, rf_type=ELL, alg="nelder-mead", info=None, paramsInf
 # registration and the hooks' defaults
 # ----------------------------------------------------------------------------------------------
 def test_registration_and_set_params():
-    """'gaussian-elliptical' is the last rfType and runs pRF_elliptical (also with matlab: MATLAB
-    has no such model); its setParams (paramNames, constraints -- rfWidth's minimum one stimulus
-    pixel, 0.625 deg on these bars, sigmaRatio's 1; paramMin 0 and 1 --, initParams [0 0 4 1 0])
-    and getFitParams (pRF_gaussian's canonical, with canonicalFunction)."""
-    assert M.RF_TYPES[-1] == ELL and M.RF_TYPES[:-1] == tuple(EXISTING)
+    """'gaussian-elliptical' is the first of the port's own rfTypes, after MATLAB's seven (the
+    port's 'divNorm-neural' follows it: tests/test_prf_divnorm_neural.py), and runs
+    pRF_elliptical (also with matlab: MATLAB has no such model); its setParams (paramNames,
+    constraints -- rfWidth's minimum one stimulus pixel, 0.625 deg on these bars, sigmaRatio's 1;
+    paramMin 0 and 1 --, initParams [0 0 4 1 0]) and getFitParams (pRF_gaussian's canonical, with
+    canonicalFunction)."""
+    n = len(EXISTING)
+    assert M.RF_TYPES[n] == ELL and M.RF_TYPES[:n] == tuple(EXISTING)
     assert M.MODEL_FILES[ELL] == "pRF_elliptical"
     assert M.prf_model_name(ELL) == M.prf_model_name(ELL, matlab=True) == "pRF_elliptical"
     assert M.model_candidates(ELL) == ("pRF_elliptical",)

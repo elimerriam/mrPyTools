@@ -69,7 +69,8 @@ TRUTH = {"gaussian": [2.0, -3.0, 1.5], "gaussian-hdr": [2.0, -3.0, 1.5, 1.2, 0.7
          "gaussian-divs": [2.0, -3.0, 1.5, 2.5, 0.5],
          "gaussian-DoG-CSS": [2.0, -3.0, 1.5, 3.0, 1.0, -0.2, 0.7],
          "divNorm": [2.0, -3.0, 1.5, 4.0, 1.0, 0.5, 10.0, 100.0],
-         "gaussian-elliptical": [2.0, -3.0, 1.0, 2.0, 0.6]}
+         "gaussian-elliptical": [2.0, -3.0, 1.0, 2.0, 0.6],
+         "divNorm-neural": [2.0, -3.0, 1.5, 4.0, 1.0, 0.5, 10.0, 100.0]}
 LABELS = ["wedges(+1)", "wedges(-1)", "rings(+1)", "rings(-1)"] + ["bars(0,90,180,270)"] * 4
 
 
@@ -591,7 +592,7 @@ def test_folds_against_prffit_on_the_runs_alone():
     cases = [("gaussian", "canonical", NM), ("gaussian-css", LIB, LM), ("divNorm", LIB, NM),
              ("gaussian-elliptical", "canonical", LM), ("gaussian-DoG-CSS", LIB, NM),
              ("gaussian-diffs", "canonical", NM), ("gaussian-divs", LIB, LM),
-             ("gaussian-hdr", "canonical", LM)]
+             ("gaussian-hdr", "canonical", LM), ("divNorm-neural", LIB, LM)]
     assert {c[0] for c in cases} == set(M.RF_TYPES)
     for rf, hrf, alg in cases:
         plan = CV.prepare_cv(stim, ci, ftp(rfType=rf, hrfType=hrf, algorithm=alg),

@@ -285,13 +285,14 @@ def test_dialog_rows(ref, prf_session_dir):
         opts_p = sorted(str(x) for x in prow[2:] if isinstance(x, str) and "=" in x)
         assert opts_m == opts_p, prow[0]
     # the popups' choices are MATLAB's in its order -- the rfType popup's followed by mrPyTools'
-    # own (gui.PORT_ONLY_RF_TYPES: 'gaussian-elliptical', MATLAB's pRFv2 has no such model)
+    # own (gui.PORT_ONLY_RF_TYPES: 'gaussian-elliptical' and 'divNorm-neural', MATLAB's pRFv2 has
+    # no such models)
     by_m = {str(_cells(r)[0]): _cells(r) for r in _cells(main[0].rows)}
     by_p = {r[0]: r for r in rows}
     matlab_rf = [str(x) for x in _cells(by_m["rfType"][1])]
     assert matlab_rf == G.MATLAB_RF_TYPES
     assert by_p["rfType"][1] == matlab_rf + list(G.PORT_ONLY_RF_TYPES)
-    assert list(G.PORT_ONLY_RF_TYPES) == ["gaussian-elliptical"]
+    assert list(G.PORT_ONLY_RF_TYPES) == ["gaussian-elliptical", "divNorm-neural"]
     assert by_p["algorithm"][1] == [str(x) for x in _cells(by_m["algorithm"][1])]
     p = case.params
     assert list(p.keys()) == ["groupName", "saveName", "restrict", "paramInfo", "scanNum",

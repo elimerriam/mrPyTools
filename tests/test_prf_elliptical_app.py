@@ -353,18 +353,20 @@ def test_the_two_messages(tmp_path, prf_session_dir):
 # ----------------------------------------------------------------------------------------------
 def test_prf_gui_lists_the_elliptical_rftype(tmp_path, prf_session_dir, monkeypatch):
     """pRFGUI's rfType popup: MATLAB's seven choices in its order, then 'gaussian-elliptical'
-    (models.RF_TYPES' order); the default stays 'gaussian'; the row's help says what the extra
-    choice is -- Conv_PRF_6's parameterisation (Silson et al. 2018, corrected), in degrees; no
-    claim that its theta is AFNI's on a screen (validation/afni_prf6_check.sh compares AFNI's
+    (models.RF_TYPES' order; the port's 'divNorm-neural' follows it:
+    tests/test_prf_divnorm_neural.py); the default stays 'gaussian'; the row's help says what the
+    extra choice is -- Conv_PRF_6's parameterisation (Silson et al. 2018, corrected), in degrees;
+    no claim that its theta is AFNI's on a screen (validation/afni_prf6_check.sh compares AFNI's
     images, not screens); noise
     elongates the fits with every algorithm, the threshold from the simulation tool; no
     algorithm recommended -- with no '=' (the reference test compares the 'key=value'
     options); chosen in the dialog it reaches params.pRFFit."""
-    assert G.RF_TYPES[-1] == ELL and G.RF_TYPES[:-1] == G.MATLAB_RF_TYPES
+    n = len(G.MATLAB_RF_TYPES)
+    assert G.RF_TYPES[n] == ELL and G.RF_TYPES[:n] == G.MATLAB_RF_TYPES
     assert G.RF_TYPES == list(M.RF_TYPES)
     row = [r for r in G.fit_params_info(None) if r[0] == "rfType"][0]
     assert row[1] == G.RF_TYPES and row[1][0] == "gaussian"
-    assert row[2].endswith(" " + G.ELLIPTICAL_HELP) and "=" not in row[2]
+    assert (" " + G.ELLIPTICAL_HELP + " ") in row[2] and "=" not in row[2]
     for words in ("mrPyTools' own", "Conv_PRF_6's parameterisation (Silson et al. 2018, "
                   "corrected), in degrees", "rfWidth", "sigmaRatio", "theta", "every algorithm",
                   "needles", "tools/prf_elliptical_recovery.py", "cannot use the analysis"):
