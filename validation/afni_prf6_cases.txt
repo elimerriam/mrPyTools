@@ -1,0 +1,22 @@
+# afni_prf6_cases.txt -- the parameter table of validation/afni_prf6_check.sh, which runs AFNI's
+# get_afni_model_PRF_6 (and get_afni_model_PRF_6_BAD) once per case; tests/test_prf_elliptical_afni.py
+# reads this file too. One case per line, fields separated by spaces: name, role, A, x, y, sigma,
+# sigrat, theta (AFNI's units: x, y in [-1, 1] across the stimulus image, sigma relative to its
+# radius (1 = the radius), sigrat >= 1, theta in [-pi/2, pi/2)), then the purpose (the rest of the
+# line: plain text). Lines starting with # are comments. The role 'mapping' marks the off-centre
+# circular cases the test infers the pixel -> (x, y) mapping from (along x only, along y only, off
+# both axes); 'circle' and 'ellipse' cases are verified with it.
+c_xpos     mapping  100  0.437   0       0.1    1     0                    circular, off-centre along +x only: the axis and sign of x
+c_xneg     mapping  100  -0.35   0       0.12   1     0                    circular, off-centre along -x only
+c_ypos     mapping  100  0       0.383   0.1    1     0                    circular, off-centre along +y only: the axis and sign of y
+c_yneg     mapping  100  0       -0.61   0.08   1     0                    circular, off-centre along -y only
+c_diag     mapping  100  -0.53   0.29    0.15   1     0                    circular, off both axes: a cross-check of the mapping
+c_big      circle   100  0.05    -0.1    0.6    1     0                    circular, large sigma: the RF runs off the stimulus image
+e_t0       ellipse  100  0.2     -0.3    0.08   2.5   0                    sigrat 2.5 at theta 0: the major axis along x
+e_tp4      ellipse  100  -0.25   0.15    0.07   3     0.7853981633974483   theta = +pi/4
+e_tm4      ellipse  100  0.3     0.35    0.07   3     -0.7853981633974483  theta = -pi/4
+e_t15      ellipse  100  -0.1    0.2     0.1    2     1.5                  theta = 1.5, near pi/2
+e_small    ellipse  100  0.5     0.5     0.025  1.6   0.3                  small sigma, about a pixel
+e_large    ellipse  100  0.1     -0.2    0.45   1.8   -0.4                 large sigma: the RF runs off the stimulus image
+e_oblique  ellipse  100  0.5     0.3     0.06   2     1.2                  off-centre, major axis neither radial at 0.54 nor tangential at 2.11
+afni_help  ellipse  2    0.2     0.5     0.05   5     0.3927               the example in the help of get_afni_model_PRF_6

@@ -26,6 +26,11 @@ mrpytools = "mrpytools.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# GLMsingle's HRF library (analysis/prf/hrflibrary.py) and its BSD-3 license, which must ship
+# with it: a non-editable install needs both
+"mrpytools.analysis.prf" = ["data/getcanonicalhrflibrary.tsv", "data/GLMsingle_LICENSE.txt"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]   # tests run from a checkout even if the package isn't installed

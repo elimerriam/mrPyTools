@@ -9,10 +9,18 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-03 (evening), session 14 part 2: his runs of 20:16-20:39 read -- every pRF
+Last updated: 2026-12-04 (night), session 14 part 3: **the AFNI script's failure explained and
+the script rewritten in POSIX sh** (tcsh needs a quoted here-document's end line quoted too; the
+sh version runs end to end here with stand-in AFNI programs), and **the GLMsingle HRF library**
+-- his request "use the HRF library from glmsingle to choose the best HRF for each particular
+voxel" -- as an HRF option for every rfType (his answers: Decisions, "His answers on the HRF
+library"), with a MATLAB check against GLMsingle itself and a simulation of his hypothesis (it
+holds for efficiency and stability, partly for accuracy); reviewed and fixed with Fable agents;
+suite 3918 passed, 49 skipped ("What session 14 part 3 did"; his runs: Open items 0000). Before:
+2026-12-03 (evening), session 14 part 2: his runs of 20:16-20:39 read -- every pRF
 test (348) and every GUI test (175) passes on his Mac; the benchmark: the lean objective 2.2-2.7x
 with one worker, 1.4-1.6x with 20 (scaling limited, probably by memory bandwidth); **the AFNI
-script wrote nothing** (cause unknown: re-run with a log, Open items 0000 (a)). Before:
+script wrote nothing** (explained in part 3). Before:
 2026-12-03 (later), session 14: **an elliptical pRF model, 'gaussian-elliptical'**
 -- his request "a new model that allows for elongated, elliptical pRFs ... following Silson et
 al." -- after Silson et al. 2018 as corrected (AFNI Conv_PRF_6 v1.2's parameters) inside pRFv2's
@@ -88,7 +96,7 @@ MATLAB's to 3e-16); next the click-through.
    and /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
    `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... prf1`,
-   `... prf2`, `... q-r`, `... s-s`, `... t-z` as fourteen separate shell commands (`<mnt>` is the sandbox's
+   `... prf2`, `... prf3`, `... q-r`, `... s-s`, `... t-z` as fifteen separate shell commands (`<mnt>` is the sandbox's
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-150 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01; prf1 /
@@ -97,7 +105,14 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
-   On 2026-12-03 (session 14): 3832 passed, 43 skipped (the 8 tests of the AFNI suite afniprf6
+   On 2026-12-04 (session 14 part 3): 3918 passed, 49 skipped (the AFNI suite afniprf6's 8 and the
+   MATLAB suite hrflib's 6 skip until he has run their scripts; prf1 = the reference tests --
+   prffit, prf, hrflib, afniprf6 with the AFNI script's self-tests --, prf2 the driver-level
+   ones, prf3 the rest), every one of the 26 MATLAB reference files present comparing. **Disk**:
+   the sandbox's disk filled up that night (part t-z failed with "No space left on device" -- an
+   agent's 624 MB scratch folder and a 394 MB one from session 13): before a full run, `df -h /`
+   should show ~2 GB free; finished agents' scratch folders (/tmp/<prefix>XXXXXX, named in their
+   reports) can go. Before, session 14: 3832 passed, 43 skipped (the 8 tests of the AFNI suite afniprf6
    skip until he has run its script), every one of the 26
    MATLAB reference files present comparing, with the four data folders and ~/proj connected
    (the four missing: phase0, phase4, phase5, motion). prf2 also runs the elliptical model's
@@ -131,6 +146,62 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 14 part 3 did (2026-12-03 night to 12-04): the AFNI script; the GLMsingle HRF library
+
+- **The AFNI script's failure** (his re-run with a log, then a `tcsh -x` trace and the temp folder
+  it left, copied into validation/out/afniprf6_tmp): everything worked on his Mac up to the
+  stimulus (AFNI 26.3.14; every 3dcalc/3dTcat status 0; 83 frames); then `cat > cases.txt <<
+  'EOT_CASES'` never ended -- tcsh compares a here-document's end line with the word as written,
+  quotes included -- so the rest of the script went into cases.txt and the script ran off its end
+  silently. A Fable agent rewrote it as a POSIX sh script (validation/afni_prf6_check.sh, the
+  case table and the sidecar's awk program as files beside it: afni_prf6_cases.txt,
+  afni_prf6_sidecar.awk; .tcsh deleted), proven end to end in the sandbox under dash, busybox sh
+  and bash --posix with stand-in AFNI programs (success, failing cases, no _BAD program, the
+  stimulus failing, INT/TERM/HUP), with permanent self-tests in tests/test_prf_elliptical_afni.py
+  that run it under his own /bin/sh before the real run. Not proven: real AFNI after the stimulus
+  (the model programs' output, the Gauss file, 3dTcat's NIfTI) -- his run.
+- **The GLMsingle HRF library** -- his request (mid-turn): "the Gaussian-hdr fit searches for
+  parameters for the hemodynamic response function that best explain the data. Can you instead
+  use the HRF library from glmsingle to choose the best HRF for each particular voxel. That may be
+  more efficient and stable than allowing each HRF parameter to float freely." His answers
+  (Decisions): an HRF option for every rfType; the joint prefit plus one re-check. Built with
+  Fable agents (core; MATLAB check; application; simulation), one independent review (no wrong
+  fitted number; one real bug: the canonical-model search with library voxels lacking an
+  hrfIndex -- a crash with matlab=True, a log flood otherwise --, a wrong claim about the
+  library's peak times, a wrong speed ratio, cosmetic issues), one fixer.
+  - analysis/prf/hrflibrary.py: GLMsingle's TSV (20 HRFs: spm_hrf(0.1, NSD parameters) at 0.1 s,
+    0-50 s) bundled byte for byte in analysis/prf/data/ with its BSD-3 license (package data in
+    pyproject.toml; .gitattributes keeps it binary), getcanonicalhrflibrary(duration, tr) as
+    GLMsingle's MATLAB (not its Python version, which normalizes differently) with a literal port
+    of MATLAB's pchip; the kernels pRF uses: getcanonicalhrflibrary(step, step) at the stimulus'
+    time step (one frame's response; at 1.5 s they peak at 3.4-6.5 s, GLMsingle's order).
+  - fit.py: fitParams.hrfType 'canonical' (default, also when missing) or 'GLMsingle library';
+    the joint prefit over (grid point, HRF) pairs (stimulus products shared; float32, K x n x T);
+    the fit with the HRF fixed; the re-check of the 20 HRFs at the fitted parameters with the
+    optimizer's own objective and at most one refit; fit.hrfIndex; pRFFit(hrfIndex=) (a script
+    option; pRFPlot's getModelResponse uses it); gaussian-hdr refused. With 'canonical' every
+    value is bit for bit the old code's (differential checks: 42 million values; driver runs).
+  - The application: pRFGUI's port-only row hrfType (saved in the analysis: every new analysis's
+    params hold pRFFit.hrfType, 'canonical' by default -- MATLAB ignores it); d.hrfIndex,
+    d.hrfLibrary and an overlay hrfIndex (1-20, summer) for library analyses; refusals before
+    computing (gaussian-hdr + library; Continue with another hrfType); a save note (MATLAB's
+    pRFPlot/Continue would use the canonical gamma -- wrong curves without an error); pRFPlot
+    with the voxel's own kernel.
+  - The MATLAB check: validation/hrflib_check.m (GLMsingle's own getcanonicalhrflibrary for 119
+    duration/TR pairs, interp1 'pchip' on 27 designed cases), suite 'hrflib', tests/
+    test_prf_hrflibrary_reference.py -- not run yet (Open items 0000).
+  - **The simulation of his hypothesis** (tools/prf_hrf_recovery.py; 10,530 fits; docs
+    "Against gaussian-hdr and the canonical HRF"; results copied to the session's outputs folder,
+    prf_hrf_recovery_20261204/): true HRFs from the library, from gaussian-hdr's gamma family and
+    perturbed SPM double gammas (neither). **Efficiency holds** (gaussian-hdr 2.6-4.7x the
+    library's time per voxel on bars, 1.8-3.0x on his concatenation; the library 1.1-1.3x the
+    canonical's); **stability holds strongly** (gaussian-hdr's HRF at a bound or implausibly
+    narrow in 30-54 % of noisy voxels, even for its own family; timelag and tau anti-correlated
+    r -0.95 to -0.99: only their sum is identified); **accuracy partly** (centres equal to
+    gaussian-hdr's; size and HRF shape better unless the truth is a gamma); the canonical HRF loses
+    whenever the true HRF peaks late (14 of the 20 library kernels peak after pRFv2's default).
+- Suite: **3918 passed, 49 skipped** (after clearing the sandbox's full disk).
 
 ## What session 14 did (2026-12-03, later): the elliptical pRF model 'gaussian-elliptical'
 
@@ -175,7 +246,7 @@ Fable implementers (core; AFNI check; application; simulation tool), two indepen
   loads it and shows its overlays) and the noise warning (every algorithm; the floor sentence).
   A differential test (tests/test_prf_elliptical_app.py, MRPY_PRF_SOURCE_BEFORE) ran 17 driver
   runs of the old and new code: identical apart from dates.
-- **AFNI reference** (validation/afni_prf6_check.tcsh; suite 'afniprf6' -- tests/_reference.py
+- **AFNI reference** (validation/afni_prf6_check.sh; suite 'afniprf6' -- tests/_reference.py
   now handles non-MATLAB suites with a sidecar; tests/test_prf_elliptical_afni.py): AFNI's own
   Gaussian images and time courses for 14 designed cases, v1.2 and (if built) _BAD; the test infers
   AFNI's pixel->(x, y) mapping from circular cases only and verifies every other case against
@@ -210,8 +281,18 @@ Fable implementers (core; AFNI check; application; simulation tool), two indepen
   the two MATLAB references included; the GUI tests **175 passed, 0 failed, 0 skipped** (the
   numWorkers row, the eighth rfType); his data unchanged. **The AFNI reference was not written**
   (validation/reference_afniprf6.* absent; the manifest's --update at 20:16:06 rewrote only its
-  "about" text, in this commit): the script stopped with one of its "** ... nothing was written"
-  messages, or was not run -- his re-run with a log is Open items 0000 (a). The benchmark
+  "about" text, in this commit): his re-runs with a log and a `tcsh -x` trace (20:56, 21:15:
+  validation/out/afni_prf6_check.log, afni_prf6_trace.log, and afniprf6_tmp, a copy of the
+  temporary folder left behind) showed everything up to the stimulus working (every 3dcalc and
+  3dTcat status 0, 3dinfo -nt 83) and then `cat > cases.txt << 'EOT_CASES'` never ending -- tcsh
+  ends a here-document only at a line equal to the word as written, quotes included, so the plain
+  EOT_CASES line did not end it, cases.txt swallowed the rest of the script and tcsh ran off its
+  end without the cleanup (its /tmp/afniprf6* folders stay on his Mac) -- so the script was
+  rewritten the same evening in POSIX sh (validation/afni_prf6_check.sh, with the case table
+  afni_prf6_cases.txt and the sidecar's writer afni_prf6_sidecar.awk as files beside it;
+  afni_prf6_check.tcsh deleted) and proven in the sandbox with stand-in AFNI programs under dash,
+  busybox sh and bash --posix (every outcome, and every test of the suite on its reference) --
+  his run of it is Open items 0000 (a). The benchmark
   (gaussian, nelder-mead, 240 synthetic voxels of 108 frames, BLAS pinned), ms per voxel:
   existing objective 100.1 (1 worker) / 11.2 (20 workers) full field, 108.5 / 12.1 disc; lean
   45.3 / 8.1 full, 40.9 / 7.4 disc -- the lean objective is 2.2-2.7x with one worker but only
@@ -873,30 +954,40 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
-| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
+| pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
 | not ported | mrTools' own pRF plugin and pRFNext (his decision: v2 only); GLM_v2's later steps (decided: "core first"; their dialog options warn "not ported yet"): correlated-noise correction (covCorrection, GLS), spatial smoothing, saturation (nonLinearity) correction, bootstrap and permutation tests (MATLAB's permutation tests error: computeRandP undefined), TFCE, hrfFslFlobs. Options inside ported dialogs (Development candidates 1; round 1 of them, session 11 part 2, ported Concatenate's projectOutMeanVector and makeFlat's 3-D viewer): motion compensation's cubic/spline warps and its crop region drawn on the image (typed as six numbers now); Combine/Transform Overlays' baseSpace / exportToNewGroup (flat maps); Concatenate's tSense notch from the GUI (decided: left out; an explicit param works). Smaller: 'cubic'/'spline' interpolation elsewhere (Export, importOverlay, mlrVol, which falls back to linear), mlrVol's fid/fdf/sdt formats, BSI stimulate save and images of more than five dimensions; mlrAnatomy's fascicle controls (decided: only PluginAlt/mlrLife makes fascicle bases) |
 
 ## Open items
 
 ### Awaiting the user
 
-0000. **Sessions 13 and 14 (pRF speed; the elliptical model, 2026-12-03): his runs** (none
-   writes into a session). (b), (c), (d) DONE 2026-12-03 20:16-20:39: every pRF test and every
-   GUI test passes on his Mac; the benchmark read ("What session 14 did", "His runs"). **Left:
-   (a), whose run wrote nothing** -- now with a log the next session reads
-   (validation/out/afni_prf6_check.log); after it the main session runs the manifest update and
-   the AFNI test itself (the repository is shared with the sandbox), then (e)-(g).
-   (a) Session 14, the AFNI reference (tcsh, AFNI on the PATH; ~1 minute, untimed; writes only
+0000. **Sessions 13 and 14 (pRF speed; the elliptical model; the HRF library, 2026-12-03/04):
+   his runs** (none writes into a session). DONE 2026-12-03 20:16-20:39: the pRF and GUI tests of
+   sessions 13-14 part 2 and the benchmark (d). **Left, in this order**: (a) the AFNI script, now
+   in sh (its tcsh version's failure: "What session 14 part 3 did"); (h) the MATLAB check of the
+   HRF library; (b) and (c) once more, now with the HRF library; then (e)-(g). After (a) and (h)
+   the main session runs the manifest updates and the reference tests itself (the repository is
+   shared with the sandbox).
+   (a) Session 14, the AFNI reference (a POSIX sh script since its tcsh version failed, run with
+   sh from tcsh; AFNI on the PATH; ~1 minute, untimed; writes only
    validation/reference_afniprf6.nii and .json, and with the redirect its log -- README
-   "Elliptical pRF: the AFNI reference"):
+   "Elliptical pRF: the AFNI reference"). In the repository's folder:
    ```
    cd ~/proj/mrPyTools
    ```
+   first, in the venv, the script's self-tests (seconds, no AFNI: the script itself under his
+   /bin/sh and BSD tools with stand-in AFNI programs, also Ctrl-C and failures; nothing written
+   into validation/):
    ```
-   tcsh validation/afni_prf6_check.tcsh >& validation/out/afni_prf6_check.log
+   python -m pytest tests/test_prf_elliptical_afni.py -rs --junitxml=validation/out/afni_prf6_selftests.xml
+   ```
+   then the real run:
+   ```
+   sh validation/afni_prf6_check.sh >& validation/out/afni_prf6_check.log
    ```
    (the script prints nothing on the screen then; if the line is cut before `>&` it simply prints
-   there; cut after it, tcsh refuses: "Missing name for redirect"). Then (the main session can do
+   there; cut after it, tcsh refuses: "Missing name for redirect"; cut after `sh`, an empty sh
+   prompt waits: type `exit`). Then (the main session can do
    these two):
    ```
    python tools/reference_manifest.py --update=afniprf6
@@ -908,23 +999,31 @@ their four failures):
    and the test's message (what AFNI's image holds). Then docs/differences.md's "The AFNI
    reference (suite afniprf6) -- NOT RUN YET" paragraph and the AFNI-orientation remarks are
    rewritten from the result (incl. whether AFNI's +y is down on screen, i.e. its theta's sense).
-   (b) The pRF tests, sessions 13 and 14 together (numpy 2.5.5 / Accelerate: the lean
-   objective's and the elliptical model's agreement tests, the MATLAB references, ~4-6 min):
+   (h) The HRF library against GLMsingle's own MATLAB code (seconds; writes only
+   validation/reference_hrflib.mat; README "GLMsingle's HRF library (pRF): validation against
+   MATLAB"), in MATLAB:
+   ```matlab
+   addpath ~/proj/mrPyTools/validation
    ```
-   python -m pytest tests/test_prf*.py -rs --junitxml=validation/out/prf_session14.xml
+   ```matlab
+   hrflib_check
    ```
-   (c) The GUI tests (pRFGUI has the numWorkers row and the eighth rfType choice; a new test
-   test_prf_dialog_lists_the_elliptical_rftype):
+   (then the main session: `python tools/reference_manifest.py --update=hrflib` and
+   tests/test_prf_hrflibrary_reference.py with --require-reference.)
+   (b) The pRF tests, sessions 13-14 with the HRF library (numpy 2.5.5 / Accelerate; ~5-7 min):
+   ```
+   python -m pytest tests/test_prf*.py -rs --junitxml=validation/out/prf_session15.xml
+   ```
+   (c) The GUI tests (pRFGUI has the numWorkers row, the eighth rfType choice and the hrfType row;
+   new tests test_prf_dialog_lists_the_elliptical_rftype, test_prf_dialog_has_the_hrf_type_row):
    ```
    python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui_results.xml
    ```
-   (d) The benchmark (session 13; ~2 min; the next session reads validation/out/prf_bench_*.json):
-   ```
-   python tools/prf_bench.py
-   ```
-   (e) Optional, the simulation on his own stimulus (read only on the session; a few minutes on
-   20 cores; validation/out/prf_elliptical_recovery_*.json): README "Elliptical pRF: what it can
-   recover (simulation)", the --session command for the Concatenation.
+   (d) DONE 2026-12-03 20:39 (the benchmark; "What session 14 did", "His runs").
+   (e) Optional, the two simulations on his own stimulus (read only on the session; minutes on 20
+   cores; validation/out/prf_elliptical_recovery_*.json, prf_hrf_recovery_*.json): README
+   "Elliptical pRF: what it can recover (simulation)" and the HRF-recovery section, their
+   --session commands for the Concatenation.
    (f) Click-through, in the copy ~/prfcopy of item 00.2 (b) (never the real session unless
    opened read-only). Session 13: Analysis > pRF Analysis (v2) shows numWorkers right after restrict,
    20, arrows 1-20, its help naming "20 cores (16 performance, 4 efficiency)"; run with 12: the
@@ -940,10 +1039,19 @@ their four failures):
    pRFPlotROI draws ellipses; a voxel outside the restriction is fitted now and all seven overlays
    update there; Continue on another restriction merges all seven; once with 'gaussian': four
    overlays, circles. 'Set parameter constraints' (defaultConstraints off): rfWidth's minimum is
-   one pixel (~0.15), sigmaRatio's 1.
+   one pixel (~0.15), sigmaRatio's 1. Session 14 part 3 (the HRF library): the hrfType row just
+   before timelag (hover: its help, the peak times); hrfType 'GLMsingle library', gaussian,
+   levenberg-marquardt, quickPrefit, a small ROI: the save note, five overlays (hrfIndex last,
+   yellow-green); pRFPlot on a fitted voxel: the HRF panel's title "HRF k of 20 (GLMsingle)", k
+   = the overlay's value; a voxel outside the ROI is fitted now and gets its hrfIndex; Shift-click
+   with 'canonical': its hrfIndex blank; View/Modify Params shows hrfType; gaussian-hdr with the
+   library: refused in the status bar; Continue on another ROI merges hrfIndex; a default run:
+   four overlays and the title "lag: 1.00 tau: 0.60".
    (g) Open to his veto (Decisions): session 13's dialog row, every core as the default, the
    pruning on by default; session 14's circle start at R = 1.1, the overlays' colormaps and
-   ranges, no restart for nelder-mead-bnd on the R = 1 bound.
+   ranges, no restart for nelder-mead-bnd on the R = 1 bound; part 3's: hrfType saved in every new
+   analysis (also 'canonical'), the float32 joint prefit, the re-check on every voxel (noise ones
+   included), the kernels as one frame's response, the overlay's summer colormap.
 000. DONE 2026-12-02 21:13: **the example session's mrLastView.mat restored from Box** (found
    rewritten by mrPyTools at 17:10:46 that day: he had opened the GUI on the real session without
    --read-only and quit -- his words; the read-only rule held). The file back is MATLAB's
@@ -1574,6 +1682,14 @@ manifest).
    optionally restart nelder-mead-bnd when it ends on sigmaRatio's bound (halves the weak-ellipse
    collapses for ~25 % more evaluations); a MATLAB model file (pRF_elliptical.m) only if he wants
    MATLAB's pRFPlot/Continue to read these analyses (it would need his gru pRFFit's prfModel).
+   HRF-library follow-ups (session 14 part 3): skip the re-check below an r2 (it refits noise
+   voxels for nothing); for models that convolve after their nonlinearity each (grid point, HRF)
+   response is a linear map of the grid point's drive -- using it would shrink the joint prefit
+   ~10x (memory and the per-voxel choice: 19.6 -> ~3 ms at 1,244 frames), a driver change; the GUI
+   process keeps the 0.76 GB joint prefit during the fits (could be released after the workers'
+   files are written); the workers could return optim_info (refit counts) and per-voxel times;
+   pRFFit's getModelResponse could take an arbitrary kernel (the simulation tool swaps a library
+   kernel temporarily for its SPM truths).
 1. **The rest of the dialog gaps** -- ROUND 2 DONE in session 12 (cubic/spline, the Average and
    Motion Compensation dialogs with the crop picker, Combine's baseSpace/exportToNewGroup; see
    "What session 12 did"); what is left of it: Apply MotionComp's frame-by-frame output write, the
@@ -1910,6 +2026,17 @@ manifest).
   nelder-mead-bnd on the R = 1 bound; the overlays' ranges and colormaps (sigmaRatio cool [1 4];
   theta, radialDeviation hsv [-90 90]); prefitOnly stays circular; theta in radians in the
   parameters, degrees in its overlays.
+- **His answers on the HRF library, 2026-12-03** (session 14 part 3; both his choice of Claude's
+  recommendation): (1) **an HRF option for every rfType** -- fitParams.hrfType 'canonical' (as
+  before) or 'GLMsingle library' -- not a new rfType; gaussian-hdr keeps its fitted HRF and
+  cannot be combined with the library; (2) **each voxel's HRF chosen by a joint prefit** over the
+  prefit grid x the 20 HRFs, the nonlinear fit with that HRF fixed, then a re-check of the 20 at
+  the fitted parameters and at most one refit. Main-session calls open to his veto: hrfType is
+  saved in every new analysis's params ('canonical' too; MATLAB ignores it; old analyses without
+  it are 'canonical'); the joint prefit stored as float32 (0.76 GB on his concatenation with the
+  full prefit); the re-check on every voxel (it refits some noise voxels for nothing: a cut by r2
+  is a candidate); the kernels are one stimulus frame's response (getcanonicalhrflibrary(step,
+  step)); the hrfIndex overlay's summer colormap and [1 20] range.
 - viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
   its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
   three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display

@@ -6705,6 +6705,32 @@ def test_prf_dialog_lists_the_elliptical_rftype(qtbot):
     dlg.close()
 
 
+def test_prf_dialog_has_the_hrf_type_row(qtbot):
+    """pRFGUI's port-only row hrfType (2026-12-03): a popup of 'canonical' (selected at first)
+    and 'GLMsingle library', among pRFFit's rows right before the HDR's timelag (after
+    timeShiftStimulus without a view); its tooltip is its help (gui.HRF_TYPE_HELP: GLMsingle's
+    library, the choice per voxel); choosing the library sets the field."""
+    from PySide6 import QtWidgets
+    from mrpytools.analysis.prf import gui as G
+    from mrpytools.gui.paramsdialog import ParamsDialog
+    dlg = ParamsDialog(G.DIALOG_TITLE, G.fit_params_info(None), modal=False)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    names = list(dlg._rows)
+    assert names.index("hrfType") == names.index("timelag") - 1
+    assert names.index("hrfType") == names.index("timeShiftStimulus") + 1
+    combo = dlg._rows["hrfType"]
+    assert isinstance(combo, QtWidgets.QComboBox)
+    assert [combo.itemText(i) for i in range(combo.count())] == ["canonical",
+                                                                  "GLMsingle library"]
+    assert combo.currentText() == "canonical" and dlg.values()["hrfType"] == "canonical"
+    assert G.HRF_TYPE_HELP in combo.toolTip()
+    combo.setCurrentIndex(1)
+    combo.activated.emit(1)
+    assert dlg.values()["hrfType"] == "GLMsingle library"
+    dlg.close()
+
+
 def test_prf_refused_in_a_read_only_window(qtbot, tmp_path, prf_session_dir, monkeypatch):
     """A window opened with --read-only: Analysis > pRF Analysis (v2) refuses before any dialog
     -- the status bar says why -- and nothing is computed or saved (the analysis would save its

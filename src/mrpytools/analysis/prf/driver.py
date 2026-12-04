@@ -1,7 +1,8 @@
 """The pRF analysis (pRFv2's ``pRF.m``): population receptive field fits of every voxel of a
 restriction, as the analysis 'pRFAnal' with the overlays r2, polarAngle, eccentricity and
 rfHalfWidth -- and, for the port's own rfType 'gaussian-elliptical', sigmaRatio, theta and
-radialDeviation after them --, Analysis > "pRF Analysis (v2)" (plugins/pRFv2.py).
+radialDeviation after them; for the port's own hrfType 'GLMsingle library', hrfIndex last --,
+Analysis > "pRF Analysis (v2)" (plugins/pRFv2.py).
 
 ``pRF(v, params=None, justGetParams=0, defaultParams=0, scanList=None, groupNum=None)`` is the
 MATLAB function: without params pRFGUI's dialog (analysis/prf/gui.py) asks; the params are
@@ -107,6 +108,28 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   (:data:`ELLIPTICAL_NOISE_WARNING`, last). Continue and saveAnalysis' Merge carry the model's
   overlays as the four (paired by name; pRFMergeParams' rule for every overlay: the new run's
   value wherever it has one, the file's elsewhere).
+* hrfType 'GLMsingle library' (mrPyTools' own HRF option, pRFGUI's row hrfType -- params.pRFFit,
+  which the worker processes get with the rest of fitTypeParams; 'canonical', pRFv2's gamma
+  HRF, is the default and what params without the field mean; hrflibrary.py, fit.py;
+  docs/differences.md, "the port's own HRF option 'GLMsingle library'"): each voxel's HRF is
+  chosen from GLMsingle's 20 by pRFFit (the joint prefit -- HRFs x grid points x frames,
+  float32, which the workers memory-map as they do the canonical prefit -- and a re-check after
+  the fit). prepare refuses, before anything is computed, any other hrfType and rfType
+  'gaussian-hdr' with the library (fit.LIBRARY_REFUSAL: it fits its own HRF), and a continued
+  run whose hrfType is not the analysis' (one analysis holds the fits of one HRF setting:
+  :func:`_scan_models`; saveAnalysis' Merge refuses the same, merge.py). Such a run's d gets
+  ``hrfIndex`` (1 x voxels, each voxel's HRF, 1 to 20, NaN where no fit: the fits' hrfIndex,
+  which :func:`_fit_voxels` returns as a seventh value) and ``hrfLibrary``
+  (:func:`hrf_library_record`: what reproduces the kernels -- GLMsingle's
+  getcanonicalhrflibrary, the library file's SHA-256, the duration and TR used, the stimulus'
+  time step -- and the 20 kernels), its analysis the overlay :data:`HRF_INDEX_OVERLAY` after the
+  model's (:data:`HRF_INDEX_SPEC`), and the canonical model after each block is the found
+  voxel's kernel (pRFFit's getModelResponse with its hrfIndex; the search passes over the
+  voxels without one, uncalled, and stops at the first voxel not fitted yet: :func:`_canonical`).
+  A run that saves says once
+  :data:`LIBRARY_SAVE_NOTE` (MATLAB's pRFPlot and Continue would compute the voxels with the
+  canonical HRF -- not for the port's own models, whose notes say that MATLAB cannot use the
+  analysis at all). With 'canonical' everything is as before: d, the overlays, the messages.
 """
 
 from __future__ import annotations
@@ -135,6 +158,7 @@ from ...core.mlrutil import datestr_now
 from ...core.prefs import get_pref
 from ...core.view import to_cell, view_get, view_set
 from ...io.matfile import MatStruct, is_empty
+from . import hrflibrary as HL
 
 __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf_params",
            "get_voxel_restriction", "prf_overlays", "first_fit_concat_info", "fit_pool", "FitPool",
@@ -143,7 +167,8 @@ __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf
            "BLAS_THREAD_VARIABLES", "OVERLAY_NAMES", "elapsed_text", "READ_ONLY_MESSAGE",
            "BROKEN_POOL_MESSAGE", "analysis_to_continue", "continue_models", "overlay_names",
            "EXTRA_OVERLAY_SPECS", "ELLIPTICAL_SAVE_NOTE", "ELLIPTICAL_NOISE_WARNING",
-           "ELLIPTICAL_FLOOR_SENTENCE"]
+           "ELLIPTICAL_FLOOR_SENTENCE", "HRF_INDEX_OVERLAY", "HRF_INDEX_SPEC",
+           "LIBRARY_SAVE_NOTE", "hrf_library_record", "hrf_type_of"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
@@ -214,6 +239,37 @@ ELLIPTICAL_NOISE_WARNING = (
     "theta and radialDeviation only where sigmaRatio exceeds what "
     "tools/prf_elliptical_recovery.py gives for circles with your stimulus and noise"
     + (". " + ELLIPTICAL_FLOOR_SENTENCE if ELLIPTICAL_FLOOR_SENTENCE else ""))
+#: the overlay of an analysis fitted with hrfType 'GLMsingle library' (the port's own HRF option,
+#: hrflibrary.py), after the model's: each voxel's library HRF, 1 to 20 (fit.hrfIndex; d.hrfIndex
+#: holds the same values)
+HRF_INDEX_OVERLAY = "hrfIndex"
+#: its (range, clip, colormap): 1 to 20 -- the library's HRFs in GLMsingle's order, from the
+#: earliest peak to the latest (the kernels the fit uses, each HRF's response to one stimulus
+#: frame: 3.4 to 6.5 s after its onset with frames of 1.5 s; GLMsingle's responses to a 0.1-s
+#: stimulus 2.7 to 5.7 s) --, MATLAB's summer(256), a sequential map (dark green the earliest
+#: peak, yellow the latest) that no other pRF overlay uses; colormapType 'normal', interrogator
+#: pRFPlot, mergeFunction pRFMergeParams, as the four
+HRF_INDEX_SPEC = ((1.0, float(HL.LIBRARY_SIZE)), (1.0, float(HL.LIBRARY_SIZE)), "summer")
+#: What a run with hrfType 'GLMsingle library' says once when it saves its analysis (``%s``: who
+#: says it, '(pRF)'), as ELLIPTICAL_SAVE_NOTE -- not when its model is one of the port's own
+#: (pRF_elliptical, pRF_DoG_CSS), whose own notes say that MATLAB's pRFPlot and Continue cannot
+#: use the analysis at all (:data:`_MATLAB_CANNOT_USE`). Read from pRFv2's code (not run in
+#: MATLAB): MATLAB's pRFFit reads none of hrfType, d.hrfIndex and d.hrfLibrary, so its pRFPlot
+#: computes a stored voxel's model (getModelResponse) -- and fits a voxel the analysis does not
+#: hold -- with the canonical gamma HRF of the params' timelag, tau and exponent, and its Continue
+#: fits the new voxels with that HRF and merges them in (pRFMergeParams: its d without hrfIndex,
+#: the file's hrfIndex overlay added as it is: saveAnalysis.m) -- no error anywhere. Loading the
+#: analysis (viewSet newAnalysis), its overlays (hrfIndex among them), pRFPlotROI and View/Modify
+#: Params depend on no HRF.
+LIBRARY_SAVE_NOTE = (
+    "%s hrfType 'GLMsingle library' is mrPyTools' own HRF option, which MATLAB's pRFv2 does not "
+    "have: MATLAB's pRFPlot (a voxel's figure) would compute the voxels of the analysis this run "
+    "saves with pRFv2's canonical gamma HRF instead of each voxel's library HRF (d.hrfIndex), "
+    "and its Continue would fit the new voxels with that HRF -- wrong model curves and fits, "
+    "without an error; MATLAB loads the analysis and shows its overlays")
+#: the port's own models, whose analyses MATLAB's pRFPlot and Continue cannot use at all (their
+#: notes say so: ELLIPTICAL_SAVE_NOTE, models.DOG_CSS_SAVE_NOTE): no LIBRARY_SAVE_NOTE for them
+_MATLAB_CANNOT_USE = ("pRF_elliptical", "pRF_DoG_CSS")
 #: what a read-only session (the GUI's --read-only) says instead of running the analysis: the
 #: message every command that writes into the session gives there (core/mlr.py
 #: read_only_message with the registration's title, which the window shows before calling pRF)
@@ -403,6 +459,48 @@ def _fit_params(params):
     if fit is None:
         return MatStruct()
     return fit if isinstance(fit, MatStruct) else list(fit)[0]
+
+
+def hrf_type_of(params) -> str:
+    """The HRF option of a pRF analysis' ``params`` (its pRFFit's hrfType, hrflibrary.hrf_type):
+    'canonical' -- also without the field, as MATLAB makes analyses -- or 'GLMsingle library'.
+    ValueError for any other value (prepare refuses it before anything is computed)."""
+    return HL.hrf_type(_fit_params(params))
+
+
+def _library(params) -> bool:
+    """The run's (or the analysis') hrfType is 'GLMsingle library'."""
+    return hrf_type_of(params) == HL.LIBRARY
+
+
+def hrf_library_record(stim_t) -> MatStruct:
+    """What a d fitted with hrfType 'GLMsingle library' keeps as ``hrfLibrary``, to reproduce the
+    kernels its voxels were fitted with: ``source`` 'GLMsingle getcanonicalhrflibrary',
+    ``sha256`` (the bundled library file's, hrflibrary.TSV_SHA256), ``duration`` and ``tr`` --
+    both the stimulus' time step, pRFFit's stimDeltaT = median(diff(stimT)) of the d's
+    ``stim_t`` --, ``time`` (1 x n, seconds) and ``hrfs`` (20 x n: row k the kernel of hrfIndex
+    k, getcanonicalhrflibrary(duration, tr), hrflibrary.prf_library)."""
+    from . import models as M
+    dt = float(M.median(np.diff(np.ravel(np.asarray(stim_t, dtype=float)))))
+    rec = MatStruct()
+    rec.source = "GLMsingle getcanonicalhrflibrary"
+    rec.sha256 = HL.TSV_SHA256
+    rec.duration = dt
+    rec.tr = dt
+    rec.time = np.array(HL.library_time(dt), dtype=float).reshape(1, -1)
+    rec.hrfs = np.array(HL.prf_library(dt), dtype=float)
+    return rec
+
+
+def _summer(m=256) -> np.ndarray:
+    """MATLAB's ``summer(m)`` (its formula: ``[r .5+r/2 .4]``, r = (0:m-1)'/max(m-1,1)) -- the
+    :data:`HRF_INDEX_OVERLAY`'s colormap (mlab has none)."""
+    r = np.arange(m) / max(m - 1, 1)
+    return np.column_stack([r, 0.5 + r / 2, np.full(m, 0.4)])
+
+
+#: the overlays' colormaps that are not mlab's (by name: :func:`prf_overlays`)
+_COLORMAPS = {"summer": _summer}
 
 
 # ==============================================================================================
@@ -758,6 +856,8 @@ def _scan_models(v, params, group_num, scans, *, matlab=False, save=True):
                      "computed.%s" % (name, one[0], MG.describe_fits(one), other[0],
                                       MG.describe_fits(other), hint))
             return None
+        if _refuse_other_hrf(params, name, sources):
+            return None
         known = [f for f in old_fits if f[3][0] is not None]
         if known:
             model, old_rf = known[0][3][0], known[0][2]
@@ -781,6 +881,57 @@ def _scan_models(v, params, group_num, scans, *, matlab=False, save=True):
     if rf_type == "gaussian-DoG-CSS" and "pRF_DoG_CSS" in out.values():
         mlr.warn(M.DOG_CSS_WARNING % "(pRF)" + (M.DOG_CSS_SAVE_NOTE if save else ""))
     return out, old_fits
+
+
+def _refuse_other_hrf(params, name, sources) -> bool:
+    """True -- the reason said -- when a continued run (``params.mergeAnalysis``) concerns
+    analyses holding fits of another HRF setting than these settings' hrfType, or of two:
+    ``sources`` are :func:`_scan_models`' (who, analysis) pairs -- the file saveAnalysis' Merge
+    joins the run with, the view's analysis --, each one holding fits counted with its params'
+    hrfType (merge.analysis_hrf_type: 'canonical' also without the field, as MATLAB makes
+    analyses). One analysis holds the fits of one HRF setting: saveAnalysis' Merge would refuse
+    after the computation (merge.py HRFMismatch). (pRFGUI's 'Continue existing analysis?'
+    continues with the analysis' own params: only params given otherwise -- a script -- or a
+    file that disagrees with the view meet this.)"""
+    from . import merge as MG
+    held = [(who, MG.analysis_hrf_type(a.get("params"))) for who, a in sources
+            if MG.fits_of(who, a.get("params"), a.get("d"))]
+    for (who1, h1), (who2, h2) in zip(held, held[1:]):
+        if h1 != h2:
+            mlr.warn("(pRF) Analysis '%s' cannot be continued: %s holds fits made with hrfType "
+                     "'%s', %s holds fits made with hrfType '%s' -- one analysis holds the fits "
+                     "of one HRF setting. Nothing was computed. (Save the view's analysis under "
+                     "another name -- File > Analysis > Save -- or load the file's, and continue "
+                     "that one.)" % (name, who1, h1, who2, h2))
+            return True
+    settings = hrf_type_of(params)
+    if held and held[0][1] != settings:
+        mlr.warn("(pRF) Analysis '%s' cannot be continued with these settings: its voxels were "
+                 "fitted with hrfType '%s' and these settings have hrfType '%s' -- one analysis "
+                 "holds the fits of one HRF setting. Nothing was computed."
+                 % (name, held[0][1], settings))
+        return True
+    return False
+
+
+def _refuse_hrf_type(fit_type_params, models=None, *, matlab=False) -> bool:
+    """True -- the reason said (mlr.warn) -- when the run's hrfType cannot be run: a value that
+    is neither 'canonical' nor 'GLMsingle library', or the library with a model that fits its own
+    HRF (rfType 'gaussian-hdr': fit.LIBRARY_REFUSAL) -- fit.check_hrf_type, which pRFFit would
+    raise in every call. ``models``: the scans' model files ({scan: model}); None: the rfType's
+    dispatch. Said as '(pRF) ...' followed by 'Nothing was computed.'"""
+    from . import fit as FIT
+    names = [None] if models is None else sorted(set(models.values()))
+    for model in names:
+        try:
+            FIT.check_hrf_type(fit_type_params, model, matlab=matlab)
+        except ValueError as e:
+            text = str(e)
+            if text.startswith("(pRFFit) "):
+                text = "(pRF) " + text[len("(pRFFit) "):]
+            mlr.warn(text + ". Nothing was computed.")
+            return True
+    return False
 
 
 def _refuse_other_parameters(params, old_fits, scan, model, params_info) -> bool:
@@ -809,19 +960,23 @@ def _refuse_other_parameters(params, old_fits, scan, model, params_info) -> bool
 
 
 # --------------------------------------------------------------------- the model's overlays
-def overlay_names(model) -> tuple:
+def overlay_names(model, hrf_type=None) -> tuple:
     """The overlays of an analysis whose voxels ``model`` fits (a models.Model, or its file's
     name): pRF.m's four (:data:`OVERLAY_NAMES`), then the model's own (``Model.extra_overlays``:
-    pRF_elliptical's sigmaRatio, theta and radialDeviation; none for the model files)."""
+    pRF_elliptical's sigmaRatio, theta and radialDeviation; none for the model files), then --
+    with ``hrf_type`` 'GLMsingle library' (the port's own HRF option) -- :data:`HRF_INDEX_OVERLAY`
+    (None or 'canonical': none)."""
     from . import models as M
     if isinstance(model, str):
         model = M.model_by_name(model)
-    return OVERLAY_NAMES + tuple(model.extra_overlays)
+    hrf = (HRF_INDEX_OVERLAY,) if hrf_type == HL.LIBRARY else ()
+    return OVERLAY_NAMES + tuple(model.extra_overlays) + hrf
 
 
 def _extra_spec(name):
-    """(range, clip, colormap name) of a model's own overlay (:data:`EXTRA_OVERLAY_SPECS`)."""
-    spec = EXTRA_OVERLAY_SPECS.get(name)
+    """(range, clip, colormap name) of a model's own overlay (:data:`EXTRA_OVERLAY_SPECS`), or
+    of :data:`HRF_INDEX_OVERLAY` (:data:`HRF_INDEX_SPEC`)."""
+    spec = HRF_INDEX_SPEC if name == HRF_INDEX_OVERLAY else EXTRA_OVERLAY_SPECS.get(name)
     if spec is None:
         raise ValueError("(pRF) The model's overlay %r has no display settings: add them to "
                          "driver.EXTRA_OVERLAY_SPECS" % name)
@@ -840,12 +995,16 @@ def _scan_model(job, sj):
 
 def _job_overlay_names(job) -> tuple:
     """The overlays of the analysis a job makes: :func:`overlay_names` of its scans' model (one
-    analysis holds the fits of one model: every scan's is the same, :func:`_scan_models`)."""
-    names = {overlay_names(_scan_model(job, sj)) for sj in job.scans}
+    analysis holds the fits of one model: every scan's is the same, :func:`_scan_models`) and
+    its hrfType."""
+    hrf = hrf_type_of(job.params)
+    names = {overlay_names(_scan_model(job, sj), hrf) for sj in job.scans}
     if len(names) > 1:
         raise ValueError("(pRF) The scans of one run fit models with different overlays: %s"
                          % sorted(names))
-    return names.pop() if names else OVERLAY_NAMES
+    if names:
+        return names.pop()
+    return OVERLAY_NAMES + ((HRF_INDEX_OVERLAY,) if hrf == HL.LIBRARY else ())
 
 
 def _model_notes(params, models, save):
@@ -854,7 +1013,12 @@ def _model_notes(params, models, save):
     and command window): :data:`ELLIPTICAL_SAVE_NOTE` when it saves its analysis, then
     :data:`ELLIPTICAL_NOISE_WARNING` when it fits -- with any algorithm; not for a prefit-only
     run, whose fits are the prefit's circles (sigmaRatio 1) -- last, so that the status bar keeps
-    the one that asks for something. Nothing for the other models."""
+    the one that asks for something. Before them, a run of the port's own hrfType 'GLMsingle
+    library' that saves says :data:`LIBRARY_SAVE_NOTE` -- unless its model is one of the port's
+    own (:data:`_MATLAB_CANNOT_USE`), whose notes say that MATLAB cannot use the analysis at
+    all. Nothing for the other models with the canonical HRF."""
+    if save and _library(params) and not set(models.values()) & set(_MATLAB_CANNOT_USE):
+        mlr.warn(LIBRARY_SAVE_NOTE % "(pRF)")
     if _ELLIPTICAL not in models.values():
         return
     fit = _fit_params(params)
@@ -874,11 +1038,14 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     processes (``n_workers``, else the params' ``numWorkers``, else :func:`default_workers`),
     the job's params without ``numWorkers`` (:func:`_analysis_params`: the analysis never keeps
     it). Changes nothing in the view. The port's own 'gaussian-elliptical' says its notes once,
-    at the end (:func:`_model_notes`). Returns a :class:`PRFJob`, or None: a scan has no voxels
+    at the end (:func:`_model_notes`), as a run of the port's own hrfType 'GLMsingle library'
+    that saves says its note. Returns a :class:`PRFJob`, or None: a scan has no voxels
     (MATLAB's 'No voxels to analyze with current restriction' and return: nothing installed), the
     constraint dialog was cancelled, the analysis to continue holds the fits of another model or
     parameter set than these settings fit (or of two: the view's analysis and its file
-    disagree), or -- with ``save`` -- the window is read-only."""
+    disagree) or of another HRF setting (hrfType), the hrfType cannot be run (neither
+    'canonical' nor 'GLMsingle library', or the library with rfType 'gaussian-hdr':
+    :func:`_refuse_hrf_type`), or -- with ``save`` -- the window is read-only."""
     from . import fit as FIT
     from . import models as M
     from .fit import prepare_fit_constraints
@@ -901,10 +1068,17 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     disp("(pRF) Running on scans %s:%s (restrict %s)" % (
         group, " ".join(mlab.sprintf_i(s) for s in _vec(params.scanNum)), params.restrict))
     scan_list = [int(s) for s in _vec(params.scanNum)]
+    # (the HRF option, before anything is asked or computed: its value, and gaussian-hdr -- which
+    # fits its own HRF -- refused with the library; again below with the scans' models)
+    if _refuse_hrf_type(fit_type_params, matlab=matlab):
+        return None
     found = _scan_models(v, params, group_num, scan_list, matlab=matlab, save=save)
     if found is None:
         return None
     models, old_fits = found
+    if _refuse_hrf_type(fit_type_params, models, matlab=matlab):
+        return None
+    hrf = hrf_type_of(params)
     scans = []
     for scan in scan_list:
         x, y, z = get_voxel_restriction(v, params, scan, disp=disp)
@@ -938,7 +1112,7 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     # (the overlays the analysis will have, checked before anything is computed: a model's own
     # overlay without display settings stops here, not at the install after the fits)
     for model in set(models.values()):
-        for name in overlay_names(model)[len(OVERLAY_NAMES):]:
+        for name in overlay_names(model, hrf)[len(OVERLAY_NAMES):]:
             _extra_spec(name)
     _model_notes(params, models, save)
     return PRFJob(group_name=group, params=params, n_scans=int(view_get(v, "nScans", group_num)),
@@ -963,8 +1137,9 @@ def _fit_voxels(static, task):
     """The per-voxel fits of one task (in a worker process or the computing thread): pRF.m's
     parfor body for the voxels ``task`` = (indices (0-based, of the scan's voxels), x, y, z,
     time series rows). Returns (results, messages): per voxel None or (r2, polarAngle,
-    eccentricity, std, params, r) -- only these go back from a worker (a prefit-only fit's
-    modelResponse, the whole prefit, stays there)."""
+    eccentricity, std, params, r) -- and, for a fit with hrfType 'GLMsingle library' (it returns
+    fit.hrfIndex), its hrfIndex as a seventh value (a float) -- only these go back from a worker
+    (a prefit-only fit's modelResponse, the whole prefit, stays there)."""
     from .fit import pRFFit
     idx, xs, ys, zs, ts = task
     group = static.get("groupName", "")
@@ -985,10 +1160,13 @@ def _fit_voxels(static, task):
         if fit is None:
             out.append(None)
             continue
-        out.append((float(fit.r2), float(np.ravel(fit.polarAngle)[0]),
-                    float(np.ravel(fit.eccentricity)[0]), float(np.ravel(fit.std)[0]),
-                    np.asarray(fit.params, dtype=float).ravel(),
-                    np.asarray(fit.r, dtype=float).ravel()))
+        one = (float(fit.r2), float(np.ravel(fit.polarAngle)[0]),
+               float(np.ravel(fit.eccentricity)[0]), float(np.ravel(fit.std)[0]),
+               np.asarray(fit.params, dtype=float).ravel(),
+               np.asarray(fit.r, dtype=float).ravel())
+        if "hrfIndex" in fit:                   # (hrfType 'GLMsingle library': the fit's HRF)
+            one += (float(np.ravel(fit.hrfIndex)[0]),)
+        out.append(one)
     return out, msgs
 
 
@@ -1336,17 +1514,33 @@ class _ScanMessages:
         self._messages.warn(msg)
 
 
-def _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, messages):
+def _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, messages, hrf_index=None,
+               fitted=None):
     """The canonical model after a block (pRF.m:264-289, MATLAB's ``global canonIdx`` in
     ``state['canonIdx']``): pRFFit's getModelResponse on voxel canonIdx; when that fails, the
-    next voxels until one gives a fit. Returns the canonical (MatStruct) or None."""
+    next voxels until one gives a fit. Returns the canonical (MatStruct) or None. ``hrf_index``
+    (hrfType 'GLMsingle library': the scan's voxels' hrfIndex, NaN where none) gives the call
+    the HRF of the voxel tried, which getModelResponse with the library needs: the canonical is
+    then that voxel's kernel as pRFFit keeps it (the response it convolves with, sampled at the
+    frame period), with ``matlab`` too, whose calls get the first voxel's params, MATLAB's
+    ``rawParams(:,1)``. A voxel without a finite hrfIndex -- its fit
+    gave nothing, or it is not fitted yet -- gives no canonical, without a call or a message, as
+    a voxel whose time series holds a NaN gives none with the canonical HRF; and the search
+    stops at the first voxel not fitted yet (``fitted``: the voxels of the blocks so far),
+    canonIdx left on it -- the next block's search starts there, and no warning --, since that
+    voxel's HRF is not known yet (the canonical HRF is every voxel's: its search runs on into
+    the later blocks' voxels, read from the file)."""
     from .fit import pRFFit
     n = x.size
     say = messages.disp
+    # (the library: the voxels whose fits have ended -- beyond them no HRF is known yet)
+    known = n if hrf_index is None or fitted is None else min(int(fitted), n)
 
     def model(idx, guarded=True):
         """pRFFit's getModelResponse on voxel idx; a fit that raises counts as none (MATLAB's
         try/catch; MATLAB's while loop has none: ``matlab`` lets its error through)."""
+        if hrf_index is not None and not np.isfinite(hrf_index[idx]):
+            return None                 # (the library: no fit, no HRF -- nothing to call)
         try:
             return _model(idx)
         except Exception as e:  # noqa: BLE001
@@ -1357,7 +1551,9 @@ def _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, messages):
             return None
 
     def _model(idx):
-        p = raw_params[:, 0] if job.matlab else raw_params[:, idx]
+        p = raw_params[:, 0 if job.matlab else idx]
+        # (the library: the HRF of the voxel tried -- finite: model() calls only then)
+        hrf = {} if hrf_index is None else {"hrfIndex": float(hrf_index[idx])}
         return pRFFit(None, sj.scan, float(x[idx]), float(y[idx]), float(z[idx]),
                       params=p.reshape(1, -1), stim=static["stim"],
                       concatInfo=static["concatInfo"], prefit=static["prefit"],
@@ -1366,7 +1562,7 @@ def _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, messages):
                       paramsInfo=static["paramsInfo"], getModelResponse=1,
                       tSeries=ts_of(idx), matlab=job.matlab, model=static.get("model"),
                       literal_power=static.get("literalPower"), double=static.get("double"),
-                      disp=messages.disp, warn=messages.warn)
+                      disp=messages.disp, warn=messages.warn, **hrf)
 
     if state.get("canonIdx") is None:
         state["canonIdx"] = 1
@@ -1391,6 +1587,8 @@ def _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, messages):
             return fit.canonical
     while state["canonIdx"] < n:
         idx = state["canonIdx"] - 1
+        if idx >= known:
+            return None                 # (the library: not fitted yet -- after the next block)
         fit = model(idx, guarded=False)
         state["canonIdx"] += 1
         if fit is not None:
@@ -1432,7 +1630,10 @@ def compute_prf(job, progress, cancelled):
     loadROITSeries' order, their time series read from the file -- fitted by pRFFit in a
     :class:`FitPool`, the canonical model after each block. Every pRFFit call gets the
     paramsInfo prepare made (no dialog) and dispFit off. Never touches ``mlr``, a view or Qt.
-    Returns a :class:`PRFResult`."""
+    With hrfType 'GLMsingle library' (in fitTypeParams, which every call gets) the first call's
+    prefit is the joint one (HRFs x grid points x frames, float32: the workers memory-map it as
+    the canonical prefit), each voxel's hrfIndex comes back with its fit, and each scan's d gets
+    ``hrfIndex`` and ``hrfLibrary`` (:func:`hrf_library_record`). Returns a :class:`PRFResult`."""
     from . import models as M
     from .fit import fit_in_double, pRFFit
     msgs = job.messages
@@ -1484,8 +1685,11 @@ def compute_prf(job, progress, cancelled):
             n_runs = int(_num(concat_info.n))
             raw_params = np.full((n_params, n), np.nan)
             r = np.full((n, n_runs), np.nan)
-            # (pRF.m's four overlays, and the scan's model's own: pRF_elliptical's shape)
-            vals = {name: np.full(n, np.nan) for name in overlay_names(_scan_model(job, sj))}
+            # (pRF.m's four overlays, the scan's model's own -- pRF_elliptical's shape -- and,
+            # with the GLMsingle library, hrfIndex)
+            library = _library(job.params)
+            vals = {name: np.full(n, np.nan)
+                    for name in overlay_names(_scan_model(job, sj), hrf_type_of(job.params))}
             fit = fit_params
             algorithm = "prefit-only" if bool(_num(_get(fit, "prefitOnly"), 0)) else \
                 str(_get(fit, "algorithm", ""))
@@ -1524,6 +1728,11 @@ def compute_prf(job, progress, cancelled):
             d.params = raw_params
             d.r = r
             d.canonicalModel = canonical
+            if library:
+                # (mrPyTools' own fields: each voxel's library HRF, in d.params' order -- the
+                # hrfIndex overlay's values --, and what reproduces the 20 kernels)
+                d.hrfIndex = np.array(vals[HRF_INDEX_OVERLAY], dtype=float).reshape(1, -1)
+                d.hrfLibrary = hrf_library_record(d.stimT)
             result.scans[sj.scan] = {"x": x, "y": y, "z": z, "vals": vals, "d": d,
                                      "dims": sj.scan_dims}
             msgs.disp("(pRF) Fitting for %s:%i took in total: %s"
@@ -1631,7 +1840,8 @@ def _fit_blocks(job, sj, pool, static, x, y, z, n, n_params, n_runs, raw_params,
                 return np.asarray(block_ts[i], dtype=float).reshape(-1, 1)
             return read_voxels(path, x[i:i + 1], y[i:i + 1], z[i:i + 1]).reshape(-1, 1)
 
-        canonical = _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, msgs)
+        canonical = _canonical(job, sj, state, x, y, z, raw_params, ts_of, static, msgs,
+                               hrf_index=vals.get(HRF_INDEX_OVERLAY), fitted=block_end)
         del blk, ts, results, block_ts, ts_of       # (this block's time series let go)
     return canonical
 
@@ -1642,20 +1852,24 @@ def _put_in(tasks, results, msgs, vals, raw_params, r, n_params, n_runs, model=N
     and eccentricity as the fit gives them; rfHalfWidth and the model's own overlays from
     ``model.overlay_values`` of the fit's (canonical) parameters and polarAngle -- for the model
     files params[2], the fit's std that pRF.m stores (the same double); pRF_elliptical's
-    equal-area SD, sigmaRatio, theta, radialDeviation. ``model`` None: the fit's std."""
+    equal-area SD, sigmaRatio, theta, radialDeviation. ``model`` None: the fit's std. A library
+    fit's hrfIndex (its result's seventh value) into ``vals``' :data:`HRF_INDEX_OVERLAY` (a run
+    with hrfType 'GLMsingle library' has it)."""
     for task, (res, task_msgs) in zip(tasks, results):
         for kind, m in task_msgs:
             (msgs.warn if kind == "warn" else msgs.disp)(m)
         for i, one in zip(task[0], res):
             if one is None:
                 continue
-            r2, pa, ecc, std, p, rr = one
+            r2, pa, ecc, std, p, rr = one[:6]
             vals["r2"][i], vals["polarAngle"][i], vals["eccentricity"][i] = r2, pa, ecc
             if model is None:
                 vals["rfHalfWidth"][i] = std
             else:
                 for name, value in model.overlay_values(p, pa).items():
                     vals[name][i] = value
+            if len(one) > 6 and HRF_INDEX_OVERLAY in vals:
+                vals[HRF_INDEX_OVERLAY][i] = one[6]
             raw_params[:, i] = p[:n_params]
             r[i, :] = rr[:n_runs]
 
@@ -1665,8 +1879,10 @@ def prf_overlays(group_name, n_scans, date, extra=()):
     their names, ranges, clips, colormaps (hot(312)'s last 256 rows, hsv, copper, pink),
     colormapTypes, interrogator pRFPlot and merge function pRFMergeParams -- then, for an
     analysis whose model has overlays of its own (``extra``: models.Model.extra_overlays,
-    pRF_elliptical's sigmaRatio, theta and radialDeviation), those, with the four's fields and
-    the range, clip and colormap :data:`EXTRA_OVERLAY_SPECS` gives (colormapType 'normal')."""
+    pRF_elliptical's sigmaRatio, theta and radialDeviation) or that was fitted with hrfType
+    'GLMsingle library' (:data:`HRF_INDEX_OVERLAY`, last), those, with the four's fields and the
+    range, clip and colormap :data:`EXTRA_OVERLAY_SPECS` / :data:`HRF_INDEX_SPEC` give
+    (colormapType 'normal')."""
     r2 = MatStruct()
     r2.name = "r2"
     r2.groupName = group_name
@@ -1708,15 +1924,16 @@ def prf_overlays(group_name, n_scans, date, extra=()):
         o.range = np.array([list(rng)], dtype=float)
         o.clip = np.array([list(clip)], dtype=float)
         o.colormapType = "normal"
-        o.colormap = getattr(mlab, cmap)(256)
+        o.colormap = (_COLORMAPS.get(cmap) or getattr(mlab, cmap))(256)
         out.append(o)
     return out
 
 
 def install_prf(v, result):
     """pRF's install stage (GUI thread): the view on the job's group, the analysis struct and its
-    overlays (viewSet newAnalysis: pRF.m's four and the scans' model's own,
-    :func:`overlay_names`), saveAnalysis -- Merge for a continued analysis, without
+    overlays (viewSet newAnalysis: pRF.m's four, the scans' model's own and -- hrfType
+    'GLMsingle library' -- hrfIndex, :func:`overlay_names`), saveAnalysis -- Merge for a
+    continued analysis, without
     touching the overwritePolicy preference; a merge pRFMergeParams refuses (the file holds
     another model's fits, written there since prepare checked) is said and saves nothing, the
     analysis staying in the view --, the redraw. Returns MATLAB's ``d`` (None when MATLAB's pRF

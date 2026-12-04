@@ -19,7 +19,8 @@ pRFFitParamsOnly=0)`` has MATLAB's arguments:
   the current base and ROI on top), mrPyTools' numWorkers (:func:`num_workers_row`) and pRFFit's
   rows -- rfType, betaEachScan, algorithm,
   defaultConstraints, prefitOnly, quickPrefit, verbose, yFlipStimulus, xFlipStimulus,
-  timeShiftStimulus, Display stimulus with dispStimScan, the HDR's timelag, tau, exponent,
+  timeShiftStimulus, Display stimulus with dispStimScan, mrPyTools' hrfType
+  (:func:`hrf_type_row`), the HDR's timelag, tau, exponent,
   diffOfGamma, amplitudeRatio, timelag2, tau2, exponent2, Display HDR, saveStimImage,
   recomputeStimImage, applyFiltering, stimImageDiffTolerance, crossval; ``pRFFitParamsOnly``
   shows only pRFFit's rows and returns them as they are (pRFFit's interrogator asks so);
@@ -39,7 +40,13 @@ have: a departure from the rule agreed with the user, "same controls and rows" (
 "Decisions agreed with the user"). And the rfType popup's last choice, 'gaussian-elliptical'
 (:data:`PORT_ONLY_RF_TYPES`, after MATLAB's seven in their order; the row's help says what it is:
 :data:`ELLIPTICAL_HELP`): the port's own elliptical pRF (docs/differences.md, "the port's own
-rfType 'gaussian-elliptical'").
+rfType 'gaussian-elliptical'"). And pRFFit's row hrfType (:func:`hrf_type_row`,
+:data:`PORT_ONLY_FIT_ROWS`), just before the HDR's rows (timelag ...): 'canonical' -- pRFv2's
+gamma HRF, the default -- or 'GLMsingle library' -- each voxel's HRF chosen from GLMsingle's 20
+(docs/differences.md, "the port's own HRF option 'GLMsingle library'"). Unlike numWorkers it
+changes what is computed, so it moves into ``params.pRFFit`` with MATLAB's rows and the analysis
+keeps it; the read-only display shows it ('canonical' for an analysis without the field, as
+MATLAB makes them), and pRFFitParamsOnly's dialog (pRFFit's interrogator, Shift) has it too.
 """
 
 from __future__ import annotations
@@ -52,13 +59,15 @@ from ...core.paramsinfo import mr_params_default, mr_params_get
 from ...core.view import view_get, view_set
 from ...io.matfile import MatOpaque, MatStruct, is_empty
 from ...mlab import as_cell_items, mround
+from . import hrflibrary as HL
 
 __all__ = ["pRFGUI", "prf_gui", "restrict_choices", "prf_analyses", "fit_params_info",
-           "top_params_info", "num_workers_row", "continue_params_info", "disp_params",
-           "disp_params_info", "disp_hdr", "hdr_figure", "disp_stimulus", "stimulus_volume",
-           "recompute_prf", "FIT_PARAM_NAMES", "PORT_ONLY_ROWS", "DIALOG_TITLE", "CONTINUE_TITLE",
+           "top_params_info", "num_workers_row", "hrf_type_row", "continue_params_info",
+           "disp_params", "disp_params_info", "disp_hdr", "hdr_figure", "disp_stimulus",
+           "stimulus_volume", "recompute_prf", "FIT_PARAM_NAMES", "MATLAB_FIT_PARAM_NAMES",
+           "PORT_ONLY_ROWS", "PORT_ONLY_FIT_ROWS", "DIALOG_TITLE", "CONTINUE_TITLE",
            "DISPLAY_TITLE", "HDR_WINDOW", "RF_TYPES", "MATLAB_RF_TYPES", "PORT_ONLY_RF_TYPES",
-           "ELLIPTICAL_HELP"]
+           "ELLIPTICAL_HELP", "HRF_TYPES", "HRF_TYPE_HELP"]
 
 DIALOG_TITLE = "Set pRF parameters"
 CONTINUE_TITLE = "Continue existing analysis?"
@@ -86,6 +95,31 @@ ELLIPTICAL_HELP = ("gaussian-elliptical (mrPyTools' own: MATLAB's pRFv2 cannot f
                    "Noise elongates the fits, with every algorithm, and small pRFs (1 deg or "
                    "less) often end as needles: read the shape only where sigmaRatio exceeds "
                    "what tools/prf_elliptical_recovery.py gives for circles with your stimulus.")
+#: pRFFit's row hrfType (mrPyTools' own): its choices, pRFv2's canonical gamma HRF (the default)
+#: and GLMsingle's library (hrflibrary.HRF_TYPES)
+HRF_TYPES = list(HL.HRF_TYPES)
+#: the hrfType row's help (no '=' in it: tests/test_prf_reference.py compares the rows'
+#: 'key=value' options with MATLAB's). The references: GLMsingle's README (Prince et al. 2022,
+#: eLife 11:e77599) and the Natural Scenes Dataset its library was derived from (Allen et al.
+#: 2022, Nature Neuroscience 25:116). The peaks are those of the kernels the fit uses
+#: (hrflibrary.prf_library: each HRF's response to a stimulus lasting one time step of the
+#: stimulus) with 1.5-s frames -- 3.4 to 6.5 s after the stimulus' onset (HRFs 18 and 19
+#: together; sampled at 1.5 s: 3.0 to 7.5 s), the same at the 7T session's 1.49997 s --, not
+#: GLMsingle's responses to a 0.1-s stimulus (2.7 to 5.7 s); the order is GLMsingle's.
+HRF_TYPE_HELP = (
+    "The hemodynamic response function of the model (mrPyTools' own row: MATLAB's pRFv2 has only "
+    "its canonical HRF and ignores this setting). canonical: pRFv2's gamma function with the "
+    "parameters below (timelag, tau, exponent; with diffOfGamma minus a second gamma), the same "
+    "for every voxel. GLMsingle library: each voxel's HRF is one of the 20 HRFs of GLMsingle's "
+    "library (Prince et al. 2022, eLife), derived from the Natural Scenes Dataset (Allen et al. "
+    "2022, Nature Neuroscience), chosen by the prefit, which is evaluated with every HRF, and "
+    "checked again after the fit (a better HRF at the fitted parameters: the fit is redone once "
+    "with it). The analysis then has the overlay hrfIndex (1 to 20 in GLMsingle's order, from "
+    "the earliest-peaking HRF to the latest: as the fit uses them, the responses to one frame "
+    "of the stimulus peak 3.4 to 6.5 s after its onset with frames of 1.5 s), and timelag, "
+    "tau, exponent, diffOfGamma and the second gamma's rows are unused. Not with rfType "
+    "gaussian-hdr, which fits its own HRF. MATLAB's pRFPlot and Continue would compute such an "
+    "analysis' voxels with the canonical HRF.")
 ALGORITHMS = ["nelder-mead", "levenberg-marquardt", "nelder-mead-bnd"]
 
 
@@ -193,8 +227,25 @@ def num_workers_row() -> list:
             "responsive."]
 
 
+#: the rows of pRFFit's part of the dialog that are mrPyTools' own, not MATLAB's pRFGUI's: they
+#: change what is computed, so -- unlike :data:`PORT_ONLY_ROWS` -- they move into
+#: ``params.pRFFit`` with MATLAB's rows and the analysis keeps them
+PORT_ONLY_FIT_ROWS = ("hrfType",)
+
+
+def hrf_type_row() -> list:
+    """mrPyTools' row of pRFFit just before the HDR's rows (timelag ...): hrfType, a popup of
+    :data:`HRF_TYPES` -- 'canonical' (pRFv2's gamma HRF, the default) or 'GLMsingle library'
+    (each voxel's HRF chosen from GLMsingle's 20: docs/differences.md, "the port's own HRF
+    option 'GLMsingle library'") --, its help :data:`HRF_TYPE_HELP`. It moves into
+    ``params.pRFFit`` (pRFFit's fitParams.hrfType, which the worker processes get with the
+    rest of fitTypeParams) and stays with the analysis."""
+    return ["hrfType", list(HRF_TYPES), HRF_TYPE_HELP]
+
+
 def fit_params_info(v=None) -> list:
-    """pRFFit's rows, from rfType to crossval (pRFGUI.m:119-148); the Display stimulus button and
+    """pRFFit's rows, from rfType to crossval (pRFGUI.m:119-148), with mrPyTools' hrfType
+    (:func:`hrf_type_row`) just before the HDR's rows; the Display stimulus button and
     dispStimScan only with a view."""
     rows = [
         ["rfType", list(RF_TYPES), "Type of pRF fit. Gaussian fits a gaussian with x,y,width as "
@@ -251,6 +302,7 @@ def fit_params_info(v=None) -> list:
                      f"minmax=[1 {n_scans}]", "round=1",
                      "Sets which scans stimulus will be displayed when you press Display "
                      "stimulus button"])
+    rows.append(hrf_type_row())                 # (mrPyTools' own: before the HDR's rows)
     rows += [
         ["timelag", 1, "minmax=[0 inf]", "incdec=[-0.5 0.5]", "The timelag of the gamma "
          "function used to model the HDR. If using gaussian-hdr, this is just the initial value "
@@ -296,13 +348,16 @@ def fit_params_info(v=None) -> list:
     return rows
 
 
-#: the names of pRFFit's rows, in order (with the view's two Display stimulus rows)
+#: the names of pRFFit's rows, in order (with the view's two Display stimulus rows, and
+#: mrPyTools' hrfType: :data:`PORT_ONLY_FIT_ROWS`)
 FIT_PARAM_NAMES = (
     "rfType", "betaEachScan", "algorithm", "defaultConstraints", "prefitOnly", "quickPrefit",
     "verbose", "yFlipStimulus", "xFlipStimulus", "timeShiftStimulus", "dispStim",
-    "dispStimScan", "timelag", "tau", "exponent", "diffOfGamma", "amplitudeRatio", "timelag2",
-    "tau2", "exponent2", "dispHDR", "saveStimImage", "recomputeStimImage", "applyFiltering",
-    "stimImageDiffTolerance", "crossval")
+    "dispStimScan", "hrfType", "timelag", "tau", "exponent", "diffOfGamma", "amplitudeRatio",
+    "timelag2", "tau2", "exponent2", "dispHDR", "saveStimImage", "recomputeStimImage",
+    "applyFiltering", "stimImageDiffTolerance", "crossval")
+#: MATLAB's pRFGUI's rows of pRFFit, in its order: :data:`FIT_PARAM_NAMES` without mrPyTools'
+MATLAB_FIT_PARAM_NAMES = tuple(n for n in FIT_PARAM_NAMES if n not in PORT_ONLY_FIT_ROWS)
 
 
 def continue_params_info(analyses, restrict_row) -> list:
@@ -484,7 +539,9 @@ def disp_params_info(params) -> list:
     """dispParams' rows: the analysis' top rows (paramInfo) with their values, then every field of
     ``params.pRFFit`` but paramInfo, dispHDR and dispStim -- all not editable. mrPyTools' own
     rows (:data:`PORT_ONLY_ROWS`: numWorkers, which an analysis never keeps) are not shown, also
-    for params straight from the dialog."""
+    for params straight from the dialog. pRFFit's hrfType (mrPyTools' own, which the analysis
+    keeps: :data:`PORT_ONLY_FIT_ROWS`) is shown in its place -- as 'canonical', what such params
+    mean, before timelag for params without the field (MATLAB's analyses, old scripts)."""
     rows = []
     pinfo = params.get("paramInfo") if isinstance(params, MatStruct) else None
     if pinfo is not None and not is_empty(pinfo):
@@ -497,9 +554,13 @@ def disp_params_info(params) -> list:
     fit = params.get("pRFFit") if isinstance(params, MatStruct) else None
     if fit is not None and not is_empty(fit):
         fit = fit if isinstance(fit, MatStruct) else list(fit)[0]
-        for name in list(fit.keys()):
-            if name not in ("paramInfo", "dispHDR", "dispStim"):
-                rows.append([name, fit[name], "editable=0"])
+        names = [name for name in fit.keys() if name not in ("paramInfo", "dispHDR", "dispStim")]
+        added = "hrfType" not in names
+        if added:
+            names.insert(names.index("timelag") if "timelag" in names else len(names), "hrfType")
+        for name in names:
+            value = HL.CANONICAL if (added and name == "hrfType") else fit[name]
+            rows.append([name, value, "editable=0"])
     return rows
 
 

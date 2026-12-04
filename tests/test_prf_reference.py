@@ -264,12 +264,19 @@ def test_dialog_rows(ref, prf_session_dir):
     assert main, [_text(d.title) for d in dialogs]
     v = _open(prf_session_dir, "Raw")
     rows = G.top_params_info(v, 1) + G.fit_params_info(v)
-    # mrPyTools' own row (numWorkers: the worker processes) sits right after restrict; the
-    # others are MATLAB's, in its order and with its options
+    # mrPyTools' own rows -- numWorkers (the worker processes) right after restrict, hrfType (the
+    # GLMsingle HRF library or the canonical HRF) right before the HDR's timelag -- are checked
+    # in their places and left out; the others are MATLAB's, in its order and with its options
     names = [r[0] for r in rows]
     assert [n for n in names if n in G.PORT_ONLY_ROWS] == list(G.PORT_ONLY_ROWS) == ["numWorkers"]
     assert names.index("numWorkers") == names.index("restrict") + 1
-    rows = [r for r in rows if r[0] not in G.PORT_ONLY_ROWS]
+    assert [n for n in names if n in G.PORT_ONLY_FIT_ROWS] == list(G.PORT_ONLY_FIT_ROWS) == [
+        "hrfType"]
+    assert names.index("hrfType") == names.index("timelag") - 1
+    assert names.index("hrfType") == names.index("dispStimScan") + 1
+    hrf_row = rows[names.index("hrfType")]
+    assert hrf_row == G.hrf_type_row() and hrf_row[1] == ["canonical", "GLMsingle library"]
+    rows = [r for r in rows if r[0] not in G.PORT_ONLY_ROWS + G.PORT_ONLY_FIT_ROWS]
     assert _row_names(main[0]) == [r[0] for r in rows]
     for mrow, prow in zip(_cells(main[0].rows), rows):
         m = _cells(mrow)
@@ -289,7 +296,9 @@ def test_dialog_rows(ref, prf_session_dir):
     p = case.params
     assert list(p.keys()) == ["groupName", "saveName", "restrict", "paramInfo", "scanNum",
                               "pRFFit"]
-    assert list(p.pRFFit.keys()) == ["rfType", "paramInfo"] + list(G.FIT_PARAM_NAMES[1:])
+    # (MATLAB's params: pRFFit's fields without mrPyTools' hrfType)
+    assert list(p.pRFFit.keys()) == ["rfType", "paramInfo"] + list(G.MATLAB_FIT_PARAM_NAMES[1:])
+    assert G.MATLAB_FIT_PARAM_NAMES == tuple(n for n in G.FIT_PARAM_NAMES if n != "hrfType")
     assert np.size(p.pRFFit.paramInfo) == 0
 
 
@@ -304,13 +313,21 @@ def test_dialog_with_analysis_and_fit_only(ref, prf_session_dir):
     assert which == ["pRFNext"]          # another plugin's analysis, listed (putOnTopOfList)
     fit_only = ref.gui.fitOnly
     _fail_on(fit_only.error, "pRFGUI('pRFFitParamsOnly=1')")
-    assert _row_names(_cells(fit_only.dialogs)[0]) == list(G.FIT_PARAM_NAMES)
+    # (the port's pRFFitParamsOnly dialog has mrPyTools' hrfType too, before timelag: MATLAB's
+    # rows are the others, in its order)
+    assert _row_names(_cells(fit_only.dialogs)[0]) == list(G.MATLAB_FIT_PARAM_NAMES)
+    fit_rows = [r[0] for r in G.fit_params_info(_open(prf_session_dir, "Raw"))]
+    assert fit_rows == list(G.FIT_PARAM_NAMES)
+    assert fit_rows.index("hrfType") == fit_rows.index("timelag") - 1
     disp = ref.gui.get("display")
     assert disp is not None, "part B made no display case (pRFGUI's params were not a struct)"
     _fail_on(disp.error, "pRFGUI('params',...)")
     names = _row_names(_cells(disp.dialogs)[0])
     p = G.pRFGUI(v=_open(prf_session_dir, "Raw"), defaultParams=1, scanList=[1])
-    assert names == [r[0] for r in G.disp_params_info(p)]
+    # (the port's display shows pRFFit's hrfType, which MATLAB's params do not have, in its place)
+    shown = [r[0] for r in G.disp_params_info(p)]
+    assert shown.index("hrfType") == shown.index("timelag") - 1
+    assert names == [n for n in shown if n not in G.PORT_ONLY_FIT_ROWS]
 
 
 # ----------------------------------------------------------------------------------------------

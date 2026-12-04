@@ -1,0 +1,3 @@
+# GLMsingle's HRF library and its license, bundled byte for byte: no line-ending conversion in a
+# checkout (analysis/prf/hrflibrary.py checks the library file's SHA-256 and refuses another)
+src/mrpytools/analysis/prf/data/* -text

@@ -39,6 +39,16 @@ candidates and starts the optimizer at the best) and :meth:`Model.canonical_para
 theta and radialDeviation in degrees). docs/differences.md, "the port's own rfType
 'gaussian-elliptical'".
 
+**The HRF option 'GLMsingle library'** (2026-12-03, the port's own; fit.py and hrflibrary.py):
+the HRF a model's response is given -- ``hrf`` of :meth:`Model.get_model_response` /
+:meth:`Model.respond`, a struct with an ``hrf`` row -- is fitParams' canonical HRF or one of
+GLMsingle's 20 library kernels; the models do not tell them apart: the kernel enters exactly
+where the canonical HRF does, before the nonlinearity for the ``hrf_first`` models (pRF_DoG_CSS,
+pRF_divNorm), after it for the others. pRF_gaussianhdr, whose HRF is fitted (``hrf_fitted``),
+cannot be given one (pRFFit refuses). :meth:`Model.drives` -- the first half of
+get_model_response, the stimulus products -- lets the prefit compute them once per grid point
+and respond with each of the 20 kernels.
+
 Each model file answers three commands, here three methods of a :class:`Model`:
 
 * ``setParams``  -- :meth:`Model.set_params`: paramNames, paramDescriptions, paramIncDec,
@@ -1007,21 +1017,34 @@ class Model:
     def get_model_response(self, fp, rf, hrf, p, i, op, *, matlab=False, literal_power=None):
         """``<model>('getModelResponse', fitParams, rfModel, hrf, p, i)``: run ``i``'s model
         time course(s), B x frames -- the RF (and the surround's, :meth:`surround_std`) times
-        each stimulus frame (:meth:`n_alloc` frames), then :meth:`respond`. ``matlab``: the
-        file's own frame count and (pRF_DoG_CSS) power; ``literal_power``: pRF_DoG_CSS's power,
-        the file's formula (None: the module switch :data:`DOG_CSS_LITERAL_POWER`) -- the other
-        models ignore it."""
+        each stimulus frame (:meth:`n_alloc` frames: :meth:`drives`), then :meth:`respond`.
+        ``matlab``: the file's own frame count and (pRF_DoG_CSS) power; ``literal_power``:
+        pRF_DoG_CSS's power, the file's formula (None: the module switch
+        :data:`DOG_CSS_LITERAL_POWER`) -- the other models ignore it."""
+        drives = self.drives(fp, rf, p, i, op, matlab)
+        return self.respond(fp, drives, hrf, p, i, matlab=matlab, literal_power=literal_power)
+
+    def drives(self, fp, rf, p, i, op, matlab=False) -> list:
+        """The stimulus responses of run ``i`` (B x frames each, :meth:`n_alloc` frames): the
+        RF's and, for a model with a surround (:meth:`surround_std`), the surround Gaussian's,
+        times each stimulus frame -- the first half of :meth:`get_model_response`, which
+        :meth:`respond` completes with an HRF. pRFFit's prefit with the GLMsingle library
+        (fit.py) computes them once per grid point and responds with each of the 20 HRFs."""
         rfs = [rf]
         s2 = self.surround_std(p)
         if s2 is not None:
             rfs.append(gaussian_rf(fp.stimX, fp.stimY, p.x, p.y, s2))
         n = self.n_alloc(fp, i, op, matlab)
-        drives = [convolve_model_with_stimulus(op, r, i, n) for r in rfs]
-        return self.respond(fp, drives, hrf, p, i, matlab=matlab, literal_power=literal_power)
+        return [convolve_model_with_stimulus(op, r, i, n) for r in rfs]
 
     def respond(self, fp, drives, hrf, p, i, *, matlab=False, literal_power=None):
         """What the file does with its stimulus responses ``drives`` (the centre's, and the
-        surround's; B x frames each): :meth:`before` each, :meth:`combine`, :meth:`after`."""
+        surround's; B x frames each): :meth:`before` each, :meth:`combine`, :meth:`after`.
+        ``hrf``: the HRF (a struct with an ``hrf`` row) -- fitParams' canonical, or with
+        hrfType 'GLMsingle library' one of the library's kernels (hrflibrary.py), which enters
+        exactly where the canonical one does (before the nonlinearity for the ``hrf_first``
+        models, after it for the others). ``drives`` is not changed (the prefit with the
+        library responds to the same drives with each HRF)."""
         drives = [self.before(d, hrf) for d in drives]
         return self.after(fp, self.combine(fp, drives, p, matlab, literal_power), hrf, i)
 

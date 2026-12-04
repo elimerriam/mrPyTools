@@ -46,8 +46,9 @@ Every comparison with MATLAB belongs to a *suite* that needs one file, `validati
 (git-ignored: made by a check script in MATLAB, then copied to the other computers --
 validation/reference_manifest.json records which files the validation was proven with). The suites, their check scripts and
 the MATLAB commands are listed in `tests/_reference.py`; the procedures are below. One suite,
-afniprf6, compares with AFNI instead of MATLAB: a tcsh script makes its file, a NIfTI, together
-with a JSON sidecar ("Elliptical pRF: the AFNI reference", below); it is handled like the others.
+afniprf6, compares with AFNI instead of MATLAB: a shell script (POSIX sh) makes its file, a NIfTI,
+together with a JSON sidecar ("Elliptical pRF: the AFNI reference", below); it is handled like the
+others.
 
 | suite | check script | in MATLAB (after `addpath ~/proj/mrPyTools/validation`) | tests |
 |---|---|---|---|
@@ -81,7 +82,8 @@ with a JSON sidecar ("Elliptical pRF: the AFNI reference", below); it is handled
 | mraligndisplay | mraligndisplay_check.m | `mraligndisplay_check` | test_align_display_reference.py |
 | prffit | prffit_check.m | `prffit_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_fit_reference.py |
 | prf | prf_check.m | `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_reference.py |
-| afniprf6 | afni_prf6_check.tcsh | not MATLAB: in tcsh with AFNI on the PATH, from the repository's folder, `tcsh validation/afni_prf6_check.tcsh` | test_prf_elliptical_afni.py |
+| afniprf6 | afni_prf6_check.sh | not MATLAB: with AFNI on the PATH, from the repository's folder (any shell), `sh validation/afni_prf6_check.sh` | test_prf_elliptical_afni.py |
+| hrflib | hrflib_check.m | `hrflib_check` (GLMsingle at ~/proj/GLMsingle; elsewhere `hrflib_check('<GLMsingle>/matlab')`) | test_prf_hrflibrary_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known -- for
@@ -99,8 +101,8 @@ phase1  compared    2 passed: sha256 d5b077c6e9b9, 77 kB, made 2026-11-20 14:51,
 
 Each skipped test gives the same reason, e.g. `MATLAB reference 'phase4' missing:
 validation/reference_phase4.mat -- run phase4_check('~/data/s001720171026') in MATLAB` (`AFNI
-reference 'afniprf6' missing: validation/reference_afniprf6.nii -- run tcsh
-validation/afni_prf6_check.tcsh in the repository's folder (AFNI on the PATH)`).
+reference 'afniprf6' missing: validation/reference_afniprf6.nii -- run sh
+validation/afni_prf6_check.sh in the repository's folder (AFNI on the PATH)`).
 
 **`python -m pytest --require-reference`** (or `setenv MRPY_REQUIRE_REFERENCE 1`) is for runs meant
 to prove the validation: a missing reference file fails its tests instead of skipping them, and
@@ -806,31 +808,45 @@ count against one thread per process, `--workers 1,4,8,16`, `--rftype`, `--algor
 ## Elliptical pRF: the AFNI reference
 
 The port's own rfType 'gaussian-elliptical' (`models.elliptical_rf`) has no MATLAB counterpart.
-Its formula and orientation convention are to be checked against AFNI (the script has not been
-run yet), whose model Silson, Reynolds, Kravitz & Baker used (2018, J Neurosci 38:2294;
-correction 38:9303): `validation/afni_prf6_check.tcsh` runs AFNI's `get_afni_model_PRF_6`
+Its formula and orientation convention are to be checked against AFNI (the script has not run
+with AFNI yet), whose model Silson, Reynolds, Kravitz & Baker used (2018, J Neurosci 38:2294;
+correction 38:9303): `validation/afni_prf6_check.sh` runs AFNI's `get_afni_model_PRF_6`
 (Conv_PRF_6, version 1.2 of 20 Jun 2018: the corrected ellipse) and, if AFNI has it,
 `get_afni_model_PRF_6_BAD` (the pre-2018 model; a cmake build of AFNI may not make it -- then its
 runs are left out, the sidecar says so and its two tests skip) on a 101 x 101 stimulus it makes
-with 3dcalc, for 14 designed parameter sets, and writes AFNI's own 2-D Gaussian images and model
-time courses into `validation/reference_afniprf6.nii` and its sidecar
-`validation/reference_afniprf6.json` (git-ignored, about 6 MB). It needs no data and no MATLAB,
-reads and writes nothing else (it works in a temporary folder it removes, and switches off AFNI's
-command log `~/.afni.log`) and should take about a minute (not timed yet). In tcsh with AFNI on
-the PATH, one command at a time:
+with 3dcalc, for the 14 designed parameter sets of `validation/afni_prf6_cases.txt`, and writes
+AFNI's own 2-D Gaussian images and model time courses into `validation/reference_afniprf6.nii` and
+its sidecar `validation/reference_afniprf6.json` (made by `validation/afni_prf6_sidecar.awk`;
+git-ignored, about 6 MB). It needs no data and no MATLAB, reads and writes nothing else (it works
+in a temporary folder it removes, also when interrupted, and switches off AFNI's command log
+`~/.afni.log`) and should take about a minute (not timed yet). It is a POSIX sh script, run with
+`sh` from any login shell (its first version, a tcsh script, stopped at its first here-document
+on the work Mac). One command at a time, in tcsh, in the repository's folder:
 
 ```
 cd ~/proj/mrPyTools
 ```
 
+First, in the venv, the script's self-tests (seconds; no AFNI needed: they run the script itself
+with stand-in AFNI programs, below, and write nothing into validation/):
+
 ```
-tcsh validation/afni_prf6_check.tcsh
+python -m pytest tests/test_prf_elliptical_afni.py -rs
 ```
 
-It prints each run, `ok` or `FAILED` with AFNI's error output (which also goes into the sidecar;
-the exit status is then 2). Then, in the venv (`--update=afniprf6`, with the `=`, so that the
-suite's name cannot be cut off the command: `--update` alone records every reference file
-present):
+Then, with AFNI on the PATH, the real run (its log, in the git-ignored validation/out/, is for
+the next working session):
+
+```
+sh validation/afni_prf6_check.sh >& validation/out/afni_prf6_check.log
+```
+
+The screen stays empty until it ends (cut before `>&`, the command prints there instead; cut
+after `sh`, an empty sh prompt waits: type `exit`). It logs each run, `ok` or `FAILED` with AFNI's
+error output (which also goes into the sidecar; the exit status is then 2), and exits 1 having
+written nothing if the stimulus or the final 3dTcat fails. Then, in the venv
+(`--update=afniprf6`, with the `=`, so that the suite's name cannot be cut off the command:
+`--update` alone records every reference file present):
 
 ```
 python tools/reference_manifest.py --update=afniprf6
@@ -851,9 +867,14 @@ assert that it is the one expected from the v1.2 help (the major axis along y at
 clockwise, half the cross term). `get_afni_model_PRF_6_BAD` takes no NT (AFNI added it to
 `get_afni_model_PRF_6` alone, in 2020) and prints a number of values of its own, recorded in the
 sidecar (`n_values`): its first 83 (or all, if fewer -- at least 13) are compared. A failure names
-the case and what AFNI's image holds. Until the script has run, these tests are proven only by the
-file's self-tests, which run without AFNI on fake references in the script's format (with
-`get_afni_model_PRF_6_BAD` printing 100, 83 or 50 values, or absent; broken ones fail).
+the case and what AFNI's image holds. Until the script has run with AFNI, these tests are proven
+only by the file's self-tests, which need no AFNI: on fake references in the script's format
+(with `get_afni_model_PRF_6_BAD` printing 100, 83 or 50 values, or absent; broken ones fail), and
+on the script itself, run with the system's `/bin/sh` and tools (on a Mac those of the real run)
+and stand-in AFNI programs that draw the documented v1.2 ellipse -- the reference it writes passes
+every test of the suite; a failing run is recorded and the rest goes on; a failing stimulus or
+3dTcat, Ctrl-C, or no AFNI leaves nothing behind. Those runs write into a test folder named by
+`MRPY_AFNI_PRF6_TEST_OUTDIR`, which is for the tests only (never set it for the real run).
 
 ## Elliptical pRF: what it can recover (simulation)
 
@@ -918,3 +939,96 @@ python tools/prf_elliptical_recovery.py --merge validation/out/FIRST.json valida
 
 `--sizes`, `--ratios`, `--theta`, `--ecc`, `--noise`, `--ar`, `--algorithms`, `--n`, `--seed`,
 `--quick-prefit`, `--workers` and `--out` change the rest (`--help`).
+
+## GLMsingle's HRF library (pRF): validation against MATLAB
+
+pRF (v2)'s HRF option 'GLMsingle library' uses the port's transcription of GLMsingle's
+`getcanonicalhrflibrary.m` (`src/mrpytools/analysis/prf/hrflibrary.py`: the 20 HRFs of its
+bundled `getcanonicalhrflibrary.tsv`, each convolved with the stimulus' boxcar and resampled by
+MATLAB's `interp1(..., 'pchip')`). `validation/hrflib_check.m` records what MATLAB itself
+computes: GLMsingle's own `getcanonicalhrflibrary(duration, tr)` for 13 durations x 9 TRs and two
+more pairs (with the intermediate values of three), `interp1(x, y, xq, 'pchip')` and `pchip.m`
+on 27 designed cases that take every branch of pchip's slopes, and which `.m` and `.tsv` ran (the
+`.tsv`'s SHA-256 and the library as `load` parses it). It needs GLMsingle's MATLAB code -- at
+`~/proj/GLMsingle` by default; elsewhere give its folder, `hrflib_check('<GLMsingle>/matlab')` --,
+puts its `utilities` folder first on the path for the run and restores the path; it needs no
+session, no mrTools and no toolbox, writes nothing but `validation/reference_hrflib.mat` and
+takes a few seconds. In MATLAB, one command at a time:
+
+```matlab
+addpath ~/proj/mrPyTools/validation
+```
+
+```matlab
+hrflib_check
+```
+
+Then, in the venv, from the repository's folder (`--update=hrflib`, with the `=`, so that the
+suite's name cannot be cut off the command):
+
+```
+python tools/reference_manifest.py --update=hrflib
+```
+
+```
+python -m pytest tests/test_prf_hrflibrary_reference.py --require-reference -rs
+```
+
+The tests compare the parsed library and the query times (MATLAB's colon) exactly, every
+library case to 2 (k + 3) eps (k: the boxcar's samples) and every pchip value to 8 eps of its
+series' scale -- tolerances derived in the test module's docstring from the order of the
+floating-point operations, which MATLAB's builtins do not publish. Until the script has run they
+are proven only on synthetic references in its format (the file's self-tests).
+
+## GLMsingle's HRF library against gaussian-hdr and the canonical HRF (simulation)
+
+`tools/prf_hrf_recovery.py` tests the hypothesis behind pRF (v2)'s HRF option 'GLMsingle
+library' -- that choosing each voxel's HRF from GLMsingle's 20 is more efficient and stable than
+fitting the HRF's timelag and tau (rfType 'gaussian-hdr') -- on synthetic voxels whose pRF (a
+Gaussian) and HRF are known, fitted exactly as pRF Analysis (v2) fits a voxel with the canonical
+HRF, with the library and with gaussian-hdr, the same voxels for each. The true HRFs are random
+library HRFs, pRFv2 gammas (gaussian-hdr's own family), SPM double gammas perturbed around the
+library's parameters (in neither family) and pRFv2's default gamma, so that no method wins only
+because the truth came from its own family. It prints per condition the centre's and size's
+errors, r2, the failures (no fit, a centre off the stimulus, gaussian-hdr's HRF at a bound or
+implausible), the HRF's recovery (the library's index; for every method the time to peak, the
+kernel's correlation with the truth and the best its family could reach), the same pooled over
+the sizes, the paired comparisons of the methods on the same voxels (sign tests) and the time per
+voxel; it keeps every voxel in `validation/out/prf_hrf_recovery_<host>_<time>.json`
+(git-ignored). Nothing is written into a session. The module docstring says exactly what is
+simulated. In the venv, from the repository's folder, one command at a time:
+
+```
+cd ~/proj/mrPyTools
+```
+
+```
+source .venv/bin/activate.csh
+```
+
+The default design (the four truths, sizes 0.5-4 deg, noise 0-1, levenberg-marquardt and
+nelder-mead, 50 voxels each: 14,400 fits; a minute or two on 20 cores), on synthetic bars in 8
+directions like his:
+
+```
+python tools/prf_hrf_recovery.py
+```
+
+His concatenation's stimulus (8 runs, 1,244 frames), read only -- several times slower per
+voxel, and the library's joint prefit needs ~0.8 GB of memory and as much space in the temporary
+folder:
+
+```
+python tools/prf_hrf_recovery.py --session ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy --group Concatenation --scan 1 --sizes 1,2 --noise 0.5,1 --n 30
+```
+
+A design can be run in pieces (`--start 50 --n 50` fits voxels 50-99 of the same design) and the
+pieces joined into one table and JSON, naming their files:
+
+```
+python tools/prf_hrf_recovery.py --merge validation/out/FIRST.json validation/out/SECOND.json
+```
+
+`--truths`, `--methods`, `--algorithms`, `--sizes`, `--noise`, `--ar`, `--ecc`,
+`--gamma-timelag`, `--gamma-tau`, `--spm-jitter`, `--n`, `--seed`, `--quick-prefit`, `--workers`
+and `--out` change the rest (`--help`).

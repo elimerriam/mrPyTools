@@ -38,8 +38,10 @@ pieces: :meth:`~.models.Model.surround_std`, ``n_alloc``, ``hrf_first``, ``combi
   pixel where its double value lies next to a rounding boundary);
 * **the linear steps after the products as matrices** per run, built by pushing unit impulses
   (one batch) through the existing functions in the order getModelResidual and the model apply
-  them (the model's before / after -- convolveModelResponseWithHRF, the junk frames dropped --,
-  then applyConcatFiltering or the mean removed): one matrix filter o drop o conv for the models
+  them (the model's before / after -- convolveModelResponseWithHRF with the fit's HRF:
+  fitParams' canonical one, or with hrfType 'GLMsingle library' the library kernel the
+  objective is made for (:func:`objective`'s ``hrf``) --, the junk frames dropped --, then
+  applyConcatFiltering or the mean removed): one matrix filter o drop o conv for the models
   that convolve after their nonlinearity (gaussian, gaussian-css, gaussian-diffs,
   gaussian-divs, gaussian-elliptical); the convolution per drive and filter o drop after the
   nonlinearity for
@@ -137,10 +139,16 @@ keyed by a fingerprint of every input they depend on -- the model, rfType, fitPa
 fields, the concatInfo after pRFFit's own changes (every field: arrays by their type and bytes,
 cells, structs and struct arrays element by element), framePeriod, stimT, applyFiltering,
 betaEachScan, the algorithm, matlab, the literal power and the precision --, at most
-:data:`CACHE_ENTRIES` of them: a stale entry is never used. A value of a type the fingerprint
-cannot take exactly (not a number, string, array, cell, struct or struct array): no lean path
-for that fit. The operator's pruned frames and the separable grid are the operator's own (once
-per operator).
+:data:`CACHE_ENTRIES` of them: a stale entry is never used. Within a fingerprint's entry each
+HRF has its own constants -- fitParams' canonical HRF, and with hrfType 'GLMsingle library'
+(2026-12-03) each library kernel the fit uses, keyed by the library's identity (its file's
+SHA-256), the kernel's index and its values: a library fit uses its prefit's HRF and, for the
+re-check after the fit (fit.py), all 20, which therefore never evict one another (about 1.5 MB
+per HRF for the models that convolve after their nonlinearity on the user's 8-run concatenation
+of 1,244 frames, twice that for pRF_DoG_CSS and pRF_divNorm: 30-60 MB per fingerprint for the
+20). A value of a type the fingerprint cannot take exactly (not a number, string, array, cell,
+struct or struct array): no lean path for that fit. The operator's pruned frames and the
+separable grid are the operator's own (once per operator).
 """
 
 from __future__ import annotations
@@ -155,7 +163,8 @@ from ...io.matfile import MatStruct, MatStructArray
 from . import models as M
 from .hrf import get_canonical_hrf
 
-__all__ = ["objective", "MARGIN", "CACHE_ENTRIES", "GIVE_UP_AFTER", "lean_drives"]
+__all__ = ["objective", "fingerprint", "evaluate_hrfs", "MARGIN", "CACHE_ENTRIES",
+           "GIVE_UP_AFTER", "lean_drives"]
 
 _EPS = float(np.finfo(float).eps)
 _TINY = {np.dtype(np.float32): float(np.finfo(np.float32).tiny),
@@ -165,7 +174,9 @@ _TINY = {np.dtype(np.float32): float(np.finfo(np.float32).tiny),
 #: slope's sign kept at MARGIN times the bound of pinv's rounding.
 MARGIN = 2.0 ** 10
 
-#: How many fits' constants one operator keeps (least recently used dropped first).
+#: How many fits' constants one operator keeps (least recently used dropped first): fits of
+#: different fingerprints (module docstring) -- each with the constants of every HRF it used
+#: (fitParams' canonical; with hrfType 'GLMsingle library' up to the library's 20 kernels).
 CACHE_ENTRIES = 4
 
 #: After this many evaluations in a row left to getModelResidual, a fit stops trying the lean
@@ -252,6 +263,14 @@ def _fingerprint(fp, model, algorithm, matlab, literal_power, op, n_params):
         return None
 
 
+def fingerprint(fp, op, model, algorithm, *, matlab=False, literal_power=None):
+    """The fit's fingerprint (module docstring, "Per-fit constants"; None: no lean path for the
+    fit), for :func:`objective`'s ``base_key``: a fit that makes one objective per HRF (fit.py
+    with hrfType 'GLMsingle library') computes it once."""
+    return _fingerprint(fp, model, str(algorithm).lower(), matlab, literal_power, op,
+                        int(np.size(fp.initParams)))
+
+
 # ----------------------------------------------------------------------------------------------
 # the operator's own: the separable grid and the pruned frames
 # ----------------------------------------------------------------------------------------------
@@ -333,9 +352,11 @@ class _Run:
     __slots__ = ("i", "n_stim", "n_eff", "n_vols", "start", "stop", "kind", "mats", "ts0", "ts1")
 
 
-def _build(fp, op, model, matlab):
+def _build(fp, op, model, matlab, hrf=None):
     """The constants of one fit (None: no lean path for it -- a resampled model, a hipass
-    filter of another length, anything getModelResidual would stop at)."""
+    filter of another length, anything getModelResidual would stop at). ``hrf``: the fit's HRF
+    (a struct with an ``hrf`` row: a GLMsingle library kernel) -- None: fitParams' canonical
+    HRF (getCanonicalHRF), or for a model that fits its HRF (gaussian-hdr) none."""
     ci = fp.concatInfo
     n_runs = int(M._scalar(ci.n))
     rt = np.asarray(ci.runTransition, dtype=float).reshape(-1, 2)
@@ -343,13 +364,14 @@ def _build(fp, op, model, matlab):
         return None
     stim_t = np.asarray(fp.stimT, dtype=float).ravel()
     sample_rate = M.median(np.diff(stim_t))
-    hrf = None
-    if not model.hrf_fitted:
+    if hrf is not None and model.hrf_fitted:
+        return None                         # (pRFFit refuses this combination before)
+    if hrf is None and not model.hrf_fitted:
         # the fixed HRF: getCanonicalHRF(p.canonical, stimDeltaT), p.canonical from fitParams
         p0 = model.get_fit_params(fp, np.asarray(fp.initParams, dtype=float).ravel())
         hrf = get_canonical_hrf(p0.canonical, sample_rate)
-        if np.size(hrf.hrf) == 0 or not np.all(np.isfinite(hrf.hrf)):
-            return None
+    if hrf is not None and (np.size(hrf.hrf) == 0 or not np.all(np.isfinite(hrf.hrf))):
+        return None
     apply_filtering = "applyFiltering" in fp and _true(fp.applyFiltering)
     runs = []
     start = 0
@@ -407,36 +429,54 @@ def _true(x) -> bool:
     return bool(np.all(a != 0))
 
 
-def _fit_constants(fp, op, model, algorithm, matlab, literal_power, n_params):
+_UNSET = object()
+
+
+def _fit_constants(fp, op, model, algorithm, matlab, literal_power, n_params, hrf=None,
+                   base_key=_UNSET):
     """The fit's constants from the operator's cache, or made (and kept: at most
-    CACHE_ENTRIES); None where the fit has no lean path (its inputs not fingerprinted
-    exactly, or :func:`_build`'s)."""
-    key = _fingerprint(fp, model, algorithm, matlab, literal_power, op, n_params)
+    CACHE_ENTRIES fingerprints, each with the constants of every HRF used); None where the fit
+    has no lean path (its inputs not fingerprinted exactly, or :func:`_build`'s). ``hrf``: None
+    (fitParams' canonical HRF) or (key, struct) -- a GLMsingle library kernel and what
+    identifies it; ``base_key``: the fit's fingerprint when the caller has it (:func:`fingerprint`;
+    None: no lean path)."""
+    key = _fingerprint(fp, model, algorithm, matlab, literal_power, op, n_params) \
+        if base_key is _UNSET else base_key
     if key is None:
         return None
     cache = op._lean.setdefault("fits", OrderedDict())
-    if key in cache:
+    hkey = None if hrf is None else hrf[0]
+    entry = cache.get(key)
+    if entry is not None:
         cache.move_to_end(key)
-        return cache[key]
-    const = _build(fp, op, model, matlab)
-    cache[key] = const
-    while len(cache) > CACHE_ENTRIES:
-        cache.popitem(last=False)
+        if hkey in entry:
+            return entry[hkey]
+    const = _build(fp, op, model, matlab, None if hrf is None else hrf[1])
+    if entry is None:
+        entry = cache[key] = {}
+        while len(cache) > CACHE_ENTRIES:
+            cache.popitem(last=False)
+    entry[hkey] = const
     return const
 
 
 # ----------------------------------------------------------------------------------------------
 # the objective
 # ----------------------------------------------------------------------------------------------
-def objective(fp, op, model, algorithm, series, fallback, *, matlab=False, literal_power=None):
+def objective(fp, op, model, algorithm, series, fallback, *, matlab=False, literal_power=None,
+              hrf=None, base_key=_UNSET):
     """The lean objective for pRFFit's optimizers (``fun(prm, ts, fparams)``, as fit.py's
     objective), or None when this fit has no lean path. ``fp``: the fit's fitParams (after
     setFitParams, with pRFFit's concatInfo); ``op``: the StimOperator the fit's evaluations use
     (fit._Ctx.stim_operator); ``model``: the models.Model; ``series``: the series the optimizer
     passes (nelder-mead's scaled series, levenberg-marquardt's); ``fallback``: getModelResidual's
     residual, ``fallback(prm, ts, fparams)``, taken wherever the closed form does not provably
-    agree (module docstring); ``matlab``, ``literal_power``: the call's (the model's
-    combine)."""
+    agree (module docstring) -- with the same HRF; ``matlab``, ``literal_power``: the call's (the
+    model's combine). ``hrf``: None -- fitParams' canonical HRF, as before 2026-12-03 -- or
+    (key, struct): a GLMsingle library kernel (hrflibrary.library_hrf at the stimulus' time
+    step) and an exact key of it (the library's SHA-256, its index, its values), whose constants
+    get their own entry beside the fit's other HRFs'. ``base_key``: the fit's fingerprint
+    (:func:`fingerprint`) when the caller made it already."""
     algorithm = str(algorithm).lower()
     if algorithm not in _NM and algorithm != "levenberg-marquardt":
         return None
@@ -447,7 +487,8 @@ def objective(fp, op, model, algorithm, series, fallback, *, matlab=False, liter
         if info is None:
             return None
         n_params = int(np.size(fp.initParams))
-        const = _fit_constants(fp, op, model, algorithm, matlab, literal_power, n_params)
+        const = _fit_constants(fp, op, model, algorithm, matlab, literal_power, n_params,
+                               hrf=hrf, base_key=base_key)
     except Exception:  # noqa: BLE001 -- getModelResidual then runs (and stops) as before
         return None
     if const is None:
@@ -690,6 +731,11 @@ class _Objective:
         drives = self.drives(P, p)
         if drives is None:
             return None
+        return self._course(P, p, drives)
+
+    def _course(self, P, p, drives):
+        """:meth:`model_time_course` from the stimulus products ``drives`` (:meth:`drives` at
+        ``P``; the same for every HRF of a fit: :func:`evaluate_hrfs`)."""
         h = self.const.h
         if self.model.hrf_fitted:
             c = self.model.canonical(self.fp, lambda k: float(P[k]), False)
@@ -784,6 +830,33 @@ class _Objective:
         if abs(r) > 1:
             r = r / abs(r)
         return -r
+
+
+def evaluate_hrfs(objs, prm) -> list:
+    """The lean value of each objective in ``objs`` at ``prm`` -- objectives of one fit (its
+    operator, model, series and parameters) that differ only in their HRF (fit.py's re-check
+    with the GLMsingle library: the 20 kernels at the fitted parameters) --, the stimulus
+    products computed once and shared: each value is the one its own evaluation would give
+    (:meth:`_Objective.evaluate`), None where it leaves the evaluation to getModelResidual.
+    The objectives' counts are not changed."""
+    if not objs:
+        return []
+    first = objs[0]
+    P = np.asarray(prm, dtype=float).ravel()
+    out = [None] * len(objs)
+    if P.size != first.n_params or not np.isfinite(P).all():
+        return out
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        p = first.params(P)
+        drives = first.drives(P, p)
+        if drives is None:
+            return out
+        for j, obj in enumerate(objs):
+            if not obj._ok or obj.info is not first.info or obj.model is not first.model:
+                continue
+            m = obj._course(P, p, drives)
+            out[j] = None if m is None else obj._close(m)
+    return out
 
 
 def _centred(tbar, T, sqrt_syy) -> bool:

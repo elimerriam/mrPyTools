@@ -5,8 +5,9 @@ cut from the 7T retinotopy session (test_prf_driver.py make_mini_session: a few 
 scan 1 in tmp_path; the real session is only read). The fitting core (models.py pRF_elliptical,
 fit.py) has its own tests (test_prf_elliptical.py). Existing rfTypes keep their four overlays and
 values (test_existing_rftypes_keep_their_four_overlays; and, with the source before the
-elliptical model given in MRPY_PRF_SOURCE_BEFORE, test_differential_against_the_source_before:
-the old driver in another process on the same session, everything compared)."""
+elliptical model -- or before the GLMsingle HRF library -- given in MRPY_PRF_SOURCE_BEFORE,
+test_differential_against_the_source_before: the old driver in another process on the same
+session, everything compared)."""
 
 import os
 import pickle
@@ -650,7 +651,8 @@ def test_existing_rftypes_keep_their_four_overlays(tmp_path, prf_session_dir):
     assert not {NOISE_WARNING, SAVE_NOTE} & set(warns)
 
 
-#: the src folder of a copy of mrPyTools from before 'gaussian-elliptical' (2026-12-03), for
+#: the src folder of a copy of mrPyTools from before 'gaussian-elliptical' (2026-12-03) -- or
+#: from before the GLMsingle HRF library (2026-12-03, later) --, for
 #: test_differential_against_the_source_before (which skips without it)
 SOURCE_BEFORE = os.environ.get("MRPY_PRF_SOURCE_BEFORE")
 
@@ -698,17 +700,22 @@ def run_all(runs):
 
 #: the old driver's runs, in a process of their own (argv: the configuration's pickle, the
 #: results' pickle). It checks that it imported the source it was given and that this source is
-#: the one before 'gaussian-elliptical': pointed at the current src, the test would compare the
-#: code with itself and pass whatever the code does.
+#: one from before 'gaussian-elliptical' -- or from before the GLMsingle HRF library (2026-12-03,
+#: which left the driver and every existing value as they were: these runs compare them, the
+#: canonical HRF throughout) --: pointed at the current src, the test would compare the code with
+#: itself and pass whatever the code does.
 _CHILD = r"""
-import os, pickle, sys
+import importlib.util, os, pickle, sys
 cfg = pickle.load(open(sys.argv[1], "rb"))
 import mrpytools
 here = os.path.realpath(mrpytools.__file__)
 assert here.startswith(os.path.realpath(cfg["src"]) + os.sep), here
 from mrpytools.analysis.prf import models as M
-assert "gaussian-elliptical" not in M.RF_TYPES and not hasattr(M, "elliptical_rf"), (
-    "MRPY_PRF_SOURCE_BEFORE is not the source before 'gaussian-elliptical': " + here)
+before_ellipse = "gaussian-elliptical" not in M.RF_TYPES and not hasattr(M, "elliptical_rf")
+before_library = importlib.util.find_spec("mrpytools.analysis.prf.hrflibrary") is None
+assert before_ellipse or before_library, (
+    "MRPY_PRF_SOURCE_BEFORE is not the source before 'gaussian-elliptical' or before the "
+    "GLMsingle HRF library: " + here)
 from mrpytools.core.mlr import mlr
 from mrpytools.core.ui import HeadlessUI
 mlr.install_ui(HeadlessUI())
@@ -752,11 +759,14 @@ def _assert_same(a, b, where="", skip=("date",)):
 
 
 @pytest.mark.skipif(not SOURCE_BEFORE, reason="MRPY_PRF_SOURCE_BEFORE (the src folder of the "
-                    "code before 'gaussian-elliptical') not set")
+                    "code before 'gaussian-elliptical' or before the GLMsingle library) not set")
 def test_differential_against_the_source_before(tmp_path, prf_session_dir, monkeypatch):
     """The driver as it was before 'gaussian-elliptical' (MRPY_PRF_SOURCE_BEFORE: its src -- the
-    old process checks that it imported that source and that it has no 'gaussian-elliptical'),
-    in a process of its own, and this one, on copies of the same mini session (12 voxels of Raw
+    old process checks that it imported that source and that it has no 'gaussian-elliptical';
+    or, since the GLMsingle HRF library of 2026-12-03, a source before that library, which it
+    checks as well: these runs, all with the canonical HRF, then show the driver and its values
+    unchanged by it), in a process of its own, and this one, on copies of the same mini session
+    (12 voxels of Raw
     scans 1 and 2, and their concatenation by concatTSeries' defaults), seventeen runs, the quick
     prefit unless said: on Raw scan 1 'gaussian' with nelder-mead (saved: pRF.mat), with
     levenberg-marquardt (two workers), with nelder-mead-bnd (verbose) and with nelder-mead-bnd

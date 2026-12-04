@@ -65,11 +65,11 @@ same machine, with the same MATLAB and mrTools -- has another hash. The states:
 References made with another program
 ------------------------------------
 A suite whose ``tool`` is not 'MATLAB' is made by a shell script with that program (today one:
-'afniprf6', AFNI's elliptical pRF model, validation/afni_prf6_check.tcsh run in tcsh with AFNI
-on the PATH). Its file is a NIfTI and it comes with a JSON ``sidecar`` written in the same run
+'afniprf6', AFNI's elliptical pRF model, validation/afni_prf6_check.sh run with sh with AFNI on
+the PATH). Its file is a NIfTI and it comes with a JSON ``sidecar`` written in the same run
 (validation/reference_<name>.json): the program's version, the date, the platform, the script,
 the mrPyTools commit, the runs that failed. Everything above applies, with these differences:
-the command is a shell command (how_to_make: "run tcsh validation/... in the repository's
+the command is a shell command (how_to_make: "run sh validation/... in the repository's
 folder (AFNI on the PATH)"), the skip reason starts with the tool's name ("AFNI reference
 'afniprf6' missing: ..."), the reference counts as present only when both files are, the
 manifest entry takes its provenance from the sidecar (``<tool>_version``, e.g. afni_version, in
@@ -320,15 +320,23 @@ SUITES: dict = {s.name: s for s in (
                 "base (loaded read only) and a flat made from it; the Parallel Computing "
                 "Toolbox's Pool.AutoCreate switched off for the run and restored: nothing written "
                 "but the reference; ~10 minutes; ~/.mrDefaults.mat put back"),
-    Suite("afniprf6", "reference_afniprf6.nii", "afni_prf6_check.tcsh",
-          "tcsh validation/afni_prf6_check.tcsh", ("tests/test_prf_elliptical_afni.py",),
+    Suite("afniprf6", "reference_afniprf6.nii", "afni_prf6_check.sh",
+          "sh validation/afni_prf6_check.sh", ("tests/test_prf_elliptical_afni.py",),
           notes="AFNI's get_afni_model_PRF_6 (the elliptical pRF model Conv_PRF_6 v1.2) and, if "
                 "AFNI has it, get_afni_model_PRF_6_BAD (the pre-2018 model; without it its two "
-                "tests skip) on a stimulus it makes with 3dcalc in a temporary folder; needs no "
-                "data and no MATLAB; should take about a minute (untimed: the script has not been "
-                "run yet); writes only the reference and its sidecar (AFNI's ~/.afni.log "
-                "switched off)",
+                "tests skip) on a stimulus it makes with 3dcalc in a temporary folder; a POSIX "
+                "sh script (also from tcsh: sh validation/...) that reads the case table and the "
+                "sidecar's writer beside it; needs no data and no MATLAB; should take about a "
+                "minute (untimed: it has not run with AFNI yet); writes only the reference and "
+                "its sidecar (AFNI's ~/.afni.log switched off)",
           tool="AFNI", sidecar="reference_afniprf6.json"),
+    Suite("hrflib", "reference_hrflib.mat", "hrflib_check.m", "hrflib_check",
+          ("tests/test_prf_hrflibrary_reference.py",),
+          notes="GLMsingle's MATLAB code at ~/proj/GLMsingle (else give its folder: "
+                "hrflib_check('<GLMsingle>/matlab')); the script puts its utilities first on the "
+                "path and restores the path; needs no session, no mrTools and no toolbox: "
+                "GLMsingle's getcanonicalhrflibrary for designed durations and TRs and interp1's "
+                "'pchip' on designed vectors; nothing is saved but the reference; seconds"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

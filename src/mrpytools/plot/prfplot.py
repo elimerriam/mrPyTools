@@ -49,12 +49,24 @@ go into the overlays only -- shows its new shape, and a NaN theta (a circle; a S
 rfType that has no shape) the circle of rfHalfWidth (:class:`_Ellipses`, :func:`plot_ellipse`);
 the other rfTypes keep MATLAB's circles of rfHalfWidth. A voxel fitted now gets rfHalfWidth and
 the model's own overlays from the model's overlay_values, as the driver's.
+
+The port's own hrfType 'GLMsingle library' (analysis/prf/hrflibrary.py; docs/differences.md, "the
+port's own HRF option 'GLMsingle library'"): a stored voxel's model is pRFFit's getModelResponse
+with the voxel's library HRF -- d.hrfIndex (else the analysis' hrfIndex overlay there) --, and
+the HRF panel draws that kernel (getModelResponse's canonical: the response the fit convolved
+with -- to a stimulus lasting one time step of the stimulus -- sampled at the frame period, as
+MATLAB's panel samples the canonical gamma at the frame period)
+titled "HRF k of 20 (GLMsingle)" instead of MATLAB's "lag: tau:" (unchanged for the canonical
+HRF); a voxel fitted now (or again with Shift, whose dialog can change hrfType) sets the hrfIndex
+overlay too -- the fit's hrfIndex, NaN for a fit with the canonical HRF; neither passes hrfIndex
+to the fit, which chooses the HRF again.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
+from ..analysis.prf.hrflibrary import LIBRARY, LIBRARY_SIZE, hrf_type
 from ..core import memo
 from ..core.mlr import mlr
 from ..core.view import view_get, view_set
@@ -64,7 +76,7 @@ from .figure import BLACK, FigureSpec, Image, Panel, Trace
 
 __all__ = ["prf_plot", "pRFPlot", "PRFPlot", "prf_plot_roi_spec", "r2d", "plot_circle",
            "plot_ellipse", "parula", "plot_mean", "analysis_model", "ROI_WINDOW", "START_T",
-           "TITLE_SHAPE", "SHAPE_OVERLAYS"]
+           "TITLE_SHAPE", "SHAPE_OVERLAYS", "HRF_TITLE"]
 
 #: mlrSmartfig('pRFPlotROI','reuse')
 ROI_WINDOW = "pRFPlotROI"
@@ -75,6 +87,11 @@ TITLE_SHAPE = ("sigmaRatio", "theta")
 #: the overlays of a model's shape (models.Model.extra_overlays: pRF_elliptical's) from which,
 #: with rfHalfWidth, pRFPlotROI draws each RF's ellipse (:class:`_Ellipses`)
 SHAPE_OVERLAYS = ("sigmaRatio", "theta")
+#: the HRF panel's title for a voxel of an analysis fitted with hrfType 'GLMsingle library'
+#: (``%i``: its hrfIndex, the library's size, hrflibrary.LIBRARY_SIZE)
+HRF_TITLE = "HRF %i of %i (GLMsingle)"
+#: the overlay of each voxel's library HRF (analysis/prf/driver.py HRF_INDEX_OVERLAY)
+_HRF_INDEX = "hrfIndex"
 WHITE = (1.0, 1.0, 1.0)
 RECT_GRAY = (0.7, 0.7, 0.7)
 
@@ -170,14 +187,17 @@ class PRFPlot:
     """MATLAB's global gpRFPlot and the figure it draws: ``spec()`` builds it for the current
     time ``t``; ``on_move`` (pRFPlotMoveMouse) follows the mouse over the time series.
     ``shape``: (name, value) pairs the title shows after rfHalfWidth -- the elliptical pRF's
-    sigmaRatio and theta (:data:`TITLE_SHAPE`); none (MATLAB's title) for the other rfTypes."""
+    sigmaRatio and theta (:data:`TITLE_SHAPE`); none (MATLAB's title) for the other rfTypes.
+    ``hrf_index``: the voxel's GLMsingle library HRF (hrfType 'GLMsingle library'), which the
+    HRF panel's title names (:data:`HRF_TITLE`); None: MATLAB's 'lag: tau:' title."""
 
-    def __init__(self, d, model, xyz, values, rf_type, r, shape=()):
+    def __init__(self, d, model, xyz, values, rf_type, r, shape=(), hrf_index=None):
         self.d = d
         self.model = model
         self.xyz = xyz
         self.values = values               # (r2, polarAngle, eccentricity, rfHalfWidth)
         self.shape = tuple(shape)
+        self.hrf_index = hrf_index
         self.rf_type = rf_type
         self.r = np.ravel(np.asarray(r, dtype=float)) if r is not None else np.zeros(0)
         self.t = START_T
@@ -238,8 +258,13 @@ class PRFPlot:
 
     def _hrf_panel(self) -> Panel:
         c = self.model.canonical
-        p = self.model.p.canonical
-        return Panel(0, 4, title="lag: %0.2f tau: %0.2f" % (_num(p.timelag), _num(p.tau)),
+        if self.hrf_index is not None:
+            # (hrfType 'GLMsingle library': the voxel's kernel, getModelResponse's canonical)
+            title = HRF_TITLE % (int(self.hrf_index), LIBRARY_SIZE)
+        else:
+            p = self.model.p.canonical
+            title = "lag: %0.2f tau: %0.2f" % (_num(p.timelag), _num(p.tau))
+        return Panel(0, 4, title=title,
                      traces=[Trace(np.ravel(np.asarray(c.time, dtype=float)),
                                    np.ravel(np.asarray(c.hrf, dtype=float)), "line", BLACK)],
                      tag="hrf")
@@ -609,7 +634,10 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     eccentricity, and rfHalfWidth and the analysis model's own overlays (pRF_elliptical's shape)
     from the fit's model's overlay_values -- the fit's std for the model files, as MATLAB's
     (NaN in an overlay of the analysis' model that the fit's model, asked again with Shift,
-    does not have)."""
+    does not have) -- and, in an analysis fitted with hrfType 'GLMsingle library', the hrfIndex
+    overlay the fit's hrfIndex (NaN for a Shift refit with the canonical HRF). A stored voxel of
+    such an analysis: getModelResponse with its hrfIndex (d.hrfIndex, else the overlay's; none:
+    said, and None), the HRF panel that kernel, titled :data:`HRF_TITLE`."""
     from ..analysis.prf.driver import OVERLAY_NAMES
     from ..analysis.prf.fit import pRFFit
     roi = list(roi or [])
@@ -653,11 +681,15 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
         ov = _fit_model(fit, model, rf_type, matlab).overlay_values(
             np.asarray(fit.params, dtype=float).ravel(), pa_fit)
         new = {"r2": fit.r2, "polarAngle": fit.polarAngle, "eccentricity": fit.eccentricity,
-               "rfHalfWidth": ov["rfHalfWidth"]}
-        for name in OVERLAY_NAMES + tuple(own.extra_overlays):
+               "rfHalfWidth": ov["rfHalfWidth"],
+               # (hrfType 'GLMsingle library': the fit's HRF; NaN for the canonical HRF -- Shift
+               # may have changed hrfType)
+               _HRF_INDEX: fit.hrfIndex if "hrfIndex" in fit else np.nan}
+        for name in OVERLAY_NAMES + tuple(own.extra_overlays) + (_HRF_INDEX,):
             old = _overlay_data(v, scan, name)
             if name not in OVERLAY_NAMES and (old is None or is_empty(old)):
-                continue                        # (a model's own overlay the analysis lacks)
+                continue                        # (an overlay the analysis lacks: a model's own,
+                #                                  hrfIndex)
             old = np.asarray(old, dtype=float)
             data = _as3d(old).copy()
             data[xi, yi, zi] = float(np.ravel(new[name])[0]) if name in new else \
@@ -669,9 +701,20 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     r = np.asarray(d.r, dtype=float)[k, :] if np.size(d.r) else np.zeros(0)
     params = np.asarray(d.params, dtype=float)[:, k]
     params_info = d.get("paramsInfo")
+    # (hrfType 'GLMsingle library': the model with the voxel's HRF, which getModelResponse needs)
+    hrf_index = None
+    if hrf_type(fit_params) == LIBRARY:
+        hrf_index = _stored_hrf_index(v, d, k, scan, (xi, yi, zi))
+        if hrf_index is None:
+            mlr.disp("(pRFPlot) Voxel [%i %i %i] of analysis '%s' has no hrfIndex (d.hrfIndex, the "
+                     "hrfIndex overlay): its fit failed, or it was added by MATLAB's Continue "
+                     "(fitted with the canonical HRF). Its model with the GLMsingle library cannot "
+                     "be computed" % (int(x), int(y), int(z), a.get("name")))
+            return None
+    hrf = {} if hrf_index is None else {"hrfIndex": float(hrf_index)}
     m = pRFFit(v, scan, x, y, z, stim=d.stim, getModelResponse=1, params=params.reshape(1, -1),
                concatInfo=d.concatInfo, fitTypeParams=fit_params, paramsInfo=params_info,
-               model=model, matlab=matlab)
+               model=model, matlab=matlab, **hrf)
     if m is None:
         return None
     # (the elliptical pRF's sigmaRatio and theta in the title, from their overlays as the four)
@@ -681,8 +724,33 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
         shape.append((name, float(_as3d(data)[xi, yi, zi]) if data is not None
                       and not is_empty(data) else np.nan))
     plot = PRFPlot(d, m, (int(x), int(y), int(z)), values, str(fit_params.get("rfType", "")), r,
-                   shape=shape)
+                   shape=shape, hrf_index=hrf_index)
     return plot.spec()
+
+
+def _stored_hrf_index(v, d, k, scan, xyz):
+    """The library HRF (1-based, an int) of the voxel ``k`` of ``d`` -- d.hrfIndex, else the
+    scan's hrfIndex overlay at ``xyz`` (0-based) --, or None when neither has a finite one."""
+    for value in (_row_value(d.get("hrfIndex"), k), _overlay_value(v, scan, _HRF_INDEX, xyz)):
+        if value is not None and np.isfinite(value):
+            return int(value)
+    return None
+
+
+def _row_value(row, k):
+    """Element ``k`` of a d's per-voxel row (a float), or None."""
+    if row is None or is_empty(row):
+        return None
+    a = np.ravel(np.asarray(row, dtype=float))
+    return float(a[k]) if k < a.size else None
+
+
+def _overlay_value(v, scan, name, xyz):
+    """The value of the scan's overlay ``name`` at ``xyz`` (0-based), or None."""
+    data = _overlay_data(v, scan, name)
+    if data is None or is_empty(data):
+        return None
+    return float(_as3d(data)[xyz])
 
 
 #: MATLAB's name of :func:`prf_plot`

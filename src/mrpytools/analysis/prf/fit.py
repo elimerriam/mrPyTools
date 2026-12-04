@@ -82,6 +82,34 @@ range of theta the user set): then the result as it is. For the model files thes
 nothing (no candidates; the parameters as they are): their fits are what they were, bit for
 bit.
 
+**The HRF option** (the port's own, 2026-12-03, the user's decisions; hrflibrary.py and
+docs/differences.md, "the port's own HRF option 'GLMsingle library'"): fitParams.hrfType
+'canonical' -- pRFv2's gamma HRF, the default, also when the field is missing (MATLAB's analyses,
+old scripts): everything as before, bit for bit -- or 'GLMsingle library': each voxel's HRF is
+one of GLMsingle's 20 (hrflibrary.prf_library: getcanonicalhrflibrary at the stimulus' time
+step), for every rfType but gaussian-hdr, which fits its own HRF (refused: ValueError,
+:data:`LIBRARY_REFUSAL`; :func:`check_hrf_type` for a driver). The library kernel enters where
+the canonical HRF does (_model_time_courses, getModelResidual, the lean objective,
+getModelResponse, dispModelFit): before the nonlinearity for the models that convolve first
+(pRF_DoG_CSS, pRF_divNorm), after it for the others. The voxel's HRF is chosen by a **joint
+prefit**: the prefit grid's responses with each of the 20 HRFs (:func:`prefit_model_responses`:
+the stimulus products once per grid point, the model's respond() with each kernel; HRFs x grid
+points x frames, stored as float32) and the best (grid point, HRF) pair (:func:`best_prefit_pair`)
+starts the nonlinear fit with that HRF fixed -- for pRF_elliptical after its shape grid,
+evaluated with that HRF --; after the fit (in the canonical form) the optimizer's own objective
+is evaluated at the fitted parameters with each of the 20 HRFs (the **re-check**; ties keep the
+fit's HRF, NaN is never chosen), and where another is better the fit is redone once from the
+fitted parameters with it, the end with the better objective kept; the outputs are
+getModelResidual's with the final HRF, and ``fit.hrfIndex`` (1-based, float) names it (absent with
+'canonical'); canonicalModel (and getModelResponse's canonical, dispModelFit's HRF panel) is that
+kernel's response function sampled at the frame period, as MATLAB's canonicalModel is the
+canonical gamma there (:meth:`_Ctx.library_hrf_shown`); the re-check's evaluations draw nothing.
+``hrfIndex=`` (a MATLAB-style argument) forces an HRF: getModelResponse of a
+stored voxel needs it; a fit given it uses that HRF throughout (its prefit's slab, no re-check:
+a script's option -- pRFPlot's fits choose the HRF again). prefitOnly returns the joint prefit's
+pair. The interrogator's kept prefit is keyed by hrfType too; its dialog's answer is refused
+before it is kept where pRFFit would refuse it (gaussian-hdr with the library).
+
 **Numerics** (models.py): the stimulus products are single precision as in MATLAB (stim.im is
 single), the sums in another order, so model time courses agree with MATLAB's to single
 precision rounding; everything after them is double, in MATLAB's order of operations.
@@ -141,14 +169,16 @@ import numpy as np
 
 from ...io.matfile import MatStruct, is_empty
 from ...mlab import fminsearch, mcolon, sprintf_i
+from . import hrflibrary as HL
 from . import models as M
 from .hrf import get_canonical_hrf
 from .optim import fminsearchbnd, lsqnonlin
 
 __all__ = ["pRFFit", "prf_fit", "prf_fit_interrogator", "set_fit_params", "get_model_residual",
-           "prefit_grid", "prefit_model_responses", "best_prefit", "get_fit_params",
-           "disp_model_fit", "clear_interrogator_state", "prepare_fit_constraints",
-           "fit_in_double", "MATLAB_INTERROGATOR_PREFIT", "MATLAB_LM_SINGLE", "PREFIT_BATCH",
+           "prefit_grid", "prefit_model_responses", "best_prefit", "best_prefit_pair",
+           "get_fit_params", "disp_model_fit", "clear_interrogator_state",
+           "prepare_fit_constraints", "check_hrf_type", "fit_in_double", "LIBRARY_REFUSAL",
+           "MATLAB_INTERROGATOR_PREFIT", "MATLAB_LM_SINGLE", "PREFIT_BATCH",
            "ALGORITHMS_WITH_CONSTRAINTS", "SCAN_LENGTH_WARNING", "LEAN_OBJECTIVE"]
 
 _log = logging.getLogger(__name__)
@@ -296,6 +326,13 @@ class _Ctx:
         self.literal_power = None               # pRF_DoG_CSS's power: the file's (None: the switch)
         self.double_given = None                # the ``double`` keyword (None: fit_in_double)
         self.lean = False                       # the lean objective (pRFFit's ``lean``)
+        self.hrf_type = HL.CANONICAL            # fitParams.hrfType (hrflibrary.hrf_type)
+        self.hrf_index = None                   # the library HRF of the evaluations (1-based)
+        self.hrf_forced = None                  # the ``hrfIndex`` argument (1-based; None)
+        self.hrf_index_given = None             # (its value as given, checked by pRFFit)
+        self._library = {}                      # the library kernels used, by time step, index
+        self.draw = True                        # dispFit's figure at each evaluation (False:
+        #                                         the library's re-check, :func:`_hrf_values`)
 
     def stim_operator(self, fp, double=None):
         """The stimulus as matrices, single as MATLAB's or double (default: the call's
@@ -324,6 +361,41 @@ class _Ctx:
             self._hrf = get_canonical_hrf(canonical, sample_rate)
             self._hrf_key = key
         return self._hrf
+
+    @property
+    def library(self) -> bool:
+        """hrfType 'GLMsingle library' (the port's own HRF option, hrflibrary.py)."""
+        return self.hrf_type == HL.LIBRARY
+
+    def library_hrf(self, sample_rate, index, tr=None):
+        """The GLMsingle library's kernel ``index`` (1-based) at the stimulus' time step
+        ``sample_rate`` (hrflibrary.library_hrf: time and hrf rows) -- the same response sampled
+        at ``tr`` when given --, kept for the call."""
+        key = (float(sample_rate), None if tr is None else float(tr), int(index))
+        h = self._library.get(key)
+        if h is None:
+            h = self._library[key] = HL.library_hrf(sample_rate, index, tr)
+        return h
+
+    def library_hrf_shown(self, fp, index):
+        """The library kernel ``index`` as canonicalModel keeps it and the figures draw it --
+        MATLAB's canonicalModel is getCanonicalHRF(fit.canonical, framePeriod): the gamma that
+        the fit samples at the stimulus' time step, sampled at the frame period. So here the
+        kernel the fit uses, the response to a stimulus lasting one time step (stimDeltaT, as
+        _model_time_courses computes it), sampled at the frame period:
+        getcanonicalhrflibrary(stimDeltaT, framePeriod) (the fit's own kernel where the time
+        step is the frame period)."""
+        return self.library_hrf(M.median(np.diff(_row(fp.stimT))), index,
+                                _scalar(fp.framePeriod))
+
+    def model_hrf(self, p, sample_rate, hrf_index=None):
+        """The HRF of an evaluation: getCanonicalHRF(p.canonical, stimDeltaT) (:meth:`hrf`) --
+        with hrfType 'GLMsingle library' the library's kernel ``hrf_index`` (None: the call's
+        current one, ``self.hrf_index``) at that time step."""
+        if self.hrf_type == HL.LIBRARY:
+            return self.library_hrf(sample_rate, self.hrf_index if hrf_index is None
+                                    else hrf_index)
+        return self.hrf(p.canonical, sample_rate)
 
 
 def _hashable(v):
@@ -456,7 +528,7 @@ _NORMAL_DEFAULTS = (("dispFit", 0.0), ("stim", None), ("getModelResponse", 0.0),
                     ("justGetStimImage", None), ("verbose", 1.0), ("dispIndex", None),
                     ("dispN", None), ("returnPrefit", 0.0), ("quickPrefit", 0.0),
                     ("tSeries", None), ("junkFrames", None), ("framePeriod", None),
-                    ("paramsInfo", None))
+                    ("paramsInfo", None), ("hrfIndex", None))
 
 
 def _copy_fields(dst, src):
@@ -524,12 +596,16 @@ def _parse_args(args, kw, ctx, shift_down):
                 fit_type_params = _ask_fit_type_params(v)
                 if _empty(fit_type_params):
                     raise _Abort()
+                # (what pRFFit refuses -- hrfType 'GLMsingle library' with a model that fits its
+                # own HRF -- refused here, before it is kept: the next click asks again)
+                check_hrf_type(fit_type_params, ctx.model_name, matlab=ctx.matlab)
                 _state_put("fitTypeParams", fit_type_params)
             else:
                 ctx.disp("(pRFFit) Using already set parameters to compute pRFFit. If you want to "
                          "use different parameters, hold shift down as you click the next voxel")
         ctx.fit_type_params = fit_type_params
         _copy_fields(fp, fit_type_params)
+        ctx.hrf_index_given = kw.get("hrfIndex")
     elif len(args) >= 5:
         v, scan_num, x, y, z = args[:5]
         known = {name for name, _ in _NORMAL_DEFAULTS}
@@ -556,6 +632,7 @@ def _parse_args(args, kw, ctx, shift_down):
         fp.junkFrames = a["junkFrames"]
         fp.framePeriod = a["framePeriod"]
         t_series = a["tSeries"]
+        ctx.hrf_index_given = a["hrfIndex"]
         _copy_fields(fp, a["paramsInfo"])
         _copy_fields(fp, a["fitTypeParams"])
         if not _empty(a["dispIndex"]) and not _empty(a["dispN"]):
@@ -763,6 +840,30 @@ def fit_in_double(fitTypeParams, matlab=False) -> bool:
         str(algorithm if algorithm is not None else "").lower() == "levenberg-marquardt"
 
 
+#: What pRFFit (and :func:`check_hrf_type`) says when hrfType 'GLMsingle library' meets a model
+#: that fits its own HRF (``%s``: the rfType).
+LIBRARY_REFUSAL = ("(pRFFit) rfType '%s' fits its own HRF (its timelag and tau): it cannot be "
+                   "combined with hrfType 'GLMsingle library' (use hrfType 'canonical', or "
+                   "another rfType)")
+
+
+def check_hrf_type(fitTypeParams, model=None, *, matlab=False) -> str:
+    """The HRF option of ``fitTypeParams`` (or fitParams), its field hrfType: 'canonical' --
+    pRFv2's gamma HRF, also when the field is missing (MATLAB's analyses, old scripts) -- or
+    'GLMsingle library' (hrflibrary.py: each voxel's HRF chosen from GLMsingle's 20). ValueError
+    for any other value (naming the two), and for 'GLMsingle library' with a model that fits its
+    own HRF (gaussian-hdr: :data:`LIBRARY_REFUSAL`). ``model``: the model file the fits run
+    (default: the rfType's dispatch, models.prf_model_name with ``matlab``). pRFFit refuses the
+    same; a driver calls this before it computes anything."""
+    t = HL.hrf_type(fitTypeParams)
+    if t == HL.LIBRARY:
+        name = model if model is not None and not _empty(model) else \
+            M.prf_model_name(_rf_type(fitTypeParams), matlab=matlab)
+        if M.model_by_name(str(name)).hrf_fitted:
+            raise ValueError(LIBRARY_REFUSAL % _rf_type(fitTypeParams))
+    return t
+
+
 def _constraint_dialog(fp, *, matlab, disp):
     """setFitParams' 'Set parameter constraints' dialog (mrParamsDialog through mlr.ui)."""
     from ...core.mlr import mlr
@@ -810,14 +911,16 @@ _KNOWN_RF = ("gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaus
              "gaussian-DoG-CSS", "divNorm", "gaussian-elliptical")
 
 
-def _model_time_courses(P, fp, ctx, double=None):
+def _model_time_courses(P, fp, ctx, double=None, hrf_index=None):
     """getModelResidual's loop for ``justGetModel``: for parameter vector(s) ``P`` (nParams, or a
     B x nParams batch) the model time course of every run -- the model file's response, a
     resample when its length is not the run's, the concatenation's filtering (or the mean
     removed) -- concatenated. ``double``: the stimulus products in double (None: the call's
     choice, ctx.double). Returns (modelResponse (B x T), rfModel, p, runTransition). The RF is
     the model's (models.Model.rf: makeRFGaussian for every model file, pRF_elliptical's
-    elliptical Gaussian)."""
+    elliptical Gaussian). The HRF: fitParams' canonical (getCanonicalHRF at the stimulus' time
+    step) -- with hrfType 'GLMsingle library' the library's kernel ``hrf_index`` (None: the
+    call's current one, ctx.hrf_index), where the canonical one would enter."""
     model = M.model_by_name(_model_name(fp, ctx))
     p = model.get_fit_params(fp, P)
     if fp.rfType not in _KNOWN_RF:
@@ -831,32 +934,70 @@ def _model_time_courses(P, fp, ctx, double=None):
     rt = np.asarray(ci.runTransition, dtype=float).reshape(-1, 2)
     stim_t = _row(fp.stimT)
     stim_delta_t = M.median(np.diff(stim_t))
-    hrf = ctx.hrf(p.canonical, stim_delta_t)
+    hrf = ctx.model_hrf(p, stim_delta_t, hrf_index)
     pieces = []
     apply_filtering = _isfield(fp, "applyFiltering") and _true(fp.applyFiltering)
     for i in range(1, n_runs + 1):
         resp = model.get_model_response(fp, rf, hrf, p, i, op, matlab=ctx.matlab,
                                         literal_power=ctx.literal_power)
-        n_vols = int(rt[i - 1, 1] - rt[i - 1, 0] + 1)
-        if resp.shape[1] != n_vols:
-            times = stim_t if ctx.matlab else _row(_cell_list(fp.stim)[i - 1]["t"])
-            if resp.shape[1] > times.size:
-                raise IndexError("Index exceeds the number of array elements. Index must not "
-                                 "exceed %i. (pRFFit:getModelResidual: the model of run %i has "
-                                 "%i frames, the stimulus times %i)"
-                                 % (times.size, i, resp.shape[1], times.size))
-            new_t = mcolon(0, 1, n_vols - 1).ravel() * _scalar(fp.framePeriod)
-            resp = M.resample_timeseries(resp, times[:resp.shape[1]], new_t)
-        if apply_filtering:
-            resp = M.apply_concat_filtering(resp, ci, i, disp=ctx.disp)
-        else:
-            resp = resp - np.mean(resp, axis=1, keepdims=True)
-        pieces.append(resp)
+        pieces.append(_run_time_course(resp, i, fp, ctx, ci, rt, stim_t, apply_filtering))
     out = np.concatenate(pieces, axis=1)
     return out, rf, p, rt
 
 
-def get_model_residual(params, tseries, fp, just_get_model=False, *, ctx=None):
+def _run_time_course(resp, i, fp, ctx, ci, rt, stim_t, apply_filtering):
+    """Run ``i``'s model response as getModelResidual takes it on: resampled to the run's
+    volumes when its length is not the run's, then the concatenation's filtering (or the mean
+    removed)."""
+    n_vols = int(rt[i - 1, 1] - rt[i - 1, 0] + 1)
+    if resp.shape[1] != n_vols:
+        times = stim_t if ctx.matlab else _row(_cell_list(fp.stim)[i - 1]["t"])
+        if resp.shape[1] > times.size:
+            raise IndexError("Index exceeds the number of array elements. Index must not "
+                             "exceed %i. (pRFFit:getModelResidual: the model of run %i has "
+                             "%i frames, the stimulus times %i)"
+                             % (times.size, i, resp.shape[1], times.size))
+        new_t = mcolon(0, 1, n_vols - 1).ravel() * _scalar(fp.framePeriod)
+        resp = M.resample_timeseries(resp, times[:resp.shape[1]], new_t)
+    if apply_filtering:
+        resp = M.apply_concat_filtering(resp, ci, i, disp=ctx.disp)
+    else:
+        resp = resp - np.mean(resp, axis=1, keepdims=True)
+    return resp
+
+
+def _library_time_courses(P, fp, ctx, hrf_indices, double=None):
+    """:func:`_model_time_courses` for each of the library kernels ``hrf_indices`` (1-based) --
+    the stimulus products (models.Model.drives) computed once per run, the model's respond()
+    with each kernel: for each kernel the same numbers as _model_time_courses with it. Returns
+    a list of B x T arrays, one per kernel (the prefit's joint evaluation)."""
+    model = M.model_by_name(_model_name(fp, ctx))
+    p = model.get_fit_params(fp, P)
+    if fp.rfType not in _KNOWN_RF:
+        ctx.disp("")
+        ctx.disp("(pRFFit:getRFModel) Unknown rfType: %s" % fp.rfType)
+        raise ValueError("(pRFFit:getRFModel) Unknown rfType: %s" % fp.rfType)
+    rf = model.rf(fp, p)
+    op = ctx.stim_operator(fp, double)
+    ci = fp.concatInfo
+    n_runs = int(_scalar(ci.n))
+    rt = np.asarray(ci.runTransition, dtype=float).reshape(-1, 2)
+    stim_t = _row(fp.stimT)
+    stim_delta_t = M.median(np.diff(stim_t))
+    hrfs = [ctx.library_hrf(stim_delta_t, k) for k in hrf_indices]
+    pieces = [[] for _ in hrfs]
+    apply_filtering = _isfield(fp, "applyFiltering") and _true(fp.applyFiltering)
+    for i in range(1, n_runs + 1):
+        drives = model.drives(fp, rf, p, i, op, ctx.matlab)
+        for j, hrf in enumerate(hrfs):
+            resp = model.respond(fp, drives, hrf, p, i, matlab=ctx.matlab,
+                                 literal_power=ctx.literal_power)
+            pieces[j].append(_run_time_course(resp, i, fp, ctx, ci, rt, stim_t,
+                                              apply_filtering))
+    return [np.concatenate(pc, axis=1) for pc in pieces]
+
+
+def get_model_residual(params, tseries, fp, just_get_model=False, *, ctx=None, hrf_index=None):
     """pRFFit.m's ``[residual modelResponse rfModel r] = getModelResidual(params,tSeries,
     fitParams,justGetModel)``.
 
@@ -865,11 +1006,13 @@ def get_model_residual(params, tseries, fp, just_get_model=False, *, ctx=None):
     (scaleAndOffset, per run with betaEachScan), dispModelFit when ``fitParams.dispFit``, and
     for nelder-mead(-bnd) the residual ``-corr(modelResponse, tSeries)``; for
     levenberg-marquardt the residual vector. ``justGetModel``: the model time courses only
-    (residual and r None). modelResponse is 1-D (MATLAB's column), r a 1-D row."""
+    (residual and r None). modelResponse is 1-D (MATLAB's column), r a 1-D row. ``hrf_index``:
+    with hrfType 'GLMsingle library' (ctx.hrf_type) the library kernel to use (1-based; None:
+    the call's current one, ctx.hrf_index); ignored for the canonical HRF."""
     if ctx is None:
         ctx = _Ctx(False, _log.info, _log.warning, None)
     P = np.asarray(params, dtype=float).ravel()
-    model_response, rf, p, rt = _model_time_courses(P, fp, ctx)
+    model_response, rf, p, rt = _model_time_courses(P, fp, ctx, hrf_index=hrf_index)
     model_response = model_response[0]
     if just_get_model:
         return None, model_response, rf, None
@@ -901,9 +1044,10 @@ def get_model_residual(params, tseries, fp, just_get_model=False, *, ctx=None):
     residual = np.concatenate(residual_pieces) if residual_pieces else np.zeros(0)
     if not _true(fp.betaEachScan):
         model_response, residual = M.scale_and_offset(model_response, ts)
-    if _true(fp.get("dispFit")) and ctx.has_view:
-        # (never without a view: a worker or compute stage draws nothing)
-        disp_model_fit(P, fp, model_response, ts, rf, ctx=ctx)
+    if _true(fp.get("dispFit")) and ctx.has_view and ctx.draw:
+        # (never without a view: a worker or compute stage draws nothing; nor the library's
+        # re-check, whose 20 evaluations are no steps of the fit)
+        disp_model_fit(P, fp, model_response, ts, rf, ctx=ctx, hrf_index=hrf_index)
     if str(fp.algorithm).lower() in ("nelder-mead", "nelder-mead-bnd"):
         residual = -M.corr(model_response, ts)
     return residual, model_response, rf, r
@@ -912,14 +1056,25 @@ def get_model_residual(params, tseries, fp, just_get_model=False, *, ctx=None):
 # ----------------------------------------------------------------------------------------------
 # the prefit
 # ----------------------------------------------------------------------------------------------
-def prefit_model_responses(fp, ctx=None, *, batch=None, progress=None) -> np.ndarray:
+def prefit_model_responses(fp, ctx=None, *, batch=None, progress=None, hrf_indices=None,
+                           dtype=None) -> np.ndarray:
     """The prefit's model responses (pRFFit.m's parfor loop over the grid): for each grid point
     the model with ``[prefit.x(i) prefit.y(i) prefit.rfHalfWidth(i) initParams(4:end)]``
     (getModelResidual with justGetModel), normalised as MATLAB does,
     ``(modelResponse-mean(modelResponse))./sqrt(sum(modelResponse.^2))`` -- the norm of the
     response before the mean is taken out. ``fp.prefit`` must hold the grid already scaled to
-    the stimulus. Returns n x T; computed ``batch`` grid points at a time (PREFIT_BATCH)."""
+    the stimulus. Returns n x T; computed ``batch`` grid points at a time (PREFIT_BATCH).
+
+    With hrfType 'GLMsingle library' (ctx.hrf_type) the joint prefit: for each batch of grid
+    points the stimulus products once, the model's respond() with each library kernel
+    (``hrf_indices``, 1-based; default all 20) -- K x n x T, slab k the grid's responses with
+    the k-th of ``hrf_indices`` (the numbers of the canonical prefit's computation with that
+    HRF), stored as ``dtype`` (default float32: 7623 x 20 x 1,244 frames take 0.76 GB, 1.5 GB in
+    float64; the prefit only picks the start, :func:`best_prefit_pair`)."""
     ctx = ctx or _Ctx(False, _log.info, _log.warning, None)
+    if ctx.library:
+        return _prefit_library(fp, ctx, batch, progress, hrf_indices,
+                               np.float32 if dtype is None else dtype)
     pre = fp.prefit
     n = int(_scalar(pre.n))
     px, py, pw = _row(pre.x), _row(pre.y), _row(pre.rfHalfWidth)
@@ -947,6 +1102,40 @@ def prefit_model_responses(fp, ctx=None, *, batch=None, progress=None) -> np.nda
     return out
 
 
+def _prefit_library(fp, ctx, batch, progress, hrf_indices, dtype):
+    """:func:`prefit_model_responses` with the GLMsingle library (its docstring)."""
+    pre = fp.prefit
+    n = int(_scalar(pre.n))
+    px, py, pw = _row(pre.x), _row(pre.y), _row(pre.rfHalfWidth)
+    init = _row(fp.initParams)
+    rest = init[3:]
+    batch = int(batch or PREFIT_BATCH)
+    ks = list(range(1, HL.LIBRARY_SIZE + 1)) if hrf_indices is None else \
+        [int(k) for k in np.ravel(hrf_indices)]
+    rt = np.asarray(fp.concatInfo.runTransition, dtype=float).reshape(-1, 2)
+    out = np.full((len(ks), n, int(rt[-1, -1])), np.nan, dtype=dtype)
+    verbose = _isfield(fp, "verbose") and _true(fp.verbose)
+    for b0 in range(0, n, batch):
+        b1 = min(n, b0 + batch)
+        P = np.column_stack([px[b0:b1], py[b0:b1], pw[b0:b1]]
+                            + [np.full(b1 - b0, v) for v in rest])
+        # (single precision as MATLAB's: the prefit only picks the start)
+        courses = _library_time_courses(P, fp, ctx, ks, double=False)
+        for j, m in enumerate(courses):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                norm = np.sqrt(np.sum(m ** 2, axis=1))
+                out[j, b0:b1, :m.shape[1]] = (m - np.mean(m, axis=1, keepdims=True)) \
+                    / norm[:, None]
+        if verbose:
+            for i in range(b0, b1):
+                ctx.disp("(pRFFit) Computing prefit model response %i/%i: Center [%6.2f,%6.2f] "
+                         "rfHalfWidth=%5.2f" % (i + 1, n, px[i], py[i], pw[i]))
+        if progress is not None:
+            progress(b1 / n, "(pRFFit) Computing %i prefit model responses with %i GLMsingle "
+                     "library HRFs" % (n, len(ks)))
+    return out
+
+
 def best_prefit(model_response, t_series):
     """``r = prefit.modelResponse*tSeriesNorm; [maxr bestModel] = max(r)`` with ``tSeriesNorm =
     (tSeries-mean(tSeries))/sqrt(sum(tSeries.^2))``: MATLAB's max leaves NaN out and takes the
@@ -963,10 +1152,73 @@ def best_prefit(model_response, t_series):
     return float(r[idx]), idx + 1, r
 
 
+_U32 = 2.0 ** -24                               # float32's unit roundoff
+_RECHECK_ROWS = 4096                            # (best_prefit_pair: rows per double block)
+
+
+def best_prefit_pair(model_response, t_series, hrf_indices=None, only=None):
+    """The best (grid point, HRF) pair of a joint prefit (hrfType 'GLMsingle library': the K x
+    n x T responses of :func:`prefit_model_responses`, slab j the HRF ``hrf_indices[j]``,
+    default 1..K): ``r`` = each response times best_prefit's ``tSeriesNorm =
+    (tSeries-mean(tSeries))/sqrt(sum(tSeries.^2))``, the largest taken -- NaN left out, the
+    first of equal values in the order of the slabs and then of the grid (the lowest hrfIndex
+    first, then MATLAB's first grid point); NaN, the first grid point and HRF when every r is
+    NaN. ``only``: the HRF (1-based, one of ``hrf_indices``) the choice is restricted to (a
+    forced hrfIndex).
+
+    Float32 storage (the default for the joint prefit): r is computed with float32 products
+    (BLAS), whose rounding is bounded by ``(T+2)*u/(1-(T+2)*u)``, u = 2^-24 (every response and
+    tSeriesNorm have norms of at most 1: |r32 - r| <= that, whatever the order of the sums), and
+    every pair within twice that bound of the largest float32 value is computed again in
+    double -- so the choice is the double-precision best of the stored responses, whose own
+    float32 rounding moves each r by at most u (6e-8): a float64 prefit could choose another
+    pair only where two pairs' r lie within about 1e-7 of each other. Returns (maxr, bestModel
+    (1-based grid index), hrfIndex (1-based), r (K' x n, float64: the double values for those
+    pairs, the float32 ones elsewhere; K' the slabs considered))."""
+    mr = model_response
+    if np.ndim(mr) != 3:
+        raise ValueError("(pRFFit) the prefit given was not computed with hrfType 'GLMsingle "
+                         "library' (its model responses are not grid points x HRFs x frames)")
+    K, n, T = (int(s) for s in mr.shape)
+    ks = list(range(1, K + 1)) if hrf_indices is None else [int(k) for k in np.ravel(hrf_indices)]
+    if len(ks) != K:
+        raise ValueError("(pRFFit) the prefit holds %i HRFs, its hrfIndices %i" % (K, len(ks)))
+    slabs = list(range(K)) if only is None else [ks.index(int(only))]
+    ts = np.asarray(t_series, dtype=float).ravel()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ts_norm = (ts - np.mean(ts)) / np.sqrt(np.sum(ts ** 2))
+    single = mr.dtype == np.float32
+    r = np.empty((len(slabs), n))
+    if single:
+        ts32 = ts_norm.astype(np.float32)
+        for a, j in enumerate(slabs):
+            r[a] = np.asarray(mr[j] @ ts32, dtype=float)
+    else:
+        for a, j in enumerate(slabs):
+            r[a] = np.asarray(mr[j], dtype=float) @ ts_norm
+    flat = r.reshape(-1)
+    ok = ~np.isnan(flat)
+    if not np.any(ok):
+        return float("nan"), 1, ks[slabs[0]], r
+    if single:
+        bound = (T + 2) * _U32 / (1 - (T + 2) * _U32)
+        cand = np.flatnonzero(ok & (flat >= np.max(flat[ok]) - 2 * bound))
+        for a in range(len(slabs)):
+            rows = cand[(cand >= a * n) & (cand < (a + 1) * n)] - a * n
+            for c0 in range(0, rows.size, _RECHECK_ROWS):
+                g = rows[c0:c0 + _RECHECK_ROWS]
+                flat[a * n + g] = np.asarray(mr[slabs[a]][g], dtype=float) @ ts_norm
+        ok = ~np.isnan(flat)
+    idx = int(np.flatnonzero(ok)[np.argmax(flat[ok])])
+    a, g = divmod(idx, n)
+    return float(flat[idx]), g + 1, ks[slabs[a]], r
+
+
 # ----------------------------------------------------------------------------------------------
 # dispModelFit
 # ----------------------------------------------------------------------------------------------
-def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, show=True):
+def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, show=True,
+                   hrf_index=None):
     """pRFFit.m's dispModelFit as a FigureSpec in the 'pRFFit_getModelResidual' window
     (mlrSmartfig reuse): the time series (black) and the model (red) over subplot(4,4,[1:3 5:7
     9:11 13:15]) with the parameters as title, the RF (``imagesc(stimX(:,1), stimY(1,:),
@@ -974,7 +1226,10 @@ def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, 
     at the frame period in subplot(4,4,4). Called at every evaluation of a fit with dispFit
     (the interrogator): with a GUI the window is redrawn at most 20 times a second (MATLAB at
     every evaluation), and the last evaluation's figure is always shown; without one only the
-    last is kept. Returns the spec."""
+    last is kept. With hrfType 'GLMsingle library' (``ctx``) the title's second line names the
+    library HRF of the evaluation (``hrf_index``; None: the call's current one) and the HRF
+    panel shows that kernel as canonicalModel keeps it (its response function sampled at the
+    frame period: :meth:`_Ctx.library_hrf_shown`). Returns the spec."""
     from ...io.mlrimage import mlrnum2str
     from ...plot.figure import BLACK, RED, FigureSpec, Image, Panel, Trace
     p = get_fit_params(params, fp, model=_model_name(fp, ctx))
@@ -987,12 +1242,18 @@ def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, 
         title = "x: %s y: %s rfHalfWidth: %s %s" % (
             mlrnum2str(p.x), mlrnum2str(p.y), mlrnum2str(ov["rfHalfWidth"]),
             " ".join("%s: %s" % (k, mlrnum2str(ov[k])) for k in the_model.extra_overlays))
-    title += "\n(timelag: %s tau: %s exponent: %s)" % (
-        mlrnum2str(c.timelag), mlrnum2str(c.tau), mlrnum2str(c.exponent))
-    if _true(c.diffOfGamma):
-        title += " - %s x (timelag2: %s tau2: %s exponent2: %s)" % (
-            mlrnum2str(c.amplitudeRatio), mlrnum2str(c.timelag2), mlrnum2str(c.tau2),
-            mlrnum2str(c.exponent2))
+    library_index = None
+    if ctx is not None and ctx.library:
+        library_index = ctx.hrf_index if hrf_index is None else hrf_index
+    if library_index is not None:
+        title += "\n(GLMsingle library HRF %i)" % int(library_index)
+    else:
+        title += "\n(timelag: %s tau: %s exponent: %s)" % (
+            mlrnum2str(c.timelag), mlrnum2str(c.tau), mlrnum2str(c.exponent))
+        if _true(c.diffOfGamma):
+            title += " - %s x (timelag2: %s tau2: %s exponent2: %s)" % (
+                mlrnum2str(c.amplitudeRatio), mlrnum2str(c.timelag2), mlrnum2str(c.tau2),
+                mlrnum2str(c.exponent2))
     ts = np.asarray(t_series, dtype=float).ravel()
     mr = np.asarray(model_response, dtype=float).ravel()
     t1 = np.arange(1, ts.size + 1, dtype=float)
@@ -1007,7 +1268,10 @@ def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, 
                 ydata=(float(sy[0, 0]), float(sy[0, -1])))
     p2 = Panel(1, 3, rowspan=3, image=img, equal=True, hlines=[(0.0, BLACK, ":")],
                vlines=[(0.0, BLACK, ":")])
-    canonical = get_canonical_hrf(c, _scalar(fp.framePeriod))
+    if library_index is not None:
+        canonical = ctx.library_hrf_shown(fp, library_index)
+    else:
+        canonical = get_canonical_hrf(c, _scalar(fp.framePeriod))
     p3 = Panel(0, 3, traces=[Trace(_row(canonical.time), _row(canonical.hrf), "line", BLACK)])
     spec = FigureSpec("pRFFit_getModelResidual", 4, 4, [p1, p2, p3])
     if show:
@@ -1073,6 +1337,19 @@ def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=
     index, 0-based, of the candidate the optimizer started at; None when every candidate's value
     was NaN: the prefit's point) and 'startCandidateValues' (their objective values; NaN for one
     outside the constraints) -- the candidates' evaluations are not in 'lean' or funcCount.
+    With hrfType 'GLMsingle library' also (module docstring, 'The HRF option'): 'hrfIndexPrefit'
+    (the HRF the fit started with: the joint prefit's, or the forced one), 'hrfForced' (hrfIndex
+    given: no re-check), 'hrfRecheckValues' (the optimizer's objective at the fitted parameters
+    with each of the 20 HRFs; None when forced), 'hrfRefit' (whether the fit was redone with
+    another HRF), 'refit' (that optimizer's 'fval' or 'resnorm', 'exitflag', 'output', 'lean';
+    None), 'hrfRefitKept' (whether its end was kept: the better objective) and 'hrfIndex' (the
+    final HRF, the fit's) -- 'fval' / 'resnorm', 'exitflag', 'output' and 'lean' are the first
+    optimizer call's; the re-check's evaluations are in no count.
+    ``hrfIndex`` (a MATLAB-style argument, keyword ``hrfIndex=``; 1-based): with hrfType
+    'GLMsingle library' the library HRF -- for getModelResponse (required there: a stored
+    voxel's d.hrfIndex), and for a fit, which then uses that HRF throughout (its prefit's slab,
+    no re-check; a script's option: pRFPlot passes none to a fit); None or NaN: not given; with
+    hrfType 'canonical' only None or NaN.
     ``concatInfoIsOwn``: the ``concatInfo`` given is the one this
     call would have made itself (the driver's first call: pRF.m passes none), so its isConcat is
     kept; without it a concatInfo passed in is marked isConcat true, as MATLAB marks the one
@@ -1116,6 +1393,14 @@ def prf_fit_interrogator(v, overlay_num, scan, x, y, s, roi=None, shift_down=Fal
 
 def _prf_fit(args, kw, ctx, shift_down):
     v, scan_num, x, y, z, fp, t_series = _parse_args(args, kw, ctx, shift_down)
+    # the HRF option (the port's own; hrflibrary.py): fitParams.hrfType -- 'canonical' when
+    # missing -- and the hrfIndex argument, checked before anything is computed
+    ctx.hrf_type = HL.hrf_type(fp)
+    ctx.hrf_forced = HL.check_hrf_index(ctx.hrf_index_given)
+    if ctx.hrf_forced is not None and not ctx.library:
+        raise ValueError("(pRFFit) hrfIndex (%r) is for hrfType 'GLMsingle library'; this fit's "
+                         "hrfType is 'canonical'" % (ctx.hrf_index_given,))
+    ctx.hrf_index = ctx.hrf_forced
 
     # concatInfo (a copy: MATLAB's structs are values, the caller's is shared by every voxel)
     ci = fp.get("concatInfo")
@@ -1210,6 +1495,8 @@ def _prf_fit(args, kw, ctx, shift_down):
     if not given_params and ctx.model_name is None and not _true(fp.getModelResponse):
         _warn_dog_css(fp, ctx)
     model_name = _model_name(fp, ctx)
+    if ctx.library and M.model_by_name(model_name).hrf_fitted:
+        raise ValueError(LIBRARY_REFUSAL % fp.rfType)
     # the fit's model in double for 'levenberg-marquardt' (MATLAB: single, from the single
     # stimulus image -- its finite-difference Jacobian is then rounding noise; module docstring);
     # a driver's workers are told (``double``), as the GUI process' MATLAB_LM_SINGLE is not theirs
@@ -1218,13 +1505,24 @@ def _prf_fit(args, kw, ctx, shift_down):
 
     # just the model response for already calculated params
     if _true(fp.getModelResponse):
+        if ctx.library and ctx.hrf_index is None:
+            raise ValueError("(pRFFit) getModelResponse with hrfType 'GLMsingle library' needs "
+                             "hrfIndex: the voxel's library HRF, 1 to %i (an analysis' "
+                             "d.hrfIndex)" % HL.LIBRARY_SIZE)
         fit = MatStruct()
         _res, model_response, rf, _r = get_model_residual(fp.params, t_series, fp, ctx=ctx)
         fit.modelResponse = model_response.reshape(-1, 1)
         fit.rfModel = rf
         fit.p = get_fit_params(fp.params, fp, model=model_name)
-        fit.canonical = get_canonical_hrf(fit.p.canonical, _scalar(fp.framePeriod))
+        if ctx.library:
+            # (the voxel's kernel -- the fit's response function -- at the frame period, as
+            # getCanonicalHRF's here: _Ctx.library_hrf_shown)
+            fit.canonical = ctx.library_hrf_shown(fp, ctx.hrf_index)
+        else:
+            fit.canonical = get_canonical_hrf(fit.p.canonical, _scalar(fp.framePeriod))
         fit.tSeries = t_series.reshape(-1, 1)
+        if ctx.library:
+            fit.hrfIndex = float(ctx.hrf_index)
         return fit
 
     fit = MatStruct()
@@ -1265,15 +1563,39 @@ def _prf_fit(args, kw, ctx, shift_down):
                 pre = kept[1]
                 fp.prefit = pre
                 reused = True
+        if _isfield(pre, "modelResponse"):
+            _check_prefit_kind(pre, ctx)
         if not _isfield(pre, "modelResponse"):
             if _isfield(fp, "verbose") and not _empty(fp.verbose) and _scalar(fp.verbose) == 1:
-                ctx.disp("(pRFFit) Computing %i prefit model responses using %i processors"
-                         % (int(_scalar(pre.n)), 1))
+                if ctx.library:
+                    ctx.disp("(pRFFit) Computing %i prefit model responses with each of %i "
+                             "GLMsingle library HRFs using %i processors"
+                             % (int(_scalar(pre.n)), _library_prefit_size(ctx), 1))
+                else:
+                    ctx.disp("(pRFFit) Computing %i prefit model responses using %i processors"
+                             % (int(_scalar(pre.n)), 1))
             pre.x = np.asarray(pre.x, dtype=float) * fp.stimWidth
             pre.y = np.asarray(pre.y, dtype=float) * fp.stimHeight
             pre.rfHalfWidth = np.asarray(pre.rfHalfWidth, dtype=float) * max(fp.stimWidth,
                                                                              fp.stimHeight)
-            pre.modelResponse = prefit_model_responses(fp, ctx, progress=ctx.progress)
+            if ctx.library:
+                # the joint prefit (every HRF; a forced HRF's alone outside the interrogator,
+                # whose kept prefit serves its next clicks)
+                ks = None if _library_prefit_size(ctx) == HL.LIBRARY_SIZE else [ctx.hrf_forced]
+                pre.modelResponse = prefit_model_responses(fp, ctx, progress=ctx.progress,
+                                                           hrf_indices=ks)
+                pre.hrfIndices = np.arange(1.0, HL.LIBRARY_SIZE + 1).reshape(1, -1) \
+                    if ks is None else np.array([[float(ctx.hrf_forced)]])
+            else:
+                pre.modelResponse = prefit_model_responses(fp, ctx, progress=ctx.progress)
+        elif ctx.library and ctx.hrf_forced is not None \
+                and ctx.hrf_forced not in _prefit_hrfs(pre):
+            # (a library prefit given without the forced HRF: its responses made for this call)
+            pre = pre.copy(deep=False)
+            fp.prefit = pre
+            pre.modelResponse = prefit_model_responses(fp, ctx, progress=ctx.progress,
+                                                       hrf_indices=[ctx.hrf_forced])
+            pre.hrfIndices = np.array([[float(ctx.hrf_forced)]])
         if ctx.interrogator and not reused:
             _state_put("prefit", (key if key is not None else
                                   _interrogator_prefit_key(v, scan_num, fp, model_name,
@@ -1281,7 +1603,12 @@ def _prf_fit(args, kw, ctx, shift_down):
         fit.prefit = pre
         if _true(fp.returnPrefit):
             return fit
-        maxr, best, _r = best_prefit(pre.modelResponse, t_series)
+        if ctx.library:
+            # the best (grid point, HRF) pair (only the forced HRF's grid with hrfIndex)
+            maxr, best, ctx.hrf_index, _r = best_prefit_pair(
+                pre.modelResponse, t_series, _prefit_hrfs(pre), only=ctx.hrf_forced)
+        else:
+            maxr, best, _r = best_prefit(pre.modelResponse, t_series)
         init = _row(fp.initParams).copy()
         init[0] = _row(pre.x)[best - 1]
         init[1] = _row(pre.y)[best - 1]
@@ -1299,11 +1626,16 @@ def _prf_fit(args, kw, ctx, shift_down):
             fit.r = maxr
             fit.bestFitVoxel = float(best)
             fit.polarAngle, fit.eccentricity = M.cart2pol(fit.x, fit.y)
-            fit.canonicalModel = get_canonical_hrf(fit.canonical, _scalar(fp.framePeriod))
+            if ctx.library:
+                fit.canonicalModel = ctx.library_hrf_shown(fp, ctx.hrf_index)
+                fit.hrfIndex = float(ctx.hrf_index)
+            else:
+                fit.canonicalModel = get_canonical_hrf(fit.canonical, _scalar(fp.framePeriod))
             if _true(fp.verbose):
                 ctx.disp("%s[%2.f %2.f %2.f] r2=%0.2f polarAngle=%6.1f eccentricity=%6.1f "
                          "rfHalfWidth=%6.1f" % (fp.dispstr, _num(x), _num(y), _num(z), fit.r2,
-                                                M.r2d(fit.polarAngle), fit.eccentricity, fit.std))
+                                                M.r2d(fit.polarAngle), fit.eccentricity, fit.std)
+                         + _hrf_suffix(ctx))
             return fit
 
     # the nonlinear fit
@@ -1321,9 +1653,20 @@ def _prf_fit(args, kw, ctx, shift_down):
     else:
         ctx.disp("(pRFFit) Unknown optimization algorithm: %s" % fp.algorithm)
         return fit
-    lean_obj = _lean_objective(objective, fp, ctx, algorithm, series)
-    fun = lean_obj or objective
     fit_info = {}
+    if ctx.library:
+        # (each library HRF's objective: getModelResidual's with it, or the lean one)
+        objectives = _LibraryObjectives(fp, ctx, algorithm, series)
+        if ctx.hrf_index is None:
+            # (no prefit chose one -- pRFFit always has a prefit grid --: the HRF whose
+            # objective is lowest at the start)
+            values = _hrf_values(objectives, init, series, fp, algorithm)
+            ctx.hrf_index = _recheck_choice(values, 1)
+        fun, lean_obj = objectives.get(ctx.hrf_index)
+        fit_info["hrfIndexPrefit"] = ctx.hrf_index
+    else:
+        lean_obj = _lean_objective(objective, fp, ctx, algorithm, series)
+        fun = lean_obj or objective
     bounded = algorithm in ALGORITHMS_WITH_CONSTRAINTS
     # the shape grid (pRF_elliptical; None for the model files: the prefit's point): the start
     # candidate with the best value of the optimizer's own objective -- for an algorithm with
@@ -1335,37 +1678,28 @@ def _prf_fit(args, kw, ctx, shift_down):
             lean_obj.restart()                  # (its counts: the optimizer's evaluations)
         fit_info["startCandidate"] = which
         fit_info["startCandidateValues"] = values
-    if algorithm == "levenberg-marquardt":
-        params, resnorm, _res, exitflag, output, _lam, _jac = lsqnonlin(
-            fun, init, fp.minParams, fp.maxParams, fp.optimParams, series, fp, disp=ctx.disp,
-            matlab=True if ctx.matlab else None)
-        fit_info.update({"resnorm": resnorm, "exitflag": exitflag, "output": output})
-    elif algorithm == "nelder-mead":
-        params, fval, exitflag, output = fminsearch(fun, init, fp.optimParams, series, fp,
-                                                    disp=ctx.disp)
-        fit_info.update({"fval": fval, "exitflag": exitflag, "output": output})
-    else:
-        params, fval, exitflag, output = fminsearchbnd(fun, init, fp.minParams, fp.maxParams,
-                                                       fp.optimParams, series, fp,
-                                                       disp=ctx.disp)
-        fit_info.update({"fval": fval, "exitflag": exitflag, "output": output})
-    fit_info["lean"] = None if lean_obj is None else {"evaluations": lean_obj.n_lean,
-                                                      "fallbacks": lean_obj.n_fallback,
-                                                      "gaveUpAfter": lean_obj.gave_up}
+    params, info = _optimize(algorithm, fun, init, fp, series, ctx)
+    fit_info.update(info)
+    fit_info["lean"] = _lean_counts(lean_obj)
 
     # (everything reported is getModelResidual's at the optimizer's parameters -- in the model's
     # canonical form: pRF_elliptical's sigmaRatio >= 1 and theta in [-pi/2, pi/2), the same
     # ellipse; the model files' parameters as they are -- unless the canonical form of an
     # algorithm with constraints lies outside them where the optimizer's end does not:
     # pRF_elliptical's theta wrapped out of a range the user set; then the end as it is)
-    raw = np.asarray(params, dtype=float).reshape(1, -1)
-    params = model.canonical_params(raw)
-    if bounded and params is not raw and _outside(params, fp) and not _outside(raw, fp):
-        params = raw
+    params = _canonical_end(model, params, fp, bounded)
+    if ctx.library:
+        # the 20 HRFs again at the fitted parameters; a better one: one refit with it
+        params = _library_recheck(objectives, model, params, series, fp, algorithm, ctx,
+                                  fit_info, bounded)
     fit = get_fit_params(params, fp, model=model_name)
     fit.rfType = fp.rfType
     fit.params = params
-    fit.canonicalModel = get_canonical_hrf(fit.canonical, _scalar(fp.framePeriod))
+    if ctx.library:
+        fit.hrfIndex = float(ctx.hrf_index)
+        fit.canonicalModel = ctx.library_hrf_shown(fp, ctx.hrf_index)
+    else:
+        fit.canonicalModel = get_canonical_hrf(fit.canonical, _scalar(fp.framePeriod))
     residual, _model, _rf, r = get_model_residual(params, t_series, fp, ctx=ctx)
     fit.r = np.asarray(r, dtype=float).reshape(1, -1)
     if algorithm == "levenberg-marquardt":
@@ -1379,30 +1713,253 @@ def _prf_fit(args, kw, ctx, shift_down):
         ctx.optim_info.update(fit_info)
 
     if _true(fp.verbose):
+        # (with the GLMsingle library the line ends with the fit's hrfIndex)
+        suffix = _hrf_suffix(ctx)
         if fp.rfType == "gaussian-css":
             ctx.disp("%s[%2.f %2.f %2.f] r2=%0.2f polarAngle=%6.1f eccentricity=%6.1f "
                      "rfHalfWidth=%6.1f exp=%f" % (fp.dispstr, _num(x), _num(y), _num(z), fit.r2,
                                                    M.r2d(fit.polarAngle), fit.eccentricity,
-                                                   fit.std, fit.css))
+                                                   fit.std, fit.css) + suffix)
         elif fp.rfType == "divNorm":
             ctx.disp("%s[%2.f %2.f %2.f] r2=%0.2f polarAngle=%6.1f eccentricity=%6.1f "
                      "stdCenter=%6.1f stdSurround=%6.1f gainCenter=%6.1f gainSurround=%6.1f "
                      "actC=%6.1f divC=%6.1f" % (
                          fp.dispstr, _num(x), _num(y), _num(z), fit.r2, M.r2d(fit.polarAngle),
                          fit.eccentricity, fit.std, fit.stdSurround, fit.gainCenter,
-                         fit.gainSurround, fit.actConst, fit.divConst))
+                         fit.gainSurround, fit.actConst, fit.divConst) + suffix)
         elif fp.rfType == "gaussian-elliptical":
             # (rfHalfWidth the overlay's: the equal-area SD; theta in degrees, NaN for a circle)
             ov = model.overlay_values(params, fit.polarAngle)
             ctx.disp("%s[%2.f %2.f %2.f] r2=%0.2f polarAngle=%6.1f eccentricity=%6.1f "
                      "rfHalfWidth=%6.1f sigmaRatio=%5.2f theta=%6.1f" % (
                          fp.dispstr, _num(x), _num(y), _num(z), fit.r2, M.r2d(fit.polarAngle),
-                         fit.eccentricity, ov["rfHalfWidth"], ov["sigmaRatio"], ov["theta"]))
+                         fit.eccentricity, ov["rfHalfWidth"], ov["sigmaRatio"], ov["theta"])
+                     + suffix)
         else:
             ctx.disp("%s[%2.f %2.f %2.f] r2=%0.2f polarAngle=%6.1f eccentricity=%6.1f "
                      "rfHalfWidth=%6.1f" % (fp.dispstr, _num(x), _num(y), _num(z), fit.r2,
-                                            M.r2d(fit.polarAngle), fit.eccentricity, fit.std))
+                                            M.r2d(fit.polarAngle), fit.eccentricity, fit.std)
+                     + suffix)
     return fit
+
+
+def _optimize(algorithm, fun, init, fp, series, ctx):
+    """One run of the fit's optimizer from ``init``: (params, {'resnorm' or 'fval', 'exitflag',
+    'output'})."""
+    if algorithm == "levenberg-marquardt":
+        params, resnorm, _res, exitflag, output, _lam, _jac = lsqnonlin(
+            fun, init, fp.minParams, fp.maxParams, fp.optimParams, series, fp, disp=ctx.disp,
+            matlab=True if ctx.matlab else None)
+        return params, {"resnorm": resnorm, "exitflag": exitflag, "output": output}
+    if algorithm == "nelder-mead":
+        params, fval, exitflag, output = fminsearch(fun, init, fp.optimParams, series, fp,
+                                                    disp=ctx.disp)
+        return params, {"fval": fval, "exitflag": exitflag, "output": output}
+    params, fval, exitflag, output = fminsearchbnd(fun, init, fp.minParams, fp.maxParams,
+                                                   fp.optimParams, series, fp, disp=ctx.disp)
+    return params, {"fval": fval, "exitflag": exitflag, "output": output}
+
+
+def _lean_counts(lean_obj):
+    """optim_info's 'lean' of an objective (None without the lean one)."""
+    return None if lean_obj is None else {"evaluations": lean_obj.n_lean,
+                                          "fallbacks": lean_obj.n_fallback,
+                                          "gaveUpAfter": lean_obj.gave_up}
+
+
+def _canonical_end(model, params, fp, bounded):
+    """An optimizer's end in the model's canonical form (models.Model.canonical_params) -- the
+    end as it is where that form leaves the constraints of an algorithm with constraints while
+    the end does not."""
+    raw = np.asarray(params, dtype=float).reshape(1, -1)
+    out = model.canonical_params(raw)
+    if bounded and out is not raw and _outside(out, fp) and not _outside(raw, fp):
+        out = raw
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# hrfType 'GLMsingle library' (hrflibrary.py): each HRF's objective, the re-check
+# ----------------------------------------------------------------------------------------------
+_NO_KEY = object()
+
+
+class _LibraryObjectives:
+    """The nonlinear fit's objective with each of the GLMsingle library's HRFs: getModelResidual's
+    with that HRF, or its lean form (lean.py, as :func:`_lean_objective`: the fit's fingerprint
+    made once, each HRF's constants in their own entry of the operator's cache). ``get(k)`` ->
+    (the objective, the lean objective or None), made at the first use and kept for the call."""
+
+    def __init__(self, fp, ctx, algorithm, series):
+        self.fp = fp
+        self.ctx = ctx
+        self.algorithm = algorithm
+        self.series = series
+        self._made = {}
+        self._base = _NO_KEY                    # (the fit's fingerprint, made once)
+        self._shared = None                     # (operator, model, the stimulus' time step)
+
+    def get(self, k):
+        k = int(k)
+        made = self._made.get(k)
+        if made is None:
+            ctx = self.ctx
+
+            def objective(prm, ts, fparams, _k=k):
+                return get_model_residual(prm, ts, fparams, ctx=ctx, hrf_index=_k)[0]
+
+            lean_obj = self._lean(objective, k)
+            made = self._made[k] = (lean_obj or objective, lean_obj)
+        return made
+
+    def _lean(self, objective, k):
+        ctx, fp = self.ctx, self.fp
+        if not ctx.lean or (_true(fp.get("dispFit")) and ctx.has_view):
+            return None
+        from . import lean
+        if self._base is _NO_KEY:
+            self._shared = (ctx.stim_operator(fp), M.model_by_name(_model_name(fp, ctx)),
+                            M.median(np.diff(_row(fp.stimT))))
+            try:
+                self._base = lean.fingerprint(fp, self._shared[0], self._shared[1],
+                                              self.algorithm, matlab=ctx.matlab,
+                                              literal_power=ctx.literal_power)
+            except Exception:  # noqa: BLE001 -- getModelResidual then, as lean.objective's
+                self._base = None
+        if self._base is None:
+            return None
+        op, model, sample_rate = self._shared
+        h = ctx.library_hrf(sample_rate, k)
+        try:
+            hkey = (HL.LIBRARY, HL.TSV_SHA256, k, lean._key(np.asarray(h.hrf)))
+        except Exception:  # noqa: BLE001
+            return None
+        return lean.objective(fp, op, model, self.algorithm, self.series, objective,
+                              matlab=ctx.matlab, literal_power=ctx.literal_power,
+                              hrf=(hkey, h), base_key=self._base)
+
+
+def _objective_value(fun, P, series, fp, algorithm) -> float:
+    """The optimizer's own objective at ``P`` (as :func:`_best_start` compares it): nelder-mead's
+    -corr, levenberg-marquardt's sum of squares of the residual vector."""
+    v = fun(np.asarray(P, dtype=float).reshape(1, -1), series, fp)
+    if algorithm == "levenberg-marquardt":
+        res = np.asarray(v, dtype=float).ravel()
+        v = res @ res
+    return float(v)
+
+
+def _hrf_values(objectives, P, series, fp, algorithm) -> np.ndarray:
+    """The optimizer's objective at ``P`` with each of the library's 20 HRFs (index k-1: HRF
+    k): each HRF's objective's value -- the lean ones computed together, their stimulus
+    products shared (lean.evaluate_hrfs: the values their own calls give), getModelResidual's
+    with that HRF where an objective has no lean value (as its own call would take it). Nothing
+    is drawn: with dispFit (the interrogator, where the objectives are getModelResidual's) the
+    figure stays the fit's, not each HRF's in turn."""
+    P = np.asarray(P, dtype=float).reshape(1, -1)
+    ctx = objectives.ctx
+    drawing, ctx.draw = ctx.draw, False
+    try:
+        made = [objectives.get(k) for k in range(1, HL.LIBRARY_SIZE + 1)]
+        vals = [None] * len(made)
+        lean_objs = [(j, m[1]) for j, m in enumerate(made)
+                     if m[1] is not None and m[1].gave_up is None]
+        if lean_objs:
+            from . import lean
+            got = lean.evaluate_hrfs([o for _j, o in lean_objs], P)
+            for (j, _o), val in zip(lean_objs, got):
+                vals[j] = val
+        out = np.empty(len(made))
+        for j, (fun, lean_obj) in enumerate(made):
+            val = vals[j]
+            if val is None:
+                val = (lean_obj.fallback if lean_obj is not None else fun)(P, series, fp)
+            if algorithm == "levenberg-marquardt":
+                res = np.asarray(val, dtype=float).ravel()
+                val = res @ res
+            out[j] = float(val)
+        return out
+    finally:
+        ctx.draw = drawing
+
+
+def _recheck_choice(values, k) -> int:
+    """The HRF (1-based) with the lowest of ``values`` (index k-1: HRF k) -- the current HRF
+    ``k`` wherever it ties with the lowest (or every value is NaN); among others the first of
+    equal values; NaN never chosen."""
+    ok = ~np.isnan(values)
+    if not np.any(ok):
+        return int(k)
+    best = float(np.min(values[ok]))
+    cur = values[int(k) - 1]
+    if cur == cur and cur <= best:
+        return int(k)
+    return int(np.flatnonzero(ok & (values == best))[0]) + 1
+
+
+def _library_recheck(objectives, model, params, series, fp, algorithm, ctx, fit_info, bounded):
+    """After the nonlinear fit with the GLMsingle library: the optimizer's own objective at the
+    fitted parameters ``params`` with each of the 20 HRFs; where another HRF is better than the
+    fit's (:func:`_recheck_choice`), the fit is redone once from ``params`` with that HRF (its end
+    in the canonical form too) and the end with the better objective kept (the first on a tie or
+    a NaN). Not for a forced HRF (hrfIndex given). Sets ctx.hrf_index to the HRF kept, fills
+    ``fit_info`` and returns the parameters kept."""
+    k = ctx.hrf_index
+    fit_info.update({"hrfForced": ctx.hrf_forced is not None, "hrfRecheckValues": None,
+                     "hrfRefit": False, "refit": None, "hrfRefitKept": False})
+    if ctx.hrf_forced is None:
+        values = _hrf_values(objectives, params, series, fp, algorithm)
+        fit_info["hrfRecheckValues"] = values
+        k2 = _recheck_choice(values, k)
+        if k2 != k:
+            fun2, lean2 = objectives.get(k2)
+            if lean2 is not None:
+                lean2.restart()                 # (its counts: the refit's evaluations)
+            p2, info2 = _optimize(algorithm, fun2, params, fp, series, ctx)
+            info2["lean"] = _lean_counts(lean2)
+            p2 = _canonical_end(model, p2, fp, bounded)
+            f2 = _objective_value(fun2, p2, series, fp, algorithm)
+            f1 = values[k - 1]
+            fit_info["hrfRefit"] = True
+            fit_info["refit"] = info2
+            if f2 < f1 or (f1 != f1 and f2 == f2):
+                params, k = p2, k2
+                fit_info["hrfRefitKept"] = True
+    ctx.hrf_index = k
+    fit_info["hrfIndex"] = k
+    return params
+
+
+def _check_prefit_kind(pre, ctx):
+    """A prefit given (or kept) must have been computed with this fit's HRF option: n x T for
+    'canonical', K x n x T for 'GLMsingle library'."""
+    nd = np.ndim(pre.modelResponse)
+    if ctx.library and nd != 3:
+        raise ValueError("(pRFFit) the prefit given was computed with hrfType 'canonical'; this "
+                         "fit's hrfType is 'GLMsingle library'")
+    if not ctx.library and nd == 3:
+        raise ValueError("(pRFFit) the prefit given was computed with hrfType 'GLMsingle "
+                         "library'; this fit's hrfType is 'canonical'")
+
+
+def _prefit_hrfs(pre) -> list:
+    """The library HRFs (1-based) of a joint prefit's slabs: its hrfIndices, else 1..K."""
+    h = pre.get("hrfIndices") if hasattr(pre, "get") else None
+    if h is not None and np.size(h):
+        return [int(k) for k in np.ravel(np.asarray(h, dtype=float))]
+    return list(range(1, int(np.shape(pre.modelResponse)[0]) + 1))
+
+
+def _library_prefit_size(ctx) -> int:
+    """How many library HRFs a prefit computed by this call holds: all 20, but the forced HRF's
+    alone for a call given hrfIndex (outside the interrogator, whose prefit is kept for its next
+    clicks)."""
+    return HL.LIBRARY_SIZE if (ctx.hrf_forced is None or ctx.interrogator) else 1
+
+
+def _hrf_suffix(ctx) -> str:
+    """The verbose line's end with the GLMsingle library: the fit's hrfIndex ('' otherwise)."""
+    return " hrfIndex=%i" % ctx.hrf_index if ctx.library and ctx.hrf_index is not None else ""
 
 
 def _best_start(fun, cands, init, series, fp, algorithm):
@@ -1511,13 +2068,15 @@ def _literal(ctx, model_name):
 
 
 def _key_model(key):
-    """The model part of an interrogator prefit key: the model file and its power choice."""
-    return key[2:4]
+    """The model part of an interrogator prefit key: the model file, its power choice and the
+    HRF option (hrfType)."""
+    return key[2:5]
 
 
 def _interrogator_prefit_key(v, scan_num, fp, model=None, literal=None):
     """What the interrogator's prefit was computed from (the port keeps it for these only): the
     group, scan, the model file (default: fp's) and -- pRF_DoG_CSS -- its power (``literal``),
+    the HRF option (hrfType: 'canonical' or 'GLMsingle library', whose prefit is the joint one),
     the settings that shape the model responses."""
     group = None
     if v is not None:
@@ -1531,5 +2090,5 @@ def _interrogator_prefit_key(v, scan_num, fp, model=None, literal=None):
              "junkFrames")
     vals = tuple((n, _hashable(fp.get(n))) for n in names)
     return (group, _scalar(scan_num) if not _empty(scan_num) else None,
-            model if model is not None else _model_name(fp), literal,
+            model if model is not None else _model_name(fp), literal, HL.hrf_type(fp),
             _hashable(_row(fp.initParams)[3:])) + vals

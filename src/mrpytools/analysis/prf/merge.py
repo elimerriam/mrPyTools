@@ -11,7 +11,10 @@ their mergeFunction).
 * For the analysis (params a struct, data its ``d`` cell): a scan only the old analysis had is
   added to the merged scan list (with its tseriesFile and scanParams) with its ``d``; for a scan
   both had, the merged ``d`` holds the new voxels' linearCoords, params and r followed by those of
-  the old voxels the new run did not compute (in their sorted linear order, MATLAB's setdiff).
+  the old voxels the new run did not compute (in their sorted linear order, MATLAB's setdiff) --
+  and, for an analysis fitted with the port's own hrfType 'GLMsingle library', its hrfIndex
+  (each voxel's library HRF) in the same order (NaN for voxels of a d without one); its other
+  fields (hrfLibrary among them) are the new d's, as MATLAB's.
 
 A scan only in the old file whose ``d`` is missing (MATLAB errors indexing it) keeps the new
 analysis' ``d``; an old analysis without ``d`` for a scan both computed keeps the new one's.
@@ -25,7 +28,11 @@ instead of joining them -- :class:`ModelMismatch`, a ``filesave.MergeRefused``: 
 Merge says why (mlr.warn) and saves nothing, the file unchanged, the new analysis kept in the
 view. MATLAB's horzcat of the two params stops when their lengths differ (7 against 8) and
 silently mixes two models of the same length. The driver's Continue makes the same comparison
-before it computes anything (:func:`fits_of`, :func:`first_mismatch`).
+before it computes anything (:func:`fits_of`, :func:`first_mismatch`). **Nor are the fits of two
+HRF settings** (:class:`HRFMismatch`, a ModelMismatch): when both analyses hold fits and their
+params' hrfType differ (:func:`analysis_hrf_type`: 'canonical' -- also without the field, as
+MATLAB makes analyses -- or 'GLMsingle library'), the same refusal; the driver's Continue
+checks it before computing too. MATLAB's pRFMergeParams knows no hrfType.
 """
 
 from __future__ import annotations
@@ -36,13 +43,18 @@ from ...edit.filesave import MergeRefused
 from ...io.matfile import MatStruct, is_empty
 from ...mlab import as_cell_items, cell_row
 
-__all__ = ["pRFMergeParams", "prf_merge_params", "ModelMismatch", "check_models", "fits_of",
-           "first_mismatch", "describe_fits"]
+__all__ = ["pRFMergeParams", "prf_merge_params", "ModelMismatch", "HRFMismatch", "check_models",
+           "fits_of", "first_mismatch", "describe_fits", "analysis_hrf_type"]
 
 
 class ModelMismatch(MergeRefused):
     """pRFMergeParams refuses to join the fits of two models into one analysis (saveAnalysis'
     Merge reports it and saves nothing: edit/filesave.py MergeRefused)."""
+
+
+class HRFMismatch(ModelMismatch):
+    """pRFMergeParams refuses to join the fits of two HRF settings (hrfType 'canonical' and
+    'GLMsingle library') into one analysis."""
 
 
 def _iscell(x) -> bool:
@@ -77,13 +89,39 @@ def _vec(x) -> np.ndarray:
     return np.ravel(np.asarray(x, dtype=float), order="F")
 
 
+def _per_voxel(x, n) -> np.ndarray:
+    """A d's per-voxel row (hrfIndex) as n values: NaN where it is missing or of another
+    length."""
+    v = _vec(x)
+    return v if v.size == n else np.full(n, np.nan)
+
+
 def _rf_type(params) -> str:
+    fit = _fit_struct(params)
+    rf = fit.get("rfType") if isinstance(fit, MatStruct) else None
+    return "gaussian" if rf is None or _empty(rf) else str(rf)
+
+
+def _fit_struct(params):
+    """``params.pRFFit`` (the first element of a struct array), or None."""
     fit = params.get("pRFFit") if isinstance(params, MatStruct) else None
     if fit is not None and not isinstance(fit, MatStruct):
         items = _items(fit)
         fit = items[0] if items else None
-    rf = fit.get("rfType") if isinstance(fit, MatStruct) else None
-    return "gaussian" if rf is None or _empty(rf) else str(rf)
+    return fit if isinstance(fit, MatStruct) else None
+
+
+def analysis_hrf_type(params) -> str:
+    """The HRF setting of a pRF analysis' ``params``: hrflibrary.hrf_type of its pRFFit --
+    'canonical' (pRFv2's gamma HRF; also without the field or without pRFFit, as MATLAB makes
+    analyses) or 'GLMsingle library' (the port's own) --; a stored value that is neither, as
+    text (it differs from both)."""
+    from .hrflibrary import hrf_type
+    fit = _fit_struct(params)
+    try:
+        return hrf_type(fit)
+    except ValueError:
+        return repr(fit.get("hrfType"))
 
 
 def _fits(rf_type, d):
@@ -147,13 +185,23 @@ def describe_fits(x) -> str:
 
 def check_models(oldParams, newParams, oldData, newData):
     """Raise :class:`ModelMismatch` when the old analysis' scans (``oldData``, its d cell) and
-    the new one's (``newData``) hold fits of different models or parameter sets (module
-    docstring); nothing when they agree or hold none."""
-    seen = (fits_of("the analysis in the file", oldParams, oldData)
-            + fits_of("this analysis", newParams, newData))
-    bad = first_mismatch(seen)
+    the new one's (``newData``) hold fits of different models or parameter sets, and
+    :class:`HRFMismatch` when both hold fits and their params' hrfType differ
+    (:func:`analysis_hrf_type`) (module docstring); nothing when they agree or hold none."""
+    old = fits_of("the analysis in the file", oldParams, oldData)
+    new = fits_of("this analysis", newParams, newData)
+    bad = first_mismatch(old + new)
     if bad is not None:
         raise ModelMismatch(_mismatch_text(*bad))
+    if old and new:
+        h_old, h_new = analysis_hrf_type(oldParams), analysis_hrf_type(newParams)
+        if h_old != h_new:
+            raise HRFMismatch(
+                "(pRFMergeParams) Not merged: the analysis in the file holds fits made with "
+                "hrfType '%s', this analysis fits made with hrfType '%s' -- one analysis cannot "
+                "hold the fits of two HRF settings. The file is unchanged; the new analysis "
+                "stays in the view (File > Analysis > Save can save it under another name)."
+                % (h_old, h_new))
 
 
 def _mismatch_text(a, b) -> str:
@@ -253,6 +301,12 @@ def pRFMergeParams(groupName, oldParams, newParams, oldData=None, newData=None):
                 nr = np.asarray(nd.r, dtype=float)
                 orr = orr.reshape(old_lin.size, -1) if orr.size else orr.reshape(0, nr.shape[1])
                 md.r = np.vstack([nr.reshape(new_lin.size, -1), orr[missing, :]])
+                if "hrfIndex" in od or "hrfIndex" in nd:
+                    # (the port's own hrfType 'GLMsingle library': each voxel's HRF, joined as
+                    # the params are -- NaN for the voxels of a d that has none)
+                    md.hrfIndex = np.concatenate([
+                        _per_voxel(nd.get("hrfIndex"), new_lin.size),
+                        _per_voxel(od.get("hrfIndex"), old_lin.size)[missing]]).reshape(1, -1)
                 _set(merged_d, s, md)
         merged_p[name] = np.asarray(scans, dtype=float).reshape(1, -1)
         merged_p.tseriesFile = cell_row(tseries)

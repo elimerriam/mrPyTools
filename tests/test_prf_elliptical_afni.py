@@ -1,15 +1,17 @@
 """AFNI's elliptical pRF model against mrPyTools': the reference suite 'afniprf6'.
 
-validation/afni_prf6_check.tcsh -- run once on a Mac with AFNI (README.md, "Elliptical pRF: the
+validation/afni_prf6_check.sh -- run once on a Mac with AFNI (README.md, "Elliptical pRF: the
 AFNI reference"; NOT RUN YET: until then these tests are proven only on the fake references
-below) -- writes validation/reference_afniprf6.nii and its sidecar reference_afniprf6.json:
+and the stand-in runs below) -- writes validation/reference_afniprf6.nii and its sidecar
+reference_afniprf6.json:
 AFNI's own 2-D Gaussian images (the Gauss file AFNI_MODEL_PRF_GAUSS_FILE names) and model time
 courses (get_afni_model_PRF_6 with a delta 'HRF') of Conv_PRF_6 -- version 1.2 of 20 Jun 2018,
 the ellipse as corrected after Silson, Reynolds, Kravitz & Baker (2018, J Neurosci 38:2294;
 correction 38:9303) -- and of the pre-2018 model AFNI keeps as Conv_PRF_6_BAD (optional: a cmake
 build of AFNI may not make get_afni_model_PRF_6_BAD; the sidecar then says so and the two tests
-of the pre-2018 model skip with that reason), for a designed table of parameters (the script's
-here-document 'cases.txt'). The suite's tests (class :class:`TestAgainstAfni`):
+of the pre-2018 model skip with that reason), for a designed table of parameters
+(validation/afni_prf6_cases.txt, beside the script). The suite's tests (class
+:class:`TestAgainstAfni`):
 
 1. infer AFNI's pixel -> (x, y) mapping from the designed off-centre CIRCULAR cases alone: each
    of the eight axis permutations / flips, with either pixel convention (x = +-1 at the centres
@@ -41,14 +43,19 @@ here-document 'cases.txt'). The suite's tests (class :class:`TestAgainstAfni`):
 
 Without the reference these tests skip with the suite's reason (fail with --require-reference).
 The self-tests below the class are not part of the suite: they run everywhere and prove the
-checks on fake references made here, in the script's exact format (its JSON writer, the awk
-program in its here-document, makes the sidecar), from a transcription of AFNI's source
+checks on fake references made here, in the script's exact format (its JSON writer,
+validation/afni_prf6_sidecar.awk, makes the sidecar), from a transcription of AFNI's source
 (model_conv_PRF_6.c's get_ABC and compute_e_x_grid in float32): the checks -- and the suite's
 test methods themselves -- pass on a correct fake (with a flipped axis, and transposed as a
 whole; with get_afni_model_PRF_6_BAD printing 100, 83 or 50 values, or absent: its tests then
 skip) and fail on one with the wrong sign of theta, the ratio along the other axis, the
 elliptical images transposed, a pre-2018 model of the corrected convention, or a
-get_afni_model_PRF_6_BAD that printed too few values (a readable message).
+get_afni_model_PRF_6_BAD that printed too few values (a readable message). And they run the
+script itself (where a POSIX sh is: the system's /bin/sh and tools, on a Mac those the user's
+run uses) with stand-in AFNI programs (:data:`STANDIN_SOURCE`, drawing the documented v1.2
+ellipse; never AFNI, never git) and its test-only output folder: the reference it writes, the
+failures it records, the cases where it writes nothing (stimulus or 3dTcat failing, an
+interrupt, no AFNI), and every test of the suite on its output.
 """
 
 import functools
@@ -57,8 +64,12 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
+import sys
+import time
 
 import numpy as np
 import pytest
@@ -71,7 +82,11 @@ from mrpytools.io.matfile import MatStruct
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS_DIR)
-SCRIPT = os.path.join(REPO, "validation", "afni_prf6_check.tcsh")
+VALIDATION = os.path.join(REPO, "validation")
+SCRIPT = os.path.join(VALIDATION, "afni_prf6_check.sh")
+#: the files beside the script that it reads: the parameter table, the sidecar's JSON writer
+CASES_FILE = os.path.join(VALIDATION, "afni_prf6_cases.txt")
+SIDECAR_AWK = os.path.join(VALIDATION, "afni_prf6_sidecar.awk")
 SUITE = R.SUITES["afniprf6"]
 
 #: float32's unit roundoff: AFNI computes the exponent, e^-x and the scaled grid in float
@@ -80,7 +95,7 @@ U = 2.0 ** -24
 #: the pixel -> (x, y) mapping expected from AFNI's source -- model_conv_PRF_6.c's
 #: compute_e_x_grid: x from the first pixel index i, y from the second j, both ``ix*wscale -
 #: 1.0`` with ``wscale = 2.0/(nx-1.0)`` -- asserted against AFNI's own images (the user's run of
-#: validation/afni_prf6_check.tcsh confirms it, or the test fails and says what they hold)
+#: validation/afni_prf6_check.sh confirms it, or the test fails and says what they hold)
 EXPECTED_MAPPING = ("+i", "+j", "centres")
 #: a convention: (the major axis at theta = 0 along 'x' or 'y', the rotation 'ccw' or 'cw', the
 #: cross term '2B' or 'B'): Conv_PRF_6 version 1.2 -- models.elliptical_rf's
@@ -735,21 +750,17 @@ def _script_text():
         return f.read()
 
 
-def _heredoc(name):
-    m = re.search(r"^cat > " + re.escape(name) + r" << '(EOT_\w+)'\n(.*?)^\1$", _script_text(),
-                  re.M | re.S)
-    assert m is not None, f"{SCRIPT} has no here-document writing {name}"
-    return m.group(2)
-
-
 def script_cases() -> list:
-    """The script's parameter table: dicts of strings, as the script passes them to AFNI."""
+    """The script's parameter table (validation/afni_prf6_cases.txt; # lines are comments):
+    dicts of strings, as the script passes them to AFNI, the purpose's words joined by single
+    spaces (as the script joins them)."""
     rows = []
-    for line in _heredoc("cases.txt").splitlines():
-        w = line.split()
-        if w:
-            rows.append(dict(zip(("name", "role", "A", "x", "y", "sigma", "sigrat", "theta"),
-                                 w[:8]), purpose=" ".join(w[8:])))
+    with open(CASES_FILE, encoding="utf-8") as f:
+        for line in f:
+            w = line.split()
+            if w and not w[0].startswith("#"):
+                rows.append(dict(zip(("name", "role", "A", "x", "y", "sigma", "sigrat", "theta"),
+                                     w[:8]), purpose=" ".join(w[8:])))
     return rows
 
 
@@ -824,8 +835,9 @@ def make_fake_reference(root, *, mapping=("-i", "+j", "centres"), theta_sign=1.0
                         old_version="old", fail=(), bad=True, bad_length=100):
     """A fake reference in the script's exact format, in ``root``/validation: the NIfTI as
     3dTcat writes it (float32, n x n x 1 x N: the stimulus frames, then each run's Gauss file:
-    Gaussian, first mask) and the sidecar made by the script's own awk program from the records
-    the script writes. The fake AFNI computes the corrected model with :func:`afni_gaussian` --
+    Gaussian, first mask) and the sidecar made by the script's own awk program
+    (validation/afni_prf6_sidecar.awk) from the records the script writes. The fake AFNI computes
+    the corrected model with :func:`afni_gaussian` --
     theta multiplied by ``theta_sign`` plus ``theta_shift`` to break it --, the pre-2018 one with
     ``old_version`` ('1.2': as if the pre-2018 model were the corrected one), its time courses
     ``bad_length`` values long (get_afni_model_PRF_6_BAD takes no NT: how many it prints is its
@@ -848,8 +860,8 @@ def make_fake_reference(root, *, mapping=("-i", "+j", "centres"), theta_sign=1.0
             f.write(text)
     write("afni_ver.txt", "Precompiled binary fake: Dec  3 2026 (Version AFNI_26.9.99 'Fake')\n")
     write("uname.txt", "Darwin fake 27.2.0 arm64\n")
-    rec = ["r\tformat\t1", "s\tsuite\tafniprf6", "s\tscript\tafni_prf6_check.tcsh",
-           "r\tscript_version\t2", "r\targuments\t[]", "s\tdate\t2026-12-03 12:00:00",
+    rec = ["r\tformat\t1", "s\tsuite\tafniprf6", "s\tscript\tafni_prf6_check.sh",
+           "r\tscript_version\t3", "r\targuments\t[]", "s\tdate\t2026-12-03 12:00:00",
            "s\tutc_offset\t-0500", "s\tplatform\tDarwin arm64", "f\tuname\tuname.txt",
            "f\tafni_version\tafni_ver.txt", "r\tmrpytools_commit\tnull",
            "r\tmrpytools_modified\tnull"]
@@ -911,8 +923,7 @@ def make_fake_reference(root, *, mapping=("-i", "+j", "centres"), theta_sign=1.0
     rec += [f"r\tn_volumes\t{data.shape[2]}", "s\tnifti\treference_afniprf6.nii",
             f"s\tnifti_sha256\t{sha}"]
     write("records.tsv", "\n".join(rec) + "\n")
-    write("make_json.awk", _heredoc("make_json.awk"))
-    p = subprocess.run([awk, "-f", "make_json.awk", "records.tsv"], cwd=work,
+    p = subprocess.run([awk, "-f", SIDECAR_AWK, "records.tsv"], cwd=work,
                        env=dict(os.environ, LC_ALL="C"), capture_output=True, text=True,
                        timeout=60)
     assert p.returncode == 0 and p.stdout, p.stderr
@@ -943,7 +954,7 @@ def test_the_scripts_table_is_valid():
         assert c["role"] in ("mapping", "circle", "ellipse"), c
         assert 0 < s <= 1 and r >= 1 and -math.pi / 2 <= t < math.pi / 2, c
         assert abs(x) <= 1 and abs(y) <= 1 and A != 0 and c["purpose"], c
-        assert re.fullmatch(r"[A-Za-z0-9 .,:=+/_-]+", c["purpose"]), c   # (no tcsh specials)
+        assert re.fullmatch(r"[A-Za-z0-9 .,:=+/_-]+", c["purpose"]), c   # (plain text)
         assert all(re.fullmatch(r"-?\d+(\.\d+)?", c[k]) for k in ("A", "x", "y", "sigma",
                                                                  "sigrat", "theta")), c
         assert (c["role"] == "ellipse") == (r != 1), c
@@ -1013,9 +1024,10 @@ def test_the_fake_writes_the_scripts_records(tmp_path):
 
 
 def test_the_scripts_json_writer(tmp_path):
-    """The sidecar a fake run makes with the script's own awk program is valid JSON with
-    everything the checks read -- each run's n_values counted from its output --; the reader of
-    the suite takes it (with the NIfTI) as it is."""
+    """The sidecar a fake run makes with the script's own awk program
+    (validation/afni_prf6_sidecar.awk) is valid JSON with everything the checks read -- each
+    run's n_values counted from its output --; the reader of the suite takes it (with the NIfTI)
+    as it is."""
     nii = make_fake_reference(str(tmp_path), fail=("e_t0/bad",))
     ref = R.read_sidecar_reference(SUITE, nii)
     meta = ref.meta
@@ -1163,3 +1175,467 @@ def test_the_pre_2018_check_rejects_a_pre_2018_model_of_the_corrected_convention
     assert suite_outcomes(chk)["test_the_pre_2018_model"].startswith(
         "failed: Conv_PRF_6_BAD is the convention ('x', 'ccw', '2B'), where ('y', 'cw', 'B') "
         "was expected")
+
+
+# ==============================================================================================
+# the script itself, run with stand-in AFNI programs (no AFNI, no git)
+# ==============================================================================================
+#: where the script's own tools come from in these runs: the system's folders (sh, awk, grep,
+#: mktemp, ...: on a Mac its /bin/sh and BSD tools, those the user's run uses) -- not the
+#: caller's PATH, which may hold AFNI's folder: only the stand-ins answer to AFNI's names
+SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+STANDIN_PROGRAMS = ("3dcalc", "3dTcat", "3dinfo", "afni", "get_afni_model_PRF_6",
+                    "get_afni_model_PRF_6_BAD", "git")
+#: the commit the stand-in git reports (git itself never runs here)
+STANDIN_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+#: the stand-in programs, one Python file run by a sh wrapper per program name
+STANDIN_SOURCE = r'''"""Stand-ins for the AFNI programs validation/afni_prf6_check.sh runs
+(written into a test folder by tests/test_prf_elliptical_afni.py; no AFNI needed).
+
+Each program name on the PATH is a sh wrapper that runs this file with its own name first. They
+do what the script relies on: exit statuses; the files they create (-prefix NAME: NAME+orig.HEAD,
+here a JSON header, and NAME+orig.BRIK, float32 in Fortran order; a prefix ending in .nii: a real
+NIfTI, written with mrpytools.io.nifti from MRPY_STANDIN_SRC); what they print (3dinfo -nt/-nv
+the count, NO-DSET for a missing dataset; afni -ver one line; the model programs the time course
+on stdout, one value per line as C's "%f", AFNI-like notes and the model's version line on
+stderr). 3dcalc evaluates the script's expressions (within, cos, sin, PI, i j k l, a) on its
+grid. The model programs check the AFNI environment the script must set, draw the documented
+ellipse in AFNI's arithmetic (model_conv_PRF_6.c's get_ABC and compute_e_x_grid, version 1.2;
+the pre-2018 model as the v1.2 help describes the fix) with x from the first pixel index and y
+from the second, -1 + 2k/(n-1), write the Gauss file AFNI_MODEL_PRF_GAUSS_FILE names (the
+Gaussian, the first stimulus mask) and print A times the Gaussian summed over each frame's mask,
+demeaned. config.json beside this file: runs that fail, write no Gauss file or block until a
+signal; 3dcalc and 3dTcat prefixes that fail; what 3dinfo prints for a dataset; how many values
+get_afni_model_PRF_6_BAD prints; git's answers (git_commit null: git fails). Every call is
+appended to calls.jsonl beside this file.
+"""
+import json
+import math
+import os
+import struct
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+VERSION = "++ {prog}: AFNI version=AFNI_26.9.99 (stand-in) [64-bit]"
+AFNI_VER = "Precompiled binary stand-in: Dec  3 2026 (Version AFNI_26.9.99 'Stand-in')"
+ENV = {"AFNI_DONT_LOGFILE": "YES", "AFNI_COMPRESSOR": "NONE", "AFNI_AUTOGZIP": "NO",
+       "AFNI_VERSION_CHECK": "NO", "AFNI_MODEL_DEBUG": "0", "AFNI_MODEL_DITER": "-1",
+       "AFNI_MODEL_HELP_ALL": "NO", "AFNI_MODEL_HELP_CONV_PRF_6": "NO",
+       "AFNI_MODEL_HELP_CONV_PRF_6_BAD": "NO", "AFNI_CONVMODEL_REF": "delta.1D",
+       "AFNI_MODEL_PRF_STIM_DSET": "stim+orig", "AFNI_MODEL_PRF_ON_GRID": "NO",
+       "AFNI_MODEL_PRF_PRECOMPUTE_EX": "NO"}
+DATASET_ENV = ("AFNI_DONT_LOGFILE", "AFNI_COMPRESSOR", "AFNI_AUTOGZIP")
+
+
+def config():
+    with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def die(msg, status=1):
+    sys.stderr.write(f"** FATAL ERROR: {msg}\n")
+    sys.exit(status)
+
+
+def check_env(names):
+    for k in names:
+        if os.environ.get(k) != ENV[k]:
+            die(f"stand-in: {k} is {os.environ.get(k)!r}, the script sets {ENV[k]!r}")
+
+
+def exists(name):
+    return os.path.isfile(name if name.endswith(".nii") else name + ".HEAD")
+
+
+def volumes(name):
+    if name.endswith(".nii"):
+        with open(name, "rb") as f:
+            raw = f.read(348)
+        endian = "<" if struct.unpack("<i", raw[:4])[0] == 348 else ">"
+        dim = struct.unpack(endian + "8h", raw[40:56])
+        return dim[4] if dim[0] >= 4 else 1
+    with open(name + ".HEAD", encoding="utf-8") as f:
+        return int(json.load(f)["nv"])
+
+
+def read_dset(name):
+    import numpy as np
+    if name.startswith("jRandomDataset:"):
+        return np.zeros(tuple(int(v) for v in name.split(":", 1)[1].split(","))), None
+    if name.endswith(".nii") or not exists(name):
+        die(f"stand-in: can't open dataset '{name}'")
+    with open(name + ".HEAD", encoding="utf-8") as f:
+        h = json.load(f)
+    data = np.fromfile(name + ".BRIK", dtype="<f4")
+    return data.reshape((h["nx"], h["ny"], h["nz"], h["nv"]), order="F").astype(float), h["datum"]
+
+
+def write_dset(prefix, data, datum):
+    import numpy as np
+    data = np.asarray(data, dtype=float)
+    if prefix.endswith(".nii"):
+        if os.path.exists(prefix):
+            die(f"output dataset name '{prefix}' conflicts with existing file")
+        sys.path.insert(0, os.environ["MRPY_STANDIN_SRC"])
+        from mrpytools.io import nifti
+        nifti.write_nifti(prefix, data.astype(np.float32))
+        return
+    head, brik = prefix + "+orig.HEAD", prefix + "+orig.BRIK"
+    if os.path.exists(head) or os.path.exists(brik):
+        die(f"output dataset name '{prefix}+orig' conflicts with existing file")
+    if datum == "byte":
+        data = np.clip(np.rint(data), 0, 255)
+    data.astype("<f4").ravel(order="F").tofile(brik)
+    nx, ny, nz, nv = data.shape
+    with open(head, "w", encoding="utf-8") as f:
+        json.dump({"nx": nx, "ny": ny, "nz": nz, "nv": nv, "datum": datum}, f)
+    sys.stderr.write(f"++ Output dataset ./{prefix}+orig.BRIK\n")
+
+
+def options(argv, flags=()):
+    """-name value pairs and value-less flags, the rest positional."""
+    opts, rest, k = {}, [], 0
+    while k < len(argv):
+        if argv[k] in flags:
+            opts[argv[k]] = True
+            k += 1
+        elif argv[k].startswith("-") and k + 1 < len(argv):
+            opts[argv[k]] = argv[k + 1]
+            k += 2
+        else:
+            rest.append(argv[k])
+            k += 1
+    return opts, rest
+
+
+def calc(argv):
+    import numpy as np
+    if argv == ["-ver"]:
+        print(AFNI_VER)
+        return 0
+    check_env(DATASET_ENV)
+    opts, rest = options(argv, flags=("-nscale",))
+    if rest or not {"-a", "-prefix", "-expr"} <= set(opts):
+        die(f"3dcalc stand-in: cannot read the arguments {argv}")
+    sys.stderr.write(VERSION.format(prog="3dcalc") + "\n")
+    if opts["-prefix"] in config().get("fail_calc", []):
+        die(f"stand-in failure of 3dcalc -prefix {opts['-prefix']}")
+    a, _ = read_dset(opts["-a"])
+    i, j, k, l = np.meshgrid(*(np.arange(s) for s in a.shape), indexing="ij")
+    ns = {"i": i, "j": j, "k": k, "l": l, "a": a, "PI": math.pi, "cos": np.cos, "sin": np.sin,
+          "within": lambda v, lo, hi: ((v >= lo) & (v <= hi)).astype(float)}
+    value = eval(opts["-expr"], {"__builtins__": {}}, ns)
+    write_dset(opts["-prefix"], np.broadcast_to(value, a.shape), opts.get("-datum", "float"))
+    return 0
+
+
+def tcat(argv):
+    import numpy as np
+    check_env(DATASET_ENV)
+    opts, rest = options(argv)
+    if "-prefix" not in opts or not rest:
+        die(f"3dTcat stand-in: cannot read the arguments {argv}")
+    sys.stderr.write(VERSION.format(prog="3dTcat") + "\n")
+    if opts["-prefix"] in config().get("fail_tcat", []):
+        die(f"stand-in failure of 3dTcat -prefix {opts['-prefix']}")
+    parts = [read_dset(name) for name in rest]
+    datum = "byte" if all(d == "byte" for _, d in parts) else "float"
+    write_dset(opts["-prefix"], np.concatenate([p for p, _ in parts], axis=3), datum)
+    return 0
+
+
+def info(argv):
+    if len(argv) != 2 or argv[0] not in ("-nt", "-nv"):
+        die(f"3dinfo stand-in: cannot read the arguments {argv}")
+    forced = config().get("info_print", {})
+    if argv[1] in forced:
+        print(forced[argv[1]])
+    else:
+        print(volumes(argv[1]) if exists(argv[1]) else "NO-DSET")
+    return 0
+
+
+def afni(argv):
+    if argv != ["-ver"]:
+        die(f"afni stand-in: only -ver, not {argv}")
+    print(AFNI_VER)
+    return 0
+
+
+def git(argv):
+    cfg = config()
+    if cfg.get("git_commit") is None:
+        sys.stderr.write("fatal: not a git repository (stand-in)\n")
+        return 128
+    if "rev-parse" in argv:
+        print(cfg["git_commit"])
+    elif "status" in argv:
+        sys.stdout.write(cfg.get("git_status", ""))
+    return 0
+
+
+def gaussian(n, params, version):
+    """compute_e_x_grid with get_ABC in AFNI's arithmetic: float parameters, A B C and the
+    offsets in double, the exponent rounded to float, exp in double rounded to float, scaled to
+    unit sum; 'old': R2 on the other terms and B for 2B."""
+    import numpy as np
+    x0, y0, sigma, sigrat, theta = (float(np.float32(float(v))) for v in params)
+    R2 = sigrat * sigrat
+    R2S2 = 2 * R2 * sigma * sigma
+    C2, S2 = math.cos(theta) ** 2, math.sin(theta) ** 2
+    B = (1.0 - R2) * math.sin(2 * theta) / (2.0 * R2S2)
+    v = np.arange(n, dtype=float) * (2.0 / (n - 1.0)) - 1.0
+    xoff = np.repeat(v[:, None], n, axis=1) - x0
+    yoff = np.repeat(v[None, :], n, axis=0) - y0
+    if version == "1.2":
+        A, C = (C2 + R2 * S2) / R2S2, (S2 + R2 * C2) / R2S2
+        ev = A * xoff * xoff + 2 * B * xoff * yoff + C * yoff * yoff
+    else:
+        A, C = (R2 * C2 + S2) / R2S2, (R2 * S2 + C2) / R2S2
+        ev = A * xoff * xoff + B * xoff * yoff + C * yoff * yoff
+    ev = ev.astype(np.float32)
+    ev[ev < 0] = 0
+    expval = np.exp(-ev.astype(np.float64))
+    e = expval.astype(np.float32).astype(np.float64)
+    return (e * (1.0 / expval.sum())).astype(np.float32)
+
+
+def model(prog, argv):
+    bad = prog.endswith("_BAD")
+    if len(argv) != (6 if bad else 7):
+        die(f"{prog} stand-in: {len(argv)} arguments ({' '.join(argv)})")
+    check_env(ENV)
+    gauss_file = os.environ.get("AFNI_MODEL_PRF_GAUSS_FILE", "")
+    run = gauss_file[len("gauss_"):]
+    with open(os.environ["AFNI_CONVMODEL_REF"], encoding="utf-8") as f:
+        if f.read().split() != ["1"]:
+            die("stand-in: AFNI_CONVMODEL_REF does not hold the single value 1")
+    sys.stderr.write("-- PRF: have REF delta.1D\n")
+    cfg = config()
+    if run in cfg.get("block_runs", []):
+        open(os.path.join(HERE, "blocked"), "w").close()
+        time.sleep(120)
+    if run in cfg.get("fail_runs", []):
+        die(f"stand-in failure of {prog} for {gauss_file}")
+    import numpy as np
+    stim, _ = read_dset(os.environ["AFNI_MODEL_PRF_STIM_DSET"])
+    frames = stim[:, :, 0, :] != 0
+    n, nt = frames.shape[0], frames.shape[2]
+    length = int(cfg.get("bad_length", 100)) if bad else int(argv[0])
+    sys.stderr.write("++ model_conv_PRF_6_BAD, version 1.1 (stand-in)\n" if bad else
+                     "++ model_conv_PRF_6, version 1.2, 20 Jun, 2018\n")
+    g = gaussian(n, argv[-5:], "old" if bad else "1.2")
+    if run not in cfg.get("nogauss_runs", []):
+        mask = frames[:, :, 0].astype(float)
+        write_dset(gauss_file, np.stack([g, mask], axis=2)[:, :, None, :], "float")
+    sums = [g.astype(np.float64)[frames[:, :, t]].sum() for t in range(min(nt, length))]
+    ts = np.zeros(length, np.float32)
+    ts[:len(sums)] = (np.float64(np.float32(float(argv[-6]))) * np.array(sums)).astype(np.float32)
+    ts = (ts.astype(np.float64) - ts.astype(np.float64).sum() / ts.size).astype(np.float32)
+    sys.stdout.write("".join(f"{v:f}\n" for v in ts))
+    return 0
+
+
+def main(prog, argv):
+    with open(os.path.join(HERE, "calls.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"prog": prog, "argv": argv, "cwd": os.getcwd(), "env": {
+            k: v for k, v in os.environ.items() if k.startswith("AFNI_")}}) + "\n")
+    table = {"3dcalc": calc, "3dTcat": tcat, "3dinfo": info, "afni": afni, "git": git}
+    if prog in table:
+        return table[prog](argv)
+    return model(prog, argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1], sys.argv[2:]))
+'''
+
+
+def _default_signals():
+    """In the script's process (before exec): INT, TERM and HUP as the defaults, also when
+    pytest runs with them ignored (a background job: a shell cannot trap a signal ignored on
+    entry)."""
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, signal.SIG_DFL)
+
+
+def run_script(root, *, standins=True, bad=True, signal_after_block=None, **config):
+    """Run validation/afni_prf6_check.sh with the system's sh from an empty folder, the
+    stand-ins first on the PATH (else :data:`SYSTEM_PATH` alone), its test-only output folder
+    (MRPY_AFNI_PRF6_TEST_OUTDIR: nothing goes into validation/) and TMPDIR, HOME of their own.
+    ``config``: the stand-ins' config.json (``git_commit`` :data:`STANDIN_COMMIT` by default);
+    ``bad`` False: no get_afni_model_PRF_6_BAD; ``standins`` False: no stand-in at all;
+    ``signal_after_block``: a signal sent to the script's process group once a run of
+    ``block_runs`` has started. A dict: ``status``, ``log`` (stdout and stderr), and the
+    folders ``bin``, ``tmproot``, ``out``, ``cwd``, ``home``."""
+    sh = shutil.which("sh", path=SYSTEM_PATH)
+    if sh is None or os.name == "nt":
+        pytest.skip(f"no POSIX sh in {SYSTEM_PATH}: the script cannot run here")
+    left_out = [p for p in STANDIN_PROGRAMS if p != "git"
+                and (not standins or (p.endswith("_BAD") and not bad))]
+    found = [p for p in left_out if shutil.which(p, path=SYSTEM_PATH)]
+    if found:
+        pytest.skip(f"{found} in {SYSTEM_PATH}: a real AFNI program would answer for a stand-in "
+                    "left out")
+    d = {k: os.path.join(root, k) for k in ("bin", "tmproot", "out", "cwd", "home")}
+    for p in d.values():
+        os.makedirs(p)
+    standin = os.path.join(d["bin"], "standin.py")
+    with open(standin, "w", encoding="utf-8") as f:
+        f.write(STANDIN_SOURCE)
+    for name in STANDIN_PROGRAMS:
+        if standins and name not in left_out:
+            path = os.path.join(d["bin"], name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(standin)} "
+                        f'{name} "$@"\n')
+            os.chmod(path, 0o755)
+    config.setdefault("git_commit", STANDIN_COMMIT)
+    with open(os.path.join(d["bin"], "config.json"), "w", encoding="utf-8") as f:
+        json.dump(config, f)
+    env = {"PATH": d["bin"] + os.pathsep + SYSTEM_PATH, "HOME": d["home"], "TMPDIR": d["tmproot"],
+           "MRPY_AFNI_PRF6_TEST_OUTDIR": d["out"], "MRPY_STANDIN_SRC": os.path.join(REPO, "src")}
+    p = subprocess.Popen([sh, SCRIPT], cwd=d["cwd"], env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                         preexec_fn=_default_signals)
+    try:
+        if signal_after_block is not None:
+            marker, deadline = os.path.join(d["bin"], "blocked"), time.monotonic() + 120
+            while not os.path.exists(marker) and p.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            time.sleep(0.2)
+            if p.poll() is None:
+                os.killpg(p.pid, signal_after_block)
+        log, _ = p.communicate(timeout=300)
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+    return {"status": p.returncode, "log": log, **d}
+
+
+def _assert_only_the_outputs(r, *, written):
+    """The script's only traces: the two files in its output folder (when ``written``), no
+    temporary folder left, nothing where it ran or in HOME."""
+    expected = ["reference_afniprf6.json", "reference_afniprf6.nii"] if written else []
+    assert sorted(os.listdir(r["out"])) == expected, r["log"]
+    assert os.listdir(r["tmproot"]) == [], (os.listdir(r["tmproot"]), r["log"])
+    assert os.listdir(r["cwd"]) == [] and os.listdir(r["home"]) == [], r["log"]
+
+
+def _validation_files():
+    """The reference's two files in validation/ (their mtimes, None where missing)."""
+    paths = [os.path.join(VALIDATION, name) for name in SUITE.files()]
+    return [os.stat(p).st_mtime_ns if os.path.exists(p) else None for p in paths]
+
+
+def test_the_script_makes_a_reference_the_suite_passes(tmp_path):
+    """validation/afni_prf6_check.sh itself, with the system's sh and stand-in AFNI programs
+    that draw the documented v1.2 ellipse: exit 0; the two files in its test-only output folder
+    and nothing else anywhere (no temporary folder left, validation/ untouched); the sidecar has
+    exactly the fake references' fields (top level, cases, runs, in order), the script's name and
+    the stand-in git's commit, each run's arguments from validation/afni_prf6_cases.txt; the
+    stimulus is the test's transcription of the script's 3dcalc expressions; every stand-in ran
+    in the temporary folder; and every test of the suite passes on the result."""
+    before = _validation_files()
+    r = run_script(str(tmp_path / "run"))
+    assert r["status"] == 0, r["log"]
+    _assert_only_the_outputs(r, written=True)
+    assert _validation_files() == before
+    ref = R.read_sidecar_reference(SUITE, os.path.join(r["out"], "reference_afniprf6.nii"))
+    meta = ref.meta
+    fake = R.read_sidecar_reference(SUITE, make_fake_reference(str(tmp_path / "fake"))).meta
+    assert list(meta) == list(fake)
+    assert [list(c) for c in meta["cases"]] == [list(c) for c in fake["cases"]]
+    assert [list(c[m]) for c in meta["cases"] for m in MODELS] == \
+        [list(c[m]) for c in fake["cases"] for m in MODELS]
+    assert meta["script"] == SUITE.script and meta["suite"] == "afniprf6"
+    assert meta["mrpytools_commit"] == STANDIN_COMMIT and meta["mrpytools_modified"] is False
+    assert meta["afni_version"] == "Precompiled binary stand-in: Dec  3 2026 (Version " \
+                                   "AFNI_26.9.99 'Stand-in')"
+    assert meta["model_version"] == "++ model_conv_PRF_6, version 1.2, 20 Jun, 2018"
+    assert meta["failed"] == [] and meta["bad_available"] is True
+    assert meta["nifti_sha256"] == ref.sha256 and meta["n_volumes"] == 83 + 14 * 2 * 2
+    for c, row in zip(meta["cases"], script_cases(), strict=True):
+        params = " ".join(row[k] for k in ("A", "x", "y", "sigma", "sigrat", "theta"))
+        assert (c["name"], c["purpose"]) == (row["name"], row["purpose"])
+        assert c["fixed"]["arguments"] == f"83 {params}" and c["bad"]["arguments"] == params
+        assert c["fixed"]["n_values"] == 83 and c["bad"]["n_values"] == 100
+    chk = Check(AfniReference.from_sidecar(ref))
+    assert np.array_equal(chk.ref.stim, stimulus_frames())
+    with open(os.path.join(r["bin"], "calls.jsonl"), encoding="utf-8") as f:
+        where = {json.loads(line)["cwd"] for line in f}
+    assert len(where) == 1, where
+    work = where.pop()
+    assert os.path.realpath(os.path.dirname(work)) == os.path.realpath(r["tmproot"])
+    assert os.path.basename(work).startswith("afniprf6")
+    outcomes = suite_outcomes(chk)
+    assert set(outcomes.values()) == {"passed"} and len(outcomes) == 8, outcomes
+
+
+def test_the_script_records_failed_runs_and_goes_on(tmp_path):
+    """get_afni_model_PRF_6_BAD absent, git failing, one run failing and one exiting 0 without
+    a Gauss file: exit 2, both files written; the sidecar records the two failures (the second
+    with the script's note why), the missing program and no commit; the suite's run test fails
+    naming them, the two pre-2018 tests skip with the sidecar's reason, the rest pass."""
+    r = run_script(str(tmp_path / "run"), bad=False, git_commit=None,
+                   fail_runs=["c_big_fixed"], nogauss_runs=["e_small_fixed"])
+    assert r["status"] == 2, r["log"]
+    _assert_only_the_outputs(r, written=True)
+    assert "** c_big_fixed: FAILED, exit status 1" in r["log"]
+    assert "** e_small_fixed: FAILED, exit status 0" in r["log"]
+    assert "get_afni_model_PRF_6_BAD is not on the PATH" in r["log"]
+    ref = R.read_sidecar_reference(SUITE, os.path.join(r["out"], "reference_afniprf6.nii"))
+    meta = ref.meta
+    assert meta["failed"] == ["c_big/fixed", "e_small/fixed"] and meta["n_volumes"] == 83 + 12 * 2
+    assert meta["bad_available"] is False and meta["model_version_bad"] is None
+    assert meta["bad_missing"].startswith("get_afni_model_PRF_6_BAD was not on the PATH")
+    assert meta["mrpytools_commit"] is None and meta["mrpytools_modified"] is None
+    assert all("bad" not in c for c in meta["cases"])
+    small = [c for c in meta["cases"] if c["name"] == "e_small"][0]["fixed"]
+    assert small["ok"] is False and small["status"] == 0 and small["first_volume"] is None
+    assert small["stderr"].splitlines()[-1] == ("** afni_prf6_check.sh: no Gauss file "
+                                                "(gauss_e_small_fixed+orig.HEAD or "
+                                                "gauss_e_small_fixed.nii)")
+    outcomes = suite_outcomes(Check(AfniReference.from_sidecar(ref)))
+    runs = outcomes.pop("test_every_afni_run_succeeded")
+    assert runs.startswith("failed: AFNI runs that failed (the other tests check the rest):")
+    assert "c_big/fixed: get_afni_model_PRF_6 83 100 0.05 -0.1 0.6 1 0 (exit status 1)" in runs
+    assert "e_small/fixed: get_afni_model_PRF_6 83 100 0.5 0.5 0.025 1.6 0.3 (exit status 0)" \
+        in runs and "** afni_prf6_check.sh: no Gauss file" in runs
+    for name in ("test_the_pre_2018_model", "test_the_pre_2018_time_courses"):
+        assert outcomes.pop(name).startswith(
+            "skipped: get_afni_model_PRF_6_BAD was not on the PATH (a cmake build")
+    assert set(outcomes.values()) == {"passed"}, outcomes
+
+
+#: how each run of test_the_script_writes_nothing_when_it_stops stops, and what it says
+#: (fail_runs "every run": all 28)
+STOPS = {
+    "the stimulus fails": (dict(fail_calc=["stim_bar3"]),
+                           "** making the stimulus failed (frames: ''); nothing was written"),
+    "3dTcat fails": (dict(fail_tcat=["ref.nii"], fail_runs="every run"),
+                     "** 3dTcat failed; nothing was written"),
+    "SIGINT (Ctrl-C)": (dict(block_runs=["c_xneg_fixed"], signal_after_block=signal.SIGINT),
+                        "** interrupted: nothing more is written"),
+    "SIGTERM": (dict(block_runs=["c_xneg_fixed"], signal_after_block=signal.SIGTERM),
+                "** interrupted: nothing more is written"),
+    "no AFNI on the PATH": (dict(standins=False), "** AFNI programs not found on the PATH: "
+                                                  "3dcalc 3dTcat 3dinfo get_afni_model_PRF_6"),
+}
+
+
+@pytest.mark.parametrize("stop", list(STOPS))
+def test_the_script_writes_nothing_when_it_stops(tmp_path, stop):
+    """Exit status 1, its message, nothing written and no temporary folder left (the EXIT
+    trap) -- when making the stimulus fails (3dcalc of one bar), when the reference's 3dTcat
+    fails (every run failing too), when interrupted or terminated during a run, and when the
+    AFNI programs are not on the PATH."""
+    kw, message = STOPS[stop]
+    if kw.get("fail_runs") == "every run":
+        kw = dict(kw, fail_runs=[f"{c['name']}_{m}" for c in script_cases() for m in MODELS])
+    r = run_script(str(tmp_path / "run"), **kw)
+    assert r["status"] == 1, r["log"]
+    assert message in r["log"], r["log"]
+    _assert_only_the_outputs(r, written=False)
