@@ -1,5 +1,5 @@
 {
-  "about": "The MATLAB reference files (validation/reference_<name>.mat; git-ignored, made by the check scripts in MATLAB) the MATLAB-comparison tests were last proven against: per file its SHA-256, size, when and where MATLAB wrote it, the MATLAB version, the mrTools commit (mrtools_modified: local changes), the mrPyTools commit of the check script, the script and its arguments (null: not known). Made with python tools/reference_manifest.py --update [NAME ...]; the suites are in tests/_reference.py, the procedures in README.md.",
+  "about": "The reference files the comparison tests were last proven against -- validation/reference_<name>.mat (git-ignored, made by the check scripts in MATLAB) and, for a suite made with another program, validation/reference_<name>.nii with its JSON sidecar (made by a shell script, e.g. with AFNI): per file its SHA-256, size, when and where it was written, the MATLAB version (afni_version for an AFNI suite), the mrTools commit (mrtools_modified: local changes), the mrPyTools commit of the check script, the script and its arguments (null: not known); for a sidecar suite also the sidecar's SHA-256 and the runs that failed. Made with python tools/reference_manifest.py --update [NAME ...]; the suites are in tests/_reference.py, the procedures in README.md.",
   "format": 1,
   "references": {
     "phase1": {

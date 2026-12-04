@@ -9,7 +9,11 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-03 (later), session 14: **an elliptical pRF model, 'gaussian-elliptical'**
+Last updated: 2026-12-03 (evening), session 14 part 2: his runs of 20:16-20:39 read -- every pRF
+test (348) and every GUI test (175) passes on his Mac; the benchmark: the lean objective 2.2-2.7x
+with one worker, 1.4-1.6x with 20 (scaling limited, probably by memory bandwidth); **the AFNI
+script wrote nothing** (cause unknown: re-run with a log, Open items 0000 (a)). Before:
+2026-12-03 (later), session 14: **an elliptical pRF model, 'gaussian-elliptical'**
 -- his request "a new model that allows for elongated, elliptical pRFs ... following Silson et
 al." -- after Silson et al. 2018 as corrected (AFNI Conv_PRF_6 v1.2's parameters) inside pRFv2's
 machinery; his five answers (Decisions, "His answers on the elliptical model"); an AFNI reference
@@ -199,6 +203,28 @@ Fable implementers (core; AFNI check; application; simulation tool), two indepen
 - Suite: **3832 passed, 43 skipped**. prf_bench's synthetic stimulus is 143 x 192 pixels with 108
   frames; his bar runs are 192 x 108 pixels with 143 frames (the same pixels x frames product, so
   its timings stand).
+- **His runs, 2026-12-03 20:16-20:39** (read from validation/out/: prf_session14.xml,
+  gui_results.xml, prf_bench_MH02276409MDI_20261203-203925.json): the pRF tests **348 passed, 0
+  failed, 9 skipped** (the 8 of afniprf6 -- its reference missing -- and the differential test
+  without MRPY_PRF_SOURCE_BEFORE): sessions 13 and 14 pass on his Mac (numpy 2.5.5 / Accelerate),
+  the two MATLAB references included; the GUI tests **175 passed, 0 failed, 0 skipped** (the
+  numWorkers row, the eighth rfType); his data unchanged. **The AFNI reference was not written**
+  (validation/reference_afniprf6.* absent; the manifest's --update at 20:16:06 rewrote only its
+  "about" text, in this commit): the script stopped with one of its "** ... nothing was written"
+  messages, or was not run -- his re-run with a log is Open items 0000 (a). The benchmark
+  (gaussian, nelder-mead, 240 synthetic voxels of 108 frames, BLAS pinned), ms per voxel:
+  existing objective 100.1 (1 worker) / 11.2 (20 workers) full field, 108.5 / 12.1 disc; lean
+  45.3 / 8.1 full, 40.9 / 7.4 disc -- the lean objective is 2.2-2.7x with one worker but only
+  1.4-1.6x with 20: it scales 5.6x over 20 workers against the existing objective's 9.0x
+  (probably memory bandwidth: its evaluation is mostly the stimulus product, read again for every
+  voxel's every evaluation -- the case for batching voxels into one matrix product, Development
+  candidates 0). Against this morning's default (existing objective, 8 workers: 18.5 ms) 2.3-2.5x.
+  Fitted parameters: every worker count identical; lean vs existing identical for all 80
+  good-signal voxels with the full field (weak 73/80, max 0.14 deg; noise 40/80), within 0.0014
+  deg for good ones with the disc (pruned float32 sums), the large differences only where the
+  objective is flat (noise voxels; a weak voxel nelder-mead drove 400 deg off the screen with
+  either objective, r2 equal to 1e-8). His concatenation has ~1,244 frames, ~11.5x the bench's:
+  per voxel several times slower (sandbox: T = 1000 cost 4.6x T = 108).
 
 ## What session 13 did (2026-12-03): pRF (v2) speed for whole-brain fits
 
@@ -855,16 +881,23 @@ their four failures):
 ### Awaiting the user
 
 0000. **Sessions 13 and 14 (pRF speed; the elliptical model, 2026-12-03): his runs** (none
-   writes into a session). Session 14 first (its AFNI run settles open conventions), then 13's.
+   writes into a session). (b), (c), (d) DONE 2026-12-03 20:16-20:39: every pRF test and every
+   GUI test passes on his Mac; the benchmark read ("What session 14 did", "His runs"). **Left:
+   (a), whose run wrote nothing** -- now with a log the next session reads
+   (validation/out/afni_prf6_check.log); after it the main session runs the manifest update and
+   the AFNI test itself (the repository is shared with the sandbox), then (e)-(g).
    (a) Session 14, the AFNI reference (tcsh, AFNI on the PATH; ~1 minute, untimed; writes only
-   validation/reference_afniprf6.nii and .json -- README "Elliptical pRF: the AFNI reference"):
+   validation/reference_afniprf6.nii and .json, and with the redirect its log -- README
+   "Elliptical pRF: the AFNI reference"):
    ```
    cd ~/proj/mrPyTools
    ```
    ```
-   tcsh validation/afni_prf6_check.tcsh
+   tcsh validation/afni_prf6_check.tcsh >& validation/out/afni_prf6_check.log
    ```
-   then in the venv (the `=` keeps the suite's name on the command if it is cut):
+   (the script prints nothing on the screen then; if the line is cut before `>&` it simply prints
+   there; cut after it, tcsh refuses: "Missing name for redirect"). Then (the main session can do
+   these two):
    ```
    python tools/reference_manifest.py --update=afniprf6
    ```
