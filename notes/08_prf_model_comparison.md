@@ -93,11 +93,26 @@ session.
 
 * *Across subjects* (the standard, random effects): per subject and ROI the mean dcvR2, then a
   one-sample test across subjects (t test or Wilcoxon).
-* *Within one subject*: the 8 held-out runs are independent replications of the test data:
-  per run the ROI's mean dcvR2 (each run is held out in exactly one fold), then a sign-flip
-  permutation test over the 8 runs (256 permutations: smallest two-sided p 1/128). The training
-  sets overlap, so this is approximate (there is no unbiased estimator of a cross-validation
-  score's variance: Bengio & Grandvalet 2004); the simulation of section 5 calibrates it.
+* *Within one subject*: per held-out run the ROI's mean difference (each run is held out in
+  exactly one fold), then a sign-flip permutation test over the 8 runs (256 permutations:
+  smallest two-sided p 1/128). The 8 runs are **not** independent replications, for two reasons:
+  the two runs a fold holds out share that fold's fitted parameters, HRF and amplitude
+  (within-fold pairing), and the training sets overlap (each run trains 3 of the 4 folds; there
+  is no unbiased estimator of a cross-validation score's variance: Bengio & Grandvalet 2004).
+  Both make the per-run test anti-conservative: in a toy null of this layout (per-run
+  differences = a fold effect + run noise; the review of 2026-12-04) its false-positive rate at
+  p <= 0.05 was 0.045 without fold effects, 0.07 / 0.11 / 0.16 with fold-effect SDs of 0.5 / 1 /
+  2 times the run noise, 0.16 / 0.33 with fold effects correlated 2/3. **Its nominal p is not to
+  be reported as such.** crossval.py also offers the sign flips per fold (a fold's runs flipped
+  together: exact over 2^4 = 16 patterns, so p >= 0.125 with 4 folds -- it can never reach 0.05)
+  and Nadeau & Bengio's corrected resampled t test of the 4 folds' differences (variance factor
+  1/4 + 1/3, 3 df; a heuristic), neither calibrated either (in the same toy with correlated fold
+  effects both still rejected too often). The model-recovery simulation (section 5) measures the
+  actual error rates of each test at the ROI level through the full pipeline, and the
+  across-subject tests remain the primary inference. (The test statistic should be about the
+  pooled dcvR2: the per-run R2 differences weighted by each run's SStot -- crossval.py's dR2w,
+  whose mean over a voxel's runs is its dcvR2; the unweighted mean can differ from dcvR2 in
+  sign.)
 * *Maps*: the dcvR2 overlay, and per ROI the fraction of voxels each model wins beyond the null
   spread of dcvR2 (section 5), rather than by any positive difference.
 
@@ -200,8 +215,8 @@ His decisions: cross-validation across runs (primary), 4 folds, cvR2 with the tr
 and cvr next to it, ROIs lV1/rV1, the model-recovery simulation first; folds stratified by
 stimulus type and direction, the difference reported per stimulus type as well as pooled.
 
-**Built: src/mrpytools/analysis/prf/crossval.py** (library code; tests/test_prf_crossval.py, 39
-tests, ~6 s):
+**Built: src/mrpytools/analysis/prf/crossval.py** (library code; tests/test_prf_crossval.py, 49
+tests, ~7 s):
 
 * **Run labels** -- `run_labels`, `scan_run_labels(v, scan, group)`: per run its stimulus type and
   direction group from its stimfile (mglRetinotopy's stimulusType 1-5; wedges/rings
@@ -211,11 +226,14 @@ tests, ~6 s):
   and four bar runs (stim09-12) each sweeping 0, 45, ..., 315 degrees with two blanks, in four
   different orders.
 * **Folds** -- `stratified_folds(labels, k=4)` (or explicit folds, validated) with a balance
-  report. His session: **{1, 5}, {2, 6}, {3, 7}, {4, 8}** -- each fold holds out one wedge/ring run
-  and one bar run; every stimulus type is in every training set; the bars' direction group in
-  every training set; each single wedge/ring direction is missing from the one training set that
-  holds it out (unavoidable with one run per direction). 12 or 16 bar runs in 4 direction groups
-  plus 2 + 2 wedge/ring runs: every direction group in every training set, folds of equal size.
+  report: each label's runs spread evenly, and within that each stimulus type's, so that no type
+  with two runs or more is held out whole (wedges(+1) and wedges(-1) never in one fold). His
+  session: **{1, 5}, {2, 6}, {3, 7}, {4, 8}** (split-half: {1, 3, 5, 7}, {2, 4, 6, 8}) -- each fold
+  holds out one wedge/ring run and one bar run; every stimulus type is in every training set; the
+  bars' direction group in every training set; each single wedge/ring direction is missing from
+  the one training set that holds it out (unavoidable with one run per direction). 12 or 16 bar
+  runs in 4 direction groups plus 2 + 2 wedge/ring runs: every direction group in every training
+  set, folds of equal size.
 * **Sub-concatenations** -- `sub_concatenation(stim, concatInfo, runs)`: the runs' stimulus
   operator (sharing the frames), their concatInfo (per-run hipassfilter / projection / junkFrames
   / totalJunkedFrames / filename / path / nifti kept, runTransition and whichScan renumbered,
@@ -224,8 +242,10 @@ tests, ~6 s):
   and time step (tested for every rfType, both hrfTypes, single and double products, junk frames,
   filters, projections). His runs' stimulus time steps differ slightly (1.49996954 to 1.49997193
   s, from the frame grabs) and pRFFit samples the HRF at the first run's step, so a
-  sub-concatenation not starting with run 1 differs by up to 1.9e-6 of the model's scale
-  (measured over every fold's sub-concatenations) -- the order of single-precision rounding.
+  sub-concatenation not starting with run 1 differs from the full concatenation's model
+  restricted to its runs -- measured on his stimulus, relative to the model's scale, by 4.7e-7 to
+  6.7e-7 for a training sub-concatenation (fold 1's) and by 1.9e-6 to 2.6e-6 for a held-out run
+  (each predicted alone, with its own step) -- the order of single-precision rounding.
 * **The plan** -- `prepare_cv(stim, concatInfo, fitTypeParams, labels=..., k=4,
   frame_period=...)` -> folds whose training first call (the prefit from the training runs only)
   is computed by `fold.prepare()` and released by `fold.release()`, one fold at a time.
@@ -241,25 +261,33 @@ tests, ~6 s):
   FitPool fits a fold from `fold.static(n)` and `fold.tasks(series)` unchanged (tested with 2
   worker processes: the same numbers as in-process); `fit_results` turns its results into
   evaluate's arguments.
-* **Statistics** -- `run_differences(a, b)` (per held-out run dR2, the pooled dcvR2, per type),
-  `run_means` (ROI mean per run over voxels), `sign_flip_test` (exact over 2^n flips; 8 runs: p
-  >= 1/128), with the Bengio & Grandvalet caveat in the docstrings.
-* **No leakage** (tested): replacing a held-out run's data, or its stimulus, changes no trained
-  parameter, hrfIndex, beta or the training prefit, bit for bit.
+* **Statistics** -- `run_differences(a, b)` (per held-out run dR2 and the SStot-weighted dR2w,
+  whose mean is the pooled dcvR2; per fold dR2Fold / dR2wFold; per type), `run_means` (ROI
+  summaries per run or fold over voxels: mean, median or trimmed mean), `sign_flip_test` (exact
+  over 2^n flips, 8 runs: p >= 1/128; or per fold, 4 folds: p >= 0.125), `corrected_t_test`
+  (Nadeau & Bengio's corrected resampled t over the folds), with the caveats of section 3 in the
+  docstrings.
+* **No leakage** (tested): replacing a held-out run's data, its stimulus, or its concatInfo
+  entries (hipassfilter, projection, junkFrames, totalJunkedFrames) changes no trained parameter,
+  hrfIndex, beta or the training prefit, bit for bit; each fold's training amplitude and each
+  held-out run's prediction equal pRFFit's getModelResponse on those runs alone, bit for bit.
 
 **Calls made here, open to his veto:**
 
 1. **cvr pools the folds' predictions** (beta*m), not the raw model time courses: each fold's
    parameters give its model its own scale (one of his voxels, (68,19,16): CSS models of RMS 1 to
    8.5 across the four folds), so pooling raw models mixed scales -- CSS's cvr 0.74 against 0.89
-   pooled as predictions, its per-run r 0.84-0.94. Within one fold it is corr(y, m); it ignores a
-   scale error common to all folds, which cvR2 charges. (A unit taken from the training model's
-   RMS was tried and rejected: identical models then get fold-dependent factors -- a noise-free
-   synthetic voxel's cvr fell to 0.9986.)
+   pooled as predictions, its per-run r 0.84-0.94. Within one fold it is the pooled within-run
+   correlation of the fold's held-out runs (both runs' demeaned frames against their m -- not the
+   mean of their r); it ignores a scale error common to all folds, which cvR2 charges, and it is
+   NaN where every prediction pooled is 0 (beta 0 in every fold: cvR2 is then 0). (A unit taken
+   from the training model's RMS was tried and rejected: identical models then get
+   fold-dependent factors -- a noise-free synthetic voxel's cvr fell to 0.9986.)
 2. A voxel whose fit fails in any fold (a NaN in its training frames) gets cvR2 = cvr = NaN; its
    held-out runs are listed with NaN scores so that two models' results keep the same runs.
-3. Folds stratified by the full label (type and direction group); by type alone gives the same
-   folds for his session. Labels from images group runs by frame count.
+3. Folds stratified by the full label (type and direction group), ties broken by stimulus type;
+   by type alone gives the same folds for his session. Labels from images group runs by frame
+   count.
 4. The constraints (paramsInfo) are made once on the full concatenation (they depend only on the
    stimulus grid), so every fold fits within the same bounds; predictions use pRFFit's
    getModelResponse precision (single products for nelder-mead, double for levenberg-marquardt).
@@ -269,6 +297,24 @@ tests, ~6 s):
 The pipeline ran end to end on one of his voxels read only ((68,19,16), quickPrefit,
 nelder-mead): Gaussian cvR2 0.795 / cvr 0.892; CSS 0.790 / 0.889; CSS with the library 0.787 /
 0.887 (hrfIndex 7-8 per fold) -- a smoke test, not a result.
+
+**Review fixes (2026-12-04)**, after an independent review of crossval.py (which confirmed no
+leakage and the held-out predictions bit for bit): the per-run sign-flip test's caveat now names
+the within-fold pairing as well as the overlap, and its nominal p is not to be reported (section
+3); `sign_flip_test(values, blocks=...)` flips per fold (floor 2/2^B: 0.125 with 4 folds) and
+`corrected_t_test` is new; the per-run statistic can be dR2w, whose mean is dcvR2 (the
+unweighted mean can differ in sign); `sign_flip_test` refuses non-finite values and sums (it
+returned p = 0 for an Inf) and always counts the observed signs and their negation; each held-out
+run's prediction is flagged 'nonfinite' or 'extreme' (peak above `EXTREME_FACTOR` = 10 times the
+training peak: divNorm's poles), `combine_folds` lists the flagged runs and `run_means` offers
+median and trimmed means and leaves out voxels with a failed fold or a non-finite prediction by
+default; folds are type-balanced (the label-level tie-break had held out every run of a type with
+two runs or more -- both wedge or both ring runs -- in 629 / 513 / 79 of 3000 random layouts at k
+= 2 / 3 / 4; now in none, his folds unchanged), and 'balanced' requires it; `combine_folds`
+requires each run exactly once and `run_differences` the same fold plan and data; clearer errors
+for `run_means([])` and non-finite fold runs; the time-step figures corrected; notes for the
+simulation in the module docstring (filter synthetic noise per run as concatTSeries did; release
+a fold before evaluating it). Tests added for each.
 
 **Not built yet:** the model-recovery simulation (tools/, with the V1 truths of
 tools/prf_v1_truths.py), the driver's cross-validated analysis (pRFGUI's crossval box: per fold

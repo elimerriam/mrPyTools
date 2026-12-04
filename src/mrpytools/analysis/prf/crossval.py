@@ -21,17 +21,25 @@ held-out runs with the fold's parameters and HRF. Per voxel and fold:
   time course as pRFv2 makes it (the run's own stimulus, its concatenation filtering --
   applyConcatFiltering with its hipassfilter / projection -- or, with applyFiltering off, its
   mean removed), ``y_run`` the run's series as pRFFit treats it; ``SSres = sum((y-yhat)^2)``,
-  ``SStot = sum((y-mean(y))^2)``, ``n``, the run's correlation ``r = corr(y, m)``;
+  ``SStot = sum((y-mean(y))^2)``, ``n``, the run's correlation ``r = corr(y, m)`` (of the
+  unscaled m: independent of beta, so negative where the slope was clipped at 0); and a flag
+  for a prediction that is not finite or explodes ("Exploding predictions" below);
 * pooled over all held-out frames of all folds (each run is held out once): ``cvR2 = 1 - sum
   SSres / sum SStot`` -- the primary score, which can be negative and charges a model whose
   amplitude does not generalize -- and ``cvr``, the correlation of the held-out frames after each
-  run's own demeaning with their predictions ``beta*m``: within a fold corr(y, m), scale-free;
+  run's own demeaning with their predictions ``beta*m``. Within one fold beta cancels: there cvr
+  is the pooled within-run correlation of the fold's held-out runs (his folds hold out two: both
+  runs' demeaned frames against their m, pooled -- not the mean of the runs' r), scale-free;
   across folds the training amplitude puts each fold's model in the data's units (each fold's
   parameters give its model time courses their own scale -- a CSS exponent by orders of
   magnitude: one of his voxels' four CSS folds had models of RMS 1 to 8.5 --, so the raw models
   pooled would mix scales: there CSS's cvr came out 0.74 against 0.89 with beta*m and per-run r
-  of 0.84 to 0.94); a scale error common to all folds is cvR2's to charge. Per stimulus type the
-  same pooled over that type's runs.
+  of 0.84 to 0.94); a scale error common to all folds is cvR2's to charge. cvr is NaN where every
+  prediction pooled is 0 -- beta 0 in every fold pooled (training series that anti-correlate
+  with the model: the slope clipped at 0), where cvR2 is 0 (each run's mean predicted) -- as a
+  correlation with a constant is undefined; kept so (cvR2 scores such a voxel; a 0 would claim
+  a correlation that was never computed). Per stimulus type and per label the same pooled over
+  their runs.
 
 **Run labels and stratified folds** (:func:`run_labels`, :func:`scan_run_labels`,
 :func:`stratified_folds`). His sessions mix wedges, rings and bars: each run's label says its
@@ -41,12 +49,14 @@ stimulus type and direction group -- from its stimfile where it says it (mglReti
 values without the blanks, -1), else from the stimulus images (the frame count: runs of one
 protocol have one length; runs with equal image sequences always share a label), labels given by
 the caller taking precedence. The folds spread each label's runs over the folds as evenly as
-possible, so that every training set holds every label wherever the label has two runs or more
-(a label with one run is missing from exactly one training set, the fold that holds it out) and
-every test set the same mix; a balance report says where that cannot hold. His session
-(Concatenation 1 = Raw 1-8): wedges(+1), wedges(-1), rings(+1), rings(-1) and four bar runs that
-each swept 0, 45, ..., 315 degrees (in different orders) -> the folds {1, 5}, {2, 6}, {3, 7},
-{4, 8}: each holds out one wedge/ring run and one bar run.
+possible, and within that each stimulus type's, so that every training set holds every label
+wherever the label has two runs or more (a label with one run is missing from exactly one
+training set, the fold that holds it out), every stimulus type with two runs or more even where
+its runs carry different labels (wedges(+1) and wedges(-1) are never held out together), and
+every test set the same mix; a balance report says where that does not hold (explicit folds). His
+session (Concatenation 1 = Raw 1-8): wedges(+1), wedges(-1), rings(+1), rings(-1) and four bar
+runs that each swept 0, 45, ..., 315 degrees (in different orders) -> the folds {1, 5}, {2, 6},
+{3, 7}, {4, 8}: each holds out one wedge/ring run and one bar run.
 
 **Sub-concatenations** (:func:`sub_concatenation`): a subset of a concatenation's runs as a
 concatenation of its own -- the stimulus operator of those runs (sharing the full operator's
@@ -61,11 +71,13 @@ sub-concatenation's **bit for bit when the runs share pRFFit's stimulus grid and
 pRFFit computes every run with the FIRST run's stimX / stimY and samples the HRF at the first
 run's stimDeltaT = median(diff(stim{1}.t)). His runs share the grid (192 x 108) but their time
 steps -- from the frame grabs -- differ (1.49996954 to 1.49997193 s), so a sub-concatenation that
-does not start with run 1 samples the HRF at another step: its model time courses differ from the
-full concatenation's restricted ones by up to 2e-6 of their scale (measured: 1.7e-6 to 1.9e-6 for
-three pRFs over every fold's sub-concatenations), the order of single-precision rounding of the
-stimulus products; each held-out run is predicted with its own time step. A ``SubConcat`` records
-the step it uses.
+does not start with run 1 samples the HRF at another step. Measured on his stimulus, relative to
+the model's scale, its model time courses differ from the full concatenation's restricted ones
+by 4.7e-7 to 6.7e-7 for a training sub-concatenation (his fold 1's, runs 2-4 and 6-8) and by
+1.9e-6 to 2.6e-6 for a held-out run (each predicted alone, with its own time step) -- the order
+of single-precision rounding of the stimulus products; a sub-concatenation that starts with run
+1 (the training runs of his folds 2-4, held-out run 1) is equal bit for bit. A ``SubConcat``
+records the step it uses.
 
 **The plan** (:func:`prepare_cv` -> :class:`CVPlan`, one :class:`CVFold` per fold): the full
 concatenation's stimulus operator (models.prepare_stim, in double for 'levenberg-marquardt' as
@@ -88,9 +100,9 @@ before anything is computed.
         fold.prepare()                                    # the training prefit (0.57 GB: above)
         with FitPool(fold.static(len(series)), n_workers) as pool:
             done = pool.run(fold.tasks(series), cancelled=lambda: False)
+        fold.release()                                    # (evaluate needs no prefit: below)
         for k, one in enumerate(fit_results(done)):       # (params, hrfIndex, r2) per voxel
             per_voxel[k].append(fold.evaluate(series[k], *one) if one else fold.failed())
-        fold.release()
     scores = [combine_folds(r) for r in per_voxel]        # cvR2, cvr, per run, per type
 
 ``fold.static(n)`` is the static dict the driver's workers fit with (the training
@@ -101,10 +113,13 @@ no fit).
 
 **What the scores are computed from** -- no leakage of held-out data: the training call sees the
 training frames only (its prefit is computed from the training runs' stimulus, its series from
-the training frames; the HRF is chosen on them, the amplitude beta fitted on them); a held-out
-run enters only its own prediction. tests/test_prf_crossval.py changes a held-out run's data and
-stimulus and checks that every trained parameter, hrfIndex, beta and the training prefit stay
-the same bit for bit.
+the training frames, its concatInfo has the training runs' entries only; the HRF is chosen on
+them, the amplitude beta fitted on them); a held-out run enters only its own prediction.
+tests/test_prf_crossval.py changes a held-out run's data, its stimulus, and its concatInfo
+entries (hipassfilter, projection, junkFrames, totalJunkedFrames) and checks that every trained
+parameter, hrfIndex, beta and the training prefit stay the same bit for bit; and it checks each
+held-out run's prediction against pRFFit's getModelResponse on that run alone (with its junk
+frames, filter and projection), bit for bit.
 
 **The series** as pRFFit treats it (:func:`treated_series`): a concatenation's (its concatInfo has
 hipassfilter) as it is; one without hipassfilter divided by its mean, its linear trend and mean
@@ -113,15 +128,60 @@ frames in the training call, each held-out run's frames alone for its prediction
 concatenation's own junk frames are 0 (concatTSeries removes the component scans' junk frames and
 records them per run in concatInfo.junkFrames / totalJunkedFrames, which the models use per run).
 
-**Statistics** (:func:`run_differences`, :func:`run_means`, :func:`sign_flip_test`): per held-out
-run the difference of two models' scores ``d_run = R2_A - R2_B`` (each from the run's SSres /
-SStot), the pooled ``dcvR2``; the ROI mean of d_run per held-out run over voxels; the exact
-two-sided sign-flip permutation test over runs (2^n sign flips: for n = 8 runs 256, smallest
-two-sided p 1/128). **Caveat**: the folds' training sets overlap (each run is in k-1 of them), so
-the held-out runs' scores are not independent replications of the whole procedure; there is no
-unbiased estimator of a cross-validation score's variance (Bengio & Grandvalet 2004, J Mach
-Learn Res 5:1089-1105), and the sign-flip p is approximate -- the model-recovery simulation
-calibrates its false-positive rate (notes/08, section 5).
+**Exploding predictions** (:data:`EXTREME_FACTOR`): R2 has no lower bound, so one held-out run
+whose prediction explodes can dominate an ROI mean (one voxel of 100 at R2 = -250 on one run
+moves that run's ROI mean by 2.5) -- and divNorm with the GLMsingle library has poles (notes/08,
+"divNorm with the HRF library"): a fold's parameters can be pole-free on its training runs and
+not on a held-out run. :meth:`CVFold.evaluate` flags each held-out run whose prediction beta*m is
+not finite ('nonfinite') or peaks above EXTREME_FACTOR times the training prediction's peak
+('extreme'; its ``peakRatio`` is kept); :func:`combine_folds` lists a voxel's flagged runs;
+:func:`run_means` gives robust ROI summaries (median, trimmed mean) and leaves out voxels with a
+failed fold or a non-finite prediction by default. Which summary to use -- and whether to leave
+out flagged voxels, which favours the model whose predictions explode -- is the simulation's
+question.
+
+**Statistics** (:func:`run_differences`, :func:`run_means`, :func:`sign_flip_test`,
+:func:`corrected_t_test`): per held-out run the difference of two models' scores
+``dR2 = R2_A - R2_B`` (each from the run's SSres / SStot) and its SStot-weighted form
+``dR2w = n_runs * (SSres_B - SSres_A) / S`` (S: the sum of SStot over all runs), whose mean over
+a voxel's runs is the pooled ``dcvR2`` exactly (the mean of the unweighted dR2 is not, and can
+differ from it in sign: a run with little variance weighs as much as one with much); per fold
+the same pooled over the fold's held-out runs; ROI summaries per run (or fold) over voxels; the
+exact two-sided sign-flip test of the runs' mean -- per run (2^n sign flips: 8 runs 256, smallest
+p 2/256 = 1/128) or per block of runs, each run's fold (a fold's runs flipped together: 4 folds
+16 sign patterns, smallest p 2/16 = 0.125, so it can never reach 0.05) --; and Nadeau &
+Bengio's corrected resampled t test of the folds' differences (variance factor 1/k +
+n_test/n_train, k - 1 df: Nadeau & Bengio 2003, Mach Learn 52:239-281, as Bouckaert & Frank 2004
+use it for k-fold cross-validation).
+
+**Caveat: the held-out runs are not independent replications**, for two reasons: the runs a fold
+holds out (two in his folds) share that fold's fitted parameters, HRF and amplitude (within-fold
+pairing: whatever a fold's fit got wrong, it got wrong for all of its runs), and the folds'
+training sets overlap (each run is in k-1 of them); there is no unbiased estimator of a
+cross-validation score's variance (Bengio & Grandvalet 2004, J Mach Learn Res 5:1089-1105). Both
+make the per-run sign-flip test anti-conservative: in a toy null of his layout (8 runs, 4 folds,
+per-run differences = a fold effect + run noise) its false-positive rate at p <= 0.05 was 0.045
+without fold effects, 0.07 / 0.11 / 0.16 with fold-effect SDs of 0.5 / 1 / 2 times the run noise,
+and 0.16 / 0.33 with fold effects of SD 0.5 / 1 correlated 2/3 (the share of training runs two of
+his folds have in common). The fold-level flips respect the pairing, not the overlap; the
+corrected t test's correction is a heuristic for the overlap (derived for random subsampling)
+with k - 1 = 3 df; in the same toy with correlated fold effects of SD 1 both still rejected more
+often than their level (0.36 at the floor 0.125, 0.10 at 0.05). **So the nominal p of the per-run
+test is not to be reported as such**, nor are the others' without their measured calibration:
+the model-recovery simulation (notes/08, section 5) measures the actual error rates of each test
+at the ROI level through the full pipeline, and across-subject tests remain the primary
+inference.
+
+**For the model-recovery simulation**: (1) :func:`treated_series` passes a concatenation's series
+(its concatInfo has hipassfilter) through as they are -- pRFFit takes them as concatTSeries
+detrended and high-pass filtered them, run by run --, so synthetic series must be made like the
+real ones: each run's noise (whatever is not the model, which pRFFit filters itself) detrended
+and high-pass filtered as concatTSeries did, e.g. with models.apply_concat_filtering(noise,
+concat_info, run) -- pRFFit's filtering of the model: the linear trend, the run's hipassfilter
+and projection, the mean --, or the noise keeps slow drifts the real data do not have. (2) In the
+FitPool loop above, release the fold before evaluating its voxels: :meth:`CVFold.evaluate` needs
+only the fitted parameters, not the prefit (the same results, bit for bit: tested), which frees
+the prefit (0.57 GB with the library's full grid) a voxel loop sooner.
 
 Not here yet (notes/08, "Implementation status"): the driver's cross-validated analysis (folds
 fitted as sub-concatenations in its FitPool, cvR2 / cvr overlays, each fold's parameters and HRF
@@ -131,6 +191,7 @@ index), a comparison tool and the recovery simulation.
 from __future__ import annotations
 
 import logging
+import math
 
 import numpy as np
 
@@ -144,7 +205,8 @@ __all__ = ["STIMULUS_TYPES", "BAR_TYPES", "PER_RUN_FIELDS", "PER_FRAME_FIELDS", 
            "stratified_folds", "check_folds", "balance_report", "SubConcat",
            "sub_concatenation", "run_frames", "treated_series", "prepare_cv", "CVPlan",
            "CVFold", "fit_results", "combine_folds", "cv_voxel", "run_differences",
-           "run_means", "sign_flip_test", "MAX_SIGN_FLIP_RUNS", "CHUNK_VOXELS"]
+           "run_means", "sign_flip_test", "corrected_t_test", "MAX_SIGN_FLIP_RUNS",
+           "CHUNK_VOXELS", "EXTREME_FACTOR", "RUN_FIELDS", "FOLD_FIELDS", "RUN_MEAN_STATS"]
 
 _log = logging.getLogger(__name__)
 
@@ -169,6 +231,17 @@ CHUNK_VOXELS = 4
 
 #: The most runs :func:`sign_flip_test` enumerates (2^24 sign flips, in chunks).
 MAX_SIGN_FLIP_RUNS = 24
+
+#: A held-out run's prediction beta*m is flagged 'extreme' (:meth:`CVFold.evaluate`) where its
+#: largest |value| exceeds this many times the training prediction's largest |value|. One order
+#: of magnitude: with stratified folds every training set holds the held-out run's stimulus type,
+#: so a model that generalizes peaks on a held-out run near its training peak (the training peak
+#: is a maximum over several runs; the tests' synthetic experiment gives ratios of 0.4 to 1.03);
+#: a ratio of 10 means a response no training frame came near -- a pole (divNorm's denominator
+#: crossing 0 with an undershooting HRF) or a nonlinearity running away -- and an R2 of that run
+#: far below 0. The flag only reports (``peakRatio`` is kept for a threshold of the simulation's
+#: own).
+EXTREME_FACTOR = 10.0
 
 #: How many sub-concatenations' call contexts a plan keeps (its folds' training and held-out
 #: ones, and a few made ad hoc; beyond it the kept ones are dropped and made again as needed).
@@ -416,14 +489,18 @@ def check_folds(folds, n_runs) -> list:
     """Explicit folds validated: ``folds`` a list of k >= 2 lists of runs (1-based) held out --
     together a partition of 1..n_runs (every run in exactly one fold), every fold holding out at
     least one run, every training set (the runs a fold does not hold out) non-empty. Returns them
-    as sorted lists of ints, in the order given. ValueError otherwise."""
+    as sorted lists of ints, in the order given. ValueError otherwise (also for a run that is not
+    a finite whole number)."""
     n = int(n_runs)
     out = []
     for f in folds:
-        runs = [int(r) for r in np.ravel(np.asarray(f, dtype=float))]
-        if any(float(r) != float(x) for r, x in zip(runs, np.ravel(np.asarray(f, dtype=float)))):
+        try:
+            vals = np.ravel(np.asarray(f, dtype=float))
+        except (TypeError, ValueError):
+            raise ValueError("(crossval) fold %r: runs must be whole numbers" % (f,)) from None
+        if not np.all(np.isfinite(vals)) or np.any(vals != np.round(vals)):
             raise ValueError("(crossval) fold %r: runs must be whole numbers" % (f,))
-        out.append(sorted(runs))
+        out.append(sorted(int(r) for r in vals))
     if len(out) < 2:
         raise ValueError("(crossval) cross-validation needs at least 2 folds, not %i" % len(out))
     seen = [r for f in out for r in f]
@@ -448,10 +525,15 @@ def balance_report(labels, folds) -> dict:
     fold ``fold`` (1-based), ``test`` (its held-out runs), ``testLabels``, ``train`` --;
     ``groups`` -- per label key ``runs``, ``type``, ``perFold`` (how many of its runs each fold
     holds out), ``missingFromTraining`` (the folds whose training set lacks it: all of its runs
-    held out there) --; ``types`` -- the same per stimulus type (``missingFromTraining``); ``even``
-    (every label's runs spread as evenly as possible: its per-fold counts differ by at most 1),
-    ``complete`` (no label with two runs or more missing from any training set; a label with one
-    run is missing from one), ``balanced`` (both) and ``text`` (a printable summary)."""
+    held out there) --; ``types`` -- the same per stimulus type (``runs``, ``perFold``,
+    ``missingFromTraining``); ``even`` (every label's runs spread as evenly as possible: its
+    per-fold counts differ by at most 1), ``complete`` (no label with two runs or more missing
+    from any training set; a label with one run is missing from one), ``typeComplete`` (no
+    stimulus type with two runs or more missing from any training set -- always possible together
+    with ``even``: a label with two runs or more spread evenly is never held out whole, and the
+    single-run labels of one type can go to different folds; a type with one run is missing from
+    one training set, unavoidably), ``balanced`` (all three) and ``text`` (a printable summary,
+    its last line saying whether the folds are balanced and if not why)."""
     keys = [label_key(lab) for lab in labels]
     types = [label_type(lab) for lab in labels]
     n = len(keys)
@@ -481,9 +563,13 @@ def balance_report(labels, folds) -> dict:
     tgroups = {}
     for r, t in enumerate(types, 1):
         tgroups.setdefault(t, {"runs": []})["runs"].append(r)
+    type_complete = True
     for t, g in tgroups.items():
+        g["perFold"] = [sum(1 for r in test if types[r - 1] == t) for test in folds]
         g["missingFromTraining"] = [f + 1 for f, test in enumerate(folds)
                                     if all(r in test for r in g["runs"])]
+        if len(g["runs"]) >= 2 and g["missingFromTraining"]:
+            type_complete = False
     lines = ["%i folds of %i runs (%i labels):" % (k, n, len(groups))]
     for row in fold_rows:
         lines.append("  fold %i holds out run%s %s: %s" % (
@@ -499,23 +585,43 @@ def balance_report(labels, folds) -> dict:
     lost = {t: g["missingFromTraining"] for t, g in tgroups.items() if g["missingFromTraining"]}
     lines.append("  every stimulus type in every training set" if not lost else
                  "  stimulus types missing from training sets: " + "; ".join(
-                     "%s (fold %s)" % (t, ", ".join(str(f) for f in fs)) for t, fs in lost.items()))
+                     "%s (fold %s%s)" % (t, ", ".join(str(f) for f in fs),
+                                         "; its only run" if len(tgroups[t]["runs"]) == 1
+                                         else "") for t, fs in lost.items()))
+    balanced = even and complete and type_complete
+    why = [text for ok, text in ((even, "a label's runs not spread evenly"),
+                                 (complete, "a label with two runs or more missing from a "
+                                            "training set"),
+                                 (type_complete, "a stimulus type with two runs or more missing "
+                                                 "from a training set")) if not ok]
+    lines.append("  balanced: every label spread evenly, every label and stimulus type with two "
+                 "runs or more in every training set" if balanced else
+                 "  not balanced: " + "; ".join(why))
     return {"folds": fold_rows, "groups": groups, "types": tgroups, "even": even,
-            "complete": complete, "balanced": even and complete, "text": "\n".join(lines)}
+            "complete": complete, "typeComplete": type_complete, "balanced": balanced,
+            "text": "\n".join(lines)}
 
 
 def stratified_folds(labels, k=4, *, folds=None) -> dict:
-    """Deterministic folds over runs, stratified by label: ``labels`` one per run (1-based order;
-    :func:`run_labels` dicts -- their ``key`` -- or strings). Each label's runs are spread over the
-    folds as evenly as possible -- the labels with the most runs first (then by their first run),
-    each run to the fold that holds out the fewest of its label's runs so far, then the fewest
-    runs, then the lowest number -- so that a label with two runs or more is in every training
-    set and a label with fewer runs than folds is held out by some folds only (missing from
-    exactly one training set when it has one run); the folds are numbered by their first run.
-    ``folds``: explicit folds instead (validated, :func:`check_folds`; ``k`` is then their
-    number). Returns a dict: ``k``, ``folds`` (per fold its held-out runs, sorted), ``train``
-    (per fold its training runs), ``labels`` (the keys), ``report`` (:func:`balance_report`)."""
+    """Deterministic folds over runs, stratified by label and stimulus type: ``labels`` one per
+    run (1-based order; :func:`run_labels` dicts -- their ``key`` and ``type`` -- or strings, whose
+    type is :func:`label_type`'s). Each label's runs are spread over the folds as evenly as
+    possible -- the labels with the most runs first (then by their first run), each run to the
+    fold that holds out the fewest of its label's runs so far, then the fewest of its stimulus
+    type's runs, then the fewest runs, then the lowest number -- so that a label with two runs or
+    more is in every training set, a label with fewer runs than folds is held out by some folds
+    only (missing from exactly one training set when it has one run), and a stimulus type with
+    two runs or more is in every training set even where its runs carry different labels (the
+    type's count breaks the ties among the folds its label leaves open: wedges(+1) and
+    wedges(-1), one run each, go to different folds); the folds are numbered by their first run.
+    The report's ``balanced`` holds for every plan made here (label-level evenness and
+    completeness by the first key, type completeness by the second). ``folds``: explicit folds
+    instead (validated, :func:`check_folds`; ``k`` is then their number; the report says how
+    balanced they are). Returns a dict: ``k``, ``folds`` (per fold its held-out runs, sorted),
+    ``train`` (per fold its training runs), ``labels`` (the keys), ``report``
+    (:func:`balance_report`)."""
     keys = [label_key(lab) for lab in labels]
+    types = [label_type(lab) for lab in labels]
     n = len(keys)
     if folds is not None:
         out = check_folds(folds, n)
@@ -534,7 +640,9 @@ def stratified_folds(labels, k=4, *, folds=None) -> dict:
         for runs in order:
             for r in runs:
                 key = keys[r - 1]
+                typ = types[r - 1]
                 f = min(range(k), key=lambda j: (sum(1 for q in assign[j] if keys[q - 1] == key),
+                                                 sum(1 for q in assign[j] if types[q - 1] == typ),
                                                  len(assign[j]), j))
                 assign[f].append(r)
         out = sorted((sorted(a) for a in assign), key=lambda a: a[0])
@@ -882,7 +990,8 @@ class CVFold:
             lab = self.plan.labels[r - 1]
             runs.append({"run": r, "label": label_key(lab), "type": label_type(lab),
                          "n": sub.n_frames, "SSres": nan, "SStot": nan, "R2": nan, "r": nan,
-                         "Sy": nan, "Sm": nan, "Smm": nan, "Sym": nan})
+                         "Sy": nan, "Sm": nan, "Smm": nan, "Sym": nan, "peakRatio": nan,
+                         "flag": None})
         return self._result(None, None, None, nan, nan, runs)
 
     def _result(self, params, hrf_index, r2, beta, offset, runs):
@@ -897,12 +1006,18 @@ class CVFold:
         HRF: required with hrfType 'GLMsingle library'): the training amplitude ``beta`` and
         ``offset`` (scaleAndOffset of the training series on the training model time course, the
         slope clipped at 0), and per held-out run ``run``, ``label``, ``type``, ``n``, ``SSres``
-        (of ``yhat = beta*m + mean(y)``), ``SStot``, ``R2`` (1 - SSres/SStot), ``r`` (corr(y, m))
-        and the sums :func:`combine_folds` pools for cvr (``Sy``: of the demeaned y; ``Sm``,
-        ``Smm``, ``Sym``: of the prediction less the run's mean, beta*m; ``SStot`` is the sum of
-        the demeaned y squared). ``series``: the voxel's full series (the full concatenation's
-        frames as read). ``r2``: the fit's in-sample r2, carried along. ``return_series``: each
-        run's ``y`` (as pRFFit treats it), ``m`` (unscaled) and ``yhat`` too."""
+        (of ``yhat = beta*m + mean(y)``), ``SStot``, ``R2`` (1 - SSres/SStot), ``r`` (corr(y, m),
+        of the unscaled m), the sums :func:`combine_folds` pools for cvr (``Sy``: of the demeaned
+        y; ``Sm``, ``Smm``, ``Sym``: of the prediction less the run's mean, beta*m; ``SStot`` is the
+        sum of the demeaned y squared), ``peakRatio`` (max|beta*m| on the run over max|beta*m| on
+        the training runs; NaN where the training prediction is 0 -- beta 0 -- or the prediction
+        is not finite) and ``flag``: 'nonfinite' (a NaN or Inf in the run's prediction: SSres and
+        R2 are then NaN or infinite), 'extreme' (peakRatio above :data:`EXTREME_FACTOR`: module
+        docstring, "Exploding predictions") or None; the scores are kept as computed either way.
+        Needs no prefit: a released fold evaluates the same. ``series``: the voxel's full series
+        (the full concatenation's frames as read). ``r2``: the fit's in-sample r2, carried along.
+        ``return_series``: each run's ``y`` (as pRFFit treats it), ``m`` (unscaled) and ``yhat``
+        too."""
         p = self.plan
         P = np.asarray(params, dtype=float).ravel()
         k = _hrf_arg(p, hrf_index)
@@ -910,6 +1025,8 @@ class CVFold:
         y_train = treated_series(full[self.train.frames], self.train.concat_info)
         m_train = p.model_time_course(self.train, P, k)
         beta, offset = _scale_coefficients(m_train, y_train)
+        with np.errstate(invalid="ignore", over="ignore"):
+            peak_train = float(np.max(np.abs(beta * m_train))) if m_train.size else 0.0
         runs = []
         for sub in self.tests:
             r = sub.runs[0]
@@ -919,17 +1036,24 @@ class CVFold:
             # (the prediction less the run's mean: also cvr's model -- each fold's model time
             # courses in the data's units through its training amplitude; pooled raw, the folds'
             # parameters would give them different scales, a CSS exponent by orders of magnitude)
-            pred = beta * m
-            res = yc - pred
-            ss_res = float(res @ res)
-            ss_tot = float(yc @ yc)
+            with np.errstate(invalid="ignore", over="ignore"):
+                pred = beta * m
+                res = yc - pred
+                ss_res = float(res @ res)
+                ss_tot = float(yc @ yc)
+                sm = float(np.sum(pred))
+                smm = float(pred @ pred)
+                sym = float(yc @ pred)
             with np.errstate(invalid="ignore", divide="ignore"):
                 r2_run = 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan")
+            with np.errstate(invalid="ignore", over="ignore"):
+                r_run = float(M.corr(y, m))
+            ratio, flag = _peak_flag(pred, peak_train)
             lab = p.labels[r - 1]
             one = {"run": r, "label": label_key(lab), "type": label_type(lab), "n": int(y.size),
                    "SSres": ss_res, "SStot": ss_tot, "R2": float(r2_run),
-                   "r": float(M.corr(y, m)), "Sy": float(np.sum(yc)), "Sm": float(np.sum(pred)),
-                   "Smm": float(pred @ pred), "Sym": float(yc @ pred)}
+                   "r": r_run, "Sy": float(np.sum(yc)), "Sm": sm, "Smm": smm,
+                   "Sym": sym, "peakRatio": ratio, "flag": flag}
             if return_series:
                 one["y"] = y
                 one["m"] = m
@@ -959,6 +1083,20 @@ def _hrf_arg(plan, hrf_index):
         raise ValueError("(crossval) hrfType 'GLMsingle library': the voxel's hrfIndex (1-%i) is "
                          "needed for its model time courses" % HL.LIBRARY_SIZE)
     return k
+
+
+def _peak_flag(pred, peak_train) -> tuple:
+    """(peakRatio, flag) of a held-out run's prediction ``pred`` (beta*m) against the training
+    prediction's largest |value| ``peak_train``: the ratio of the largest |values| (NaN where the
+    training peak is 0 or not finite, or the prediction not finite) and the flag -- 'nonfinite'
+    (a NaN or Inf in the prediction), 'extreme' (ratio > :data:`EXTREME_FACTOR`) or None."""
+    if not np.all(np.isfinite(pred)):
+        return float("nan"), "nonfinite"
+    peak = float(np.max(np.abs(pred))) if pred.size else 0.0
+    if not (peak_train > 0 and math.isfinite(peak_train)):
+        return float("nan"), None
+    ratio = peak / peak_train
+    return ratio, ("extreme" if ratio > EXTREME_FACTOR else None)
 
 
 class CVPlan:
@@ -1193,7 +1331,8 @@ def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k
 def _pool(runs) -> tuple:
     """cvR2 and cvr of held-out runs' entries (module docstring): 1 - sum SSres / sum SStot, and
     the correlation of the held-out frames (each run demeaned) with their predictions (beta*m) --
-    from the runs' sums, centred over all their frames as corr() centres."""
+    from the runs' sums, centred over all their frames as corr() centres; cvr NaN where the
+    predictions pooled are constant (every one 0: beta 0 in every fold pooled)."""
     if not runs:
         return float("nan"), float("nan"), 0
     ss_res = sum(r["SSres"] for r in runs)
@@ -1204,7 +1343,7 @@ def _pool(runs) -> tuple:
     syy = ss_tot
     smm = sum(r["Smm"] for r in runs)
     sym = sum(r["Sym"] for r in runs)
-    with np.errstate(invalid="ignore", divide="ignore"):
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
         cv_r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan")
         cov = sym - sy * sm / n
         vy = syy - sy * sy / n
@@ -1215,19 +1354,68 @@ def _pool(runs) -> tuple:
     return float(cv_r2), cvr, int(n)
 
 
+def _check_fold_results(fold_results):
+    """:func:`combine_folds`' consistency check: the results of one plan's folds, each fold once,
+    every run held out by exactly one of them (each result's ``runs`` its ``testRuns``, its
+    ``trainRuns`` and ``testRuns`` together the same runs as every other result's). ValueError
+    otherwise."""
+    if not fold_results:
+        raise ValueError("(crossval) combine_folds of no fold results")
+    universe = None
+    held = {}
+    seen = []
+    for res in fold_results:
+        f = res.get("fold")
+        test = sorted(int(r) for r in res.get("testRuns") or ())
+        train = sorted(int(r) for r in res.get("trainRuns") or ())
+        listed = sorted(int(one["run"]) for one in res["runs"])
+        if listed != test:
+            raise ValueError("(crossval) fold %s's result lists runs %s, but the fold holds out "
+                             "runs %s" % (f, listed, test))
+        both = sorted(set(test) & set(train))
+        if both:
+            raise ValueError("(crossval) fold %s both trains on and holds out run(s) %s"
+                             % (f, both))
+        here = set(test) | set(train)
+        if universe is None:
+            universe = here
+        elif here != universe:
+            raise ValueError("(crossval) fold %s is of another plan: its runs are %s, the first "
+                             "fold's %s" % (f, sorted(here), sorted(universe)))
+        if f in seen:
+            raise ValueError("(crossval) fold %s is given twice: each fold's result once" % (f,))
+        seen.append(f)
+        for r in test:
+            if r in held:
+                raise ValueError("(crossval) run %i is held out twice (folds %s and %s): each run "
+                                 "must be held out exactly once" % (r, held[r], f))
+            held[r] = f
+    missing = sorted(universe - set(held))
+    if missing:
+        raise ValueError("(crossval) run%s %s held out by none of the folds given (a fold "
+                         "missing?): each run must be held out exactly once"
+                         % ("s" if len(missing) > 1 else "", ", ".join(str(r) for r in missing)))
+
+
 def combine_folds(fold_results) -> dict:
-    """One voxel's folds pooled (:meth:`CVFold.evaluate` / :meth:`CVFold.voxel` results, one per
-    fold): ``cvR2`` (1 - sum SSres / sum SStot over every held-out frame, each fold's runs
-    predicted with that fold's beta; NaN when any fold failed or a score is NaN), ``cvr`` (the
-    correlation of the held-out frames, each run demeaned, with their predictions beta*m -- the
-    training amplitude puts each fold's model time courses in the data's units, so that folds
-    whose parameters give the model another scale pool as one; it ignores a scale error common to
-    all folds, which cvR2 charges; within one fold it is corr(y, m)), ``nFrames``; ``runs`` (each
-    held-out run's entry with its ``fold``, by run); ``byType`` and ``byLabel`` (per stimulus type
-    / label: ``cvR2``, ``cvr``, ``runs``, ``nFrames``); ``folds`` (per fold ``fold``,
-    ``trainRuns``, ``testRuns``, ``params``, ``hrfIndex``, ``beta``, ``offset``, ``trainR2``,
-    ``failed``); ``failedFolds``. A plain dict (numpy arrays: the params, and the series when
-    evaluated with return_series)."""
+    """One voxel's folds pooled (:meth:`CVFold.evaluate` / :meth:`CVFold.voxel` /
+    :meth:`CVFold.failed` results, one per fold of one plan): ``cvR2`` (1 - sum SSres / sum SStot
+    over every held-out frame, each fold's runs predicted with that fold's beta; NaN when any fold
+    failed or a score is NaN), ``cvr`` (the correlation of the held-out frames, each run demeaned,
+    with their predictions beta*m -- the training amplitude puts each fold's model time courses in
+    the data's units, so that folds whose parameters give the model another scale pool as one; it
+    ignores a scale error common to all folds, which cvR2 charges; within one fold the pooled
+    within-run correlation of its held-out runs, not the mean of their r; NaN where every
+    prediction pooled is 0: module docstring), ``nFrames``; ``runs`` (each held-out run's entry
+    with its ``fold``, by run); ``byType`` and ``byLabel`` (per stimulus type / label: ``cvR2``,
+    ``cvr``, ``runs``, ``nFrames``); ``folds`` (per fold ``fold``, ``trainRuns``, ``testRuns``,
+    ``params``, ``hrfIndex``, ``beta``, ``offset``, ``trainR2``, ``failed``); ``failedFolds``;
+    the held-out runs whose prediction :meth:`CVFold.evaluate` flagged -- ``flaggedRuns``
+    (either flag), ``nonFiniteRuns``, ``extremeRuns`` -- and ``nFlagged`` (their count). A plain
+    dict (numpy arrays: the params, and the series when evaluated with return_series).
+    ValueError unless every run is held out by exactly one of the results given (a fold given
+    twice, a fold missing, folds of different plans)."""
+    _check_fold_results(fold_results)
     runs = []
     folds = []
     failed = []
@@ -1245,8 +1433,12 @@ def combine_folds(fold_results) -> dict:
         n = sum(r["n"] for r in runs)
     else:
         cv_r2, cvr, n = _pool(runs)
+    flagged = [r["run"] for r in runs if r.get("flag")]
     out = {"cvR2": cv_r2, "cvr": cvr, "nFrames": n, "runs": runs, "folds": folds,
-           "failedFolds": failed, "byType": {}, "byLabel": {}}
+           "failedFolds": failed, "byType": {}, "byLabel": {}, "flaggedRuns": flagged,
+           "nonFiniteRuns": [r["run"] for r in runs if r.get("flag") == "nonfinite"],
+           "extremeRuns": [r["run"] for r in runs if r.get("flag") == "extreme"],
+           "nFlagged": len(flagged)}
     for field, name in (("type", "byType"), ("label", "byLabel")):
         for value in dict.fromkeys(r[field] for r in runs):
             sel = [r for r in runs if r[field] == value]
@@ -1284,82 +1476,444 @@ def cv_voxel(plan, series, *, voxel=None, release=False, return_series=False) ->
 # ==============================================================================================
 # 6. statistics
 # ==============================================================================================
+def _value(x) -> float:
+    """A float; NaN for None or anything that is not a number."""
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def _ratio(num, den) -> float:
+    """num / den, NaN unless den is finite and positive."""
+    if not (math.isfinite(den) and den > 0):
+        return float("nan")
+    return num / den
+
+
 def run_differences(a, b) -> dict:
     """Two models' scores of one voxel compared (:func:`combine_folds` results of the same plan's
-    folds): per held-out run ``dR2`` = R2_A - R2_B (each from the run's SSres / SStot), the pooled
-    ``dcvR2`` = cvR2_A - cvR2_B and ``dcvr``, and per stimulus type ``byType`` (the pooled
-    difference of that type's runs). ``runs``: the held-out runs, in order."""
-    ra = {r["run"]: r for r in a["runs"]}
-    rb = {r["run"]: r for r in b["runs"]}
+    folds, model A first): per held-out run ``dR2`` = R2_A - R2_B (each from the run's SSres /
+    SStot) and ``dR2w`` = n_runs * (SSres_B - SSres_A) / S, S the sum of SStot over all runs --
+    dR2 weighted by the run's share of S, times n_runs, so that its mean over the runs is the
+    pooled dcvR2: (1 - sum SSres_A / S) - (1 - sum SSres_B / S) = sum (SSres_B - SSres_A) / S
+    (defined also for a run with SStot 0, whose R2 is NaN) --; the pooled ``dcvR2`` = cvR2_A -
+    cvR2_B and ``dcvr``; per fold (``folds``, ascending) ``dR2Fold`` -- the pooled R2 difference
+    of the fold's held-out runs, (sum SSres_B - sum SSres_A) / sum SStot over them -- and
+    ``dR2wFold`` -- k * sum (SSres_B - SSres_A) / S over them, whose mean over the folds is dcvR2
+    --; per stimulus type ``byType`` (the pooled difference of that type's runs). Also ``runs``
+    (the held-out runs, ascending), ``fold`` (each run's fold), ``types``, ``failedFolds`` (the
+    folds whose fit failed in either result), ``flagged`` (per run: either model's prediction
+    flagged, 'nonfinite' or 'extreme': :meth:`CVFold.evaluate`) and ``nonFinite`` (per run:
+    either model's prediction not finite).
+
+    The mean of dR2 over the runs is not dcvR2: dR2 weighs every run alike, dcvR2 weighs each by
+    its SStot, and the two can differ in sign (a run of little variance with a large dR2 against
+    a run of much variance with a small one of the other sign). Where a test should be about
+    dcvR2, test dR2w (:func:`run_means` with field 'dR2w', :func:`sign_flip_test`).
+
+    ValueError when the two results are not comparable: other held-out runs, a run listed twice,
+    another run -> fold mapping (results of different fold plans: each run's fold must be the
+    same in both), or other data -- a run's SStot (its held-out series' own sum of squares)
+    differing by more than 1e-9 relative where both results have one (another voxel, or another
+    treatment of its series): the weights of dR2w need one S."""
+    def by_run(res, which):
+        out = {}
+        for one in res["runs"]:
+            r = int(one["run"])
+            if r in out:
+                raise ValueError("(crossval) the %s result lists run %i twice" % (which, r))
+            out[r] = one
+        return out
+
+    ra = by_run(a, "first")
+    rb = by_run(b, "second")
     if sorted(ra) != sorted(rb):
         raise ValueError("(crossval) the two results hold out other runs (%s and %s)"
                          % (sorted(ra), sorted(rb)))
     runs = sorted(ra)
-    d = [float(ra[r]["R2"] - rb[r]["R2"]) for r in runs]
-    by_type = {t: float(a["byType"][t]["cvR2"] - b["byType"][t]["cvR2"])
-               for t in a["byType"] if t in b["byType"]}
-    return {"runs": runs, "dR2": d, "dcvR2": float(a["cvR2"] - b["cvR2"]),
-            "dcvr": float(a["cvr"] - b["cvr"]), "byType": by_type,
-            "types": [ra[r]["type"] for r in runs]}
-
-
-def run_means(differences) -> dict:
-    """The ROI mean of the per-run differences over voxels: ``differences`` a list of
-    :func:`run_differences` results (one per voxel, the same runs) or a voxels x runs array of
-    d_run values. Voxels whose d_run is NaN for a run are left out of that run's mean (``n``: how
-    many each run's mean has). Returns ``runs`` (1-based; for an array 1..n), ``mean``, ``n``:
-    the values :func:`sign_flip_test` takes."""
-    if isinstance(differences, np.ndarray) or (differences and not isinstance(differences[0],
-                                                                              dict)):
-        A = np.atleast_2d(np.asarray(differences, dtype=float))
-        runs = list(range(1, A.shape[1] + 1))
+    fold_a = [ra[r].get("fold") for r in runs]
+    fold_b = [rb[r].get("fold") for r in runs]
+    if fold_a != fold_b:
+        raise ValueError("(crossval) the two results come from different fold plans (run -> fold "
+                         "%s and %s): compare the results of one plan's folds"
+                         % (dict(zip(runs, fold_a)), dict(zip(runs, fold_b))))
+    tot_a = [_value(ra[r].get("SStot")) for r in runs]
+    tot_b = [_value(rb[r].get("SStot")) for r in runs]
+    for r, sa, sb in zip(runs, tot_a, tot_b):
+        if math.isfinite(sa) and math.isfinite(sb) and abs(sa - sb) > 1e-9 * max(abs(sa),
+                                                                                 abs(sb)):
+            raise ValueError("(crossval) run %i's held-out data differ between the two results "
+                             "(SStot %.10g and %.10g): another voxel, or another treatment of "
+                             "its series" % (r, sa, sb))
+    ss_tot = [sa if math.isfinite(sa) else sb for sa, sb in zip(tot_a, tot_b)]
+    dres = [_value(rb[r].get("SSres")) - _value(ra[r].get("SSres")) for r in runs]
+    n_runs = len(runs)
+    S = sum(ss_tot)
+    d = [_value(ra[r].get("R2")) - _value(rb[r].get("R2")) for r in runs]
+    dw = [_ratio(n_runs * x, S) for x in dres]
+    if runs and all(f is not None for f in fold_a):
+        folds = sorted(set(fold_a))
+        k = len(folds)
+        d_fold, dw_fold = [], []
+        for f in folds:
+            idx = [i for i, g in enumerate(fold_a) if g == f]
+            num = sum(dres[i] for i in idx)
+            d_fold.append(_ratio(num, sum(ss_tot[i] for i in idx)))
+            dw_fold.append(_ratio(k * num, S))
     else:
-        runs = list(differences[0]["runs"])
-        for d in differences:
-            if list(d["runs"]) != runs:
-                raise ValueError("(crossval) the voxels' differences hold other runs")
-        A = np.array([d["dR2"] for d in differences], dtype=float)
-    ok = ~np.isnan(A)
-    n = ok.sum(axis=0)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        mean = np.where(n > 0, np.where(ok, A, 0.0).sum(axis=0) / np.maximum(n, 1), np.nan)
-    return {"runs": runs, "mean": [float(v) for v in mean], "n": [int(v) for v in n]}
+        folds = d_fold = dw_fold = None
+    bt_a = a.get("byType") or {}
+    bt_b = b.get("byType") or {}
+    by_type = {t: _value(bt_a[t].get("cvR2")) - _value(bt_b[t].get("cvR2"))
+               for t in bt_a if t in bt_b}
+    return {"runs": runs, "fold": fold_a, "dR2": d, "dR2w": dw,
+            "dcvR2": _value(a.get("cvR2")) - _value(b.get("cvR2")),
+            "dcvr": _value(a.get("cvr")) - _value(b.get("cvr")), "byType": by_type,
+            "types": [ra[r].get("type") for r in runs], "folds": folds, "dR2Fold": d_fold,
+            "dR2wFold": dw_fold,
+            "failedFolds": sorted(set(a.get("failedFolds") or ()) | set(b.get("failedFolds")
+                                                                         or ())),
+            "flagged": [bool(ra[r].get("flag") or rb[r].get("flag")) for r in runs],
+            "nonFinite": [ra[r].get("flag") == "nonfinite" or rb[r].get("flag") == "nonfinite"
+                          for r in runs]}
 
 
-def sign_flip_test(values) -> dict:
-    """The exact two-sided sign-flip permutation test of the mean of ``values`` (one per held-out
-    run: e.g. the ROI mean of d_run, :func:`run_means`) against 0: under the null each value's sign
-    is as likely flipped, so the mean is compared with the means of all 2^n sign flips (the
-    observed one included) -- p = #{flips with |mean| >= |observed mean|} / 2^n, ties within the
-    rounding of the sums (4 n eps sum|v|) counted as extreme. For n = 8 runs 256 flips: the
-    smallest two-sided p is 2/256 = 1/128 (all values of one sign: only the observed signs and
-    their negation are as extreme). Returns ``statistic`` (the mean), ``p``, ``n``,
-    ``nPermutations``, ``nAsExtreme``, ``pMin`` (2 / 2^n). ValueError for NaN values or more than
-    :data:`MAX_SIGN_FLIP_RUNS` of them.
+#: The fields of :func:`run_differences` that :func:`run_means` summarizes: per run, per fold.
+RUN_FIELDS = ("dR2", "dR2w")
+FOLD_FIELDS = ("dR2Fold", "dR2wFold")
 
-    Caveat (module docstring): the folds' training sets overlap, so the runs' scores are not
-    independent replications of the whole procedure (no unbiased variance estimator: Bengio &
-    Grandvalet 2004) and this p is approximate; the model-recovery simulation calibrates it."""
+#: :func:`run_means`' summaries over voxels.
+RUN_MEAN_STATS = ("mean", "median", "trimmed")
+
+
+def _summary(v, stat, trim) -> float:
+    if stat == "mean":
+        return float(np.mean(v))
+    if stat == "median":
+        return float(np.median(v))
+    s = np.sort(v)
+    g = int(trim * s.size)                      # (scipy.stats.trim_mean's cut: int(p * n))
+    return float(np.mean(s[g:s.size - g]))
+
+
+def run_means(differences, *, field="dR2", stat="mean", trim=0.2, exclude_failed=True,
+              exclude_flagged=False) -> dict:
+    """ROI summaries of the per-run (or per-fold) differences over voxels: the values
+    :func:`sign_flip_test` (per run, with its ``fold`` as blocks or not) and
+    :func:`corrected_t_test` (per fold) take. ``differences``: a list of :func:`run_differences`
+    results (one per voxel, the same runs and fold plan) or a voxels x runs array of values.
+    ``field`` (for :func:`run_differences` results): 'dR2' (per run, unweighted), 'dR2w' (per run,
+    SStot-weighted: a voxel's mean over its runs is its dcvR2), 'dR2Fold' or 'dR2wFold' (per
+    fold). ``stat``: the summary over voxels -- 'mean', 'median', or 'trimmed' (the mean after
+    cutting int(trim * n) of the n values from each end, scipy.stats.trim_mean's convention; 0 <=
+    ``trim`` < 0.5, default 0.2); the median and the trimmed mean bound the weight of a voxel
+    whose held-out prediction exploded (module docstring, "Exploding predictions"), the mean
+    does not. Which summary the analysis uses is the simulation's question.
+
+    Voxels left out: a value that is not finite never enters a summary; with ``exclude_failed``
+    (default) a voxel with a failed fold in either model, a non-finite prediction (flag
+    'nonfinite') or any non-finite value of ``field`` is left out of every run's summary, so that
+    every run's summary has the same voxels (without it such a voxel's other runs still count);
+    with ``exclude_flagged`` also a voxel with any flagged prediction ('extreme' included) -- off
+    by default: leaving out the voxels whose predictions exploded favours the model that made
+    them explode (an array carries no flags: ValueError with exclude_flagged).
+
+    Returns ``runs`` (the runs, 1-based; for a fold field the folds; for an array 1..n), ``unit``
+    ('run' or 'fold'), ``field``, ``stat``, ``trim``, ``values`` (the summary per run), ``mean``
+    (the plain mean of the same values, for reference), ``n`` (the voxels each summary has),
+    ``fold`` (each run's fold -- :func:`sign_flip_test`'s blocks; for a fold field the folds;
+    None for an array), ``flagged`` (per run, how many of the voxels kept have a flagged
+    prediction there), ``excluded`` (the indices of the voxels left out) and ``nVoxels``.
+    ValueError for no voxels, voxels with other runs or another fold plan, an unknown field or
+    stat, a trim outside [0, 0.5)."""
+    if stat not in RUN_MEAN_STATS:
+        raise ValueError("(crossval) run_means: stat %r is none of %s" % (stat, RUN_MEAN_STATS))
+    trim = float(trim)
+    if not 0.0 <= trim < 0.5:
+        raise ValueError("(crossval) run_means: trim %g is not in [0, 0.5)" % trim)
+    if differences is None or len(differences) == 0:
+        raise ValueError("(crossval) run_means of no voxels")
+    first = differences[0]
+    if isinstance(differences, np.ndarray) or not isinstance(first, dict):
+        if exclude_flagged:
+            raise ValueError("(crossval) run_means: exclude_flagged needs run_differences "
+                             "results (an array carries no flags)")
+        A = np.atleast_2d(np.asarray(differences, dtype=float))
+        units = list(range(1, A.shape[1] + 1))
+        unit, fold, field = "run", None, None
+        failed = np.zeros(A.shape[0], dtype=bool)
+        flags = np.zeros(A.shape, dtype=bool)
+    else:
+        if field in RUN_FIELDS:
+            unit, key = "run", "runs"
+        elif field in FOLD_FIELDS:
+            unit, key = "fold", "folds"
+        else:
+            raise ValueError("(crossval) run_means: field %r is none of %s" % (
+                field, RUN_FIELDS + FOLD_FIELDS))
+        runs0 = list(first["runs"])
+        fold0 = list(first.get("fold") or [None] * len(runs0))
+        if first.get(key) is None:
+            raise ValueError("(crossval) run_means: field %r needs each run's fold "
+                             "(combine_folds results)" % field)
+        units = list(first[key])
+        fold = units if unit == "fold" else (fold0 if all(f is not None for f in fold0)
+                                             else None)
+        rows, failed, flags = [], [], []
+        for i, d in enumerate(differences):
+            runs_i = list(d["runs"])
+            fold_i = list(d.get("fold") or [None] * len(runs_i))
+            if runs_i != runs0 or fold_i != fold0:
+                raise ValueError("(crossval) voxel %i's differences hold other runs or another "
+                                 "fold plan (runs %s, folds %s; voxel 0: %s, %s)"
+                                 % (i, runs_i, fold_i, runs0, fold0))
+            rows.append(d[field])
+            failed.append(bool(d.get("failedFolds")) or any(d.get("nonFinite") or ()))
+            fl = [bool(x) for x in (d.get("flagged") or [False] * len(runs_i))]
+            if unit == "run":
+                flags.append(fl)
+            else:
+                flags.append([any(x for x, g in zip(fl, fold_i) if g == u) for u in units])
+        A = np.array(rows, dtype=float).reshape(len(rows), len(units))
+        failed = np.array(failed, dtype=bool)
+        flags = np.array(flags, dtype=bool).reshape(A.shape)
+    finite = np.isfinite(A)
+    excluded = np.zeros(A.shape[0], dtype=bool)
+    if exclude_failed:
+        excluded |= failed | ~finite.all(axis=1)
+    if exclude_flagged:
+        excluded |= flags.any(axis=1)
+    keep = finite & ~excluded[:, None]
+    values, means, ns, n_flag = [], [], [], []
+    for j in range(A.shape[1]):
+        v = A[keep[:, j], j]
+        ns.append(int(v.size))
+        n_flag.append(int(np.sum(flags[~excluded, j])))
+        if v.size:
+            means.append(float(np.mean(v)))
+            values.append(_summary(v, stat, trim))
+        else:
+            means.append(float("nan"))
+            values.append(float("nan"))
+    return {"runs": units, "unit": unit, "field": field, "stat": stat, "trim": trim,
+            "values": values, "mean": means, "n": ns, "fold": fold, "flagged": n_flag,
+            "excluded": [int(i) for i in np.flatnonzero(excluded)], "nVoxels": int(A.shape[0])}
+
+
+def sign_flip_test(values, blocks=None) -> dict:
+    """The exact two-sided sign-flip permutation test of the mean of ``values`` against 0 -- one
+    value per held-out run, e.g. :func:`run_means`' ``values``. Under the null each value's sign
+    -- with ``blocks`` (one label per value, e.g. :func:`run_means`' ``fold``) each block's: the
+    values of a block flip together -- is as likely flipped, so the observed mean is compared with
+    the means of all 2^B sign patterns of the B blocks (B = n without blocks), the observed one
+    and its negation included: p = #{patterns with |mean| >= |observed mean|} / 2^B, ties within
+    the rounding of the sums (4 n eps sum|v|) counted as extreme. The patterns are enumerated
+    over the half that keeps the first block's sign and counted twice (the other half are their
+    negations, exactly as extreme), so the observed signs and their negation always count: p >=
+    ``pMin`` = 2/2^B -- 8 runs: 1/128; blocks per fold, 4 folds: 2/16 = 0.125, so that test can
+    never give p < 0.05.
+
+    Returns ``statistic`` (the mean of the values), ``p``, ``n``, ``nBlocks`` (B),
+    ``blockLabels`` (the blocks in order of their first value; None without blocks),
+    ``nPermutations`` (2^B), ``nAsExtreme``, ``pMin``. ValueError for no values, a NaN or an
+    infinite value, values whose sum overflows, blocks of another length or with a missing label
+    (None or NaN), more than :data:`MAX_SIGN_FLIP_RUNS` blocks.
+
+    The statistic is the plain mean of the values given: for :func:`run_differences`' dR2
+    (unweighted) it can differ from the pooled dcvR2, even in sign; for dR2w (SStot-weighted) a
+    voxel's mean over its runs is its dcvR2, so with run_means(field='dR2w', stat='mean') -- the
+    same voxels in every run, as the default exclusions make it -- the statistic is the ROI mean
+    of dcvR2.
+
+    **Not calibrated** (module docstring, "Caveat"): the runs a fold holds out share its fitted
+    parameters, HRF and amplitude, and the folds' training sets overlap, so the per-run values
+    are not independent and the per-run test (no blocks) is anti-conservative: its nominal p is
+    not to be reported as such. Blocks per fold respect the pairing, not the overlap (and cannot
+    reach 0.05 with 4 folds). The model-recovery simulation measures each test's actual error
+    rates at the ROI level through the full pipeline; across-subject tests remain the primary
+    inference."""
     v = np.asarray(values, dtype=float).ravel()
     n = v.size
     if n == 0:
         raise ValueError("(crossval) sign_flip_test of no values")
     if np.any(np.isnan(v)):
         raise ValueError("(crossval) sign_flip_test: a value is NaN (leave such runs out first)")
-    if n > MAX_SIGN_FLIP_RUNS:
-        raise ValueError("(crossval) sign_flip_test enumerates 2^n sign flips: at most %i values, "
-                         "not %i" % (MAX_SIGN_FLIP_RUNS, n))
-    observed = float(np.sum(v) / n)
-    total = 1 << n
-    tol = 4.0 * n * np.finfo(float).eps * float(np.sum(np.abs(v))) / n
-    target = abs(observed) - tol
-    bits = np.arange(n, dtype=np.int64)
-    count = 0
+    if not np.all(np.isfinite(v)):
+        raise ValueError("(crossval) sign_flip_test: a value is infinite (a held-out prediction "
+                         "that exploded? run_means' median or trimmed mean bounds such values)")
+    with np.errstate(over="ignore", invalid="ignore"):
+        scale = float(np.sum(np.abs(v)))
+        total_sum = float(np.sum(v))
+    if not (math.isfinite(scale) and math.isfinite(total_sum)):
+        raise ValueError("(crossval) sign_flip_test: the values' sum overflows (their magnitudes "
+                         "sum to more than the largest float)")
+    if blocks is None:
+        sums = v
+        labels = None
+    else:
+        bl = list(blocks) if not isinstance(blocks, np.ndarray) else list(blocks.ravel())
+        if len(bl) != n:
+            raise ValueError("(crossval) sign_flip_test: %i values, but %i blocks" % (n, len(bl)))
+        index = {}
+        idx = []
+        for b in bl:
+            if b is None or (isinstance(b, (float, np.floating)) and b != b):
+                raise ValueError("(crossval) sign_flip_test: a value has no block (None or NaN)")
+            key = b.item() if isinstance(b, np.generic) else b
+            idx.append(index.setdefault(key, len(index)))
+        labels = list(index)
+        sums = np.zeros(len(index))
+        np.add.at(sums, np.asarray(idx, dtype=np.int64), v)
+    B = int(sums.size)
+    if B > MAX_SIGN_FLIP_RUNS:
+        raise ValueError("(crossval) sign_flip_test enumerates 2^B sign patterns: at most %i "
+                         "values (or blocks), not %i" % (MAX_SIGN_FLIP_RUNS, B))
+    total = 1 << B
+    half = total >> 1
+    target = abs(total_sum) - 4.0 * n * np.finfo(float).eps * scale
+    count = 1                                  # the observed signs (code 0), always as extreme
+    bits = np.arange(B - 1, dtype=np.int64)
     chunk = 1 << 16
-    for start in range(0, total, chunk):
-        codes = np.arange(start, min(start + chunk, total), dtype=np.int64)
+    for start in range(1, half, chunk):
+        codes = np.arange(start, min(start + chunk, half), dtype=np.int64)
         signs = 1.0 - 2.0 * ((codes[:, None] >> bits[None, :]) & 1)
-        means = (signs @ v) / n
-        count += int(np.sum(np.abs(means) >= target))
-    return {"statistic": observed, "p": count / total, "n": int(n), "nPermutations": int(total),
-            "nAsExtreme": int(count), "pMin": 2.0 / total}
+        s = sums[0] + signs @ sums[1:]
+        count += int(np.sum(np.abs(s) >= target))
+    n_extreme = 2 * count                      # (and their negations)
+    return {"statistic": total_sum / n, "p": n_extreme / total, "n": int(n), "nBlocks": B,
+            "blockLabels": labels, "nPermutations": int(total), "nAsExtreme": int(n_extreme),
+            "pMin": 2.0 / total}
+
+
+def _betacf(a, b, x) -> float:
+    """The continued fraction of the incomplete beta function (Press et al., Numerical Recipes,
+    'betacf': the modified Lentz method), for x < (a+1)/(a+b+2)."""
+    tiny = 1e-300
+    qab, qap, qam = a + b, a + 1.0, a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    d = 1.0 / (d if abs(d) >= tiny else tiny)
+    h = d
+    for m in range(1, 10001):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) >= tiny else tiny)
+        c = 1.0 + aa / c
+        c = c if abs(c) >= tiny else tiny
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) >= tiny else tiny)
+        c = 1.0 + aa / c
+        c = c if abs(c) >= tiny else tiny
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-16:
+            return h
+    raise ArithmeticError("(crossval) the incomplete beta function's continued fraction did not "
+                          "converge (a=%g, b=%g, x=%g)" % (a, b, x))
+
+
+def _t_two_sided_p_betacf(t, df) -> float:
+    """The two-sided p of Student's t with ``df`` > 0 degrees of freedom without scipy:
+    I_x(df/2, 1/2) at x = df/(df + t^2), the regularized incomplete beta function by its
+    continued fraction (:func:`_betacf`), on the side where it converges fast (1 - I_{1-x}(1/2,
+    df/2) otherwise; 1 - x computed as t^2/(df + t^2), without cancellation)."""
+    t = abs(float(t))
+    if t == 0.0:
+        return 1.0
+    if math.isinf(t):
+        return 0.0
+    a, b = 0.5 * df, 0.5
+    t2 = t * t
+    x = df / (df + t2)
+    y = t2 / (df + t2)
+    if x <= 0.0:
+        return 0.0
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x)
+                     + b * math.log(y))
+    if x < (a + 1.0) / (a + b + 2.0):
+        p = front * _betacf(a, b, x) / a
+    else:
+        p = 1.0 - front * _betacf(b, a, y) / b
+    return min(1.0, max(0.0, p))
+
+
+def _t_two_sided_p(t, df) -> tuple:
+    """(p, method): the two-sided p of Student's t with ``df`` degrees of freedom --
+    scipy.stats.t's survival function where scipy imports ('scipy'; mrpytools itself needs only
+    numpy), else :func:`_t_two_sided_p_betacf` ('betacf')."""
+    try:
+        from scipy import stats
+    except Exception:  # noqa: BLE001  (no scipy, or a broken one: the continued fraction)
+        return _t_two_sided_p_betacf(t, df), "betacf"
+    return float(min(1.0, 2.0 * stats.t.sf(abs(float(t)), df))), "scipy"
+
+
+def corrected_t_test(differences, n_test=None, n_train=None) -> dict:
+    """Nadeau & Bengio's corrected resampled t test (2003, Mach Learn 52:239-281) applied to one
+    k-fold cross-validation, as Bouckaert & Frank (2004, PAKDD, LNCS 3056:3-12) apply it to
+    (repeated) k-fold cross-validation: ``differences`` one value per fold -- the two models'
+    score difference on that fold's held-out data, e.g. the ROI summary of each fold's pooled
+    difference (:func:`run_means` with field 'dR2Fold' or 'dR2wFold') --; t = mean / sqrt((1/k +
+    n_test/n_train) * s^2), s^2 the folds' sample variance (k - 1 in its denominator), with k - 1
+    degrees of freedom; two-sided p. The term n_test/n_train inflates the plain t test's 1/k for
+    the overlap of the training sets. ``n_test`` / ``n_train``: the folds' test and training set
+    sizes (scalars, or one per fold; runs or frames -- only the ratio mean(n_test) /
+    mean(n_train) enters); neither given: 1/(k-1), a partition into k folds of equal size (his
+    folds: 2 of 8 runs held out, 2/6; by frames 311/933 -- also 1/3).
+
+    The p: scipy.stats.t where scipy imports, else the regularized incomplete beta function by
+    its continued fraction (``pMethod`` says which; they agree to about 1e-13, tested against
+    closed forms of the t distribution).
+
+    **A heuristic**: the correction assumes the folds' estimates correlate by n_test/(n_test +
+    n_train), which Nadeau & Bengio derived for random train/test subsampling, not for k-fold;
+    in Bouckaert & Frank's experiments it brought the uncorrected test's Type I error down
+    toward the nominal level. With k = 4 it has 3 degrees of freedom and little power, and in
+    the module docstring's toy null with correlated fold effects it still rejected too often.
+    The model-recovery simulation calibrates it (its actual false-positive rate at the ROI level
+    through the full pipeline); across-subject tests remain the primary inference.
+
+    Returns ``t``, ``df``, ``p``, ``mean``, ``sd`` (the folds' sample SD), ``k``, ``ratio``
+    (n_test/n_train), ``varianceFactor`` (1/k + ratio) and ``pMethod`` ('scipy' or 'betacf').
+    With zero variance: t = 0 and p = 1 for a zero mean, else t = +-inf and p = 0. ValueError for
+    fewer than 2 folds, a difference that is not finite, sizes that are not positive and finite
+    (or not one per fold), one of n_test / n_train without the other."""
+    d = np.asarray(differences, dtype=float).ravel()
+    k = int(d.size)
+    if k < 2:
+        raise ValueError("(crossval) corrected_t_test needs at least 2 folds' differences, not %i"
+                         % k)
+    if not np.all(np.isfinite(d)):
+        raise ValueError("(crossval) corrected_t_test: a difference is not finite")
+    if n_test is None and n_train is None:
+        ratio = 1.0 / (k - 1)
+    elif n_test is None or n_train is None:
+        raise ValueError("(crossval) corrected_t_test: give both n_test and n_train, or neither "
+                         "(then 1/(k-1))")
+    else:
+        nt = np.asarray(n_test, dtype=float).ravel()
+        nr = np.asarray(n_train, dtype=float).ravel()
+        if nt.size not in (1, k) or nr.size not in (1, k):
+            raise ValueError("(crossval) corrected_t_test: n_test / n_train must be one value or "
+                             "one per fold (%i)" % k)
+        if not (np.all(np.isfinite(nt)) and np.all(np.isfinite(nr)) and np.all(nt > 0)
+                and np.all(nr > 0)):
+            raise ValueError("(crossval) corrected_t_test: n_test / n_train must be positive and "
+                             "finite")
+        ratio = float(np.mean(nt) / np.mean(nr))
+    mean = float(np.mean(d))
+    var = float(np.var(d, ddof=1))
+    factor = 1.0 / k + ratio
+    df = k - 1
+    if var > 0:
+        t = mean / math.sqrt(factor * var)
+        p, method = _t_two_sided_p(t, df)
+    else:
+        t = 0.0 if mean == 0 else math.copysign(math.inf, mean)
+        p, method = (1.0 if mean == 0 else 0.0), "zero variance"
+    return {"t": float(t), "df": df, "p": float(p), "mean": mean, "sd": math.sqrt(var), "k": k,
+            "ratio": ratio, "varianceFactor": factor, "pMethod": method}
