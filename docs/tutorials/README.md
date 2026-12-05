@@ -10,6 +10,8 @@ mrTools opens as before.
 | Tutorial | What you do |
 |---|---|
 | [1. Start a session from your NIfTI files](01_new_session.md) | lay out a session folder, create its mrSession.mat with `mrpytools init`, check it and open it |
+| [2. Correct head motion](02_motion_compensation.md) | run motion compensation (Full Motion Comp), with slice-time correction off unless your slice order is known, and check the estimated motion |
+| [3. Align the session to the subject's anatomy](03_alignment.md) | align the session anatomy to the subject's canonical volume with mrAlign, then the runs to the session anatomy, and export the alignment to the session |
 
 ## Conventions
 

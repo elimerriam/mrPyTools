@@ -31,7 +31,9 @@ write fail half-way (its read-back check too), or mrSession.mat not be saved (an
 changed it and overwriting it was cancelled), every header written is put back as it was, and
 the scans' fields in memory too -- the files and mrSession.mat agree, nothing is exported -- and
 the error says so. A destination with sform_code 0 is warned about before that code is written
-into the scans (mrLoadRet then ignores their sform). mrLastView.mat: only its view's baseVolumes
+into the scans (mrLoadRet then ignores their sform), and so is one with a code mrLoadRet does not
+use -- 2 or 4 (SPM's / FSL's aligned-anatomy and MNI frames), anything but 0, 1 and 3: mrLoadRet
+then places the scans by the identity matrix. mrLastView.mat: only its view's baseVolumes
 field is read to list the bases, and the bases left are copied byte for byte (io/matsplice.py
 remove_struct_array_elements: the graphics handles MATLAB stores in each base's ``h`` keep their
 bytes, as every other field and variable does; the result is read back and checked before it
@@ -81,7 +83,8 @@ from .fileops import (_cbi_header_bytes, _header_backup, _header_key, _put_heade
 
 __all__ = ["export_mrloadret4", "save_sform", "export_tal_to_mrlr", "export_tal2mrlr",
            "last_view_base_names", "remove_last_view_bases", "last_view_removal_problem",
-           "LAST_VIEW_ERROR", "SFORM_CODE_0_WARNING", "SKIP_CHOICES", "MENU_COMMANDS"]
+           "LAST_VIEW_ERROR", "SFORM_CODE_0_WARNING", "SFORM_CODE_UNUSED_WARNING", "SKIP_CHOICES",
+           "MENU_COMMANDS"]
 
 #: saveSform.m's message when mrLastView.mat cannot be loaded (MATLAB's catch)
 LAST_VIEW_ERROR = ("(saveSform) Error loading mrLastView. This is probably due to some Mathworks "
@@ -245,6 +248,19 @@ SFORM_CODE_0_WARNING = (
     "(the scanner's), not by this alignment. Set Base Coordinate Frame on the destination (File "
     "menu) and export again to keep the alignment.")
 
+#: what Export to mrLoadRet-4.5 says when the destination's sform_code is one mrLoadRet does not
+#: use -- 2 or 4 (NIfTI's aligned-anatomy and MNI-152 codes, which SPM and FSL write), anything
+#: but 0, 1 and 3 -- (not in MATLAB): ``.format(code=...)``. viewGet's scan2mag and scan2tal
+#: handle only codes 0 (the qform), 1 and 3 (core/xforms.py), so base2scan falls through to the
+#: identity matrix with its one-time warning 'Scan is neither in Magnet space nor in Talairach
+#: Space'.
+SFORM_CODE_UNUSED_WARNING = (
+    "(saveSform) The destination volume's sform_code is {code}: every scan header gets "
+    "sform_code {code}, and mrLoadRet uses a scan's sform only when its code is 1 (scanner "
+    "anatomy) or 3 (Talairach) -- with code {code} it places the scans by the identity matrix "
+    "('Scan is neither in Magnet space nor in Talairach Space'), not by this alignment. Export "
+    "again with a destination whose sform_code is 1 or 3 to keep the alignment.")
+
 
 def _end_view(v):
     """deleteView(v) (when MLR has no other view, the session is closed)."""
@@ -309,7 +325,9 @@ def save_sform(sform, basesformcode=1, vol2tal=None, vol2mag=None, *, session_di
     of each chosen group: 'Nifti hdr for scan <s> in <group> group has been modified' when its
     stored sform differs; the scan file's header gets ``sform`` and ``basesformcode`` (exactly
     that code, also 0, as cbiWriteNiftiHeader writes it -- with a warning first,
-    :data:`SFORM_CODE_0_WARNING`, not in MATLAB), is read back (mlrImageReadNiftiHeader) into the
+    :data:`SFORM_CODE_0_WARNING`, not in MATLAB; likewise :data:`SFORM_CODE_UNUSED_WARNING` for a
+    code mrLoadRet does not use, 2 or 4 -- anything but 0, 1 and 3 --: a warning, the export goes
+    on), is read back (mlrImageReadNiftiHeader) into the
     scan's niftiHdr; a non-empty vol2tal replaces the scan's (with '(saveSform) Overwriting an
     old Tal xForm' when it had one), a non-empty vol2mag too; a missing file: '(saveSform) Could
     not open file <path>'. mrSession.mat is saved. Then, when the session has mrLastView.mat:
@@ -361,8 +379,12 @@ def save_sform(sform, basesformcode=1, vol2tal=None, vol2mag=None, *, session_di
             mlr.warn("(saveSform) The alignment was not exported (nothing written): "
                      + "; ".join(problems))
             return None
-        if present and not matlab and _code_of(basesformcode) == 0:
-            mlr.warn(SFORM_CODE_0_WARNING)
+        if present and not matlab:
+            code = _code_of(basesformcode)
+            if code == 0:
+                mlr.warn(SFORM_CODE_0_WARNING)
+            elif code not in (1.0, 3.0):
+                mlr.warn(SFORM_CODE_UNUSED_WARNING.format(code="%g" % code))
         if todo:
             check_session_file("Export to mrLoadRet-4.5")
         written, originals, remembered = [], {}, []

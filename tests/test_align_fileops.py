@@ -397,12 +397,15 @@ def test_save_align_changes_only_the_sform_bytes(pair, headless_ui):
 
 @pytest.mark.parametrize("vol_code,written", [(0, 1), (1, 1), (2, 2), (3, 3)])
 def test_save_align_sform_code(tmp_path, state, headless_ui, vol_code, written):
+    """The code written: MATLAB's effective one. (Codes other than 1 and 3 are refused by
+    default since 2026-12-05 -- test_save_align_refuses_a_destination_frame_mrloadret_ignores --:
+    they are written here as MATLAB writes them, matlab=True.)"""
     q = xf((2, 2, 2), [-30, -32, -28])
     write_nii(tmp_path / "v.nii", (10, 12, 8), (2, 2, 2), q, q, scode=vol_code)
     write_nii(tmp_path / "i.nii", (10, 10, 6), (3, 3, 4))
     fileops.load_vol(state, tmp_path / "v.nii")
     fileops.load_inplane(state, tmp_path / "i.nii")
-    fileops.save_align(state)
+    fileops.save_align(state, matlab=vol_code not in (1, 3))
     assert nifti.read_header(tmp_path / "i.nii").sform_code == written
     assert state.inplane_hdr.sform_code == vol_code          # (MATLAB's memory)
 
@@ -1103,3 +1106,368 @@ def test_a_destination_without_mat_gets_a_base_of_its_own(tmp_path, state, headl
         np.testing.assert_array_equal(state.vol_base.vol2mag, t.qform44)
     else:
         assert state.vol_base.vol2tal is None and state.vol_base.vol2mag is None
+
+
+# ----------------------------------------------------------------------------------------------
+# 2026-12-05 (found by the reviews of tutorial 3): a run's own .mat is not replaced by a base;
+# a destination whose sform_code mrLoadRet does not use is refused; '~' in volumeDirectory
+# ----------------------------------------------------------------------------------------------
+_OLD_NS = 1_500_000_000 * 10 ** 9            # (2017): a time no write can give a file now
+
+
+def _freeze(*paths):
+    """Give each file an old modification time and keep its bytes: _frozen tells afterwards
+    whether anything wrote to it."""
+    for p in paths:
+        os.utime(p, ns=(_OLD_NS, _OLD_NS))
+    return {os.fspath(p): file_bytes(p) for p in paths}
+
+
+def _frozen(old):
+    return all(os.stat(p).st_mtime_ns == _OLD_NS and file_bytes(p) == b for p, b in old.items())
+
+
+def _run_mat(kind):
+    """What a run's own <tseries name>.mat holds -- the file motion compensation, Average and
+    Concatenate save beside a new scan in <group>/TSeries (analysis/motioncomp.py, average.py,
+    concat.py; MATLAB's motionComp*.m, averageTSeries.m, concatTSeries.m)."""
+    transforms = np.empty((1, 3), dtype=object)
+    for i in range(3):
+        transforms[0, i] = np.eye(4) + 0.01 * i
+    run = {"evalstr": "view = newView('Volume'); view = motionComp(view,params);",
+           "params": MatStruct(baseScan=1.0, baseFrame="first"),
+           "tseriesFileName": "tseries-261204-153210.nii"}
+    if kind == "motioncomp":
+        return dict(run, transforms=transforms)
+    if kind == "between":                       # (motionCompBetweenScans: one transform)
+        return dict(run, transform=np.eye(4))
+    if kind == "average":
+        return dict(run, evalstr="view = newView('Volume'); view = averageTSeries(view,params);")
+    if kind == "concat":
+        return {"evalstr": "view = newView; view = concatTSeries(view,params);",
+                "params": MatStruct(groupName="MotionComp"),
+                "concatInfo": MatStruct(n=2.0, runTransition=np.array([[1.0, 3.0], [4.0, 6.0]]))}
+    raise ValueError(kind)
+
+
+_MC_NAMES = "evalstr, params, tseriesFileName, transforms"
+
+
+@pytest.fixture
+def mc_run(tmp_path, state, headless_ui):
+    """mrTools' second step: the session anatomy (code 1) as destination, the first MotionComp
+    run as source (its mean) -- with the .mat motion compensation saved beside it."""
+    anat = tmp_path / "Anatomy" / "anat.nii"
+    anat.parent.mkdir()
+    q = xf((2, 2, 2), [-30, -32, -28])
+    write_nii(anat, (30, 32, 28), (2, 2, 2), q, q)
+    tdir = tmp_path / "MotionComp" / "TSeries"
+    tdir.mkdir(parents=True)
+    run = tdir / "tseries-261204-153210.nii"
+    write_nii(run, (20, 20, 10, 3), (3, 3, 4), xf((3, 3, 4), [-25, -25, -20]))
+    mat = tdir / "tseries-261204-153210.mat"
+    matfile.savemat(mat, _run_mat("motioncomp"))
+    assert fileops.load_vol(state, anat)
+    assert fileops.load_inplane(state, run)                  # (headless: 0, the mean)
+    headless_ui.calls.clear()
+    return state, run, mat
+
+
+def test_save_align_refuses_to_replace_a_runs_own_mat(mc_run, headless_ui):
+    """Save Alignment with a MotionComp run as source: MATLAB's ``save <run>.mat base`` replaces
+    the file motion compensation saved beside the run -- its motion estimates (transforms: Plots
+    > Motion Correction Matrices, viewGet 'transforms') -- by one holding only ``base``. Refused
+    before anything is written: the header and the .mat keep their bytes and modification
+    times, the state is unchanged."""
+    state, run, mat = mc_run
+    manual.trans_x(state, "1.5")
+    old = _freeze(run, mat)
+    hdr, base = state.inplane_hdr, state.inplane_base
+    assert fileops.save_align(state) is None
+    assert headless_ui.warnings == [
+        f"(mrAlign) {mat} is not a base file (it holds {_MC_NAMES}: the run's own information, "
+        "its motion compensation): the alignment was not saved. To store an alignment for this "
+        "run, use File > Export > Export to mrLoadRet-4.5."]
+    assert _frozen(old)
+    assert state.inplane_hdr is hdr and state.inplane_base is base
+    assert [w[0] for w in matfile.whosmat(mat)] == _MC_NAMES.split(", ")
+    assert [p for p in os.listdir(os.path.dirname(run)) if p.startswith(".")] == []
+    assert fileops.base_mat_problem(mat) == (f"{mat} is not a base file (it holds {_MC_NAMES}: "
+                                             "the run's own information, its motion "
+                                             "compensation)")
+
+
+def test_save_align_matlab_overwrites_a_runs_own_mat(mc_run, headless_ui):
+    state, run, mat = mc_run
+    before = file_bytes(run)
+    assert fileops.save_align(state, matlab=True) == os.path.realpath(run)
+    assert [w[0] for w in matfile.whosmat(mat)] == ["base"]     # MATLAB's: the transforms gone
+    assert file_bytes(run) != before
+
+
+@pytest.mark.parametrize("kind,names,what", [
+    ("between", "evalstr, params, tseriesFileName, transform", "its motion compensation"),
+    ("average", "evalstr, params, tseriesFileName", "how it was made (e.g. by averaging)"),
+    ("concat", "evalstr, params, concatInfo", "its concatenation")])
+def test_base_mat_problem_says_what_a_runs_mat_seems_to_be(tmp_path, kind, names, what):
+    mat = tmp_path / "tseries-1.mat"
+    matfile.savemat(mat, _run_mat(kind))
+    assert fileops.base_mat_problem(mat) == (f"{mat} is not a base file (it holds {names}: the "
+                                             f"run's own information, {what})")
+
+
+def test_base_mat_problem_other_files(tmp_path):
+    mat = tmp_path / "x.mat"
+    assert fileops.base_mat_problem(mat) is None                      # no file
+    matfile.savemat(mat, {"base": MatStruct(name="x.nii")})
+    assert fileops.base_mat_problem(mat) is None                      # a base file
+    matfile.savemat(mat, {"base": MatStruct(name="x.nii"), "other": 1.0})
+    assert fileops.base_mat_problem(mat) is None                      # (replaced, as in MATLAB)
+    matfile.savemat(mat, {"xform": np.eye(4), "mrAlignVersion": 4.7})
+    assert fileops.base_mat_problem(mat) == f"{mat} is not a base file (it holds xform, " \
+                                            "mrAlignVersion)"
+    mat.write_text("1 0 0 4\n0 1 0 -6\n0 0 1 2\n0 0 0 1\n")          # e.g. a FLIRT matrix
+    assert fileops.base_mat_problem(mat) == (f"{mat} is not a base file (it could not be read as "
+                                             "a MAT file: MatFileError: file too short to be a "
+                                             "MAT file)")
+
+
+def test_save_align_refuses_another_programs_mat(pair, headless_ui):
+    state, vol, inp = pair
+    mat = os.path.join(os.path.dirname(inp), "inp.mat")
+    matfile.savemat(mat, {"xform": np.eye(4), "mrAlignVersion": 4.7})
+    old = _freeze(inp, mat)
+    assert fileops.save_align(state) is None
+    assert headless_ui.warnings[-1] == (
+        f"(mrAlign) {mat} is not a base file (it holds xform, mrAlignVersion): the alignment was "
+        "not saved. Save Alignment would replace that file with the source's base: move it "
+        "elsewhere, then save again.")
+    assert _frozen(old)
+
+
+def test_save_align_writes_a_new_mat_and_replaces_a_base_mat(pair, headless_ui):
+    """No .mat beside the source: written, as before; a base .mat: replaced, as before (and as
+    MATLAB)."""
+    state, vol, inp = pair
+    mat = os.path.join(os.path.dirname(inp), "inp.mat")
+    assert not os.path.exists(mat)
+    assert fileops.save_align(state) == os.path.realpath(inp)
+    assert [w[0] for w in matfile.whosmat(mat)] == ["base"]
+    matfile.savemat(mat, {"base": MatStruct(name="inp.nii", vol2mag=np.eye(4) * 2)})
+    manual.trans_y(state, "2")
+    assert fileops.save_align(state) == os.path.realpath(inp)
+    base = matfile.loadmat(mat)["base"]
+    np.testing.assert_array_equal(base.vol2mag, state.vol_base.vol2mag)
+    assert not [w for w in headless_ui.warnings if "not a base file" in w]
+
+
+@pytest.mark.parametrize("code", [1, 3])
+def test_set_base_coordinate_frame_refuses_to_replace_a_runs_own_mat(tmp_path, state, headless_ui,
+                                                                     code):
+    """A MotionComp run as destination (Reload Source as Destination), then Set Base Coordinate
+    Frame: MATLAB's save replaces the run's .mat (also with sform_code 3, where only the .mat is
+    written). Refused before anything is written; matlab=True overwrites it as MATLAB."""
+    tdir = tmp_path / "MotionComp" / "TSeries"
+    tdir.mkdir(parents=True)
+    run = tdir / "tseries-1.nii"
+    q = xf((3, 3, 4), [-25, -25, -20])
+    write_nii(run, (12, 12, 8, 3), (3, 3, 4), q, q, scode=code)
+    mat = tdir / "tseries-1.mat"
+    matfile.savemat(mat, _run_mat("motioncomp"))
+    assert fileops.load_vol(state, run)                      # (headless: the mean)
+    old = _freeze(run, mat)
+    hdr, base = state.volume_hdr, state.vol_base
+    headless_ui.calls.clear()
+    assert fileops.set_base_coordinate_frame(state) is None
+    assert headless_ui.warnings == [
+        f"(mrAlignGUI) {mat} is not a base file (it holds {_MC_NAMES}: the run's own "
+        "information, its motion compensation): nothing was written. Set Base Coordinate Frame "
+        "would replace that file with the destination's base: to make a base volume of this "
+        "image, load a copy of it (in another folder) as destination."]
+    assert headless_ui.messages == []                        # (not even the sform_code 3 line)
+    assert _frozen(old)
+    assert state.volume_hdr is hdr and state.vol_base is base
+    assert fileops.set_base_coordinate_frame(state, matlab=True) == str(mat)
+    assert [w[0] for w in matfile.whosmat(mat)] == ["base"]
+
+
+def test_set_base_coordinate_frame_replaces_a_base_mat(tmp_path, state, headless_ui):
+    q = xf((2, 2, 2), [-30, -32, -28])
+    write_nii(tmp_path / "v.nii", (10, 12, 8), (2, 2, 2), q, q)
+    matfile.savemat(tmp_path / "v.mat", {"base": MatStruct(name="v.nii", vol2mag=np.eye(4) * 2)})
+    assert fileops.load_vol(state, tmp_path / "v.nii")
+    assert fileops.set_base_coordinate_frame(state) == str(tmp_path / "v.mat")
+    np.testing.assert_allclose(matfile.loadmat(tmp_path / "v.mat")["base"].vol2mag, q, atol=1e-5)
+
+
+_FRAME_0 = (
+    "{p} The destination volume's sform_code is 0 (no base coordinate frame): its sform reads as "
+    "the identity, so the sform saved would map the source to the destination's voxels, not to "
+    "millimetres, and with sform_code 1 mrLoadRet would place the source by it, wrongly. {r}. "
+    "Use File > Set Base Coordinate Frame first -- it sets the destination's sform to its qform, "
+    "with sform_code 1, and writes the destination's header and its .mat (work on a copy if that "
+    "folder is not yours) --, then save the alignment again.")
+_FRAME_N = (
+    "{p} The destination volume's sform_code is {c} ({m}): mrLoadRet uses only sform codes 1 "
+    "(scanner anatomy) and 3 (Talairach) -- a scan or base anatomy whose sform_code is {c} is not "
+    "placed by its sform --, so mrLoadRet will not use this alignment. Saved all the same (it is "
+    "right in the destination's own frame, for programs that use that code). For mrLoadRet, align "
+    "to a destination whose sform_code is 1 or 3 (e.g. the canonical volume that mrLoadRet's File "
+    "> Base anatomy > Import FreeSurfer subject makes).")
+_MEANING = {2: "aligned to another anatomy, as SPM or FSL write it",
+            4: "MNI-152 space, as SPM or FSL write it"}
+
+
+def _frame_warning(code, prefix, result):
+    if code == 0:
+        return _FRAME_0.format(p=prefix, r=result)
+    return _FRAME_N.format(p=prefix, r=result, c=code, m=_MEANING[code])
+
+
+def _code_pair(tmp_path, state, code):
+    """A destination with sform_code ``code`` (sform = qform: a 2 mm grid far from the magnet's
+    origin) and a source of the same scanner session, loaded; returns their paths."""
+    q = xf((2, 2, 2), [-95, -110, -80])
+    write_nii(tmp_path / "v.nii", (48, 52, 44), (2, 2, 2), q, q, scode=code)
+    qi = xf((3, 3, 4), [-40, -45, -30])
+    write_nii(tmp_path / "i.nii", (24, 28, 16), (3, 3, 4), qi, qi, dtype="int16", seed=1)
+    assert fileops.load_vol(state, tmp_path / "v.nii")
+    assert fileops.load_inplane(state, tmp_path / "i.nii")
+    return tmp_path / "v.nii", tmp_path / "i.nii"
+
+
+def _corner_error(a, b, shape):
+    c = np.array([[i, j, k, 1.0] for i in (0, shape[0] - 1) for j in (0, shape[1] - 1)
+                  for k in (0, shape[2] - 1)]).T
+    return float(np.abs(((np.asarray(a, float) - np.asarray(b, float)) @ c)[:3]).max())
+
+
+@pytest.mark.parametrize("code", [2, 4])
+def test_save_align_warns_for_a_destination_frame_mrloadret_ignores(tmp_path, state, headless_ui,
+                                                                    code):
+    """Codes 2 and 4 (SPM's / FSL's frames): the source keeps a code mrLoadRet does not use --
+    a warning, then saved all the same (the sform is right in that frame), as matlab=True."""
+    vol, inp = _code_pair(tmp_path, state, code)
+    headless_ui.calls.clear()
+    assert fileops.save_align(state) == os.path.realpath(inp)
+    assert headless_ui.warnings == [_frame_warning(code, "(mrAlign)",
+                                                   "The alignment was not saved")]
+    h = nifti.read_header(inp)
+    assert h.sform_code == code
+    np.testing.assert_allclose(h.sform44, (state.volume_hdr.sform44 @ state.xform)
+                               .astype(np.float32), atol=1e-4)
+    assert (tmp_path / "i.mat").exists()
+
+
+@pytest.mark.parametrize("code", [0])
+def test_save_align_refuses_a_destination_frame_mrloadret_ignores(tmp_path, state, headless_ui,
+                                                                  code):
+    """sform_code 0: the destination's sform reads as the identity, and MATLAB saves the
+    source's voxels mapped to the destination's voxels, with sform_code 1 (tens of mm off).
+    Refused before anything is written (before 'Saving alignment to file...'); matlab=True
+    writes as MATLAB."""
+    vol, inp = _code_pair(tmp_path, state, code)
+    old = _freeze(vol, inp)
+    hdr = state.inplane_hdr
+    headless_ui.calls.clear()
+    assert fileops.save_align(state) is None
+    assert headless_ui.warnings == [_frame_warning(code, "(mrAlign)",
+                                                   "The alignment was not saved")]
+    assert headless_ui.messages == []
+    assert _frozen(old) and not (tmp_path / "i.mat").exists()
+    assert state.inplane_hdr is hdr
+    assert fileops.save_align(state, matlab=True) == os.path.realpath(inp)
+    h = nifti.read_header(inp)
+    assert h.sform_code == (1 if code == 0 else code)
+    np.testing.assert_allclose(h.sform44, (state.volume_hdr.sform44 @ state.xform)
+                               .astype(np.float32), atol=1e-4)
+    assert (tmp_path / "i.mat").exists()
+    if code == 0:       # what MATLAB writes: off by the destination's qform (here 95 mm)
+        truth = nifti.read_header(vol).qform44 @ state.xform
+        assert _corner_error(h.sform44, truth, (24, 28, 16)) > 50
+
+
+@pytest.mark.parametrize("code", [1, 3])
+def test_save_align_with_a_destination_code_1_or_3_as_before(tmp_path, state, headless_ui, code):
+    vol, inp = _code_pair(tmp_path, state, code)
+    headless_ui.calls.clear()
+    assert fileops.save_align(state) == os.path.realpath(inp)
+    assert headless_ui.warnings == []
+    h = nifti.read_header(inp)
+    assert h.sform_code == code
+    np.testing.assert_allclose(h.sform44, (state.volume_hdr.sform44 @ state.xform)
+                               .astype(np.float32), atol=1e-4)
+
+
+def test_set_base_coordinate_frame_then_save_align_gives_millimetres(tmp_path, state,
+                                                                     headless_ui):
+    """The code-0 refusal's advice: Set Base Coordinate Frame (sform = qform, code 1), then Save
+    Alignment again -- the source's sform now maps its voxels to the destination's millimetres
+    (here the source's own qform: both come from one scanner session)."""
+    vol, inp = _code_pair(tmp_path, state, 0)
+    assert fileops.save_align(state) is None
+    assert fileops.set_base_coordinate_frame(state) == str(tmp_path / "v.mat")
+    assert fileops.save_align(state) == os.path.realpath(inp)
+    h = nifti.read_header(inp)
+    assert h.sform_code == 1
+    truth = nifti.read_header(vol).qform44 @ state.xform
+    assert _corner_error(h.sform44, truth, (24, 28, 16)) < 1e-3
+    assert _corner_error(h.sform44, h.qform44, (24, 28, 16)) < 1e-3
+
+
+@pytest.mark.parametrize("code", [2, 4])
+def test_save_align_to_files_warns_for_a_destination_frame_mrloadret_ignores(tmp_path, state,
+                                                                             headless_ui, code):
+    """The same rule as Save Alignment: codes 2 and 4 warn, then the files are written."""
+    vol, inp = _code_pair(tmp_path, state, code)
+    a = tmp_path / "a.nii"
+    write_nii(a, (6, 6, 4), (1, 1, 1))
+    headless_ui.calls.clear()
+    assert fileops.save_align_to_file(state, [str(a)]) == [os.path.realpath(a)]
+    assert headless_ui.warnings == [_frame_warning(
+        code, "(mrAlignGUI)", "The alignment was not saved to any file (nothing written)")]
+    assert nifti.read_header(a).sform_code == code
+
+
+@pytest.mark.parametrize("code", [0])
+def test_save_align_to_files_refuses_a_destination_frame_mrloadret_ignores(tmp_path, state,
+                                                                           headless_ui, code):
+    """The same sform, the same rule: code 0 refused before the file dialog; matlab=True writes
+    as MATLAB."""
+    vol, inp = _code_pair(tmp_path, state, code)
+    a = tmp_path / "a.nii"
+    write_nii(a, (6, 6, 4), (1, 1, 1))
+    old = _freeze(a)
+    headless_ui.calls.clear()
+    assert fileops.save_align_to_file(state) == []
+    assert headless_ui.calls_to("get_file") == []
+    want = _frame_warning(code, "(mrAlignGUI)",
+                          "The alignment was not saved to any file (nothing written)")
+    assert headless_ui.warnings == [want]
+    assert fileops.save_align_to_file(state, [str(a)]) == []
+    assert headless_ui.warnings == [want, want]
+    assert _frozen(old)
+    assert fileops.save_align_to_file(state, [str(a)], matlab=True) == [os.path.realpath(a)]
+    assert nifti.read_header(a).sform_code == (1 if code == 0 else code)
+
+
+def test_volume_directory_with_a_tilde(tmp_path, state, headless_ui, monkeypatch):
+    """A MATLAB user's ~/.mrDefaults.mat may hold volumeDirectory '~/data/...': MATLAB's
+    mlrGetPathStrDialog (exist(...,'dir'), chdir) takes '~' as the home folder, and so does
+    Load Destination's dialog now (it started in pwd); putPathStrDialog's too."""
+    from mrpytools.core import prefs
+    home = tmp_path / "home"
+    (home / "data" / "anat").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    prefs.set_pref("volumeDirectory", "~/data/anat")
+    assert fileops.load_vol(state) is False                  # (headless: cancelled)
+    (call,) = headless_ui.calls_to("get_file")
+    assert call.args == ("Choose vAnatomy file",)
+    assert call.kwargs["start_path"] == str(home / "data" / "anat")
+    assert fileops.put_path_str_dialog("~/data", "P") is None
+    assert headless_ui.calls_to("put_file")[-1].kwargs["start_path"] == str(home / "data")
+    assert fileops.get_path_str_dialog("~/no/such/folder", "T") is None
+    assert headless_ui.calls_to("get_file")[-1].kwargs["start_path"] == str(work)   # pwd

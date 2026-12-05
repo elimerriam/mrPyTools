@@ -5,7 +5,10 @@ reconciliation, preprocessing, mask and dialog helpers.
 Differences from MATLAB (see docs/differences.md): the crop region is picked on the image by
 plot/cropregion.py (selectCropRegion's steps in one window); the dialog's per-scan rows and that
 button are analysis/motioncompgui.py. The warp
-interpolation methods are all four of MATLAB's ('nearest', 'linear', 'cubic', 'spline')."""
+interpolation methods are all four of MATLAB's ('nearest', 'linear', 'cubic', 'spline'). Means
+over frames ignore NaN as MATLAB's nanmean does (mlab.nanmean: the same values as numpy's
+nanmean, bit for bit, without its 'Mean of empty slice' warning for a voxel that is NaN in every
+frame -- the edges of warped frames)."""
 
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ from ..io import matfile
 from ..io import nifti
 from ..io.matfile import MatStruct, is_empty
 from ..io.tseries import load_tseries, read_tseries, save_new_tseries
-from ..mlab import cell_row
+from ..mlab import cell_row, nanmean
 from .average import added_scan_file
 from ..render.interpn import LazyLast, interpn as interpn_smooth, series_fallback, warn_spline_nan
 from .registration import (est_fil_int_grad, est_motion_interp3, est_motion_iter3, interpn_linear,
@@ -287,7 +290,7 @@ def motion_comp_preprocessing(tseries, params, junk_frames, n_frames, total_fram
         tmp = ts.copy()
         for f in range(total_frames):
             lo, hi = max(f - t_smooth, 0), min(f + t_smooth, total_frames - 1)
-            ts[..., f] = np.nanmean(tmp[..., lo:hi + 1], axis=3)
+            ts[..., f] = nanmean(tmp[..., lo:hi + 1], axis=3)
     if base_frame == "first":
         base_f = junk_frames + 1
         if stc and params.sliceTimeString != "end of TR":
@@ -301,7 +304,7 @@ def motion_comp_preprocessing(tseries, params, junk_frames, n_frames, total_fram
         base_vol = ts[..., base_f - 1]
     elif base_frame == "mean":
         base_f = 0
-        base_vol = np.nanmean(ts[..., junk_frames:junk_frames + n_frames], axis=3)
+        base_vol = nanmean(ts[..., junk_frames:junk_frames + n_frames], axis=3)
     else:
         raise ValueError("Invalid base frame")
     if mask is not None and np.any(np.asarray(mask) != 1):
@@ -546,7 +549,7 @@ def motion_comp_between_scans(v, params=None, *, just_get_params=False, default_
         ts = _load4(S.view_base, base_scan)
         junk = int(view_get(S.view_base, "junkframes", base_scan))
         nfr = int(view_get(S.view_base, "nFrames", base_scan))
-        base_mean = np.nanmean(ts[..., junk:junk + nfr], axis=3)
+        base_mean = nanmean(ts[..., junk:junk + nfr], axis=3)
         mask = motion_comp_get_mask(v, params, base_scan, S.group_num)
         base_mean, crop, *_ = motion_comp_preprocessing(base_mean, _volume_params(params), 0, 1, 1, None, mask)
         base_mean = base_mean[..., 0]
@@ -564,7 +567,7 @@ def motion_comp_between_scans(v, params=None, *, just_get_params=False, default_
             else:
                 warped = np.zeros(tseries.shape)
                 mask = motion_comp_get_mask(v, params, scan, S.group_num)
-                tmean = np.nanmean(tseries[..., junk:junk + nfr], axis=3)
+                tmean = nanmean(tseries[..., junk:junk + nfr], axis=3)
                 tmean = motion_comp_preprocessing(tmean, _volume_params(params), 0, 1, 1, None, mask)[0][..., 0]
                 mlr.disp(f"Computing motion estimates for scan {scan} ...")
                 transform = est_motion_iter3(base_mean, tmean, niters, Minit, True, robust, False, crop)
@@ -620,7 +623,7 @@ def motion_comp(v, params=None, *, just_get_params=False, default_params=False, 
             tmp, base_vol, base_f, junk, total, params, new_st, crop, robust, niters,
             progress, f"(motionComp) Computing within scan motion compensation for base scan {base_scan}",
             tmp, interp, None)
-        base_mean = np.nanmean(warped[..., junk:junk + nfr], axis=3)
+        base_mean = nanmean(warped[..., junk:junk + nfr], axis=3)
         del tseries, tmp, warped
         for i, scan in enumerate(targets):
             tseries = _load4(S.view_base, scan)

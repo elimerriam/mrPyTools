@@ -349,7 +349,7 @@ class QtUI(WindowsUI):
     def get_file(self, title, start_path=None, filterspec=None, *, multi_select=False,
                  default=None):
         """uigetfile (MATLAB's filterspec is not translated into a Qt filter)."""
-        start = str(start_path or "")
+        start = os.path.expanduser(str(start_path or ""))      # (a preference may hold '~/...')
         if multi_select:
             paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self.window, str(title), start)
             return paths or None
@@ -378,7 +378,7 @@ class QtUI(WindowsUI):
         dlg = QtWidgets.QFileDialog(self.window, str(title), "", str(filterspec or ""))
         dlg.setAcceptMode(QtWidgets.QFileDialog.AcceptMode.AcceptSave)
         dlg.setFileMode(QtWidgets.QFileDialog.FileMode.AnyFile)
-        start = str(start_path or "")
+        start = os.path.expanduser(str(start_path or ""))      # (a preference may hold '~/...')
         if start and os.path.isdir(start):
             dlg.setDirectory(start)
         elif start:
@@ -398,7 +398,7 @@ class QtUI(WindowsUI):
     def get_directory(self, title, start_path=None, *, default=None):
         """uigetdir."""
         path = QtWidgets.QFileDialog.getExistingDirectory(self.window, str(title),
-                                                          str(start_path or ""))
+                                                          os.path.expanduser(str(start_path or "")))
         return path or None
 
     def params_dialog(self, title, params_info, defaults=None, *, callback=None, callback_arg=None,

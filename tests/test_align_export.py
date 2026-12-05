@@ -942,3 +942,38 @@ def test_export_tal_declined_session_save_says_nothing_was_written(session, stat
     for sp in session_scans(session):
         assert sp.get("vol2tal") is None or np.size(sp.get("vol2tal")) == 0
     assert mlr.unsaved_change is None and not mlr.is_open
+
+
+@pytest.mark.parametrize("code", [2, 4])
+def test_export_warns_before_a_sform_code_mrloadret_does_not_use(session, state, headless_ui,
+                                                                 code):
+    """(not in MATLAB, 2026-12-05) A destination whose sform_code is 2 or 4 (SPM's / FSL's
+    aligned-anatomy and MNI frames): that code goes into every scan header, and mrLoadRet places
+    a scan with it by the identity matrix (viewGet's scan2mag / scan2tal know only 0, 1 and 3) --
+    warned about before anything is written, as code 0 is; a warning, not a refusal: the export
+    goes on. Codes 1 and 3: no warning; matlab=True: silent, as MATLAB."""
+    files = scan_files(session)
+    state.volume_hdr.sform_code = float(code)
+    out = session_export.export_mrloadret4(state, session_dir=session, remove_bases=[])
+    assert out == files
+    want = (f"(saveSform) The destination volume's sform_code is {code}: every scan header gets "
+            f"sform_code {code}, and mrLoadRet uses a scan's sform only when its code is 1 "
+            f"(scanner anatomy) or 3 (Talairach) -- with code {code} it places the scans by the "
+            "identity matrix ('Scan is neither in Magnet space nor in Talairach Space'), not by "
+            "this alignment. Export again with a destination whose sform_code is 1 or 3 to keep "
+            "the alignment.")
+    assert headless_ui.warnings == [want]
+    assert want == session_export.SFORM_CODE_UNUSED_WARNING.format(code=code)
+    said = [(c.name, c.args[0]) for c in headless_ui.calls if c.name in ("warn", "disp")]
+    assert said.index(("warn", want)) < said.index(
+        ("disp", "Nifti hdr for scan 1 in Raw group has been modified"))     # before writing
+    for f in files:
+        h = nifti.read_header(f)
+        assert h.sform_code == code
+        np.testing.assert_allclose(h.sform44, SFORM.astype(np.float32), atol=1e-5)
+    for other, matlab in ((1, False), (3, False), (code, True)):
+        headless_ui.calls.clear()
+        session_export.save_sform(SFORM, other, None, None, session_dir=session, groups=["Raw"],
+                                  remove_bases=[], matlab=matlab)
+        assert not [w for w in headless_ui.warnings if "sform_code is" in w], (other, matlab)
+        assert nifti.read_header(files[0]).sform_code == other

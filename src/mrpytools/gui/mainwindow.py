@@ -1803,7 +1803,7 @@ class MainWindow(QtWidgets.QMainWindow):
         from ..core.prefs import get_pref
         from ..core.view import view_get
         from ..io.anat import load_anat
-        start = (get_pref("volumeDirectory") if volume_dir else None) or view_get(self.v, "anatomyDir")
+        start = os.path.expanduser(str((get_pref("volumeDirectory") if volume_dir else None) or view_get(self.v, "anatomyDir")))
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose anatomy file", str(start),
                                                         "Nifti/Analyze files (*.img *.nii *.nii.gz *.hdr)")
         if path:

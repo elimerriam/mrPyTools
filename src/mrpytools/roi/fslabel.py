@@ -58,6 +58,7 @@ def _start_dir():
     """mlrGetPathStrDialog's start: the volumeDirectory preference if it is a directory, else
     the current directory."""
     d = get_pref("volumeDirectory")
+    d = os.path.expanduser(d) if isinstance(d, str) else d     # ('~/...', as MATLAB takes it)
     return d if isinstance(d, str) and d and os.path.isdir(d) else os.getcwd()
 
 

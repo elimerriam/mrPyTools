@@ -323,7 +323,7 @@ def _basecoordmappath(v, param, args):
     val = cm.path
     if os.path.isdir(val):
         return val
-    volume_directory = get_pref("volumeDirectory") or ""
+    volume_directory = os.path.expanduser(get_pref("volumeDirectory") or "")    # ('~/...')
     volume_directory_list = _mdir(volume_directory)
     inner_coords_filename = cm.innerCoordsFileName
     subject_dir = ""

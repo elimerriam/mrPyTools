@@ -9,7 +9,15 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-05 (morning): **his runs of session 15's tests pass** -- the GUI tests 187 of
+Last updated: 2026-12-05 (afternoon), session 15 part 2: **tutorials 2 (motion compensation) and
+3 (alignment)** -- his answers (two tutorials; mrTools' two-step alignment route; slice-time
+correction advised off, no code change), tested end to end on synthetic data (motion recovered to
+0.1 mm, the export to 0.5 mm); two Fable reviews found real traps, now fixed in the code too:
+**Save Alignment with a run as source replaced the run's motion-compensation .mat** (now refused),
+**a destination with sform_code 0 gave a silently wrong alignment** (now refused; codes 2/4 warn),
+'~' in volumeDirectory ignored; motion compensation's 'Mean of empty slice' warning silenced
+("What session 15 part 2 did"); his new request mid-turn: **a port of setStimFile** (next).
+Before: 2026-12-05 (morning): **his runs of session 15's tests pass** -- the GUI tests 187 of
 187 (the eleven new, the ten repaired), mrInit's and the tutorial's 65 of 65 on his Mac; the
 click-through and tutorial 2's topic are left (Open items 00000). Before: 2026-12-05 (night), session 15: **tutorials begun, and `mrpytools init`** -- his
 request "build some tutorials explaining how to use mrPyTools ... the first tutorial to explain how
@@ -134,6 +142,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-05 (session 15 part 2, tutorials 2-3): all sixteen parts pass, 3652 passed, 511 skipped (no data folders).
    On 2026-12-05 (session 15, `mrpytools init` and tutorial 1): all sixteen parts pass, 3621 passed, 511 skipped -- **without
    the four data folders connected** (only ~/proj and the repository: the session-marked tests skip;
    no full-data run yet this session). On 2026-12-04 (session 14 part 5): 4015 passed, 38 skipped. Before (part 3): 3918 passed, 49 skipped (the AFNI suite afniprf6's 8 and the
@@ -177,6 +186,49 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 15 part 2 did (2026-12-05): tutorials 2 and 3; mrAlign's data-safety fixes
+
+- **His answers** (Decisions, "His answers on tutorials 2-3"): two tutorials; alignment's main
+  path mrTools' two-step route; slice-time correction: the tutorial advises unticking it (no code
+  change). Found while researching: the **site preference defaults to 'NYU'** (as MATLAB's
+  mrGetPref), so slice-time correction silently assumes Siemens-interleaved slices; viewGet
+  sliceOrder ignores the NIfTI header and dcm2niix's SliceTiming (wrong for multiband) -- a later
+  feature if he wants it.
+- **docs/tutorials/02_motion_compensation.md** (Full Motion Comp, every dialog row, slice timing,
+  checking the motion plot and the movie, the script, MATLAB notes) and **03_alignment.md**
+  (close the window first and note MotionComp scan 1's file; the canonical volume and its
+  coordinate frame; session anatomy -> volume, Save Alignment; Reload Source as Destination; the
+  run's mean, Initialize from Header; Export to mrLoadRet-4.5; checks; the no-anatomy box; a
+  two-part script with a check between, mrAlign's questions stopping it). Tutorial 1 and the
+  index linked.
+- **tests/test_tutorials.py + tests/_tutorial_data.py**: a synthetic subject (canonical volume in
+  frame A; session in frame B moved by a known rigid T; EPI covering the whole head, runs with
+  known motion up to 1.5 mm / 1.5 degrees). The end-to-end test runs tutorial 1's shell lines and
+  scripts, tutorial 2's script and tutorial 3's two scripts as a reader would: every frame's
+  motion recovered to 0.1 mm at the volume's corners (the saved transforms are in MATLAB's
+  1-based, x/y-swapped voxel coordinates); the session anatomy within 0.04 mm of T; every
+  exported run within 0.5 mm; the saved view's bases removed. Also: the dialogs' rows = the
+  tutorials' tables, the slice orders and defaults, mrAlign's names, every menu path against the
+  menus' definitions (no longer any string constant). (The reviewer's point: with the EPI's field
+  of view inside the head, estMotionIter3's zero-filled warps biased the estimate to ~60 % of the
+  motion -- MATLAB's algorithm, faithfully ported; **a hypothesis worth checking for real slabs
+  that cut through the brain**, not tested further.)
+- **Fixed in the code** (review findings verified first; calls open to his veto,
+  docs/differences.md): Save Alignment / Set Base Coordinate Frame refuse to replace an
+  `<image>.mat` that is not a base file (a run's motion compensation, an average's or a
+  concatenation's -- MATLAB overwrites it; `matlab=True`); Save Alignment (and Save Alignment to
+  File(s)) refuse a destination with sform_code 0 (its sform reads as the identity: the alignment
+  saved maps to voxels, ~100 mm off, with code 1) and warn for codes 2/4 (saved: right in that
+  frame, but mrLoadRet uses only 1 and 3); Export warns for 2/4 as for 0; '~' in the
+  volumeDirectory preference expanded (mrAlign's dialogs, the Qt file dialogs, fslabel,
+  viewget baseCoordMapPath); motion compensation's five np.nanmean -> mlab.nanmean (bit for bit,
+  no 'Mean of empty slice' warning); documented: the crop and robust help texts are wrong in
+  MATLAB too (the crop limits the estimate; robust is the motion estimate's), motionCompDefaultParams
+  read from ~/.mrDefaults.mat but kept in memory only. **Not fixed** (agent's notes): Talairach's
+  setTalXform saves `<destination>.mat` the same way (the same trap); other '~' readers use the
+  file dialogs (covered).
+- Suite: all sixteen parts pass, 3652 passed, 511 skipped (no data folders connected).
 
 ## What session 15 did (2026-12-04 night to 12-05): `mrpytools init` with mrInit's dialogs; tutorial 1
 
@@ -1142,7 +1194,7 @@ their four failures):
 | menus | **every item of mrLoadRet's menus (with GLM_v2 and mlrAnatomy) is ported** -- no placeholder left (session 11: ROI > Convert > Convert cortical depth / Convert coordinates, ROI > Show > Set Group, File > Base anatomy > Use current scan / Export surface, File > ROI > Load from volume directory / Import, Edit > Scan > Dicom Info / Edit Stimfile / View in mlrVol, GLM_v2's Copy / Paste sform and the four Transforms dialogs editable, File > Print..., Window > New Window). Before: Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8); File > Base anatomy and File > ROI built from the registry (session 9); ROI > Transform, Edit > Overlay > Copy overlay(s)... / Paste Overlay as GLM_v2's, selectInList's lists for View > Remove Many, ROI > Remove > Many, File > ROI > Save Many, Set many overlays (session 10). Options inside ported dialogs that are not: the "not ported" row |
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
-| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Next tutorials: not chosen yet |
+| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data (his runs: Open items 00000 (e)). Next tutorials: not chosen yet (averaging/concatenating and a corAnal suggested) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
 | pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
@@ -1196,6 +1248,15 @@ their four failures):
    before any dialog; `mrpytools gui <folder>`, File > Base anatomy > Load;
    (d) his read of the tutorial (screenshots of the two dialogs from (c) could go into it).
    Open to his veto: the main-session calls in Decisions, "His answers on the tutorials".
+   (e) **Session 15 part 2 (tutorials 2-3, mrAlign fixes)**: the GUI tests once more (the Qt file
+   dialogs and Load from volume directory now expand '~'), the same command as (a); the
+   tutorials' tests on his Mac (`python -m pytest tests/test_tutorials.py tests/test_align_fileops.py tests/test_align_export.py -rs`);
+   a click-through of tutorials 2 and 3 on a COPY of a session (one run or two, copied with
+   `cp -n` into a new folder as tutorial 1 shows, then `mrpytools init`): Full Motion Comp with
+   sliceTimeCorrection unticked, Plots > Motion Correction Matrices, then the alignment with a
+   copy of a canonical volume (never ~/dataLocal/freesurfer's own files: Set Base Coordinate Frame
+   and Import FreeSurfer subject write there); check that Save Alignment with a MotionComp run as
+   source is refused with the new message; his read of both tutorials.
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -2320,6 +2381,16 @@ manifest).
   `mrpytools init` refuses a Raw/TSeries holding .nii.gz; the dotted-name hint keeps the file's
   extension; Ctrl-C ends `mrpytools init`; Esc in a modal dialog's text field still cancels the
   dialog (documented, not changed).
+- **His answers on tutorials 2-3, 2026-12-05** (session 15 part 2; all his choice of the
+  recommendation): two tutorials (2 motion compensation, 3 alignment); alignment's main path =
+  mrTools' two-step route (session anatomy -> canonical volume, Save Alignment; Reload Source as
+  Destination; the mean of MotionComp scan 1, Initialize from Header; Export to mrLoadRet-4.5 to
+  all groups) with a box for sessions without an anatomy; slice-time correction: the tutorial
+  advises unticking it unless the slice order matches the site preference -- no code change
+  (reading dcm2niix's SliceTiming would be a later, port-only feature). Main-session calls open to
+  his veto (docs/differences.md): Save Alignment / Set Base Coordinate Frame refuse a non-base
+  `<image>.mat`; Save Alignment refuses a destination with sform_code 0 and warns for 2/4 (saves);
+  '~' expanded in volumeDirectory; motion compensation's nanmean warning silenced (bit for bit).
 - **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
   pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
   point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;

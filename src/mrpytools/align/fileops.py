@@ -5,7 +5,8 @@ alignments, Set Base Coordinate Frame, the TIFF, Quit and Preferences.
 One function per mrAlignGUI.m callback (named after the menu item's Tag), the
 :class:`~mrpytools.align.state.AlignState` first. ``path=None`` asks through ``mlr.ui`` as MATLAB
 does (mlrGetPathStrDialog / putPathStrDialog: a file dialog started in pwd -- the volumeDirectory
-preference for the destination); a script passes the path.
+preference for the destination, '~' in it the home folder as MATLAB's exist / chdir take it); a
+script passes the path.
 
 ==================================================  ==========================================
 mrAlignGUI.m                                        here
@@ -76,6 +77,28 @@ menus, ..."):
 * the base .mat of Save Alignment / Set Base Coordinate Frame goes to ``<image>.mat`` -- the file
   Load reads -- where MATLAB names it after ``base.name`` (different when the .mat's base was
   saved under another name); MATLAB's ``eval('save <path> base')`` failed for a path with a blank.
+* Save Alignment / Set Base Coordinate Frame replace ``<image>.mat`` whole (``save <path>
+  base``, mrAlignGUI.m:562 / :954). When the image is a run of a session -- a MotionComp,
+  Averages or Concatenation scan loaded to align its mean, mrTools' usual second step (or
+  reloaded as destination) --, that file is the run's own, beside it in <group>/TSeries: motion
+  compensation's evalstr, params and transforms (Plots > Motion Correction Matrices, viewGet
+  'transforms'), an average's params, a concatenation's concatInfo. MATLAB replaces it by a file
+  holding only ``base``, and that information is lost. Refused here, before anything is written
+  (the header neither), when the existing file holds no ``base`` variable or is not a MAT file
+  (:func:`base_mat_problem`); ``matlab=True`` overwrites it as MATLAB. An existing base .mat is
+  replaced as in MATLAB.
+* Save Alignment and Save Alignment to File(s) (mrAlignGUI.m:550-553 / :570-585) with a
+  destination whose sform_code is not 1 or 3 -- the only codes mrLoadRet uses (viewGet.m:1101-1109
+  scan2mag, :1987 base2mag) -- warn first (:func:`destination_frame_problem`; ``matlab=True``
+  writes as MATLAB), and for code 0 refuse before anything is written. Code 0: the
+  destination's sform reads as the identity (mlrImageReadNiftiHeader; mrAlignGUI.m:341), so
+  MATLAB writes an sform that maps the source's voxels to the destination's *voxels*, not
+  millimetres, with sform_code 1 (tens of millimetres off in mrLoadRet; Reload Source as
+  Destination and Export to mrLoadRet-4.5 then copy that frame into every scan, with code 1).
+  Codes 2 and 4 (SPM's / FSL's aligned-anatomy and MNI frames): the source keeps the code, which
+  mrLoadRet does not use (a scan is then placed by the identity matrix, a base anatomy by its
+  qform); the alignment is saved after the warning (it is right in that frame, for other
+  programs).
 * Save Resampled Source / Destination: MATLAB writes the source's base .mat into the current
   folder (Source; Destination fails before it); not written here (``matlab=True``: written for
   Save Resampled Source as MATLAB). 4-D sources are resampled and written frame by frame.
@@ -116,7 +139,8 @@ __all__ = ["load_vol", "mr_align_load_vol", "load_inplane", "load_source_as_dest
            "edit_preferences", "write_sform_into_header", "get_path_str_dialog",
            "put_path_str_dialog", "refuse_read_only", "NIFTI_FILTER", "FRAME_DIALOG_TITLE",
            "CANONICAL_WARNING", "TALAIRACH_WARNING", "effective_sform_code", "base_mat_path",
-           "header_write_problem", "MENU_COMMANDS"]
+           "header_write_problem", "base_mat_problem", "destination_frame_problem",
+           "MENU_COMMANDS"]
 
 #: mlrGetPathStrDialog's {'*.img;*.nii','NIFTI Files'} as a Qt filter (a name typed without an
 #: extension gets '.img', as uiputfile appends the first pattern's)
@@ -156,13 +180,23 @@ _OLD_VERSION = ("(mrAlignGUI) This alignment file appears to correspond to an ol
 # ==============================================================================================
 # helpers: dialogs, read-only, MATLAB numbers
 # ==============================================================================================
-def get_path_str_dialog(start, title, filterspec=None, multiselect=False):
-    """mlrGetPathStrDialog(startPath, title, filterspec, multiselect): uigetfile started in
-    ``start`` (pwd when that is not a folder). Returns the full path -- a list with
-    ``multiselect`` --, or None when cancelled."""
-    start = os.fspath(start) if start else ""
+def _start_folder(start) -> str:
+    """The folder a file dialog starts in (mlrGetPathStrDialog.m:20 / putPathStrDialog.m:18:
+    ``if ~exist(startPathStr,'dir'), startPathStr = pwd; end``, then ``chdir(startPathStr)``,
+    :36 / :31): ``start`` with '~' expanded -- MATLAB's exist and chdir take '~' as the home
+    folder on macOS and Linux, so a volumeDirectory preference '~/data' in ~/.mrDefaults.mat
+    works there --, pwd when it is empty or not a folder."""
+    start = os.path.expanduser(os.fspath(start)) if start else ""
     if not start or not os.path.isdir(start):
         start = os.getcwd()
+    return start
+
+
+def get_path_str_dialog(start, title, filterspec=None, multiselect=False):
+    """mlrGetPathStrDialog(startPath, title, filterspec, multiselect): uigetfile started in
+    ``start`` ('~' expanded; pwd when that is not a folder: :func:`_start_folder`). Returns the
+    full path -- a list with ``multiselect`` --, or None when cancelled."""
+    start = _start_folder(start)
     got = mlr.ui.get_file(title, start_path=start, filterspec=filterspec,
                           multi_select=bool(multiselect))
     if got is None or (isinstance(got, (list, tuple)) and not got):
@@ -174,11 +208,9 @@ def get_path_str_dialog(start, title, filterspec=None, multiselect=False):
 
 
 def put_path_str_dialog(start, title, filterspec=None):
-    """putPathStrDialog(startPath, title, filterspec): uiputfile started in ``start`` (pwd when
-    that is not a folder). Returns the full path, or None when cancelled."""
-    start = os.fspath(start) if start else ""
-    if not start or not os.path.isdir(start):
-        start = os.getcwd()
+    """putPathStrDialog(startPath, title, filterspec): uiputfile started in ``start`` ('~'
+    expanded; pwd when that is not a folder). Returns the full path, or None when cancelled."""
+    start = _start_folder(start)
     got = mlr.ui.put_file(title, start_path=start, filterspec=filterspec)
     return os.fspath(got) if got else None
 
@@ -536,6 +568,95 @@ def _load_base(mat_path):
     return base.copy(deep=False) if isinstance(base, MatStruct) else None
 
 
+def _not_a_base_file(mat_path):
+    """``(description, run)`` when an existing file ``mat_path`` is not a base file -- a MAT file
+    holding a ``base`` variable --, ``run`` telling whether it looks like a run's own .mat (the
+    file motion compensation (motionComp*.m), averageTSeries, concatTSeries,
+    applyMotionCompTransform and sliceTimeCorrect save beside a new scan in <group>/TSeries:
+    evalstr, params and tseriesFileName, with transforms / transform or concatInfo); None when
+    there is no file or it is a base file. Only the variables' names are read (matfile.whosmat)."""
+    if not os.path.lexists(mat_path):
+        return None
+    try:
+        names = [w[0] for w in matfile.whosmat(mat_path)]
+    except Exception as e:  # noqa: BLE001  (whatever it is, it is not a base file)
+        return (f"{mat_path} is not a base file (it could not be read as a MAT file: "
+                f"{type(e).__name__}: {e})", False)
+    if "base" in names:
+        return None
+    held = ("it holds " + ", ".join(names[:8]) + (", ..." if len(names) > 8 else "")
+            if names else "it holds no variable")
+    if "concatInfo" in names:
+        kind = "its concatenation"
+    elif "transforms" in names or "transform" in names:
+        kind = "its motion compensation"
+    elif "evalstr" in names or "tseriesFileName" in names:
+        kind = "how it was made (e.g. by averaging)"
+    else:
+        return f"{mat_path} is not a base file ({held})", False
+    return f"{mat_path} is not a base file ({held}: the run's own information, {kind})", True
+
+
+def base_mat_problem(mat_path):
+    """Why the existing file ``mat_path`` must not be replaced by a base .mat, or None (no file
+    there, or a base file: one holding a ``base`` variable, which is replaced as MATLAB does).
+
+    MATLAB's ``save <image>.mat base`` (Save Alignment mrAlignGUI.m:562, Set Base Coordinate
+    Frame :954, Set Talairach Tranform :1584) replaces whatever the file holds. Beside a run of a
+    session -- a MotionComp, Averages or Concatenation scan loaded into mrAlign to align its
+    mean -- ``<image>.mat`` is the run's own file (motion compensation's evalstr, params and
+    transforms: Plots > Motion Correction Matrices, viewGet 'transforms'; a concatenation's
+    concatInfo): replacing it loses them. Not in MATLAB. Returns '<path> is not a base file (it
+    holds <variables>[: the run's own information, <what it seems to be>])', or '... (it could
+    not be read as a MAT file: ...)'."""
+    found = _not_a_base_file(os.fspath(mat_path))
+    return None if found is None else found[0]
+
+
+#: what the NIfTI sform codes mrLoadRet does not use mean (NIfTI-1's NIFTI_XFORM_ALIGNED_ANAT and
+#: NIFTI_XFORM_MNI_152)
+_SFORM_CODE_MEANING = {2: "aligned to another anatomy, as SPM or FSL write it",
+                       4: "MNI-152 space, as SPM or FSL write it"}
+
+
+def destination_frame_problem(code, prefix="(mrAlign)", result="The alignment was not saved"):
+    """The warning when an alignment cannot be saved into a source's header because the
+    destination's sform_code is ``code``, or None for codes 1 and 3 -- the only ones mrLoadRet
+    uses (viewGet.m:1101-1109 'scan2mag', :1987 'base2mag'; core/xforms.py). Not in MATLAB.
+
+    Code 0: the destination's sform44 reads as the identity (mlrImageReadNiftiHeader,
+    mrAlignGUI.m:341; io/nifti.py), so ``volumeHdr.sform44 * guiXform * xform``
+    (mrAlignGUI.m:550 / :570) maps the source's voxels to the destination's voxels, not
+    millimetres, and the source gets sform_code 1 (:func:`effective_sform_code`): mrLoadRet
+    places it by that wrong sform. Codes 2 and 4 (and any other): the source keeps the code,
+    which mrLoadRet does not use -- a scan whose sform_code is 2 is placed by the identity matrix
+    ('Scan is neither in Magnet space nor in Talairach Space', viewGet 'base2scan'), a base
+    anatomy by its qform. ``prefix`` / ``result``: the command's tag and, for code 0, what it
+    did ('The alignment was not saved'). The callers refuse for code 0 only -- the numbers would
+    be wrong -- and save for 2 and 4 after this warning: the sform is right in the destination's
+    own frame, for programs that use those codes (SPM, FSL), only mrLoadRet will not use it."""
+    c = _code(code)
+    if c in (1.0, 3.0):
+        return None
+    if c == 0:
+        return (f"{prefix} The destination volume's sform_code is 0 (no base coordinate frame): "
+                "its sform reads as the identity, so the sform saved would map the source to the "
+                "destination's voxels, not to millimetres, and with sform_code 1 mrLoadRet would "
+                f"place the source by it, wrongly. {result}. Use File > Set Base Coordinate Frame "
+                "first -- it sets the destination's sform to its qform, with sform_code 1, and "
+                "writes the destination's header and its .mat (work on a copy if that folder is "
+                "not yours) --, then save the alignment again.")
+    shown = "%g" % c
+    meaning = _SFORM_CODE_MEANING.get(c, "a code mrLoadRet does not know")
+    return (f"{prefix} The destination volume's sform_code is {shown} ({meaning}): mrLoadRet "
+            "uses only sform codes 1 (scanner anatomy) and 3 (Talairach) -- a scan or base "
+            f"anatomy whose sform_code is {shown} is not placed by its sform --, so mrLoadRet will "
+            "not use this alignment. Saved all the same (it is right in the destination's own "
+            "frame, for programs that use that code). For mrLoadRet, align to a destination whose "
+            "sform_code is 1 or 3 (e.g. the canonical volume that mrLoadRet's File > Base anatomy "
+            "> Import FreeSurfer subject makes).")
+
+
 def _permutation(hdr) -> np.ndarray:
     """getPermutationMatrix(hdr): ``abs(q)`` of ``qr(inv(xform))`` (the sform's 3x3 when its
     code is set, else the qform's).
@@ -603,8 +724,9 @@ def _choose_frame(data, hdr):
 
 def load_vol(state, path=None, *, matlab: bool = False):
     """loadVolMenuItem_Callback (File > Load Destination (volume)): 'Choose vAnatomy file' in the
-    volumeDirectory preference's folder (pwd if it is empty), then :func:`mr_align_load_vol`.
-    Returns True when a volume was loaded."""
+    volumeDirectory preference's folder (pwd if it is empty; '~' in it is the home folder, as
+    mlrGetPathStrDialog's exist / chdir take it in MATLAB -- :func:`get_path_str_dialog`), then
+    :func:`mr_align_load_vol`. Returns True when a volume was loaded."""
     if path is None:
         init = get_pref("volumeDirectory")
         if isinstance(init, (list, tuple)):
@@ -850,7 +972,16 @@ def save_align(state, *, matlab: bool = False):
     first checked to still describe the data loaded (dims, data type, offset) -- the file may
     have changed since. Without a source: '(mrAlign) You have not yet loaded an inplane - no
     alignement to save'; without a destination: a warning (MATLAB fails). Returns the header
-    file written, or None."""
+    file written, or None.
+
+    Refused before anything is written (not in MATLAB; ``matlab=True`` writes as MATLAB does):
+    a destination whose sform_code is 0 (:func:`destination_frame_problem`: the sform saved would
+    map to the destination's voxels; codes 2 and 4, which mrLoadRet does not use, only warn);
+    an existing ``<image>.mat`` that is not a base file (:func:`base_mat_problem`), e.g. the
+    source is a MotionComp run and that file holds its motion compensation's transforms:
+    '(mrAlign) <path> is not a base file (it holds evalstr, params, tseriesFileName, transforms:
+    the run's own information, its motion compensation): the alignment was not saved. To store
+    an alignment for this run, use File > Export > Export to mrLoadRet-4.5.'"""
     if state.inplane_hdr is None or is_empty(state.inplane_hdr):
         mlr.warn("(mrAlign) You have not yet loaded an inplane - no alignement to save")
         return None
@@ -860,6 +991,12 @@ def save_align(state, *, matlab: bool = False):
     path = state.inplane_path
     if refuse_read_only(state, "Save Alignment", path):
         return None
+    if not matlab:
+        problem = destination_frame_problem(state.volume_hdr.get("sform_code"))
+        if problem:
+            mlr.warn(problem)
+            if _code(state.volume_hdr.get("sform_code")) == 0:
+                return None             # (codes 2 and 4: saved after the warning)
     mlr.disp("(mrAlign) Saving alignment to file...")
     sform = _current_sform(state)
     new_hdr = nifti_io.set_sform(state.inplane_hdr.copy(deep=False), sform)
@@ -872,6 +1009,16 @@ def save_align(state, *, matlab: bool = False):
     mat_path = base_mat_path(path, base, matlab=matlab)
     if not os.path.isdir(os.path.dirname(os.path.abspath(mat_path))):
         raise MatlabError(f"Unable to write file {mat_path}: No such file or directory.")
+    if not matlab:
+        found = _not_a_base_file(mat_path)
+        if found is not None:
+            text, run = found
+            mlr.warn(f"(mrAlign) {text}: the alignment was not saved. " + (
+                "To store an alignment for this run, use File > Export > Export to "
+                "mrLoadRet-4.5." if run else
+                "Save Alignment would replace that file with the source's base: move it "
+                "elsewhere, then save again."))
+            return None
     problem = header_write_problem(path) or _target_problem(mat_path)
     if problem:
         mlr.warn(f"(mrAlign) The alignment was not saved: {problem}")
@@ -909,7 +1056,9 @@ def save_align_to_file(state, paths=None, *, matlab: bool = False):
     True``: MATLAB's rebuilt header). Cancel warns 'File  not found.', as MATLAB's loop does with
     the dialog's [] (R2025b's ``exist([],'file')`` is 0: recorded by mralignfile_check, case
     saveAlignToFilesCancel), and writes nothing. Without a destination: a warning (MATLAB
-    fails). Returns the files written."""
+    fails). A destination whose sform_code is 0 is refused before the dialog, and one whose code
+    is 2 or 4 warned about, as by :func:`save_align` (:func:`destination_frame_problem`; not in
+    MATLAB, ``matlab=True`` writes as MATLAB). Returns the files written."""
     if state.volume_hdr is None or is_empty(state.volume_hdr):
         mlr.warn("(mrAlignGUI) Load a destination volume first: the alignment's sform is the "
                  "destination's sform times the alignment")
@@ -919,6 +1068,14 @@ def save_align_to_file(state, paths=None, *, matlab: bool = False):
                             [os.fspath(paths)] if isinstance(paths, (str, os.PathLike))
                             else [os.fspath(p) for p in paths])):
         return []
+    if not matlab:
+        problem = destination_frame_problem(
+            state.volume_hdr.get("sform_code"), "(mrAlignGUI)",
+            "The alignment was not saved to any file (nothing written)")
+        if problem:
+            mlr.warn(problem)
+            if _code(state.volume_hdr.get("sform_code")) == 0:
+                return []               # (codes 2 and 4: saved after the warning)
     sform = _current_sform(state)
     sform_code = state.volume_hdr.sform_code
     if paths is None:
@@ -1394,7 +1551,11 @@ def set_base_coordinate_frame(state, *, matlab: bool = False):
     Writes into the destination's files (at work a FreeSurfer surfRelax volume: use a copy when
     trying it): only the sform rows and code of the header change (``matlab=True``: MATLAB's
     rebuilt header, which also resets scl_slope etc.); the .mat is ``<image>.mat`` (``matlab=
-    True``: named after base.name). Returns the .mat written, or None."""
+    True``: named after base.name). An existing ``<image>.mat`` that is not a base file -- the
+    destination is a run of a session (Reload Source as Destination of a MotionComp run) and that
+    file is its own, :func:`base_mat_problem` -- is not replaced: nothing is written (not in
+    MATLAB, whose save replaces it; ``matlab=True`` does too). Returns the .mat written, or
+    None."""
     vol = state.volume_hdr
     if vol is None or is_empty(vol):
         mlr.warn("(mrAlignGUI) Load a destination volume first")
@@ -1407,6 +1568,13 @@ def set_base_coordinate_frame(state, *, matlab: bool = False):
     mat_path = base_mat_path(path, base, matlab=matlab)
     if not os.path.isdir(os.path.dirname(os.path.abspath(mat_path))):
         raise MatlabError(f"Unable to write file {mat_path}: No such file or directory.")
+    if not matlab:
+        found = _not_a_base_file(mat_path)
+        if found is not None:
+            mlr.warn(f"(mrAlignGUI) {found[0]}: nothing was written. Set Base Coordinate Frame "
+                     "would replace that file with the destination's base: to make a base volume "
+                     "of this image, load a copy of it (in another folder) as destination.")
+            return None
     problem = _target_problem(mat_path)
     if problem:
         mlr.warn(f"(mrAlignGUI) Nothing was written: {problem}")

@@ -53,7 +53,8 @@ mrPyTools picks up the run files according to a few rules:
   multiband sequences write next to each run. A 3-D image would become a "scan" with one frame.
 - **Uncompressed.** Use `.nii` files (or `.hdr`/`.img` pairs). mrTools cannot read the time
   series of compressed `.nii.gz` files, so decompress them first (below). Anatomies may stay
-  compressed.
+  compressed for viewing, but decompress the one acquired in this session if you will align the
+  session to the subject's anatomy ([tutorial 3](03_alignment.md) writes into its header).
 - **No dots in the names**, apart from the extension's. A file called `bold_2.5mm.nii` is ignored,
   with a warning that proposes a new name (`bold_2_5mm.nii`).
 - **The scans are numbered in the order of the file names**, sorted as text. A run numbered 11
@@ -313,7 +314,7 @@ mrLoadRet does. It never does this for `.nii` files.) An anatomy acquired in the
 as the runs (with the subject's head still in place) lines up with them automatically: both files'
 headers say where each voxel was in the scanner. An anatomy from another day, such as the
 subject's FreeSurfer volume, has to be aligned to the runs first with mrAlign (`mrpytools align`),
-which a later tutorial covers.
+as [tutorial 3](03_alignment.md) shows.
 
 For a first look without an anatomy, **File > Base anatomy > Use current scan** shows a scan's
 own images as the base. It asks for a frame; 0 gives the mean of all frames.
@@ -450,5 +451,6 @@ Mac). Include it when you ask for help.
 ## What's next
 
 The session is ready for the usual first steps: motion compensation (**Analysis > Motion
-Compensation**), aligning the runs to the subject's anatomy (`mrpytools align`), and averaging or
-concatenating runs before an analysis. Later tutorials will cover them.
+Compensation**, [tutorial 2](02_motion_compensation.md)), aligning the runs to the subject's
+anatomy (`mrpytools align`, [tutorial 3](03_alignment.md)), and averaging or concatenating runs
+before an analysis, which later tutorials will cover.
