@@ -28,8 +28,9 @@ GUI compute them in a worker thread with a Cancel button.
 runs (plugins/registry.py read_only_refusal): every analysis (an AnalysisType writes by
 default), motion compensation, Apply MotionComp Transforms, Average, Concatenate, Spike
 detection when it would compute (and save) the spike information, File > Import > Group and Time
-Series, Edit > Scan's Add / Paste / Delete Scan, Transforms, Link / Unlink Stimfile; the makeFlat
-interrogator. View/Modify Params & Recompute runs: the analysis' dialogs show its parameters and
+Series, Edit > Scan's Add / Paste / Delete Scan, Transforms, Link / Unlink Stimfile, Set
+Stimfiles... (port only); the makeFlat interrogator. View/Modify Params & Recompute runs: the
+analysis' dialogs show its parameters and
 only the recompute after OK is refused (registry.recompute_analysis; refused before its dialog
 only for a recompute that computes without the job runner -- none of the built-ins). What only
 reads, installs in memory (Combine/Transform, ROI > Transform, the base and ROI imports, Import
@@ -453,6 +454,15 @@ def _stimfile_unlinked(scan):
     return None if scan is None else f"Unlinked the stimfile of scan {scan}"
 
 
+def _stimfiles_set(names):
+    """Set Stimfiles...'s status line: how many scans of group 1 have a stimfile now."""
+    if names is None:
+        return None
+    linked = sum(1 for n in names if n)
+    return (f"Set stimfiles: {linked} of the {_plural(len(names), 'scan')} of group 1 linked "
+            "to a stimfile")
+
+
 _ES = "/Edit/Scan"
 _S = "mrpytools.edit.scans:"
 register_command(MenuCommand(               # mrLoadRetGUI.m:1086 addScanMenuItem_Callback
@@ -481,6 +491,10 @@ register_command(MenuCommand(               # mrLoadRetGUI.m:1253 linkStimfileMe
 register_command(MenuCommand(               # GLM_v2Plugin.m:572 unlinkStimfileMenuItem_Callback
     name="unlinkStimfileMenuItem", label="Unlink Stimfile", menu=_ES, title="Unlink stimfile",
     run=_S + "unlink_stimfile", done=_stimfile_unlinked, writes_session=True))
+register_command(MenuCommand(               # port only: the lab's gru/mrTools/setStimfile.m as a
+    name="setStimfile", label="Set Stimfiles...", menu=_ES,   # dialog (no MATLAB menu item: named
+    title="Set stimfiles", run=_E + "setstimfile:set_stimfiles_command",   # by its function);
+    done=_stimfiles_set, writes_session=True))  # group 1's links, mrSession.mat saved
 register_command(MenuCommand(               # mrLoadRetGUI.m:2773 editStimfileMenuItem_Callback ->
     name="editStimfileMenuItem", label="Edit Stimfile", menu=_ES,   # mgl's editStimfile(v), ported:
     title="Edit stimfile", run="mrpytools.plot.editstimfile:edit_stimfile_command",  # always on,

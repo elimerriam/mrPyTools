@@ -39,7 +39,7 @@ WRITERS = {
     "timeSeriesStats", "corAnal", "eventRelated", "eventRelatedGlm", "glmAnalysis",
     "importGroupMenuItem", "importTSeriesMenuItem",
     "addScanMenuItem", "pasteScanMenuItem", "deleteScanMenuItem", "sformScanMenuItem",
-    "scan2BaseMenuItem", "linkStimfileMenuItem", "unlinkStimfileMenuItem",
+    "scan2BaseMenuItem", "linkStimfileMenuItem", "unlinkStimfileMenuItem", "setStimfile",
 }
 #: the entries whose writing depends on the view: a rule
 RULES = {"recomputeAnalysis": R.recompute_writes_session,

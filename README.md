@@ -87,6 +87,7 @@ others.
 | prf | prf_check.m | `prf_check('~/dataLocal/CB_data/CBPatient4_scan2_retinotopy')` | test_prf_reference.py |
 | afniprf6 | afni_prf6_check.sh | not MATLAB: with AFNI on the PATH, from the repository's folder (any shell), `sh validation/afni_prf6_check.sh` | test_prf_elliptical_afni.py |
 | hrflib | hrflib_check.m | `hrflib_check` (GLMsingle at ~/proj/GLMsingle; elsewhere `hrflib_check('<GLMsingle>/matlab')`) | test_prf_hrflibrary_reference.py |
+| setstimfile | setstimfile_check.m | `setstimfile_check` (the lab's gru/mrTools/setStimfile.m on the path, or ~/proj/gru) | test_setstimfile_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known -- for
@@ -614,6 +615,47 @@ loads the whole series: 2.4 GB in MATLAB's memory); (F, G) the Controls and the 
 controls, driven by a timer while MATLAB's modal Controls dialog waits. Displays are closed
 without mlrVol's own close handler and ~/.mrDefaults.mat is put back as it was: nothing is written
 into the session.
+
+## setStimfile (Edit > Scan > Set Stimfiles..., `mrpytools set-stimfile`) validation against MATLAB
+
+The lab's `setStimfile` (gru/mrTools/setStimfile.m, not part of mrTools) links the mgl stimfiles
+of Etc to the scans of group 1; the port is src/mrpytools/edit/setstimfile.py, with groupInfo's
+printout (edit/info.py `group_info_lines`) and scanInfo's dialog rows (edit/info.py
+`scan_info_fields`, Edit > Scan > Info). `validation/setstimfile_check.m` needs no data: it
+makes a session of four tiny runs with mrInit in `validation/out/setstimfile/session/` (that folder
+is made new at each run; the stimfiles the cases use go into `validation/out/setstimfile/stimfiles/`)
+and records (A) groupInfo's printouts, (B) setStimfile in 22 cases -- each from the session as
+mrInit made it, with the case's stimfiles in Etc and its links set first --, its question answered
+by a stand-in `input.m` that the script writes for each case into the folder setStimfile runs in
+(and deletes after it): the printout, the error, the links saved in mrSession.mat, and (C)
+scanInfo's rows (`retval = scanInfo(scanNum, groupNum)`) for every scan of a copy of the session in
+`validation/out/setstimfile/scaninfo/` with stimfiles linked and a group MotionComp it adds
+(saveNewTSeries). It adds ~/proj/gru/mrTools to the path for the run when setStimfile is not on
+it, puts the path and ~/.mrDefaults.mat back (and clears the preferences in memory), and writes
+nothing but that folder, the reference and a temporary folder of its own (MATLAB's tempname: the
+stand-ins for input and mrErrorDlg), which it deletes at the end. With mrLoadRet not running, in
+MATLAB, one command at a time:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+```
+
+```matlab
+setstimfile_check
+```
+
+writes `validation/reference_setstimfile.mat` for `pytest tests/test_setstimfile_reference.py`,
+which runs each case again on a copy of `validation/out/setstimfile/session/` in its temporary
+folder: where the port behaves as MATLAB, the printout and the links saved are compared with
+MATLAB's line by line; where it fixes one of MATLAB's traps (docs/differences.md, "setStimfile:
+linking stimfiles to scans" -- Enter saving, a typo or a 'Y' unlinking every scan, unknown numbers
+and short arrays unlinking scans, links that are no listed stimfile replaced or removed, names
+with a prefix, a stimfile without myscreen, two stimfiles with one number), the test checks what
+MATLAB did -- as the code reading predicts it -- beside what the port does; and Edit > Scan >
+Info's rows are compared with scanInfo's (names, values, options, help texts). The test also needs
+`validation/out/setstimfile/` (copy it with the reference to another computer; the manifest does
+not record it). Several cases end with an error on purpose (MATLAB's traps): the script's last
+line says how many.
 
 ## Concatenate: projectOutMeanVector validation against MATLAB
 

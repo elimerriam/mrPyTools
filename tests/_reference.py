@@ -337,6 +337,15 @@ SUITES: dict = {s.name: s for s in (
                 "path and restores the path; needs no session, no mrTools and no toolbox: "
                 "GLMsingle's getcanonicalhrflibrary for designed durations and TRs and interp1's "
                 "'pchip' on designed vectors; nothing is saved but the reference; seconds"),
+    Suite("setstimfile", "reference_setstimfile.mat", "setstimfile_check.m", "setstimfile_check",
+          ("tests/test_setstimfile_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first (the script "
+                "adds ~/proj/gru/mrTools for setStimfile when it is not on the path); needs no "
+                "data: groupInfo, scanInfo and the lab's setStimfile on a session it makes with "
+                "mrInit in validation/out/setstimfile/ (also read by the test; scanInfo's rows "
+                "in its scaninfo/), setStimfile's input answered by a stand-in input.m written "
+                "for each case; besides these only a temporary folder it deletes; "
+                "~/.mrDefaults.mat and the path put back; seconds"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

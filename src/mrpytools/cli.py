@@ -15,6 +15,8 @@ check-session <session>      report groups with more auxParams than scans, which
                              stimfile, dicomInfo, ...), and flat/surface bases made with an
                              anatomy header storing pixdim(6:8) other than 1 (MATLAB's File >
                              Import flat); changes nothing; exit status 1 if found
+set-stimfile [session]       link the mgl stimfiles of <session>/Etc to the scans of group 1 (Raw)
+                             as MATLAB's setStimfile: its listing and question in the terminal
 gui [session] [--read-only]  open the mrLoadRet window (needs the 'gui' extra)
 init [session]               make <session>/mrSession.mat and Readme.txt from the NIfTI files in
                              <session>/Raw/TSeries with mrInit's two dialogs (needs the 'gui'
@@ -391,6 +393,15 @@ def cmd_check_session(args):
     return 1
 
 
+def cmd_set_stimfile(args):
+    """``mrpytools set-stimfile [session]``: MATLAB's setStimfile (the lab's gru/mrTools) in the
+    terminal -- groupInfo('Raw'), the stimfiles of Etc with the scans of group 1 linked to each,
+    and the question until y (save) or q (quit): edit/setstimfile.py terminal_main (its exit
+    statuses: 0 saved, 1 nothing saved, 2 no folder or no mrSession.mat, 130 Ctrl-C)."""
+    from .edit.setstimfile import terminal_main
+    return terminal_main(args.session)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="mrpytools")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -429,6 +440,13 @@ def main(argv=None):
     pc.add_argument("--no-last-view", action="store_true",
                     help="do not read mrLastView.mat (read whole) for its bases")
     pc.set_defaults(func=cmd_check_session)
+    ps = sub.add_parser("set-stimfile",
+                        help="link the mgl stimfiles of <session>/Etc to the scans of group 1 "
+                             "(Raw), as MATLAB's setStimfile: the listing and its question in "
+                             "the terminal")
+    ps.add_argument("session", nargs="?", default=".",
+                    help="session folder holding mrSession.mat (default: the current folder)")
+    ps.set_defaults(func=cmd_set_stimfile)
     pg = sub.add_parser("gui", help="open the mrLoadRet main window")
     pg.add_argument("session", nargs="?", default=".")
     pg.add_argument("--read-only", action="store_true",

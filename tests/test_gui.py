@@ -7648,3 +7648,165 @@ def test_mrinit_group_dialog_nan_frames_are_no_edit_at_a_scan_switch(bare_ui, qt
     assert p["description"] == ["rings", "two", ""]
     np.testing.assert_array_equal(p["nFrames"], [[5.0, 7.0, 10.0]])
     np.testing.assert_array_equal(p["junkFrames"], [[np.nan, 1.0, 0.0]])
+
+
+# ------------------------------------------ Edit > Scan > Set Stimfiles... (port only, 2026-12-05)
+# edit/setstimfile.py: MATLAB's setStimfile (the lab's gru/mrTools) as a dialog -- per scan of
+# group 1 a text row (description, volumes) and a stimfile popup. Synthetic sessions in tmp_path
+# only (tests/test_setstimfile.py make_session: four scans of 10, 12, 8 and 6 frames, the mgl
+# stimfiles 261204_stim01-03.mat in Etc); the read-only refusal on the win fixture's window.
+SET_STIMFILES_TITLE = "Set stimfiles for the scans of group 1 (Raw)"
+
+
+@pytest.mark.session
+def test_set_stimfiles_item_follows_unlink_and_is_refused_read_only(win, qtbot, monkeypatch):
+    """Edit > Scan > Set Stimfiles... comes right after Unlink Stimfile and is enabled; the win
+    fixture's window is read-only, so it refuses before its dialog: the status bar says why, no
+    dialog opens, the command does not run and nothing is saved."""
+    from mrpytools.core.mlr import mlr, read_only_message
+    ran = []
+    monkeypatch.setattr("mrpytools.core.mlr.save_session", lambda *a, **k: ran.append("save"))
+    monkeypatch.setattr("mrpytools.edit.setstimfile.set_stimfiles_command",
+                        lambda *a, **k: ran.append("set_stimfiles_command"))
+    asked = _record_dialogs(monkeypatch)
+    texts = [a.text() for a in _submenu(_top_menu(win, "Edit"), "Scan").actions()]
+    assert texts[texts.index("Unlink Stimfile") + 1] == "Set Stimfiles..."
+    win._update_registered_actions()
+    action = win._registered_actions["setStimfile"]
+    assert action.isEnabled() and win.read_only and mlr.read_only
+    win.statusBar().clearMessage()
+    action.trigger()
+    assert win.statusBar().currentMessage() == read_only_message("Set stimfiles")
+    assert ran == [] and asked == [] and win.error_dialogs == []
+
+
+def test_set_stimfiles_dialog_shows_each_scan_and_links_the_choices(bare_ui, qtbot, tmp_path):
+    """The dialog in the real parameter dialog (a QtUI without a window, as `mrpytools init`'s):
+    per scan of group 1 'ScanNN' (its description and volumes, a text) and 'stimfileNN' (a popup
+    of None and the three stimfiles with their volume counts and times), preset to setStimfile's
+    start -- scans 1-3 by order, scan 4 None; two popups changed and OK link the choices
+    (mrSession.mat saved); Cancel then changes nothing."""
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.core.view import new_view, view_get
+    from mrpytools.edit.setstimfile import set_stimfiles_command
+    from test_setstimfile import S1, S2, S3, links, make_session
+    root = make_session(tmp_path / "s")
+    open_session(root)
+    v = new_view()
+    entries = ["None",
+               "261204_stim01.mat: [10 vols] 04-Dec-2026 10:00:00 (End: 04-Dec-2026 10:00:16)",
+               "261204_stim02.mat: [12 vols] 04-Dec-2026 10:01:00 (End: 04-Dec-2026 10:01:19)",
+               "261204_stim03.mat: [8 vols] 04-Dec-2026 10:02:00"]
+    seen = {}
+
+    def answer(dlg):
+        rows = dict(dlg._rows)
+        seen["rows"] = list(rows)
+        seen["texts"] = [rows[f"Scan{s:02d}"].text() for s in range(1, 5)]
+        combos = [rows[f"stimfile{s:02d}"] for s in range(1, 5)]
+        seen["shown"] = [c.currentText() for c in combos]
+        seen["entries"] = [[c.itemText(i) for i in range(c.count())] for c in combos]
+        _choose_in(combos[0], entries[3])
+        _choose_in(combos[3], entries[1])
+        seen["values"] = dlg.values()
+        dlg.accept()
+    try:
+        pending = _answer_dialogs_soon(None, [(SET_STIMFILES_TITLE, answer)])
+        names = set_stimfiles_command(v)
+        assert not pending
+        assert seen["rows"] == ["Scan01", "stimfile01", "Scan02", "stimfile02", "Scan03",
+                                "stimfile03", "Scan04", "stimfile04"]
+        # (scans 1-3 are not linked now: their presets are guesses by order -- the note since
+        # 2026-12-05)
+        assert seen["texts"] == ["wedges cw: 10 volumes (not linked now)",
+                                 "wedges ccw: 12 volumes (not linked now)",
+                                 "rings: 8 volumes (not linked now)", "localizer: 6 volumes"]
+        assert seen["shown"] == [entries[1], entries[2], entries[3], "None"]
+        assert seen["entries"] == [entries] * 4
+        assert seen["values"] == {"stimfile01": entries[3], "stimfile02": entries[2],
+                                  "stimfile03": entries[3], "stimfile04": entries[1]}
+        assert names == [S3, S2, S3, S1] and links(root) == names
+        assert view_get(v, "stimFileName", 4, 1) == [os.path.join(root, "Etc", S1)]
+        with open(os.path.join(root, "mrSession.mat"), "rb") as fh:
+            before = fh.read()
+        pending = _answer_dialogs_soon(None, [(SET_STIMFILES_TITLE, lambda dlg: dlg.reject())])
+        assert set_stimfiles_command(v) is None and not pending
+        with open(os.path.join(root, "mrSession.mat"), "rb") as fh:
+            assert fh.read() == before
+    finally:
+        mlr.reset()
+
+
+def test_set_stimfiles_item_in_a_writable_window(scan_win, qtbot):
+    """The item in a writable window (scan_win's two scans of 8 frames; two stimfiles written
+    into Etc here): its dialog, a child of the window, shows group 1's scans preset by order;
+    scan 2's popup set to None and OK: scan 1 linked, scan 2 not, and the status bar says how
+    many scans have a stimfile."""
+    from mrpytools.core.view import view_get
+    from mrpytools.io import matfile
+    from mrpytools.io.matfile import MatStruct
+    w, root = scan_win
+    etc = root / "Etc"
+    etc.mkdir(exist_ok=True)
+    for k in (1, 2):
+        matfile.savemat(str(etc / f"261204_stim0{k}.mat"),
+                        {"myscreen": MatStruct(volnum=8.0, starttime=f"04-Dec-2026 10:0{k}:00")})
+    seen = {}
+
+    def answer(dlg):
+        rows = dlg._rows
+        seen["texts"] = [rows["Scan01"].text(), rows["Scan02"].text()]
+        seen["shown"] = [rows["stimfile01"].currentText(), rows["stimfile02"].currentText()]
+        _choose_in(rows["stimfile02"], "None")
+        dlg.accept()
+    pending = _answer_dialogs_soon(w, [(SET_STIMFILES_TITLE, answer)])
+    w._update_registered_actions()
+    w._registered_actions["setStimfile"].trigger()
+    assert not pending
+    assert seen["texts"] == ["scan1: 8 volumes (not linked now)",
+                             "scan2: 8 volumes (not linked now)"]      # (guesses by order)
+    assert seen["shown"] == ["261204_stim01.mat: [8 vols] 04-Dec-2026 10:01:00",
+                             "261204_stim02.mat: [8 vols] 04-Dec-2026 10:02:00"]
+    assert view_get(w.v, "stimFileName", 1, 1) == [str(etc / "261204_stim01.mat")]
+    assert view_get(w.v, "stimFileName", 2, 1) == []
+    assert w.statusBar().currentMessage() == \
+        "Set stimfiles: 1 of the 2 scans of group 1 linked to a stimfile"
+
+
+def test_set_stimfiles_dialog_keeps_a_link_that_is_no_listed_stimfile(bare_ui, qtbot, tmp_path):
+    """A scan linked to an event-times file (no mgl stimfile listed in Etc): in the real
+    parameter dialog its popup lists the stimfiles and 'Keep: events_run04.mat' last, preset, the
+    other popups the stimfiles only; the scans not linked now, preset by order, say '(not linked
+    now)'; OK keeps the link (review fix, 2026-12-05: OK replaced it)."""
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.core.view import new_view
+    from mrpytools.edit.setstimfile import set_stimfiles_command
+    from test_setstimfile import S1, S2, S3, links, make_session, set_links, write_events
+    root = make_session(tmp_path / "s")
+    write_events(os.path.join(root, "Etc"))
+    set_links(root, [S1, "", "", "events_run04.mat"])
+    open_session(root)
+    v = new_view()
+    seen = {}
+
+    def answer(dlg):
+        rows = dict(dlg._rows)
+        seen["texts"] = [rows[f"Scan{s:02d}"].text() for s in range(1, 5)]
+        combos = [rows[f"stimfile{s:02d}"] for s in range(1, 5)]
+        seen["shown"] = [c.currentText() for c in combos]
+        seen["counts"] = [c.count() for c in combos]
+        seen["last"] = combos[3].itemText(combos[3].count() - 1)
+        dlg.accept()
+    try:
+        pending = _answer_dialogs_soon(None, [(SET_STIMFILES_TITLE, answer)])
+        names = set_stimfiles_command(v)
+        assert not pending
+        assert seen["texts"] == ["wedges cw: 10 volumes",
+                                 "wedges ccw: 12 volumes (not linked now)",
+                                 "rings: 8 volumes (not linked now)", "localizer: 6 volumes"]
+        assert seen["counts"] == [4, 4, 4, 5]
+        assert seen["last"] == seen["shown"][3] == "Keep: events_run04.mat"
+        assert seen["shown"][0].startswith(f"{S1}: ")
+        assert names == [S1, S2, S3, "events_run04.mat"] and links(root) == names
+    finally:
+        mlr.reset()

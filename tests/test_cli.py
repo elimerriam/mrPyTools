@@ -481,3 +481,159 @@ def test_init_main_puts_the_hooks_back_when_qt_cannot_start(tmp_path, monkeypatc
         reset_logging()
     assert (sys.excepthook, threading.excepthook) == hooks
     assert installed == [] and uis == []
+
+
+# ------------------------------------------------- mrpytools set-stimfile (2026-12-05)
+# edit/setstimfile.py terminal_main: MATLAB's setStimfile in the terminal (its listing, its
+# question answered through input, which these tests replace); tests/test_setstimfile.py has
+# the rest (tests/test_setstimfile.py make_session: four scans, three mgl stimfiles in Etc).
+def test_set_stimfile_is_a_subcommand(capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["set-stimfile", "--help"])
+    assert e.value.code == 0
+    out = capsys.readouterr().out
+    assert "usage: mrpytools set-stimfile [-h] [session]" in out
+    assert "default: the current folder" in " ".join(out.split())     # (wrapped at the width)
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    assert "set-stimfile" in capsys.readouterr().out
+
+
+def test_set_stimfile_refuses_a_folder_without_mrsession(tmp_path, capsys):
+    assert cli.main(["set-stimfile", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"mrpytools set-stimfile: {tmp_path} has no mrSession.mat" in captured.err
+    assert f"mrpytools init {tmp_path}" in captured.err
+    assert cli.main(["set-stimfile", str(tmp_path / "nowhere")]) == 2
+    assert f"there is no folder {tmp_path / 'nowhere'}" in capsys.readouterr().err
+    assert os.listdir(tmp_path) == []
+
+
+def test_set_stimfile_in_the_terminal(tmp_path, capsys, monkeypatch):
+    """The answers typed in the terminal (input replaced): an array, Enter (asked again), y --
+    saved, exit status 0; then q and end of input: nothing saved, exit status 1; the current
+    folder by default."""
+    from mrpytools.edit.setstimfile import PROMPT
+    from test_setstimfile import S1, S2, S3, links, make_session
+    root = make_session(tmp_path / "s")
+    answers, asked = iter(["[2 1 0 3]", "", "y"]), []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or next(answers))
+    monkeypatch.chdir(root)
+    assert cli.main(["set-stimfile"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert asked == [PROMPT] * 3 and links(root) == [S2, S1, "", S3]
+    assert out[:2] == ["1: wedges cw", "   Filename: run01.nii GroupName: Raw"]
+    assert "To change the association, make an array that contains the" in out
+    assert out[-2:] == ["(setStimfile) Nothing entered. The association shown above is unchanged "
+                        "(y saves it, q quits without saving).",
+                        "(setStimfile) Saving stimfile association"]
+    assert not mlr.is_open
+    monkeypatch.setattr("builtins.input", lambda prompt="": "q")
+    assert cli.main(["set-stimfile", root]) == 1
+
+    def end_of_input(prompt=""):
+        raise EOFError
+    monkeypatch.setattr("builtins.input", end_of_input)
+    assert cli.main(["set-stimfile", root]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "(setStimfile) End of input: nothing saved"
+    assert links(root) == [S2, S1, "", S3]
+
+
+def test_set_stimfile_ctrl_c_and_a_changed_session(tmp_path, capsys, monkeypatch):
+    """Ctrl-C at the question: exit status 130, nothing saved. mrSession.mat changed by another
+    program while the question waited (MATLAB saving it): the save asks whether to overwrite --
+    Cancel in the terminal -- so nothing is written, the other program's file stays, exit status
+    1 with the reason."""
+    from test_setstimfile import links, make_session
+    root = make_session(tmp_path / "s")
+    session_file = os.path.join(root, "mrSession.mat")
+
+    def interrupt(prompt=""):
+        raise KeyboardInterrupt
+    monkeypatch.setattr("builtins.input", interrupt)
+    assert cli.main(["set-stimfile", root]) == 130
+    assert capsys.readouterr().out.splitlines()[-1] == "(setStimfile) Interrupted: nothing saved"
+    assert links(root) == ["", "", "", ""]
+
+    def changed_meanwhile(prompt=""):
+        d = matfile.loadmat(session_file)
+        d["session"].description = "changed by MATLAB"
+        matfile.savemat(session_file, {"session": d["session"], "groups": d["groups"]})
+        return "y"
+    monkeypatch.setattr("builtins.input", changed_meanwhile)
+    assert cli.main(["set-stimfile", root]) == 1
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("(setStimfile) Not saved: ")
+    assert matfile.loadmat(session_file)["session"].description == "changed by MATLAB"
+    assert links(root) == ["", "", "", ""] and not mlr.is_open
+
+
+def test_set_stimfile_an_oserror_during_the_save(tmp_path, capsys, monkeypatch):
+    """R6: an OSError while mrSession.mat is written (a full disk: half the file written, then
+    ENOSPC; a rename refused) -- exit status 1, '(setStimfile) Not saved: <reason> (mrSession.mat
+    is unchanged)', no traceback; mrSession.mat as it was, no temporary file left (the save
+    writes a temporary file beside it and renames it into place)."""
+    import errno
+    from mrpytools.io import matfile as M
+    from test_setstimfile import links, make_session
+    root = make_session(tmp_path / "s")
+    session_file = os.path.join(root, "mrSession.mat")
+    with open(session_file, "rb") as fh:
+        before = fh.read()
+    real = M.savemat
+
+    def full_disk(path, variables, *a, **k):
+        real(path, variables, *a, **k)
+        with open(path, "r+b") as fh:                           # (half of it, then the error)
+            fh.truncate(os.path.getsize(path) // 2)
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    monkeypatch.setattr(M, "savemat", full_disk)
+    assert cli.main(["set-stimfile", root]) == 1
+    captured = capsys.readouterr()
+    last = captured.out.splitlines()[-1]
+    assert last.startswith(f"(setStimfile) Not saved: {os.strerror(errno.ENOSPC)}: "
+                           f"{os.path.realpath(root)}/.mrpy_")
+    assert last.endswith(".mat (mrSession.mat is unchanged)")
+    assert "Traceback" not in captured.out + captured.err
+    with open(session_file, "rb") as fh:
+        assert fh.read() == before
+    assert sorted(os.listdir(root)) == ["Etc", "Raw", "Readme.txt", "mrSession.mat"]
+    monkeypatch.setattr(M, "savemat", real)
+
+    def no_rename(src, dst):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), dst)
+    monkeypatch.setattr("mrpytools.io.session.os.replace", no_rename)
+    assert cli.main(["set-stimfile", root]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"(setStimfile) Not saved: {os.strerror(errno.EACCES)}: {os.path.realpath(session_file)} "
+        "(mrSession.mat is unchanged)")
+    with open(session_file, "rb") as fh:
+        assert fh.read() == before
+    assert sorted(os.listdir(root)) == ["Etc", "Raw", "Readme.txt", "mrSession.mat"]
+    assert links(root) == ["", "", "", ""] and not mlr.is_open
+
+
+def test_set_stimfile_a_changed_session_explained_for_the_terminal(tmp_path, capsys, monkeypatch):
+    """R6: mrSession.mat changed by another program while the question waited: the message says
+    what happened and what to do in the terminal -- not the Python advice of
+    SessionChangedError ('in memory only', save_session(force=True))."""
+    from test_setstimfile import make_session
+    root = make_session(tmp_path / "my session")
+    session_file = os.path.join(root, "mrSession.mat")
+
+    def changed_meanwhile(prompt=""):
+        d = matfile.loadmat(session_file)
+        d["session"].description = "changed by MATLAB"
+        matfile.savemat(session_file, {"session": d["session"], "groups": d["groups"]})
+        return "y"
+    monkeypatch.setattr("builtins.input", changed_meanwhile)
+    assert cli.main(["set-stimfile", root]) == 1
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1] == (
+        "(setStimfile) Not saved: another program changed mrSession.mat since this command read "
+        "it (MATLAB's mrLoadRet saving the session, for example), so nothing was saved and that "
+        f"program's changes are kept. Run the command again: mrpytools set-stimfile '{root}'")
+    assert "force=True" not in out and "in memory only" not in out
+    assert matfile.loadmat(session_file)["session"].description == "changed by MATLAB"
