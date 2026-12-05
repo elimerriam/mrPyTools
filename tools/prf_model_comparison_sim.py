@@ -5,12 +5,17 @@ V1 voxels, with his stimulus and his noise.
 
     python tools/prf_model_comparison_sim.py --truths TRUTHS.json
                                      100 synthetic voxels per truth model, every core, the
-                                     quick prefit (the session from the truths' settings)
+                                     quick prefit (the session from the truths' settings), both
+                                     compared models with the nested start
     python tools/prf_model_comparison_sim.py --truths TRUTHS.json --full-prefit
+    python tools/prf_model_comparison_sim.py --truths TRUTHS.json --nested-start off
+                                     every model from its usual start only (the first run's)
     python tools/prf_model_comparison_sim.py --truths TRUTHS.json --workers 3 --start 0 \\
         --count 30 --out piece1.json       a piece: synthetic voxels 0-29 of the design
     python tools/prf_model_comparison_sim.py --merge piece1.json piece2.json ... --out sim.json
                                      pieces of one design: one JSON, one report (no fits)
+    python tools/prf_model_comparison_sim.py --merge sim.json --compare-with previous.json
+                                     the report again, and side by side with another run's
 
 TRUTHS.json is tools/prf_v1_truths.py's output for his session with fits of every truth model
 (default 'gaussian', 'gaussian-css' and 'divNorm-neural': prf_v1_truths.py --models
@@ -75,6 +80,32 @@ double (levenberg-marquardt): exact, so the fits are bit for bit those with the 
 (checked: tests/test_prf_model_comparison_sim_tool.py), and the worker pool writes one double copy
 per pool instead of the single frames plus a double copy (194 against 271 MB on his folds).
 
+**The nested start** (--nested-start; default 'on', the setting the user chose for the
+comparison: both compared models fitted with nestedStart 'on' -- fit.py, "The nested start";
+docs/differences.md, "the port's own option nestedStart"): each fold's fit of a model that
+contains the circular Gaussian (CSS at exponent 1, divNorm-neural at a surround gain of 0) also
+starts from the model's nested point at the voxel's Gaussian fit on the fold's training runs, and
+the end with the lower objective is kept. The Gaussian is the tool's reference fit ('gaussian'
+must then be among --fit-models), fitted once per fold and given to every model with the nested
+start: crossval's prepare_cv with ``gaussian=`` the Gaussian's plan (so its fold is prepared
+once), per fold first the Gaussian's FitPool, then each such model's -- whose tasks carry the
+voxels' Gaussian fold fits to the worker processes, which run :func:`_fit_nested`, the driver's
+_fit_voxels with the Gaussian's fit given instead of fitted again (crossval's ``fold.fit(series,
+nested=g)``, in a pool) --, then the other models; the fold's prefits released before the
+evaluation as before. The Gaussian's constraints must be the models' own on x, y and the width
+(fit.nested_params_info: with the default constraints they are), so that it is the nested start
+the driver would fit. 'off': every model from its usual start only -- the fits of the first run
+(notes/08, "Model-recovery simulation: results", 2026-12-04, before the option existed) bit for
+bit; 'auto': as the driver (on for 'divNorm-neural' only). Recorded per fold of a model fitted
+with the nested start: ``nestedStartWon`` (1 the nested start's end kept, 0 the usual start's,
+NaN no nested point) and ``trainR2VsGaussian`` (its training r2 minus the Gaussian's on the same
+fold: >= 0 to rounding). Cost: per voxel and fold a second fit of each such model (the Gaussian
+is fitted anyway): in the sandbox 9.1 against 7.1 s per voxel (README); memory: a fold's
+Gaussian and model prefits are held together until the fold's evaluation (with the full prefit
+~1.7 GB on his folds). fit.py compares the two ends before the library's HRF re-check, so the
+kept fit is at least the Gaussian's but can end below what the usual start alone reached after
+its re-check (--compare-with counts such folds).
+
 **The report** (dcvR2 = cvR2(A) - cvR2(B), --compare A,B; default divNorm-neural,gaussian-css):
   * per truth model: each fitted model's cvR2 (median, IQR) against the oracle r2True; dcvR2's
     distribution and P(dcvR2 > 0) with its 95 % Wilson interval; dcvr; per stimulus type (wedges,
@@ -116,7 +147,28 @@ per pool instead of the single frames plus a double copy (194 against 271 MB on 
     error (of log10 of the ratio for the positive ones) and the folds' median spread; and what
     each fitted model claims under the other truths (divNorm-neural's normStrength, CSS's exponent);
   * flags: per fitted model the held-out runs whose prediction crossval flagged 'extreme' (peak
-    above EXTREME_FACTOR times the training peak) or 'nonfinite', voxels with a failed fold.
+    above EXTREME_FACTOR times the training peak) or 'nonfinite', voxels with a failed fold;
+  * the nested start (module docstring above): per model fitted with it and truth the share of
+    folds whose kept end came from the nested start (per fold index), the voxels with such a
+    fold, and the training r2 minus the Gaussian's (its minimum; the folds below by more than
+    NESTED_TOL -- the local optima above, which it should leave none of -- and by more than
+    rounding, BELOW_ROUNDING);
+  * --compare-with PREVIOUS.json (a run's or merge's JSON of this tool -- the run without the
+    nested start, say; --compare is taken: the two models of dcvR2): the two side by side on the
+    synthetic voxels both hold with the same truth, source, parameters and noise (paired; the
+    Gaussian's fits checked identical) -- per truth each model's cvR2, dcvR2, P(A better), the
+    calls and their null cuts; per voxel the change of dcvR2 and the calls' transitions; the
+    local optima; per model the folds whose fit changed (the training r2 gained or lost, the
+    previous run's local optima fixed, and whether the folds whose usual start won equal the
+    previous run's -- they must where the previous run had no nested start --; of the folds
+    whose nested start won, how many end higher or lower than the usual start alone reached:
+    fit.py compares the two ends before the library's HRF re-check, so a usual end whose
+    prefit HRF was not the best can lose to the nested end and then miss the re-check's gain;
+    and how many are the Gaussian itself); the ROI-level rates of the
+    main tests next to the previous run's nested fallback (its proxy for a second start); the
+    parameter recovery; what the models claim; the fits' time per voxel. The previous run's
+    numbers are recomputed by this version of the summary on the common voxels (the ROIs drawn
+    alike: paired).
 
 **Read only.** The session is opened with ``mlr.read_only`` set (prf_v1_truths.Scan) and closed
 before anything is fitted; the voxels' series are read from the scan's time-series file through
@@ -172,12 +224,25 @@ TR = _load_truths_tool()
 ER = TR.ER
 
 TOOL = "prf_model_comparison_sim"
-VERSION = 1
+VERSION = 2                                     # 2: the nested start, --compare-with
 LIBRARY = "GLMsingle library"
 TRUTH_MODELS = ("gaussian", "gaussian-css", "divNorm-neural")
 FIT_MODELS = ("gaussian-css", "divNorm-neural", "gaussian")
 COMPARE = ("divNorm-neural", "gaussian-css")    # dcvR2 = cvR2(A) - cvR2(B)
 NULL_TRUTH = "gaussian"                         # the truth both compared models nest
+GAUSSIAN = "gaussian"                           # the reference fit: the nested start's Gaussian
+NESTED_VALUES = ("on", "off", "auto")           # --nested-start (fit.py's nestedStart)
+NESTED_DEFAULT = "on"                           # the user's setting for the comparison
+BELOW_ROUNDING = 1e-9                           # a training r2 below the Gaussian's by more
+AT_GAUSSIAN = 1e-6                              # a kept fit whose r2 is the Gaussian's to this
+CHANGE_TOL = 1e-4                               # a fold's training r2 changed by more (compare)
+#: the ROI-level tests --compare-with shows (crossval's run_means fields and summaries)
+COMPARE_ROI_KEYS = ("signflip|dR2w|mean", "signflip|dR2w|median", "signflip|dR2|mean",
+                    "signflipFold|dR2w|mean", "correctedT|dR2wFold|mean",
+                    "correctedT|dR2wFold|median")
+#: what makes two runs' synthetic voxel s the same voxel (--compare-with: paired)
+SAME_VOXEL_KEYS = ("truth", "k", "source", "truthParams", "truthHrfIndex", "seriesMean",
+                   "signalSD", "noiseSD", "r2True")
 ALGORITHMS = ("levenberg-marquardt", "nelder-mead-bnd", "nelder-mead")
 SHORT = {"gaussian": "G", "gaussian-css": "CSS", "divNorm-neural": "DNN", "divNorm": "DN"}
 ROI_SIZES = (50, 100)
@@ -237,10 +302,14 @@ def _jsonable(obj):
     return obj
 
 
-def fit_type_params(model, algorithm, quick):
+def fit_type_params(model, algorithm, quick, nested_start=None):
     """pRFGUI's defaults with the GLMsingle library (prf_v1_truths.FIT_PARAMS) for rfType
-    ``model``."""
-    return dict(TR.FIT_PARAMS, rfType=model, algorithm=algorithm, quickPrefit=1 if quick else 0)
+    ``model``; ``nested_start``: its nestedStart ('on', 'off' or 'auto'; None: no such field,
+    which the driver and crossval read as 'auto' -- on for 'divNorm-neural')."""
+    out = dict(TR.FIT_PARAMS, rfType=model, algorithm=algorithm, quickPrefit=1 if quick else 0)
+    if nested_start is not None:
+        out["nestedStart"] = nested_start
+    return out
 
 
 def model_kind(names) -> str | None:
@@ -584,53 +653,184 @@ def _pool_bytes(static) -> int:
     return n
 
 
+def _fit_nested(static, task):
+    """The fits of one task of a model fitted with the nested start (module docstring, "The
+    nested start"): driver._fit_voxels' fits with the fold's static data ``static`` (its
+    :meth:`CVFold.static` without 'nested'), each voxel's model fitted by pRFFit with ``nested``
+    its Gaussian fold fit -- ``task`` = (indices, x, y, z, training series rows, per voxel the
+    Gaussian's fit: a dict of params, hrfIndex and r2, or None) -- instead of _fit_voxels'
+    Gaussian fitted again from static['nested'] (the same numbers: the Gaussian's fit is the
+    same pRFFit call, made once). The same (results, messages) as _fit_voxels: per voxel None or
+    (r2, polarAngle, eccentricity, std, params, r, hrfIndex -- NaN with the canonical HRF --,
+    nestedStartWon) -- without a Gaussian fit (None) the model from its usual start only, as
+    _fit_voxels where the Gaussian's fit gives nothing (hrfIndex seventh with the library)."""
+    import numpy as np
+    from mrpytools.analysis.prf import driver as D
+    from mrpytools.analysis.prf.fit import pRFFit
+    idx, xs, ys, zs, ts, gauss = task
+    msgs, out = [], []
+    for k in range(len(idx)):
+        fit = pRFFit(None, static["scan"], float(xs[k]), float(ys[k]), float(zs[k]),
+                     stim=static["stim"], concatInfo=static["concatInfo"],
+                     prefit=static["prefit"], fitTypeParams=static["fitTypeParams"],
+                     dispIndex=float(idx[k] + 1), dispN=float(static["n"]),
+                     tSeries=np.asarray(ts[k], dtype=float).reshape(-1, 1),
+                     framePeriod=static["framePeriod"], junkFrames=static["junkFrames"],
+                     paramsInfo=static["paramsInfo"], matlab=static["matlab"],
+                     model=static.get("model"), literal_power=static.get("literalPower"),
+                     double=static.get("double"), lean=static.get("lean"), nested=gauss[k],
+                     disp=lambda m: msgs.append(("disp", m)),
+                     warn=lambda m: msgs.append(("warn", m)))
+        if fit is None:
+            out.append(None)
+            continue
+        one = (float(fit.r2), float(np.ravel(fit.polarAngle)[0]),
+               float(np.ravel(fit.eccentricity)[0]), float(np.ravel(fit.std)[0]),
+               np.asarray(fit.params, dtype=float).ravel(),
+               np.asarray(fit.r, dtype=float).ravel())
+        if D.NESTED_WON_FIELD in fit:
+            one += (float(np.ravel(fit.hrfIndex)[0]) if "hrfIndex" in fit else float("nan"),
+                    float(np.ravel(fit[D.NESTED_WON_FIELD])[0]))
+        elif "hrfIndex" in fit:
+            one += (float(np.ravel(fit.hrfIndex)[0]),)
+        out.append(one)
+    return out, msgs
+
+
+def _nested_worker_fit(task):
+    """:func:`_fit_nested` in a worker process, whose static data the driver's initializer
+    loaded into driver._WORKER (the stimulus and the prefit memory-mapped from the pool's
+    folder)."""
+    from mrpytools.analysis.prf import driver as D
+    return _fit_nested(D._WORKER, task)
+
+
+def _worker_module():
+    """This tool as a module of its own name: the worker processes ('spawn') import a task's
+    function by its module's name -- tools/ put on sys.path (at its end: nothing else is
+    shadowed), which each process gets from this one as it starts (multiprocessing's
+    preparation data)."""
+    import importlib
+    if HERE not in sys.path:
+        sys.path.append(HERE)
+    return importlib.import_module(TOOL)
+
+
+def _run_tasks(static, tasks, n_proc):
+    """The fits of ``tasks`` in the driver's FitPool (``n_proc`` worker processes; one: this
+    process) -- driver._fit_voxels' tasks, or tasks that carry the voxels' Gaussian fits (six
+    entries: the nested start), which the same pool's processes fit by
+    :func:`_nested_worker_fit` (this process by :func:`_fit_nested` for one worker). Their
+    (results, messages) in the tasks' order."""
+    from mrpytools.analysis.prf import driver as D
+    nested = bool(tasks) and len(tasks[0]) == 6
+    fn = _worker_module()._nested_worker_fit if nested and n_proc > 1 else None
+    with D.FitPool(static, n_proc, len(tasks), blas_threads=1) as pool:
+        if not nested:
+            return pool.run(tasks, cancelled=lambda: False)
+        if pool.executor is None:
+            return [_fit_nested(static, task) for task in tasks]
+        with pool._spawning():          # (processes start as tasks are queued: __main__ hidden)
+            futures = [pool.executor.submit(fn, task) for task in tasks]
+        return [f.result() for f in futures]
+
+
 def cross_validate(plans, fit_models, series, workers, warn, out=print, min_free_gb=MIN_FREE_GB,
                    drives=None, names=None):
     """Every voxel (rows of ``series``) cross-validated with every fitted model (module
     docstring): {model: [combine_folds result per voxel]}, {model: per-fold strengths or None},
-    timings."""
+    timings, {model fitted with the nested start: per voxel {fold: nestedStartWon}}. Without a
+    model with the nested start (``plan.nested``) each model's folds one after the other:
+    prepare, fit, release, evaluate. With one (module docstring, "The nested start") fold by
+    fold: the Gaussian's fold (shared by those models' plans) prepared and its voxels fitted
+    once, each model with the nested start fitted from it (the Gaussian's fold fits given with
+    the tasks), the other models as before; the Gaussian's and those models' folds released,
+    then evaluated."""
     import numpy as np
     from mrpytools.analysis.prf import crossval as CV
-    from mrpytools.analysis.prf import driver as D
     n = series.shape[0]
-    results, strengths, timings = {}, {}, []
     tmp = tempfile.gettempdir()
+    nested = [m for m in fit_models if plans[m].nested]
+    per = {m: [[] for _ in range(n)] for m in fit_models}
+    won = {m: [{} for _ in range(n)] for m in nested}
+    timings = []
+
+    def fit(m, fold, gauss=None):
+        t0 = time.time()
+        fold.prepare()
+        t1 = time.time()
+        static = fold.static(n, group_name="simulation")
+        tasks = fold.tasks(series, chunk=1)
+        if gauss is not None:
+            static.pop("nested", None)      # (the Gaussian's fits come with the tasks)
+            tasks = [t + ([gauss[int(j)] for j in t[0]],) for t in tasks]
+        n_proc = min(int(workers), len(tasks))
+        if n_proc > 1:
+            need = _pool_bytes(static) / 1e9
+            free = _free_gb(tmp)
+            if free - need < min_free_gb:
+                raise SystemExit("(%s) the worker pool would write %.2f GB to %s, which has "
+                                 "%.2f GB free: less than %.1f GB would be left (TMPDIR "
+                                 "elsewhere, or fewer pieces running at once)"
+                                 % (TOOL, need, tmp, free, min_free_gb))
+        done = _run_tasks(static, tasks, n_proc)
+        t2 = time.time()
+        for res_msgs in done:
+            for kind, msg in res_msgs[1]:
+                if kind == "warn":
+                    warn(msg)
+        return done, {"model": m, "fold": fold.index, "voxels": n, "workers": n_proc,
+                      "prepare": t1 - t0, "fits": t2 - t1, "nested": gauss is not None}
+
+    def evaluate(m, fold, done, timing):
+        t2 = time.time()
+        for i, one in enumerate(CV.fit_results(done)):
+            per[m][i].append(fold.evaluate(series[i], *one) if one else fold.failed())
+        if m in won:
+            w = [float(one[7]) if one is not None and len(one) > 7 else float("nan")
+                 for res, _msgs in done for one in res]
+            for i in range(n):
+                won[m][i][fold.index] = w[i]
+        t3 = time.time()
+        timing.update(evaluate=t3 - t2,
+                      msPerVoxelPerWorker=1e3 * timing["fits"] * timing["workers"] / max(n, 1))
+        timings.append(timing)
+        out("  %-15s fold %i: prefit %.1f s, %i fits %.1f s (%.0f ms per voxel per worker)%s, "
+            "evaluation %.1f s" % (m, fold.index, timing["prepare"], n, timing["fits"],
+                                   timing["msPerVoxelPerWorker"],
+                                   " with the nested start" if timing["nested"] else "",
+                                   t3 - t2), flush=True)
+
+    if not nested:
+        for m in fit_models:
+            for fold in plans[m].folds:
+                done, timing = fit(m, fold)
+                fold.release()              # (evaluate needs no prefit: crossval's docstring)
+                evaluate(m, fold, done, timing)
+    else:
+        for i, gfold in enumerate(plans[GAUSSIAN].folds):
+            done, timing = fit(GAUSSIAN, gfold)
+            gauss = [None if one is None else {"params": one[0], "hrfIndex": one[1], "r2": one[2]}
+                     for one in CV.fit_results(done)]
+            held = [(GAUSSIAN, gfold, done, timing)]
+            for m in fit_models:
+                if m == GAUSSIAN:
+                    continue
+                fold = plans[m].folds[i]
+                if m in nested:
+                    done, timing = fit(m, fold, gauss)
+                    held.append((m, fold, done, timing))
+                else:
+                    done, timing = fit(m, fold)
+                    fold.release()
+                    evaluate(m, fold, done, timing)
+            for _m, fold, _done, _timing in held:
+                fold.release()              # (a model's release frees the Gaussian's fold too)
+            for m, fold, done, timing in held:
+                evaluate(m, fold, done, timing)
+    results, strengths = {}, {}
     for m in fit_models:
-        plan = plans[m]
-        per = [[] for _ in range(n)]
-        for fold in plan.folds:
-            t0 = time.time()
-            fold.prepare()
-            t1 = time.time()
-            static = fold.static(n, group_name="simulation")
-            tasks = fold.tasks(series, chunk=1)
-            n_proc = min(int(workers), len(tasks))
-            if n_proc > 1:
-                need = _pool_bytes(static) / 1e9
-                free = _free_gb(tmp)
-                if free - need < min_free_gb:
-                    raise SystemExit("(%s) the worker pool would write %.2f GB to %s, which has "
-                                     "%.2f GB free: less than %.1f GB would be left (TMPDIR "
-                                     "elsewhere, or fewer pieces running at once)"
-                                     % (TOOL, need, tmp, free, min_free_gb))
-            with D.FitPool(static, n_proc, len(tasks), blas_threads=1) as pool:
-                done = pool.run(tasks, cancelled=lambda: False)
-            t2 = time.time()
-            fold.release()                  # (evaluate needs no prefit: crossval's docstring)
-            for res_msgs in done:
-                for kind, msg in res_msgs[1]:
-                    if kind == "warn":
-                        warn(msg)
-            for i, one in enumerate(CV.fit_results(done)):
-                per[i].append(fold.evaluate(series[i], *one) if one else fold.failed())
-            t3 = time.time()
-            timings.append({"model": m, "fold": fold.index, "voxels": n, "workers": n_proc,
-                            "prepare": t1 - t0, "fits": t2 - t1, "evaluate": t3 - t2,
-                            "msPerVoxelPerWorker": 1e3 * (t2 - t1) * n_proc / max(n, 1)})
-            out("  %-15s fold %i: prefit %.1f s, %i fits %.1f s (%.0f ms per voxel per worker), "
-                "evaluation %.1f s" % (m, fold.index, t1 - t0, n, t2 - t1,
-                                       timings[-1]["msPerVoxelPerWorker"], t3 - t2), flush=True)
-        results[m] = [CV.combine_folds(r) for r in per]
+        results[m] = [CV.combine_folds(r) for r in per[m]]
         strengths[m] = None
         if drives is not None and model_kind(names[m]) == "divnorm":
             rows, where = [], []
@@ -645,7 +845,22 @@ def cross_validate(plans, fit_models, series, workers, warn, out=print, min_free
             for (i, j), g in zip(where, got):
                 per_fold[i][j] = g
             strengths[m] = per_fold
-    return results, strengths, timings
+    return results, strengths, timings, won
+
+
+def record_nested(voxels, won):
+    """Per fold of each model fitted with the nested start (``won``: :func:`cross_validate`'s)
+    its ``nestedStartWon`` and ``trainR2VsGaussian`` (the training r2 minus the Gaussian's on the
+    same fold), in the voxels' records (:func:`cv_record`'s)."""
+    for m, per_voxel in won.items():
+        for v, w in zip(voxels, per_voxel):
+            g = {f["fold"]: f for f in v["fits"][GAUSSIAN]["folds"]}
+            for f in v["fits"][m]["folds"]:
+                f["nestedStartWon"] = w.get(f["fold"], float("nan"))
+                gf = g.get(f["fold"])
+                f["trainR2VsGaussian"] = f["trainR2"] - gf["trainR2"] \
+                    if gf is not None and _finite(f.get("trainR2")) and \
+                    _finite(gf.get("trainR2")) else float("nan")
 
 
 # ----------------------------------------------------------------------------------------------
@@ -989,6 +1204,50 @@ def _nested_shortfall(pool, m) -> dict | None:
             "difference": dist(short)}
 
 
+def _nested_start_stats(pool, m) -> dict | None:
+    """Model ``m``'s nested start under one truth (module docstring, "The nested start"): the
+    folds fitted with it, the share whose kept end came from it (``won``, of the folds with a
+    nested point; per fold index), the folds without a nested point, the voxels with a fold won,
+    the training r2 minus the Gaussian's (``trainR2VsGaussian``), the folds below it by more
+    than NESTED_TOL and by more than BELOW_ROUNDING, and the folds whose kept fit has the
+    Gaussian's r2 to AT_GAUSSIAN (``atGaussian``: the fit stayed at the nested point -- the
+    model reduced to the Gaussian); None where ``m`` was not fitted with it."""
+    won = lost = none = vox = 0
+    per_fold, d = {}, []
+    for v in pool:
+        r = v["fits"].get(m)
+        if not r:
+            continue
+        any_won = False
+        for f in r["folds"]:
+            if "nestedStartWon" not in f:
+                continue
+            w = f["nestedStartWon"]
+            pf = per_fold.setdefault(str(f["fold"]), [0, 0])
+            if _finite(w):
+                pf[1] += 1
+                if w == 1:
+                    won += 1
+                    pf[0] += 1
+                    any_won = True
+                else:
+                    lost += 1
+            else:
+                none += 1
+            if _finite(f.get("trainR2VsGaussian")):
+                d.append(float(f["trainR2VsGaussian"]))
+        vox += any_won
+    if won + lost + none == 0:
+        return None
+    return {"folds": won + lost + none, "won": frac(won, won + lost), "noPoint": none,
+            "wonPerFold": {k: frac(a, b) for k, (a, b) in sorted(per_fold.items())},
+            "voxelsWon": vox, "vsGaussian": dist(d),
+            "below": sum(1 for x in d if x < -TR.NESTED_TOL),
+            "belowRounding": sum(1 for x in d if x < -BELOW_ROUNDING),
+            "atGaussian": sum(1 for x in d if abs(x) <= AT_GAUSSIAN),
+            "tolerance": TR.NESTED_TOL}
+
+
 def _roi_block(voxels, truths, diffs, settings) -> dict:
     pools = {T: [diffs[v["s"]] for v in voxels if v["truth"] == T and diffs.get(v["s"])
                  is not None] for T in truths}
@@ -1045,6 +1304,10 @@ def summarize(voxels, settings, roi=True) -> dict:
                                                                         len(x))}
             rec["nested"] = {m: _nested_shortfall(pool, m) for m in fits
                              if m != "gaussian" and nests_null(names.get(m, []))}
+        ns = {m: _nested_start_stats(pool, m) for m in fits if m != GAUSSIAN}
+        ns = {m: x for m, x in ns.items() if x is not None}
+        if ns:
+            rec["nestedStart"] = ns
         bins = {"noiseRatio": _binned(ok, diffs, calls, lambda v: v["noiseRatio"]),
                 "size": _binned(ok, diffs, calls, lambda v: v["truthDerived"].get("size",
                                                                                  math.nan)),
@@ -1135,9 +1398,10 @@ def print_summary(summary, settings, out=print):
     sa, sb = SHORT.get(A, A), SHORT.get(B, B)
     fits = settings["fitModels"]
     out("\nModel recovery: %s (%s) against %s (%s), dcvR2 = cvR2(%s) - cvR2(%s); %i-fold "
-        "cross-validation across runs, hrfType '%s', %s, %s prefit, noise x %g" % (
+        "cross-validation across runs, hrfType '%s', %s, %s prefit, noise x %g, %s" % (
             A, sa, B, sb, sa, sb, settings["folds"], LIBRARY, settings["algorithm"],
-            "quick" if settings["quickPrefit"] else "full", settings["noiseScale"]))
+            "quick" if settings["quickPrefit"] else "full", settings["noiseScale"],
+            nested_text(settings)))
     out("\nPer truth model: each fitted model's cvR2, median [IQR]; r2True: the truth's own r2 on "
         "the synthetic series (the oracle)")
     head = "  %-15s %4s  %-21s" % ("truth", "N", "r2True")
@@ -1183,6 +1447,25 @@ def print_summary(summary, settings, out=print):
                         SHORT.get(m, m), ns["below"], ns["folds"],
                         "/".join(str(ns["belowPerFold"].get(str(f), 0)) for f in range(1, 5)),
                         ns["voxelsBelow"]))
+            out("  %-15s %s" % (T, "; ".join(parts)))
+    if any(r.get("nestedStart") for r in summary["truths"].values()):
+        out("\nNested start (%s): the share of folds whose kept end came from the nested start -- "
+            "the model at the Gaussian's fold fit -- with 95%% Wilson interval, per fold; the "
+            "voxels with such a fold; the training r2 minus the Gaussian's: min, 5%%, median; "
+            "folds below it by > %g / by > %g; folds whose kept fit is the Gaussian (its r2 to "
+            "%g)" % (nested_text(settings), TR.NESTED_TOL, BELOW_ROUNDING, AT_GAUSSIAN))
+        for T, r in summary["truths"].items():
+            parts = []
+            for m, ns in (r.get("nestedStart") or {}).items():
+                vg = ns["vsGaussian"]
+                parts.append("%s won %s of %i folds (per fold %s), %i voxels; r2 - G %s, %s, %s; "
+                             "below %i / %i; at G %i%s" % (
+                                 SHORT.get(m, m), _pc(ns["won"]), ns["folds"],
+                                 "/".join(_p0(x) for x in ns["wonPerFold"].values()),
+                                 ns["voxelsWon"], _f(vg["min"], "%+.4f"), _f(vg["q05"], "%+.4f"),
+                                 _f(vg["median"], "%+.4f"), ns["below"], ns["belowRounding"],
+                                 ns.get("atGaussian", 0),
+                                 ", no nested point %i" % ns["noPoint"] if ns["noPoint"] else ""))
             out("  %-15s %s" % (T, "; ".join(parts)))
     out("\nPer stimulus type: dcvR2 median (P > 0)")
     for T, r in summary["truths"].items():
@@ -1334,6 +1617,437 @@ def _extreme_factor():
     return CV.EXTREME_FACTOR
 
 
+def nested_text(settings) -> str:
+    """A run's nested start in words (its settings): 'nested start on (CSS, DNN)'; a run from
+    before the option (no such setting) fitted every model from its usual start."""
+    s = settings.get("nestedStart")
+    models = settings.get("nestedModels") or []
+    if s is None:
+        return "no nested start (a run from before the option)"
+    if not models:
+        return "nested start %s%s" % (s, "" if s == "off" else " (no model fitted with it)")
+    return "nested start %s (%s)" % (s, ", ".join(SHORT.get(m, m) for m in models))
+
+
+# ----------------------------------------------------------------------------------------------
+# two runs side by side (--compare-with)
+# ----------------------------------------------------------------------------------------------
+def load_previous(path) -> tuple:
+    """--compare-with's file: (its absolute path, its JSON) -- a run's or merge's of this tool."""
+    p = os.path.abspath(os.path.expanduser(str(path)))
+    if not os.path.isfile(p):
+        raise SystemExit("--compare-with: no file %s" % p)
+    with open(p) as fh:
+        doc = json.load(fh)
+    if doc.get("tool") != TOOL or not doc.get("voxels") or not doc.get("settings"):
+        raise SystemExit("--compare-with: %s is not a %s result with synthetic voxels"
+                         % (p, TOOL))
+    return p, doc
+
+
+def run_time(doc) -> dict:
+    """The fits' time of a run's JSON (a merged one: its pieces'): per fitted model the wall
+    seconds of its fits per voxel (all folds, the run's workers at once), the milliseconds per
+    voxel, fold and worker and its prefits' seconds; the run's (pieces') whole seconds, per
+    voxel too, and its workers."""
+    pieces = doc.get("merged") or [{"timings": doc.get("timings"), "seconds": doc.get("seconds"),
+                                    "piece": doc.get("piece")}]
+    rows = [t for p in pieces for t in (((p.get("timings") or {}).get("folds")) or [])]
+    folds = int(doc["settings"]["folds"])
+    per = {}
+    for t in rows:
+        r = per.setdefault(t["model"], {"fits": 0.0, "prepare": 0.0, "voxelFolds": 0,
+                                        "workerSeconds": 0.0, "nested": False})
+        r["fits"] += float(t["fits"])
+        r["prepare"] += float(t["prepare"])
+        r["voxelFolds"] += int(t["voxels"])
+        r["workerSeconds"] += float(t["fits"]) * int(t["workers"])
+        r["nested"] = r["nested"] or bool(t.get("nested"))
+    for r in per.values():
+        nv = r["voxelFolds"] / folds
+        r["secondsPerVoxel"] = r["fits"] / nv if nv else float("nan")
+        r["msPerVoxelFoldWorker"] = 1e3 * r["workerSeconds"] / r["voxelFolds"] \
+            if r["voxelFolds"] else float("nan")
+    n = len(doc.get("voxels") or [])
+    seconds = sum(float(p.get("seconds") or 0.0) for p in pieces)
+    fit_s = sum(r["fits"] + r["prepare"] for r in per.values())
+    return {"models": per, "voxels": n, "seconds": seconds,
+            "workers": sorted({int((p.get("piece") or {}).get("workers") or 0) for p in pieces}),
+            "secondsPerVoxel": seconds / n if n else float("nan"),
+            "fitSecondsPerVoxel": fit_s / n if n else float("nan")}
+
+
+def _diffs_calls(voxels, settings):
+    """Per voxel crossval's run_differences of the compared models, and the calls beyond the
+    null spread (:func:`_calls`)."""
+    from mrpytools.analysis.prf import crossval as CV
+    A, B = settings["compare"]
+    diffs = {}
+    for v in voxels:
+        a, b = v["fits"].get(A), v["fits"].get(B)
+        diffs[v["s"]] = CV.run_differences(a, b) if a is not None and b is not None else None
+    return diffs, _calls(voxels, diffs)[0]
+
+
+def _fold_changes(va, vb, ss, m) -> dict:
+    """Model ``m``'s folds in two runs' records of the same synthetic voxels ``ss`` (``va``,
+    ``vb``: {s: record} of this run and the previous): identical (params, hrfIndex and training
+    r2 equal) or changed, the training r2 gained where changed (higher / lower by more than
+    CHANGE_TOL), each run's local optima (more than NESTED_TOL below its Gaussian's training
+    r2) -- the previous run's fixed, new ones --, and of the folds this run fitted with the
+    nested start those whose usual start's end was kept (nestedStartWon 0) and whose nested
+    start's (1): identical to the previous run's or not, and for the latter higher / lower than
+    the previous run's by more than CHANGE_TOL (fit.py compares the two ends before the
+    library's HRF re-check, so the kept end can finish below what the usual start reached after
+    its re-check) and at the Gaussian (its r2 to AT_GAUSSIAN)."""
+    nf = ident = prev_below = this_below = fixed = new_below = 0
+    usual = usual_ident = nested = nested_ident = n_hi = n_lo = n_at = 0
+    gains = []
+    for s in ss:
+        a, b = va[s]["fits"].get(m), vb[s]["fits"].get(m)
+        if a is None or b is None:
+            continue
+        ga = {f["fold"]: f for f in (va[s]["fits"].get(GAUSSIAN) or {}).get("folds", [])}
+        gb = {f["fold"]: f for f in (vb[s]["fits"].get(GAUSSIAN) or {}).get("folds", [])}
+        fbs = {f["fold"]: f for f in b["folds"]}
+        for fa in a["folds"]:
+            fb = fbs.get(fa["fold"])
+            if fb is None:
+                continue
+            nf += 1
+            same = fa.get("params") == fb.get("params") and \
+                fa.get("hrfIndex") == fb.get("hrfIndex") and fa.get("trainR2") == fb.get("trainR2")
+            ident += same
+            gain = fa["trainR2"] - fb["trainR2"] if not same and _finite(fa.get("trainR2")) \
+                and _finite(fb.get("trainR2")) else None
+            if gain is not None:
+                gains.append(gain)
+            k = fa["fold"]
+            if m != GAUSSIAN and k in ga and k in gb:
+                pa = _finite(fa.get("trainR2")) and _finite(ga[k].get("trainR2")) and \
+                    fa["trainR2"] - ga[k]["trainR2"] < -TR.NESTED_TOL
+                pb = _finite(fb.get("trainR2")) and _finite(gb[k].get("trainR2")) and \
+                    fb["trainR2"] - gb[k]["trainR2"] < -TR.NESTED_TOL
+                this_below += pa
+                prev_below += pb
+                fixed += pb and not pa
+                new_below += pa and not pb
+            w = fa.get("nestedStartWon")
+            if w == 0:
+                usual += 1
+                usual_ident += same
+            elif w == 1:
+                nested += 1
+                nested_ident += same
+                n_hi += gain is not None and gain > CHANGE_TOL
+                n_lo += gain is not None and gain < -CHANGE_TOL
+                n_at += _finite(fa.get("trainR2VsGaussian")) and \
+                    abs(fa["trainR2VsGaussian"]) <= AT_GAUSSIAN
+    return {"folds": nf, "identical": ident, "changed": nf - ident, "gain": dist(gains),
+            "higher": sum(1 for g in gains if g > CHANGE_TOL),
+            "lower": sum(1 for g in gains if g < -CHANGE_TOL), "changeTolerance": CHANGE_TOL,
+            "previousBelow": prev_below, "thisBelow": this_below, "fixed": fixed,
+            "newBelow": new_below, "usualKept": usual, "usualKeptIdentical": usual_ident,
+            "nestedKept": nested, "nestedKeptIdentical": nested_ident,
+            "nestedKeptHigher": n_hi, "nestedKeptLower": n_lo, "nestedKeptAtGaussian": n_at}
+
+
+def _ab(one) -> dict | None:
+    """A ROI-level result (:func:`roi_level`'s) as the shares saying A and B better (at the
+    per-fold sign flips' floor too) and the ROI statistic's median."""
+    if one is None:
+        return None
+    out = {"A": one["A"]["fraction"], "B": one["B"]["fraction"],
+           "statistic": one["statistic"]["median"]}
+    if "floorA" in one:
+        out.update(floorA=one["floorA"]["fraction"], floorB=one["floorB"]["fraction"])
+    return out
+
+
+def compare_runs(doc, prev, prev_path, roi=True) -> dict:
+    """--compare-with (module docstring, "The report"): this run's JSON ``doc`` side by side
+    with a previous run's ``prev`` -- on the synthetic voxels both hold with the same truth,
+    source, parameters and noise (SAME_VOXEL_KEYS: paired), each run summarized by this version
+    of :func:`summarize` (the previous run's recomputed on those voxels; with ``roi`` the ROI
+    level too, its ROIs drawn alike), or, where no voxel is the same, on all of each run's
+    (unpaired)."""
+    st_a, st_b = doc["settings"], prev["settings"]
+    va = {v["s"]: v for v in doc["voxels"]}
+    vb = {v["s"]: v for v in prev["voxels"]}
+    common = sorted(set(va) & set(vb))
+    same = [s for s in common if all(va[s].get(k) == vb[s].get(k) for k in SAME_VOXEL_KEYS)]
+    same_set = set(same)
+    paired = bool(same)
+    pool_a = [va[s] for s in same] if paired else list(va.values())
+    pool_b = [vb[s] for s in same] if paired else list(vb.values())
+    sa = doc.get("summary")
+    if sa is None or len(pool_a) != len(va) or ("roi" in sa) != bool(roi):
+        sa = summarize(pool_a, st_a, roi=roi)
+    sb = summarize(pool_b, st_b, roi=roi)
+    A, B = st_a["compare"]
+    truths = [t for t in st_a["truthModels"] if t in sa["truths"] and t in sb["truths"]]
+    fits = [m for m in st_a["fitModels"] if m in st_b["fitModels"]]
+    comp = {"previous": {"file": prev_path, "sha256": _sha256(prev_path),
+                         "argv": prev.get("argv"), "nestedStart": nested_text(st_b)},
+            "this": {"nestedStart": nested_text(st_a)},
+            "compare": [A, B], "previousCompare": list(st_b["compare"]),
+            "settingsDiffer": {k: [st_b.get(k), st_a.get(k)]
+                               for k in sorted(set(st_a) | set(st_b))
+                               if st_a.get(k) != st_b.get(k) and k != "paramNames"},
+            "voxels": {"this": len(va), "previous": len(vb), "common": len(common),
+                       "same": len(same), "paired": paired,
+                       "notSame": [s for s in common if s not in same_set][:20]},
+            "nullCuts": [sb.get("nullCuts"), sa.get("nullCuts")],
+            "truths": {}, "time": {"previous": run_time(prev), "this": run_time(doc)}}
+    if paired and GAUSSIAN in fits:
+        comp["gaussianIdentical"] = {
+            "voxels": sum(1 for s in same if va[s]["fits"].get(GAUSSIAN) ==
+                          vb[s]["fits"].get(GAUSSIAN)), "of": len(same)}
+    if paired:
+        da, ca = _diffs_calls(pool_a, st_a)
+        db, cb = _diffs_calls(pool_b, st_b)
+    for T in truths:
+        ra, rb = sa["truths"][T], sb["truths"][T]
+        pick = ("n", "median", "q05", "q25", "q75", "q95")
+        rec = {"n": [rb["n"], ra["n"]],
+               "cvR2": {m: [rb["cvR2"][m]["median"], ra["cvR2"][m]["median"]] for m in fits
+                        if m in ra["cvR2"] and m in rb["cvR2"]},
+               "dcvR2": [{k: rb["dcvR2"][k] for k in pick}, {k: ra["dcvR2"][k] for k in pick}],
+               "positive": [rb["positive"], ra["positive"]],
+               "calls": [rb.get("calls"), ra.get("calls")],
+               "trainR2Difference": [rb["trainR2Difference"]["d"]["median"],
+                                     ra["trainR2Difference"]["d"]["median"]],
+               "localOptima": {}, "nestedStart": ra.get("nestedStart"),
+               "recovery": {}, "claims": {}}
+        if "vsGaussian" in ra and "vsGaussian" in rb:
+            rec["vsGaussian"] = {m: [rb["vsGaussian"][m]["d"]["median"],
+                                     ra["vsGaussian"][m]["d"]["median"]]
+                                 for m in ra["vsGaussian"] if m in rb["vsGaussian"]}
+        for m in fits:
+            na, nb = (ra.get("nested") or {}).get(m), (rb.get("nested") or {}).get(m)
+            if na and nb:
+                rec["localOptima"][m] = {"folds": [nb["folds"], na["folds"]],
+                                         "below": [nb["below"], na["below"]],
+                                         "voxelsBelow": [nb["voxelsBelow"], na["voxelsBelow"]]}
+        fb = ((sb.get("fallback") or {}).get("truths") or {}).get(T)
+        if fb:
+            rec["previousFallback"] = {"dcvR2": fb["dcvR2"]["median"], "positive": fb["positive"],
+                                       "calls": fb.get("calls")}
+        reca, recb = ra.get("recovery") or {}, rb.get("recovery") or {}
+        for k, q in reca.items():
+            if k in recb:
+                rec["recovery"][k] = {
+                    run: {"pearson": x["pearson"], "absError": x["absError"], "bias": x["bias"],
+                          "foldSpread": x["foldSpread"], "n": x["n"]}
+                    for run, x in (("previous", recb[k]), ("this", q))}
+        for m, c in (ra.get("claims") or {}).items():
+            c_b = (rb.get("claims") or {}).get(m) or {}
+            for k, d in c.items():
+                if k in c_b:
+                    rec["claims"]["%s %s" % (m, k)] = [c_b[k]["median"], d["median"]]
+        if paired:
+            ss = [s for s in same if va[s]["truth"] == T]
+            ch = [da[s]["dcvR2"] - db[s]["dcvR2"] for s in ss
+                  if da.get(s) is not None and db.get(s) is not None
+                  and _finite(da[s]["dcvR2"]) and _finite(db[s]["dcvR2"])]
+            trans = {}
+            for s in ss:
+                if s in ca and s in cb:
+                    key = "%s>%s" % (cb[s], ca[s])
+                    trans[key] = trans.get(key, 0) + 1
+            rec["dcvR2Change"] = dist(ch)
+            rec["dcvR2Changed"] = sum(1 for x in ch if x != 0)
+            rec["callTransitions"] = trans
+            rec["cvR2Change"] = {}
+            for m in fits:
+                x = [va[s]["fits"][m]["cvR2"] - vb[s]["fits"][m]["cvR2"] for s in ss
+                     if m in va[s]["fits"] and m in vb[s]["fits"]
+                     and _finite(va[s]["fits"][m]["cvR2"]) and _finite(vb[s]["fits"][m]["cvR2"])]
+                rec["cvR2Change"][m] = {"d": dist(x), "changed": sum(1 for y in x if y != 0),
+                                        "higher": sum(1 for y in x if y > 0)}
+            rec["folds"] = {m: _fold_changes(va, vb, ss, m) for m in fits}
+        comp["truths"][T] = rec
+    if roi and sa.get("roi") and sb.get("roi"):
+        sizes = [n for n in sa["roi"]["sizes"] if n in sb["roi"]["sizes"]]
+        proxy = (sb.get("fallback") or {}).get("roi")
+        rr = {}
+        for key in COMPARE_ROI_KEYS:
+            for n in sizes:
+                for T in truths:
+                    a = sa["roi"]["results"].get(T, {}).get(str(n), {}).get(key)
+                    b = sb["roi"]["results"].get(T, {}).get(str(n), {}).get(key)
+                    p = proxy["results"].get(T, {}).get(str(n), {}).get(key) if proxy else None
+                    rr.setdefault(key, {}).setdefault(str(n), {})[T] = {
+                        "previous": _ab(b), "this": _ab(a), "previousFallback": _ab(p)}
+        comp["roi"] = {"sizes": sizes, "alpha": sa["roi"]["alpha"],
+                       "resamples": [sb["roi"]["resamples"], sa["roi"]["resamples"]],
+                       "results": rr}
+    return comp
+
+
+def _arrow(pair, fmt="%.3f"):
+    return "%s -> %s" % (_f(pair[0], fmt), _f(pair[1], fmt))
+
+
+def _short_value(v):
+    text = json.dumps(v) if not isinstance(v, str) else v
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def print_comparison(comp, out=print):
+    """--compare-with's report (:func:`compare_runs`)."""
+    A, B = comp["compare"]
+    sa, sb = SHORT.get(A, A), SHORT.get(B, B)
+    vx = comp["voxels"]
+    out("\nCompared with the previous run %s -- there %s, here %s" % (
+        comp["previous"]["file"], comp["previous"]["nestedStart"], comp["this"]["nestedStart"]))
+    if comp["settingsDiffer"]:
+        out("  settings that differ (previous -> this): %s" % "; ".join(
+            "%s %s -> %s" % (k, _short_value(v[0]), _short_value(v[1]))
+            for k, v in comp["settingsDiffer"].items()))
+    if comp["previousCompare"] != comp["compare"]:
+        out("  (the previous run's dcvR2 was %s - %s; both summarized with its own)"
+            % tuple(comp["previousCompare"]))
+    out("  synthetic voxels: %i here, %i there, %i in both, %i of them the same voxel (truth, "
+        "source, parameters, noise)%s" % (
+            vx["this"], vx["previous"], vx["common"], vx["same"],
+            "" if vx["paired"] else " -- none: each run's own voxels compared, unpaired"))
+    gi = comp.get("gaussianIdentical")
+    if gi:
+        out("  the Gaussian's fits (every fold, every held-out run) identical in %i of %i voxels"
+            % (gi["voxels"], gi["of"]))
+    out("\nPer truth, previous -> this: each model's median cvR2; dcvR2 = cvR2(%s) - cvR2(%s) "
+        "median [5%% 95%%]; P(%s better); voxels called %s / %s beyond the null spread"
+        % (sa, sb, sa, sa, sb))
+    for T, r in comp["truths"].items():
+        out("  %-15s cvR2 %s" % (T, ", ".join("%s %s" % (SHORT.get(m, m), _arrow(x))
+                                              for m, x in r["cvR2"].items())))
+        d0, d1 = r["dcvR2"]
+        c0, c1 = r["calls"]
+        calls = ""
+        if c0 and c1:
+            calls = "; called %s %s -> %s, %s %s -> %s" % (
+                sa, _p0(c0["A"]), _p0(c1["A"]), sb, _p0(c0["B"]), _p0(c1["B"]))
+        out("  %-15s dcvR2 %+.4f [%+.4f %+.4f] -> %+.4f [%+.4f %+.4f]; P(%s better) %s -> %s%s"
+            % ("", d0["median"], d0["q05"], d0["q95"], d1["median"], d1["q05"], d1["q95"], sa,
+               _p0(r["positive"][0]), _p0(r["positive"][1]), calls))
+        pf = r.get("previousFallback")
+        if pf:
+            out("  %-15s (the previous run's nested fallback, its proxy: dcvR2 %+.4f, P(%s "
+                "better) %s%s)" % ("", pf["dcvR2"], sa, _p0(pf["positive"]),
+                                   ", called %s %s, %s %s" % (sa, _p0(pf["calls"]["A"]), sb,
+                                                              _p0(pf["calls"]["B"]))
+                                   if pf.get("calls") else ""))
+    nc0, nc1 = comp["nullCuts"]
+    if nc0 and nc1:
+        out("  the null cuts (the Gaussian truth's dcvR2 spread): %+.4f / %+.4f -> %+.4f / %+.4f"
+            % (nc0["lower"], nc0["upper"], nc1["lower"], nc1["upper"]))
+    if vx["paired"]:
+        out("\nPer voxel (paired): dcvR2 here minus there, median [5%% 95%%], voxels changed; "
+            "each model's cvR2 here minus there, median, voxels changed / higher; calls there > "
+            "here (A = %s, B = %s, - undecided), only the changed ones" % (sa, sb))
+        for T, r in comp["truths"].items():
+            if "dcvR2Change" not in r:
+                continue
+            d = r["dcvR2Change"]
+            cv = ", ".join("%s %+.4f %i/%i" % (SHORT.get(m, m), c["d"]["median"], c["changed"],
+                                               c["higher"]) for m, c in r["cvR2Change"].items())
+            tr = ", ".join("%s %i" % (k, n) for k, n in sorted(r["callTransitions"].items())
+                           if k[0] != k[-1]) or "none"
+            out("  %-15s dcvR2 %+.4f [%+.4f %+.4f], %i of %i changed; cvR2 %s; calls changed: %s"
+                % (T, d["median"], d["q05"], d["q95"], r["dcvR2Changed"], d["n"], cv, tr))
+    if any(r["localOptima"] for r in comp["truths"].values()):
+        out("\nLocal optima (a fold's training fit more than %g below the Gaussian's on the same "
+            "fold), previous -> this: folds (voxels)" % TR.NESTED_TOL)
+        for T, r in comp["truths"].items():
+            out("  %-15s %s" % (T, "; ".join(
+                "%s %i (%i) -> %i (%i) of %i" % (SHORT.get(m, m), x["below"][0],
+                                                 x["voxelsBelow"][0], x["below"][1],
+                                                 x["voxelsBelow"][1], x["folds"][1])
+                for m, x in r["localOptima"].items())))
+    if any(r.get("folds") for r in comp["truths"].values()):
+        out("\nFolds per model (paired): changed of all, the training r2 here minus there where "
+            "changed (median, min, max; higher / lower by > %g); the previous run's local optima "
+            "fixed / left / new; folds whose usual start's end was kept here (nestedStartWon 0): "
+            "identical to the previous run's; folds whose nested start's end was kept (1): "
+            "identical, higher / lower than the previous run's by > %g (the ends are compared "
+            "before the library's HRF re-check), the Gaussian itself" % (CHANGE_TOL, CHANGE_TOL))
+        for T, r in comp["truths"].items():
+            for m, f in (r.get("folds") or {}).items():
+                if not f["folds"]:
+                    continue
+                g = f["gain"]
+                text = "%i of %i changed" % (f["changed"], f["folds"])
+                if f["changed"]:
+                    text += " (r2 %+.4f, %+.4f..%+.4f; %i higher / %i lower)" % (
+                        g["median"], g["min"], g["max"], f["higher"], f["lower"])
+                if m != GAUSSIAN:
+                    text += "; local optima fixed %i, left %i, new %i" % (
+                        f["fixed"], f["previousBelow"] - f["fixed"], f["newBelow"])
+                if f["usualKept"] or f["nestedKept"]:
+                    text += "; usual start kept %i: identical %i; nested start kept %i: " \
+                            "identical %i, %i higher / %i lower, at G %i" % (
+                                f["usualKept"], f["usualKeptIdentical"], f["nestedKept"],
+                                f["nestedKeptIdentical"], f.get("nestedKeptHigher", 0),
+                                f.get("nestedKeptLower", 0), f.get("nestedKeptAtGaussian", 0))
+                out("  %-15s %-4s %s" % (T, SHORT.get(m, m), text))
+    roi = comp.get("roi")
+    if roi:
+        out("\nROI level (share of the ROIs with p <= %g saying %s better / %s better), previous "
+            "-> this [the previous run's nested fallback]; per-fold sign flips at their floor"
+            % (roi["alpha"], sa, sb))
+        for key, by_n in roi["results"].items():
+            for n, by_t in by_n.items():
+                cells = []
+                for T, x in by_t.items():
+                    if x["previous"] is None or x["this"] is None:
+                        continue
+                    fl = "floorA" in x["this"]
+                    ka, kb = ("floorA", "floorB") if fl else ("A", "B")
+
+                    def ab(y):
+                        return "-" if y is None else "%.0f/%.0f" % (100 * y[ka], 100 * y[kb])
+                    cells.append("%s %s -> %s [%s]" % (SHORT.get(T, T), ab(x["previous"]),
+                                                      ab(x["this"]), ab(x["previousFallback"])))
+                out("  %-27s %4s  %s" % (key.replace("|", " "), n, "   ".join(cells)))
+        out("  ROI statistic (signflip dR2w mean: the ROI's mean dcvR2), median over the ROIs, "
+            "previous -> this:")
+        by_n = roi["results"].get("signflip|dR2w|mean", {})
+        for n, by_t in by_n.items():
+            out("    n=%-4s %s" % (n, "   ".join(
+                "%s %s" % (SHORT.get(T, T), _arrow((x["previous"]["statistic"],
+                                                    x["this"]["statistic"]), "%+.4f"))
+                for T, x in by_t.items() if x["previous"] and x["this"])))
+    if any(r["recovery"] for r in comp["truths"].values()):
+        out("\nParameter recovery (the truth model fitted), previous -> this: Pearson r, median "
+            "|error| (log10 ratio for positive ones)")
+        for T, r in comp["truths"].items():
+            if not r["recovery"]:
+                continue
+            out("  truth %s: %s" % (T, "; ".join(
+                "%s r %s, |err| %s" % (k, _arrow((q["previous"]["pearson"], q["this"]["pearson"]),
+                                                 "%.2f"),
+                                       _arrow((q["previous"]["absError"], q["this"]["absError"])))
+                for k, q in r["recovery"].items())))
+    if any(r["claims"] for r in comp["truths"].values()):
+        out("\nWhat the fitted models claim (median of the folds' medians), previous -> this")
+        for T, r in comp["truths"].items():
+            out("  truth %-15s %s" % (T, "; ".join(
+                "%s %s %s" % (SHORT.get(k.split(" ")[0], k.split(" ")[0]), k.split(" ", 1)[1],
+                              _arrow(x, "%.3g")) for k, x in r["claims"].items())))
+    out("\nRun time (the fits: wall seconds per voxel, all folds, with the run's workers; ms per "
+        "voxel, fold and worker in brackets; the whole run's seconds per voxel)")
+    for run in ("previous", "this"):
+        t = comp["time"][run]
+        out("  %-8s %s worker(s): %s; whole %.1f s per voxel (%.1f min for %i voxels)" % (
+            run, "/".join(str(w) for w in t["workers"]) or "?", ", ".join(
+                "%s %.2f s [%.0f]%s" % (SHORT.get(m, m), x["secondsPerVoxel"],
+                                        x["msPerVoxelFoldWorker"],
+                                        " (nested start)" if x["nested"] else "")
+                for m, x in t["models"].items()),
+            t["secondsPerVoxel"], t["seconds"] / 60.0, t["voxels"]))
+
+
 # ----------------------------------------------------------------------------------------------
 # the run
 # ----------------------------------------------------------------------------------------------
@@ -1395,6 +2109,25 @@ def _stim_double(stim):
     return out
 
 
+def _check_nested_constraints(plans, nested_models):
+    """The Gaussian's plan -- the reference fit, given to ``nested_models`` as their nested
+    start -- must have the constraints the driver gives a model's nested Gaussian
+    (fit.nested_params_info: the model's own on x, y and the width; with the default
+    constraints pRF_gaussian's own), so that its fold fits are the nested starts the driver
+    would fit (SystemExit otherwise)."""
+    import numpy as np
+    from mrpytools.analysis.prf import fit as F
+    for m in nested_models:
+        want = F.nested_params_info(plans[m].params_info)
+        for key in ("minParams", "maxParams", "initParams"):
+            a = np.ravel(np.asarray(plans[GAUSSIAN].params_info[key], dtype=float))
+            b = np.ravel(np.asarray(want[key], dtype=float))
+            if a.shape != b.shape or not np.array_equal(a, b):
+                raise SystemExit("(%s) the Gaussian's %s (%s) are not %s's on x, y and the "
+                                 "width (%s): it would not be the nested Gaussian the driver "
+                                 "fits for %s" % (TOOL, key, a.tolist(), m, b.tolist(), m))
+
+
 def run(args) -> int:
     import numpy as np
     from mrpytools.analysis.prf import crossval as CV
@@ -1404,6 +2137,7 @@ def run(args) -> int:
     t_start = time.time()
     info = ER.machine_info()
     workers = args.workers or ER._usable_cpus()
+    previous = load_previous(args.compare_with) if args.compare_with else None
     piece_truths = args.only_truths or args.truth_models
     truths = load_truths(args.truths, piece_truths)
     tdoc = truths["doc"]
@@ -1432,16 +2166,36 @@ def run(args) -> int:
     lengths = run_lengths(ci)
     labels = CV.run_labels(len(lengths), stimfiles=scan.desc["stimfile"]
                            if isinstance(scan.desc["stimfile"], list) else None, stim=scan.stim)
-    ftps = {m: fit_type_params(m, args.algorithm, not args.full_prefit)
+    ftps = {m: fit_type_params(m, args.algorithm, not args.full_prefit,
+                               None if m == GAUSSIAN else
+                               args.nested_start if m in args.fit_models else "off")
             for m in dict.fromkeys(args.truth_models + args.fit_models)}
     double = all(bool(F.fit_in_double(f)) for f in ftps.values())
     stim = _stim_double(scan.stim) if double else scan.stim
     scan.stim = None
     op = M.prepare_stim(stim, double=double)
     del stim
-    plans = {m: CV.prepare_cv(op, ci, ftps[m], labels=labels, k=args.folds,
-                              frame_period=scan.frame_period, junk_frames=scan.junk)
-             for m in ftps}
+    # (the nested start: the models whose fits start from the Gaussian's fold fit too; the
+    # Gaussian's plan -- the reference fit -- then shared by their plans, prepared and fitted
+    # once per fold: module docstring, "The nested start")
+    nested_models = [m for m in args.fit_models if m != GAUSSIAN and F.nested_start_applies(
+        ftps[m], M.prf_model_name(m), op, ci, 0)]
+    if nested_models and GAUSSIAN not in args.fit_models:
+        raise SystemExit("(%s) --nested-start %s fits %s from the Gaussian's fold fit too: "
+                         "'%s' must be among --fit-models (it is that Gaussian)"
+                         % (TOOL, args.nested_start, ", ".join(nested_models), GAUSSIAN))
+    plans = {}
+    for m in sorted(ftps, key=lambda m: m != GAUSSIAN):
+        plans[m] = CV.prepare_cv(op, ci, ftps[m], labels=labels, k=args.folds,
+                                 frame_period=scan.frame_period, junk_frames=scan.junk,
+                                 **({"model": M.GAUSSIAN_MODEL} if m == GAUSSIAN and nested_models
+                                    else {"gaussian": plans[GAUSSIAN]} if m in nested_models
+                                    else {}))
+    plans = {m: plans[m] for m in ftps}
+    if [m for m in args.fit_models if plans[m].nested] != nested_models:
+        raise SystemExit("(%s) the nested start applies to %s, the plans say %s" % (
+            TOOL, nested_models, [m for m in args.fit_models if plans[m].nested]))
+    _check_nested_constraints(plans, nested_models)
     fold_sets = {m: [list(f.test_runs) for f in p.folds] for m, p in plans.items()}
     if len({json.dumps(v) for v in fold_sets.values()}) != 1:
         raise SystemExit("(%s) the models' fold plans differ: %s" % (TOOL, fold_sets))
@@ -1474,11 +2228,13 @@ def run(args) -> int:
                 "%s %i" % kv for kv in truths["excluded"][m].items()))
                 if truths["excluded"][m] else "") for m in piece_truths)))
     print("  synthetic voxels %i-%i of %i (%i per truth model: %s%s): %i; fitted: %s; %s, %s "
-          "prefit, %i worker(s), noise x %g" % (
+          "prefit, %i worker(s), noise x %g; %s" % (
               args.start, stop - 1, design.total, args.n, ", ".join(args.truth_models),
               "; this piece only %s" % ", ".join(piece_truths) if args.only_truths else "",
               len(s_list), ", ".join(args.fit_models), args.algorithm,
-              "full" if args.full_prefit else "quick", workers, args.noise_scale), flush=True)
+              "full" if args.full_prefit else "quick", workers, args.noise_scale,
+              nested_text({"nestedStart": args.nested_start, "nestedModels": nested_models})),
+          flush=True)
     print("  " + plan0.memory_report()["text"].replace("\n", "\n  "), flush=True)
 
     # the synthetic voxels
@@ -1505,12 +2261,13 @@ def run(args) -> int:
 
     # the cross-validation
     t0 = time.time()
-    results, strengths, timings = cross_validate(plans, args.fit_models, series, workers, warn,
-                                                 drives=drives, names=names)
+    results, strengths, timings, won = cross_validate(plans, args.fit_models, series, workers,
+                                                      warn, drives=drives, names=names)
     t_fit = time.time() - t0
     for m in args.fit_models:
         for v, res, st in zip(voxels, results[m], strengths[m] or [None] * len(voxels)):
             v["fits"][m] = cv_record(res, names[m], st)
+    record_nested(voxels, won)
     settings = {"truthsKey": truths["key"], "truthsVoxels": len(truths["voxels"]),
                 "session": session, "group": group,
                 "scan": scan_num, "truthModels": args.truth_models, "fitModels": args.fit_models,
@@ -1519,18 +2276,12 @@ def run(args) -> int:
                 "algorithm": args.algorithm, "hrfType": LIBRARY, "folds": args.folds,
                 "stimulusDouble": double, "roiSizes": args.roi_sizes,
                 "roiResamples": args.roi_resamples, "paramNames": names,
+                "nestedStart": args.nested_start, "nestedModels": nested_models,
                 "fitTypeParams": {k: v for k, v in ftps[args.fit_models[0]].items()
                                   if k not in ("rfType",)}}
     voxels = _jsonable(voxels)
     summary = summarize(voxels, settings, roi=whole and not args.no_roi)
     print_summary(summary, settings)
-    for msg, count in warnings.items():
-        print("  (said %i times) %s" % (count, msg))
-    after = TR.snapshot([session])
-    changes = TR.snapshot_changes(before, after)
-    print("\nThe session: %s" % (
-        "unchanged (%i files and folders, sizes and modification times)" % len(after)
-        if not changes else "CHANGED: " + "; ".join(changes[:20])), flush=True)
     doc = {"tool": TOOL, "version": VERSION, "machine": info,
            "argv": sys.argv[1:] if args.argv is None else args.argv,
            "truthsFile": truths["path"], "settings": settings,
@@ -1544,8 +2295,18 @@ def run(args) -> int:
                        "excluded": truths["excluded"]},
            "paramsInfo": params_info, "voxels": voxels, "summary": summary,
            "timings": {"setup": t_setup, "voxels": t_make, "fits": t_fit, "folds": timings},
-           "seconds": time.time() - t_start, "warnings": warnings,
-           "dataUnchanged": not changes, "dataChanges": changes}
+           "seconds": time.time() - t_start, "warnings": warnings}
+    if previous is not None:
+        doc["comparison"] = compare_runs(doc, previous[1], previous[0], roi="roi" in summary)
+        print_comparison(doc["comparison"])
+    for msg, count in warnings.items():
+        print("  (said %i times) %s" % (count, msg))
+    after = TR.snapshot([session])
+    changes = TR.snapshot_changes(before, after)
+    print("\nThe session: %s" % (
+        "unchanged (%i files and folders, sizes and modification times)" % len(after)
+        if not changes else "CHANGED: " + "; ".join(changes[:20])), flush=True)
+    doc.update(dataUnchanged=not changes, dataChanges=changes)
     ER._save(_jsonable(doc), args.out or _default_out())
     return 1 if changes else 0
 
@@ -1556,6 +2317,7 @@ def merge(args) -> int:
     file may be given too (its pieces are listed as its own were): --merge of a merged file alone
     prints its report again."""
     docs = []
+    previous = load_previous(args.compare_with) if args.compare_with else None
     for p in args.merge:
         with open(os.path.expanduser(p)) as f:
             docs.append((p, json.load(f)))
@@ -1614,6 +2376,9 @@ def merge(args) -> int:
            "sources": sources, "paramsInfo": ref["paramsInfo"], "voxels": voxels,
            "missing": missing, "summary": summary, "warnings": warnings,
            "dataUnchanged": all(p["dataUnchanged"] for p in pieces)}
+    if previous is not None:
+        doc["comparison"] = compare_runs(doc, previous[1], previous[0], roi=not args.no_roi)
+        print_comparison(doc["comparison"])
     ER._save(_jsonable(doc), args.out or _default_out("prf_model_comparison_sim_merged"))
     return 0
 
@@ -1656,6 +2421,12 @@ def parser():
     ap.add_argument("--full-prefit", action="store_true",
                     help="the full prefit (default: pRFGUI's quick one; the library's full joint "
                          "prefit takes 0.57 GB per fold of his session)")
+    ap.add_argument("--nested-start", default=NESTED_DEFAULT, choices=NESTED_VALUES,
+                    help="the fitted models' nestedStart (default %s: every model that contains "
+                         "the Gaussian also fitted from the Gaussian's fold fit, the better end "
+                         "kept -- the setting of the comparison; off: the usual start only, as "
+                         "the first run; auto: as the driver, on for divNorm-neural only)"
+                         % NESTED_DEFAULT)
     ap.add_argument("--workers", type=int, default=None,
                     help="worker processes (default: every usable core)")
     ap.add_argument("--roi-sizes", default=",".join(str(n) for n in ROI_SIZES),
@@ -1668,6 +2439,9 @@ def parser():
                     help="the JSON file (default validation/out/%s_<host>_<time>.json)" % TOOL)
     ap.add_argument("--merge", nargs="+", default=None, metavar="JSON",
                     help="join the JSONs of pieces of one design (no fits)")
+    ap.add_argument("--compare-with", default=None, metavar="JSON",
+                    help="another run's or merge's JSON of this tool: the two side by side on "
+                         "the synthetic voxels both hold (with a run or with --merge)")
     return ap
 
 

@@ -651,8 +651,13 @@ def test_fit_pool_gives_the_in_process_numbers():
 #    (the mini session cut from the 7T retinotopy session in tmp_path; the session only read)
 # ----------------------------------------------------------------------------------------------
 DNN_SAVE_NOTE = D.DIVNORM_NEURAL_SAVE_NOTE % "(pRF)"
-#: how the nested start's note of a 'divNorm-neural' run begins (nestedStart 'auto' is on for it)
-NESTED_AUTO_NOTE = "(pRF) Nested start (nestedStart 'auto': on for rfType 'divNorm-neural')"
+#: how the nested start's note of a 'divNorm-neural' run begins (nestedStart 'auto' is on for it
+#: with levenberg-marquardt and nelder-mead-bnd; the algorithm follows)
+NESTED_AUTO_NOTE = ("(pRF) Nested start (nestedStart 'auto': on for rfType 'divNorm-neural' "
+                    "with ")
+#: what a 'divNorm-neural' run with plain nelder-mead says instead ('auto' leaves it off then)
+AUTO_OFF_NOTE = D.NESTED_AUTO_OFF_NOTE % ("(pRF)", "divNorm-neural",
+                                          "surround gain 0, its minimum")
 
 
 @pytest.fixture
@@ -694,7 +699,9 @@ def test_prf_gui_lists_the_rftype():
     assert "=" not in row[2]
     for words in ("mrPyTools' own", "cannot use the analysis", "before the HRF",
                   "Aqil, Knapen and Dumoulin (2021) and prfpy", "stays positive with any HRF",
+                  "while the surround gain is at least 0 and the divisive constant above 0",
                   "GLMsingle library", "diffOfGamma", "can cross zero",
+                  "which follows from the undershoot", "measured with the GLMsingle library",
                   "levenberg-marquardt or nelder-mead-bnd"):
         assert words in G.DIVNORM_NEURAL_HELP, words
 
@@ -732,8 +739,11 @@ def test_messages(tmp_path, prf_session_dir, app):
     diffOfGamma with amplitudeRatio > 0; prefit-only runs too; 'gaussian-DoG-CSS' run as
     MATLAB's divNorm (matlab=True) too -- says the poles' warning, last; with pRFv2's single
     gamma, or diffOfGamma with amplitudeRatio 0, nothing. (Since 2026-12-04 a 'divNorm-neural'
-    run that fits says the nested start's note first -- nestedStart 'auto' is on for it:
-    tests/test_prf_nested_start.py --; a prefit-only run does not.)"""
+    run that fits says the nested start's note first -- nestedStart 'auto' is on for it with
+    levenberg-marquardt and nelder-mead-bnd: tests/test_prf_nested_start.py --, with plain
+    nelder-mead (pRFGUI's default algorithm) why 'auto' leaves it off; a prefit-only run says
+    neither. The poles' warning names what is fitted: rfType 'divNorm', or for 'gaussian-DoG-CSS'
+    pRFv2's pRF_divNorm as MATLAB fits it.)"""
     v = make_mini_session(str(tmp_path / "s"), prf_session_dir, scans=(1,))
     _add_roi(v, "one", [[2, 1, 1]])
     warns = []
@@ -746,19 +756,22 @@ def test_messages(tmp_path, prf_session_dir, app):
         assert D.prepare_prf(v, p, save=save, n_workers=1, matlab=matlab) is not None
         return list(warns)
 
-    def poles(**fit):
-        return D.DIVNORM_UNDERSHOOT_WARNING % ("(pRF)", D.hrf_undershoot(quick_params(v, [1],
-                                                                                      **fit)))
+    def poles(rf="divNorm", **fit):
+        return D.DIVNORM_UNDERSHOOT_WARNING % ("(pRF)", D.divnorm_model_text(rf),
+                                               D.hrf_undershoot(quick_params(v, [1], **fit)))
 
-    def nested(ws):
-        """The warnings after the nested start's note, which comes first."""
-        assert ws and ws[0].startswith(NESTED_AUTO_NOTE), ws
+    def nested(ws, alg=NM):
+        """The warnings after the nested start's note (or, with nelder-mead, 'auto''s), first."""
+        if alg == NM:
+            assert ws and ws[0] == AUTO_OFF_NOTE, ws
+        else:
+            assert ws and ws[0].startswith(NESTED_AUTO_NOTE + alg + "): "), ws
         return ws[1:]
 
     try:
         for alg in (NM, LM, "nelder-mead-bnd"):
-            assert nested(prepared(rfType=DNN, algorithm=alg)) == [DNN_SAVE_NOTE], alg
-            assert nested(prepared(save=False, rfType=DNN, algorithm=alg)) == [], alg
+            assert nested(prepared(rfType=DNN, algorithm=alg), alg) == [DNN_SAVE_NOTE], alg
+            assert nested(prepared(save=False, rfType=DNN, algorithm=alg), alg) == [], alg
         assert nested(prepared(rfType=DNN, hrfType=LIB)) == [DNN_SAVE_NOTE]
         assert nested(prepared(rfType=DNN, diffOfGamma=1.0)) == [DNN_SAVE_NOTE]
         assert prepared(save=False, rfType=DNN, hrfType=LIB, prefitOnly=1.0) == []
@@ -771,18 +784,30 @@ def test_messages(tmp_path, prf_session_dir, app):
         assert prepared(save=False, rfType="divNorm", hrfType=LIB, prefitOnly=1.0) == [lib]
         assert prepared(save=False, rfType="divNorm", diffOfGamma=1.0) == [dog]
         assert prepared(save=False, rfType="divNorm", diffOfGamma=1.0, amplitudeRatio=0.0) == []
-        assert prepared(save=False, matlab=True, rfType="gaussian-DoG-CSS", hrfType=LIB) == [lib]
+        lib_dog = poles("gaussian-DoG-CSS", hrfType=LIB)
+        assert prepared(save=False, matlab=True, rfType="gaussian-DoG-CSS",
+                        hrfType=LIB) == [lib_dog]
         for rf in ("gaussian", "gaussian-css", "gaussian-diffs", "gaussian-divs",
                    "gaussian-DoG-CSS", "gaussian-elliptical"):     # (not pRF_divNorm's)
             assert not [w for w in prepared(save=False, rfType=rf, hrfType=LIB)
                         if "poles" in w], rf
     finally:
         del mlr.warn
-    for words in ("convolves the centre's and the surround's drives with the HRF and then "
-                  "divides", "(gc*conv(p+) + ac)/(gs*conv(p-) + dc) - ac/dc",
-                  "the denominator can cross 0", "poles", "divNorm-neural",
-                  "Aqil, Knapen & Dumoulin 2021", "prfpy", "stays positive with any HRF"):
+    for words in ("(pRF) rfType 'divNorm' (pRFv2's pRF_divNorm) convolves the centre's and the "
+                  "surround's drives with the HRF and then divides",
+                  "(gc*conv(p+) + ac)/(gs*conv(p-) + dc) - ac/dc",
+                  "the denominator can cross 0", "poles", "follows from the undershoot itself",
+                  "measured with the GLMsingle library: of 200 V1 voxels of a 7T retinotopy "
+                  "session 117 ended more than 0.005 below the nested Gaussian's r2",
+                  "12 of them fitted again did in 7 with levenberg-marquardt and 8 with "
+                  "nelder-mead", "divNorm-neural", "Aqil, Knapen & Dumoulin 2021", "prfpy",
+                  "stays positive with any HRF while the surround gain is at least 0 and the "
+                  "divisive constant above 0"):
         assert words in lib, words
+    assert "measured with the GLMsingle library" in dog          # (its evidence the library's)
+    assert lib_dog.startswith("(pRF) pRFv2's pRF_divNorm -- the model this run fits for rfType "
+                              "'gaussian-DoG-CSS', as MATLAB's pRFv2 does -- convolves")
+    assert "rfType 'divNorm'" not in lib_dog
     for words in ("mrPyTools' own model (pRF_divNormNeural", "MATLAB's pRFPlot (a voxel's "
                   "figure) and its Continue cannot use the analysis", "pRF_divNorm",
                   "MATLAB loads it and shows its overlays"):

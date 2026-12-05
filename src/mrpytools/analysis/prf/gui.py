@@ -50,7 +50,8 @@ changes what is computed, so it moves into ``params.pRFFit`` with MATLAB's rows 
 keeps it; the read-only display shows it ('canonical' for an analysis without the field, as
 MATLAB makes them), and pRFFitParamsOnly's dialog (pRFFit's interrogator, Shift) has it too. And
 pRFFit's row nestedStart (:func:`nested_start_row`, :data:`PORT_ONLY_FIT_ROWS`), right after
-quickPrefit: 'auto' (the default: on for 'divNorm-neural', off for every other rfType), 'on' or
+quickPrefit: 'auto' (the default: on for 'divNorm-neural' with levenberg-marquardt or
+nelder-mead-bnd, off with plain nelder-mead and for every other rfType), 'on' or
 'off' -- whether a model that contains the circular Gaussian is also fitted from the Gaussian's
 fitted point (docs/differences.md, "the port's own option nestedStart"); it moves into
 ``params.pRFFit`` and the analysis keeps it, the read-only display shows it ('auto' for params
@@ -110,21 +111,27 @@ ELLIPTICAL_HELP = ("gaussian-elliptical (mrPyTools' own: MATLAB's pRFv2 cannot f
 #: what the rfType row's help says of mrPyTools' own 'divNorm-neural' (after ELLIPTICAL_HELP; no
 #: '=' in it, as above): what it is and why, the poles of pRFv2's divNorm with an HRF that
 #: undershoots (notes/08, "divNorm with the HRF library"; docs/differences.md, "the port's own
-#: rfType 'divNorm-neural'"), and the algorithm -- measured on synthetic voxels (8-direction
-#: bars, the user's 0.15-deg pixels, Gaussian truths, r2 about 0.45; 2026-12-04): plain
-#: nelder-mead ended divNorm's surround gain below 0 in 20 of 80 canonical fits and its
-#: denominator below 0 in 14 of 40 library fits, divNorm-neural's divisive constant below 0 (the
-#: denominator crossing 0) in 5 of 160 fits; levenberg-marquardt and nelder-mead-bnd, which keep
-#: the gains and constants at 0 or more, in none of 160.
+#: rfType 'divNorm-neural'": they follow from the undershoot by arithmetic -- the convolved
+#: surround drive goes negative --; the measured case is the library's: 117 of 200 V1 voxels of
+#: the user's 7T session ended more than 0.005 below the nested Gaussian's r2 with
+#: levenberg-marquardt and the quick prefit), that divNorm-neural's denominator stays positive
+#: only while its surround gain and divisive constant are at least 0, and the algorithm --
+#: measured on synthetic voxels (8-direction bars, the user's 0.15-deg pixels, Gaussian truths,
+#: r2 about 0.45; 2026-12-04): plain nelder-mead ended divNorm's surround gain below 0 in 20 of 80
+#: canonical fits and its denominator below 0 in 14 of 40 library fits, divNorm-neural's divisive
+#: constant below 0 (the denominator crossing 0) in 5 of 160 fits; levenberg-marquardt and
+#: nelder-mead-bnd, which keep the gains and constants at 0 or more, in none of 160.
 DIVNORM_NEURAL_HELP = (
     "divNorm-neural (mrPyTools' own: MATLAB's pRFv2 cannot fit it, and its pRFPlot and Continue "
     "cannot use the analysis) is divNorm with the division on the neural drives before the HRF, "
     "the order of Aqil, Knapen and Dumoulin (2021) and prfpy, so that its denominator stays "
-    "positive with any HRF. divNorm convolves the centre and surround drives with the HRF "
-    "first: with an HRF that undershoots (hrfType GLMsingle library, or diffOfGamma) its "
-    "denominator can cross zero and its fits can fail. nelder-mead ignores the constraints and in "
-    "simulations drove the surround gain or the divisive constant of both divNorm types below "
-    "zero: fit them with levenberg-marquardt or nelder-mead-bnd.")
+    "positive with any HRF while the surround gain is at least 0 and the divisive constant above "
+    "0 (levenberg-marquardt and nelder-mead-bnd keep them from going below 0). divNorm convolves "
+    "the centre and surround drives with the HRF first: with an HRF that undershoots (hrfType "
+    "GLMsingle library, or diffOfGamma) its denominator can cross zero, which follows from the "
+    "undershoot, and its fits can fail (measured with the GLMsingle library). nelder-mead "
+    "ignores the constraints and in simulations drove the surround gain or the divisive constant "
+    "of both divNorm types below zero: fit them with levenberg-marquardt or nelder-mead-bnd.")
 #: pRFFit's row hrfType (mrPyTools' own): its choices, pRFv2's canonical gamma HRF (the default)
 #: and GLMsingle's library (hrflibrary.HRF_TYPES)
 HRF_TYPES = list(HL.HRF_TYPES)
@@ -156,23 +163,30 @@ NESTED_START_CHOICES = ["auto", "on", "off"]
 #: the nestedStart row's help (no '=' in it, as above). The evidence: notes/08 (the
 #: model-recovery simulation of 2026-12-04: divNorm-neural's training fits ended below the
 #: Gaussian it contains in 33 of 400 folds of Gaussian truths with the quick prefit); the cost:
-#: the driver's (one Gaussian fit and a second fit of the model per voxel; the Gaussian's own
-#: prefit once per scan, 20 x 7623 x 1244 x 4 bytes = 0.76 GB for the library's full prefit on
-#: the user's concatenation).
+#: the driver's (one Gaussian fit and a second fit of the model per voxel -- with the library the
+#: second end's re-check of the 20 HRFs --; the Gaussian's own prefit once per scan, 20 x 7623 x
+#: 1244 x 4 bytes = 0.76 GB for the library's full prefit on the user's concatenation); 'auto'
+#: off with plain nelder-mead: driver.NESTED_AUTO_OFF_NOTE (its nested point's surround gain 0 is
+#: the bound nelder-mead ignores; from there the kept fits of 30 Gaussian voxels had negative
+#: surround gains in 10-14 against 1-6 without the nested start).
 NESTED_START_HELP = (
     "Where the nonlinear fit starts (mrPyTools' own row: MATLAB's pRFv2 ignores this setting). "
     "A model that contains the circular gaussian as a special case (divNorm and divNorm-neural "
     "at surround gain 0, gaussian-css at exponent 1, gaussian-DoG-CSS at surround amplitude 0 "
     "and exponent 1, gaussian-diffs and gaussian-divs at surround gain 0, gaussian-hdr with the "
     "canonical HRF, gaussian-elliptical as a circle) can end its fit in a local optimum below "
-    "that gaussian. on: each voxel is fitted as a gaussian first, then the model from its usual "
-    "start and from the gaussian's fitted point, and the better fit is kept, so that no fit "
-    "ends below the gaussian (the analysis' d.nestedStartWon says which start's fit was kept). "
-    "It costs a gaussian fit and a second fit of the model per voxel (roughly twice the time) "
-    "and the gaussian's own prefit once per scan (with the GLMsingle library and the full "
-    "prefit 0.76 GB on a concatenation of 1244 frames). auto (the default): on for "
-    "divNorm-neural, whose fits ended below the gaussian it contains in 33 of 400 folds of a "
-    "simulation (notes/08), off for every other rfType, so that MATLAB's models are fitted as "
+    "that gaussian. on: each voxel is fitted as a gaussian first (with the model's HRF), then the "
+    "model from its usual start and from the gaussian's fitted point, and the better fit is "
+    "kept, so that no fit ends below the gaussian (the analysis' d.nestedStartWon says which "
+    "start's fit was kept); with the GLMsingle library both fits are checked against the 20 "
+    "HRFs before they are compared. It costs a gaussian fit and a second fit of the model per "
+    "voxel (roughly twice the time) and the gaussian's own prefit once per scan (with the "
+    "GLMsingle library and the full prefit 0.76 GB on a concatenation of 1244 frames). With "
+    "nelder-mead, which ignores constraints, fits from a nested point on a bound (a surround gain "
+    "of 0) can walk into negative surround gains: the run then warns. auto (the default): on for "
+    "divNorm-neural with levenberg-marquardt or nelder-mead-bnd, as its fits ended below the "
+    "gaussian it contains in 33 of 400 folds of a simulation (notes/08), off for it with "
+    "nelder-mead (said), off for every other rfType, so that MATLAB's models are fitted as "
     "MATLAB fits them. off: the usual start only. Not used by prefitOnly, nor by pRFFit's "
     "interrogator and pRFPlot's fit of a voxel the analysis does not hold.")
 ALGORITHMS = ["nelder-mead", "levenberg-marquardt", "nelder-mead-bnd"]
@@ -290,8 +304,9 @@ PORT_ONLY_FIT_ROWS = ("nestedStart", "hrfType")
 
 def nested_start_row() -> list:
     """mrPyTools' row of pRFFit right after quickPrefit: nestedStart, a popup of
-    :data:`NESTED_START_CHOICES` -- 'auto' (the default: on for 'divNorm-neural', off for every
-    other rfType), 'on', 'off' (docs/differences.md, "the port's own option nestedStart") --, its
+    :data:`NESTED_START_CHOICES` -- 'auto' (the default: on for 'divNorm-neural' with
+    levenberg-marquardt or nelder-mead-bnd, off with plain nelder-mead and for every other
+    rfType), 'on', 'off' (docs/differences.md, "the port's own option nestedStart") --, its
     help :data:`NESTED_START_HELP`. It moves into ``params.pRFFit`` (the driver reads it; the
     worker processes get it with the rest of fitTypeParams) and stays with the analysis.
     pRFFitParamsOnly's dialog (pRFFit's interrogator, which fits from the usual start only) does

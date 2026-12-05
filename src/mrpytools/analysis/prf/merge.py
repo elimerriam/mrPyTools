@@ -40,7 +40,9 @@ the fits of the port's nested start and fits without it** (:class:`NestedStartMi
 ModelMismatch): a scan's d fitted with the nested start has nestedStartWon
 (:func:`nested_start_used`); where the file's and the new analysis' d of a scan both hold fits and
 only one has it, the same refusal (the driver's Continue follows the analysis, or refuses before
-computing: driver.py).
+computing: driver.py) -- but the fits of a prefit-only run (the new analysis' params have
+prefitOnly on) join either kind: they have no nonlinear fit, which the nested start is a start of
+(the driver's Continue fits them without it; the merged d's nestedStartWon is NaN for them).
 """
 
 from __future__ import annotations
@@ -133,6 +135,19 @@ def _rf_type(params) -> str:
     return "gaussian" if rf is None or _empty(rf) else str(rf)
 
 
+def _prefit_only(params) -> bool:
+    """Whether a pRF analysis' ``params`` were a prefit-only run's (pRFFit.prefitOnly on: its
+    fits are the prefit's, without a nonlinear fit)."""
+    fit = _fit_struct(params)
+    v = fit.get("prefitOnly") if isinstance(fit, MatStruct) else None
+    if v is None or _empty(v):
+        return False
+    try:
+        return bool(np.all(np.asarray(v, dtype=float) != 0))
+    except (TypeError, ValueError):
+        return False
+
+
 def _fit_struct(params):
     """``params.pRFFit`` (the first element of a struct array), or None."""
     fit = params.get("pRFFit") if isinstance(params, MatStruct) else None
@@ -216,9 +231,13 @@ def describe_fits(x) -> str:
 
 def check_models(oldParams, newParams, oldData, newData):
     """Raise :class:`ModelMismatch` when the old analysis' scans (``oldData``, its d cell) and
-    the new one's (``newData``) hold fits of different models or parameter sets, and
+    the new one's (``newData``) hold fits of different models or parameter sets,
     :class:`HRFMismatch` when both hold fits and their params' hrfType differ
-    (:func:`analysis_hrf_type`) (module docstring); nothing when they agree or hold none."""
+    (:func:`analysis_hrf_type`), and :class:`NestedStartMismatch` when a scan's fits were made
+    with the nested start in one and without it in the other -- not for the fits of a
+    prefit-only run (the new analysis' params have prefitOnly on: no nonlinear fit, to which the
+    nested start never applies -- the driver fits a continued prefit-only run without it), which
+    join either (module docstring); nothing when they agree or hold none."""
     old = fits_of("the analysis in the file", oldParams, oldData)
     new = fits_of("this analysis", newParams, newData)
     bad = first_mismatch(old + new)
@@ -233,6 +252,8 @@ def check_models(oldParams, newParams, oldData, newData):
                 "hold the fits of two HRF settings. The file is unchanged; the new analysis "
                 "stays in the view (File > Analysis > Save can save it under another name)."
                 % (h_old, h_new))
+    if _prefit_only(newParams):
+        return
     old_d, new_d = _items(oldData), _items(newData)
     for s in range(1, min(len(old_d), len(new_d)) + 1):
         u_old, u_new = nested_start_used(old_d[s - 1]), nested_start_used(new_d[s - 1])

@@ -1066,6 +1066,19 @@ synthetic voxel in `validation/out/prf_model_comparison_sim_<host>_<time>.json` 
 The session is read only (its file list, sizes and modification times are checked before and
 after); nothing is written into it. The module docstring says exactly what is simulated.
 
+**The nested start** (`--nested-start`, default `on` -- his setting for the comparison): every
+fold's fit of CSS and of divNorm-neural also starts from the Gaussian's fit of that fold (CSS at
+exponent 1, divNorm-neural at surround gain 0) and the better end is kept (pRFGUI's nestedStart,
+docs/differences.md). The Gaussian is the tool's reference fit, fitted once per fold and given to
+both models. The report then also says how often the nested start's end was kept, per model and
+truth, and how often the kept fit is the Gaussian itself. `--nested-start off` fits every model
+from its usual start only (the first run of 2026-12-04, bit for bit); `auto` does what the driver
+does (on for divNorm-neural only). `--compare-with OTHER.json` (with a run or with `--merge`) puts
+another run's JSON next to this one, on the synthetic voxels both hold: cvR2, dcvR2 and the calls
+per truth, how each voxel's call changed, the local optima, the folds whose fit changed, the
+ROI-level rates (next to the other run's nested fallback), the parameter recovery and the time
+per voxel.
+
 In the venv, from the repository's folder, one command at a time:
 
 ```
@@ -1084,12 +1097,27 @@ per model):
 python tools/prf_v1_truths.py --models gaussian,gaussian-css,divNorm-neural --out validation/out/v1_truths_full.json
 ```
 
-Then the simulation with those truths, the full prefit and every core (100 synthetic voxels per
-truth model; each fold's full prefit is ~0.6 GB, also written to the temporary folder for the
-workers; an estimate from the sandbox's per-fit times: 10-20 minutes on 20 cores):
+Then the simulation with those truths, the full prefit, the nested start (the default) and every
+core (100 synthetic voxels per truth model; each fold's full prefit is ~0.6 GB, also written to the
+temporary folder for the workers -- with the nested start the Gaussian's and both models' prefits
+of a fold are held at once, ~1.7 GB; an estimate from the sandbox's per-fit times: 15-25 minutes
+on 20 cores, about a third longer than without the nested start):
 
 ```
 python tools/prf_model_comparison_sim.py --truths validation/out/v1_truths_full.json --full-prefit --out validation/out/prf_model_comparison_sim_full.json
+```
+
+To see what the nested start changes with the full prefit, the same without it (optional; the
+first command's result is the one the comparison uses):
+
+```
+python tools/prf_model_comparison_sim.py --truths validation/out/v1_truths_full.json --full-prefit --nested-start off --out validation/out/prf_model_comparison_sim_full_off.json
+```
+
+and the two side by side (no fits; about a minute):
+
+```
+python tools/prf_model_comparison_sim.py --merge validation/out/prf_model_comparison_sim_full.json --compare-with validation/out/prf_model_comparison_sim_full_off.json --out validation/out/prf_model_comparison_sim_full_compared.json
 ```
 
 A design can be run in pieces (`--start 0 --count 30` makes synthetic voxels 0-29 of the same
@@ -1101,8 +1129,10 @@ python tools/prf_model_comparison_sim.py --merge validation/out/FIRST.json valid
 ```
 
 `--truth-models`, `--fit-models`, `--compare`, `--n`, `--seed`, `--noise-scale` (the noise SD
-times this: 0.5 doubles the SNR), `--folds`, `--algorithm`, `--workers`, `--roi-sizes`,
-`--roi-resamples`, `--no-roi`, `--session`, `--group` and `--scan` change the rest (`--help`).
-In the Claude sandbox (4 CPUs, 3 workers, quick prefit, 2026-12-04) the 300 synthetic voxels
-took 35 minutes in 18 pieces -- per voxel, fold and worker 4.1 s for divNorm-neural, 0.46 s for
-CSS, 0.24 s for the Gaussian -- and the merge with 1000 ROIs per truth and size 40 s.
+times this: 0.5 doubles the SNR), `--folds`, `--algorithm`, `--nested-start`, `--compare-with`,
+`--workers`, `--roi-sizes`, `--roi-resamples`, `--no-roi`, `--session`, `--group` and `--scan`
+change the rest (`--help`). In the Claude sandbox (4 CPUs, 3 workers, quick prefit, 2026-12-04)
+the 300 synthetic voxels took 35 minutes in 18 pieces without the nested start -- per voxel, fold
+and worker 4.1 s for divNorm-neural, 0.46 s for CSS, 0.24 s for the Gaussian -- and 45 minutes
+in 24 pieces with it (5.3 s, 0.64 s and 0.28 s; 9.1 against 7.1 s per voxel in all); the merge
+with 1000 ROIs per truth and size 40 s, with `--compare-with` 75 s.

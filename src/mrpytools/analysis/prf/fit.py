@@ -122,19 +122,24 @@ port's own option nestedStart"): a model that contains the circular Gaussian as 
 (models.Model.nests_gaussian: divNorm and divNorm-neural at surround gain 0, gaussian-css at
 exponent 1, ...) can end its fit in a local optimum below the Gaussian it contains. Given the
 voxel's Gaussian fit (``nested``: a normal pRFFit of rfType 'gaussian' with the same settings --
-the driver and crossval.py make it, :func:`nested_fit_type_params`), pRFFit fits the model from
+the driver and crossval.py make it, :func:`nested_fit_type_params`: with the model's HRF, and for
+an algorithm with constraints a start off a positive width floor), pRFFit fits the model from
 its usual start (prefit, start candidates) AND from the model's nested point at the Gaussian's
 parameters (models.nested_point: the Gaussian's time course up to scale and offset; with the
-GLMsingle library the Gaussian's HRF fixed), keeps the end with the lower objective (the
-algorithm's own: levenberg-marquardt's sum of squares, nelder-mead's -corr, as getModelResidual
-computes it; ties keep the usual start's end), then runs the library's re-check on it as
-before. Every optimizer only accepts improvements of its start, so the kept fit's objective is at
-most the nested point's, which is the Gaussian's to rounding: its r2 is at least the Gaussian's
-(rounding aside). ``fit.nestedStartWon`` says which end was kept. Without ``nested`` (MATLAB's
-models under the option's default 'auto', every existing caller) nothing changes, bit for bit.
-The option itself (fitParams.nestedStart: 'auto', 'on', 'off'; :func:`nested_start_wanted`,
-:func:`nested_start_applies`) is resolved by the callers -- pRFFit does not fit the Gaussian itself; its interrogator (and
-pRFPlot's fit of a voxel the analysis does not hold) fits from the usual start only.
+GLMsingle library the Gaussian's HRF fixed); with the library each end then gets the re-check
+of the 20 HRFs (at most one refit), as a fit without ``nested`` does; and the end with the lower
+objective is kept (the algorithm's own: levenberg-marquardt's sum of squares, nelder-mead's
+-corr, as getModelResidual computes it, each end with its own final HRF; ties keep the usual
+start's end). Every optimizer and the re-check only accept improvements, so the kept fit's
+objective is at most the nested point's, which is the Gaussian's to rounding -- its r2 is at
+least the Gaussian's (rounding aside) --, and at most the usual start's end's: never worse than
+the fit without ``nested``. ``fit.nestedStartWon`` says which end was kept. Without ``nested``
+(MATLAB's models under the option's default 'auto', every existing caller) nothing changes, bit
+for bit. The option itself (fitParams.nestedStart: 'auto' -- on for 'divNorm-neural' with an
+algorithm that honours the constraints --, 'on', 'off'; :func:`nested_start_wanted`,
+:func:`nested_start_applies`) is resolved by the callers -- pRFFit does not fit the Gaussian
+itself; its interrogator (and pRFPlot's fit of a voxel the analysis does not hold) fits from the
+usual start only.
 
 **Numerics** (models.py): the stimulus products are single precision as in MATLAB (stim.im is
 single), the sums in another order, so model time courses agree with MATLAB's to single
@@ -208,7 +213,8 @@ __all__ = ["pRFFit", "prf_fit", "prf_fit_interrogator", "set_fit_params", "get_m
            "ALGORITHMS_WITH_CONSTRAINTS", "SCAN_LENGTH_WARNING", "LEAN_OBJECTIVE",
            "NESTED_START_VALUES", "NESTED_AUTO_RF_TYPES", "nested_start_setting",
            "nested_start_wanted", "nested_start_applies", "nested_fit_type_params",
-           "nested_params_info", "nested_parts", "voxel_concat_info"]
+           "nested_params_info", "nested_parts", "voxel_concat_info", "fit_algorithm",
+           "nested_auto_declined"]
 
 _log = logging.getLogger(__name__)
 
@@ -1395,13 +1401,18 @@ def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=
     ``params`` and, with hrfType 'GLMsingle library', ``hrfIndex`` (``r2`` is reported when
     given), or its parameter vector [x y rfWidth] --; None (default): the usual start only, as
     before. Given, the fit also starts from the model's nested point at the Gaussian's
-    parameters (models.nested_point) and keeps the better end; the fit struct then gets
+    parameters (models.nested_point) and keeps the better end -- with the GLMsingle library each
+    end re-checked against the 20 HRFs first --; the fit struct then gets
     ``nestedStartWon`` (1 the nested start's end, 0 the usual start's, NaN no nested point) and
-    optim_info 'nestedStart', 'nestedStartWon', 'nestedStartClipped', 'nestedHrfIndex',
-    'nestedValues' (the usual and the nested end's objective), 'nested' (that optimizer's
-    'fval' / 'resnorm', 'exitflag', 'output', 'lean', and for a model with start candidates
-    'startCandidate' / 'startCandidateValues'; 'error' where the nested fit raised: the usual end
-    is kept) and 'gaussianR2'. Ignored for prefitOnly, returnPrefit and getModelResponse."""
+    optim_info 'nestedStart', 'nestedStartWon', 'nestedStartClipped' (the nested point moved
+    into the constraints where that changes its time course), 'nestedHrfIndex', 'nestedValues'
+    (the objectives of the two ends compared: the usual and the nested end's, each with its own
+    final HRF), 'nested' (that optimizer's 'fval' / 'resnorm', 'exitflag', 'output', 'lean', for a
+    model with start candidates 'startCandidate' / 'startCandidateValues', with the library the
+    nested end's re-check -- 'hrfRecheckValues', 'hrfRefit', 'refit', 'hrfRefitKept', 'hrfIndex'
+    --; 'error' where the nested fit raised: the usual end is kept) and 'gaussianR2'; with the
+    library the top-level re-check fields are the usual end's and 'hrfIndex' the kept end's.
+    Ignored for prefitOnly, returnPrefit and getModelResponse."""
     v0 = args[0] if args else None
     ctx = _Ctx(matlab, disp or _default_disp(v0), warn or _default_warn(v0), progress)
     ctx.optim_info = optim_info
@@ -1721,6 +1732,14 @@ def _prf_fit(args, kw, ctx, shift_down):
             lean_obj.restart()                  # (its counts: the optimizer's evaluations)
         fit_info["startCandidate"] = which
         fit_info["startCandidateValues"] = values
+    elif bounded and _true(fp.get("nestedGaussian")):
+        # (the nested start's Gaussian -- nested_fit_type_params --, fitted within the model's
+        # constraints on x, y and the width: pRF_elliptical's floor of one stimulus pixel. Its
+        # start raised off a positive floor as pRF_elliptical's start candidates are, so that
+        # lsqnonlin does not replace a prefit width below the floor by the box's centre, nor
+        # fminsearchbnd start where its transformation is flat; a floor of 0 -- every other
+        # model's default -- changes nothing)
+        init = _start_off_floor(init, fp)
     params, info = _optimize(algorithm, fun, init, fp, series, ctx)
     fit_info.update(info)
     fit_info["lean"] = _lean_counts(lean_obj)
@@ -1731,6 +1750,12 @@ def _prf_fit(args, kw, ctx, shift_down):
     # algorithm with constraints lies outside them where the optimizer's end does not:
     # pRF_elliptical's theta wrapped out of a range the user set; then the end as it is)
     params = _canonical_end(model, params, fp, bounded)
+    if ctx.library:
+        # the 20 HRFs again at the fitted parameters; a better one: one refit with it (with a
+        # nested start this is the usual start's end; _nested_fit re-checks its own end too,
+        # before the two are compared)
+        params = _library_recheck(objectives, model, params, series, fp, algorithm, ctx,
+                                  fit_info, bounded)
     nested_won = None
     if ctx.nested is not None:
         # the port's own nested start: the model also fitted from its nested point at the
@@ -1738,10 +1763,6 @@ def _prf_fit(args, kw, ctx, shift_down):
         params, nested_won = _nested_fit(ctx.nested, model, params, fun,
                                          objectives if ctx.library else None, series, fp,
                                          algorithm, ctx, fit_info, bounded)
-    if ctx.library:
-        # the 20 HRFs again at the fitted parameters; a better one: one refit with it
-        params = _library_recheck(objectives, model, params, series, fp, algorithm, ctx,
-                                  fit_info, bounded)
     fit = get_fit_params(params, fp, model=model_name)
     fit.rfType = fp.rfType
     fit.params = params
@@ -2022,18 +2043,22 @@ def _residual_value(P, series, fp, algorithm, ctx, hrf_index=None) -> float:
 def _nested_fit(nested, model, params, fun, objectives, series, fp, algorithm, ctx, fit_info,
                 bounded):
     """The nested start (module docstring, 'The nested start'): after the usual start's fit
-    ``params`` (in the canonical form), the model's nested point at the Gaussian's parameters
+    ``params`` (in the canonical form; with the GLMsingle library already re-checked against the
+    20 HRFs, ctx.hrf_index its final HRF), the model's nested point at the Gaussian's parameters
     (models.nested_point: None -- the model does not contain the Gaussian in this fit -- leaves
     the usual fit alone), for an algorithm with constraints moved into them by the least amount
-    (clipped onto a bound it lies beyond: then no longer exactly the Gaussian's; recorded), the
-    fit run from it -- for a model with start candidates (pRF_elliptical's shape grid) from the
-    best of the point itself and the candidates made around it, as the usual start's --, with
-    the Gaussian's HRF fixed under hrfType 'GLMsingle library' (a forced hrfIndex: that one),
-    its end in the canonical form; then the two ends compared by the optimizer's own objective
-    as getModelResidual computes it, each with its HRF, the lower kept -- the usual end on a
-    tie or where the nested one is NaN, the nested where only the usual is NaN. Sets ctx.hrf_index
-    to the kept end's HRF, fills ``fit_info`` and returns (params kept, 1 / 0 / None: the nested
-    end kept / the usual / no nested point)."""
+    (clipped onto a bound it lies beyond; recorded where that changes its time course: it is then
+    no longer exactly the Gaussian's), the fit run from it -- for a model with start candidates
+    (pRF_elliptical's shape grid) from the best of the point itself and the candidates made around
+    it, as the usual start's --, with the Gaussian's HRF fixed under hrfType 'GLMsingle library'
+    (a forced hrfIndex: that one), its end in the canonical form and -- with the library -- re-
+    checked against the 20 HRFs as the usual end was (:func:`_library_recheck`, at most one
+    refit); then the two ends compared by the optimizer's own objective as getModelResidual
+    computes it, each with its own final HRF, the lower kept -- the usual end on a tie or where
+    the nested one is NaN, the nested where only the usual is NaN. An error in the nested fit or
+    its re-check keeps the usual end. Sets ctx.hrf_index to the kept end's HRF, fills
+    ``fit_info`` and returns (params kept, 1 / 0 / None: the nested end kept / the usual / no
+    nested point)."""
     g_params, g_hrf, g_r2 = nested_parts(nested)
     fit_info.update({"nestedStart": None, "nestedStartWon": None, "nestedStartClipped": False,
                      "nestedHrfIndex": None, "nestedValues": None, "nested": None,
@@ -2041,12 +2066,6 @@ def _nested_fit(nested, model, params, fun, objectives, series, fp, algorithm, c
     start = M.nested_point(model, fp, g_params, _row(fp.initParams), matlab=ctx.matlab)
     if start is None:
         return params, None
-    if bounded:
-        lo, hi = _row(fp.minParams), _row(fp.maxParams)
-        moved = np.minimum(np.maximum(start, lo), hi)
-        if np.any(moved != start):
-            fit_info["nestedStartClipped"] = True
-            start = moved
     k_usual = ctx.hrf_index
     if ctx.library:
         k_nested = ctx.hrf_forced if ctx.hrf_forced is not None else g_hrf
@@ -2059,6 +2078,16 @@ def _nested_fit(nested, model, params, fun, objectives, series, fp, algorithm, c
         k_nested = None
         fun_n = fun
         lean_n = fun if getattr(fun, "restart", None) is not None else None
+    if bounded:
+        lo, hi = _row(fp.minParams), _row(fp.maxParams)
+        moved = np.minimum(np.maximum(start, lo), hi)
+        if np.any(moved != start):
+            # (only a move that changes the time course takes the point off the Gaussian: not
+            # pRF_elliptical's theta at sigmaRatio 1, a surround ratio at surround gain 0, nor a
+            # gain or constant that only scales it)
+            fit_info["nestedStartClipped"] = not _same_time_course(start, moved, fp, ctx,
+                                                                   k_nested)
+            start = moved
     info_n = {}
     init_n = start.reshape(1, -1)
     cands = model.start_candidates(start, _row(fp.minParams) if bounded else None)
@@ -2074,6 +2103,15 @@ def _nested_fit(nested, model, params, fun, objectives, series, fp, algorithm, c
     ctx.hrf_index = k_nested if ctx.library else k_usual
     try:
         p_n, opt = _optimize(algorithm, fun_n, init_n, fp, series, ctx)
+        info_n.update(opt)
+        info_n["lean"] = _lean_counts(lean_n)
+        p_n = _canonical_end(model, p_n, fp, bounded)
+        if ctx.library:
+            # (the nested end's own re-check, before the two ends are compared: compared first,
+            # the kept end could finish below what the other would reach after its re-check)
+            p_n = _library_recheck(objectives, model, p_n, series, fp, algorithm, ctx, info_n,
+                                   bounded)
+        k_n = ctx.hrf_index if ctx.library else None
     except Exception as e:  # noqa: BLE001 -- the nested start never costs the usual fit
         info_n["error"] = "%s: %s" % (type(e).__name__, e)
         fit_info["nested"] = info_n
@@ -2081,20 +2119,53 @@ def _nested_fit(nested, model, params, fun, objectives, series, fp, algorithm, c
         return params, 0
     finally:
         ctx.hrf_index = k_usual
-    info_n.update(opt)
-    info_n["lean"] = _lean_counts(lean_n)
     fit_info["nested"] = info_n
-    p_n = _canonical_end(model, p_n, fp, bounded)
     f_u = _residual_value(params, series, fp, algorithm, ctx, k_usual if ctx.library else None)
-    f_n = _residual_value(p_n, series, fp, algorithm, ctx, k_nested)
+    f_n = _residual_value(p_n, series, fp, algorithm, ctx, k_n)
     fit_info["nestedValues"] = (f_u, f_n)
     won = 1 if (f_n < f_u or (f_u != f_u and f_n == f_n)) else 0
     fit_info["nestedStartWon"] = bool(won)
     if won:
         params = p_n
         if ctx.library:
-            ctx.hrf_index = k_nested
+            ctx.hrf_index = k_n
+            fit_info["hrfIndex"] = k_n
     return params, won
+
+
+def _same_time_course(P1, P2, fp, ctx, hrf_index=None) -> bool:
+    """Whether the model's time courses at ``P1`` and ``P2`` (getModelResidual's justGetModel,
+    with the library HRF ``hrf_index``) are the same up to a positive scale and an offset: each
+    centred and divided by its norm, within 1e-9 of each other. Not where either holds a NaN or
+    an Inf, nor where one is constant and the other not. Nothing is drawn."""
+    drawing, ctx.draw = ctx.draw, False
+    try:
+        a = get_model_residual(P1, None, fp, True, ctx=ctx, hrf_index=hrf_index)[1]
+        b = get_model_residual(P2, None, fp, True, ctx=ctx, hrf_index=hrf_index)[1]
+    finally:
+        ctx.draw = drawing
+    a, b = _row(a), _row(b)
+    if a.size != b.size or not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+        return False
+    a, b = a - np.mean(a), b - np.mean(b)
+    na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+    if na == 0 or nb == 0:
+        return na == nb
+    return float(np.max(np.abs(a / na - b / nb))) <= 1e-9
+
+
+def _start_off_floor(init, fp):
+    """The start of the nested start's Gaussian fit (fitParams.nestedGaussian) for an algorithm
+    with constraints: its width at least (1 + pRF_elliptical's START_MARGIN) times a positive
+    minimum -- what pRF_elliptical's start candidates do (models.py) -- else as it is (a minimum of
+    0, every model's default but pRF_elliptical's: unchanged). x and y as they are, as the
+    candidates' (a start outside a range the user set for them: lsqnonlin's box centre)."""
+    P = np.array(init, dtype=float).reshape(1, -1)
+    lo = _row(fp.minParams)
+    if lo.size > 2 and np.isfinite(lo[2]) and lo[2] > 0:
+        margin = M.model_by_name("pRF_elliptical").START_MARGIN
+        P[0, 2] = np.maximum(P[0, 2], lo[2] * (1 + margin))
+    return P
 
 
 def _nested_suffix(won, fit_info) -> str:
@@ -2107,12 +2178,15 @@ def _nested_suffix(won, fit_info) -> str:
 
 
 #: fitParams.nestedStart's values (pRFGUI's row nestedStart, the port's own): 'auto' (the
-#: default, also for a missing or empty field) -- on for :data:`NESTED_AUTO_RF_TYPES`, off for
-#: every other rfType, so that MATLAB's models are fitted as MATLAB fits them --, 'on', 'off'
+#: default, also for a missing or empty field) -- on for :data:`NESTED_AUTO_RF_TYPES` with an
+#: algorithm that honours the constraints (:data:`ALGORITHMS_WITH_CONSTRAINTS`), off for every
+#: other rfType, so that MATLAB's models are fitted as MATLAB fits them --, 'on', 'off'
 NESTED_START_VALUES = ("auto", "on", "off")
-#: the rfTypes whose fits 'auto' starts from the nested Gaussian too: the port's own
-#: 'divNorm-neural' (notes/08: its fits ended below the Gaussian it contains in up to 8 % of the
-#: simulation's folds)
+#: the rfTypes whose fits 'auto' starts from the nested Gaussian too -- with levenberg-marquardt or
+#: nelder-mead-bnd: plain nelder-mead ignores the bound its nested point sits on (surround gain 0,
+#: the minimum), and from there its fits walked into negative surround gains, with poles kept --:
+#: the port's own 'divNorm-neural' (notes/08: its fits ended below the Gaussian it contains in up
+#: to 8 % of the simulation's folds)
 NESTED_AUTO_RF_TYPES = ("divNorm-neural",)
 
 
@@ -2133,14 +2207,40 @@ def nested_start_setting(fitTypeParams) -> str:
 
 def nested_start_wanted(fitTypeParams) -> bool:
     """Whether a run with ``fitTypeParams`` fits from the nested start where its model contains
-    the Gaussian: nestedStart 'on', or 'auto' with an rfType of :data:`NESTED_AUTO_RF_TYPES` --
+    the Gaussian: nestedStart 'on', or 'auto' with an rfType of :data:`NESTED_AUTO_RF_TYPES` and
+    an algorithm that honours the constraints (:func:`fit_algorithm` one of
+    :data:`ALGORITHMS_WITH_CONSTRAINTS`: not plain nelder-mead, :func:`nested_auto_declined`) --
     never for prefitOnly (no nonlinear fit)."""
     setting = nested_start_setting(fitTypeParams)
     if _true(fitTypeParams.get("prefitOnly")):
         return False
     if setting == "auto":
-        return _rf_type(fitTypeParams) in NESTED_AUTO_RF_TYPES
+        return (_rf_type(fitTypeParams) in NESTED_AUTO_RF_TYPES
+                and fit_algorithm(fitTypeParams) in ALGORITHMS_WITH_CONSTRAINTS)
     return setting == "on"
+
+
+def fit_algorithm(fitTypeParams) -> str:
+    """The algorithm of a nonlinear fit with ``fitTypeParams`` as pRFFit runs it: the field
+    'algorithm' in lower case, 'nelder-mead-bnd' where it is missing or empty (setFitParams'
+    default)."""
+    v = fitTypeParams.get("algorithm") if hasattr(fitTypeParams, "get") else None
+    if v is None or _empty(v):
+        return "nelder-mead-bnd"
+    if isinstance(v, np.ndarray) and v.size == 1:
+        v = v.ravel()[0]
+    return str(v).lower()
+
+
+def nested_auto_declined(fitTypeParams) -> bool:
+    """Whether nestedStart 'auto' leaves the nested start off for ``fitTypeParams`` only because
+    of the algorithm: an rfType of :data:`NESTED_AUTO_RF_TYPES`, no prefitOnly, and an algorithm
+    that ignores the constraints -- plain nelder-mead, which ignores the bound the nested point
+    sits on (the driver says so: driver.NESTED_AUTO_OFF_NOTE)."""
+    return (nested_start_setting(fitTypeParams) == "auto"
+            and not _true(fitTypeParams.get("prefitOnly"))
+            and _rf_type(fitTypeParams) in NESTED_AUTO_RF_TYPES
+            and fit_algorithm(fitTypeParams) not in ALGORITHMS_WITH_CONSTRAINTS)
 
 
 def voxel_concat_info(concat_info, junk_frames=None):
@@ -2174,18 +2274,36 @@ def nested_start_applies(fitTypeParams, model, stim, concat_info, junk_frames=No
     return M.nests_gaussian_in(str(model), fp, matlab)
 
 
-def nested_fit_type_params(fitTypeParams):
+def nested_fit_type_params(fitTypeParams, model=None):
     """The Gaussian's fitTypeParams for a nested start: a copy of the model's run's
     (algorithm, hrfType, quickPrefit, the HRF, filtering and stimulus settings) with rfType
     'gaussian', dispFit and verbose off (its lines would double every voxel's: the model's line
-    names the Gaussian's r2) and nestedStart 'off'."""
+    names the Gaussian's r2), nestedStart 'off' and ``nestedGaussian`` 1 (pRFFit: for an
+    algorithm with constraints the start raised off a positive width floor, as pRF_elliptical's
+    start candidates are -- with pRF_elliptical's floor of one stimulus pixel; every other model's
+    floor is 0: nothing changes). The HRF is the model's: fitParams' canonicalFunction and
+    canonicalParams (a script's -- MATLAB's mlrRunPRF.m sets 'rmHrfTwoGammas' --), which
+    pRF_gaussian uses but most models ignore, are dropped unless ``model`` uses them too
+    (models.Model.uses_canonical_function: pRF_elliptical), so that the nested point's time
+    course is the Gaussian's. ``model``: the model file the run fits (a name or models.Model;
+    default the rfType's)."""
+    if model is None:
+        try:
+            model = M.get_model(_rf_type(fitTypeParams))
+        except Exception:  # noqa: BLE001  (an unknown rfType: the fit itself refuses it)
+            model = None
+    elif isinstance(model, str):
+        model = M.model_by_name(model)
+    keep_hrf = model is not None and bool(model.uses_canonical_function)
     out = MatStruct()
     for key, value in (fitTypeParams.items() if hasattr(fitTypeParams, "items") else []):
-        out[key] = value
+        if keep_hrf or key not in ("canonicalFunction", "canonicalParams"):
+            out[key] = value
     out.rfType = "gaussian"
     out.dispFit = 0.0
     out.verbose = 0.0
     out.nestedStart = "off"
+    out.nestedGaussian = 1.0
     return out
 
 

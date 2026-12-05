@@ -18,8 +18,11 @@ before the simulation**: pRF_divNorm.m convolves before it divides, so with the 
 (17 of 20 have an undershoot) its denominator crosses zero -- his choice: a port-only
 'divNorm-neural' that divides first (built), and **the model-recovery simulation run** (CSS vs
 divNorm-neural: hard to tell apart per voxel; per ROI "divNorm-neural better" is trustworthy,
-"CSS better" is not; divNorm-neural's local optima cost power -- his decision pending on a second
-start, Open items 0000a; notes/08's last sections). Suite 4015 passed, 38 skipped. Before: 2026-12-04
+"CSS better" is not; divNorm-neural's local optima cost power), then his choice of **the option
+nestedStart** (a second fit from the Gaussian's point, the better kept; on by default for
+divNorm-neural), reviewed and fixed, and the simulation again: per-ROI power 99-100 % both ways,
+no wrong-direction calls (Open items 0000a; notes/08's last sections). Suite: sixteen parts now
+(prf4). Before: 2026-12-04
 (morning), session 14 part 4: his runs of 07:19-07:26 read --
 **AFNI's own Conv_PRF_6 v1.2 draws exactly the port's elliptical RF** (images to float32
 rounding, the pixel mapping as expected, time courses exact; the pre-2018 program crashed on 83
@@ -113,7 +116,7 @@ MATLAB's to 3e-16); next the click-through.
    and /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
    `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... prf1`,
-   `... prf2`, `... prf3`, `... q-r`, `... s-s`, `... t-z` as fifteen separate shell commands (`<mnt>` is the sandbox's
+   `... prf2`, `... prf3`, `... prf4`, `... q-r`, `... s-s`, `... t-z` as sixteen separate shell commands (`<mnt>` is the sandbox's
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-150 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01; prf1 /
@@ -223,6 +226,26 @@ MATLAB's to 3e-16); next the click-through.
   the local optima with the full prefit: fewer (6 of 14 remain) but not gone. notes/08 "Model-
   recovery simulation: results".
 - Suite: 4015 passed, 38 skipped (all fifteen parts; the AFNI and hrflib suites now run).
+- **His answer on local optima: the option nestedStart** (Fable agent; commit a9fa94c): the
+  Gaussian fitted first, the model fitted from its usual start and from the Gaussian's fitted point
+  (models.Model nested-start hook: CSS exponent 1, divNorm / divNorm-neural surround gain 0,
+  DoG-CSS B2 0 and exponent 1, diffs / divs surround gain 0, elliptical R 1, hdr at its start;
+  each verified against the Gaussian bit for bit or to rounding), the better kept, d.nestedStartWon;
+  driver, crossval (a shared Gaussian plan), Continue / merge checks; the GUI row nestedStart
+  ('auto' / 'on' / 'off'). Simulation rerun with it (Fable agent; sim_nested.json): local optima
+  gone (0 of 1200 folds per model), per-ROI power 99-100 % both ways, "CSS better" under a Gaussian
+  truth 99 % -> 18 % (notes/08 "Second run"). Independent review (Fable Plan) and fixes (Fable
+  agent): **'auto' is off with plain nelder-mead** (it ignores the bound the nested point sits on
+  and walked into negative surround gains -- his decision said "on by default for divNorm-neural";
+  this refinement is open to his veto), the two ends compared after each one's HRF re-check, the
+  Gaussian takes the model's HRF (canonicalFunction), elliptical's Gaussian start off the pixel
+  floor, warning texts corrected (117 of 200; the positivity condition), FitPool.close frees its
+  static data, a prefitOnly Continue, crossval checks; a driver-level differential check (45 runs,
+  160 million values) shows MATLAB's rfTypes and gaussian-elliptical unchanged under 'auto'.
+- **Test parts: sixteen** since this part (prf3 had grown to 157 s): prf4 = the model-comparison
+  tests (crossval, divnorm_neural, nested_start, the two tools' smoke tests). A parallel Claude
+  session (session 15, tutorials / `mrpytools init`) works in the same tree: commit only your own
+  files (`git add <paths>`, never -A), and check `.git/index.lock`'s age before removing it.
 
 ## What session 14 part 4 did (2026-12-04, morning): his AFNI and MATLAB runs read
 
@@ -1067,15 +1090,18 @@ their four failures):
 ### Awaiting the user
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
-   the port-only 'divNorm-neural', built) and the model-recovery simulation (notes/08 "Model-recovery
-   simulation: results"). **Open**: (1) his decision on a second start at the nested Gaussian's
-   point (divNorm-neural at gs = 0, CSS at exponent 1; keep the better fit), then the simulation
-   again; (2) his runs on the Mac: the GUI tests (`python -m pytest -m gui tests/test_gui.py -rs`:
-   the rfType list changed) and the pRF tests, optionally the simulation with --full-prefit
+   the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
+   optima (the option nestedStart, built, reviewed, fixed) and the simulation again (notes/08
+   "Second run"). **Open**: (1) his veto or not on the refinement "'auto' is off with plain
+   nelder-mead"; (2) his runs on the Mac: the GUI tests (`python -m pytest -m gui
+   tests/test_gui.py -rs`: the rfType list and the nestedStart row changed), the pRF tests
+   (`python -m pytest tests/test_prf*.py -rs`), the click-through (the nestedStart row and its
+   tooltip; a divNorm-neural run with levenberg-marquardt on an ROI: the note, d.nestedStartWon;
+   a divNorm + library run: the poles warning), optionally the simulation with --full-prefit
    (README "pRF model comparison: model recovery (simulation)"); (3) next builds: the driver's
-   cross-validated analysis (pRFGUI's crossval box), the comparison tool, lV1/rV1 (he imports the
-   FreeSurfer V1 labels in the GUI); an independent review of the divNorm-neural integration.
-   Also open to his veto: crossval.py's calls (notes/08 "Implementation status").
+   cross-validated analysis (pRFGUI's crossval box), the comparison tool, then the real data on
+   lV1/rV1 (he imports the FreeSurfer V1 labels in the GUI). Also open to his veto: crossval.py's
+   calls (notes/08 "Implementation status").
 
 0000. **Sessions 13 and 14 (pRF speed; the elliptical model; the HRF library, 2026-12-03/04):
    his runs** (none writes into a session). DONE 2026-12-03 20:16-20:39: the pRF and GUI tests of

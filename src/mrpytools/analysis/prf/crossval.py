@@ -109,15 +109,17 @@ before anything is computed.
 sub-concatenation's operator, concatInfo, prefit, paramsInfo and the run's choices: model, power,
 precision, lean objective), ``fold.tasks(series)`` the workers' tasks (the training frames of each
 voxel's series); the evaluation needs only the fitted parameters and is cheap (model time courses,
-no fit).
+no fit). (With the nested start each voxel's result also has its nestedStartWon, which
+:func:`fit_results` passes on as a fourth value and evaluate keeps in the fold's result.)
 
 **The port's nested start** (fit.py, "The nested start"; :func:`prepare_cv`): where the
 fitTypeParams' nestedStart turns it on (as the driver reads it: 'on', or 'auto' for
-'divNorm-neural'), each fold also fits the voxel's circular Gaussian on its training runs and
-the model from the Gaussian's point as well as from its usual start, keeping the better end --
-the plan's ``gaussian`` (a plan of rfType 'gaussian' with the same folds) prepares the Gaussian's
-training prefit with the fold, ``fold.static`` carries it to the workers, ``fold.release`` frees
-it. Two models on the same voxels share one Gaussian per fold::
+'divNorm-neural' with levenberg-marquardt or nelder-mead-bnd), each fold also fits the voxel's
+circular Gaussian on its training runs and the model from the Gaussian's point as well as from
+its usual start, keeping the better end -- the plan's ``gaussian`` (a plan of rfType 'gaussian'
+with the same folds) prepares the Gaussian's training prefit with the fold, ``fold.static``
+carries it to the workers, ``fold.release`` frees it. Two models on the same voxels share one
+Gaussian per fold::
 
     css = prepare_cv(op, ci, ftp_css, labels=labels, frame_period=1.5)       # nestedStart 'on'
     dnn = prepare_cv(op, ci, ftp_dnn, labels=labels, frame_period=1.5, gaussian=css.gaussian)
@@ -127,8 +129,11 @@ it. Two models on the same voxels share one Gaussian per fold::
         a, b = fa.fit(series, nested=g), fb.fit(series, nested=g)
         fa.release(); fb.release()
 
-No leakage there either: the Gaussian's fold fit sees the fold's training runs only, and a fold
-refuses a Gaussian fit made on other runs.
+(In the driver's FitPool, through ``fold.static()``, the Gaussian's prefit is still computed once
+per fold, but each model's workers fit every voxel's Gaussian again -- the same pRFFit call, the
+same numbers, its cost once per model; tools/prf_model_comparison_sim.py gives the workers the
+Gaussian's fold fits with the tasks instead.) No leakage there either: the Gaussian's fold fit
+sees the fold's training runs only, and a fold refuses a Gaussian fit made on other runs.
 
 **What the scores are computed from** -- no leakage of held-out data: the training call sees the
 training frames only (its prefit is computed from the training runs' stimulus, its series from
@@ -840,7 +845,8 @@ def fit_results(task_results) -> list:
     messages), each voxel's result None or (r2, polarAngle, eccentricity, std, params, r[,
     hrfIndex[, nestedStartWon]]) (with the nested start hrfIndex is NaN for the canonical HRF)
     -- flattened to one entry per voxel, in the tasks' order: None or (params, hrfIndex or None,
-    r2)."""
+    r2), with the nested start (params, hrfIndex or None, r2, nestedStartWon: 1.0 / 0.0 / NaN),
+    which ``fold.evaluate(series, *one)`` keeps in the fold's result."""
     out = []
     for res, _msgs in task_results:
         for one in res:
@@ -850,7 +856,10 @@ def fit_results(task_results) -> list:
             k = float(one[6]) if len(one) > 6 else None
             if k is not None and k != k:
                 k = None                            # (the nested start's NaN: canonical HRF)
-            out.append((np.asarray(one[4], dtype=float).ravel(), k, float(one[0])))
+            got = (np.asarray(one[4], dtype=float).ravel(), k, float(one[0]))
+            if len(one) > 7:
+                got += (float(one[7]),)             # (the nested start's nestedStartWon)
+            out.append(got)
     return out
 
 
@@ -1086,14 +1095,18 @@ class CVFold:
                          "flag": None})
         return self._result(None, None, None, nan, nan, runs)
 
-    def _result(self, params, hrf_index, r2, beta, offset, runs):
-        return {"fold": self.index, "trainRuns": list(self.train_runs),
-                "testRuns": list(self.test_runs),
-                "params": None if params is None else np.asarray(params, dtype=float).ravel(),
-                "hrfIndex": hrf_index, "trainR2": r2, "beta": beta, "offset": offset,
-                "failed": params is None, "runs": runs}
+    def _result(self, params, hrf_index, r2, beta, offset, runs, nested_start_won=None):
+        out = {"fold": self.index, "trainRuns": list(self.train_runs),
+               "testRuns": list(self.test_runs),
+               "params": None if params is None else np.asarray(params, dtype=float).ravel(),
+               "hrfIndex": hrf_index, "trainR2": r2, "beta": beta, "offset": offset,
+               "failed": params is None, "runs": runs}
+        if nested_start_won is not None:
+            out["nestedStartWon"] = float(nested_start_won)
+        return out
 
-    def evaluate(self, series, params, hrf_index=None, r2=None, *, return_series=False) -> dict:
+    def evaluate(self, series, params, hrf_index=None, r2=None, nested_start_won=None, *,
+                 return_series=False) -> dict:
         """The fold's scores for one voxel fitted with ``params`` (and ``hrf_index``, the library
         HRF: required with hrfType 'GLMsingle library'): the training amplitude ``beta`` and
         ``offset`` (scaleAndOffset of the training series on the training model time course, the
@@ -1107,9 +1120,11 @@ class CVFold:
         R2 are then NaN or infinite), 'extreme' (peakRatio above :data:`EXTREME_FACTOR`: module
         docstring, "Exploding predictions") or None; the scores are kept as computed either way.
         Needs no prefit: a released fold evaluates the same. ``series``: the voxel's full series
-        (the full concatenation's frames as read). ``r2``: the fit's in-sample r2, carried along.
-        ``return_series``: each run's ``y`` (as pRFFit treats it), ``m`` (unscaled) and ``yhat``
-        too."""
+        (the full concatenation's frames as read). ``r2``: the fit's in-sample r2, carried along;
+        ``nested_start_won``: with the nested start which end the fit kept (:func:`fit_results`'
+        fourth value, :meth:`fit`'s 'nestedStartWon'), carried along as the result's
+        'nestedStartWon' (absent without it). ``return_series``: each run's ``y`` (as pRFFit
+        treats it), ``m`` (unscaled) and ``yhat`` too."""
         p = self.plan
         P = np.asarray(params, dtype=float).ravel()
         k = _hrf_arg(p, hrf_index)
@@ -1151,7 +1166,8 @@ class CVFold:
                 one["m"] = m
                 one["yhat"] = pred + np.mean(y)
             runs.append(one)
-        return self._result(P, None if k is None else float(k), r2, beta, offset, runs)
+        return self._result(P, None if k is None else float(k), r2, beta, offset, runs,
+                            nested_start_won)
 
     def voxel(self, series, *, voxel=None, return_series=False, optim_info=None, nested=None) \
             -> dict:
@@ -1161,7 +1177,7 @@ class CVFold:
         if got is None:
             return self.failed()
         return self.evaluate(series, got["params"], got["hrfIndex"], got["r2"],
-                             return_series=return_series)
+                             got.get("nestedStartWon"), return_series=return_series)
 
 
 def _hrf_arg(plan, hrf_index):
@@ -1370,10 +1386,11 @@ def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k
 
     **The port's nested start** (fit.py, "The nested start"; the driver's option): where
     ``fit_type_params``' nestedStart turns it on -- 'on', or 'auto' (also a missing field, as the
-    driver reads it) for 'divNorm-neural' -- and the model contains the circular Gaussian in this
-    concatenation's frames (fit.nested_start_applies), the plan's ``gaussian`` is a plan of
-    rfType 'gaussian' with the same folds (fit.nested_fit_type_params; the model's constraints
-    on x, y and the width, fit.nested_params_info): each fold's :meth:`CVFold.prepare` makes its
+    driver reads it) for 'divNorm-neural' with levenberg-marquardt or nelder-mead-bnd -- and the
+    model contains the circular Gaussian in this concatenation's frames
+    (fit.nested_start_applies), the plan's ``gaussian`` is a plan of rfType 'gaussian' with the
+    same folds (fit.nested_fit_type_params -- the model's HRF --; the model's constraints on x, y
+    and the width, fit.nested_params_info): each fold's :meth:`CVFold.prepare` makes its
     training first call too (its prefit: the memory report counts it), :meth:`CVFold.fit` fits
     the voxel's Gaussian on the training runs first (:meth:`CVFold.gaussian_fit`) and the model
     from its usual start and from the Gaussian's point, and :meth:`CVFold.release` frees both.
@@ -1381,8 +1398,12 @@ def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k
     comparison of gaussian-css and divNorm-neural, both with nestedStart 'on') makes the second
     plan with ``gaussian=first_plan.gaussian`` and gives both folds' fits the Gaussian's fit of
     the fold (``fold.fit(series, nested=g)``): the Gaussian is then prepared and fitted once per
-    fold. It must have the same folds, frames and HRF option (ValueError otherwise); ignored
-    where the nested start is off."""
+    fold (through ``fold.static()`` in the driver's FitPool the prefit is shared, but each model's
+    workers fit the voxels' Gaussian again). It must fit the Gaussian this plan's own would: the
+    same folds, frames, frame period, constraints on x, y and the width, algorithm, prefit grid,
+    prefitOnly, hrfType, HRF parameters (canonicalFunction / canonicalParams as the model uses
+    them), applyFiltering, MATLAB mode, precision and lean objective -- ValueError otherwise
+    (:func:`_check_gaussian_plan`); ignored where the nested start is off."""
     disp = disp or _quiet
     warn = warn or _log.warning
     ftp = MatStruct()
@@ -1445,13 +1466,16 @@ def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k
                                                             matlab)
     if F.nested_start_applies(ftp, name, op, ci, 0, matlab=matlab):
         if gaussian is None:
-            gaussian = prepare_cv(op, ci, F.nested_fit_type_params(ftp), split, labels=labels,
-                                  frame_period=frame_period, params_info=F.nested_params_info(
-                                      params_info), model=M.GAUSSIAN_MODEL, scan=scan,
-                                  matlab=matlab, literal_power=literal_power, double=double,
-                                  lean=lean, disp=disp, warn=warn, progress=progress)
+            gaussian = prepare_cv(op, ci, F.nested_fit_type_params(ftp, name), split,
+                                  labels=labels, frame_period=frame_period,
+                                  params_info=F.nested_params_info(params_info),
+                                  model=M.GAUSSIAN_MODEL, scan=scan, matlab=matlab,
+                                  literal_power=literal_power, double=double, lean=lean,
+                                  disp=disp, warn=warn, progress=progress)
         else:
-            _check_gaussian_plan(gaussian, split, ci, ftp)
+            _check_gaussian_plan(gaussian, split, ci, ftp, params_info=params_info, model=name,
+                                 frame_period=frame_period, matlab=matlab, double=double,
+                                 lean=lean)
     else:
         gaussian = None
     return CVPlan(op, ci, ftp, params_info, split, labels, frame_period=float(frame_period),
@@ -1460,10 +1484,40 @@ def prepare_cv(stim, concat_info, fit_type_params, folds=None, *, labels=None, k
                   gaussian=gaussian)
 
 
-def _check_gaussian_plan(gaussian, split, ci, ftp):
+#: the Gaussian's fitTypeParams a shared Gaussian plan must have as this plan's own would
+#: (:func:`_check_gaussian_plan`): the HRF's parameters (canonicalFunction and canonicalParams as
+#: fit.nested_fit_type_params keeps them: only for a model that uses them)
+_GAUSSIAN_HRF_FIELDS = ("timelag", "tau", "exponent", "diffOfGamma", "amplitudeRatio",
+                        "timelag2", "tau2", "exponent2", "canonicalFunction", "canonicalParams")
+
+
+def _same_setting(a, b) -> bool:
+    """Whether two settings of fitTypeParams are the same: both missing or empty ([] / None /
+    ''), equal texts, or equal numbers (any shape; NaN equal to NaN)."""
+    ea = a is None or (not isinstance(a, (int, float)) and is_empty(a))
+    eb = b is None or (not isinstance(b, (int, float)) and is_empty(b))
+    if ea or eb:
+        return ea and eb
+    if isinstance(a, str) or isinstance(b, str):
+        return str(a) == str(b)
+    try:
+        return bool(np.array_equal(np.asarray(a, dtype=float).ravel(),
+                                   np.asarray(b, dtype=float).ravel(), equal_nan=True))
+    except (TypeError, ValueError):
+        return repr(a) == repr(b)
+
+
+def _check_gaussian_plan(gaussian, split, ci, ftp, *, params_info, model, frame_period,
+                         matlab=False, double=None, lean=None):
     """A Gaussian plan given to :func:`prepare_cv` (``gaussian``) must fit the circular Gaussian
-    on the same training runs -- the same folds --, the same frames and HRF option, with the same
-    algorithm and prefit grid, as this plan's own would (ValueError otherwise)."""
+    this plan's own would (ValueError otherwise, naming the difference): the model pRF_gaussian;
+    the same training runs -- the same folds --, frames and frame period; the same constraints on
+    x, y and the width (fit.nested_params_info of this plan's ``params_info``: an elliptical plan
+    needs its floor of one stimulus pixel); the same algorithm, prefit grid (quickPrefit),
+    prefitOnly, hrfType, HRF parameters (fit.nested_fit_type_params of ``ftp`` for ``model``: the
+    model's HRF) and applyFiltering; the same MATLAB mode, precision of the fit's model
+    (``double``) and lean objective; and with a positive width floor its start off the floor
+    (fit.nested_fit_type_params' nestedGaussian)."""
     if not isinstance(gaussian, CVPlan) or gaussian.model != M.GAUSSIAN_MODEL:
         raise ValueError("(crossval) gaussian: the plan of the circular Gaussian (another plan's "
                          ".gaussian), not %r" % (gaussian,))
@@ -1478,16 +1532,45 @@ def _check_gaussian_plan(gaussian, split, ci, ftp):
         raise ValueError("(crossval) the Gaussian's plan is of another concatenation (runs of %s "
                          "frames, this plan's %s)" % ([f.size for f in gaussian.run_frames],
                                                       frames))
+    if float(gaussian.frame_period) != float(frame_period):
+        raise ValueError("(crossval) the Gaussian's plan has frame period %r, this plan %r"
+                         % (gaussian.frame_period, float(frame_period)))
     g = gaussian.fit_type_params
     if str(g.get("algorithm")) != str(ftp.get("algorithm")):
         raise ValueError("(crossval) the Gaussian's plan has algorithm %r, this plan %r"
                          % (g.get("algorithm"), ftp.get("algorithm")))
-    if bool(_num(g.get("quickPrefit"), 0)) != bool(_num(ftp.get("quickPrefit"), 0)):
-        raise ValueError("(crossval) the Gaussian's plan has quickPrefit %r, this plan %r"
-                         % (g.get("quickPrefit"), ftp.get("quickPrefit")))
+    for key in ("quickPrefit", "prefitOnly", "applyFiltering"):
+        if bool(_num(g.get(key), 0)) != bool(_num(ftp.get(key), 0)):
+            raise ValueError("(crossval) the Gaussian's plan has %s %r, this plan %r"
+                             % (key, g.get(key), ftp.get(key)))
     if gaussian.hrf_type != HL.hrf_type(ftp):
         raise ValueError("(crossval) the Gaussian's plan has hrfType %r, this plan %r"
                          % (gaussian.hrf_type, HL.hrf_type(ftp)))
+    want = F.nested_fit_type_params(ftp, model)
+    for key in _GAUSSIAN_HRF_FIELDS:
+        if not _same_setting(g.get(key), want.get(key)):
+            raise ValueError("(crossval) the Gaussian's plan has %s %r, the Gaussian of this "
+                             "plan's model %r (its HRF must be the model's)"
+                             % (key, g.get(key), want.get(key)))
+    own = F.nested_params_info(params_info)
+    for key in ("minParams", "maxParams"):
+        a = np.asarray(gaussian.params_info[key], dtype=float).ravel()[:3]
+        b = np.asarray(own[key], dtype=float).ravel()[:3]
+        if not np.array_equal(a, b, equal_nan=True):
+            raise ValueError("(crossval) the Gaussian's plan has the constraints %s %s on x, y "
+                             "and the width, this plan's model %s: the nested start's Gaussian is "
+                             "fitted within the model's own" % (key, list(a), list(b)))
+    lo = np.asarray(own["minParams"], dtype=float).ravel()
+    if lo.size > 2 and np.isfinite(lo[2]) and lo[2] > 0 \
+            and not bool(_num(g.get("nestedGaussian"), 0)):
+        raise ValueError("(crossval) the Gaussian's plan does not start its fits off the width's "
+                         "floor of %g (fit.nested_fit_type_params' nestedGaussian)" % lo[2])
+    for what, a, b in (("matlab", bool(gaussian.matlab), bool(matlab)),
+                       ("double", bool(gaussian.double), bool(double)),
+                       ("lean", bool(gaussian.lean), bool(lean))):
+        if a != b:
+            raise ValueError("(crossval) the Gaussian's plan has %s=%r, this plan %r"
+                             % (what, a, b))
 
 
 # ==============================================================================================
@@ -1574,7 +1657,8 @@ def combine_folds(fold_results) -> dict:
     prediction pooled is 0: module docstring), ``nFrames``; ``runs`` (each held-out run's entry
     with its ``fold``, by run); ``byType`` and ``byLabel`` (per stimulus type / label: ``cvR2``,
     ``cvr``, ``runs``, ``nFrames``); ``folds`` (per fold ``fold``, ``trainRuns``, ``testRuns``,
-    ``params``, ``hrfIndex``, ``beta``, ``offset``, ``trainR2``, ``failed``); ``failedFolds``;
+    ``params``, ``hrfIndex``, ``beta``, ``offset``, ``trainR2``, ``failed``, and with the nested
+    start ``nestedStartWon``); ``failedFolds``;
     the held-out runs whose prediction :meth:`CVFold.evaluate` flagged -- ``flaggedRuns``
     (either flag), ``nonFiniteRuns``, ``extremeRuns`` -- and ``nFlagged`` (their count). A plain
     dict (numpy arrays: the params, and the series when evaluated with return_series).
@@ -1588,6 +1672,8 @@ def combine_folds(fold_results) -> dict:
         folds.append({key: res.get(key) for key in ("fold", "trainRuns", "testRuns", "params",
                                                     "hrfIndex", "beta", "offset", "trainR2",
                                                     "failed")})
+        if "nestedStartWon" in res:
+            folds[-1]["nestedStartWon"] = res["nestedStartWon"]
         if res["failed"]:
             failed.append(res["fold"])
         for one in res["runs"]:

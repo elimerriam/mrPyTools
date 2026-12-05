@@ -462,3 +462,38 @@ standard bars, wedges and rings give the comparison little leverage (section 4).
 (divNorm-neural at gs = 0; CSS at exponent 1), keeping the better fit -- the fix the simulation
 points to --, then the simulation again; the driver's cross-validated analysis and the comparison
 tool.
+
+**His choice: the option nestedStart** (docs/differences.md "the port's own option nestedStart"):
+the Gaussian fitted first, the model fitted from its usual start and from the Gaussian's fitted
+point, the better kept; 'auto' = on for divNorm-neural with levenberg-marquardt or nelder-mead-bnd
+(off with plain nelder-mead, which ignores the bound the nested point sits on -- a review found it
+then walks into negative surround gains), off for MATLAB's models; with the library the two ends
+are compared after each one's HRF re-check.
+
+**Second run, both models with the nested start** (the same 300 synthetic voxels and seeds;
+sim_nested.json; 45 min here; run before the review's fix that compares the ends after the
+re-check, which moved training r2 by at most 0.007 in ~10 % of the folds and the held-out R2 by a
+median of ~0):
+
+| Truth | median dcvR2 [5-95 %], first -> nested | ROIs of 100: "divNorm-neural better" / "CSS better", per-run sign flip on the mean of dR2w |
+|---|---|---|
+| Gaussian | -0.0017 [-0.064, +0.007] -> -0.0007 [-0.008, +0.005] | 0 / 99 % -> 0 / 18 % |
+| CSS | -0.0043 [-0.075, +0.004] -> -0.0032 [-0.022, +0.003] | 0 / 100 % -> 0 / 100 % |
+| divNorm-neural | +0.0006 [-0.018, +0.049] -> +0.0008 [-0.009, +0.049] | 30 / 0 % -> 99 / 0 % |
+
+Training fits below the nested Gaussian (> 0.005): CSS 7/3/6 -> 0/0/0, divNorm-neural 33/29/12 ->
+0/0/0 of 400 folds (checked in the main session from sim_nested.json). The nested end was kept in
+63-73 % of the folds, mostly near-ties; divNorm-neural's kept fit was the Gaussian itself in
+135/120/26 of 400 folds (Gaussian, CSS, divNorm-neural truths). At 50 voxels per ROI: "CSS better"
+under the Gaussian truth 16 %, power for divNorm-neural truths 93 %. Per voxel still mostly
+indistinguishable (calls beyond the null: CSS truths 17 % for CSS, divNorm-neural truths 28 % for
+divNorm-neural; wrong calls <= 2 %). No test called the wrong direction under any truth. Parameter
+recovery for divNorm-neural truths: centre width r 0.84, surround width 0.64, gs/dc 0.50,
+normalisation strength 0.47 (lower than the first run's, as the fits that collapse to the
+Gaussian report no normalisation).
+
+**Reading**: with the nested start, cross-validation on his stimulus tells CSS from
+divNorm-neural at the ROI level in both directions (99-100 % at 100 voxels) without wrong-direction
+calls; "CSS better" under a Gaussian truth falls to 16-18 % -- still the reason "CSS better" needs
+CSS against the Gaussian before it is read as compressive summation. To be confirmed on his Mac
+with the full prefit (README); then the real data (lV1, rV1).

@@ -13,7 +13,16 @@ tools/sandbox_tests.sh sets both when they are mounted):
   residual SD after the filtering, per run filtered), the folds {1,5}, {2,6}, {3,7}, {4,8}, every
   fit's scores and flags, the summary with the ROI level, the data unchanged; the stimulus frames
   converted to double (as the tool does for fits in double) giving one fold's fit of one voxel bit
-  for bit; --merge of the run split in two pieces giving the same voxels and summary.
+  for bit; --merge of the run split in two pieces giving the same voxels and summary;
+* the nested start (the default --nested-start on: CSS also fitted from the Gaussian's fold fit):
+  each CSS fold's nestedStartWon and training r2 against the Gaussian's (never below it); the
+  tool's Gaussian -- the reference fit given as the nested start -- equal bit for bit to the
+  nested Gaussian crossval makes for CSS's own plan, and the tool's worker function
+  (_fit_nested, the Gaussian's fit given with the task) equal bit for bit to crossval's
+  fold.fit(series, nested=g), in this process and in two worker processes; the same run with
+  --nested-start off: the same synthetic voxels and Gaussian fits, the CSS folds whose usual
+  start won in the nested run identical to its folds, no nestedStartWon; --merge with
+  --compare-with the 'off' run: the comparison pairs the voxels and finds the same.
 
 No test may write into the data: tests/conftest.py's data guard fails the run if one did. The
 tools' outputs go to tmp_path."""
@@ -145,6 +154,20 @@ def test_simulation_two_voxels(prf_session_dir, truths_file, tmp_path, capsys):
     assert set(s["truths"]["gaussian-css"]["recovery"]) == {"x", "y", "rfWidth", "css",
                                                             "effectiveSize"}
 
+    # the nested start (the default --nested-start on): every CSS fold also fitted from the
+    # Gaussian's fold fit, the better end kept -- never below the Gaussian's training r2
+    assert doc["settings"]["nestedStart"] == "on"
+    assert doc["settings"]["nestedModels"] == ["gaussian-css"]
+    assert "Nested start" in printed
+    for v in doc["voxels"]:
+        for fo in v["fits"]["gaussian-css"]["folds"]:
+            assert fo["nestedStartWon"] in (0.0, 1.0)
+            assert fo["trainR2VsGaussian"] >= -1e-9
+        assert all("nestedStartWon" not in fo for fo in v["fits"]["gaussian"]["folds"])
+    for t, rec in s["truths"].items():
+        assert rec["nestedStart"]["gaussian-css"]["folds"] == 4
+        assert rec["nested"]["gaussian-css"]["below"] == 0
+
     # the true signal: pRFFit's getModelResponse of the truth fit with the real series
     import mrpytools.analysis.prf.crossval as CV
     from mrpytools.analysis.prf import driver as D
@@ -185,6 +208,36 @@ def test_simulation_two_voxels(prf_session_dir, truths_file, tmp_path, capsys):
     assert a["beta"] == b["beta"] and [r["SSres"] for r in a["runs"]] == \
         [r["SSres"] for r in b["runs"]]
 
+    # the nested start: the tool's Gaussian (its plan with the model pRF_gaussian, shared by the
+    # models' plans) is the nested Gaussian crossval makes for CSS's own plan, and the tool's
+    # worker function -- the Gaussian's fold fit given with the task, in this process and in two
+    # worker processes -- fits as crossval's fold.fit(series, nested=g), bit for bit
+    ftp_on = sim.fit_type_params("gaussian-css", "levenberg-marquardt", True, "on")
+    gplan = CV.prepare_cv(stim64, scan.concat_info, ftp_g, k=4, frame_period=scan.frame_period,
+                          model=M.GAUSSIAN_MODEL)
+    own = CV.prepare_cv(stim64, scan.concat_info, ftp_on, k=4, frame_period=scan.frame_period)
+    shared = CV.prepare_cv(stim64, scan.concat_info, ftp_on, k=4,
+                           frame_period=scan.frame_period, gaussian=gplan)
+    assert own.nested and shared.nested and shared.gaussian is gplan
+    fo_own, fo = own.folds[0].prepare(), shared.folds[0].prepare()
+    g = gplan.folds[0].fit(y)
+    g_own = fo_own.gaussian_fit(y)
+    assert np.array_equal(g["params"], g_own["params"]) and g["hrfIndex"] == g_own["hrfIndex"]
+    assert g["r2"] == g_own["r2"]
+    want = fo.fit(y, nested=g)
+    static = fo.static(2)
+    static.pop("nested")
+    gauss = {"params": g["params"], "hrfIndex": g["hrfIndex"], "r2": g["r2"]}
+    tasks = [t + ([gauss] * len(t[0]),) for t in fo.tasks(np.vstack([y, y]), chunk=1)]
+    for done in ([sim._fit_nested(static, t) for t in tasks], sim._run_tasks(static, tasks, 2)):
+        assert len(done) == 2
+        for res, _msgs in done:
+            one = res[0]
+            assert np.array_equal(one[4], want["params"]) and one[6] == want["hrfIndex"]
+            assert one[0] == want["r2"] and one[7] == want["nestedStartWon"]
+    fo.release()
+    fo_own.release()
+
     # the run in two pieces, merged
     pieces = []
     for s_ in range(2):
@@ -208,3 +261,34 @@ def test_simulation_two_voxels(prf_session_dir, truths_file, tmp_path, capsys):
         adoc = json.load(fh)
     assert adoc["voxels"] == doc["voxels"] and len(adoc["merged"]) == 2
     assert adoc["truthsFile"] == [truths_file] and adoc["dataUnchanged"] is True
+
+    # --nested-start off: the same synthetic voxels and Gaussian fits, CSS from its usual start
+    # only -- each fold whose usual start's end the nested run kept is that run's fold
+    off = tmp_path / "off.json"
+    assert sim.main(argv + ["--nested-start", "off", "--out", str(off)]) == 0
+    with open(off) as fh:
+        odoc = json.load(fh)
+    assert odoc["settings"]["nestedStart"] == "off" and odoc["settings"]["nestedModels"] == []
+    assert odoc["dataUnchanged"] is True
+    for v, w in zip(doc["voxels"], odoc["voxels"]):
+        assert [v[k] for k in sim.SAME_VOXEL_KEYS] == [w[k] for k in sim.SAME_VOXEL_KEYS]
+        assert v["fits"]["gaussian"] == w["fits"]["gaussian"]
+        for fa, fb in zip(v["fits"]["gaussian-css"]["folds"], w["fits"]["gaussian-css"]["folds"]):
+            assert "nestedStartWon" not in fb
+            if fa["nestedStartWon"] == 0:
+                assert (fa["params"], fa["hrfIndex"], fa["trainR2"]) == \
+                    (fb["params"], fb["hrfIndex"], fb["trainR2"])
+    # --merge of the nested run with --compare-with the 'off' run (no fits): paired, the same
+    compared = tmp_path / "compared.json"
+    assert sim.main(["--merge", str(out), "--compare-with", str(off), "--out",
+                     str(compared)]) == 0
+    assert "Compared with the previous run" in capsys.readouterr().out
+    with open(compared) as fh:
+        comp = json.load(fh)["comparison"]
+    assert comp["voxels"]["same"] == 2 and comp["gaussianIdentical"] == {"voxels": 2, "of": 2}
+    assert comp["settingsDiffer"]["nestedStart"] == ["off", "on"]
+    for t in ("gaussian", "gaussian-css"):
+        f = comp["truths"][t]["folds"]["gaussian-css"]
+        assert f["folds"] == 4 and f["usualKeptIdentical"] == f["usualKept"]
+        assert f["usualKept"] + f["nestedKept"] == 4
+        assert comp["truths"][t]["folds"]["gaussian"]["identical"] == 4

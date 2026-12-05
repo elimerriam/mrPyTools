@@ -929,6 +929,11 @@ class Model:
     #: (the port's own nested start, :func:`nested_point`); False: it does not (pRF_gaussian
     #: itself, which is the Gaussian: nothing to nest)
     nests_gaussian = False
+    #: the HRF is fitParams' canonicalFunction / canonicalParams where fitParams has them (a
+    #: script's: MATLAB's mlrRunPRF.m sets 'rmHrfTwoGammas'): pRF_gaussian's getFitParams passes
+    #: them, the other model files ignore them (their HRF is the gamma of timelag, tau, ...) -- the
+    #: nested start's Gaussian takes the model's HRF (fit.nested_fit_type_params)
+    uses_canonical_function = False
 
     # the RF, and the hooks of pRF_elliptical (the defaults: every model file's)
     def rf(self, fp, p):
@@ -1183,6 +1188,7 @@ class _Gaussian(Model):
     inc_dec = (1, 1, 1)
     param_min = (-np.inf, -np.inf, 0)
     param_max = (np.inf, np.inf, np.inf)
+    uses_canonical_function = True              # (:meth:`canonical`; pRF_elliptical inherits it)
 
     def limits(self, fp, ext):
         return [ext[0], ext[1], 0], [ext[2], ext[3], np.inf], [0, 0, 4]

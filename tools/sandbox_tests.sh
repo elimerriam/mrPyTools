@@ -14,13 +14,14 @@
 #   tools/sandbox_tests.sh s-z             ... test_[s-z]*.py
 #   tools/sandbox_tests.sh g1 (g2, g3, g4) test_g*.py in four parts: with the GLM_v2 MATLAB
 #                                          references present (2026-11-29) test_[g-g] alone
-#                                          runs past the limit. The fifteen parts that fit:
-#                                          a-d al e-f g1 g2 g3 g4 h-m n-p prf1 prf2 prf3 q-r
+#                                          runs past the limit. The sixteen parts that fit:
+#                                          a-d al e-f g1 g2 g3 g4 h-m n-p prf1 prf2 prf3 prf4 q-r
 #                                          s-s t-z (a-d leaves out test_align*.py, which is part
 #                                          al: mrAlign's tests, 2026-12-01; n-p leaves out
 #                                          test_prf*.py, part prf: pRFv2's, 2026-12-02 -- in
 #                                          three parts since 2026-12-03: prf1 its reference
-#                                          tests, prf2 the driver-level ones, prf3 the rest)
+#                                          tests, prf2 the driver-level ones, prf3 the rest; prf4
+#                                          the model-comparison tests since 2026-12-04)
 #                                          (any letter range works; these five take 35-125 s
 #                                          each with the eight MATLAB references of the work
 #                                          Mac, 2026-11-28; e-m in one part takes ~125 s alone
@@ -118,8 +119,16 @@ case "${1:-}" in
                      "$REPO"/tests/test_prf_hrflibrary_reference.py \
                      "$REPO"/tests/test_prf_elliptical_afni.py "$@" ;;
     prf2) shift; run "$REPO"/tests/test_prf_driver.py $(ls "$REPO"/tests/test_prf*_app.py) "$@" ;;
+    # (prf3 took 157 s on 2026-12-04 with the model-comparison tests: those are part prf4 since)
     prf3) shift; run $(ls "$REPO"/tests/test_prf*.py | grep -v -e '_reference.py' -e '_afni.py' \
-                       -e '_app.py' -e '/test_prf_driver.py') "$@" ;;
+                       -e '_app.py' -e '/test_prf_driver.py' -e '/test_prf_crossval.py' \
+                       -e '/test_prf_divnorm_neural.py' -e '/test_prf_nested_start.py' \
+                       -e '/test_prf_model_comparison_sim_tool.py' \
+                       -e '/test_prf_v1_truths_tool.py') "$@" ;;
+    prf4) shift; run "$REPO"/tests/test_prf_crossval.py "$REPO"/tests/test_prf_divnorm_neural.py \
+                     "$REPO"/tests/test_prf_nested_start.py \
+                     "$REPO"/tests/test_prf_model_comparison_sim_tool.py \
+                     "$REPO"/tests/test_prf_v1_truths_tool.py "$@" ;;
     [a-z]-[a-z]) part="$1"; shift; run "$REPO"/tests/test_[$part]*.py "$@" ;;
     # test_g* alone runs past the ~170 s limit once the GLM_v2 MATLAB references are present:
     # its four parts
