@@ -924,6 +924,11 @@ class Model:
     #: the overlays the model adds to pRF.m's four (r2, polarAngle, eccentricity, rfHalfWidth),
     #: in the driver's order; their values: :meth:`overlay_values`
     extra_overlays: tuple = ()
+    #: the model contains pRF_gaussian -- the circular Gaussian -- as a special case: at the
+    #: point :meth:`nested_params` gives, its time course is the Gaussian's up to scale and offset
+    #: (the port's own nested start, :func:`nested_point`); False: it does not (pRF_gaussian
+    #: itself, which is the Gaussian: nothing to nest)
+    nests_gaussian = False
 
     # the RF, and the hooks of pRF_elliptical (the defaults: every model file's)
     def rf(self, fp, p):
@@ -968,6 +973,16 @@ class Model:
         ``atan2(y, x)``): here ``{'rfHalfWidth': params[2]}``, the width -- what pRF.m stores
         (fit.std)."""
         return {"rfHalfWidth": float(np.asarray(params, dtype=float).ravel()[2])}
+
+    def nested_params(self, gauss, init):
+        """The port's nested start (:func:`nested_point`, which checks the frames and calls
+        this): the model's parameter vector at which its time course is pRF_gaussian's with the
+        parameters ``gauss`` = [x y rfWidth] (rfWidth >= 0) up to scale and offset, the model's
+        other parameters at their start values ``init`` (its initParams) where they do not
+        matter there -- or None when the model does not contain the Gaussian (``nests_gaussian``
+        False: here). Each model's point: its class (docs/differences.md, "the port's own option
+        nestedStart")."""
+        return None
 
     # setParams
     def set_params(self, fp):
@@ -1139,6 +1154,14 @@ def _drop(resp, k):
     return resp[:, int(k):]
 
 
+def _at_gaussian(init, gauss):
+    """A copy of the start vector ``init`` with x, y and the width of ``gauss`` (the nested
+    start's base: :meth:`Model.nested_params`)."""
+    P = np.array(_row(init), dtype=float)
+    P[:3] = _row(gauss)[:3]
+    return P
+
+
 def _alloc_frames(fp, i, op, matlab):
     """pRF_gaussianhdr's / pRF_DoG_CSS's ``nFrames = fitParams.concatInfo.runTransition(i,2)``:
     the END of run i in the concatenation -- right for one run, but for run 2 and on of a
@@ -1188,6 +1211,14 @@ class _GaussianHdr(Model):
     param_min = (-np.inf, -np.inf, 0, 0, 0)
     param_max = (np.inf, np.inf, np.inf, np.inf, np.inf)
     hrf_fitted = True
+    nests_gaussian = True
+
+    def nested_params(self, gauss, init):
+        """pRF_gaussian's point: x, y, rfWidth the Gaussian's, the HRF's parameters at their
+        start values -- fitParams' timelag and tau (and with diffOfGamma amplitudeRatio,
+        timelag2, tau2): the canonical HRF the Gaussian is fitted with. (hrfType 'GLMsingle
+        library' is refused for this model.)"""
+        return _at_gaussian(init, gauss)
 
     def set_params(self, fp):
         Model.set_params(self, fp)
@@ -1251,6 +1282,14 @@ class _CSS(Model):
     def fields(self, p, col):
         p.css = col(3)
 
+    nests_gaussian = True
+
+    def nested_params(self, gauss, init):
+        """pRF_gaussian's point: the exponent 1 (``power(x, 1)`` is x)."""
+        P = _at_gaussian(init, gauss)
+        P[3] = 1.0
+        return P
+
     # getModelResponse: the RF times the stimulus raised to the css exponent (rfType
     # 'gaussian-css' only), convolved with the HRF, junkFrames(i) dropped when isConcat
     def combine(self, fp, drives, p, matlab=False, literal_power=None):
@@ -1301,6 +1340,18 @@ class _DiffGaussian(Model):
     def junk(self, fp, i):
         return _ci_item(fp, "junkFrames", i) if _is_concat(fp) else None
 
+    nests_gaussian = True
+
+    def nested_params(self, gauss, init):
+        """pRF_gaussian's point: the surround gain 0 (``rPlus*B1 - rMinus*0``: the centre times
+        B1), the centre gain and the surround ratio at their start values (1, 2); None for a
+        start centre gain that is not positive (the Gaussian negated or 0)."""
+        P = _at_gaussian(init, gauss)
+        if not P[4] > 0:
+            return None
+        P[5] = 0.0
+        return P
+
 
 class _DivGaussian(Model):
     name = "pRF_divGaussian"
@@ -1334,6 +1385,15 @@ class _DivGaussian(Model):
 
     def junk(self, fp, i):
         return _ci_item(fp, "junkFrames", i) if _is_concat(fp) else None
+
+    nests_gaussian = True
+
+    def nested_params(self, gauss, init):
+        """pRF_gaussian's point: the surround gain 0 (``rPlus./(1 + 0*rMinus)`` is rPlus), the
+        surround ratio at its start value (2)."""
+        P = _at_gaussian(init, gauss)
+        P[4] = 0.0
+        return P
 
 
 class _DoGCSS(Model):
@@ -1389,6 +1449,22 @@ class _DoGCSS(Model):
     def junk(self, fp, i):
         return _ci_item(fp, "totalJunkedFrames", i)
 
+    nests_gaussian = True
+
+    def nested_params(self, gauss, init):
+        """pRF_gaussian's point: the surround amplitude 0 and the exponent 1 -- the drive
+        ``conv(p+)*B1 + conv(p-)*0`` raised to 1 is the centre's convolved drive times B1, with
+        the sign-preserving power and with the file's (an exponent of 1 is an integer: real
+        everywhere) --, the centre amplitude and the surround width at their start values (1,
+        4). (The start values themselves are B2 = 0 and exponent 1: this model's prefit is the
+        Gaussian's.) None for a start centre amplitude that is not positive."""
+        P = _at_gaussian(init, gauss)
+        if not P[4] > 0:
+            return None
+        P[5] = 0.0
+        P[6] = 1.0
+        return P
+
 
 class _DivNorm(Model):
     name = "pRF_divNorm"
@@ -1429,6 +1505,21 @@ class _DivNorm(Model):
 
     def junk(self, fp, i):
         return _ci_item(fp, "totalJunkedFrames", i)
+
+    nests_gaussian = True
+
+    def nested_params(self, gauss, init):
+        """pRF_gaussian's point: the surround gain 0 -- ``(gc*p+ + ac)/(0*p- + dc) - ac/dc`` is
+        ``(gc/dc)*p+`` to rounding (before the HRF for 'divNorm-neural', after it for
+        'divNorm': linear either way) --, centerWidth the Gaussian's width, the surround width,
+        centre gain and the two constants at their start values (4, 1, 10, 100). None for a
+        start centre gain or divisive constant that is not positive (the Gaussian negated, 0 or
+        divided by 0)."""
+        P = _at_gaussian(init, gauss)
+        if not (P[4] > 0 and P[7] > 0):
+            return None
+        P[5] = 0.0
+        return P
 
 
 class _DivNormNeural(_DivNorm):
@@ -1539,6 +1630,17 @@ class _Elliptical(_Gaussian):
         # (rfWidth's minimum one stimulus pixel, sigmaRatio's 1: the class docstring)
         return ([ext[0], ext[1], stimulus_pixel(fp), 1, -np.inf],
                 [ext[2], ext[3], np.inf, np.inf, np.inf], [0, 0, 4, 1, 0])
+
+    nests_gaussian = True
+
+    def nested_params(self, gauss, init):
+        """pRF_gaussian's point: the circle, sigmaRatio 1 and theta 0 (the RF is
+        makeRFGaussian's bit for bit: :func:`elliptical_rf`). pRFFit starts its nested fit at
+        the best of this point and the shape grid made around it (:meth:`start_candidates`)."""
+        P = _at_gaussian(init, gauss)
+        P[3] = 1.0
+        P[4] = 0.0
+        return P
 
     def unround_constraints(self, fp, min_params, max_params):
         lo = np.array(_row(fp.minParams), dtype=float)
@@ -1657,4 +1759,78 @@ def model_by_name(name: str) -> Model:
     return _MODELS[name]
 
 
-__all__ += ["model_by_name"]
+# ----------------------------------------------------------------------------------------------
+# the port's own nested start (fit.py, driver.py, crossval.py: the option nestedStart)
+# ----------------------------------------------------------------------------------------------
+#: The model that every nested model contains: pRF_gaussian, the circular Gaussian.
+GAUSSIAN_MODEL = "pRF_gaussian"
+
+
+def _stim_frames(fp, i) -> int:
+    """``size(stim{i}.im,3)`` of fitParams' stimulus (a stim cell or a StimOperator)."""
+    st = _cell_list(_get(fp, "stim"))[i - 1]
+    im = _stim_field(st, "im")
+    return int(np.shape(im)[2]) if np.ndim(im) >= 3 else 1
+
+
+def gaussian_frames(model, fp, matlab=False) -> bool:
+    """Whether ``model`` computes, in fitParams ``fp`` (the concatInfo and stimulus of the
+    fit's calls), the frames pRF_gaussian computes there: in every run as many frames as the
+    stimulus has (pRF_gaussian's ``zeros(1,nStimFrames)``; pRF_gaussianhdr's and pRF_DoG_CSS's
+    allocation of the run's frames is padded with zeros where it is longer) and no junk frames
+    dropped (pRF_gaussian drops none -- its line is commented out --, pRF_css / diffGaussian /
+    divGaussian drop junkFrames(i) of a concatenation, pRF_DoG_CSS / divNorm / gaussianhdr
+    totalJunkedFrames(i)). Where they differ the model does not contain the Gaussian in this fit
+    (its time course is another length, resampled differently, or shifted by the junk frames).
+    False too where the concatInfo cannot be read for a run (the model itself would stop
+    there)."""
+    if isinstance(model, str):
+        model = model_by_name(model)
+    gauss = _MODELS[GAUSSIAN_MODEL]
+    try:
+        n_runs = int(_scalar(_get(_ci(fp), "n")))
+        for i in range(1, n_runs + 1):
+            if (model.junk(fp, i) or 0) != (gauss.junk(fp, i) or 0):
+                return False
+            n_stim = _stim_frames(fp, i)
+            alloc = model.n_alloc(fp, i, None, matlab)
+            if (n_stim if alloc is None else max(int(alloc), n_stim)) != n_stim:
+                return False
+    except Exception:  # noqa: BLE001  (a concatInfo the model cannot read: no nested start)
+        return False
+    return True
+
+
+def nests_gaussian_in(model, fp, matlab=False) -> bool:
+    """Whether ``model`` contains pRF_gaussian in the fit of fitParams ``fp``: the model has a
+    nested point (``Model.nests_gaussian``) and computes the Gaussian's frames there
+    (:func:`gaussian_frames`)."""
+    if isinstance(model, str):
+        model = model_by_name(model)
+    return bool(model.nests_gaussian) and gaussian_frames(model, fp, matlab)
+
+
+def nested_point(model, fp, gauss, init=None, matlab=False):
+    """The port's nested start: ``model``'s parameter vector at which its time course is
+    pRF_gaussian's with the parameters ``gauss`` (x, y, rfWidth: a Gaussian fit's params) up to
+    scale and offset -- :meth:`Model.nested_params` of x, y and |rfWidth| (the RF depends on the
+    width's square: the same RF), the other parameters at their start values ``init`` (default
+    fitParams' initParams) --, or None: the model does not contain the Gaussian
+    (``nests_gaussian`` False: pRF_gaussian itself), not in this fit's frames
+    (:func:`gaussian_frames`), or ``gauss`` is not three finite numbers."""
+    if isinstance(model, str):
+        model = model_by_name(model)
+    if not model.nests_gaussian:
+        return None
+    g = np.asarray(gauss, dtype=float).ravel() if gauss is not None else np.zeros(0)
+    if g.size < 3 or not np.all(np.isfinite(g[:3])):
+        return None
+    if not gaussian_frames(model, fp, matlab):
+        return None
+    init = _row(_get(fp, "initParams")) if init is None else _row(init)
+    P = model.nested_params(np.array([g[0], g[1], abs(g[2])]), init)
+    return None if P is None else np.asarray(P, dtype=float).ravel()
+
+
+__all__ += ["model_by_name", "GAUSSIAN_MODEL", "gaussian_frames", "nests_gaussian_in",
+            "nested_point"]

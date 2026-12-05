@@ -651,6 +651,8 @@ def test_fit_pool_gives_the_in_process_numbers():
 #    (the mini session cut from the 7T retinotopy session in tmp_path; the session only read)
 # ----------------------------------------------------------------------------------------------
 DNN_SAVE_NOTE = D.DIVNORM_NEURAL_SAVE_NOTE % "(pRF)"
+#: how the nested start's note of a 'divNorm-neural' run begins (nestedStart 'auto' is on for it)
+NESTED_AUTO_NOTE = "(pRF) Nested start (nestedStart 'auto': on for rfType 'divNorm-neural')"
 
 
 @pytest.fixture
@@ -729,7 +731,9 @@ def test_messages(tmp_path, prf_session_dir, app):
     else, whatever the HRF; a run of pRFv2's divNorm whose HRF undershoots -- the library,
     diffOfGamma with amplitudeRatio > 0; prefit-only runs too; 'gaussian-DoG-CSS' run as
     MATLAB's divNorm (matlab=True) too -- says the poles' warning, last; with pRFv2's single
-    gamma, or diffOfGamma with amplitudeRatio 0, nothing."""
+    gamma, or diffOfGamma with amplitudeRatio 0, nothing. (Since 2026-12-04 a 'divNorm-neural'
+    run that fits says the nested start's note first -- nestedStart 'auto' is on for it:
+    tests/test_prf_nested_start.py --; a prefit-only run does not.)"""
     v = make_mini_session(str(tmp_path / "s"), prf_session_dir, scans=(1,))
     _add_roi(v, "one", [[2, 1, 1]])
     warns = []
@@ -746,12 +750,17 @@ def test_messages(tmp_path, prf_session_dir, app):
         return D.DIVNORM_UNDERSHOOT_WARNING % ("(pRF)", D.hrf_undershoot(quick_params(v, [1],
                                                                                       **fit)))
 
+    def nested(ws):
+        """The warnings after the nested start's note, which comes first."""
+        assert ws and ws[0].startswith(NESTED_AUTO_NOTE), ws
+        return ws[1:]
+
     try:
         for alg in (NM, LM, "nelder-mead-bnd"):
-            assert prepared(rfType=DNN, algorithm=alg) == [DNN_SAVE_NOTE], alg
-            assert prepared(save=False, rfType=DNN, algorithm=alg) == [], alg
-        assert prepared(rfType=DNN, hrfType=LIB) == [DNN_SAVE_NOTE]
-        assert prepared(rfType=DNN, diffOfGamma=1.0) == [DNN_SAVE_NOTE]
+            assert nested(prepared(rfType=DNN, algorithm=alg)) == [DNN_SAVE_NOTE], alg
+            assert nested(prepared(save=False, rfType=DNN, algorithm=alg)) == [], alg
+        assert nested(prepared(rfType=DNN, hrfType=LIB)) == [DNN_SAVE_NOTE]
+        assert nested(prepared(rfType=DNN, diffOfGamma=1.0)) == [DNN_SAVE_NOTE]
         assert prepared(save=False, rfType=DNN, hrfType=LIB, prefitOnly=1.0) == []
         lib = poles(hrfType=LIB)
         dog = poles(diffOfGamma=1.0)
@@ -796,7 +805,8 @@ def test_analysis_and_prf_plot(tmp_path, prf_session_dir, app):
     params = quick_params(v, [1], rfType=DNN, algorithm=LM, hrfType=LIB)
     params.restrict = "ROI: four"
     d, a, _said, warns = _run(v, params, save=True)
-    assert warns == [DNN_SAVE_NOTE]
+    # (the nested start's note first: 'auto' is on for divNorm-neural, tests/test_prf_nested_start)
+    assert warns[0].startswith(NESTED_AUTO_NOTE) and warns[1:] == [DNN_SAVE_NOTE]
     assert [o.name for o in as_list(a.overlays)] == list(D.OVERLAY_NAMES) + ["hrfIndex"]
     assert a.params.pRFFit.rfType == DNN and d.params.shape == (8, 4)
     assert [str(s) for s in M.param_names(d.paramsInfo.paramNames)] == list(

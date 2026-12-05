@@ -140,6 +140,25 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   :data:`LIBRARY_SAVE_NOTE` (MATLAB's pRFPlot and Continue would compute the voxels with the
   canonical HRF -- not for the port's own models, whose notes say that MATLAB cannot use the
   analysis at all). With 'canonical' everything is as before: d, the overlays, the messages.
+* The nested start (mrPyTools' own option, pRFGUI's row nestedStart -- params.pRFFit, kept with
+  the analysis; 'auto', the default and what params without the field mean: on for the port's
+  own 'divNorm-neural', off for every other rfType, so MATLAB's models are fitted as MATLAB
+  fits them; 'on'; 'off'; fit.py "The nested start", docs/differences.md "the port's own option
+  nestedStart"): for a scan whose model contains the circular Gaussian in the voxels' calls
+  (fit.nested_start_applies: a nested point, models.Model.nests_gaussian, and the Gaussian's
+  frames), each voxel is fitted as rfType 'gaussian' first -- a normal pRFFit with the run's
+  settings and the model's constraints on x, y and the width (fit.nested_fit_type_params,
+  nested_params_info), its own prefit computed once per scan after the model's (with the
+  library the joint one: a second 0.76 GB on the user's 1,244-frame concatenation, also written
+  to the pool's temporary folder) --, then the model from its usual start and from its nested
+  point at the Gaussian's parameters, the better end kept (pRFFit's ``nested``). Each scan's d
+  then gets ``nestedStartWon`` (:data:`NESTED_WON_FIELD`: 1 x voxels, 1 / 0 / NaN), the run
+  says what it costs once at the end of prepare (:data:`NESTED_START_NOTE`), an invalid value
+  is refused before anything is computed, and a continued run follows the analysis' fits where
+  its params have no nestedStart (and is refused where they have one that disagrees:
+  :func:`_continue_nested`; saveAnalysis' Merge refuses the same, merge.NestedStartMismatch).
+  With 'auto' and MATLAB's models (and 'gaussian-elliptical') nothing changes: d, the overlays,
+  the messages.
 """
 
 from __future__ import annotations
@@ -179,7 +198,8 @@ __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf
            "EXTRA_OVERLAY_SPECS", "ELLIPTICAL_SAVE_NOTE", "ELLIPTICAL_NOISE_WARNING",
            "ELLIPTICAL_FLOOR_SENTENCE", "HRF_INDEX_OVERLAY", "HRF_INDEX_SPEC",
            "LIBRARY_SAVE_NOTE", "hrf_library_record", "hrf_type_of", "DIVNORM_NEURAL_SAVE_NOTE",
-           "DIVNORM_UNDERSHOOT_WARNING", "UNDERSHOOT_STEP", "hrf_undershoot"]
+           "DIVNORM_UNDERSHOOT_WARNING", "UNDERSHOOT_STEP", "hrf_undershoot", "NESTED_WON_FIELD",
+           "NESTED_POINT_TEXT", "NESTED_START_NOTE", "nested_start_of"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
@@ -324,6 +344,33 @@ DIVNORM_UNDERSHOOT_WARNING = (
 #: the canonical HRF's sampling step for :func:`hrf_undershoot` (seconds): finer than any frame
 #: period, so that an undershoot of the HRF pRFFit samples at the stimulus' time step is seen
 UNDERSHOOT_STEP = 0.1
+#: the field of each scan's d of a run fitted with the port's own nested start (fit.py, "The
+#: nested start"; pRFGUI's row nestedStart): per voxel, in d.params' order, 1 where the fit kept
+#: the end of its start at the nested Gaussian's point, 0 the usual start's end, NaN no fit
+NESTED_WON_FIELD = "nestedStartWon"
+#: how each model's nested point is named in the run's messages (models.Model.nested_params)
+NESTED_POINT_TEXT = {
+    "pRF_gaussianhdr": "the canonical HRF's timelag and tau",
+    "pRF_css": "exponent 1",
+    "pRF_diffGaussian": "surround gain 0",
+    "pRF_divGaussian": "surround gain 0",
+    "pRF_DoG_CSS": "surround amplitude 0 and exponent 1",
+    "pRF_divNorm": "surround gain 0",
+    "pRF_divNormNeural": "surround gain 0",
+    "pRF_elliptical": "sigmaRatio 1, a circle"}
+#: What a run fitted with the nested start says once, at the end of prepare (``%s``: who says
+#: it, the setting -- e.g. "nestedStart 'auto': on for rfType 'divNorm-neural'" --, the model's
+#: nested point, the Gaussian's prefit's size and its shape). Why: notes/08 (the model-recovery
+#: simulation: divNorm-neural's training fits ended below the Gaussian it contains in 33, 29 and
+#: 12 of 400 folds with the quick prefit, fewer but some with the full prefit).
+NESTED_START_NOTE = (
+    "%s Nested start (%s): every voxel is also fitted from its circular Gaussian fit -- the "
+    "model at %s, where its time course is the Gaussian's -- and the better of the two ends is "
+    "kept (d.nestedStartWon: 1 that end, 0 the usual start's), so that no fit ends below the "
+    "Gaussian it contains (fits of such models can stop in local optima there). Cost: per voxel "
+    "a Gaussian fit and a second fit of the model (roughly twice the time), per scan the "
+    "Gaussian's own prefit, %s (%s), held in this process while the scan is fitted and written "
+    "once more to the worker processes' temporary folder")
 #: what a read-only session (the GUI's --read-only) says instead of running the analysis: the
 #: message every command that writes into the session gives there (core/mlr.py
 #: read_only_message with the registration's title, which the window shows before calling pRF)
@@ -525,6 +572,40 @@ def hrf_type_of(params) -> str:
 def _library(params) -> bool:
     """The run's (or the analysis') hrfType is 'GLMsingle library'."""
     return hrf_type_of(params) == HL.LIBRARY
+
+
+def nested_start_of(params) -> str:
+    """The nested-start setting of a pRF run's (or analysis') ``params`` (its pRFFit's
+    nestedStart, fit.nested_start_setting): 'auto' -- also without the field --, 'on' or 'off'.
+    ValueError for any other value (prepare refuses it before anything is computed)."""
+    from .fit import nested_start_setting
+    return nested_start_setting(_fit_params(params))
+
+
+def _nested_start_given(params) -> bool:
+    """Whether ``params``' pRFFit has a nestedStart of its own (not missing or empty): a
+    continued run without one follows the analysis' fits (:func:`_continue_nested`)."""
+    v = _get(_fit_params(params), "nestedStart")
+    return v is not None and not is_empty(v)
+
+
+def _prefit_bytes(fit_type_params, n_frames) -> tuple:
+    """(bytes, shape text) of a prefit's model responses for a scan of ``n_frames`` frames:
+    7623 grid points (196 with quickPrefit) x frames float64, or with hrfType 'GLMsingle
+    library' 20 HRFs x grid points x frames float32."""
+    from .fit import prefit_grid
+    quick = _get(fit_type_params, "quickPrefit")
+    n_grid = int(_num(prefit_grid(quick if quick is not None else 0).n))
+    if HL.hrf_type(fit_type_params) == HL.LIBRARY:
+        return (HL.LIBRARY_SIZE * n_grid * n_frames * 4,
+                "%i grid points x %i HRFs x %i frames, float32" % (n_grid, HL.LIBRARY_SIZE,
+                                                                  n_frames))
+    return n_grid * n_frames * 8, "%i grid points x %i frames, float64" % (n_grid, n_frames)
+
+
+def _size_text(nbytes) -> str:
+    """Bytes as '0.76 GB' (from 0.1 GB) or '14.6 MB'."""
+    return "%.2f GB" % (nbytes / 1e9) if nbytes >= 1e8 else "%.1f MB" % (nbytes / 1e6)
 
 
 def hrf_undershoot(params) -> str:
@@ -778,7 +859,9 @@ class PRFScanJob:
     """One scan of a pRF job: what pRF.m's loop reads with viewGet, and the model's parameters
     and constraints (pRFFit's paramsInfo: prepare asks the constraint dialog) -- of ``model``,
     the model file the scan's voxels are fitted with (models.prf_model_name, or a continued
-    analysis' own: :func:`continue_models`)."""
+    analysis' own: :func:`continue_models`). ``nested``: the scan's voxels are fitted from the
+    nested Gaussian's point too (the port's own nested start: :func:`_scan_nested`), with the
+    Gaussian's paramsInfo ``nested_params_info`` (fit.nested_params_info)."""
     scan: int
     x: np.ndarray
     y: np.ndarray
@@ -791,6 +874,8 @@ class PRFScanJob:
     tseries_path: str
     params_info: Any = None
     model: Any = None
+    nested: bool = False
+    nested_params_info: Any = None
 
 
 @dataclass(eq=False, kw_only=True)
@@ -898,7 +983,7 @@ def continue_models(a) -> dict:
     return out
 
 
-def _scan_models(v, params, group_num, scans, *, matlab=False, save=True):
+def _scan_models(v, params, group_num, scans, *, matlab=False, save=True, sources_out=None):
     """The model file each scan of the run fits, and the fits a continued analysis holds:
     ``({scan: model}, old_fits)``. The rfType's model (models.prf_model_name -- for
     'gaussian-DoG-CSS' pRF_DoG_CSS.m, MATLAB's pRF_divNorm with ``matlab``) for every scan, but
@@ -912,7 +997,9 @@ def _scan_models(v, params, group_num, scans, *, matlab=False, save=True):
     model or parameter set (the view's analysis and the file disagree, or one of them is
     mixed), or of a model these settings cannot run (another rfType's). Also says
     models.DOG_CSS_WARNING once when the run fits pRF_DoG_CSS.m (and, when the run saves,
-    models.DOG_CSS_SAVE_NOTE: MATLAB cannot use that analysis)."""
+    models.DOG_CSS_SAVE_NOTE: MATLAB cannot use that analysis). ``sources_out``: a list that
+    gets the continued analyses as (who, analysis) pairs (the nested start's check:
+    :func:`_continue_nested`)."""
     from . import merge as MG
     from . import models as M
     rf_type = str(_get(_fit_params(params), "rfType", "") or "gaussian")
@@ -929,6 +1016,8 @@ def _scan_models(v, params, group_num, scans, *, matlab=False, save=True):
             sources.append(("its file %s%s" % (path, merged), in_file))
         if in_view is not None:
             sources.append(("the analysis in the view", in_view))
+        if sources_out is not None:
+            sources_out.extend(sources)
         for who, a in sources:
             old_fits += MG.fits_of(who, a.get("params"), a.get("d"))
         bad = MG.first_mismatch(old_fits)
@@ -1044,6 +1133,104 @@ def _refuse_other_parameters(params, old_fits, scan, model, params_info) -> bool
              % (str(_get(params, "saveName", "")), old[0], MG.describe_fits(old),
                 MG.describe_fits(new)))
     return True
+
+
+# ------------------------------------------------------------------ the port's own nested start
+def _refuse_nested_start(fit_type_params) -> bool:
+    """True -- the reason said (mlr.warn) -- when the run's nestedStart is not 'auto', 'on' or
+    'off' (fit.nested_start_setting), which pRFGUI's popup never gives: a script's value."""
+    from .fit import nested_start_setting
+    try:
+        nested_start_setting(fit_type_params)
+    except ValueError as e:
+        text = str(e)
+        if text.startswith("(pRFFit) "):
+            text = "(pRF) " + text[len("(pRFFit) "):]
+        mlr.warn(text + ". Nothing was computed.")
+        return True
+    return False
+
+
+def _continue_nested(params, scan, sources, nested):
+    """A continued run's nested start for ``scan``, against the analysis it continues
+    (``sources``: :func:`_scan_models`' (who, analysis) pairs): one analysis holds, for each scan,
+    the fits of one fitting procedure -- with the nested start (its d has nestedStartWon:
+    merge.nested_start_used) or without --, which saveAnalysis' Merge checks too
+    (merge.NestedStartMismatch). ``nested``: what these settings give. Where the analysis' scan
+    holds fits made otherwise: params without a nestedStart of their own (MATLAB's analyses,
+    the port's before the option, a script's) follow the analysis -- said once --, params with
+    one are refused, as are analyses whose view and file disagree (said). Returns the scan's
+    nested start, or None (refused: nothing is computed)."""
+    from . import merge as MG
+    held = []
+    for who, a in sources:
+        d = a.get("d")
+        cells = [] if d is None or is_empty(d) else list(mlab.as_cell_items(d))
+        used = MG.nested_start_used(cells[scan - 1]) if len(cells) >= scan else None
+        if used is not None:
+            held.append((who, used))
+    how = {True: "with", False: "without"}
+    name = str(_get(params, "saveName", "") or "")
+    for (who1, u1), (who2, u2) in zip(held, held[1:]):
+        if u1 != u2:
+            mlr.warn("(pRF) Analysis '%s' cannot be continued: %s holds fits of scan %i made %s "
+                     "the nested start, %s holds fits made %s it -- one analysis holds the fits "
+                     "of one fitting procedure. Nothing was computed. (Save the view's analysis "
+                     "under another name -- File > Analysis > Save -- or load the file's, and "
+                     "continue that one.)" % (name, who1, scan, how[u1], who2, how[u2]))
+            return None
+    if not held or held[0][1] == bool(nested):
+        return bool(nested)
+    old = held[0][1]
+    if _nested_start_given(params):
+        mlr.warn("(pRF) Analysis '%s' cannot be continued with these settings: the voxels of its "
+                 "scan %i were fitted %s the nested start and these settings fit %s it "
+                 "(nestedStart '%s') -- one analysis holds the fits of one fitting procedure. "
+                 "Nothing was computed." % (name, scan, how[old], how[bool(nested)],
+                                            nested_start_of(params)))
+        return None
+    mlr.warn("(pRF) Continuing analysis '%s': the voxels of its scan %i were fitted %s the nested "
+             "start, so the new voxels are fitted %s it too (these settings have no nestedStart "
+             "of their own)" % (name, scan, how[old], how[old]))
+    return old
+
+
+def _nested_notes(params, fit_type_params, scans, rf_type):
+    """What a run says once, at the end of prepare, of the nested start: when it is used,
+    :data:`NESTED_START_NOTE` (the setting, the model's nested point, the Gaussian's prefit's
+    size -- the largest scan's); with nestedStart 'on' where a scan's model does not contain the
+    Gaussian, or for a prefit-only run, why the nested start is not used there. Nothing for a
+    run whose 'auto' leaves it off (MATLAB's models: their messages as before)."""
+    setting = nested_start_of(params)
+    used = [sj for sj in scans if sj.nested]
+    if used:
+        big = max(used, key=lambda sj: int(_vec(sj.concat_info.runTransition)[-1]))
+        n_frames = int(_vec(big.concat_info.runTransition)[-1])
+        nbytes, shape = _prefit_bytes(fit_type_params, n_frames)
+        how = ("nestedStart 'auto': on for rfType '%s'" % rf_type if setting == "auto"
+               else "nestedStart '%s'" % setting)
+        mlr.warn(NESTED_START_NOTE % ("(pRF)", how, NESTED_POINT_TEXT.get(big.model, "its nested "
+                                                                          "point"),
+                                      _size_text(nbytes), "scan %i: %s" % (big.scan, shape)))
+    if setting != "on":
+        return
+    if bool(_num(_get(fit_type_params, "prefitOnly"), 0)):
+        mlr.warn("(pRF) nestedStart 'on' is not used by a prefit-only run (it has no nonlinear "
+                 "fit)")
+        return
+    from . import models as M
+    for sj in scans:
+        if sj.nested:
+            continue
+        if not M.model_by_name(sj.model).nests_gaussian:
+            why = ("rfType '%s' is the circular Gaussian itself" % rf_type
+                   if sj.model == M.GAUSSIAN_MODEL else
+                   "%s.m does not contain the circular Gaussian" % sj.model)
+        else:
+            why = ("%s.m drops junk frames (or computes frames) of scan %i that pRF_gaussian "
+                   "keeps, so it does not contain the Gaussian there" % (sj.model, sj.scan))
+        mlr.warn("(pRF) nestedStart 'on': scan %i's voxels are fitted from the usual start only "
+                 "-- %s" % (sj.scan, why))
 
 
 # --------------------------------------------------------------------- the model's overlays
@@ -1169,13 +1356,18 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     # fits its own HRF -- refused with the library; again below with the scans' models)
     if _refuse_hrf_type(fit_type_params, matlab=matlab):
         return None
-    found = _scan_models(v, params, group_num, scan_list, matlab=matlab, save=save)
+    if _refuse_nested_start(fit_type_params):
+        return None
+    sources = []
+    found = _scan_models(v, params, group_num, scan_list, matlab=matlab, save=save,
+                         sources_out=sources)
     if found is None:
         return None
     models, old_fits = found
     if _refuse_hrf_type(fit_type_params, models, matlab=matlab):
         return None
     hrf = hrf_type_of(params)
+    continued = bool(_num(_get(params, "mergeAnalysis"), 0))
     scans = []
     for scan in scan_list:
         x, y, z = get_voxel_restriction(v, params, scan, disp=disp)
@@ -1195,6 +1387,15 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
             return None
         if _refuse_other_parameters(params, old_fits, scan, models[scan], params_info):
             return None
+        junk_frames = view_get(v, "junkFrames", scan, group_num)
+        # (the port's own nested start: where the scan's model contains the Gaussian in the
+        # voxels' calls -- a continued run as the analysis' fits have it)
+        nested = FIT.nested_start_applies(fit_type_params, models[scan], stim, ci, junk_frames,
+                                          matlab=matlab)
+        if continued and sources:
+            nested = _continue_nested(params, scan, sources, nested)
+            if nested is None:
+                return None
         if matlab:
             # MATLAB's viewGet(v,'framePeriod'): the current scan's (of the group pRF set)
             frame_period = view_get(v, "framePeriod", _matlab_current_scan(v, group_num),
@@ -1203,14 +1404,17 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
             frame_period = view_get(v, "framePeriod", scan, group_num)
         scans.append(PRFScanJob(
             scan=scan, x=x, y=y, z=z, scan_dims=dims, stim=stim, concat_info=ci,
-            frame_period=_num(frame_period), junk_frames=view_get(v, "junkFrames", scan, group_num),
+            frame_period=_num(frame_period), junk_frames=junk_frames,
             tseries_path=view_get(v, "tseriesPathStr", scan, group_num), params_info=params_info,
-            model=models[scan]))
+            model=models[scan], nested=bool(nested),
+            nested_params_info=FIT.nested_params_info(params_info) if nested else None))
     # (the overlays the analysis will have, checked before anything is computed: a model's own
     # overlay without display settings stops here, not at the install after the fits)
     for model in set(models.values()):
         for name in overlay_names(model, hrf)[len(OVERLAY_NAMES):]:
             _extra_spec(name)
+    _nested_notes(params, fit_type_params, scans,
+                  str(_get(fit, "rfType", "") or "gaussian"))
     _model_notes(params, models, save)
     return PRFJob(group_name=group, params=params, n_scans=int(view_get(v, "nScans", group_num)),
                   scans=scans, save=save, n_workers=n_workers,
@@ -1235,23 +1439,42 @@ def _fit_voxels(static, task):
     parfor body for the voxels ``task`` = (indices (0-based, of the scan's voxels), x, y, z,
     time series rows). Returns (results, messages): per voxel None or (r2, polarAngle,
     eccentricity, std, params, r) -- and, for a fit with hrfType 'GLMsingle library' (it returns
-    fit.hrfIndex), its hrfIndex as a seventh value (a float) -- only these go back from a worker
-    (a prefit-only fit's modelResponse, the whole prefit, stays there)."""
+    fit.hrfIndex), its hrfIndex as a seventh value (a float); for a fit with the port's own
+    nested start (``static['nested']``: the circular Gaussian's fitTypeParams, prefit,
+    paramsInfo, concatInfo and model, :func:`compute_prf`) the voxel's Gaussian fit first --
+    quiet: its warnings only --, then the model's with it (pRFFit's ``nested``), whose result
+    has its hrfIndex (NaN with the canonical HRF) seventh and its nestedStartWon eighth -- only
+    these go back from a worker (a prefit-only fit's modelResponse, the whole prefit, stays
+    there)."""
     from .fit import pRFFit
     idx, xs, ys, zs, ts = task
     group = static.get("groupName", "")
+    nested = static.get("nested")
     msgs = []
     out = []
     for k in range(len(idx)):
+        series = np.asarray(ts[k], dtype=float).reshape(-1, 1)
+        gauss = None
+        if nested is not None:
+            gauss = pRFFit(None, static["scan"], float(xs[k]), float(ys[k]), float(zs[k]),
+                           stim=static["stim"], concatInfo=nested["concatInfo"],
+                           prefit=nested["prefit"], fitTypeParams=nested["fitTypeParams"],
+                           dispIndex=float(idx[k] + 1), dispN=float(static["n"]),
+                           tSeries=series, framePeriod=static["framePeriod"],
+                           junkFrames=static["junkFrames"], paramsInfo=nested["paramsInfo"],
+                           matlab=static["matlab"], model=nested["model"],
+                           literal_power=static.get("literalPower"),
+                           double=static.get("double"), lean=static.get("lean"),
+                           disp=lambda m: None, warn=lambda m: msgs.append(("warn", m)))
         fit = pRFFit(None, static["scan"], float(xs[k]), float(ys[k]), float(zs[k]),
                      stim=static["stim"], concatInfo=static["concatInfo"],
                      prefit=static["prefit"], fitTypeParams=static["fitTypeParams"],
                      dispIndex=float(idx[k] + 1), dispN=float(static["n"]),
-                     tSeries=np.asarray(ts[k], dtype=float).reshape(-1, 1),
+                     tSeries=series,
                      framePeriod=static["framePeriod"], junkFrames=static["junkFrames"],
                      paramsInfo=static["paramsInfo"], matlab=static["matlab"],
                      model=static.get("model"), literal_power=static.get("literalPower"),
-                     double=static.get("double"), lean=static.get("lean"),
+                     double=static.get("double"), lean=static.get("lean"), nested=gauss,
                      disp=lambda m: msgs.append(("disp", _name_group(m, group))),
                      warn=lambda m: msgs.append(("warn", m)))
         if fit is None:
@@ -1261,7 +1484,10 @@ def _fit_voxels(static, task):
                float(np.ravel(fit.eccentricity)[0]), float(np.ravel(fit.std)[0]),
                np.asarray(fit.params, dtype=float).ravel(),
                np.asarray(fit.r, dtype=float).ravel())
-        if "hrfIndex" in fit:                   # (hrfType 'GLMsingle library': the fit's HRF)
+        if NESTED_WON_FIELD in fit:             # (the nested start: hrfIndex or NaN, which end)
+            one += (float(np.ravel(fit.hrfIndex)[0]) if "hrfIndex" in fit else float("nan"),
+                    float(np.ravel(fit[NESTED_WON_FIELD])[0]))
+        elif "hrfIndex" in fit:                 # (hrfType 'GLMsingle library': the fit's HRF)
             one += (float(np.ravel(fit.hrfIndex)[0]),)
         out.append(one)
     return out, msgs
@@ -1305,9 +1531,9 @@ def _restore_arrays(static):
     if isinstance(st, _NpyStim):
         static["stim"] = StimOperator.from_arrays(
             {name: np.load(path, mmap_mode="r") for name, path in st.paths.items()})
-    pre = static["prefit"]
-    if pre is not None and isinstance(pre.get("modelResponse"), _NpyRef):
-        pre.modelResponse = np.load(pre.modelResponse.path, mmap_mode="r")
+    for pre in (static["prefit"], (static.get("nested") or {}).get("prefit")):
+        if pre is not None and isinstance(pre.get("modelResponse"), _NpyRef):
+            pre.modelResponse = np.load(pre.modelResponse.path, mmap_mode="r")
 
 
 def _static_for_workers(static, folder):
@@ -1315,7 +1541,9 @@ def _static_for_workers(static, folder):
     operator's arrays (StimOperator.arrays: the frames, and for a double operator the frames in
     double, written once for all workers; the frames without the pixels that are zero in every
     frame only when the workers' fits use the lean objective -- not for a prefit-only run, nor
-    with ``static['lean']`` false) and the prefit's model responses."""
+    with ``static['lean']`` false), the prefit's model responses and, for the port's own nested
+    start, the circular Gaussian's prefit's (``static['nested']``: as large as a 'gaussian' run's
+    prefit -- 0.76 GB with the GLMsingle library's full prefit at 1,244 frames)."""
     out = dict(static)
     paths = {}
     fit = static.get("fitTypeParams")
@@ -1333,6 +1561,14 @@ def _static_for_workers(static, folder):
         np.save(path, np.asarray(pre.modelResponse))
         pre2.modelResponse = _NpyRef(path)
         out["prefit"] = pre2
+    nested = static.get("nested")
+    if nested is not None and nested.get("prefit") is not None \
+            and "modelResponse" in nested["prefit"]:
+        pre2 = nested["prefit"].copy(deep=False)
+        path = os.path.join(folder, "nestedPrefitModelResponse.npy")
+        np.save(path, np.asarray(nested["prefit"].modelResponse))
+        pre2.modelResponse = _NpyRef(path)
+        out["nested"] = dict(nested, prefit=pre2)
     return out
 
 
@@ -1732,7 +1968,8 @@ def compute_prf(job, progress, cancelled):
     the canonical prefit), each voxel's hrfIndex comes back with its fit, and each scan's d gets
     ``hrfIndex`` and ``hrfLibrary`` (:func:`hrf_library_record`). Returns a :class:`PRFResult`."""
     from . import models as M
-    from .fit import fit_in_double, pRFFit
+    from .fit import fit_in_double, nested_fit_type_params, pRFFit
+    GAUSSIAN_MODEL = M.GAUSSIAN_MODEL
     msgs = job.messages
     fit_params = _compute_fit_params(job.params)
     result = PRFResult(job)
@@ -1763,6 +2000,27 @@ def compute_prf(job, progress, cancelled):
             if first is None:
                 result.aborted = True
                 return result
+            # (the port's own nested start: the circular Gaussian's own first call -- its prefit,
+            # with the library the joint one -- once per scan, for the voxels' Gaussian fits)
+            nested = None
+            if sj.nested and not bool(_num(_get(fit_params, "prefitOnly"), 0)):
+                gftp = nested_fit_type_params(fit_params)
+                msgs.disp("(pRF) Nested start: computing the circular Gaussian's prefit for scan "
+                          "%i" % sj.scan)
+                gfirst = pRFFit(None, sj.scan, [], [], [], stim=op, concatInfo=sj.concat_info,
+                                concatInfoIsOwn=True, fitTypeParams=gftp, returnPrefit=True,
+                                framePeriod=sj.frame_period, junkFrames=sj.junk_frames,
+                                paramsInfo=sj.nested_params_info, matlab=job.matlab,
+                                model=GAUSSIAN_MODEL, literal_power=job.literal_power,
+                                double=double, disp=say.disp, warn=say.warn,
+                                progress=prefit_progress)
+                if gfirst is None:
+                    result.aborted = True
+                    return result
+                nested = {"fitTypeParams": gftp, "prefit": gfirst.prefit,
+                          "paramsInfo": gfirst.paramsInfo, "concatInfo": gfirst.concatInfo,
+                          "model": GAUSSIAN_MODEL}
+                del gfirst
             x, y, z = sj.x.copy(), sj.y.copy(), sj.z.copy()
             n = x.size
             d = MatStruct()
@@ -1787,6 +2045,8 @@ def compute_prf(job, progress, cancelled):
             library = _library(job.params)
             vals = {name: np.full(n, np.nan)
                     for name in overlay_names(_scan_model(job, sj), hrf_type_of(job.params))}
+            if nested is not None:
+                vals[NESTED_WON_FIELD] = np.full(n, np.nan)     # (d's, not an overlay)
             fit = fit_params
             algorithm = "prefit-only" if bool(_num(_get(fit, "prefitOnly"), 0)) else \
                 str(_get(fit, "algorithm", ""))
@@ -1808,6 +2068,8 @@ def compute_prf(job, progress, cancelled):
                       "paramsInfo": params_info, "matlab": job.matlab, "model": sj.model,
                       "literalPower": bool(job.literal_power), "double": double,
                       "lean": bool(job.lean)}
+            if nested is not None:
+                static["nested"] = nested
             lin_all = []
             t0 = time.time()
             n_tasks = -(-min(n, BLOCK_SIZE) // CHUNK_VOXELS)
@@ -1830,6 +2092,11 @@ def compute_prf(job, progress, cancelled):
                 # hrfIndex overlay's values --, and what reproduces the 20 kernels)
                 d.hrfIndex = np.array(vals[HRF_INDEX_OVERLAY], dtype=float).reshape(1, -1)
                 d.hrfLibrary = hrf_library_record(d.stimT)
+            if nested is not None:
+                # (mrPyTools' own field: which start's end each voxel's fit kept, d.params' order)
+                d[NESTED_WON_FIELD] = np.array(vals.pop(NESTED_WON_FIELD),
+                                               dtype=float).reshape(1, -1)
+            del nested, static
             result.scans[sj.scan] = {"x": x, "y": y, "z": z, "vals": vals, "d": d,
                                      "dims": sj.scan_dims}
             msgs.disp("(pRF) Fitting for %s:%i took in total: %s"
@@ -1951,7 +2218,9 @@ def _put_in(tasks, results, msgs, vals, raw_params, r, n_params, n_runs, model=N
     files params[2], the fit's std that pRF.m stores (the same double); pRF_elliptical's
     equal-area SD, sigmaRatio, theta, radialDeviation. ``model`` None: the fit's std. A library
     fit's hrfIndex (its result's seventh value) into ``vals``' :data:`HRF_INDEX_OVERLAY` (a run
-    with hrfType 'GLMsingle library' has it)."""
+    with hrfType 'GLMsingle library' has it); a nested start's nestedStartWon (its eighth value)
+    into ``vals``' :data:`NESTED_WON_FIELD` (a run with the nested start has it: d's, not an
+    overlay)."""
     for task, (res, task_msgs) in zip(tasks, results):
         for kind, m in task_msgs:
             (msgs.warn if kind == "warn" else msgs.disp)(m)
@@ -1967,6 +2236,8 @@ def _put_in(tasks, results, msgs, vals, raw_params, r, n_params, n_runs, model=N
                     vals[name][i] = value
             if len(one) > 6 and HRF_INDEX_OVERLAY in vals:
                 vals[HRF_INDEX_OVERLAY][i] = one[6]
+            if len(one) > 7 and NESTED_WON_FIELD in vals:
+                vals[NESTED_WON_FIELD][i] = one[7]
             raw_params[:, i] = p[:n_params]
             r[i, :] = rr[:n_runs]
 

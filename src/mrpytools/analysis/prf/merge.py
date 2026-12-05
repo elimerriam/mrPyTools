@@ -13,8 +13,9 @@ their mergeFunction).
   both had, the merged ``d`` holds the new voxels' linearCoords, params and r followed by those of
   the old voxels the new run did not compute (in their sorted linear order, MATLAB's setdiff) --
   and, for an analysis fitted with the port's own hrfType 'GLMsingle library', its hrfIndex
-  (each voxel's library HRF) in the same order (NaN for voxels of a d without one); its other
-  fields (hrfLibrary among them) are the new d's, as MATLAB's.
+  (each voxel's library HRF) in the same order (NaN for voxels of a d without one), and for one
+  fitted with the port's own nested start its nestedStartWon the same way; its other fields
+  (hrfLibrary among them) are the new d's, as MATLAB's.
 
 A scan only in the old file whose ``d`` is missing (MATLAB errors indexing it) keeps the new
 analysis' ``d``; an old analysis without ``d`` for a scan both computed keeps the new one's.
@@ -34,7 +35,12 @@ before it computes anything (:func:`fits_of`, :func:`first_mismatch`). **Nor are
 HRF settings** (:class:`HRFMismatch`, a ModelMismatch): when both analyses hold fits and their
 params' hrfType differ (:func:`analysis_hrf_type`: 'canonical' -- also without the field, as
 MATLAB makes analyses -- or 'GLMsingle library'), the same refusal; the driver's Continue
-checks it before computing too. MATLAB's pRFMergeParams knows no hrfType.
+checks it before computing too. MATLAB's pRFMergeParams knows no hrfType. **Nor, for one scan,
+the fits of the port's nested start and fits without it** (:class:`NestedStartMismatch`, a
+ModelMismatch): a scan's d fitted with the nested start has nestedStartWon
+(:func:`nested_start_used`); where the file's and the new analysis' d of a scan both hold fits and
+only one has it, the same refusal (the driver's Continue follows the analysis, or refuses before
+computing: driver.py).
 """
 
 from __future__ import annotations
@@ -45,8 +51,9 @@ from ...edit.filesave import MergeRefused
 from ...io.matfile import MatStruct, is_empty
 from ...mlab import as_cell_items, cell_row
 
-__all__ = ["pRFMergeParams", "prf_merge_params", "ModelMismatch", "HRFMismatch", "check_models",
-           "fits_of", "first_mismatch", "describe_fits", "analysis_hrf_type"]
+__all__ = ["pRFMergeParams", "prf_merge_params", "ModelMismatch", "HRFMismatch",
+           "NestedStartMismatch", "NESTED_WON", "nested_start_used", "check_models", "fits_of",
+           "first_mismatch", "describe_fits", "analysis_hrf_type"]
 
 
 class ModelMismatch(MergeRefused):
@@ -57,6 +64,28 @@ class ModelMismatch(MergeRefused):
 class HRFMismatch(ModelMismatch):
     """pRFMergeParams refuses to join the fits of two HRF settings (hrfType 'canonical' and
     'GLMsingle library') into one analysis."""
+
+
+class NestedStartMismatch(ModelMismatch):
+    """pRFMergeParams refuses to join, for one scan, fits made with the port's nested start
+    (their d has nestedStartWon) and fits made without it into one analysis."""
+
+
+#: the field of a scan's d whose presence says that its voxels were fitted with the port's own
+#: nested start (driver.py: 1 where the nested start's end was kept, 0 the usual start's, NaN
+#: no fit)
+NESTED_WON = "nestedStartWon"
+
+
+def nested_start_used(d):
+    """Whether one scan's ``d`` holds fits made with the port's nested start (it has
+    :data:`NESTED_WON`), None when it holds no fits."""
+    if not isinstance(d, MatStruct):
+        return None
+    info = d.get("paramsInfo")
+    if _empty(d.get("params")) and not isinstance(info, MatStruct):
+        return None
+    return NESTED_WON in d
 
 
 def _iscell(x) -> bool:
@@ -204,6 +233,17 @@ def check_models(oldParams, newParams, oldData, newData):
                 "hold the fits of two HRF settings. The file is unchanged; the new analysis "
                 "stays in the view (File > Analysis > Save can save it under another name)."
                 % (h_old, h_new))
+    old_d, new_d = _items(oldData), _items(newData)
+    for s in range(1, min(len(old_d), len(new_d)) + 1):
+        u_old, u_new = nested_start_used(old_d[s - 1]), nested_start_used(new_d[s - 1])
+        if u_old is not None and u_new is not None and u_old != u_new:
+            how = {True: "with", False: "without"}
+            raise NestedStartMismatch(
+                "(pRFMergeParams) Not merged: for scan %i the analysis in the file holds fits "
+                "made %s the nested start (nestedStart), this analysis fits made %s it -- one "
+                "analysis cannot hold the fits of both. The file is unchanged; the new analysis "
+                "stays in the view (File > Analysis > Save can save it under another name)."
+                % (s, how[u_old], how[u_new]))
 
 
 def _mismatch_text(a, b) -> str:
@@ -313,6 +353,12 @@ def pRFMergeParams(groupName, oldParams, newParams, oldData=None, newData=None):
                     md.hrfIndex = np.concatenate([
                         _per_voxel(nd.get("hrfIndex"), new_lin.size),
                         _per_voxel(od.get("hrfIndex"), old_lin.size)[missing]]).reshape(1, -1)
+                if NESTED_WON in od or NESTED_WON in nd:
+                    # (the port's own nested start: which start's end each voxel's fit kept,
+                    # joined as hrfIndex -- check_models refused fits made without it)
+                    md[NESTED_WON] = np.concatenate([
+                        _per_voxel(nd.get(NESTED_WON), new_lin.size),
+                        _per_voxel(od.get(NESTED_WON), old_lin.size)[missing]]).reshape(1, -1)
                 _set(merged_d, s, md)
         merged_p[name] = np.asarray(scans, dtype=float).reshape(1, -1)
         merged_p.tseriesFile = cell_row(tseries)

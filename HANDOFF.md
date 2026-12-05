@@ -2173,6 +2173,12 @@ manifest).
   recommendation): **add a port-only divNorm that divides before the HRF** (Aqil et al.'s /
   prfpy's order) and use it for the CSS comparison with the library; MATLAB's 'divNorm'
   (pRF_divNorm.m: HRF first) stays as it is.
+- **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
+  pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
+  point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;
+  **on by default for divNorm-neural, off by default for MATLAB's models** (CSS matches MATLAB
+  unless it is checked); the comparison runs both CSS and divNorm-neural with it on; then the
+  simulation again.
 - viewGet / viewSet coverage (checked 2026-12-01 against every `case` label of mrTools' viewGet.m,
   its volumeGet, and viewSet.m): viewSet's 149 names all ported; viewGet's 291 of 294 -- the
   three left, `roiCacheID`, `baseCacheID`, `overlayCacheID` (mrCache's keys for MATLAB's display

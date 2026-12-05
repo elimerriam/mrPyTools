@@ -48,7 +48,14 @@ gamma HRF, the default -- or 'GLMsingle library' -- each voxel's HRF chosen from
 (docs/differences.md, "the port's own HRF option 'GLMsingle library'"). Unlike numWorkers it
 changes what is computed, so it moves into ``params.pRFFit`` with MATLAB's rows and the analysis
 keeps it; the read-only display shows it ('canonical' for an analysis without the field, as
-MATLAB makes them), and pRFFitParamsOnly's dialog (pRFFit's interrogator, Shift) has it too.
+MATLAB makes them), and pRFFitParamsOnly's dialog (pRFFit's interrogator, Shift) has it too. And
+pRFFit's row nestedStart (:func:`nested_start_row`, :data:`PORT_ONLY_FIT_ROWS`), right after
+quickPrefit: 'auto' (the default: on for 'divNorm-neural', off for every other rfType), 'on' or
+'off' -- whether a model that contains the circular Gaussian is also fitted from the Gaussian's
+fitted point (docs/differences.md, "the port's own option nestedStart"); it moves into
+``params.pRFFit`` and the analysis keeps it, the read-only display shows it ('auto' for params
+without it), pRFFitParamsOnly's dialog does not (pRFFit's interrogator fits from the usual start
+only).
 """
 
 from __future__ import annotations
@@ -69,7 +76,8 @@ __all__ = ["pRFGUI", "prf_gui", "restrict_choices", "prf_analyses", "fit_params_
            "stimulus_volume", "recompute_prf", "FIT_PARAM_NAMES", "MATLAB_FIT_PARAM_NAMES",
            "PORT_ONLY_ROWS", "PORT_ONLY_FIT_ROWS", "DIALOG_TITLE", "CONTINUE_TITLE",
            "DISPLAY_TITLE", "HDR_WINDOW", "RF_TYPES", "MATLAB_RF_TYPES", "PORT_ONLY_RF_TYPES",
-           "ELLIPTICAL_HELP", "DIVNORM_NEURAL_HELP", "HRF_TYPES", "HRF_TYPE_HELP"]
+           "ELLIPTICAL_HELP", "DIVNORM_NEURAL_HELP", "HRF_TYPES", "HRF_TYPE_HELP",
+           "nested_start_row", "NESTED_START_CHOICES", "NESTED_START_HELP"]
 
 DIALOG_TITLE = "Set pRF parameters"
 CONTINUE_TITLE = "Continue existing analysis?"
@@ -142,6 +150,31 @@ HRF_TYPE_HELP = (
     "tau, exponent, diffOfGamma and the second gamma's rows are unused. Not with rfType "
     "gaussian-hdr, which fits its own HRF. MATLAB's pRFPlot and Continue would compute such an "
     "analysis' voxels with the canonical HRF.")
+#: pRFFit's row nestedStart (mrPyTools' own): its choices (fit.NESTED_START_VALUES), 'auto' the
+#: default
+NESTED_START_CHOICES = ["auto", "on", "off"]
+#: the nestedStart row's help (no '=' in it, as above). The evidence: notes/08 (the
+#: model-recovery simulation of 2026-12-04: divNorm-neural's training fits ended below the
+#: Gaussian it contains in 33 of 400 folds of Gaussian truths with the quick prefit); the cost:
+#: the driver's (one Gaussian fit and a second fit of the model per voxel; the Gaussian's own
+#: prefit once per scan, 20 x 7623 x 1244 x 4 bytes = 0.76 GB for the library's full prefit on
+#: the user's concatenation).
+NESTED_START_HELP = (
+    "Where the nonlinear fit starts (mrPyTools' own row: MATLAB's pRFv2 ignores this setting). "
+    "A model that contains the circular gaussian as a special case (divNorm and divNorm-neural "
+    "at surround gain 0, gaussian-css at exponent 1, gaussian-DoG-CSS at surround amplitude 0 "
+    "and exponent 1, gaussian-diffs and gaussian-divs at surround gain 0, gaussian-hdr with the "
+    "canonical HRF, gaussian-elliptical as a circle) can end its fit in a local optimum below "
+    "that gaussian. on: each voxel is fitted as a gaussian first, then the model from its usual "
+    "start and from the gaussian's fitted point, and the better fit is kept, so that no fit "
+    "ends below the gaussian (the analysis' d.nestedStartWon says which start's fit was kept). "
+    "It costs a gaussian fit and a second fit of the model per voxel (roughly twice the time) "
+    "and the gaussian's own prefit once per scan (with the GLMsingle library and the full "
+    "prefit 0.76 GB on a concatenation of 1244 frames). auto (the default): on for "
+    "divNorm-neural, whose fits ended below the gaussian it contains in 33 of 400 folds of a "
+    "simulation (notes/08), off for every other rfType, so that MATLAB's models are fitted as "
+    "MATLAB fits them. off: the usual start only. Not used by prefitOnly, nor by pRFFit's "
+    "interrogator and pRFPlot's fit of a voxel the analysis does not hold.")
 ALGORITHMS = ["nelder-mead", "levenberg-marquardt", "nelder-mead-bnd"]
 
 
@@ -249,10 +282,21 @@ def num_workers_row() -> list:
             "responsive."]
 
 
-#: the rows of pRFFit's part of the dialog that are mrPyTools' own, not MATLAB's pRFGUI's: they
-#: change what is computed, so -- unlike :data:`PORT_ONLY_ROWS` -- they move into
-#: ``params.pRFFit`` with MATLAB's rows and the analysis keeps them
-PORT_ONLY_FIT_ROWS = ("hrfType",)
+#: the rows of pRFFit's part of the dialog that are mrPyTools' own, not MATLAB's pRFGUI's, in
+#: the dialog's order: they change what is computed, so -- unlike :data:`PORT_ONLY_ROWS` -- they
+#: move into ``params.pRFFit`` with MATLAB's rows and the analysis keeps them
+PORT_ONLY_FIT_ROWS = ("nestedStart", "hrfType")
+
+
+def nested_start_row() -> list:
+    """mrPyTools' row of pRFFit right after quickPrefit: nestedStart, a popup of
+    :data:`NESTED_START_CHOICES` -- 'auto' (the default: on for 'divNorm-neural', off for every
+    other rfType), 'on', 'off' (docs/differences.md, "the port's own option nestedStart") --, its
+    help :data:`NESTED_START_HELP`. It moves into ``params.pRFFit`` (the driver reads it; the
+    worker processes get it with the rest of fitTypeParams) and stays with the analysis.
+    pRFFitParamsOnly's dialog (pRFFit's interrogator, which fits from the usual start only) does
+    not show it."""
+    return ["nestedStart", list(NESTED_START_CHOICES), NESTED_START_HELP]
 
 
 def hrf_type_row() -> list:
@@ -266,9 +310,9 @@ def hrf_type_row() -> list:
 
 
 def fit_params_info(v=None) -> list:
-    """pRFFit's rows, from rfType to crossval (pRFGUI.m:119-148), with mrPyTools' hrfType
-    (:func:`hrf_type_row`) just before the HDR's rows; the Display stimulus button and
-    dispStimScan only with a view."""
+    """pRFFit's rows, from rfType to crossval (pRFGUI.m:119-148), with mrPyTools' nestedStart
+    (:func:`nested_start_row`) right after quickPrefit and hrfType (:func:`hrf_type_row`) just
+    before the HDR's rows; the Display stimulus button and dispStimScan only with a view."""
     rows = [
         ["rfType", list(RF_TYPES), "Type of pRF fit. Gaussian fits a gaussian with x,y,width as "
          "parameters to each voxel. gaussian-hdr fits also the hemodynamic response with the "
@@ -304,6 +348,7 @@ def fit_params_info(v=None) -> list:
          "this samples fewer x,y and rfWidth points. It is faster (especially if coupled with "
          "prefitOnly for a fast check), but the optimization routines may be more likely to get "
          "trapped into local minima or have to search a long time for the minimum"],
+        nested_start_row(),                     # (mrPyTools' own: after quickPrefit)
         ["verbose", True, "type=checkbox", "Display verbose information during fits"],
         ["yFlipStimulus", 0, "type=checkbox", "Flip the stimulus image in the y-dimension. "
          "Useful if the subject viewed a stimulus through a mirror which caused the stimulus to "
@@ -371,10 +416,10 @@ def fit_params_info(v=None) -> list:
 
 
 #: the names of pRFFit's rows, in order (with the view's two Display stimulus rows, and
-#: mrPyTools' hrfType: :data:`PORT_ONLY_FIT_ROWS`)
+#: mrPyTools' nestedStart and hrfType: :data:`PORT_ONLY_FIT_ROWS`)
 FIT_PARAM_NAMES = (
     "rfType", "betaEachScan", "algorithm", "defaultConstraints", "prefitOnly", "quickPrefit",
-    "verbose", "yFlipStimulus", "xFlipStimulus", "timeShiftStimulus", "dispStim",
+    "nestedStart", "verbose", "yFlipStimulus", "xFlipStimulus", "timeShiftStimulus", "dispStim",
     "dispStimScan", "hrfType", "timelag", "tau", "exponent", "diffOfGamma", "amplitudeRatio",
     "timelag2", "tau2", "exponent2", "dispHDR", "saveStimImage", "recomputeStimImage",
     "applyFiltering", "stimImageDiffTolerance", "crossval")
@@ -482,6 +527,9 @@ def pRFGUI(params=None, groupNum=None, defaultParams=0, scanList=None, v=None,
                 return cont
         n_top = len(info)
         info = info + fit_params_info(v)
+        if pRFFitParamsOnly:
+            # (pRFFit's interrogator fits from the usual start only: no nestedStart row)
+            info = [row for row in info if row[0] != "nestedStart"]
         params = _ask(info, DIALOG_TITLE, bool(defaultParams))
         if params is None:
             return None
@@ -563,7 +611,9 @@ def disp_params_info(params) -> list:
     rows (:data:`PORT_ONLY_ROWS`: numWorkers, which an analysis never keeps) are not shown, also
     for params straight from the dialog. pRFFit's hrfType (mrPyTools' own, which the analysis
     keeps: :data:`PORT_ONLY_FIT_ROWS`) is shown in its place -- as 'canonical', what such params
-    mean, before timelag for params without the field (MATLAB's analyses, old scripts)."""
+    mean, before timelag for params without the field (MATLAB's analyses, old scripts) --, and so
+    is its nestedStart: as 'auto', what such params mean (the driver's default), after
+    quickPrefit (the fits' d.nestedStartWon says whether a nested start was used)."""
     rows = []
     pinfo = params.get("paramInfo") if isinstance(params, MatStruct) else None
     if pinfo is not None and not is_empty(pinfo):
@@ -577,11 +627,16 @@ def disp_params_info(params) -> list:
     if fit is not None and not is_empty(fit):
         fit = fit if isinstance(fit, MatStruct) else list(fit)[0]
         names = [name for name in fit.keys() if name not in ("paramInfo", "dispHDR", "dispStim")]
-        added = "hrfType" not in names
-        if added:
+        added = {}
+        if "nestedStart" not in names:
+            names.insert(names.index("quickPrefit") + 1 if "quickPrefit" in names
+                         else len(names), "nestedStart")
+            added["nestedStart"] = "auto"
+        if "hrfType" not in names:
             names.insert(names.index("timelag") if "timelag" in names else len(names), "hrfType")
+            added["hrfType"] = HL.CANONICAL
         for name in names:
-            value = HL.CANONICAL if (added and name == "hrfType") else fit[name]
+            value = added[name] if name in added else fit[name]
             rows.append([name, value, "editable=0"])
     return rows
 

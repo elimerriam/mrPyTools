@@ -270,8 +270,11 @@ def test_dialog_rows(ref, prf_session_dir):
     names = [r[0] for r in rows]
     assert [n for n in names if n in G.PORT_ONLY_ROWS] == list(G.PORT_ONLY_ROWS) == ["numWorkers"]
     assert names.index("numWorkers") == names.index("restrict") + 1
+    # (and since 2026-12-04 nestedStart -- the nested Gaussian's start -- right after quickPrefit)
     assert [n for n in names if n in G.PORT_ONLY_FIT_ROWS] == list(G.PORT_ONLY_FIT_ROWS) == [
-        "hrfType"]
+        "nestedStart", "hrfType"]
+    assert names.index("nestedStart") == names.index("quickPrefit") + 1
+    assert rows[names.index("nestedStart")] == G.nested_start_row()
     assert names.index("hrfType") == names.index("timelag") - 1
     assert names.index("hrfType") == names.index("dispStimScan") + 1
     hrf_row = rows[names.index("hrfType")]
@@ -299,7 +302,8 @@ def test_dialog_rows(ref, prf_session_dir):
                               "pRFFit"]
     # (MATLAB's params: pRFFit's fields without mrPyTools' hrfType)
     assert list(p.pRFFit.keys()) == ["rfType", "paramInfo"] + list(G.MATLAB_FIT_PARAM_NAMES[1:])
-    assert G.MATLAB_FIT_PARAM_NAMES == tuple(n for n in G.FIT_PARAM_NAMES if n != "hrfType")
+    assert G.MATLAB_FIT_PARAM_NAMES == tuple(n for n in G.FIT_PARAM_NAMES
+                                             if n not in ("nestedStart", "hrfType"))
     assert np.size(p.pRFFit.paramInfo) == 0
 
 

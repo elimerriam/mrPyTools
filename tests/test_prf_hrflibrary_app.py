@@ -127,7 +127,9 @@ def test_hrf_type_row(tmp_path, prf_session_dir, monkeypatch):
     dialog) has it; the read-only display shows it in its place -- 'canonical' for params without
     the field, as MATLAB makes them."""
     assert G.HRF_TYPES == ["canonical", "GLMsingle library"] == list(HL.HRF_TYPES)
-    assert G.PORT_ONLY_FIT_ROWS == ("hrfType",) and G.PORT_ONLY_ROWS == ("numWorkers",)
+    # (2026-12-04: mrPyTools' nestedStart too, after quickPrefit -- tests/test_prf_nested_start.py)
+    assert G.PORT_ONLY_FIT_ROWS == ("nestedStart", "hrfType") and \
+        G.PORT_ONLY_ROWS == ("numWorkers",)
     row = G.hrf_type_row()
     assert row == ["hrfType", G.HRF_TYPES, G.HRF_TYPE_HELP] and "=" not in row[2]
     for words in ("mrPyTools' own", "Prince et al. 2022", "Natural Scenes Dataset",
@@ -149,7 +151,8 @@ def test_hrf_type_row(tmp_path, prf_session_dir, monkeypatch):
     names = [r[0] for r in G.fit_params_info(v)]
     assert names == list(G.FIT_PARAM_NAMES)
     assert names.index("hrfType") == names.index("timelag") - 1 == names.index("dispStimScan") + 1
-    assert G.MATLAB_FIT_PARAM_NAMES == tuple(n for n in names if n != "hrfType")
+    assert G.MATLAB_FIT_PARAM_NAMES == tuple(n for n in names
+                                             if n not in ("nestedStart", "hrfType"))
     p = G.pRFGUI(v=v, defaultParams=1, scanList=[1])
     assert p.pRFFit.hrfType == "canonical" and "hrfType" not in p
     keys = list(p.pRFFit.keys())

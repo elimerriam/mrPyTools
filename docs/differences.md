@@ -4853,6 +4853,215 @@ of 'divNorm' with the library. (test_prf_elliptical_app.py's and test_prf_hrflib
 driver-level differential tests require a source from before the elliptical model or the
 library, and refuse this one.)
 
+### pRF (v2): the port's own option nestedStart (2026-12-04)
+
+(The core: `models.py` -- `Model.nests_gaussian`, `Model.nested_params`, `nested_point`,
+`gaussian_frames`, `nests_gaussian_in` --, `fit.py` -- pRFFit's ``nested``, `nested_start_setting`,
+`nested_start_wanted`, `nested_start_applies`, `nested_fit_type_params`, `nested_params_info` --;
+the application: `gui.py` (the row), `driver.py`, `merge.py`, `crossval.py`;
+tests/test_prf_nested_start.py. The user's decision of 2026-12-04, notes/08.)
+
+**What it is.** A model that contains the circular Gaussian as a special case can end its fit in
+a local optimum below that Gaussian: in the model-recovery simulation (notes/08) divNorm-neural's
+training fits ended below the nested Gaussian in 33, 29 and 12 of 400 folds (Gaussian, CSS and
+divNorm-neural truths; quick prefit), fewer but some with the full prefit, and re-analysed with
+each such fold given the Gaussian's fit the per-run test's power rose from 31 % to 98 %. The
+user's decision (verbatim from the question he answered): "A port-only pRFGUI option: models that
+contain the Gaussian are also fitted from the Gaussian's point (divNorm-neural at surround gain 0,
+CSS at exponent 1) and the better fit is kept. On by default for divNorm-neural, off by default
+for MATLAB's models (CSS still matches MATLAB unless checked). The comparison runs both models
+with it on." So pRFFit, given the voxel's Gaussian fit, fits the model from its usual start (the
+prefit's point, the start candidates) **and** from the model's nested point at the Gaussian's
+fitted parameters, and keeps the end with the lower objective; MATLAB's pRFv2 has no such thing
+(and ignores the field).
+
+**The option** -- pRFGUI's row `nestedStart` (mrPyTools' own, right after quickPrefit;
+`gui.nested_start_row`, `gui.PORT_ONLY_FIT_ROWS` = ('nestedStart', 'hrfType')): a popup of
+'auto' (the default, also what params without the field mean: `fit.nested_start_setting`), 'on'
+and 'off'. 'auto' is on for 'divNorm-neural' (`fit.NESTED_AUTO_RF_TYPES`) and off for every other
+rfType -- MATLAB's seven and 'gaussian-elliptical', whose numbers do not change --; never for
+prefitOnly (no nonlinear fit: `fit.nested_start_wanted`). Like hrfType it moves into
+`params.pRFFit` and the analysis keeps it (MATLAB ignores it); the read-only display shows it
+('auto' for params without it); pRFFitParamsOnly's dialog does not: **pRFFit's interrogator and
+pRFPlot's fit of a voxel the analysis does not hold fit from the usual start only** (pRFFit does
+not fit the Gaussian itself: the callers -- the driver, crossval -- supply it; open: the
+interrogator could, with a second kept prefit). Its help (`gui.NESTED_START_HELP`, no '='): what
+it does, which models and at which point, its cost, why (notes/08), that 'auto' fits MATLAB's
+models as MATLAB fits them, and where it is not used. Any other value -- a script's -- is refused
+before anything is computed ("(pRF) nestedStart must be 'auto', 'on' or 'off', not 'maybe'.
+Nothing was computed."); crossval's prepare_cv raises the same ValueError.
+
+**The nested points** (`Model.nested_params`; `models.nested_point` takes the Gaussian's x, y and
+|rfWidth| -- its RF depends on the width's square: nelder-mead's negative widths are the same RF
+-- and the model's own start values, its initParams, for the parameters that do not matter
+there):
+
+| rfType (model) | nested point | equal to pRF_gaussian's time course (up to scale and offset) |
+|---|---|---|
+| gaussian-hdr (pRF_gaussianhdr) | timelag, tau (and with diffOfGamma amplitudeRatio, timelag2, tau2) at their start values: fitParams' canonical HRF | bit for bit |
+| gaussian-css (pRF_css) | css 1 (``power(x, 1)`` is x) | bit for bit |
+| gaussian-diffs (pRF_diffGaussian) | surroundGain 0; surroundRatio 2, centerGain 1 (None for a start centre gain <= 0) | bit for bit |
+| gaussian-divs (pRF_divGaussian) | surroundGain 0 (``rPlus./(1 + 0*rMinus)``); surroundRatio 2 | bit for bit |
+| gaussian-DoG-CSS (pRF_DoG_CSS) | surroundAmplitude 0, exponent 1 (the sign-preserving power and the file's: an exponent of 1 is an integer); surroundWidth 4, centerAmplitude 1 (None for <= 0) -- its start values are B2 0 and exponent 1 already: its prefit is the Gaussian's | bit for bit |
+| divNorm (pRF_divNorm; also 'gaussian-DoG-CSS' with matlab=True) | surroundAmplitude 0; surroundWidth 4, centerAmplitude 1, actConst 10, divConst 100 (None for a start gc or dc <= 0) | to rounding: ``(gc*p+ + ac)/dc - ac/dc`` is ``(gc/dc)*p+`` to rounding; within 1.1e-15 of the scale on a single scan, 3.9e-14 with a concatenation's filtering |
+| divNorm-neural (pRF_divNormNeural) | as divNorm's (the division before the HRF, linear at gs 0) | to rounding: within 1.4e-15 / 2.0e-14 |
+| gaussian-elliptical (pRF_elliptical) | sigmaRatio 1, theta 0 (makeRFGaussian bit for bit) | bit for bit |
+| gaussian (pRF_gaussian) | none: it is the Gaussian (`Model.nests_gaussian` False; 'on' does nothing for it, said) | -- |
+
+Verified through pRFFit's getModelResponse (each model scaled to the same series as the Gaussian
+at its parameters: equal scaled responses mean equal time courses up to scale and offset), for a
+single scan and a two-run concatenation with a hipass filter and a projection, nelder-mead's
+single and levenberg-marquardt's double stimulus products, the canonical HRF and library kernels
+(gaussian-hdr: canonical only; the library is refused for it), random Gaussian parameters
+(`test_nested_point_is_the_gaussian`). **gaussian-hdr has a nested point although the brief that
+started this expected none** ("fitted HRF"): at its start values its HRF is fitParams' canonical
+gamma, the HRF the Gaussian is fitted with, and the time courses agree bit for bit -- so it
+contains the Gaussian (off under 'auto', as every MATLAB model). **Frames**: a model contains the
+Gaussian only where it computes the Gaussian's frames (`models.gaussian_frames`): pRF_gaussian
+drops no junk frames (its line is commented out) while pRF_css / diffGaussian / divGaussian drop
+a concatenation's junkFrames(i) and pRF_DoG_CSS / divNorm / gaussianhdr totalJunkedFrames(i), and
+pRF_gaussianhdr / DoG_CSS allocate the run's frames; with junk frames (or a scan's own junk frames
+the voxels' calls add to totalJunkedFrames: `fit.voxel_concat_info`) those models have no nested
+point there -- 'gaussian-elliptical' still has --, and the run says so for 'on'. (The user's
+sessions have none: his concatenation's junkFrames and totalJunkedFrames are 0.)
+
+**Constraints.** The Gaussian is fitted within the model's own constraints on x, y and the width
+(`fit.nested_params_info`: the model's paramsInfo's first three -- every model's first three
+are x, y and a width; with the default constraints pRF_gaussian's own, but for
+pRF_elliptical's one-pixel floor; no second constraint dialog), so its point lies inside them; the
+other values are inside the default constraints too, **on a bound** for the surround gains of
+gaussian-diffs, gaussian-divs and the divNorms (0, their minimum), DoG-CSS's surroundAmplitude (0,
+its maximum) and the elliptical sigmaRatio (1, its minimum) -- the nested point is exactly the
+Gaussian only there. levenberg-marquardt (lsqnonlin's trust-region-reflective as ported) starts
+on a bound as anywhere feasible -- it replaces only an infeasible start --: a component on its
+bound whose gradient points into the box is scaled by 1 (definev's unbounded side), so the steps
+move it off the bound, and its finite-difference step is taken into the box; where the gradient
+points out it stays (the constrained optimum along it). nelder-mead-bnd's transformation (lb +
+z^2) is flat at a bound and fminsearch's initial simplex moves a zero coordinate by 0.00025
+(6.25e-8 in the parameter): from the nested point it refines x, y and the width but explores the
+surround little -- it keeps the fit at or above the Gaussian, levenberg-marquardt explores from
+there. (Moving the point inside by a small amount would not help -- the simplex then spans ~10 %
+of a small value -- and by a large one it would no longer be the Gaussian.) Plain nelder-mead has
+no constraints. A nested point beyond a bound of an algorithm with constraints -- only where the
+user's constraint dialog excludes the nested value, e.g. css >= 1.5 -- is moved onto the bound
+(the least move into the box; optim_info 'nestedStartClipped'); it is then no longer the
+Gaussian. pRF_elliptical's nested fit starts at the best of the nested point and the shape grid
+made around it (`Model.start_candidates`, as the usual start's), the point itself first (taken on
+a tie), so its start is never worse than the Gaussian.
+
+**pRFFit** (``nested``: the Gaussian's fit -- a pRFFit struct or dict with ``params``, with the
+library ``hrfIndex``, optionally ``r2`` -- or its parameter vector): after the usual start's fit
+(in the canonical form), the nested fit (with the library the Gaussian's HRF fixed, a forced
+hrfIndex that one; ValueError where the Gaussian's hrfIndex is missing), its end in the canonical
+form; the two ends compared by the optimizer's own objective as getModelResidual computes it
+(levenberg-marquardt's sum of squares, nelder-mead's -corr), each with its HRF: the lower kept --
+the usual end on a tie or where the nested end is NaN, the nested where only the usual is NaN --;
+then the library's re-check on the kept end, as before. Every optimizer accepts only improvements
+of its start (lsqnonlin steps that lower the sum of squares; fminsearch's best vertex), so the
+kept objective is at most the nested point's, which is the Gaussian's to rounding: **the kept fit's
+r2 is at least the Gaussian's**, rounding aside (`test_kept_fit_never_below_the_gaussian`: every
+model with a nested point under levenberg-marquardt, nelder-mead and nelder-mead-bnd for the two of
+the comparison, within 1e-9). The fit gets ``nestedStartWon`` (1 the nested end, 0 the usual, NaN no
+nested point), optim_info 'nestedStart' (the start used), 'nestedStartWon', 'nestedStartClipped',
+'nestedHrfIndex', 'nestedValues' (the two objectives), 'nested' (that optimizer's
+'fval'/'resnorm', 'exitflag', 'output', 'lean' and the start candidates'; 'error' where the nested
+fit raised -- the usual end then kept: the nested start never costs a fit that would succeed
+without it) and 'gaussianR2'; the
+verbose line ends with " nestedStartWon=1 (Gaussian r2=0.43)". Without ``nested`` nothing changes.
+Ignored by prefitOnly, returnPrefit and getModelResponse.
+
+**A local optimum, fixed** (`test_a_local_optimum_fixed`): divNorm-neural with the library
+(levenberg-marquardt, quick prefit; bars in eight directions, 33 x 33 pixels of 0.625 deg, 108
+frames) on a noisy Gaussian voxel (x -2.5, y 2.5, SD 1 deg, library HRF 3, noise 0.9 times the
+signal's SD, seed 12): the Gaussian's r2 0.569, the usual start's end 0.541 (the same with the lean
+objective off: a basin, not rounding), the plain fit after the library's re-check 0.549; from the
+nested start 0.570, kept. In a scratch search on the same stimulus (300 Gaussian truths, centres
+within +-7 deg, SD 0.6-3 deg, random library HRF, noise 0.6-1.5 times the signal's SD,
+levenberg-marquardt, quick prefit) divNorm-neural's usual end lay more than 0.005 below the
+Gaussian's r2 in 19 of 300 voxels with the library and 4 of 300 with the canonical HRF; with the
+nested start none, every kept fit at the Gaussian's r2 or above.
+
+**The driver** (pRF.m's run): per scan, where the setting is on and the scan's model contains
+the Gaussian in the voxels' calls (`fit.nested_start_applies`), the circular Gaussian's own first
+call after the model's -- a normal pRFFit of rfType 'gaussian' with the run's settings
+(`fit.nested_fit_type_params`: algorithm, hrfType, quickPrefit, the HRF, filtering and stimulus
+settings, verbose off) and `fit.nested_params_info`; its prefit (with the library the joint one)
+--, then each voxel's Gaussian fit and the model's fit with it (`driver._fit_voxels`: quiet but for
+its warnings, which the scan's messages relay once per text). The worker processes get the
+Gaussian's fitTypeParams, prefit, paramsInfo and concatInfo in their static data (its prefit as
+one more memory-mapped .npy, `nestedPrefitModelResponse.npy`); each voxel's result then has its
+hrfIndex (NaN with the canonical HRF) seventh and its nestedStartWon eighth. Each scan's d gets
+`nestedStartWon` (`driver.NESTED_WON_FIELD`: 1 x voxels in d.params' order, 1 / 0 / NaN, after
+canonicalModel and the library's fields). A run that uses it says once, at the end of prepare
+(mlr.warn, before the model notes: `driver.NESTED_START_NOTE`): "(pRF) Nested start
+(nestedStart 'auto': on for rfType 'divNorm-neural'): every voxel is also fitted from its
+circular Gaussian fit -- the model at surround gain 0, where its time course is the Gaussian's --
+and the better of the two ends is kept (d.nestedStartWon: 1 that end, 0 the usual start's), so
+that no fit ends below the Gaussian it contains (fits of such models can stop in local optima
+there). Cost: per voxel a Gaussian fit and a second fit of the model (roughly twice the time),
+per scan the Gaussian's own prefit, 0.76 GB (scan 1: 7623 grid points x 20 HRFs x 1244 frames,
+float32), held in this process while the scan is fitted and written once more to the worker
+processes' temporary folder" (the numbers the run's: the largest scan's). With 'on' where a
+scan's model does not contain the Gaussian ('gaussian' itself, junk frames) or for a prefit-only
+run, it says why the nested start is not used. 'auto' with MATLAB's models says nothing new.
+**Memory**: the Gaussian's prefit is as large as a 'gaussian' run's -- 76 MB canonical (float64),
+0.76 GB with the library (float32) at the user's 1,244 frames and the full prefit --, held in the
+GUI process beside the model's while the scan is fitted (with the library a peak of roughly 2 x
+0.76 GB of prefits there), and a second .npy of that size in the pool's temporary folder ($TMPDIR);
+the workers map it (shared pages). **Time**: on the mini session's three voxels (quick prefit)
+divNorm-neural's runs took 1.3-2.7 times as long as before (the Gaussian's prefit included);
+per voxel a Gaussian fit (cheap) and a second fit of the model.
+
+**Continue and saveAnalysis' Merge** (one analysis holds, per scan, the fits of one fitting
+procedure). A continued run (`params.mergeAnalysis`) whose scan the analysis holds fits of made
+otherwise -- with the nested start (its d has nestedStartWon: `merge.nested_start_used`) or
+without -- **follows the analysis** where its params have no nestedStart of their own (MATLAB's
+analyses, the port's from before the option, a script's: "(pRF) Continuing analysis 'pRF': the
+voxels of its scan 1 were fitted with the nested start, so the new voxels are fitted with it too
+(these settings have no nestedStart of their own)") and **is refused** where they have one
+("(pRF) Analysis 'pRF' cannot be continued with these settings: the voxels of its scan 1 were
+fitted with the nested start and these settings fit without it (nestedStart 'off') -- one
+analysis holds the fits of one fitting procedure. Nothing was computed."), as is an analysis
+whose view and file disagree (`driver._continue_nested`). pRFGUI's 'Continue existing analysis?'
+continues with the analysis' own params, which hold the setting its fits were made with, or none:
+it never meets the refusal. pRFMergeParams refuses to join, for a scan both hold fits of, fits
+with and without it (`merge.NestedStartMismatch`, a ModelMismatch, reported by saveAnalysis'
+Merge as its other refusals: "(pRFMergeParams) Not merged: for scan 1 the analysis in the file
+holds fits made with the nested start (nestedStart), this analysis fits made without it -- ...
+The file is unchanged; ...") and joins d.nestedStartWon as d.params (the new voxels, then the
+file's voxels the new run did not compute).
+
+**crossval.py**: a plan whose fitTypeParams turn the option on (as the driver reads them; the
+model containing the Gaussian in the concatenation) has `plan.gaussian`, a plan of rfType
+'gaussian' with the same folds (fit.nested_fit_type_params, fit.nested_params_info); each fold's
+`prepare()` makes its training first call too (its prefit: `memory()`'s 'nestedBytes', counted in
+`memory_report()`), `fit(series)` fits the voxel's Gaussian on the training runs first
+(`gaussian_fit`) and the model from both starts (its result has 'nestedStartWon' and 'gaussian'),
+`static()` carries the Gaussian to the FitPool's workers, `release()` frees both. Two models on
+the same voxels share one Gaussian per fold: `prepare_cv(..., gaussian=other_plan.gaussian)`
+(same folds, frames, algorithm, prefit grid and hrfType, else ValueError), the Gaussian's fold
+fit given to both (`fold.fit(series, nested=g)`): its prefit computed and its fit made once per
+fold. No leakage: the Gaussian's fold fit sees the training runs only (a held-out run's data
+changed: the same Gaussian and model fits, bit for bit), and a fold refuses a Gaussian fit made on
+other runs. `fold.fit(series, nested=False)` fits without it; a plan whose option is off fits as
+before.
+
+**What stays bit for bit** (2026-12-04, against the source before this option, the main
+session's copy): a driver-level differential check (a scratch script, the old and the new source
+each in its own process on copies of the mini session: `driver.pRF` for every MATLAB rfType and
+'gaussian-elliptical' x both hrfTypes x the three algorithms -- 45 runs, gaussian-hdr with the
+canonical HRF only, 3 voxels each, the quick prefit, the params from each source's own pRFGUI
+defaults ('auto'), one worker, two for nelder-mead-bnd) gave the same d (every field, the
+stimulus images included), overlays (data, params, settings) and messages -- 108.5 million
+values bit for bit; the analyses' params differ only by pRFFit's new field nestedStart 'auto'
+(the dialog's row). 'divNorm-neural' changed as intended: d.nestedStartWon and the note; with
+levenberg-marquardt the nested start's end was kept in 1 of 3 voxels with each HRF type (r2
++0.0007 canonical, +0.0004 library), with nelder-mead and nelder-mead-bnd in none (r2
+unchanged); every voxel's r2 at least 0.0095 above the 'gaussian' run's. Changed expectations of
+existing tests: tests/test_prf_divnorm_neural.py (test_messages, test_analysis_and_prf_plot: the
+nested start's note first for a fitting divNorm-neural run), tests/test_prf_reference.py and
+tests/test_prf_hrflibrary_app.py (the port-only fit rows: nestedStart too).
+
 ### pRF analysis (v2): the application side -- differences from MATLAB
 
 The port of gru/plugins/pRFv2's stimulus images (helpers/pRFGetStimImageFromStimfile.m and
@@ -5207,6 +5416,12 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   'GLMsingle library'; kept with the analysis, unlike numWorkers; the read-only display shows it,
   'canonical' for params without it): "the port's own HRF option 'GLMsingle library'" above, its
   part "The application side of the HRF option".
+* **nestedStart** (mrPyTools' own row of pRFFit, right after quickPrefit: 'auto', the default --
+  on for 'divNorm-neural', off for every other rfType --, 'on' or 'off'; kept with the analysis;
+  the read-only display shows it, 'auto' for params without it; not in pRFFitParamsOnly's dialog,
+  whose interrogator fits from the usual start only): "the port's own option nestedStart" above.
+  tests/test_prf_reference.py compares MATLAB's rows with the port's without it and checks its
+  place.
 
 #### pRFPlot
 
