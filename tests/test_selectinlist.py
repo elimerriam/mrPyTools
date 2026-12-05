@@ -190,15 +190,19 @@ def test_nothing_to_choose_and_unknown_types(sv, headless_ui, monkeypatch):
 
 
 def test_scan_entries_are_matlabs_sprintf():
-    """sprintf('%i:%s (%s)', i, description, file): sprintf takes the values of its arguments
-    in turn, and an empty one has none -- with an empty description the file name fills the
-    first %s and the text stops before the %s left without a value."""
+    """sprintf('%i:%s (%s)', i, description, file): an empty text fills its %s with nothing
+    (his MATLAB, 2026-12-05: sprintf('[%s|%s]', '', 'x') is '[|x]'); an empty number has no
+    value -- sprintf takes the values of its arguments in turn, so with a description [] the
+    file name fills the first %s and the text stops before the %s left without a value."""
     assert S.scan_entry(1, "cw", "run01.nii") == "1:cw (run01.nii)"
-    assert S.scan_entry(2.0, "", "run02.nii") == "2:run02.nii ("
+    assert S.scan_entry(2.0, "", "run02.nii") == "2: (run02.nii)"
     assert S.scan_entry(3, None, "x.nii") == "3:x.nii ("
     assert S.scan_entry(4, np.zeros((0, 0)), "y.nii") == "4:y.nii ("
-    assert S.scan_entry(5, "", "") == "5:"
+    assert S.scan_entry(5, "", "") == "5: ()"
     assert S.scan_entry(6, "a b: c", "z.nii") == "6:a b: c (z.nii)"
+    assert S.scan_entry(7, None, None) == "7:"
+    assert S.scan_entry(8, "", None) == "8: ("
+    assert S.scan_entry(9, np.zeros((1, 0)), "") == "9: ("
     assert S.list_entries(None, "nonsense") is None
 
 

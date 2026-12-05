@@ -9,7 +9,16 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-05 (evening), session 15 part 3: **a port of gru's setStimfile** (his
+Last updated: 2026-12-05 (evening, later), session 15 part 4: **his runs read** --
+setstimfile_check recorded (MATLAB R2025b Update 7, 15:31): 24 of the 25 reference tests passed
+at once, MATLAB's error cases as predicted; the one difference (groupInfo of an unknown group name:
+MATLAB prints viewGet's own line before groupInfo's) fixed, now 25 of 25; his
+**`sprintf('[%s|%s]', '', 'x')` = '[|x]'** settled the selectInList question -- an empty text
+prints nothing, so a scan with the description '' is listed '1: (run01.nii)' as in MATLAB (the
+port showed '1:run01.nii ('); the GUI tests 191 of 191 (15:19-15:30, the four new Set Stimfiles
+tests among them). Left: the non-GUI command of (f) (not run), the click-throughs (Open items
+00000 (c)-(f)) and the next tutorial's topic ("What session 15 part 4 did"). Before: 2026-12-05
+(evening), session 15 part 3: **a port of gru's setStimfile** (his
 request mid-turn; his answers: terminal command + script function + a window dialog, MATLAB's
 traps fixed): `mrpytools set-stimfile [session]`, `set_stimfile(session, association=...)`,
 Edit > Scan > Set Stimfiles...; reviewed (a working non-mgl link was lost on y/OK as in MATLAB:
@@ -149,6 +158,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-05 (session 15 part 4, his runs read): all sixteen parts pass, 3778 passed, 511 skipped (no data folders; the suite setstimfile compared: 25 of 25).
    On 2026-12-05 (session 15 part 3, setStimfile): all sixteen parts pass, 3753 passed, 536 skipped (no data folders; the 25 setstimfile reference tests wait for his MATLAB run).
    On 2026-12-05 (session 15 part 2, tutorials 2-3): all sixteen parts pass, 3652 passed, 511 skipped (no data folders).
    On 2026-12-05 (session 15, `mrpytools init` and tutorial 1): all sixteen parts pass, 3621 passed, 511 skipped -- **without
@@ -195,6 +205,32 @@ MATLAB's to 3e-16); next the click-through.
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
 
+## What session 15 part 4 did (2026-12-05, evening): his runs read; two MATLAB differences fixed
+
+- **His runs** (2026-12-05): the GUI tests, **191 passed**, 0 failed, 0 skipped (15:19:39-15:30:50,
+  validation/out/gui_results.xml; the four new Set Stimfiles tests and the Edit Stimfile ones
+  among them); **setstimfile_check** in MATLAB R2025b Update 7 (mrTools 987169c094):
+  validation/reference_setstimfile.mat, 24 kB, sha256 e1258f0e2c27, recorded in the manifest
+  (`tools/reference_manifest.py --update setstimfile`). The non-GUI command of Open items 00000
+  (f) was not run (no validation/out/session15c.xml, and test_setstimfile.py is not in his
+  .pytest_cache).
+- **setstimfile: 24 of 25 at once** -- the 22 setStimfile cases (MATLAB's traps: Enter saving,
+  typos and capitals unlinking, prefixed names misnumbered, two stimfiles with one number, links
+  that are no listed stimfile replaced) and scanInfo's rows as predicted. The difference:
+  `groupInfo('NoSuchGroup')` prints **two** lines, viewGet's '(viewGet) Could not find group:
+  NoSuchGroup' (viewGet 'groupNum') and then '(groupInfo): No group NoSuchGroup'; the port's
+  edit/info.py `group_info_lines` returned the second only (and sent the first to the log). Now
+  both, in order; 25 of 25. setStimfile in a session whose first group is not named Raw prints
+  both, as MATLAB.
+- **His `sprintf('[%s|%s]', '', 'x')` = '[|x]'**: an empty text fills its %s with nothing; only
+  an empty number gives sprintf no value (the reviewer's reading). core/selectinlist.py
+  `scan_entry` had dropped empty texts too: a scan with the description '' is now listed
+  '1: (run01.nii)' (was '1:run01.nii ('), both empty '1: ()'; a description `[]` (None or an
+  empty array here) still '1:run01.nii (' as in MATLAB. docs/differences.md's selectInList row
+  says so, with his evidence; edit/info.py's groupInfo text already followed MATLAB's rule.
+- Suite: all sixteen parts pass, 3778 passed, 511 skipped (the 25 setstimfile reference tests
+  now compare).
+
 ## What session 15 part 3 did (2026-12-05): setStimfile; Scan Info's stimfiles
 
 - **His request** (mid-turn): "a port of the setStimFile function, which associated MGL stimfiles
@@ -237,7 +273,7 @@ MATLAB's to 3e-16); next the click-through.
   text argument** ('1:run01.nii (' for an empty description) -- the reviewer's evidence (his
   references: mlrDispElapsedTime's `sprintf('%s%i sec ', '', 9)` gives '9 sec') says only empty
   numbers are dropped, so MATLAB would show '1: (run01.nii)': one line in MATLAB settles it
-  (Open items 00000 (f)).
+  (Open items 00000 (f)). Settled by his run ('[|x]'): fixed in part 4.
 - Suite: all sixteen parts pass, 3753 passed, 536 skipped.
 
 ## What session 15 part 2 did (2026-12-05): tutorials 2 and 3; mrAlign's data-safety fixes
@@ -1247,7 +1283,7 @@ their four failures):
 | menus | **every item of mrLoadRet's menus (with GLM_v2 and mlrAnatomy) is ported** -- no placeholder left (session 11: ROI > Convert > Convert cortical depth / Convert coordinates, ROI > Show > Set Group, File > Base anatomy > Use current scan / Export surface, File > ROI > Load from volume directory / Import, Edit > Scan > Dicom Info / Edit Stimfile / View in mlrVol, GLM_v2's Copy / Paste sform and the four Transforms dialogs editable, File > Print..., Window > New Window). Before: Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8); File > Base anatomy and File > ROI built from the registry (session 9); ROI > Transform, Edit > Overlay > Copy overlay(s)... / Paste Overlay as GLM_v2's, selectInList's lists for View > Remove Many, ROI > Remove > Many, File > ROI > Save Many, Set many overlays (session 10). Options inside ported dialogs that are not: the "not ported" row |
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
-| setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **his MATLAB run (setstimfile_check), GUI tests and click-through pending** (Open items 00000 (f)) |
+| setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his GUI tests pass (191 of 191); **the click-through pending** (Open items 00000 (f)) |
 | tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data (his runs: Open items 00000 (e)). Next tutorials: not chosen yet (averaging/concatenating and a corAnal suggested) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
@@ -1311,25 +1347,19 @@ their four failures):
    copy of a canonical volume (never ~/dataLocal/freesurfer's own files: Set Base Coordinate Frame
    and Import FreeSurfer subject write there); check that Save Alignment with a MotionComp run as
    source is refused with the new message; his read of both tutorials.
-   (f) **Session 15 part 3 (setStimfile, Scan Info)**: in MATLAB (mrLoadRet not running; writes
-   only validation/out/setstimfile/ and validation/reference_setstimfile.mat), one line at a time:
-   ```matlab
-   addpath ~/proj/mrPyTools/validation
+   (f) **Session 15 part 3 (setStimfile, Scan Info)**. DONE 2026-12-05 ("What session 15 part 4
+   did"): setstimfile_check in MATLAB (15:31; 24 of 25, the difference fixed: 25 of 25), the
+   sprintf line ('[|x]': selectInList's entry fixed), the GUI tests (191 of 191, 15:19-15:30).
+   **Left**: the non-GUI tests on his Mac (test_setstimfile.py changed in part 4), venv active:
    ```
-   ```matlab
-   setstimfile_check
+   python -m pytest tests/test_tutorials.py tests/test_setstimfile.py tests/test_setstimfile_reference.py tests/test_selectinlist.py tests/test_align_fileops.py tests/test_align_export.py tests/test_edit_info.py --require-reference -rs --junitxml=validation/out/session15c.xml
    ```
-   then `python tools/reference_manifest.py --update setstimfile` and
-   `python -m pytest tests/test_setstimfile_reference.py --require-reference -rs`; and, for the
-   selectInList question, the output of this one line in MATLAB:
-   ```matlab
-   sprintf('[%s|%s]', '', 'x')
-   ```
-   ('[|x]' means empty text prints nothing, as the reviewer says; '[x|]' means it is dropped, as
-   core/selectinlist.py assumes). The GUI tests (the whole file, as in (a)). Click-through on a
+   and a click-through on a
    COPY of a session: Edit > Scan > Set Stimfiles... (a scan linked to an event-times file keeps
    it), `mrpytools set-stimfile <copy>` in a terminal (y, q, a typo), Edit > Scan > Info on a Raw
-   and a MotionComp scan (the stimFilenames rows, the .mat params).
+   and a MotionComp scan (the stimFilenames rows, the .mat params). (What he ran: in MATLAB
+   `addpath ~/proj/mrPyTools/validation`, `setstimfile_check`; then `python
+   tools/reference_manifest.py --update setstimfile` -- done by the main session from his file.)
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -2729,6 +2759,7 @@ recorded ones.
 | pRF (v2): the stimulus redraw (session 12 parts 5-8) | prf_check.m part A (his runs, 2026-12-02 12:53 and 16:04: MATLAB R2025b, mgl 3) | the port's 'metal' renderer equals MATLAB's redraw on stim04-07: 0 of 3,483,648 pixels differ each; the saved mgl 2 images against the 'opengl' renderer: 0.007-0.040 % (docs/differences.md) |
 | pRF (v2): the fitting core and the application (session 12 parts 5-8) | prffit_check.m and prf_check.m (his runs, 2026-12-02 15:36 and 16:04) | HRFs, model files, scaleAndOffset, filtering, residuals to 1e-11-1e-12; fminsearchbnd, lsqnonlin; 26 voxels x 3 algorithms and 7 rfTypes x 5 voxels within the derived tolerances (tests/test_prf_fit_reference.py); pRF_DoG_CSS.m directly; the probe = the original pRFFit; stim cells, dialogs, pRF on both groups, pRFPlot, getVoxelRestriction (tests/test_prf_reference.py) |
 | interpolation: the Inf rules inferred from F2e (session 12 part 6) | interp_check.m part F2f (his run, 2026-12-02 12:49) | every probe as inferred |
+| setStimfile, groupInfo's text, scanInfo's stimfile rows (session 15 part 3) | setstimfile_check.m (his run, 2026-12-05 15:31: MATLAB R2025b, the lab's gru setStimfile.m) | 25 tests: groupInfo's printouts, setStimfile's text and saved links in 22 cases (its traps as predicted, the port's fixes compared case by case), scanInfo's rows -- after one fix (an unknown group's two lines, session 15 part 4) |
 
 ## Archive: notes from sessions 1–10
 

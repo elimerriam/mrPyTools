@@ -452,6 +452,20 @@
       "script": "hrflib_check.m",
       "arguments": [],
       "recorded": "2026-12-04 08:00:08-05:00"
+    },
+    "setstimfile": {
+      "file": "reference_setstimfile.mat",
+      "sha256": "e1258f0e2c274c85b20b205be56f1ac6cd97e015691ce3139f2b993fd6148a78",
+      "size": 23589,
+      "created": "2026-12-05 15:31:33",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "e924b3522452a603c3e11bf7fd3ff08e54bb42e3",
+      "script": "setstimfile_check.m",
+      "arguments": [],
+      "recorded": "2026-12-05 15:33:13-05:00"
     }
   }
 }

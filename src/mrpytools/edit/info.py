@@ -389,8 +389,11 @@ def group_info_lines(v, group=None, verbose=0) -> list:
     %i %i] Volumes=%i`` (the frame period; the total frames); with ``verbose`` >= 1 the scan's
     sform: ``   scanSform:`` and its four rows (``   %0.3f %0.3f %0.3f %0.3f``), or ``
     scanSform: []``. ``group``: a number or a name (default: the view's current group); an
-    unknown name gives ``['(groupInfo): No group <name>']`` and a number out of range
-    ``['(groupInfo): No group number <n>']``, as MATLAB prints them. Nothing is printed here
+    unknown name gives viewGet's own message and groupInfo's, ``['(viewGet) Could not find
+    group: <name>', '(groupInfo): No group <name>']`` (MATLAB's viewGet 'groupNum' prints the
+    first, viewGet.m, before groupInfo.m:89 prints the second: recorded by setstimfile_check,
+    2026-12-05), and a number out of range ``['(groupInfo): No group number <n>']``, as MATLAB
+    prints them. Nothing is printed here
     (setStimfile prints the lines: edit/setstimfile.py); :func:`group_info_fields` is the dialog
     form (groupInfo's dispDialog).
 
@@ -406,9 +409,12 @@ def group_info_lines(v, group=None, verbose=0) -> list:
         group = view_get(v, "curGroup")
     if isinstance(group, str):
         name = group
-        group = view_get(v, "groupNum", name)
-        if is_empty(group):
-            return [f"(groupInfo): No group {name}"]
+        # (the name looked up without viewGet 'groupNum', whose own message for an unknown
+        #  group would go to the log as well: it is the first line returned instead)
+        names = [str(n) for n in (view_get(v, "groupNames") or [])]
+        if name not in names:
+            return [f"(viewGet) Could not find group: {name}", f"(groupInfo): No group {name}"]
+        group = names.index(name) + 1
     g = float(np.ravel(np.asarray(group, dtype=float))[0])
     if g < 1 or g > int(view_get(v, "numberOfGroups") or 0):
         return [f"(groupInfo): No group number {_i_text(g)}"]

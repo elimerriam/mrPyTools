@@ -347,7 +347,11 @@ def test_group_info_lines_formats(session):
         "1: wedges cw", "   Filename: run01.nii GroupName: Raw",
         "   Original Filename: a.nii Group: Raw", "   Original Filename: b.nii Group: MotionComp",
         "   junkFrames=[0] totalJunkedFrames=[0  0]"]
-    assert group_info_lines(v, "NoSuchGroup") == ["(groupInfo): No group NoSuchGroup"]
+    # an unknown name: viewGet 'groupNum''s message, then groupInfo's (his MATLAB, 2026-12-05)
+    assert group_info_lines(v, "NoSuchGroup") == ["(viewGet) Could not find group: NoSuchGroup",
+                                                  "(groupInfo): No group NoSuchGroup"]
+    assert group_info_lines(v, "raw") == ["(viewGet) Could not find group: raw",
+                                          "(groupInfo): No group raw"]   # (names match exactly)
     assert group_info_lines(v, 5) == ["(groupInfo): No group number 5"]
     assert group_info_lines(v, 0) == ["(groupInfo): No group number 0"]
     view_set(v, "newGroup", "MotionComp")

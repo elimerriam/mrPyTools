@@ -36,9 +36,10 @@ What differs from MATLAB on purpose:
   fails at ``preselection(preselected) = 1`` (selectInList.m:96; at ``~preselected``, :95, for
   NaN).
 
-Kept: a scan entry is MATLAB's ``sprintf('%i:%s (%s)', i, description, tSeriesFile)``: an empty
-description gives sprintf no value, so the file name takes the first %s and the text stops at
-the second -- '1:run01.nii (' (:func:`scan_entry`).
+Kept: a scan entry is MATLAB's ``sprintf('%i:%s (%s)', i, description, tSeriesFile)``
+(:func:`scan_entry`): an empty text description fills its %s with nothing -- '1: (run01.nii)'
+--, while an empty *number* (a description ``[]``) gives sprintf no value, so the file name
+takes the first %s and the text stops at the second -- '1:run01.nii ('.
 
 The callers: analysis/glmv2/dialogs.py (``_select_scans``: the scan list of glmAnalysisGUI),
 analysis/applymotioncomp.py, roi/transform.py, roi/commands.py (Save Many, Remove Many),
@@ -88,19 +89,25 @@ for _names, _entry in ((("scans", "scan"), ("Scans", None, "currentScan")),
 del _names, _entry, _n
 
 
-def _text(x) -> str:
-    """A viewGet string as sprintf's %s takes it: '' for an empty value."""
-    if x is None or (not isinstance(x, str) and is_empty(x)):
-        return ""
+def _sprintf_value(x):
+    """A viewGet value as sprintf takes it: a text -- even '' -- is one value (an empty text
+    prints nothing); an empty number (``[]``, read here as None or an empty array) is none."""
+    if isinstance(x, str):
+        return x
+    if x is None or is_empty(x):
+        return None
     return str(x)
 
 
 def scan_entry(i, description, tseries_file) -> str:
-    """``sprintf('%i:%s (%s)', i, description, tSeriesFile)`` as MATLAB writes it: sprintf takes
-    the values of all its arguments in turn and an empty one has none, so with an empty
-    description the file name fills the first %s and the text stops before the %s left without
-    a value -- '1:run01.nii (' (and '1:' when both are empty)."""
-    values = [s for s in (_text(description), _text(tseries_file)) if s]
+    """``sprintf('%i:%s (%s)', i, description, tSeriesFile)`` as MATLAB writes it. An empty text
+    fills its %s with nothing -- '1: (run01.nii)', '1: ()' -- (his MATLAB, 2026-12-05:
+    ``sprintf('[%s|%s]', '', 'x')`` is '[|x]'). An empty number has no value for sprintf, which
+    takes the values of its arguments in turn, so with a description ``[]`` the file name fills
+    the first %s and the text stops before the %s left without a value -- '1:run01.nii (' (and
+    '1:' when both are empty numbers)."""
+    values = [s for s in (_sprintf_value(description), _sprintf_value(tseries_file))
+              if s is not None]
     if len(values) == 2:
         return "%i:%s (%s)" % (int(i), values[0], values[1])
     if len(values) == 1:
