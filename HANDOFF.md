@@ -9,14 +9,19 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-05 (evening, later), session 15 part 4: **his runs read** --
+Last updated: 2026-12-05 (evening, 15:47): **his non-GUI tests after 3a0d7dc pass on his Mac --
+281 of 281** (setStimfile's, its MATLAB reference's with --require-reference, selectInList's,
+edit/info's, the tutorials' and mrAlign's file tests: validation/out/session15c.xml); he pushed
+(origin/main = 3a0d7dc). Every test run of session 15 is now done; left are the click-throughs
+(Open items 00000 (c)-(f)) and the next tutorial's topic. Before: 2026-12-05 (evening, later),
+session 15 part 4: **his runs read** --
 setstimfile_check recorded (MATLAB R2025b Update 7, 15:31): 24 of the 25 reference tests passed
 at once, MATLAB's error cases as predicted; the one difference (groupInfo of an unknown group name:
 MATLAB prints viewGet's own line before groupInfo's) fixed, now 25 of 25; his
 **`sprintf('[%s|%s]', '', 'x')` = '[|x]'** settled the selectInList question -- an empty text
 prints nothing, so a scan with the description '' is listed '1: (run01.nii)' as in MATLAB (the
 port showed '1:run01.nii ('); the GUI tests 191 of 191 (15:19-15:30, the four new Set Stimfiles
-tests among them). Left: the non-GUI command of (f) (not run), the click-throughs (Open items
+tests among them). Left then: the non-GUI command of (f), the click-throughs (Open items
 00000 (c)-(f)) and the next tutorial's topic ("What session 15 part 4 did"). Before: 2026-12-05
 (evening), session 15 part 3: **a port of gru's setStimfile** (his
 request mid-turn; his answers: terminal command + script function + a window dialog, MATLAB's
@@ -212,8 +217,8 @@ MATLAB's to 3e-16); next the click-through.
   among them); **setstimfile_check** in MATLAB R2025b Update 7 (mrTools 987169c094):
   validation/reference_setstimfile.mat, 24 kB, sha256 e1258f0e2c27, recorded in the manifest
   (`tools/reference_manifest.py --update setstimfile`). The non-GUI command of Open items 00000
-  (f) was not run (no validation/out/session15c.xml, and test_setstimfile.py is not in his
-  .pytest_cache).
+  (f) was not run then (no validation/out/session15c.xml, and test_setstimfile.py was not in his
+  .pytest_cache); he ran it after 3a0d7dc, at 15:46: 281 of 281 passed.
 - **setstimfile: 24 of 25 at once** -- the 22 setStimfile cases (MATLAB's traps: Enter saving,
   typos and capitals unlinking, prefixed names misnumbered, two stimfiles with one number, links
   that are no listed stimfile replaced) and scanInfo's rows as predicted. The difference:
@@ -1283,8 +1288,8 @@ their four failures):
 | menus | **every item of mrLoadRet's menus (with GLM_v2 and mlrAnatomy) is ported** -- no placeholder left (session 11: ROI > Convert > Convert cortical depth / Convert coordinates, ROI > Show > Set Group, File > Base anatomy > Use current scan / Export surface, File > ROI > Load from volume directory / Import, Edit > Scan > Dicom Info / Edit Stimfile / View in mlrVol, GLM_v2's Copy / Paste sform and the four Transforms dialogs editable, File > Print..., Window > New Window). Before: Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8); File > Base anatomy and File > ROI built from the registry (session 9); ROI > Transform, Edit > Overlay > Copy overlay(s)... / Paste Overlay as GLM_v2's, selectInList's lists for View > Remove Many, ROI > Remove > Many, File > ROI > Save Many, Set many overlays (session 10). Options inside ported dialogs that are not: the "not ported" row |
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
-| setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his GUI tests pass (191 of 191); **the click-through pending** (Open items 00000 (f)) |
-| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data (his runs: Open items 00000 (e)). Next tutorials: not chosen yet (averaging/concatenating and a corAnal suggested) |
+| setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his Mac's tests pass (GUI 191 of 191; the non-GUI ones 281 of 281 at 3a0d7dc); **the click-through pending** (Open items 00000 (f)) |
+| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Next tutorials: not chosen yet (averaging/concatenating and a corAnal suggested) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
 | pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
@@ -1338,9 +1343,10 @@ their four failures):
    before any dialog; `mrpytools gui <folder>`, File > Base anatomy > Load;
    (d) his read of the tutorial (screenshots of the two dialogs from (c) could go into it).
    Open to his veto: the main-session calls in Decisions, "His answers on the tutorials".
-   (e) **Session 15 part 2 (tutorials 2-3, mrAlign fixes)**: the GUI tests once more (the Qt file
-   dialogs and Load from volume directory now expand '~'), the same command as (a); the
-   tutorials' tests on his Mac (`python -m pytest tests/test_tutorials.py tests/test_align_fileops.py tests/test_align_export.py -rs`);
+   (e) **Session 15 part 2 (tutorials 2-3, mrAlign fixes)**. DONE 2026-12-05 on his Mac: the GUI
+   tests once more (191 of 191, 15:19-15:30, at e924b35: the '~' changes included) and the
+   tutorials' tests (in (f)'s run of 15:46: test_tutorials 16, test_align_fileops 87,
+   test_align_export 45, all passed). **Left**:
    a click-through of tutorials 2 and 3 on a COPY of a session (one run or two, copied with
    `cp -n` into a new folder as tutorial 1 shows, then `mrpytools init`): Full Motion Comp with
    sliceTimeCorrection unticked, Plots > Motion Correction Matrices, then the alignment with a
@@ -1349,12 +1355,15 @@ their four failures):
    source is refused with the new message; his read of both tutorials.
    (f) **Session 15 part 3 (setStimfile, Scan Info)**. DONE 2026-12-05 ("What session 15 part 4
    did"): setstimfile_check in MATLAB (15:31; 24 of 25, the difference fixed: 25 of 25), the
-   sprintf line ('[|x]': selectInList's entry fixed), the GUI tests (191 of 191, 15:19-15:30).
-   **Left**: the non-GUI tests on his Mac (test_setstimfile.py changed in part 4), venv active:
+   sprintf line ('[|x]': selectInList's entry fixed), the GUI tests (191 of 191, 15:19-15:30),
+   and after part 4's commit 3a0d7dc the non-GUI tests: **281 passed**, 0 failed, 0 skipped
+   (15:46:47, 31 s, validation/out/session15c.xml; every test collected ran: test_setstimfile 86,
+   test_setstimfile_reference 25 with --require-reference, test_selectinlist 10, test_edit_info
+   12, and (e)'s tutorial and mrAlign files), from
    ```
    python -m pytest tests/test_tutorials.py tests/test_setstimfile.py tests/test_setstimfile_reference.py tests/test_selectinlist.py tests/test_align_fileops.py tests/test_align_export.py tests/test_edit_info.py --require-reference -rs --junitxml=validation/out/session15c.xml
    ```
-   and a click-through on a
+   **Left**: a click-through on a
    COPY of a session: Edit > Scan > Set Stimfiles... (a scan linked to an event-times file keeps
    it), `mrpytools set-stimfile <copy>` in a terminal (y, q, a typo), Edit > Scan > Info on a Raw
    and a MotionComp scan (the stimFilenames rows, the .mat params). (What he ran: in MATLAB
