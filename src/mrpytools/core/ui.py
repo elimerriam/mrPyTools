@@ -850,9 +850,16 @@ def use_ui(ui):
 # mrParamsDialog's per-parameter callbacks
 # ==============================================================================================
 def _same_value(a, b) -> bool:
+    """Whether a field holds the same value as before, NaN equal to NaN: a field holding NaN (a
+    frame count read from a session, 'nan' typed) is not an edit at every callback round (mrInit's
+    group dialog took its old scan's values into the new scan at a scan switch). Text and other
+    values without NaN (isnan raises TypeError) are compared as they always were."""
     try:
         import numpy as np
-        return bool(np.array_equal(np.asarray(a), np.asarray(b)))
+        try:
+            return bool(np.array_equal(np.asarray(a), np.asarray(b), equal_nan=True))
+        except TypeError:
+            return bool(np.array_equal(np.asarray(a), np.asarray(b)))
     except Exception:  # noqa: BLE001
         return a == b
 

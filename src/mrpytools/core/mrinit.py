@@ -22,13 +22,17 @@ MATLAB works in the current directory; ``home_dir`` (default: the current direct
 session directory. Parameter structs are dicts with MATLAB's field names (``paramInfo``
 included, as mrParamsDefault returns it); grouped fields are lists, one entry per scan.
 
-Dialogs go through ``mlr.ask`` (see core/mlr.py): the params dialogs as
+Dialogs go through ``mlr.ask`` (see core/mlr.py): the session dialog as
 ``mlr.ask(title, paramsInfo, defaults)`` where ``defaults`` is exactly what MATLAB's
-mrParamsDefault returns -- so without a GUI, mrInit() behaves like ``defaultParams=1``.
-askuser questions as ``mlr.ask(question, ["Yes", "No"], default)`` with default "No" where the
-answer is destructive (overwrite mrSession.mat, rewrite NIfTI headers, replace Readme.txt) and
-"Yes" for continuing into an existing directory (makeEmptyMLRDir aborts anyway if it already
-holds an mrSession.mat).
+mrParamsDefault returns; the group dialog ('Choose group parameters', one row per parameter and
+a scan stepper) with the rows and the scan-1 values of :class:`MrInitGroupDialog`, which keeps
+the per-scan values and runs mrInit's callbacks (mrInitJunkFrames, mrInitCopyParameters) -- so
+without a GUI, mrInit() behaves like ``defaultParams=1``. In a window: ``mrpytools init
+[session]`` (gui/initapp.py). askuser questions as ``mlr.ask(question, ["Yes", "No"],
+default)`` with default "No" where the answer is destructive (overwrite mrSession.mat -- unless
+``overwrite=True/False`` decides --, rewrite NIfTI headers, replace Readme.txt) and "Yes" for
+continuing into an existing directory (makeEmptyMLRDir aborts anyway if it already holds an
+mrSession.mat).
 """
 
 from __future__ import annotations
@@ -48,12 +52,13 @@ from .mlrutil import datestr_now
 from .prefs import get_pref
 from .validate import isscan
 
-__all__ = ["mr_init", "make_empty_mlr_dir", "mr_readme", "fix_frame_periods", "isgroup",
-           "put_on_top_of_list", "MR_LOADRET_VERSION"]
+__all__ = ["mr_init", "MrInitGroupDialog", "make_empty_mlr_dir", "mr_readme", "fix_frame_periods",
+           "isgroup", "put_on_top_of_list", "MR_LOADRET_VERSION", "SESSION_DIALOG_TITLE"]
 
 MR_LOADRET_VERSION = 4.7          # mrLoadRetVersion.m
 MIN_FRAME_PERIOD = 0.01           # s; outside [min, max] the user is asked (fixFramePeriods)
 MAX_FRAME_PERIOD = 100.0
+SESSION_DIALOG_TITLE = "Initialize session for mrTools"     # mrInit.m:79 (makeEmptyMLRDir's too)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -185,14 +190,26 @@ def isgroup(group):
 # ----------------------------------------------------------------------------------------------
 def mr_init(session_params=None, group_params=None, *, home_dir=None,
             just_get_params: bool = False, default_params: bool = False, make_readme: bool = True,
-            magnet=None, coil=None, pulse_sequence=None, subject=None, operator=None,
-            description=None, stimfile_match_list=None):
+            overwrite=None, magnet=None, coil=None, pulse_sequence=None, subject=None,
+            operator=None, description=None, stimfile_match_list=None):
     """[sessionParams groupParams] = mrInit(sessionParams,groupParams,...)
 
     Creates ``<home_dir>/mrSession.mat`` with a 'Raw' group holding every 3-D/4-D image in
     ``Raw/TSeries`` (and Readme.txt). Returns ``(session_params, group_params)`` (dicts), or
     ``(None, None)`` if cancelled / no scans.
+
+    ``overwrite`` (port only) decides what happens when mrSession.mat already exists: None
+    asks, as MATLAB's askuser (No without a GUI); True replaces it without asking (the old file
+    becomes mrSession.old.mat, as for Yes); False never replaces it (0 and 1 count as False and
+    True; anything else is refused with a TypeError before anything is asked or read -- a text
+    such as 'no' would otherwise be true). When the old file is kept,
+    '(mrInit) mrSession.mat already exists and was not overwritten: nothing saved' is said
+    (MATLAB says nothing then). A scan whose junkFrames + nFrames exceed its frames, or whose
+    junkFrames or nFrames is not a number of frames (NaN, Inf, negative), is saved as given,
+    with a warning (MATLAB saves it without one); so are abnormal frame periods the user keeps
+    (No to fixFramePeriods' question, the answer without a GUI).
     """
+    overwrite = _overwrite_choice(overwrite)
     home = os.path.abspath(os.path.expanduser(os.fspath(home_dir))) if home_dir else os.getcwd()
     session_file = os.path.join(home, "mrSession.mat")
     # MATLAB's 'load mrSession' (done when either params struct is missing and the file
@@ -220,7 +237,7 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
         if default_params:
             session_params = defaults
         else:
-            session_params = mlr.ask("Initialize session for mrTools", info, defaults)
+            session_params = mlr.ask(SESSION_DIALOG_TITLE, info, defaults)
         if is_empty(session_params):
             return None, None
         session_params = dict(session_params)
@@ -273,6 +290,7 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
                     "nFrames": as_row([float(x) for x in n_frames]),
                     "junkFrames": as_row([float(x) for x in junk_frames])}
         stim_names, stim_vols = _get_stim_files(os.path.join(home, "Etc"))
+        stim_match = None
         if stim_names:
             if is_empty(stimfile_match_list):
                 stim_match = _match_stim_files(stim_names, stim_vols, total_frames)
@@ -296,7 +314,16 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
         if default_params:
             group_params = defaults
         else:
-            group_params = mlr.ask("Choose group parameters", info, defaults)
+            # mrParamsDialog(paramsInfo,'Choose group parameters'): the per-scan rows switched by
+            # the scan stepper and mrInit's two callbacks are MrInitGroupDialog's; without a GUI
+            # the answer is its scan-1 values and params() is exactly ``defaults``
+            dialog = MrInitGroupDialog(scan_names, total_frames, descriptions, n_frames,
+                                       junk_frames, stim_match, info)
+            answer = mlr.ask(MrInitGroupDialog.TITLE, dialog.rows(), dialog.defaults())
+            if is_empty(answer):
+                return None, None
+            dialog.finish(dict(answer))
+            group_params = dialog.params()
         if is_empty(group_params):
             return None, None
         group_params = dict(group_params)
@@ -358,10 +385,12 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
         sp.totalFrames = float(np.ravel(hdr.dim)[4])
         sp.voxelSize = np.asarray(hdr.pixdim, dtype=float).ravel()[[1, 2, 3]].reshape(1, 3)
         scan_params.append(sp)
+        _warn_frames(i + 1, names[i], junk[i], nfr[i], hdr)
+        _warn_compressed(i + 1, names[i])
 
     if any(w != 0 for w in weird):
         scan_params = fix_frame_periods(scan_params, weird, MIN_FRAME_PERIOD, MAX_FRAME_PERIOD,
-                                        tseries_rel, home_dir=home)
+                                        tseries_rel, home_dir=home, warn_kept="(mrInit)")
 
     validated, aux = [], []
     stim = as_cell_items(group_params.get("stimFile")) if "stimFile" in group_params else None
@@ -376,7 +405,10 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
     groups = _build_groups(loaded, validated, aux if stim is not None else None)
 
     if os.path.isfile(session_file):
-        if _askuser("(mrInit) mrSession.mat already exists. Overwrite?", "No"):
+        # (port: overwrite=True / False answers MATLAB's askuser without asking)
+        replace = (_askuser("(mrInit) mrSession.mat already exists. Overwrite?", "No")
+                   if overwrite is None else overwrite)
+        if replace:
             # (a session open read-only refuses before the old file is moved: io/writeguard.py)
             from ..io.writeguard import check_write
             check_write(session_file, what="mrSession.mat")
@@ -387,6 +419,9 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
             matfile.savemat(session_file, {"session": session, "groups": groups})
             if make_readme:
                 mr_readme(session, groups, home_dir=home)
+        else:
+            # (MATLAB says nothing when the answer is No)
+            mlr.disp("(mrInit) mrSession.mat already exists and was not overwritten: nothing saved")
     else:
         mlr.disp("(mrInit) Saving new mrSession")
         matfile.savemat(session_file, {"session": session, "groups": groups})
@@ -394,6 +429,350 @@ def mr_init(session_params=None, group_params=None, *, home_dir=None,
         if make_readme:
             mr_readme(session, groups, home_dir=home)
     return session_params, group_params
+
+
+def _overwrite_choice(overwrite):
+    """mr_init's ``overwrite``: None, True or False (0 and 1 as False and True); anything else
+    raises TypeError -- bool('no') is True, and the old mrSession.mat would be replaced."""
+    if overwrite is None or isinstance(overwrite, (bool, np.bool_)):
+        return None if overwrite is None else bool(overwrite)
+    if isinstance(overwrite, (int, np.integer)) and overwrite in (0, 1):
+        return bool(overwrite)
+    raise TypeError(f"(mrInit) overwrite must be None, True or False, not {overwrite!r}")
+
+
+def _fmt_n(x) -> str:
+    """A frame count in a message: an integer as such, anything else as %g (NaN as MATLAB)."""
+    v = float(x)
+    return _nan_inf(v) or (str(int(v)) if v.is_integer() else f"{v:g}")
+
+
+def _warn_frames(scan, name, junk, n_frames, hdr):
+    """Port only: warn when junkFrames or nFrames is not a number of frames -- NaN, Inf or
+    negative ('(mrInit) Scan 2 (run02.nii): nFrames NaN is not a number of frames', one warning
+    per such value) -- or else when junkFrames + nFrames is more than the frames of the scan's
+    file (a 4-D image's dim(5), else 1) -- MATLAB saves such a scan without a word, and the
+    analyses then take frames junkFrames+1 .. junkFrames+nFrames past its last one
+    (averageTSeries.m:174, loadScan.m:111). The scan is saved as given."""
+    bad = False
+    for what, x in (("junkFrames", junk), ("nFrames", n_frames)):
+        if not (np.isfinite(x) and x >= 0):
+            mlr.warn(f"(mrInit) Scan {scan} ({name}): {what} {_fmt_n(x)} is not a number of "
+                     "frames")
+            bad = True
+    if bad:
+        return
+    dim = np.ravel(np.asarray(hdr.dim, dtype=float))
+    frames = float(dim[4]) if dim.size > 4 and int(dim[0]) >= 4 else 1.0
+    if junk + n_frames > frames:
+        mlr.warn(f"(mrInit) Scan {scan} ({name}): junkFrames {_fmt_n(junk)} + nFrames "
+                 f"{_fmt_n(n_frames)} = {_fmt_n(junk + n_frames)} is more than its "
+                 f"{_fmt_n(frames)} frame{'' if frames == 1 else 's'}")
+
+
+def _warn_compressed(scan, name):
+    """Port only: warn when a scan is a compressed NIfTI file (x.nii.gz). mlrImageGetAllFilenames
+    lists it (when there is no x.nii) and mrInit makes a scan of it as MATLAB's does, but its time
+    series cannot be read later -- cbiReadNiftiHeader: 'No support for zipped NIFTI-1 format
+    under Matlab' (io/nifti.py the same) -- and the session names the .gz file. Saved as given
+    (``mrpytools init`` refuses such a folder before its dialogs: gui/initapp.py)."""
+    if str(name).lower().endswith(".gz"):
+        mlr.warn(f"(mrInit) Scan {scan} ({name}) is a compressed NIfTI file: its time series "
+                 "cannot be read (in MATLAB neither). Decompress it in Raw/TSeries (gunzip) and "
+                 "make the session again")
+
+
+# ----------------------------------------------------------------------------------------------
+# mrInit's group dialog ('Choose group parameters')
+# ----------------------------------------------------------------------------------------------
+def _number(value, old):
+    """A number from the dialog (or a caller's answer) -- a float, an int, a 1-element array,
+    numeric text -- as a float; ``old`` for None (nothing given); NaN for anything that is no
+    number (mrParamsGet's NaN for a grouped numeric field that holds none, mrParamsGet.m)."""
+    if value is None:
+        return old
+    try:
+        a = np.ravel(np.asarray(value, dtype=float))
+    except (TypeError, ValueError):
+        return float("nan")
+    return float(a[0]) if a.size else float("nan")
+
+
+def _text(value, old):
+    """A text from the dialog (None: nothing given, ``old`` kept). ``old`` itself -- the value
+    the dialog was given and shows unedited, a description that is no text included (a number
+    in an mrSession.mat) -- stays as it is, as mrParamsDefault keeps it; anything else given that
+    is no text becomes its text."""
+    if value is None or value is old:
+        return old
+    return value if isinstance(value, str) else str(value)
+
+
+class MrInitGroupDialog:
+    """mrInit's second dialog, 'Choose group parameters' (mrInit.m:136-179), Qt-free: the state
+    MATLAB's mrParamsDialog keeps for its ``group=scanNum`` rows, and mrInit's two callbacks.
+
+    MATLAB's dialog shows one scan at a time: 'scanNum' (a stepper, not editable) picks the scan,
+    and the grouped rows -- 'name' and 'totalFrames' (not editable), 'description', 'nFrames',
+    'junkFrames' and, with mgl stimfiles in Etc, the 'stimFile' popup -- show that scan's values;
+    when scanNum changes, buttonHandler keeps what each row shows for the scan it showed and shows
+    the new scan's (mrParamsDialog.m:609-686). This class holds the per-scan lists; its rows
+    (:meth:`rows`) carry callbacks that a parameter dialog with field callbacks runs (core/ui.py
+    FieldCallbacks: QtUI's dialog, gui/paramsdialog.py), and ``mlr.ui.params_set`` shows a scan's
+    values in that dialog (mrParamsSet), as analysis/motioncompgui.py does for motion compensation
+    -- so the generic dialog needs no per-scan table of its own. The stimFile popup, a list per
+    scan, is switched by the dialog itself (core/paramsinfo.py ContingentPopup, which keeps each
+    scan's choice); its callback stores the choice of the scan shown.
+
+    mrInit's callbacks: 'junkFrames' runs mrInitJunkFrames (:meth:`junk_frames_changed`: nFrames
+    of the scan shown becomes totalFrames - junkFrames), the push button 'Copy parameters' runs
+    mrInitCopyParameters (:meth:`copy_parameters`). 'description' and 'nFrames' have callbacks
+    that store the edit for the scan shown (in MATLAB the dialog's group code keeps them). In the
+    callback round of a scan switch these three take nothing (:meth:`scan_num_changed`): MATLAB
+    runs no field callback then, and the round's values hold the old scan's rows.
+
+    Use: ``answer = mlr.ask(MrInitGroupDialog.TITLE, d.rows(), d.defaults())``, then
+    ``d.finish(answer)`` (the scan shown at OK, as the user left it) and ``d.params()`` -- the
+    group params in exactly the form mr_init returns them with default_params (mrParamsDefault /
+    mrParamsGet: per-scan lists and 1 x N rows). Without a GUI the answer is :meth:`defaults` and
+    :meth:`params` equals mrParamsDefault's struct.
+    """
+
+    TITLE = "Choose group parameters"                 # mrInit.m:178
+    COPY_TITLE = "Copy parameters to scans:"          # mrInit.m:292 (buttondlg's header)
+
+    def __init__(self, scan_names, total_frames, descriptions, n_frames, junk_frames,
+                 stim_match=None, info=None):
+        """The lists mr_init computes (one entry per scan; ``descriptions`` and ``scan_names``
+        kept as given), ``stim_match`` the stimFile popup's list per scan (None: no stimfiles)
+        and ``info`` the MATLAB-format paramsInfo, kept as the params' 'paramInfo'."""
+        self.names = list(scan_names)
+        self.n_scans = len(self.names)
+        if self.n_scans == 0:
+            raise ValueError("(mrInit) The group dialog needs at least one scan")
+        nan = float("nan")
+        self.total_frames = [_number(x, nan) for x in total_frames]
+        self.descriptions = list(descriptions)
+        self.n_frames = [_number(x, nan) for x in n_frames]
+        self.junk_frames = [_number(x, nan) for x in junk_frames]
+        self.stim_lists = (None if stim_match is None
+                           else [[str(s) for s in as_cell_items(m)] for m in stim_match])
+        #: each scan's stimFile choice (the first entry of its list until the user picks one)
+        self.stim_files = (None if self.stim_lists is None
+                           else [m[0] if m else "" for m in self.stim_lists])
+        self.info = info
+        self.scan = 1                     # the scan the rows show (scanNum)
+        #: the values of the callback round in which scanNum changed (scan_num_changed): the
+        #: other callbacks of that round take nothing from them (_edited)
+        self._switch_values = None
+
+    # -- the dialog's rows and values ----------------------------------------------------------
+    def rows(self):
+        """The dialog's paramsInfo: MATLAB's rows in MATLAB's order with its help texts
+        (mrInit.m:138-172), the grouped rows holding scan 1's value (``group=scanNum`` kept), each
+        with the callback of this class that keeps the per-scan values."""
+        n = self.n_scans
+        rows = [
+            ["scanNum", 1.0, "incdec=[-1 1]", f"minmax=[1 {n}]", "The scanNumber", "editable=0",
+             "callback", self.scan_num_changed],
+            ["name", self.names[0], "group=scanNum", "type=string", "editable=0",
+             "Names of scans"],
+            ["totalFrames", self.total_frames[0], "group=scanNum", "type=numeric",
+             "Number of frames in scan", "editable=0"],
+            ["description", self.descriptions[0], "group=scanNum", "type=string",
+             "Description of scans", "callback", self.description_changed],
+            ["nFrames", self.n_frames[0], "group=scanNum", "type=numeric",
+             "Number of frames to use in scan", "callback", self.n_frames_changed],
+            ["junkFrames", self.junk_frames[0], "group=scanNum", "type=numeric",
+             "Number of frames to junk at beginning of each scan", "callback",
+             self.junk_frames_changed],
+        ]
+        if self.stim_lists is not None:
+            rows.append(["stimFile", [list(m) for m in self.stim_lists], "group=scanNum",
+                         "Stimfile to use for this scan", "callback", self.stim_file_changed])
+        rows.append(["copy", "", "type=pushbutton", "callback", self.copy_parameters,
+                     "buttonString=Copy parameters", "Copy parameters to selected scans",
+                     "passParams=1"])
+        return rows
+
+    def defaults(self) -> dict:
+        """The values the dialog starts with: scan 1's."""
+        out = {"scanNum": 1.0}
+        out.update(self.shown_values(1))
+        if self.stim_files is not None:
+            out["stimFile"] = self.stim_files[0]
+        return out
+
+    def shown_values(self, scan=None) -> dict:
+        """What the grouped text and number rows show for ``scan`` (default: the scan shown):
+        name, totalFrames, description, nFrames, junkFrames."""
+        k = (self.scan if scan is None else int(scan)) - 1
+        return {"name": self.names[k], "totalFrames": self.total_frames[k],
+                "description": self.descriptions[k], "nFrames": self.n_frames[k],
+                "junkFrames": self.junk_frames[k]}
+
+    def _scan_of(self, values):
+        """The scan the dialog's scanNum names (a float, an int or a 1-element array), kept in
+        1..n; the scan shown last when the values hold none."""
+        try:
+            k = int(round(float(np.ravel(np.asarray(values["scanNum"], dtype=float))[0])))
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            return self.scan
+        return min(max(k, 1), self.n_scans)
+
+    def _take(self, scan, values):
+        """What the dialog's editable text and number rows show into ``scan``'s entries: its
+        description, nFrames and junkFrames as the user left them (buttonHandler stores what each
+        grouped field shows before it switches, mrParamsDialog.m:628-659)."""
+        k = scan - 1
+        if "description" in values:
+            self.descriptions[k] = _text(values["description"], self.descriptions[k])
+        if "nFrames" in values:
+            self.n_frames[k] = _number(values["nFrames"], self.n_frames[k])
+        if "junkFrames" in values:
+            self.junk_frames[k] = _number(values["junkFrames"], self.junk_frames[k])
+
+    # -- the callbacks -------------------------------------------------------------------------
+    def scan_num_changed(self, values):
+        """The scan stepper moved: the description, nFrames and junkFrames the rows show are kept
+        for the scan they showed, then the new scan's name, totalFrames, description, nFrames and
+        junkFrames are shown (mrParamsDialog.m:609-686, done by MATLAB's dialog for its grouped
+        rows). The stimFile popup was switched by the dialog before this runs.
+
+        A dialog calls every callback of a round with the same ``values`` (core/ui.py
+        FieldCallbacks: those of the fields that changed): they are kept, so that the callbacks
+        of description, nFrames and junkFrames take nothing in this round should their fields
+        look changed too -- the values hold the old scan's rows, and MATLAB runs no field
+        callback on a scan switch (buttonHandler runs only the callback of the control used,
+        mrParamsDialog.m:706-716)."""
+        self._switch_values = values
+        new = self._scan_of(values)
+        self._take(self.scan, values)
+        self.scan = new
+        mlr.ui.params_set(self.shown_values(new))
+
+    def _edited(self, values) -> bool:
+        """What the rows show, kept for the scan the values name; nothing in the round in which
+        scanNum changed (:meth:`scan_num_changed`). True when kept."""
+        if values is self._switch_values:
+            return False
+        scan = self._scan_of(values)
+        self._take(scan, values)
+        self.scan = scan
+        return True
+
+    def description_changed(self, values):
+        """The description of the scan shown was edited: kept for that scan."""
+        self._edited(values)
+
+    def n_frames_changed(self, values):
+        """nFrames of the scan shown was edited: kept for that scan."""
+        self._edited(values)
+
+    def junk_frames_changed(self, values):
+        """mrInitJunkFrames (mrInit.m:310-314): the junkFrames typed for the scan shown, and its
+        nFrames reset to totalFrames - junkFrames, shown with mrParamsSet (nothing in a round in
+        which scanNum changed: :meth:`scan_num_changed`)."""
+        if not self._edited(values):
+            return
+        k = self.scan - 1
+        self.n_frames[k] = self.total_frames[k] - self.junk_frames[k]
+        mlr.ui.params_set({"nFrames": self.n_frames[k]})
+
+    def stim_file_changed(self, values):
+        """The stimFile popup's choice, kept for the scan the values name. FieldCallbacks runs
+        the callbacks of the fields that changed in the rows' order, so after a scan switch this
+        runs after :meth:`scan_num_changed`, with the popup the dialog switched to the new scan's
+        list -- its choice is the new scan's own, so it is kept in that round too (nothing else
+        is taken from these values: they still hold the old scan's description, nFrames and
+        junkFrames)."""
+        if self.stim_files is None or values.get("stimFile") is None:
+            return
+        scan = self._scan_of(values)
+        self.stim_files[scan - 1] = _text(values["stimFile"], self.stim_files[scan - 1])
+
+    def copy_parameters(self, values):
+        """The 'Copy parameters' button, mrInitCopyParameters (mrInit.m:289-305): the scans to
+        copy to are chosen in a list of the scans' names (MATLAB's buttondlg: here
+        ``mlr.ui.select_from_list``; Cancel -- or OK with none chosen -- changes nothing); each
+        chosen scan gets the description and junkFrames of the scan shown, and its nFrames
+        becomes its own totalFrames - junkFrames. The stimfile is not copied, and the scan shown
+        is one of the chosen when ticked (its nFrames is reset too) -- both as MATLAB. Then the
+        scan shown's values are shown again (mrParamsSet). MATLAB keeps the callback's output, the
+        params struct, as the button's value after any press, Cancel included (the callback
+        returns its input then, mrInit.m:295; buttonHandler stores it, mrParamsDialog.m:544-548),
+        so MATLAB's group params hold that struct as 'copy' once the button was pressed; nothing
+        reads it, and params()['copy'] stays '' (mrParamsDefault's)."""
+        self._edited(values)
+        chosen = mlr.ui.select_from_list(self.COPY_TITLE, [str(x) for x in self.names])
+        if not chosen:
+            return None
+        k = self.scan - 1
+        for i in chosen:
+            j = int(i) - 1
+            if 0 <= j < self.n_scans:
+                self.descriptions[j] = self.descriptions[k]
+                self.junk_frames[j] = self.junk_frames[k]
+                self.n_frames[j] = self.total_frames[j] - self.junk_frames[j]
+        shown = self.shown_values()
+        mlr.ui.params_set({f: shown[f] for f in ("description", "nFrames", "junkFrames")})
+        return None
+
+    # -- the answer ----------------------------------------------------------------------------
+    def _whole(self, name, value):
+        """``value`` as one entry per scan when it is a grouped row's whole list -- the params'
+        own form, as mrParamsGet and default_params give it --, else None (one value: the scan
+        shown's). A text row's list or cell, a number row's list or array of more than one
+        value; one of another length than the scans' is refused."""
+        if name in ("description", "stimFile"):
+            whole = isinstance(value, (list, tuple)) or (isinstance(value, np.ndarray)
+                                                        and value.dtype == object)
+        else:
+            whole = isinstance(value, (list, tuple, np.ndarray)) and np.size(value) > 1
+        if not whole:
+            return None
+        items = (list(np.ravel(value, order="F")) if isinstance(value, np.ndarray)
+                 else list(value))
+        if len(items) != self.n_scans:
+            raise ValueError(f"(mrInit) {name}: {len(items)} values for {self.n_scans} scans")
+        return items
+
+    def finish(self, values):
+        """The dialog's answer at OK: the scan shown and its rows as the user left them (the other
+        scans' values are what the callbacks kept). An answer that gives a row one entry per scan
+        (a caller answering mlr.ask itself with the params' own form) sets every scan's value of
+        that row."""
+        scan = self._scan_of(values)
+        rest = dict(values)
+        for name, store, read in (("description", self.descriptions, _text),
+                                  ("nFrames", self.n_frames, _number),
+                                  ("junkFrames", self.junk_frames, _number),
+                                  ("stimFile", self.stim_files, _text)):
+            items = self._whole(name, rest.get(name)) if store is not None else None
+            if items is not None:
+                for k, x in enumerate(items):
+                    store[k] = read(x, store[k])
+                del rest[name]
+        self._take(scan, rest)
+        if self.stim_files is not None and rest.get("stimFile") is not None:
+            self.stim_files[scan - 1] = _text(rest["stimFile"], self.stim_files[scan - 1])
+        self.scan = scan
+
+    def params(self) -> dict:
+        """The group params as mr_init returns them (mrParamsDefault's / mrParamsGet's struct):
+        scanNum (the scan shown at OK), the names, totalFrames / nFrames / junkFrames as 1 x N
+        rows, the descriptions, each scan's stimFile choice (with stimfiles), copy '' and the
+        MATLAB-format paramInfo."""
+        out = {"scanNum": float(self.scan), "name": list(self.names),
+               "totalFrames": as_row(list(self.total_frames)),
+               "description": list(self.descriptions),
+               "nFrames": as_row(list(self.n_frames)),
+               "junkFrames": as_row(list(self.junk_frames))}
+        if self.stim_files is not None:
+            out["stimFile"] = list(self.stim_files)
+        out["copy"] = ""
+        out["paramInfo"] = self.info
+        return out
 
 
 def _relative_names(hdr: MatStruct, rel_path: str):
@@ -529,10 +908,16 @@ def _match_stim_files(names, vols, total_frames):
 # ----------------------------------------------------------------------------------------------
 # fixFramePeriods
 # ----------------------------------------------------------------------------------------------
-def fix_frame_periods(scan_params, weird, min_fp, max_fp, tseries_dir, home_dir=None):
+def fix_frame_periods(scan_params, weird, min_fp, max_fp, tseries_dir, home_dir=None, *,
+                      warn_kept=None):
     """fixFramePeriods: offer to rescale frame periods outside [min_fp, max_fp] by 1000 and, if
     accepted, rewrite pixdim(5)/xyzt_units in the files' headers (default answer: No).
-    ``tseries_dir`` as MATLAB passes it ('Raw/TSeries', relative to ``home_dir``)."""
+    ``tseries_dir`` as MATLAB passes it ('Raw/TSeries', relative to ``home_dir``).
+
+    ``warn_kept`` (port only; mr_init passes '(mrInit)'): when the answer is No -- also the
+    answer without a GUI, which a script never sees -- a warning with that prefix names the
+    frame periods kept, '(mrInit) Abnormal frame period(s) kept as they are: run01.nii 1500 s,
+    run02.nii 0.0015 s'; MATLAB says nothing. None: nothing said (importTSeries)."""
     question = ["Abnormal frame periods have been detected",
                 "Do you want to change the following values ?"]
     new = list(weird)
@@ -564,6 +949,9 @@ def fix_frame_periods(scan_params, weird, min_fp, max_fp, tseries_dir, home_dir=
                 hdr.xyzt_units = float(8 + space_unit)
                 scan_params[i].niftiHdr = hdr
                 nifti_io.write_header(hdr, filename)
+    elif warn_kept:
+        kept = [f"{scan_params[i].fileName} {w:g} s" for i, w in enumerate(weird) if w]
+        mlr.warn(f"{warn_kept} Abnormal frame period(s) kept as they are: {', '.join(kept)}")
     return scan_params
 
 

@@ -9,7 +9,14 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-04 (afternoon), session 14 part 5: **model comparison begun** -- his five
+Last updated: 2026-12-05 (night), session 15: **tutorials begun, and `mrpytools init`** -- his
+request "build some tutorials explaining how to use mrPyTools ... the first tutorial to explain how
+to init a new session given a bunch of nifti files"; mrInit was reachable from Python only, so (his
+choice) **MATLAB's two mrInit dialogs first** (`mrpytools init [session]`: the per-scan rows with
+the scanNum stepper, mrInitJunkFrames, mrInitCopyParameters), then **docs/tutorials/** (README +
+01_new_session.md, tested end to end by tests/test_tutorials.py); two Fable reviews (code; the
+tutorial read as a newcomer) found real problems, all fixed ("What session 15 did"); his GUI tests
+and click-through pending (Open items 00000). Before: 2026-12-04 (afternoon), session 14 part 5: **model comparison begun** -- his five
 decisions on notes/08 (Decisions, "His answers on model comparison"), the cross-validation core
 (src/mrpytools/analysis/prf/crossval.py: stratified folds, sub-concatenations, cvR2 / cvr, the
 sign-flip test; no leakage tested) and realistic truths from 200 of his V1 voxels
@@ -125,7 +132,9 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
-   On 2026-12-04 (session 14 part 5): 4015 passed, 38 skipped. Before (part 3): 3918 passed, 49 skipped (the AFNI suite afniprf6's 8 and the
+   On 2026-12-05 (session 15, `mrpytools init` and tutorial 1): all sixteen parts pass, 3621 passed, 511 skipped -- **without
+   the four data folders connected** (only ~/proj and the repository: the session-marked tests skip;
+   no full-data run yet this session). On 2026-12-04 (session 14 part 5): 4015 passed, 38 skipped. Before (part 3): 3918 passed, 49 skipped (the AFNI suite afniprf6's 8 and the
    MATLAB suite hrflib's 6 skip until he has run their scripts; prf1 = the reference tests --
    prffit, prf, hrflib, afniprf6 with the AFNI script's self-tests --, prf2 the driver-level
    ones, prf3 the rest), every one of the 26 MATLAB reference files present comparing. **Disk**:
@@ -166,6 +175,57 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 15 did (2026-12-04 night to 12-05): `mrpytools init` with mrInit's dialogs; tutorial 1
+
+His request: "build some tutorials explaining how to use mrPyTools. I would like the first tutorial
+to explain how to init a new session given a bunch of nifti files." Run in parallel with the
+model-comparison session (a9fa94c, 80b6238 landed meanwhile; this session committed only its own
+files).
+- **Found first**: `mr_init` (validated against MATLAB) was reachable from Python only -- the GUI
+  refuses a folder without mrSession.mat, no `mrpytools init`; the Qt parameter dialog did not
+  switch `group=scanNum` text/number rows, and mrInit's callbacks were MATLAB names that
+  FieldCallbacks never calls; a script got no messages and a silent No to "Overwrite?". **His four
+  answers** (Decisions, "His answers on the tutorials"): dialogs first (not the recommendation),
+  the reader's own files, Markdown in docs/tutorials/ with a test, newcomers + MATLAB notes.
+- **Design (main-session call, open to his veto)**: no generic `group=` support in the shared
+  dialog; mrInit's per-scan rows are a Qt-free state class, as motion compensation's
+  (analysis/motioncompgui.py, notes/05): core/mrinit.py `MrInitGroupDialog` (one method per MATLAB
+  callback: the scan switch, mrInitJunkFrames, mrInitCopyParameters; `mlr.ui.params_set`); the
+  stimFile popup was already switched per scan by core/paramsinfo.py ContingentPopup. With no GUI
+  the result equals default_params exactly (the phase1 MATLAB comparison unchanged).
+- **Built** (Fable implementer, then the main session): gui/initapp.py = `mrpytools init
+  [session]` (folder checked before Qt: Raw/TSeries, a usable image, **no .nii.gz** -- MATLAB's
+  mrInit accepts them but cbiReadNifti cannot read them --; QtUI without a main window; a last
+  line on stdout, exit status), cli.py `init`, gui/app.py's hint; gui/paramsdialog.py
+  `_commit_pending`: a typed, uncommitted text is committed before an arrow, push button,
+  checkbox, popup or OK acts (Qt buttons take no focus on a click -- the arrows on every platform,
+  the others on macOS -- so a description typed for scan 1 was lost at the stepper); mr_init
+  `overwrite=None/True/False`, warnings (junkFrames + nFrames > frames, non-finite frame counts,
+  compressed scans, abnormal frame periods kept).
+- **Two Fable reviews** (code; the tutorial read as a newcomer and as a MATLAB user) and one
+  fixer -- every finding confirmed: a NaN frame count leaked into other scans at a scan switch
+  (NaN != NaN made it an "edit" every round: core/ui.py `_same_value` and the dialog's `_same` now
+  NaN-equal; the state class ignores field callbacks in a scan-switch round); **the new GUI tests
+  had redefined `_choose` / `_type_into`, which would have broken ten existing session tests on
+  his Mac** (renamed; tests/test_hygiene.py now fails on a top-level name defined twice in a test
+  module); Ctrl-C did nothing while a dialog waited (SIGINT default around mr_init); hooks could
+  leak on an early error; the commit could run on a closed dialog; mlrImageGetAllFilenames'
+  rename hint proposed `.hdr` for a `.nii` (unreadable: Fixed on purpose, docs/differences.md);
+  the tutorial's Finder drag would have MOVED originals (Option-drag copies), `overwrite=True` in
+  a script drops the other groups (as MATLAB's `mrInit(sp,gp)`), `mkdir ~/data` was missing, and
+  more (all applied).
+- **docs/tutorials/** (README: conventions, safe commands; 01_new_session.md: layout and file
+  rules, dcm2niix, the dialogs, checking Readme.txt / `mrpytools info`, opening the session, the
+  script route, troubleshooting, "If you know MATLAB mrTools" notes). **tests/test_tutorials.py**
+  runs the tutorial's shell commands in bash with a scratch HOME on stand-ins for dcm2niix's
+  output, then its Python blocks unchanged, and compares Readme.txt and `mrpytools info` with
+  what the tutorial prints; ties dialog titles, field tables, quoted messages and menu labels to
+  the code; lints every command (cp/mv -n, one source, destination last, no wildcard, mkdir
+  without -p, gunzip only inside the session, no rm, harmless if cut at any space).
+- Suite: all sixteen parts pass, 3621 passed, 511 skipped (no data folders connected).
+  Not verified here: real Qt (the GUI tests), the dialogs coming to the front from Terminal,
+  Ctrl-C under SIG_DFL -- Open items 00000.
 
 ## What session 14 part 5 did (2026-12-04, afternoon): model comparison -- the cross-validation core, V1 truths, a divNorm problem
 
@@ -1080,6 +1140,7 @@ their four failures):
 | menus | **every item of mrLoadRet's menus (with GLM_v2 and mlrAnatomy) is ported** -- no placeholder left (session 11: ROI > Convert > Convert cortical depth / Convert coordinates, ROI > Show > Set Group, File > Base anatomy > Use current scan / Export surface, File > ROI > Load from volume directory / Import, Edit > Scan > Dicom Info / Edit Stimfile / View in mlrVol, GLM_v2's Copy / Paste sform and the four Transforms dialogs editable, File > Print..., Window > New Window). Before: Import / Export, Edit > Scan, Select Plugins, Combine/Transform Overlays (session 8); File > Base anatomy and File > ROI built from the registry (session 9); ROI > Transform, Edit > Overlay > Copy overlay(s)... / Paste Overlay as GLM_v2's, selectInList's lists for View > Remove Many, ROI > Remove > Many, File > ROI > Save Many, Set many overlays (session 10). Options inside ported dialogs that are not: the "not ported" row |
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
+| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass; **his GUI tests and click-through pending** (Open items 00000). Next tutorials: not chosen yet |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
 | pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
@@ -1088,6 +1149,46 @@ their four failures):
 ## Open items
 
 ### Awaiting the user
+
+00000. **Session 15 (`mrpytools init` and tutorial 1, 2026-12-05)** -- his runs (none writes into
+   a session). In the repository's folder, venv active:
+   (a) the GUI tests, the whole file (the shared parameter dialog changed):
+   ```
+   python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui_results.xml
+   ```
+   New tests: test_mrinit_group_dialog_shows_each_scan_and_runs_mrinits_callbacks,
+   test_mrinit_group_dialog_keeps_a_description_typed_and_not_committed,
+   test_mrinit_group_dialog_nan_frames_are_no_edit_at_a_scan_switch,
+   test_params_dialog_commits_pending_text_before_ok_and_push_buttons,
+   test_modal_params_dialog_ok_takes_the_text_typed_and_not_committed,
+   test_params_dialog_commits_a_typed_array_cell_and_string_array_cell,
+   test_params_dialog_commits_pending_text_before_a_checkbox_and_a_popup,
+   test_params_dialog_popup_choice_after_a_commit_that_switched_its_list,
+   test_params_dialog_does_nothing_more_once_the_commit_ended_it, test_mrpytools_init_end_to_end,
+   test_mrpytools_init_reports_an_error_and_puts_back_what_it_changed; and the ten session tests
+   whose helpers the first version had shadowed (test_flat_viewer_menu_item_opens_the_viewer,
+   test_surface_viewer_menu_item_and_the_camera, test_import_surface_shows_mrsurfviewers_preview,
+   test_import_flat_shows_mrflatviewers_preview, test_3d_viewer_menu_item_opens_render_in_3d,
+   test_3d_viewer_colour_range_offset_faces_and_closing, test_roi_menu_convert_coordinates,
+   test_make_flat_click_shows_mrflatviewer_beside_its_dialog,
+   test_make_flat_viewer_values_and_the_second_dialog,
+   test_make_flat_viewer_sliders_mouse_and_colourings) must pass as before;
+   (b) the tutorial's and mrInit's tests on his Mac (macOS bash 3.2, his numpy):
+   ```
+   python -m pytest tests/test_tutorials.py tests/test_mrinit.py tests/test_cli.py tests/test_hygiene.py -rs --junitxml=validation/out/init_tutorial.xml
+   ```
+   (c) click-through, following docs/tutorials/01_new_session.md on copies of two or three runs
+   and an anatomy in a NEW folder (its step 1: mkdir, then one `cp -n` per file; never an existing
+   session's folder): `mrpytools init <folder>` -- the dialogs come to the front over Terminal;
+   hovering shows the help; scanNum's arrows show each scan; a description typed without Return,
+   then ▲, is kept; junkFrames sets nFrames; Copy parameters' list copies description and
+   junkFrames (not the stimfile); with an mgl stimfile in Etc a stimFile popup per scan; Cancel ->
+   "(mrInit) Cancelled: nothing saved in ..."; OK -> the notes question, then the "Saved ..." line;
+   `mrpytools info <folder>`; init again -> "Overwrite?" (Yes keeps mrSession.old.mat); Ctrl-C in
+   Terminal while a dialog waits ends the program; a Raw/TSeries holding a .nii.gz is refused
+   before any dialog; `mrpytools gui <folder>`, File > Base anatomy > Load;
+   (d) his read of the tutorial (screenshots of the two dialogs from (c) could go into it).
+   Open to his veto: the main-session calls in Decisions, "His answers on the tutorials".
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -2199,6 +2300,19 @@ manifest).
   recommendation): **add a port-only divNorm that divides before the HRF** (Aqil et al.'s /
   prfpy's order) and use it for the CSS comparison with the library; MATLAB's 'divNorm'
   (pRF_divNorm.m: HRF first) stays as it is.
+- **His answers on the tutorials, 2026-12-04** (session 15; AskUserQuestion): (1) **build
+  `mrpytools init` with MATLAB's mrInit dialogs first**, then the tutorial (he chose this over the
+  recommendation to write the tutorial on the script route first); (2) **the reader's own files**
+  -- generic instructions for any dcm2niix output, no fixed dataset (not mrTools'
+  retinotopyTutorial.tar.gz, not synthetic data); (3) **Markdown in docs/tutorials/**, a test
+  running each tutorial's code; (4) **written for newcomers, with "If you know MATLAB mrTools"
+  notes**. Main-session calls of session 15, open to his veto (docs/differences.md, "mrInit's
+  dialogs and `mrpytools init`"): per-scan rows by a state class (motioncompgui's pattern), not
+  generic `group=` support in the dialog; the shared dialog commits a pending text before an
+  arrow, push button, checkbox, popup or OK acts; `overwrite=` for scripts; the new warnings;
+  `mrpytools init` refuses a Raw/TSeries holding .nii.gz; the dotted-name hint keeps the file's
+  extension; Ctrl-C ends `mrpytools init`; Esc in a modal dialog's text field still cancels the
+  dialog (documented, not changed).
 - **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
   pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
   point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;

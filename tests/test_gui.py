@@ -7087,3 +7087,564 @@ def test_read_only_window_base_transforms_in_memory(win, qtbot, monkeypatch):
     assert TR.READ_ONLY_NOT_SAVED in win.statusBar().currentMessage()
     assert titles == ["baseSform", "base2scan transformation"] and saved == []
     assert win.error_dialogs == []
+
+
+# -------------------------------------------- mrInit's dialogs and `mrpytools init` (2026-12-04)
+# core/mrinit.py MrInitGroupDialog in the real parameter dialog, gui/paramsdialog.py's commit of
+# a text typed and not committed before a button acts, gui/initapp.py end to end. Synthetic
+# sessions in tmp_path only (tests/test_mrinit.py _init_session: three scans of 6, 8 and 10
+# frames, two mgl stimfiles matched to scans 1 and 2).
+def _mrinit_rows(dlg):
+    """mrInit's group dialog's widgets: its rows, scanNum's field, scanNum's '▼' and '▲'."""
+    from PySide6 import QtWidgets
+    [(_, dec, inc)] = dlg._arrows["scanNum"]
+    return dict(dlg._rows), dlg._rows["scanNum"].findChild(QtWidgets.QLineEdit), dec, inc
+
+
+def _key_into(qtbot, edit, text, commit=True):
+    """Type ``text`` into ``edit`` as a user does -- the focus in the field, its text replaced --
+    and commit it with Return (``commit``), or leave it typed and not committed. (Not
+    ``_type_into``: that name is the radius dialog's helper above, which a second definition
+    would replace for every test of the module -- tests/test_hygiene.py.)"""
+    from PySide6 import QtCore
+    edit.setFocus()
+    edit.selectAll()
+    qtbot.keyClicks(edit, text)
+    if commit:
+        qtbot.keyClick(edit, QtCore.Qt.Key.Key_Return)
+
+
+def _choose_in(combo, text):
+    """Pick ``text`` in a popup as a user does (the dialog listens to 'activated'). (Not
+    ``_choose``: the scene tests' helper of that name takes the dialog and the row.)"""
+    i = combo.findText(text)
+    assert i >= 0, text
+    combo.setCurrentIndex(i)
+    combo.activated.emit(i)
+
+
+def test_mrinit_group_dialog_shows_each_scan_and_runs_mrinits_callbacks(bare_ui, qtbot, tmp_path,
+                                                                        monkeypatch):
+    """mrInit's 'Choose group parameters' in the real dialog (QtUI.ask_params with core/mrinit.py
+    MrInitGroupDialog's rows), reached through mr_init as `mrpytools init` reaches it: scanNum's
+    arrows show each scan's name, totalFrames, description, nFrames, junkFrames and stimfile
+    (scanNum's field, name and totalFrames greyed; the arrows off at the ends); a description
+    typed and committed with Return for scan 1 (the dialog stays open) is there again after
+    scans 2 and 3; a junkFrames edit sets nFrames; 'Copy parameters' copies scan 1's description
+    and junkFrames to the scan chosen in the list (select_from_list replaced) -- its nFrames from
+    its own totalFrames, its stimfile not --; OK gives every scan's values."""
+    from mrpytools.core.mrinit import MrInitGroupDialog, SESSION_DIALOG_TITLE, mr_init
+    from test_mrinit import S1, S2, _init_session
+    root = _init_session(tmp_path / "s")
+    chosen = []
+    monkeypatch.setattr(bare_ui, "select_from_list",
+                        lambda title, items, preselected=None, default=None:
+                        chosen.append((title, list(items))) or [3])
+    seen = {}
+
+    def answer(dlg):
+        rows, scan, dec, inc = _mrinit_rows(dlg)
+
+        def shown():
+            return (scan.text(), rows["name"].text(), rows["totalFrames"].text(),
+                    rows["description"].text(), rows["nFrames"].text(),
+                    rows["junkFrames"].text(), rows["stimFile"].currentText())
+        seen["rows"] = list(rows)
+        seen["greyed"] = (not scan.isEnabled(), not rows["name"].isEnabled(),
+                          not rows["totalFrames"].isEnabled(), rows["description"].isEnabled(),
+                          rows["junkFrames"].isEnabled())
+        seen["1"] = shown()
+        seen["arrows at 1"] = (dec.isEnabled(), inc.isEnabled())
+        _key_into(qtbot, rows["description"], "rings")
+        seen["open after Return"] = dlg.isVisible() and not dlg._finished
+        _key_into(qtbot, rows["junkFrames"], "2")
+        seen["1 edited"] = shown()
+        inc.click()
+        seen["2"] = shown()
+        inc.click()
+        seen["3"] = shown()
+        seen["arrows at 3"] = (dec.isEnabled(), inc.isEnabled())
+        dec.click()
+        dec.click()
+        seen["1 again"] = shown()
+        rows["copy"].click()
+        inc.click()
+        inc.click()
+        seen["3 copied"] = shown()
+        dlg.accept()
+    pending = _answer_dialogs_soon(None, [(SESSION_DIALOG_TITLE, lambda dlg: dlg.accept()),
+                                          (MrInitGroupDialog.TITLE, answer)])
+    sp, gp = mr_init(home_dir=root, just_get_params=True)
+    assert not pending
+    assert seen["rows"] == ["scanNum", "name", "totalFrames", "description", "nFrames",
+                            "junkFrames", "stimFile", "copy"]
+    assert seen["greyed"] == (True, True, True, True, True)
+    assert seen["1"] == ("1", "run01.nii", "6", "", "6", "0", S1)
+    assert seen["arrows at 1"] == (False, True) and seen["open after Return"]
+    assert seen["1 edited"] == ("1", "run01.nii", "6", "rings", "4", "2", S1)
+    assert seen["2"] == ("2", "run02.nii", "8", "", "8", "0", S2)
+    assert seen["3"] == ("3", "run03.nii", "10", "", "10", "0", "None")
+    assert seen["arrows at 3"] == (True, False)
+    assert seen["1 again"] == ("1", "run01.nii", "6", "rings", "4", "2", S1)
+    assert chosen == [("Copy parameters to scans:", ["run01.nii", "run02.nii", "run03.nii"])]
+    assert seen["3 copied"] == ("3", "run03.nii", "10", "rings", "8", "2", "None")
+    assert sp["subject"] == "" and gp["scanNum"] == 3.0
+    assert gp["description"] == ["rings", "", "rings"] and gp["stimFile"] == [S1, S2, "None"]
+    np.testing.assert_array_equal(gp["junkFrames"], [[2, 0, 2]])
+    np.testing.assert_array_equal(gp["nFrames"], [[4, 8, 8]])
+    np.testing.assert_array_equal(gp["totalFrames"], [[6, 8, 10]])
+    assert gp["copy"] == "" and not os.path.exists(os.path.join(root, "mrSession.mat"))
+
+
+def test_mrinit_group_dialog_keeps_a_description_typed_and_not_committed(bare_ui, qtbot,
+                                                                         monkeypatch):
+    """A description typed and not committed -- no Return, the field keeps the focus, as when the
+    user types and then clicks a button, which on macOS takes no focus -- is committed before
+    scanNum's arrow acts (gui/paramsdialog.py _commit_pending), so it stays scan 1's; and before
+    'Copy parameters' acts, so it is what is copied."""
+    from mrpytools.core.mrinit import MrInitGroupDialog
+    from test_mrinit import _group_dialog
+    monkeypatch.setattr(bare_ui, "select_from_list",
+                        lambda title, items, preselected=None, default=None: [2, 3])
+    d = _group_dialog()
+    seen = {}
+
+    def answer(dlg):
+        rows, scan, dec, inc = _mrinit_rows(dlg)
+        desc = rows["description"]
+        _key_into(qtbot, desc, "typed for scan 1", commit=False)
+        seen["pending"] = (desc.isModified(), dlg.values()["description"],
+                           dlg.focusWidget() is desc)
+        inc.click()
+        seen["2"] = (scan.text(), desc.text())
+        dec.click()
+        seen["1"] = (scan.text(), desc.text())
+        _key_into(qtbot, desc, "copied", commit=False)
+        rows["copy"].click()
+        seen["after copy"] = (desc.text(), desc.isModified())
+        inc.click()
+        seen["2 copied"] = desc.text()
+        dlg.accept()
+    pending = _answer_dialogs_soon(None, [(MrInitGroupDialog.TITLE, answer)])
+    out = bare_ui.ask_params(MrInitGroupDialog.TITLE, d.rows(), d.defaults())
+    assert not pending and out is not None
+    d.finish(out)
+    assert seen["pending"] == (True, "", True)
+    assert seen["2"] == ("2", "") and seen["1"] == ("1", "typed for scan 1")
+    assert seen["after copy"] == ("copied", False) and seen["2 copied"] == "copied"
+    assert d.params()["description"] == ["copied", "copied", "copied"]
+
+
+def test_params_dialog_commits_pending_text_before_ok_and_push_buttons(bare_ui, qtbot):
+    """gui/paramsdialog.py _commit_pending in a modeless dialog (a callback: MATLAB's
+    mrParamsDialog driving a figure): with nothing typed and not committed, a push button, an
+    arrow and OK call nothing more and change nothing (also with the focus in a field showing
+    None as ''); text typed and not committed reaches the dialog's callback once before a push
+    button reads it, and before OK's callback reads the values (which it did before the dialog's
+    hide committed the field); a number typed into a field and not committed is what its own
+    arrow steps from (one callback)."""
+    from PySide6 import QtWidgets
+    from mrpytools.gui.dialogs import _live_widget
+    calls, oks, pushed = [], [], []
+    dlg = bare_ui.params_dialog("pending edits", [
+        ["text", "a", "type=string"],
+        ["blank", None, "type=string"],
+        ["n", 1.0, "incdec=[-1 1]"],
+        ["push", 0, "type=pushbutton", "buttonString=push it", "callback",
+         lambda values: pushed.append(values["text"]), "passParams=1"]],
+        callback=lambda values: calls.append((values["text"], values["n"])),
+        ok_callback=lambda values: oks.append((values["text"], values["n"])))
+    try:
+        qtbot.waitUntil(dlg.isVisible, timeout=5000)
+        edit, blank = dlg._rows["text"], dlg._rows["blank"]
+        number = dlg._rows["n"].findChild(QtWidgets.QLineEdit)
+        [(_, dec, inc)] = dlg._arrows["n"]
+        push = dlg._rows["push"]
+        ok = dlg.findChild(QtWidgets.QDialogButtonBox).button(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        edit.setFocus()
+        push.click()                                  # (nothing pending: nothing more)
+        inc.click()
+        blank.setFocus()
+        push.click()
+        assert pushed == ["a", "a"] and calls == [("a", 2.0)]
+        assert dlg.values()["blank"] is None
+        _key_into(qtbot, edit, "b", commit=False)
+        push.click()
+        assert pushed == ["a", "a", "b"] and calls == [("a", 2.0), ("b", 2.0)]
+        _key_into(qtbot, edit, "c")                   # (committed with Return: nothing pending)
+        push.click()
+        inc.click()
+        assert pushed[-1] == "c" and calls[2:] == [("c", 2.0), ("c", 3.0)]
+        _key_into(qtbot, number, "7", commit=False)   # (its own arrow reads the text typed)
+        inc.click()
+        assert calls[4:] == [("c", 8.0)] and number.text() == "8"
+        _key_into(qtbot, edit, "d", commit=False)
+        ok.click()
+        assert calls[5:] == [("d", 8.0)] and oks == [("d", 8.0)]
+    finally:
+        if _live_widget(dlg) is not None and dlg.isVisible():
+            dlg.reject()
+
+
+def test_mrpytools_init_end_to_end(qtbot, tmp_path, monkeypatch, capsys):
+    """`mrpytools init` (gui/initapp.py main) with both of mrInit's dialogs answered as a user
+    would: the session written equals the one the scripted route (mr_init(sp, gp)) writes for the
+    same answers, Readme.txt too; the last line on stdout names the file, its 3 scans and the
+    command that opens it; exit status 0. Cancel in the group dialog: nothing written,
+    'Cancelled', exit status 1."""
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core.mrinit import MrInitGroupDialog, SESSION_DIALOG_TITLE, mr_init
+    from mrpytools.core.ui import reset_logging
+    from mrpytools.gui import initapp
+    from mrpytools.io import matfile
+    from test_mrinit import S1, S2, _init_session, _mat_diffs
+    errors = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog", lambda self, box: errors.append(box.text()))
+    monkeypatch.setattr(QtUI, "ask_question",
+                        lambda self, question, choices, default=None: default)
+    monkeypatch.setattr(QtUI, "select_from_list",
+                        lambda self, title, items, preselected=None, default=None: [2])
+
+    def answer_session(dlg):
+        for name, text in (("description", "init test"), ("subject", "s01")):
+            dlg._rows[name].setText(text)
+            dlg._rows[name].editingFinished.emit()
+        dlg.accept()
+
+    def answer_group(dlg):
+        rows, scan, dec, inc = _mrinit_rows(dlg)
+        _key_into(qtbot, rows["description"], "rings")
+        _key_into(qtbot, rows["junkFrames"], "2")              # (nFrames 4)
+        rows["copy"].click()                                    # -> scan 2: rings, 2, nFrames 6
+        inc.click()
+        _key_into(qtbot, rows["description"], "wedges")
+        _choose_in(rows["stimFile"], "None")
+        inc.click()
+        _key_into(qtbot, rows["junkFrames"], "4")              # (nFrames 6)
+        _choose_in(rows["stimFile"], S2)
+        dlg.accept()
+    app = QtWidgets.QApplication.instance()
+    name = app.applicationName()
+    previous = QtCore.qInstallMessageHandler(None)
+    try:
+        root = _init_session(tmp_path / "s")
+        pending = _answer_dialogs_soon(None, [(SESSION_DIALOG_TITLE, answer_session),
+                                              (MrInitGroupDialog.TITLE, answer_group)])
+        assert initapp.main([root]) == 0
+        assert not pending
+        assert capsys.readouterr().out.splitlines()[-1] == (
+            f"(mrInit) Saved {os.path.join(root, 'mrSession.mat')} with 3 scan(s) in group Raw. "
+            f"Open the session with: mrpytools gui {root}")
+        cancelled = _init_session(tmp_path / "c")
+        pending = _answer_dialogs_soon(None, [(SESSION_DIALOG_TITLE, lambda dlg: dlg.accept()),
+                                              (MrInitGroupDialog.TITLE, lambda dlg: dlg.reject())])
+        assert initapp.main([cancelled]) == 1
+        assert not pending
+        assert capsys.readouterr().out.splitlines()[-1] == \
+            f"(mrInit) Cancelled: nothing saved in {cancelled}"
+        assert sorted(os.listdir(cancelled)) == ["Etc", "Raw"]
+    finally:
+        QtCore.qInstallMessageHandler(previous)
+        reset_logging()
+        app.setApplicationName(name)
+    assert errors == []
+    other = _init_session(tmp_path / "script")
+    sp, gp = mr_init(home_dir=other, just_get_params=True, default_params=True)
+    sp.update(description="init test", subject="s01")
+    gp.update(description=["rings", "wedges", ""], junkFrames=[2, 2, 4], nFrames=[4, 6, 6],
+              stimFile=[S1, "None", S2])
+    mr_init(sp, gp, home_dir=other)
+    a = matfile.loadmat(os.path.join(root, "mrSession.mat"))
+    b = matfile.loadmat(os.path.join(other, "mrSession.mat"))
+    assert _mat_diffs(a["session"], b["session"], "session") == []
+    assert _mat_diffs(a["groups"], b["groups"], "groups") == []
+
+    def readme(folder):
+        with open(os.path.join(folder, "Readme.txt")) as f:
+            return [x for x in f.read().splitlines() if not x.startswith("** Readme created:")]
+    assert readme(root) == readme(other)
+    assert sorted(os.listdir(root)) == ["Etc", "Raw", "Readme.txt", "mrSession.mat"]
+
+
+# ------------------------------- the parameter dialog's commit and `mrpytools init`: review fixes
+# (2026-12-05) gui/paramsdialog.py: a text typed and not committed is committed before OK in a
+# plain modal dialog, before an array's or a string array's cell is read, before a checkbox and a
+# popup act; nothing more happens once the commit's callback ended the dialog; NaN is no edit.
+# gui/initapp.py: an error in mr_init, and what main puts back.
+def test_modal_params_dialog_ok_takes_the_text_typed_and_not_committed(bare_ui, qtbot):
+    """A plain modal dialog -- no field callbacks: QtUI.ask_params runs ParamsDialog.exec(), its
+    fields are plain QLineEdits (Return = OK) --: a text typed with the keyboard, no Return, the
+    focus still in the field, then OK clicked (a button takes no focus on macOS; click() never
+    moves it): the text is in the answer (accept commits it first)."""
+    from PySide6 import QtWidgets
+    seen = {}
+
+    def answer(dlg):
+        edit = dlg._rows["subject"]
+        _key_into(qtbot, edit, "s0042", commit=False)
+        seen["field"] = type(edit) is QtWidgets.QLineEdit
+        seen["pending"] = (edit.isModified(), dlg.values()["subject"], dlg.focusWidget() is edit)
+        dlg.findChild(QtWidgets.QDialogButtonBox).button(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
+    pending = _answer_dialogs_soon(None, [("plain modal", answer)])
+    out = bare_ui.ask_params("plain modal", [["subject", "", "type=string"], ["n", 3.0]],
+                             {"subject": "", "n": 3.0, "other": "kept"})
+    assert not pending
+    assert seen["field"] and seen["pending"] == (True, "", True)
+    assert out == {"subject": "s0042", "n": 3.0, "other": "kept"}
+
+
+def test_params_dialog_commits_a_typed_array_cell_and_string_array_cell(bare_ui, qtbot):
+    """The commit with the cells of an array and of a string array (their own handlers,
+    _cell_edited / _string_edited): a number typed into an array's cell, no Return, then a push
+    button -- its callback reads the new array, after one dialog callback --; a word typed into
+    a string array's cell, then OK -- its callback reads the new strings --; a number typed into
+    a cell whose own '▲' is then clicked is what the arrow steps from (one callback)."""
+    from PySide6 import QtWidgets
+    from mrpytools.gui.dialogs import _live_widget
+    calls, pushed, oks = [], [], []
+
+    def now(values):
+        return np.asarray(values["m"]).tolist(), list(values["names"]), \
+            np.asarray(values["a"]).tolist()
+    dlg = bare_ui.params_dialog("pending cells", [
+        ["m", np.array([[1.0, 2.0]])],
+        ["names", ["p", "q"], "type=stringarray"],
+        ["a", np.array([[1.0, 2.0]]), "incdec=[-1 1]"],
+        ["push", 0, "type=pushbutton", "buttonString=push it", "callback",
+         lambda values: pushed.append(now(values)), "passParams=1"]],
+        callback=lambda values: calls.append(now(values)),
+        ok_callback=lambda values: oks.append(now(values)))
+    try:
+        qtbot.waitUntil(dlg.isVisible, timeout=5000)
+        m_cells = dlg._rows["m"].findChildren(QtWidgets.QLineEdit)
+        word = dlg._rows["names"].findChildren(QtWidgets.QLineEdit)[1]
+        a_first = dlg._rows["a"].findChildren(QtWidgets.QLineEdit)[0]
+        up = {idx: inc for idx, dec, inc in dlg._arrows["a"]}[(0, 0)]
+        assert [c.text() for c in m_cells] == ["1", "2"] and word.text() == "q"
+        _key_into(qtbot, m_cells[1], "5", commit=False)
+        dlg._rows["push"].click()
+        assert calls == [([[1.0, 5.0]], ["p", "q"], [[1.0, 2.0]])] and pushed == calls
+        _key_into(qtbot, a_first, "7", commit=False)
+        up.click()
+        assert calls[1:] == [([[1.0, 5.0]], ["p", "q"], [[8.0, 2.0]])] and a_first.text() == "8"
+        _key_into(qtbot, word, "r", commit=False)
+        dlg.findChild(QtWidgets.QDialogButtonBox).button(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
+        assert calls[2:] == [([[1.0, 5.0]], ["p", "r"], [[8.0, 2.0]])] and oks == calls[2:]
+    finally:
+        if _live_widget(dlg) is not None and dlg.isVisible():
+            dlg.reject()
+
+
+def test_params_dialog_commits_pending_text_before_a_checkbox_and_a_popup(bare_ui, qtbot):
+    """A text typed and not committed is committed before a checkbox's click and a popup's choice
+    act (on macOS neither takes the focus when clicked): the dialog's callback sees the text with
+    the old checkbox / popup value, then the new value (MATLAB: the edit box's callback, then the
+    control's); with nothing pending a click calls back once; set_values (mrParamsSet) changes a
+    checkbox without a commit or a callback; a field holding NaN committed again is no edit (no
+    callback); OK commits the rest."""
+    from PySide6 import QtWidgets
+    from mrpytools.gui.dialogs import _live_widget
+    calls, oks = [], []
+
+    def now(values):
+        return values["text"], values["flag"], values["pick"]
+    dlg = bare_ui.params_dialog("pending before toggles", [
+        ["text", "a", "type=string"],
+        ["flag", 0, "type=checkbox"],
+        ["pick", ["x", "y", "z"]],
+        ["level", float("nan")]],
+        callback=lambda values: calls.append(now(values)),
+        ok_callback=lambda values: oks.append(now(values)))
+    try:
+        qtbot.waitUntil(dlg.isVisible, timeout=5000)
+        edit, flag, pick, level = (dlg._rows[n] for n in ("text", "flag", "pick", "level"))
+        _key_into(qtbot, edit, "b", commit=False)
+        flag.click()
+        assert calls == [("b", 0, "x"), ("b", 1, "x")] and not edit.isModified()
+        _key_into(qtbot, edit, "c", commit=False)
+        _choose_in(pick, "z")
+        assert calls[2:] == [("c", 1, "x"), ("c", 1, "z")]
+        flag.click()                                   # (nothing pending: one callback)
+        assert calls[4:] == [("c", 0, "z")]
+        assert level.text() == "NaN"
+        _key_into(qtbot, level, "nan")                 # (Return in a field holding NaN)
+        assert calls[5:] == [] and np.isnan(dlg.values()["level"])
+        _key_into(qtbot, edit, "d", commit=False)
+        dlg.set_values({"flag": 1})                    # (mrParamsSet: no commit, no callback)
+        assert calls[5:] == [] and flag.isChecked() and edit.isModified()
+        assert dlg.values()["text"] == "c"
+        dlg.findChild(QtWidgets.QDialogButtonBox).button(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok).click()
+        assert calls[5:] == [("d", 1, "z")] and oks == [("d", 1, "z")]
+    finally:
+        if _live_widget(dlg) is not None and dlg.isVisible():
+            dlg.reject()
+
+
+def test_params_dialog_popup_choice_after_a_commit_that_switched_its_list(bare_ui, qtbot):
+    """A popup with a list per value of a number field ('group=n'): a value typed into that field
+    and not committed, then an entry chosen from the list shown -- the commit switches the
+    popup's list first (MATLAB's user would have chosen from the new list): an entry in the new
+    list is selected there, one that is not is dropped (the popup keeps what the switch
+    showed)."""
+    from mrpytools.gui.dialogs import _live_widget
+    calls = []
+    dlg = bare_ui.params_dialog("pending before a popup", [
+        ["n", 1.0],
+        ["pick", [["a", "b", "c"], ["c", "b", "a"], ["x"]], "group=n"]],
+        callback=lambda values: calls.append((values["n"], values["pick"])))
+    try:
+        qtbot.waitUntil(dlg.isVisible, timeout=5000)
+        n, pick = dlg._rows["n"], dlg._rows["pick"]
+        assert [pick.itemText(i) for i in range(pick.count())] == ["a", "b", "c"]
+        _key_into(qtbot, n, "2", commit=False)
+        _choose_in(pick, "a")                          # (from n = 1's list)
+        assert calls == [(2.0, "c"), (2.0, "a")] and pick.currentText() == "a"
+        assert [pick.itemText(i) for i in range(pick.count())] == ["c", "b", "a"]
+        _key_into(qtbot, n, "3", commit=False)
+        _choose_in(pick, "b")                          # (not in n = 3's list: dropped)
+        assert calls[2:] == [(3.0, "x")] and pick.currentText() == "x"
+        assert dlg.values()["pick"] == "x"
+    finally:
+        if _live_widget(dlg) is not None and dlg.isVisible():
+            dlg.reject()
+
+
+def test_params_dialog_does_nothing_more_once_the_commit_ended_it(bare_ui, qtbot):
+    """The commit before a control acts runs the field's callbacks, which may end a modeless
+    dialog -- here the text field's own callback (core/ui.py FieldCallbacks, through QtUI)
+    cancels it, closes it, or replaces it (QtUI.params_dialog(..., replace=), as
+    mlrSpikeDetector's controller rebuilds its dialog): then OK runs no OK callback after the
+    cancel callback and notes no OK over the Cancel, and a push button's callback does not run
+    on the dialog that went."""
+    from PySide6 import QtWidgets
+    from mrpytools.core import paramsinfo as P
+    from mrpytools.gui.dialogs import _live_widget
+    events, box = [], {}
+
+    def text_changed(values):
+        events.append(("callback", values["text"]))
+        if values["text"] == "cancel":
+            box["dlg"].reject()
+        elif values["text"] == "close":
+            box["dlg"].close()
+        elif values["text"] == "replace":
+            box["new"] = bare_ui.params_dialog("the replacement", [["text", "", "type=string"]],
+                                               callback=lambda v: None, replace=box["dlg"])
+
+    def open_dialog():
+        dlg = box["dlg"] = bare_ui.params_dialog("ended by its callback", [
+            ["text", "a", "type=string", "callback", text_changed],
+            ["push", 0, "type=pushbutton", "callback", lambda: events.append("pushed")]],
+            modal=False, ok_callback=lambda values: events.append("ok"),
+            cancel_callback=lambda: events.append("cancel"))
+        qtbot.waitUntil(dlg.isVisible, timeout=5000)
+        ok = dlg.findChild(QtWidgets.QDialogButtonBox).button(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok)
+        return dlg, ok
+    try:
+        for typed, end in (("cancel", "cancel"), ("replace", "window")):
+            dlg, ok = open_dialog()
+            events.clear()
+            P.reset_dialog_end()
+            _key_into(qtbot, dlg._rows["text"], typed, commit=False)
+            ok.click()
+            assert events == [("callback", typed), "cancel"], typed
+            assert P.last_dialog_end() == end, typed
+        assert box["new"].isVisible() and box["new"].windowTitle() == "the replacement"
+        dlg, ok = open_dialog()
+        events.clear()
+        _key_into(qtbot, dlg._rows["text"], "close", commit=False)
+        dlg._rows["push"].click()
+        assert events == [("callback", "close"), "cancel"]
+    finally:
+        for name in ("dlg", "new"):
+            w = _live_widget(box.get(name))
+            if w is not None and w.isVisible():
+                w.reject()
+
+
+def test_mrpytools_init_reports_an_error_and_puts_back_what_it_changed(qtbot, tmp_path,
+                                                                       monkeypatch, capsys):
+    """`mrpytools init` (gui/initapp.py main) when mr_init raises: the error dialog with the error
+    (recorded), the last line '(mrInit) Stopped by an error: nothing saved in <session>', exit
+    status 1, nothing written; while mr_init ran SIGINT had its default action (Ctrl-C ends the
+    program), and afterwards sys.excepthook, threading.excepthook, the SIGINT handler and Qt's
+    message handler are those from before main."""
+    import signal
+    import threading
+    from PySide6 import QtCore, QtWidgets
+    from mrpytools.core import mrinit
+    from mrpytools.core.ui import reset_logging
+    from mrpytools.gui import initapp
+    from test_mrinit import _init_session
+    errors, inside, messages = [], [], []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog", lambda self, box: errors.append(box.text()))
+
+    def failing(home_dir=None, **kwargs):
+        inside.append(signal.getsignal(signal.SIGINT))
+        raise RuntimeError("disk on fire")
+    monkeypatch.setattr(mrinit, "mr_init", failing)
+    root = _init_session(tmp_path / "s", stimfiles=False)
+    app = QtWidgets.QApplication.instance()
+    name = app.applicationName()
+    hooks, sigint = (sys.excepthook, threading.excepthook), signal.getsignal(signal.SIGINT)
+
+    def before_main(mode, context, message):
+        messages.append(message)
+    previous = QtCore.qInstallMessageHandler(before_main)
+    try:
+        assert initapp.main([root]) == 1
+        QtCore.qWarning("after main")                  # (to the handler installed before main)
+    finally:
+        QtCore.qInstallMessageHandler(previous)
+        reset_logging()
+        app.setApplicationName(name)
+    assert capsys.readouterr().out.splitlines()[-1] == \
+        f"(mrInit) Stopped by an error: nothing saved in {root}"
+    assert errors == ["(mrInit) RuntimeError: disk on fire"]
+    assert inside == [signal.SIG_DFL] and signal.getsignal(signal.SIGINT) is sigint
+    assert (sys.excepthook, threading.excepthook) == hooks
+    assert "after main" in messages
+    assert sorted(os.listdir(root)) == ["Raw"]
+
+
+def test_mrinit_group_dialog_nan_frames_are_no_edit_at_a_scan_switch(bare_ui, qtbot):
+    """In the real dialog: junkFrames typed 'nan' for scan 1 (nFrames follows: NaN), then
+    scanNum's '▲': scan 2 shows its own description, nFrames and junkFrames and keeps them (a
+    field holding NaN is no edit: core/ui.py FieldCallbacks; before, junkFrames' callback ran in
+    that round and showed scan 2's nFrames as NaN); back on scan 1, nFrames can be typed while
+    junkFrames is NaN (before, it snapped back to NaN)."""
+    from mrpytools.core.mrinit import MrInitGroupDialog
+    from test_mrinit import _group_dialog
+    d = _group_dialog()
+    d.descriptions[1], d.n_frames[1], d.junk_frames[1] = "two", 7.0, 1.0
+    seen = {}
+
+    def answer(dlg):
+        rows, scan, dec, inc = _mrinit_rows(dlg)
+        _key_into(qtbot, rows["description"], "rings")
+        _key_into(qtbot, rows["junkFrames"], "nan")
+        seen["1"] = (rows["nFrames"].text(), rows["junkFrames"].text())
+        inc.click()
+        seen["2"] = (scan.text(), rows["description"].text(), rows["nFrames"].text(),
+                     rows["junkFrames"].text())
+        dec.click()
+        _key_into(qtbot, rows["nFrames"], "5")
+        seen["1 again"] = (rows["description"].text(), rows["nFrames"].text(),
+                           rows["junkFrames"].text())
+        dlg.accept()
+    pending = _answer_dialogs_soon(None, [(MrInitGroupDialog.TITLE, answer)])
+    out = bare_ui.ask_params(MrInitGroupDialog.TITLE, d.rows(), d.defaults())
+    assert not pending and out is not None
+    d.finish(out)
+    assert seen["1"] == ("NaN", "NaN")
+    assert seen["2"] == ("2", "two", "7", "1")
+    assert seen["1 again"] == ("rings", "5", "NaN")
+    p = d.params()
+    assert p["description"] == ["rings", "two", ""]
+    np.testing.assert_array_equal(p["nFrames"], [[5.0, 7.0, 10.0]])
+    np.testing.assert_array_equal(p["junkFrames"], [[np.nan, 1.0, 0.0]])

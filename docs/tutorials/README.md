@@ -1,0 +1,45 @@
+# mrPyTools tutorials
+
+These tutorials show how to analyse fMRI data with mrPyTools, the Python version of
+[mrTools](https://github.com/justingardner/mrTools) (mrLoadRet). They are written for people new
+to mrTools. If you already use MATLAB mrTools, look for the notes headed **If you know MATLAB
+mrTools**: they give the MATLAB command that each step replaces and say where mrPyTools behaves
+differently. A session made or changed by mrPyTools stays a normal mrTools session, which MATLAB
+mrTools opens as before.
+
+| Tutorial | What you do |
+|---|---|
+| [1. Start a session from your NIfTI files](01_new_session.md) | lay out a session folder, create its mrSession.mat with `mrpytools init`, check it and open it |
+
+## Conventions
+
+Commands to type in a terminal are shown in boxes like this one, one command per line:
+
+```sh
+mrpytools --help
+```
+
+They work in tcsh, zsh and bash. Python code runs in the mrPyTools environment (the "venv" made
+when mrPyTools was installed; see the repository's README.md, "Install"). Before you use
+mrPyTools in a new terminal, activate that environment. In tcsh:
+
+```sh
+source ~/proj/mrPyTools/.venv/bin/activate.csh
+```
+
+In zsh or bash:
+
+```sh
+source ~/proj/mrPyTools/.venv/bin/activate
+```
+
+(Change `~/proj/mrPyTools` if mrPyTools lives somewhere else on your computer. In tcsh, type
+`rehash` once after installing so that the shell finds the new `mrpytools` command.)
+
+Your data are precious, so the tutorials never move, overwrite or delete your original files.
+Every copy uses `cp -n` (which refuses to overwrite a file that is already there), with one file
+per command and the destination last, so a command that is only partly pasted cannot damage
+anything. Please keep it that way in your own notes.
+
+The Python blocks of these tutorials are run by the test suite (tests/test_tutorials.py) on small
+stand-in files, so the code shown here works with the version of mrPyTools it ships with.

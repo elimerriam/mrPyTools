@@ -56,7 +56,10 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
     home = os.path.abspath(os.path.expanduser(args.session))
     if not os.path.isfile(os.path.join(home, "mrSession.mat")):
-        print(f"No mrSession.mat in {home}", file=sys.stderr)
+        import shlex
+        print(f"No mrSession.mat in {home}\nTo create a session from the NIfTI files in "
+              f"{os.path.join(home, 'Raw', 'TSeries')}: mrpytools init {shlex.quote(home)}",
+              file=sys.stderr)
         return 1
 
     # the log (stderr + ~/Library/Logs/mrpytools/mrpytools.log) and the exception hooks first, so

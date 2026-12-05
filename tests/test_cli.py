@@ -4,6 +4,7 @@ and of flat bases made with an anatomy header storing pixdim(6:8) other than 1 (
 Import flat) -- and of fix-base-origin / fix-surface-offset, which write corrected copies."""
 
 import os
+import sys
 
 import numpy as np
 import pytest
@@ -178,3 +179,305 @@ def test_fix_surface_offset_copies_the_image_beside_the_base(tmp_path, capsys):
         assert (an / ("s_left_WM_offsetFixed" + ext)).read_bytes() == \
             (an / ("s_left_WM" + ext)).read_bytes()
     assert cli.main(["fix-surface-offset", str(an / "s_left_WM.mat")]) == 1     # exists
+
+
+# ----------------------------------------------------------------------------------------------
+# mrpytools init (gui/initapp.py): the folder is checked before Qt starts
+# ----------------------------------------------------------------------------------------------
+def test_init_refuses_a_folder_not_laid_out_for_mrinit(tmp_path, capsys, monkeypatch):
+    """`mrpytools init` on a folder mrInit cannot make a session of -- none, no Raw/TSeries, no
+    NIfTI image it can use there (a '.' in the name is ignored) --: exit status 1, what is wrong
+    and the layout expected on stderr, nothing created or changed, and all of it before Qt
+    (PySide6 cannot be imported here)."""
+    import sys
+    from test_mrinit import _write
+    monkeypatch.setitem(sys.modules, "PySide6", None)          # (importing it would raise)
+    assert cli.main(["init", str(tmp_path / "nope")]) == 1
+    err = capsys.readouterr().err
+    assert f"there is no folder {tmp_path / 'nope'}" in err and not (tmp_path / "nope").exists()
+    assert cli.main(["init", str(tmp_path)]) == 1
+    err = capsys.readouterr().err
+    assert f"mrpytools init: {tmp_path} has no Raw/TSeries folder" in err
+    assert "<session>/Raw/TSeries   one 3-D or 4-D NIfTI file per scan" in err
+    assert "<session>/Etc           mgl stimfiles yymmdd_stimNN.mat" in err
+    assert err.rstrip().endswith("Nothing was created or changed.")
+    assert list(tmp_path.iterdir()) == []
+    ts = tmp_path / "Raw" / "TSeries"
+    ts.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)                                 # (the default: the current folder)
+    assert cli.main(["init"]) == 1
+    assert f"there is no NIfTI image in {ts}" in capsys.readouterr().err
+    _write(str(ts / "run.01.nii"), (3, 3, 2, 4))
+    stamp = os.stat(ts / "run.01.nii").st_mtime_ns
+    assert cli.main(["init", str(tmp_path)]) == 1
+    assert ("it ignores run.01.nii (a '.' in the name other than the extension's)"
+            in capsys.readouterr().err)
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == \
+        ["Raw", os.path.join("Raw", "TSeries"), os.path.join("Raw", "TSeries", "run.01.nii")]
+    assert os.stat(ts / "run.01.nii").st_mtime_ns == stamp
+
+
+def test_init_without_pyside6_says_what_to_install(tmp_path, capsys, monkeypatch):
+    """A session folder laid out for mrInit but no PySide6 (the 'gui' extra): what to install,
+    exit status 1, nothing created or changed."""
+    import sys
+    from test_mrinit import _init_session
+    monkeypatch.setitem(sys.modules, "PySide6", None)
+    root = _init_session(tmp_path / "s", stimfiles=False)
+    before = sorted(str(p) for p in tmp_path.rglob("*"))
+    assert cli.main(["init", root]) == 1
+    err = capsys.readouterr().err
+    assert "mrpytools init: the dialogs need PySide6" in err and "pip install -e '.[gui]'" in err
+    assert sorted(str(p) for p in tmp_path.rglob("*")) == before
+
+
+def test_init_last_line_says_what_happened(tmp_path):
+    """`mrpytools init`'s last line and exit status, from mrSession.mat before and after
+    (gui/initapp.py _summary): saved (the scans counted in the file, the command that opens the
+    session -- quoted for the shell when the path needs it), cancelled, nothing saved, the old
+    file kept, an error before or after the save."""
+    from mrpytools.core.mrinit import mr_init
+    from mrpytools.gui import initapp
+    from test_mrinit import _init_session
+    root = _init_session(tmp_path / "my session", stimfiles=False)
+    f = os.path.join(root, "mrSession.mat")
+    sp, gp = mr_init(home_dir=root, just_get_params=True, default_params=True)
+    before = initapp._stat(f)
+    mr_init(sp, gp, home_dir=root, make_readme=False)
+    after = initapp._stat(f)
+    assert before is None and after is not None
+    assert initapp._summary(root, before, after, (sp, gp), None, False) == (
+        f"(mrInit) Saved {f} with 3 scan(s) in group Raw. Open the session with: "
+        f"mrpytools gui '{root}'", 0)
+    assert initapp._summary(root, after, after, (None, None), None, True) == \
+        (f"(mrInit) Cancelled: nothing saved in {root}", 1)
+    assert initapp._summary(root, None, None, (None, None), None, False) == \
+        (f"(mrInit) Nothing saved in {root} (see the messages above)", 1)
+    assert initapp._summary(root, after, after, (sp, gp), None, False) == \
+        (f"(mrInit) Nothing saved: {f} was kept as it was", 1)
+    error = RuntimeError("x")
+    assert initapp._summary(root, None, None, None, error, False) == \
+        (f"(mrInit) Stopped by an error: nothing saved in {root}", 1)
+    assert initapp._summary(root, None, after, None, error, False) == \
+        (f"(mrInit) Stopped by an error after saving {f} (see the error above)", 1)
+    mr_init(sp, gp, home_dir=root, make_readme=False, overwrite=True)    # (a new file)
+    assert initapp._summary(root, after, initapp._stat(f), (sp, gp), None, False)[1] == 0
+
+
+def test_init_is_a_subcommand(capsys):
+    """`mrpytools init [session]` is registered, with its help."""
+    with pytest.raises(SystemExit) as e:
+        cli.main(["init", "--help"])
+    assert e.value.code == 0
+    out = capsys.readouterr().out
+    assert "usage: mrpytools init [-h] [session]" in out and "Raw/TSeries" in out
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    assert "init" in capsys.readouterr().out
+
+
+def test_gui_without_mrsession_says_how_to_make_one(tmp_path, capsys, monkeypatch):
+    """`mrpytools gui` on a folder without mrSession.mat (refused before Qt starts) names
+    `mrpytools init`."""
+    import sys
+    monkeypatch.setitem(sys.modules, "PySide6", None)
+    assert cli.main(["gui", str(tmp_path)]) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err == [f"No mrSession.mat in {tmp_path}",
+                   f"To create a session from the NIfTI files in "
+                   f"{os.path.join(str(tmp_path), 'Raw', 'TSeries')}: mrpytools init {tmp_path}"]
+
+
+def test_init_refuses_compressed_nifti_files(tmp_path, capsys, monkeypatch):
+    """A Raw/TSeries holding x.nii.gz (and no x.nii): mrInit would make a scan of it whose time
+    series cannot be read (cbiReadNiftiHeader: no support for zipped NIfTI; io/nifti.py the
+    same), so `mrpytools init` says so -- with gunzip -- before Qt starts: exit status 1,
+    nothing created or changed. With the decompressed twin beside it the .gz is not listed."""
+    import gzip
+    import shutil
+    import sys
+    from test_mrinit import _write
+    monkeypatch.setitem(sys.modules, "PySide6", None)
+    ts = tmp_path / "Raw" / "TSeries"
+    ts.mkdir(parents=True)
+    _write(str(ts / "run01.nii"), (3, 3, 2, 4))
+    with open(ts / "run01.nii", "rb") as fi, gzip.open(ts / "run02.nii.gz", "wb") as fo:
+        shutil.copyfileobj(fi, fo)
+    before = sorted((str(p), os.stat(p).st_mtime_ns) for p in tmp_path.rglob("*"))
+    assert cli.main(["init", str(tmp_path)]) == 1
+    err = capsys.readouterr().err
+    assert f"{ts} holds compressed NIfTI files (run02.nii.gz)" in err and "gunzip" in err
+    assert "(.nii or .hdr/.img, not" in err and err.rstrip().endswith("Nothing was created or changed.")
+    assert sorted((str(p), os.stat(p).st_mtime_ns) for p in tmp_path.rglob("*")) == before
+    from mrpytools.gui.initapp import check_layout
+    shutil.copyfile(ts / "run01.nii", ts / "run02.nii")          # (gunzip -k: both kept)
+    assert check_layout(str(tmp_path)) is None
+
+
+# ----------------------------------------------------------------------------------------------
+# mrpytools init: an error after Yes to 'Overwrite?', Ctrl-C, what main puts back (2026-12-05)
+# ----------------------------------------------------------------------------------------------
+def test_init_last_line_after_an_error_that_followed_the_move(tmp_path, monkeypatch):
+    """Yes to 'Overwrite?' moves mrSession.mat to mrSession.old.mat; when the save then fails
+    (a full disk), the session has no mrSession.mat: the last line says so -- not 'nothing
+    saved'."""
+    from mrpytools.core.mrinit import mr_init
+    from mrpytools.gui import initapp
+    from mrpytools.io import matfile
+    from test_mrinit import _init_session
+    root = _init_session(tmp_path / "s", stimfiles=False)
+    f = os.path.join(root, "mrSession.mat")
+    sp, gp = mr_init(home_dir=root, just_get_params=True, default_params=True)
+    mr_init(sp, gp, home_dir=root, make_readme=False)
+    before = initapp._stat(f)
+
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(matfile, "savemat", full_disk)
+    with pytest.raises(OSError) as e:
+        mr_init(sp, gp, home_dir=root, make_readme=False, overwrite=True)
+    after = initapp._stat(f)
+    assert after is None and os.path.isfile(os.path.join(root, "mrSession.old.mat"))
+    assert initapp._summary(root, before, after, None, e.value, False) == (
+        "(mrInit) Stopped by an error after moving mrSession.mat to mrSession.old.mat: the "
+        "session has no mrSession.mat now (see the error above)", 1)
+    assert initapp._summary(root, before, before, None, e.value, False) == \
+        (f"(mrInit) Stopped by an error: nothing saved in {root}", 1)
+
+
+def test_init_ctrl_c_ends_the_program_while_mrinit_runs():
+    """While mr_init runs, SIGINT has its default action (Ctrl-C in the terminal ends the
+    program; Python's handler would only set a flag that nothing reads while a dialog waits);
+    the handler before is put back afterwards. Outside the main thread nothing is set."""
+    import signal
+    import threading
+    from mrpytools.gui import initapp
+    before = signal.getsignal(signal.SIGINT)
+    restore = initapp._sigint_default()
+    try:
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_DFL
+    finally:
+        restore()
+    assert signal.getsignal(signal.SIGINT) is before
+    made = []
+    t = threading.Thread(target=lambda: made.append(initapp._sigint_default()))
+    t.start()
+    t.join()
+    made[0]()
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def _fake_qt(monkeypatch, app_error=None):
+    """Stand-ins for what gui/initapp.py main uses of PySide6 -- QApplication, Qt's message
+    handler, qVersion -- and for gui/dialogs.py's QtUI (a HeadlessUI): main's control flow in the
+    sandbox, which has no Qt (tests/test_gui.py runs main with the real dialogs). Returns the
+    handlers installed, in turn, the interfaces made and the handler there before main."""
+    import types
+    from mrpytools.core.ui import HeadlessUI
+    installed, uis, before = [], [], object()
+    current = [before]
+
+    class QApplication:
+        made = None
+
+        def __init__(self, argv):
+            QApplication.made = self
+
+        @staticmethod
+        def instance():
+            if app_error is not None:
+                raise app_error
+            return QApplication.made
+
+        def setApplicationName(self, name):  # noqa: N802
+            self.name = name
+
+    def install(handler):
+        installed.append(handler)
+        old, current[0] = current[0], handler
+        return old
+    pyside = types.ModuleType("PySide6")
+    pyside.QtCore = types.SimpleNamespace(qInstallMessageHandler=install, qVersion=lambda: "6.x")
+    pyside.QtWidgets = types.SimpleNamespace(QApplication=QApplication)
+    monkeypatch.setitem(sys.modules, "PySide6", pyside)
+
+    class QtUI(HeadlessUI):
+        def __init__(self, window):
+            super().__init__()
+            uis.append(self)
+    dialogs = types.ModuleType("mrpytools.gui.dialogs")
+    dialogs.QtUI = QtUI
+    monkeypatch.setitem(sys.modules, "mrpytools.gui.dialogs", dialogs)
+    return installed, uis, before
+
+
+def test_init_main_reports_an_error_and_puts_back_what_it_changed(tmp_path, monkeypatch, capsys):
+    """main with mr_init failing: the error reported (QtUI's error dialog), the last line
+    '(mrInit) Stopped by an error: nothing saved in <session>', exit status 1; SIGINT's default
+    action while mr_init ran, the handler before afterwards; sys.excepthook, threading.excepthook
+    and Qt's message handler as they were before main. After Yes to 'Overwrite?' moved the file
+    and the save failed: the line says the session has no mrSession.mat now."""
+    import signal
+    import threading
+    from mrpytools.core import mrinit
+    from mrpytools.core.ui import reset_logging
+    from mrpytools.gui import initapp
+    from test_mrinit import _init_session
+    installed, uis, before = _fake_qt(monkeypatch)
+    root = _init_session(tmp_path / "s", stimfiles=False)
+    inside = []
+
+    def failing(home_dir=None, **kwargs):
+        inside.append(signal.getsignal(signal.SIGINT))
+        raise RuntimeError("disk on fire")
+    monkeypatch.setattr(mrinit, "mr_init", failing)
+    hooks, sigint = (sys.excepthook, threading.excepthook), signal.getsignal(signal.SIGINT)
+    try:
+        assert initapp.main([root]) == 1
+    finally:
+        reset_logging()
+    assert capsys.readouterr().out.splitlines()[-1] == \
+        f"(mrInit) Stopped by an error: nothing saved in {root}"
+    assert [e.text for e in uis[0].errors] == ["(mrInit) RuntimeError: disk on fire"]
+    assert inside == [signal.SIG_DFL] and signal.getsignal(signal.SIGINT) is sigint
+    assert (sys.excepthook, threading.excepthook) == hooks
+    assert len(installed) == 2 and installed[1] is before
+    assert sorted(os.listdir(root)) == ["Raw"]
+
+    def moved_then_failed(home_dir=None, **kwargs):
+        os.replace(os.path.join(home_dir, "mrSession.mat"),
+                   os.path.join(home_dir, "mrSession.old.mat"))
+        raise OSError(28, "No space left on device")
+    with open(os.path.join(root, "mrSession.mat"), "wb") as fh:
+        fh.write(b"the old session")
+    monkeypatch.setattr(mrinit, "mr_init", moved_then_failed)
+    try:
+        assert initapp.main([root]) == 1
+    finally:
+        reset_logging()
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "(mrInit) Stopped by an error after moving mrSession.mat to mrSession.old.mat: the "
+        "session has no mrSession.mat now (see the error above)")
+    assert [e.text for e in uis[1].errors] == \
+        ["(mrInit) OSError: [Errno 28] No space left on device"]
+    assert (sys.excepthook, threading.excepthook) == hooks and installed[-1] is before
+
+
+def test_init_main_puts_the_hooks_back_when_qt_cannot_start(tmp_path, monkeypatch):
+    """An error between install_excepthook and mr_init -- here QApplication failing -- still puts
+    sys.excepthook and threading.excepthook back (the try starts right after the hooks are
+    installed), and no message handler was installed to put back."""
+    import threading
+    from mrpytools.core.ui import reset_logging
+    from mrpytools.gui import initapp
+    from test_mrinit import _init_session
+    installed, uis, _ = _fake_qt(monkeypatch, app_error=RuntimeError("cannot connect to display"))
+    root = _init_session(tmp_path / "s", stimfiles=False)
+    hooks = (sys.excepthook, threading.excepthook)
+    try:
+        with pytest.raises(RuntimeError, match="cannot connect to display"):
+            initapp.main([root])
+    finally:
+        reset_logging()
+    assert (sys.excepthook, threading.excepthook) == hooks
+    assert installed == [] and uis == []

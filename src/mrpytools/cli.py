@@ -16,6 +16,9 @@ check-session <session>      report groups with more auxParams than scans, which
                              anatomy header storing pixdim(6:8) other than 1 (MATLAB's File >
                              Import flat); changes nothing; exit status 1 if found
 gui [session] [--read-only]  open the mrLoadRet window (needs the 'gui' extra)
+init [session]               make <session>/mrSession.mat and Readme.txt from the NIfTI files in
+                             <session>/Raw/TSeries with mrInit's two dialogs (needs the 'gui'
+                             extra)
 align [dest] [src] [--read-only]
                              open the mrAlign window, loading the destination (volume) and
                              source (inplane) files given (needs the 'gui' extra)
@@ -436,6 +439,13 @@ def main(argv=None):
                          "File > Quit); the windows Window > New Window opens are read-only too")
     pg.set_defaults(func=lambda a: __import__("mrpytools.gui.app", fromlist=["main"]).main(
         [a.session] + (["--read-only"] if a.read_only else [])))
+    pn = sub.add_parser("init", help="make a session's mrSession.mat and Readme.txt from the "
+                                     "NIfTI files in <session>/Raw/TSeries with mrInit's dialogs "
+                                     "(needs the 'gui' extra)")
+    pn.add_argument("session", nargs="?", default=".",
+                    help="session folder holding Raw/TSeries (default: the current folder)")
+    pn.set_defaults(func=lambda a: __import__("mrpytools.gui.initapp", fromlist=["main"]).main(
+        [a.session]))
     pa = sub.add_parser("align", help="open the mrAlign window (align a source anatomy to a "
                                       "destination volume)")
     pa.add_argument("destination", nargs="?", default=None,

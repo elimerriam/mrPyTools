@@ -671,6 +671,13 @@ def is_image(filename) -> bool:
 def get_all_filenames(dirname=None, must_not_have_dot_in_filename: bool = False) -> list[str]:
     """mlrImageGetAllFilenames(dirname,'mustNotHaveDotInFilename=0/1'): names (not paths) of the
     .hdr/.nii (and .nii.gz without an uncompressed twin) images in ``dirname``, in ``dir`` order.
+
+    With ``must_not_have_dot_in_filename`` a name with a '.' other than its extension's is left
+    out with MATLAB's warning (mlrImageGetAllFilenames.m:73), whose proposed name keeps the
+    file's own extension -- 'bold_2_5mm.nii' for 'bold_2.5mm.nii', 'x_y.nii.gz', 'x_y.hdr'.
+    Fixed on purpose: MATLAB proposes '.hdr' whatever the file is (setext(...,'hdr')), and a
+    single-file NIfTI renamed so is listed but cannot be read (its data are looked for in a
+    .img file); importTSeries' warning keeps the extension (importTSeries.m:69).
     """
     from ..core.mlrutil import fix_bad_chars
     dirname = os.getcwd() if dirname is None else os.fspath(dirname)
@@ -693,10 +700,12 @@ def get_all_filenames(dirname=None, must_not_have_dot_in_filename: bool = False)
         keep = []
         for name in out:
             this = stripext(name) if getext(name) == "gz" else name
-            if "." not in stripext(this):
+            stem = stripext(this)
+            if "." not in stem:
                 keep.append(name)
             else:
-                new = setext(fix_bad_chars(stripext(name), [[".", "_"]]), "hdr")
+                # (MATLAB: setext(fixBadChars(stripext(name),{'.','_'}),'hdr'))
+                new = fix_bad_chars(stem, [[".", "_"]]) + name[len(stem):]
                 mlr.warn(f"(mlrImageGetAllFilenames) Ignoring file {name} because it has a . in the "
                          "filename that does not mark the file extension. If you want to use this "
                          f"file, consider renaming to {new}")

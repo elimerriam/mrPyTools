@@ -71,6 +71,23 @@ def active_dialog():
     return _RUNNING[-1] if _RUNNING else None
 
 
+def _same(old, new) -> bool:
+    """Whether an edit left a field's value as it was (ParamsDialog._set calls back only if
+    not), NaN the same as NaN -- a field holding NaN re-committed is no edit; core/ui.py
+    FieldCallbacks compares the same way. Text and other values without NaN (isnan raises
+    TypeError) are compared as before; values that cannot be compared count as changed."""
+    try:
+        return bool(np.array_equal(old, new, equal_nan=True))
+    except TypeError:
+        pass
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        return bool(np.array_equal(old, new))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class _LiveLineEdit(QtWidgets.QLineEdit):
     """A text field where Return commits the text -- editingFinished, so the callback runs --
     and the dialog stays open, as MATLAB's edit box does (the figure's KeyPressFcn, Return = OK,
@@ -91,6 +108,22 @@ class _LiveLineEdit(QtWidgets.QLineEdit):
 
 
 class ParamsDialog(QtWidgets.QDialog):
+    """mrParamsDialog (module docstring). A text typed into a field and not committed yet -- no
+    Return, the focus still in the field -- is committed before an arrow button, a push button,
+    OK, a checkbox or a popup acts (:meth:`_commit_pending`): MATLAB's edit box commits when the
+    user clicks another control, but the arrows (QToolButtons) take no focus when clicked, on
+    every platform, and push buttons, OK, checkboxes and popups take none on macOS, so the
+    field's editingFinished would not come first (a description typed for one scan, then a click
+    on the scan stepper: the text would be lost; a push button would read the old text; a
+    modeless dialog's OK callback would read the values before the field commits as the dialog
+    hides). The commit runs the field's callbacks, which may end the dialog (a modeless dialog's
+    callback can close or replace it): the control then does nothing more -- no OK callback after
+    the cancel callback, no button callback on a closed dialog. An edit that leaves a field's
+    value as it was calls no callback, NaN counting as the same as NaN (:func:`_same`). Esc typed
+    into a text field of a modal dialog cancels the whole dialog (QDialog's Esc: _LiveLineEdit
+    swallows only Return), as it always did here; MATLAB's figure never sees a key typed into an
+    edit box (docs/differences.md)."""
+
     def __init__(self, title, params_info, defaults=None, parent=None, *, callback=None, callback_arg=None,
                  ok_callback=None, cancel_callback=None, modal=True, buttons=True):
         super().__init__(parent)
@@ -176,7 +209,7 @@ class ParamsDialog(QtWidgets.QDialog):
         if p.kind == "checkbox":
             w = QtWidgets.QCheckBox()
             w.setChecked(bool(self._vals[name]))
-            w.toggled.connect(lambda on, n=name: self._set(n, 1 if on else 0))
+            w.toggled.connect(lambda on, n=name, w=w: self._toggled(n, w))
             self._setters[name] = lambda v, w=w: w.setChecked(bool(v))
             return w
         if p.kind == "popupmenu":
@@ -189,7 +222,7 @@ class ParamsDialog(QtWidgets.QDialog):
                 w.setCurrentIndex(options.index(cur))
             elif options:
                 self._vals[name] = options[0]
-            w.activated.connect(lambda i, n=name, w=w: self._set(n, w.itemText(i)))
+            w.activated.connect(lambda i, n=name, w=w: self._chosen(n, w, i))
             self._setters[name] = lambda v, w=w: w.setCurrentIndex(max(0, w.findText(str(v))))
             if state is not None:
                 self._popups[name] = w
@@ -334,11 +367,59 @@ class ParamsDialog(QtWidgets.QDialog):
         return grid_w
 
     # -- edits ------------------------------------------------------------------------------
+    def _commit_pending(self, skip=None) -> bool:
+        """Commit the text the user typed into the dialog's focused text field and did not
+        commit yet (QLineEdit.isModified: typing sets it, the handlers' and set_values' setText
+        clear it), through the path editingFinished takes -- the field's handler, its callbacks
+        -- as MATLAB's edit box commits when another control is clicked (class docstring).
+        ``skip``: the field whose own arrow was clicked (_step / _cell_step read its text). Does
+        nothing when no typed text is pending. True when a text was committed: its callbacks
+        ran, and may have ended the dialog (a modeless dialog's callback can close or replace
+        it) -- the caller then does nothing more once :attr:`_finished` is set."""
+        w = self.focusWidget()
+        if (not isinstance(w, QtWidgets.QLineEdit) or w is skip or not w.isModified()
+                or not w.isEnabled() or w.isReadOnly()):
+            return False
+        w.editingFinished.emit()
+        w.setModified(False)
+        return True
+
+    def _toggled(self, name, box):
+        """A checkbox changed: the user's click -- a text typed and not committed is committed
+        first (a checkbox on macOS takes no focus when clicked) --, or set_values (``_silent``:
+        no commit, no callback). The value is what the box shows then (a callback of the commit
+        may have set it, as mrParamsSet would before MATLAB's buttonHandler reads the box)."""
+        if not self._silent:
+            self._commit_pending()
+            if self._finished:
+                return
+        self._set(name, 1 if box.isChecked() else 0)
+
+    def _chosen(self, name, combo, index):
+        """The user chose entry ``index`` of a popup ('activated': the user only). A text typed
+        and not committed is committed first (a popup on macOS takes no focus when clicked); if
+        that commit switched the popup's list (the field it is contingent on) and the entry
+        chosen is not in the new list, the choice is dropped -- MATLAB's user would have chosen
+        from the new list, which the commit shows before the popup opens."""
+        text = combo.itemText(index)
+        if self._commit_pending():
+            if self._finished:
+                return
+            at = combo.findText(text)
+            if at < 0:
+                return
+            if combo.currentIndex() != at:
+                combo.setCurrentIndex(at)
+        self._set(name, text)
+
     def _step(self, p, edit, step):
         """A number field's '▲' / '▼' (or '+' / '−'): the number it shows plus the step, read
         back as an edit; nothing when it holds no number (MATLAB: [] + incdec is []). While its
         callbacks run, :attr:`stepping` is ``(name, step)``: a callback that handles the arrows
         as MATLAB's own buttons do can tell them from typing (mlrVol's incdecHandler)."""
+        self._commit_pending(skip=edit)
+        if self._finished:
+            return
         text = step_text(p, edit.text(), step)
         if text is None:
             return
@@ -363,6 +444,9 @@ class ParamsDialog(QtWidgets.QDialog):
         self._set_cell(p, idx, new)
 
     def _cell_step(self, p, idx, field, step):
+        self._commit_pending(skip=field)
+        if self._finished:
+            return
         arr = array_value(self._vals[p.name])
         new = step_field(p, field.text(), step, float(arr[idx]))
         field.setText(number_text(new))
@@ -399,13 +483,9 @@ class ParamsDialog(QtWidgets.QDialog):
     def _set(self, name, value):
         """A field the user edited now holds ``value``: the popups contingent on it switch their
         lists (buttonHandler, at every edit of their control), the rows follow, the callback
-        runs if the value changed."""
+        runs if the value changed (NaN is the same as NaN: :func:`_same`)."""
         if not self._silent:
-            same = False
-            try:
-                same = bool(np.array_equal(self._vals[name], value))
-            except Exception:  # noqa: BLE001
-                pass
+            same = _same(self._vals[name], value)
             self._vals[name] = value
             self._switch_popups(name)
             self._switch_values(name)
@@ -465,6 +545,9 @@ class ParamsDialog(QtWidgets.QDialog):
         fn = p.callback
         if fn is None:
             return
+        self._commit_pending()
+        if self._finished:                # (the commit's callback ended the dialog)
+            return
         _RUNNING.append(self)
         try:
             if p.pass_params:
@@ -497,6 +580,12 @@ class ParamsDialog(QtWidgets.QDialog):
 
     def accept(self):
         if not self._finished:
+            self._commit_pending()
+            if self._finished:
+                # the commit's callback ended the dialog (closed or replaced it: its
+                # cancel_callback ran) or accepted it itself: nothing more -- no OK callback
+                # after a cancel callback, no OK noted over a Cancel
+                return
             self._finished = True
             note_dialog_end(DIALOG_OK)
             if self._ok_callback is not None:

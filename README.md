@@ -5,6 +5,9 @@ keeps mrTools' structure and reads/writes the same session directories, so MATLA
 working on sessions touched by Python. See [PLAN.md](PLAN.md) for scope and phases and `notes/`
 for the detailed specs extracted from the MATLAB source.
 
+**New to mrPyTools?** Start with the [tutorials](docs/tutorials/README.md). The first one makes a
+session from your NIfTI files (`mrpytools init`, MATLAB's mrInit with its dialogs) and opens it.
+
 **Status:** see HANDOFF.md (current state, open items, how to run the tests). Validated against MATLAB: file I/O, the view model with all of viewGet/viewSet, mrInit, the reference renderer, corAnal, event-related analysis, the canonical-HRF GLM, motion compensation, the surface, FreeSurfer and flat imports, makeFlat, and (2026-11-27) the Plots menu, spike detection and Display EPI Images, Combine/Transform Overlays, File > Import / Export and the 3D Viewer, (2026-11-28) the mlrAnatomy plugin, and (2026-11-29) GLM_v2's GLM analysis, its dialogs, glmPlot and interrogators. The mrLoadRet window (PySide6 + vispy): `python -m mrpytools.gui <session> --read-only`.
 
 | module | MATLAB counterpart |
