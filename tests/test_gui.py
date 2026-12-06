@@ -6214,7 +6214,7 @@ def test_concatenate_item_projects_out_and_the_interrogator_draws(scan_win, qtbo
         asked.append(title)
         values = defaults_of(parse_params_info(params_info))
         values.update(defaults or {})
-        if title == "Concatenate time series":
+        if title == "Set parameters":                  # (concatTSeries' dialog: MATLAB's title)
             values["projectOutMeanVector"] = 1
         note_dialog_end("ok")
         return values
@@ -6231,7 +6231,7 @@ def test_concatenate_item_projects_out_and_the_interrogator_draws(scan_win, qtbo
     act = w._registered_actions["concatTSeries"]
     assert act.isEnabled()
     act.trigger()
-    assert asked == ["Concatenate time series", "Select Scans",
+    assert asked == ["Set parameters", "Select Scans",
                      "Select source roi(s) from which mean vector will be computed",
                      "Select target roi(s) from which mean vector will be projected out"]
     assert w.statusBar().currentMessage() == "Concatenate time series done"
@@ -7683,9 +7683,11 @@ def test_set_stimfiles_item_follows_unlink_and_is_refused_read_only(win, qtbot, 
 def test_set_stimfiles_dialog_shows_each_scan_and_links_the_choices(bare_ui, qtbot, tmp_path):
     """The dialog in the real parameter dialog (a QtUI without a window, as `mrpytools init`'s):
     per scan of group 1 'ScanNN' (its description and volumes, a text) and 'stimfileNN' (a popup
-    of None and the three stimfiles with their volume counts and times), preset to setStimfile's
-    start -- scans 1-3 by order, scan 4 None; two popups changed and OK link the choices
-    (mrSession.mat saved); Cancel then changes nothing."""
+    of None and the three stimfiles with their volume counts and times -- each flagged '-- fewer
+    than the scan's N' / '-- more than the scan's N' where its count is not that scan's N
+    volumes, port only since 2026-12-06), preset to setStimfile's start -- scans 1-3 by order,
+    scan 4 None; two popups changed (to flagged entries) and OK link the choices (mrSession.mat
+    saved); Cancel then changes nothing."""
     from mrpytools.core.mlr import mlr, open_session
     from mrpytools.core.view import new_view, view_get
     from mrpytools.edit.setstimfile import set_stimfiles_command
@@ -7697,6 +7699,16 @@ def test_set_stimfiles_dialog_shows_each_scan_and_links_the_choices(bare_ui, qtb
                "261204_stim01.mat: [10 vols] 04-Dec-2026 10:00:00 (End: 04-Dec-2026 10:00:16)",
                "261204_stim02.mat: [12 vols] 04-Dec-2026 10:01:00 (End: 04-Dec-2026 10:01:19)",
                "261204_stim03.mat: [8 vols] 04-Dec-2026 10:02:00"]
+    # each scan's popup (scans of 10, 12, 8 and 6 volumes; the stimfiles counted 10, 12 and 8)
+    popups = [[entries[0], entries[1], entries[2] + " -- more than the scan's 10",
+               entries[3] + " -- fewer than the scan's 10"],
+              [entries[0], entries[1] + " -- fewer than the scan's 12", entries[2],
+               entries[3] + " -- fewer than the scan's 12"],
+              [entries[0], entries[1] + " -- more than the scan's 8",
+               entries[2] + " -- more than the scan's 8", entries[3]],
+              [entries[0], entries[1] + " -- more than the scan's 6",
+               entries[2] + " -- more than the scan's 6",
+               entries[3] + " -- more than the scan's 6"]]
     seen = {}
 
     def answer(dlg):
@@ -7706,8 +7718,8 @@ def test_set_stimfiles_dialog_shows_each_scan_and_links_the_choices(bare_ui, qtb
         combos = [rows[f"stimfile{s:02d}"] for s in range(1, 5)]
         seen["shown"] = [c.currentText() for c in combos]
         seen["entries"] = [[c.itemText(i) for i in range(c.count())] for c in combos]
-        _choose_in(combos[0], entries[3])
-        _choose_in(combos[3], entries[1])
+        _choose_in(combos[0], popups[0][3])
+        _choose_in(combos[3], popups[3][1])
         seen["values"] = dlg.values()
         dlg.accept()
     try:
@@ -7721,10 +7733,10 @@ def test_set_stimfiles_dialog_shows_each_scan_and_links_the_choices(bare_ui, qtb
         assert seen["texts"] == ["wedges cw: 10 volumes (not linked now)",
                                  "wedges ccw: 12 volumes (not linked now)",
                                  "rings: 8 volumes (not linked now)", "localizer: 6 volumes"]
-        assert seen["shown"] == [entries[1], entries[2], entries[3], "None"]
-        assert seen["entries"] == [entries] * 4
-        assert seen["values"] == {"stimfile01": entries[3], "stimfile02": entries[2],
-                                  "stimfile03": entries[3], "stimfile04": entries[1]}
+        assert seen["shown"] == [entries[1], entries[2], entries[3], "None"]   # (no flag)
+        assert seen["entries"] == popups
+        assert seen["values"] == {"stimfile01": popups[0][3], "stimfile02": entries[2],
+                                  "stimfile03": entries[3], "stimfile04": popups[3][1]}
         assert names == [S3, S2, S3, S1] and links(root) == names
         assert view_get(v, "stimFileName", 4, 1) == [os.path.join(root, "Etc", S1)]
         with open(os.path.join(root, "mrSession.mat"), "rb") as fh:
@@ -7808,5 +7820,50 @@ def test_set_stimfiles_dialog_keeps_a_link_that_is_no_listed_stimfile(bare_ui, q
         assert seen["last"] == seen["shown"][3] == "Keep: events_run04.mat"
         assert seen["shown"][0].startswith(f"{S1}: ")
         assert names == [S1, S2, S3, "events_run04.mat"] and links(root) == names
+    finally:
+        mlr.reset()
+
+
+def test_set_stimfiles_dialog_skips_a_stopped_run_and_flags_it(bare_ui, qtbot, tmp_path):
+    """Tutorial 4's case, small (tests/test_setstimfile.py tutorial_like: four runs of 20 frames,
+    five stimfiles, the third a run stopped after 2 volumes), in the real parameter dialog: the
+    guesses by order skip the stopped run's stimfile -- scans 3 and 4 preset to stimfiles 4 and
+    5, as mrInit's stimFile list (MATLAB's setStimfile would preset 3 and 4) --, every popup
+    shows that stimfile flagged '-- fewer than the scan's 20', and choosing it for scan 3 and OK
+    link it (port only, 2026-12-06)."""
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.core.view import new_view
+    from mrpytools.edit.setstimfile import set_stimfiles_command
+    from test_setstimfile import links, stim_name, tutorial_like
+    root = tutorial_like(tmp_path / "s")
+    open_session(root)
+    v = new_view()
+    entries = ["None"] + [f"{stim_name(k)}: [{n} vols] 11-Dec-2026 10:{10 + 5 * k}:00"
+                          for k, n in enumerate((20, 20, 2, 20, 20), 1)]
+    popup = entries[:3] + [entries[3] + " -- fewer than the scan's 20"] + entries[4:]
+    seen = {}
+
+    def answer(dlg):
+        rows = dict(dlg._rows)
+        seen["texts"] = [rows[f"Scan{s:02d}"].text() for s in range(1, 5)]
+        combos = [rows[f"stimfile{s:02d}"] for s in range(1, 5)]
+        seen["shown"] = [c.currentText() for c in combos]
+        seen["entries"] = [[c.itemText(i) for i in range(c.count())] for c in combos]
+        _choose_in(combos[2], popup[3])
+        seen["values"] = dlg.values()
+        dlg.accept()
+    try:
+        pending = _answer_dialogs_soon(None, [(SET_STIMFILES_TITLE, answer)])
+        names = set_stimfiles_command(v)
+        assert not pending
+        assert seen["texts"] == ["wedges cw: 20 volumes (not linked now)",
+                                 "wedges ccw: 20 volumes (not linked now)",
+                                 "rings: 20 volumes (not linked now)",
+                                 "localizer: 20 volumes (not linked now)"]
+        assert seen["shown"] == [entries[1], entries[2], entries[4], entries[5]]
+        assert seen["entries"] == [popup] * 4
+        assert seen["values"] == {"stimfile01": entries[1], "stimfile02": entries[2],
+                                  "stimfile03": popup[3], "stimfile04": entries[5]}
+        assert names == [stim_name(k) for k in (1, 2, 3, 5)] and links(root) == names
     finally:
         mlr.reset()

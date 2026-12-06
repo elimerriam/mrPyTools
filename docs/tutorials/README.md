@@ -12,6 +12,7 @@ mrTools opens as before.
 | [1. Start a session from your NIfTI files](01_new_session.md) | lay out a session folder, create its mrSession.mat with `mrpytools init`, check it and open it |
 | [2. Correct head motion](02_motion_compensation.md) | run motion compensation (Full Motion Comp), with slice-time correction off unless your slice order is known, and check the estimated motion |
 | [3. Align the session to the subject's anatomy](03_alignment.md) | align the session anatomy to the subject's canonical volume with mrAlign, then the runs to the session anatomy, and export the alignment to the session |
+| [4. Event-related analysis](04_event_related.md) | link the runs to their mgl stimfiles (or to files of event times), concatenate the runs, estimate the response to each condition by deconvolution, look at the r2 map and at the responses of a voxel and of an ROI, and read them in a script |
 
 ## Conventions
 

@@ -199,7 +199,8 @@ _MODELS_WITH_MAX_HRF = ("hrfDoubleGamma",)
 
 
 def make_design_matrix(d, params=None, verbose=1, scan_num=None, *, warn=None,
-                       fix_rounding_clamp=True, fix_run_spill=True):
+                       fix_rounding_clamp=True, fix_run_spill=True, fix_detrend=True,
+                       filter_type=None):
     """``d = makeDesignMatrix(d, params, verbose, scanNum)``: the stimulus convolution matrix.
 
     ``d`` needs ``hrf`` (design samples x components), ``tr``, ``stimvol``, ``stimDurations``,
@@ -213,6 +214,19 @@ def make_design_matrix(d, params=None, verbose=1, scan_num=None, *, warn=None,
     (the model's length), ``nHrfComponents`` and ``runTransitions`` (in design samples); ``scm``
     is None when the EV matrix does not fit the event types. ``fix_rounding_clamp`` and
     ``fix_run_spill`` go to :func:`stim_cell2mat` (each event stays in its own run: fixed).
+
+    ``fix_detrend`` (the default; docs/differences.md "The model detrended like the data"): the
+    columns of a concatenation also get the detrends concatTSeries applied to the data, in the
+    data's order -- with ``highpassDesign`` (the design gets the runs' temporal filtering), each
+    run's linear trend (eventRelatedDetrend, the slope only) before the filter when the
+    concatenation detrended (analysis/eventrelated.py ``concat_detrended``: 'Detrend and
+    highpass', 'Detrend only'; ``filter_type``: the concatenation's filterType when concatInfo
+    holds none -- an older concatTSeries' -- from its .mat params, eventrelated.py
+    ``scan_filter_type``); with ``projectOutGlobalComponent``, projectOutMeanVector's own
+    detrend before the projection (what the projection's target-ROI voxels went through: one
+    design serves every voxel) -- and then their mean is removed again (the data's is, by
+    getGlmStatistics' percent-signal conversion). ``fix_detrend=False``: MATLAB's makeDesignMatrix
+    (mean removal, filter, projection: makeDesignMatrix.m:107-121).
 
     With ``verbose`` it warns when the HRF does not start from zero (any first sample above
     0.05, unless the model is the identity: deconvolution). The saturation (nonLinearityCorrection
@@ -314,6 +328,9 @@ def make_design_matrix(d, params=None, verbose=1, scan_num=None, *, warn=None,
         else None
     projection = concat.get("projection") if has_concat_field and isinstance(concat, MatStruct) \
         else None
+    from ..eventrelated import concat_detrended, detrend_columns
+    run_detrend = bool(fix_detrend) and has_concat_field and _true(sp, "highpassDesign") \
+        and concat_detrended(concat, filter_type)
     ds_factor = design_ss / estimation_ss
     ds_sample = np.floor(mrem(acquisition_delay, tr / estimation_ss) * design_ss
                          / estimation_ss / tr) + 1
@@ -347,15 +364,24 @@ def make_design_matrix(d, params=None, verbose=1, scan_num=None, *, warn=None,
                 m = m - np.mean(m, axis=0, keepdims=True)
             # apply the same filter as original data
             if has_concat_field:
+                detrended = False
+                if run_detrend:                     # concatTSeries' detrend, before its filter
+                    m = detrend_columns(m)
+                    detrended = True
                 filt = _cell_get(hipass, i_run)
                 if filt is not None and not is_empty(filt) and _true(sp, "highpassDesign"):
                     f = np.asarray(filt, dtype=float).ravel(order="F")
                     m = np.real(np.fft.ifft(np.fft.fft(m, axis=0) * f[:, None], axis=0))
                 proj = _cell_get(projection, i_run)
                 if proj is not None and not is_empty(proj) and _true(sp, "projectOutGlobalComponent"):
+                    if fix_detrend:                 # projectOutMeanVector detrends what it projects
+                        m = detrend_columns(m)
+                        detrended = True
                     smv = np.asarray(proj.sourceMeanVector, dtype=float).reshape(1, -1)
                     weight = smv @ m
                     m = m - smv.T @ weight
+                if detrended and m.shape[0]:        # (the slope removal moved the mean)
+                    m = m - np.mean(m, axis=0, keepdims=True)
             cols.append(m)
         all_scm.append(np.hstack(cols) if cols else np.zeros((0, 0)))
     out.nhdr = float(stim_to_ev.shape[1])

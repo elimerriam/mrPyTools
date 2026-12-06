@@ -355,6 +355,19 @@ SUITES: dict = {s.name: s for s in (
                 "of the path after each case's newView); besides these "
                 "only a temporary folder it deletes; verbose and defaultPrecision set for the "
                 "run, ~/.mrDefaults.mat and the path put back; seconds"),
+    Suite("stimvol", "reference_stimvol.mat", "stimvol_check.m", "stimvol_check",
+          ("tests/test_stimvol_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs no "
+                "data: getStimvol (with loadScan and viewGet's stimfile) in 52 cases -- "
+                "event-time, AFNI and stimvol stimfiles, volTrigRatio, 'Block', durations that "
+                "do not pair with the times, a concatenation with a run missing its stimfile or "
+                "linked to two or linked itself, averages with several stimfiles or one of their "
+                "own, a concatenation of averages -- on a session it makes with mrInit, "
+                "concatTSeries and averageTSeries in validation/out/stimvol/ (also read by the "
+                "test), mrErrorDlg answered by a stand-in that raises (put back on top of the "
+                "path after each case's newView); besides these only a temporary folder it "
+                "deletes; verbose and the warning backtrace set for the run, ~/.mrDefaults.mat, "
+                "the path and the backtrace put back; seconds"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

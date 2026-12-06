@@ -31,15 +31,27 @@ analysis runs in the three stages of notes/05 ("An analysis runs in three stages
 
 Statistics (docs/differences.md, "GLM_v2 analysis: design, HRFs and statistics"): fixed by
 default -- the effective degrees of freedom of a concatenation, the 'Or' T-equivalent, the
-adjusted 'Multiple-stage Step-up' p, events kept in their own run -- and ``matlab=True`` runs
-everything as MATLAB does (rdf n - p - 1, sqrt(F), MATLAB's 'Multiple-stage Step-up' map, events
-spilling into the next run, mrParamsDefault's contingent popups in script mode: glmAnalysisGUI's
-``fix_contingent_popups``). The analysis' params record which: ``params.mrpytoolsStatistics``
-'corrected' or 'matlab' (as Combine/Transform Overlays records its overlays'; MATLAB ignores the
-field) -- a record, not a parameter: params given with it have it replaced;
-:func:`is_matlab_statistics` reads it (glmPlot's getEstimates switch, and View/Modify Params &
-Recompute, which recomputes an analysis with the statistics it records -- the default ones for
-an analysis without the record, one MATLAB made).
+adjusted 'Multiple-stage Step-up' p, events kept in their own run, and the design detrended like
+the data (docs/differences.md "The model detrended like the data", 2026-12-06: with
+highpassDesign each run's columns get the linear detrend concatTSeries applied to the data
+before its filter, with projectOutGlobalComponent projectOutMeanVector's own detrend) -- and
+``matlab=True`` runs everything as MATLAB does (rdf n - p - 1, sqrt(F), MATLAB's 'Multiple-stage
+Step-up' map, events spilling into the next run, makeDesignMatrix without the detrend,
+getStimvol's MATLAB behaviour -- a concatenation's stimfiles taken in order --, mrParamsDefault's
+contingent popups in script mode: glmAnalysisGUI's ``fix_contingent_popups``; Show Design draws
+the design of the statistics asked for). The analysis' params record which:
+``params.mrpytoolsStatistics`` 'corrected' or 'matlab' (as Combine/Transform Overlays records its
+overlays'; MATLAB ignores the field) with its version ``params.mrpytoolsStatisticsVersion``
+(:data:`STATISTICS_VERSION`, 2 since 2026-12-06: a 'corrected' without a version was computed
+without the model detrend) -- a record, not a parameter: params given with it have it replaced;
+:func:`is_matlab_statistics` reads it (glmPlot's getEstimates switch, roisConfidenceInterval's
+design, and View/Modify Params & Recompute, which recomputes an analysis with the statistics it
+records -- the default ones for an analysis without the record, one MATLAB made, and, with a
+warning first, for a 'corrected' without a version; eventRelated's and eventRelatedGlm's
+analyses record theirs in the same fields, so their Recompute here keeps their model too).
+saveAnalysis' Merge warns when the saved analysis and the new one record different statistics
+(analysis/reconcile.py default_merge_params). glmPlot and the other interrogators draw the model
+from the analysis' stored design (d.scm), so they follow how it was computed.
 
 Not ported (refused before any computation, NotImplementedError naming the option): permutation
 tests and permutation-based FWE adjustment (MATLAB's own glmAnalysis errors on them: computeRandP
@@ -65,10 +77,13 @@ from ...core.view import to_cell, view_get, view_set
 from ...io.matfile import MatStruct, MatStructArray, is_empty
 from ...mlab import as_cell_items, hot, jet, mround, num2str
 from ... import specfun
+from ..eventrelated import (STATISTICS_VERSION, STATISTICS_VERSION_FIELD,
+                            describe_statistics_record, record_statistics, statistics_record_of)
 
 __all__ = ["glm_analysis", "prepare_glm_analysis", "compute_glm_analysis", "install_glm_analysis",
            "recompute_glm_analysis", "GlmV2Job", "GlmV2Scan", "GlmV2Result", "STATISTICS_FIELD",
-           "STATISTICS_MODES", "is_matlab_statistics", "statistics_switches"]
+           "STATISTICS_MODES", "STATISTICS_VERSION_FIELD", "STATISTICS_VERSION",
+           "is_matlab_statistics", "statistics_switches"]
 
 #: the analysis params field that records which statistics the analysis holds (Combine/Transform
 #: Overlays' name for the same record)
@@ -81,6 +96,7 @@ def statistics_switches(matlab=False) -> dict:
     """The switches of the core that ``matlab`` sets, by name: MATLAB's degrees of freedom
     (``rdf_mode``), sqrt(F) as the 'Or' "T" (``or_t_statistic``), MATLAB's 'Multiple-stage
     Step-up' map (``multistage_step_up``), events spilling into the next run (``fix_run_spill``),
+    makeDesignMatrix without the detrend concatTSeries applied to the data (``fix_detrend``),
     mrParamsDefault's contingent popups (``fix_contingent_popups``, the dialogs' script mode) and
     getEstimates' 'Or' standard-error order (``fix_contrast_ste_order``, read by glmPlot through
     :func:`is_matlab_statistics`)."""
@@ -88,7 +104,7 @@ def statistics_switches(matlab=False) -> dict:
     return {"rdf_mode": "matlab" if m else "effective",
             "or_t_statistic": "sqrtF" if m else "equivalent",
             "multistage_step_up": "matlab" if m else "adjusted",
-            "fix_run_spill": not m, "fix_contingent_popups": not m,
+            "fix_run_spill": not m, "fix_detrend": not m, "fix_contingent_popups": not m,
             "fix_contrast_ste_order": not m}
 
 
@@ -296,23 +312,21 @@ def _roi_numbers(v, rois) -> list:
     return out
 
 
-def _percent_signal(v, scan, group_num) -> bool:
+def _percent_signal(v, scan, group_num, mat_params=None) -> bool:
     """concatTSeries' percentSignal for a concatenation, from the scan's .mat file (viewGet
     'params'), which the noise model of the effective degrees of freedom needs
     (statistics.preprocessing_noise_model). When it cannot be read -- the file does not load, or
     holds no params.percentSignal -- a warning, and 1: concatTSeries' default (its dialog's and
-    concatTSeriesReconcileParams')."""
-    why = None
-    try:
-        mat = view_get(v, "params", scan, group_num)
-    except Exception as e:  # noqa: BLE001  (an unreadable .mat file)
-        mat, why = None, f"its .mat file could not be read ({type(e).__name__}: {e})"
-    p = mat.get("params") if isinstance(mat, MatStruct) and "params" in mat else None
+    concatTSeriesReconcileParams'). ``mat_params``: eventrelated.py ``concat_params``' answer
+    when the caller has read the file already."""
+    from ..eventrelated import concat_params
+    p, why = concat_params(v, scan, group_num) if mat_params is None else mat_params
     if isinstance(p, MatStruct) and _defined(p, "percentSignal"):
         return _flag(p, "percentSignal")
-    if why is None:
-        why = "its .mat file holds no params.percentSignal" if isinstance(mat, MatStruct) \
-            else "it has no .mat file"
+    if isinstance(p, MatStruct):
+        why = "its .mat file holds no params.percentSignal"
+    elif why == "its .mat file holds no params":
+        why = "its .mat file holds no params.percentSignal"
     mlr.warn(f"(glmAnalysis) The concatTSeries parameters of scan {scan} are not known: {why}. "
              "The effective degrees of freedom take its time series as converted to percent "
              "signal (percentSignal 1, concatTSeries' default)")
@@ -381,7 +395,8 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
     from .hrf import feval_hrf
     from .rois import get_rois_box
     from .statistics import preprocessing_noise_model
-    from ..eventrelated import get_num_slices_at_a_time, load_scan
+    from ..eventrelated import (concat_filter_type, concat_params, get_num_slices_at_a_time,
+                                load_scan)
     from ..reconcile import default_reconcile_params
     from ..stimvol import get_stimvol
 
@@ -394,6 +409,7 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
     # not a parameter (Combine/Transform's convention): the one given is replaced at the end
     params = params.copy(deep=False)
     params.rmfield(STATISTICS_FIELD)
+    params.rmfield(STATISTICS_VERSION_FIELD)
     params = default_reconcile_params(None, params)[0]
     params = params.copy(deep=False)
 
@@ -468,7 +484,9 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
 
         # ---- the design (:283-336): the same for every block, made once here
         template = load_scan(v, i_scan, group_num, 0)
-        d = get_stimvol(template.copy(deep=False), sp)                   # :286
+        # (matlab: getStimvol as MATLAB's -- a concatenation's stimfiles taken in order...;
+        # otherwise stimvol.py's defaults and module switches)
+        d = get_stimvol(template.copy(deep=False), sp, matlab=True if matlab else None)  # :286
         if not _cell_list(d.stimvol):
             mlr.warn("No stim volumes found")
             return None
@@ -481,9 +499,21 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
         params.hrfParams = hrf_params
         d.hrf = hrf
         d.volumes = _row(np.arange(1, int(_scalar(np.ravel(d.dim)[3])) + 1))         # :327
+        # the concatenation's filterType when its concatInfo holds none (an older
+        # concatTSeries'): from the params of its .mat file, read once for the design's detrend
+        # and the noise model (eventrelated.py concat_filter_type)
+        concat_info = template.get("concatInfo") if "concatInfo" in template else None
+        mat_params = filter_type = None
+        if isinstance(concat_info, (MatStruct, dict)) and not is_empty(concat_info):
+            filter_type = concat_filter_type(concat_info)
+            if filter_type is None:
+                mat_params = concat_params(v, i_scan, group_num)
+                filter_type = concat_filter_type(concat_info, mat_params[0])
         scan_snapshot = params.copy(deep=False)
         d = make_design_matrix(d, scan_snapshot, 1 if verbose else 0, i_scan,
-                               fix_run_spill=switches["fix_run_spill"])              # :372
+                               fix_run_spill=switches["fix_run_spill"],
+                               fix_detrend=switches["fix_detrend"],
+                               filter_type=filter_type)                              # :372
         if d.get("scm") is None:
             # makeDesignMatrix said why (the EV combination matrix does not fit the event types);
             # MATLAB goes on and errors in getGlmStatistics
@@ -497,13 +527,13 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
 
         # ---- the noise model of the preprocessing (the effective degrees of freedom)
         noise_model, rdf_mode = None, "matlab"
-        concat_info = d.get("concatInfo") if "concatInfo" in d else None
         if switches["rdf_mode"] == "effective" and isinstance(concat_info, (MatStruct, dict)) \
                 and "runTransition" in concat_info and not is_empty(concat_info["runTransition"]):
             # (concatTSeries' percentSignal is read only for a concatenation: a scan without its
             # runTransition has MATLAB's n - p - 1, preprocessing_noise_model's None)
             noise_model = preprocessing_noise_model(
-                concat_info, percent_signal=_percent_signal(v, i_scan, group_num))
+                concat_info, percent_signal=_percent_signal(v, i_scan, group_num, mat_params),
+                filter_type=filter_type)
             if noise_model is not None:
                 rdf_mode = "effective"
 
@@ -541,7 +571,7 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
         if mlr.ui.ask_question(question, ["Yes", "No"], "Yes") != "Yes":
             mlr.disp("(getGlmStatistics) Analysis aborted")
             return None
-    params[STATISTICS_FIELD] = "matlab" if matlab else "corrected"
+    record_statistics(params, matlab)
     return GlmV2Job(group_name=group_name, params=params,
                     n_scans=int(view_get(v, "nScans", group_num)), scans=scans,
                     precision=precision, switches=switches, verbose=bool(verbose), save=save)
@@ -1031,13 +1061,15 @@ def install_glm_analysis(v, result):
 
 # ============================================================================== the driver
 def _gui(v, params, *, group_name=None, scan_list=None, default_params=False, matlab=False):
-    """glmAnalysisGUI, with the contingent-popups switch of the statistics (``matlab``: MATLAB's
-    mrParamsDefault in script mode)."""
+    """glmAnalysisGUI, with the switches of the statistics: ``matlab`` -- MATLAB's
+    mrParamsDefault in script mode (the contingent popups), Show Design's design and getStimvol
+    as MATLAB's."""
     from .dialogs import glm_analysis_gui
     return glm_analysis_gui(
         v, params=params, group_name=group_name, scan_list=scan_list,
         default_params=default_params,
-        fix_contingent_popups=statistics_switches(matlab)["fix_contingent_popups"])
+        fix_contingent_popups=statistics_switches(matlab)["fix_contingent_popups"],
+        matlab=bool(matlab))
 
 
 def glm_analysis(v, params=None, *, just_get_params=False, default_params=False, scan_list=None,
@@ -1053,8 +1085,10 @@ def glm_analysis(v, params=None, *, just_get_params=False, default_params=False,
 
     ``save=False``: install without saving (scripts, the reference comparison; MATLAB always
     saves). ``matlab=True``: MATLAB's statistics everywhere the port fixes them
-    (:func:`statistics_switches`; the dialogs' mrParamsDefault too, with ``default_params``),
-    recorded as ``params.mrpytoolsStatistics`` 'matlab'."""
+    (:func:`statistics_switches`; the dialogs' mrParamsDefault too, with ``default_params``, and
+    Show Design) and getStimvol's MATLAB behaviour (analysis/stimvol.py ``get_stimvol(...,
+    matlab=True)``), recorded as ``params.mrpytoolsStatistics`` 'matlab' with
+    ``params.mrpytoolsStatisticsVersion``."""
     progress = old_style_progress(progress)
     if params is None or just_get_params:                                # glmAnalysis.m:35-37
         params = _gui(v, params, scan_list=scan_list, default_params=default_params,
@@ -1085,11 +1119,19 @@ def recompute_glm_analysis(v, analysis, *, runner=None, save=True):
     computed with MATLAB's (``matlab=True``) is recomputed with MATLAB's, dialogs included, one
     computed with the port's -- or made by MATLAB, without the record -- with the port's; so
     Recompute never switches an analysis to other statistics (merged with its saved file, the
-    file would hold scans computed both ways under one record).
+    file would hold scans computed both ways under one record). One exception, said before the
+    computation: the record 'corrected' without a version (:data:`STATISTICS_VERSION_FIELD`; a
+    GLM_v2 analysis computed before 2026-12-06) stood for the port's statistics with MATLAB's
+    undetrended design; recomputed, its design is detrended like the data (the default since
+    then; docs/differences.md "The model detrended like the data") -- a warning says so, naming
+    the scans whose design the detrend changes, and how to keep MATLAB's model
+    (``glm_analysis(..., matlab=True)``: MATLAB's statistics everywhere) -- and it is recorded
+    with the current version.
     ``save=False``: install without saving (a script; the menu saves, as MATLAB)."""
     group_name = analysis.get("groupName")                               # :630
     params = analysis.get("params")                                      # :638
     matlab = is_matlab_statistics(params)
+    record, version = statistics_record_of(params)
     params = _gui(v, params, group_name=group_name, matlab=matlab)       # :640-641
     if params is None:                                                   # :643-645
         mlr.disp("(glmAnalysis) Analysis cancelled")
@@ -1097,4 +1139,42 @@ def recompute_glm_analysis(v, analysis, *, runner=None, save=True):
     if "groupName" in params and group_name != params.groupName and "tseriesFile" in params:
         params = params.copy(deep=False)                                 # :648-650
         params.rmfield("tseriesFile")
+    if record == "corrected" and (version is None or version < STATISTICS_VERSION):
+        changed = _scans_the_detrend_changes(v, params)
+        if changed:
+            mlr.warn(
+                f"(glmAnalysis) {analysis.get('name')} records the statistics "
+                f"{describe_statistics_record(analysis.get('params'))}. Recomputed now, its "
+                "design is detrended like the data -- the default since 2026-12-06 "
+                "(docs/differences.md \"The model detrended like the data\") --, which changes "
+                f"the design of {changed}: its estimates will differ from the ones computed "
+                "before. To keep MATLAB's model, run the analysis from a script with "
+                "glm_analysis(v, params, matlab=True) (MATLAB's statistics everywhere).")
     return glm_analysis(v, params, runner=runner, save=save, matlab=matlab)   # :652-654
+
+
+def _scans_the_detrend_changes(v, params) -> str:
+    """The scans of ``params`` (glmAnalysisGUI's answer) whose design the model detrend changes,
+    as a text ('' when none): concatenations whose runs concatTSeries detrended, with
+    highpassDesign, or with a projected mean vector, with projectOutGlobalComponent
+    (analysis/glmv2/design.py make_design_matrix's ``fix_detrend``)."""
+    from ..eventrelated import concat_detrended, scan_filter_type
+    group = view_get(v, "groupNum", params.get("groupName"))
+    if is_empty(group):
+        return ""
+    scan_params = _cell_list(params.get("scanParams"))
+    out = []
+    for s in _ints(params.get("scanNum")):
+        ci = view_get(v, "concatInfo", s, group)
+        if not isinstance(ci, (MatStruct, dict)) or is_empty(ci):
+            continue
+        sp = scan_params[s - 1] if s - 1 < len(scan_params) else None
+        detrended = _flag(sp, "highpassDesign") and \
+            concat_detrended(ci, scan_filter_type(v, s, group, ci))
+        projected = _flag(sp, "projectOutGlobalComponent") and "projection" in ci and \
+            any(not is_empty(p) for p in _cell_list(ci["projection"]))
+        if detrended or projected:
+            out.append(s)
+    if not out:
+        return ""
+    return ("scan " if len(out) == 1 else "scans ") + ", ".join(str(s) for s in out)

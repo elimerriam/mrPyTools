@@ -17,7 +17,10 @@ The port's fixes that change these numbers are switched to MATLAB's behaviour fo
 comparison, each tested on its own in test_glmv2_statistics.py / test_glmv2_design.py: MATLAB's
 degrees of freedom (``rdf_mode='matlab'``; the effective ones are the default for a
 concatenation), MATLAB's 'Multiple-stage Step-up' map (``multistage_step_up='matlab'``), events
-spilling into the next run (``fix_run_spill=False``); and two documented differences are checked
+spilling into the next run (``fix_run_spill=False``), the design without the detrend concatTSeries
+applied to the data (``fix_detrend=False``; the default design differs wherever highpassDesign
+or projectOutGlobalComponent applies the concatenation's filtering, checked in
+test_design_matches_matlab; tests/test_model_detrend.py); and two documented differences are checked
 as such: in 'Or' mode with several components MATLAB's "T" statistic is sqrt(F) (the comparison
 uses ``or_t_statistic='sqrtF'``; the port's default T has MATLAB's P overlay as its two-sided p),
 and getEstimates' 'Or' contrast standard errors, which MATLAB interleaves (compared with
@@ -125,6 +128,13 @@ def _close(got, want, what, rtol=1e-9, atol=0.0):
                                 f"{got[ok][worst]!r} vs MATLAB {want[ok][worst]!r})")
 
 
+def _switch_on(sp, name) -> bool:
+    """``isfield(sp,name) && sp.(name)`` (makeDesignMatrix's test of its switches)."""
+    v = sp.get(name) if isinstance(sp, MatStruct) and name in sp else None
+    v = np.ravel(np.asarray(v, dtype=float)) if v is not None and not is_empty(v) else []
+    return bool(len(v) and v[0])
+
+
 def _rtol(want):
     """Relative tolerance by the class MATLAB stored: double ~1e-9, single ~1e-5 (single sums of
     1680 frames)."""
@@ -195,8 +205,9 @@ def _run_design(scan, params):
     getStimvol(d, scanParams) -- the port's get_stimvol, GLM_v2's timing fields included
     (tests/test_stimvol.py checks its branches against getStimvol.m written out) --, the HRF
     model with defaultParams, whose params (maxModelHrf added) replace params.hrfParams before
-    the design as glmAnalysis.m:325 does, makeDesignMatrix with MATLAB's run spill (the fix is
-    tested in test_glmv2_design.py) and testDesignMatrix."""
+    the design as glmAnalysis.m:325 does, makeDesignMatrix with MATLAB's run spill and without
+    the detrend (the fixes are tested in test_glmv2_design.py and test_model_detrend.py) and
+    testDesignMatrix."""
     from mrpytools.analysis.stimvol import get_stimvol
     base, _, _ = scan
     sp = _cell1(params.scanParams)
@@ -208,9 +219,10 @@ def _run_design(scan, params):
     d.volumes = np.arange(1, int(_scalar(d.dim[0, 3])) + 1, dtype=float).reshape(1, -1)
     p = params.copy(deep=False)
     p.hrfParams = hrf_params
-    dm = make_design_matrix(d, p, 0, 1, fix_run_spill=False)
+    dm = make_design_matrix(d, p, 0, 1, fix_run_spill=False, fix_detrend=False)
     dm.emptyEVcomponents = null_columns(dm.scm, dm.nhdr, dm.nHrfComponents, params.EVnames,
                                         disp=lambda m: None)
+    dm.fixedScm = make_design_matrix(d, p, 0, 1, fix_run_spill=False).scm     # the default
     return dm, hrf_params
 
 
@@ -278,6 +290,15 @@ def test_design_matches_matlab(ref, scan, name):
         assert [str(x) for x in _items(dm.stimNames)] == \
             [str(x) for x in _items(d1.stimNames)], f"{what}: stimNames"
     _close(dm.scm, d1.scm, f"{what}: scm", rtol=1e-12, atol=1e-14)
+    # the port's default design: detrended like the data -- with highpassDesign where the
+    # concatenation detrended, with projectOutGlobalComponent where it projected
+    from mrpytools.analysis.eventrelated import concat_detrended
+    sp1 = _cell1(params.scanParams)
+    ci = dm.get("concatInfo")
+    detrends = (_switch_on(sp1, "highpassDesign") and concat_detrended(ci)) \
+        or (_switch_on(sp1, "projectOutGlobalComponent")
+            and isinstance(ci, MatStruct) and not is_empty(ci.get("projection")))
+    assert bool(np.abs(np.asarray(dm.fixedScm) - _num(d1.scm)).max() > 1e-6) is detrends, what
     _close(dm.EVmatrix, d1.EVmatrix, f"{what}: EVmatrix", rtol=0, atol=0)
     _close(dm.runTransitions, d1.runTransitions, f"{what}: runTransitions", rtol=0)
     for k in ("nhdr", "hdrlen", "nHrfComponents"):

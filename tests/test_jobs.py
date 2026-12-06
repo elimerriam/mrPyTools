@@ -160,17 +160,24 @@ def _restore(v, snap):
             os.remove(p)
 
 
-def _compare_runs(v, runs):
+def _compare_runs(v, runs, skip=("date",)):
     """Each element of ``runs`` is a pair (legacy run, new run) of functions of ``progress``;
     the legacy runs go first, one after the other, then -- from the same starting state -- the
-    new ones. Every capture must be the same."""
+    new ones. Every capture must be the same (but for the fields ``skip`` names)."""
     snap = _snapshot(v)
     old = [_capture(v, a) for a, _ in runs]
     _restore(v, snap)
     new = [_capture(v, b) for _, b in runs]
     for i, (o, n) in enumerate(zip(old, new)):
-        _same(o, n, f"run {i + 1}")
+        _same(o, n, f"run {i + 1}", skip)
     return old, new
+
+
+#: the record of how eventRelated and eventRelatedGlm computed (params.mrpytoolsStatistics,
+#: 2026-12-06: the model detrended like the data, and its version mrpytoolsStatisticsVersion) is
+#: newer than the frozen legacy drivers; the legacy ones call make_scm / make_glm with their
+#: defaults, the fix, as the drivers do
+_NEWER_THAN_LEGACY = ("date", "mrpytoolsStatistics", "mrpytoolsStatisticsVersion")
 
 
 # --------------------------------------------------------------------------- the params
@@ -253,7 +260,8 @@ def test_event_related_split_matches_the_old_driver(two_groups, monkeypatch):
         (lambda pr: legacy.event_related(v, _er_params(v, "Concatenation", [1]),
                                          stimvol=STIM_CAT, progress=pr),
          lambda pr: ER.event_related(v, _er_params(v, "Concatenation", [1]), stimvol=STIM_CAT,
-                                     progress=pr))])
+                                     progress=pr))], skip=_NEWER_THAN_LEGACY)
+    assert [run["analyses"][0].params.mrpytoolsStatistics for run in new] == ["corrected"] * 2
     assert [f for _, f in old[0]["progress"]] == [2 / 3, 1.0, 2 / 3, 1.0]     # 2 blocks a scan
     assert [f for _, f in old[1]["progress"]] == [1 / 3, 2 / 3, 1.0]
     assert old[0]["out"].ehdr.shape == DIMS + (2, HDRLEN) and len(old[1]["files"]) == 2
@@ -267,11 +275,12 @@ def test_glm_split_matches_the_old_driver(two_groups, monkeypatch, group, scans,
     _small_blocks(monkeypatch)
     view_set(v, "curGroup", 2 if group == "Raw" else 1)
     stim = {1: STIM, 2: STIM} if group == "Raw" else STIM_CAT
-    old, _ = _compare_runs(v, [
+    old, new = _compare_runs(v, [
         (lambda pr: legacy.event_related_glm(v, _glm_params(group, scans, contrast),
                                              stimvol=stim, progress=pr),
          lambda pr: G.event_related_glm(v, _glm_params(group, scans, contrast), stimvol=stim,
-                                        progress=pr))])
+                                        progress=pr))], skip=_NEWER_THAN_LEGACY)
+    assert new[0]["analyses"][0].params.mrpytoolsStatistics == "corrected"
     names = [o.name for o in as_list(old[0]["analyses"][0].overlays)]
     assert names == {"None": ["r2"], "All": ["r2c", "1", "2"], "[1 -1]": ["r2c", "c 1 -1"]}[contrast]
 

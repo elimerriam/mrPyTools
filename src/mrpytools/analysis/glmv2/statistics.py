@@ -130,7 +130,9 @@ class PreprocessingNoiseModel:
     ``operators``: the K_r (m_r x m_r); ``percent_signal``: whether each run was divided by its
     mean (concatTSeries' percentSignal: then each run's mean is removed exactly, a centering
     the K_r include; to first order in noise/baseline, ~1e-2 for fMRI); ``filter_type``:
-    concatInfo.filterType; ``projection``: whether a mean vector was projected out."""
+    the filterType modelled (concatInfo's; for an older concatInfo without one, its params' from
+    the .mat file, else 'Detrend and highpass' / 'None' by its high-pass filter:
+    :func:`preprocessing_noise_model`); ``projection``: whether a mean vector was projected out."""
 
     def __init__(self, runs, operators, percent_signal, filter_type, projection=False):
         self.runs = np.asarray(runs, dtype=np.int64).reshape(-1, 2)
@@ -168,7 +170,7 @@ def _concat_cells(c) -> list:
     return list(as_cell_items(c))
 
 
-def preprocessing_noise_model(concat_info, *, percent_signal=True, warn=None):
+def preprocessing_noise_model(concat_info, *, percent_signal=True, warn=None, filter_type=None):
     """The noise model of a concatenation (:class:`PreprocessingNoiseModel`) from its
     ``concatInfo`` -- concatTSeries' per-run processing applied to unit impulses with the
     port's validated code (analysis/signalproc.py ``event_related_detrend`` and
@@ -179,7 +181,12 @@ def preprocessing_noise_model(concat_info, *, percent_signal=True, warn=None):
     -- assumed applied to every voxel analysed, the conservative choice: concatInfo does not
     say which voxels its target ROI held); ``percent_signal`` (concatTSeries' params, not kept in
     concatInfo: the driver reads them from the scan's .mat file, ``viewGet(v,'params')``) adds
-    the run's mean removal.
+    the run's mean removal. The filterType is concatInfo's when it is a text; for an older
+    concatInfo without one, ``filter_type`` -- the concatenation's params.filterType from the same
+    .mat file (analysis/eventrelated.py ``concat_filter_type`` / ``scan_filter_type``: the old
+    codes 0, 1, 2 as 'None', 'Detrend and highpass', 'Detrend only') --, and without that the rule
+    of eventrelated.py ``concat_detrended``: 'Detrend and highpass' when concatInfo holds a
+    high-pass filter, 'None' otherwise (the designs' detrend follows the same reading).
 
     None -- MATLAB's model, rdf = n - p - 1 -- when there is no concatInfo or no runTransition
     (not a concatenation); also, after a warning, when concatInfo cannot be modelled (runs not
@@ -199,9 +206,13 @@ def preprocessing_noise_model(concat_info, *, percent_signal=True, warn=None):
             "runs: degrees of freedom as MATLAB's (n - p - 1)")
         return None
     runs = runs.astype(np.int64)
-    filter_type = _concat_field(ci, "filterType")
+    from ..eventrelated import concat_filter_type, _filter_type_name
     filters = _concat_cells(_concat_field(ci, "hipassfilter"))
+    filter_type = concat_filter_type(ci) or _filter_type_name(filter_type)
     if filter_type is None:
+        # no filterType (an older concatTSeries') and none from its params: detrended and
+        # filtered exactly when concatInfo holds a filter, which only eventRelatedHighpass
+        # writes (the rule of analysis/eventrelated.py concat_detrended, the designs' detrend)
         filter_type = "Detrend and highpass" if filters else "None"
     filter_type = str(filter_type)
     kind = filter_type.lower()

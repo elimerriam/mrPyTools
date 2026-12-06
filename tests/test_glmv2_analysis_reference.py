@@ -25,7 +25,11 @@ maxBlocksize that makes three of them, against the same record.
 statistics (``matlab=False``: the effective degrees of freedom of the concatenation, the 'Or'
 T-equivalent, the adjusted 'Multiple-stage Step-up' p, events kept in their own run) must agree
 with MATLAB where they do not touch the numbers: the estimates, r2 and the contrast estimates --
-for every run whose design the run-spill fix leaves unchanged (test_default_statistics_agree...).
+for every run whose design the run-spill fix leaves unchanged, with the design's detrend
+switched off for that comparison (test_default_statistics_agree...); the port's default design,
+detrended like the data (docs/differences.md "The model detrended like the data"), differs from
+MATLAB's wherever highpassDesign applies the filtering of this detrended concatenation, and so
+do the estimates (asserted there).
 
 Tolerances by the class MATLAB stored (``ref.prefs.defaultPrecision``), as in
 tests/test_glmv2_reference.py (whose helpers this module uses): double ~1e-9 relative (p values
@@ -325,19 +329,37 @@ def test_blocks_and_batches_match_matlab(ref, session, name, monkeypatch):
 
 # ------------------------------------------------------------------- the port's statistics
 @pytest.mark.parametrize("name", RUNS)
-def test_default_statistics_agree_with_matlab_where_they_must(ref, session, name):
+def test_default_statistics_agree_with_matlab_where_they_must(ref, session, name, monkeypatch):
     """The port's default statistics change the degrees of freedom, the variances, the tests'
     values and the 'Or' T -- not the estimates: r2, d.ehdr and the contrast estimates are
     MATLAB's whenever the design is (the run-spill fix changes it only when an event of
-    several samples reaches the next run). The record says 'corrected'; on this concatenation
-    the noise model is there and rdf is the effective one."""
+    several samples reaches the next run; the design's detrend is switched off for this). The
+    record says 'corrected'; on this concatenation the noise model is there and rdf is the
+    effective one. With the detrend -- the real default -- the design and the estimates differ
+    from MATLAB's exactly where it applies (highpassDesign on a detrended concatenation)."""
+    from mrpytools.analysis.eventrelated import concat_detrended
     r = _run(ref, name)
     _usable(r)
     v = session
-    out, a = _run_driver(v, ref, r, matlab=False)
     theirs = r.analysis
     box = _box(r)
     what = f"run {name} (default statistics)"
+    out, a = _run_driver(v, ref, r, matlab=False)                # the real default
+    d, dm = a.d[0, 0], _cell1(theirs.d)
+    sp = _cell1(a.params.scanParams)
+    hp = isinstance(sp, MatStruct) and "highpassDesign" in sp and \
+        not is_empty(sp.highpassDesign) and bool(_scalar(sp.highpassDesign))
+    detrends = hp and concat_detrended(d.get("concatInfo"))
+    if detrends:
+        assert np.shape(d.scm) == np.shape(dm.scm), f"{what}: design's shape"
+        assert np.abs(np.asarray(d.scm, dtype=float) - _num(dm.scm)).max() > 1e-6, \
+            f"{what}: the default design is MATLAB's"
+        err = np.nanmax(np.abs(_crop(d.ehdr, box).astype(float) - _num(dm.ehdr)))
+        assert err > 10 * _atol(dm.ehdr, 1e-12), f"{what}: the estimates are MATLAB's"
+    real = GA.statistics_switches
+    monkeypatch.setattr(GA, "statistics_switches",
+                        lambda matlab=False: dict(real(matlab), fix_detrend=False))
+    out, a = _run_driver(v, ref, r, matlab=False)
     assert out.mrpytoolsStatistics == "corrected" and not GA.is_matlab_statistics(a.params)
     d, dm = a.d[0, 0], _cell1(theirs.d)
     assert "noiseModel" in d and _scalar(d.noiseModel.rdfMatlab) == _scalar(dm.rdf), what

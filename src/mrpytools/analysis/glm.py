@@ -14,6 +14,17 @@ After its dialog the driver runs in three stages (core/jobs.py, notes/05 "An ana
 three stages"), like eventrelated.py's: :func:`prepare_event_related_glm`,
 :func:`compute_event_related_glm` (in a worker thread when the GUI runs it) and
 :func:`install_event_related_glm`.
+
+The model detrended like the data (FIX by default, the user's decision of 2026-12-06;
+docs/differences.md "The model detrended like the data"): makeglm puts the columns through the
+concatenation's high-pass filter but not through the linear detrend concatTSeries applied to the
+data before it; :func:`make_glm` does both, in the data's order (``fix_detrend``; for an old
+concatInfo without a filterType the params of the concatenation's .mat file say whether it
+detrended: eventrelated.py ``scan_filter_type``), and ``event_related_glm(..., matlab=True)``
+computes MATLAB's model (and takes getStimvol's MATLAB behaviour). The analysis' params record
+which (``params.mrpytoolsStatistics`` 'corrected' or 'matlab' with
+``mrpytoolsStatisticsVersion``, eventrelated.py STATISTICS_FIELD), read by GLM_v2's View/Modify
+Params & Recompute.
 """
 
 from __future__ import annotations
@@ -30,8 +41,9 @@ from ..core.mlr import mlr
 from ..core.mlrutil import datestr_now, hot
 from ..core.view import to_cell, view_get, view_set
 from ..io.matfile import MatStruct, is_empty
-from .eventrelated import (_scan_param, _set_cell, get_num_slices_at_a_time, get_r2, load_scan,
-                           load_scan_block)
+from .eventrelated import (SCAN_LIST_TITLE, _scan_param, _set_cell, concat_detrended,
+                           detrend_columns, get_num_slices_at_a_time, get_r2, load_scan,
+                           load_scan_block, record_statistics, scan_filter_type)
 
 __all__ = ["hrf_diff_gamma", "hrf_diff_gamma_params", "make_glm", "get_glm_contrast",
            "event_related_glm", "prepare_event_related_glm", "compute_event_related_glm",
@@ -115,13 +127,23 @@ def _colon(first, step, last):
 
 
 # ------------------------------------------------------------------------------ makeglm.m
-def make_glm(d, hrf=None):
+def make_glm(d, hrf=None, *, fix_detrend=True, filter_type=None):
     """``d = makeglm(d,hrf)``: convolve each condition's stimulus train with the HRF.
 
     One design column per condition per HRF component. Columns are mean-removed and then put
     through the concatenation's hipass filter (makescm does it the other way round, and only on
     request -- makeglm always filters when a concatInfo is present). Sets ``nhdr`` (conditions),
     ``hdrlen`` (HRF components), ``scm``, ``volumes`` and ``simulatedhrf``.
+
+    ``fix_detrend`` (the default; docs/differences.md "The model detrended like the data"): when
+    the concatenation detrended its runs (eventrelated.py :func:`concat_detrended`, with
+    ``filter_type``: the concatenation's filterType when concatInfo holds none, eventrelated.py
+    ``scan_filter_type``), each run's downsampled columns get that detrend (eventRelatedDetrend,
+    the slope only) before the filter, as the data did, and their mean is removed again after it
+    (the slope removal moves it; the data's mean is removed by the percent-signal conversion of
+    getr2 / getGlmContrast). ``fix_detrend=False``: MATLAB's makeglm (makeglm.m:52-59). makeglm
+    applies no mean-vector projection (MATLAB's), so a projection's own detrend is not applied
+    either.
     """
     if hrf is None:
         hrf = d.hrf
@@ -139,6 +161,7 @@ def make_glm(d, hrf=None):
     else:
         run_transition = np.atleast_2d(np.asarray(concat.runTransition, dtype=float))
         hipass = concat.get("hipassfilter")
+    detrend = bool(fix_detrend) and concat_detrended(concat, filter_type)
 
     from .eventrelated import _as_stimvol_list, _cell_item
     stimvol = _as_stimvol_list(d.stimvol)
@@ -156,10 +179,14 @@ def make_glm(d, hrf=None):
                           for k in range(hrf.shape[1])], axis=1)
             m = m - m.mean(axis=0, keepdims=True)
             m = _downsample(m, ss)
+            if detrend:                             # concatTSeries' detrend, before its filter
+                m = detrend_columns(m)
             filt = _cell_item(hipass, runnum)
             if not is_empty(filt):
                 f = np.asarray(filt, dtype=float).ravel()
                 m = np.real(np.fft.ifft(np.fft.fft(m, axis=0) * f[:, None], axis=0))
+            if detrend:
+                m = m - m.mean(axis=0, keepdims=True)
             cols.append(m)
         runs.append(np.hstack(cols))
     d.nhdr = float(len(stimvol))
@@ -285,9 +312,10 @@ def _stim_var(sp):
     return sp.stimvolVarInfo if "stimvolVarInfo" in sp and not is_empty(sp.stimvolVarInfo) else sp
 
 
-def _parse_contrast(params, v, scan, stimvol=None, group=None):
+def _parse_contrast(params, v, scan, stimvol=None, group=None, matlab=False):
     """params.contrast: 'None' -> None, 'All' -> the identity, otherwise a numeric matrix. 'All'
-    counts the conditions of ``scan`` in ``group`` (None: the view's current group)."""
+    counts the conditions of ``scan`` in ``group`` (None: the view's current group); ``matlab``:
+    getStimvol's MATLAB behaviour for that count."""
     c = params.get("contrast") if "contrast" in params else None
     if is_empty(c):
         return None
@@ -299,7 +327,8 @@ def _parse_contrast(params, v, scan, stimvol=None, group=None):
                 from .stimvol import get_stimvol
                 mlr.disp(f"Getting number of conditions from scan {scan}")
                 stimvol = get_stimvol(load_scan(v, scan, group, 0),
-                                      _stim_var(_scan_param(params, scan))).stimvol
+                                      _stim_var(_scan_param(params, scan)),
+                                      matlab=True if matlab else None).stimvol
             n = len(stimvol)
             mlr.disp(f"{n} conditions found")
             return np.eye(n)
@@ -330,18 +359,22 @@ class GlmScan:
     stimvol: Any             # getStimvol's (on loadScan(...,0)), or the caller's
     stim_names: Any
     hrf: Any                 # hrfDiffGamma(tr/supersampling, params.hrfParams)
+    filter_type: Any = None  # the concatenation's filterType when concatInfo holds none
+    #                          (eventrelated.py scan_filter_type), for makeglm's detrend
 
 
 @dataclass(eq=False, kw_only=True)
 class GlmJob(Job):
-    """eventRelatedGlm's job (core/jobs.py Job): ``params``, the group's ``n_scans``, the
-    analysis' ``date``, the parsed ``contrast`` (None without contrasts) and a
-    :class:`GlmScan` per analysed scan."""
+    """eventRelatedGlm's job (core/jobs.py Job): ``params`` (with the record
+    :data:`~.eventrelated.STATISTICS_FIELD` and its version), the group's ``n_scans``, the
+    analysis' ``date``, the parsed ``contrast`` (None without contrasts), a :class:`GlmScan` per
+    analysed scan and ``matlab`` (MATLAB's model: makeglm without the detrend)."""
     params: Any
     n_scans: int
     date: str
     contrast: Any
     scans: list
+    matlab: bool = False
     verbose: bool = True
     save: bool = True
 
@@ -366,19 +399,24 @@ class GlmResult:
     scans: list
 
 
-def prepare_event_related_glm(v, params, *, stimvol=None, verbose=True, save=True):
+def prepare_event_related_glm(v, params, *, stimvol=None, verbose=True, save=True, matlab=False):
     """eventRelatedGlm's prepare stage (GUI thread): the contrast (for 'All', the number of
     conditions of the first scan), and for each scan the slice blocks getNumSlicesAtATime
     allows, loadScan's metadata, the time series' file and junk frames, the stim volumes
-    (getStimvol's, or ``stimvol``: a list, or a dict keyed by scan) and the HRF. Changes nothing
-    in the view. Returns a :class:`GlmJob`, or None after "No stim volumes found"."""
+    (getStimvol's, or ``stimvol``: a list, or a dict keyed by scan), the HRF and, for a
+    concatenation whose concatInfo holds no filterType, the filterType of its .mat params
+    (eventrelated.py ``scan_filter_type``). Changes nothing in the view. Returns a
+    :class:`GlmJob`, or None after "No stim volumes found". ``matlab``: MATLAB's model (makeglm
+    without the detrend) and getStimvol's MATLAB behaviour, recorded in the job's params."""
     group_name = params.groupName
     group_num = job_group_num(v, group_name)
     n_scans = int(view_get(v, "nScans", group_num))
+    # the record is not a parameter: the one given is replaced (GLM_v2's convention)
+    params = record_statistics(params.copy(deep=False), matlab)
     scans = [int(s) for s in np.ravel(np.asarray(params.scanNum, dtype=float))]
     contrast = _parse_contrast(params, v, scans[0],
                                stimvol[scans[0]] if isinstance(stimvol, dict) else stimvol,
-                               group=group_num)
+                               group=group_num, matlab=matlab)
     date_string = datestr_now()
     plans = []
     for scan in scans:
@@ -402,7 +440,7 @@ def prepare_event_related_glm(v, params, *, stimvol=None, verbose=True, save=Tru
         base.supersampling = supersampling
         this_stimvol = stimvol[scan] if isinstance(stimvol, dict) else stimvol
         if this_stimvol is None:
-            base = get_stimvol(base, _stim_var(sp))
+            base = get_stimvol(base, _stim_var(sp), matlab=True if matlab else None)
         else:
             base.stimvol = this_stimvol
             base.stimNames = to_cell([str(i + 1) for i in range(len(this_stimvol))])
@@ -416,9 +454,11 @@ def prepare_event_related_glm(v, params, *, stimvol=None, verbose=True, save=Tru
             junk=int(view_get(v, "junkframes", scan, group_num)), precision=precision,
             blocks=slice_blocks(n_slices, n_at_a_time), supersampling=supersampling,
             stimvol=base.stimvol, stim_names=base.stimNames,
-            hrf=hrf_diff_gamma(base.tr / supersampling, params.hrfParams)))
+            hrf=hrf_diff_gamma(base.tr / supersampling, params.hrfParams),
+            filter_type=scan_filter_type(v, scan, group_num, template.get("concatInfo"))))
     return GlmJob(group_name=group_name, params=params, n_scans=n_scans, date=date_string,
-                  contrast=contrast, scans=plans, verbose=verbose, save=save)
+                  contrast=contrast, scans=plans, matlab=bool(matlab), verbose=verbose,
+                  save=save)
 
 
 def compute_event_related_glm(job, progress, cancelled):
@@ -440,7 +480,7 @@ def compute_event_related_glm(job, progress, cancelled):
             d.supersampling = s.supersampling
             d.impulse = 0.0
             d.stimvol, d.stimNames = s.stimvol, s.stim_names
-            d = make_glm(d, hrf)
+            d = make_glm(d, hrf, fix_detrend=not job.matlab, filter_type=s.filter_type)
             if contrast is None:
                 d = get_r2(d, verbose=job.verbose, disp=job.messages.disp, progress=_no_progress)
             else:
@@ -583,7 +623,7 @@ def install_event_related_glm(v, result):
 
 def event_related_glm(v, params=None, *, just_get_params=False, default_params=False,
                       scan_list=None, save=True, progress=None, verbose=True, stimvol=None,
-                      runner=None):
+                      runner=None, matlab=False):
     """``[view d] = eventRelatedGlm(view,params)``: fit the canonical HRF model and install it.
 
     Installs an analysis of type ``glmAnal`` (``glmcAnal`` with contrasts) with an ``r2``/``r2c``
@@ -593,6 +633,12 @@ def event_related_glm(v, params=None, *, just_get_params=False, default_params=F
     (``progress(text, fraction)`` per slice block, mlr.progress by default) -- or, given a job
     ``runner`` (core/jobs.py; the GUI passes its own), compute in the background: the started job
     is returned at once and the runner installs the result when it ends.
+
+    ``matlab=True``: MATLAB's model -- makeglm filters the columns without the detrend
+    concatTSeries applied to the data (module docstring) -- and getStimvol's MATLAB behaviour
+    (analysis/stimvol.py ``get_stimvol(..., matlab=True)``), recorded as
+    ``params.mrpytoolsStatistics`` 'matlab' ('corrected' by default) with
+    ``params.mrpytoolsStatisticsVersion``.
     """
     progress = old_style_progress(progress)
     if params is None:
@@ -606,7 +652,8 @@ def event_related_glm(v, params=None, *, just_get_params=False, default_params=F
             return None
     if just_get_params:
         return params
-    job = prepare_event_related_glm(v, params, stimvol=stimvol, verbose=verbose, save=save)
+    job = prepare_event_related_glm(v, params, stimvol=stimvol, verbose=verbose, save=save,
+                                    matlab=matlab)
     if job is None:
         return None
     return run_task(Task("eventRelatedGlm", v, job, compute_event_related_glm,
@@ -689,7 +736,7 @@ def event_related_glm_gui(v, group_name=None, scan_list=None, use_default=False)
         scans = list(range(1, n_scans + 1))
     else:
         names = [f"{s}: {view_get(v, 'description', s, group_num)}" for s in range(1, n_scans + 1)]
-        scans = select_in_list("Select Scans", names, list(range(1, n_scans + 1)))
+        scans = select_in_list(SCAN_LIST_TITLE, names, list(range(1, n_scans + 1)))
     if not scans:
         return None
     params.scanNum = np.asarray(scans, dtype=float).reshape(1, -1)

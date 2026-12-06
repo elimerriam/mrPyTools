@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from _reference import reference
-from mrpytools.analysis.glmv2.dialogs import glm_analysis_gui
+from mrpytools.analysis.glmv2.dialogs import HIGHPASS_DESIGN_HELP_ADDITION, glm_analysis_gui
 from mrpytools.core.mlr import close_session, open_session
 from mrpytools.core.view import new_view, view_get, view_set
 from mrpytools.io.matfile import MatOpaque, MatStruct, MatStructArray, is_empty
@@ -102,7 +102,10 @@ def compare(py, ml, path, out, *, callbacks=False):
     """Differences between the Python value and MATLAB's (as the file holds it), appended to
     ``out`` as 'path: ...'. Empties ([] / '' / {}) are equal; numbers within 1e-12 (relative);
     cells element by element (a list and an object array alike); in a paramInfo entry the value
-    after 'callback' / 'callbackArg' is not compared (MATLAB's is described as text)."""
+    after 'callback' / 'callbackArg' is not compared (MATLAB's is described as text), and the
+    help of the highpassDesign row is MATLAB's with the port's documented addition
+    (dialogs.HIGHPASS_DESIGN_HELP_ADDITION: the switch also applies the model detrend,
+    docs/differences.md "The model detrended like the data")."""
     if isinstance(ml, MatStructArray) and ml.size == 1:
         ml = ml[0]
     if _empty(ml) and _empty(py):
@@ -130,6 +133,7 @@ def compare(py, ml, path, out, *, callbacks=False):
             out.append(f"{path}: {len(a)} elements in Python, {len(b)} in MATLAB")
             return
         skip = False
+        port_help = callbacks and bool(b) and isinstance(b[0], str) and b[0] == "highpassDesign"
         for k, (x, y) in enumerate(zip(a, b)):
             if skip:
                 skip = False
@@ -138,6 +142,8 @@ def compare(py, ml, path, out, *, callbacks=False):
                 skip = True
             if callbacks and (isinstance(x, MatOpaque) or callable(x)):
                 continue
+            if port_help and isinstance(x, str) and x.endswith(HIGHPASS_DESIGN_HELP_ADDITION):
+                x = x[:-len(HIGHPASS_DESIGN_HELP_ADDITION)]
             compare(x, y, f"{path}{{{k + 1}}}", out, callbacks=callbacks)
         return
     if _isnum(ml) or isinstance(ml, (bool, np.bool_)):

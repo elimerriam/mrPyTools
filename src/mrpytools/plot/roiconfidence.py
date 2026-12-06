@@ -61,6 +61,10 @@ GLM_v2 and errors on most paths (docs/differences.md, "GLM_v2 interrogators"):
 * MATLAB samples the GLM's HRF from time 0 (:187, sampleDelay 0); glmAnalysis, whose parameters
   'From current Analysis' are, samples it from the scan's acquisitionDelay (default tr/2, which
   makeDesignMatrix assumes too): here the acquisitionDelay.
+* The single-event design of a concatenation is detrended like the data (makeDesignMatrix /
+  makescm with ``fix_detrend``: docs/differences.md "The model detrended like the data"), as the
+  analyses' designs are -- MATLAB's undetrended design with ``matlab=True`` or when the
+  analysis' params record MATLAB's statistics (``mrpytoolsStatistics`` 'matlab').
 
 Not ported: the statistical-threshold lines of plotConfidenceIntervals (only the 'Residuals' path,
 which MATLAB cannot run, makes thresholds). The random numbers are numpy's (``seed``): MATLAB's
@@ -185,13 +189,15 @@ def _er_disp_params(params):
     return None if answer is None else params
 
 
-def _analysis_params(v, kind, analysis_params, use_default):
+def _analysis_params(v, kind, analysis_params, use_default, *, matlab=False,
+                     matlab_stimvol=False):
     """roisConfidenceInterval.m:79-86. GLM: glmAnalysisGUI with the params (its dialogs open
     whatever 'From current Analysis' says: MATLAB passes 'useDefault', which glmAnalysisGUI does
-    not read -- its argument is defaultParams). Deconvolution: eventRelatedGUI's display."""
+    not read -- its argument is defaultParams); ``matlab`` / ``matlab_stimvol``: its Show Design
+    and getStimvol as MATLAB's (glm_analysis_gui). Deconvolution: eventRelatedGUI's display."""
     if kind == "GLM":
         from ..analysis.glmv2.dialogs import glm_analysis_gui
-        return glm_analysis_gui(v, analysis_params)
+        return glm_analysis_gui(v, analysis_params, matlab=matlab, matlab_stimvol=matlab_stimvol)
     return _er_disp_params(analysis_params)
 
 
@@ -240,12 +246,14 @@ def _ftests(ap) -> list:
 class ScanData:
     """One scan's ROI data for compute: ``d`` (loadScanRois' struct after the ROI averaging, with
     stimvol, stimDurations, stimNames, tr, ...), each ROI's voxel indices, the estimates per event
-    (``n_estimates``), the scan's description."""
+    (``n_estimates``), the scan's description and, for a concatenation whose concatInfo holds no
+    filterType, the filterType of its .mat params (``filter_type``, the designs' detrend)."""
     scan: int
     d: MatStruct
     roi_voxels: list
     n_estimates: int
     description: str
+    filter_type: object = None
 
 
 @dataclass(eq=False, kw_only=True)
@@ -307,14 +315,27 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
                                      seed=None, matlab=False):
     """roisConfidenceInterval.m:16-213: the dialogs, the checks, the ROIs' data per scan (GUI
     thread), read in the analysis' group without switching the view to it (install does, as
-    MATLAB's :136)."""
+    MATLAB's :136). The events: getStimvol's MATLAB behaviour (``matlab=True``) with ``matlab``
+    and for a current analysis MATLAB made (no ``mrpytoolsStatistics`` record) or recording
+    MATLAB's statistics (analysis/eventrelated.py ``analysis_matlab_mode``: the events its
+    estimates were fitted to -- a concatenation with a run lacking its stimfile is not refused
+    then, with a warning once, ``note_matlab_events``); the port's otherwise."""
+    from ..analysis.eventrelated import (analysis_matlab_mode, note_matlab_events,
+                                         scan_filter_type)
     from ..analysis.glmv2 import convert_old_glm_params
+    from ..analysis.glmv2.analysis import is_matlab_statistics
     from ..core.paramsinfo import defaults_of, parse_params_info
     ap = view_get(v, "analysisParams")
     menus = {}
     kind = "GLM"
+    events_matlab = design_matlab = bool(matlab)
+    current_analysis = None
     if not is_empty(ap):
         atype = view_get(v, "analysisType")
+        if atype in GLM_TYPES or atype == "erAnal":
+            current_analysis = view_get(v, "analysis")
+            events_matlab = events_matlab or analysis_matlab_mode(ap)
+            design_matlab = design_matlab or is_matlab_statistics(ap)
         if atype in GLM_TYPES:
             ap = convert_old_glm_params(ap)
             menus["analysisParams"] = ["From current Analysis", "Define"]
@@ -361,7 +382,8 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
         elif scripted and use_default:
             temp = ap
         else:
-            temp = _analysis_params(v, kind, ap, use_default)
+            temp = _analysis_params(v, kind, ap, use_default, matlab=design_matlab,
+                                    matlab_stimvol=events_matlab)
         if temp is None:
             if scripted:
                 return None
@@ -415,7 +437,9 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
             d.data = mean.reshape(len(roi_nums), 1, 1, -1)
             d.dim = np.array([[float(len(roi_nums)), 1.0, 1.0, float(mean.shape[1])]])
         d.volumes = np.arange(1, int(np.shape(d.data)[3]) + 1, dtype=float).reshape(1, -1)
-        d = _get_stimvol(d, scan_params)
+        if events_matlab:
+            note_matlab_events(d, "roisConfidenceInterval", current_analysis, s, group_num)
+        d = _get_stimvol(d, scan_params, matlab=events_matlab)
         if not _cells(d.get("stimvol")):
             mlr.warn("No stim volumes found")
             return None
@@ -440,16 +464,18 @@ def prepare_rois_confidence_interval(v, bootstrap_params=None, analysis_params=N
             from ..analysis.glmv2.dialogs import event_related_pre_process
             d, _ = event_related_pre_process(d, pre)
         desc = view_get(v, "description", matlab_scan if matlab else s, group_num)
-        job.scans.append(ScanData(s, d, roi_voxels, n_est, str(desc)))
+        job.scans.append(ScanData(s, d, roi_voxels, n_est, str(desc),
+                                  scan_filter_type(v, s, group_num, d.get("concatInfo"))))
     return job if job.scans else None
 
 
-def _get_stimvol(d, scan_params):
+def _get_stimvol(d, scan_params, matlab=False):
     """roisConfidenceInterval.m:178's ``getStimvol(d, analysisParams.scanParams{scanNum})``:
     analysis/stimvol.py's get_stimvol, which takes GLM_v2's timing fields (supersamplingMode,
-    stimDurationMode, the supersampling factors) itself."""
+    stimDurationMode, the supersampling factors) itself; ``matlab``: MATLAB's getStimvol
+    (stimvol.py's defaults and module switches otherwise)."""
     from ..analysis.stimvol import get_stimvol
-    return get_stimvol(d, scan_params)
+    return get_stimvol(d, scan_params, matlab=True if matlab else None)
 
 
 def _scan_after_group_switch(v, group_num) -> int:
@@ -488,6 +514,7 @@ def _single_trial_estimates(job, sd, messages):
     nTypes x nEstimates x nRois, number of events per type)."""
     from ..analysis.eventrelated import make_scm
     from ..analysis.glmv2 import get_glm_statistics, make_design_matrix
+    from ..analysis.glmv2.analysis import is_matlab_statistics
     d = sd.d
     stimvol = [np.ravel(np.asarray(s, dtype=float)) for s in _cells(d.stimvol)]
     n_types = len(stimvol)
@@ -495,6 +522,9 @@ def _single_trial_estimates(job, sd, messages):
     singles = np.concatenate(stimvol) if stimvol else np.zeros(0)
     boot.stimvol = [np.array([[t]]) for t in singles]           # num2cell(cell2mat(d.stimvol))
     boot.nhdr = float(n_types)
+    # the single-event design detrended like the data (docs/differences.md "The model detrended
+    # like the data"), unless MATLAB's is asked for -- here, or by the analysis' record
+    fix_detrend = not (job.matlab or is_matlab_statistics(job.analysis_params))
     if job.analysis_type == "GLM":
         durations = [np.ravel(np.asarray(s, dtype=float)) for s in _cells(d.get("stimDurations"))]
         params = job.analysis_params
@@ -506,10 +536,11 @@ def _single_trial_estimates(job, sd, messages):
             params = _without_ev_matrix(params, sd.scan)
         kw = {k: getattr(messages, k) for k in ("warn", "disp")
               if _accepts(make_design_matrix, k)}
-        boot = make_design_matrix(boot, params, 1, 1 if job.matlab else sd.scan, **kw)
+        boot = make_design_matrix(boot, params, 1, 1 if job.matlab else sd.scan,
+                                  fix_detrend=fix_detrend, filter_type=sd.filter_type, **kw)
     else:
         boot = make_scm(boot, sd.n_estimates, bool(_num(job.analysis_params.get(
-            "applyFiltering"), 0)))
+            "applyFiltering"), 0)), fix_detrend=fix_detrend, filter_type=sd.filter_type)
     boot, _ = get_glm_statistics(boot, None, 0, job.precision, disp=messages.disp,
                                  warn=messages.warn)
     ehdr_all = np.asarray(boot.ehdr, dtype=float)               # voxels x 1 x 1 x events x est

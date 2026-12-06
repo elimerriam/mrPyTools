@@ -12,9 +12,12 @@ fix-base-origin <base>       copy a flat (or surface) base made with an anatomy 
                              for s0017b -- with its coordinates where makeFlat puts them
 check-session <session>      report groups with more auxParams than scans, which MATLAB's
                              Delete Scan leaves (each later scan then reads its predecessor's
-                             stimfile, dicomInfo, ...), and flat/surface bases made with an
-                             anatomy header storing pixdim(6:8) other than 1 (MATLAB's File >
-                             Import flat); changes nothing; exit status 1 if found
+                             stimfile, dicomInfo, ...), stimfile links MATLAB's analyses read
+                             wrongly (a concatenation whose runs and stimfiles do not pair, a
+                             scan whose several stimfiles -- an average's -- differ), and
+                             flat/surface bases made with an anatomy header storing pixdim(6:8)
+                             other than 1 (MATLAB's File > Import flat); changes nothing; exit
+                             status 1 if found
 set-stimfile [session]       link the mgl stimfiles of <session>/Etc to the scans of group 1 (Raw)
                              as MATLAB's setStimfile: its listing and question in the terminal
 gui [session] [--read-only]  open the mrLoadRet window (needs the 'gui' extra)
@@ -343,10 +346,231 @@ def check_base_origins(session_dir, last_view=True) -> list:
     return found
 
 
+# ----------------------------------------------------------------------------------------------
+# stimfiles that do not pair with the runs of a concatenation, an average's that differ
+# ----------------------------------------------------------------------------------------------
+def _mgl_trials(sf) -> list:
+    """An mgl stimfile's trials, for comparing two stimfiles whatever variable an analysis
+    names: for each task and phase (getTaskParameters), the trials' volumes and every parameter's
+    and randVar's value per trial."""
+    from .analysis.stimvol import get_task_parameters
+    e = get_task_parameters(sf.myscreen, sf.task)
+    tasks = e if (isinstance(e, list) and e and isinstance(e[0], list)) else [e]
+    out = []
+    for phases in tasks:
+        for p in phases:
+            vols = np.ravel(np.asarray(p.get("trialVolume", np.zeros(0)), dtype=float))
+            values = {}
+            for kind in ("parameter", "randVars"):
+                group = p.get(kind)
+                if not isinstance(group, matfile.MatStruct):
+                    continue
+                for name in group.fieldnames():
+                    try:
+                        values[f"{kind}.{name}"] = np.ravel(np.asarray(group[name], dtype=float))
+                    except (TypeError, ValueError):
+                        values[f"{kind}.{name}"] = repr(group[name])
+            out.append((vols, values))
+    return out
+
+
+def _mgl_differences(a, b) -> str:
+    """How two stimfiles' trials (:func:`_mgl_trials`) differ, in a few words; '' when they do
+    not."""
+    if len(a) != len(b):
+        return f"{len(b)} task phases against {len(a)}"
+    for (va, pa), (vb, pb) in zip(a, b):
+        if va.size != vb.size:
+            return f"{vb.size} trials against {va.size}"
+        moved = int(np.sum(va != vb))
+        if moved:
+            by = float(np.max(np.abs(va - vb)))
+            return (f"{moved} of {va.size} trials at other volumes, by up to {by:g} volume"
+                    f"{'' if by == 1 else 's'}")
+        if sorted(pa) != sorted(pb):
+            return "other variables"
+        for name in sorted(pa):
+            x, y = pa[name], pb[name]
+            same = (x == y) if isinstance(x, str) or isinstance(y, str) else \
+                (x.shape == y.shape and np.array_equal(x, y, equal_nan=True))
+            if not same:
+                return f"other values of {name.split('.', 1)[1]}"
+    return ""
+
+
+def _events_of(sf, tr, n_frames):
+    """A non-mgl stimfile's events as getStimvol reads them (names, stimvols, durations), on a
+    scan of ``n_frames`` frames of ``tr`` s without junk frames."""
+    from .analysis.stimvol import get_stimvol
+    d = matfile.MatStruct(stimfile=[sf], tr=tr, dim=np.array([[1.0, 1.0, 1.0, n_frames]]))
+    d = get_stimvol(d, "x")
+    return ([str(x) for x in np.ravel(d.stimNames)], list(d.stimvol), list(d.stimDurations))
+
+
+def _stimfiles_differ(files, tr, n_frames) -> list:
+    """For each of ``files`` (loaded stimfiles) after the first whose events are not the
+    first's: (its name, how they differ) -- mgl stimfiles compared trial by trial (volumes and
+    every variable), the other kinds by the events getStimvol reads."""
+    from .analysis.stimvol import _differences, _file_label, _same_events
+    kinds = [str(f.filetype) for f in files]
+    out = []
+    if all(k == "mgl" for k in kinds):
+        first = _mgl_trials(files[0])
+        for f in files[1:]:
+            how = _mgl_differences(first, _mgl_trials(f))
+            if how:
+                out.append((_file_label(f), how))
+        return out
+    if "mgl" in kinds:
+        return [(_file_label(f), f"an {k} stimfile beside the first's {kinds[0]}")
+                for f, k in zip(files[1:], kinds[1:]) if k != kinds[0]]
+    first = _events_of(files[0], tr, n_frames)
+    for f in files[1:]:
+        other = _events_of(f, tr, n_frames)
+        if not _same_events(first, other):
+            out.append((_file_label(f), _differences(first, other, 1.0)))
+    return out
+
+
+def check_stimfiles(session_dir) -> tuple:
+    """The stimfile links of ``session_dir`` that MATLAB's analyses read wrongly: ``(findings,
+    notes)``, each a list of ``(scan, text)``. Findings:
+
+    * a concatenation whose runs and stimfiles do not pair -- a run whose original scan has no
+      stimfile (MATLAB's getStimvol takes viewGet's list in order: the events of the runs after
+      it go into the run before them, the last run gets none, without a word), a run linked to
+      several (getStimvol stops with an error; pRF (v2) takes one per scan of a run that is an
+      average), the concatenation linked itself to fewer stimfiles than it has runs (getStimvol
+      reads them as the first runs');
+    * a scan without concatInfo with several stimfiles whose events differ -- an average of
+      scans with a stimfile each, or a scan linked to several: MATLAB's getStimvol takes the first
+      one's events without a word (mgl stimfiles compared trial by trial, whatever variable an
+      analysis names) --, or nesting several in one entry (a scan it was made from linked to
+      two: getStimvol stops with an error).
+
+    A concatenation none of whose runs has a stimfile is no finding (an analysis that needs none,
+    a corAnal). Notes: scans that could not be checked (a stimfile that cannot be read, ...).
+    Read only: the session is opened with ``mlr.read_only`` set -- or, when it is the open one,
+    a view of it made and deleted --, and nothing is written. Not in MATLAB (the bug policy's tool
+    for existing data: analysis/stimvol.py refuses these cases, docs/differences.md "Fixed on
+    purpose")."""
+    from .analysis import stimvol as SV
+    from .core.mlr import close_session, mlr, open_session
+    from .core.view import delete_view, new_view, view_get
+    home = os.path.realpath(os.path.abspath(os.path.expanduser(os.fspath(session_dir))))
+    opened = not mlr.is_open
+    if not opened and os.path.realpath(mlr.home_dir or "") != home:
+        raise ValueError(f"(check-session) Another session is open ({mlr.home_dir}): close it "
+                         "first")
+    if opened:
+        open_session(home)
+    read_only, disp, warn = mlr.read_only, mlr.disp, mlr.warn
+    mlr.read_only = True
+    mlr.disp = lambda m: None
+    mlr.warn = lambda m: None
+    findings, notes = [], []
+    v = new_view()
+    try:
+        for g in range(1, int(view_get(v, "numberOfGroups") or 0) + 1):
+            for s in range(1, int(view_get(v, "nScans", g) or 0) + 1):
+                try:
+                    _check_scan_stimfiles(v, s, g, findings)
+                except Exception as e:  # noqa: BLE001  (said: the rest is checked)
+                    notes.append((SV._origin_label(s, g), f"not checked: {type(e).__name__}: {e}"))
+    finally:
+        mlr.disp, mlr.warn = disp, warn
+        if opened:
+            close_session()
+        else:
+            mlr.read_only = read_only
+            delete_view(v)
+    return findings, notes
+
+
+def _check_scan_stimfiles(v, s, g, findings):
+    """:func:`check_stimfiles` for one scan (appends to ``findings``)."""
+    from .analysis import stimvol as SV
+    from .core.view import view_get
+    ci = view_get(v, "concatInfo", s, g)
+    if ci is not None and not matfile.is_empty(ci) and "runTransition" in ci:
+        n = int(np.atleast_2d(np.asarray(ci.runTransition, dtype=float)).shape[0])
+        label = SV._scan_label(s, g)
+        links = SV._concat_links(s, g, n)
+        if links is None:
+            return
+        own, runs = links
+        if own:
+            k = len(own)
+            if k < n:
+                what = ("MATLAB's getStimvol reads it as run 1's: the events within run 1's frames "
+                        "are kept and every later one removed" if k == 1 else
+                        f"MATLAB's getStimvol reads them as the first {k} runs' stimfiles: "
+                        f"{SV._runs_text(list(range(k + 1, n + 1)))} get no events")
+                findings.append((f"{label} ({n} runs)",
+                                 f"linked itself to {k} stimfile{'' if k == 1 else 's'} "
+                                 f"({', '.join(own)}), not its runs. {what}, without a word: "
+                                 "event-related and GLM analyses MATLAB made of this scan are "
+                                 "wrong."))
+            elif k > n:
+                findings.append((f"{label} ({n} runs)",
+                                 f"linked itself to {k} stimfiles ({', '.join(own)}), more than "
+                                 "its runs: MATLAB's getStimvol stops with an index error."))
+            return
+        if not any(r.names for r in runs):
+            return
+        parts, missing, several = SV._run_problems(runs, "events")
+        if not parts:
+            return
+        text = "; ".join(parts) + "."
+        if missing:
+            at_end = missing == list(range(n - len(missing) + 1, n + 1))
+            text += (f" MATLAB's getStimvol leaves {SV._runs_text(missing)} without events, "
+                     "without a word" if at_end else
+                     " MATLAB's getStimvol takes the stimfiles in order: the events of the runs "
+                     "after a missing one go into the run before them and the last run gets "
+                     "none, without a word")
+            text += ": event-related and GLM analyses MATLAB made of this scan are wrong."
+        if several:
+            text += (" A run with several stimfiles stops MATLAB's getStimvol with an error (pRF "
+                     "(v2) takes one for each scan of a run that is an average of scans).")
+        findings.append((f"{label} ({n} runs)", text))
+        return
+    label = SV._origin_label(s, g)
+    origs = SV._originals(s, g)
+    if SV._own_names(s, g) and len(SV._own_names(s, g)) == 1:
+        return                                 # (one stimfile of its own: read instead)
+    entries = view_get(v, "stimFile", s, g) or []
+    nested = [e for e in entries if len(SV._entry_files(e)) > 1]
+    if nested:
+        names = [SV._file_label(f) for f in SV._entry_files(nested[0])]
+        findings.append((label, f"a scan it was made from is linked to {SV._names_text(names)}: "
+                                "MATLAB's getStimvol stops with an error here (a scan needs one "
+                                "stimfile)."))
+        return
+    files = [f for e in entries for f in SV._entry_files(e)]
+    if len(files) < 2:
+        return
+    tr = float(np.ravel(np.asarray(view_get(v, "framePeriod", s, g), dtype=float))[0])
+    n_frames = float(np.ravel(np.asarray(view_get(v, "totalFrames", s, g), dtype=float))[0])
+    differ = _stimfiles_differ(files, tr, n_frames)
+    if not differ:
+        return
+    first = SV._file_label(files[0])
+    what = (f"an average of {len(origs)} scans with a stimfile each" if len(origs) > 1 else
+            f"linked to {len(files)} stimfiles")
+    how = "; ".join(f"{name}: {text}" for name, text in differ)
+    findings.append((label, f"{what} ({', '.join(SV._file_label(f) for f in files)}), whose "
+                            f"events differ ({how}): MATLAB's getStimvol takes {first}'s events "
+                            "without a word -- event-related and GLM analyses MATLAB made of this "
+                            "scan used them."))
+
+
 def cmd_check_session(args):
     """Report (never fix) the signature of MATLAB's Delete Scan -- groups with more auxParams
-    than scans -- and flat/surface bases made with an anatomy header storing pixdim(6:8) other
-    than 1 (MATLAB's File > Import flat). Exit status 1 when one is found, 2 when there is no
+    than scans --, stimfile links MATLAB's analyses read wrongly (:func:`check_stimfiles`:
+    concatenations whose runs and stimfiles do not pair, scans whose several stimfiles' events
+    differ) and flat/surface bases made with an anatomy header storing pixdim(6:8) other than 1
+    (MATLAB's File > Import flat). Exit status 1 when one is found, 2 when there is no
     mrSession.mat."""
     if not os.path.isfile(os.path.join(args.session, "mrSession.mat")):
         print(f"{args.session}: no mrSession.mat")
@@ -369,6 +593,26 @@ def cmd_check_session(args):
               "its entry above; relink the\nstimfiles that are wrong (Edit > Scan > Link Stimfile, "
               "or viewSet stimFilename), then\nrecompute the analyses that used them. Nothing was "
               "changed.")
+    stim, notes = check_stimfiles(args.session)
+    if not stim:
+        print(f"{args.session}: no stimfile link that MATLAB's analyses read wrongly (the runs of "
+              "each concatenation pair with their stimfiles; no scan's several stimfiles differ)")
+    else:
+        status = 1
+        print()
+        for where, text in stim:
+            print(f"{where}: {text}")
+        print("\nMATLAB's getStimvol, which places the events of every event-related and GLM "
+              "analysis, takes a\nconcatenation's stimfiles in order -- one per run, whatever run "
+              "each belongs to -- and a scan's\nfirst stimfile when it has several, without a "
+              "word; mrPyTools refuses both (docs/differences.md,\n\"Fixed on purpose\"). Link "
+              "each run's stimfile to the run's original scan (group Raw: mrpytools\nset-stimfile, "
+              "or Edit > Scan > Set Stimfiles... in the mrLoadRet window), or one stimfile to a\n"
+              "scan itself (Edit > Scan > Link Stimfile: read before the stimfiles of the scans it "
+              "was made\nfrom), then recompute the analyses MATLAB made of these scans. Nothing was "
+              "changed.")
+    for where, text in notes:
+        print(f"{where}: {text}")
     bases = check_base_origins(args.session, last_view=not getattr(args, "no_last_view", False))
     if not bases:
         print(f"{args.session}: no flat or surface base made with an anatomy header storing "
@@ -433,9 +677,12 @@ def main(argv=None):
     po.set_defaults(func=cmd_fix_base_origin)
     pc = sub.add_parser("check-session",
                         help="report groups with more auxParams than scans (left by MATLAB's "
-                             "Delete Scan: later scans read their predecessor's stimfile) and "
-                             "flat/surface bases made with an anatomy header storing pixdim(6:8) "
-                             "other than 1 (MATLAB's File > Import flat); changes nothing")
+                             "Delete Scan: later scans read their predecessor's stimfile), "
+                             "stimfile links MATLAB's analyses read wrongly (a concatenation "
+                             "whose runs and stimfiles do not pair, a scan whose several "
+                             "stimfiles differ) and flat/surface bases made with an anatomy "
+                             "header storing pixdim(6:8) other than 1 (MATLAB's File > Import "
+                             "flat); changes nothing")
     pc.add_argument("session")
     pc.add_argument("--no-last-view", action="store_true",
                     help="do not read mrLastView.mat (read whole) for its bases")

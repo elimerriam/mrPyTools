@@ -44,7 +44,8 @@ from ..plugins import registry as _registry
 
 __all__ = ["default_reconcile_params", "default_merge_params", "coranal_reconcile_params",
            "coranal_merge_params", "mlr_fix_description_in_params", "RECONCILE_FUNCTIONS",
-           "register_function", "has_function", "feval", "isequal", "isequaln", "mr_str2num"]
+           "register_function", "has_function", "feval", "isequal", "isequaln", "mr_str2num",
+           "statistics_merge_warning"]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -524,8 +525,65 @@ def _copy_cellish(x):
     return x
 
 
+def _computed_as(params):
+    """How analysis params say the analysis was computed, for comparing two: ('matlab',) for
+    MATLAB's model and statistics (the record 'matlab', or no record: MATLAB's analyses), else
+    (record, version)."""
+    from .eventrelated import statistics_record_of
+    record, version = statistics_record_of(params)
+    if record is None or record == "matlab":
+        return ("matlab",)
+    return (record, version)
+
+
+def statistics_merge_warning(old_params, new_params) -> str:
+    """The warning of saveAnalysis' Merge (:func:`default_merge_params`) when the saved
+    analysis' params (``old_params``) and the new ones record different statistics -- another
+    record ('corrected' / 'matlab'; none counts as 'matlab') or another version of it -- and the
+    merged analysis keeps scans of the saved one: '' otherwise (also when neither records
+    anything: MATLAB's merge of MATLAB's analyses). Only an analysis' params -- with a scan list
+    (scanNum or scanList), as eventRelated's, eventRelatedGlm's and glmAnalysis' have -- are
+    compared: Combine/Transform Overlays' overlay params carry a record of the same name that
+    says which of its functions' arithmetic made the values (combine/functions.py), no scans."""
+    from .eventrelated import STATISTICS_FIELD, describe_statistics_record
+    if not (isinstance(old_params, MatStruct) and isinstance(new_params, MatStruct)):
+        return ""
+    if STATISTICS_FIELD not in old_params and STATISTICS_FIELD not in new_params:
+        return ""
+    if _isfield(old_params, "scanList") and _isfield(new_params, "scanList"):
+        name = "scanList"
+    elif _isfield(old_params, "scanNum") and _isfield(new_params, "scanNum"):
+        name = "scanNum"
+    else:
+        return ""
+    if _isfield(old_params, "combineFunction") or _isfield(new_params, "combineFunction"):
+        return ""
+    if _computed_as(old_params) == _computed_as(new_params):
+        return ""
+    new_scans = _nums(new_params[name])
+    kept = [s for s in _nums(old_params[name]) if s not in new_scans]
+    if not kept:
+        return ""                       # every saved scan is replaced: nothing computed both ways
+    label = old_params.get("saveName") if _isfield(old_params, "saveName") else None
+    label = f" {label}" if isinstance(label, str) and label else ""
+    scans = " (scan" + ("s " if len(kept) > 1 else " ") + ", ".join(f"{s:g}" for s in kept) + ")"
+    return (f"(saveAnalysis) Merging into the saved analysis{label}, computed with the "
+            f"statistics {describe_statistics_record(old_params)}, scans computed with "
+            f"{describe_statistics_record(new_params)}: the merged analysis records the new "
+            f"statistics, but its scans from the saved analysis{scans} were computed the other "
+            "way. Recompute them (View/Modify Params & Recompute) or save under another name to "
+            "keep one way in each analysis.")
+
+
 def default_merge_params(group_name, old_params, new_params, old_data=None, new_data=None):
-    """[mergedParams mergedData] = defaultMergeParams(groupName,oldParams,newParams,[oldData],[newData])"""
+    """[mergedParams mergedData] = defaultMergeParams(groupName,oldParams,newParams,[oldData],[newData])
+
+    Not in MATLAB: analysis params that carry mrPyTools' record of how the analysis was computed
+    (``mrpytoolsStatistics`` 'corrected' / 'matlab' with ``mrpytoolsStatisticsVersion``,
+    analysis/eventrelated.py ``record_statistics``) and were computed another way than the saved
+    analysis -- a record or a version that differs; MATLAB's analyses, without a record, count as
+    'matlab' -- are merged as before (the merged params keep the new record, now over scans
+    computed both ways), with a warning naming both (:func:`statistics_merge_warning`)."""
     if is_empty(old_data):
         old_data = None
     if is_empty(new_data):
@@ -546,6 +604,9 @@ def default_merge_params(group_name, old_params, new_params, old_data=None, new_
         md = cell_row(merged_data) if isinstance(merged_data, list) else merged_data
         return cell_row(merged), md
 
+    warning = statistics_merge_warning(old_params, new_params)
+    if warning:
+        mlr.warn(warning)
     merged = new_params.copy(deep=False) if isinstance(new_params, MatStruct) else new_params
     merged_data = new_data
 

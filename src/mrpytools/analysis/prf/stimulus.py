@@ -52,7 +52,12 @@ from the stimfile's blank trace here), the shiftList / reverseList and concatena
 concatenations stops of checkStimForAverages --, the hard-coded task 2 (taskNum as checkStimfile
 found it), the disk drawn at the screen centre when the masks are offset (xOffset / yOffset),
 and the stim cache that ignores which session it was made for. barsTask / barsFix frames, whose
-dots MATLAB draws at random, are drawn as the bar's aperture.
+dots MATLAB draws at random, are drawn as the bar's aperture. A concatenation whose stimfiles do
+not pair with its runs as MATLAB's pRF can use them -- a run without a stimfile (MATLAB gives the
+later runs later runs' stimuli and stops at the last), a run whose scan is linked to two, an
+average one of whose scans is (MATLAB stops at them) -- is refused before any image is made,
+naming the runs; a run that is an average of scans with one stimfile each is used as MATLAB uses
+it (:func:`check_stim_for_averages`).
 """
 
 from __future__ import annotations
@@ -1208,6 +1213,49 @@ def _stim_key(v, scanNum, groupNum, fit_params, matlab):
     return key
 
 
+def _run_is_average(v, scan, group) -> bool:
+    """Whether a run's scan is an average of scans: its originalScanNum has several entries --
+    what checkStimForAverages asks of it (pRFFit.m:955-966)."""
+    from ...core.view import view_get
+    oo = view_get(v, "originalScanNum", scan, group)
+    oo = oo[0] if isinstance(oo, tuple) else oo
+    return oo is not None and np.size(oo) > 1
+
+
+def _check_stimfiles_per_run(v, scanNum, group_num, stimfile):
+    """Not in MATLAB: a concatenation's stimfiles (viewGet 'stimfile''s list) must pair with its
+    runs as MATLAB's pRF can use them -- one entry per run, holding one stimfile, or one for each
+    scan averaged when the run's scan is an average of scans: checkStimForAverages compares
+    those images and keeps the first (pRFFit.m:935-1006, :func:`check_stim_for_averages`), the
+    same here. Refused (:class:`StimError`, naming the runs): another number of entries than of
+    runs -- viewGet leaves out a run whose original scan has no stimfile, so MATLAB pairs each
+    later run with a later run's stimulus (checkStimForAverages pairs stim{i} with
+    originalScanNum(i)) and stops at the run after the last entry (pRFFit.m:128, 'Index
+    exceeds') --, a run whose scan is not an average with several stimfiles (linked to two:
+    MATLAB stops at it), and an average one of whose scans has several (MATLAB stops at it:
+    analysis/stimvol.py ``stim_image_problems``). ``matlab=True`` skips the check (MATLAB's
+    path)."""
+    from ...core.view import view_get
+    from ..stimvol import _concat_links, stim_image_problems, stimfile_runs_message
+    if stimfile is None or (isinstance(stimfile, list) and not stimfile):
+        return                                   # ('No stimfile linked': getStim's own message)
+    ci = view_get(v, "concatInfo", scanNum, group_num)
+    if ci is None or is_empty(ci) or "runTransition" not in ci:
+        return
+    n_runs = int(np.atleast_2d(np.asarray(ci.runTransition, dtype=float)).shape[0])
+    entries = cell_array(stimfile)
+    orig = view_get(v, "originalScanNum", scanNum, group_num)
+    osn, ogn = orig if isinstance(orig, tuple) else (orig, None)
+    osn = [] if osn is None else [int(round(float(x))) for x in np.ravel(osn)]
+    ogn = [] if ogn is None else [int(round(float(x))) for x in np.ravel(ogn)]
+    averages = [i < len(osn) and i < len(ogn) and _run_is_average(v, osn[i], ogn[i])
+                for i in range(n_runs)]
+    if not stim_image_problems(entries, n_runs, averages):
+        return
+    raise StimError(stimfile_runs_message(entries, n_runs, _concat_links(scanNum, group_num, n_runs),
+                                          prefix="(pRFFit)", kind="images"))
+
+
 def get_stim(v, scanNum, fitParams, *, matlab=False, renderer="opengl", progress=None,
              group_num=None):
     """pRFFit.m's ``stim = getStim(v,scanNum,fitParams)``: the scan's stim cell -- a list of stim
@@ -1229,6 +1277,8 @@ def get_stim(v, scanNum, fitParams, *, matlab=False, renderer="opengl", progress
         group_num = int(view_get(v, "curGroup"))
     group_num = int(group_num)
     stimfile = view_get(v, "stimfile", scanNum, group_num)
+    if not matlab:
+        _check_stimfiles_per_run(v, scanNum, group_num, stimfile)
     vol_trig_ratio = view_get(v, "auxParam", "volTrigRatio", scanNum, group_num)
     recompute = bool(_num(_fp(fitParams, "recomputeStimImage", 0), 0))
     key = _stim_key(v, scanNum, group_num, fitParams, matlab)

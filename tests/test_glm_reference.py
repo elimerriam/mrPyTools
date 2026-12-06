@@ -3,6 +3,10 @@
 Run ``glm_check`` in MATLAB first (see validation/glm_check.m); every test here skips while the
 reference file is absent (suite 'glm' of tests/_reference.py). The reference is produced by
 mrTools' own hrfDiffGamma, makeglm, getr2 and getGlmContrast on the 7T event-related session.
+The designs are built as MATLAB's makeglm builds them (``make_glm(..., fix_detrend=False)``,
+what ``event_related_glm(..., matlab=True)`` uses); the port's default design is also detrended
+like the data (docs/differences.md "The model detrended like the data") and differs wherever the
+concatenation detrended.
 """
 
 import numpy as np
@@ -73,10 +77,16 @@ def test_stimvol_and_design_matrix_match_matlab(reference_glm, glm_view, monkeyp
         assert np.array_equal(np.asarray(got, dtype=float),
                               np.asarray(want, dtype=float).ravel()), f"stimvol {i}"
     tr = float(np.ravel(reference_glm.tr)[0])
-    d = make_glm(d, hrf_diff_gamma(tr, _hrf_params(reference_glm)))
+    hrf = hrf_diff_gamma(tr, _hrf_params(reference_glm))
+    fixed = make_glm(d.copy(deep=False), hrf)
+    d = make_glm(d, hrf, fix_detrend=False)                              # MATLAB's makeglm
     want_scm = np.asarray(reference_glm.scm, dtype=float)
     assert np.asarray(d.scm).shape == want_scm.shape
     assert np.abs(np.asarray(d.scm) - want_scm).max() < 1e-14
+    # the port's default: detrended like the data exactly when the concatenation detrended
+    from mrpytools.analysis.eventrelated import concat_detrended
+    differs = np.abs(np.asarray(fixed.scm) - want_scm).max() > 1e-6
+    assert bool(differs) is concat_detrended(d.get("concatInfo"))
     assert int(np.ravel(d.nhdr)[0]) == int(np.ravel(reference_glm.nhdr)[0])
     assert int(np.ravel(d.hdrlen)[0]) == int(np.ravel(reference_glm.hdrlen)[0])
 
@@ -89,7 +99,7 @@ def _fit_slice(reference_glm, v, s):
     d = load_scan(v, scan, None, [s, s])
     d.supersampling = 1
     d.stimvol, d.stimNames = base.stimvol, base.stimNames
-    return make_glm(d, hrf_diff_gamma(tr, _hrf_params(reference_glm)))
+    return make_glm(d, hrf_diff_gamma(tr, _hrf_params(reference_glm)), fix_detrend=False)
 
 
 def _compare(name, got, want, tol=1e-10):

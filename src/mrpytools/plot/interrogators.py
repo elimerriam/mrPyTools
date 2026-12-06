@@ -31,9 +31,9 @@ from ..render.rois import _colon
 from .figure import BLACK, GRAY, GREEN, RED, FigureSpec, Image, Panel, Text, Trace  # noqa: F401
 
 __all__ = ["Trace", "Panel", "FigureSpec", "Image", "Text", "time_course_plot", "cor_anal_plot",
-           "event_related_plot", "glm_contrast_plot", "getcolor", "getsymbol", "INTERROGATORS",
-           "find_interrogator", "run_interrogator", "acts_in_background",
-           "set_mouse_down_coords", "roi_hits"]
+           "event_related_plot", "event_related_error_bars", "glm_contrast_plot", "getcolor",
+           "getsymbol", "INTERROGATORS", "find_interrogator", "run_interrogator",
+           "acts_in_background", "set_mouse_down_coords", "roi_hits"]
 
 # getedgecolor's 'gkrbcm' and getsymbol's 'xov^sd<>ph' (jgMatlab): getcolor(i) is
 # colors(mod(i,6)+1) and getsymbol(i) is symbols(mod(i,10)+1), both 1-based, so condition 1
@@ -279,10 +279,15 @@ def _cells(x) -> list:
     return [x]
 
 
-def event_related_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False):
+def event_related_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False, *,
+                       error_bars=False):
     """eventRelatedPlot: the voxel's time series with the stimulus times, its estimated
     hemodynamic responses with standard errors, and (when the click is in an ROI) the mean
     response over the ROI voxels that beat the overlay's r2 cutoff.
+
+    ``error_bars``: also what MATLAB's 'Compute error bars' button draws into the ROI panel
+    (:func:`event_related_error_bars`: the ROI's mean time series deconvolved with the
+    analysis' own design, with standard errors); the button itself is not in the graph window.
 
     Returns None where MATLAB just returns (no analysis, or none for this scan)."""
     from ..analysis.eventrelated import gethdr
@@ -373,9 +378,93 @@ def event_related_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False
                       xlabel="Time (sec)", ylabel="% Signal change",
                       traces=_plot_ehdr(time, np.mean(ehdrs, axis=0), None, stim_names)
                       if ehdrs else [])
+        if error_bars:
+            # MATLAB's callback draws into subplot(2,2,4), whose earlier lines stay (hold on)
+            er = event_related_error_bars(v, scan, r, cutoffr2, analysis=analysis)
+            if er is not None:
+                p_roi.traces = list(p_roi.traces) + _plot_ehdr(er.time, er.ehdr, er.ehdrste,
+                                                               stim_names)
         panels.append(p_roi)
 
     return FigureSpec("eventRelatedPlot", 2, 2, panels)
+
+
+def event_related_error_bars(v, scan, roi, cutoffr2=None, *, analysis=None):
+    """eventRelatedPlot's 'Compute error bars' (eventRelatedPlotComputeErrorBars,
+    eventRelatedPlot.m:353-414): the time series of the ROI's voxels whose r2 (the analysis'
+    first overlay) is above ``cutoffr2`` (None: the overlay's Min, viewGet overlayMin; strictly
+    above, as MATLAB's ``>``) averaged into one, then deconvolved with the analysis' own design
+    -- getr2timecourse with ``d.scm`` (plot/projectionplot.py get_r2_timecourse) -- whose
+    standard errors come from the inverse of the design covariance and the residual. Since the
+    design is the one the analysis stored, the error bars follow how the analysis was computed:
+    the model detrended like the data by default, MATLAB's model with ``matlab=True`` (the
+    analysis' params.mrpytoolsStatistics says which; docs/differences.md "The model detrended
+    like the data").
+
+    ``roi``: an ROI struct (the click's), name or number of a loaded ROI (one that is not
+    loaded: a message, None); ``analysis``: default the view's current one. Returns a MatStruct
+    -- ``time``, ``ehdr`` and ``ehdrste`` (nhdr x hdrlen), ``r2``, ``covar`` (pinv(scm'*scm)),
+    ``roiName``, ``n`` (voxels averaged), ``meanTimecourse`` -- or None when no voxel is above
+    the cutoff, after the message MATLAB has for it ('(eventRelatedPlot) No voxels met r2 >
+    ...', eventRelatedPlot.m:396), which MATLAB itself never prints: it fails first, at :394
+    (``yowsa = meanTimecourse``, undefined when no voxel passed). Fixed: the series' junk frames
+    are dropped (loadROITSeries returns every frame; MATLAB's getr2 fails on a scan with junk
+    frames, the design having one row per frame after them)."""
+    from .projectionplot import get_r2_timecourse
+    if analysis is None:
+        analysis = view_get(v, "analysis")
+    items = _cells(None if is_empty(analysis) else analysis.get("d") if "d" in analysis else None)
+    d = items[scan - 1] if len(items) >= scan else None
+    if is_empty(d):
+        mlr.disp(f"(eventRelatedPlot) Event related not for scan {scan}")
+        return None
+    r2_data = np.asarray(_overlay_data(analysis, scan))
+    if cutoffr2 is None:
+        cutoffr2 = _num(view_get(v, "overlayMin"))
+        cutoffr2 = -np.inf if cutoffr2 is None else cutoffr2
+    if isinstance(roi, (MatStruct, dict)) and "name" in roi:
+        label = str(roi["name"])
+        roi_num = _roi_num_by_name(v, roi["name"])
+    elif isinstance(roi, str):
+        label = roi
+        roi_num = _roi_num_by_name(v, roi)
+    else:
+        label = str(roi)
+        roi_num = int(roi)
+        n_rois = len(view_get(v, "roiNames") or [])
+        if not 1 <= roi_num <= n_rois:
+            roi_num = None
+    if roi_num is None:
+        mlr.disp(f"(eventRelatedPlot) ROI {label} is not loaded in the view")
+        return None
+    mlr.disp("(eventRelatedPlot) Computing error bars over stimulus repetitions (i.e. averaging "
+             "together all voxels that meet the r2 cutoff to form a single timecourse and then "
+             "computing error bars using the inverse of the design covariance matrix)")
+    rd = load_roi_tseries(v, roi_num, scan, view_get(v, "curGroup"))
+    coords = np.asarray(rd.scanCoords) if not is_empty(rd.get("scanCoords")) \
+        else np.zeros((3, 0))
+    tseries = np.atleast_2d(np.asarray(rd.tSeries, dtype=float)) if coords.shape[1] \
+        else np.zeros((0, 0))
+    keep = [k for k in range(coords.shape[1])
+            if r2_data[int(coords[0, k]) - 1, int(coords[1, k]) - 1, int(coords[2, k]) - 1]
+            > cutoffr2]
+    if not keep:
+        mlr.disp("(eventRelatedPlot) No voxels met r2 > %0.3f" % cutoffr2)
+        return None
+    scm = np.asarray(d.scm, dtype=float)
+    junk = int(view_get(v, "junkFrames", scan) or 0)
+    mean_tc = tseries[keep].mean(axis=0)[junk:junk + scm.shape[0]]
+    er = get_r2_timecourse(mean_tc, d.nhdr, d.hdrlen, scm, d.tr, verbose=False)
+    out = MatStruct()
+    out.time = np.asarray(er.time, dtype=float)
+    out.ehdr = np.asarray(er.ehdr, dtype=float)[0]
+    out.ehdrste = np.asarray(er.ehdrste, dtype=float)[0]
+    out.r2 = float(np.asarray(er.r2, dtype=float)[0])
+    out.covar = np.linalg.pinv(scm.T @ scm)
+    out.roiName = str(rd.name)
+    out.n = len(keep)
+    out.meanTimecourse = mean_tc
+    return out
 
 
 def _overlay_data(analysis, scan):
@@ -442,8 +531,17 @@ def glm_contrast_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False)
     deconvolution (erAnal) of the same conditions is also loaded -- its estimated responses
     underneath, plus the ROI means of both.
 
-    Returns None where MATLAB just returns (no analysis for this scan)."""
-    from ..analysis.eventrelated import gethdr, load_scan, make_scm
+    Returns None where MATLAB just returns (no analysis for this scan).
+
+    The modelled response deconvolves the GLM's fitted time course with a design rebuilt from
+    the stimfiles (glmContrastPlot.m:60-73); its events follow how the analysis was computed
+    (eventrelated.py ``analysis_matlab_mode``): MATLAB's getStimvol (``matlab=True``) for an
+    analysis MATLAB made (no ``mrpytoolsStatistics`` record) or one recording 'matlab' -- so a
+    concatenation with a run lacking its stimfile, whose events MATLAB took in order, is drawn
+    with those events instead of refused, with a warning once per analysis and scan
+    (``note_matlab_events``) --, the port's otherwise."""
+    from ..analysis.eventrelated import (analysis_matlab_mode, gethdr, load_scan, make_scm,
+                                         note_matlab_events)
     from ..analysis.stimvol import get_stimvol
     analysis = view_get(v, "analysis")
     items = _cells(None if is_empty(analysis) else analysis.get("d") if "d" in analysis else None)
@@ -485,7 +583,15 @@ def glm_contrast_plot(v, overlay_num, scan, x, y, s, roi=None, shift_down=False)
     if deconv_var is not None:
         scm = np.asarray(d.scm, dtype=float)
         if scm.shape[1] == np.asarray(d.ehdr).shape[3]:
-            dglm = get_stimvol(load_scan(v, scan, view_get(v, "curGroup"), 0), deconv_var)
+            # the events as the analysis' betas were fitted to them: an analysis MATLAB made (no
+            # record) or one recording MATLAB's statistics gets MATLAB's getStimvol -- a
+            # concatenation with a run lacking its stimfile is then not refused (said once)
+            group = view_get(v, "curGroup")
+            dglm = load_scan(v, scan, group, 0)
+            events_matlab = analysis_matlab_mode(analysis.get("params"))
+            if events_matlab:
+                note_matlab_events(dglm, "glmContrastPlot", analysis, scan, group)
+            dglm = get_stimvol(dglm, deconv_var, matlab=True if events_matlab else None)
             dglm = make_scm(dglm)
             betas = np.asarray(d.ehdr)[x - 1, y - 1, s - 1].astype(float).reshape(-1)
             est_timecourse = scm @ betas

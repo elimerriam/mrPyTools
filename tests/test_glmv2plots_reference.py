@@ -469,7 +469,7 @@ def _ci_setup(ref, v, monkeypatch):
                               d=cell_row([MatStruct(ehdr=None)])))[1]
     view_set(v, "newAnalysis", an)
 
-    def fixed_events(d, scan_params):
+    def fixed_events(d, scan_params, matlab=False):
         d = d.copy(deep=False)
         d.stimvol = [np.asarray(x, dtype=float).reshape(1, -1) for x in as_list(E.stimvol)]
         d.stimNames = [str(n) for n in as_list(E.stimNames)]

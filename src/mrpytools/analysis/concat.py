@@ -122,9 +122,14 @@ def concat_reconcile_params(group_name, params):
     return default_reconcile_params(group_name, params)[0]
 
 
+#: the dialog's title: concatTSeries.m:85 calls mrParamsDialog(paramsInfo) without one, so its
+#: window is mrParamsDialog's default 'Set parameters' (mrParamsDialog.m:122-123)
+DIALOG_TITLE = "Set parameters"
+
+
 def _ask_params(v, scan_list, default_params):
     info, defaults, need = concat_params_info(v)
-    p = dict(defaults) if default_params else mlr.params_dialog("Concatenate time series", info, defaults, modal=True)
+    p = dict(defaults) if default_params else mlr.params_dialog(DIALOG_TITLE, info, defaults, modal=True)
     if p is None:
         return None
     params = MatStruct()
@@ -152,7 +157,8 @@ def _ask_params(v, scan_list, default_params):
             params.warpBaseScan = float(np.ravel(params.scanList)[0])
         else:
             names = _scan_names(v, gnum, n)
-            w = mlr.params_dialog("Warp base scan", [["warpBaseScan", names, "type=popupmenu",
+            # concatTSeries.m:115: mrParamsDialog without a title too ('Set parameters')
+            w = mlr.params_dialog(DIALOG_TITLE, [["warpBaseScan", names, "type=popupmenu",
                                                       "The scan that will be used as the base scan to warp all the other scans to"]],
                                   {"warpBaseScan": names[0]}, modal=True)
             if w is None:

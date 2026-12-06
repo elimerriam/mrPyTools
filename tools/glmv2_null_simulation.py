@@ -9,7 +9,10 @@ The design: the session's Concatenation scan 1 (10 runs of 168 frames, TR 1.5 s)
 volumes (location_x_orientation, 4 conditions) and its concatInfo (runTransition, each run's
 high-pass filter); two models -- the canonical HRF (hrfDoubleGamma's defaults, 4 EVs) and a
 deconvolution (hrfDeconvolution, 25 s: 17 lags per EV, 68 columns) -- with highpassDesign, as
-glmAnalysis builds them (make_design_matrix). The data: for every voxel and run, white noise
+MATLAB's glmAnalysis builds them (make_design_matrix with ``fix_detrend=False``: the designs the
+documented rates were made with, before the port's design was detrended like the data,
+2026-12-06; the effective degrees of freedom model the noise for any design). The data: for
+every voxel and run, white noise
 around a baseline of 1000 (sd 1), put through what concatTSeries did to each run -- the
 filterType of concatInfo with the port's validated code (analysis/signalproc.py: the slope
 removed and the run's filter applied, eventRelatedHighpass) -- then divided by the run's mean
@@ -110,7 +113,8 @@ def models(d):
     _, hrf = hrf_double_gamma(None, tr, tr / 2, True)
     dc = d.copy(deep=False)
     dc.hrf = hrf
-    dc = make_design_matrix(dc, MatStruct(scanParams=[sp]), 0, 1, warn=lambda m: None)
+    dc = make_design_matrix(dc, MatStruct(scanParams=[sp]), 0, 1, warn=lambda m: None,
+                            fix_detrend=False)
     contrasts = np.vstack([np.eye(4), [[1.0, -1, 0, 0], [1, 1, -1, -1]]])
     restrictions = [np.eye(4), np.array([[1.0, -1, 0, 0], [0, 0, 1, -1]])]
     out["canonical"] = (dc, [(MatStruct(contrasts=contrasts, computeTtests=1.0,
@@ -120,7 +124,8 @@ def models(d):
     _, hrf = hrf_deconvolution(MatStruct(hdrlenS=25.0), tr, None, True)
     dd = d.copy(deep=False)
     dd.hrf = hrf
-    dd = make_design_matrix(dd, MatStruct(scanParams=[sp]), 0, 1, warn=lambda m: None)
+    dd = make_design_matrix(dd, MatStruct(scanParams=[sp]), 0, 1, warn=lambda m: None,
+                            fix_detrend=False)
     n_lags = hrf.shape[1]
     lag5 = np.zeros((1, n_lags))
     lag5[0, 4] = 1.0

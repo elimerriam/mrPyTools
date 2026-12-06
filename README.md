@@ -89,6 +89,7 @@ others.
 | hrflib | hrflib_check.m | `hrflib_check` (GLMsingle at ~/proj/GLMsingle; elsewhere `hrflib_check('<GLMsingle>/matlab')`) | test_prf_hrflibrary_reference.py |
 | setstimfile | setstimfile_check.m | `setstimfile_check` (the lab's gru/mrTools/setStimfile.m on the path, or ~/proj/gru) | test_setstimfile_reference.py |
 | loadroitseries | loadroitseries_check.m | `loadroitseries_check` | test_loadroitseries_reference.py |
+| stimvol | stimvol_check.m | `stimvol_check` | test_stimvol_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known -- for
@@ -648,7 +649,9 @@ setstimfile_check
 writes `validation/reference_setstimfile.mat` for `pytest tests/test_setstimfile_reference.py`,
 which runs each case again on a copy of `validation/out/setstimfile/session/` in its temporary
 folder: where the port behaves as MATLAB, the printout and the links saved are compared with
-MATLAB's line by line; where it fixes one of MATLAB's traps (docs/differences.md, "setStimfile:
+MATLAB's line by line (the port's own volume-count lines -- 'Scan 3 has 128 volumes, junk frames
+included, but ... counted 9 ...', which MATLAB does not print -- left out by their exact form and
+checked on their own); where it fixes one of MATLAB's traps (docs/differences.md, "setStimfile:
 linking stimfiles to scans" -- Enter saving, a typo or a 'Y' unlinking every scan, unknown numbers
 and short arrays unlinking scans, links that are no listed stimfile replaced or removed, names
 with a prefix, a stimfile without myscreen, two stimfiles with one number), the test checks what
@@ -698,6 +701,71 @@ matchGroupNum name, 'loadType=Block', Cancel in the dialog, ...), MATLAB's error
 printed before, beside what the port does. The test also needs `validation/out/loadroitseries/`
 (copy it with the reference to another computer; the manifest does not record it). Several cases
 end with an error on purpose (MATLAB's crashes): the script's last line says how many.
+
+## getStimvol: event-time, AFNI and stimvol stimfiles validation against MATLAB
+
+getStimvol (mrLoadRet/Analysis/EventRelated/getStimvol.m), which every event-related analysis
+(Event Related Analysis, GLM Analysis, GLM analysis (v2)) uses to place a scan's events, reads
+four kinds of stimfile (viewGet's viewGetLoadStimFile tells them apart): mgl stimfiles, event
+times (`mylog.stimtimes_s`, onset times in seconds per condition, optionally
+`mylog.stimdurations_s` and `stimNames`), AFNI-style time series (`stimts`, volumes x conditions)
+and stimvol files (`stimvol`, `stimNames`); the port is src/mrpytools/analysis/stimvol.py, with
+the refusals of a concatenation whose runs do not each have one stimfile and of an average whose
+stimfiles differ (docs/differences.md, "Fixed on purpose" and "Stimfiles of every kind";
+`get_stimvol(..., matlab=True)` gives MATLAB's result wherever MATLAB gives one).
+`validation/stimvol_check.m` needs no data: it makes a session of six tiny runs with mrInit in
+`validation/out/stimvol/session/` (made new at each run; 2 junk frames in runs 1-4), a
+Concatenation of runs 1-4 (concatTSeries), three Averages (averageTSeries: runs 5-6, runs 1-2, run
+3 alone) and a second Concatenation, of the first two Averages, writes the stimfiles into its Etc,
+and records getStimvol in 52 cases -- each from a new view with the case's stimfiles linked to Raw
+scans (and to scans of other groups themselves), the case's volTrigRatio set in memory --: loadScan
+and getStimvol's printouts, the stimvols, names, durations and supersampling factors returned, the
+error, the last warning, and viewGet's stimfile list with removeEmpties 0 (the runs' positions).
+The cases: event times with every duration and supersampling option ('Set value' without
+designSupersampling, a designSupersampling 'Automatic' changes, 'Block' with a negative time and
+with events out of order, fewer and more durations than times), AFNI and stimvol files, on a
+single scan and on the concatenation, volTrigRatio (an AFNI file scaled, an event-times file not,
+its 'missing entry' and 'not a scalar' messages); a concatenation with a run that has no stimfile
+(MATLAB's misplaced events recorded), with a run linked to two stimfiles (MATLAB's error), with a
+run linked to a stimvol file holding no events, linked itself to one stimfile; averages with
+identical and with different stimfiles, with junk frames, with a scan linked to two, with a
+stimfile of their own; the concatenation of two averages; the average of one scan whose Raw scan
+is linked to two. mrErrorDlg is answered by a stand-in that raises -- put back on top of the path
+after each case's newView, whose mlrPath can put mrTools above it, and recorded per case --;
+verbose ('No') is set for the run and the warning backtrace turned off, ~/.mrDefaults.mat, the
+backtrace setting and the path put back afterwards; nothing is written but that folder, the
+reference and a temporary folder of its own, which it deletes. With mrLoadRet not running, in
+MATLAB, one command at a time:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+```
+
+```matlab
+stimvol_check
+```
+
+writes `validation/reference_stimvol.mat` for `pytest tests/test_stimvol_reference.py`, which runs
+each case again on a copy of `validation/out/stimvol/session/`: where the port behaves as MATLAB,
+the printout (MATLAB's 'Warning: ...' lines beside the port's warnings; of loadScan's printout the
+'Setting total junk frames' line, the one the port prints too), the stimvols, names, durations and
+supersampling factors, and viewGet's stimfile positions are compared with MATLAB's; where it fixes
+one of MATLAB's data errors (a run without a stimfile, a concatenation linked itself: the
+stimfiles taken in order; an average's different stimfiles: the first one's; more durations than
+times; 'Block' durations of events out of order), the same with `matlab=True`, and what the default
+gives instead; MATLAB's own errors (mrErrorDlg's texts), the same text; where MATLAB fails
+(stimtimes_s not a cell, a run or an averaged scan linked to two stimfiles, an average with junk
+frames, the view form on an average, 'Block' with a negative time, fewer durations than times, the
+concatenation of two averages, the average of one scan whose Raw scan is linked to two), MATLAB's
+error beside what the port does. The test also needs `validation/out/stimvol/` (copy it with the
+reference to another computer; the manifest does not record it). Several cases end with an error
+on purpose (MATLAB's crashes): the script's last line says how many.
+
+Existing sessions: `mrpytools check-session <session>` reports the stimfile links MATLAB's analyses
+read wrongly -- a concatenation whose runs and stimfiles do not pair, a scan whose several
+stimfiles (an average's) differ, a scan made from one linked to several -- read only, with what
+MATLAB did with them and how to link them (cli.py `check_stimfiles`; exit status 1 when it finds
+one).
 
 ## Concatenate: projectOutMeanVector validation against MATLAB
 

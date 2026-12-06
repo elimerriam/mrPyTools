@@ -133,7 +133,7 @@ def test_event_related_pre_process(headless_ui):
 def test_try_pre_process_warns_when_it_fails(headless_ui, monkeypatch):
     """The preprocess field's callback: getStimvol and the pre-processing on the scan; a failure
     -- also a MATLAB function, which cannot run here -- is a warning, not an error dialog."""
-    monkeypatch.setattr(D, "get_stimvol", lambda d, sp: d)
+    monkeypatch.setattr(D, "get_stimvol", lambda d, sp, **k: d)
     d = MatStruct(stimvol=[np.array([1.0])], tr=1.0)
     assert D.try_pre_process(MatStruct(preprocess=""), d) is None and not headless_ui.warnings
     D.try_pre_process(MatStruct(preprocess="stimvolShift=1"), d)
@@ -561,6 +561,54 @@ def test_show_design_builds_the_two_figures(er_view, headless_ui):
         [("Run transitions", "line", "--", RED)]                   # MATLAB's '--r'
 
 
+def test_show_design_draws_the_design_of_the_statistics_asked_for(tmp_path, monkeypatch,
+                                                                  headless_ui):
+    """Show Design draws the design the analysis will be computed with: on a concatenation that
+    concatTSeries detrended, the port's design -- detrended like the data -- in the default
+    dialogs, MATLAB's makeDesignMatrix (no detrend) in those of a ``matlab=True`` analysis
+    (glmAnalysis' and Recompute's of an analysis recording 'matlab'): each is the design the
+    driver's prepare stage makes with the same switch."""
+    import os
+    from _session_factory import make_session
+    from mrpytools.analysis.concat import concat_tseries
+    from mrpytools.analysis.glmv2 import analysis as GA
+    from mrpytools.core.mlr import mlr
+    from mrpytools.io import matfile
+    from mrpytools.mlab import cell_row
+    rng = np.random.default_rng(2)
+    datas = [(1000 + rng.standard_normal((2, 2, 1, 41))).astype(np.float32) for _ in range(2)]
+    root = str(tmp_path / "s")
+    v = make_session(root, datas, junk=1, tr=1.5, monkeypatch=monkeypatch)
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    shown = {}
+    try:
+        os.makedirs(os.path.join(root, "Etc"))
+        for s in (1, 2):
+            matfile.savemat(os.path.join(root, "Etc", f"stim{s}.mat"),
+                            {"stimvol": cell_row([np.arange(3.0, 34, 10.0).reshape(1, -1),
+                                                  np.arange(8.0, 34, 10.0).reshape(1, -1)]),
+                             "stimNames": cell_row(["A", "B"])})
+            view_set(v, "curScan", s)
+            view_set(v, "stimfilename", f"stim{s}.mat")
+        concat_tseries(v, concat_tseries(v, just_get_params=True, default_params=True))
+        view_set(v, "curGroup", 2)
+        for matlab in (False, True):
+            s = Script(headless_ui, [(GLM, {}), (HRF, {}), (SCAN, {}), (DESIGN, {}), (STATS, {})])
+            p = D.glm_analysis_gui(v, group_name="Concatenation", matlab=matlab)
+            s.done()
+            info = s.info(DESIGN)
+            row = _rows(info)["showDesign"]
+            callback = row[row.index("callback") + 1]
+            _, matrix = callback(defaults_of(parse_params_info(info)))
+            shown[matlab] = np.asarray(matrix.panels[0].image.data)
+            job = GA.prepare_glm_analysis(v, p, save=False, matlab=matlab)
+            np.testing.assert_allclose(shown[matlab], np.asarray(job.scans[0].d.scm), rtol=0,
+                                       atol=1e-12)
+        assert np.abs(shown[True] - shown[False]).max() > 1e-4
+    finally:
+        close_session()
+
+
 def test_show_design_axes_follow_the_scans_lengths(tmp_path, monkeypatch, headless_ui):
     """plotExperimentalDesign shortens each scan's axes from its left edge by its length over
     the longest's (getGlmEVParamsGUI.m:452-460): scans of 60 and 30 frames -- in the grid of
@@ -876,10 +924,10 @@ def test_the_statistics_switch_reaches_the_phase_popup(er_view, headless_ui, mon
     monkeypatch.setattr(D, "view_get", two_tasks)
     real_stimvol = D.get_stimvol
 
-    def first_phase(d, var):            # (the stim volumes of the real stimfile's task 1)
+    def first_phase(d, var, **k):       # (the stim volumes of the real stimfile's task 1)
         var = var.copy(deep=False)
         var.taskNum, var.phaseNum = 1.0, 1.0
-        return real_stimvol(d, var)
+        return real_stimvol(d, var, **k)
     monkeypatch.setattr(D, "get_stimvol", first_phase)
     params = MatStruct(groupName="Concatenation", scanNum=1.0,
                        scanParams=[MatStruct(taskNum=2.0, phaseNum=2.0, varname="location")])

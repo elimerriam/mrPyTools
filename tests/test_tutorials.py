@@ -13,10 +13,18 @@
   ``-p``; ``gunzip`` only on copies inside the session folder; no ``rm``; every ``mrpytools``
   subcommand exists -- and any command cut at a space stays harmless.
 * The tutorials' index lists every tutorial.
+* Tutorials 2 and 3 end to end on a synthetic subject (tests/_tutorial_data.py), after tutorial
+  1's commands; tutorial 4 (event-related analysis) on a session of its own with mgl stimfiles
+  and known responses: its commands, `mrpytools set-stimfile` answered as it shows, its scripts,
+  the window's steps through their Qt-free code; each stage of the analysis checked exactly
+  against a transcription of the MATLAB sources (the noise-free fit is the truth), every number
+  it shows or claims checked against the truth with bounds derived from the noise.
 """
 
 import ast
 import io
+import logging
+import math
 import os
 import re
 import shlex
@@ -294,13 +302,16 @@ def test_new_session_names_what_the_code_has():
 
 def _menu_labels():
     """The titles and items of the menus: mrLoadRet's window (gui/mainwindow.py: menu(...),
-    act(...), sact(...), _add_registry_submenu(...)), the registry's commands (plugins/builtin.py:
-    label=..., and the menu paths' parts) and mrAlign's (align/state.py MENU_TAGS)."""
+    act(...), sact(...), _add_registry_submenu(...), and the ROI menu's drawing tools and Show
+    modes, made in loops from tuples ("Polygon", "polygon", "Ctrl+P")), the registry's commands
+    (plugins/builtin.py: label=..., and the menu paths' parts) and mrAlign's (align/state.py
+    MENU_TAGS)."""
     from mrpytools.align.state import MENU_TAGS
     labels = set()
     window = _read(os.path.join(SRC, "gui", "mainwindow.py"))
     labels.update(re.findall(r"\b(?:act|sact|menu|_add_registry_submenu)\(\s*\w+\s*,\s*\"([^\"]+)\"",
                              window))
+    labels.update(re.findall(r'\("([A-Z][\w ]*)", "[a-z ]+", (?:"[^"]*"|None)\)', window))
     builtin = _read(os.path.join(SRC, "plugins", "builtin.py"))
     labels.update(re.findall(r'label="([^"]+)"', builtin))
     for path in re.findall(r'"(/[A-Z][^"]*)"', builtin):
@@ -648,3 +659,774 @@ def test_tutorials_1_to_3_end_to_end_on_synthetic_data(scratch_home):
     finally:
         close_session()
     assert session_export.last_view_base_names(last_view) == []
+
+
+# ----------------------------------------------------------------------------------------------
+# tutorial 4: event-related analysis -- what it names, and its commands and code end to end
+# ----------------------------------------------------------------------------------------------
+EVENT_RELATED = os.path.join(TUTORIALS, "04_event_related.md")
+ER_HOME = "~/data/s012320261211"
+#: the scan dialog's rows that only some stimfiles or scan lists give (the synthetic session's
+#: stimfiles hold one task of one phase, and one scan is analysed)
+_ER_CONDITIONAL_ROWS = ("taskNum", "phaseNum", "sameForAll")
+
+
+def _two_sided_z(p):
+    """The z whose two-sided Gaussian tail is ``p`` (erfc(z / sqrt(2)) = p), by bisection."""
+    lo, hi = 0.0, 40.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if math.erfc(mid / math.sqrt(2)) > p else (lo, mid)
+    return hi
+
+
+#: how many standard errors an estimate may be from its expected value when one of a voxel's 51
+#: estimates is tested: two-sided, Bonferroni over the 51, P(any) = 1e-6 for Gaussian errors
+#: (5.62; 5.6 would allow 1.09e-6)
+_Z = _two_sided_z(1e-6 / 51)
+#: the same for one statistic (4.89)
+_Z1 = _two_sided_z(1e-6)
+
+
+def _python_block(path, marker):
+    """The one Python block of a tutorial that holds ``marker``: (code, its first line)."""
+    found = [(code, n) for lang, code, n in _blocks(_read(path))
+             if lang == "python" and marker in code]
+    assert len(found) == 1, f"{os.path.basename(path)}: {len(found)} Python blocks with {marker!r}"
+    return found[0]
+
+
+def _exec_block(path, block, replace=None):
+    """Run one Python block of a tutorial ('~' is the scratch HOME), unchanged unless ``replace``
+    ((old, new): another session's path). Returns the names it defined."""
+    code, n = block
+    if replace:
+        assert replace[0] in code, f"{os.path.basename(path)}:{n} has no {replace[0]!r}"
+        code = code.replace(*replace)
+    namespace = {"__name__": "tutorial"}
+    exec(compile(code, f"{path}:{n}", "exec"), namespace)
+    return namespace
+
+
+def _text_blocks(text, start):
+    """The ```text blocks whose first line starts with ``start``, as lists of right-stripped
+    lines."""
+    return [[l.rstrip() for l in code.splitlines()] for lang, code, _ in _blocks(text)
+            if lang == "text" and code.startswith(start)]
+
+
+def _er_session(scratch_home):
+    """Tutorial 4's session as tutorials 1 and 2 leave it (tests/_tutorial_data.py
+    EventRelatedSubject): the runs in Raw/TSeries, mrSession.mat made by mr_init (8 junk frames;
+    no stimfile in Etc yet, so none linked), the stimfiles in ~/stimfiles, and motion
+    compensation by tutorial 2's script, its settings, on this session. Returns (subject, home)."""
+    from _tutorial_data import ER_JUNK, EventRelatedSubject
+    from mrpytools.core.mrinit import mr_init
+    subject = EventRelatedSubject()
+    home = os.path.expanduser(ER_HOME)
+    for sub in ("Raw", os.path.join("Raw", "TSeries"), "Etc"):
+        os.makedirs(os.path.join(home, sub))
+    subject.write_runs(os.path.join(home, "Raw", "TSeries"), [f"run0{k}.nii" for k in range(1, 5)])
+    subject.write_stimfiles(os.path.expanduser("~/stimfiles"))
+    sp, gp = mr_init(home_dir=home, just_get_params=True, default_params=True)
+    sp["description"], sp["subject"] = "Contrast response", "s0123"
+    gp["description"] = [f"contrast {k}" for k in range(1, 5)]
+    gp["junkFrames"] = [ER_JUNK] * 4
+    gp["nFrames"] = np.ravel(gp["totalFrames"]) - ER_JUNK
+    mr_init(sp, gp, home_dir=home)
+    _exec_block(MOTION, _python_block(MOTION, "motion_comp"),
+                replace=("~/data/s012320261204", ER_HOME))
+    return subject, home
+
+
+# --- what the analysis computes, written out from the MATLAB sources (independent of the port)
+def _detrend(x):
+    """eventRelatedDetrend along the last axis: the slope of a least-squares fit of
+    [t/(n-1), 1] (t = 0 .. n-1) taken out, the intercept left."""
+    x = np.asarray(x, float)
+    n = x.shape[-1]
+    t = np.arange(n) / (n - 1)
+    slope = np.linalg.pinv(np.column_stack([t, np.ones(n)]))[0] @ x.reshape(-1, n).T
+    return x - slope.reshape(x.shape[:-1] + (1,)) * t
+
+
+def _hipass(n, tr, cutoff):
+    """eventRelatedHighpass.m's filter for runs of ``n`` frames: ones, 0 below the cutoff,
+    1 - exp(-(f - cutoff)^2 / (2 (cutoff/2)^2)) above it (eventRelatedGauss), the negative
+    frequencies the mirror of the positive ones, the mean (DC) kept."""
+    freqs = np.arange(n) / (n * tr)
+    f = np.ones(n)
+    f[freqs < cutoff] = 0.0
+    above = freqs > cutoff
+    f[above] = 1 - np.exp(-(freqs[above] - cutoff) ** 2 / (2 * (cutoff / 2) ** 2))
+    if n % 2:                                # hipassfilter(n:-1:round(n/2)+1) = (2:round(n/2))
+        f[n - 1:(n + 1) // 2 - 1:-1] = f[1:(n + 1) // 2]
+    else:                                    # hipassfilter(n:-1:n/2+2) = hipassfilter(2:n/2)
+        f[n - 1:n // 2:-1] = f[1:n // 2]
+    f[0] = 1.0
+    return f
+
+
+def _concat_runs(series, filters, junk):
+    """concatTSeries' processing of each run (time last; concatTSeries.m with
+    eventRelatedHighpass.m): the junk frames dropped, the slope taken out (eventRelatedDetrend),
+    the high-pass filter applied in the frequency domain (the real part kept), the run divided
+    by its mean (percentSignal); then the runs joined."""
+    runs = []
+    for x, f in zip(series, filters):
+        x = _detrend(np.asarray(x, float)[..., junk:])
+        x = np.real(np.fft.ifft(np.fft.fft(x, axis=-1) * f, axis=-1))
+        runs.append(x / x.mean(axis=-1, keepdims=True))
+    return np.concatenate(runs, axis=-1)
+
+
+def _processed_means(series, filters, junk):
+    """Each run's mean after the detrend and the filter, before percentSignal divides by it."""
+    return [float(np.real(np.fft.ifft(np.fft.fft(_detrend(np.asarray(x, float)[junk:])) * f))
+                  .mean()) for x, f in zip(series, filters)]
+
+
+def _percent(y):
+    """getr2's conversion of a series to percent signal change: 100 (y - mean) / mean."""
+    m = y.mean(axis=-1, keepdims=True)
+    return 100 * (y - m) / m
+
+
+def _model(stimvol, filters, hdrlen, detrend=True):
+    """makescm with applyFiltering (makescm.m, stimconv.m) from the events' frames ``stimvol``
+    (1-based frames of the concatenation, one array per condition): for each run and condition a
+    column per lag, 1 at the frames of the condition's events in the run delayed by the lag, cut
+    at the run's end; each column's slope taken out as the data's was -- the port's default;
+    ``detrend=False`` is MATLAB's makescm --; the run's high-pass filter; each column's mean
+    removed. The columns grouped by condition (every lag of the first, then of the second ...)."""
+    starts = np.concatenate([[0], np.cumsum([f.size for f in filters])])
+    X = np.zeros((starts[-1], len(stimvol) * hdrlen))
+    for r, f in enumerate(filters):
+        n = f.size
+        for c, vols in enumerate(stimvol):
+            frames = np.asarray(vols, int) - 1 - starts[r]
+            frames = frames[(frames >= 0) & (frames < n)]
+            m = np.zeros((n, hdrlen))
+            for lag in range(hdrlen):
+                m[frames[frames + lag < n] + lag, lag] = 1.0
+            if detrend:
+                m = _detrend(m.T).T
+            m = np.real(np.fft.ifft(np.fft.fft(m, axis=0) * f[:, None], axis=0))
+            X[starts[r]:starts[r + 1], c * hdrlen:(c + 1) * hdrlen] = m - m.mean(axis=0)
+    return X
+
+
+def _run_operator(f):
+    """What the processing does to one run's noise, as a matrix (frames x frames): the slope
+    taken out, the filter, the mean removed (percentSignal and getr2's percent, to first order
+    in noise / baseline, only scale it). Its largest singular value is 1."""
+    n = f.size
+    D = _detrend(np.eye(n)).T                         # column j: the frame-j impulse detrended
+    F = np.real(np.fft.ifft(np.fft.fft(np.eye(n), axis=0) * f[:, None], axis=0))
+    return (np.eye(n) - 1.0 / n) @ F @ D
+
+
+def _noise_covariance(filters):
+    """S: the covariance of a voxel's processed noise (block diagonal, one block per run) when
+    its noise is white with variance 1 in every frame."""
+    blocks = [_run_operator(f) for f in filters]
+    starts = np.concatenate([[0], np.cumsum([b.shape[0] for b in blocks])])
+    S = np.zeros((starts[-1], starts[-1]))
+    for b, i, j in zip(blocks, starts[:-1], starts[1:]):
+        S[i:j, i:j] = b @ b.T
+    return S
+
+
+def _white_noise_r2(scm, filters, n_voxels, seed):
+    """The r2 of ``n_voxels`` simulated voxels without a response, their noise white in every
+    frame, through the processing (a fixed seed)."""
+    rng = np.random.default_rng(seed)
+    y = np.concatenate([_run_operator(f) @ rng.normal(size=(f.size, n_voxels)) for f in filters])
+    fit = np.linalg.qr(scm)[0].T @ y
+    return np.einsum("ij,ij->j", fit, fit) / np.einsum("ij,ij->j", y, y)
+
+
+def _motion_bounds(v, group, corners):
+    """From the motion-compensation transforms of every frame of ``group``'s scans (and their
+    inverses; MATLAB's voxel coordinates): ``shift``, the largest sum over the axes of the
+    displacement at ``corners`` (4 x m, a box's corners -- an affine displacement is largest at
+    a corner), and ``rot``, the largest row sum of |R - I| (R: the linear part)."""
+    from mrpytools.core.view import view_get
+    shift = rot = 0.0
+    for s in range(1, int(view_get(v, "nScans", group)) + 1):
+        side = matfile.loadmat(os.path.join(view_get(v, "tseriesdir", group), os.path.splitext(
+            view_get(v, "tseriesFile", s, group))[0] + ".mat"))
+        for W in np.ravel(side["transforms"]):
+            W = np.asarray(W, float)
+            for M in (W, np.linalg.inv(W)):
+                shift = max(shift, np.abs((M - np.eye(4)) @ corners)[:3].sum(axis=0).max())
+                rot = max(rot, np.abs(M[:3, :3] - np.eye(3)).sum(axis=1).max())
+    return shift, rot
+
+
+def test_event_related_names_what_the_code_has(scratch_home, caplog, monkeypatch):
+    """Tutorial 4's dialogs -- titles and field tables, in the dialogs' order, and the scan
+    lists' titles -- are the code's (Concatenate with its warp rows; the event-related
+    analysis' two dialogs, run headless through their Qt-free code on a session whose stimfiles
+    are mgl-like), and what it says of the varname row (it starts on the first variable in
+    alphabetical order, its help lists them) and of sameForAll; then, with mgl's fixation task
+    as task 1 in the stimfile, the taskNum row and what taskNum 1 gives (the messages the
+    tutorial quotes), and taskNum 2."""
+    from _tutorial_data import ER_JUNK, ER_STIMFILES, EventRelatedSubject
+    from mrpytools.analysis import concat
+    from mrpytools.analysis.eventrelated import (SCAN_LIST_TITLE, SCAN_PARAMS_TITLE,
+                                                 event_related)
+    from mrpytools.core.mlr import close_session, mlr, open_session
+    from mrpytools.core.mrinit import mr_init
+    from mrpytools.core.view import new_view
+    text = _read(EVENT_RELATED)
+    flat = _flat_prose(text)
+    home = os.path.expanduser(ER_HOME)
+    os.makedirs(os.path.join(home, "Raw", "TSeries"))
+    subject = EventRelatedSubject()
+    subject.write_runs(os.path.join(home, "Raw", "TSeries"), ["run01.nii", "run02.nii"])
+    subject.write_stimfiles(os.path.join(home, "Etc"))
+    sp, gp = mr_init(home_dir=home, just_get_params=True, default_params=True)
+    gp["junkFrames"] = [ER_JUNK] * 2
+    gp["nFrames"] = np.ravel(gp["totalFrames"]) - ER_JUNK
+    # mrInit's stimFile list pairs the scans with the stimfiles in order, skipping the stopped
+    # run's (9 volumes): what step 1 says of a session whose stimfiles were in Etc at init
+    assert [s.split(":")[0] for s in gp["stimFile"]][:2] == [ER_STIMFILES[0][0],
+                                                            ER_STIMFILES[1][0]]
+    mr_init(sp, gp, home_dir=home)
+    open_session(home)
+    try:
+        v = new_view()
+        seen, answers, asked, ask_answers = [], [], [], []
+
+        def dialog(title, info, defaults=None, **kwargs):
+            seen.append((title, [row[0] for row in info], info))
+            return dict(defaults) if answers.pop(0) == "OK" else None
+
+        def ask(title, info, default=None):
+            asked.append(title)
+            return [1, 2] if ask_answers.pop(0) == "OK" else None
+        monkeypatch.setattr(mlr, "params_dialog", dialog)
+        monkeypatch.setattr(mlr, "ask", ask)
+        answers[:], ask_answers[:] = ["OK"], ["Cancel"]
+        assert concat.concat_tseries(v) is None                # its dialog, then the scan list
+        title, rows, _ = seen[0]
+        assert title == "Set parameters" and asked == ["Select Scans"]
+        assert '"Select Scans"' in flat
+        monkeypatch.setattr(concat, "_need_to_warp", lambda view: True)
+        rows = [row[0] for row in concat.concat_params_info(v)[0]]
+        assert _table_names(text, f'### The dialog: "{title}"') == rows
+        assert rows.index("warp") == rows.index("percentSignal") + 1
+
+        seen.clear()
+        asked.clear()
+        answers[:], ask_answers[:] = ["OK", "Cancel"], ["OK"]
+        assert event_related(v) is None              # OK, both scans chosen, then Cancel
+        (title1, rows1, _), (title2, rows2, info2) = seen
+        assert asked == [SCAN_LIST_TITLE] and f'"{SCAN_LIST_TITLE}"' in flat
+        assert title2 == SCAN_PARAMS_TITLE == "Set parameters"
+        assert f'### The first dialog: "{title1}"' in text
+        assert f'### The second dialog: "{title2}"' in text
+        assert _table_names(text, "### The first dialog") == rows1
+        table = _table_names(text, "### The second dialog")
+        # (two scans analysed: the first scan's dialog has sameForAll, ticked)
+        assert [r for r in table if r not in _ER_CONDITIONAL_ROWS[:2]] == rows2
+        same = [row for row in info2 if row[0] == "sameForAll"][0]
+        assert same[1] == 1 and "sameForAll box, ticked by default" in flat
+        assert table.index("segmentNum") < table.index("varname")
+        source = _read(os.path.join(SRC, "analysis", "eventrelated.py"))
+        assert all(f'"{r}"' in source for r in _ER_CONDITIONAL_ROWS)
+        varname = [row for row in info2 if row[0] == "varname"][0]
+        assert varname[1] == "contrast"
+        assert "Analysis variables: contrast, orientation" in varname[2]
+        hdrlen = [row for row in info2 if row[0] == "hdrlen"][0]
+        assert hdrlen[1] == 25.0 and int(np.ceil(25.0 / 1.5)) == 17
+    finally:
+        close_session()
+
+    # ---- mgl's fixation task as task 1 (fixStairInitTask made first), the stimulus task 2
+    subject.write_stimfiles(os.path.join(home, "Etc"), fixation_task_first=True)
+    open_session(home)
+    try:
+        v = new_view()
+        seen.clear()
+        answers[:], ask_answers[:] = ["OK", "Cancel"], ["OK"]
+        assert event_related(v) is None
+        rows = seen[1][1]
+        task_row = [row for row in seen[1][2] if row[0] == "taskNum"][0]
+        assert "taskNum" in rows and list(task_row[1]) == [1, 2]
+        assert "[task{1} myscreen] = fixStairInitTask(myscreen)" in text
+        # (default_params: no dialog)
+        params = event_related(v, just_get_params=True, default_params=True, scan_list=[1])
+        params.scanParams[0, 0].stimvolVarInfo.varname = "contrast"
+        assert float(params.scanParams[0, 0].stimvolVarInfo.taskNum) == 1   # (the default)
+        caplog.set_level(logging.INFO, logger="mrpytools")
+        caplog.clear()
+        with pytest.warns(UserWarning, match="No stim volumes found"):
+            assert event_related(v, params, save=False) is None
+        missing = "(getStimvolFromVarname) Could not find variable contrast in task 1 phase 1"
+        assert missing in caplog.text
+        assert f'**"No stim volumes found"** after "{missing}"' in flat
+        params.scanParams[0, 0].stimvolVarInfo.taskNum = 2.0
+        d = event_related(v, params, save=False)
+        assert [str(x) for x in np.ravel(d.stimNames)] == ["contrast=25", "contrast=50",
+                                                            "contrast=100"]
+    finally:
+        close_session()
+
+
+def test_event_related_end_to_end_on_synthetic_data(scratch_home, capsys, caplog,
+                                                    monkeypatch):
+    """Tutorial 4 on a session with known responses (tests/_tutorial_data.py
+    EventRelatedSubject), as a reader runs it after tutorials 1 and 2: the shell commands
+    (copies of the stimfiles), `mrpytools set-stimfile` answered as the tutorial does (its
+    listings and flag as shown), the script of steps 1 to 3, the window's steps 4-5 through
+    their Qt-free code (the overlay's Min, eventRelatedPlot for a voxel and for an ROI drawn and
+    saved, Set Stimfiles' flag), the script of step 6 (its output as shown), the scripts without
+    mgl, and the refusal of a run without a stimfile.
+
+    Each stage is checked exactly against a transcription of the MATLAB sources (above): the
+    concatenation of every voxel against concatTSeries' processing of its MotionComp series, the
+    filter, the model against makescm from the true events (the trend taken out: the default),
+    every voxel's estimates, standard errors and r2 against least squares with that model, and
+    the model against the truth -- noise-free, the fit is the true responses (to 1e-9). Then
+    the noisy estimates against what the noise allows, with bounds derived from the noise (SD
+    ER_NOISE, white, on a baseline of 120), the processing and motion compensation's resampling
+    (its displacements read from its transforms), and the claims the tutorial makes of r2
+    without a response (k/n; 99 % below 0.17, by simulation of white noise through the
+    processing)."""
+    from _tutorial_data import (ER_ACTIVE, ER_CONTRASTS, ER_INTERIOR, ER_JUNK, ER_NOISE, ER_ROI,
+                                ER_STIMFILES, ER_TR, ER_UNIFORM, er_box, er_box_coords)
+    from mrpytools.analysis.eventrelated import event_related
+    from mrpytools.analysis.stimvol import get_stimvol
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.view import new_view, view_get, view_set
+    from mrpytools.edit.filesave import load_analysis
+    from mrpytools.edit.info import scan_info_fields
+    from mrpytools.edit.setstimfile import SetStimfileDialog
+    from mrpytools.io.tseries import load_tseries
+    from mrpytools.plot.interrogators import event_related_error_bars, event_related_plot
+    from mrpytools.roi import ops
+
+    text = _read(EVENT_RELATED)
+    flat = _flat_prose(text)
+    # (every Python block of the tutorial runs below)
+    assert len([b for b in _blocks(text) if b[0] == "python"]) == 4
+    caplog.set_level(logging.INFO, logger="mrpytools")
+    subject, home = _er_session(scratch_home)
+    capsys.readouterr()
+
+    # ---- step 1: the copies, then mrpytools set-stimfile answered as the tutorial shows
+    ran = _run_shell(text, scratch_home, None)
+    assert [l.split()[0] for l in ran] == ["cp"] * 5
+    names = [s[0] for s in ER_STIMFILES]
+    assert sorted(os.listdir(os.path.join(home, "Etc"))) == names
+    answers = []
+
+    def typed(prompt=""):
+        print(prompt)                     # (what the terminal shows, the answer after it)
+        return answers.pop(0)
+    monkeypatch.setattr("builtins.input", typed)
+
+    def stand_in(lines):
+        """(the made-up session's voxel size and matrix in place of the stand-in's)"""
+        return [re.sub(r"(voxelSize=|Dims: )\[[^]]*\]", r"\1[...]", l) for l in lines]
+    answers[:] = ["1 2 3 4", "1 2 4 5", "y"]
+    assert cli.main(["set-stimfile", home]) == 0 and not answers
+    out = [l.rstrip() for l in capsys.readouterr().out.splitlines()]
+    (first,) = _text_blocks(text, "4: contrast 4")
+    (flagged,) = _text_blocks(text, names[0] + "->1 ")
+    k = out.index(first[0])
+    assert stand_in(out[k:k + len(first)]) == stand_in(first)      # the guess, its help line
+    k += len(first)
+    assert out[k:k + len(flagged)] == flagged                      # '1 2 3 4': scan 3 flagged
+    assert flagged[-2].startswith("Scan 3 has 128 volumes, junk frames included, but "
+                                  f"{names[2]} counted 9")
+    k += len(flagged)
+    listing, prompt = first[4:9], first[-1]
+    assert out[k:k + 7] == listing + [prompt, "(setStimfile) Saving stimfile association"]
+    assert '"(setStimfile) Saving stimfile association"' in flat   # ('1 2 4 5': as at first)
+    assert _text_blocks(text, "1 2 3 4") == [["1 2 3 4"]]
+    assert _text_blocks(text, "1 2 4 5") == [["1 2 4 5"]]
+    # run again (to see the links) and quit: the same stimfiles, now linked; nothing saved
+    answers[:] = ["q"]
+    assert cli.main(["set-stimfile", home]) == 1
+    out = [l.rstrip() for l in capsys.readouterr().out.splitlines()]
+    k = out.index(listing[0])
+    assert out[k:k + 5] == listing and not any("not linked now" in l for l in out)
+    open_session(home)
+    try:
+        v = new_view()
+        links = [os.path.basename(str(np.ravel(view_get(v, "stimFileName", s, 1))[0]))
+                 for s in range(1, 5)]
+        assert links == [names[0], names[1], names[3], names[4]]
+        # Edit > Scan > Set Stimfiles...: stimfile 3, in scan 3's popup, flagged; stimfile 4 not
+        popup = SetStimfileDialog(v).popup_entries(3)
+        assert popup[3].endswith(" -- fewer than the scan's 128") and "fewer" not in popup[4]
+        assert '"-- fewer than the scan\'s 128"' in flat
+    finally:
+        close_session()
+
+    # ---- steps 1 to 3 from the script (the window's dialogs: test above), and its messages
+    caplog.clear()
+    _exec_block(EVENT_RELATED, _python_block(EVENT_RELATED, "concat_tseries"))
+    out = caplog.text
+    for message in ("(concatTSeries) Loading scan 1 from MotionComp",
+                    "(getStimvolFromVarname) Found one task with multiple phases - extracting "
+                    "phase: 1", "(getStimvolFromVarname) contrast=25: 8 trials"):
+        assert message in out and f'"{message}"' in flat, message
+    # (once, with the first run: the MotionComp run's .mat file of settings, no image header)
+    header = ("(mlrImageHeaderLoad) Ignoring associated mat file ", " because is not a MLR header")
+    lines = [l for l in out.splitlines() if header[0] in l]
+    assert len(lines) == 1 and header[1] in lines[0]
+    assert f'"{header[0].strip()} ... {header[1].strip()}"' in flat
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        assert cli.main(["info", home]) == 0
+
+    def shape(lines):
+        return [re.sub(r"\d+x\d+x\d+, ", "DIMS, ", " ".join(l.split())) for l in lines]
+    info = [l for l in buf.getvalue().splitlines() if l.strip()]
+    start = [i for i, l in enumerate(info) if "group 'Concatenation'" in l][0]
+    shown = [" ".join(w) for w in _text_block(text, "group 'Concatenation'")]
+    assert shape(info[start:start + 2]) == shape(shown)
+    # (after step 3 it lists the analysis' file as well, as step 3 says)
+    assert [l.strip() for l in info[start + 2:]] == \
+        ["analysis file: Concatenation/erAnal/erAnal.mat"]
+    assert "`analysis file: Concatenation/erAnal/erAnal.mat`" in text
+
+    open_session(home)
+    try:
+        v = new_view()
+        g = view_get(v, "groupNum", "Concatenation")
+        gm = view_get(v, "groupNum", "MotionComp")
+        assert view_get(v, "nScans", g) == 1
+        assert view_get(v, "description", 1, g) == "Concatenation of MotionComp: [1-4]"
+        n_run = 128 - ER_JUNK
+        assert (view_get(v, "nFrames", 1, g), view_get(v, "junkFrames", 1, g)) == (4 * n_run, 0)
+        assert np.ravel(view_get(v, "totalJunkedFrames", 1, g)).tolist() == [ER_JUNK] * 4
+        ci = view_get(v, "concatInfo", 1, g)
+        assert np.asarray(ci.runTransition).tolist() == \
+            [[1 + r * n_run, (r + 1) * n_run] for r in range(4)]
+        assert str(ci.filterType) == "Detrend and highpass"
+        filters = [np.ravel(np.asarray(f, float)) for f in np.ravel(ci.hipassfilter)]
+        # Edit > Scan > Info on the concatenation: the stimfiles of its four runs (step 1)
+        rows = {r[0]: r[1] for r in scan_info_fields(v, 1, g)}
+        assert rows["stimFilenames1to4"] == ", ".join(links)
+
+        # -- the filter: eventRelatedHighpass's; its gains as "What the analysis does" gives them
+        f = _hipass(n_run, ER_TR, 0.01)
+        for fr in filters:
+            np.testing.assert_allclose(fr, f, rtol=0, atol=1e-14)
+        freqs = np.arange(n_run) / (n_run * ER_TR)
+        assert [round(1 / freqs[i]) for i in (2, 3, 4)] == [90, 60, 45]
+        assert [round(100 * f[i]) for i in (2, 3, 4)] == [2, 59, 95]
+        assert ("a drift with a period of 90 s keeps 2 % of its amplitude, one of 60 s 59 % and "
+                "one of 45 s 95 %") in flat
+        assert not f[(freqs > 0) & (freqs < 0.01)].any()             # 'one cycle in 100 s'
+        fast = (freqs >= 1 / 40) & (freqs <= 1 / (2 * ER_TR))
+        at_40_s = 1 - math.exp(-(1 / 40 - 0.01) ** 2 / (2 * 0.005 ** 2))     # (any run length)
+        assert f[fast].min() >= 0.98 and at_40_s >= 0.98
+        assert "passes periods of 40 s and shorter almost unchanged (at least 98 %)" in flat
+
+        # -- the concatenation: each voxel is concatTSeries' processing of its MotionComp runs
+        # (stored as float32: within half a unit in the last place, 2^-24 of the value)
+        mc = [np.asarray(load_tseries(v, s, None, None, None, None, "double", gm), float)
+              for s in range(1, 5)]
+        cc = np.asarray(load_tseries(v, 1, None, None, None, None, "double", g), float)
+        Y = _concat_runs(mc, filters, ER_JUNK)
+        ok = np.isfinite(cc).all(axis=-1)
+        assert np.array_equal(ok, np.isfinite(Y).all(axis=-1)) and ok[er_box(ER_ROI)].all()
+        assert np.all(np.abs(cc[ok] - Y[ok]) <= 2.0 ** -24 * np.abs(Y[ok]) + 1e-12)
+        # (step 4: voxels without data only at the edges of the volume, here a whole end slice)
+        edge = np.ones(ok.shape, bool)
+        edge[1:-1, 1:-1, 1:-1] = False
+        assert not (~ok & ~edge).any() and (not ok[:, :, 0].any() or not ok[:, :, -1].any())
+
+        # -- the analysis of step 3, loaded as step 6's script loads it: the default model
+        view_set(v, "curGroup", g)
+        load_analysis(v, "erAnal/erAnal.mat")
+        assert view_get(v, "analysisNames") == ["erAnal"]
+        assert str(view_get(v, "analysis").params.mrpytoolsStatistics) == "corrected"
+        d = view_get(v, "d", 1)
+        r2 = np.asarray(view_get(v, "overlayData", 1), float)
+        assert view_get(v, "overlayNames") == ["r2"]
+        assert [str(x) for x in np.ravel(d.stimNames)] == \
+            [f"contrast={c:g}" for c in ER_CONTRASTS]
+        hdrlen = int(d.hdrlen)
+        scm = np.asarray(d.scm, float)
+        n, k = scm.shape
+        assert (int(d.nhdr), hdrlen, scm.shape) == (3, 17, (4 * n_run, 3 * 17))
+        # the events' frames: each run's trials, minus its junk frames, in the concatenation
+        for got, want in zip([np.sort(np.ravel(x)) for x in np.ravel(d.stimvol)],
+                             subject.stimvol()):
+            assert np.array_equal(got, want)
+        assert len(np.ravel(np.ravel(d.stimvol)[0])) == 32                  # 'contrast=25 (n=32)'
+        # the model: makescm from the true events, each column detrended like the data
+        np.testing.assert_allclose(scm, _model(subject.stimvol(), filters, hdrlen), rtol=0,
+                                   atol=1e-12)
+        matlab_scm = _model(subject.stimvol(), filters, hdrlen, detrend=False)
+        assert np.abs(matlab_scm - scm).max() > 0.01                 # (MATLAB's model differs)
+
+        # -- the fit: every voxel's estimates, standard errors and r2 are least squares with
+        # d.scm on its percent series (stored as float32: within 2^-24 of the value)
+        pct = _percent(cc[ok])
+        B = np.linalg.inv(scm.T @ scm)
+        est = pct @ np.linalg.pinv(scm).T
+        resid = pct - est @ scm.T
+        ssr = np.einsum("ij,ij->i", resid, resid)
+        for stored, exact in ((np.asarray(d.ehdr, float)[ok].reshape(-1, k), est),
+                              (np.asarray(d.ehdrste, float)[ok].reshape(-1, k),
+                               np.sqrt(np.outer(ssr / (n - k), np.diag(B)))),
+                              (r2[ok], 1 - ssr / np.einsum("ij,ij->i", pct, pct))):
+            np.testing.assert_allclose(stored, exact, rtol=2.0 ** -24, atol=1e-10)
+
+        # -- noise-free, the fit is the truth: with each run's baseline set so that its
+        # processed mean is 120 the percent series is the model times the true responses ...
+        truth = np.array([subject.response(c, hdrlen) for c in ER_CONTRASTS])
+        signal = [120.0 * (1 + subject.response_course(on, c) / 100.0)
+                  for on, c, _ in subject.trials]
+        means = _processed_means(signal, filters, ER_JUNK)
+        level = [x - (m - 120.0) for x, m in zip(signal, means)]
+        exact = np.linalg.lstsq(scm, _percent(_concat_runs(level, filters, ER_JUNK)), rcond=None)
+        np.testing.assert_allclose(exact[0].reshape(3, hdrlen), truth, rtol=0, atol=1e-9)
+        # ... and with the stand-in's baselines (120 in every run: its means a little above,
+        # responses included) each run's part is the model times the truth times 120 / its mean
+        pct0 = _percent(_concat_runs(signal, filters, ER_JUNK))
+        scale = [120.0 / m for m in means]
+        np.testing.assert_allclose(pct0, np.concatenate(
+            [a * (scm[r * n_run:(r + 1) * n_run] @ truth.ravel()) for r, a in enumerate(scale)]),
+            rtol=0, atol=1e-9)
+        expected = np.linalg.lstsq(scm, pct0, rcond=None)[0].reshape(3, hdrlen)
+        # MATLAB's model on the same noise-free series: its peaks lower, by up to 2.3 % (step 3)
+        matlab = np.linalg.lstsq(matlab_scm, pct0, rcond=None)[0].reshape(3, hdrlen)
+        rel = (matlab[:, 3] - expected[:, 3]) / expected[:, 3]
+        assert (rel < 0).all() and round(100 * np.abs(rel).max(), 1) == 2.3, rel
+        assert "by up to 2.3 % here" in flat
+
+        # -- the noisy estimates against what the noise allows. Motion compensation's estimates
+        # (from noise alone) displace the voxels around the active block by at most ``shift``
+        # (summed over the axes) and rotate by at most ``rot``: its linear interpolation then
+        # gives each voxel noise of variance between (1 - 2 shift) and 1 times the raw noise's
+        # (the weights (1-d, d) per axis), the mean of N voxels at most (1 + 3 rot)^3 / N times
+        # it (each source voxel's total weight), two voxels' noise a correlation of at most
+        # 2 shift / (1 - 2 shift), and it leaves the inner voxels' signal exact (their
+        # neighbours have the same intensity and response); an edge voxel of the block loses at
+        # most ``shift`` of its response. (The box: the active block's voxels, 10-15 x 10-15 x
+        # 4-7 in MATLAB's 1-based coordinates, inside 9-16 x 9-16 x 4-7; MATLAB's swap of x and
+        # y does not change it.)
+        shift, rot = _motion_bounds(v, gm, np.array([[i, j, kk, 1.0] for i in (9, 16)
+                                                     for j in (9, 16) for kk in (4, 7)]).T)
+        rho_min, spread = 1 - 2 * shift, (1 + 3 * rot) ** 3
+        corr = 2 * shift / (1 - 2 * shift)
+        sigma = 100 * ER_NOISE / 120.0          # the noise in percent of a baseline of 120
+        S = _noise_covariance(filters)
+        sd = sigma * np.sqrt(np.diag(B @ scm.T @ S @ scm @ B)).reshape(3, hdrlen)
+        inner, active = er_box(ER_INTERIOR), er_box(ER_ACTIVE)
+        ehdr = np.asarray(d.ehdr, float)
+        mean_inner = ehdr[inner].mean(axis=0)
+        z = (mean_inner - expected) / (sd * np.sqrt(spread / inner.sum()))
+        assert np.abs(z).max() < _Z, np.abs(z).max()
+        assert (np.argmax(mean_inner, axis=1) == 3).all()                  # peak at 5.25 s
+        # the standard errors the analysis reports, s sqrt(diag(B)): E[s^2] = sigma^2 a^2
+        # tr((I - P) S) / (n - k) for white noise (a = 120 / the run's mean), times the
+        # resampling's factor; the mean of s^2 over the inner voxels, its relative SD from the
+        # quadratic form's variance and their correlation
+        P = scm @ np.linalg.pinv(scm)
+        A = (np.eye(n) - P) @ S
+        kappa = np.trace(A) / (n - k)
+        rel_sd = math.sqrt(2 * np.trace(A @ A)) / np.trace(A)
+        m = inner.sum()
+        q = _Z1 * rel_sd * math.sqrt((1 + (m - 1) * corr ** 2) / m)
+        ratio = math.sqrt(np.mean((np.asarray(d.ehdrste, float)[inner][:, 0, 3]
+                                   / (sigma * math.sqrt(B[3, 3]))) ** 2))
+        lo = math.sqrt(rho_min * kappa * min(scale) ** 2 * (1 - q))
+        hi = math.sqrt(kappa * max(scale) ** 2 * (1 + q))
+        assert lo < ratio < hi, (lo, ratio, hi)
+        # r2: every active voxel at or above Min = 0.2, every other voxel of the ROI below it
+        # (step 5: 'visual (n=144/256)'); without a response about k/n (the tutorial's rule)
+        rim = er_box(ER_ROI) & ~active
+        assert r2[active].min() >= 0.2 and r2[rim].max() < 0.2
+        null = float(np.trace(P @ S) / np.trace(S))       # (equals E[r2] to 2e-7 here)
+        far = ~er_box(ER_UNIFORM) & np.isfinite(r2)
+        assert round(null, 2) == round(k / n, 2) == round(float(r2[far].mean()), 2) == 0.11
+        assert f"{k}/{n} ≈ {k / n:.2f}" in flat and "their average is about 0.11 here" in flat
+        # ... and white noise through the processing, simulated: its mean r2 is the null, 99 %
+        # stay below 0.17 ('What the analysis does')
+        sim = _white_noise_r2(scm, filters, 20000, seed=4)
+        assert abs(sim.mean() - null) < _Z1 * sim.std() / math.sqrt(sim.size)
+        p = float(np.mean(sim > 0.17))
+        assert p + _Z1 * math.sqrt(p * (1 - p) / sim.size) < 0.01, p
+        assert "99 % of them stay below 0.17" in flat
+
+        # ---- step 4: Min 0.2; step 5: eventRelatedPlot for a voxel ...
+        view_set(v, "overlayMin", 0.2)
+        spec = event_related_plot(v, 1, 1, 12, 12, 5)
+        panels = {(p_.row, p_.col): p_ for p_ in spec.panels}
+        assert set(panels) == {(0, 0), (1, 0)}
+        assert [t.label for t in panels[(0, 0)].traces] == \
+            ["TSeries"] + [f"contrast={c:g} (n=32)" for c in ER_CONTRASTS]
+        assert '"contrast=25 (n=32)"' in flat
+        title = panels[(1, 0)].title
+        shown = re.search(r'"Voxel \((\d+),(\d+),(\d+)\): r2=([0-9.]+)"', flat)
+        assert title.startswith("Voxel (12,12,5): r2=") and shown
+        # (the made-up session's voxel: inside its 104 x 104 x 72 voxels)
+        assert all(1 <= int(c) <= s for c, s in zip(shown.groups()[:3], (104, 104, 72)))
+        assert abs(float(title.split("=")[1]) - float(shown.group(4))) <= 0.0015
+        assert [t.label for t in panels[(1, 0)].traces] == \
+            [f"contrast={c:g}" for c in ER_CONTRASTS]
+        np.testing.assert_allclose(panels[(1, 0)].traces[0].x, ER_TR * np.arange(17) + 0.75)
+        # ... and for the ROI drawn (in the scan's voxels, as on the base 'Use current scan')
+        # and saved with File > ROI > Save selected ROI(s)
+        num = ops.new_roi(v, name="visual", color="yellow", xform=view_get(v, "scanSform", 1),
+                          voxel_size=view_get(v, "scanVoxelSize", 1),
+                          coords=er_box_coords(ER_ROI), sform_code=1.0,
+                          vol2mag=view_get(v, "scanVol2mag", 1),
+                          vol2tal=view_get(v, "scanVol2tal", 1))
+        assert ops.save_roi(v, num, confirm=False) == os.path.join(home, "ROIs", "visual.mat")
+        spec = event_related_plot(v, 1, 1, 12, 12, 5, roi=[view_get(v, "roi", num)])
+        panel = {(p_.row, p_.col): p_ for p_ in spec.panels}[(1, 1)]
+        assert panel.title == "visual (n=144/256)" and '"visual (n=144/256)"' in flat
+        for trace, response in zip(panel.traces, ehdr[active].mean(axis=0)):
+            np.testing.assert_allclose(trace.y, response, rtol=1e-6)
+        # MATLAB's 'Compute error bars' (r2 above the cutoff: the same 144 voxels here)
+        bars = event_related_error_bars(v, 1, "visual", 0.2)
+        assert bars.n == 144
+    finally:
+        close_session()
+
+    # ---- step 6's script: what it prints is what the tutorial shows, and its numbers
+    capsys.readouterr()
+    ns = _exec_block(EVENT_RELATED, _python_block(EVENT_RELATED, "load_roi_tseries"))
+    printed = [l for l in capsys.readouterr().out.splitlines()
+               if l.strip() and not l.startswith(("(", "Loading analysis: "))]
+    shown = [" ".join(w) for w in _text_block(text, "visual:")]
+    assert len(printed) == len(shown) == 5
+    assert shown[0] == printed[0] == "visual: 144 of 256 voxels have r2 >= 0.2"
+    number = r"-?\d+(?:\.\d+)?"
+    for line_shown, line_printed in zip(shown[1:], printed[1:]):
+        a, b = re.findall(number, line_shown), re.findall(number, line_printed)
+        assert re.sub(number, "#", line_shown) == re.sub(number, "#", line_printed)
+        # (two or three decimals: one unit more, for a value on a rounding edge that another
+        # BLAS's last bits send the other way)
+        assert np.allclose([float(x) for x in a], [float(x) for x in b], atol=0.0101)
+    # part 2 is MATLAB's 'Compute error bars' (getr2timecourse): the port's function gives it,
+    # and it is part 1 -- each voxel's runs divided by their mean, so the mean of the voxels'
+    # percent series is the percent series of their mean (ehdr stored as float32)
+    np.testing.assert_allclose(ns["est"], bars.ehdr, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(ns["ste"], bars.ehdrste, rtol=1e-9, atol=1e-12)
+    assert np.abs(ns["est"] - ns["mean_response"]).max() < 1e-6
+    assert (np.argmax(ns["est"], axis=1) == 3).all()                       # 'at 5.25 s'
+    # against the truth: the 144 voxels' mean signal is the response scaled by 1 - lambda_t,
+    # lambda_t between 0 and L (the edge voxels' losses averaged), so the estimate is the
+    # expected one scaled by 1 - L/2, give or take L/2 of the response's norm through the fit's
+    # row; plus the noise (as above, the mean of 144 voxels)
+    n_active = int(active.sum())
+    L = shift * (n_active - int(inner.sum())) / n_active
+    course = np.concatenate([subject.response_course(on, c)[ER_JUNK:]
+                             for on, c, _ in subject.trials])
+    misfit = L / 2 * np.linalg.norm(course) * max(scale)        # (the processing's norm is 1)
+    row = np.sqrt(np.diag(B)).reshape(3, hdrlen)[:, 3]
+    noise = _Z * sd[:, 3] * math.sqrt(spread / n_active)
+    peak = ns["est"][:, 3]
+    assert np.all((1 - L) * expected[:, 3] - row * misfit - noise <= peak), peak
+    assert np.all(peak <= expected[:, 3] + row * misfit + noise), peak
+    # the standard errors of part 2: s from the 144 voxels' mean noise (variance between
+    # rho_min sigma^2 / 144 and spread sigma^2 / 144 per frame, through the processing), the
+    # sampling of s^2 (rel_sd), and the misfit's share of the residual (at most its norm)
+    s = ns["ste"][:, 3] / row
+    s_lo = math.sqrt(rho_min * kappa * min(scale) ** 2 * sigma ** 2 / n_active
+                     * (1 - _Z1 * rel_sd)) - misfit / math.sqrt(n - k)
+    s_hi = math.sqrt(spread * kappa * max(scale) ** 2 * sigma ** 2 / n_active
+                     * (1 + _Z1 * rel_sd)) + misfit / math.sqrt(n - k)
+    assert np.all((s_lo < s) & (s < s_hi)), (s_lo, s, s_hi)
+    with capsys.disabled():
+        print("\nevent-related: inner voxels within %.2f SE of the expected estimates (bound "
+              "%.2f), their standard errors / the noise's %.3f (bounds %.3f-%.3f); motion "
+              "compensation's displacement %.3f voxel; r2 without a response %.4f (expected "
+              "%.4f, k/n %.4f), above 0.17 for white noise %.2f %%; MATLAB's model: peaks %s %%"
+              % (np.abs(z).max(), _Z, ratio, lo, hi, shift, r2[far].mean(), null, k / n,
+                 100 * p, np.round(100 * rel, 2).tolist()))
+
+    # ---- a run without a stimfile: refused, with the message the tutorial quotes
+    open_session(home)
+    try:
+        v = new_view()
+        view_set(v, "stimFileName", "", 2, 1)
+        view_set(v, "curGroup", "Concatenation")
+        params = event_related(v, just_get_params=True, default_params=True)
+        params.scanParams[0, 0].stimvolVarInfo.varname = "contrast"
+        with pytest.raises(ValueError) as e:
+            event_related(v, params, save=False)
+        assert str(e.value).startswith(
+            f"(getStimvol) This scan is a concatenation of 4 runs, but 3 stimfiles ({names[0]}, "
+            f"{names[3]}, {names[4]}) were found for it")
+        example = "run 2 (MotionComp scan 2, made from Raw scan 2) has no stimfile"
+        assert example in str(e.value) and f'"{example}"' in flat
+        assert "stimvol = {}" in str(e.value)               # (how to keep a run without events)
+        # the comma of step 3: every trial in two conditions, the model rank-deficient
+        view_set(v, "stimFileName", names[1], 2, 1)
+        params.scanParams[0, 0].stimvolVarInfo.varname = "contrast,orientation"
+        caplog.clear()
+        d_comma = event_related(v, params, save=False)
+        assert len(np.ravel(d_comma.stimNames)) == 5
+        message = ("(getr2) Design covariance matrix (85x85) is rank 68. Using pseudo-inverse "
+                   "to invert.")
+        assert message in caplog.text and f'"{message}"' in flat
+    finally:
+        close_session()
+
+    # ---- without mgl: the event-times file of the tutorial's first script, read as MATLAB's
+    # getStimvol reads it ...
+    _exec_block(EVENT_RELATED, _python_block(EVENT_RELATED, "stimtimes_s"))
+    from mrpytools.core.viewget_session import _load_stimfile
+    from mrpytools.io.matfile import savemat
+    without = flat.split("## Without mgl", 1)[1].split("## If something goes wrong", 1)[0]
+    open_session(home)
+    try:
+        v = new_view()
+        sf = _load_stimfile(v, "run01_events.mat")
+        assert str(sf.filetype) == "eventtimes"
+        dims = np.array([[2, 2, 2, n_run]], float)
+
+        def events_of(stimfile):
+            return get_stimvol(MatStruct(stimfile=[stimfile], tr=ER_TR, dim=dims,
+                                         junkFrames=np.array([ER_JUNK])), MatStruct())
+        dd = events_of(sf)
+        assert [x.tolist() for x in dd.stimvol] == [[6, 18, 34], [10, 26], [14, 30, 41]]
+        assert [str(x) for x in np.ravel(dd.stimNames)] == \
+            [f"contrast={c:g}" for c in ER_CONTRASTS]
+        # ... the stimvol file the tutorial says holds the same events ...
+        volumes = [[float(x) for x in re.findall(r"\d+", s)]
+                   for s in re.findall(r"`(\[[\d, ]+\])`", without)]
+        assert volumes == [[14, 26, 42], [18, 34], [22, 38, 49]]
+        savemat(os.path.join(home, "Etc", "run01_stimvol.mat"),
+                {"stimvol": [np.array(x) for x in volumes], "stimNames": list(dd.stimNames)})
+        dv = events_of(_load_stimfile(v, "run01_stimvol.mat"))
+        assert [x.tolist() for x in dv.stimvol] == [x.tolist() for x in dd.stimvol]
+    finally:
+        close_session()
+    # ... and an event-times file per run, from the trials' onset times, linked by the
+    # tutorial's second script, gives the analysis the mgl stimfiles' events and estimates --
+    # its scan dialog without a varname row
+    for r, (onsets, contrast, _) in enumerate(subject.trials, start=1):
+        times = [(onsets[contrast == c] - 1) * ER_TR for c in ER_CONTRASTS]
+        savemat(os.path.join(home, "Etc", f"run0{r}_events.mat"),
+                {"mylog": {"stimtimes_s": [np.asarray(t, float) for t in times]},
+                 "stimNames": [f"contrast={c:g}" for c in ER_CONTRASTS]})
+    _exec_block(EVENT_RELATED, _python_block(EVENT_RELATED, '"stimFileName"'))
+    open_session(home)
+    try:
+        v = new_view()
+        assert [os.path.basename(str(np.ravel(view_get(v, "stimFileName", s, 1))[0]))
+                for s in range(1, 5)] == [f"run0{r}_events.mat" for r in range(1, 5)]
+        view_set(v, "curGroup", "Concatenation")
+        params = event_related(v, just_get_params=True, default_params=True)
+        sp = params.scanParams[0, 0]
+        assert "varname" not in sp.stimvolVarInfo and "varname" not in sp
+        d2 = event_related(v, params, save=False)
+        for got, want in zip([np.sort(np.ravel(x)) for x in d2.stimvol], subject.stimvol()):
+            assert np.array_equal(got, want)
+        assert np.allclose(np.asarray(d2.ehdr, float), ehdr, atol=1e-5, equal_nan=True)
+    finally:
+        close_session()

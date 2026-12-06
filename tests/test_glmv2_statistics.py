@@ -1444,7 +1444,9 @@ def stored_eranal(er_session_dir):
 @pytest.mark.session
 def test_deconvolution_reproduces_matlabs_eranal(stored_eranal, er_session_dir):
     """GLM_v2's hrfDeconvolution design for the stored analysis' stimvols (25 s at 1.5 s: 17
-    lags, the concatenation's hipass filter applied) is MATLAB's eventRelated design matrix, and
+    lags, the concatenation's hipass filter applied; MATLAB's makeDesignMatrix,
+    ``fix_detrend=False`` -- the port's default is also detrended like the data and differs where
+    the concatenation detrended) is MATLAB's eventRelated design matrix, and
     getGlmStatistics' estimates and r2 on a box of the time series are MATLAB's (stored in
     single precision: within half a float32 ulp of the double results); with MATLAB's degrees of
     freedom its s2 differs from getr2's by the residual degrees of freedom only (n-p-1 against
@@ -1474,9 +1476,12 @@ def test_deconvolution_reproduces_matlabs_eranal(stored_eranal, er_session_dir):
     d.stimDurations = [np.ones(s.size) for s in ref.stimvol]
     d.designSupersampling = 1.0
     sp = MatStruct(highpassDesign=1.0, estimationSupersampling=1.0, acquisitionDelay=d.tr / 2)
-    dm = make_design_matrix(d, MatStruct(scanParams=[sp]), 1, 1, warn=print)
+    dm = make_design_matrix(d, MatStruct(scanParams=[sp]), 1, 1, warn=print, fix_detrend=False)
     assert dm.scm.shape == ref.scm.shape == (1680, 68)
     assert np.abs(dm.scm - ref.scm).max() < 1e-14
+    from mrpytools.analysis.eventrelated import concat_detrended
+    fixed = make_design_matrix(d, MatStruct(scanParams=[sp]), 0, 1)
+    assert bool(np.abs(fixed.scm - ref.scm).max() > 1e-6) is concat_detrended(d.concatInfo)
     data = read_tseries(path, [21, 22], None, [41, 52], [51, 58], "double", nslices=nslices)
     dm.data = data[:, :, :, junk:junk + int(d.nFrames)]
     dm.volumes = np.arange(1, 1681, dtype=float).reshape(1, -1)

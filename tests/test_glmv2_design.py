@@ -271,6 +271,10 @@ def test_design_acquisition_delay_and_estimation_supersampling(acq, est):
 
 
 def test_design_concatenation_filter_and_projection():
+    """makeDesignMatrix.m's filter and projection (``fix_detrend=False``: MATLAB's design). This
+    concatInfo has no filterType but a hipassfilter (an older concatTSeries': detrended), so the
+    port's default design also gets the detrends (tests/test_model_detrend.py) and differs
+    wherever the filter or the projection is applied."""
     rng = np.random.default_rng(7)
     rt = np.array([[1, 40], [41, 80], [81, 120]], dtype=float)
     filters = [np.abs(rng.standard_normal(40)) for _ in range(3)]
@@ -284,7 +288,7 @@ def test_design_concatenation_filter_and_projection():
         sp = MatStruct(acquisitionDelay=0.75, highpassDesign=float(hp),
                        projectOutGlobalComponent=float(po))
         d = _d(hrf, sv, n_frames=120, concat=concat)
-        got = make_design_matrix(d, MatStruct(scanParams=[sp]), 0, 1)
+        got = make_design_matrix(d, MatStruct(scanParams=[sp]), 0, 1, fix_detrend=False)
         want, _ = _make_design_matrix_literal(
             hrf, 1.5, d.stimvol, d.stimDurations, 1.0, 120,
             {"acquisitionDelay": 0.75, "highpassDesign": hp, "projectOutGlobalComponent": po},
@@ -292,6 +296,8 @@ def test_design_concatenation_filter_and_projection():
                           "projection": proj if po else None})
         assert np.allclose(got.scm, want, rtol=1e-13, atol=1e-14)
         assert np.array_equal(got.runTransitions, rt)
+        fixed = make_design_matrix(d, MatStruct(scanParams=[sp]), 0, 1)
+        assert np.array_equal(fixed.scm, got.scm) is (not hp and not po)
     assert concat_lit                                   # (the filters were applied run by run)
 
 
@@ -490,7 +496,7 @@ def test_design_on_the_7t_concatenation(concat_d):
     d.hrf = hrf
     sp = MatStruct(acquisitionDelay=d.tr / 2, highpassDesign=1.0, estimationSupersampling=1.0,
                    projectOutGlobalComponent=1.0)
-    got = make_design_matrix(d, MatStruct(scanParams=[sp]), 1, 1)
+    got = make_design_matrix(d, MatStruct(scanParams=[sp]), 1, 1, fix_detrend=False)   # MATLAB's
     ci = d.concatInfo
     filters = list(np.asarray(ci.hipassfilter).ravel(order="F"))
     want, ev = _make_design_matrix_literal(
@@ -503,12 +509,18 @@ def test_design_on_the_7t_concatenation(concat_d):
     assert np.allclose(got.scm, want, rtol=1e-13, atol=1e-15)
     assert np.array_equal(got.runTransitions, np.asarray(ci.runTransition))
     assert design_null_columns(got.scm, got.nhdr, got.nHrfComponents, list(range(4))) is None
+    # the port's default design: detrended like the data where concatTSeries detrended
+    # (tests/test_model_detrend.py), so it differs from MATLAB's exactly then
+    from mrpytools.analysis.eventrelated import concat_detrended
+    fixed = make_design_matrix(d, MatStruct(scanParams=[sp]), 1, 1)
+    assert bool(np.abs(fixed.scm - got.scm).max() > 1e-6) is concat_detrended(ci)
     # each run's columns are filtered by the run's hipass filter, whose gain is 0 at the lowest
     # frequencies: no power left there
-    for r in range(10):
-        block = got.scm[168 * r:168 * (r + 1), 0]
-        spectrum = np.abs(np.fft.fft(block))
-        assert spectrum[1] < 1e-12 and spectrum[2] < 1e-12
+    for scm in (got.scm, fixed.scm):
+        for r in range(10):
+            block = scm[168 * r:168 * (r + 1), 0]
+            spectrum = np.abs(np.fft.fft(block))
+            assert spectrum[1] < 1e-12 and spectrum[2] < 1e-12
 
 
 def test_downsample_helper_is_the_port():

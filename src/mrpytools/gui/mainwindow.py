@@ -1810,12 +1810,20 @@ class MainWindow(QtWidgets.QMainWindow):
             self._do(lambda v: (load_anat(v, os.path.basename(path), os.path.dirname(path)), True)[1])
 
     def _load_analysis(self):
-        from ..core.view import view_get, view_set
-        from ..io.session import load_analysis_file
-        start = view_get(self.v, "dataDir")
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load analysis", str(start), "MAT files (*.mat)")
-        if path:
-            self._do(lambda v: (view_set(v, "newAnalysis", load_analysis_file(path)), True)[1])
+        """File > Analysis > Load (mrLoadRetGUI.m:799 loadAnalysisMenuItem_Callback:
+        ``loadAnalysis(view)``, then refreshMLRDisplay): edit/filesave.py load_analysis --
+        mlr.ui's file dialog 'Choose one or more analyses' (several files at once) in the
+        current group's folder; each file's first variable installed with viewSet newAnalysis
+        under its name, the last one current; a file not found, or holding no analysis, is a
+        warning in the status bar and the next one loads -- run as the window's commands run
+        (_do: the dialog belongs to this window, an error opens the error dialog, then the
+        controls resync and the display redraws). It writes nothing, so a window opened
+        read-only loads analyses too. Not while another window is half-way through a command
+        (_wait_for_others): newAnalysis reconciles with the session that command may be
+        changing."""
+        if self.v is None or self._wait_for_others():
+            return
+        self._do(lambda v: (FS.load_analysis(v), True)[1])
 
     # ======================================================================================
     # ROI commands and drawing tools (Phase 4; roi/commands.py, roi/tools.py)

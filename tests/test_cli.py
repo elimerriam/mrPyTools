@@ -65,9 +65,140 @@ def test_aux_summary_names_what_identifies_a_run():
 
 @pytest.mark.session
 def test_check_session_on_the_example_session(session_dir, capsys):
-    """The example session (read only) has as many auxParams as scans in every group."""
+    """The example session (read only) has as many auxParams as scans in every group; its exit
+    status says whether it found anything else (stimfile links, bases), and nothing changes."""
+    stamp = os.stat(os.path.join(session_dir, "mrSession.mat")).st_mtime_ns
     assert cli.check_session(session_dir) == []
-    assert cli.main(["check-session", session_dir]) == 0
+    stim, _ = cli.check_stimfiles(session_dir)
+    bases = cli.check_base_origins(session_dir)
+    assert cli.main(["check-session", session_dir]) == (1 if stim or bases else 0)
+    assert os.stat(os.path.join(session_dir, "mrSession.mat")).st_mtime_ns == stamp
+
+
+# ----------------------------------------------------------------------------------------------
+# check-session: stimfile links MATLAB's analyses read wrongly (review of 2026-12-06): a
+# concatenation whose runs and stimfiles do not pair, a scan whose several stimfiles differ
+# ----------------------------------------------------------------------------------------------
+@pytest.fixture
+def stim_session(tmp_path, monkeypatch):
+    """Raw 1-4 (10 frames, no junk frames), Concatenation 1 of Raw 1-3, Averages 1 of Raw 1-2;
+    stimvol files in Etc -- sv1 and sv2 hold the same events (one stimulus sequence), sv3 and sv4
+    others -- and Raw k linked to svk (Raw 4 to sv3)."""
+    from mrpytools.analysis.average import average_tseries
+    from mrpytools.analysis.concat import concat_tseries
+    rng = np.random.default_rng(2)
+    v = make_session(str(tmp_path), [100 + rng.normal(size=(3, 3, 2, 10)).astype(np.float32)
+                                     for _ in range(4)], junk=0, monkeypatch=monkeypatch)
+    etc = tmp_path / "Etc"
+    etc.mkdir()
+    events = {1: [[2.0, 6.0], [4.0]], 2: [[2.0, 6.0], [4.0]], 3: [[3.0, 7.0], [4.0]],
+              4: [[3.0, 8.0], [5.0]]}
+    for k, (a, b) in events.items():
+        matfile.savemat(str(etc / f"sv{k}.mat"), {"stimvol": [np.array(a), np.array(b)],
+                                                  "stimNames": ["a", "b"]})
+    for s, k in ((1, 1), (2, 2), (3, 3), (4, 3)):
+        view_set(v, "stimFileName", f"sv{k}.mat", s, 1)
+    view_set(v, "curGroup", 1)
+    concat_tseries(v, default_params=True, scan_list=[1, 2, 3])
+    view_set(v, "curGroup", 1)
+    average_tseries(v, default_params=True, scan_list=[1, 2])
+    yield v, tmp_path
+    mlr.reset()
+
+
+def test_check_session_stimfiles_clean(stim_session, capsys):
+    """One stimfile per run, an average's stimfiles of one sequence: nothing found; the open
+    session stays open (a view of it made and deleted), nothing written."""
+    v, root = stim_session
+    stamp = os.stat(root / "mrSession.mat").st_mtime_ns
+    assert cli.check_stimfiles(str(root)) == ([], [])
+    assert mlr.is_open and not mlr.read_only and view_get(v, "nScans", 1) == 4
+    assert cli.main(["check-session", str(root)]) == 0
+    assert "no stimfile link that MATLAB's analyses read wrongly" in capsys.readouterr().out
+    assert os.stat(root / "mrSession.mat").st_mtime_ns == stamp
+
+
+def test_check_session_reports_a_run_without_a_stimfile_and_a_differing_average(stim_session,
+                                                                              capsys):
+    """Raw 2 unlinked: the concatenation's run 2 has no stimfile (MATLAB's getStimvol misplaces
+    the later runs' events) -- named, with its consequence; Raw 2 linked to sv3: the average's
+    stimfiles differ (MATLAB takes sv1's events) -- named, with how. From a fresh process too
+    (the session opened read-only and closed again)."""
+    v, root = stim_session
+    view_set(v, "stimFileName", "", 2, 1)
+    (where, text), = cli.check_stimfiles(str(root))[0]
+    assert where == "Concatenation scan 1 (3 runs)"
+    assert text.startswith("run 2 (Raw scan 2) has no stimfile. MATLAB's getStimvol takes the "
+                           "stimfiles in order: the events of the runs after a missing one go "
+                           "into the run before them and the last run gets none, without a "
+                           "word: event-related and GLM analyses MATLAB made of this scan are "
+                           "wrong."), text
+    view_set(v, "stimFileName", "sv3.mat", 2, 1)
+    found, notes = cli.check_stimfiles(str(root))
+    assert notes == [] and found == [(
+        "Averages scan 1, an average of 2 scans",
+        "an average of 2 scans with a stimfile each (sv1.mat, sv3.mat), whose events differ "
+        "(sv3.mat: condition a: 2 of 2 events at other volumes, by up to 1 volume): MATLAB's "
+        "getStimvol takes sv1.mat's events without a word -- event-related and GLM analyses "
+        "MATLAB made of this scan used them.")]
+    stamp = os.stat(root / "mrSession.mat").st_mtime_ns
+    mlr.reset()                                                # (a fresh process: none open)
+    assert cli.main(["check-session", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "Averages scan 1, an average of 2 scans: an average of 2 scans" in out
+    assert "MATLAB's getStimvol, which places the events of every event-related and GLM " in out
+    assert "Nothing was changed." in out
+    assert not mlr.is_open and os.stat(root / "mrSession.mat").st_mtime_ns == stamp
+
+
+def test_check_session_reports_a_run_linked_to_two_and_a_concatenation_linked_itself(
+        stim_session):
+    """Raw 3 linked to two stimfiles: the concatenation's run 3 has two (MATLAB's getStimvol
+    stops), and Raw 3 itself has two whose events differ (MATLAB takes the first's); the
+    concatenation linked itself to one stimfile: MATLAB reads it as run 1's."""
+    v, root = stim_session
+    view_set(v, "stimFileName", ["sv3.mat", "sv4.mat"], 3, 1)
+    found = dict(cli.check_stimfiles(str(root))[0])
+    assert found["Concatenation scan 1 (3 runs)"] == (
+        "run 3 (Raw scan 3) has 2 (sv3.mat, sv4.mat). A run with several stimfiles stops "
+        "MATLAB's getStimvol with an error (pRF (v2) takes one for each scan of a run that is an "
+        "average of scans).")
+    assert found["Raw scan 3"].startswith("linked to 2 stimfiles (sv3.mat, sv4.mat), whose "
+                                          "events differ (sv4.mat: condition a: 1 of 2 events at "
+                                          "another volume, by up to 1 volume; condition b: 1 of 1 "
+                                          "event at another volume, by up to 1 volume)")
+    view_set(v, "stimFileName", "sv3.mat", 3, 1)
+    gc = int(view_get(v, "groupNum", "Concatenation"))
+    view_set(v, "stimFileName", "sv1.mat", 1, gc)
+    assert cli.check_stimfiles(str(root))[0] == [(
+        "Concatenation scan 1 (3 runs)",
+        "linked itself to 1 stimfile (sv1.mat), not its runs. MATLAB's getStimvol reads it as "
+        "run 1's: the events within run 1's frames are kept and every later one removed, "
+        "without a word: event-related and GLM analyses MATLAB made of this scan are wrong.")]
+
+
+def test_check_session_notes_a_stimfile_it_cannot_read(stim_session):
+    """A linked stimfile that is gone: the scans that read it are noted as not checked (the rest
+    checked), not reported as findings."""
+    v, root = stim_session
+    os.remove(root / "Etc" / "sv2.mat")
+    found, notes = cli.check_stimfiles(str(root))
+    assert found == []
+    assert [w for w, _ in notes] == ["Averages scan 1, an average of 2 scans"]
+    assert notes[0][1].startswith("not checked: ")
+
+
+def test_mgl_stimfiles_compared_trial_by_trial():
+    """mgl stimfiles of an average are compared whatever variable an analysis names: the
+    trials' volumes, then every parameter's and randVar's values (getTaskParameters)."""
+    a = [(np.array([3.0, 9.0, 15.0]), {"parameter.dir": np.array([1.0, 2.0, 1.0])})]
+    assert cli._mgl_differences(a, a) == ""
+    b = [(np.array([3.0, 10.0, 15.0]), {"parameter.dir": np.array([1.0, 2.0, 1.0])})]
+    assert cli._mgl_differences(a, b) == "1 of 3 trials at other volumes, by up to 1 volume"
+    c = [(np.array([3.0, 9.0, 15.0]), {"parameter.dir": np.array([2.0, 1.0, 1.0])})]
+    assert cli._mgl_differences(a, c) == "other values of dir"
+    assert cli._mgl_differences(a, [(np.array([3.0]), {})]) == "1 trials against 3"
+    assert cli._mgl_differences(a, a + a) == "2 task phases against 1"
 
 
 # ----------------------------------------------------------------------------------------------

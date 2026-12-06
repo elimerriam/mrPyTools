@@ -300,3 +300,51 @@ def test_session_coranal_reconcile_identity(session_dir):
         assert rc.isequal(mp, a.params)
     finally:
         close_session()
+
+
+def test_merge_warns_when_the_analyses_record_other_statistics(synth, monkeypatch):
+    """Not in MATLAB: defaultMergeParams merges as before -- the new params' record over the
+    saved scans too -- and warns when the saved analysis and the new one were computed another
+    way: another record ('corrected' / 'matlab'; none -- an analysis MATLAB made -- counts as
+    'matlab') or another version of it. Nothing is said when they agree, when every saved scan
+    is replaced, or when neither carries a record (MATLAB's merge of MATLAB's analyses)."""
+    said = []
+    monkeypatch.setattr(mlr, "warn", said.append)
+
+    def p(scans, record=None, version=None, name="erAnal"):
+        out = MatStruct(groupName="G1", saveName=name, scanNum=np.array([scans], dtype=float),
+                        tseriesFile=_cell(*["tseries-%s.nii" % "abc"[s - 1] for s in scans]))
+        if record is not None:
+            out.mrpytoolsStatistics = record
+        if version is not None:
+            out.mrpytoolsStatisticsVersion = float(version)
+        return out
+
+    w = rc.statistics_merge_warning
+    assert w(p([1]), p([2])) == ""                                   # MATLAB's analyses
+    assert w(p([1]), p([2], "matlab", 2)) == ""                      # computed alike
+    assert w(p([1], "matlab"), p([2], "matlab", 2)) == ""
+    assert w(p([1], "corrected", 2), p([2], "corrected", 2)) == ""
+    assert w(p([1], "corrected"), p([1], "corrected", 2)) == ""      # every saved scan replaced
+    text = w(p([1, 3], "corrected"), p([2], "corrected", 2))
+    assert text.startswith("(saveAnalysis) Merging into the saved analysis erAnal, computed with "
+                           "the statistics 'corrected' without a version")
+    assert "'corrected', version 2" in text and "(scans 1, 3)" in text
+    text = w(p([1]), p([2], "corrected", 2))
+    assert "no mrpytoolsStatistics record" in text and "(scan 1)" in text
+    assert "'matlab' (MATLAB's model" in w(p([1], "matlab", 2), p([2], "corrected", 2))
+    # only an analysis' params (a scan list): Combine/Transform's overlay params carry a record
+    # of the same name (which arithmetic made the values) and no scans -- nothing said
+    assert w(MatStruct(), p([2], "corrected", 2)) == ""
+    combine = MatStruct(combineFunction="Add", mrpytoolsStatistics="corrected")
+    assert w(combine, MatStruct(combineFunction="Add", mrpytoolsStatistics="matlab")) == ""
+    assert w(MatStruct(combine, scanNum=np.array([[1.0]])),
+             MatStruct(combine, scanNum=np.array([[2.0]]), mrpytoolsStatistics="matlab")) == ""
+    # defaultMergeParams says it, and merges as before
+    merged, _ = rc.default_merge_params("G1", p([1], "corrected"), p([2], "corrected", 2))
+    assert len(said) == 1 and said[0].startswith("(saveAnalysis) Merging")
+    assert merged.mrpytoolsStatistics == "corrected" and merged.mrpytoolsStatisticsVersion == 2.0
+    assert np.ravel(merged.scanNum).tolist() == [2.0, 1.0]
+    rc.default_merge_params("G1", p([1]), p([2]))
+    rc.default_merge_params("G1", _cell(None), _cell(1.0))           # (overlay params: cells)
+    assert len(said) == 1

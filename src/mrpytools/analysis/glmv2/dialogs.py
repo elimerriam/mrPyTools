@@ -6,7 +6,8 @@ button), ``getGlmTestParamsGUI.m`` and ``getGlmAdvancedStatisticParamsGUI.m``.
 What the driver (glmAnalysis) and View/Modify Params & Recompute call::
 
     params = glm_analysis_gui(v, params=None, group_name=None, scan_list=None,
-                              default_params=False, fix_contingent_popups=True)
+                              default_params=False, fix_contingent_popups=True, matlab=False,
+                              matlab_stimvol=None)
 
 MATLAB's ``params = glmAnalysisGUI('thisView',v,'params',params,'groupName',groupName,
 'scanList',scanList,'defaultParams',defaultParams)``: the analysis' params struct (a MatStruct
@@ -19,7 +20,13 @@ user cancels. ``default_params``: no dialog, every one answered with its default
 analysis' for Recompute: old ones are brought up to date by convertOldGlmParams).
 ``fix_contingent_popups``: mrParamsDefault's handling of a popup contingent on another field
 (phaseNum by taskNum) -- the default answers as the dialog shows it, False as MATLAB's
-mrParamsDefault (glmAnalysis' ``matlab=True``; docs/differences.md).
+mrParamsDefault (glmAnalysis' ``matlab=True``; docs/differences.md). ``matlab``: the statistics
+the analysis will be computed with (glmAnalysis' ``matlab``, Recompute's record): Show Design
+draws the design that analysis gets -- MATLAB's makeDesignMatrix (events spilling into the next
+run, no detrend) with ``matlab=True``, the port's otherwise (analysis.py statistics_switches) --
+and getStimvol runs as MATLAB's (``get_stimvol(..., matlab=True)``) with it;
+``matlab_stimvol`` decides getStimvol alone (None: as ``matlab``; roisConfidenceInterval's
+dialogs on an analysis MATLAB made).
 
 The dialogs go through ``mlr.ui`` (params_dialog, select_from_list, warn, info_dialog,
 show_figure); nothing here imports Qt. Each answer is turned into the struct MATLAB's own
@@ -79,7 +86,8 @@ __all__ = ["glm_analysis_gui", "get_glm_scan_params_gui", "get_glm_ev_params_gui
            "get_glm_test_params_gui", "get_glm_advanced_statistic_params_gui",
            "convert_stim_to_ev_matrix", "plot_experimental_design", "design_matrix_panel",
            "design_matrix_legend", "design_matrix_figure", "DESIGN_GRID", "try_pre_process",
-           "event_related_pre_process", "CLOSED", "HRF_MODEL_MENU", "NOT_PORTED"]
+           "event_related_pre_process", "CLOSED", "HRF_MODEL_MENU", "NOT_PORTED",
+           "HIGHPASS_DESIGN_HELP_ADDITION"]
 
 
 class _Closed:
@@ -117,6 +125,13 @@ NOT_PORTED = {
 _MAIN_REFUSED = ("covCorrection", "spatialSmoothing", "nonLinearityCorrection")
 _ADVANCED_REFUSED = ("covCorrection", "bootstrapTests", "permutationTests", "bootstrapFweAdjustment",
                      "permutationFweAdjustment", "bootstrapIntervals", "TFCE")
+#: The port's addition to the help of the scan dialog's highpassDesign row (MATLAB's text,
+#: getGlmScanParamsGUI.m:183, then this one; it is saved in the analysis' paramInfo with it):
+#: the switch also applies concatTSeries' detrend to the design (docs/differences.md "The model
+#: detrended like the data")
+HIGHPASS_DESIGN_HELP_ADDITION = (" (mrPyTools: also the linear detrend concatTSeries applied to "
+                                 "each run before its filter -- unless the analysis reproduces "
+                                 "MATLAB, matlab=True)")
 
 
 # ==============================================================================================
@@ -463,15 +478,16 @@ def event_related_pre_process(d, type_, verbose=True):
     return d, failure
 
 
-def try_pre_process(scan_params, d):
+def try_pre_process(scan_params, d, matlab_stimvol=False):
     """``preprocess = tryPreProcess(scanParams, d)`` (getGlmScanParamsGUI.m:283-295), the scan
-    dialog's callback for its preprocess field: runs getStimvol and the pre-processing on ``d``
-    with the dialog's current params and warns if that fails (then returns None, MATLAB's [];
-    otherwise nothing, as MATLAB leaves the output unset)."""
+    dialog's callback for its preprocess field: runs getStimvol (MATLAB's with
+    ``matlab_stimvol``) and the pre-processing on ``d`` with the dialog's current params and
+    warns if that fails (then returns None, MATLAB's []; otherwise nothing, as MATLAB leaves the
+    output unset)."""
     failure = 0
     if not _not_defined(scan_params, "preprocess"):
         try:
-            d = get_stimvol(d, scan_params)
+            d = get_stimvol(d, scan_params, matlab=_stimvol_mode(matlab_stimvol))
             d, failure = event_related_pre_process(d, scan_params.preprocess)
         except (NotImplementedError, ValueError) as e:
             mlr.warn(f"(getScanParamsGUI) {e}")
@@ -483,17 +499,25 @@ def try_pre_process(scan_params, d):
     return None
 
 
-def _preprocess_callback(params_info_ref, d, values):
+def _stimvol_mode(matlab_stimvol):
+    """get_stimvol's ``matlab``: True for MATLAB's getStimvol, None (stimvol.py's defaults and
+    module switches) otherwise."""
+    return True if matlab_stimvol else None
+
+
+def _preprocess_callback(params_info_ref, d, values, matlab_stimvol=False):
     """The preprocess field's callback: MATLAB calls tryPreProcess(mrParamsGet(vars), d) with the
     dialog's parsed entries (gParams.vars)."""
-    try_pre_process(mr_params_get(params_info_ref[0], values, parsed_info=True), d)
+    try_pre_process(mr_params_get(params_info_ref[0], values, parsed_info=True), d,
+                    matlab_stimvol)
 
 
 # ==============================================================================================
 # glmAnalysisGUI.m
 # ==============================================================================================
 def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
-                     default_params=False, fix_contingent_popups=True):
+                     default_params=False, fix_contingent_popups=True, matlab=False,
+                     matlab_stimvol=None):
     """``params = glmAnalysisGUI('thisView',v,'params',params,'groupName',groupName,
     'scanList',scanList,'defaultParams',defaultParams)``: the GLM analysis' parameters, asked in
     MATLAB's order -- the analysis dialog 'GLM parameters', the HRF model's own dialog, the scans
@@ -505,12 +529,16 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
     mr_params_default): with ``default_params`` a popup contingent on another field -- the scan
     dialog's phaseNum by taskNum -- answers as the dialog shows it, the first entry of its
     control's list (the stored phase); False reproduces MATLAB's mrParamsDefault, the first
-    entry of the *first* list (docs/differences.md; glmAnalysis' ``matlab=True`` passes False)."""
+    entry of the *first* list (docs/differences.md; glmAnalysis' ``matlab=True`` passes False).
+    ``matlab`` / ``matlab_stimvol``: the statistics the analysis gets, for Show Design and
+    getStimvol (module docstring)."""
     from ...core.view import new_view
     from .design import convert_old_glm_params
 
     default_params = bool(default_params)                               # glmAnalysisGUI.m:14
     fix_popups = bool(fix_contingent_popups)
+    matlab = bool(matlab)
+    matlab_stimvol = matlab if matlab_stimvol is None else bool(matlab_stimvol)
     if v is None:
         v = new_view()                                                  # :15
     if params is None or (not isinstance(params, (MatStruct, MatStructArray, dict))
@@ -765,7 +793,8 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
 
                     while ask_for_params:           # :254 the parameters of each scan
                         scan_params, params = get_glm_scan_params_gui(
-                            v, params, default_params, fix_contingent_popups=fix_popups)
+                            v, params, default_params, fix_contingent_popups=fix_popups,
+                            matlab_stimvol=matlab_stimvol)
                         if _empty(scan_params):
                             if scan_params is CLOSED or script_mode():
                                 return None         # (by default MATLAB would loop for ever)
@@ -775,7 +804,8 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
 
                         while ask_for_params:       # :268 the stim to EV matrices of each scan
                             scan_params, params = get_glm_ev_params_gui(
-                                v, params, default_params, fix_contingent_popups=fix_popups)
+                                v, params, default_params, fix_contingent_popups=fix_popups,
+                                matlab=matlab, matlab_stimvol=matlab_stimvol)
                             if _empty(scan_params):
                                 if scan_params is CLOSED or script_mode():
                                     return None
@@ -829,7 +859,8 @@ def _select_scans(v, title, preselected, group_num):
 # ==============================================================================================
 # getGlmScanParamsGUI.m
 # ==============================================================================================
-def get_glm_scan_params_gui(v, params, use_default=False, *, fix_contingent_popups=True):
+def get_glm_scan_params_gui(v, params, use_default=False, *, fix_contingent_popups=True,
+                            matlab_stimvol=False):
     """``[scanParams, params] = getGlmScanParamsGUI(thisView, params, useDefault)``: the dialog
     'Set Scan Parameters' for each scan of ``params.scanNum`` -- description, preprocess, the
     subset box (hidden for an ROI analysis, read-only for the whole volume), for mgl stimfiles
@@ -837,7 +868,8 @@ def get_glm_scan_params_gui(v, params, use_default=False, *, fix_contingent_popu
     projection options, and 'Use the same parameters for all scans'. Returns the scan params (a
     list as long as the group: a MatStruct per scan analysed) -- None for Cancel or when a scan
     has no stimfile, :data:`CLOSED` for the window's close button -- and ``params``.
-    ``fix_contingent_popups``: mrParamsDefault's (:func:`glm_analysis_gui`)."""
+    ``fix_contingent_popups``: mrParamsDefault's (:func:`glm_analysis_gui`);
+    ``matlab_stimvol``: the preprocess field's getStimvol as MATLAB's."""
     from ..eventrelated import load_scan
     from ..stimvol import get_task_varnames
 
@@ -899,7 +931,8 @@ def get_glm_scan_params_gui(v, params, use_default=False, *, fix_contingent_popu
                  "String of extra commands for preprocessing. Normally you will not need to set "
                  "anything here, but this allows you to do corrections to the stimvols that are "
                  "calculated so that you can modify the analysis. (see wiki for details)",
-                 "callback", functools.partial(_preprocess_callback, info_ref, d), "passParams=1"],
+                 "callback", functools.partial(_preprocess_callback, info_ref, d,
+                                               matlab_stimvol=matlab_stimvol), "passParams=1"],
                 ["subsetBox", sp.subsetBox, subset_visible, subset_editable, subset_help],
             ]
 
@@ -972,7 +1005,7 @@ def get_glm_scan_params_gui(v, params, use_default=False, *, fix_contingent_popu
                     params_info.append(["highpassDesign", sp.highpassDesign, "type=checkbox",
                                         "For concatenated scans, applies to the design matrix the "
                                         "high-pass filter that has been applied to the individual "
-                                        "scans."])
+                                        "scans." + HIGHPASS_DESIGN_HELP_ADDITION])
                 pr = ci.get("projection") if "projection" in ci else None
                 if pr is not None and _cell_list(pr) and not is_empty(_cell_list(pr)[0]):
                     # MATLAB quirk kept: its default is highpassDesign's
@@ -1056,7 +1089,8 @@ def _setdiff_stable(a, b):
     return names, [first[n] for n in names]
 
 
-def get_glm_ev_params_gui(v, params, use_default=False, *, fix_contingent_popups=True):
+def get_glm_ev_params_gui(v, params, use_default=False, *, fix_contingent_popups=True,
+                          matlab=False, matlab_stimvol=None):
     """``[scanParams, params] = getGlmEVParamsGUI(thisView, params, useDefault)``: the dialog
     'Set design parameters' -- the number and names of the EVs, how much each stimulus type
     contributes to each EV (one row of numbers per stimulus: the stimToEVmatrix), the stimulus
@@ -1066,9 +1100,12 @@ def get_glm_ev_params_gui(v, params, use_default=False, *, fix_contingent_popups
     the scan params with stimToEVmatrix, stimNames and the timing fields (None for Cancel or when
     a scan has no stimulus, :data:`CLOSED` for the window's close button) and ``params`` with
     numberEVs, EVnames, numberContrasts, computeTtests, numberFtests, outputEstimatesAsOverlays.
-    ``fix_contingent_popups``: mrParamsDefault's (:func:`glm_analysis_gui`)."""
+    ``fix_contingent_popups``: mrParamsDefault's (:func:`glm_analysis_gui`); ``matlab``: Show
+    Design draws the design of MATLAB's statistics; ``matlab_stimvol``: getStimvol as MATLAB's
+    (None: as ``matlab``)."""
     from ..eventrelated import load_scan
 
+    matlab_stimvol = bool(matlab) if matlab_stimvol is None else bool(matlab_stimvol)
     use_default = bool(use_default)
     script_mode = use_default or not _interactive()
     keep_asking = True
@@ -1089,7 +1126,7 @@ def get_glm_ev_params_gui(v, params, use_default=False, *, fix_contingent_popups
     for i_scan in scans:
         mlr.disp("Getting number of conditions from scan %d" % i_scan)
         d = load_scan(v, i_scan, group_num, 0)
-        d = get_stimvol(d, scan_params[i_scan - 1])
+        d = get_stimvol(d, scan_params[i_scan - 1], matlab=_stimvol_mode(matlab_stimvol))
         sp = scan_params[i_scan - 1]
         d, _ = event_related_pre_process(d, sp.get("preprocess") if isinstance(sp, MatStruct)
                                          else None)
@@ -1271,7 +1308,8 @@ def get_glm_ev_params_gui(v, params, use_default=False, *, fix_contingent_popups
         show_design = functools.partial(_show_design_callback, info_ref, params,
                                         list(scan_params), v, list(unique_stim_names),
                                         [list(s) if s is not None else None for s in stim_names],
-                                        frame_period)
+                                        frame_period, matlab=matlab,
+                                        matlab_stimvol=matlab_stimvol)
         params_info += [                                                    # :217-230
             ["stimDurationMode", list(stim_duration_mode_menu), canonical_visible,
              "How the duration of each stimulation is specified in the design matrix: "
@@ -1361,13 +1399,15 @@ def get_glm_ev_params_gui(v, params, use_default=False, *, fix_contingent_popups
 
 
 def _show_design_callback(info_ref, params, scan_params, v, unique_stim_names, stim_names,
-                          frame_period, values):
+                          frame_period, values, matlab=False, matlab_stimvol=None):
     """The Show Design button: ``plotExperimentalDesign(mrParamsGet(vars), params, scanParams,
     thisView, uniqueStimNames, stimNames, framePeriod)`` -- the dialog's parsed entries
     (gParams.vars) as paramInfo, params and scanParams as they were when the dialog was made
-    (MATLAB puts them into the button's callback)."""
+    (MATLAB puts them into the button's callback); ``matlab`` / ``matlab_stimvol``: the
+    statistics the analysis gets (:func:`plot_experimental_design`)."""
     return plot_experimental_design(mr_params_get(info_ref[0], values, parsed_info=True), params,
-                                    scan_params, v, unique_stim_names, stim_names, frame_period)
+                                    scan_params, v, unique_stim_names, stim_names, frame_period,
+                                    matlab=matlab, matlab_stimvol=matlab_stimvol)
 
 
 def convert_stim_to_ev_matrix(params, temp_params, scan_params, unique_stim_names, stim_names,
@@ -1441,7 +1481,8 @@ def convert_stim_to_ev_matrix(params, temp_params, scan_params, unique_stim_name
 
 
 def plot_experimental_design(this_scan_params, params, scan_params, v, unique_stim_names,
-                             stim_names, frame_period, *, show=True):
+                             stim_names, frame_period, *, show=True, matlab=False,
+                             matlab_stimvol=None):
     """``plotExperimentalDesign(thisScanParams, params, scanParams, thisView, uniqueStimNames,
     stimNames, framePeriod)`` (getGlmEVParamsGUI.m:333-460), the design dialog's Show Design
     button: the design dialog's current values turned into the scans' params
@@ -1454,13 +1495,22 @@ def plot_experimental_design(this_scan_params, params, scan_params, v, unique_st
     the rotated column labels below them, the run transitions' legend under the colour bar).
     Returns ``(design_spec, matrix_spec)`` -- shown with ``mlr.ui.show_figure(spec, new=True)``
     unless ``show`` is False -- or None when the stimulus duration is missing (after a
-    warning)."""
+    warning).
+
+    The design drawn is the one the analysis will be computed with: makeDesignMatrix with the
+    statistics switches of ``matlab`` (analysis.py statistics_switches: MATLAB's -- events
+    spilling into the next run, no detrend -- with ``matlab=True``, the port's fixes otherwise;
+    an old concatenation's filterType from its .mat params, eventrelated.py scan_filter_type),
+    and getStimvol as MATLAB's with ``matlab_stimvol`` (None: as ``matlab``)."""
     import dataclasses
     from ...plot.figure import FigureSpec, Panel, Text
-    from ..eventrelated import load_scan
+    from ..eventrelated import load_scan, scan_filter_type
+    from .analysis import statistics_switches
     from .design import make_design_matrix, test_design_matrix
     from .plotstims import plot_stims, random_colors, stims_legend_panel, stims_panel
 
+    switches = statistics_switches(matlab)
+    matlab_stimvol = bool(matlab) if matlab_stimvol is None else bool(matlab_stimvol)
     params, scan_params = convert_stim_to_ev_matrix(params, this_scan_params, scan_params,
                                                     unique_stim_names, stim_names, frame_period)
     scans = _scans(params.scanNum)
@@ -1491,7 +1541,7 @@ def plot_experimental_design(this_scan_params, params, scan_params, v, unique_st
         params.EVnames = list(ev_names_all)
 
         d = load_scan(v, i_scan, group_num, 0)                              # :361
-        d = get_stimvol(d, sp)
+        d = get_stimvol(d, sp, matlab=_stimvol_mode(matlab_stimvol))
         design = _num(d.designSupersampling) if "designSupersampling" in d else 1.0
         hrf_params, hrf = _feval_hrf(params.hrfModel, params.hrfParams, _num(d.tr) / design,
                                      _num(sp.acquisitionDelay), True, nargout=2)
@@ -1499,7 +1549,11 @@ def plot_experimental_design(this_scan_params, params, scan_params, v, unique_st
         d = d.copy(deep=False)
         d.hrf = hrf
         d, _ = event_related_pre_process(d, sp.get("preprocess"))
-        d = make_design_matrix(d, params, 1, i_scan)                        # :365
+        d = make_design_matrix(d, params, 1, i_scan,                         # :365
+                               fix_run_spill=switches["fix_run_spill"],
+                               fix_detrend=switches["fix_detrend"],
+                               filter_type=scan_filter_type(v, i_scan, group_num,
+                                                            d.get("concatInfo")))
         n_hrf = int(_num(d.nHrfComponents))
         if ev_names_all[-1] == "Not used":                                  # :366-374
             scm = None if d.scm is None else np.asarray(d.scm)[:, :np.asarray(d.scm).shape[1] - n_hrf]

@@ -1430,7 +1430,7 @@ def _ci_session(root, monkeypatch, n_scans=1, design_supersampling=1.0):
                               curOverlay=1.0, params=params, d=_to_cell([None] * n_scans)))[1]
     view_set(v, "newAnalysis", an)
 
-    def fake_stimvol(d, scan_params):
+    def fake_stimvol(d, scan_params, matlab=False):
         d = d.copy(deep=False)
         d.stimvol = [np.array([vols], dtype=float) for vols in CI_STIM]
         d.stimNames = ["A", "B"]
@@ -1650,6 +1650,135 @@ def test_rois_confidence_interval_glm_leaves_out_the_ev_matrix(ci_ses):
     (b,) = RC.rois_confidence_interval(v, bootstrap_params=boot, analysis_params=_glm_ap(
         stimToEVmatrix=np.array([[1.0], [1.0]])), seed=3)
     np.testing.assert_allclose(b.actual, a.actual, rtol=1e-12)
+
+
+@pytest.mark.parametrize("record, matlab, want", [(None, False, True), ("matlab", False, True),
+                                                  ("corrected", False, False),
+                                                  ("corrected", True, True)])
+def test_rois_confidence_interval_events_follow_the_analysis_record(ci_ses, monkeypatch,
+                                                                    record, matlab, want):
+    """getStimvol rebuilds the current analysis' events as its estimates were fitted to them:
+    MATLAB's (``get_stimvol(..., matlab=True)``: a concatenation's stimfiles in order) for an
+    analysis MATLAB made -- no mrpytoolsStatistics record -- or one recording 'matlab', the
+    port's for 'corrected'; roisConfidenceInterval's own ``matlab=True`` asks for MATLAB's
+    whatever the record."""
+    v, _ = ci_ses
+    if record is not None:
+        a = view_get(v, "analysis")
+        p = a.params.copy(deep=False)
+        p.mrpytoolsStatistics = record
+        b = a.copy(deep=False)
+        b.params = p
+        view_set(v, "newAnalysis", b)
+    seen = []
+    real = RC._get_stimvol
+    monkeypatch.setattr(RC, "_get_stimvol",
+                        lambda d, sp, matlab=False: seen.append(matlab) or real(d, sp, matlab))
+    RC.rois_confidence_interval(v, bootstrap_params=BOOT,
+                                analysis_params=view_get(v, "analysis").params, seed=4,
+                                matlab=matlab)
+    assert seen == [want]
+
+
+def test_glm_contrast_plot_rebuilds_the_events_of_the_analysis(tmp_path, monkeypatch,
+                                                               headless_ui):
+    """glmContrastPlot deconvolves the GLM's fitted time course with a design rebuilt from the
+    stimfiles: for a concatenation with a run lacking its stimfile -- which getStimvol refuses
+    by default -- an analysis MATLAB made (no record) or recording 'matlab' gets MATLAB's events
+    (the stimfiles in order, as the analysis' own fit), with a warning once per analysis and
+    scan; an analysis recording 'corrected' cannot have been fitted so: the refusal."""
+    from mrpytools.analysis import eventrelated as ERM
+    from mrpytools.analysis.concat import concat_tseries
+    from mrpytools.analysis.glm import event_related_glm
+    from mrpytools.core.mlr import close_session
+    from mrpytools.io import matfile
+    from mrpytools.plot.interrogators import glm_contrast_plot
+    rng = np.random.default_rng(5)
+    datas = [(1000 + rng.standard_normal((2, 2, 1, 40))).astype(np.float32) for _ in range(3)]
+    root = str(tmp_path / "s")
+    v = make_session(root, datas, junk=0, tr=1.5, monkeypatch=monkeypatch)
+    mlr.warn = headless_ui.warn
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    try:
+        os.makedirs(os.path.join(root, "Etc"))
+        for s in (1, 3):                                    # run 2 has no stimfile
+            matfile.savemat(os.path.join(root, "Etc", f"stim{s}.mat"),
+                            {"stimvol": cell_row([np.array([[3.0, 13.0, 23.0]]),
+                                                  np.array([[8.0, 18.0, 28.0]])]),
+                             "stimNames": cell_row(["A", "B"])})
+            view_set(v, "curScan", s)
+            view_set(v, "stimfilename", f"stim{s}.mat")
+        concat_tseries(v, concat_tseries(v, just_get_params=True, default_params=True))
+        view_set(v, "curGroup", 2)
+        p = event_related_glm(v, just_get_params=True, default_params=True, scan_list=[1])
+        with pytest.raises(ValueError, match="no stimfile"):
+            event_related_glm(v, p.copy(deep=False), save=False, verbose=False)
+        event_related_glm(v, p.copy(deep=False), save=False, verbose=False, matlab=True)
+        a = view_get(v, "analysis")
+        assert a.params.mrpytoolsStatistics == "matlab"
+        # glmContrastPlot's deconvolution needs the scan's segment range (an mgl stimfile's)
+        sps = list(a.params.scanParams.ravel(order="F"))
+        sp = sps[0].copy(deep=False)
+        sp.stimvolVarInfo = MatStruct(segmentBegin=1.0, segmentEnd=2.0, varname="x")
+        sps[0] = sp
+        n_warnings = len(headless_ui.warnings)
+        for record in (None, "matlab", "corrected"):
+            b = a.copy(deep=False)
+            b.params = a.params.copy(deep=False)
+            b.params.scanParams = cell_row(sps)
+            b.params.rmfield("mrpytoolsStatistics")
+            b.params.rmfield("mrpytoolsStatisticsVersion")
+            if record is not None:
+                b.params.mrpytoolsStatistics = record
+            b.name = f"glm_{record}"
+            view_set(v, "newAnalysis", b)
+            if record == "corrected":
+                with pytest.raises(ValueError, match="no stimfile"):
+                    glm_contrast_plot(v, 1, 1, 1, 1, 1)
+                continue
+            for _ in range(2):
+                spec = glm_contrast_plot(v, 1, 1, 1, 1, 1)
+                assert spec is not None
+            new = headless_ui.warnings[n_warnings:]
+            assert len(new) == 1 and new[0].startswith(f"(glmContrastPlot) The analysis glm_"
+                                                       f"{record} ")
+            assert "3 runs whose 2 stimfiles" in new[0]
+            n_warnings = len(headless_ui.warnings)
+        assert ERM.analysis_matlab_mode(MatStruct()) is True
+        assert ERM.analysis_matlab_mode(MatStruct(mrpytoolsStatistics="corrected")) is False
+    finally:
+        close_session()
+
+
+@pytest.mark.parametrize("how", ["default", "matlab", "record"])
+def test_rois_confidence_interval_single_event_designs_follow_the_detrend_switch(
+        ci_ses, monkeypatch, how):
+    """The single-event designs are detrended like the data (docs/differences.md "The model
+    detrended like the data") unless MATLAB's are asked for -- ``matlab=True``, or the analysis'
+    params recording MATLAB's statistics (mrpytoolsStatistics 'matlab'): the switch reaches
+    makescm (Deconvolution) and makeDesignMatrix (GLM; matlab=True fails there, as MATLAB)."""
+    from mrpytools.analysis import eventrelated as ERM
+    from mrpytools.analysis import glmv2 as G2
+    v, _ = ci_ses
+    seen = []
+    for mod, name in ((ERM, "make_scm"), (G2, "make_design_matrix")):
+        real = getattr(mod, name)
+        monkeypatch.setattr(mod, name, lambda *a, _real=real, _name=name, **k:
+                            seen.append((_name, k.get("fix_detrend"))) or _real(*a, **k))
+    er_params = view_get(v, "analysis").params.copy(deep=False)
+    glm_params = _glm_ap()
+    if how == "record":
+        er_params.mrpytoolsStatistics = "matlab"
+        glm_params.mrpytoolsStatistics = "matlab"
+    matlab = how == "matlab"
+    RC.rois_confidence_interval(v, bootstrap_params=BOOT, analysis_params=er_params, seed=4,
+                                matlab=matlab)
+    want = how == "default"
+    assert seen == [("make_scm", want)]
+    if not matlab:
+        RC.rois_confidence_interval(v, bootstrap_params={**BOOT, "analysisType": "GLM"},
+                                    analysis_params=glm_params, seed=3)
+        assert seen[1:] == [("make_design_matrix", want)]
 
 
 def test_rois_confidence_interval_glm_with_design_supersampling(tmp_path, monkeypatch):

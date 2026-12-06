@@ -9,7 +9,19 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-05 (night, 21:50), session 15 part 6: **loadROITSeries validated against his
+Last updated: 2026-12-06, session 16: **tutorial 4, event-related analysis (deconvolution)**, and
+the code it needed -- his answers (Decisions, "His answers on tutorial 4"): event-related with
+deconvolution first (GLM_v2 later); **the model detrended like the data by default** in
+eventRelated, the old GLM and GLM_v2 (MATLAB filters its model without the detrend concatTSeries
+applies to the data: responses biased by a few percent, 10-20 % with 'Detrend only';
+`matlab=True` reproduces MATLAB; the record `mrpytoolsStatistics` + `mrpytoolsStatisticsVersion`
+2); **getStimvol's event-time and AFNI stimfiles ported**; **set-stimfile flags a stimfile whose
+volume count does not fit its scan and skips it in its first guess**; also: stimfile pairing
+refused when runs and stimfiles don't pair (MATLAB misplaces events or crashes) and reported by
+`mrpytools check-session`, load_analysis (loadAnalysis), MATLAB's dialog titles ('Set
+parameters'), eventRelatedPlot's error bars (API). Five Fable reviews, every finding fixed;
+validation/stimvol_check.m (52 cases) waits for his MATLAB run (Open items 00000 (h)) ("What
+session 16 did"). Before: 2026-12-05 (night, 21:50), session 15 part 6: **loadROITSeries validated against his
 MATLAB** -- loadroitseries_check (87 cases, 19 of them MATLAB's crashes, as predicted) recorded
 21:43; his Mac run of 21:46 (validation/out/session15e.xml): 200 of 258 passed, the 58 failures
 all in the reference test, all from one thing -- his path's disppercent is mgl's
@@ -179,6 +191,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-06 (session 16, tutorial 4 and the event-related fixes): all sixteen parts pass, 4099 passed, 566 skipped (no data folders; the 55 stimvol reference tests wait for his MATLAB run).
    On 2026-12-05 (session 15 part 6, his loadROITSeries run read): all sixteen parts pass, 3942 passed, 511 skipped (no data folders; loadroitseries compared: 85 of 85).
    On 2026-12-05 (session 15 part 5, loadROITSeries): all sixteen parts pass, 3857 passed, 596 skipped (no data folders; the 85 loadroitseries reference tests wait for his MATLAB run).
    On 2026-12-05 (session 15 part 4, his runs read): all sixteen parts pass, 3778 passed, 511 skipped (no data folders; the suite setstimfile compared: 25 of 25).
@@ -227,6 +240,55 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 16 did (2026-12-06): tutorial 4 (event-related); the model detrend; stimfiles
+
+- **His answers** (Decisions, "His answers on tutorial 4"): tutorial 4 = event-related analysis,
+  deconvolution (eventRelated) first, GLM_v2 its own tutorial later; then, after the reviews, (1)
+  the model detrended like the data by default, (2) event-time and AFNI stimfiles ported, (3)
+  set-stimfile's volume flag and skip.
+- **docs/tutorials/04_event_related.md** (Fable writer, two reviews -- a newcomer's read, 16
+  findings, and a code review, 14 --, a reviser): link the stimfiles (`mrpytools set-stimfile`,
+  Edit > Scan > Set Stimfiles..., mrInit's popup), Concatenate Time Series, Event Related Analysis
+  (both dialogs, varname, taskNum with mgl's fixation-staircase task, hdrlen), the r2 map (its
+  noise level and spread, selection bias), eventRelatedPlot for a voxel and an ROI, a script with
+  load_roi_tseries and load_analysis (error bars by refitting the ROI's mean series), steps 1-3 as
+  a script, "Without mgl" (event times in seconds as the main route), "If something goes wrong".
+  tests/test_tutorials.py runs it end to end on a synthetic event-related subject
+  (tests/_tutorial_data.py) and checks each stage exactly against transcriptions of the MATLAB
+  processing (concatenation to float32 rounding, d.scm to 1e-12, the fit to 1e-9 noise-free) plus
+  derived statistical bounds (_Z from erfc).
+- **The model detrended like the data** (analysis/eventrelated.py `concat_detrended` /
+  `concat_filter_type` -- old concatenations without concatInfo.filterType read params.filterType
+  from their .mat, the hipassfilter rule only as fallback --, make_scm, make_glm,
+  glmv2/design.py make_design_matrix, GLM_v2's noise model, Show Design, roisConfidenceInterval,
+  Recompute): the data's steps in the data's order (detrend, filter, the projection's detrend,
+  projection, demean); estimates exact noise-free; `matlab=True` = MATLAB's model (reference tests
+  run with it); the record `mrpytoolsStatistics` now also on erAnal/glmAnal, plus
+  `mrpytoolsStatisticsVersion` = 2 (Recompute of an older 'corrected' warns that the detrend now
+  applies; Merge warns when records differ). tools/model_detrend_simulation.py documents the sizes
+  (docs/differences.md, "The model detrended like the data (2026-12-06)"). The projection's
+  non-target voxels: estimates unbiased, r2 a little lower (documented).
+- **Stimfiles** (analysis/stimvol.py): getStimvol's event-time (mylog: stimtimes_s, durations,
+  stimDurationMode, supersampling) and 'afni' (stimts) branches; a concatenation whose runs and
+  stimfiles don't pair is refused naming the runs (MATLAB: events of later runs land in earlier
+  ones, or a crash for a run linked to two), a run without events on purpose = a stimvol file with
+  `stimvol = {}`; Averages with several stimfiles as MATLAB when their events agree, refused when
+  they differ (the message names the ways out); pRF's stimulus images get the same check without
+  refusing concatenations of averages (MATLAB's pRF handles them); `matlab=True` reaches getStimvol
+  from every analysis; `mrpytools check-session` reports such sessions (the tool for existing
+  data). edit/setstimfile.py: a stimfile whose pulses differ from (totalFrames +
+  totalJunkedFrames) / volTrigRatio is flagged, and the first guess skips one with at most a
+  tenth (mrInit's rule). edit/filesave.py `load_analysis` (loadAnalysis.m; File > Analysis > Load
+  uses it). MATLAB's titles: Concatenate's and the per-scan Event Related dialog 'Set parameters',
+  the scan list 'Choose Scans'. plot/interrogators.py `event_related_error_bars` (MATLAB's
+  'Compute error bars', API only).
+- **validation/stimvol_check.m** (suite 'stimvol', tests/test_stimvol_reference.py, 55 tests
+  skipped until his run): event times, AFNI files, volTrigRatio, the pairing cases (MATLAB's
+  misplacement and crash recorded), averages, supersampling.
+- Suite: all sixteen parts pass, 4099 passed, 566 skipped (no data folders: the session-based
+  reference tests of eventRelated, the GLM and GLM_v2, which now pass matlab=True, run only on his
+  Mac).
 
 ## What session 15 part 6 did (2026-12-05, night): his loadROITSeries runs read
 
@@ -1373,7 +1435,7 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his Mac's tests pass (GUI 191 of 191; the non-GUI ones 281 of 281 at 3a0d7dc); **the click-through pending** (Open items 00000 (f)) |
 | loadROITSeries | **ported with every option** (session 15 part 5, 2026-12-05): io/roitseries.py `load_roi_tseries` = `loadROITSeries` (names, files, paths, numbers, structs, lists, the ROI dialog; scan lists; groups by number or name; loadType block/vox/none, keepNAN, matchScanNum/matchGroupNum, straightXform as Python keywords or MATLAB's getArgs strings; MATLAB's messages and return shapes), its docstring the extensive help; core/getargs.py (getArgs), get_roi_coordinates_matching; his two answers (the view's ROIs untouched; matched voxels outside the scan NaN); API only. **validated against his MATLAB** (loadroitseries_check, 87 cases, 2026-12-05 21:43: 85 of 85 reference tests after the disppercent line followed his path's mgl disppercent); his read of the help pending (Open items 00000 (g)) |
-| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Next tutorials: not chosen yet (averaging/concatenating and a corAnal suggested) |
+| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Next: GLM_v2 (his plan), then retinotopy/corAnal or pRF candidates |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
 | pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
@@ -1463,6 +1525,25 @@ their four failures):
    ```
    and his read of the help: `help(load_roi_tseries)` in Python, or `load_roi_tseries()`. (What
    he ran in MATLAB: `addpath ~/proj/mrPyTools/validation`, `loadroitseries_check`.)
+
+   (h) **Session 16 (tutorial 4; the model detrend; stimfiles)**: in MATLAB (mrLoadRet not
+   running; writes only validation/out/stimvol/, validation/reference_stimvol.mat and a temporary
+   folder it deletes), one line at a time:
+   ```matlab
+   addpath ~/proj/mrPyTools/validation
+   ```
+   ```matlab
+   stimvol_check
+   ```
+   then the whole suite on his Mac (the GUI tests included: Set Stimfiles' flag, Concatenate's
+   title, File > Analysis > Load; and the session-based MATLAB comparisons of eventRelated, the GLM
+   and GLM_v2, which now run with matlab=True and cannot run in the sandbox), venv active:
+   ```
+   python -m pytest -rs --junitxml=validation/out/session16.xml
+   ```
+   (the main session records the stimvol manifest from his file). His read of tutorial 4 and a
+   click-through on a COPY of an event-related session (steps 1-5 in the window), and his answer
+   on the Averages' tolerance (Decisions, "His answers on tutorial 4").
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -2605,6 +2686,22 @@ manifest).
   (docs/differences.md, section "setStimfile"): a link that is not a listed mgl stimfile is kept
   (-1 / "Keep: ..."), not replaced by the by-order guess; stimfile 00 not typeable; one save
   instead of one per scan; Scan Info's rows and help texts made MATLAB's.
+- **His answers on tutorial 4, 2026-12-05/06** (session 16; all his choice of the
+  recommendation): tutorial 4 = **event-related analysis**, **deconvolution** first (GLM_v2 gets its
+  own tutorial later); **the model detrended like the data by default** in eventRelated, the old
+  GLM and GLM_v2, `matlab=True` keeps MATLAB's (the bias: my simulation, peaks -1.4 % on average,
+  up to -4.3 %; events early in each run -7 %, -21 % at worst; 'Detrend only' -10 to -20 %);
+  **getStimvol's event-time and AFNI stimfiles ported**; **set-stimfile flags a stimfile whose
+  volume count does not fit its scan and its first guess skips one** (mrInit's rule). Main-session
+  / fixer calls open to his veto (docs/differences.md): the record's version field
+  (`mrpytoolsStatisticsVersion` = 2, also on 'matlab' records), Recompute of an older 'corrected'
+  warns and applies the detrend, Merge warns when records differ (no record = 'matlab'); old
+  concatInfos without filterType read params.filterType (0/1/2) from their .mat; stimfile pairing
+  refused (also the last run) with `stimvol = {}` as the way to include a run without events;
+  Averages refused when their stimfiles' events differ at all (**open question: a tolerance?**
+  MATLAB's pRF accepts images differing in < 5 % of volumes); set-stimfile's expectation (totalFrames
+  + totalJunkedFrames) / volTrigRatio; load_analysis takes an absolute path as the file and warns
+  past an unreadable one; MATLAB's dialog titles.
 - **His answers on loadROITSeries, 2026-12-05** (session 15 part 5; both his choice of the
   recommendation): (1) **the view's ROIs are never changed** -- MATLAB's getROICoordinates
   installs each ROI struct with viewSet newROI and writes the view back to MLR.views from

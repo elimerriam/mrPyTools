@@ -116,6 +116,28 @@ def test_cancel_and_scan_selection(sess3, monkeypatch):
     assert concat_tseries(v, just_get_params=True) is None
 
 
+def test_the_dialogs_have_no_title_of_their_own(tmp_path, monkeypatch):
+    """concatTSeries.m:85 and :115 call mrParamsDialog without a title: both windows are
+    mrParamsDialog's 'Set parameters' (mrParamsDialog.m:123) -- the parameters and, for scans
+    to warp, the base scan's."""
+    rng = np.random.default_rng(3)
+    a = (rng.standard_normal((6, 7, 4, T)) + 50).astype(np.float32)
+    v = make_session(str(tmp_path / "s"), [a, a], junk=0, translations=[(0, 0, 0), (2.0, 0, 0)],
+                     monkeypatch=monkeypatch)
+    try:
+        titles = []
+
+        def dialog(title, info, defaults=None, **kwargs):
+            titles.append(title)
+            return dict(defaults)
+        monkeypatch.setattr(mlr, "params_dialog", dialog)
+        monkeypatch.setattr(mlr, "ask", lambda q, c=None, d=None: [1, 2])
+        params = concat_tseries(v, just_get_params=True)
+        assert titles == ["Set parameters", "Set parameters"] and params.warpBaseScan == 1.0
+    finally:
+        mlr.reset()
+
+
 def test_concat_of_scans_with_different_sforms_asks_for_warp(tmp_path, monkeypatch):
     rng = np.random.default_rng(3)
     a = (rng.standard_normal((6, 7, 4, T)) + 50).astype(np.float32)

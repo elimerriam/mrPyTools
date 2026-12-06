@@ -15,9 +15,14 @@ input prints them so), the session folder's path replaced, and three kinds of MA
 depend on the machine left out: saveSession's 'Warning: overwriting mrSession.mat' (verbose
 'Yes'), mlrPath's and mrGlobals' first-time messages. The port's own help lines (after MATLAB's
 three, before the question: how many numbers, -1, the guesses by order, a stimfile 00) are left
-out of its own."""
+out of its own, and so are its volume flags (port only, 2026-12-06: after a listing, a line per
+scan whose stimfile counted another number of volumes than the scan has -- recognised by their
+exact form, VOLUME_FLAG, by _without_volume_flags; the flags themselves are checked where the
+port's behaviour is MATLAB's). No case's stimfile has at most a tenth of its scan's volumes, so
+the port's guesses by order, which skip such a stimfile, are MATLAB's in every case."""
 
 import os
+import re
 import shutil
 
 import numpy as np
@@ -129,9 +134,43 @@ def _without_port_help(lines) -> list:
     return out
 
 
-def _run(root, answers):
+#: the port's volume flag (port only, 2026-12-06; docs/differences.md "setStimfile"): the line
+#: after a listing for a scan whose stimfile counted another number of volumes than the scan
+#: has -- these forms exactly (edit/setstimfile.py FEWER_LINE, MORE_LINE; PULSES_LINE for a scan
+#: with totalJunkedFrames or a volTrigRatio, mgl's ignored pulses after it; and the line for a
+#: stimfile not compared), which no line of MATLAB's has
+#: (test_no_matlab_line_has_the_volume_flags_form)
+VOLUME_FLAG = re.compile(r"Scan \d+ has \S+ volumes?, junk frames included(?:, .*)?(?:, but|: its "
+                         r"stimfile should count \S+ volume pulses, but) \S+ counted \S+ "
+                         r"\((?:a stopped run, missed volume pulses|extra volume pulses) or "
+                         r"another run's stimfile\?\)(?: -- mgl ignored .*)?"
+                         r"|Scan \d+: the \S+ volume pulses \S+ counted are not compared with "
+                         r"the scan, as .*")
+
+
+def _without_volume_flags(lines) -> list:
+    """The transcript without the port's volume flags (:data:`VOLUME_FLAG`), every other line as
+    it is."""
+    return [line for line in lines if not VOLUME_FLAG.fullmatch(line)]
+
+
+def _volume_flags(lines) -> list:
+    """The port's volume flags of a transcript, in order."""
+    return [line for line in lines if VOLUME_FLAG.fullmatch(line)]
+
+
+def _flag(scan, name, frames, volumes) -> str:
+    """The volume flag of scan ``scan`` (``frames`` volumes) and its stimfile ``name``
+    (``volumes`` counted), written out."""
+    why = ("a stopped run, missed volume pulses" if volumes < frames else "extra volume pulses")
+    return (f"Scan {scan} has {frames} volumes, junk frames included, but {name} counted "
+            f"{volumes} ({why} or another run's stimfile?)")
+
+
+def _run_with_flags(root, answers):
     """set_stimfile with ``answers``: (its result, its transcript as lines -- each prompt with
-    its answer, the port's own help lines left out --, the answers left)."""
+    its answer, the port's own help lines and volume flags left out --, the answers left, the
+    volume flags left out)."""
     lines, left = [], list(answers)
 
     def ask(prompt):
@@ -142,7 +181,14 @@ def _run(root, answers):
     def out(text):
         lines.extend(str(text).split("\n"))
     result = SS.set_stimfile(root, ask=ask, out=out)
-    return result, _without_port_help(lines), left
+    lines = _without_port_help(lines)
+    return result, _without_volume_flags(lines), left, _volume_flags(lines)
+
+
+def _run(root, answers):
+    """:func:`_run_with_flags` without the flags: (result, transcript, answers left)."""
+    result, lines, left, _ = _run_with_flags(root, answers)
+    return result, lines, left
 
 
 def _matlab(c, root):
@@ -200,11 +246,26 @@ def test_group_info_matches_matlab(ref, tmp_path):
         assert sum(line.startswith("   StimFilename: ") for line in lines) == 3
 
 
+#: the volume flags the port prints in the cases of SAME (port only: left out of the comparison
+#: with MATLAB's printout, and checked here): (scan, stimfile, the scan's totalFrames, the
+#: stimfile's count), in the order printed -- the session's scans have 10, 12, 8 and 6 frames,
+#: stimfiles 1-3 counted 10, 12 and 8 (scans 1-3's: the start, [1 2 3 0], gets none)
+FLAGS = {
+    "change": [(1, S2, 10, 12), (2, S1, 12, 10), (4, S3, 6, 8)],                # [2 1 0 3]
+    "existing": [(1, S2, 10, 12), (2, S1, 12, 10), (4, S3, 6, 8),               # the links
+                 (1, S3, 10, 8), (2, S3, 12, 8), (4, S3, 6, 8)],                # [3 3 3 3]
+    "forms": [(2, S1, 12, 10), (3, S2, 8, 12), (4, S3, 6, 8),                   # [0 1:3]
+              (1, S3, 10, 8), (3, S1, 8, 10),                                   # 3,2,1,0
+              (4, S3, 6, 8)],                                                   # 1 2 0 3
+    "quit": [(1, S2, 10, 12), (2, S1, 12, 10), (4, S3, 6, 8)]}                  # [2 1 0 3]
+
+
 @pytest.mark.parametrize("label", SAME)
 def test_the_same_text_and_links_as_matlab(cases, tmp_path, label):
     """Where the port's behaviour is MATLAB's -- the start accepted, an array and y, the start
     from existing links, MATLAB's forms of an array, q, no stimfile, no mrSession.mat -- its
-    printout and the links it saves are MATLAB's."""
+    printout and the links it saves are MATLAB's; its volume flags, left out of the comparison,
+    are those of FLAGS."""
     c = cases[label]
     _no_error(c)
     answers = _texts(c.answers)
@@ -213,12 +274,34 @@ def test_the_same_text_and_links_as_matlab(cases, tmp_path, label):
         os.makedirs(root)
     else:
         root = _case_session(tmp_path, c)
-    result, lines, left = _run(root, answers)
+    result, lines, left, flags = _run_with_flags(root, answers)
     assert left == [] and _asked(c) == len(answers)
     assert lines == _matlab(c, root)
+    assert flags == [_flag(*f) for f in FLAGS.get(label, [])]
     if label != "noSession":
         assert _links(root) == _texts(c.links)
         assert (result is None) == (SAVING not in lines)
+
+
+def test_no_matlab_line_has_the_volume_flags_form(cases):
+    """_without_volume_flags removes the port's flags only: no line MATLAB printed in any case
+    has their form, and both of the port's forms (edit/setstimfile.py FEWER_LINE, MORE_LINE)
+    have it."""
+    for c in cases.values():
+        assert _volume_flags(_lines(c.printed)) == [], c.label
+    for form in (SS.FEWER_LINE, SS.MORE_LINE):
+        line = form.format(scan=3, frames="128 volumes", name="261211_stim03.mat", volumes="9")
+        assert VOLUME_FLAG.fullmatch(line) and _without_volume_flags(["x", line]) == ["x"]
+    line = SS.PULSES_LINE.format(scan=3, frames="96 volumes", how="plus 4 discarded before "
+                                 "(totalJunkedFrames)", pulses="100", name="261211_stim03.mat",
+                                 volumes="9", why=SS.FEWER_WHY)
+    assert VOLUME_FLAG.fullmatch(line) and VOLUME_FLAG.fullmatch(
+        line + " -- mgl ignored the run's first 2 volume pulses (ignoreInitialVols) and did not "
+        "count them")
+    assert _flag(3, S1, 128, 9) == SS.FEWER_LINE.format(scan=3, frames="128 volumes", name=S1,
+                                                        volumes="9")
+    assert _flag(1, S2, 10, 12) == SS.MORE_LINE.format(scan=1, frames="10 volumes", name=S2,
+                                                       volumes="12")
 
 
 def test_enter_matlab_saves_what_it_shows_the_port_asks_again(cases, tmp_path):

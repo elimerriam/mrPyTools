@@ -106,13 +106,21 @@ def test_stimvols_stay_inside_their_runs(er_view, monkeypatch):
 # --------------------------------------------------------------------------------- makescm
 @pytest.mark.session
 def test_design_matrix_matches_matlab(er_view, stored, monkeypatch):
-    """makescm with applyFiltering reproduces the stored (hipass filtered) design matrix."""
+    """makescm with applyFiltering reproduces the stored (hipass filtered) design matrix -- with
+    ``fix_detrend=False``: MATLAB's makescm. The port's default design also gets the linear
+    detrend concatTSeries applied to the data (docs/differences.md "The model detrended like the
+    data"): it differs from MATLAB's exactly when the concatenation detrended."""
+    from mrpytools.analysis.eventrelated import concat_detrended
     monkeypatch.setattr(mlr, "disp", lambda m: None)
     d = get_stimvol(_d_without_data(er_view), VARNAME)
-    d = make_scm(d, int(np.ceil(HDRLEN_SECONDS / d.tr)), True)
+    hdrlen = int(np.ceil(HDRLEN_SECONDS / d.tr))
+    fixed = make_scm(d.copy(deep=False), hdrlen, True)
+    d = make_scm(d, hdrlen, True, fix_detrend=False)
     assert d.nhdr == stored.nhdr and d.hdrlen == stored.hdrlen
     assert np.asarray(d.scm).shape == stored.scm.shape
     assert np.abs(np.asarray(d.scm) - stored.scm).max() < 1e-12
+    differs = np.abs(np.asarray(fixed.scm) - stored.scm).max() > 1e-6
+    assert bool(differs) is concat_detrended(d.concatInfo)
 
 
 @pytest.mark.session
@@ -124,7 +132,8 @@ def test_hdrlen_is_rounded_up_in_volumes(er_view, stored):
 # ----------------------------------------------------------------------------------- getr2
 @pytest.mark.session
 def test_estimates_match_matlab(er_view, stored, monkeypatch):
-    """ehdr, ehdrste and r2 recomputed from the time series match the stored analysis.
+    """ehdr, ehdrste and r2 recomputed from the time series match the stored analysis -- with
+    MATLAB's model (``fix_detrend=False``, what ``event_related(..., matlab=True)`` uses).
 
     MATLAB stores them as single precision, so the two can differ by one ulp of float32 where
     the double-precision sums happened to land on either side of a rounding boundary.
@@ -138,7 +147,7 @@ def test_estimates_match_matlab(er_view, stored, monkeypatch):
     for s in slices:
         d = load_scan(er_view, 1, None, [s, s])
         d.stimvol = d0.stimvol
-        d = make_scm(d, int(np.ceil(HDRLEN_SECONDS / d.tr)), True)
+        d = make_scm(d, int(np.ceil(HDRLEN_SECONDS / d.tr)), True, fix_detrend=False)
         d = get_r2(d, verbose=False)
         for name, got, want in (("ehdr", d.ehdr[:, :, 0], stored.ehdr[:, :, s - 1]),
                                 ("ehdrste", d.ehdrste[:, :, 0], stored.ehdrste[:, :, s - 1]),
@@ -396,3 +405,60 @@ def test_params_dialog_round_matches_matlab():
     assert parse_value(one, "0.49999999999999994", 1.0) == 0.0
     three = parse_params_info([["n", 0.0, "round=3"]])[0]
     assert parse_value(three, "1.23456", 0.0) == pytest.approx(1.23)
+
+
+# ------------------------------------------- the analyses' matlab=True reaches getStimvol
+def test_the_analyses_matlab_switch_reaches_get_stimvol(tmp_path, monkeypatch):
+    """A concatenation of three runs whose second has no stimfile: getStimvol refuses it by
+    default (analysis/stimvol.py), MATLAB's takes the two stimfiles in order -- run 3's events
+    put into run 2, none in run 3. eventRelated, eventRelatedGlm and GLM_v2's glmAnalysis
+    refuse it by default and, with ``matlab=True``, compute with MATLAB's events, as MATLAB
+    does (recorded 'matlab'); stimvol.py's module switch still decides a default run."""
+    from _session_factory import make_session
+    from mrpytools.analysis import stimvol as SV
+    from mrpytools.analysis.concat import concat_tseries
+    from mrpytools.analysis.eventrelated import default_eventrelated_params, event_related
+    from mrpytools.analysis.glm import event_related_glm
+    from mrpytools.analysis.glmv2 import analysis as GA
+    from mrpytools.analysis.glmv2.dialogs import glm_analysis_gui
+    from mrpytools.mlab import as_cell_items, cell_row
+    rng = np.random.default_rng(3)
+    datas = [(1000 + rng.standard_normal((2, 2, 1, 40))).astype(np.float32) for _ in range(3)]
+    root = str(tmp_path / "s")
+    v = make_session(root, datas, junk=0, tr=1.5, monkeypatch=monkeypatch)
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    try:
+        os.makedirs(os.path.join(root, "Etc"))
+        for s, shift in ((1, 0.0), (3, 2.0)):                   # run 2 has no stimfile
+            matfile.savemat(os.path.join(root, "Etc", f"stim{s}.mat"),
+                            {"stimvol": cell_row([np.array([[3.0, 13.0, 23.0]]) + shift,
+                                                  np.array([[8.0, 18.0, 28.0]]) + shift]),
+                             "stimNames": cell_row(["A", "B"])})
+            view_set(v, "curScan", s)
+            view_set(v, "stimfilename", f"stim{s}.mat")
+        concat_tseries(v, concat_tseries(v, just_get_params=True, default_params=True))
+        view_set(v, "curGroup", 2)
+        matlab_events = [np.array([3.0, 13.0, 23.0, 45.0, 55.0, 65.0]),
+                         np.array([8.0, 18.0, 28.0, 50.0, 60.0, 70.0])]
+        er = default_eventrelated_params(v, "Concatenation", scan_list=[1], hdrlen=6.0)
+        glm = event_related_glm(v, just_get_params=True, default_params=True, scan_list=[1])
+        v2 = glm_analysis_gui(v, default_params=True, group_name="Concatenation", scan_list=[1],
+                              matlab=True)
+        for run, params in ((event_related, er), (event_related_glm, glm),
+                            (GA.glm_analysis, v2)):
+            kw = {"save": False} if run is GA.glm_analysis else {"save": False, "verbose": False}
+            with pytest.raises(ValueError, match="has no stimfile"):
+                run(v, params.copy(deep=False), **kw)
+            run(v, params.copy(deep=False), matlab=True, **kw)
+            a = view_get(v, "analysis")
+            assert a.params.mrpytoolsStatistics == "matlab", run
+            got = [np.ravel(np.asarray(s, dtype=float)) for s in as_cell_items(a.d[0, 0].stimvol)]
+            assert len(got) == 2, run
+            for g, w in zip(got, matlab_events):
+                np.testing.assert_array_equal(g, w)
+        # stimvol.py's module switch decides a default run (matlab=False passes None)
+        monkeypatch.setattr(SV, "MATLAB_STIMFILES_IN_ORDER", True)
+        event_related(v, er.copy(deep=False), save=False, verbose=False)
+        assert view_get(v, "analysis").params.mrpytoolsStatistics == "corrected"
+    finally:
+        close_session()

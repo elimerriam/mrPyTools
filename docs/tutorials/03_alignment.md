@@ -374,6 +374,6 @@ writes the groups you tick and leaves the others as they are.
 
 ## What's next
 
-The session is aligned and motion-corrected. The next tutorials will cover averaging and
-concatenating runs, and a first analysis: a correlation (retinotopy) analysis drawn on the
-canonical volume.
+The session is aligned and motion-corrected. [Tutorial 4](04_event_related.md) concatenates the
+runs of an event-related experiment and estimates the response to each of its conditions, shown
+on the canonical volume.

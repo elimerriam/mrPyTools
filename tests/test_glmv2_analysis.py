@@ -14,7 +14,9 @@ and their concatenation (concatTSeries: detrended, high-pass filtered, percent s
   swapped out) and run_stages install the same analysis bit for bit; Cancel after the first
   block leaves view and session unchanged; refused options are refused before anything is read.
 * The statistics switch (``matlab``) -- to the dialogs and every switch of the core, both ways --,
-  its record (kept by Recompute), the percentSignal warning, merging with a saved analysis (and
+  its record (kept by Recompute) and the record's version (Recompute's warning for a 'corrected'
+  without one, Merge's for analyses computed another way), the percentSignal warning, merging
+  with a saved analysis (and
   the refusal to merge into a file another function made: eventRelatedGlm's recomputed),
   Recompute (also of an erAnal, which becomes a GLM_v2 analysis as in MATLAB with GLM_v2), the
   crash fixes (statistic ranges pooled over boxes that differ, all-NaN estimates) and the menu
@@ -726,8 +728,10 @@ def test_single_precision(ses):
 # ============================================================================ statistics switch
 def test_matlab_switch_and_its_record(cses):
     """On a concatenation the default statistics use the effective degrees of freedom, MATLAB's
-    (matlab=True) n - p - 1; the estimates and r2 are the same; the record says which, and a
-    record given in the params is replaced."""
+    (matlab=True) n - p - 1, and the default design is detrended like the data (concatTSeries'
+    defaults detrended the runs: docs/differences.md "The model detrended like the data"), so
+    the estimates and r2 differ too -- with MATLAB's design and the default statistics they
+    are MATLAB's; the record says which, and a record given in the params is replaced."""
     v = cses.v
     p = _with_ftests(_params(v, "Concatenation", outputStatistic=1.0), np.eye(2))
     p.mrpytoolsStatistics = "matlab"                           # a stale record
@@ -745,14 +749,30 @@ def test_matlab_switch_and_its_record(cses):
     assert out.mrpytoolsStatistics == "matlab" and GA.is_matlab_statistics(a2.params)
     d2 = a2.d[0, 0]
     assert float(d2.rdf) == n - k - 1 and "noiseModel" not in d2
-    assert np.array_equal(d1.ehdr, d2.ehdr, equal_nan=True)
+    # the designs: MATLAB's makeDesignMatrix (filter only) and the detrended one
+    assert np.abs(np.asarray(d1.scm) - np.asarray(d2.scm)).max() > 1e-4
+    assert not np.allclose(d1.ehdr, d2.ehdr, equal_nan=True)
     for name in ("r2", "A", "B"):
-        assert np.array_equal(o1[name].data[0, 0], o2[name].data[0, 0], equal_nan=True)
+        assert not np.allclose(o1[name].data[0, 0], o2[name].data[0, 0], equal_nan=True), name
     assert not np.allclose(o1["T (A)"].data[0, 0], o2["T (A)"].data[0, 0], equal_nan=True)
+    # MATLAB's design with the default statistics: MATLAB's estimates and r2 again, bit for bit
+    real = GA.statistics_switches
+    try:
+        GA.statistics_switches = lambda matlab=False: dict(real(matlab), fix_detrend=False)
+        GA.glm_analysis(v, p.copy(deep=False), save=False)
+    finally:
+        GA.statistics_switches = real
+    a3, o3 = view_get(v, "analysis"), _overlays(v)
+    assert np.array_equal(a3.d[0, 0].scm, d2.scm) and "noiseModel" in a3.d[0, 0]
+    assert np.array_equal(a3.d[0, 0].ehdr, d2.ehdr, equal_nan=True)
+    for name in ("r2", "A", "B"):
+        assert np.array_equal(o3[name].data[0, 0], o2[name].data[0, 0], equal_nan=True)
     assert GA.statistics_switches(True)["rdf_mode"] == "matlab"
+    assert GA.statistics_switches(True)["fix_detrend"] is False
     assert GA.statistics_switches(False) == {
         "rdf_mode": "effective", "or_t_statistic": "equivalent", "multistage_step_up": "adjusted",
-        "fix_run_spill": True, "fix_contingent_popups": True, "fix_contrast_ste_order": True}
+        "fix_run_spill": True, "fix_detrend": True, "fix_contingent_popups": True,
+        "fix_contrast_ste_order": True}
 
 
 def test_a_concatenation_whose_percent_signal_is_unknown_is_said(cses, headless_ui):
@@ -792,7 +812,7 @@ def test_the_switch_reaches_the_dialogs_and_the_core(cses, monkeypatch, matlab):
         statistics as GS
     seen = {}
     for mod, name, keys in ((D, "glm_analysis_gui", ("fix_contingent_popups",)),
-                            (GD, "make_design_matrix", ("fix_run_spill",)),
+                            (GD, "make_design_matrix", ("fix_run_spill", "fix_detrend")),
                             (GS, "get_glm_statistics", ("or_t_statistic", "rdf_mode")),
                             (GJ, "transform_statistic", ("multistage_step_up",))):
         real = getattr(mod, name)
@@ -808,12 +828,12 @@ def test_the_switch_reaches_the_dialogs_and_the_core(cses, monkeypatch, matlab):
     assert out.mrpytoolsStatistics == ("matlab" if matlab else "corrected")
     if matlab:
         want = {"glm_analysis_gui": {"fix_contingent_popups": False},
-                "make_design_matrix": {"fix_run_spill": False},
+                "make_design_matrix": {"fix_run_spill": False, "fix_detrend": False},
                 "get_glm_statistics": {"or_t_statistic": "sqrtF", "rdf_mode": "matlab"},
                 "transform_statistic": {"multistage_step_up": "matlab"}}
     else:
         want = {"glm_analysis_gui": {"fix_contingent_popups": True},
-                "make_design_matrix": {"fix_run_spill": True},
+                "make_design_matrix": {"fix_run_spill": True, "fix_detrend": True},
                 "get_glm_statistics": {"or_t_statistic": "equivalent", "rdf_mode": "effective"},
                 "transform_statistic": {"multistage_step_up": "adjusted"}}
     assert seen == want
@@ -870,12 +890,14 @@ def test_recompute_keeps_the_statistics_the_analysis_records(cses, monkeypatch, 
     before = copy.deepcopy(view_get(v, "analysis"))
     record = "matlab" if matlab else "corrected"
     assert before.params.mrpytoolsStatistics == record
-    seen = []
+    seen, seen_matlab = [], []
     real_gui = D.glm_analysis_gui
     monkeypatch.setattr(D, "glm_analysis_gui",
-                        lambda *a, **k: seen.append(k["fix_contingent_popups"]) or real_gui(*a, **k))
+                        lambda *a, **k: seen.append(k["fix_contingent_popups"])
+                        or seen_matlab.append(k.get("matlab")) or real_gui(*a, **k))
     out = R.recompute_analysis(v)                               # (saves, into the tmp session)
     assert out.result.mrpytoolsStatistics == record and seen == [not matlab]
+    assert seen_matlab == [matlab]                  # (Show Design and getStimvol: the record's)
     after = view_get(v, "analysis")
     assert after.params.mrpytoolsStatistics == record
     d = after.d[0, 0]
@@ -893,6 +915,118 @@ def test_recompute_keeps_the_statistics_the_analysis_records(cses, monkeypatch, 
     assert out.mrpytoolsStatistics == "corrected" and seen[-1] is True
     assert "noiseModel" in view_get(v, "analysis").d[0, 0]
     assert os.stat(path).st_mtime_ns == stamp
+
+
+@pytest.mark.parametrize("matlab", [False, True])
+def test_the_record_has_a_version(ses, matlab):
+    """Every analysis that records its statistics also records the record's version
+    (mrpytoolsStatisticsVersion 2 since 2026-12-06, when 'corrected' came to include the model
+    detrend), 'matlab' too; a version given in the params is replaced, as the record is."""
+    from mrpytools.analysis.glm import event_related_glm
+    v = ses.v
+    p = _params(v, scans=[1])
+    p.mrpytoolsStatisticsVersion = 1.0                          # a stale version
+    out = GA.glm_analysis(v, p, save=False, matlab=matlab)
+    assert out.mrpytoolsStatisticsVersion == 2.0 == GA.STATISTICS_VERSION
+    er = ER.default_eventrelated_params(v, "Raw", scan_list=[1], hdrlen=6.0, save_name="er")
+    er.mrpytoolsStatisticsVersion = 1.0
+    ER.event_related(v, er, save=False, matlab=matlab)
+    a = view_get(v, "analysis")
+    assert a.params.mrpytoolsStatisticsVersion == 2.0
+    g = event_related_glm(v, just_get_params=True, default_params=True, scan_list=[1])
+    event_related_glm(v, g, save=False, verbose=False, matlab=matlab)
+    a = view_get(v, "analysis")
+    assert a.params.mrpytoolsStatisticsVersion == 2.0
+    assert a.params.mrpytoolsStatistics == ("matlab" if matlab else "corrected")
+    assert ER.statistics_record_of(a.params) == ("matlab" if matlab else "corrected", 2)
+
+
+def test_recompute_of_a_corrected_record_without_version_says_it_detrends_now(
+        cses, monkeypatch, headless_ui):
+    """A GLM_v2 analysis recorded 'corrected' before 2026-12-06 (no mrpytoolsStatisticsVersion)
+    was computed with MATLAB's undetrended design; Recompute applies the current default -- the
+    design detrended like the data -- and says so before computing, naming the scans whose
+    design changes (a concatenation detrended by concatTSeries, highpassDesign on) and how to
+    keep MATLAB's model; the analysis is then recorded with the version. A versioned record,
+    or a scan the detrend does not change (not a concatenation), gets no warning."""
+    v = cses.v
+    mlr.warn = headless_ui.warn
+    GA.glm_analysis(v, _params(v, "Concatenation"), save=False)
+    old = copy.deepcopy(view_get(v, "analysis"))
+    old.params.rmfield(GA.STATISTICS_VERSION_FIELD)            # as before 2026-12-06
+    calls = []
+    real = GA.glm_analysis
+    monkeypatch.setattr(GA, "glm_analysis", lambda *a, **k: calls.append(
+        len(headless_ui.warnings)) or real(*a, **k))
+    with pytest.warns(UserWarning, match="detrended like the data"):
+        out = GA.recompute_glm_analysis(v, old, save=False)
+    text = headless_ui.warnings[-1]
+    assert calls == [len(headless_ui.warnings)]                 # said before computing
+    assert text.startswith("(glmAnalysis) GLM records the statistics 'corrected' without a "
+                           "version")
+    assert "changes the design of scan 1" in text and "matlab=True" in text
+    assert out.mrpytoolsStatistics == "corrected" and out.mrpytoolsStatisticsVersion == 2.0
+    # a versioned record: no warning
+    n = len(headless_ui.warnings)
+    GA.recompute_glm_analysis(v, view_get(v, "analysis"), save=False)
+    assert len(headless_ui.warnings) == n
+    # not a concatenation: the detrend changes nothing, nothing said
+    view_set(v, "curGroup", 1)
+    GA.glm_analysis(v, _params(v, "Raw", scans=[1]), save=False)
+    raw = copy.deepcopy(view_get(v, "analysis"))
+    raw.params.rmfield(GA.STATISTICS_VERSION_FIELD)
+    GA.recompute_glm_analysis(v, raw, save=False)
+    assert len(headless_ui.warnings) == n
+
+
+def test_merging_analyses_computed_another_way_warns(ses, headless_ui):
+    """saveAnalysis' Merge joins the saved analysis' scans and the new ones under the new
+    record; when the two were computed another way -- a 'corrected' saved before 2026-12-06
+    (no version), or an erAnal MATLAB made (no record) merged with the port's -- a warning names
+    both records and the saved scans that keep the other computation."""
+    v = ses.v
+    mlr.warn = headless_ui.warn
+    GA.glm_analysis(v, _params(v, scans=[1]))                  # saved, into the tmp session
+    path = os.path.join(ses.root, "Raw", "glmAnalStats", "GLM.mat")
+    mat = matfile.loadmat(path)
+    a = mat["GLM"].copy(deep=False)
+    a.params = a.params.copy(deep=False)
+    a.params.rmfield(GA.STATISTICS_VERSION_FIELD)
+    mat["GLM"] = a
+    matfile.savemat(path, mat)
+    with pytest.warns(UserWarning, match="Merging into the saved analysis"):
+        GA.glm_analysis(v, _params(v, scans=[2]))
+    text = headless_ui.warnings[-1]
+    assert "'corrected' without a version" in text and "'corrected', version 2" in text
+    assert "(scan 1)" in text
+    merged = matfile.loadmat(path)["GLM"]
+    assert merged.params.mrpytoolsStatisticsVersion == 2.0     # (the new record)
+    # the same computation (scan 1 again, over the merged file): nothing said
+    n = len(headless_ui.warnings)
+    GA.glm_analysis(v, _params(v, scans=[1]))
+    assert len(headless_ui.warnings) == n
+    # an erAnal MATLAB made (no record) merged with the port's
+    er = ER.default_eventrelated_params(v, "Raw", scan_list=[1], hdrlen=6.0, save_name="er")
+    ER.event_related(v, er)
+    er_path = os.path.join(ses.root, "Raw", "erAnal", "er.mat")
+    mat = matfile.loadmat(er_path)
+    a = mat["er"].copy(deep=False)
+    a.params = a.params.copy(deep=False)
+    a.params.rmfield(GA.STATISTICS_FIELD)
+    a.params.rmfield(GA.STATISTICS_VERSION_FIELD)
+    mat["er"] = a
+    matfile.savemat(er_path, mat)
+    er2 = ER.default_eventrelated_params(v, "Raw", scan_list=[2], hdrlen=6.0, save_name="er")
+    with pytest.warns(UserWarning, match="Merging into the saved analysis"):
+        ER.event_related(v, er2)
+    text = headless_ui.warnings[-1]
+    assert "no mrpytoolsStatistics record" in text and "'corrected', version 2" in text
+    # MATLAB's statistics merged into an analysis MATLAB made: computed alike, nothing said
+    n = len(headless_ui.warnings)
+    mat["er"] = a
+    matfile.savemat(er_path, mat)
+    ER.event_related(v, er2.copy(deep=False), matlab=True)
+    assert len(headless_ui.warnings) == n
 
 
 def test_recompute_hands_the_runner_on(ses, monkeypatch):
@@ -923,6 +1057,40 @@ def test_recompute_of_an_eranal_makes_a_glm_v2_analysis(ses):
         ("er", "deconvAnal", "glmAnalysis", "glmAnalysisGUI")
     assert view_get(v, "numberofAnalyses") == 1 and R.check_analysis_struct(a) == []
     assert a.params.hrfModel == "hrfDeconvolution"
+
+
+@pytest.mark.parametrize("matlab", [False, True])
+def test_recompute_of_an_eranal_keeps_the_model_it_records(cses, matlab):
+    """An erAnal of the concatenation (concatTSeries' defaults: detrended) computed with the
+    port's model -- detrended like the data -- or with MATLAB's (``matlab=True``) records which
+    (params.mrpytoolsStatistics, docs/differences.md "The model detrended like the data");
+    GLM_v2's Recompute, which makes it an hrfDeconvolution GLM, reads the record: its design is
+    the erAnal's own (makescm's and makeDesignMatrix's deconvolution designs agree), detrended
+    exactly when the erAnal's was, and the record is kept."""
+    v = cses.v
+    record = "matlab" if matlab else "corrected"
+    er = ER.default_eventrelated_params(v, "Concatenation", scan_list=[1], hdrlen=6.0,
+                                        save_name="er")
+    ER.event_related(v, er, save=False, matlab=matlab)
+    a = view_get(v, "analysis")
+    assert a.params.mrpytoolsStatistics == record
+    er_scm = np.asarray(a.d[0, 0].scm)
+    other = ER.default_eventrelated_params(v, "Concatenation", scan_list=[1], hdrlen=6.0,
+                                           save_name="other")
+    ER.event_related(v, other, save=False, matlab=not matlab)
+    assert np.abs(np.asarray(view_get(v, "analysis").d[0, 0].scm) - er_scm).max() > 1e-4
+    view_set(v, "deleteAnalysis", view_get(v, "analysisNum", "other"))
+    view_set(v, "curAnalysis", view_get(v, "analysisNum", "er"))
+    out = R.recompute_analysis(v)                           # (saves, into the tmp session)
+    assert out.analysis_type.name == "glmAnalysis"
+    b = view_get(v, "analysis")
+    assert b.type == "deconvAnal" and b.params.mrpytoolsStatistics == record
+    assert GA.is_matlab_statistics(b.params) is matlab
+    # (GLM_v2's deconvolution takes its dialog's 25 s, 17 lags per EV: the erAnal's 4 lags are
+    # its first 4 columns of each EV, each lag's column made on its own)
+    scm = np.asarray(b.d[0, 0].scm)
+    assert scm.shape[1] == 2 * 17
+    np.testing.assert_allclose(scm[:, [0, 1, 2, 3, 17, 18, 19, 20]], er_scm, rtol=0, atol=1e-12)
 
 
 def test_an_eventrelatedglm_analysis_recomputed_is_not_merged_into_its_file(ses, monkeypatch,
