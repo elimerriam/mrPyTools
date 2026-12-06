@@ -1,5 +1,5 @@
 """Small mrTools utilities: fixBadChars, getLastDir, stripext/getext/setext, datestr(now),
-mrStr2num (and the MATLAB str2num it calls).
+mrStr2num (and the MATLAB str2num it calls), disppercent's elapsed-time text.
 
 Each function is a port of the MATLAB function of the same name (mrUtilities/...). MATLAB's
 colormaps (jet, hot, hsv, gray) now live in :mod:`mrpytools.mlab` and color2RGB with the
@@ -15,11 +15,12 @@ import re
 import numpy as np
 
 from ..mlab import gray, hot, hsv, jet                      # noqa: F401  (re-exported)
+from ..mlab import mround
 from .colormaps import COLOR_NAMES, color2rgb               # noqa: F401  (re-exported)
 
 __all__ = [
     "fix_bad_chars", "get_last_dir", "stripext", "datestr_now", "jet", "hot", "hsv", "gray",
-    "color2rgb", "COLOR_NAMES", "str2num", "mr_str2num",
+    "color2rgb", "COLOR_NAMES", "str2num", "mr_str2num", "disppercent_time",
 ]
 
 _FIX_LIST = [
@@ -92,6 +93,27 @@ def datestr_now(t: _dt.datetime | None = None) -> str:
     """MATLAB ``datestr(now)`` -> 'dd-mmm-yyyy HH:MM:SS' (English month names)."""
     t = t or _dt.datetime.now()
     return f"{t.day:02d}-{_MONTHS[t.month - 1]}-{t.year:04d} {t.hour:02d}:{t.minute:02d}:{t.second:02d}"
+
+
+def disppercent_time(elapsed: float) -> str:
+    """The time text of ``disppercent(inf)`` (mrUtilities/MatlabUtilities/disppercent.m:79-97),
+    which ends a progress line with 'took <text>': '0 secs 52 ms'; past a minute '2 min 5 secs 3
+    ms'; past an hour '1 hours 3 min 0 secs 999 ms'. As MATLAB's: the milliseconds are rounded
+    (half away from zero) separately from the whole seconds, so 0.9996 s is '0 secs 1000 ms', and
+    the minutes start only above 60 seconds ('60 secs 0 ms'), the hours above 60 minutes. (Not
+    mlrDispElapsedTime's text, which analysis/prf/driver.py ``elapsed_text`` ports.)"""
+    elapsed = float(elapsed)
+    numms = int(mround(1000.0 * (elapsed - np.floor(elapsed))))
+    numsecs = int(np.floor(elapsed))
+    if numsecs > 60:
+        nummin = numsecs // 60
+        numsecs -= nummin * 60
+        if nummin > 60:
+            numhours = nummin // 60
+            nummin -= numhours * 60
+            return f"{numhours} hours {nummin} min {numsecs} secs {numms} ms"
+        return f"{nummin} min {numsecs} secs {numms} ms"
+    return f"{numsecs} secs {numms} ms"
 
 
 # ----------------------------------------------------------------------------------------------

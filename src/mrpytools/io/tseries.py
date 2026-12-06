@@ -1,6 +1,6 @@
-"""``File/loadTSeries.m`` and ``File/loadROITSeries.m`` (single-ROI, single-scan form);
-``saveNewTSeries.m`` with ``copyNiftiFile.m`` and ``linkFile.m`` (a new scan from an array or a
-file), and saveTSeries' append."""
+"""``File/loadTSeries.m``; ``saveNewTSeries.m`` with ``copyNiftiFile.m`` and ``linkFile.m`` (a new
+scan from an array or a file), and saveTSeries' append. ``File/loadROITSeries.m`` is
+io/roitseries.py (:func:`load_roi_tseries` here hands over to it)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import numpy as np
 
 from ..core.mlr import mlr
 from ..core.prefs import get_pref
-from ..core.roi_coords import get_roi_coordinates
 from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, is_empty
 from ..io.nifti import read_nifti
@@ -69,69 +68,15 @@ def read_tseries(path, slice_=None, frame=None, x=None, y=None, precision="doubl
     return data
 
 
-def load_roi_tseries(v, roi_num, scan=None, group=None, keep_nan=False, load_type="block",
-                     straight_xform=False):
-    """``roi = loadROITSeries(view,roiNum,scan,group,...)`` for one ROI of the view and one scan.
-
-    Returns a MatStruct: the ROI's fields plus ``scanNum``, ``groupNum``, ``scanCoords`` (3 x n),
-    ``scan2roi``, ``n``, ``tSeries`` (n x totalFrames; voxels with NaNs are dropped unless
-    ``keep_nan``), ``concatInfo``, ``framePeriod``, ``nFrames``. ``load_type='none'`` skips the
-    time series. ``tSeries`` is double with the default 'block' load whatever the
-    defaultPrecision preference (loadROITSeries copies the block's voxels into an array it made
-    with ``nan(n, frames)``); 'vox' keeps loadTSeries' precision (MATLAB builds the field from
-    the first voxel's series)."""
-    if group is None:
-        group = view_get(v, "currentGroup")
-    if scan is None:
-        scan = view_get(v, "currentScan")
-    src = view_get(v, "roi", roi_num)
-    roi = MatStruct()
-    for f in src.fieldnames:
-        roi[f] = src[f]
-    roi.scanNum = float(scan)
-    roi.groupNum = float(group)
-    coords, s2r = get_roi_coordinates(v, roi_num, scan, group, straight_xform=straight_xform)
-    roi.scanCoords = coords
-    roi.scan2roi = s2r
-    if coords is None or coords.size == 0:
-        roi.scanCoords = None
-        roi.n = 0.0
-        roi.tSeries = None
-    else:
-        x, y, s = coords[0], coords[1], coords[2]
-        roi.n = float(len(x))
-        if load_type == "none":
-            pass
-        else:
-            if load_type == "vox":
-                ts = np.stack([np.ravel(load_tseries(v, scan, s[i], None, x[i], y[i], group=group))
-                               for i in range(len(x))])
-            else:   # 'block': the block containing the min/max voxels, then pick the voxels
-                blk = load_tseries(v, scan, [s.min(), s.max()], None, [x.min(), x.max()],
-                                   [y.min(), y.max()], group=group)
-                blk = np.asarray(blk).reshape(int(x.max() - x.min() + 1), int(y.max() - y.min() + 1),
-                                              int(s.max() - s.min() + 1), -1)
-                # (loadROITSeries.m:183: rois{end}.tSeries = nan(n, frames), then each voxel
-                # assigned into it -- double, also when loadTSeries read single)
-                ts = np.asarray(blk[(x - x.min()).astype(int), (y - y.min()).astype(int),
-                                    (s - s.min()).astype(int), :], dtype=np.float64)
-                del blk
-            roi.tSeries = ts
-            nan_vox = np.isnan(ts).any(axis=1)
-            if nan_vox.any():
-                if keep_nan:
-                    mlr.disp(f"(loadROITSeries) {roi.name} has {int(nan_vox.sum())}/{int(roi.n)} voxels "
-                             "with NaNs in timeseries")
-                else:
-                    roi.tSeries = ts[~nan_vox]
-                    roi.scanCoords = coords[:, ~nan_vox]
-                    mlr.disp(f"(loadROITSeries) Deleted {int(nan_vox.sum())}/{int(roi.n)} voxels with "
-                             f"NaNs in timeseries in ROI {roi.name}")
-                    roi.n = float((~nan_vox).sum())
-    roi.concatInfo = view_get(v, "concatInfo", scan, group)
-    roi.framePeriod = view_get(v, "framePeriod", scan, group)
-    roi.nFrames = view_get(v, "nFrames", scan, group)
-    return roi
+def load_roi_tseries(*args, **kwargs):
+    """``rois = loadROITSeries(view,roiname,scanList,groupNum,...)``: the port is
+    :func:`mrpytools.io.roitseries.load_roi_tseries` (its docstring is the help: every form of
+    the arguments, every option, the fields returned, the messages); this name hands over to it
+    -- imported when called, as io/roitseries.py reads the time series with this module's
+    :func:`load_tseries` -- for the callers that import it from here (the interrogators,
+    projectOutMeanVector, mlrExportForAnalysis), and so that tests can replace it here."""
+    from .roitseries import load_roi_tseries as port
+    return port(*args, **kwargs)
 
 
 def new_tseries_name(directory, ext, date_format="%y%m%d", now=None) -> str:

@@ -88,6 +88,7 @@ others.
 | afniprf6 | afni_prf6_check.sh | not MATLAB: with AFNI on the PATH, from the repository's folder (any shell), `sh validation/afni_prf6_check.sh` | test_prf_elliptical_afni.py |
 | hrflib | hrflib_check.m | `hrflib_check` (GLMsingle at ~/proj/GLMsingle; elsewhere `hrflib_check('<GLMsingle>/matlab')`) | test_prf_hrflibrary_reference.py |
 | setstimfile | setstimfile_check.m | `setstimfile_check` (the lab's gru/mrTools/setStimfile.m on the path, or ~/proj/gru) | test_setstimfile_reference.py |
+| loadroitseries | loadroitseries_check.m | `loadroitseries_check` | test_loadroitseries_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known -- for
@@ -656,6 +657,47 @@ Info's rows are compared with scanInfo's (names, values, options, help texts). T
 `validation/out/setstimfile/` (copy it with the reference to another computer; the manifest does
 not record it). Several cases end with an error on purpose (MATLAB's traps): the script's last
 line says how many.
+
+## loadROITSeries (scripting API) validation against MATLAB
+
+loadROITSeries (mrLoadRet/File/loadROITSeries.m) is ported with all its options as
+`mrpytools.io.roitseries.load_roi_tseries` (also `loadROITSeries`; its docstring is the help:
+`help(load_roi_tseries)`, or call it with no arguments), with getROICoordinates' struct form,
+getROICoordinatesMatching (core/roi_coords.py) and getArgs (core/getargs.py); API only (mrLoadRet
+has no menu item for it). `validation/loadroitseries_check.m` needs no data: it makes a session
+of three tiny runs of different geometry with mrInit in `validation/out/loadroitseries/session/`
+(made new at each run: NaN voxels in two runs, a second group MotionComp made with saveNewTSeries,
+ROI files in its ROIs folder and one in the session folder) and records loadROITSeries in 87
+cases -- each from a new view holding the same five ROIs -- : the printout, what it returned
+(every field), the error, and the view as MLR holds it afterwards (getROICoordinates' side effect
+on the view's ROIs). The ROI dialog is answered by a stand-in for mlrGetPathStrDialog, mrErrorDlg
+by one that raises -- put back on top of the path after each case's newView, whose mlrPath can put
+mrTools above them, and recorded per case --; verbose ('No') and defaultPrecision ('double') are
+set for the run and ~/.mrDefaults.mat is put back afterwards, the path too; nothing is written but
+that folder, the reference and a temporary folder of its own, which it deletes. With mrLoadRet not
+running, in MATLAB, one command at a time:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+```
+
+```matlab
+loadroitseries_check
+```
+
+writes `validation/reference_loadroitseries.mat` for `pytest tests/test_loadroitseries_reference.py`,
+which runs each case again on a copy of `validation/out/loadroitseries/session/`: where the port
+behaves as MATLAB, the printout (disppercent's progress reduced to its 'took' line, the times
+replaced) and every struct are compared with MATLAB's; where it fixes one of MATLAB's data errors
+(several struct entries returning the ROIs before them again, a previous result passed back in,
+an ROI named with one character, a name with another extension, text values such as
+'keepNAN','false'), the same with `matlab=True`, and what the default gives instead; where MATLAB
+fails (docs/differences.md, "loadROITSeries" -- a path naming a loaded ROI, a numeric vector,
+matched voxels outside the target scan, scans and groups that do not exist, an unknown
+matchGroupNum name, 'loadType=Block', Cancel in the dialog, ...), MATLAB's error and what it
+printed before, beside what the port does. The test also needs `validation/out/loadroitseries/`
+(copy it with the reference to another computer; the manifest does not record it). Several cases
+end with an error on purpose (MATLAB's crashes): the script's last line says how many.
 
 ## Concatenate: projectOutMeanVector validation against MATLAB
 

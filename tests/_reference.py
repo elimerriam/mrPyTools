@@ -346,6 +346,15 @@ SUITES: dict = {s.name: s for s in (
                 "in its scaninfo/), setStimfile's input answered by a stand-in input.m written "
                 "for each case; besides these only a temporary folder it deletes; "
                 "~/.mrDefaults.mat and the path put back; seconds"),
+    Suite("loadroitseries", "reference_loadroitseries.mat", "loadroitseries_check.m",
+          "loadroitseries_check", ("tests/test_loadroitseries_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs no "
+                "data: loadROITSeries (with getROICoordinates and getROICoordinatesMatching) in "
+                "87 cases on a session it makes with mrInit in validation/out/loadroitseries/ "
+                "(also read by the test), the ROI dialog answered by a stand-in (put back on top "
+                "of the path after each case's newView); besides these "
+                "only a temporary folder it deletes; verbose and defaultPrecision set for the "
+                "run, ~/.mrDefaults.mat and the path put back; seconds"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

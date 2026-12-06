@@ -9,7 +9,13 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-05 (evening, 15:47): **his non-GUI tests after 3a0d7dc pass on his Mac --
+Last updated: 2026-12-05 (night), session 15 part 5: **a port of loadROITSeries with every
+option** (his request before tutorial 4; his answers: the view's ROIs untouched, matched voxels
+outside the target scan get NaN) -- io/roitseries.py `load_roi_tseries` = `loadROITSeries`, its
+docstring the extensive help he asked for, core/getargs.py (getArgs), getROICoordinatesMatching;
+reviewed (15 findings) and fixed; validation/loadroitseries_check.m (87 cases) waits for his
+MATLAB run (Open items 00000 (g)); the tutorials resume after it ("What session 15 part 5 did").
+Before: 2026-12-05 (evening, 15:47): **his non-GUI tests after 3a0d7dc pass on his Mac --
 281 of 281** (setStimfile's, its MATLAB reference's with --require-reference, selectInList's,
 edit/info's, the tutorials' and mrAlign's file tests: validation/out/session15c.xml); he pushed
 (origin/main = 3a0d7dc). Every test run of session 15 is now done; left are the click-throughs
@@ -163,6 +169,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-05 (session 15 part 5, loadROITSeries): all sixteen parts pass, 3857 passed, 596 skipped (no data folders; the 85 loadroitseries reference tests wait for his MATLAB run).
    On 2026-12-05 (session 15 part 4, his runs read): all sixteen parts pass, 3778 passed, 511 skipped (no data folders; the suite setstimfile compared: 25 of 25).
    On 2026-12-05 (session 15 part 3, setStimfile): all sixteen parts pass, 3753 passed, 536 skipped (no data folders; the 25 setstimfile reference tests wait for his MATLAB run).
    On 2026-12-05 (session 15 part 2, tutorials 2-3): all sixteen parts pass, 3652 passed, 511 skipped (no data folders).
@@ -209,6 +216,43 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 15 part 5 did (2026-12-05, night): loadROITSeries, with every option
+
+- **His request** (before tutorial 4): "a port of the loadROITSeries function, with all of the
+  options as in the original matlab version ... an extensive 'help' in the code". **His answers**
+  (Decisions, "His answers on loadROITSeries"): the view's ROIs untouched; matched voxels outside
+  the target scan get NaN.
+- **Built** (Fable implementer, 59 min): src/mrpytools/io/roitseries.py `load_roi_tseries(v,
+  roiname, scan_list, group_num, *options, load_type, keep_nan, match_scan_num, match_group_num,
+  straight_xform, matlab)` = `loadROITSeries` -- every roiname form (loaded names, files in the
+  current folder then ROIs/, paths, numbers, structs, struct arrays, lists, the ROI dialog), scan
+  lists, groups by number or name (the view's current group changes, as MATLAB), loadType
+  block/vox/none, keepNAN, matchScanNum/matchGroupNum, straightXform, MATLAB's messages (the
+  disppercent 'took' line, the NaN lines with group:scan and percent), MATLAB's return shapes;
+  its docstring is the help (~420 lines: arguments, options in both syntaxes, returned fields,
+  messages, MATLAB's examples translated, notes, differences); called with no arguments it prints
+  the help. core/getargs.py: a reusable port of getArgs (mrStr2num, quoted values, bare names,
+  [] -> default by the first occurrence, its four messages). core/roi_coords.py: get_roi_coordinates
+  takes an ROI struct (isroi copy, nothing installed; MATLAB's messages only with messages=True);
+  new get_roi_coordinates_matching (getROICoordinatesMatching: 4-row, unchecked, duplicated
+  coordinates kept). io/tseries.py's load_roi_tseries delegates (the interrogators, projection
+  and export now print MATLAB's lines; their numbers unchanged).
+- **Fable review** (15 findings, all verified by the fixer and fixed): the help and docs claimed a
+  MATLAB fallback for an unknown matchGroupNum that is a crash; options MATLAB never reads in a
+  call were validated; a path to another session's ROI file returned the view's ROI of that name;
+  unknown Python keywords were swallowed; dotted names, one-character ROI names (MATLAB reads the
+  current ROI's voxels), the returned structs sharing the view's arrays, struct arrays in files,
+  logical values, message order; the MATLAB script's stand-ins could be shadowed by newView's
+  mlrPath (now re-added after each newView, and recorded).
+- **validation/loadroitseries_check.m** (suite 'loadroitseries', tests/test_loadroitseries_reference.py,
+  85 tests skipped until his run): a synthetic session in validation/out/loadroitseries/ (three
+  runs of two geometries, NaN voxels, a MotionComp group, ROI files, ROIs in the view), 87 cases
+  recorded one by one (printout, the structs returned, errors, the view's ROIs and group
+  afterwards) and three probes (disppercent, dir, fileparts([])); several cases end in MATLAB's
+  crashes on purpose. Some expectations of MATLAB's behaviour are predictions from the code until
+  his run.
+- API only (mrLoadRet has no menu item). Suite: all sixteen parts pass, 3857 passed, 596 skipped.
 
 ## What session 15 part 4 did (2026-12-05, evening): his runs read; two MATLAB differences fixed
 
@@ -1289,6 +1333,7 @@ their four failures):
 | plugins | mlrAnatomy (session 9): the Multiple base display panel (MultiDisplay, Contours, Alpha, Overlay, Overlay Alpha, the plane's rotation and centre), Make plane, File > ROI > Import Freesurfer Label; validated against MATLAB (anatomy_check, 2026-11-28: 11 tests), literal transcriptions of the MATLAB code and the real surfRelax files. Loaded at start from the selectedPlugins preference (his lists it). GLM_v2 (session 10): built in (his MATLAB selects it), the parts in the rows above |
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his Mac's tests pass (GUI 191 of 191; the non-GUI ones 281 of 281 at 3a0d7dc); **the click-through pending** (Open items 00000 (f)) |
+| loadROITSeries | **ported with every option** (session 15 part 5, 2026-12-05): io/roitseries.py `load_roi_tseries` = `loadROITSeries` (names, files, paths, numbers, structs, lists, the ROI dialog; scan lists; groups by number or name; loadType block/vox/none, keepNAN, matchScanNum/matchGroupNum, straightXform as Python keywords or MATLAB's getArgs strings; MATLAB's messages and return shapes), its docstring the extensive help; core/getargs.py (getArgs), get_roi_coordinates_matching; his two answers (the view's ROIs untouched; matched voxels outside the scan NaN); API only. **His MATLAB run (loadroitseries_check, 87 cases) and Mac tests pending** (Open items 00000 (g)) |
 | tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Next tutorials: not chosen yet (averaging/concatenating and a corAnal suggested) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
@@ -1369,6 +1414,26 @@ their four failures):
    and a MotionComp scan (the stimFilenames rows, the .mat params). (What he ran: in MATLAB
    `addpath ~/proj/mrPyTools/validation`, `setstimfile_check`; then `python
    tools/reference_manifest.py --update setstimfile` -- done by the main session from his file.)
+   (g) **Session 15 part 5 (loadROITSeries)**: in MATLAB (mrLoadRet not running; writes only
+   validation/out/loadroitseries/, validation/reference_loadroitseries.mat and a temporary folder
+   it deletes; ~/.mrDefaults.mat and the path put back), one line at a time:
+   ```matlab
+   addpath ~/proj/mrPyTools/validation
+   ```
+   ```matlab
+   loadroitseries_check
+   ```
+   (87 cases; its last line says how many ended with an error -- several do on purpose, MATLAB's
+   crashes the port fixes); then on his Mac, venv active (the main session can also record the
+   manifest from his file):
+   ```
+   python -m pytest tests/test_loadroitseries.py tests/test_loadroitseries_reference.py tests/test_interrogators.py tests/test_export.py tests/test_projection.py --require-reference -rs --junitxml=validation/out/session15e.xml
+   ```
+   Expectations in the reference test that are predictions from the MATLAB code (the
+   matchGroupUnknown crash's lines, argsUnknownGroup's nFrames, the shifted-box series, the
+   one-character cases, fileparts([])'s probe) may need a test fix after his run -- not another
+   MATLAB run. His read of the help: `help(load_roi_tseries)` in Python, or
+   `load_roi_tseries()`.
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -2511,6 +2576,28 @@ manifest).
   (docs/differences.md, section "setStimfile"): a link that is not a listed mgl stimfile is kept
   (-1 / "Keep: ..."), not replaced by the by-order guess; stimfile 00 not typeable; one save
   instead of one per scan; Scan Info's rows and help texts made MATLAB's.
+- **His answers on loadROITSeries, 2026-12-05** (session 15 part 5; both his choice of the
+  recommendation): (1) **the view's ROIs are never changed** -- MATLAB's getROICoordinates
+  installs each ROI struct with viewSet newROI and writes the view back to MLR.views from
+  loadROITSeries' stale copy (the last ROI read from a file stays in the view's ROI menu, a struct
+  named like a loaded ROI replaces it); the port computes from the struct; (2) **matched voxels
+  outside the target scan get NaN time series** (MATLAB's loadTSeries fails, or in one case reads
+  the neighbours' series silently), then MATLAB's NaN rule (dropped, or kept with keepNAN).
+  Main-session / implementer / fixer calls open to his veto (docs/differences.md, section
+  "loadROITSeries"): options as Python keywords as well as MATLAB's getArgs strings, a Python
+  keyword that is no option raises TypeError (strings keep getArgs' 'Unknown argument'); unknown
+  option strings are ignored -- MATLAB's getArgs assigns them in the function's workspace, so
+  'scanList=[1 2]' or 'groupNum=2' change MATLAB's call (a port line says how to give them);
+  options MATLAB does not use in a call are not read; text values of keepNAN / straightXform /
+  matchScanNum read as numbers / true / false (MATLAB: any text is true; '1' is scan 49) with
+  `matlab=True` for MATLAB's; a path whose last part names a loaded ROI is the file `<path>.mat`
+  when it exists, else the loaded ROI (MATLAB crashes); 'V1.5' is looked up as V1.5.mat (MATLAB's
+  stripext loads ROIs/V1.mat; `matlab=True`); an ROI named with one character gives its own
+  voxels (MATLAB: the current ROI's; `matlab=True`); two structs in a list no longer repeat the
+  earlier ROIs (`matlab=True`); a previous result passed back in has its old output fields taken
+  off (`matlab=True`); scans or groups that do not exist, an unknown loadType, matchScanNum 0 /
+  fractions / vectors and an unknown matchGroupNum raise ValueError before anything is read; the
+  returned structs are copies (MATLAB's value semantics).
 - **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
   pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
   point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;
