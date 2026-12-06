@@ -358,10 +358,13 @@ def load_roi_tseries(v=UNSET, roiname=None, scan_list=None, group_num=None, *arg
     ``mrpytools.core.ui.configure_logging(log_file=None)`` to see them in the terminal), as
     MATLAB prints them, in MATLAB's order:
 
-    * ``(loadROITSeries) Loading tSeries for lV1 from Raw: 1 took 0 secs 52 ms`` -- for each ROI
-      and scan with voxels (also for loadType 'none'), after the reading (MATLAB's
+    * ``(loadROITSeries) Loading tSeries for lV1 from Raw: 1: took 0 secs 52 ms`` -- for each
+      ROI and scan with voxels (also for loadType 'none'), after the reading (MATLAB's
       disppercent shows a percentage while it reads, then this line: 'took 2 min 5 secs 3
-      ms' past a minute).
+      ms' past a minute). This is mgl's disppercent (mgl/utils, first on a lab's path: it
+      prints '<message>: ', then the percentage in place with ``tput sc`` / ``tput rc``);
+      mrTools' own disppercent.m, used when mgl is not on the path, writes a space instead
+      of the colon (``... Raw: 1 took 0 secs 52 ms``).
     * ``(loadROITSeries) Not loading time series (loadType=none)``
     * ``(loadROITSeries) lV1 Raw:1 has 2/180 (1.11%) voxels with NaNs in timeseries``
       (keepNAN), or ``(loadROITSeries) Deleted 2/180 (1.11%) voxels with NaNs in timeseries
@@ -1187,7 +1190,7 @@ def _load_one(v, src, scan, c):
                               r.get("tSeries") if c.matlab else None)
     elif c.load_type == "block":
         r.tSeries = _load_block(v, scan, c.g, x, y, s, inside)
-    mlr.disp(f"{message} took {disppercent_time(time.perf_counter() - t0)}")
+    mlr.disp(f"{message}: took {disppercent_time(time.perf_counter() - t0)}")
     if c.load_type == "none":
         mlr.disp("(loadROITSeries) Not loading time series (loadType=none)")
         return r

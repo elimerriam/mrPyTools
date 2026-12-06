@@ -134,8 +134,10 @@ def _said(headless_ui, start=0):
 
 
 def _took(line, name, group, scan):
+    """disppercent's last line as mgl's disppercent leaves it in a terminal ('<message>: took
+    ...'; his MATLAB's, 2026-12-05: mgl/utils comes before mrTools' own on the lab's path)."""
     import re
-    return re.fullmatch(rf"\(loadROITSeries\) Loading tSeries for {name} from {group}: {scan} "
+    return re.fullmatch(rf"\(loadROITSeries\) Loading tSeries for {name} from {group}: {scan}: "
                         + TOOK, line) is not None
 
 

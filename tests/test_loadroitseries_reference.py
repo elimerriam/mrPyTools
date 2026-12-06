@@ -152,19 +152,57 @@ def _run(c, v, ref, session, headless_ui, monkeypatch, **keywords):
     return rois, err, _port_lines(headless_ui.messages[n0:]), calls, pre
 
 
-def _matlab_lines(c, ref, session) -> list:
-    """MATLAB's printout as lines: disppercent reduced to 'took <t>' (its progress text deleted
-    by its backspaces, as the command window shows it), the session folder made the copy's."""
-    text = str(c.printed).replace(_home(ref), session)
-    text = re.sub(r" 00\.00[^\n]*?\x08+took ", " took ", text)
-    kept = []
-    for ch in text:
-        if ch == "\b":
-            if kept:
-                kept.pop()
+#: mgl's disppercent moves the cursor with ``tput sc`` (ESC 7), ``tput rc`` (ESC 8) and ``tput
+#: cub n`` (ESC [ n D): evalc captures those sequences (his run of 2026-12-05)
+_ESC = re.compile(r"\x1b7|\x1b8|\x1b\[(\d*)D")
+
+
+def _terminal(text) -> str:
+    """``text`` as a terminal shows it: ESC 7 saves the cursor column, ESC 8 restores it, ESC [n D
+    moves n columns left, a backspace deletes the character before it (MATLAB's command window;
+    mrTools' own disppercent.m), and what is written after a move overwrites what was there."""
+    out_lines, line, col, saved = [], [], 0, None
+    pos = 0
+    while pos < len(text):
+        m = _ESC.match(text, pos)
+        if m:
+            seq = m.group(0)
+            if seq == "\x1b7":
+                saved = col
+            elif seq == "\x1b8":
+                col = saved if saved is not None else col
+            else:
+                col = max(0, col - int(m.group(1) or 1))
+            pos = m.end()
+            continue
+        ch = text[pos]
+        pos += 1
+        if ch == "\n":
+            out_lines.append("".join(line))
+            line, col, saved = [], 0, None
+        elif ch == "\b":
+            if col > 0:
+                del line[col - 1]
+                col -= 1
+        elif col < len(line):
+            line[col] = ch
+            col += 1
         else:
-            kept.append(ch)
-    lines = TOOK.sub("took <t>", "".join(kept)).split("\n")
+            line.append(ch)
+            col += 1
+    out_lines.append("".join(line))
+    return "\n".join(out_lines)
+
+
+def _matlab_lines(c, ref, session) -> list:
+    """MATLAB's printout as lines: disppercent reduced to its last line, '<message>: took <t>', as
+    a terminal shows it -- mgl's disppercent (first on his path) prints '<message>: ' and then
+    overwrites its percentage in place (``tput sc`` / ``rc``); mrTools' own disppercent.m prints
+    '<message> 00.00% (...)' and backspaces over it, which is read as the same line (the port
+    prints mgl's) --, the session folder made the copy's."""
+    text = str(c.printed).replace(_home(ref), session)
+    text = re.sub(r" 00\.00[^\n]*?\x08+took ", ": took ", text)
+    lines = TOOK.sub("took <t>", _terminal(text)).split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     return [ln for ln in lines if not ln.startswith(("(mlrPath) ", "(mrGlobals) "))]
@@ -242,12 +280,18 @@ def test_the_script_ran_every_case(ref, cases):
 
 
 def test_disppercent_as_the_tests_read_it(ref):
-    """The probes: disppercent's printout reduces to '<message> took <t>' (its progress text
-    deleted by backspaces); with updates the same."""
+    """The probes: disppercent's printout reduces to '<message>: took <t>' (mgl's, on his path:
+    its percentage overwritten in place; mrTools' own, deleted by backspaces, reads the same);
+    with updates the same."""
     for probe, msg in ((ref.disppercentProbe, "(probe) Message"),
                        (ref.disppercentProbe2, "(probe) Two")):
         lines = _matlab_lines(MatStruct(printed=probe), ref, "")
-        assert lines == [f"{msg} took <t>"], repr(str(probe))
+        assert lines == [f"{msg}: took <t>"], repr(str(probe))
+    # both disppercents' forms, as captured
+    mgl = "(probe) Message: \x1b7\x1b800% (00:00:00)\x1b850% (00:00:00)\x1b8took 0 secs 138 ms\n"
+    own = "(probe) Message 00.00% (00 hrs 00 min 00 sec)" + "\b" * 29 + "took 0 secs 138 ms\n"
+    for text in (mgl, own):
+        assert _matlab_lines(MatStruct(printed=text), ref, "") == ["(probe) Message: took <t>"]
 
 
 @pytest.mark.parametrize("label", SAME)
@@ -569,7 +613,7 @@ def test_groupnum_as_an_unknown_option(cases, ref, session, view, headless_ui, m
     _matlab_ok(c)
     m = _matlab_lines(c, ref, session)
     assert m[0] == "(loadROITSeries) Unknown argument groupNum"
-    assert m[1].startswith("(loadROITSeries) Loading tSeries for lV1 from Raw: 1 took")
+    assert m[1].startswith("(loadROITSeries) Loading tSeries for lV1 from Raw: 1: took")
     assert m[2] == ("(loadROITSeries) Deleted 1/18 (5.56%) voxels with NaNs in timeseries in ROI "
                     "lV1 MotionComp:1.")
     out = c.out
@@ -595,7 +639,7 @@ def test_matched_voxels_in_a_box_of_the_scans_size(cases, ref, session, view, he
     _matlab_ok(c)
     m = _matlab_lines(c, ref, session)
     assert m[0] == "(getROICoordinatesMatching) Matching Raw:3 ROI coordinates to Raw:1"
-    assert m[1].startswith("(loadROITSeries) Loading tSeries for whole from Raw: 3 took")
+    assert m[1].startswith("(loadROITSeries) Loading tSeries for whole from Raw: 3: took")
     assert len(m) == 2                                           # (no NaN: no NaN line)
     coords = np.asarray(c.out.scanCoords, dtype=float)
     assert coords.shape == (4, 480) and coords[0].min() == 0 and coords[0].max() == 9
@@ -609,7 +653,7 @@ def test_matched_voxels_in_a_box_of_the_scans_size(cases, ref, session, view, he
                         "Raw:3 (10x8x6 voxels): their time series are NaN (MATLAB gives every voxel "
                         "the series of the voxel at x+1, y+0: a box of the scan's size is read as "
                         "the whole scan)")
-    assert lines[2].startswith("(loadROITSeries) Loading tSeries for whole from Raw: 3 took")
+    assert lines[2].startswith("(loadROITSeries) Loading tSeries for whole from Raw: 3: took")
     assert lines[3] == ("(loadROITSeries) whole Raw:3 has 48/480 (10.00%) voxels with NaNs in "
                         "timeseries")
     r = rois[0]
@@ -623,7 +667,10 @@ def test_matched_voxels_in_a_box_of_the_scans_size(cases, ref, session, view, he
 def test_no_arguments(cases, ref, capsys):
     c = cases["noArgs"]
     _matlab_ok(c)
-    assert "usage: rois = loadROITSeries" in str(c.printed) and as_list(c.out) == []
+    # (R2025b's help marks the function's name up -- <strong>loadROITSeries</strong> -- and its
+    #  see-also links, also in evalc's capture: his run of 2026-12-05)
+    text = re.sub(r"<[^>]+>", "", str(c.printed))
+    assert "usage: rois = loadROITSeries" in text and as_list(c.out) == []
     assert load_roi_tseries() == []
     assert "rois = load_roi_tseries(v, roiname, scan_list, group_num" in capsys.readouterr().out
 

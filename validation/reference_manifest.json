@@ -466,6 +466,20 @@
       "script": "setstimfile_check.m",
       "arguments": [],
       "recorded": "2026-12-05 15:33:13-05:00"
+    },
+    "loadroitseries": {
+      "file": "reference_loadroitseries.mat",
+      "sha256": "a5ff2dca99ea82ea4f2eb850bfbdc161eb9c3f8a0625c24771a7ce7138deebc4",
+      "size": 145237,
+      "created": "2026-12-05 21:43:21",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "8ea3ab4c4e9361e878a8c80e4bca92ea6c1df99f",
+      "script": "loadroitseries_check.m",
+      "arguments": [],
+      "recorded": "2026-12-05 21:50:08-05:00"
     }
   }
 }
