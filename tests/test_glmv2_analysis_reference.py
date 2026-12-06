@@ -193,6 +193,8 @@ def _matches_matlab(ref, v, name, what):
             continue
         mine = mine.copy(deep=False)
         mine.rmfield(GA.STATISTICS_FIELD)
+        if GA.STATISTICS_VERSION_FIELD in mine:          # (the record's version, 2026-12-06)
+            mine.rmfield(GA.STATISTICS_VERSION_FIELD)
         problems = []
         compare(mine, matlab, label, problems)
         assert not problems, f"{what}: " + "; ".join(problems[:8])
@@ -354,7 +356,10 @@ def test_default_statistics_agree_with_matlab_where_they_must(ref, session, name
         assert np.shape(d.scm) == np.shape(dm.scm), f"{what}: design's shape"
         assert np.abs(np.asarray(d.scm, dtype=float) - _num(dm.scm)).max() > 1e-6, \
             f"{what}: the default design is MATLAB's"
-        err = np.nanmax(np.abs(_crop(d.ehdr, box).astype(float) - _num(dm.ehdr)))
+        got, want = _crop(d.ehdr, box).astype(float), _num(dm.ehdr)
+        if got.shape != want.shape and got.size == want.size:
+            got = got.reshape(want.shape)            # (MATLAB drops trailing singleton axes)
+        err = np.nanmax(np.abs(got - want))
         assert err > 10 * _atol(dm.ehdr, 1e-12), f"{what}: the estimates are MATLAB's"
     real = GA.statistics_switches
     monkeypatch.setattr(GA, "statistics_switches",

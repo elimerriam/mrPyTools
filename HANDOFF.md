@@ -1569,7 +1569,22 @@ their four failures):
    -- no hang, the watchdog never stepped in (the freeze came during the full run, after the
    other test files: cause unknown; the watchdog now names it if it recurs). **Left**: the
    non-GUI command above (not run yet: pytest's cache has not seen test_model_detrend.py,
-   test_stimvol_reference.py, test_load_analysis.py).
+   test_stimvol_reference.py, test_load_analysis.py). **Then his non-GUI run of 16:01-16:18**
+   (validation/out/session16.xml, 1048 s): 4663 tests, **27 failed, all test-side**, 30 skipped
+   (the four missing suites, MRPY_* opt-ins, MATLAB's own failures) -- every session-based
+   MATLAB comparison of the analyses passed with matlab=True (test_eventrelated 23 vs the 7T
+   erAnal, test_glm_reference 5, test_glmv2_reference 46, glmv2plots 14, glmv2tools 7,
+   glmPlot 13, glmv2_params 3, projection 14) and every new test (model_detrend 78, stimvol
+   33 + reference 55, setstimfile 100, load_analysis 12, tutorials 20, loadroitseries 85).
+   The 27: test_glmv2_analysis_reference 25 (16 compared params without leaving out the new
+   `mrpytoolsStatisticsVersion`; 9 subtracted the port's ehdr from MATLAB's squeezed one:
+   (x,y,z,n,1) vs (x,y,z,n)), test_interp_cubic::test_spline_against_scipy (SciPy >= 1.13's
+   RegularGridInterpolator 'cubic' solves iteratively, ~1e-5; 'cubic_legacy' is the exact old
+   one: used when there), test_plugins::test_old_tables_are_views_onto_the_registry (in one
+   process, collecting test_combine_basespace.py imports edit/combinebase.py, which registers
+   dummyAnalysisReconcileParams: the test now checks the built-ins and allows that one). All
+   fixed (2026-12-06 16:30); his re-run of those files pending:
+   `python -m pytest tests/test_glmv2_analysis_reference.py tests/test_interp_cubic.py tests/test_plugins.py tests/test_combine_basespace.py -rs --junitxml=validation/out/session16b.xml`.
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local

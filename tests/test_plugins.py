@@ -161,11 +161,17 @@ def test_old_tables_are_views_onto_the_registry():
                                         "glmPlot"]
     assert I.find_interrogator("glmContrastPlot") is I.glm_contrast_plot
     assert I.INTERROGATORS["timecoursePlot"] is I.time_course_plot
-    assert dict(rc.RECONCILE_FUNCTIONS) == {
-        "defaultReconcileParams": rc.default_reconcile_params,
-        "defaultMergeParams": rc.default_merge_params,
-        "corAnalReconcileParams": rc.coranal_reconcile_params,
-        "corAnalMergeParams": rc.coranal_merge_params}
+    builtins = {"defaultReconcileParams": rc.default_reconcile_params,
+                "defaultMergeParams": rc.default_merge_params,
+                "corAnalReconcileParams": rc.coranal_reconcile_params,
+                "corAnalMergeParams": rc.coranal_merge_params}
+    funcs = dict(rc.RECONCILE_FUNCTIONS)
+    assert {k: funcs.get(k) for k in builtins} == builtins
+    # modules register their own at import: edit/combinebase.py's dummyAnalysisReconcileParams
+    # is there once anything imported it -- a whole run imports it while collecting
+    # test_combine_basespace.py (his Mac's single-process run of 2026-12-06; the sandbox's runs
+    # in parts never had both files in one process)
+    assert set(funcs) - set(builtins) <= {"dummyAnalysisReconcileParams"}, sorted(funcs)
     # register_function replaces as it always did; the dict operations still work
     f, g = (lambda *a: ("f", None)), (lambda *a: ("g", None))
     rc.register_function("myMerge", f)

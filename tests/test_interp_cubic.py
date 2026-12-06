@@ -228,10 +228,19 @@ def test_spline_against_scipy():
     shape = (6, 7, 5)
     V = rng.normal(size=shape)
     # RegularGridInterpolant's 'cubic' is the tensor-product not-a-knot spline: MATLAB's 'spline'
-    # (not MATLAB's 'cubic', which is cubic convolution)
-    try:
-        rgi = scipy_interp.RegularGridInterpolator([np.arange(1.0, n + 1) for n in shape], V, method="cubic")
-    except ValueError:
+    # (not MATLAB's 'cubic', which is cubic convolution). SciPy 1.13 moved that exact solution to
+    # 'cubic_legacy': its new 'cubic' solves for the spline iteratively, to about 1e-5 (his Mac's
+    # run of 2026-12-06: every value off by ~1e-5, the port equal to MATLAB's to 1e-12 --
+    # interp_check)
+    grid = [np.arange(1.0, n + 1) for n in shape]
+    rgi = None
+    for method in ("cubic_legacy", "cubic"):
+        try:
+            rgi = scipy_interp.RegularGridInterpolator(grid, V, method=method)
+            break
+        except ValueError:
+            continue
+    if rgi is None:
         pytest.skip("this scipy's RegularGridInterpolator has no 'cubic'")
     q = _queries(rng, shape, 200)
     np.testing.assert_allclose(interpn(V, q, "spline"), rgi(np.stack(q, axis=-1)), rtol=1e-9, atol=1e-9)
