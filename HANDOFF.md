@@ -1565,6 +1565,11 @@ their four failures):
    (it left the modal dialog open for ever). Asked him for `python -u -m pytest -m gui
    tests/test_gui.py -v -o faulthandler_timeout=150 |& tee validation/out/gui16.log`, and the
    rest separately: `python -m pytest -m "not gui" -rs --junitxml=validation/out/session16.xml`.
+   His GUI run of 15:47-15:51 (validation/out/gui16.log): **192 passed**, 0 failed, in 4 min 20 s
+   -- no hang, the watchdog never stepped in (the freeze came during the full run, after the
+   other test files: cause unknown; the watchdog now names it if it recurs). **Left**: the
+   non-GUI command above (not run yet: pytest's cache has not seen test_model_detrend.py,
+   test_stimvol_reference.py, test_load_analysis.py).
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
