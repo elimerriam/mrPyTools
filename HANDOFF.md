@@ -1558,6 +1558,13 @@ their four failures):
    ```
    His read of tutorial 4 and a click-through on a COPY of an event-related session (steps 1-5 in
    the window). (His answer on the Averages: allowed with a warning -- session 16 part 2.)
+   **2026-12-06 afternoon: his full run froze in tests/test_gui.py** (no junit, test unknown).
+   Added to tests/test_gui.py: an autouse watchdog (`_no_hanging_dialog`: a Qt modal dialog
+   open over 120 s is rejected and the test fails naming it; a test stuck otherwise is named
+   on the terminal) and `_answer_dialogs_soon` now cancels the dialogs when an answer raises
+   (it left the modal dialog open for ever). Asked him for `python -u -m pytest -m gui
+   tests/test_gui.py -v -o faulthandler_timeout=150 |& tee validation/out/gui16.log`, and the
+   rest separately: `python -m pytest -m "not gui" -rs --junitxml=validation/out/session16.xml`.
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local

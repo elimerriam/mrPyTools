@@ -18,6 +18,56 @@ from mrpytools.gui.dialogs import QtUI  # noqa: E402
 
 _REAL_EXEC_ERROR_DIALOG = QtUI._exec_error_dialog          # (win replaces it with a recorder)
 
+#: seconds a test may keep a modal dialog open before the watchdog closes it (_no_hanging_dialog)
+DIALOG_WATCHDOG_S = 120
+
+
+@pytest.fixture(autouse=True)
+def _no_hanging_dialog(request):
+    """A modal dialog that nothing answers would hang the whole run (2026-12-06: his Mac's run
+    froze in this file): after DIALOG_WATCHDOG_S seconds the test's open modal widgets are closed
+    -- rejected, so the code that opened them goes on -- and the test fails naming them. A test
+    stuck elsewhere (a native file dialog, a wait) is named on the terminal once, so that a frozen
+    run says where. The check runs in Qt's event loop, which a modal dialog's exec() keeps
+    running."""
+    import time
+    from PySide6 import QtCore, QtWidgets
+    if QtWidgets.QApplication.instance() is None:
+        yield
+        return
+    start, closed, said = time.monotonic(), [], []
+
+    def check():
+        if time.monotonic() - start < DIALOG_WATCHDOG_S:
+            return
+        w = QtWidgets.QApplication.activeModalWidget()
+        if w is None:
+            if not said:
+                said.append(1)
+                print(f"\n(test_gui watchdog) {request.node.nodeid} has run "
+                      f"{DIALOG_WATCHDOG_S} s without a Qt modal dialog to close (a native "
+                      "dialog, or a wait?)", file=sys.__stderr__, flush=True)
+            return
+        closed.append(w.windowTitle() or type(w).__name__)
+        print(f"\n(test_gui watchdog) {request.node.nodeid}: closing the modal "
+              f"{type(w).__name__} {closed[-1]!r}, open for over {DIALOG_WATCHDOG_S} s",
+              file=sys.__stderr__, flush=True)
+        if isinstance(w, QtWidgets.QDialog):
+            w.reject()
+        else:
+            w.close()
+
+    timer = QtCore.QTimer()
+    timer.timeout.connect(check)
+    timer.start(1000)
+    try:
+        yield
+    finally:
+        timer.stop()
+    if closed:
+        pytest.fail(f"modal dialog(s) left open over {DIALOG_WATCHDOG_S} s, closed by the "
+                    f"watchdog: {closed}", pytrace=False)
+
 
 @pytest.fixture
 def win(qtbot, session_dir, monkeypatch):
@@ -4201,7 +4251,17 @@ def _answer_dialogs_soon(win, steps, tries=300):
         dialogs = dialogs_titled(title)
         if dialogs:
             pending.pop(0)
-            fn(dialogs[0])
+            try:
+                fn(dialogs[0])
+            except BaseException:
+                # (an answer that fails -- an assertion about the dialog -- must not leave it
+                #  open: the modal exec() would wait for ever. Every parameter dialog still open
+                #  is cancelled, the steps left are dropped, and the error goes on to Qt, which
+                #  pytest-qt reports as the test's failure)
+                pending.clear()
+                for dlg in dialogs_titled(None):
+                    dlg.reject()
+                raise
     QtCore.QTimer.singleShot(0, poll)
     return pending
 
