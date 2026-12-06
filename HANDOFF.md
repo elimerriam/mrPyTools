@@ -9,7 +9,12 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-06 (13:10), session 16 part 2: **his answer on Averages whose stimfiles
+Last updated: 2026-12-06 (16:30): **all of session 16's test runs pass on his Mac** -- GUI 192 of
+192 (after a freeze in a whole run that did not recur; a modal-dialog watchdog added), the
+non-GUI suite (4663: every session-based MATLAB comparison of eventRelated / GLM / GLM_v2 with
+matlab=True and every new test passed; 27 test-side failures fixed, re-run 182 of 182). Left:
+his read and click-through of tutorial 4; next, tutorial 5 (GLM_v2). Before: 2026-12-06
+(13:10), session 16 part 2: **his answer on Averages whose stimfiles
 differ -- allowed, with a warning** ("one might want to create an average for a different
 purpose"): getStimvol takes the first's events (MATLAB's) and warns once how they differ,
 `mrpytools check-session` notes them without counting; **his stimvol_check run read** (12:52):
@@ -1583,8 +1588,11 @@ their four failures):
    one: used when there), test_plugins::test_old_tables_are_views_onto_the_registry (in one
    process, collecting test_combine_basespace.py imports edit/combinebase.py, which registers
    dummyAnalysisReconcileParams: the test now checks the built-ins and allows that one). All
-   fixed (2026-12-06 16:30); his re-run of those files pending:
-   `python -m pytest tests/test_glmv2_analysis_reference.py tests/test_interp_cubic.py tests/test_plugins.py tests/test_combine_basespace.py -rs --junitxml=validation/out/session16b.xml`.
+   fixed (2026-12-06 16:30); his re-run of those files at 16:25 (validation/out/session16b.xml):
+   **182 passed**, 0 failed (GLM_v2's driver reference 30 of 30 -- its later checks reached for
+   the first time since the detrend --, interp_cubic 64 incl. the SciPy spline, plugins 36,
+   combine_basespace 52). **Every test run of session 16 is done**; left: his read and
+   click-through of tutorial 4.
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
