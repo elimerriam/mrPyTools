@@ -442,18 +442,20 @@ def check_stimfiles(session_dir) -> tuple:
       several (getStimvol stops with an error; pRF (v2) takes one per scan of a run that is an
       average), the concatenation linked itself to fewer stimfiles than it has runs (getStimvol
       reads them as the first runs');
-    * a scan without concatInfo with several stimfiles whose events differ -- an average of
-      scans with a stimfile each, or a scan linked to several: MATLAB's getStimvol takes the first
-      one's events without a word (mgl stimfiles compared trial by trial, whatever variable an
-      analysis names) --, or nesting several in one entry (a scan it was made from linked to
-      two: getStimvol stops with an error).
+    * a scan without concatInfo nesting several stimfiles in one entry (a scan it was made from
+      linked to two: getStimvol stops with an error).
 
     A concatenation none of whose runs has a stimfile is no finding (an analysis that needs none,
-    a corAnal). Notes: scans that could not be checked (a stimfile that cannot be read, ...).
+    a corAnal). Notes: a scan without concatInfo with several stimfiles whose events differ -- an
+    average of scans with a stimfile each, or a scan linked to several: an analysis takes the
+    first one's events (MATLAB's getStimvol without a word, the port's with a warning; mgl
+    stimfiles compared trial by trial, whatever variable an analysis names) -- a note, not a
+    finding, since an average may be made for another purpose (the user's decision of
+    2026-12-06); and scans that could not be checked (a stimfile that cannot be read, ...).
     Read only: the session is opened with ``mlr.read_only`` set -- or, when it is the open one,
     a view of it made and deleted --, and nothing is written. Not in MATLAB (the bug policy's tool
-    for existing data: analysis/stimvol.py refuses these cases, docs/differences.md "Fixed on
-    purpose")."""
+    for existing data: analysis/stimvol.py refuses the findings' cases, docs/differences.md "Fixed
+    on purpose")."""
     from .analysis import stimvol as SV
     from .core.mlr import close_session, mlr, open_session
     from .core.view import delete_view, new_view, view_get
@@ -474,7 +476,7 @@ def check_stimfiles(session_dir) -> tuple:
         for g in range(1, int(view_get(v, "numberOfGroups") or 0) + 1):
             for s in range(1, int(view_get(v, "nScans", g) or 0) + 1):
                 try:
-                    _check_scan_stimfiles(v, s, g, findings)
+                    _check_scan_stimfiles(v, s, g, findings, notes)
                 except Exception as e:  # noqa: BLE001  (said: the rest is checked)
                     notes.append((SV._origin_label(s, g), f"not checked: {type(e).__name__}: {e}"))
     finally:
@@ -487,8 +489,9 @@ def check_stimfiles(session_dir) -> tuple:
     return findings, notes
 
 
-def _check_scan_stimfiles(v, s, g, findings):
-    """:func:`check_stimfiles` for one scan (appends to ``findings``)."""
+def _check_scan_stimfiles(v, s, g, findings, notes=None):
+    """:func:`check_stimfiles` for one scan (appends to ``findings``, and to ``notes`` a scan whose
+    several stimfiles differ)."""
     from .analysis import stimvol as SV
     from .core.view import view_get
     ci = view_get(v, "concatInfo", s, g)
@@ -559,17 +562,21 @@ def _check_scan_stimfiles(v, s, g, findings):
     what = (f"an average of {len(origs)} scans with a stimfile each" if len(origs) > 1 else
             f"linked to {len(files)} stimfiles")
     how = "; ".join(f"{name}: {text}" for name, text in differ)
-    findings.append((label, f"{what} ({', '.join(SV._file_label(f) for f in files)}), whose "
-                            f"events differ ({how}): MATLAB's getStimvol takes {first}'s events "
-                            "without a word -- event-related and GLM analyses MATLAB made of this "
-                            "scan used them."))
+    # (a note, not a finding: an average may be made for another purpose than an event-related
+    #  analysis -- the user's decision of 2026-12-06; getStimvol warns and takes the first's)
+    (notes if notes is not None else findings).append(
+        (label, f"{what} ({', '.join(SV._file_label(f) for f in files)}), whose events differ "
+                f"({how}): an event-related or GLM analysis of this scan uses {first}'s events "
+                "(MATLAB's getStimvol without a word, mrPyTools with a warning) -- right if the "
+                "scans averaged were runs of one stimulus sequence; otherwise analyse the runs "
+                "as a concatenation."))
 
 
 def cmd_check_session(args):
     """Report (never fix) the signature of MATLAB's Delete Scan -- groups with more auxParams
     than scans --, stimfile links MATLAB's analyses read wrongly (:func:`check_stimfiles`:
-    concatenations whose runs and stimfiles do not pair, scans whose several stimfiles' events
-    differ) and flat/surface bases made with an anatomy header storing pixdim(6:8) other than 1
+    concatenations whose runs and stimfiles do not pair; scans whose several stimfiles' events
+    differ are noted, not counted) and flat/surface bases made with an anatomy header storing pixdim(6:8) other than 1
     (MATLAB's File > Import flat). Exit status 1 when one is found, 2 when there is no
     mrSession.mat."""
     if not os.path.isfile(os.path.join(args.session, "mrSession.mat")):
@@ -596,7 +603,7 @@ def cmd_check_session(args):
     stim, notes = check_stimfiles(args.session)
     if not stim:
         print(f"{args.session}: no stimfile link that MATLAB's analyses read wrongly (the runs of "
-              "each concatenation pair with their stimfiles; no scan's several stimfiles differ)")
+              "each concatenation pair with their stimfiles)")
     else:
         status = 1
         print()
@@ -604,8 +611,8 @@ def cmd_check_session(args):
             print(f"{where}: {text}")
         print("\nMATLAB's getStimvol, which places the events of every event-related and GLM "
               "analysis, takes a\nconcatenation's stimfiles in order -- one per run, whatever run "
-              "each belongs to -- and a scan's\nfirst stimfile when it has several, without a "
-              "word; mrPyTools refuses both (docs/differences.md,\n\"Fixed on purpose\"). Link "
+              "each belongs to --, without a\nword; mrPyTools refuses such a concatenation "
+              "(docs/differences.md, \"Fixed on purpose\"). Link "
               "each run's stimfile to the run's original scan (group Raw: mrpytools\nset-stimfile, "
               "or Edit > Scan > Set Stimfiles... in the mrLoadRet window), or one stimfile to a\n"
               "scan itself (Edit > Scan > Link Stimfile: read before the stimfiles of the scans it "

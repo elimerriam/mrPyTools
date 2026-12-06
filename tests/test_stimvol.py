@@ -732,9 +732,11 @@ def test_a_run_without_events_through_an_empty_stimvol_file(concat_session, head
 
 def test_an_average_with_several_stimfiles(concat_session, headless_ui):
     """An Average (no concatInfo, a stimfile per scan averaged; getStimvol.m:383-386): MATLAB says
-    'No concatInfo found for multiple stimfiles' and keeps the first stimfile's events -- here
-    when every stimfile gives the same (the average's single junk total for each), refused when
-    they differ (matlab=True: the first's), refused when a scan has two."""
+    'No concatInfo found for multiple stimfiles' and keeps the first stimfile's events -- so does
+    the port (the average's single junk total for each), saying when every stimfile gives the same,
+    warning once how they differ when they don't (the user's decision of 2026-12-06: averaging is
+    not refused, an average may be made for another purpose; matlab=True: MATLAB's, no comparison),
+    refused when a scan has two (MATLAB stops with an error)."""
     from mrpytools.analysis.average import average_tseries
     from mrpytools.core.view import view_get, view_set
     v, g = concat_session
@@ -751,18 +753,24 @@ def test_an_average_with_several_stimfiles(concat_session, headless_ui):
         "(getStimvol) The 3 stimfiles of this scan (afni1.mat, afni1.mat, afni1.mat) hold "
         "the same events: using afni1.mat's"]
     view_set(v, "stimFileName", "afni2.mat", 2, 1)
-    with pytest.raises(ValueError, match=r"^\(getStimvol\) This scan has no concatInfo but 3 "
-                                         r"stimfiles \(afni1\.mat, afni2\.mat, afni1\.mat\), "
-                                         r"and the events of afni2\.mat are not those of "
-                                         r"afni1\.mat \(condition 1: 1 of 1 event at another "
-                                         r"volume, by up to 1 volume\): MATLAB's getStimvol "
-                                         r"takes") as e:
-        get_stimvol(_concat_d(v, ga), "x")
-    # the ways out the message names: MATLAB's (the first's events), or a stimfile linked to the
+    headless_ui.calls.clear()
+    n0 = len(headless_ui.warnings)
+    d = get_stimvol(_concat_d(v, ga), "x")
+    assert [x.tolist() for x in d.stimvol] == [[5.0]]              # (the first's: afni1.mat's)
+    warned = headless_ui.warnings[n0:]
+    assert len(warned) == 1 and warned[0].startswith(
+        "(getStimvol) This scan has no concatInfo but 3 stimfiles (afni1.mat, afni2.mat, "
+        "afni1.mat), and the events of afni2.mat are not those of afni1.mat (condition 1: 1 of 1 "
+        "event at another volume, by up to 1 volume): using afni1.mat's events, as MATLAB's "
+        "getStimvol does."), warned
+    # the ways the warning names: a concatenation of the runs, or a stimfile linked to the
     # average itself -- viewGet reads a scan's own link before its originals', in MATLAB too
-    assert "link that stimfile to this scan itself (Edit > Scan > Link Stimfile" in str(e.value)
-    assert "get_stimvol(..., matlab=True)" in str(e.value)
-    assert "MATLAB_AVERAGE_FIRST_STIMFILE = True" in str(e.value)
+    assert "Analysis > Concatenate Time Series" in warned[0]
+    assert "link the stimfile that fits this scan to the scan itself (Edit > Scan > Link " \
+           "Stimfile" in warned[0]
+    # once: a plot reading the events at every click warns the first time only
+    d = get_stimvol(_concat_d(v, ga), "x")
+    assert [x.tolist() for x in d.stimvol] == [[5.0]] and len(headless_ui.warnings) == n0 + 1
     assert get_stimvol(_concat_d(v, ga), "x", matlab=True).stimvol[0].tolist() == [5.0]
     view_set(v, "stimFileName", "afni1.mat", 1, ga)
     headless_ui.calls.clear()

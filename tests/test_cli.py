@@ -122,7 +122,8 @@ def test_check_session_reports_a_run_without_a_stimfile_and_a_differing_average(
                                                                               capsys):
     """Raw 2 unlinked: the concatenation's run 2 has no stimfile (MATLAB's getStimvol misplaces
     the later runs' events) -- named, with its consequence; Raw 2 linked to sv3: the average's
-    stimfiles differ (MATLAB takes sv1's events) -- named, with how. From a fresh process too
+    stimfiles differ (an analysis takes sv1's events) -- noted, with how, not counted (an average
+    may be made for another purpose: the user's decision of 2026-12-06). From a fresh process too
     (the session opened read-only and closed again)."""
     v, root = stim_session
     view_set(v, "stimFileName", "", 2, 1)
@@ -135,35 +136,37 @@ def test_check_session_reports_a_run_without_a_stimfile_and_a_differing_average(
                            "wrong."), text
     view_set(v, "stimFileName", "sv3.mat", 2, 1)
     found, notes = cli.check_stimfiles(str(root))
-    assert notes == [] and found == [(
+    assert found == [] and notes == [(
         "Averages scan 1, an average of 2 scans",
         "an average of 2 scans with a stimfile each (sv1.mat, sv3.mat), whose events differ "
-        "(sv3.mat: condition a: 2 of 2 events at other volumes, by up to 1 volume): MATLAB's "
-        "getStimvol takes sv1.mat's events without a word -- event-related and GLM analyses "
-        "MATLAB made of this scan used them.")]
+        "(sv3.mat: condition a: 2 of 2 events at other volumes, by up to 1 volume): an "
+        "event-related or GLM analysis of this scan uses sv1.mat's events (MATLAB's getStimvol "
+        "without a word, mrPyTools with a warning) -- right if the scans averaged were runs of "
+        "one stimulus sequence; otherwise analyse the runs as a concatenation.")]
     stamp = os.stat(root / "mrSession.mat").st_mtime_ns
     mlr.reset()                                                # (a fresh process: none open)
-    assert cli.main(["check-session", str(root)]) == 1
+    assert cli.main(["check-session", str(root)]) == 0         # (a note: not counted)
     out = capsys.readouterr().out
     assert "Averages scan 1, an average of 2 scans: an average of 2 scans" in out
-    assert "MATLAB's getStimvol, which places the events of every event-related and GLM " in out
-    assert "Nothing was changed." in out
+    assert "no stimfile link that MATLAB's analyses read wrongly" in out
     assert not mlr.is_open and os.stat(root / "mrSession.mat").st_mtime_ns == stamp
 
 
 def test_check_session_reports_a_run_linked_to_two_and_a_concatenation_linked_itself(
         stim_session):
     """Raw 3 linked to two stimfiles: the concatenation's run 3 has two (MATLAB's getStimvol
-    stops), and Raw 3 itself has two whose events differ (MATLAB takes the first's); the
-    concatenation linked itself to one stimfile: MATLAB reads it as run 1's."""
+    stops) -- a finding --, and Raw 3 itself has two whose events differ (an analysis takes the
+    first's) -- a note; the concatenation linked itself to one stimfile: MATLAB reads it as run
+    1's."""
     v, root = stim_session
     view_set(v, "stimFileName", ["sv3.mat", "sv4.mat"], 3, 1)
-    found = dict(cli.check_stimfiles(str(root))[0])
-    assert found["Concatenation scan 1 (3 runs)"] == (
+    found, notes = cli.check_stimfiles(str(root))
+    found, notes = dict(found), dict(notes)
+    assert found == {"Concatenation scan 1 (3 runs)": (
         "run 3 (Raw scan 3) has 2 (sv3.mat, sv4.mat). A run with several stimfiles stops "
         "MATLAB's getStimvol with an error (pRF (v2) takes one for each scan of a run that is an "
-        "average of scans).")
-    assert found["Raw scan 3"].startswith("linked to 2 stimfiles (sv3.mat, sv4.mat), whose "
+        "average of scans).")}
+    assert notes["Raw scan 3"].startswith("linked to 2 stimfiles (sv3.mat, sv4.mat), whose "
                                           "events differ (sv4.mat: condition a: 1 of 2 events at "
                                           "another volume, by up to 1 volume; condition b: 1 of 1 "
                                           "event at another volume, by up to 1 volume)")

@@ -480,6 +480,20 @@
       "script": "loadroitseries_check.m",
       "arguments": [],
       "recorded": "2026-12-05 21:50:08-05:00"
+    },
+    "stimvol": {
+      "file": "reference_stimvol.mat",
+      "sha256": "55883873e8ed76e7ccfb860e68b8e399b7ef0917573dec29a397e926985c2ae6",
+      "size": 33957,
+      "created": "2026-12-06 12:52:48",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "e00b5ea2c6cac43c09816107db53680c78d9470a",
+      "script": "stimvol_check.m",
+      "arguments": [],
+      "recorded": "2026-12-06 12:59:08-05:00"
     }
   }
 }

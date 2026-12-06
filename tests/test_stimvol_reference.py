@@ -65,8 +65,11 @@ PORT_LINE = ["averageSame"]
 #: is compared too when it holds it)
 WARNING = ["evSetValueNoDesign"]
 #: MATLAB's data errors: the port with matlab=True behaves as MATLAB, the default does not
-SWITCHED = ["concatMissing2", "concatMissing4", "concatMissing2View", "averageDiffer",
+SWITCHED = ["concatMissing2", "concatMissing4", "concatMissing2View",
             "evBlockUnsorted", "evMoreDurations", "concatOwnLink"]
+#: as MATLAB (the first stimfile's events), the port's warning added: an average whose stimfiles
+#: differ (the user's decision of 2026-12-06: warned about, not refused)
+WARNED = ["averageDiffer"]
 #: MATLAB's own errors (mrErrorDlg): the port raises the same text
 ERRORS = ["afniSetValue2", "svMatrix"]
 #: MATLAB fails; the port does not (each checked in its own test below)
@@ -187,11 +190,16 @@ def _run(c, v, headless_ui, **keywords):
     return out, err, _transcript(headless_ui.calls[n0:]), load_lines, d
 
 
+#: MATLAB's desktop marks a warning()'s text in what evalc captures: '[\bWarning: ...]\b ' (his
+#: run of 2026-12-06)
+_WARNING_MARKUP = re.compile(r"^\[\x08(.*)\]\x08 ?$")
+
+
 def _lines(text) -> list:
     lines = str(text).split("\n")
     if lines and lines[-1] == "":
         lines.pop()
-    return lines
+    return [_WARNING_MARKUP.sub(r"\1", ln) for ln in lines]
 
 
 def _vectors(cell) -> list:
@@ -275,8 +283,8 @@ def _crashed(c, function, *words):
 
 # ----------------------------------------------------------------------------------------------
 def test_the_script_ran_every_case(ref, cases):
-    assert sorted(cases) == sorted(SAME + PORT_LINE + WARNING + SWITCHED + ERRORS + CRASHES
-                                   + OTHERS)
+    assert sorted(cases) == sorted(SAME + PORT_LINE + WARNING + SWITCHED + WARNED + ERRORS
+                                   + CRASHES + OTHERS)
     assert str(ref.getStimvolFile).endswith("getStimvol.m")
     assert str(ref.prefs.verbose) == "No"
     # the stand-in, not mrTools' mrErrorDlg (which stops in keyboard): at the start, and in
@@ -329,6 +337,32 @@ def test_an_average_of_one_sequence(cases, view, headless_ui):
         ["(loadScan) Setting total junk frames for all scans to 0"]
     _same_out(out, c)
     _same_stimfiles(c, view, d)
+
+
+@pytest.mark.parametrize("label", WARNED)
+def test_an_average_whose_stimfiles_differ(cases, view, headless_ui, label):
+    """An average whose stimfiles hold different events: MATLAB's line ('No concatInfo found for
+    multiple stimfiles') and the first stimfile's events, as MATLAB (getStimvol.m:383-386) -- and
+    one port warning saying how the others differ (the user's decision of 2026-12-06: averaging
+    is not refused, an average may serve another purpose)."""
+    c = cases[label]
+    _matlab_ok(c)
+    n0 = len(headless_ui.warnings)
+    out, err, lines, load_lines, d = _run(c, view, headless_ui)
+    assert err is None, err
+    port = [ln for ln in lines if ln.startswith("Warning: (getStimvol) This scan has no "
+                                                 "concatInfo but ")]
+    assert len(port) == 1                    # (mrWarnDlg's 'Warning: ...', the port's only line)
+    assert [ln for ln in lines if ln not in port] == _lines(c.printed) == \
+        ["(getStimvol) No concatInfo found for multiple stimfiles"]
+    assert _load_lines(load_lines) == _load_lines(_lines(c.loadPrinted))
+    _same_out(out, c)
+    _same_stimfiles(c, view, d)
+    warned = headless_ui.warnings[n0:]
+    assert len(warned) == 1 and warned[0].startswith(
+        "(getStimvol) This scan has no concatInfo but 2 stimfiles (afni1.mat, afni2.mat), and the "
+        "events of afni2.mat are not those of afni1.mat ("), warned
+    assert "): using afni1.mat's events, as MATLAB's getStimvol does." in warned[0]
 
 
 def test_set_value_without_design_supersampling(cases, view, headless_ui):
@@ -387,12 +421,6 @@ def test_what_the_default_gives_instead(cases, view, headless_ui):
     text = refusal("concatMissing4")
     assert ": run 4 (Raw scan 4) has no stimfile." in text and \
         "Otherwise run 4 would have no events" in text
-    text = refusal("averageDiffer")
-    assert text.startswith("(getStimvol) This scan has no concatInfo but 2 stimfiles (afni1.mat, "
-                           "afni2.mat), and the events of afni2.mat are not those of afni1.mat ("),\
-        text
-    assert "): MATLAB's getStimvol takes the first stimfile's events without a word." in text
-    assert "link that stimfile to this scan itself (Edit > Scan > Link Stimfile" in text
     text = refusal("evMoreDurations")
     assert text == "(getStimvol) evMore.mat: condition 1 has 2 event times but 3 durations", text
     text = refusal("concatOwnLink")

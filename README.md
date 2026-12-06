@@ -710,8 +710,8 @@ four kinds of stimfile (viewGet's viewGetLoadStimFile tells them apart): mgl sti
 times (`mylog.stimtimes_s`, onset times in seconds per condition, optionally
 `mylog.stimdurations_s` and `stimNames`), AFNI-style time series (`stimts`, volumes x conditions)
 and stimvol files (`stimvol`, `stimNames`); the port is src/mrpytools/analysis/stimvol.py, with
-the refusals of a concatenation whose runs do not each have one stimfile and of an average whose
-stimfiles differ (docs/differences.md, "Fixed on purpose" and "Stimfiles of every kind";
+the refusal of a concatenation whose runs do not each have one stimfile and a warning for an
+average whose stimfiles differ (docs/differences.md, "Fixed on purpose" and "Stimfiles of every kind";
 `get_stimvol(..., matlab=True)` gives MATLAB's result wherever MATLAB gives one).
 `validation/stimvol_check.m` needs no data: it makes a session of six tiny runs with mrInit in
 `validation/out/stimvol/session/` (made new at each run; 2 junk frames in runs 1-4), a
@@ -762,10 +762,11 @@ reference to another computer; the manifest does not record it). Several cases e
 on purpose (MATLAB's crashes): the script's last line says how many.
 
 Existing sessions: `mrpytools check-session <session>` reports the stimfile links MATLAB's analyses
-read wrongly -- a concatenation whose runs and stimfiles do not pair, a scan whose several
-stimfiles (an average's) differ, a scan made from one linked to several -- read only, with what
-MATLAB did with them and how to link them (cli.py `check_stimfiles`; exit status 1 when it finds
-one).
+read wrongly -- a concatenation whose runs and stimfiles do not pair, a scan made from one linked to
+several -- read only, with what MATLAB did with them and how to link them (cli.py
+`check_stimfiles`; exit status 1 when it finds one); a scan whose several stimfiles (an average's)
+differ is noted without counting (an average may serve another purpose: an analysis of it takes the
+first stimfile's events, MATLAB's and the port's, the port with a warning).
 
 ## Concatenate: projectOutMeanVector validation against MATLAB
 

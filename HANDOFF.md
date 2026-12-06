@@ -9,7 +9,12 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-06, session 16: **tutorial 4, event-related analysis (deconvolution)**, and
+Last updated: 2026-12-06 (13:10), session 16 part 2: **his answer on Averages whose stimfiles
+differ -- allowed, with a warning** ("one might want to create an average for a different
+purpose"): getStimvol takes the first's events (MATLAB's) and warns once how they differ,
+`mrpytools check-session` notes them without counting; **his stimvol_check run read** (12:52):
+55 of 55 after a test fix for R2025b's warning markup; his loadROITSeries re-run (yesterday
+21:59) 164 of 164. Before: 2026-12-06, session 16: **tutorial 4, event-related analysis (deconvolution)**, and
 the code it needed -- his answers (Decisions, "His answers on tutorial 4"): event-related with
 deconvolution first (GLM_v2 later); **the model detrended like the data by default** in
 eventRelated, the old GLM and GLM_v2 (MATLAB filters its model without the detrend concatTSeries
@@ -191,6 +196,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-06 (session 16 part 2, Averages warned about; his stimvol run read): all sixteen parts pass, 4154 passed, 511 skipped (no data folders; stimvol compared: 55 of 55).
    On 2026-12-06 (session 16, tutorial 4 and the event-related fixes): all sixteen parts pass, 4099 passed, 566 skipped (no data folders; the 55 stimvol reference tests wait for his MATLAB run).
    On 2026-12-05 (session 15 part 6, his loadROITSeries run read): all sixteen parts pass, 3942 passed, 511 skipped (no data folders; loadroitseries compared: 85 of 85).
    On 2026-12-05 (session 15 part 5, loadROITSeries): all sixteen parts pass, 3857 passed, 596 skipped (no data folders; the 85 loadroitseries reference tests wait for his MATLAB run).
@@ -241,6 +247,25 @@ MATLAB's to 3e-16); next the click-through.
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
 
+## What session 16 part 2 did (2026-12-06, midday): Averages warned about; his stimvol run read
+
+- **His answer** (on the open question): "I would allow the averaging of time series even if the
+  stimfiles are different. That's because one might want to create an average for a different
+  purpose. Just issue a warning, but don't disallow it." analysis/stimvol.py: an Average (no
+  concatInfo) whose stimfiles hold different events is no longer refused -- the first stimfile's
+  events (MATLAB's) and one warning per average saying how the others differ, naming a
+  concatenation of the runs and a stimfile linked to the average itself (the flag
+  MATLAB_AVERAGE_FIRST_STIMFILE is gone; `matlab=True` = MATLAB's reading, nothing compared;
+  tests/conftest.py resets the once-only memo per test); `mrpytools check-session` notes such
+  scans without counting them (exit status unaffected). Averaging itself (Average Time Series)
+  never checked stimfiles. A concatenation OF averages stays refused for event-related analyses
+  (MATLAB's getStimvol crashes at the nested entry; link a stimfile to each Average scan itself).
+- **His stimvol_check run** (MATLAB R2025b, 12:52; recorded in the manifest): 52 cases, MATLAB's 11
+  errors each where predicted; 55 of 55 reference tests after one test fix -- R2025b's evalc
+  captures a warning()'s text as '[\bWarning: ...]\b ' (now read as 'Warning: ...'). His
+  loadROITSeries re-run of 2026-12-05 21:59: 164 of 164.
+- Suite: all sixteen parts pass, 4154 passed, 511 skipped.
+
 ## What session 16 did (2026-12-06): tutorial 4 (event-related); the model detrend; stimfiles
 
 - **His answers** (Decisions, "His answers on tutorial 4"): tutorial 4 = event-related analysis,
@@ -273,8 +298,8 @@ MATLAB's to 3e-16); next the click-through.
   stimDurationMode, supersampling) and 'afni' (stimts) branches; a concatenation whose runs and
   stimfiles don't pair is refused naming the runs (MATLAB: events of later runs land in earlier
   ones, or a crash for a run linked to two), a run without events on purpose = a stimvol file with
-  `stimvol = {}`; Averages with several stimfiles as MATLAB when their events agree, refused when
-  they differ (the message names the ways out); pRF's stimulus images get the same check without
+  `stimvol = {}`; Averages with several stimfiles take the first's events as MATLAB (when their
+  events differ: a warning since his answer, part 2 below); pRF's stimulus images get the same check without
   refusing concatenations of averages (MATLAB's pRF handles them); `matlab=True` reaches getStimvol
   from every analysis; `mrpytools check-session` reports such sessions (the tool for existing
   data). edit/setstimfile.py: a stimfile whose pulses differ from (totalFrames +
@@ -1518,32 +1543,21 @@ their four failures):
    (g) **Session 15 part 5 (loadROITSeries)**. DONE 2026-12-05 ("What session 15 part 6 did"):
    loadroitseries_check in MATLAB (21:43, 87 cases; recorded in the manifest) and his Mac's pytest
    (21:46: 58 reference failures, all from mgl's disppercent line -- fixed; then 85 of 85 here).
-   **Left**: the two test files once more on his Mac (the progress line and the reference test's
-   reader changed), venv active:
-   ```
-   python -m pytest tests/test_loadroitseries.py tests/test_loadroitseries_reference.py --require-reference -rs --junitxml=validation/out/session15f.xml
-   ```
-   and his read of the help: `help(load_roi_tseries)` in Python, or `load_roi_tseries()`. (What
+   Then the two test files once more on his Mac: **164 passed**, 0 failed (2026-12-05 21:59,
+   validation/out/session15f.xml). **Left**: his read of the help: `help(load_roi_tseries)` in Python, or `load_roi_tseries()`. (What
    he ran in MATLAB: `addpath ~/proj/mrPyTools/validation`, `loadroitseries_check`.)
 
-   (h) **Session 16 (tutorial 4; the model detrend; stimfiles)**: in MATLAB (mrLoadRet not
-   running; writes only validation/out/stimvol/, validation/reference_stimvol.mat and a temporary
-   folder it deletes), one line at a time:
-   ```matlab
-   addpath ~/proj/mrPyTools/validation
-   ```
-   ```matlab
-   stimvol_check
-   ```
-   then the whole suite on his Mac (the GUI tests included: Set Stimfiles' flag, Concatenate's
+   (h) **Session 16 (tutorial 4; the model detrend; stimfiles)**. DONE: stimvol_check in MATLAB
+   (2026-12-06 12:52, 52 cases, MATLAB's 11 errors each where predicted; recorded in the
+   manifest): 55 of 55 reference tests after one test fix (R2025b's evalc marks a warning()'s
+   text '[\bWarning: ...]\b ', now read as 'Warning: ...'). **Left**: the whole suite on his Mac (the GUI tests included: Set Stimfiles' flag, Concatenate's
    title, File > Analysis > Load; and the session-based MATLAB comparisons of eventRelated, the GLM
    and GLM_v2, which now run with matlab=True and cannot run in the sandbox), venv active:
    ```
    python -m pytest -rs --junitxml=validation/out/session16.xml
    ```
-   (the main session records the stimvol manifest from his file). His read of tutorial 4 and a
-   click-through on a COPY of an event-related session (steps 1-5 in the window), and his answer
-   on the Averages' tolerance (Decisions, "His answers on tutorial 4").
+   His read of tutorial 4 and a click-through on a COPY of an event-related session (steps 1-5 in
+   the window). (His answer on the Averages: allowed with a warning -- session 16 part 2.)
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -2698,8 +2712,10 @@ manifest).
   warns and applies the detrend, Merge warns when records differ (no record = 'matlab'); old
   concatInfos without filterType read params.filterType (0/1/2) from their .mat; stimfile pairing
   refused (also the last run) with `stimvol = {}` as the way to include a run without events;
-  Averages refused when their stimfiles' events differ at all (**open question: a tolerance?**
-  MATLAB's pRF accepts images differing in < 5 % of volumes); set-stimfile's expectation (totalFrames
+  **his answer of 2026-12-06 (part 2): an Average whose stimfiles differ is allowed -- a warning,
+  not a refusal** ("one might want to create an average for a different purpose"): getStimvol takes
+  the first's events (MATLAB's) and warns once how the others differ, check-session notes it
+  without counting it; set-stimfile's expectation (totalFrames
   + totalJunkedFrames) / volTrigRatio; load_analysis takes an absolute path as the file and warns
   past an unreadable one; MATLAB's dialog titles.
 - **His answers on loadROITSeries, 2026-12-05** (session 15 part 5; both his choice of the
@@ -2983,6 +2999,7 @@ recorded ones.
 | interpolation: the Inf rules inferred from F2e (session 12 part 6) | interp_check.m part F2f (his run, 2026-12-02 12:49) | every probe as inferred |
 | setStimfile, groupInfo's text, scanInfo's stimfile rows (session 15 part 3) | setstimfile_check.m (his run, 2026-12-05 15:31: MATLAB R2025b, the lab's gru setStimfile.m) | 25 tests: groupInfo's printouts, setStimfile's text and saved links in 22 cases (its traps as predicted, the port's fixes compared case by case), scanInfo's rows -- after one fix (an unknown group's two lines, session 15 part 4) |
 | loadROITSeries with every option, getROICoordinates' struct form, getROICoordinatesMatching, getArgs (session 15 part 5) | loadroitseries_check.m (his run, 2026-12-05 21:43: MATLAB R2025b, mgl's disppercent on his path) | 85 tests over 87 cases: printouts line by line, every field of every struct returned (coordinates, time series, transforms, concatInfo, framePeriod, nFrames), MATLAB's 19 crashes, the matlab=True switches, MATLAB's side effect on the view's ROIs -- after the port's progress line followed mgl's disppercent |
+| getStimvol's stimfiles of every kind (event times, AFNI, stimvol, mgl), concatenations, averages, volTrigRatio, supersampling (session 16) | stimvol_check.m (his run, 2026-12-06 12:52: MATLAB R2025b) | 55 tests over 52 cases: stimvols, names, durations and messages as MATLAB's; MATLAB's misplaced events for a run without a stimfile and its 11 crashes, each where predicted; an average whose stimfiles differ: MATLAB's events, the port's warning added |
 
 ## Archive: notes from sessions 1–10
 

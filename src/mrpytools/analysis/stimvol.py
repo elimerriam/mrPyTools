@@ -28,9 +28,11 @@ Fixed on purpose (docs/differences.md, "Fixed on purpose" and "Stimfiles of ever
   concatenation linked itself to fewer stimfiles than it has runs is refused too (MATLAB takes
   them as the first runs': one stimfile gives run 1's events only);
 * a scan without concatInfo with several stimfiles (an average): MATLAB keeps the first
-  stimfile's events; here only when every stimfile gives the same events, else refused, saying
-  how they differ (``matlab=True`` or :data:`MATLAB_AVERAGE_FIRST_STIMFILE` keep the first's
-  whatever; so does a stimfile linked to the average itself, in MATLAB too);
+  stimfile's events without a word; so does the port, with a warning saying how the others
+  differ when they do (the user's decision of 2026-12-06: an average may be made for another
+  purpose than an event-related analysis, so it is not refused); ``matlab=True`` reads as MATLAB
+  does, without comparing (a stimfile linked to the average itself is read instead, in MATLAB
+  too);
 * an unknown stimfile type (MATLAB: its line and no events), a condition with another number of
   durations than of event times (MATLAB pairs the events with the first durations or stops), a
   'Block' condition whose events are not in time order (MATLAB gives them each other's
@@ -56,7 +58,7 @@ __all__ = ["get_stimvol", "get_stimvol_from_varname", "get_task_parameters",
            "get_stimvol_from_event_times", "get_stimvol_from_stim_ts",
            "check_stimfiles_per_run", "stimfiles_one_per_run", "stimfile_runs_message",
            "stimfile_links", "stim_image_problems",
-           "MATLAB_STIMFILES_IN_ORDER", "MATLAB_AVERAGE_FIRST_STIMFILE", "RESOLUTION_LIMIT"]
+           "MATLAB_STIMFILES_IN_ORDER", "RESOLUTION_LIMIT"]
 
 #: True: getStimvol takes a concatenation's stimfiles in order whatever their number, as
 #: MATLAB's does -- with a run that has no stimfile, the events of every later run are put into
@@ -65,11 +67,9 @@ __all__ = ["get_stimvol", "get_stimvol_from_varname", "get_task_parameters",
 #: several stimfiles is refused either way (MATLAB stops with an error there).
 MATLAB_STIMFILES_IN_ORDER = False
 
-#: True: a scan without concatInfo that has several stimfiles (an average) gets the first
-#: stimfile's events whatever the others hold, as MATLAB's getStimvol (getStimvol.m:383-386).
-#: False (default): the first's only when every stimfile gives the same events, else refused.
-#: ``get_stimvol(..., matlab=...)`` decides for one call.
-MATLAB_AVERAGE_FIRST_STIMFILE = False
+#: the averages already warned about in this process (their stimfiles' paths): a plot that reads
+#: the events at every click warns once
+_WARNED_AVERAGES: set = set()
 
 
 # ------------------------------------------------------------------------------- helpers
@@ -1459,11 +1459,11 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
     as MATLAB does (a stimfile past the last run then fails: IndexError); a run with several is
     refused either way. A scan without concatInfo with several stimfiles (an average;
     getStimvol.m:383-386: MATLAB says '(getStimvol) No concatInfo found for multiple stimfiles'
-    and keeps the first stimfile's events) gets the first's events when every stimfile gives the
-    same, and is refused when they differ, saying how; ``matlab=True`` (default:
-    :data:`MATLAB_AVERAGE_FIRST_STIMFILE`) keeps the first's whatever the others hold -- and so
-    does a stimfile linked to the average scan itself, which viewGet reads instead of its scans',
-    in MATLAB too. With ``matlab=True`` also: an unknown stimfile type gives MATLAB's line
+    and keeps the first stimfile's events) gets the first's events too; the port reads the others
+    and, when their events differ, warns once how (the user's decision of 2026-12-06: averaging
+    is allowed whatever the stimfiles, an average may serve another purpose); ``matlab=True``
+    reads as MATLAB, without comparing. A stimfile linked to the average scan itself is read
+    instead of its scans', in MATLAB too. With ``matlab=True`` also: an unknown stimfile type gives MATLAB's line
     '(getStimvol) Unknown stimfile type: ...' and no events (by default: ValueError); a condition
     of an event-times file with another number of durations than of event times keeps both, as
     MATLAB pairs them (by default: refused); 'Block' gives each condition its durations in sample
@@ -1523,7 +1523,7 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
     rt = (np.atleast_2d(np.asarray(concat.runTransition, dtype=float))
           if has_concat and "runTransition" in concat else None)
     in_order = MATLAB_STIMFILES_IN_ORDER if matlab is None else bool(matlab)
-    first_of_average = MATLAB_AVERAGE_FIRST_STIMFILE if matlab is None else bool(matlab)
+    first_of_average = bool(matlab)  # (MATLAB's way: the first stimfile, the others unread)
     strict = bool(matlab)            # (MATLAB's way for the rest: no events for an unknown type,
     #                                  durations kept as MATLAB pairs them, last of a duplicate name)
     # (port) a concatenation: one stimfile per run; an average: one per scan it was made from
@@ -1726,32 +1726,38 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
         return d.stimvol if return_only_stimvol else d
 
     if not has_concat and len(results) > 1 and not first_of_average:
-        # (port) the first stimfile's events are those of every stimfile -- an average of runs
-        # of one stimulus sequence -- or refused, a data error MATLAB makes without a word (also
-        # for a scan of group Raw linked to several: viewGet lists them, none nested)
+        # (port) the first stimfile's events, as MATLAB's -- an average of runs of one stimulus
+        # sequence has the same events in every stimfile; when they differ, a warning saying how
+        # (the user's decision of 2026-12-06: averaging is not refused, an average may be made
+        # for another purpose). Also for a scan of group Raw linked to several (viewGet lists
+        # them, none nested)
         names = [_file_label(sf) for sf in stimfiles]
         differ = [k for k in range(1, len(results)) if not _same_events(results[0], results[k])]
         if differ:
-            how = (_differences(results[0], results[differ[0]], design_ss) if len(differ) == 1
-                   else "; ".join(f"{names[k]}: {_differences(results[0], results[k], design_ss)}"
-                                  for k in differ))
-            raise ValueError(
-                f"(getStimvol) This scan has no concatInfo but {len(names)} stimfiles "
-                f"({', '.join(names)}), and the events of {', '.join(names[k] for k in differ)} "
-                f"are not those of {names[0]} ({how}): MATLAB's getStimvol takes the first "
-                "stimfile's events without a word. An average of scans that were not runs of one "
-                "stimulus sequence mixes responses to different events: analyse the runs as a "
-                "concatenation instead (Analysis > Concatenate Time Series), or average only runs "
-                "of one sequence. If the stimfiles differ only by timing (a volume here and "
-                f"there) and {names[0]}'s events are right for this scan, link that stimfile to "
-                "this scan itself (Edit > Scan > Link Stimfile: a scan's own link is read before "
-                "those of the scans it was made from, in MATLAB too), or take MATLAB's way: "
-                "get_stimvol(..., matlab=True), or mrpytools.analysis.stimvol."
-                "MATLAB_AVERAGE_FIRST_STIMFILE = True. A scan of group Raw linked to several "
-                "stimfiles needs one (mrpytools set-stimfile, or Edit > Scan > Set Stimfiles... "
-                "in the mrLoadRet window).")
-        mlr.disp(f"(getStimvol) The {len(names)} stimfiles of this scan ({', '.join(names)}) "
-                 f"hold the same events: using {names[0]}'s")
+            key = tuple(str(sf.get("filename", "")) if isinstance(sf, MatStruct) else str(sf)
+                        for sf in stimfiles) + (str(names),)
+            if key not in _WARNED_AVERAGES:
+                _WARNED_AVERAGES.add(key)
+                how = (_differences(results[0], results[differ[0]], design_ss)
+                       if len(differ) == 1 else
+                       "; ".join(f"{names[k]}: {_differences(results[0], results[k], design_ss)}"
+                                 for k in differ))
+                mlr.warn(
+                    f"(getStimvol) This scan has no concatInfo but {len(names)} stimfiles "
+                    f"({', '.join(names)}), and the events of "
+                    f"{', '.join(names[k] for k in differ)} are not those of {names[0]} ({how}): "
+                    f"using {names[0]}'s events, as MATLAB's getStimvol does. That is right for an "
+                    "average of runs of one stimulus sequence; if the scans averaged showed "
+                    "different sequences, an event-related or GLM analysis of this scan mixes "
+                    "responses to different events -- analyse the runs as a concatenation instead "
+                    "(Analysis > Concatenate Time Series), or link the stimfile that fits this scan "
+                    "to the scan itself (Edit > Scan > Link Stimfile: a scan's own link is read "
+                    "before those of the scans it was made from, in MATLAB too). A scan of group "
+                    "Raw linked to several stimfiles needs one (mrpytools set-stimfile, or Edit > "
+                    "Scan > Set Stimfiles... in the mrLoadRet window).")
+        else:
+            mlr.disp(f"(getStimvol) The {len(names)} stimfiles of this scan ({', '.join(names)}) "
+                     f"hold the same events: using {names[0]}'s")
 
     if "designSupersampling" in var and not is_empty(var.designSupersampling) \
             and design_ss != _scalar(var.designSupersampling) \

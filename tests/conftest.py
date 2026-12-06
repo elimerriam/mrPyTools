@@ -211,10 +211,13 @@ def _isolated_registry():
 
 @pytest.fixture(autouse=True)
 def _fresh_spline_nan_warnings():
-    """render/interpn.py says its spline-with-NaN warning once a minute: every test starts as if it
-    had not been said."""
+    """render/interpn.py says its spline-with-NaN warning once a minute, analysis/stimvol.py its
+    warning about an average's differing stimfiles once per average: every test starts as if
+    neither had been said."""
+    from mrpytools.analysis import stimvol
     from mrpytools.render import interpn
     interpn._spline_nan_said.clear()
+    stimvol._WARNED_AVERAGES.clear()
     yield
 
 
