@@ -9,7 +9,16 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-06 (16:30): **all of session 16's test runs pass on his Mac** -- GUI 192 of
+Last updated: 2026-12-06 (night), session 17: **tutorial 5, GLM_v2 -- "everything"** (his answers:
+tutorial 4's session; the whole of GLM_v2, not only the core): docs/tutorials/05_glm.md -- the
+design, the HRF, contrasts/T, F, overlays and thresholds, FDR/FWE, glmPlot, scripts; then HRF
+models (derivative, deconvolution, boxcar), ROI-based tests, all the GLM_v2 interrogators --,
+tested end to end; two reviews (newcomer 21, code/statistics 16) applied; code fixed on the way:
+lists in GLM_v2 scripts saved as cells, **saveName kept in scripts (his answer)**, rank-deficient
+F-test matrices refused (the dialog stays MATLAB's: his answer), warnings for MATLAB's silent
+script rules, findMaxRoi's message, **getStimvol's 'Block' durations with junk frames** (MATLAB
+ends a run's last block early, even negative; `matlab=True`) ("What session 17 did"). Before:
+2026-12-06 (16:30): **all of session 16's test runs pass on his Mac** -- GUI 192 of
 192 (after a freeze in a whole run that did not recur; a modal-dialog watchdog added), the
 non-GUI suite (4663: every session-based MATLAB comparison of eventRelated / GLM / GLM_v2 with
 matlab=True and every new test passed; 27 test-side failures fixed, re-run 182 of 182). Left:
@@ -201,6 +210,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-06 (session 17, tutorial 5): all sixteen parts pass, 4185 passed, 511 skipped (no data folders). The VM's fsync took ~0.4 s that night (a-d 2 min 50 s, mostly waiting): a `sitecustomize.py` with `os.fsync = lambda fd: None` in /tmp/pp-<uid> (sandbox only, removed afterwards) brought the parts back to their usual times.
    On 2026-12-06 (session 16 part 2, Averages warned about; his stimvol run read): all sixteen parts pass, 4154 passed, 511 skipped (no data folders; stimvol compared: 55 of 55).
    On 2026-12-06 (session 16, tutorial 4 and the event-related fixes): all sixteen parts pass, 4099 passed, 566 skipped (no data folders; the 55 stimvol reference tests wait for his MATLAB run).
    On 2026-12-05 (session 15 part 6, his loadROITSeries run read): all sixteen parts pass, 3942 passed, 511 skipped (no data folders; loadroitseries compared: 85 of 85).
@@ -251,6 +261,43 @@ MATLAB's to 3e-16); next the click-through.
    itself; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 17 did (2026-12-06, night): tutorial 5 (GLM_v2, everything)
+
+- **His answers** (Decisions, "His answers on tutorial 5"): tutorial 4's session; scope
+  "Everything" (not my recommendation, which was the core); then saveName kept in scripts and the
+  F-test dialog left as MATLAB's (both my recommendations).
+- **docs/tutorials/05_glm.md** (Fable writer, ~800 lines): a core path a newcomer can stop after
+  (what the analysis does -- the GLM, the HRF and its scaling, contrasts and T, F, degrees of
+  freedom (effective, Satterthwaite), FDR vs FWE and what each guarantees --, the dialogs with their
+  rows, Show Design, contrasts and an F-test, the overlays and their thresholds, uncorrected / FDR /
+  FWE, glmPlot for a voxel and an ROI, scripts: an "any response" F-test the dialog cannot hold,
+  per-ROI counts and ROI mean-series tests), then Going further: the HRF with its derivative
+  ('Or', the T-equivalent; 'Add' for size alone), deconvolution (the same numbers as erAnal; compare
+  p or Z, not F; power for weak responses), boxcar, ROI-only analysis and ROI tests, the nine
+  GLM_v2 interrogators and glmContrastPlot; MATLAB notes (the five statistics fixes, the detrend,
+  `matlab=True`, what is not ported); 13+ troubleshooting entries. The example's numbers come
+  from a 24x24x10 stand-in whose runs were NOT motion-compensated: on the synthetic subject motion
+  compensation follows the strong responses (Freire & Mangin 2001) and lets 7-10 % of null voxels
+  pass p < 0.05 -- small on realistic data; the tutorial explains it (step 4).
+- **Tests** (tests/test_tutorials.py, 8 GLM tests; tests/_tutorial_data.py `late` region): every
+  dialog table, title and message tied to the code; estimates, T/F, glmPlot and ROI values against
+  the noise-free truth with derived bounds; null rejection rates within binomial bounds; FDR/FWE
+  maps against transcriptions of MATLAB's adaptive procedures; degrees of freedom from a
+  transcription of the processing; the motion-compensation numbers re-run.
+- **Code fixed on the way** (reviews' findings): analysis/glmv2 -- lists in scripts (contrasts,
+  restrictions, componentsToTest, stimToEVmatrix) converted in the driver (they were saved as
+  cells: glmPlot and Recompute broke on them); saveName kept in scripts, Recompute uses the
+  analysis' own, an invalid name refused before computing (`matlab=True` = MATLAB's replacement);
+  rank-deficient restriction matrices refused (MATLAB deflates F silently); MATLAB's silent script
+  rules (contrasts -> eye(), restrictions/numberFtests mismatches) warn; findMaxRoi without a base
+  says so; statistics.py's docstring rates corrected (6.8-8.8 %). analysis/stimvol.py -- 'Block'
+  durations: MATLAB counts the run's end from the stimfile's first sample, junk frames included,
+  and lets events outside the run end blocks, so the last block of a run with junk frames ends
+  early (stimvol_check's concatEvBlock: -5) or runs past the run; fixed (each run's blocks end at
+  the next event within the run, the last at its end), `matlab=True` = MATLAB's; the reference test
+  compares evBlock / concatEvBlock with matlab=True and checks the default.
+- Suite: all sixteen parts pass, 4185 passed, 511 skipped.
 
 ## What session 16 part 2 did (2026-12-06, midday): Averages warned about; his stimvol run read
 
@@ -1465,7 +1512,7 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his Mac's tests pass (GUI 191 of 191; the non-GUI ones 281 of 281 at 3a0d7dc); **the click-through pending** (Open items 00000 (f)) |
 | loadROITSeries | **ported with every option** (session 15 part 5, 2026-12-05): io/roitseries.py `load_roi_tseries` = `loadROITSeries` (names, files, paths, numbers, structs, lists, the ROI dialog; scan lists; groups by number or name; loadType block/vox/none, keepNAN, matchScanNum/matchGroupNum, straightXform as Python keywords or MATLAB's getArgs strings; MATLAB's messages and return shapes), its docstring the extensive help; core/getargs.py (getArgs), get_roi_coordinates_matching; his two answers (the view's ROIs untouched; matched voxels outside the scan NaN); API only. **validated against his MATLAB** (loadroitseries_check, 87 cases, 2026-12-05 21:43: 85 of 85 reference tests after the disppercent line followed his path's mgl disppercent); his read of the help pending (Open items 00000 (g)) |
-| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Next: GLM_v2 (his plan), then retinotopy/corAnal or pRF candidates |
+| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Tutorial 5, GLM_v2 (everything: core path, then HRF models, ROI tests, interrogators), since session 17 (2026-12-06), tested end to end (his runs and read: Open items 00000 (i)). Next candidates: retinotopy/corAnal, pRF, surfaces and flat maps |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
 | pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
@@ -1593,6 +1640,13 @@ their four failures):
    the first time since the detrend --, interp_cubic 64 incl. the SciPy spline, plugins 36,
    combine_basespace 52). **Every test run of session 16 is done**; left: his read and
    click-through of tutorial 4.
+
+   (i) **Session 17 (tutorial 5, GLM_v2 fixes, 'Block' durations)**: on his Mac, venv active (the
+   GLM_v2 reference tests use the 7T session; the GUI file has no change this time):
+   ```
+   python -m pytest -m "not gui" tests/test_tutorials.py tests/test_glmv2_analysis.py tests/test_glmv2_dialogs.py tests/test_glmv2_interrogators.py tests/test_glmv2_params_reference.py tests/test_glmv2_analysis_reference.py tests/test_glmv2_reference.py tests/test_stimvol.py tests/test_stimvol_reference.py --require-reference -rs --junitxml=validation/out/session17.xml
+   ```
+   and his read of tutorial 5 (with a click-through of its core path on a COPY of the session).
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -2735,6 +2789,17 @@ manifest).
   (docs/differences.md, section "setStimfile"): a link that is not a listed mgl stimfile is kept
   (-1 / "Keep: ..."), not replaced by the by-order guess; stimfile 00 not typeable; one save
   instead of one per scan; Scan Info's rows and help texts made MATLAB's.
+- **His answers on tutorial 5, 2026-12-06** (session 17): data = **tutorial 4's session** (my
+  recommendation); scope = **"Everything"** -- the core plus HRF models, ROI-based tests and the
+  other GLM_v2 interrogators (NOT my recommendation, which was the core: he wants the full picture
+  in one tutorial; a core path stays first); **GLM_v2 saveName: a script's given name is kept**,
+  only Recompute uses the analysis' own, an empty/invalid name refused before computing,
+  `matlab=True` = MATLAB's replacement (my recommendation); **the F-test dialog stays MATLAB's**
+  ((EVs - 1) orthogonal rows), scripts may give any full-rank matrix, a rank-deficient one is
+  refused (my recommendation). Main-session / fixer calls open to his veto: glmPlot's "Cannot plot
+  old deconvolution analysis" on every click kept (MATLAB's); numberContrasts/numberFtests reset
+  to the matrices' counts with a warning; missing F-test names become 'fTest n'; 'Block' durations
+  fixed by default (found while writing the tutorial).
 - **His answers on tutorial 4, 2026-12-05/06** (session 16; all his choice of the
   recommendation): tutorial 4 = **event-related analysis**, **deconvolution** first (GLM_v2 gets its
   own tutorial later); **the model detrended like the data by default** in eventRelated, the old

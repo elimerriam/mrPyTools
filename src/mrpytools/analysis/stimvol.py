@@ -1609,16 +1609,34 @@ def get_stimvol(d, stim_variable=None, v=None, scan=None, group=None, return_onl
                 run_length = int(_vec(d.dim)[-1]) * ds
             else:
                 run_length = int(np.diff(rt[i])[0]) * ds + 1
+            # (port) the run's samples where the events are counted: the stimfile's samples
+            # still include the junk frames (they come off below, getStimvol.m:344-348), the
+            # run's length does not. MATLAB ends the blocks with every event of the stimfile --
+            # also those in the junk frames or past the run's end, which are then removed -- and
+            # the last one at runLength+1 counted from the stimfile's first sample: a block can
+            # run past the run's end (to an event the run no longer has) or end junkFrames early,
+            # even with a negative duration. Here only the events within the run's samples end
+            # blocks, the last at the run's end; matlab=True keeps MATLAB's (docs/differences.md)
+            lo = 0 if strict else int(round(
+                float(junk[i] if i < junk.size or rt is not None else junk[0]) * design_ss))
+            run_end = run_length + lo
             onsets = [np.asarray(s, dtype=float).reshape(-1) for s in stimvol]
             valid = [np.isfinite(s) & (s >= 1) for s in onsets]
-            rows = max([run_length] + [int(np.max(s[ok])) for s, ok in zip(onsets, valid)
-                                       if np.any(ok)])
+            counted = valid if strict else [ok & (s > lo) & (s <= run_end)
+                                            for s, ok in zip(onsets, valid)]
+            rows = max([run_end] + [int(np.max(s[ok])) for s, ok in zip(onsets, valid)
+                                    if np.any(ok)])
             stim = np.zeros((rows, len(stimvol)), dtype=bool)
-            for k, (s, ok) in enumerate(zip(onsets, valid)):
+            for k, (s, ok) in enumerate(zip(onsets, counted)):
                 stim[s[ok].astype(np.int64) - 1, k] = True
             starts = np.flatnonzero(stim.any(axis=1))
             all_durations = np.zeros(rows)
-            all_durations[starts] = np.diff(np.append(starts, run_length))
+            all_durations[starts] = np.diff(np.append(starts, run_end))
+            if not strict:
+                # (the events outside the run's samples -- removed below -- a duration of 1
+                #  meanwhile; their samples are no block's start)
+                for s, ok, c in zip(onsets, valid, counted):
+                    all_durations[s[ok & ~c].astype(np.int64) - 1] = 1.0
             # (each event's own duration, in the order of its stimvol -- the same as MATLAB's for
             # the sorted, distinct volumes of a condition; events before the first sample, which
             # MATLAB cannot index, get 1 and are removed with the junk frames below)

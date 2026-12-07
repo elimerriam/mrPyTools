@@ -860,6 +860,371 @@ def test_saved_and_merged_with_the_analysis_of_the_same_name(ses):
     assert view_get(v, "numberofAnalyses") == 1
 
 
+# ======================================================================= scripts' values
+def test_lists_set_after_the_dialogs_are_saved_as_matlab_matrices(ses, headless_ui):
+    """The scripts' pattern -- glm_analysis(..., just_get_params=True), then values put on the
+    params as Python lists, which skip the dialogs -- computes and saves MATLAB's forms: the
+    contrasts a 2-D double matrix, the restrictions an n x 1 cell of 2-D double matrices,
+    componentsToTest a row, the scan's stimToEVmatrix a matrix (before 2026-12-06: cells, which
+    glmPlot, Recompute and MATLAB could not use); numberContrasts / numberFtests made to fit,
+    with a warning each. Reloaded, glmPlot draws the contrasts and Recompute (no GUI: the
+    dialogs answer with the saved params) gives the same analysis."""
+    from mrpytools.edit.filesave import load_analysis
+    from mrpytools.plot.glmplot import glm_plot
+    v = ses.v
+    mlr.warn = headless_ui.warn
+    p = GA.glm_analysis(v, {"saveName": "GLM_script"}, just_get_params=True,
+                        default_params=True, scan_list=[1])
+    assert p.saveName == "GLM_script" and p.numberFtests == 0 and p.numberContrasts == 2
+    p.contrasts = [[1, 0], [-1, 1], [1, 1]]
+    p.restrictions = [[[1, -1], [1, 1]]]
+    p.fTestNames = ["any"]
+    p.componentsToTest = [1]
+    p.scanParams[0, 0].stimToEVmatrix = [[1, 0], [0, 1]]
+    n = len(headless_ui.warnings)
+    with pytest.warns(UserWarning):
+        GA.glm_analysis(v, p)                                   # (saved, into the tmp session)
+    assert headless_ui.warnings[n:] == [
+        "(glmAnalysis) params.numberContrasts was 2: set to 3, the rows of params.contrasts "
+        "(what the analysis computes; a Recompute starts from it)",
+        "(glmAnalysis) params.numberFtests was 0: set to 1, the matrices of params.restrictions "
+        "(what the analysis computes; a Recompute starts from it)"]
+    path = os.path.join(ses.root, "Raw", "glmAnalStats", "GLM_script.mat")
+    saved = matfile.loadmat(path)["GLM_script"]
+    sp = saved.params
+    assert isinstance(sp.contrasts, np.ndarray) and sp.contrasts.dtype == np.float64
+    np.testing.assert_array_equal(sp.contrasts, [[1, 0], [-1, 1], [1, 1]])
+    assert sp.restrictions.dtype == object and sp.restrictions.shape == (1, 1)
+    assert sp.restrictions[0, 0].dtype == np.float64
+    np.testing.assert_array_equal(sp.restrictions[0, 0], [[1, -1], [1, 1]])
+    assert np.asarray(sp.componentsToTest).dtype == np.float64
+    stim_to_ev = sp.scanParams[0, 0].stimToEVmatrix
+    assert stim_to_ev.dtype == np.float64 and stim_to_ev.shape == (2, 2)
+    assert (sp.numberContrasts, sp.numberFtests, sp.computeTtests) == (3.0, 1.0, 1.0)
+    assert list(np.ravel(sp.fTestNames)) == ["any"]
+    d = saved.d[0, 0]
+    assert d.contrasts.dtype == np.float64 and d.restrictions[0, 0].dtype == np.float64
+    # reloaded: glmPlot draws the contrasts (it raised on the cell), Recompute keeps the analysis
+    view_set(v, "deleteAnalysis", 1)
+    load_analysis(v, path)
+    gp = glm_plot(v, 1, 1, *[c + 1 for c in VOX_A], roi=[], show=False)
+    from mrpytools.analysis.glmv2.design import make_contrast_names
+    assert gp.contrast_names == make_contrast_names(np.array([[1.0, 0], [-1, 1], [1, 1]]),
+                                                    ["A", "B"]) and len(gp.contrast_names) == 3
+    before = copy.deepcopy(view_get(v, "analysis"))
+    n = len(headless_ui.warnings)
+    out = GA.recompute_glm_analysis(v, before, save=False)
+    assert out.saveName == "GLM_script" and headless_ui.warnings[n:] == [
+        "(getGlmTestParamsGUI) Contrasts are not pairwise orthogonal."]     # (MATLAB's)
+    after = view_get(v, "analysis")
+    assert after.name == "GLM_script"
+    assert [o.name for o in as_list(after.overlays)] == [o.name for o in as_list(before.overlays)]
+    for o1, o2 in zip(as_list(before.overlays), as_list(after.overlays)):
+        assert np.array_equal(o1.data[0, 0], o2.data[0, 0], equal_nan=True), o1.name
+
+
+def test_cells_tuples_and_arrays_give_the_same_analysis(ses):
+    """The forms a script's values may come in -- lists, tuples, numpy arrays, a 2-D array alone
+    as the one F-test, the cell a list became once saved (the files of the old port), a dict in
+    scanParams -- all give the matrices an array gives; text, ragged rows and arrays of three
+    dimensions are refused before anything is read or installed."""
+    v = ses.v
+    base = _params(v, scans=[1])
+
+    def run(**fields):
+        p = base.copy(deep=False)
+        for k, val in fields.items():
+            p[k] = val
+        GA.glm_analysis(v, p, save=False)
+        a = view_get(v, "analysis")
+        return a.params, _overlays(v)
+
+    want_p, want = run(contrasts=np.array([[1.0, 0.0], [-1.0, 1.0]]),
+                       restrictions=_with_ftests(MatStruct(), [[1, -1], [1, 1]]).restrictions,
+                       fTestNames=["F1"])
+    variants = [
+        dict(contrasts=[[1, 0], [-1, 1]], restrictions=[[[1, -1], [1, 1]]]),
+        dict(contrasts=((1, 0), (-1, 1)), restrictions=(np.array([[1, -1], [1, 1]]),)),
+        dict(contrasts=[np.array([1, 0]), np.array([[-1, 1]])],
+             restrictions=np.array([[1.0, -1.0], [1.0, 1.0]])),                 # one F-test
+        dict(contrasts=cell_row([np.array([[1.0, 0.0]], dtype=object),
+                                 np.array([[-1.0, 1.0]], dtype=object)]),          # a saved list
+             restrictions=cell_row([cell_row([cell_row([1.0, -1.0]), cell_row([1.0, 1.0])])]))]
+    for fields in variants:
+        got_p, got = run(fTestNames=["F1"], **fields)
+        np.testing.assert_array_equal(got_p.contrasts, want_p.contrasts)
+        assert got_p.restrictions.shape == (1, 1)
+        np.testing.assert_array_equal(got_p.restrictions[0, 0], want_p.restrictions[0, 0])
+        assert list(got) == list(want)
+        for name in want:
+            assert np.array_equal(got[name].data[0, 0], want[name].data[0, 0], equal_nan=True)
+    # a dict in scanParams, its stimToEVmatrix as rows
+    p = base.copy(deep=False)
+    sp = dict(base.scanParams[0, 0].items())
+    sp["stimToEVmatrix"] = [[1, 0], [0, 1]]
+    p.scanParams = cell_row([sp, None])
+    GA.glm_analysis(v, p, save=False)
+    got = view_get(v, "analysis").params.scanParams[0, 0]
+    assert isinstance(got, MatStruct) and got.stimToEVmatrix.dtype == np.float64
+    # refused before anything is read or installed
+    def state():
+        return (view_get(v, "numberofAnalyses"), list(view_get(v, "analysisNames")),
+                view_get(v, "curGroup"))
+
+    before = state()
+    read = TSIO.read_tseries
+    TSIO.read_tseries = lambda *a, **k: pytest.fail("a time series was read")
+    try:
+        for fields, text in (
+                (dict(contrasts=[[1, 0], [1]]), "params.contrasts has rows of different lengths"),
+                (dict(contrasts="all"), "params.contrasts is text"),
+                (dict(contrasts=[["1", "0"]]), "params.contrasts holds text"),
+                (dict(contrasts=np.zeros((2, 2, 2))), "params.contrasts has 3 dimensions"),
+                (dict(restrictions=[[[1, -1], [1]]]),
+                 r"F-test 1's restriction matrix \(params.restrictions\[0\]\) has rows of "
+                 r"different"),
+                (dict(restrictions="any"), "params.restrictions is text"),
+                (dict(componentsToTest=[[1], [1, 0]]), "params.componentsToTest has rows")):
+            p = base.copy(deep=False)
+            for k, val in fields.items():
+                p[k] = val
+            with pytest.raises(ValueError, match=text):
+                GA.glm_analysis(v, p, save=False)
+            assert state() == before
+        p = base.copy(deep=False)
+        sp = base.scanParams[0, 0].copy(deep=False)
+        sp.stimToEVmatrix = [[1, 0], [0]]
+        p.scanParams = cell_row([sp, None])
+        with pytest.raises(ValueError, match=r"params.scanParams\{1\}.stimToEVmatrix has rows "):
+            GA.glm_analysis(v, p, save=False)
+        assert state() == before
+    finally:
+        TSIO.read_tseries = read
+    # a restriction of the wrong width says how F-tests are written
+    p = base.copy(deep=False)
+    p.restrictions, p.fTestNames = [1, -1], ["a", "b"]           # two 1 x 1 F-tests
+    with pytest.raises(ValueError, match=r"one restriction matrix per F-test: one F-test of the "
+                                         r"rows \[1, -1, 0\] and \[0, 1, -1\] is"):
+        GA.glm_analysis(v, p, save=False)
+
+
+def test_an_analysis_saved_with_cells_recomputes_with_its_matrices(ses, headless_ui, tmp_path):
+    """An analysis the port saved before 2026-12-06 from a script's lists holds cells where
+    MATLAB has matrices (contrasts a 1 x n cell of rows, restrictions a cell in a cell): View/
+    Modify Params & Recompute reads them as the matrices -- its contrasts were replaced by eye()
+    and its F-test dropped without a word -- and the recomputed analysis holds matrices."""
+    v = ses.v
+    mlr.warn = headless_ui.warn
+    p = _with_ftests(_params(v, scans=[1], contrasts=np.array([[1.0, 0.0], [-1.0, 1.0]])),
+                     [[1, -1], [1, 1]], names=["F1"])
+    GA.glm_analysis(v, p, save=False)
+    want = {k: np.asarray(o.data[0, 0]) for k, o in _overlays(v).items()}
+    old = copy.deepcopy(view_get(v, "analysis"))
+    path = str(tmp_path / "lists.mat")                          # (lists saved: MATLAB cells)
+    matfile.savemat(path, {"x": MatStruct(contrasts=[[1, 0], [-1, 1]],
+                                          restrictions=[[[1, -1], [1, 1]]])})
+    cells = matfile.loadmat(path)["x"]
+    assert cells.contrasts.dtype == object and cells.restrictions[0, 0].dtype == object
+    old.params.contrasts, old.params.restrictions = cells.contrasts, cells.restrictions
+    n = len(headless_ui.warnings)
+    out = GA.recompute_glm_analysis(v, old, save=False)
+    assert not [w for w in headless_ui.warnings[n:] if "replaced by" in w or "Discarding" in w]
+    np.testing.assert_array_equal(out.contrasts, [[1, 0], [-1, 1]])
+    assert out.restrictions.shape == (1, 1) and out.restrictions[0, 0].dtype == np.float64
+    got = _overlays(v)
+    assert list(got) == list(want)
+    for k in want:
+        assert np.array_equal(np.asarray(got[k].data[0, 0]), want[k], equal_nan=True), k
+
+
+def test_fewer_f_test_names_than_f_tests_are_made_up(ses, headless_ui):
+    """fTestNames of another number than the F-tests (MATLAB errors naming the overlays, after
+    the computation): the statistics dialog's names, with a warning, in both modes."""
+    v = ses.v
+    mlr.warn = headless_ui.warn
+    for matlab in (False, True):
+        p = _params(v, scans=[1])
+        p.restrictions, p.numberFtests = [np.eye(2), [[1, -1]]], 2.0
+        p.fTestNames = ["only one"]
+        with pytest.warns(UserWarning, match="params.fTestNames has 1 name for 2 F-tests: they "
+                                             "are named fTest 1, fTest 2"):
+            GA.glm_analysis(v, p, save=False, matlab=matlab)
+        names = [o.name for o in as_list(view_get(v, "analysis").overlays)]
+        assert "P [F (fTest 1)]" in names and "P [F (fTest 2)]" in names
+
+
+def test_stale_counts_follow_the_matrices_with_the_default_statistics(ses, headless_ui):
+    """numberContrasts and numberFtests -- the dialogs' counts, which MATLAB's glmAnalysis
+    ignores -- made to describe what is computed (a warning for each value changed; matlab=True
+    stores them as given); computeTtests, which glmAnalysis reads, is kept, with a warning when
+    it is 0 with contrasts (their tests are not computed: a script adding contrasts to a design
+    made without them)."""
+    v = ses.v
+    mlr.warn = headless_ui.warn
+    p = _params(v, scans=[1])
+    p.numberContrasts = 5.0
+    with pytest.warns(UserWarning, match="params.numberContrasts was 5: set to 2, the rows of "
+                                         "params.contrasts"):
+        out = GA.glm_analysis(v, p, save=False)
+    assert out.numberContrasts == 2.0
+    p = _params(v, scans=[1])
+    p.numberContrasts = 5.0
+    n = len(headless_ui.warnings)
+    assert GA.glm_analysis(v, p, save=False, matlab=True).numberContrasts == 5.0
+    assert headless_ui.warnings[n:] == []
+    p = _params(v, scans=[1])
+    p.computeTtests = 0.0
+    n = len(headless_ui.warnings)
+    with pytest.warns(UserWarning, match=r"params.computeTtests is 0: the contrasts are not "
+                                         r"tested .* set params.computeTtests = 1 to test them"):
+        out = GA.glm_analysis(v, p, save=False)
+    assert out.computeTtests == 0.0 and "P [T (A)]" not in _overlays(v) and "A" in _overlays(v)
+    assert len(headless_ui.warnings) == n + 1
+    n = len(headless_ui.warnings)
+    out = GA.glm_analysis(v, p, save=False, matlab=True)                # (MATLAB's silence)
+    assert out.computeTtests == 0.0 and headless_ui.warnings[n:] == []
+    # no contrasts and no F-test, computeTtests 0: nothing said (the dialogs' own values)
+    p = _params(v, scans=[1])
+    p.contrasts, p.numberContrasts, p.computeTtests = None, 0.0, 0.0
+    n = len(headless_ui.warnings)
+    GA.glm_analysis(v, p, save=False)
+    assert headless_ui.warnings[n:] == []
+
+
+def test_a_rank_deficient_restriction_matrix_is_refused(ses, headless_ui):
+    """FIX (the user's decision, 2026-12-06): getGlmStatistics takes an F-test's numerator
+    degrees of freedom as its restriction matrix's rows; rows that are not independent -- [1 0;
+    0 1; 1 1] has 3 rows, rank 2 -- give mdf 3 and an F 2/3 of the rank-2 test's (the
+    quadratic form is the same), a larger p. Refused before anything is read, naming the F-test
+    and its rank; a matrix without a non-zero row too. matlab=True: MATLAB's computation, said in
+    a warning (once). Independent rows that are not orthogonal (which the dialog refuses) are
+    computed."""
+    v = ses.v
+    mlr.warn = headless_ui.warn
+    base = _params(v, scans=[1], contrasts=None, numberContrasts=0.0, computeTtests=0.0,
+                   outputStatistic=1.0)
+
+    def f_test(r, matlab=False, name="f"):
+        p = _with_ftests(base.copy(deep=False), r, names=[name])
+        GA.glm_analysis(v, p, save=False, matlab=matlab)
+        a = view_get(v, "analysis")
+        o = _overlays(v)
+        return (np.asarray(o[f"F ({name})"].data[0, 0], float), float(np.ravel(a.d[0, 0].mdf)[0]),
+                np.asarray(o[f"P [F ({name})]"].data[0, 0], float))
+
+    deficient = [[1, 0], [0, 1], [1, 1]]
+    read = TSIO.read_tseries
+    TSIO.read_tseries = lambda *a, **k: pytest.fail("a time series was read")
+    try:
+        with pytest.raises(ValueError) as e:
+            f_test(deficient, name="deficient")
+        assert str(e.value).startswith(
+            "(glmAnalysis) F-test 1 ('deficient'): its restriction matrix has 3 rows but rank 2 "
+            "-- 1 of its rows is a combination of the others. getGlmStatistics counts the rows "
+            "as the F-test's numerator degrees of freedom (3, where the test has 2), which gives "
+            "a smaller F and a larger p. Keep 2 linearly independent rows")
+        assert str(e.value).endswith("Nothing was computed; glm_analysis(..., matlab=True) "
+                                     "computes it as MATLAB does")
+        with pytest.raises(ValueError, match=r"has 2 rows but rank 1 -- 1 of its rows is a "):
+            f_test([[1, -1], [0, 0], [-1, 1]])                # (the zero row is dropped first)
+        with pytest.raises(ValueError, match=r"F-test 1 \('f'\): its restriction matrix has no "
+                                             r"non-zero row"):
+            f_test(np.zeros((1, 2)))
+    finally:
+        TSIO.read_tseries = read
+    assert view_get(v, "numberofAnalyses") == 0
+    # MATLAB's computation: mdf 3, F two thirds of the full-rank test's, p larger
+    f2, mdf2, p2 = f_test(np.eye(2), matlab=True)
+    n = len(headless_ui.warnings)
+    with pytest.warns(UserWarning, match="has 3 rows but rank 2"):
+        f3, mdf3, p3 = f_test(deficient, matlab=True, name="deficient")
+    assert len(headless_ui.warnings) == n + 1 and \
+        headless_ui.warnings[-1].endswith(": computed as MATLAB computes it (matlab=True)")
+    assert (mdf2, mdf3) == (2.0, 3.0)
+    np.testing.assert_allclose(f3, f2 * 2 / 3, rtol=1e-12)
+    assert np.all(p3 >= p2)
+    # independent but not orthogonal rows: computed, the same F as eye(2) (the same hypothesis)
+    f_other, mdf_other, _ = f_test([[1, 0], [1, 1]])
+    f_eye, _, _ = f_test(np.eye(2))
+    assert mdf_other == 2.0
+    np.testing.assert_allclose(f_other, f_eye, rtol=1e-10)
+
+
+# ======================================================================= the analysis' name
+def test_a_save_name_given_is_kept(ses):
+    """FIX (the user's decision, 2026-12-06): a saveName given to the dialogs is kept -- MATLAB's
+    glmAnalysisGUI (glmAnalysis' matlab=True) replaces it by the view's current analysis' name:
+    '' without one, 'er' with an erAnal current (the GLM would replace it in the view)."""
+    v = ses.v
+    assert GA.glm_analysis(v, {"saveName": "myGLM"}, just_get_params=True,
+                           default_params=True).saveName == "myGLM"
+    assert GA.glm_analysis(v, {"saveName": "myGLM"}, just_get_params=True, default_params=True,
+                           matlab=True).saveName == ""
+    er = ER.default_eventrelated_params(v, "Raw", scan_list=[1], hdrlen=6.0, save_name="er")
+    ER.event_related(v, er, save=False)
+    p = GA.glm_analysis(v, {"saveName": "myGLM"}, just_get_params=True, default_params=True,
+                        scan_list=[1])
+    assert p.saveName == "myGLM"
+    GA.glm_analysis(v, p, save=False)
+    assert view_get(v, "analysisNames") == ["er", "myGLM"]              # the erAnal stays
+    assert GA.glm_analysis(v, {"saveName": "myGLM"}, just_get_params=True, default_params=True,
+                           matlab=True).saveName == "myGLM"     # (myGLM is current now)
+    view_set(v, "curAnalysis", 1)
+    assert GA.glm_analysis(v, {"saveName": "myGLM"}, just_get_params=True, default_params=True,
+                           matlab=True).saveName == "er"
+    # no name given: 'GLM' (MATLAB's default) in both modes
+    for matlab in (False, True):
+        assert GA.glm_analysis(v, None, just_get_params=True, default_params=True,
+                               matlab=matlab).saveName == "GLM"
+
+
+@pytest.mark.parametrize("name,why", [
+    ("", "it is empty"), (None, "it is empty"), ("my GLM", "it is not a MATLAB variable name"),
+    ("1st", "it is not a MATLAB variable name"), ("GLM.v2", "it is not a MATLAB variable name"),
+    ("../GLM", "it is not a MATLAB variable name"), ("end", "it is a MATLAB keyword"),
+    ("x" * 64, "it has 64 characters"), (3.0, "it is not text (float)")])
+def test_a_name_the_analysis_cannot_be_saved_under_is_refused_first(ses, monkeypatch, name, why):
+    """An empty name or one that is not a MATLAB variable name: refused before anything is read
+    (MATLAB computes the whole analysis, then saveAnalysis fails on the name), in both modes,
+    with save=False too (the view would hold an analysis it cannot save)."""
+    v = ses.v
+    p = _params(v, scans=[1])
+    p.saveName = name
+    snap = _snapshot(v)
+    from test_jobs import _same
+    with monkeypatch.context() as m:
+        m.setattr(TSIO, "read_tseries", lambda *a, **k: pytest.fail("a time series was read"))
+        for matlab in (False, True):
+            with pytest.raises(ValueError) as e:
+                GA.glm_analysis(v, p, save=False, matlab=matlab)
+            assert str(e.value).startswith(f"(glmAnalysis) The analysis cannot be saved under "
+                                           f"the name {name!r} (params.saveName): {why} -- the "
+                                           "analysis is saved as <group>/<type>/<saveName>.mat")
+            assert str(e.value).endswith("Nothing was computed")
+            _same(_snapshot(v), snap)
+    assert not os.path.exists(os.path.join(ses.root, "Raw", "glmAnalStats"))
+    for good in ("GLM", "glm_2", "a" * 63, "GLM_script"):
+        p.saveName = good
+        assert GA.glm_analysis(v, p, save=False) is not None
+
+
+def test_matlab_replacement_of_a_given_name_is_refused_before_computing(ses, monkeypatch):
+    """matlab=True keeps MATLAB's replacement: in a view without an analysis the name given to
+    the dialogs becomes '' -- MATLAB's failure, said before the computation, with the way out."""
+    v = ses.v
+    p = GA.glm_analysis(v, {"saveName": "myGLM"}, just_get_params=True, default_params=True,
+                        scan_list=[1], matlab=True)
+    assert p.saveName == ""
+    monkeypatch.setattr(TSIO, "read_tseries",
+                        lambda *a, **k: pytest.fail("a time series was read"))
+    with pytest.raises(ValueError, match=r"saved under the name '' \(params.saveName\): it is "
+                                         r"empty .* \(with matlab=True a saveName given to the "
+                                         r"dialogs is replaced by the view's current analysis' "
+                                         r"name"):
+        GA.glm_analysis(v, p, matlab=True)
+    assert view_get(v, "numberofAnalyses") == 0
+
+
 # =============================================================================== Recompute
 def test_recompute_reruns_the_glm_analysis_with_its_params(ses):
     """Without a GUI glmAnalysisGUI answers with the analysis' params: the same analysis."""
@@ -1042,7 +1407,8 @@ def test_recompute_hands_the_runner_on(ses, monkeypatch):
 def test_recompute_of_an_eranal_makes_a_glm_v2_analysis(ses):
     """GLM_v2's recomputeAnalysisCallback maps eventRelatedGUI to glmAnalysisGUI / glmAnalysis:
     the erAnal's params become an hrfDeconvolution GLM (convertOldGlmParams), named as the
-    erAnal (glmAnalysisGUI takes the current analysis' name) -- it replaces it, as in MATLAB with
+    erAnal (Recompute starts from the analysis' own name; MATLAB's glmAnalysisGUI takes the
+    current analysis' name, the same one from the menu) -- it replaces it, as in MATLAB with
     GLM_v2."""
     v = ses.v
     er = ER.default_eventrelated_params(v, "Raw", scan_list=[1, 2], hdrlen=6.0, save_name="er")
@@ -1141,6 +1507,36 @@ def test_recompute_of_a_cancelled_dialog(ses, monkeypatch, headless_ui):
     mlr.disp = headless_ui.disp
     out = R.recompute_analysis(v)
     assert out.result is None and headless_ui.messages[-1] == "(glmAnalysis) Analysis cancelled"
+
+
+def test_recompute_keeps_the_analysis_own_name(ses):
+    """View/Modify Params & Recompute starts the dialogs from the analysis' own name
+    (recompute_glm_analysis passes it; MATLAB's glmAnalysisGUI takes the view's current
+    analysis' name -- from the menu, the one recomputed): a script recomputing an analysis that
+    is not the current one keeps its name, also when its params hold another saveName or none;
+    an analysis recording MATLAB's statistics gets MATLAB's rule (the current analysis' name)."""
+    v = ses.v
+    for name in ("first", "second"):
+        p = _params(v, scans=[1])
+        p.saveName = name
+        GA.glm_analysis(v, p, save=False)
+    assert view_get(v, "analysisName") == "second"
+    first = copy.deepcopy(view_get(v, "analysis", view_get(v, "analysisNum", "first")))
+    assert GA.recompute_glm_analysis(v, first, save=False).saveName == "first"
+    assert view_get(v, "analysisNames") == ["first", "second"]
+    first.params.saveName = "stale"
+    assert GA.recompute_glm_analysis(v, first, save=False).saveName == "first"
+    first.params.rmfield("saveName")
+    assert GA.recompute_glm_analysis(v, first, save=False).saveName == "first"
+    # MATLAB's statistics recorded: MATLAB's rule (the current analysis' name)
+    p = _params(v, scans=[1])
+    p.saveName = "third"
+    GA.glm_analysis(v, p, save=False, matlab=True)
+    third = copy.deepcopy(view_get(v, "analysis"))
+    view_set(v, "curAnalysis", view_get(v, "analysisNum", "second"))
+    assert GA.recompute_glm_analysis(v, third, save=False).saveName == "second"
+    view_set(v, "curAnalysis", view_get(v, "analysisNum", "third"))
+    assert GA.recompute_glm_analysis(v, third, save=False).saveName == "third"
 
 
 # ============================================================================== registration

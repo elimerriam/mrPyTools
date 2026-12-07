@@ -22,9 +22,12 @@ Fixed on purpose (docs/differences.md, "GLM_v2 analysis: design, HRFs and statis
   MATLAB tests with rdf = n - p - 1 and s2 = RSS/rdf as if the residuals were white; but each
   run of a concatenation was detrended, high-pass filtered and divided by its mean by
   concatTSeries before the GLM sees it, which removes ~9 degrees of freedom per run (the 7T
-  session: n - p - 1 = 1675, trace(RV) = 1586): s2 is ~5% too small and the T-tests reject
-  5.3-5.6% of null voxels at p < 0.05 (deconvolution F-tests 3.6-4.4%: their variances are too
-  large). The port's default (``rdf_mode='effective'``) models the noise as white before the
+  session: n - p - 1 = 1675, trace(RV) = 1583.5): s2 is 5.5% too small (and the design's own
+  high-pass makes (X'X)^-1 1.5-5.4% too large), so in the null simulation of the 7T session
+  (tools/glmv2_null_simulation.py, 200,000 voxels; docs/differences.md "GLM_v2 analysis:
+  design, HRFs and statistics") the T-tests reject 5.2-5.4% of null voxels at p < 0.05 and the
+  deconvolution's F-tests 6.8-8.8%, the more so the more rows they have (17 rows 6.8%, 34 7.6%,
+  68 8.8%). The port's default (``rdf_mode='effective'``) models the noise as white before the
   preprocessing -- residual covariance sigma^2 R V R with V = K K', K the linear part of the
   preprocessing (:func:`preprocessing_noise_model`, built from concatInfo with concatTSeries'
   own filter code) -- and uses the consistent statistics: s2 = RSS / trace(RV) (unbiased), the

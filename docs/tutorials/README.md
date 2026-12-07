@@ -13,6 +13,7 @@ mrTools opens as before.
 | [2. Correct head motion](02_motion_compensation.md) | run motion compensation (Full Motion Comp), with slice-time correction off unless your slice order is known, and check the estimated motion |
 | [3. Align the session to the subject's anatomy](03_alignment.md) | align the session anatomy to the subject's canonical volume with mrAlign, then the runs to the session anatomy, and export the alignment to the session |
 | [4. Event-related analysis](04_event_related.md) | link the runs to their mgl stimfiles (or to files of event times), concatenate the runs, estimate the response to each condition by deconvolution, look at the r2 map and at the responses of a voxel and of an ROI, and read them in a script |
+| [5. GLM analysis](05_glm.md) | estimate each condition's response with an HRF (GLM analysis (v2)), test contrasts (T-tests) and an F-test, correct for multiple comparisons (FDR, FWE), read the statistic overlays and glmPlot, run and read the analysis in a script; then other HRF models, ROI analyses and tests, and the GLM's other interrogators |
 
 ## Conventions
 
@@ -45,4 +46,6 @@ per command and the destination last, so a command that is only partly pasted ca
 anything. Please keep it that way in your own notes.
 
 The Python blocks of these tutorials are run by the test suite (tests/test_tutorials.py) on small
-stand-in files, so the code shown here works with the version of mrPyTools it ships with.
+stand-in files, so the code shown here works with the version of mrPyTools it ships with. The
+numbers the tutorials report from an analysis come from those stand-ins, not from a real session
+(tutorials 4 and 5 describe theirs).

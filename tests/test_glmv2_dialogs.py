@@ -658,8 +658,9 @@ def test_show_design_axes_follow_the_scans_lengths(tmp_path, monkeypatch, headle
 
 @pytest.mark.session
 def test_recompute_from_the_params_it_made(er_view, headless_ui):
-    """Recompute: the params fed back (with defaultParams) give the same params -- but the save
-    name, which glmAnalysisGUI replaces by the current analysis' (none here: '')."""
+    """Recompute: the params fed back (with defaultParams) give the same params, the save name
+    included (kept since 2026-12-06; MATLAB's glmAnalysisGUI, matlab=True, replaces it by the
+    current analysis' name -- none here: '')."""
     s = Script(headless_ui, [(GLM, {"saveName": "x"}), (HRF, {}),
                              (SCAN, {"varname": "location_x_orientation"}), (DESIGN, {}),
                              (STATS, {"tTestSide": "Left"})])
@@ -667,7 +668,9 @@ def test_recompute_from_the_params_it_made(er_view, headless_ui):
     s.done()
     del headless_ui.params_dialog                     # (the dialogs answer as without a GUI)
     again = D.glm_analysis_gui(er_view, params=first, default_params=True)
-    assert again.saveName == ""
+    assert again.saveName == "x"
+    assert D.glm_analysis_gui(er_view, params=first, default_params=True,
+                              matlab=True).saveName == ""
     for k in first.keys():
         if k in ("saveName", "paramInfo", "scanParams", "hrfParams"):
             continue
@@ -953,3 +956,276 @@ def test_block_durations_go_through_get_stimvol(er_view, headless_ui, monkeypatc
     seen = []
     monkeypatch.setattr(D, "get_stimvol", lambda d, var: seen.append(var) or d)
     assert D._get_stimvol("d", None, need_durations=False) == "d" and seen == [None]
+
+
+def test_script_contrasts_given_as_python_lists(tmp_path, monkeypatch, headless_ui):
+    """A script's contrasts given as Python lists -- rows of numbers, MATLAB's numeric matrix --
+    are kept: MATLAB's isnumeric test in getGlmTestParamsGUI (meant for eventRelatedGlm's text
+    contrasts 'None' / 'All', getGlmTestParamsGUI.m:19-22) took them as non-numeric and replaced
+    them by eye(numberContrasts, numberEVs) without a word -- [[-1, 1]] tested the first EV
+    alone, a third row of zeros was discarded. Arrays, lists and tuples give the same params;
+    text, and ragged rows, keep MATLAB's rule."""
+    import os
+    from _session_factory import make_session
+    from mrpytools.analysis.concat import concat_tseries
+    from mrpytools.core.mlr import mlr
+    from mrpytools.io import matfile
+    from mrpytools.mlab import cell_row
+    rng = np.random.default_rng(3)
+    datas = [(1000 + rng.standard_normal((2, 2, 1, 41))).astype(np.float32) for _ in range(2)]
+    root = str(tmp_path / "s")
+    v = make_session(root, datas, junk=1, tr=1.5, monkeypatch=monkeypatch)
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    try:
+        os.makedirs(os.path.join(root, "Etc"))
+        for s in (1, 2):
+            matfile.savemat(os.path.join(root, "Etc", f"stim{s}.mat"),
+                            {"stimvol": cell_row([np.arange(3.0, 34, 10.0).reshape(1, -1),
+                                                  np.arange(8.0, 34, 10.0).reshape(1, -1)]),
+                             "stimNames": cell_row(["A", "B"])})
+            view_set(v, "curScan", s)
+            view_set(v, "stimfilename", f"stim{s}.mat")
+        concat_tseries(v, concat_tseries(v, just_get_params=True, default_params=True))
+        view_set(v, "curGroup", 2)
+        want = np.array([[-1.0, 1.0], [1.0, 1.0], [0.0, 2.0]])
+        for given in (want, want.tolist(), tuple(tuple(r) for r in want.tolist()),
+                      [[-1, 1], [1, 1], [0, 2]]):
+            p = _defaults(v, params={"contrasts": given})
+            np.testing.assert_array_equal(np.asarray(p.contrasts, float), want)
+            assert float(p.numberContrasts) == 3 and isinstance(p.contrasts, np.ndarray)
+        p = _defaults(v, params={"contrasts": [-1, 1]})                     # one row
+        np.testing.assert_array_equal(np.asarray(p.contrasts, float), [[-1, 1]])
+        # text and ragged rows: MATLAB's rule (eye(numberContrasts, numberEVs))
+        assert D._numeric_sequence_as_matrix(MatStruct(contrasts=[[1, 0], [1]]), "contrasts") \
+            .contrasts == [[1, 0], [1]]
+        assert D._numeric_sequence_as_matrix(MatStruct(contrasts="all"), "contrasts") \
+            .contrasts == "all"
+    finally:
+        close_session()
+
+
+# ==============================================================================================
+# scripts: MATLAB's silent rules said, the analysis' name, a scan's params (2026-12-06)
+# ==============================================================================================
+@pytest.fixture
+def syn_view(tmp_path, monkeypatch):
+    """A synthetic session (tests/_session_factory.py): two scans of 2 x 2 x 1 voxels and 40
+    frames after a junk frame, stimvol stimfiles of three conditions A, B, C; the view on Raw,
+    scan 1. ``mlr.disp``'s messages in ``syn_view.messages`` is not kept: see the tests."""
+    import os
+    from _session_factory import make_session
+    from mrpytools.core.mlr import mlr
+    from mrpytools.io import matfile
+    from mrpytools.mlab import cell_row
+    rng = np.random.default_rng(4)
+    datas = [(1000 + rng.standard_normal((2, 2, 1, 41))).astype(np.float32) for _ in range(2)]
+    root = str(tmp_path / "s")
+    v = make_session(root, datas, junk=1, tr=1.5, monkeypatch=monkeypatch)
+    monkeypatch.setattr(mlr, "disp", lambda m: None)
+    os.makedirs(os.path.join(root, "Etc"))
+    for s in (1, 2):
+        matfile.savemat(os.path.join(root, "Etc", f"stim{s}.mat"),
+                        {"stimvol": cell_row([np.arange(3.0, 34, 10.0).reshape(1, -1),
+                                              np.arange(8.0, 34, 10.0).reshape(1, -1),
+                                              np.arange(5.0, 34, 10.0).reshape(1, -1)]),
+                         "stimNames": cell_row(["A", "B", "C"])})
+        view_set(v, "curScan", s)
+        view_set(v, "stimfilename", f"stim{s}.mat")
+    view_set(v, "curScan", 1)
+    yield v
+    close_session()
+
+
+def test_script_mode_says_when_matlabs_rules_replace_given_values(syn_view, headless_ui):
+    """getGlmTestParamsGUI's rules for values that do not fit (MATLAB's, kept): contrasts that
+    are not a matrix of numbers with a column per EV become eye(numberContrasts, numberEVs),
+    restrictions whose number differs from numberFtests (or whose first matrix has another number
+    of columns) empty matrices, which are discarded, componentsToTest of another length ones.
+    In script mode each says so first (MATLAB: without a word); 'all' and values that fit say
+    nothing; matlab=True keeps MATLAB's silence; a dialog shows the values instead."""
+    from mrpytools.core.mlr import mlr
+    v = syn_view
+    mlr.warn = headless_ui.warn
+
+    def run(params, **kw):
+        n = len(headless_ui.warnings)
+        p = D.glm_analysis_gui(v, params, default_params=True, scan_list=[1], **kw)
+        return p, headless_ui.warnings[n:]
+
+    p, said = run({"contrasts": [[1, 0, 0], [1]]})          # rows of different lengths
+    np.testing.assert_array_equal(p.contrasts, np.eye(1, 3))
+    assert said == ["(getGlmTestParamsGUI) params.contrasts is not a matrix of numbers (rows of "
+                    "different lengths, or values that are not numbers): replaced by eye(1,3), "
+                    "each of the first EVs alone (MATLAB's rule, getGlmTestParamsGUI.m:19-22). "
+                    "Give a row of numbers per contrast with one column per EV (3 here)"]
+    p, said = run({"contrasts": [[1, -1], [0, 1]]})
+    np.testing.assert_array_equal(p.contrasts, np.eye(2, 3))
+    assert said[0].startswith("(getGlmTestParamsGUI) params.contrasts has 2 columns for 3 EVs: "
+                              "replaced by eye(2,3)")
+    p, said = run({"contrasts": "None"})                    # eventRelatedGlm's text
+    np.testing.assert_array_equal(p.contrasts, np.eye(1, 3))
+    assert said[0].startswith("(getGlmTestParamsGUI) params.contrasts is text ('None'): "
+                              "replaced by eye(1,3)")
+    p, said = run({"contrasts": "all"})                     # MATLAB's own request: every EV
+    np.testing.assert_array_equal(p.contrasts, np.eye(3))
+    assert said == []
+    # restrictions: a forgotten outer list (two one-row F-tests for numberFtests 1)
+    p, said = run({"numberFtests": 1, "restrictions": [[1, -1, 0], [1, 1, -2]]})
+    assert p.numberFtests == 0 and np.size(p.restrictions) == 0
+    assert said == [
+        "(getGlmTestParamsGUI) params.restrictions holds 2 F-tests but numberFtests is 1: "
+        "replaced by 1 empty restriction matrix, which is discarded (MATLAB's rule, "
+        "getGlmTestParamsGUI.m:40-46). params.restrictions holds one restriction matrix per "
+        "F-test -- a list of matrices, a row per contrast tested; a 2-D numpy array alone is one "
+        "F-test: one F-test of the rows [1, -1, 0] and [0, 1, -1] is [[[1, -1, 0], [0, 1, "
+        "-1]]] --, and numberFtests says how many there are",
+        "(getGlmTestParamsGUI) Discarding F-test with empty restriction matrix."]
+    p, said = run({"restrictions": [np.eye(3)]})            # without numberFtests: 0
+    assert p.numberFtests == 0 and len(said) == 1
+    assert said[0].startswith("(getGlmTestParamsGUI) params.restrictions holds 1 F-test but "
+                              "numberFtests is 0: the F-tests are dropped (MATLAB's rule")
+    p, said = run({"numberFtests": 1, "restrictions": [[[1, -1]]]})
+    assert said[0].startswith("(getGlmTestParamsGUI) params.restrictions has 2 columns in its "
+                              "first matrix for 3 EVs: replaced by 1 empty restriction matrix")
+    # restrictions that fit: one F-test as a list of rows in a list, or a 2-D array alone
+    for given in ([[[1, -1, 0], [1, 1, -2]]], np.array([[1.0, -1, 0], [1, 1, -2]])):
+        p, said = run({"numberFtests": 1, "restrictions": given})
+        assert said == [] and p.numberFtests == 1 and p.restrictions.shape == (1, 1)
+        np.testing.assert_array_equal(p.restrictions[0, 0], [[1, -1, 0], [1, 1, -2]])
+    p, said = run({"componentsToTest": [1, 1]})             # one component (hrfDoubleGamma)
+    np.testing.assert_array_equal(p.componentsToTest, [[1.0]])
+    assert said == ["(getGlmTestParamsGUI) params.componentsToTest has 2 entries for the 1 "
+                    "component of each EV (hrfDoubleGamma): replaced by ones(1,1), every "
+                    "component tested (MATLAB's rule, getGlmTestParamsGUI.m:54-56)"]
+    # matlab=True: MATLAB's silence (its own warnings only)
+    p, said = run({"numberFtests": 1, "restrictions": [[1, -1, 0], [1, 1, -2]],
+                   "contrasts": "None", "componentsToTest": [1, 1]}, matlab=True)
+    assert said == ["(getGlmTestParamsGUI) Discarding F-test with empty restriction matrix."]
+    # a dialog shows the values: nothing said
+    s = Script(headless_ui, [(GLM, {}), (HRF, {}), (SCAN, {}), (DESIGN, {}), (STATS, {})])
+    n = len(headless_ui.warnings)
+    p = D.glm_analysis_gui(v, {"contrasts": [[1, -1]]}, scan_list=[1])
+    s.done()
+    np.testing.assert_array_equal(p.contrasts, np.eye(1, 3))
+    assert headless_ui.warnings[n:] == []
+    # a GUI session whose design dialog asks for no contrast and no F-test: the statistics menu
+    # then answers with its defaults (glmAnalysisGUI.m:280) -- the user chose the numbers,
+    # nothing said about the F-test the params held
+    s = Script(headless_ui, [(GLM, {}), (HRF, {}), (SCAN, {}),
+                             (DESIGN, {"numberContrasts": 0.0, "numberFtests": 0.0})])
+    n = len(headless_ui.warnings)
+    p = D.glm_analysis_gui(v, {"numberFtests": 1, "restrictions": [np.eye(3)]}, scan_list=[1])
+    s.done()
+    assert p.numberFtests == 0 and headless_ui.warnings[n:] == []
+
+
+def test_a_name_that_cannot_be_saved_is_asked_again_in_the_dialog(syn_view, headless_ui):
+    """FIX (the user's decision, 2026-12-06): the analysis dialog refuses a saveName that is not
+    a MATLAB variable name -- a warning and the dialog again, with the name typed --, MATLAB's
+    (matlab=True) does not (the driver refuses it before computing, analysis.py). A name given
+    is kept; Recompute's save_name is the name to start from, unless matlab=True (MATLAB's
+    replacement by the current analysis' name)."""
+    from mrpytools.core.mlr import mlr
+    v = syn_view
+    mlr.warn = headless_ui.warn
+    s = Script(headless_ui, [(GLM, {"saveName": "my GLM"}), (GLM, {"saveName": "myGLM"}),
+                             (HRF, {}), (SCAN, {}), (DESIGN, {}), (STATS, {})])
+    p = D.glm_analysis_gui(v, scan_list=[1])
+    s.done()
+    assert p.saveName == "myGLM"
+    assert _rows(s.info(GLM, 0))["saveName"][1] == "GLM"
+    assert _rows(s.info(GLM, 1))["saveName"][1] == "my GLM"
+    assert headless_ui.warnings[-1] == (
+        "(glmAnalysisGUI) The analysis cannot be saved under the name 'my GLM': it is not a "
+        "MATLAB variable name -- the analysis is saved as <group>/<type>/<saveName>.mat holding "
+        "a MATLAB variable of that name, so saveName must be a MATLAB variable name: a letter, "
+        "then letters, digits or underscores, at most 63 characters")
+    s = Script(headless_ui, [(GLM, {"saveName": "my GLM"}), (HRF, {}), (SCAN, {}), (DESIGN, {}),
+                             (STATS, {})])
+    assert D.glm_analysis_gui(v, scan_list=[1], matlab=True).saveName == "my GLM"
+    s.done()
+    del headless_ui.params_dialog                     # (the dialogs answer as without a GUI)
+    given = {"saveName": "given"}
+    assert D.glm_analysis_gui(v, given, default_params=True, scan_list=[1]).saveName == "given"
+    assert D.glm_analysis_gui(v, given, default_params=True, scan_list=[1],
+                              save_name="own").saveName == "own"
+    assert D.glm_analysis_gui(v, given, default_params=True, scan_list=[1], save_name="own",
+                              matlab=True).saveName == ""      # (no analysis in the view)
+    assert D.glm_analysis_gui(v, {}, default_params=True, scan_list=[1],
+                              matlab=True).saveName == "GLM"
+
+
+def test_a_scan_params_entry_without_supersampling_mode_gets_automatic(tmp_path, monkeypatch,
+                                                                        headless_ui):
+    """convertOldGlmParams.m:63-65 gives every scan params entry without a supersamplingMode
+    'Automatic' -- old analyses' params, and a script's partial entry (``"scanParams":
+    [{"varname": "orientation"}]``) alike; kept, as MATLAB. For mgl stimfiles getStimvol then
+    says '(getStimvol) off TR stim onset is not supported for mgl or afni files. Forcing stim on
+    (sub)sample onset' and keeps supersampling 1; for event times off the TR grid the design is
+    supersampled (here 3: onsets 0.5 s apart), a different model from the dialog's default
+    'Set value' with 1. The default given in full in the entry -- "supersamplingMode": "Set
+    value" with designSupersampling and estimationSupersampling 1 -- keeps it."""
+    import os
+    from _session_factory import make_session
+    from _tutorial_data import write_mgl_stimfile
+    from mrpytools.core.mlr import mlr
+    from mrpytools.io import matfile
+    from mrpytools.mlab import cell_row
+    rng = np.random.default_rng(6)
+    datas = [(1000 + rng.standard_normal((2, 2, 1, 41))).astype(np.float32) for _ in range(2)]
+    root = str(tmp_path / "s")
+    v = make_session(root, datas, junk=1, tr=1.5, monkeypatch=monkeypatch)
+    messages = []
+    monkeypatch.setattr(mlr, "disp", messages.append)
+    off_grid = "(getStimvol) off TR stim onset is not supported for mgl or afni files. " \
+               "Forcing stim on (sub)sample onset"
+    try:
+        os.makedirs(os.path.join(root, "Etc"))
+        onsets = np.array([3.0, 9.0, 15.0, 21.0, 27.0, 33.0])
+        write_mgl_stimfile(os.path.join(root, "Etc", "mgl1.mat"), onsets,
+                           np.array([25.0, 50.0, 100.0, 25.0, 50.0, 100.0]),
+                           np.array([0.0, 90.0, 0.0, 90.0, 0.0, 90.0]), 41,
+                           "04-Dec-2026 15:02:11", "04-Dec-2026 15:03:13")
+        matfile.savemat(os.path.join(root, "Etc", "times2.mat"),
+                        {"mylog": MatStruct(stimtimes_s=cell_row([
+                            np.array([[4.0, 19.0, 34.0]]), np.array([[11.0, 26.0, 41.0]])])),
+                         "stimNames": cell_row(["A", "B"])})
+        for s, name in ((1, "mgl1.mat"), (2, "times2.mat")):
+            view_set(v, "curScan", s)
+            view_set(v, "stimfilename", name)
+
+        def sp_of(scan, entry):
+            """The scan params' supersamplingMode, the design's supersampling (getStimvol's, as
+            the driver's prepare stage makes the design) and the messages."""
+            from mrpytools.analysis.glmv2 import analysis as GA
+            del messages[:]
+            given = None if entry is None else {"scanParams": [entry] if scan == 1
+                                                else [None, entry]}
+            p = D.glm_analysis_gui(v, given, default_params=True, scan_list=[scan])
+            sp = p.scanParams.ravel(order="F")[scan - 1]
+            job = GA.prepare_glm_analysis(v, p, save=False)
+            designs.append(np.asarray(job.scans[0].d.scm, dtype=float))
+            return sp.supersamplingMode, float(job.scans[0].d.designSupersampling), \
+                list(messages)
+
+        designs = []
+
+        # mgl: 'Automatic' says so (per call of getStimvol) and stays at 1 -- the same design
+        mode, ds, said = sp_of(1, {"varname": "orientation"})
+        automatic = designs[-1]
+        assert (mode, ds) == ("Automatic", 1.0) and off_grid in said
+        assert said.count(off_grid) == 2                        # (the design dialog, the driver)
+        assert sp_of(1, None)[:2] == ("Set value", 1.0) and off_grid not in sp_of(1, None)[2]
+        # (the dialog's default given in full: getStimvol.m:209 reads estimationSupersampling
+        # whenever the mode is 'Set value' -- without it MATLAB's getStimvol errors)
+        set_value = {"supersamplingMode": "Set value", "designSupersampling": 1.0,
+                     "estimationSupersampling": 1.0}
+        mode, ds, said = sp_of(1, {"varname": "orientation", **set_value})
+        assert (mode, ds) == ("Set value", 1.0) and off_grid not in said
+        np.testing.assert_array_equal(designs[-1], automatic)
+        # event times off the TR grid: 'Automatic' supersamples the design
+        assert sp_of(2, None)[:2] == ("Set value", 1.0)
+        assert sp_of(2, {"acquisitionDelay": 0.75})[:2] == ("Automatic", 3.0)
+        assert sp_of(2, {"acquisitionDelay": 0.75, **set_value})[:2] == ("Set value", 1.0)
+    finally:
+        close_session()

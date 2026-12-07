@@ -52,9 +52,9 @@ pytestmark = pytest.mark.matlab_reference("stimvol")
 
 #: the cases in which the port behaves as MATLAB
 SAME = ["evSingle", "evDuration", "evFromFile", "evAutoFromFile", "evAutoSetValue",
-        "evAutoNoDurations", "evSetValue3", "evBlock", "evColumns", "evNoNames", "evView",
+        "evAutoNoDurations", "evSetValue3", "evColumns", "evNoNames", "evView",
         "afniSingle", "afniNames", "afniAuto", "svColumn", "svEmpty", "concatEv", "concatEvAuto",
-        "concatEvBlock", "concatAfni", "concatMixed", "concatEmptyRun", "concatEmptyRunEv",
+        "concatAfni", "concatMixed", "concatEmptyRun", "concatEmptyRunEv",
         "averageOneLinked",
         # (added after the review of 2026-12-06)
         "afniVolTrig", "evVolTrig", "concatVolTrigMissing", "concatVolTrigCell",
@@ -66,7 +66,10 @@ PORT_LINE = ["averageSame"]
 WARNING = ["evSetValueNoDesign"]
 #: MATLAB's data errors: the port with matlab=True behaves as MATLAB, the default does not
 SWITCHED = ["concatMissing2", "concatMissing4", "concatMissing2View",
-            "evBlockUnsorted", "evMoreDurations", "concatOwnLink"]
+            "evBlockUnsorted", "evMoreDurations", "concatOwnLink",
+            # 'Block' with junk frames: MATLAB ends each run's last block junkFrames early (fixed
+            # 2026-12-06)
+            "evBlock", "concatEvBlock"]
 #: as MATLAB (the first stimfile's events), the port's warning added: an average whose stimfiles
 #: differ (the user's decision of 2026-12-06: warned about, not refused)
 WARNED = ["averageDiffer"]
@@ -430,6 +433,36 @@ def test_what_the_default_gives_instead(cases, view, headless_ui):
     # MATLAB's concatOwnLink: run 1's events only, the later one removed with its line
     assert any(ln.startswith("(getStimvol) Removing 1 event(s) from concatenated scan 1:")
                for ln in _lines(cases["concatOwnLink"].printed))
+    # 'Block' with junk frames (runs 1-4 have 2): every run's last block lasts to the run's
+    # end here; MATLAB counts the run's end from the stimfile's samples, which still hold the
+    # junk frames, so it ends 2 frames (times the design supersampling) early -- a negative
+    # duration for an event in the run's last samples (concatEvBlock's -5)
+    for label in ("evBlock", "concatEvBlock"):
+        c = cases[label]
+        out, err, _, _, d = _run(c, view, headless_ui)
+        assert err is None, (label, err)
+        ds = float(out.designSupersampling)
+        if "concatInfo" in d and not is_empty(d.concatInfo):
+            rt = np.atleast_2d(np.asarray(d.concatInfo.runTransition, dtype=float))
+            ends = [((r0 - 1) * ds, (r1 - r0) * ds + 1) for r0, r1 in rt]
+        else:
+            ends = [(0.0, float(np.ravel(np.asarray(d.dim, dtype=float))[-1]) * ds)]
+        onsets = np.concatenate([np.ravel(np.asarray(x, dtype=float)) for x in
+                                 as_cell_items(out.stimvol)])
+        durs = np.concatenate([np.ravel(np.asarray(x, dtype=float)) for x in
+                               as_cell_items(out.stimDurations)])
+        m_durs = np.concatenate([np.ravel(np.asarray(x, dtype=float)) for x in
+                                 as_cell_items(c.out.stimDurations)])
+        assert durs.min() >= 1, (label, durs.tolist())
+        for offset, length in ends:
+            inside = (onsets > offset) & (onsets <= offset + length)
+            if not inside.any():
+                continue
+            last = np.flatnonzero(inside)[np.argmax(onsets[inside])]
+            assert onsets[last] + durs[last] - 1 == offset + length, (label, offset)
+        # every other event as MATLAB's
+        assert np.array_equal(np.sort(onsets), np.sort(np.concatenate(
+            [np.ravel(np.asarray(x, dtype=float)) for x in as_cell_items(c.out.stimvol)])))
     # 'Block' with a condition not in time order: each event its own duration here; MATLAB's
     # in sample order (evUnsorted: events at frames 7, 3, 11 of 18, the other condition's at 8)
     c = cases["evBlockUnsorted"]
@@ -437,7 +470,9 @@ def test_what_the_default_gives_instead(cases, view, headless_ui):
     assert err is None, err
     assert _vectors(out.stimvol) == _vectors(c.out.stimvol) == [[5.0, 1.0, 9.0], [6.0]]
     assert _vectors(c.out.stimDurations) == [[4.0, 1.0, 8.0], [3.0]]
-    assert _vectors(out.stimDurations) == [[1.0, 4.0, 8.0], [3.0]]
+    # (the last block, at frame 9, to the run's end, 18: 10 frames -- MATLAB's run end counted
+    #  from the stimfile's first sample, junk frames included, gave 8)
+    assert _vectors(out.stimDurations) == [[1.0, 4.0, 10.0], [3.0]]
 
 
 @pytest.mark.parametrize("label", ERRORS)
@@ -528,11 +563,13 @@ def test_block_with_a_negative_event_time(cases, view, headless_ui):
     getStimvol.m:312-331 computes them (run length 18, Raw scan 1's frames after its junk)."""
     c = cases["evBlockNegative"]
     _crashed(c, "getStimvol")
-    for matlab in (None, True):
+    for matlab, last in ((None, 10.0), (True, 8.0)):
         out, err, _, _, _ = _run(c, view, headless_ui, matlab=matlab)
         assert err is None, err
         assert _vectors(out.stimvol) == [[3.0, 9.0], [6.0]]
-        assert _vectors(out.stimDurations) == [[3.0, 8.0], [3.0]]
+        # (the last block, at frame 9, to the run's end, 18: 10 frames; MATLAB's run end is
+        #  counted from the stimfile's first sample, junk frames included: 8 -- matlab=True)
+        assert _vectors(out.stimDurations) == [[3.0, last], [3.0]]
 
 
 def test_fewer_durations_than_event_times(cases, view, headless_ui):

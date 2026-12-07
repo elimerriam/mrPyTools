@@ -421,7 +421,11 @@ def find_max_roi(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False, m
     ``scan2tal*max_base_coordinates`` where scan2tal = base2tal/base2scan takes *scan*
     coordinates), so its Talairach coordinates are off by the scan-to-base transform applied
     twice -- tens of millimetres for 3 mm scans on a 1 mm base: here ``base2tal`` times the base
-    coordinates (``matlab=True`` reproduces MATLAB). Returns None (shown) or a :class:`Report`."""
+    coordinates (``matlab=True`` reproduces MATLAB). Returns None (shown) or a :class:`Report`.
+
+    Without a base anatomy (possible from a script only: the window needs a base to be clicked)
+    MATLAB fails on base2scan of no base; here a warning says what is missing and None is
+    returned, as for a missing ROI or overlay."""
     if not roi:
         mlr.warn("(findMaxRoi) Please click in an ROI")
         return None
@@ -429,6 +433,13 @@ def find_max_roi(v, overlay_num, scan, x, y, z, roi=None, *, shift_down=False, m
     overlays = overlay_list(overlay_num)
     if not overlays:
         mlr.warn("(findMaxRoi) Please load an overlay")
+        return None
+    if base_num is None or is_empty(base_num):
+        mlr.warn("(findMaxRoi) There is no base anatomy: findMaxRoi gives the base (and "
+                 "Talairach) coordinates of the values it finds, so it needs one -- load a base "
+                 "anatomy first (File > Base anatomy > Load, or File > Base anatomy > Use current "
+                 "scan; in a script, mrpytools.io.anat.load_anat or "
+                 "mrpytools.edit.baseanatomy.use_current_scan)")
         return None
     mask, data = mask_overlay(v, overlays, scan)
     data = np.where(mask, data, np.nan)                     # overlayData(~mask) = NaN

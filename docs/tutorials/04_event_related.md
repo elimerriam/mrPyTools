@@ -28,7 +28,11 @@ orientations, each shown for 1.5 s in random order, a new one every 4.5 to 7.5 s
 of 128 frames of 104 × 104 × 72 voxels (2 mm) with a frame period (TR) of 1.5 s, the first 8 of
 them junk frames, and it went through tutorials 1 to 3: made with `mrpytools init`,
 motion-compensated (group MotionComp) and aligned to the subject's canonical volume. Use your own
-session and names.
+session and names. The outputs shown below were computed by the test suite
+(tests/test_tutorials.py) on a small stand-in of this session, 24 × 24 × 10 voxels of 3 mm with
+made-up responses and mild noise: the numbers computed from the data -- voxel coordinates, counts
+of voxels, r2 values, responses -- are the stand-in's, the sizes of the files and images the
+example's.
 
 > **If you know MATLAB mrTools:** this is the path of mrTools' event-related tutorial:
 > `concatTSeries`, `eventRelated` and its interrogator `eventRelatedPlot`, then `loadROITSeries`
@@ -368,7 +372,7 @@ two panels, and a third once you click inside an ROI:
   events of each condition, e.g. "contrast=25 (n=32)".
 - At the bottom left, the voxel's estimated responses, one curve per condition, with their
   standard errors as error bars. The title gives the voxel (in the scan's voxel coordinates) and
-  its r2, e.g. "Voxel (48,15,28): r2=0.400". The time axis is the time after the event, each point
+  its r2, e.g. "Voxel (12,12,5): r2=0.400". The time axis is the time after the event, each point
   at the middle of its frame (0.75 s, 2.25 s, ...).
 - At the bottom right, the mean response of the ROI you clicked in (below).
 
@@ -712,5 +716,5 @@ run's first frame, moves every event.
 
 The event-related analysis estimates responses without assuming their shape. The GLM, which
 assumes a shape for the response, estimates an amplitude for each condition and tests contrasts
-between conditions (**Analysis > GLM analysis (v2)**), will get a tutorial of its own. Results can
-also be shown on the subject's surfaces and flat maps, once they are imported.
+between conditions (**Analysis > GLM analysis (v2)**): [tutorial 5](05_glm.md) continues with this
+session. Results can also be shown on the subject's surfaces and flat maps, once they are imported.

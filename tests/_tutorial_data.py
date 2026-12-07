@@ -15,7 +15,9 @@ fast. ``T`` and ``motions`` are the truth the tests compare the tutorials' resul
 
 Tutorial 4 (event-related analysis) has a session of its own, :class:`EventRelatedSubject`: an
 event-related experiment with mgl stimfiles, voxels responding to three conditions with known
-amplitudes and a known response shape (section at the end).
+amplitudes and a known response shape (section at the end). Tutorial 5 (GLM analysis) uses the
+same session with a second responsive region (``late=True``): a response 1.5 s later than the
+first region's, the same for every condition.
 """
 
 import os
@@ -163,6 +165,18 @@ ER_STIMFILES = (("261211_stim01.mat", 128, "11-Dec-2026 10:15:02", "11-Dec-2026 
                 ("261211_stim04.mat", 128, "11-Dec-2026 10:26:05", "11-Dec-2026 10:29:18"),
                 ("261211_stim05.mat", 128, "11-Dec-2026 10:31:40", "11-Dec-2026 10:34:53"))
 ER_RUN_STIMFILES = (1, 2, 4, 5)
+# Tutorial 5's second region (EventRelatedSubject(late=True)): left of the first one, with its own
+# region of uniform intensity 120 (which meets ER_UNIFORM at x = 7), a 4 x 6 x 4 block whose
+# response is ER_HRF one frame (1.5 s) later, of the same amplitude for every contrast -- so the
+# canonical HRF fits it poorly (its peak 18 % low, noise-free) and the conditions do not differ
+# there. Between the two blocks two voxels respond to nothing (x = 7 and 8; the first ROI starts
+# at x = 8).
+LATE_UNIFORM = (slice(1, 8), slice(7, 17), slice(2, 8))           # intensity 120 (0-based)
+LATE_ACTIVE = (slice(3, 7), slice(9, 15), slice(3, 7))            # 4 x 6 x 4 = 96 voxels
+LATE_INTERIOR = (slice(4, 6), slice(10, 14), slice(4, 6))         # their 16 inner voxels
+LATE_ROI = (slice(2, 8), slice(8, 16), slice(3, 7))               # 6 x 8 x 4 = 192
+LATE_AMPLITUDES = {25.0: 1.5, 50.0: 1.5, 100.0: 1.5}
+LATE_DELAY = 1                                                     # frames
 
 
 def er_box(region):
@@ -253,13 +267,18 @@ def write_mgl_stimfile(path, onsets, contrast, orientation, n_volumes, start, en
 
 class EventRelatedSubject:
     """Tutorial 4's session (the section's comment): the runs, the stimfiles and the truth --
-    ``trials[run]`` (onsets, contrast, orientation; the run's 1-based volumes)."""
+    ``trials[run]`` (onsets, contrast, orientation; the run's 1-based volumes). ``late``: with
+    tutorial 5's second region (LATE_*; no other change: the same random numbers)."""
 
-    def __init__(self, seed=4):
+    def __init__(self, seed=4, late=False):
         rng = np.random.default_rng(seed)
         self.base = brain(ER_SHAPE, seed=seed, noise=3.0, size=0.6)
         self.base[ER_UNIFORM] = 120.0
+        self.late = bool(late)
+        if self.late:
+            self.base[LATE_UNIFORM] = 120.0
         self.active = er_box(ER_ACTIVE)
+        self.late_active = er_box(LATE_ACTIVE) if self.late else np.zeros(ER_SHAPE, bool)
         self.qE = grid(ER_VOXEL, ER_SHAPE)
         self.trials = [_trials(rng) for _ in ER_RUN_STIMFILES]
         self.aborted = _trials(rng)                         # stimfile 3: stopped at volume 9
@@ -267,25 +286,32 @@ class EventRelatedSubject:
         for onsets, contrast, _ in self.trials:
             data = np.repeat(self.base[..., None], ER_FRAMES, axis=3)
             data[self.active] *= 1.0 + self.response_course(onsets, contrast) / 100.0
+            if self.late:
+                data[self.late_active] *= 1.0 + self.response_course(
+                    onsets, contrast, amplitudes=LATE_AMPLITUDES, delay=LATE_DELAY) / 100.0
             data += rng.normal(scale=ER_NOISE, size=data.shape)
             self.runs.append(data.astype(np.float32))
 
     @staticmethod
-    def response_course(onsets, contrast, n_frames=ER_FRAMES):
-        """r(t) of a run, in percent: the response of every trial, at its frame + lag."""
+    def response_course(onsets, contrast, n_frames=ER_FRAMES, amplitudes=None, delay=0):
+        """r(t) of a run, in percent: the response of every trial, at its frame + lag
+        (``amplitudes``: ER_AMPLITUDES by default; ``delay``: frames before ER_HRF starts)."""
+        amplitudes = ER_AMPLITUDES if amplitudes is None else amplitudes
         r = np.zeros(n_frames)
         for v, c in zip(onsets, contrast):
             for lag, h in enumerate(ER_HRF):
-                if int(v) - 1 + lag < n_frames:
-                    r[int(v) - 1 + lag] += ER_AMPLITUDES[c] * h
+                if int(v) - 1 + lag + delay < n_frames:
+                    r[int(v) - 1 + lag + delay] += amplitudes[c] * h
         return r
 
     @staticmethod
-    def response(contrast, hdrlen):
-        """The true response to ``contrast`` at lags 0 .. hdrlen-1 (zero after ER_HRF ends)."""
+    def response(contrast, hdrlen, amplitudes=None, delay=0):
+        """The true response to ``contrast`` at lags 0 .. hdrlen-1 (zero after ER_HRF ends;
+        ``amplitudes`` and ``delay`` as in :meth:`response_course`)."""
+        amplitudes = ER_AMPLITUDES if amplitudes is None else amplitudes
         out = np.zeros(hdrlen)
-        n = min(hdrlen, ER_HRF.size)
-        out[:n] = ER_AMPLITUDES[contrast] * ER_HRF[:n]
+        n = max(0, min(hdrlen - delay, ER_HRF.size))
+        out[delay:delay + n] = amplitudes[contrast] * ER_HRF[:n]
         return out
 
     def stimvol(self):

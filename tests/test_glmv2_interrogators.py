@@ -454,6 +454,29 @@ def test_find_max_roi_shows_text_and_needs_an_roi(ses, headless_ui):
     assert "Talairach" not in text                         # base 1 has no Talairach transform
 
 
+def test_find_max_roi_without_a_base_anatomy_says_so(ses, headless_ui):
+    """No base anatomy (a script's view; the window cannot be clicked without one): MATLAB fails
+    on base2scan of no base (the port raised numpy's '0-dimensional array given'); here a
+    warning naming what is missing and how to load one, nothing shown, None -- as for a missing
+    ROI or overlay, which are still said first."""
+    v, _, _ = ses
+    view_set(v, "deleteBase", 2)
+    view_set(v, "deleteBase", 1)
+    assert view_get(v, "currentBase") is None
+    n = len(headless_ui.warnings)
+    assert G.find_max_roi(v, 1, 1, 2, 2, 2, [_roi(v, "ball")]) is None
+    (text,) = headless_ui.warnings[n:]
+    assert text.startswith("(findMaxRoi) There is no base anatomy: findMaxRoi gives the base")
+    assert "File > Base anatomy > Load" in text and "use_current_scan" in text
+    assert headless_ui.calls_to("text_window") == []
+    assert G.find_max_roi(v, 1, 1, 2, 2, 2, []) is None
+    assert headless_ui.warnings[-1] == "(findMaxRoi) Please click in an ROI"
+    # a base again: the numbers come back
+    load_anat(v, "run01.nii", os.path.join(view_get(v, "homeDir"), "Raw", "TSeries"))
+    rep = G.find_max_roi(v, 1, 1, 2, 2, 2, [_roi(v, "ball")], show=False)
+    assert rep.values[("co", "ball")]["n"] > 0
+
+
 # ==============================================================================================
 # computeTemporalSNR / computeImageSNR
 # ==============================================================================================

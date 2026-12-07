@@ -19,6 +19,13 @@
   the window's steps through their Qt-free code; each stage of the analysis checked exactly
   against a transcription of the MATLAB sources (the noise-free fit is the truth), every number
   it shows or claims checked against the truth with bounds derived from the noise.
+* Tutorial 5 (GLM analysis, GLM_v2) on tutorial 4's subject with a second region whose response
+  comes later (EventRelatedSubject(late=True)): the dialogs it describes, answered as it says
+  (titles, rows, messages, Show Design), the analysis they make, its overlays, glmPlot, the
+  scripts and their output, the other HRF models, the ROI analysis and the other interrogators;
+  every number it quotes is the code's, and its claims are checked against the truth -- noise-free
+  fits through the processing, null voxels against the tests' nominal rates, the corrections'
+  guarantees -- with bounds derived from the noise.
 """
 
 import ast
@@ -1270,8 +1277,9 @@ def test_event_related_end_to_end_on_synthetic_data(scratch_home, capsys, caplog
         title = panels[(1, 0)].title
         shown = re.search(r'"Voxel \((\d+),(\d+),(\d+)\): r2=([0-9.]+)"', flat)
         assert title.startswith("Voxel (12,12,5): r2=") and shown
-        # (the made-up session's voxel: inside its 104 x 104 x 72 voxels)
-        assert all(1 <= int(c) <= s for c, s in zip(shown.groups()[:3], (104, 104, 72)))
+        # (the stand-in's voxel, as the tutorial says its coordinates are)
+        assert shown.groups()[:3] == ("12", "12", "5")
+        assert "24 × 24 × 10 voxels of 3 mm" in flat and "voxel coordinates" in flat
         assert abs(float(title.split("=")[1]) - float(shown.group(4))) <= 0.0015
         assert [t.label for t in panels[(1, 0)].traces] == \
             [f"contrast={c:g}" for c in ER_CONTRASTS]
@@ -1430,3 +1438,1555 @@ def test_event_related_end_to_end_on_synthetic_data(scratch_home, capsys, caplog
         assert np.allclose(np.asarray(d2.ehdr, float), ehdr, atol=1e-5, equal_nan=True)
     finally:
         close_session()
+
+
+# ----------------------------------------------------------------------------------------------
+# tutorial 5: GLM analysis (GLM_v2) -- what it names, its steps, scripts and claims
+# ----------------------------------------------------------------------------------------------
+GLM_TUTORIAL = os.path.join(TUTORIALS, "05_glm.md")
+#: the dialogs of Analysis > GLM analysis (v2), in their order (dialogs.py)
+GLM_TITLES = dict(glm="GLM parameters", hrf="Set model HRF parameters",
+                  scan="Set Scan Parameters", design="Set design parameters",
+                  stats="Statistics Menu (Contrasts, parametricT-tests and F-tests)",
+                  advanced="Advanced Statistics Menu")
+#: the tutorial's answers in the dialogs of steps 1 and 2 (the rest: the dialogs' defaults)
+GLM_CONTRASTS = np.array([[1.0, 0, 0], [0, 1, 0], [0, 0, 1], [-1, 0, 1]])
+GLM_RESTRICTION = np.array([[1.0, -1, 0], [1, 1, -2]])
+GLM_ANSWERS = [(GLM_TITLES["glm"], {}), (GLM_TITLES["hrf"], {}), (GLM_TITLES["scan"], {}),
+               (GLM_TITLES["design"], {"numberContrasts": 4.0, "numberFtests": 1.0}),
+               (GLM_TITLES["stats"], {"contrasts": GLM_CONTRASTS, "fTest_1": "contrast effect",
+                                      "restriction_1": GLM_RESTRICTION, "fweAdjustment": 1.0,
+                                      "showAdvancedStatisticMenu": 1.0}),
+               (GLM_TITLES["advanced"], {"outputStatistic": 1.0})]
+#: the voxel the tutorial clicks in `visual` (the stand-in's coordinates, as tutorial 4's)
+GLM_VOXEL = (12, 12, 5)
+
+
+class _Dialogs:
+    """Scripted answers for ``mlr.ui``'s dialogs (tests/test_glmv2_dialogs.py's Script): a list
+    of (title, answer) in the order the dialogs must come -- the answer a dict of fields on top
+    of the dialog's defaults, or 'cancel' / 'close' -- and the answers of the lists. Records each
+    dialog's (title, paramsInfo) and each list's title."""
+
+    def __init__(self, ui, answers, lists=()):
+        self.answers, self.lists, self.seen, self.list_titles = list(answers), list(lists), [], []
+        self.ui = ui
+        ui.params_dialog = self.params_dialog
+        ui.select_from_list = self.select_from_list
+
+    def params_dialog(self, title, info, defaults=None, **kwargs):
+        from mrpytools.core.paramsinfo import defaults_of, note_dialog_end, parse_params_info
+        assert self.answers, f"unexpected dialog {title!r}"
+        want, answer = self.answers.pop(0)
+        assert title == want, f"dialog {title!r} where the tutorial has {want!r}"
+        self.seen.append((title, info))
+        if answer in ("cancel", "close"):
+            note_dialog_end("cancel" if answer == "cancel" else "window")
+            return None
+        values = defaults_of(parse_params_info(info))
+        values.update(defaults or {})
+        values.update(answer or {})
+        note_dialog_end("ok")
+        return values
+
+    def select_from_list(self, title, items, preselected=None, **kwargs):
+        self.list_titles.append(title)
+        assert self.lists, f"unexpected list {title!r}"
+        return self.lists.pop(0)
+
+    def info(self, title, k=-1):
+        return [i for t, i in self.seen if t == title][k]
+
+    def done(self):
+        """Every answer used; the interface's own dialogs back."""
+        for name in ("params_dialog", "select_from_list"):
+            self.ui.__dict__.pop(name, None)
+        assert not self.answers and not self.lists, (self.answers, self.lists)
+
+
+def _visible_rows(info):
+    """The rows a dialog shows (paramsInfo entries without 'visible=0'), by name, in order."""
+    return [row[0] for row in info if "visible=0" not in [x for x in row if isinstance(x, str)]]
+
+
+def _glm_session(scratch_home, motion_compensated=False):
+    """Tutorial 5's session (tests/_tutorial_data.py EventRelatedSubject(late=True)): the runs in
+    Raw/TSeries, mrSession.mat by mr_init (8 junk frames), the stimfiles in Etc, then tutorial 4's
+    script of steps 1 to 3 -- the links, the concatenation, erAnal -- on the runs of Raw: the
+    synthetic subject does not move, and motion compensation would add what the tutorial warns
+    of (step 4): its estimates follow the strong responses a little (Freire and Mangin 2001), and
+    resampling the frames with them gives the voxels at intensity edges a stimulus-locked change.
+    On this session, motion-compensated with tutorial 2's settings and analysed as step 6's script
+    does (checked 2026-12-06), 7.0-9.5 % of the voxels without a response pass p < 0.05 in its six
+    tests (4.8-5.4 % without motion compensation) and FDR's false share is 11-24 % (2-7 %), which
+    the checks of the null voxels below must not see (``motion_compensated``: tutorial 2's script
+    first, and the concatenation of MotionComp, for the test of that claim). Then the ROIs visual
+    (tutorial 4) and late (this tutorial, step 5), saved. Returns (subject, home)."""
+    from _tutorial_data import ER_JUNK, ER_ROI, LATE_ROI, EventRelatedSubject, er_box_coords
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.mrinit import mr_init
+    from mrpytools.core.view import new_view, view_get, view_set
+    from mrpytools.roi import ops
+    subject = EventRelatedSubject(late=True)
+    home = os.path.expanduser(ER_HOME)
+    for sub in ("Raw", os.path.join("Raw", "TSeries"), "Etc"):
+        os.makedirs(os.path.join(home, sub))
+    subject.write_runs(os.path.join(home, "Raw", "TSeries"), [f"run0{k}.nii" for k in range(1, 5)])
+    sp, gp = mr_init(home_dir=home, just_get_params=True, default_params=True)
+    sp["description"], sp["subject"] = "Contrast response", "s0123"
+    gp["description"] = [f"contrast {k}" for k in range(1, 5)]
+    gp["junkFrames"] = [ER_JUNK] * 4
+    gp["nFrames"] = np.ravel(gp["totalFrames"]) - ER_JUNK
+    mr_init(sp, gp, home_dir=home)
+    subject.write_stimfiles(os.path.join(home, "Etc"))
+    if motion_compensated:
+        _exec_block(MOTION, _python_block(MOTION, "motion_comp"),
+                    replace=("~/data/s012320261204", ER_HOME))
+        _exec_block(EVENT_RELATED, _python_block(EVENT_RELATED, "concat_tseries"))
+    else:
+        _exec_block(EVENT_RELATED, _python_block(EVENT_RELATED, "concat_tseries"),
+                    replace=('"MotionComp"', '"Raw"'))
+    open_session(home)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", "Concatenation")
+        for name, region, color in (("visual", ER_ROI, "yellow"), ("late", LATE_ROI, "green")):
+            num = ops.new_roi(v, name=name, color=color, xform=view_get(v, "scanSform", 1),
+                              voxel_size=view_get(v, "scanVoxelSize", 1),
+                              coords=er_box_coords(region), sform_code=1.0,
+                              vol2mag=view_get(v, "scanVol2mag", 1),
+                              vol2tal=view_get(v, "scanVol2tal", 1))
+            ops.save_roi(v, num, confirm=False)
+    finally:
+        close_session()
+    return subject, home
+
+
+def _overlays(v, scan=1):
+    """The current analysis' overlays: name -> the scan's map (float)."""
+    from mrpytools.core.view import view_get
+    return {o.name: np.asarray(as_cell_items(o.data)[scan - 1], float)
+            for o in view_get(v, "analysis").overlays}
+
+
+def _glm_truth(subject, filters, late):
+    """The percent series of a responding voxel of ``late`` (else visual) without noise, processed
+    as concatTSeries processed the runs (each run's baseline 120, responses on it), and each run's
+    scale 120 / its processed mean (the noise's, in percent: sigma times it)."""
+    from _tutorial_data import ER_JUNK, LATE_AMPLITUDES, LATE_DELAY
+    kw = dict(amplitudes=LATE_AMPLITUDES, delay=LATE_DELAY) if late else {}
+    signal = [120.0 * (1 + subject.response_course(on, c, **kw) / 100.0)
+              for on, c, _ in subject.trials]
+    means = _processed_means(signal, filters, ER_JUNK)
+    return _percent(_concat_runs(signal, filters, ER_JUNK)), [120.0 / m for m in means]
+
+
+def _peaks(hrf, betas):
+    """The peak of each EV's modelled response, ``hrf`` (samples x components) times its betas
+    (EVs x components), and its sample (0-based)."""
+    resp = np.asarray(hrf, float) @ np.asarray(betas, float).T
+    return resp.max(axis=0), resp.argmax(axis=0)
+
+
+def _numbers(line):
+    return [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?(?:e-?\d+)?", line)]
+
+
+def _same_numbers(shown, computed, where):
+    """The numbers of a line the tutorial shows against the line computed: the same text around
+    them, each number within one unit of its last shown digit (another BLAS's last bits may move
+    a value across a rounding edge); whole numbers (counts) exactly."""
+    pattern = r"-?\d+(?:\.\d+)?(?:e-?\d+)?"
+    assert re.sub(pattern, "#", shown) == re.sub(pattern, "#", computed), (where, shown, computed)
+    for a, b in zip(re.findall(pattern, shown), re.findall(pattern, computed)):
+        if "." in a or "e" in a:
+            digits = len(a.split(".")[1].split("e")[0]) if "." in a else 0
+            assert abs(float(a) - float(b)) <= 1.01 * 10.0 ** -digits or (
+                "e" in a and float(a) == float(b)), (where, shown, computed)
+        else:
+            assert a == b, (where, shown, computed)
+
+
+# --- what the analysis' statistics give, written out from the MATLAB sources and the truth
+def _mlab_true_nulls_least_squares(s):
+    """estimateNumberTrueH0.m's 'Least Squares' (Hsueh et al. 2003) for the sorted p values
+    ``s``, transcribed: (numberTrueH0, lambda), lambda None where MATLAB's find gives nothing."""
+    m = s.size
+    i = np.arange(1, m + 1, dtype=float)
+    beta = np.cumsum(i) / i ** 2
+    x, y = s - beta, i - m * beta
+    m0 = min(float(np.sum(x * y) / np.sum(x ** 2)), float(m))
+    below = np.flatnonzero((m + 1 - i) / (1 - s) < m0)
+    return m0, (float(s[below[0]]) if below.size else None)
+
+
+def _mlab_adjusted(p, kind):
+    """transformStatistic.m's adjusted p of one map (NaN: no test) with the dialogs' default
+    methods, transcribed from the MATLAB sources: 'fdr' -- fdrAdjust's 'Adaptive Step-up',
+    linearStepUpFdr with min(ceil(numberTrueH0), m) / m, made monotonic from the largest p --,
+    'fwe' -- fweAdjust's 'Adaptive Step-down', Holm's p (1 + lambda) min(m - i + 1,
+    numberTrueH0) made monotonic from the smallest (m and 0 when lambda is empty) --, bounded by
+    1; numberTrueH0 and lambda by 'Least Squares'."""
+    p = np.asarray(p, float)
+    ok = np.isfinite(p)
+    order = np.argsort(p[ok], kind="stable")
+    s = p[ok][order]
+    m = s.size
+    i = np.arange(1, m + 1, dtype=float)
+    m0, lam = _mlab_true_nulls_least_squares(s)
+    if kind == "fdr":
+        q = np.minimum(s * m / i * (min(math.ceil(m0), m) / m), 1.0)
+        q = np.minimum.accumulate(q[::-1])[::-1]
+    else:
+        if lam is None:
+            m0, lam = float(m), 0.0
+        q = np.minimum(np.maximum.accumulate(s * (1 + lam) * np.minimum(m - i + 1, m0)), 1.0)
+    flat = np.empty(m)
+    flat[order] = q
+    out = np.full(p.shape, np.nan)
+    out[ok] = flat
+    return out
+
+
+def _ncf_sf(f, d1, d2, lam):
+    """P(F > f) under the noncentral F(d1, d2, lam): the Poisson mixture of central F's,
+    sum_j Pois(j; lam / 2) P(Beta(d1/2 + j, d2/2) > d1 f / (d1 f + d2)) (specfun's betainc)."""
+    from mrpytools import specfun
+    x = d1 * f / (d1 * f + d2)
+    total, j = 0.0, 0
+    while j <= lam / 2 + 10 * math.sqrt(lam / 2 + 1) + 10:
+        w = math.exp(-lam / 2 + j * math.log(lam / 2) - math.lgamma(j + 1)) if lam > 0 \
+            else float(j == 0)
+        total += w * float(specfun.betainc(x, d1 / 2 + j, d2 / 2, "upper"))
+        j += 1
+    return total
+
+
+def _f_quantile(alpha, d1, d2):
+    """The F(d1, d2) value whose upper tail is ``alpha`` (bisection on specfun's fcdf)."""
+    from mrpytools import specfun
+    lo, hi = 0.0, 1000.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if float(specfun.fcdf(mid, d1, d2, "upper")) > alpha else (lo, mid)
+    return hi
+
+
+def _glm_expect(scm, y, scales, S, noise=1.0):
+    """What the analysis computes, on average, for a series whose processed noise-free part is
+    ``y`` and whose raw noise is white (ER_NOISE on a baseline of 120, times ``noise`` in
+    variance -- 1/n for the mean of n voxels --, each run's part scaled by ``scales``), through
+    the processing S, fitted with ``scm``: ``b`` the noise-free estimates, ``cov`` their noise
+    covariance, ``sigma`` the analysis' covariance per unit s2 (G X'SX G), ``s2n`` and
+    ``misfit`` the noise's and the misfit's parts of E[s2] = E[RSS] / tr(RS) (``trrv``), ``s2sd``
+    the SD of s2 (the noise's quadratic form and its cross term with the misfit), ``rdf``
+    Satterthwaite's degrees of freedom, ``r2`` 1 - E[RSS] / E[TSS] (for E[r2])."""
+    from _tutorial_data import ER_NOISE
+    n = scm.shape[0]
+    pinv = np.linalg.pinv(scm)
+    R = np.eye(n) - scm @ pinv
+    d = np.repeat(np.asarray(scales, float), n // len(scales))
+    V = noise * (100 * ER_NOISE / 120.0) ** 2 * d[:, None] * S * d[None, :]
+    RS, RV = R @ S, R @ V
+    trrv = float(np.trace(RS))
+    G = np.linalg.inv(scm.T @ scm)
+    res = R @ y
+    rss = float(res @ res) + float(np.trace(RV))
+    return dict(b=pinv @ y, cov=pinv @ V @ pinv.T, sigma=G @ scm.T @ S @ scm @ G,
+                s2n=float(np.trace(RV)) / trrv, misfit=float(res @ res) / trrv, trrv=trrv,
+                s2sd=math.sqrt(2 * float(np.trace(RV @ RV)) + 4 * float(res @ V @ res)) / trrv,
+                rdf=trrv ** 2 / float(np.trace(RS @ RS)),
+                r2=1 - rss / (float(y @ y) + float(np.trace(V))))
+
+
+def _expected_t(e, c):
+    """The T a contrast ``c`` has on average (_glm_expect's ``e``: its value over its standard
+    error with E[s2]), and the SD of T around it (the noise's share of s2; s2's own spread, which
+    moves T by half its relative size)."""
+    s2 = e["s2n"] + e["misfit"]
+    t = float(c @ e["b"]) / math.sqrt(float(c @ e["sigma"] @ c) * s2)
+    return t, math.sqrt(e["s2n"] / s2 + (t * e["s2sd"] / (2 * s2)) ** 2)
+
+
+def _expected_or_t(e, c, n_hrf, rng, draws=20000):
+    """The mean and SD of the 'Or' T of a contrast ``c`` on ``n_hrf`` components -- the T whose
+    two-sided p is the F-test's (statistics.py t_equivalent_of_f) -- by simulating its F: the
+    noncentral chi-square of the contrast's rows (noncentrality from _glm_expect's ``e``), in
+    the analysis' units (``kappa``), over s2 (the misfit plus the noise's chi-square)."""
+    from mrpytools.analysis.glmv2.statistics import t_equivalent_of_f
+    rows = np.kron(np.asarray(c, float)[None, :], np.eye(n_hrf))
+    cov = rows @ e["cov"] @ rows.T
+    rb = rows @ e["b"]
+    lam = float(rb @ np.linalg.solve(cov, rb))
+    kappa = float(np.trace(np.linalg.solve(rows @ e["sigma"] @ rows.T, cov))) / n_hrf
+    s2 = e["s2n"] + e["misfit"]
+    nu = e["rdf"]
+    denominator = (e["misfit"] + e["s2n"] * rng.chisquare(nu, draws) / nu) / s2
+    f = kappa / s2 * rng.noncentral_chisquare(n_hrf, lam, draws) / n_hrf / denominator
+    t = np.asarray(t_equivalent_of_f(f, float(n_hrf), nu), float)
+    return float(t.mean()), float(t.std())
+
+
+def test_glm_hrf_claims():
+    """'What the analysis does' on the HRF: hrfDoubleGamma's default model (at 0.05 s, from 0)
+    starts about a second after the event (2 % of its peak at 1 s, 20 % at 2 s), peaks at 5 s
+    (x - 1), crosses zero after 12 s, is deepest at about 16 s and within 0.5 % of its peak of
+    zero after 30 s; its values at the frames add up to 1 and its maximum (maxModelHrf, the
+    response's peak per unit estimate) is 0.316 at a TR of 1.5 s; the sampled peak is at 5.25 s."""
+    from mrpytools.analysis.glmv2.hrf import hrf_double_gamma
+    text = _flat_prose(_read(GLM_TUTORIAL))
+    p, h = hrf_double_gamma(None, 0.05, 0.0, True)
+    h = np.ravel(h)
+    t = 0.05 * np.arange(h.size)
+    peak = h.max()
+    assert abs(t[h.argmax()] - 5.0) < 0.051 and p.x - 1 == 5.0
+    assert 0.01 < np.interp(1.0, t, h) / peak < 0.03 and 0.15 < np.interp(2.0, t, h) / peak < 0.25
+    crossing = t[np.flatnonzero((h[:-1] > 0) & (h[1:] <= 0))[0] + 1]
+    assert 12.0 <= crossing < 12.2 and abs(t[h.argmin()] - 16.0) < 0.5
+    assert np.abs(h[t > 30]).max() < 0.005 * peak
+    p15, h15 = hrf_double_gamma(None, 1.5, 0.75, True)
+    assert abs(float(np.sum(h15)) - 1) < 1e-6 and round(float(p15.maxModelHrf), 3) == 0.316
+    assert 0.75 + 1.5 * int(np.argmax(h15)) == 5.25
+    for claim in ("peaks at 5 s, falls below zero after 12 s", "deepest at about 16 s",
+                  "back near zero after 30 s", "(0.316 at a TR of 1.5 s)"):
+        assert claim in text, claim
+    # the undershoot: the negative gamma function peaks at y - 1 = 15 s, the HRF deepest later
+    assert p.y - 1 == 15.0 and 15.5 < t[h.argmin()] < 16.5
+    assert "(16: at 15 s; the HRF, the difference of the two, is deepest a little later, at " \
+           "about 16 s)" in text
+    # an estimate is the sum over the frames: its peak per unit, maxModelHrf, grows with the TR
+    for tr, shown in ((1.0, 0.21), (2.0, 0.42)):
+        p_tr, _ = hrf_double_gamma(None, tr, tr / 2, True)
+        assert round(float(p_tr.maxModelHrf), 2) == shown
+    assert "the HRF's maximum is 0.21 at a TR of 1 s, 0.42 at 2 s" in text and \
+        "`params.hrfParams.maxModelHrf`" in text
+
+
+def test_glm_adjustment_claims():
+    """Step 2's MATLAB note on the adjusted p: thresholded at q, an adjusted p map is its
+    method's findings at level q -- except 'Two-stage Step-up', whose first stage runs at
+    trueNullsEstimationThreshold (its map changes with it), unlike 'Adaptive Step-up' with
+    'Least Squares'; and the dialogs' Return is OK (gui/paramsdialog.py), as step 1 says."""
+    from mrpytools.analysis.glmv2.adjust import fdr_adjust
+    text = _flat_prose(_read(GLM_TUTORIAL))
+    rng = np.random.default_rng(3)
+    p = np.concatenate([rng.uniform(size=900), rng.uniform(0, 1e-3, size=100)])
+    maps = {}
+    for method in ("Two-stage Step-up", "Adaptive Step-up"):
+        maps[method] = [fdr_adjust(p, MatStruct(fdrMethod=method, trueNullsEstimationThreshold=q,
+                                                fdrAssumption="Independence/Positive dependence",
+                                                trueNullsEstimationMethod="Least Squares"))
+                        for q in (0.05, 0.2)]
+    assert np.abs(maps["Two-stage Step-up"][0] - maps["Two-stage Step-up"][1]).max() > 1e-3
+    np.testing.assert_array_equal(*maps["Adaptive Step-up"])
+    assert "the adjusted p of every method but 'Two-stage Step-up', thresholded at q, gives that " \
+           "method's findings at level q" in text
+    assert "In a modal dialog Return is OK" in _read(os.path.join(SRC, "gui", "paramsdialog.py"))
+    assert "Return clicks OK: to go from one field to the next, use Tab or the mouse" in text
+
+
+def test_glm_names_what_the_code_has(scratch_home, headless_ui):
+    """Tutorial 5's dialogs as it describes them, answered as it says: their titles and order,
+    each field table in the dialog's order (the rows the dialog shows), the conditional rows it
+    names, the messages it quotes (the conditions found, the contrasts' and the restriction
+    matrix's orthogonality -- the dialog comes back --, a not-ported option, one-sided 'Or'
+    tests), Show Design's two windows and labels, the derivative's two rows, the deconvolution's
+    and the boxcar's dialogs, the contrast names, and the params the answers give."""
+    from mrpytools.analysis.glmv2 import dialogs as D
+    from mrpytools.analysis.glmv2.design import make_contrast_names
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.view import new_view, view_get, view_set
+    text = _read(GLM_TUTORIAL)
+    flat = _flat_prose(text)
+    _, home = _glm_session(scratch_home)
+    open_session(home)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", "Concatenation")
+        headless_ui.calls.clear()
+        dialogs = _Dialogs(headless_ui, GLM_ANSWERS)
+        params = D.glm_analysis_gui(v)
+        dialogs.done()
+        assert [t for t, _ in dialogs.seen] == list(GLM_TITLES.values())
+        for title in GLM_TITLES.values():
+            assert f'"{title}"' in flat, title
+        # (one scan: no list; its title is the tutorial's)
+        assert '"Select scans to analyse"' in flat and \
+            "Select scans to analyse" in _read(os.path.join(SRC, "analysis", "glmv2", "dialogs.py"))
+        headings = dict(glm="### The first dialog", hrf="### The HRF's dialog",
+                        scan="### The scan's dialog", design="### The design",
+                        stats="### The tests", advanced="### The corrections")
+        for key, heading in headings.items():
+            rows = _visible_rows(dialogs.info(GLM_TITLES[key]))
+            assert _table_names(text, heading) == rows, (key, rows)
+        # the scan dialog's rows that other stimfiles or scan lists give, named in the text
+        source = _read(os.path.join(SRC, "analysis", "glmv2", "dialogs.py"))
+        for row in ("taskNum", "phaseNum", "projectOutGlobalComponent", "sameForNextScans"):
+            assert f'"{row}"' in source and row in flat, row
+        # the messages of the design dialog and of the statistics menu
+        for message in ("Getting number of conditions from scan 1", "3 conditions found"):
+            assert message in headless_ui.messages and f'"{message}"' in flat, message
+        warning = "(getGlmTestParamsGUI) Contrasts are not pairwise orthogonal."
+        assert warning in headless_ui.warnings and f'"{warning}"' in flat
+        # what the answers give
+        np.testing.assert_array_equal(np.asarray(params.contrasts, float), GLM_CONTRASTS)
+        (restriction,) = as_cell_items(params.restrictions)
+        np.testing.assert_array_equal(np.asarray(restriction, float), GLM_RESTRICTION)
+        assert [str(x) for x in np.ravel(params.fTestNames)] == ["contrast effect"]
+        assert (float(params.fweAdjustment), float(params.fdrAdjustment),
+                float(params.outputStatistic), params.fweMethod, params.fdrMethod,
+                params.alphaContrastOverlay, float(params.statisticalThreshold),
+                params.trueNullsEstimationMethod, params.tTestSide) == \
+            (1.0, 1.0, 1.0, "Adaptive Step-down", "Adaptive Step-up", "FDR", 0.05,
+             "Least Squares", "Both")
+        sp = params.scanParams[0, 0]
+        assert (sp.varname, float(sp.segmentNum), float(sp.highpassDesign),
+                float(sp.acquisitionDelay), sp.stimDurationMode, sp.subsetBox) == \
+            ("contrast", 1.0, 1.0, 0.75, "Event-related", "[1 24;1 24;1 10]")
+        assert [str(x) for x in params.EVnames] == ["contrast=25", "contrast=50", "contrast=100"]
+        np.testing.assert_array_equal(np.asarray(sp.stimToEVmatrix, float), np.eye(3))
+        assert params.saveName == "GLM" and params.hrfModel == "hrfDoubleGamma"
+        assert params.analysisVolume == "Whole volume"
+        hrf = dialogs.info(GLM_TITLES["hrf"])
+        display = [r for r in hrf if r[0] == "displayHRF"][0]
+        assert display.count("buttonString=Display HRF") == 1
+        # (Display HRF: the model at the frame times -- the middle of each frame -- in a figure
+        # of its own, 'hrfDoubleGamma')
+        from mrpytools.analysis.glmv2.hrf import model_hrf_figure
+        arg = display[display.index("callbackArg") + 1]
+        assert list(arg[1:]) == [1.5, 0.75]
+        spec = model_hrf_figure(MatStruct(x=6.0, y=16.0, z=6.0, includeDerivative=0.0), *arg)
+        x_ = np.asarray(spec.panels[0].traces[0].x)
+        assert spec.name == "hrfDoubleGamma" and np.allclose(x_, 0.75 + 1.5 * np.arange(x_.size))
+        assert [(r[0], float(r[1])) for r in hrf if r[0] in "xyz"] == \
+            [("x", 6.0), ("y", 16.0), ("z", 6.0)]
+        # the condition rows: '=' written '_eq_', each row its own EV; the help's wording
+        design = {r[0]: r for r in dialogs.info(GLM_TITLES["design"])}
+        for k, name in enumerate(("contrast_eq_25", "contrast_eq_50", "contrast_eq_100")):
+            np.testing.assert_array_equal(np.ravel(design[name][1]), np.eye(3)[k])
+        assert float(design["numberContrasts"][1]) == 3 and float(design["numberFtests"][1]) == 0
+        assert float(design["acquisitionDelay"][1]) == 0.75
+        assert "buttonString=Show Design" in design["showDesign"]
+        # Show Design: the two windows, the column labels, the transitions
+        row = design["showDesign"]
+        from mrpytools.core.paramsinfo import defaults_of, parse_params_info
+        callback = row[row.index("callback") + 1]
+        values = defaults_of(parse_params_info(dialogs.info(GLM_TITLES["design"])))
+        figures, matrix = callback(values)
+        assert [f.spec.name for f in headless_ui.figures[-2:]] == \
+            ["plotExperimentalDesign", "plotDesignMatrix"]
+        assert f'"{figures.name}"' in flat and f'"{matrix.name}"' in flat
+        labels = [t.text for t in matrix.panels[0].texts]
+        assert labels[0] == "contrast=25 - Component 1" and len(labels) == 3
+        assert "'contrast=25 - Component 1'" in flat
+        assert len(matrix.panels[0].hlines) == 3 and matrix.panels[0].hlines[0][2] == "--"
+        # stimDurationMode 'Block' (the guidance after the design table): an event lasts until
+        # the next event of any condition in its run (each run's last event aside)
+        from mrpytools.analysis.eventrelated import load_scan
+        from mrpytools.analysis.stimvol import get_stimvol
+        g = view_get(v, "groupNum", "Concatenation")
+        block = get_stimvol(load_scan(v, 1, g, 0), MatStruct(
+            varname="contrast", stimDurationMode="Block", supersamplingMode="Set value",
+            designSupersampling=1.0, estimationSupersampling=1.0))
+        onsets = [np.ravel(x) for x in block.stimvol]
+        durations = [np.ravel(x) for x in block.stimDurations]
+        every = np.sort(np.concatenate(onsets))
+        for lo, hi in np.asarray(view_get(v, "concatInfo", 1, g).runTransition):
+            run = every[(every >= lo) & (every <= hi)]
+            for start, following in zip(run[:-1], run[1:]):
+                (duration,) = [dur[ons == start][0] for ons, dur in zip(onsets, durations)
+                               if np.any(ons == start)]
+                assert duration == following - start
+        assert "each event then lasts until the next event of any condition, so the rest blocks " \
+               "need events of their own too, the last one included" in flat
+        # the contrast names (step 2)
+        names = make_contrast_names(GLM_CONTRASTS, params.EVnames)
+        assert names[2:] == ["contrast=100", "contrast=25 VS contrast=100"]
+        assert make_contrast_names([[1, 0, -1]], params.EVnames) == [names[3]]
+        assert f"'{names[3]}'" in flat and "'contrast=100'" in flat
+
+        # a restriction matrix whose rows are not orthogonal: the warning, the dialog again
+        headless_ui.calls.clear()
+        stats = dict(GLM_ANSWERS[4][1], restriction_1=np.array([[1.0, -1, 0], [0, 1, -1]]))
+        dialogs = _Dialogs(headless_ui, GLM_ANSWERS[:4] + [(GLM_TITLES["stats"], stats)]
+                           + GLM_ANSWERS[4:])
+        assert D.glm_analysis_gui(v) is not None
+        dialogs.done()
+        refusal = "(getGlmTestParamsGUI) Contrasts for restriction matrix 1 are not pairwise " \
+                  "orthogonal."
+        assert refusal in headless_ui.warnings and f'"{refusal}"' in flat
+        assert '"(getGlmTestParamsGUI) Contrasts for restriction matrix … are not pairwise ' \
+               'orthogonal."' in flat
+        # an option not ported: the warning, the dialog again with it reset
+        headless_ui.calls.clear()
+        dialogs = _Dialogs(headless_ui, [(GLM_TITLES["glm"], {"spatialSmoothing": 1.0})]
+                           + GLM_ANSWERS)
+        p = D.glm_analysis_gui(v)
+        dialogs.done()
+        assert float(p.spatialSmoothing) == 0 and headless_ui.warnings[0] == \
+            "(glmAnalysisGUI) Spatial smoothing (spatialSmoothing > 0) is not ported yet"
+        assert '"… is not ported yet"' in flat
+
+        # the HRF with its derivative: two more rows in the statistics menu; one side refused
+        headless_ui.calls.clear()
+        stats = dict(GLM_ANSWERS[4][1], tTestSide="Right")
+        dialogs = _Dialogs(headless_ui, [GLM_ANSWERS[0],
+                                         (GLM_TITLES["hrf"], {"includeDerivative": 1.0})]
+                           + GLM_ANSWERS[2:4]
+                           + [(GLM_TITLES["stats"], stats),
+                              (GLM_TITLES["stats"], dict(stats, tTestSide="Both")),
+                              GLM_ANSWERS[5]])
+        p = D.glm_analysis_gui(v)
+        dialogs.done()
+        one_sided = ("(getTestParamsGUI) One-sided T-tests on several EV components with 'Or' "
+                     "combination are not implemented")
+        assert one_sided in headless_ui.warnings and f'"{one_sided}"' in flat
+        rows = _visible_rows(dialogs.info(GLM_TITLES["stats"]))
+        assert _table_names(text, "### The HRF with its derivative") == \
+            ["componentsToTest", "componentsCombination"]
+        assert rows[rows.index("restriction_1") + 1:rows.index("fdrAdjustment")] == \
+            ["componentsToTest", "componentsCombination"]
+        assert p.componentsCombination == "Or"
+        np.testing.assert_array_equal(np.ravel(p.componentsToTest), [1, 1])
+
+        # deconvolution and boxcar: their dialogs. The deconvolution's design starts with no
+        # contrasts and no F-test, and then the statistics menu does not come (nothing is
+        # tested); with numberFtests 1 it comes, its restriction matrix (EVs - 1) x EVs
+        for model, title, rows in (("hrfDeconvolution", "Set Deconvolution parameters",
+                                    ["description", "hdrlenS"]),
+                                   ("hrfBoxcar", "Set Boxcar parameters",
+                                    ["description", "delayS", "durationS"])):
+            first = [(GLM_TITLES["glm"], {"hrfModel": model}), (title, {}), GLM_ANSWERS[2]]
+            if model == "hrfDeconvolution":
+                dialogs = _Dialogs(headless_ui, first + [(GLM_TITLES["design"], {})])
+                p = D.glm_analysis_gui(v)
+                dialogs.done()
+                design = {r[0]: r for r in dialogs.info(GLM_TITLES["design"])}
+                assert float(design["numberContrasts"][1]) == 0 == \
+                    float(design["numberFtests"][1])
+                assert all(np.size(r) == 0 for r in as_cell_items(p.get("restrictions"))) and \
+                    float(p.numberFtests) == 0 and float(p.numberContrasts) == 0
+                assert "with both at 0 the statistics menu is skipped and nothing is tested: " \
+                       "set numberFtests to 1" in flat
+                answers = first + [(GLM_TITLES["design"], {"numberFtests": 1.0}),
+                                   (GLM_TITLES["stats"], {"fTest_1": "contrast effect",
+                                                          "restriction_1": GLM_RESTRICTION})]
+            else:
+                answers = first + [(GLM_TITLES["design"], dict(GLM_ANSWERS[3][1])),
+                                   (GLM_TITLES["stats"], {})]
+            dialogs = _Dialogs(headless_ui, answers)
+            p = D.glm_analysis_gui(v)
+            dialogs.done()
+            info = dialogs.info(title)
+            assert [r[0] for r in info] == rows and f'"{title}"' in flat
+            if model == "hrfDeconvolution":
+                assert float(info[1][1]) == 25.0 and int(np.ceil(25 / 1.5)) == 17
+                restriction = {r[0]: r for r in dialogs.info(GLM_TITLES["stats"])}["restriction_1"]
+                assert np.asarray(restriction[1]).shape == (2, 3)
+                (given,) = as_cell_items(p.restrictions)
+                np.testing.assert_array_equal(np.asarray(given, float), GLM_RESTRICTION)
+                assert np.asarray(p.componentsToTest).size == 17 and \
+                    p.componentsCombination == "Or"
+            else:
+                assert (float(info[1][1]), float(info[2][1])) == (0.0, 1.5)
+        # the interrogators' popup at the bottom of the window, titled so, and what it lists
+        assert '"Interrogator"' in flat and \
+            '["Interrogator"]' in _read(os.path.join(SRC, "gui", "mainwindow.py"))
+        from mrpytools.gui.logic import interrogator_choices
+        listed = re.findall(r"(?m)^- \*\*(\w+)\*\* ", text) + ["glmPlot", "glmContrastPlot"]
+        assert len(listed) == 11 and set(listed) <= set(interrogator_choices()), listed
+        # step 6: another variable's conditions from the scan dialog's first field -- the
+        # script's commented lines, which give the scan dialog's supersampling defaults too:
+        # with a varname alone the scan gets 'Automatic' (convertOldGlmParams), which says so
+        # for mgl stimfiles without changing the model
+        code, _ = _python_block(GLM_TUTORIAL, '"saveName": "GLM_script"')
+        comment = re.search(r'(?ms)^# design\["scanParams"\] = (\[.*?\}\])\)?$', code)
+        given = ast.literal_eval(re.sub(r"(?m)^#\s*", "", comment.group(1)))
+        assert given == [{"varname": "orientation", "supersamplingMode": "Set value",
+                          "designSupersampling": 1, "estimationSupersampling": 1}]
+        off_tr = ("(getStimvol) off TR stim onset is not supported for mgl or afni files. "
+                  "Forcing stim on (sub)sample onset")
+        headless_ui.calls.clear()
+        p = D.glm_analysis_gui(v, {"scanParams": given}, default_params=True)
+        assert [str(x) for x in p.EVnames] == ["orientation=0", "orientation=90"]
+        assert p.scanParams[0, 0].supersamplingMode == "Set value"
+        assert off_tr not in headless_ui.messages
+        p = D.glm_analysis_gui(v, {"scanParams": [{"varname": "orientation"}]},
+                               default_params=True)
+        assert [str(x) for x in p.EVnames] == ["orientation=0", "orientation=90"]
+        assert p.scanParams[0, 0].supersamplingMode == "Automatic"
+        assert off_tr in headless_ui.messages and f'"{off_tr}"' in flat
+        # ... a saveName given is kept (only Recompute starts from the analysis' own name); a
+        # name that is not a MATLAB variable name is refused before anything is computed
+        assert D.glm_analysis_gui(v, {"saveName": "GLM_script"}, default_params=True).saveName \
+            == "GLM_script"
+        from mrpytools.analysis.glmv2.analysis import glm_analysis
+        refused = glm_analysis(v, {"saveName": "GLM script"}, just_get_params=True,
+                               default_params=True)
+        with pytest.raises(ValueError) as e:
+            glm_analysis(v, refused, save=False)
+        assert str(e.value).startswith("(glmAnalysis) The analysis cannot be saved under the "
+                                       "name 'GLM script' (params.saveName): ")
+        assert str(e.value).endswith("Nothing was computed")
+        assert '"GLM script", with its space, is refused before anything is computed' in flat
+        # ... and a restriction matrix given there gets the dialog's check: rows that are not
+        # pairwise orthogonal end the script after the dialog's message
+        headless_ui.calls.clear()
+        assert glm_analysis(v, {"numberFtests": 1, "restrictions": [[[1, -1, 0], [0, 1, -1]]]},
+                            just_get_params=True, default_params=True) is None
+        assert "(getGlmTestParamsGUI) Contrasts for restriction matrix 1 are not pairwise " \
+               "orthogonal." in headless_ui.warnings
+        assert "(glmAnalysis) GLM analysis cancelled" in headless_ui.messages
+        assert "restriction matrices given in `design` (step 6) go through this check too" in flat
+        # ... while one set on params afterwards is checked by the driver: independent rows
+        p = glm_analysis(v, {"saveName": "GLM_rank"}, just_get_params=True, default_params=True)
+        p.restrictions = [[[1, -1, 0], [0, 1, -1], [1, 0, -1]]]
+        p.numberFtests = 1
+        with pytest.raises(ValueError) as e:
+            glm_analysis(v, p, save=False)
+        assert "): its restriction matrix has 3 rows but rank 2 -- " in str(e.value)
+    finally:
+        close_session()
+
+
+def _glm_noise(scm, filters, inv_cov=None):
+    """The standard deviation of each estimate of ``scm``'s columns for a voxel whose raw noise is
+    white with ER_NOISE on a baseline of 120 (in percent; scaled by each run's 120/mean, which the
+    callers bound), through the processing; and S, the processed noise's covariance for unit raw
+    noise."""
+    from _tutorial_data import ER_NOISE
+    G = np.linalg.inv(scm.T @ scm) if inv_cov is None else inv_cov
+    S = _noise_covariance(filters)
+    return 100 * ER_NOISE / 120.0 * np.sqrt(np.diag(G @ scm.T @ S @ scm @ G)), S
+
+
+def test_glm_end_to_end_on_synthetic_data(scratch_home, capsys, headless_ui):
+    """Tutorial 5's core path on its session (_glm_session): the analysis the dialogs of steps 1-2
+    make when answered as the tutorial says, saved where it says; its 25 overlays; the degrees of
+    freedom from a transcription of the processing (tr(RS), Satterthwaite's) against the port's
+    noise model; r2 without a response and in each region against its expectation from the
+    truth; the contrast values, glmPlot's responses of a voxel and of the two ROIs against their
+    noise-free values (the processed true signal fitted with the analysis' own design) with
+    bounds from the noise, and late's spurious decline; the counts of step 4 with the
+    corrections' guarantees (the uncorrected rate within binomial bounds of 5 %, the adjusted maps
+    MATLAB's procedures transcribed, FDR's false discoveries within Poisson bounds of its
+    threshold, FWE's at most 2, late's FWE count and its F-test's count against what the truth
+    and the noise give); glmPlot's columns, colours, controls and time-series window; the erAnal
+    message; the scripts of step 6, rerun (Merge), and what they print, the ROIs' values, T and F
+    against the truth; View/Modify Params & Recompute of the script's analysis; the MATLAB note's
+    numbers from the transcribed covariance (MATLAB's residual variance 5 % low, its estimates'
+    variance 3 to 7 % high, its T within about 1 %)."""
+    from _tutorial_data import (ER_ACTIVE, ER_HRF, ER_ROI, ER_TR, LATE_ACTIVE, LATE_AMPLITUDES,
+                                LATE_DELAY, LATE_ROI, er_box)
+    from mrpytools.analysis.glmv2.analysis import glm_analysis
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.view import new_view, view_get, view_set
+    from mrpytools.edit.filesave import load_analysis
+    from mrpytools.plot.glmplot import NO_ERROR_BARS, ROI_STES, SUBTRACT, VOXEL_STE, glm_plot
+    from mrpytools.roi.ops import load_roi
+    text = _read(GLM_TUTORIAL)
+    flat = _flat_prose(text)
+    # (both Python blocks of the tutorial run below: step 6's scripts)
+    assert len([b for b in _blocks(text) if b[0] == "python"]) == 2
+    subject, home = _glm_session(scratch_home)
+    A, B = er_box(ER_ACTIVE), er_box(LATE_ACTIVE)
+    null = ~(A | B)
+    open_session(home)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", "Concatenation")
+        # ---- steps 1-2: Analysis > GLM analysis (v2), its dialogs answered as the tutorial says
+        dialogs = _Dialogs(headless_ui, GLM_ANSWERS)
+        glm_analysis(v)
+        dialogs.done()
+        assert os.path.isfile(os.path.join(home, "Concatenation", "glmAnalStats", "GLM.mat"))
+        assert "`Concatenation/glmAnalStats/GLM.mat`" in text
+        analysis = view_get(v, "analysis")
+        assert (analysis.name, analysis.type) == ("GLM", "glmAnalStats")
+        assert str(analysis.params.mrpytoolsStatistics) == "corrected"
+        # ---- step 3: the 25 overlays of the table
+        contrasts = ["contrast=25", "contrast=50", "contrast=100", "contrast=25 VS contrast=100"]
+        tests = [f"T ({c})" for c in contrasts] + ["F (contrast effect)"]
+        expected = ["r2"] + contrasts + tests + [f"P [{t}]" for t in tests] + \
+            [f"FDR-adjusted P [{t}]" for t in tests] + [f"FWE-adjusted P [{t}]" for t in tests]
+        assert view_get(v, "overlayNames") == expected and "lists 25 overlays" in flat
+        for row in ("| r2 |", "| " + ", ".join(contrasts) + " |", "| T (contrast=25) to T "
+                    "(contrast=25 VS contrast=100) |", "| F (contrast effect) |",
+                    "| P [T (contrast=25)] to P [F (contrast effect)] |"):
+            assert row in text, row
+        ov = _overlays(v)
+        d = view_get(v, "d", 1)
+        scm = np.asarray(d.scm, float)
+        n, k = scm.shape
+        ci = view_get(v, "concatInfo", 1)
+        filters = [np.ravel(np.asarray(f, float)) for f in np.ravel(ci.hipassfilter)]
+        # ---- "What the analysis does": the degrees of freedom, from the transcribed processing
+        # (S: the processed noise's covariance for white raw noise; tr(S) = what the 480 frames
+        # hold after it), against the port's noise model: tr(RS) divides the residuals' sum of
+        # squares, Satterthwaite's tr(RS)^2 / tr(RSRS) gives the p values' degrees of freedom
+        sd_beta, S = _glm_noise(scm, filters)
+        removed = (n - np.trace(S)) / 4                   # per run, by the concatenation
+        R_ = np.eye(n) - scm @ np.linalg.pinv(scm)
+        trace_rv = float(np.trace(R_ @ S))
+        satterthwaite = trace_rv ** 2 / float(np.trace(R_ @ S @ R_ @ S))
+        assert abs(trace_rv - float(d.noiseModel.traceRV)) < 1e-9 * n
+        assert abs(satterthwaite - float(d.rdf)) < 1e-9 * n
+        assert (n, k, n - k - 1) == (480, 3, 476)
+        assert (round(removed, 1), round(4 * removed), round(trace_rv, 1),
+                round(satterthwaite, 1)) == (6.7, 27, 450.3, 453.3), (removed, trace_rv)
+        for phrase in ("which takes about 6.7 per run (27 in all), and the three estimates take 3 "
+                       "more", "by their effective number of degrees of freedom, 450.3 here",
+                       "from the T or F distribution with 453.3 (Satterthwaite's approximation",
+                       "would count 476 (480 - 3 - 1)"):
+            assert phrase in flat, phrase
+        assert int(A.sum() + B.sum()) == 240 and int(null.sum()) == 5520 and A.size == 5760
+        assert "The stand-in has 5760 voxels, 5520 of which respond to nothing" in flat
+        assert "24 × 24 × 10 voxels of 3 mm, 5760 voxels in all where the example has 104 × 104 " \
+               "× 72" in flat and "concatenated from group Raw, without motion compensation" in flat
+        assert round(0.05 * 5520) == 276 and "about 276 of those" in flat
+        # r2 without a response: about 3/453 on average (its expectation for white raw noise,
+        # tr(P S)/tr(S), is 0.0066 here)
+        P = scm @ np.linalg.pinv(scm)
+        expect_r2 = float(np.trace(P @ S) / np.trace(S))
+        r2 = ov["r2"]
+        assert abs(r2[null].mean() - expect_r2) < _Z1 * r2[null].std() / math.sqrt(null.sum())
+        assert round(expect_r2, 3) == 0.006 and abs(expect_r2 - 3 / 453) < 0.0005
+        assert "r2 is about 0.006 on average (about the number of estimates, 3, over the degrees " \
+               "of freedom, 453)" in flat
+        # the contrast values against the noise-free fit of the processed true signal
+        yA, scaleA = _glm_truth(subject, filters, late=False)
+        yB, scaleB = _glm_truth(subject, filters, late=True)
+        bA = np.linalg.lstsq(scm, yA, rcond=None)[0]
+        bB = np.linalg.lstsq(scm, yB, rcond=None)[0]
+        spread = max(scaleA + scaleB)
+        # r2 in the two regions against its expectation from the truth and the noise (1 -
+        # E[RSS] / E[TSS]: within 0.001 of a simulation's mean of 20,000 voxels, 2026-12-06),
+        # within the noise of the regions' means
+        expA, expB = (_glm_expect(scm, y, sc, S) for y, sc in ((yA, scaleA), (yB, scaleB)))
+        for e, m, shown in ((expA, A, 0.33), (expB, B, 0.09)):
+            assert abs(r2[m].mean() - e["r2"]) < _Z1 * r2[m].std() / math.sqrt(m.sum()) + 0.002
+            assert round(float(r2[m].mean()), 2) == round(e["r2"], 2) == shown, (e["r2"], shown)
+        assert "In `visual` it is about 0.33, in `late` only 0.09" in flat
+        for b, m, shown in ((bA, A, 6.2), (bB, B, 2.6)):
+            got = ov["contrast=100"][m]
+            assert abs(got.mean() - b[2]) < _Z * spread * sd_beta[2] / math.sqrt(m.sum())
+            assert round(float(got.mean()), 1) == shown
+        assert "The overlay contrast=100 is about 6.2 in `visual`" in flat and \
+            "In `late` it is about 2.6." in flat
+        hrf = np.asarray(d.hrf, float)
+        max_hrf = float(analysis.params.hrfParams.maxModelHrf)
+        assert round(6.2 * max_hrf) == 2 and "6.2 x 0.316 = 2 %" in flat
+        # the p overlays' thresholds; T holds |T| for two-sided tests
+        assert (tuple(np.ravel(view_get(v, "overlayClip", expected.index(f"P [{tests[2]}]") + 1)))
+                == (0.0, 0.05))
+        assert ov[tests[3]][B].min() >= 0 and ov[contrasts[3]][B].min() < 0
+        # ... their colours: statsColorMap over p from 0 to 1, its ramp (white, yellow, red) in
+        # the first 5 %, flat above, so every p below 1/255 -- 0.001 too -- is white
+        (p_overlay,) = [o for o in analysis.overlays if o.name == f"P [{tests[2]}]"]
+        cmap = np.asarray(p_overlay.colormap, float)
+        assert tuple(np.ravel(p_overlay.range)) == (0.0, 1.0) and cmap.shape[0] == 256
+        assert np.all(cmap[0] == 1.0) and int(0.001 * (cmap.shape[0] - 1)) == 0
+        assert np.ptp(cmap[:13], axis=0).max() > 0.5 and np.ptp(cmap[13:], axis=0).max() == 0
+        assert "The colours stay those of p from 0 to 0.05, so every voxel then shown is white" \
+            in flat
+        assert "type 0.05 into Max again if you changed it in step 3" in flat
+        # ---- step 4: the counts, and the corrections' guarantees. The adjusted maps are
+        # MATLAB's procedures with the dialogs' defaults (transcribed: _mlab_adjusted) applied
+        # to each raw p map, so the counts below follow from the raw p values
+        for test in tests:
+            for kind, key in (("fdr", "FDR-adjusted P"), ("fwe", "FWE-adjusted P")):
+                np.testing.assert_allclose(ov[f"{key} [{test}]"],
+                                           _mlab_adjusted(ov[f"P [{test}]"], kind),
+                                           rtol=1e-12, atol=0, equal_nan=True)
+        counts = {}
+        for key in ("P", "FDR-adjusted P", "FWE-adjusted P"):
+            p = ov[f"{key} [T (contrast=100)]"]
+            counts[key] = (int(np.sum(p[null] < .05)), int(np.sum(p[A] < .05)),
+                           int(np.sum(p[B] < .05)))
+        m0 = int(null.sum())
+        u, uA, uB = counts["P"]
+        assert (uA, uB) == (144, 96)
+        # every test's p values of the voxels without a response against their nominal rates:
+        # binomial bounds, plus the Satterthwaite approximation's error (docs/differences.md:
+        # 4.9-5.1 % at 0.05 in 200,000 simulated voxels). (Not late's voxels for the tests of
+        # differences: its true responses are equal, but with this HRF their noise-free
+        # estimates differ, step 5 -- checked below.)
+        for test in tests:
+            p = ov[f"P [{test}]"]
+            for alpha, slack in ((0.05, 0.003), (0.01, 0.001)):
+                rate = float(np.mean(p[null] < alpha))
+                bound = _Z1 * math.sqrt(alpha * (1 - alpha) / null.sum()) + slack
+                assert abs(rate - alpha) <= bound, (test, alpha, rate)
+        assert abs(u / m0 - 0.05) <= _Z1 * math.sqrt(0.05 * 0.95 / m0) + 0.005, u
+        assert f"{u} of the 5520 voxels that respond to nothing ({100 * u / m0:.1f} %)" in flat
+        f, fA, fB = counts["FDR-adjusted P"]
+        raw = ov["P [T (contrast=100)]"]
+        threshold = raw[ov["FDR-adjusted P [T (contrast=100)]"] < .05].max()
+        assert f <= m0 * threshold + _Z1 * math.sqrt(m0 * threshold) + 1, (f, threshold)
+        assert (fA, fB) == (144, 96) and f"keeps both regions and {f} of those voxels" in flat
+        assert f"{round(100 * f / (f + 240))} % of the {f + 240}" in flat
+        w, wA, wB = counts["FWE-adjusted P"]
+        assert w <= 2 and wA == 144 and f"keeps {'none' if w == 0 else w} of them" in flat
+        assert f"{wB} of `late`'s 96" in flat
+        # ... late's count against what its noise-free T and the noise give at the FWE map's
+        # cut-off (the largest raw p it passes): each voxel passes, independently of the
+        # others, with probability Phi((E[T] - t_cut) / sd)
+        from mrpytools.analysis.glmv2.statistics import t_upper_quantile
+        cut = float(raw[ov["FWE-adjusted P [T (contrast=100)]"] < .05].max())
+        t_cut = float(t_upper_quantile(np.array([cut / 2]), float(d.rdf))[0])
+        t_late, sd_late = _expected_t(expB, GLM_CONTRASTS[2])
+        q = 0.5 * math.erfc((t_cut - t_late) / (sd_late * math.sqrt(2)))
+        assert abs(wB - 96 * q) <= _Z1 * math.sqrt(96 * q * (1 - q)) + 1, (wB, 96 * q)
+        pf = {key: ov[f"{key} [F (contrast effect)]"] for key in ("P", "FDR-adjusted P",
+                                                                  "FWE-adjusted P")}
+        assert int(np.sum(pf["P"][A] < .05)) == 144
+        # late's F-test of differences: its noise-free estimates differ (step 5), a noncentrality
+        # of about 0.4, while the misfit enlarges s2, which shrinks F: about 4 of its 96 voxels
+        # pass at 0.05 on average (the noncentral F at F's critical value times s2's inflation;
+        # 4.3 % in a simulation of 20,000 such voxels, 2026-12-06), as chance would at 5 %
+        rb = GLM_RESTRICTION @ expB["b"]
+        lam = float(rb @ np.linalg.solve(GLM_RESTRICTION @ expB["cov"] @ GLM_RESTRICTION.T, rb))
+        inflate = (expB["s2n"] + expB["misfit"]) / expB["s2n"]
+        q_f = _ncf_sf(_f_quantile(0.05, 2, float(d.rdf)) * inflate, 2, float(d.rdf), lam)
+        late_f = int(np.sum(pf["P"][B] < .05))
+        assert 0.3 < lam < 0.5 and 4 <= 96 * q_f <= 5 and 4 <= 96 * 0.05 <= 5, (lam, q_f)
+        assert late_f <= 96 * q_f + _Z1 * math.sqrt(96 * q_f * (1 - q_f)), (late_f, q_f)
+        assert int(np.sum(pf["FDR-adjusted P"][B] < .05)) == 0 == \
+            int(np.sum(pf["FWE-adjusted P"][B] < .05))
+        assert f"{late_f} of the 96 voxels pass uncorrected, false positives (chance alone " \
+               "passes 4 or 5 of them on average), and none after either correction" in flat
+        with capsys.disabled():
+            print("\nGLM, against the truth: r2 %.4f / %.4f (expected %.4f / %.4f); late's FWE "
+                  "count %d (expected %.1f at t > %.2f); late's F-test of differences %d of 96 "
+                  "(expected %.1f, noncentrality %.2f, s2 x %.2f by the misfit)"
+                  % (r2[A].mean(), r2[B].mean(), expA["r2"], expB["r2"], wB, 96 * q, t_cut,
+                     late_f, 96 * q_f, lam, inflate))
+
+        # ---- step 5: glmPlot, a voxel; the r2 overlay's Min 0 first
+        view_set(v, "curOverlay", 1)
+        gp = glm_plot(v, 1, 1, *GLM_VOXEL, show=False)
+        assert gp.name == "glmPlot: GLM" and '"glmPlot: GLM"' in flat
+        (col,) = gp.columns
+        shown = re.search(r'"Voxel \((\d+),(\d+),(\d+)\)" and "r2=([0-9.]+)"', flat)
+        assert col.title[0] == "Voxel (%d,%d,%d)" % GLM_VOXEL and shown
+        assert tuple(int(x) for x in shown.groups()[:3]) == GLM_VOXEL     # (the stand-in's)
+        assert abs(float(col.title[1].split("=")[1]) - float(shown.group(4))) <= 0.0015
+        assert col.options == [VOXEL_STE, NO_ERROR_BARS]
+        labels = [p_.ylabel.replace("\n", " ") for p_ in gp.spec().panels if p_.ylabel]
+        assert labels == ["Beta Estimates", "Contrast Estimates", "Scaled HRF % Signal change",
+                          "Scaled Contrast HRF % Signal change"]
+        assert all(f"**{lab}**" in text for lab in labels)
+        # (the legends: each EV's curve in the colour after its bar's, its markers in its own)
+        evs = ["contrast=25", "contrast=50", "contrast=100"]
+        legends = [p_.traces for p_ in gp.spec().panels if [t.label for t in p_.traces] == evs]
+        bars, curves = legends[0], legends[1]
+        assert [t.color for t in curves[:2]] == [t.color for t in bars[1:]]
+        assert [t.markerfacecolor for t in curves] == [t.color for t in bars]
+        assert "Each EV's curve takes the colour that follows its bar's, the next EV's" in flat
+        e = col.estimates
+        np.testing.assert_allclose(np.ravel(e.time), 0.75 + ER_TR * np.arange(hrf.shape[0]))
+        peaks = np.nanmax(np.asarray(e.hdr, float).reshape(hrf.shape[0], -1), axis=0)
+        when = np.nanargmax(np.asarray(e.hdr, float).reshape(hrf.shape[0], -1), axis=0)
+        assert (0.75 + ER_TR * when == 5.25).all()
+        expect, _ = _peaks(hrf, bA.reshape(3, 1))
+        assert np.all(np.abs(peaks - expect) < _Z * spread * sd_beta * hrf.max())
+        assert "peak at %s, %s and %s %% (at 5.25 s)" % tuple(f"{x:.2f}" for x in peaks) in flat
+        assert f'"Plot the time series for Voxel ({shown.group(1)},{shown.group(2)},' \
+               f'{shown.group(3)})"' in flat and col.button == \
+            "Plot the time series for Voxel (%d,%d,%d)" % GLM_VOXEL
+        # ... the ROIs' columns: every voxel while Min is 0, then the voxels with r2 > 0.05
+        assert load_roi(v, ["visual", "late"]) == 2          # (File > ROI > Load)
+        rois = {nm: view_get(v, "roi", nm) for nm in ("visual", "late")}
+        gp = glm_plot(v, 1, 1, *GLM_VOXEL, roi=[rois["visual"]], show=False)
+        assert gp.columns[1].title[0] == "ROI visual (n=256/256)"
+        view_set(v, "overlayMin", 0.05)
+        roi_peaks = {}
+        for nm, vox, m, b in (("visual", GLM_VOXEL, A, bA), ("late", (5, 12, 5), B, bB)):
+            gp = glm_plot(v, 1, 1, *vox, roi=[rois[nm]], show=False)
+            c = gp.columns[1]
+            total = int(np.count_nonzero(er_box(ER_ROI if nm == "visual" else LATE_ROI)))
+            assert c.title == [f"ROI {nm} (n={int(m.sum())}/{total})", "0.050000<r2<1.000000"]
+            assert c.options == list(ROI_STES) + [NO_ERROR_BARS]
+            assert f"Error bars (ROI {nm})" in [r[0] for r in gp.params_info()]
+            h = np.asarray(c.estimates.hdr, float)
+            roi_peaks[nm] = h.max(axis=0)
+            assert (0.75 + ER_TR * h.argmax(axis=0) == 5.25).all()
+            expect, _ = _peaks(hrf, b.reshape(3, 1))
+            assert np.all(np.abs(roi_peaks[nm] - expect)
+                          < _Z * spread * sd_beta * hrf.max() / math.sqrt(m.sum()))
+        assert '"ROI visual (n=144/256)" with "0.050000<r2<1.000000"' in flat
+        assert ("`visual`'s responses peak at %s, %s and %s %%, `late`'s at %s, %s and %s %%"
+                % tuple(f"{x:.2f}" for x in np.concatenate([roi_peaks["visual"],
+                                                           roi_peaks["late"]]))) in flat
+        # (late's true responses: 1.5 %, 1.5 s later than visual's, whose peak is at 5.25 s)
+        assert set(LATE_AMPLITUDES.values()) == {1.5} and LATE_DELAY * ER_TR == 1.5
+        assert 0.75 + ER_TR * (int(np.argmax(ER_HRF)) + LATE_DELAY) == 6.75
+        assert "that region's true responses reach 1.5 %, 1.5 s later" in flat
+        # (late's noise-free estimates already differ, the HRF's misfit meeting each
+        # condition's events, though its true responses are equal: glmPlot's decline is this)
+        assert np.all(np.diff(bB) < -0.08) and np.all(np.diff(roi_peaks["late"]) < 0)
+        assert "even without noise its estimates would be %.2f, %.2f and %.2f (peaks of %.2f, " \
+               "%.2f and %.2f %%)" % (tuple(bB) + tuple(bB * hrf.max())) in flat
+        # ... the time-series window
+        ts = gp.plot_time_series(0, show=False)
+        spec = ts.spec()
+        legend = [t.label for p_ in spec.panels for t in p_.traces if t.label]
+        assert legend == ["contrast=25", "contrast=50", "contrast=100", "Actual Time Series",
+                          "Model Time Series", "Run transitions"]
+        model = [t for p_ in spec.panels for t in p_.traces if t.label == "Model Time Series"][0]
+        assert model.linestyle == "--" and model.color == (1.0, 0.0, 0.0)
+        rows = [r[0] for r in ts.params_info()]
+        assert SUBTRACT in [r[0] if isinstance(r[0], str) else "" for r in ts.params_info()] or \
+            any(SUBTRACT in str(r) for r in ts.params_info())
+        assert f"'{SUBTRACT}'" in flat and len(rows) == 4
+        assert [p_.ylabel for p_ in spec.panels if p_.ylabel] == ["Percent Signal Change", "FFT"]
+        # ... with tutorial 4's erAnal loaded too: the message, harmless
+        headless_ui.calls.clear()
+        load_analysis(v, "erAnal/erAnal.mat")
+        view_set(v, "curAnalysis", view_get(v, "analysisNum", "GLM"))
+        assert glm_plot(v, 1, 1, *GLM_VOXEL, show=False) is not None
+        message = "(glmPlot) Cannot plot old deconvolution analysis"
+        assert message in headless_ui.warnings and f'"{message}"' in flat
+
+        # the MATLAB note, with the same model: MATLAB's residuals' variance (RSS / (n - p - 1))
+        # is too small by the factor trace(RV) / (n - p - 1), its estimates' variance (X'X)^-1
+        # too large against the OLS sandwich G X'(C S C) X G (C: the series' centring; transcribed
+        # here, and the port's noise model equal to it); the ratio of its T to the port's
+        G = np.linalg.inv(scm.T @ scm)
+        C = np.eye(n) - 1.0 / n
+        sigma = G @ scm.T @ C @ S @ C @ scm @ G
+        np.testing.assert_allclose(np.asarray(d.noiseModel.betaCovariance, float), sigma,
+                                   rtol=1e-9, atol=1e-15)
+        trace_rcsc = float(np.trace(R_ @ C @ S @ C))
+        assert abs(trace_rcsc - trace_rv) < 1e-9 * n
+        s2_low = 1 - trace_rcsc / (n - k - 1)
+        cov_high = [float(c @ G @ c / (c @ sigma @ c)) - 1 for c in GLM_CONTRASTS]
+        ratios = [math.sqrt((n - k - 1) / trace_rcsc * (c @ sigma @ c) / (c @ G @ c))
+                  for c in GLM_CONTRASTS]
+        print("\nGLM: MATLAB's s2 %.1f %% low, its estimates' variance %s %% high, its T / the "
+              "port's %s" % (100 * s2_low, np.round(100 * np.array(cov_high), 1).tolist(),
+                             np.round(ratios, 4).tolist()))
+        assert round(100 * s2_low) == 5 and all(3 < 100 * x < 7 for x in cov_high)
+        assert all(abs(r - 1) < 0.0125 for r in ratios)
+        assert ("divides the residuals' sum of squares by that number, which makes its estimate of "
+                "the noise's variance 5 % too small here; it also takes the estimates' variance as "
+                "if the processed noise were independent, 3 to 7 % too large here") in flat
+        assert "its T values differ from mrPyTools' by about 1 %" in flat
+        differences = _flat_prose(_read(os.path.join(REPO, "docs", "differences.md")))
+        assert "the canonical T-tests reject 5.19-5.40%" in differences and "8.80%" in differences
+        assert "T 5.2-5.4%, deconvolution F 6.8-8.8% at .05" in differences
+        assert "its T-tests passed 5.2 to 5.4 % of the voxels without a response at p < 0.05, " \
+               "and a deconvolution's F-tests 6.8 to 8.8 %" in flat
+    finally:
+        close_session()
+
+    # ---- step 6: the scripts, unchanged; what the second prints is what the tutorial shows
+    first = _python_block(GLM_TUTORIAL, '"saveName": "GLM_script"')
+    _exec_block(GLM_TUTORIAL, first)
+    saved = os.path.join(home, "Concatenation", "glmAnalStats", "GLM_script.mat")
+    assert os.path.isfile(saved)
+    # (run again: with no window, the question takes its first answer, Merge, said in a line)
+    headless_ui.calls.clear()
+    _exec_block(GLM_TUTORIAL, first)
+    assert [c.args[0] for c in headless_ui.calls_to("params_dialog")] == \
+        ["GLM_script.mat already exists"] and \
+        "(saveAnalysis) Merging with old analysis" in headless_ui.messages
+    assert 'the question "GLM_script.mat already exists" takes its first answer, Merge (the ' \
+           'terminal says "(saveAnalysis) Merging with old analysis")' in flat
+    capsys.readouterr()
+    ns = _exec_block(GLM_TUTORIAL, _python_block(GLM_TUTORIAL, "get_glm_statistics(one"))
+    printed = [l.rstrip() for l in capsys.readouterr().out.splitlines()
+               if l.strip() and not l.startswith(("(", "Loading analysis: "))]
+    (shown,) = _text_blocks(text, "FDR-adjusted p < 0.05")
+    assert len(printed) == len(shown), (printed, shown)
+    for a, b in zip(shown, printed):
+        _same_numbers(a, b, "step 6")
+    assert ns["params"].saveName == "GLM_script"
+    # the claims about it: the false discoveries (2 to 7 % of each test's voxels), the one of
+    # late's surroundings
+    fdr, masks = ns["fdr"], ns["masks"]
+    shares = []
+    for test, p in fdr.items():
+        found = p < 0.05
+        false = int(np.sum(found & null))
+        shares.append(false / int(found.sum()))
+    assert 0.02 <= min(shares) and max(shares) < 0.075 and round(100 * min(shares)) == 2 and \
+        round(100 * max(shares)) == 7, shares
+    assert "2 to 7 %\nof each test's voxels" in text or "2 to 7 % of each test's voxels" in flat
+    for test, p in fdr.items():                     # visual: its 144, none of its other voxels
+        assert int(np.sum((p < 0.05) & A)) == 144 and int(np.sum((p < 0.05) & masks["visual"]
+                                                             & ~A)) == 0, test
+    found = fdr["T (contrast=100)"] < 0.05
+    assert int(np.sum(found & masks["late"] & ~B)) == 1 and int(np.sum(found & B)) == 96
+    assert "the one of `late`'s surroundings in its 97" in flat
+    # each ROI as one voxel, against what the truth and the noise give (_glm_expect for the mean
+    # of its voxels: their responding share of the processed true series -- every ROI voxel
+    # has the baseline 120 --, the noise of the mean of n independent voxels): each value within
+    # its noise, each T and F within their spread (the noise's share of s2, and s2's own); the
+    # residuals mostly the HRF's misfit, which the test counts as noise
+    lines, current = {}, None
+    for line in printed:
+        if line.startswith(("visual", "late")):
+            current = line.split(":")[0]
+            assert f"{float(d.rdf):.1f} degrees of freedom" in line
+        elif current in ("visual", "late"):
+            lines.setdefault(current, []).append(_numbers(line))
+    misfit_share = {}
+    report = []
+    for name, m, y, sc, n_roi in (("visual", A, yA, scaleA, 256), ("late", B, yB, scaleB, 192)):
+        e = _glm_expect(scm, m.sum() / n_roi * y, sc, S, noise=1.0 / n_roi)
+        for c, numbers in zip(GLM_CONTRASTS, lines[name][:4]):
+            value, t, _ = numbers[-3:]
+            t_exp, sd = _expected_t(e, c)
+            report.append(f"T {t:.2f} ({abs(t_exp):.2f} +/- {sd:.2f})")
+            assert abs(value - c @ e["b"]) <= _Z1 * math.sqrt(c @ e["cov"] @ c) + 0.006, \
+                (name, c, value, c @ e["b"])
+            assert abs(t - abs(t_exp)) <= _Z1 * sd + 0.006, (name, c, t, t_exp, sd)
+        for restriction, numbers in zip((GLM_RESTRICTION, np.eye(3)), lines[name][4:]):
+            f, _ = numbers[-2:]
+            M = np.linalg.inv(restriction @ e["sigma"] @ restriction.T)
+            rb, W = restriction @ e["b"], M @ restriction @ e["cov"] @ restriction.T
+            q_ = restriction.shape[0]
+            s2 = e["s2n"] + e["misfit"]
+            f_exp = (float(rb @ M @ rb) + float(np.trace(W))) / q_ / s2
+            f_sd = math.sqrt(2 * float(np.trace(W @ W)) + 4 * float(
+                rb @ M @ restriction @ e["cov"] @ restriction.T @ M @ rb)) / q_ / s2 + \
+                f_exp * e["s2sd"] / s2
+            assert abs(f - f_exp) <= _Z1 * f_sd + 0.006, (name, q_, f, f_exp, f_sd)
+            report.append(f"F {f:.2f} ({f_exp:.2f} +/- {f_sd:.2f})")
+        series = _percent(ns["rois"][name].tSeries.mean(axis=0))
+        residual = R_ @ series
+        misfit_share[name] = (round(e["misfit"] / (e["misfit"] + e["s2n"]), 2),
+                              round(float(e["misfit"] / (residual @ residual / trace_rv)), 2))
+    assert all(0.55 < x < 0.75 for x in misfit_share["visual"]), misfit_share
+    assert all(0.85 < x < 0.97 for x in misfit_share["late"]), misfit_share
+    with capsys.disabled():
+        print("GLM, the ROIs' tests against the truth (visual, then late): %s; the misfit's share "
+              "of s2 (expected, observed) %s" % ("; ".join(report), misfit_share))
+    assert "(about two thirds of them in `visual`, nine tenths in `late`)" in flat
+    for phrase in ("For ROIs chosen independently of these data, an ROI's own test is far more "
+                   "sensitive", "the tests find no difference between its responses (p 0.13 and "
+                   "0.31) -- which is not proof that they are equal", "They still assume noise "
+                   "that is independent over time"):
+        assert phrase in flat, phrase
+
+    # View/Modify Params & Recompute of the script's analysis: its dialogs start from its
+    # settings and name, the F-test of all three EVs shown at its size and kept
+    from mrpytools.analysis.glmv2.analysis import recompute_glm_analysis
+    open_session(home)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", "Concatenation")
+        load_analysis(v, "glmAnalStats/GLM_script.mat")
+        dialogs = _Dialogs(headless_ui, [(GLM_TITLES["glm"], {"saveName": "GLM_recomputed"}),
+                                         (GLM_TITLES["hrf"], {}), (GLM_TITLES["scan"], {}),
+                                         (GLM_TITLES["design"], {}), (GLM_TITLES["stats"], {})])
+        recompute_glm_analysis(v, view_get(v, "analysis"), save=False)
+        dialogs.done()
+        assert {r[0]: r for r in dialogs.info(GLM_TITLES["glm"])}["saveName"][1] == "GLM_script"
+        stats = {r[0]: r for r in dialogs.info(GLM_TITLES["stats"])}
+        assert np.asarray(stats["restriction_2"][1]).shape == (3, 3)
+        assert view_get(v, "analysisNames") == ["GLM_script", "GLM_recomputed"]
+        kept = as_cell_items(view_get(v, "analysisParams").restrictions)
+        np.testing.assert_array_equal(np.asarray(kept[1], float), np.eye(3))
+        assert "a matrix from a script keeps its size there, in **Analysis > View/Modify Params " \
+               "& Recompute** for instance" in flat.replace("\n", " ")
+    finally:
+        close_session()
+
+
+def test_glm_going_further_on_synthetic_data(scratch_home, capsys, headless_ui):
+    """'Going further' on tutorial 5's session, each claim against the code and the truth: the HRF
+    with its derivative (no contrast overlays, the T that has the F-test's p, the regions' mean T
+    and r2 against what the truth and the noise give -- the 'Or' T by simulating its statistic
+    --, glmPlot's responses at the right time but low and alike -- against the noise-free fit with
+    the derivative's design --; the MATLAB note's p = 0.02); deconvolution (erAnal's estimates,
+    its degrees of freedom, r2 without a response, glmPlot's responses against the truth, the F
+    values against their expectation, the noncentralities and a weak response's power, glmPlot's
+    question at every click and its toggles); the boxcar's r2; the Z overlay; the ROI analysis'
+    voxels and FDR thresholds (MATLAB's procedure transcribed); and every interrogator the
+    tutorial lists, its output against a direct computation (roiHistogram, findMaxRoi,
+    getMaxRoiHrf, getOverlayFromGlmAnalysis, roiBaseOverlayPlot, roisConfidenceInterval,
+    computeTemporalSNR, computeImageSNR, dummy)."""
+    from _tutorial_data import ER_ACTIVE, ER_ROI, ER_TR, LATE_ACTIVE, LATE_ROI, er_box
+    from mrpytools import specfun
+    from mrpytools.analysis.glmv2.analysis import glm_analysis
+    from mrpytools.analysis.glmv2.statistics import t_to_p, t_upper_quantile
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.view import new_view, view_get, view_set
+    from mrpytools.edit.baseanatomy import use_current_scan
+    from mrpytools.edit.filesave import load_analysis
+    from mrpytools.plot import glmv2_interrogators as G
+    from mrpytools.plot.glmplot import glm_plot
+    from mrpytools.plot.hdrsinglevalue import get_overlay_from_glm_analysis
+    from mrpytools.plot.roibaseoverlay import roi_base_overlay_plot
+    from mrpytools.plot.roiconfidence import rois_confidence_interval
+    from mrpytools.roi.ops import load_roi
+    text = _read(GLM_TUTORIAL)
+    flat = _flat_prose(text)
+    subject, home = _glm_session(scratch_home)
+    A, B = er_box(ER_ACTIVE), er_box(LATE_ACTIVE)
+    null = ~(A | B)
+    rim = {"visual": er_box(ER_ROI) & ~A, "late": er_box(LATE_ROI) & ~B}
+    design = dict(contrasts=GLM_CONTRASTS, numberFtests=2.0,
+                  fTestNames=["contrast effect", "any response"],
+                  restrictions=[GLM_RESTRICTION, np.eye(3)], fweAdjustment=1.0,
+                  fweMethod="Adaptive Step-down", outputStatistic=1.0)
+
+    def run(v, name, fields):
+        params = glm_analysis(v, dict(fields, saveName=name), just_get_params=True,
+                              default_params=True)
+        assert params.saveName == name                  # (a name given is kept)
+        glm_analysis(v, params)
+        return params, _overlays(v), view_get(v, "d", 1)
+
+    def roi_columns(v, minimum):
+        """glmPlot's ROI columns with the r2 overlay's Min: title, peaks, their times."""
+        view_set(v, "curOverlay", 1)
+        view_set(v, "overlayMin", minimum)
+        out = {}
+        for nm, vox in (("visual", GLM_VOXEL), ("late", (5, 12, 5))):
+            col = glm_plot(v, 1, 1, *vox, roi=[view_get(v, "roi", nm)], show=False).columns[1]
+            h = np.asarray(col.estimates.hdr, float)
+            out[nm] = (col.title[0], h.max(axis=0), np.ravel(col.estimates.time)[h.argmax(axis=0)])
+        return out
+
+    def peak_sd(scm, hrf, sample, S):
+        """The noise SD of each EV's modelled response at ``sample`` for one voxel (percent; the
+        run scales are bounded by the caller): Var(h' b) with b's covariance through S."""
+        from _tutorial_data import ER_NOISE
+        pinv = np.linalg.pinv(scm)
+        cov = (100 * ER_NOISE / 120.0) ** 2 * pinv @ S @ pinv.T
+        nc = hrf.shape[1]
+        return np.array([math.sqrt(hrf[sample] @ cov[e * nc:(e + 1) * nc, e * nc:(e + 1) * nc]
+                                   @ hrf[sample]) for e in range(3)])
+
+    open_session(home)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", "Raw")
+        assert use_current_scan(v) == "run01"   # (a base: File > Base anatomy > Use current scan)
+        view_set(v, "curGroup", "Concatenation")
+        assert load_roi(v, ["visual", "late"]) == 2
+        ci = view_get(v, "concatInfo", 1)
+        filters = [np.ravel(np.asarray(f, float)) for f in np.ravel(ci.hipassfilter)]
+        S = _noise_covariance(filters)
+        yA, scaleA = _glm_truth(subject, filters, late=False)
+        yB, scaleB = _glm_truth(subject, filters, late=True)
+        spread = max(scaleA + scaleB)
+
+        # ---- the HRF and its derivative
+        p_c, oc, d_c = run(v, "GLM", design)
+        p_d, od, d_d = run(v, "GLM_derivative", dict(design, hrfParams={"includeDerivative": 1}))
+        assert np.asarray(d_d.hrf).shape[1] == 2 and p_d.componentsCombination == "Or"
+        assert "contrast=100" in oc and "contrast=100" not in od and "T (contrast=100)" in od
+        rdf = float(d_d.rdf)
+        for c in ("contrast=25", "contrast=100", "contrast=25 VS contrast=100"):
+            t, p = od[f"T ({c})"], od[f"P [T ({c})]"]
+            ok = p > 1e-12
+            # (p = 1 - cdf in double: absolute errors of 1e-16)
+            np.testing.assert_allclose(t_to_p(t[ok], rdf, "Both"), p[ok], rtol=1e-6, atol=1e-14)
+        t_means = {}
+        for key, ov in (("canonical", oc), ("derivative", od)):
+            t_means[key] = [float(np.mean([ov[f"T (contrast={c})"][m].mean()
+                                           for c in (25, 50, 100)])) for m in (A, B)]
+        assert (round(t_means["canonical"][1], 1), round(t_means["derivative"][1], 1)) == \
+            (5.8, 8.3)
+        assert (round(float(oc["r2"][B].mean()), 2), round(float(od["r2"][B].mean()), 2)) == \
+            (0.09, 0.20)
+        assert "its T values rise from 5.8 to 8.3 on average, r2 from 0.09 to 0.20" in flat
+        assert (round(float(od["T (contrast=25)"][A].mean()), 1),
+                round(float(oc["T (contrast=25)"][A].mean()), 1)) == (7.2, 7.4)
+        assert "(7.2 instead of 7.4 for contrast=25)" in flat
+        # ... each region's mean T and r2 against what the truth and the noise give
+        # (_glm_expect): the canonical T from its noncentrality, the derivative's 'Or' T -- the T
+        # with the F-test's p -- by a simulation of its statistic (_expected_or_t), each within
+        # the noise of the mean of the region's independent voxels
+        scm_c, scm_d = np.asarray(d_c.scm, float), np.asarray(d_d.scm, float)
+        rng = np.random.default_rng(5)
+        report = []
+        for m, y, sc in ((A, yA, scaleA), (B, yB, scaleB)):
+            e_c, e_d = _glm_expect(scm_c, y, sc, S), _glm_expect(scm_d, y, sc, S)
+            for c, name in zip(GLM_CONTRASTS[:3], ("contrast=25", "contrast=50", "contrast=100")):
+                t_exp, sd = _expected_t(e_c, c)
+                got = float(oc[f"T ({name})"][m].mean())
+                assert abs(got - t_exp) <= _Z1 * sd / math.sqrt(m.sum()) + 0.02, (name, got, t_exp)
+                report.append(f"{got:.2f} ({t_exp:.2f})")
+                t_exp, sd = _expected_or_t(e_d, c, 2, rng)
+                got = float(od[f"T ({name})"][m].mean())
+                assert abs(got - t_exp) <= _Z1 * sd / math.sqrt(m.sum()) + 0.03, (name, got, t_exp)
+                report.append(f"{got:.2f} ({t_exp:.2f})")
+            for ov, e in ((oc, e_c), (od, e_d)):
+                r2_ = ov["r2"][m]
+                assert abs(r2_.mean() - e["r2"]) < _Z1 * r2_.std() / math.sqrt(m.sum()) + 0.002
+        columns = roi_columns(v, 0.05)
+        title, peaks, times = columns["late"]
+        assert title == "ROI late (n=96/192)" and (times == 6.75).all()
+        scm_d, hrf_d = np.asarray(d_d.scm, float), np.asarray(d_d.hrf, float)
+        expect, sample = _peaks(hrf_d, np.linalg.lstsq(scm_d, yB, rcond=None)[0].reshape(3, 2))
+        assert (0.75 + ER_TR * sample == 6.75).all() and (np.abs(expect - 1.0) < 0.02).all()
+        assert np.all(np.abs(peaks - expect)
+                      < _Z * spread * peak_sd(scm_d, hrf_d, 4, S) / math.sqrt(96)), (peaks, expect)
+        assert all(round(float(x), 1) == 1.0 for x in peaks)
+        assert "6.75 s, and alike for every contrast (step 5's spurious decline is mostly gone) " \
+               "-- but at about 1.0 % instead of 1.5 %" in flat
+        # (noise-free, the canonical HRF's peaks for late decline by 0.07 %, the derivative's
+        # differ by at most 0.02 %)
+        canonical = np.asarray(d_c.hrf, float).max() * np.linalg.lstsq(scm_c, yB, rcond=None)[0]
+        assert np.ptp(canonical) > 0.06 and np.ptp(expect) < 0.02, (canonical, expect)
+        # (MATLAB's 'Or' T: sqrt(F); 1.97, a T's value for p = 0.05, is p = 0.02 for F(2, rdf))
+        t_crit = float(t_upper_quantile(np.array([0.025]), rdf)[0])
+        p_or = float(np.asarray(specfun.fcdf(t_crit ** 2, 2.0, rdf, "upper")))
+        assert round(t_crit, 2) == 1.97 and round(p_or, 2) == 0.02
+        assert "a value of 1.97 there -- a T's value for p = 0.05 -- is p = 0.02" in flat
+        # the sizes alone: 'Add' with componentsToTest 1 0 tests the HRF's component -- the
+        # contrast's value is the HRF components' difference, its T a T-test of it
+        p_s, os_, d_s = run(v, "GLM_derivative_size", dict(
+            design, hrfParams={"includeDerivative": 1}, componentsCombination="Add",
+            componentsToTest=[1, 0]))
+        ehdr_s = np.asarray(d_s.ehdr, float)
+        np.testing.assert_allclose(os_["contrast=25 VS contrast=100"],
+                                   ehdr_s[..., 2, 0] - ehdr_s[..., 0, 0], rtol=1e-6, atol=1e-9)
+        ok = os_["P [T (contrast=25 VS contrast=100)]"] > 1e-12
+        np.testing.assert_allclose(t_to_p(os_["T (contrast=25 VS contrast=100)"][ok],
+                                          float(d_s.rdf), "Both"),
+                                   os_["P [T (contrast=25 VS contrast=100)]"][ok], rtol=1e-6,
+                                   atol=1e-14)
+        assert "to compare their sizes alone, choose Add with componentsToTest `1 0`" in flat
+
+        # ---- deconvolution: erAnal's estimates; r2, F, glmPlot's responses; the toggles
+        fields = {k_: val for k_, val in design.items() if k_ != "contrasts"}
+        p_x, ox, d_x = run(v, "GLM_deconvolution", dict(fields, hrfModel="hrfDeconvolution"))
+        assert view_get(v, "analysisType") == "deconvAnal" and os.path.isfile(os.path.join(
+            home, "Concatenation", "deconvAnal", "GLM_deconvolution.mat"))
+        assert "saved in the folder `deconvAnal`" in flat
+        assert np.ravel(d_x.mdf).tolist() == [34.0, 51.0] and round(float(d_x.rdf)) == 406
+        assert "with 34 degrees of freedom in its numerator" in flat
+        assert round(float(ox["r2"][null].mean()), 2) == 0.11
+        # the F-test of any response in visual: each model's mean F against its expectation from
+        # the truth (the noncentral F's mean, shrunk by the misfit's share of s2), within the
+        # noise of the mean of the region's voxels; both tests' p at the floor in its voxels
+        scm_x = np.asarray(d_x.scm, float)
+        lams, rdfs = {}, {}
+        for key, scm_, ov, q_ in (("hrf", scm_c, oc, 3), ("deconvolution", scm_x, ox, 51)):
+            e = _glm_expect(scm_, yA, scaleA, S)
+            lams[key], rdfs[key] = float(e["b"] @ np.linalg.solve(e["cov"], e["b"])), e["rdf"]
+            shrink = e["s2n"] / (e["s2n"] + e["misfit"])
+            f_exp = (q_ + lams[key]) / q_ * e["rdf"] / (e["rdf"] - 2) * shrink
+            f_sd = math.sqrt(2 * (q_ + 2 * lams[key]) / q_ ** 2 * shrink ** 2
+                             + f_exp ** 2 * 2 / e["rdf"])
+            got = float(ov["F (any response)"][A].mean())
+            assert abs(got - f_exp) <= _Z1 * f_sd / math.sqrt(A.sum()) + 0.01, (key, got, f_exp)
+            assert float(ov["P [F (any response)]"][A].max()) <= 2e-16
+        assert (round(float(ox["F (any response)"][A].mean()), 1),
+                round(float(oc["F (any response)"][A].mean()))) == (5.8, 77)
+        assert "its F values in `visual` average 5.8, where the HRF's (3 degrees of freedom) " \
+               "average 77" in flat and "(p at the floor of 1e-16 in its voxels)" in flat
+        # ... the same evidence -- noncentralities of about 235 and 250 (the deconvolution's a
+        # little more: it also follows the response's shape) --, but for weak responses
+        # deconvolution loses power: a response scaled so that the HRF's F-test finds it 3 times
+        # in 4 at 0.05 (noncentrality 9.8), the deconvolution's (its noncentrality scaled alike)
+        # finds about once in 4
+        assert 225 < lams["hrf"] < 245 and 240 < lams["deconvolution"] < 260, lams
+        crit = {k_: _f_quantile(0.05, q_, rdfs[k_]) for k_, q_ in (("hrf", 3),
+                                                                    ("deconvolution", 51))}
+        lo, hi = 0.0, 50.0
+        for _ in range(50):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if _ncf_sf(crit["hrf"], 3, rdfs["hrf"], mid) < 0.75 else (lo, mid)
+        weak = _ncf_sf(crit["deconvolution"], 51, rdfs["deconvolution"],
+                       hi * lams["deconvolution"] / lams["hrf"])
+        assert 0.2 < weak < 0.3, (hi, weak)
+        assert "one that the HRF's F-test finds in 3 voxels out of 4 at p < 0.05, the " \
+               "deconvolution's finds in about 1 out of 4" in flat
+        with capsys.disabled():
+            print("\nGLM, going further, against the truth: mean T (expected), canonical then "
+                  "derivative, for contrast=25/50/100 in visual then late: %s; F of any response "
+                  "in visual: noncentralities %s; a response the HRF's test finds 75 %% of the "
+                  "time (noncentrality %.1f): deconvolution %.0f %%"
+                  % (", ".join(report), {k_: round(x, 1) for k_, x in lams.items()}, hi,
+                     100 * weak))
+        columns = roi_columns(v, 0.2)
+        truth = {"visual": (yA, A, 3), "late": (yB, B, 4)}
+        scm_x, hrf_x = np.asarray(d_x.scm, float), np.eye(17)
+        for nm, (title, peaks, times) in columns.items():
+            y, m, sample = truth[nm]
+            assert title == f"ROI {nm} (n={int(m.sum())}/{256 if nm == 'visual' else 192})"
+            assert (times == 0.75 + ER_TR * sample).all()
+            expect = np.linalg.lstsq(scm_x, y, rcond=None)[0].reshape(3, 17)[:, sample]
+            assert np.all(np.abs(peaks - expect)
+                          < _Z * spread * peak_sd(scm_x, hrf_x, sample, S) / math.sqrt(m.sum()))
+        # ('What the analysis does': the HRF's one estimate per condition is less noisy than
+        # deconvolution's 17 -- the noise SD of a voxel's response at its peak, and of its sum
+        # over the frames, same noise, same events)
+        scm_c, hrf_c = np.asarray(d_c.scm, float), np.asarray(d_c.hrf, float)
+        quieter = peak_sd(scm_x, hrf_x, 3, S) / peak_sd(scm_c, hrf_c, 3, S)
+        def area_sd(scm, w):
+            pinv = np.linalg.pinv(scm)
+            cov = pinv @ S @ pinv.T
+            nc = w.size
+            return np.array([math.sqrt(w @ cov[e * nc:(e + 1) * nc, e * nc:(e + 1) * nc] @ w)
+                             for e in range(3)])
+        area = area_sd(scm_x, np.ones(17)) / area_sd(scm_c, np.ones(1))
+        assert np.all((1.25 < quieter) & (quieter < 1.35)) and \
+            np.all((2.5 < area) & (area < 3.2)), (quieter, area)
+        assert "the noise of a voxel's response is a quarter smaller at its peak, and two and a " \
+               "half to three times smaller in its sum over the frames" in flat
+        late_peaks = columns["late"][1]
+        assert "1.%d to\n1.%d %%" % (round(100 * late_peaks.min()) - 100,
+                                       round(100 * late_peaks.max()) - 100) in text or \
+            "peaking at %.2f to %.2f %%" % (late_peaks.min(), late_peaks.max()) in flat
+        assert "`visual`'s at %.2f, %.2f and %.2f %% at 5.25 s" % tuple(columns["visual"][1]) \
+            in flat
+        # GLM analysis (v2)'s deconvolution is eventRelated's: tutorial 4's erAnal, its estimates
+        load_analysis(v, "erAnal/erAnal.mat")
+        er_ehdr = np.asarray(view_get(v, "d", 1).ehdr, float)
+        np.testing.assert_allclose(np.asarray(d_x.ehdr, float), er_ehdr, rtol=1e-5, atol=1e-5)
+        assert "GLM analysis (v2) computes the same numbers as erAnal" in flat
+        # glmPlot of the GLM analysis with both deconvolutions loaded: the list at every click,
+        # then the toggles
+        view_set(v, "curAnalysis", view_get(v, "analysisNum", "GLM"))
+        names = view_get(v, "analysisNames")
+        decon = [n_ for n_ in names if n_ in ("erAnal", "GLM_deconvolution")]
+        chosen = [decon.index("GLM_deconvolution") + 1]
+        dialogs = _Dialogs(headless_ui, [], lists=[chosen, chosen])
+        glm_plot(v, 1, 1, *GLM_VOXEL, show=False)
+        gp = glm_plot(v, 1, 1, *GLM_VOXEL, show=False)
+        dialogs.done()
+        title = "Choose a deconvolution analysis or press OK if none is required"
+        assert dialogs.list_titles == [title, title] and f'"{title}"' in flat
+        assert "it asks which at every click" in flat
+        rows = [r[0] for r in gp.params_info()]
+        assert rows[-2:] == ["Show deconvoluted HDR", "Show estimated HDR"]
+        assert "'Show deconvoluted HDR' and 'Show estimated HDR'" in flat
+
+        # ---- a boxcar
+        _, ob, _ = run(v, "GLM_boxcar", dict(design, hrfModel="hrfBoxcar"))
+        passing = [float(np.mean(ob[f"P [T (contrast={c})]"][A] < .05)) for c in (25, 50, 100)]
+        assert round(float(ob["r2"][A].mean()), 3) == 0.016
+        assert 0 < min(passing) and max(passing) < 0.6          # ('only some of its voxels')
+        assert "`visual`'s r2 is 0.016 instead of 0.33" in flat
+        _, ob, _ = run(v, "GLM_boxcar_3_9", dict(design, hrfModel="hrfBoxcar",
+                                                 hrfParams={"delayS": 3, "durationS": 6}))
+        assert round(float(ob["r2"][A].mean()), 2) == 0.22 and "(delayS 3, durationS 6)" in flat
+        assert "r2 0.22" in flat
+
+        # ---- step 3's Z and -log10(P) overlays: thresholds from p = 0.05, capped at p = 1e-16;
+        # the Z is norminv(1 - p) of the two-sided p, 0 where p is above 0.5 (no sign)
+        for output, name, save_as, clip in (("Z value", "Z", "GLM_Z", (1.64, 8.21)),
+                                            ("-log10(P) value", "-log10(P)", "GLM_log10P",
+                                             (1.30, 16.0))):
+            _, oz, _ = run(v, save_as, dict(design, testOutput=output, fdrAdjustment=0,
+                                            fweAdjustment=0))
+            k_ = view_get(v, "overlayNames").index(f"{name} [T (contrast=100)]") + 1
+            got = np.ravel(view_get(v, "overlayClip", k_))
+            assert np.allclose(got, clip, atol=0.005), (output, got)
+            if name == "Z":
+                z_ = oz["Z [T (contrast=25 VS contrast=100)]"]
+                p_ = oc["P [T (contrast=25 VS contrast=100)]"]
+                big = p_ > 0.5
+                assert big.any() and np.all(z_[big] == 0) and np.nanmin(z_) == 0
+                ok_ = ~big & (p_ > 1e-12)
+                np.testing.assert_allclose(z_[ok_], np.asarray(specfun.norminv(1 - p_[ok_])),
+                                           rtol=1e-6)
+        assert "its thresholds start at\n1.64 (p = 0.05)" in text or \
+            "its thresholds start at 1.64 (p = 0.05)" in flat
+        assert "1.30 for p = 0.05" in flat and "1e-16 (Z 8.21, -log10(P) 16)" in flat
+        assert "for a two-sided test 1.64 at p = 0.05, not the 1.96 of a two-sided Z --, never " \
+               "negative (0 for p above 0.5) and without the contrast's sign" in flat
+
+        # ---- the ROIs only: 448 voxels; the FDR threshold on the raw p, against the volume's:
+        # MATLAB's procedure (transcribed) on each raw p map, where 144 of the 448 voxels differ
+        # between 25 and 100 % contrast, against 144 of the volume's 5760
+        _, orr, _ = run(v, "GLM_ROIs", dict(design, analysisVolume="Loaded ROI(s)"))
+        tested = np.isfinite(orr["r2"])
+        assert int(tested.sum()) == 448 and "448 in the example" in flat
+        assert int((tested & A).sum()) == 144 and int(A.sum()) == 144 and A.size == 5760
+        thresholds = []
+        for ov in (orr, oc):
+            raw = ov["P [T (contrast=25 VS contrast=100)]"]
+            fdr_map = ov["FDR-adjusted P [T (contrast=25 VS contrast=100)]"]
+            np.testing.assert_allclose(fdr_map, _mlab_adjusted(raw, "fdr"), rtol=1e-12,
+                                       equal_nan=True)
+            thresholds.append(float(raw[fdr_map < .05].max()))
+        assert (round(thresholds[0], 3), round(thresholds[1], 4)) == (0.025, 0.0008), thresholds
+        assert "passes up to a raw p of 0.025, where it stopped at 0.0008 in the whole " \
+               "volume" in flat
+        assert "144 of the 448 differ between 25 and 100 % contrast, against 144 of the 5760 " \
+               "voxels of the whole volume" in flat
+        assert "Give this analysis another saveName, such as GLM_ROIs: under the name GLM, Merge " \
+               "would replace scan 1's whole-volume results" in flat
+
+        # ---- the interrogators, on the GLM analysis (scan 1, the voxel clicked in visual)
+        view_set(v, "curAnalysis", view_get(v, "analysisNum", "GLM"))
+        names = view_get(v, "overlayNames")
+        roi = {nm: view_get(v, "roi", nm) for nm in ("visual", "late")}
+        coords = {nm: (G.roi_scan_coords(v, roi[nm], 1) - 1).astype(int) for nm in roi}
+        x, y, z = coords["visual"]
+        # roiHistogram
+        k_ = names.index("FWE-adjusted P [T (contrast=100)]") + 1
+        view_set(v, "curOverlay", k_)
+        spec = G.roi_histogram(v, k_, 1, *GLM_VOXEL, [roi["visual"]])
+        (panel,) = spec.panels
+        passed = int(np.sum(oc["FWE-adjusted P [T (contrast=100)]"][x, y, z] <= 0.05))
+        assert panel.title == f"visual ({passed}/256 voxels)" == "visual (144/256 voxels)"
+        assert int(np.sum(panel.traces[0].y)) == 144 and '"visual (144/256 voxels)"' in flat
+        # findMaxRoi (the contrast's values: its clip is their range, every voxel passes)
+        k_ = names.index("contrast=100") + 1
+        view_set(v, "curOverlay", k_)
+        report = G.find_max_roi(v, k_, 1, *GLM_VOXEL, [roi["visual"]], show=False)
+        got = report.values[("contrast=100", "visual")]
+        vals = oc["contrast=100"][x, y, z]
+        assert got["n"] == got["total"] == 256
+        np.testing.assert_allclose([got["max"], got["min"], got["mean"], got["std"], got["rms"]],
+                                   [vals.max(), vals.min(), vals.mean(), vals.std(ddof=1),
+                                    math.sqrt(np.mean(vals ** 2))], rtol=1e-6)
+        # getMaxRoiHrf: the voxel's and the ROI's peaks (maxModelHrf times the mean estimates of
+        # all the ROI's voxels), at 5.00 s
+        report = G.get_max_roi_hrf(v, k_, 1, *GLM_VOXEL, [roi["visual"]], show=False)
+        ehdr = np.asarray(d_c.ehdr, float)[..., 0]
+        max_hrf = float(view_get(v, "analysisParams").hrfParams.maxModelHrf)
+        voxel = report.values["voxel"]
+        np.testing.assert_allclose(voxel["max"], max_hrf * ehdr[tuple(c - 1 for c in GLM_VOXEL)],
+                                   rtol=1e-3)
+        np.testing.assert_allclose(report.values["visual"]["max"],
+                                   max_hrf * ehdr[x, y, z].mean(axis=0), rtol=1e-3)
+        assert (np.asarray(voxel["latencyMax"]) == 5.0).all()
+        assert ("the voxel's responses peak at %.2f, %.2f and %.2f %% at 5.00 s"
+                % tuple(voxel["max"])) in flat
+        assert "`visual`'s at %.2f, %.2f and %.2f %%" % tuple(report.values["visual"]["max"]) \
+            in flat
+        # dummy: the fraction of a p overlay's values below 0.05
+        k_ = names.index("P [T (contrast=100)]") + 1
+        report = G.dummy(v, k_, 1, *GLM_VOXEL, [roi["visual"]], show=False)
+        p = oc["P [T (contrast=100)]"]
+        assert abs(report.values["P [T (contrast=100)]"] - np.mean(p < .05)) < 1e-12
+        assert "mrpytools.plot.glmv2_interrogators.DUMMY_LAST" in flat and G.DUMMY_LAST
+        # roiBaseOverlayPlot: Pearson's r of the overlay and the base at the ROI's voxels, the
+        # effective n in the title
+        k_ = names.index("contrast=100") + 1
+        view_set(v, "curOverlay", k_)
+        specs = roi_base_overlay_plot(v, k_, 1, *GLM_VOXEL, [roi["visual"]], show=False)
+        assert [s_.name for s_ in specs] == ["ROI anatomy: visual", "ROI anatomy: late"]
+        base = np.asarray(view_get(v, "baseData"), float)
+        r_ = float(np.corrcoef(base[x, y, z], oc["contrast=100"][x, y, z])[0, 1])
+        title = specs[0].panels[0].title
+        assert title.startswith("256/256 voxels r=%.2f (p=" % r_)
+        assert re.search(r"\[n=\d+\]$", title)
+        assert '"ROI anatomy: <ROI name>"' in flat
+        # getOverlayFromGlmAnalysis on the deconvolution: 'average' of samples 3 to 6
+        view_set(v, "curAnalysis", view_get(v, "analysisNum", "GLM_deconvolution"))
+        installed = get_overlay_from_glm_analysis(v, params={"valueType": "average",
+                                                             "sampleRange": "3:6"}, scan_list=[1])
+        assert installed == [f"average(contrast={c})" for c in (25, 50, 100)]
+        new = _overlays(v)
+        np.testing.assert_allclose(new["average(contrast=100)"],
+                                   np.asarray(d_x.ehdr, float)[:, :, :, 2, 2:6].mean(axis=3),
+                                   rtol=1e-6, equal_nan=True)
+        assert "'average(contrast=25)'" in flat and "`3:6` (the samples 3.75 to 8.25 s" in flat
+        assert [0.75 + ER_TR * (s_ - 1) for s_ in (3, 6)] == [3.75, 8.25]
+        # roisConfidenceInterval: refused with the current analysis' contrasts; then a model
+        # without contrasts or F-tests: the intervals narrow as 1/sqrt(events), 3-4 times from
+        # 2 to 32 events
+        view_set(v, "curAnalysis", view_get(v, "analysisNum", "GLM"))
+        headless_ui.calls.clear()
+        boot = {"bootstrapType": "Single-trial Estimates", "totalNRand": 200,
+                "whichROIs": "Loaded ROIs"}
+        assert rois_confidence_interval(v, bootstrap_params=boot, seed=1) is None
+        refused = ("'Single-trial Estimates' not compatible with contrasts or fTests, please "
+                   "redefine parameters")
+        assert refused in headless_ui.warnings and f'"{refused}"' in flat
+        model = glm_analysis(v, {"numberContrasts": 0, "numberFtests": 0},
+                             just_get_params=True, default_params=True)
+        (plot,) = rois_confidence_interval(v, bootstrap_params=dict(boot, analysisParams="Define"),
+                                           analysis_params=model, seed=1)
+        events = plot.axes_values[2]
+        assert events[0] == 2 and events[-1] == 32
+        width = plot.lower + plot.upper                     # types x estimates x events x ROIs
+        ratios = width[:, 0, 0, 0] / width[:, 0, -1, 0]
+        assert np.all((ratios > 2.95) & (ratios < 4.05)), ratios
+        assert "3 to 4 times narrower with 32 events than with 2" in flat
+        # computeTemporalSNR: on Raw about 127 for visual, 150 for its voxels without a response
+        # (120 / 0.8; the SD's sampling: 1/sqrt(2 n) per voxel, over 112 voxels x 4 runs); on the
+        # Concatenation its temporal mean prints as 1
+        view_set(v, "curGroup", "Raw")
+        report = G.compute_temporal_snr(v, None, 1, *GLM_VOXEL, None,
+                                        roi_list=[view_get(v, "roiNum", "visual")],
+                                        scan_list=[1, 2, 3, 4], show=False)
+        average = report.values["visual"]["average"]
+        from mrpytools.io.tseries import load_tseries
+        raw = [np.asarray(load_tseries(v, s_, None, None, None, None, "double"), float)[..., 8:]
+               for s_ in range(1, 5)]
+        tsnr = np.mean([np.mean(r_[x, y, z].mean(axis=1) / r_[x, y, z].std(axis=1, ddof=1))
+                        for r_ in raw])
+        assert abs(average[2] - tsnr) < 1e-6 * tsnr and round(average[2]) == 127
+        xr, yr, zr = np.nonzero(rim["visual"])
+        quiet = np.mean([np.mean(r_[xr, yr, zr].mean(axis=1) / r_[xr, yr, zr].std(axis=1, ddof=1))
+                         for r_ in raw])
+        # (E[mean / s] for Gaussian noise: 150 (1 + 3 / (4 nu)), nu = 119 degrees of freedom per
+        # voxel and run; the SD of s / sigma is 1 / sqrt(2 nu), over 112 voxels x 4 runs)
+        nu = 120 - 1
+        expect = 120 / 0.8 * (1 + 3 / (4 * nu))
+        assert abs(quiet - expect) < _Z1 * 150 / math.sqrt(2 * nu * 112 * 4) + 0.5, quiet
+        assert round(quiet / 10) * 10 == 150
+        assert "`visual` in the runs of Raw: about 127 (150 in its voxels without a " \
+               "response" in flat
+        view_set(v, "curGroup", "Concatenation")
+        report = G.compute_temporal_snr(v, None, 1, *GLM_VOXEL, None,
+                                        roi_list=[view_get(v, "roiNum", "visual")],
+                                        scan_list=[1], show=False)
+        assert "\tScan 1:\t1 (+/- 0)" in report.text.replace("  Scan", "Scan")
+        # computeImageSNR: the grey matter ROI's mean over the white matter ROI's SD across voxels
+        view_set(v, "curGroup", "Raw")
+        report = G.compute_image_snr(v, None, 1, *GLM_VOXEL, None,
+                                     white=view_get(v, "roiNum", "late"),
+                                     grey=view_get(v, "roiNum", "visual"), scan_list=[1],
+                                     show=False)
+        xw, yw, zw = coords["late"]
+        expect = np.mean(raw[0][x, y, z].mean(axis=0) / raw[0][xw, yw, zw].std(axis=0, ddof=1))
+        assert abs(report.values["scans"][0][4] - expect) < 1e-6 * expect
+    finally:
+        close_session()
+
+
+def test_glm_motion_compensation_claim(scratch_home, headless_ui):
+    """Step 4's warning, on the stand-in itself: its small head -- about 1500 voxels (intensity
+    above 50, midway between the background's 15 and the tissue's 100) in 10 slices, 240 of them
+    responding strongly --, motion-compensated with tutorial 2's script and concatenated from
+    MotionComp as tutorial 4 does, analysed with step 6's design: its voxels without a response
+    pass p < 0.05 at 7 to 10 % in the six tests (5 % without motion compensation: the other
+    tests), and FDR's share of false voxels is 11 to 24 % (2 to 7 %)."""
+    from _tutorial_data import ER_ACTIVE, ER_SHAPE, LATE_ACTIVE, er_box
+    from mrpytools.analysis.glmv2.analysis import glm_analysis
+    from mrpytools.core.mlr import close_session, open_session
+    from mrpytools.core.view import new_view, view_set
+    flat = _flat_prose(_read(GLM_TUTORIAL))
+    subject, home = _glm_session(scratch_home, motion_compensated=True)
+    A, B = er_box(ER_ACTIVE), er_box(LATE_ACTIVE)
+    head = subject.base > 50
+    assert round(int(head.sum()), -2) == 1500 and ER_SHAPE[2] == 10 and int((A | B).sum()) == 240
+    assert "a small head (about 1500 voxels in 10 slices) of which 240 voxels respond strongly" \
+        in flat
+    open_session(home)
+    try:
+        v = new_view()
+        view_set(v, "curGroup", "Concatenation")
+        design = dict(saveName="GLM_motion", contrasts=GLM_CONTRASTS, numberFtests=2.0,
+                      fTestNames=["contrast effect", "any response"],
+                      restrictions=[GLM_RESTRICTION, np.eye(3)], fweAdjustment=1.0,
+                      fweMethod="Adaptive Step-down", outputStatistic=1.0)
+        glm_analysis(v, glm_analysis(v, design, just_get_params=True, default_params=True),
+                     save=False)
+        ov = _overlays(v)
+    finally:
+        close_session()
+    null = ~(A | B) & np.isfinite(ov["r2"])
+    rates, shares = [], []
+    for name in [k for k in ov if k.startswith("P [")]:
+        rates.append(float(np.mean(ov[name][null] < 0.05)))
+        found = ov["FDR-adjusted " + name] < 0.05
+        shares.append(int(np.sum(found & null)) / int(found.sum()))
+    assert len(rates) == 6 and 0.065 <= min(rates) and max(rates) <= 0.105, rates
+    assert 0.10 <= min(shares) and max(shares) <= 0.245, shares
+    assert "its voxels without a response passing p < 0.05 rose from 5 % to 7-10 % (depending on " \
+           "the test), and FDR's share of false voxels from 2-7 % to 11-24 %" in flat

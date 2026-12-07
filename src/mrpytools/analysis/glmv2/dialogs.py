@@ -7,7 +7,7 @@ What the driver (glmAnalysis) and View/Modify Params & Recompute call::
 
     params = glm_analysis_gui(v, params=None, group_name=None, scan_list=None,
                               default_params=False, fix_contingent_popups=True, matlab=False,
-                              matlab_stimvol=None)
+                              matlab_stimvol=None, save_name=None)
 
 MATLAB's ``params = glmAnalysisGUI('thisView',v,'params',params,'groupName',groupName,
 'scanList',scanList,'defaultParams',defaultParams)``: the analysis' params struct (a MatStruct
@@ -26,7 +26,10 @@ draws the design that analysis gets -- MATLAB's makeDesignMatrix (events spillin
 run, no detrend) with ``matlab=True``, the port's otherwise (analysis.py statistics_switches) --
 and getStimvol runs as MATLAB's (``get_stimvol(..., matlab=True)``) with it;
 ``matlab_stimvol`` decides getStimvol alone (None: as ``matlab``; roisConfidenceInterval's
-dialogs on an analysis MATLAB made).
+dialogs on an analysis MATLAB made). The saveName (the user's decision, 2026-12-06): a name given
+is kept -- MATLAB replaces it by the current analysis' name, as ``matlab=True`` does --,
+``save_name`` is Recompute's (the analysis' own name), and a dialog refuses a name that is not a
+MATLAB variable name (:data:`SAVE_NAME_RULE`; the driver refuses it in script mode).
 
 The dialogs go through ``mlr.ui`` (params_dialog, select_from_list, warn, info_dialog,
 show_figure); nothing here imports Qt. Each answer is turned into the struct MATLAB's own
@@ -87,7 +90,8 @@ __all__ = ["glm_analysis_gui", "get_glm_scan_params_gui", "get_glm_ev_params_gui
            "convert_stim_to_ev_matrix", "plot_experimental_design", "design_matrix_panel",
            "design_matrix_legend", "design_matrix_figure", "DESIGN_GRID", "try_pre_process",
            "event_related_pre_process", "CLOSED", "HRF_MODEL_MENU", "NOT_PORTED",
-           "HIGHPASS_DESIGN_HELP_ADDITION"]
+           "HIGHPASS_DESIGN_HELP_ADDITION", "numeric_matrix", "restriction_cell",
+           "save_name_problem", "SAVE_NAME_RULE"]
 
 
 class _Closed:
@@ -234,12 +238,16 @@ def _numel(x) -> int:
 
 
 def _shape(x) -> tuple:
-    """MATLAB size of a numeric value (2-D)."""
+    """MATLAB size of a numeric value (2-D); a Python list numpy cannot make rectangular (rows of
+    different lengths) is MATLAB's 1 x n cell."""
     if x is None or (isinstance(x, str) and x == ""):
         return (0, 0)
     if isinstance(x, str):
         return (1, len(x))
-    a = np.asarray(x)
+    try:
+        a = np.asarray(x)
+    except ValueError:                                # (ragged rows: a cell in MATLAB)
+        return (1, len(x)) if isinstance(x, (list, tuple)) else (1, 1)
     if a.ndim == 0:
         return (1, 1)
     if a.ndim == 1:
@@ -267,6 +275,148 @@ def _isnumeric(x) -> bool:
     if isinstance(x, (int, float, np.integer, np.floating)):
         return True
     return isinstance(x, np.ndarray) and x.dtype.kind in "biuf"
+
+
+def _numeric_sequence_as_matrix(params, name):
+    """``params`` with the field ``name`` -- when a script gave it as a Python list or tuple of
+    numbers (a row, or rows of equal length), or it is the MATLAB cell such a list was saved as
+    (an analysis the port saved before 2026-12-06) -- as the 2-D float matrix MATLAB holds
+    (MATLAB has no lists: a numeric literal is a matrix; :func:`numeric_matrix`). Anything else
+    is left as it is (text, ragged rows: MATLAB's rules follow)."""
+    x = params.get(name) if isinstance(params, MatStruct) and name in params else None
+    if isinstance(x, np.ndarray) and x.dtype == object:
+        if x.size == 0:
+            return params
+    elif not isinstance(x, (list, tuple)) or not x:
+        return params
+    try:
+        a = numeric_matrix(x, name)
+    except ValueError:                                # ragged, or not numbers: MATLAB's rules
+        return params
+    params = _struct(params)
+    params[name] = a
+    return params
+
+
+def _text_in(x, depth=0):
+    """The first text found in a list, tuple or cell (two levels deep: a cell of rows), or None
+    (np.asarray would read '1' as the number 1)."""
+    if isinstance(x, str):
+        return x
+    if depth > 2 or not iscell(x):
+        return None
+    for item in as_cell_items(x):
+        t = _text_in(item, depth + 1)
+        if t is not None:
+            return t
+    return None
+
+
+def numeric_matrix(x, what):
+    """``x`` -- a script's value for one of GLM_v2's numeric matrices (the contrasts, a
+    restriction matrix, componentsToTest, a scan's stimToEVmatrix) -- as the 2-D float matrix
+    MATLAB holds: a number is 1 x 1; a row of numbers (a list, a tuple, a 1-D array) 1 x n; rows
+    of numbers of equal length (lists, tuples, 1-D or 1 x n arrays) one row each; a MATLAB cell
+    of numbers or of such rows (what a Python list becomes once saved and read back) the same;
+    None stays None and an empty list is MATLAB's [] (0 x 0). Python's lists and tuples are
+    saved as MATLAB cells, which neither MATLAB nor mrPyTools can use as a matrix. Raises
+    ValueError naming ``what`` for text, a struct, rows of different lengths, values that are not
+    numbers and arrays of more than two dimensions."""
+    if x is None:
+        return None
+    if isinstance(x, str) or (isinstance(x, np.ndarray) and x.dtype.kind in "USa"):
+        raise ValueError(f"{what} is text ({x!r}), not a matrix of numbers")
+    if isinstance(x, (MatStruct, MatStructArray, dict)):
+        raise ValueError(f"{what} is a struct, not a matrix of numbers")
+    if isinstance(x, (list, tuple)) and len(x) == 0:
+        return np.zeros((0, 0))
+    text = _text_in(x)
+    if text is not None:
+        raise ValueError(f"{what} holds text ({text!r}), not only numbers")
+    a = None
+    try:
+        a = np.asarray(x, dtype=float)
+    except (TypeError, ValueError):
+        a = None
+    if a is not None and a.ndim == 3 and a.shape[1] == 1:
+        a = a[:, 0, :]                                   # rows given as 1 x n arrays
+    if a is None and iscell(x):
+        # a cell (or list) of rows: MATLAB's cell2mat of 1 x n rows, in the cell's order
+        rows = []
+        for k, item in enumerate(as_cell_items(x)):
+            try:
+                r = np.asarray(item, dtype=float)
+            except (TypeError, ValueError):
+                raise ValueError(f"{what} holds a value that is not a row of numbers (item "
+                                 f"{k + 1}: {item!r})") from None
+            if r.ndim > 2 or (r.ndim == 2 and r.shape[0] != 1):
+                raise ValueError(f"{what} holds a {' x '.join(map(str, r.shape))} array where "
+                                 "a row of numbers was expected (item %d)" % (k + 1))
+            rows.append(r.ravel())
+        lengths = [r.size for r in rows]
+        if len(set(lengths)) > 1:
+            raise ValueError(f"{what} has rows of different lengths ({lengths}): a matrix's rows "
+                             "all have one number per column")
+        a = np.vstack(rows) if rows else np.zeros((0, 0))
+    if a is None:
+        raise ValueError(f"{what} is not a matrix of numbers ({x!r})")
+    if a.ndim > 2:
+        raise ValueError(f"{what} has {a.ndim} dimensions ({' x '.join(map(str, a.shape))}): "
+                         "a matrix has two")
+    return _matrix(a)
+
+
+def restriction_cell(x, what="params.restrictions"):
+    """``x`` -- a script's F-test restrictions -- as MATLAB's n x 1 cell of 2-D float matrices
+    (getGlmTestParamsGUI's ``restrictions{k,1}``): a list, a tuple or a cell holds one restriction
+    matrix per F-test, each read by :func:`numeric_matrix` (a flat list of numbers is one-number
+    matrices, MATLAB's ``{1, -1, 0}``); a numeric array alone is one F-test; an empty list or
+    cell no F-test (MATLAB's {}); None stays None. Raises ValueError for text, a struct or a
+    matrix :func:`numeric_matrix` refuses."""
+    if x is None:
+        return None
+    if isinstance(x, str) or isinstance(x, (MatStruct, MatStructArray, dict)):
+        raise ValueError(f"{what} is {'text' if isinstance(x, str) else 'a struct'}, not a list "
+                         "of restriction matrices (one per F-test)")
+    if isinstance(x, np.ndarray) and x.dtype != object:
+        items = [] if x.size == 0 else [x]
+    else:
+        items = list(as_cell_items(x))
+    mats = []
+    for k, m in enumerate(items):
+        mat = numeric_matrix(m, f"F-test {k + 1}'s restriction matrix ({what}[{k}])")
+        mats.append(np.zeros((0, 0)) if mat is None else mat)
+    return _column_cell(mats)
+
+
+#: MATLAB's keywords (iskeyword): not variable names
+_MATLAB_KEYWORDS = frozenset((
+    "break", "case", "catch", "classdef", "continue", "else", "elseif", "end", "for", "function",
+    "global", "if", "otherwise", "parfor", "persistent", "return", "spmd", "switch", "try",
+    "while"))
+
+#: what a GLM analysis' saveName must be, said by the refusals (the user's decision, 2026-12-06)
+SAVE_NAME_RULE = ("the analysis is saved as <group>/<type>/<saveName>.mat holding a MATLAB "
+                  "variable of that name, so saveName must be a MATLAB variable name: a letter, "
+                  "then letters, digits or underscores, at most 63 characters")
+
+
+def save_name_problem(name):
+    """Why ``name`` cannot be a GLM analysis' saveName (:data:`SAVE_NAME_RULE`; MATLAB's
+    isvarname), or None when it can."""
+    if name is None or (not isinstance(name, str) and is_empty(name)):
+        return "it is empty"
+    if not isinstance(name, str):
+        return f"it is not text ({type(name).__name__})"
+    if name == "":
+        return "it is empty"
+    if len(name) > 63:
+        return f"it has {len(name)} characters"
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
+        return "it is not a MATLAB variable name"
+    if name in _MATLAB_KEYWORDS:
+        return "it is a MATLAB keyword"
+    return None
 
 
 def _scan_params_list(params, n_scans=None) -> list:
@@ -517,7 +667,7 @@ def _preprocess_callback(params_info_ref, d, values, matlab_stimvol=False):
 # ==============================================================================================
 def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
                      default_params=False, fix_contingent_popups=True, matlab=False,
-                     matlab_stimvol=None):
+                     matlab_stimvol=None, save_name=None):
     """``params = glmAnalysisGUI('thisView',v,'params',params,'groupName',groupName,
     'scanList',scanList,'defaultParams',defaultParams)``: the GLM analysis' parameters, asked in
     MATLAB's order -- the analysis dialog 'GLM parameters', the HRF model's own dialog, the scans
@@ -531,7 +681,18 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
     control's list (the stored phase); False reproduces MATLAB's mrParamsDefault, the first
     entry of the *first* list (docs/differences.md; glmAnalysis' ``matlab=True`` passes False).
     ``matlab`` / ``matlab_stimvol``: the statistics the analysis gets, for Show Design and
-    getStimvol (module docstring)."""
+    getStimvol (module docstring); ``matlab`` also gives MATLAB's saveName and the statistics
+    menu's silence (below).
+
+    saveName (FIX, the user's decision of 2026-12-06): a saveName given in ``params`` is kept
+    -- MATLAB replaces it by the view's current analysis' name (glmAnalysisGUI.m:37-41), '' in a
+    view without one (the whole computation then runs before saveAnalysis fails on the name) and
+    an erAnal's name when one is current (the GLM replaces it in the view); ``matlab=True``
+    keeps MATLAB's replacement. ``save_name``: the name to start from whatever ``params`` say --
+    View/Modify Params & Recompute passes the analysis' own name (ignored with ``matlab``: MATLAB's
+    replacement gives the current analysis' name there). Without either: 'GLM'. A name that is
+    not a MATLAB variable name (:data:`SAVE_NAME_RULE`) is refused: in a dialog with a warning
+    and the dialog again; in script mode the driver refuses it before computing (analysis.py)."""
     from ...core.view import new_view
     from .design import convert_old_glm_params
 
@@ -560,11 +721,14 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
         params.groupName = group_name
     if _not_defined(params, "scanNum"):                                 # :34-36
         params.scanNum = None
-    if _not_defined(params, "saveName"):                                # :37-41
+    if save_name is not None and not matlab:
+        params.saveName = save_name                     # (Recompute: the analysis' own name)
+    elif _not_defined(params, "saveName"):                              # :37-41
         params.saveName = "GLM"
-    else:
-        # MATLAB quirk kept: a saveName given is replaced by the current analysis' name
+    elif matlab:
+        # MATLAB's (matlab=True): a saveName given is replaced by the current analysis' name
         params.saveName = view_get(v, "analysisName")
+    # (otherwise -- FIX -- a saveName given is kept)
     if _not_defined(params, "hrfModel"):                                # :42-44
         params.hrfModel = "hrfDoubleGamma"
     n_rois = int(view_get(v, "numberOfRois") or 0)                      # :45
@@ -700,10 +864,16 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
             refused = True
         params, refused_options = _refuse(_MAIN_REFUSED, params, "glmAnalysisGUI", strict)
         refused = refused or refused_options
+        # FIX: a name the analysis cannot be saved under, asked again (MATLAB computes the whole
+        # analysis, then saveAnalysis fails on it; in script mode the driver refuses it)
+        bad_name = None if (matlab or strict) else save_name_problem(params.saveName)
 
         in_rois = params.analysisVolume in ("Loaded ROI(s)", "Visible ROI(s)")
         if refused:
             pass                                                        # (the dialog again)
+        elif bad_name is not None:
+            mlr.warn(f"(glmAnalysisGUI) The analysis cannot be saved under the name "
+                     f"{params.saveName!r}: {bad_name} -- {SAVE_NAME_RULE}")
         elif _true(params.covCorrection) and params.covEstimationBrainMask != "None" \
                 and not in_rois:                                        # :155-156
             mlr.warn("(glmAnalysisGUI) Noise covariance estimation mask can only be used with "
@@ -821,7 +991,8 @@ def glm_analysis_gui(v=None, params=None, *, group_name=None, scan_list=None,
                                 temp_params = get_glm_test_params_gui(
                                     v, params, default_params,
                                     refuse_raises=strict or default_params,
-                                    fix_contingent_popups=fix_popups)
+                                    fix_contingent_popups=fix_popups, matlab=matlab,
+                                    say_changes=strict)
                                 if _empty(temp_params):
                                     if temp_params is CLOSED or script_mode():
                                         return None
@@ -1174,7 +1345,13 @@ def get_glm_ev_params_gui(v, params, use_default=False, *, fix_contingent_popups
             if _not_defined(sp, "stimToEVmatrix"):
                 this_stim_to_ev = np.eye(n_stims[i_scan - 1], number_evs)
             else:
-                this_stim_to_ev = _matrix(sp.stimToEVmatrix)
+                # (a script's list of rows, or the cell such a list was saved as: the matrix;
+                # ragged rows or text are refused with what was wrong -- numpy's error before)
+                try:
+                    this_stim_to_ev = numeric_matrix(
+                        sp.stimToEVmatrix, f"params.scanParams{{{i_scan}}}.stimToEVmatrix")
+                except ValueError as e:
+                    raise ValueError(f"(getGlmEVParamsGUI) {e}") from None
             n = n_stims[i_scan - 1]
             if n > this_stim_to_ev.shape[0]:            # the number of stim names has changed
                 this_stim_to_ev = np.vstack([this_stim_to_ev,
@@ -1707,8 +1884,42 @@ def _off_diagonal_nonzero(m) -> bool:
     return bool(np.any(dots[off]))
 
 
+def _contrasts_replaced_text(contrasts, number_contrasts, number_evs) -> str:
+    """The script-mode warning when MATLAB's rule (getGlmTestParamsGUI.m:19-22) replaces given
+    contrasts by eye(numberContrasts, numberEVs)."""
+    if isinstance(contrasts, str):
+        why = f"is text ({contrasts!r})"
+    elif not _isnumeric(contrasts):
+        why = "is not a matrix of numbers (rows of different lengths, or values that are not " \
+              "numbers)"
+    else:
+        why = f"has {_shape(contrasts)[1]} columns for {number_evs} EVs"
+    return (f"(getGlmTestParamsGUI) params.contrasts {why}: replaced by "
+            f"eye({number_contrasts},{number_evs}), each of the first EVs alone (MATLAB's rule, "
+            "getGlmTestParamsGUI.m:19-22). Give a row of numbers per contrast with one column per "
+            f"EV ({number_evs} here)")
+
+
+def _restrictions_replaced_text(restrictions, number_ftests, number_evs) -> str:
+    """The script-mode warning when MATLAB's rule (getGlmTestParamsGUI.m:40-46) replaces given
+    restrictions by numberFtests empty matrices (discarded afterwards)."""
+    n = len(restrictions)
+    if n != number_ftests:
+        why = f"holds {n} F-test{'s' if n != 1 else ''} but numberFtests is {number_ftests}"
+    else:
+        why = f"has {_shape(restrictions[0])[1]} columns in its first matrix for {number_evs} EVs"
+    what = "the F-tests are dropped" if not number_ftests else \
+        (f"replaced by {number_ftests} empty restriction matri"
+         f"{'x, which is' if number_ftests == 1 else 'ces, which are'} discarded")
+    return (f"(getGlmTestParamsGUI) params.restrictions {why}: {what} (MATLAB's rule, "
+            "getGlmTestParamsGUI.m:40-46). params.restrictions holds one restriction matrix per "
+            "F-test -- a list of matrices, a row per contrast tested; a 2-D numpy array alone is "
+            "one F-test: one F-test of the rows [1, -1, 0] and [0, 1, -1] is "
+            "[[[1, -1, 0], [0, 1, -1]]] --, and numberFtests says how many there are")
+
+
 def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None,
-                            fix_contingent_popups=True):
+                            fix_contingent_popups=True, matlab=False, say_changes=None):
     """``params = getGlmTestParamsGUI(thisView, params, useDefault)``: the dialog 'Statistics Menu
     (Contrasts, parametricT-tests and F-tests)' -- the contrasts matrix (a row per contrast, a
     column per EV), the T-tests' side, each F-test's name and restriction matrix, the HRF
@@ -1717,11 +1928,33 @@ def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None,
     :func:`get_glm_advanced_statistic_params_gui` (``refuse_raises`` and
     ``fix_contingent_popups`` go to it). Empty contrasts and F-tests are discarded (with a
     warning). Returns the params, None for Cancel (or a failed check in script mode),
-    :data:`CLOSED` for a window's close button."""
+    :data:`CLOSED` for a window's close button.
+
+    MATLAB's rules for given values that do not fit (getGlmTestParamsGUI.m:19-22, 40-46, 54-56)
+    are kept -- contrasts that are not a matrix of numbers with a column per EV become
+    eye(numberContrasts, numberEVs), restrictions whose number differs from numberFtests (or whose
+    first matrix has another number of columns) empty matrices, which are discarded,
+    componentsToTest of another length ones --; in script mode, where no dialog shows the change,
+    each says so in a warning (the port's; none with ``matlab``, as MATLAB's silence).
+    ``say_changes`` decides it instead (glmAnalysisGUI passes its own script mode: a design
+    without contrasts and F-tests turns defaultParams on for this dialog in a GUI session too,
+    glmAnalysisGUI.m:280, where the user chose the numbers)."""
     use_default = bool(use_default)
     script_mode = use_default or not _interactive()
+    say_changes = (script_mode and not bool(matlab)) if say_changes is None \
+        else bool(say_changes) and not bool(matlab)
     keep_asking = True
     params = _struct(params)
+    # a script's contrasts given as Python lists (rows of numbers) are the matrix MATLAB holds:
+    # without this, MATLAB's isnumeric test below (meant for eventRelatedGlm's text contrasts
+    # 'None' / 'All') replaced them by eye(numberContrasts, numberEVs) without a word; so are the
+    # cells such lists were saved as before 2026-12-06, and the restrictions' cells of cells
+    params = _numeric_sequence_as_matrix(params, "contrasts")
+    if "restrictions" in params and iscell(params.restrictions):
+        try:
+            params.restrictions = restriction_cell(params.restrictions)
+        except ValueError:                            # (text, ragged rows: MATLAB's rule below)
+            pass
 
     while keep_asking:                                                      # :14
         number_evs = int(_num(params.numberEVs))
@@ -1730,6 +1963,9 @@ def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None,
         number_contrasts = int(_num(params.numberContrasts))
         if _not_defined(params, "contrasts") or not _isnumeric(params.contrasts) or \
                 _shape(params.contrasts)[1] != number_evs:                  # :19-22
+            if say_changes and not _not_defined(params, "contrasts") and \
+                    not (isinstance(params.contrasts, str) and params.contrasts == "all"):
+                mlr.warn(_contrasts_replaced_text(params.contrasts, number_contrasts, number_evs))
             params.contrasts = np.eye(number_contrasts, number_evs)
         contrasts = _matrix(params.contrasts)
         if number_contrasts > contrasts.shape[0]:                           # :24-28
@@ -1747,6 +1983,8 @@ def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None,
         restrictions = _cell_list(params.restrictions) if "restrictions" in params else []
         if _not_defined(params, "restrictions") or len(restrictions) != number_ftests or \
                 _shape(restrictions[0])[1] != number_evs:                   # :40-46
+            if say_changes and not _not_defined(params, "restrictions") and restrictions:
+                mlr.warn(_restrictions_replaced_text(restrictions, number_ftests, number_evs))
             params.restrictions = [np.zeros((number_evs - 1, number_evs))
                                    for _ in range(number_ftests)]
 
@@ -1763,6 +2001,13 @@ def get_glm_test_params_gui(v, params, use_default=False, *, refuse_raises=None,
             if np.ndim(hrf) >= 2 else (1 if np.size(hrf) else 0)
         if _not_defined(params, "componentsToTest") or \
                 _numel(params.componentsToTest) != n_components:            # :54-56
+            if say_changes and not _not_defined(params, "componentsToTest"):
+                mlr.warn(f"(getGlmTestParamsGUI) params.componentsToTest has "
+                         f"{_numel(params.componentsToTest)} entries for the {n_components} "
+                         f"component{'s' if n_components != 1 else ''} of each EV "
+                         f"({params.hrfModel}): replaced by "
+                         f"ones(1,{n_components}), every component tested (MATLAB's rule, "
+                         "getGlmTestParamsGUI.m:54-56)")
             params.componentsToTest = np.ones((1, n_components))
         if _not_defined(params, "componentsCombination"):                   # :57-74
             params.componentsCombination = "Or"

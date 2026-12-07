@@ -375,11 +375,215 @@ def _check_tests_fit_the_design(params, d):
         r = np.atleast_2d(np.asarray(r, dtype=float))
         if r.size and r.shape[1] != n_ev:
             raise ValueError(f"(glmAnalysis) F tests incompatible with number of EVs "
-                             f"({r.shape[1]} columns for {n_ev} EVs)")
+                             f"({r.shape[1]} columns for {n_ev} EVs). params.restrictions holds "
+                             "one restriction matrix per F-test: one F-test of the rows "
+                             "[1, -1, 0] and [0, 1, -1] is [[[1, -1, 0], [0, 1, -1]]] (or a 2-D "
+                             "numpy array alone)")
     components = np.asarray(_get(params, "componentsToTest", np.ones(n_comp)), dtype=float)
     if components.size != n_comp:
         raise ValueError(f"(glmAnalysis) componentsToTest has {components.size} entries for "
                          f"{n_comp} HRF components")
+
+
+def _as_matlab_values(params, matlab):
+    """The fields of ``params`` that a script may have set as Python values after
+    glmAnalysisGUI (``glm_analysis(..., just_get_params=True)``, then ``params.contrasts = ...``)
+    in the forms MATLAB holds them -- FIX: a Python list or tuple is saved as a MATLAB cell, so
+    contrasts given as rows were saved as a 1 x n cell, restrictions as cells of cells, a
+    stimToEVmatrix as a cell: computed right, but glmPlot failed on every click of the saved
+    analysis, View/Modify Params & Recompute replaced its contrasts by eye() and dropped its
+    F-tests (or crashed on the stimToEVmatrix), and MATLAB could use none of them
+    (glmAnalysis.m:57-59, glmPlot.m:42-45 expect numeric matrices). Both modes (MATLAB has no
+    lists): contrasts a 2-D float matrix; restrictions an n x 1 cell of 2-D float matrices (a list
+    holds one matrix per F-test, a numeric array alone is one); componentsToTest a 1 x n row;
+    each scan's stimToEVmatrix a 2-D float matrix (dicts in scanParams become structs); scanNum
+    a number or a row; one EV name or F-test name given as text a list of it. Text, rows of
+    different lengths or arrays of more than two dimensions raise ValueError (dialogs.py
+    numeric_matrix).
+
+    Then -- the default statistics only (``matlab=False``: MATLAB's glmAnalysis ignores these
+    fields and stores them as given) -- the dialogs' counts made to describe what is computed,
+    as the dialogs keep them (glmAnalysisGUI.m:296-300): numberContrasts = the contrasts' rows,
+    numberFtests = the restriction matrices, each changed value said in a warning -- so that a
+    Recompute of the saved analysis (whose dialogs start from these fields) recomputes the same
+    tests; computeTtests, which glmAnalysis reads, is kept, with a warning when it is 0 with
+    contrasts (their tests are then not computed; the design dialog sets it to 1 whenever there
+    are contrasts, getGlmEVParamsGUI.m:302-306). fTestNames of another number than the F-tests
+    (MATLAB: an error naming the overlays, after the computation) get the statistics dialog's
+    names 'fTest 1', ... (a warning; both modes)."""
+    from .dialogs import _ftest_name, numeric_matrix, restriction_cell
+    p = params.copy(deep=False)
+
+    def converted(name, fn):
+        if name not in p or p[name] is None:
+            return
+        x = p[name]
+        if not isinstance(x, (list, tuple)) and not isinstance(x, np.ndarray) and is_empty(x):
+            return                                  # ('' and the like: MATLAB's empty value)
+        try:
+            p[name] = fn(x)
+        except ValueError as e:
+            raise ValueError(f"(glmAnalysis) {e}") from None
+
+    converted("contrasts", lambda x: numeric_matrix(x, "params.contrasts"))
+    converted("restrictions", lambda x: restriction_cell(x, "params.restrictions"))
+    converted("componentsToTest",
+              lambda x: numeric_matrix(x, "params.componentsToTest").reshape(1, -1))
+    if isinstance(p.get("scanNum"), (list, tuple)):
+        nums = np.asarray(p.scanNum, dtype=float).reshape(1, -1)
+        p.scanNum = float(nums[0, 0]) if nums.size == 1 else nums
+    for name in ("EVnames", "fTestNames"):
+        if isinstance(p.get(name), str):            # (one name: MATLAB's {'name'}; a list or
+            p[name] = [p[name]]                     #  tuple of names is saved as a cell already)
+    sp_cell = p.get("scanParams")
+    if isinstance(sp_cell, (list, tuple, MatStruct, dict)) or \
+            (isinstance(sp_cell, np.ndarray) and sp_cell.dtype == object):
+        items = [sp_cell] if isinstance(sp_cell, (MatStruct, dict)) else _cell_list(sp_cell)
+        out = []
+        for k, sp in enumerate(items):
+            if isinstance(sp, dict) and not isinstance(sp, MatStruct):
+                sp = MatStruct(dict(sp))
+            stim_to_ev = sp.get("stimToEVmatrix") if isinstance(sp, MatStruct) else None
+            if stim_to_ev is not None and (isinstance(stim_to_ev, (list, tuple))
+                                           or not is_empty(stim_to_ev)):
+                sp = sp.copy(deep=False)
+                try:
+                    sp.stimToEVmatrix = numeric_matrix(
+                        sp.stimToEVmatrix, f"params.scanParams{{{k + 1}}}.stimToEVmatrix")
+                except ValueError as e:
+                    raise ValueError(f"(glmAnalysis) {e}") from None
+            out.append(sp)
+        if isinstance(sp_cell, np.ndarray):
+            new = np.empty(sp_cell.shape, dtype=object)
+            flat = new.reshape(-1, order="F")
+            for k, sp in enumerate(out):
+                flat[k] = sp
+            p.scanParams = flat.reshape(sp_cell.shape, order="F")
+        else:
+            p.scanParams = to_cell(out)
+
+    n_f_tests = len(_cell_list(_get(p, "restrictions")))
+    names = _names(p.get("fTestNames"))
+    if n_f_tests and len(names) != n_f_tests:
+        new_names = [_ftest_name(k) for k in range(1, n_f_tests + 1)]
+        mlr.warn(f"(glmAnalysis) params.fTestNames has {len(names)} name"
+                 f"{'s' if len(names) != 1 else ''} for {n_f_tests} F-test"
+                 f"{'s' if n_f_tests != 1 else ''}: they are named {', '.join(new_names)} (the "
+                 "statistics dialog's names; MATLAB stops naming the overlays, after the "
+                 "computation)")
+        p.fTestNames = to_cell(new_names)
+    if not matlab:
+        n_contrasts = _num_rows(_get(p, "contrasts"))
+        for name, value, what in (
+                ("numberContrasts", n_contrasts, "the rows of params.contrasts"),
+                ("numberFtests", n_f_tests, "the matrices of params.restrictions")):
+            if _defined(p, name) and not isinstance(p[name], str) and \
+                    np.size(p[name]) == 1 and _scalar(p[name]) != value:
+                mlr.warn(f"(glmAnalysis) params.{name} was {num2str(_scalar(p[name]))}: set to "
+                         f"{value}, {what} (what the analysis computes; a Recompute starts from "
+                         "it)")
+            p[name] = float(value)
+        if n_contrasts and _defined(p, "computeTtests") and not _flag(p, "computeTtests"):
+            # (a parameter glmAnalysis reads: kept, but a script that adds contrasts to a design
+            # made without -- a deconvolution's -- would get no test of them without a word)
+            mlr.warn("(glmAnalysis) params.computeTtests is 0: the contrasts are not tested "
+                     "(only their values are computed, in 'Add' mode). The design dialog sets it "
+                     "to 1 whenever there are contrasts: set params.computeTtests = 1 to test "
+                     "them")
+    return p
+
+
+def _f_test_ranks(params, d):
+    """Each F-test as getGlmStatistics expands it (getGlmStatistics.m:205-262): ``(label, rows,
+    rank)`` -- its restriction matrix kron the components tested ('Or' with several components:
+    the contrasts become F-tests on them), the empty EV components' columns removed, its rows of
+    zeros removed -- whose ``rows`` getGlmStatistics takes as the numerator's degrees of freedom
+    (d.mdf, :262: "this is provided that contrasts are independent") and ``rank`` the matrix's
+    rank (MATLAB's tolerance)."""
+    from .numerics import as_index_list, mrank
+    n_hrf = int(round(_scalar(d.nHrfComponents)))
+    n_ev = int(round(_scalar(d.nhdr)))
+    empty = set(as_index_list(d.get("emptyEVcomponents") if "emptyEVcomponents" in d else None))
+    keep = [k for k in range(n_ev * n_hrf) if k not in empty]
+    components = np.asarray(_get(params, "componentsToTest", np.ones(n_hrf)),
+                            dtype=float).reshape(1, -1)
+    names = _names(_get(params, "fTestNames"))
+    tests = []
+    for k, r in enumerate(_cell_list(_get(params, "restrictions")), start=1):
+        name = names[k - 1] if k - 1 < len(names) else ""
+        tests.append((f"F-test {k}" + (f" ({name!r})" if name else ""),
+                      np.atleast_2d(np.asarray(r, dtype=float))))
+    if str(_get(params, "componentsCombination", "Add")) == "Or" and \
+            np.count_nonzero(components) > 1:
+        c = _get(params, "contrasts")
+        rows = np.atleast_2d(np.asarray(c, dtype=float)) if _num_rows(c) else np.zeros((0, n_ev))
+        tests = [(f"contrast {k + 1} (tested on its components as an F-test: 'Or')",
+                  rows[k:k + 1, :]) for k in range(rows.shape[0])] + tests
+        components = np.diag((components.ravel() != 0).astype(float))
+    out = []
+    for label, r in tests:
+        if r.size == 0:
+            out.append((label, 0, 0))
+            continue
+        expanded = np.kron(r, components)[:, keep]
+        expanded = expanded[np.any(expanded != 0, axis=1), :]
+        out.append((label, int(expanded.shape[0]), mrank(expanded) if expanded.size else 0))
+    return out
+
+
+def _check_f_test_ranks(params, d, matlab, said=None):
+    """FIX (statistic; the user's decision, 2026-12-06): an F-test whose restriction matrix's
+    rows are not linearly independent -- [1 -1 0; 0 1 -1; 1 0 -1] has 3 rows and rank 2 -- gets
+    as many numerator degrees of freedom as rows from getGlmStatistics (d.mdf, :262) where it
+    tests rank-many: a smaller F and a larger p, with nothing but MATLAB's singular-matrix
+    warning (numerics.py's solve gives none). Refused before anything is computed, naming the
+    F-test and its rank; so is a restriction matrix without a non-zero row (MATLAB: an F of 0/0).
+    The statistics dialog keeps MATLAB's check (its (EVs-1) rows must be pairwise orthogonal,
+    hence independent); scripts may give any full-rank matrix. ``matlab=True``: MATLAB's
+    computation, after a warning saying so (once per F-test: ``said`` holds the texts said)."""
+    for label, rows, rank in _f_test_ranks(params, d):
+        if label.startswith("contrast") and rows == 0:
+            continue                    # (an empty contrast: a T of 0/0 in either form)
+        if rows and rank == rows:
+            continue
+        if rows == 0:
+            text = (f"(glmAnalysis) {label}: its restriction matrix has no non-zero row (an "
+                    "empty F-test; the statistics dialog discards it)")
+        else:
+            text = (f"(glmAnalysis) {label}: its restriction matrix has {rows} rows but rank "
+                    f"{rank} -- {rows - rank} of its rows "
+                    f"{'is a combination' if rows - rank == 1 else 'are combinations'} of the "
+                    f"others. getGlmStatistics counts the rows as the F-test's numerator degrees "
+                    f"of freedom ({rows}, where the test has {rank}), which gives a smaller F and "
+                    f"a larger p. Keep {rank} linearly independent rows (the statistics "
+                    "dialog's rows must be pairwise orthogonal, which makes them so)")
+        if matlab:
+            if said is None or text not in said:
+                mlr.warn(text + ": computed as MATLAB computes it (matlab=True)")
+                if said is not None:
+                    said.add(text)
+        else:
+            raise ValueError(text + ". Nothing was computed; glm_analysis(..., matlab=True) "
+                             "computes it as MATLAB does")
+
+
+def _check_save_name(params, matlab):
+    """The analysis' name (params.saveName) refused before anything is computed when it is
+    empty or not a MATLAB variable name (the user's decision, 2026-12-06: MATLAB computes the
+    whole analysis, then saveAnalysis fails on the name, saveAnalysis.m:162-166; dialogs.py
+    SAVE_NAME_RULE), in both modes."""
+    from .dialogs import SAVE_NAME_RULE, save_name_problem
+    name = params.get("saveName") if "saveName" in params else None
+    why = save_name_problem(name)
+    if why is None:
+        return
+    hint = ""
+    if matlab and (name is None or name == ""):
+        hint = (" (with matlab=True a saveName given to the dialogs is replaced by the view's "
+                "current analysis' name, as MATLAB's glmAnalysisGUI does -- '' in a view "
+                "without one: set params.saveName after glm_analysis(..., just_get_params=True))")
+    raise ValueError(f"(glmAnalysis) The analysis cannot be saved under the name {name!r} "
+                     f"(params.saveName): {why} -- {SAVE_NAME_RULE}{hint}. Nothing was computed")
 
 
 def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
@@ -410,6 +614,10 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
     params = params.copy(deep=False)
     params.rmfield(STATISTICS_FIELD)
     params.rmfield(STATISTICS_VERSION_FIELD)
+    # the name refused when the analysis could not be saved under it; a script's Python values in
+    # MATLAB's forms (and, with the default statistics, the dialogs' counts made to fit them)
+    _check_save_name(params, matlab)
+    params = _as_matlab_values(params, matlab)
     params = default_reconcile_params(None, params)[0]
     params = params.copy(deep=False)
 
@@ -424,6 +632,7 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
     analysis_volume = str(_get(params, "analysisVolume", "Whole volume"))
     roi_analysis = analysis_volume in ("Loaded ROI(s)", "Visible ROI(s)")
     scans = []
+    rank_said = set()                           # (matlab: each rank warning once)
     largest = (0.0, None)                       # the largest block: (bytes, (scan, dims))
     for i_scan in _ints(params.scanNum):                                 # :151
         num_volumes = int(view_get(v, "nFrames", i_scan, group_num))     # :152
@@ -524,6 +733,7 @@ def prepare_glm_analysis(v, params, *, save=True, matlab=False, verbose=True):
             mlr.warn(f"(glmAnalysis) Not enough data in scan {i_scan} to estimate all EV "
                      "components, ignoring empty components (This has not been tested...)")
         _check_tests_fit_the_design(params, d)
+        _check_f_test_ranks(params, d, matlab, rank_said)
 
         # ---- the noise model of the preprocessing (the effective degrees of freedom)
         noise_model, rdf_mode = None, "matlab"
@@ -1060,16 +1270,18 @@ def install_glm_analysis(v, result):
 
 
 # ============================================================================== the driver
-def _gui(v, params, *, group_name=None, scan_list=None, default_params=False, matlab=False):
+def _gui(v, params, *, group_name=None, scan_list=None, default_params=False, matlab=False,
+         save_name=None):
     """glmAnalysisGUI, with the switches of the statistics: ``matlab`` -- MATLAB's
-    mrParamsDefault in script mode (the contingent popups), Show Design's design and getStimvol
-    as MATLAB's."""
+    mrParamsDefault in script mode (the contingent popups), Show Design's design, getStimvol, the
+    saveName replaced by the current analysis' and the statistics menu's silence as MATLAB's;
+    ``save_name``: Recompute's analysis name (dialogs.py glm_analysis_gui)."""
     from .dialogs import glm_analysis_gui
     return glm_analysis_gui(
         v, params=params, group_name=group_name, scan_list=scan_list,
         default_params=default_params,
         fix_contingent_popups=statistics_switches(matlab)["fix_contingent_popups"],
-        matlab=bool(matlab))
+        matlab=bool(matlab), save_name=save_name)
 
 
 def glm_analysis(v, params=None, *, just_get_params=False, default_params=False, scan_list=None,
@@ -1088,7 +1300,16 @@ def glm_analysis(v, params=None, *, just_get_params=False, default_params=False,
     (:func:`statistics_switches`; the dialogs' mrParamsDefault too, with ``default_params``, and
     Show Design) and getStimvol's MATLAB behaviour (analysis/stimvol.py ``get_stimvol(...,
     matlab=True)``), recorded as ``params.mrpytoolsStatistics`` 'matlab' with
-    ``params.mrpytoolsStatisticsVersion``."""
+    ``params.mrpytoolsStatisticsVersion``.
+
+    Scripts (the fixes of 2026-12-06): a ``saveName`` given in ``params`` is kept (MATLAB's
+    glmAnalysisGUI replaces it by the view's current analysis' name; ``matlab=True`` does too);
+    a name that is empty or not a MATLAB variable name is refused before anything is computed,
+    in both modes (dialogs.py SAVE_NAME_RULE). Values set on the returned params as Python lists
+    or tuples -- ``params.contrasts = [[1, 0, 0], [-1, 0, 1]]`` -- are computed and saved in
+    MATLAB's forms (:func:`_as_matlab_values`; text or rows of different lengths are refused),
+    and an F-test whose restriction matrix is rank-deficient is refused (``matlab=True``:
+    MATLAB's computation, with a warning)."""
     progress = old_style_progress(progress)
     if params is None or just_get_params:                                # glmAnalysis.m:35-37
         params = _gui(v, params, scan_list=scan_list, default_params=default_params,
@@ -1110,10 +1331,13 @@ def recompute_glm_analysis(v, analysis, *, runner=None, save=True):
     """GLM_v2's View/Modify Params & Recompute (GLM_v2Plugin.m:623-658 recomputeAnalysisCallback)
     for an analysis made by glmAnalysis -- and, as GLM_v2 maps them (:633-637), by eventRelated
     and eventRelatedGlm (their guiFunction eventRelatedGUI / eventRelatedGlmGUI): glmAnalysisGUI
-    with the analysis' group and params (convertOldGlmParams brings old params up to date: an
-    erAnal's become an hrfDeconvolution GLM, saved under the analysis' name, as MATLAB with
+    with the analysis' group, params and name (convertOldGlmParams brings old params up to date:
+    an erAnal's become an hrfDeconvolution GLM, saved under the analysis' name, as MATLAB with
     GLM_v2 does), the tseriesFile field dropped when the group changed, then glmAnalysis with
     ``runner`` (the GUI's job runner). Returns what glm_analysis returns; None when cancelled.
+    The dialogs start from the analysis' own name (``save_name``; MATLAB's glmAnalysisGUI takes
+    the current analysis' name -- the one recomputed, from the menu --, and an analysis recording
+    MATLAB's statistics is given MATLAB's rule).
 
     The statistics are those the analysis records (:func:`is_matlab_statistics`): an analysis
     computed with MATLAB's (``matlab=True``) is recomputed with MATLAB's, dialogs included, one
@@ -1132,7 +1356,8 @@ def recompute_glm_analysis(v, analysis, *, runner=None, save=True):
     params = analysis.get("params")                                      # :638
     matlab = is_matlab_statistics(params)
     record, version = statistics_record_of(params)
-    params = _gui(v, params, group_name=group_name, matlab=matlab)       # :640-641
+    params = _gui(v, params, group_name=group_name, matlab=matlab,
+                  save_name=analysis.get("name"))                        # :640-641
     if params is None:                                                   # :643-645
         mlr.disp("(glmAnalysis) Analysis cancelled")
         return None

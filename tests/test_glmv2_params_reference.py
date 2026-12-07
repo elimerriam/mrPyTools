@@ -230,16 +230,19 @@ def _dialog(case) -> str:
 
 def _run_case(v, case):
     """The call the script made: glmAnalysisGUI(preset) with defaultParams, or -- for the two
-    refusals that loop in MATLAB -- getGlmTestParamsGUI(input) alone."""
+    refusals that loop in MATLAB -- getGlmTestParamsGUI(input) alone; with ``matlab=True``,
+    MATLAB's dialogs: since 2026-12-06 the port keeps a saveName given (MATLAB replaces it by the
+    current analysis' name, case saveNamePreset) and says in script mode when MATLAB's rules
+    replace given contrasts or restrictions (MATLAB is silent, case restrictionsWithoutNumber)."""
     try:
         if _dialog(case) == "getGlmTestParamsGUI":
             from mrpytools.analysis.glmv2.dialogs import get_glm_test_params_gui
             given = case.get("input")
             if not isinstance(given, MatStruct):
                 return ValueError("the reference has no input for this getGlmTestParamsGUI call")
-            return get_glm_test_params_gui(v, given.copy(deep=False), True)
+            return get_glm_test_params_gui(v, given.copy(deep=False), True, matlab=True)
         preset = case.preset if isinstance(case.preset, MatStruct) else MatStruct()
-        return glm_analysis_gui(v, params=preset, default_params=True)
+        return glm_analysis_gui(v, params=preset, default_params=True, matlab=True)
     except Exception as e:  # noqa: BLE001
         return e
 
@@ -343,7 +346,8 @@ def _recompute_expected(run_params, stored_params, v):
 def test_recompute_of_matlabs_analyses(ref, ref_view, headless_ui):
     """Recompute: each run's stored analysis params (MATLAB-made: tseriesFile, hrfParams'
     maxModelHrf and the rest the driver added) through glmAnalysisGUI again give the params of
-    its run -- the save name aside (glmAnalysisGUI replaces it by the current analysis' name)."""
+    its run -- the save name aside (MATLAB's glmAnalysisGUI replaces it by the current analysis'
+    name, the port keeps it since 2026-12-06)."""
     failures, compared = [], 0
     for run in _items(ref.runs):
         analysis = run.get("analysis")
