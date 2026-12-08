@@ -1862,6 +1862,10 @@ their four failures):
    docs/mr_disp_overlay.md and a click-through of its quick start on his example data, read-only
    (IPython from his home folder, as the page's setup says), the script above, the CLI line and
    the osx experiment.
+   DONE 2026-12-08 14:52 (gui18b.xml, session18b.xml): the six GUI tests **6 of 6 in 3 s** (no
+   dialog: the helper fix works); the five files 218 of 219 -- the guide test's figure check read
+   the PNG back with vispy.io.read_png, which needs Pillow (not in his venv): now read with zlib
+   alone (fixed). **Left**: `python -m pytest tests/test_dispoverlay_guide.py -rs`, and (2).
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local

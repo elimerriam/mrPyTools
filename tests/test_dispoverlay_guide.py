@@ -814,8 +814,9 @@ def test_the_quick_start_and_the_recipes_on_synthetic_data(scratch_home, headles
             head = f.read(24)
         assert head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR"
         assert struct.unpack(">II", head[16:24]) == (img.shape[1], img.shape[0])
-        import vispy.io
-        np.testing.assert_array_equal(vispy.io.read_png(png)[..., :3], pixels)
+        # (read without vispy.io.read_png, which needs Pillow -- not in his venv: his run of
+        #  2026-12-08 14:53 failed there with 'read_png requires the Pillow package')
+        np.testing.assert_array_equal(_read_simple_png(png)[..., :3], pixels)
     else:
         assert [p for p, _ in pngs] == [png]
         np.testing.assert_array_equal(pngs[0][1], pixels)
@@ -838,6 +839,36 @@ def test_the_quick_start_and_the_recipes_on_synthetic_data(scratch_home, headles
     assert capsys.readouterr().out.strip() == "tSNR_strings [[100. 200.]]"
     assert ns["a"].overlays[0].name == "tSNR_strings"
     assert not headless_ui.errors
+
+
+def _read_simple_png(path):
+    """The pixels of a PNG as vispy.io.write_png writes it -- 8-bit RGB or RGBA, one IDAT
+    stream, no interlace, filter type 0 on every row -- read with zlib alone: vispy.io.read_png
+    needs Pillow, which his venv does not have. Every chunk's CRC is checked."""
+    import zlib
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    pos, idat, ihdr = 8, b"", None
+    while pos < len(data):
+        n = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
+        assert zlib.crc32(kind + body) & 0xFFFFFFFF == \
+            struct.unpack(">I", data[pos + 8 + n:pos + 12 + n])[0], kind
+        if kind == b"IHDR":
+            ihdr = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        elif kind == b"IEND":
+            break
+        pos += 12 + n
+    width, height, depth, colour, compression, filtering, interlace = ihdr
+    assert depth == 8 and colour in (2, 6) and (compression, filtering, interlace) == (0, 0, 0)
+    channels = 3 if colour == 2 else 4
+    rows = np.frombuffer(zlib.decompress(idat), dtype=np.uint8).reshape(height,
+                                                                        1 + width * channels)
+    assert np.all(rows[:, 0] == 0)                      # (filter type 0, as vispy writes)
+    return rows[:, 1:].reshape(height, width, channels)
 
 
 def _vispy_io(monkeypatch, request):
