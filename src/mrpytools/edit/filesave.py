@@ -137,7 +137,10 @@ def _merge_analyses(v, analysis_num, old, filename="", *, fix_function_mismatch=
 
 
 def save_analysis(v, analysis=None, confirm=False, method=None, *, fix_function_mismatch=True):
-    """saveAnalysis: write ``<analysisDir>/<name>.mat``. Returns the path or None.
+    """saveAnalysis: write ``<analysisDir>/<name>.mat`` (the variable fixBadChars(name)) and say
+    MATLAB's line 'Saving <file>...done' (``mlr.disp``; MATLAB prints 'Saving <file>...' before
+    the save and 'done' after it, saveAnalysis.m:178/193: one line here, once the file is
+    written). Returns the path or None.
     ``fix_function_mismatch=False``: Merge as MATLAB, by type and group alone (module
     docstring). A session open read-only (the GUI's --read-only) raises ReadOnlySessionError
     before anything is asked or written (io/writeguard.py)."""
@@ -172,7 +175,9 @@ def save_analysis(v, analysis=None, confirm=False, method=None, *, fix_function_
         else:
             mlr.disp("(saveAnalysis) Overwriting old analysis")
     a = view_get(v, "analysis", _analysis_index(v, name))
-    return session_io.save_analysis_file(a, os.path.join(directory, filename))
+    path = session_io.save_analysis_file(a, os.path.join(directory, filename))
+    mlr.disp(f"Saving {path}...done")
+    return path
 
 
 def save_all_analyses(v, confirm=False, method=None, *, fix_function_mismatch=True):

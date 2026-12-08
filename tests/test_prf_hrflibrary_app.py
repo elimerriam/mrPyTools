@@ -962,7 +962,10 @@ def test_differential_canonical_against_the_source_before(tmp_path, prf_session_
     assert spawned == [2, 2]                         # (the two runs with two workers)
 
     def norm(lines, root):
-        return [s.replace(root, "<root>") for s in _timeless(lines)]
+        # (saveAnalysis' 'Saving <file>...done', said since 2026-12-07, left out: the source
+        # before does not say it)
+        return [s.replace(root, "<root>") for s in _timeless(lines)
+                if not (s.startswith("Saving ") and s.endswith("...done"))]
 
     assert len(new) == len(old) == len(configs)
     for k, ((d1, a1, s1, w1, f1), (d0, a0, s0, w0, f0)) in enumerate(zip(new, old)):

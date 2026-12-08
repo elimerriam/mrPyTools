@@ -90,6 +90,7 @@ others.
 | setstimfile | setstimfile_check.m | `setstimfile_check` (the lab's gru/mrTools/setStimfile.m on the path, or ~/proj/gru) | test_setstimfile_reference.py |
 | loadroitseries | loadroitseries_check.m | `loadroitseries_check` | test_loadroitseries_reference.py |
 | stimvol | stimvol_check.m | `stimvol_check` | test_stimvol_reference.py |
+| dispoverlay | dispoverlay_check.m | `dispoverlay_check` | test_dispoverlay_reference.py |
 
 **At the end of every pytest run** a section lists each suite: *compared* (its tests ran; with the
 file's SHA-256 prefix, the MATLAB version and mrTools commit it was made with when known -- for
@@ -767,6 +768,132 @@ several -- read only, with what MATLAB did with them and how to link them (cli.p
 `check_stimfiles`; exit status 1 when it finds one); a scan whose several stimfiles (an average's)
 differ is noted without counting (an average may serve another purpose: an analysis of it takes the
 first stimfile's events, MATLAB's and the port's, the port with a warning).
+
+## mrDispOverlay (a map from a script in the window, `mrpytools disp-overlay`) validation against MATLAB
+
+mrDispOverlay (mrLoadRet/Analysis/QuickAnalysis/mrDispOverlay.m) shows a map computed in a script
+as an overlay in the mrLoadRet window; the port is src/mrpytools/analysis/dispoverlay.py
+(`mr_disp_overlay`, also as `mrDispOverlay`; its docstring is the full help) with
+src/mrpytools/gui/show.py for the window, `get_mlr_view` (getMLRView) for the open window's view
+and `wait_for_windows` for the end of a script. In IPython or Jupyter the window stays live and
+the prompt comes back (the first call turns IPython's Qt event loop on -- `%gui qt` -- when no
+event loop runs). IPython is not in the venv by default: `pip install ipython` there once, then
+`ipython`. In IPython, on the example data read-only -- nothing is written, not even
+mrLastView.mat when the window is closed, and the session stays read-only for the rest of the
+process, also when a later call opens it again:
+
+```python
+import numpy as np
+from mrpytools.core.mlr import open_session
+from mrpytools.core.view import new_view, view_get
+from mrpytools.analysis.dispoverlay import mr_disp_overlay, get_mlr_view
+
+open_session("~/data/s001720171026", read_only=True)
+v = new_view()
+dims = [int(d) for d in np.ravel(view_get(v, "scanDims", 1, 3))]   # Averages, scan 1
+m = np.random.rand(*dims)
+mr_disp_overlay(m, 1, 3)                                         # mrDispOverlay(map,1,3)
+mr_disp_overlay(-m, 1, 3, get_mlr_view(), overlayName="minus")   # into the same window
+_, analysis = mr_disp_overlay(m, 1, 3, show=False)               # MATLAB's two outputs
+```
+
+In a plain script (`python myscript.py`) a call that opens the window waits until the window is
+closed, as matplotlib's show() does (the script would end, and its window with it): show the maps
+in one call --
+
+```python
+mr_disp_overlay([m, -m], 1, 3, overlayNames=["plus", "minus"])   # waits until it is closed
+```
+
+-- or make the calls with `block=False` and wait at the end:
+
+```python
+from mrpytools.analysis.dispoverlay import wait_for_windows
+mr_disp_overlay(m, 1, 3, block=False)
+mr_disp_overlay(-m, 1, 3, get_mlr_view(), overlayName="minus")
+wait_for_windows()                                               # until the window is closed
+```
+
+With matplotlib's default macosx backend, pyplot turns IPython's 'osx' event loop on when it is
+first used, and IPython refuses `%gui qt` while that loop runs: the call then waits as in a script
+(a line says so) -- `%matplotlib qt` before plotting, or `%gui` then `%gui qt`, gives a live window
+and prompt. In a session of your own (not read-only), `mr_disp_overlay(m, 1, 3, None,
+"overlayName=rand", "saveName=randAnalysis")` saves the analysis without showing it ('Saving
+<file>...done'). Closing the window is mrQuit: mrLastView.mat is saved unless the session is
+read-only.
+
+Maps made by other programs, from the terminal (`mrpytools disp-overlay --help`): NIfTI files read
+and checked against the scan as File > Import > Overlay reads them; the window opens and the
+command ends when it is closed (`--read-only`: nothing written, not even mrLastView.mat), or with
+`--save-name` the analysis is saved without it:
+
+```
+mrpytools disp-overlay <session> zstat1.nii.gz --scan 1 --group MotionComp --range -5 5
+```
+
+```
+mrpytools disp-overlay <session> map.nii --scan 1 --group Raw --name myMap
+```
+
+`validation/dispoverlay_check.m` needs no data and opens no window: it makes a session of three
+tiny runs (scans 1-2 of 4x3x2 voxels, scan 3 of 3x3x2) with mrInit in
+`validation/out/dispoverlay/session/` (made new at each run) and a group Second holding a copy of
+scan 1, makes two analyses with mrDispOverlay itself (erAnal -- maps for scans 1 and 2, overlay r2
+with interrogator eventRelatedPlot -- and existing), and records mrDispOverlay in 66 cases where
+it starts no mrLoadRet -- with two outputs and no view (a view made and deleted), with saveName, or
+with a view from newView --: the printout, the error, whether the returned view is empty, the
+returned analysis whole (every overlay field, the data per scan, params with scanNum and
+tseriesFile, range, clip, colormap, alpha, colormapType, interrogator), the saved file (found under
+the session, loaded -- with its variable's name --, deleted), whether MLR was cleared and the case's view afterwards (current
+group, scan, analyses, overlays). The cases: one map; several maps for one scan with and without
+overlayNames (fewer names than maps, names with a space, overlayName and overlayNames both,
+overlayNames as one text); several scans with a map each and one map for all; too few maps; cmap,
+colormapType, range and clip as values, cells and strings, a range that does not hold the clip;
+empty option values; interrogator in both forms; analName; params as a struct, as 'params.x' pairs
+and both; d (one scan, two scans, no maps with and without overlayNames); saveName (no view, a
+view, group 2, a name with a space, into the current analysis, into an analysis passed in, a group
+given by name); repeated, unknown and quoted options, an argument that is no text; a map of the
+wrong size; a scan and a group out of range; the view's current analysis (an overlay added, one of
+the same name, d without maps with and without overlayNames, a save, another group); an analysis
+passed in (an overlay added, one of the same name with and without an interrogator, without its
+overlays field, a save); and probes: no arguments (the help), two, getMLRView without a window,
+disppercent's printout (also with a line printed while its line is open). mrErrorDlg is answered
+by a stand-in that raises -- put back on top of the path in every case --; verbose ('No'),
+defaultPrecision ('double') and overwritePolicy ('Overwrite') are set for the run, your values
+recorded first, overlayRangeBehaviour recorded (the test runs the port with it),
+~/.mrDefaults.mat and the path put back afterwards; nothing is written but that folder, the
+reference and a temporary folder of its own, which it deletes. With mrLoadRet not running, in
+MATLAB, one command at a time:
+
+```matlab
+addpath(genpath('~/proj/mrTools')); addpath ~/proj/mrPyTools/validation
+```
+
+```matlab
+dispoverlay_check
+```
+
+writes `validation/reference_dispoverlay.mat` for `pytest tests/test_dispoverlay_reference.py`,
+which runs each case again on a copy of `validation/out/dispoverlay/session/` -- MATLAB's option
+lists passed to the port as they are (it parses them as evalargs does), `show=False` where MATLAB
+had two outputs and no view --: where the port behaves as MATLAB, the analysis (the dates
+excepted), the saved file and its place, the returned view, the view afterwards and the messages
+(read as a terminal shows mgl's disppercent; viewSet newOverlay's timing left out; saveAnalysis'
+'Saving <file>...done' on both sides); MLR cleared or not -- the port keeps the session open
+where MATLAB's deleteView of the last view clears MLR (docs/differences.md, "mrDispOverlay in the
+window") --; MATLAB's own error (a group out of range), the same text; where MATLAB fails (a group
+given by name -- after it saved: its file compared with the port's --, an analName with a space,
+overlayNames as one text, no maps without overlayNames -- `length(overlayNames)` of a variable
+never set, mrDispOverlay.m:197, into a new analysis or the view's current one --, no maps with
+overlayNames into a new analysis -- dateString, :294 --, an analysis without an overlays field,
+too few maps with two outputs), MATLAB's error beside what the port does; d with two scans, where
+both refuse, MATLAB's failure beside the port's ValueError; a scan out of range, where MATLAB does
+not fail -- viewSet newOverlay warns 'Incorrect number of scans' and installs no overlay, viewSet
+curScan prints 'Scan 5 out of range' -- and the port refuses (ValueError), both side by side. The
+test also needs `validation/out/dispoverlay/` (copy it with the reference to another computer; the
+manifest does not record it). Several cases end with an error on purpose (MATLAB's crashes): the
+script's last line says how many. The window itself is the GUI tests' (`python -m pytest -m gui
+tests/test_gui.py -k disp_overlay -rs`).
 
 ## Concatenate: projectOutMeanVector validation against MATLAB
 

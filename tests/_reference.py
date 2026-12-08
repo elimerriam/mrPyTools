@@ -368,6 +368,20 @@ SUITES: dict = {s.name: s for s in (
                 "path after each case's newView); besides these only a temporary folder it "
                 "deletes; verbose and the warning backtrace set for the run, ~/.mrDefaults.mat, "
                 "the path and the backtrace put back; seconds"),
+    Suite("dispoverlay", "reference_dispoverlay.mat", "dispoverlay_check.m", "dispoverlay_check",
+          ("tests/test_dispoverlay_reference.py",),
+          notes="mrLoadRet not running; addpath(genpath('~/proj/mrTools')) first; needs no "
+                "data and opens no window: mrDispOverlay (with two outputs, saveName or a view "
+                "from newView) and getMLRView in 66 cases -- maps for one scan and several, "
+                "overlayNames, cmap / colormapType / range / clip as values, cells and strings, "
+                "interrogator, analName, params, d (also without maps), saveName (also a name "
+                "with a space), a group by name, the view's "
+                "current analysis, an analysis passed in -- on a session it makes with mrInit in "
+                "validation/out/dispoverlay/ (also read by the test), mrErrorDlg answered by a "
+                "stand-in that raises (put back on top of the path in every case); besides these "
+                "only a temporary folder it deletes; verbose, defaultPrecision and "
+                "overwritePolicy ('Overwrite') set for the run, overlayRangeBehaviour recorded, "
+                "~/.mrDefaults.mat and the path put back; seconds"),
 )}
 
 #: where the files are, and which suites are active: tests point these elsewhere (``suites``

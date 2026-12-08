@@ -222,6 +222,15 @@ def _fresh_spline_nan_warnings():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_read_only_folders():
+    """core/mlr.py remembers the session folders whose session closed read-only in the process
+    (open_session opens them read-only again): every test starts with none remembered."""
+    from mrpytools.core import mlr as mlr_module
+    mlr_module._read_only_folders.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _session_writable_after_the_test():
     """core/mlr.py ``mlr.read_only`` (the GUI's --read-only) ends with the test that set it --
     one that failed before its own ``finally``, or a read-only window whose close was refused,

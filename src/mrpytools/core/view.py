@@ -217,11 +217,15 @@ def new_view(view_type: str = "Volume", home_dir=None) -> View | None:
     return v
 
 
-def delete_view(v):
-    """deleteView: remove the view; closing the last view clears the global state. The memo
-    caches are emptied as well (they may hold the deleted view's arrays). The panels plugins
-    added to the view's window are taken out of ``mlr.panels`` first, each with a 'removed'
-    event to the panel listeners (core/panels.py remove_panels)."""
+def delete_view(v, keep_session=False):
+    """deleteView: remove the view; closing the last view clears the global state (MATLAB's
+    deleteView of the last view clears MLR -- the session closed: core/mlr.py close_session) --
+    unless ``keep_session`` (port only): then the session stays open with no view, as a script
+    opened it (analysis/dispoverlay.py's temporary view: the script's next call needs its
+    session, which MATLAB's mrGlobals would reload from the current folder). The memo caches
+    are emptied as well (they may hold the deleted view's arrays). The panels plugins added to
+    the view's window are taken out of ``mlr.panels`` first, each with a 'removed' event to the
+    panel listeners (core/panels.py remove_panels)."""
     n = v if isinstance(v, (int, np.integer)) else (v.view_num if isinstance(v, View) else None)
     if n is None or n < 1 or n > len(mlr.views) or mlr.views[n - 1] is None:
         mlr.warn(f"(deleteView) View number {n} does not exist.")
@@ -232,7 +236,7 @@ def delete_view(v):
     mlr.views[n - 1] = None
     mlr.caches[n - 1] = None
     memo.clear_all()
-    if not mlr.live_views():
+    if not mlr.live_views() and not keep_session:
         close_session()
 
 

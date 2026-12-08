@@ -27,6 +27,11 @@ init [session]               make <session>/mrSession.mat and Readme.txt from th
 align [dest] [src] [--read-only]
                              open the mrAlign window, loading the destination (volume) and
                              source (inplane) files given (needs the 'gui' extra)
+disp-overlay <session> <map> [<map> ...] [options]
+                             show NIfTI maps made by other programs as overlays in the mrLoadRet
+                             window, as MATLAB's mrDispOverlay (the window's options; needs the
+                             'gui' extra), or with --save-name save them as an analysis without
+                             the window
 """
 
 from __future__ import annotations
@@ -481,11 +486,13 @@ def check_stimfiles(session_dir) -> tuple:
                     notes.append((SV._origin_label(s, g), f"not checked: {type(e).__name__}: {e}"))
     finally:
         mlr.disp, mlr.warn = disp, warn
+        # (the flag put back first: a session closed read-only is reopened read-only later in the
+        #  process -- core/mlr.py close_session -- and this check's read-only is its own)
+        mlr.read_only = read_only
         if opened:
             close_session()
         else:
-            mlr.read_only = read_only
-            delete_view(v)
+            delete_view(v, keep_session=True)   # (the caller's session stays open)
     return findings, notes
 
 
@@ -653,6 +660,268 @@ def cmd_set_stimfile(args):
     return terminal_main(args.session)
 
 
+# ----------------------------------------------------------------------------------------------
+# disp-overlay: mrDispOverlay for NIfTI maps made by other programs
+# ----------------------------------------------------------------------------------------------
+DISP_OVERLAY_DESCRIPTION = """\
+Show maps made by other programs (FSL, AFNI, SPM, a Python script, ...) as overlays in the
+mrLoadRet window -- MATLAB's mrDispOverlay(map, scanNum, groupNum) for image files: the window
+opens on the session (restoring mrLastView.mat, as 'mrpytools gui'), the maps installed and
+shown, fully interrogable; the command ends when the window is closed (closing it is mrQuit:
+mrLastView.mat is saved unless --read-only). With --save-name the analysis is saved instead,
+without the window (MATLAB's saveName).
+
+Each file is read and checked against the scan as File > Import > Overlay reads it: NIfTI
+(.nii, .nii.gz, .hdr/.img) or a .mat file holding one array; every frame of a 4-D file is a
+map. A map whose x, y and slices are the scan's goes in as it is; one of other dimensions is
+resampled through its sform into the scan (as importOverlay does); one of other dimensions
+without an sform is refused, with nothing shown or saved."""
+
+DISP_OVERLAY_EPILOG = """\
+which scans get which maps (as mrDispOverlay):
+  one scan (--scan N)       every map is an overlay of that scan
+  several (--scan 1 2 3)    a map per scan, in order: one overlay with data for each --
+                            or one map for all of them
+
+where the overlays go: as mrDispOverlay, into the group's current analysis when the window
+restores one from mrLastView.mat, else into a new analysis named --anal-name (default
+mrDispOverlayAnal); with --save-name always a new analysis, saved as
+<session>/<group>/<anal-name>/<save-name>.mat.
+
+overlay names: --overlay-names, one per overlay (the missing ones <first name>2, 3, ...), or
+--name (also spelt --overlay-name); by default the files' names without their extensions
+('<name> (frame k)' for the frames of a 4-D file).
+
+Put the options after the files (--scan takes several numbers). Negative numbers for --range
+and --clip may be written as -5, -0.5 or -5e-1.
+
+examples:
+  mrpytools disp-overlay ~/data/mysession zstat1.nii.gz --scan 1 --group MotionComp
+  mrpytools disp-overlay ~/data/mysession map.nii --scan 1 --group Raw --name myMap
+  mrpytools disp-overlay ~/data/mysession tstat.nii --group 2 --range -5 5 --clip 2 -2 --colormap-type setRangeToMaxAroundZero
+  mrpytools disp-overlay ~/data/mysession run1_r2.nii run2_r2.nii --scan 1 2 --name r2
+  mrpytools disp-overlay ~/data/mysession betas.nii --save-name betaAnal --anal-name betas
+  mrpytools disp-overlay ~/data/mysession zstat1.nii.gz --read-only
+
+exit status: 0 the window was closed (or the analysis saved); 1 refused -- before anything is
+shown or saved: a file that cannot be read or put into the scan, a group or scan the session
+lacks, an existing --save-name without --overwrite, no GUI or display for the window -- or failed
+(an error once the window was open: the window is closed again without writing); 2 wrong
+arguments; 130 Ctrl-C (which closes the window first)."""
+
+
+#: a negative number for argparse -- '-5', '-0.5', '-.5' and also '-5e-1' (Python before 3.14
+#: takes '-5e-1' for an option: '--range -5e-1 5' would fail with 'expected 2 arguments';
+#: Python 3.14's argparse matches such numbers itself)
+_NEGATIVE_NUMBER = r"^-(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$"
+
+
+def _add_disp_overlay_parser(sub):
+    """``mrpytools disp-overlay``'s arguments (also used by the tests)."""
+    import re
+    p = sub.add_parser("disp-overlay", formatter_class=argparse.RawDescriptionHelpFormatter,
+                       help="show NIfTI maps made by other programs as overlays in the mrLoadRet "
+                            "window (MATLAB's mrDispOverlay), or save them as an analysis "
+                            "(--save-name)",
+                       description=DISP_OVERLAY_DESCRIPTION, epilog=DISP_OVERLAY_EPILOG)
+    # (argparse's own attribute: what it takes for a negative number rather than an option)
+    p._negative_number_matcher = re.compile(_NEGATIVE_NUMBER)
+    p.add_argument("session", help="session folder holding mrSession.mat")
+    p.add_argument("maps", nargs="+", metavar="map",
+                   help="image file: NIfTI .nii / .nii.gz, .hdr/.img, or a .mat file holding one "
+                        "array (each frame of a 4-D file is a map)")
+    p.add_argument("--scan", type=int, nargs="+", default=[1], metavar="N",
+                   help="the scan(s) of the group (default 1)")
+    p.add_argument("--group", default="1", metavar="G",
+                   help="the group: a number or a name (default 1)")
+    p.add_argument("--name", "--overlay-name", dest="overlay_name", metavar="NAME",
+                   help="the overlay's name (mrDispOverlay's overlayName; made a valid MATLAB "
+                        "name: 'my map' becomes my_map)")
+    p.add_argument("--overlay-names", nargs="+", metavar="NAME",
+                   help="a name per overlay (overlayNames)")
+    p.add_argument("--range", nargs=2, type=float, metavar=("MIN", "MAX"),
+                   help="the colormap's range (default: the smallest and largest value of the "
+                        "maps)")
+    p.add_argument("--clip", nargs=2, type=float, metavar=("MIN", "MAX"),
+                   help="the values shown (default as --range; MIN above MAX hides the values "
+                        "between them: --clip 2 -2)")
+    p.add_argument("--cmap", metavar="NAME",
+                   help="the colormap, by name: hot, jet, gray, cool, hsv, ... or mrTools' "
+                        "(redGreenCmap, ...) with 256 colours (default: the brightest 256 of "
+                        "hot(312))")
+    p.add_argument("--colormap-type", metavar="TYPE",
+                   help="setRangeToMax (default), normal, setRangeToMaxAroundZero, ...")
+    p.add_argument("--interrogator", metavar="NAME",
+                   help="the function a click on the overlay runs (default timecoursePlot)")
+    p.add_argument("--anal-name", metavar="NAME",
+                   help="the new analysis' name and type (default mrDispOverlayAnal)")
+    p.add_argument("--save-name", metavar="NAME",
+                   help="save the analysis as <session>/<group>/<anal-name>/NAME.mat instead of "
+                        "opening the window")
+    p.add_argument("--overwrite", action="store_true",
+                   help="with --save-name: replace an existing NAME.mat (otherwise refused)")
+    p.add_argument("--read-only", action="store_true",
+                   help="a read-only window: nothing is written into the session, not even "
+                        "mrLastView.mat when it is closed (not with --save-name)")
+    p.add_argument("--use-sform", action="store_true",
+                   help="resample through the file's sform also when its dimensions are the "
+                        "scan's (File > Import > Overlay's useSform)")
+    p.add_argument("--interp-method", choices=("nearest", "linear", "spline"),
+                   help="the interpolation when a map is resampled (default: the interpMethod "
+                        "preference, else nearest)")
+    p.set_defaults(func=cmd_disp_overlay)
+    return p
+
+
+def _disp_overlay_options(args, names) -> dict:
+    """mr_disp_overlay's options from the command's flags; the overlay names default to the
+    files' names (``names``, one per map)."""
+    opts = {}
+    if args.overlay_names:
+        opts["overlayNames"] = list(args.overlay_names)
+    if args.overlay_name:
+        opts["overlayName"] = args.overlay_name
+    if not args.overlay_names and not args.overlay_name:
+        if len(args.scan) == 1 and len(names) > 1:
+            opts["overlayNames"] = list(names)
+        else:
+            opts["overlayName"] = names[0]
+    for flag, name in (("range", "range"), ("clip", "clip")):
+        value = getattr(args, flag)
+        if value is not None:
+            opts[name] = [float(x) for x in value]
+    for flag, name in (("cmap", "cmap"), ("colormap_type", "colormapType"),
+                       ("interrogator", "interrogator"), ("anal_name", "analName"),
+                       ("save_name", "saveName")):
+        value = getattr(args, flag)
+        if value:
+            opts[name] = value
+    return opts
+
+
+def cmd_disp_overlay(args, block=None):
+    """``mrpytools disp-overlay <session> <map> ...``: the maps read and checked
+    (analysis/dispoverlay.py load_overlay_maps, File > Import > Overlay's reader), then
+    mr_disp_overlay: the window opened and waited for (``block`` False: not waited for -- the
+    tests), or with --save-name the analysis saved without it. Exit statuses: 0 done, 1 refused
+    (before anything is shown or saved) or failed (a window that had opened is closed again
+    without writing), 2 contradictory flags, 130 Ctrl-C."""
+    import shlex
+    home = os.path.abspath(os.path.expanduser(args.session))
+    prog = "mrpytools disp-overlay"
+    if not os.path.isfile(os.path.join(home, "mrSession.mat")):
+        print(f"No mrSession.mat in {home}\nTo create a session from the NIfTI files in "
+              f"{os.path.join(home, 'Raw', 'TSeries')}: mrpytools init {shlex.quote(home)}",
+              file=sys.stderr)
+        return 1
+    if args.save_name and args.read_only:
+        print(f"{prog}: --save-name writes into the session, which --read-only forbids",
+              file=sys.stderr)
+        return 2
+    if args.overwrite and not args.save_name:
+        print(f"{prog}: --overwrite needs --save-name", file=sys.stderr)
+        return 2
+    paths = [os.path.abspath(os.path.expanduser(p)) for p in args.maps]
+    window = not args.save_name
+    show = None
+    if window:
+        try:
+            from .gui import show
+        except ImportError as e:
+            print(f"{prog}: the mrLoadRet window needs the GUI, which cannot be imported ({e}): "
+                  "in the venv, pip install -e '.[gui]' -- or give --save-name to save the "
+                  "analysis without the window. Nothing was shown or saved.", file=sys.stderr)
+            return 1
+        from .analysis.dispoverlay import _display_unavailable
+        reason = _display_unavailable()
+        if reason is not None:
+            print(f"{prog}: the mrLoadRet window cannot open: {reason} -- give --save-name to "
+                  "save the analysis without the window. Nothing was shown or saved.",
+                  file=sys.stderr)
+            return 1
+    from .analysis.dispoverlay import load_overlay_maps, mr_disp_overlay
+    from .core.mlr import close_session, mlr, open_session
+    from .core.prefs import set_pref
+    from .core.ui import configure_logging, install_excepthook
+    from .core.view import delete_view, new_view, view_get
+    from .io.matfile import MatStruct, is_empty
+    configure_logging()
+    restore_hooks = install_excepthook()
+    restore_qt_messages = None
+    try:
+        if window:
+            restore_qt_messages = show.install_message_handler()   # (Qt's messages: the log)
+        os.chdir(home)                      # (mrLoadRet runs in the session directory)
+        open_session(home, read_only=bool(args.read_only))
+        v0 = new_view()
+        group = int(args.group) if str(args.group).strip().isdigit() else str(args.group)
+        try:
+            maps, names = load_overlay_maps(v0, paths, args.scan, group,
+                                            use_sform=args.use_sform,
+                                            interp_method=args.interp_method)
+        except ValueError as e:
+            print(f"{prog}: {e}. Nothing was shown or saved.", file=sys.stderr)
+            close_session()
+            return 1
+        opts = _disp_overlay_options(args, names)
+        if not window:
+            group_name = view_get(v0, "groupName", view_get(v0, "groupNum", group))
+            target = ses.analysis_path(home, MatStruct(groupName=group_name,
+                                                       type=args.anal_name or "mrDispOverlayAnal",
+                                                       name=args.save_name))
+            if os.path.exists(target) and not args.overwrite:
+                print(f"{prog}: {target} exists: give --overwrite to replace it, or another "
+                      "--save-name. Nothing was saved.", file=sys.stderr)
+                close_session()
+                return 1
+            if args.overwrite:
+                set_pref("overwritePolicy", "Overwrite")         # (in memory, for this run)
+            try:
+                _, analysis = mr_disp_overlay(maps, args.scan, group, None, **opts)
+            except Exception as e:  # noqa: BLE001  (the reason, then exit status 1)
+                print(f"{prog}: {e}. Nothing was saved.", file=sys.stderr)
+                close_session()
+                return 1
+            saved = analysis is not None and os.path.isfile(target)
+            close_session()
+            if not saved:
+                print(f"{prog}: nothing was saved (see the messages above)", file=sys.stderr)
+                return 1
+            n = len(list(analysis.overlays)) if not is_empty(analysis.overlays) else 0
+            print(f"(mrDispOverlay) Saved {target} ({n} overlay(s))")
+            return 0
+        try:
+            v, analysis = mr_disp_overlay(maps, args.scan, group, None, show=True, block=False,
+                                          **opts)
+        except Exception as e:  # noqa: BLE001  (the reason, then exit status 1)
+            # (refusals come before the window opens: mr_disp_overlay decides them first; an
+            #  error once it was open closes it again, writing nothing)
+            windows = show.session_windows()
+            print(f"{prog}: {e}" + (". The window was closed again; nothing was saved."
+                                    if windows else ". Nothing was shown or saved."),
+                  file=sys.stderr)
+            for w in windows:
+                w.read_only = True          # (closed after a failure: nothing written)
+                w.close()
+            if mlr.is_open:
+                close_session()
+            return 1
+        delete_view(v0)                     # (the window's view keeps the session open)
+        if analysis is None:
+            print(f"{prog}: no overlay was installed (see the messages above)", file=sys.stderr)
+        if block is False:
+            return 0
+        try:
+            show.wait_for_windows()
+        except KeyboardInterrupt:
+            return 130
+        return 0
+    finally:
+        if restore_qt_messages is not None:
+            restore_qt_messages()
+        restore_hooks()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="mrpytools")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -729,6 +998,7 @@ def main(argv=None):
     pa.set_defaults(func=lambda a: __import__("mrpytools.align.app", fromlist=["main"]).main(
         (["--read-only"] if a.read_only else [])
         + [x for x in (a.destination, a.source) if x is not None]))
+    _add_disp_overlay_parser(sub)
     args = p.parse_args(argv)
     return args.func(args)
 

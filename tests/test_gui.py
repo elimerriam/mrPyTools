@@ -7927,3 +7927,389 @@ def test_set_stimfiles_dialog_skips_a_stopped_run_and_flags_it(bare_ui, qtbot, t
         assert names == [stim_name(k) for k in (1, 2, 3, 5)] and links(root) == names
     finally:
         mlr.reset()
+
+
+# ----------------------------------------------------------------------------------------------
+# mrDispOverlay: the mrLoadRet window opened from a script (analysis/dispoverlay.py, gui/show.py)
+# ----------------------------------------------------------------------------------------------
+DISPOV_DIMS = (4, 5, 3)
+
+
+def _dispov_session(root, monkeypatch):
+    """A synthetic session in ``root``: two scans of 4 x 5 x 3 voxels (2 x 2 x 3 mm) and an
+    anatomy of the same grid in Anatomy/ (a window without mrLastView.mat loads it, so overlays
+    are drawn); a view on group 1, as a script's. make_session's silencer of mlr.warn is taken
+    off again (the tests read the warnings)."""
+    from _session_factory import make_session
+    from mrpytools.core.mlr import mlr
+    from mrpytools.io import nifti
+    from mrpytools.io.matfile import MatStruct
+    rng = np.random.default_rng(7)
+    v = make_session(str(root), [rng.normal(100, 5, DISPOV_DIMS + (6,)).astype(np.float32)
+                                 for _ in range(2)], monkeypatch=monkeypatch)
+    mlr.reset_hooks()
+    pd = np.ones((8, 1))
+    pd[1:4, 0] = (2.0, 2.0, 3.0)
+    q = np.diag([2.0, 2.0, 3.0, 1.0])
+    os.makedirs(os.path.join(str(root), "Anatomy"), exist_ok=True)
+    nifti.write_nifti(os.path.join(str(root), "Anatomy", "anat.img"),
+                      rng.normal(500, 50, DISPOV_DIMS).astype(np.float32),
+                      MatStruct(pixdim=pd, qform44=q, qform_code=1.0, sform44=q, sform_code=1.0),
+                      "float32")
+    return v
+
+
+def _dispov_map():
+    m = np.zeros(DISPOV_DIMS)
+    m[1:3, 1:4, :] = np.arange(1, 19, dtype=float).reshape(2, 3, 3)
+    return m
+
+
+def _dispov_overlay_names(win):
+    return [win.overlayList.item(i).text() for i in range(win.overlayList.count())]
+
+
+def _dispov_close_all():
+    from mrpytools.gui.show import session_windows
+    for w in session_windows():
+        try:
+            w.close()
+        except RuntimeError:                 # (its Qt object is gone)
+            pass
+
+
+def _dispov_timer(ms, fn):
+    """A started single-shot QTimer calling ``fn`` after ``ms`` ms -- an object the test stops in
+    its ``finally``: QTimer.singleShot's timers outlive a test that failed and would close a
+    later test's windows."""
+    from PySide6 import QtCore
+    t = QtCore.QTimer()
+    t.setSingleShot(True)
+    t.timeout.connect(fn)
+    t.start(ms)
+    return t
+
+
+def _dispov_stop(*timers):
+    for t in timers:
+        t.stop()
+
+
+@pytest.fixture
+def dispov(qtbot, tmp_path, monkeypatch):
+    """A synthetic session open in the process, as a script opens it; error dialogs recorded (a
+    test that leaves any fails); every mrLoadRet window mr_disp_overlay opened is closed
+    afterwards (closing the last one is mrQuit: its mrLastView.mat goes into tmp_path)."""
+    from mrpytools.core.mlr import mlr
+    dialogs = []
+    monkeypatch.setattr(QtUI, "_exec_error_dialog",
+                        lambda self, box: dialogs.append((box.windowTitle(), box.text(),
+                                                          box.detailedText())))
+    v = _dispov_session(tmp_path, monkeypatch)
+    try:
+        yield v, tmp_path
+    finally:
+        from mrpytools.core.ui import reset_logging
+        _dispov_close_all()
+        mlr.reset()
+        reset_logging()                     # (mrpytools disp-overlay configures the log)
+    if dialogs:
+        pytest.fail("error dialog(s) shown during the test:\n\n"
+                    + "\n\n".join(f"[{t}] {x}\n{d}" for t, x, d in dialogs), pytrace=False)
+
+
+def test_disp_overlay_opens_the_window_with_the_map(dispov, qtbot):
+    """mr_disp_overlay(map, scan, group) without a view: the mrLoadRet window opens on the
+    script's session, the map installed as an overlay of a new analysis, the window on the
+    group and scan, the overlay drawn over the anatomy; get_mlr_view() is the window's view."""
+    from mrpytools.analysis.dispoverlay import get_mlr_view, mr_disp_overlay
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.mainwindow import MainWindow
+    from mrpytools.render.display import refresh_display
+    v, root = dispov
+    w_view, a = mr_disp_overlay(_dispov_map(), 2, 1, block=False, overlayName="myMap")
+    win = view_get(w_view, "fignum")
+    assert isinstance(win, MainWindow) and win.isVisible() and win.v is w_view
+    assert w_view is not v and not win.read_only
+    qtbot.waitUntil(lambda: _dispov_overlay_names(win) == ["myMap"], timeout=10000)
+    assert win.analysisPopup.currentText() == "mrDispOverlayAnal" and a.name == "mrDispOverlayAnal"
+    assert win.groupPopup.currentText() == "Raw" and view_get(w_view, "curScan") == 2
+    qtbot.waitUntil(lambda: win.scanSE.value() == 2, timeout=5000)
+    out = refresh_display(w_view)
+    alpha = np.asarray(out.overlays.alphaMaps, dtype=float)
+    assert out.base is not None and np.nanmax(alpha) > 0           # drawn over the anatomy
+    assert get_mlr_view() is w_view
+
+
+def test_disp_overlay_into_the_open_window_and_a_second_window(dispov, qtbot):
+    """get_mlr_view()'s view passed in: the overlay joins that window's analysis, no new window
+    (MATLAB's fignum branch); a call without a view opens another window, as MATLAB's mrLoadRet
+    does -- getMLRView then returns the last one; closing it leaves the first."""
+    from mrpytools.analysis.dispoverlay import get_mlr_view, mr_disp_overlay
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.show import session_windows
+    m = _dispov_map()
+    w_view, _ = mr_disp_overlay(m, 1, 1, block=False)
+    win = view_get(w_view, "fignum")
+    v2, _ = mr_disp_overlay(-m, 1, 1, get_mlr_view(), overlayName="minus")
+    assert v2 is w_view and session_windows() == [win]
+    qtbot.waitUntil(lambda: _dispov_overlay_names(win) == ["mrDispOverlay", "minus"],
+                    timeout=10000)
+    v3, _ = mr_disp_overlay(m, 2, 1, block=False, overlayName="other")
+    win3 = view_get(v3, "fignum")
+    assert win3 is not win and len(session_windows()) == 2
+    qtbot.waitUntil(lambda: _dispov_overlay_names(win3) == ["other"], timeout=10000)
+    assert get_mlr_view() is v3
+    win3.close()
+    qtbot.waitUntil(lambda: session_windows() == [win], timeout=5000)
+    assert mlr.is_open and get_mlr_view() is w_view
+
+
+def test_disp_overlay_closing_the_window_is_mrquit(dispov, qtbot):
+    """Closing the window is mrQuit: mrLastView.mat saved (with the analysis), the session
+    closed, the interface before it (the tests' headless one) back."""
+    from mrpytools.analysis.dispoverlay import mr_disp_overlay
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.ui import HeadlessUI
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.show import session_windows
+    from mrpytools.io import matfile
+    v, root = dispov
+    w_view, _ = mr_disp_overlay(_dispov_map(), 1, 1, block=False)
+    view_get(w_view, "fignum").close()
+    qtbot.waitUntil(lambda: not session_windows(), timeout=5000)
+    assert not mlr.is_open and isinstance(mlr.ui, HeadlessUI)
+    from mrpytools.mlab import as_cell_items
+    last = matfile.loadmat(os.path.join(str(root), "mrLastView.mat"))["view"]
+    assert [str(a.name) for a in as_cell_items(last.analyses)] == ["mrDispOverlayAnal"]
+
+
+def test_disp_overlay_read_only_window(dispov, qtbot):
+    """A session made read-only in the script (mlr.read_only = True) gives a read-only window:
+    closing it writes no mrLastView.mat."""
+    from mrpytools.analysis.dispoverlay import mr_disp_overlay
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.show import session_windows
+    v, root = dispov
+    mlr.read_only = True
+    w_view, _ = mr_disp_overlay(_dispov_map(), 1, 1, block=False)
+    win = view_get(w_view, "fignum")
+    assert win.read_only
+    qtbot.waitUntil(lambda: _dispov_overlay_names(win) == ["mrDispOverlay"], timeout=10000)
+    win.close()
+    qtbot.waitUntil(lambda: not session_windows(), timeout=5000)
+    assert not os.path.exists(os.path.join(str(root), "mrLastView.mat"))
+
+
+def test_disp_overlay_read_only_kept_after_the_window_closes(dispov, qtbot, monkeypatch):
+    """open_session(read_only=True), a window, closed (mrQuit: the session closed): the next
+    call -- which opens the current folder's session itself, as MATLAB's mrGlobals -- gives a
+    read-only window again (before: writable, and closing it wrote mrLastView.mat), with the
+    warning; closing it writes nothing."""
+    from mrpytools.analysis.dispoverlay import mr_disp_overlay
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.show import session_windows
+    v, root = dispov
+    open_session(str(root), read_only=True)
+    w_view, _ = mr_disp_overlay(_dispov_map(), 1, 1, block=False)
+    view_get(w_view, "fignum").close()
+    qtbot.waitUntil(lambda: not session_windows(), timeout=5000)
+    assert not mlr.is_open
+    monkeypatch.chdir(root)
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    w_view, _ = mr_disp_overlay(_dispov_map(), 1, 1, block=False)
+    win = view_get(w_view, "fignum")
+    assert win.read_only and mlr.read_only
+    assert any("was open read-only in this process: opened read-only again" in w
+               for w in warned)
+    win.close()
+    qtbot.waitUntil(lambda: not session_windows(), timeout=5000)
+    assert not os.path.exists(os.path.join(str(root), "mrLastView.mat"))
+
+
+def test_disp_overlay_window_that_fails_to_open_keeps_the_session(dispov, qtbot, monkeypatch):
+    """A window whose view fails to open (here: after the view was made, the worst case) goes
+    again without ending the script's session -- its view deleted, mrLastView.mat not written,
+    read-only as it was, the interface before it back -- and the error is raised; with a window
+    open already, that one stays."""
+    from mrpytools.analysis.dispoverlay import mr_disp_overlay
+    from mrpytools.core.mlr import mlr
+    from mrpytools.core.ui import HeadlessUI
+    from mrpytools.gui.mainwindow import MainWindow
+    from mrpytools.gui.show import session_windows
+    v, root = dispov
+    real = MainWindow.open_view
+
+    def failing(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        raise RuntimeError("the view failed to open")
+    monkeypatch.setattr(MainWindow, "open_view", failing)
+    with pytest.raises(RuntimeError, match="the view failed to open"):
+        mr_disp_overlay(_dispov_map(), 1, 1, block=False)
+    qtbot.wait(50)
+    assert mlr.is_open and not mlr.read_only and session_windows() == []
+    assert [x for x in mlr.live_views() if x.s.get("figure") is not None] == []
+    assert isinstance(mlr.ui, HeadlessUI)
+    assert not os.path.exists(os.path.join(str(root), "mrLastView.mat"))
+    monkeypatch.setattr(MainWindow, "open_view", real)
+    w_view, _ = mr_disp_overlay(_dispov_map(), 1, 1, block=False)       # (a window again)
+    (win,) = session_windows()
+    monkeypatch.setattr(MainWindow, "open_view", failing)
+    with pytest.raises(RuntimeError, match="the view failed to open"):
+        mr_disp_overlay(_dispov_map(), 2, 1, block=False)
+    qtbot.wait(50)
+    assert session_windows() == [win] and mlr.is_open and win.v is w_view
+
+
+def test_disp_overlay_show_true_with_a_save_name_in_the_window(dispov, qtbot):
+    """show=True with a save name, the window restoring an analysis (mrLastView.mat): the save
+    is MATLAB's saveName call -- a new analysis, saved as <saveName> in mrDispOverlayAnal --,
+    and the window's analysis keeps its name (before: it was renamed and saved)."""
+    from mrpytools.analysis.dispoverlay import mr_disp_overlay
+    from mrpytools.core.mlr import open_session
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.show import session_windows
+    from mrpytools.io import matfile
+    from mrpytools.io.matfile import as_list
+    v, root = dispov
+    w_view, _ = mr_disp_overlay(np.ones(DISPOV_DIMS), 1, 1, block=False, analName="corAnal",
+                                overlayName="co")
+    view_get(w_view, "fignum").close()                  # (mrLastView.mat holds corAnal)
+    qtbot.waitUntil(lambda: not session_windows(), timeout=5000)
+    open_session(str(root))
+    w_view, a = mr_disp_overlay(_dispov_map(), 1, 1, saveName="both", show=True, block=False,
+                                overlayName="map")
+    win = view_get(w_view, "fignum")
+    qtbot.waitUntil(lambda: _dispov_overlay_names(win) == ["co", "map"], timeout=10000)
+    assert a.name == "corAnal" and win.analysisPopup.currentText() == "corAnal"
+    saved = matfile.loadmat(os.path.join(str(root), "Raw", "mrDispOverlayAnal",
+                                         "both.mat"))["both"]
+    assert [o.name for o in as_list(saved.overlays)] == ["map"]
+    assert not os.path.exists(os.path.join(str(root), "Raw", "corAnal", "both.mat"))
+
+
+def test_disp_overlay_waits_in_a_script_until_the_window_closes(dispov, qtbot):
+    """block=True (a plain script's default): the call waits in Qt's event loop until the
+    window is closed -- here by a timer --, then returns no view (the session closed with the
+    window) and the analysis."""
+    from mrpytools.analysis.dispoverlay import mr_disp_overlay
+    from mrpytools.core.mlr import mlr
+    from mrpytools.gui.show import session_windows
+    seen = []
+
+    def close_later():
+        seen.append([_dispov_overlay_names(w) for w in session_windows()])
+        _dispov_close_all()
+    timers = (_dispov_timer(1500, close_later),
+              _dispov_timer(30000, _dispov_close_all))       # (never hang the run)
+    try:
+        w_view, a = mr_disp_overlay(_dispov_map(), 1, 1, block=True, overlayName="waited")
+    finally:
+        _dispov_stop(*timers)
+    assert w_view is None and a is not None and not mlr.is_open
+    assert seen == [[["waited"]]]
+
+
+def test_disp_overlay_block_true_into_the_window_and_wait_for_windows(dispov, qtbot):
+    """block=True also waits after a call into a window's view; analysis/dispoverlay.py's
+    wait_for_windows (a script's several block=False calls) waits until the windows are closed
+    -- and returns at once when none is open."""
+    from mrpytools.analysis import dispoverlay as D
+    from mrpytools.analysis.dispoverlay import get_mlr_view, mr_disp_overlay
+    from mrpytools.core.mlr import mlr, open_session
+    from mrpytools.gui.show import session_windows
+    v, root = dispov
+    m = _dispov_map()
+    mr_disp_overlay(m, 1, 1, block=False)
+    timers = (_dispov_timer(1500, _dispov_close_all), _dispov_timer(30000, _dispov_close_all))
+    try:
+        v2, _ = mr_disp_overlay(-m, 1, 1, get_mlr_view(), overlayName="minus", block=True)
+    finally:
+        _dispov_stop(*timers)
+    assert v2 is None and not session_windows() and not mlr.is_open
+    open_session(str(root))
+    assert D.wait_for_windows() is False                    # (no window: at once)
+    mr_disp_overlay(m, 1, 1, block=False)
+    mr_disp_overlay(-m, 1, 1, get_mlr_view(), overlayName="minus")
+    timers = (_dispov_timer(1500, _dispov_close_all), _dispov_timer(30000, _dispov_close_all))
+    try:
+        assert D.wait_for_windows() is True
+    finally:
+        _dispov_stop(*timers)
+    assert not session_windows() and not mlr.is_open
+
+
+def test_disp_overlay_inside_a_running_event_loop_never_waits(dispov, qtbot, monkeypatch):
+    """Called while Qt's event loop runs (a plugin's or a timer's code in the mrLoadRet
+    program): it returns at once with the window open, whatever block says; IPython with %gui
+    qt (a fake shell) returns at once too; IPython without an event loop gets Qt's turned on."""
+    import types
+    from mrpytools.analysis import dispoverlay as D
+    from mrpytools.analysis.dispoverlay import mr_disp_overlay
+    from mrpytools.core.mlr import open_session
+    from mrpytools.core.view import view_get
+    v, root = dispov
+    results = []
+    timers = (_dispov_timer(0, lambda: results.append(mr_disp_overlay(_dispov_map(), 1, 1,
+                                                                      block=True))),
+              _dispov_timer(30000, _dispov_close_all))       # (never hang the run)
+    try:
+        qtbot.waitUntil(lambda: bool(results), timeout=20000)
+    finally:
+        _dispov_stop(*timers)
+    w_view, _ = results[0]
+    assert w_view is not None and view_get(w_view, "fignum").isVisible()
+    _dispov_close_all()                             # (mrQuit: the session closed with it)
+    open_session(str(root))
+    calls = []
+    shell = types.SimpleNamespace(active_eventloop="qt", parent=None,
+                                  enable_gui=lambda gui=None: calls.append(gui))
+    fake = types.ModuleType("IPython")
+    fake.get_ipython = lambda: shell
+    monkeypatch.setitem(sys.modules, "IPython", fake)
+    assert D.ipython_state() == "qt"
+    w_view, _ = mr_disp_overlay(_dispov_map(), 1, 1)                 # block None: returns
+    assert w_view is not None and calls == []
+    _dispov_close_all()
+    open_session(str(root))
+
+    def enable(gui=None):
+        calls.append(gui)
+        shell.active_eventloop = gui
+    shell.active_eventloop, shell.enable_gui = None, enable
+    w_view, _ = mr_disp_overlay(_dispov_map(), 1, 1)                 # (%gui qt turned on)
+    assert w_view is not None and calls == ["qt"] and shell.active_eventloop == "qt"
+
+
+def test_disp_overlay_command_opens_the_window(dispov, qtbot, monkeypatch):
+    """`mrpytools disp-overlay <session> <map.nii> --scan 2 --name zmap` (not waited for:
+    block=False): the window on the session with the file's map as the overlay so named."""
+    import argparse
+    from mrpytools import cli
+    from mrpytools.core.view import view_get
+    from mrpytools.gui.show import session_windows
+    from mrpytools.io import nifti
+    from mrpytools.io.matfile import MatStruct
+    v, root = dispov
+    pd = np.ones((8, 1))
+    pd[1:4, 0] = (2.0, 2.0, 3.0)
+    q = np.diag([2.0, 2.0, 3.0, 1.0])
+    f = str(root / "zstat1.nii")
+    nifti.write_nifti(f, _dispov_map().astype(np.float32),
+                      MatStruct(pixdim=pd, qform44=q, qform_code=1.0, sform44=q, sform_code=1.0),
+                      "float32")
+    p = argparse.ArgumentParser(prog="mrpytools")
+    cli._add_disp_overlay_parser(p.add_subparsers(dest="cmd"))
+    args = p.parse_args(["disp-overlay", str(root), f, "--scan", "2", "--range", "0", "18",
+                         "--name", "zmap"])
+    monkeypatch.chdir(root)                         # (the command goes into the session)
+    assert cli.cmd_disp_overlay(args, block=False) == 0
+    (win,) = session_windows()
+    qtbot.waitUntil(lambda: _dispov_overlay_names(win) == ["zmap"], timeout=10000)
+    assert view_get(win.v, "curScan") == 2
+    o = view_get(win.v, "overlay")
+    np.testing.assert_array_equal(o.range, [[0, 18]])

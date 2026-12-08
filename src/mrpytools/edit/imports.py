@@ -41,7 +41,8 @@ from ..core.view import view_get, view_set
 from ..io.matfile import MatStruct, as_list, is_empty
 
 __all__ = ["import_group_scans", "import_tseries", "import_overlay", "switched_session",
-           "MIN_FRAME_PERIOD", "MAX_FRAME_PERIOD", "IMPORT_OVERLAY_MAX_FRAMES"]
+           "MIN_FRAME_PERIOD", "MAX_FRAME_PERIOD", "IMPORT_OVERLAY_MAX_FRAMES", "image_frames",
+           "overlay_fit", "scan_space_frame"]
 
 #: importTSeries: frame periods (s) outside which the user is asked whether they are in ms
 MIN_FRAME_PERIOD, MAX_FRAME_PERIOD = 0.01, 100.0
@@ -274,10 +275,7 @@ def import_overlay(v, params=None, *, just_get_params=False, default_params=Fals
     data, hdr = image_load(params.pathname)
     if hdr is None:
         return None
-    dim = [float(d) for d in np.ravel(hdr.dim)]
-    if int(float(np.ravel(hdr.nDim)[0])) == 3:
-        dim = (dim + [1.0])[:4] if len(dim) < 4 else dim[:3] + [1.0] + dim[4:]
-    n_vol = int(dim[3]) if len(dim) > 3 else 1
+    dim, n_vol = _image_dims(hdr)
     if n_vol < 1:
         mlr.warn(f"(importOverlay) Could not import image because it has {n_vol} frames")
         return None
@@ -296,17 +294,7 @@ def import_overlay(v, params=None, *, just_get_params=False, default_params=Fals
         params.useSform = False
     scan_list = [int(s) for s in np.ravel(params.scanlist)]
     sform = hdr.get("sform")
-    mismatch, empty_sform, this_dims = False, False, None
-    for s in scan_list:
-        scan_dims = [float(d) for d in np.ravel(view_get(v, "datasize", s))]
-        if dim[:3] != scan_dims[:3]:
-            mismatch, this_dims = True, scan_dims
-            # (MATLAB tests the sform only for scans of the same size, so with every scan of
-            # another size and no sform it goes on to resample with [] and fails)
-            if is_empty(sform):
-                empty_sform = True
-        elif is_empty(sform):
-            empty_sform = True
+    mismatch, empty_sform, this_dims = overlay_fit(v, dim, sform, scan_list)
     sform_editable = True
     if mismatch and empty_sform:
         mlr.warn("(importOverlay) Could not import overlay because dimensions differ (%s vs %s) "
@@ -407,6 +395,58 @@ def _interp_pref():
     return p
 
 
+# -- importOverlay's reading and checking of a file, shared with mrDispOverlay's terminal
+# -- command (analysis/dispoverlay.py load_overlay_maps, ``mrpytools disp-overlay``)
+def _image_dims(hdr):
+    """importOverlay.m:74-77: the header's dim with a 4th dimension of 1 for a 3-D image
+    (hdr.nDim 3), and the number of frames (dim(4))."""
+    dim = [float(d) for d in np.ravel(hdr.dim)]
+    if int(float(np.ravel(hdr.nDim)[0])) == 3:
+        dim = (dim + [1.0])[:4] if len(dim) < 4 else dim[:3] + [1.0] + dim[4:]
+    n_vol = int(dim[3]) if len(dim) > 3 else 1
+    return dim, n_vol
+
+
+def image_frames(path):
+    """An image file read as File > Import > Overlay reads it (mlrImageLoad: NIfTI .nii /
+    .nii.gz, .hdr/.img, or a .mat file holding one array): ``(data, header, n_frames)``, the
+    data as x * y * slices * frames (a 3-D image one frame); ``(None, None, 0)`` when the file
+    cannot be read, ``(None, header, n)`` when its header gives fewer than one frame
+    (importOverlay's 'Could not import image because it has n frames')."""
+    from ..io.mlrimage import image_load
+    data, hdr = image_load(path)
+    if hdr is None:
+        return None, None, 0
+    _, n_vol = _image_dims(hdr)
+    if n_vol < 1:
+        return None, hdr, n_vol
+    a = np.asarray(data)
+    a4 = a.reshape(a.shape + (1,) * (4 - a.ndim)) if a.ndim < 4 else a
+    return a4, hdr, n_vol
+
+
+def overlay_fit(v, dim, sform, scan_list, group=None):
+    """importOverlay.m:105-115: the image's dimensions ``dim`` (x, y, slices first) against each
+    scan of ``scan_list`` (of ``group``; default the view's current group): ``(mismatch,
+    empty_sform, this_dims)`` -- whether a scan's size differs (then importOverlay resamples
+    through the sform, which it forces on), whether the image's sform is empty (for a scan of
+    the same size, or of another: then it cannot be resampled -- importOverlay refuses), and the
+    last differing scan's size (its message)."""
+    mismatch, empty_sform, this_dims = False, False, None
+    for s in scan_list:
+        sizes = view_get(v, "datasize", s) if group is None else view_get(v, "datasize", s, group)
+        scan_dims = [float(d) for d in np.ravel(sizes)]
+        if list(dim[:3]) != scan_dims[:3]:
+            mismatch, this_dims = True, scan_dims
+            # (MATLAB tests the sform only for scans of the same size, so with every scan of
+            # another size and no sform it goes on to resample with [] and fails)
+            if is_empty(sform):
+                empty_sform = True
+        elif is_empty(sform):
+            empty_sform = True
+    return mismatch, empty_sform, this_dims
+
+
 def _num2str_row(values) -> str:
     """num2str of a row of integers: separated by two spaces (MATLAB's num2str)."""
     from ..mlab import mround
@@ -415,14 +455,20 @@ def _num2str_row(values) -> str:
     return "  ".join(str(x).rjust(width) for x in vals)
 
 
-def _scan_space_frame(v, frame, sform, scan, interp_method):
-    """importOverlay's useSform branch for one scan: the frame through
-    ``(hdr.sform*shiftOriginXform) \\ (scanSform*shiftOriginXform)`` -- as it is when that is the
-    identity to 1e-6, else resampled at every voxel of the scan (getNewSpaceOverlay)."""
+def scan_space_frame(v, frame, sform, scan, interp_method, group=None):
+    """importOverlay's useSform branch for one scan (of ``group``; default the view's current
+    group): the frame through ``(hdr.sform*shiftOriginXform) \\ (scanSform*shiftOriginXform)``
+    -- as it is when that is the identity to 1e-6, else resampled at every voxel of the scan
+    (getNewSpaceOverlay)."""
     from ..core.xforms import S
     from ..render.basespace import get_new_space_overlay
-    scan_dims = [int(d) for d in np.ravel(view_get(v, "datasize", scan))[:3]]
-    scan_sform = np.asarray(view_get(v, "scansform", scan), dtype=float)
+    if group is None:
+        sizes, scan_sform = view_get(v, "datasize", scan), view_get(v, "scansform", scan)
+    else:
+        sizes = view_get(v, "datasize", scan, group)
+        scan_sform = view_get(v, "scansform", scan, group)
+    scan_dims = [int(d) for d in np.ravel(sizes)[:3]]
+    scan_sform = np.asarray(scan_sform, dtype=float)
     scan2overlay = np.linalg.solve(np.asarray(sform, dtype=float) @ S, scan_sform @ S)
     if np.all(np.abs(scan2overlay - np.eye(4)) < 1e-6):      # already in scan space
         return frame
@@ -430,6 +476,10 @@ def _scan_space_frame(v, frame, sform, scan, interp_method):
                           np.arange(1, scan_dims[1] + 1, dtype=float),
                           np.arange(1, scan_dims[2] + 1, dtype=float), indexing="ij")
     return get_new_space_overlay(frame, scan2overlay, x, y, z, interp_method)
+
+
+#: (the name importOverlay's code calls)
+_scan_space_frame = scan_space_frame
 
 
 # ----------------------------------------------------------------------------------------------

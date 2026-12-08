@@ -45,8 +45,16 @@ motion compensation) ask once, before they start (:func:`check_session_file`).
 
 Read-only (not in MATLAB, which has no such mode): ``mlr.read_only`` -- set by the GUI started
 with ``--read-only`` (gui/app.py, and gui/mainwindow.py when a read-only window opens its view),
-cleared with the session (:meth:`MLRState.reset`) -- means that nothing is written into the
-session. The window refuses the commands that would write before their dialogs, with
+by a script (``mlr.read_only = True`` after :func:`open_session`, or ``open_session(folder,
+read_only=True)``) -- means that nothing is written into the session. **It sticks to the folder
+for the rest of the process**: :func:`close_session` remembers a folder whose session closes
+read-only (and forgets it when it closes writable), and :func:`open_session` -- also when
+:func:`mr_globals` or ``new_view`` open the current folder's session by themselves, e.g. after
+the last window or the last view closed the session -- opens a remembered folder read-only again,
+with a warning saying so; ``open_session(folder, read_only=False)`` makes it writable (and
+forgets it). (Until 2026-12-07 the flag went with the session: a script's second window, or a
+call after the session closed, was writable again -- and closing that window wrote
+mrLastView.mat.) The window refuses the commands that would write before their dialogs, with
 :func:`read_only_message` in the status bar (plugins/registry.py ``writes_session``,
 ``read_only_refusal``); below them every writer the window can reach refuses whatever calls it
 (io/writeguard.py lists them): io/writeguard.py's
@@ -75,7 +83,7 @@ from .ui import UserInterface
 __all__ = ["MLRState", "mlr", "mr_globals", "open_session", "save_session", "close_session",
            "as_struct_array", "SessionChangedError", "OVERWRITE", "CANCEL", "check_session_file",
            "confirm_quit", "QUIT_WITHOUT_SAVING", "ReadOnlySessionError", "READ_ONLY_WHAT",
-           "read_only_message", "check_writable"]
+           "read_only_message", "check_writable", "read_only_folders"]
 
 
 def as_struct_array(x) -> MatStructArray | None:
@@ -163,9 +171,12 @@ class MLRState:
         #: core/lastview.py mr_save_view fits mrLastView.mat to the file
         self.unsaved_change = None
         #: the session is open read-only (the GUI's --read-only: gui/app.py, and gui/mainwindow.py
-        #: when a read-only window opens its view): nothing is written into it -- the window
+        #: when a read-only window opens its view; a script's ``mlr.read_only = True`` or
+        #: ``open_session(folder, read_only=True)``): nothing is written into it -- the window
         #: refuses the commands that would write, and the writers refuse whatever calls them
-        #: (ReadOnlySessionError: io/writeguard.py, save_session). Goes with the session
+        #: (ReadOnlySessionError: io/writeguard.py, save_session). Cleared here with the session,
+        #: but close_session remembers the folder, which open_session opens read-only again
+        #: (module docstring)
         self.read_only: bool = False
         self.version: float = 4.7
         self.views: list = []          # index = viewNum - 1; deleted views are None
@@ -284,14 +295,67 @@ class MLRState:
 
 mlr = MLRState()
 
+#: the session folders whose session closed read-only in this process (each as
+#: os.path.realpath): open_session opens them read-only again -- the module docstring's
+#: "Read-only". close_session adds a folder when its session closes read-only and takes it out
+#: when it closes writable; ``open_session(folder, read_only=True / False)`` adds / takes it out
+#: at once. (tests/conftest.py empties it before every test.)
+_read_only_folders: set = set()
 
-def open_session(home_dir) -> MLRState:
+
+def _folder_key(path) -> str:
+    return os.path.realpath(os.path.abspath(os.path.expanduser(os.fspath(path))))
+
+
+def _same_folders(key) -> set:
+    """The remembered folders that are ``key`` -- spelt so, or another path of it (a symlink, the
+    case of a letter on macOS: os.path.samefile)."""
+    out = set()
+    for other in _read_only_folders:
+        if other == key:
+            out.add(other)
+            continue
+        try:
+            if os.path.samefile(other, key):
+                out.add(other)
+        except OSError:                     # (one of them gone: not the same folder now)
+            continue
+    return out
+
+
+def read_only_folders() -> list:
+    """The session folders this process opens read-only again (closed read-only: the module
+    docstring's "Read-only"), sorted."""
+    return sorted(_read_only_folders)
+
+
+def _remember_read_only(home_dir, read_only) -> None:
+    key = _folder_key(home_dir)
+    _read_only_folders.difference_update(_same_folders(key))
+    if read_only:
+        _read_only_folders.add(key)
+
+
+def _remembered_read_only(home_dir) -> bool:
+    return bool(_same_folders(_folder_key(home_dir)))
+
+
+def open_session(home_dir, read_only=None) -> MLRState:
     """Load ``<home_dir>/mrSession.mat`` into the global state (closing any open session).
 
     groups and each group's scanParams/auxParams are normalised to MatStructArray (a 1x1
     struct array is the same thing as a struct in MATLAB, so files written back are
     identical in MATLAB's eyes). The file read is stamped (``mlr.session_stamp``) for
     :func:`save_session`'s check against a second writer.
+
+    ``read_only`` (``mlr.read_only``: nothing is written into the session -- the module
+    docstring's "Read-only"): True / False open the session read-only / writable, and remember
+    / forget the folder as one to open read-only again; None (the default) opens it writable,
+    unless its session closed read-only earlier in this process (:func:`close_session`
+    remembers that): then read-only again, with a warning '(open_session) <folder> was open
+    read-only in this process: opened read-only again -- open_session(<folder>,
+    read_only=False) to write'. :func:`mr_globals` and ``new_view``, which open the current
+    folder's session when none is open, come here with None.
     """
     home_dir = os.path.abspath(os.path.expanduser(os.fspath(home_dir)))
     session, groups, problems, stamp = session_io.load_session(home_dir, return_stamp=True)
@@ -305,13 +369,25 @@ def open_session(home_dir) -> MLRState:
             if f in g and g[f] is not None and not isinstance(g[f], MatStructArray):
                 g[f] = as_struct_array(g[f])
     mlr.load_problems = problems
+    if read_only is None:
+        again = _remembered_read_only(home_dir)
+        mlr.read_only = again
+    else:
+        again = False
+        mlr.read_only = bool(read_only)
+        _remember_read_only(home_dir, mlr.read_only)
     for p in problems:
         mlr.warn(f"(loadSession) {p}")
+    if again:
+        mlr.warn(f"(open_session) {home_dir} was open read-only in this process: opened "
+                 f"read-only again -- open_session({home_dir!r}, read_only=False) to write")
     return mlr
 
 
 def mr_globals(home_dir=None) -> MLRState:
-    """mrGlobals: make sure a session is loaded (from ``home_dir`` or the current directory)."""
+    """mrGlobals: make sure a session is loaded (from ``home_dir`` or the current directory).
+    Through :func:`open_session` (``read_only`` None): a folder whose session closed read-only
+    earlier in this process is opened read-only again."""
     if home_dir is None:
         if mlr.is_open:
             return mlr
@@ -616,7 +692,10 @@ def close_session():
     (core/memo.py), which would otherwise keep the closed session's arrays alive. The panels
     plugins added to the views' windows are taken out of ``mlr.panels`` first, each with a
     'removed' event to the panel listeners (core/panels.py remove_panels), before ``mlr.reset()``
-    discards them."""
+    discards them. A session open read-only (``mlr.read_only``) leaves its folder remembered:
+    :func:`open_session` opens it read-only again (one closed writable is forgotten)."""
+    if mlr.is_open and mlr.home_dir:
+        _remember_read_only(mlr.home_dir, bool(mlr.read_only))
     if mlr.panels:
         from .panels import remove_panels
         remove_panels()

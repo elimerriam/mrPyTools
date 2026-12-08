@@ -1,7 +1,9 @@
 """The GUI's --read-only (the user's decision of 2026-12-02): nothing is written into the session.
 
-core/mlr.py ``mlr.read_only`` is the session-level truth (the GUI's --read-only sets it; the
-session's close clears it). Above the writers, the registry marks what writes
+core/mlr.py ``mlr.read_only`` is the session-level truth (the GUI's --read-only sets it, or a
+script: ``open_session(folder, read_only=True)``; the session's close clears it, but remembers the
+folder, which open_session opens read-only again for the rest of the process -- since
+2026-12-07). Above the writers, the registry marks what writes
 (plugins/registry.py ``writes_session``: every analysis by default, the commands that add scans or
 groups or save mrSession.mat, rules for Spike detection and View/Modify Params & Recompute, the
 makeFlat interrogator) and the window refuses those before they run (``read_only_refusal``,
@@ -68,7 +70,8 @@ def _install(v, **fields):
 def session(tmp_path, monkeypatch):
     """A synthetic session (two scans) in tmp_path/s, its anatomy loaded as a base, and a folder
     beside it (tmp_path/out) for the files written outside it. The session is made read-only by
-    the tests themselves; closed at the end (which clears the flag)."""
+    the tests themselves; closed at the end (which clears the flag; conftest forgets the folder
+    before the next test)."""
     from _session_factory import make_session
     from mrpytools.io.anat import load_anat
     rng = np.random.default_rng(0)
@@ -98,15 +101,36 @@ def session(tmp_path, monkeypatch):
 # ----------------------------------------------------------------------------------------------
 # the flag and the message
 # ----------------------------------------------------------------------------------------------
-def test_the_flag_belongs_to_the_session(session):
+def test_the_flag_sticks_to_the_folder(session):
+    """Since 2026-12-07 (mrDispOverlay's window from scripts) read-only sticks to the folder for
+    the process: a session closed read-only is opened read-only again -- by open_session, and by
+    mr_globals / new_view when they open the current folder's session themselves -- until
+    open_session(folder, read_only=False); one closed writable is forgotten."""
     v, root, _ = session
     assert mlr.read_only is False                 # (open_session: writable)
     mlr.read_only = True
-    open_session(str(root))                       # (opening it again: a new session, writable)
-    assert mlr.read_only is False
-    mlr.read_only = True
+    open_session(str(root))                       # (closes it read-only: opened read-only again)
+    assert mlr.read_only is True
     close_session()
     assert mlr.read_only is False and not mlr.is_open
+    assert M.read_only_folders() == [os.path.realpath(str(root))]
+    open_session(str(root))
+    assert mlr.read_only is True
+    close_session()
+    cwd = os.getcwd()
+    try:
+        os.chdir(str(root))
+        M.mr_globals()                            # (the current folder's session, implicitly)
+        assert mlr.is_open and mlr.read_only is True
+    finally:
+        os.chdir(cwd)
+    open_session(str(root), read_only=False)      # (writable, and forgotten)
+    assert mlr.read_only is False and M.read_only_folders() == []
+    close_session()
+    open_session(str(root))
+    assert mlr.read_only is False
+    open_session(str(root), read_only=True)       # (read-only at once, and remembered)
+    assert mlr.read_only is True and M.read_only_folders() == [os.path.realpath(str(root))]
 
 
 def test_read_only_message():
