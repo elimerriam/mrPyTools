@@ -4,12 +4,13 @@ mrLoadRet window -- which the call opens, as MATLAB's starts mrLoadRet --, or in
 view, into the view's current analysis or into an analysis passed in, and saved when asked.
 
 The help is :func:`mr_disp_overlay`'s docstring (``help(mr_disp_overlay)``, or call it with
-fewer than three arguments, as MATLAB's ``mrDispOverlay`` prints its help); :func:`get_mlr_view`
-returns the open window's view; :func:`wait_for_windows` waits until the windows are closed (a
-script that made several calls with ``block=False``). ``mrDispOverlay`` and ``getMLRView`` are
-the same functions under MATLAB's names. The terminal command ``mrpytools disp-overlay``
-(cli.py) shows NIfTI maps made by other programs: :func:`load_overlay_maps` reads and checks them
-as File > Import > Overlay does (edit/imports.py).
+fewer than three arguments, as MATLAB's ``mrDispOverlay`` prints its help); the user guide
+docs/mr_disp_overlay.md shows the workflow by task, with maps computed from a session's time
+series. :func:`get_mlr_view` returns the open window's view; :func:`wait_for_windows` waits until
+the windows are closed (a script that made several calls with ``block=False``). ``mrDispOverlay``
+and ``getMLRView`` are the same functions under MATLAB's names. The terminal command ``mrpytools
+disp-overlay`` (cli.py) shows NIfTI maps made by other programs: :func:`load_overlay_maps` reads
+and checks them as File > Import > Overlay does (edit/imports.py).
 
 This module has no Qt: the window is opened by gui/show.py (imported only when a window is to
 open; without PySide6 the overlays go into a new view, which is returned, with a warning).
@@ -522,12 +523,23 @@ def _pair(x):
             from e
 
 
+#: mrTools' colormaps of numGrays grays followed by numColors colours (redGreenCmap(numGrays,
+#: numColors), ...): a name given to mr_disp_overlay is made with 0 grays and 256 colours --
+#: viewSet 'overlayCmap''s name(256) gives 256 grays and the 96 colours after them, a mostly
+#: grey overlay (and fails for bicolorCmap and rygbCmap, which need numColors)
+_GRAYS_THEN_COLOURS = ("bicolorCmap", "cmapExtendedHSV", "coolCmap", "hsvDoubleCmap",
+                       "overlapCmap", "redGreenCmap", "rygbCmap")
+
+
 def _colormap(x):
     """A colormap option's value: an n x 3 array; a name (port only) is viewSet 'overlayCmap''s
-    ``name(256)`` (core/colormaps.py eval_colormap)."""
+    ``name(256)`` (core/colormaps.py eval_colormap) -- mrTools' grays-then-colours colormaps
+    (:data:`_GRAYS_THEN_COLOURS`) made with 0 grays and 256 colours."""
     if isinstance(x, str):
-        from ..core.colormaps import eval_colormap
+        from ..core.colormaps import COLORMAP_FUNCTIONS, eval_colormap
         try:
+            if x in _GRAYS_THEN_COLOURS:
+                return np.asarray(COLORMAP_FUNCTIONS[x](0, 256), dtype=float)
             return np.asarray(eval_colormap(x, 256), dtype=float)
         except NotImplementedError as e:
             raise ValueError(f"(mrDispOverlay) cmap {x!r}: {e} -- give an n x 3 array, or a "
@@ -673,6 +685,11 @@ def mr_disp_overlay(overlay=UNSET, scan_num=UNSET, group_num=UNSET, v=None, *arg
     or both. Called with fewer than three arguments, the function prints this help and returns
     ``(None, None)`` (MATLAB: ``help mrDispOverlay``).
 
+    A user guide, organised by task, shows the whole workflow with maps computed from a session's
+    time series -- temporal SNR, the correlation with the stimulus model, a difference between
+    conditions --, the terminal command and what to do when something goes wrong:
+    docs/mr_disp_overlay.md in the repository.
+
     Quick start
     -----------
     In IPython (in the venv: ``pip install ipython`` once, then ``ipython``)::
@@ -682,7 +699,7 @@ def mr_disp_overlay(overlay=UNSET, scan_num=UNSET, group_num=UNSET, v=None, *arg
         from mrpytools.core.view import new_view, view_get
         from mrpytools.analysis.dispoverlay import mr_disp_overlay, get_mlr_view
 
-        open_session("~/data/mysession")              # the session (MATLAB: cd there)
+        open_session("~/data/mysession", read_only=True)   # (MATLAB: cd there) -- nothing written
         v = new_view()
         dims = view_get(v, "scanDims", 1, 2)           # scan 1 of group 2: [x y z]
         m = np.random.rand(*[int(d) for d in np.ravel(dims)])
@@ -691,8 +708,8 @@ def mr_disp_overlay(overlay=UNSET, scan_num=UNSET, group_num=UNSET, v=None, *arg
 
     The prompt comes back at once and the window stays live, as MATLAB's (IPython's Qt event
     loop -- ``%gui qt`` -- is turned on by the first call if no event loop runs; Jupyter the
-    same). ``open_session(folder, read_only=True)`` for data that must not change (closing the
-    window then writes nothing, not even mrLastView.mat).
+    same). ``read_only=True``: closing the window writes nothing, not even mrLastView.mat; leave
+    it out only for a session of your own that may change. The guide: docs/mr_disp_overlay.md.
 
     In a plain script (``python myscript.py``) each call that opens the window waits until it is
     closed, as matplotlib's ``show()`` does -- so a script shows its maps in one call::
@@ -773,11 +790,15 @@ def mr_disp_overlay(overlay=UNSET, scan_num=UNSET, group_num=UNSET, v=None, *arg
       waits). Several calls in a script: ``block=False``, then :func:`wait_for_windows`. Tests
       use ``block=False``.
 
-    **Closing the window** is mrQuit for the session, as in MATLAB: mrLastView.mat is saved
-    (unless the session is read-only) and the session is closed -- the views a script made on
-    it are gone too; after a call that waited, the returned view is None. A later call opens a
-    session again: the current folder's when it holds one (MATLAB's mrGlobals), else
-    ``open_session(folder)`` first. A
+    **Closing the last window** (or File > Quit, which closes them all) is mrQuit for the
+    session: mrLastView.mat is saved (unless the session is read-only) and the session is closed
+    -- the views a script made on it are gone too; after a call that waited, the returned view
+    is None. (Closing one of several windows closes only it, nothing saved; MATLAB's close
+    button quits them all.) Open the session again yourself before a later call --
+    ``open_session(folder, read_only=True)``, then ``v = new_view()``: a call with no session
+    open takes the current folder's (MATLAB's mrGlobals) -- read-only once a session was open
+    read-only in the process (core/mlr.py mr_globals) --, so start IPython or a script outside
+    session folders. A
     session open read-only (``open_session(folder, read_only=True)``, or ``mlr.read_only =
     True`` after ``open_session``) gives a read-only window (nothing written, mrLastView.mat not
     saved; ``mrpytools gui --read-only``'s behaviour) -- and stays read-only: its folder is
@@ -840,8 +861,10 @@ def mr_disp_overlay(overlay=UNSET, scan_num=UNSET, group_num=UNSET, v=None, *arg
         The colormap: an n x 3 array (default: the brightest 256 colours of hot(312) -- MATLAB's
         "a little bit less on the dark end"); a list of them, one per overlay (the missing ones
         the first's). Port only: a colormap name ('jet', 'gray', 'hot', mrTools' 'redGreenCmap',
-        ...), evaluated as viewSet 'overlayCmap' does (``name(256)``); a name not known is
-        refused.
+        ...), evaluated as viewSet 'overlayCmap' does (``name(256)``) -- except mrTools'
+        colormaps of grays then colours (redGreenCmap, coolCmap, hsvDoubleCmap, overlapCmap,
+        cmapExtendedHSV, bicolorCmap, rygbCmap), made with 0 grays and 256 colours (``name(256)``
+        would give 256 grays and 96 colours after them); a name not known is refused.
     colormapType
         'setRangeToMax' (default), 'normal', 'setRangeToMaxAroundZero', ...; a list (or a numpy
         array of texts), one per overlay.

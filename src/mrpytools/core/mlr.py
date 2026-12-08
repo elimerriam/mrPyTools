@@ -52,7 +52,9 @@ read-only (and forgets it when it closes writable), and :func:`open_session` -- 
 :func:`mr_globals` or ``new_view`` open the current folder's session by themselves, e.g. after
 the last window or the last view closed the session -- opens a remembered folder read-only again,
 with a warning saying so; ``open_session(folder, read_only=False)`` makes it writable (and
-forgets it). (Until 2026-12-07 the flag went with the session: a script's second window, or a
+forgets it). Once any session closed read-only in the process, :func:`mr_globals` opens every
+folder read-only (with a warning): a script whose window closed its session must not reopen the
+current folder's session -- maybe another one -- writable (2026-12-08). (Until 2026-12-07 the flag went with the session: a script's second window, or a
 call after the session closed, was writable again -- and closing that window wrote
 mrLastView.mat.) The window refuses the commands that would write before their dialogs, with
 :func:`read_only_message` in the status bar (plugins/registry.py ``writes_session``,
@@ -387,7 +389,12 @@ def open_session(home_dir, read_only=None) -> MLRState:
 def mr_globals(home_dir=None) -> MLRState:
     """mrGlobals: make sure a session is loaded (from ``home_dir`` or the current directory).
     Through :func:`open_session` (``read_only`` None): a folder whose session closed read-only
-    earlier in this process is opened read-only again."""
+    earlier in this process is opened read-only again -- and so is any other folder once some
+    session closed read-only in this process (port only, 2026-12-08), with a warning: a script
+    that opened one session read-only by path, whose window was then closed, would otherwise
+    open the current folder's session -- another one, writable -- at its next call (and closing
+    that window wrote its mrLastView.mat). ``open_session(folder, read_only=False)`` opens a
+    folder writable."""
     if home_dir is None:
         if mlr.is_open:
             return mlr
@@ -396,7 +403,15 @@ def mr_globals(home_dir=None) -> MLRState:
     if mlr.is_open and mlr.home_dir == home_dir:
         return mlr
     if os.path.isfile(os.path.join(home_dir, "mrSession.mat")):
-        open_session(home_dir)
+        if _read_only_folders and not _remembered_read_only(home_dir):
+            others = ", ".join(read_only_folders())
+            open_session(home_dir, read_only=True)
+            mlr.warn(f"(mrGlobals) No session was open: opened the current folder's session, "
+                     f"{home_dir}, read-only -- a session was open read-only earlier in this "
+                     f"process ({others}). To work on a session open it yourself: "
+                     f"open_session(<folder>, read_only=True), or read_only=False to write")
+        else:
+            open_session(home_dir)
     return mlr
 
 

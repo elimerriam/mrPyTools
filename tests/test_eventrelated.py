@@ -272,6 +272,17 @@ def test_event_related_matches_a_plain_least_squares_fit(syn_view):
         assert np.abs(got - beta).max() < 1e-4
 
 
+def test_load_scan_takes_a_group_name(syn_view):
+    """loadScan's group as a name, as MATLAB's viewGets take it (the port crashed: float('Raw'),
+    found writing docs/mr_disp_overlay.md, 2026-12-08): the same data, d.groupNum the number."""
+    by_number = load_scan(syn_view, 1, 1, None)
+    by_name = load_scan(syn_view, 1, "Raw", None)
+    assert by_name.groupNum == by_number.groupNum == 1.0
+    np.testing.assert_array_equal(np.asarray(by_name.data), np.asarray(by_number.data))
+    with pytest.raises(ValueError, match="No group Nowhere"):
+        load_scan(syn_view, 1, "Nowhere", None)
+
+
 def test_event_related_saves_a_loadable_analysis(syn_view, tmp_path):
     from mrpytools.analysis.eventrelated import event_related
     event_related(syn_view, _driver_params(syn_view), stimvol=STIMVOL, save=True, verbose=False)

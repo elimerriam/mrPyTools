@@ -63,7 +63,10 @@ def make_mini_session(root, prf_session_dir, scans=(1, 2), box=BOX):
     warn = mlr.warn
     mlr.warn = lambda m: None
     try:
-        mr_init(sp, gp, home_dir=root)
+        # (no-GUI: mrReadme's question takes its default under whatever interface is installed)
+        from mrpytools.core.ui import HeadlessUI, use_ui
+        with use_ui(HeadlessUI()):
+            mr_init(sp, gp, home_dir=root)
     finally:
         mlr.warn = warn
     open_session(root)

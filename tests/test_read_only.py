@@ -133,6 +133,49 @@ def test_the_flag_sticks_to_the_folder(session):
     assert mlr.read_only is True and M.read_only_folders() == [os.path.realpath(str(root))]
 
 
+def test_an_implicit_open_after_a_read_only_session_is_read_only(session, tmp_path):
+    """Once a session closed read-only in the process, mr_globals (new_view, mr_disp_overlay's
+    window when no session is open) opens ANY folder read-only, with a warning naming the
+    folders: a script that opened one session read-only by path, whose window then closed the
+    session, would otherwise open the current folder's -- another session, writable -- at its
+    next call (the technical review of docs/mr_disp_overlay.md, 2026-12-08). Before any
+    read-only session, an implicit open is writable as always; open_session(...,
+    read_only=False) still writes."""
+    from _session_factory import make_session
+    from mrpytools.core.view import new_view
+    v, root, _ = session
+    other = tmp_path / "other"
+    rng = np.random.default_rng(1)
+    make_session(str(other), [rng.normal(100, 5, (2, 2, 2, 4)).astype(np.float32)])
+    close_session()
+    cwd = os.getcwd()
+    warned = []
+    try:
+        os.chdir(str(other))
+        M.mr_globals()                            # (no read-only session yet: writable)
+        assert mlr.is_open and mlr.read_only is False
+        close_session()
+        open_session(str(root), read_only=True)
+        close_session()                           # (as the window's mrQuit)
+        saved_warn = mlr.warn
+        mlr.warn = warned.append
+        try:
+            w = new_view()                        # (the current folder: 'other')
+        finally:
+            mlr.warn = saved_warn
+        assert w is not None and mlr.home_dir == os.path.abspath(str(other))
+        assert mlr.read_only is True
+        assert len(warned) == 1 and warned[0].startswith(
+            f"(mrGlobals) No session was open: opened the current folder's session, "
+            f"{os.path.abspath(str(other))}, read-only") and os.path.realpath(str(root)) in warned[0]
+        with pytest.raises(ReadOnlySessionError):
+            check_writable(what="x")
+        open_session(str(other), read_only=False)
+        assert mlr.read_only is False
+    finally:
+        os.chdir(cwd)
+
+
 def test_read_only_message():
     assert read_only_message("Correlation analysis") == (
         "Correlation analysis: not run -- the session is open read-only (--read-only), and "

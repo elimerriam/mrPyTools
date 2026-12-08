@@ -544,11 +544,17 @@ def load_scan(v, scan=None, group=None, slice_num=None, precision="double", x=No
 
     ``slice_num`` is None for all slices, a ``[first, last]`` pair, or 0 to skip the data.
     Junk frames are removed. ``d.dicom`` is not set (load_scan does not set it; viewGet 'dicom' is ported since 2026-11-29).
+    ``group`` may be a group's name, as MATLAB's viewGets take it ('Raw'); ``d.groupNum`` is
+    then its number (MATLAB keeps the name there; the port crashed on a name until 2026-12-08).
     """
     if scan is None:
         scan = view_get(v, "curScan")
     if group is None:
         group = view_get(v, "curGroup")
+    if isinstance(group, str):
+        name, group = group, view_get(v, "groupNum", group)
+        if is_empty(group):
+            raise ValueError(f"(loadScan) No group {name}")
     d = MatStruct()
     d.ver = 4.5
     d.scanNum = float(scan)

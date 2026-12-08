@@ -15,6 +15,11 @@ mrTools opens as before.
 | [4. Event-related analysis](04_event_related.md) | link the runs to their mgl stimfiles (or to files of event times), concatenate the runs, estimate the response to each condition by deconvolution, look at the r2 map and at the responses of a voxel and of an ROI, and read them in a script |
 | [5. GLM analysis](05_glm.md) | estimate each condition's response with an HRF (GLM analysis (v2)), test contrasts (T-tests) and an F-test, correct for multiple comparisons (FDR, FWE), read the statistic overlays and glmPlot, run and read the analysis in a script; then other HRF models, ROI analyses and tests, and the GLM's other interrogators |
 
+To show maps you compute yourself in Python -- a temporal SNR, a correlation with the stimulus,
+a difference between conditions -- in the mrLoadRet window, see the user guide
+[Showing your own maps in the mrLoadRet window: mr_disp_overlay](../mr_disp_overlay.md), which
+continues with the session of tutorials 4 and 5.
+
 ## Conventions
 
 Commands to type in a terminal are shown in boxes like this one, one command per line:

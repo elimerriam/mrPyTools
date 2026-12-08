@@ -137,6 +137,14 @@ def test_names_values_and_colormap_names(sess, headless_ui):
     from mrpytools.core.colormaps import eval_colormap
     _, a = mr_disp_overlay(m, 1, 1, v, overlayName="j", cmap="jet")    # a name (port only)
     np.testing.assert_array_equal(as_list(a.overlays)[-1].colormap, eval_colormap("jet", 256))
+    # mrTools' grays-then-colours colormaps by name: 0 grays and 256 colours (name(256), viewSet
+    # 'overlayCmap''s evaluation, gives 256 grays and 96 colours: a mostly grey overlay)
+    from mrpytools.core.colormaps import red_green_cmap, rygb_cmap
+    _, a = mr_disp_overlay(m, 1, 1, v, overlayName="rg", cmap="redGreenCmap")
+    np.testing.assert_array_equal(as_list(a.overlays)[-1].colormap, red_green_cmap(0, 256))
+    assert eval_colormap("redGreenCmap", 256).shape == (352, 3)       # (what it was)
+    _, a = mr_disp_overlay(m, 1, 1, v, overlayName="ry", cmap="rygbCmap")  # (needs numColors)
+    np.testing.assert_array_equal(as_list(a.overlays)[-1].colormap, rygb_cmap(0, 256))
     with pytest.raises(TypeError, match="params must be a struct"):
         mr_disp_overlay(m, 1, 1, v, params=5)
 

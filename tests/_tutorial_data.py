@@ -168,7 +168,8 @@ ER_RUN_STIMFILES = (1, 2, 4, 5)
 # Tutorial 5's second region (EventRelatedSubject(late=True)): left of the first one, with its own
 # region of uniform intensity 120 (which meets ER_UNIFORM at x = 7), a 4 x 6 x 4 block whose
 # response is ER_HRF one frame (1.5 s) later, of the same amplitude for every contrast -- so the
-# canonical HRF fits it poorly (its peak 18 % low, noise-free) and the conditions do not differ
+# canonical HRF fits it poorly (its peak 18 % low, noise-free, for the shape alone -- through
+# tutorial 5's high-pass filter much lower: docs/mr_disp_overlay.md) and the conditions do not differ
 # there. Between the two blocks two voxels respond to nothing (x = 7 and 8; the first ROI starts
 # at x = 8).
 LATE_UNIFORM = (slice(1, 8), slice(7, 17), slice(2, 8))           # intensity 120 (0-based)

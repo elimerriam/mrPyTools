@@ -9,7 +9,22 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-07, session 18: **mrDispOverlay in the window, and `mrpytools
+Last updated: 2026-12-08, session 18 part 2: **his session-18 runs read, and a guide page for
+mr_disp_overlay** -- his runs (Open items 00000 (j)): **dispoverlay_check recorded, 71 of 71**
+(every prediction of MATLAB's behaviour held; manifest recorded), the non-GUI suite **4808
+passed**, the GUI tests **202 of 203**: the one error was test-side -- the session helpers ran
+mr_init under the test's QtUI, so mrReadme's question "Do you want to append any notes?" was a
+real modal box waiting for a click (he had been answering it by hand: 304 s and 223 s on
+2026-12-05, 70 s and 56 s today; most likely also his "frozen" run of 2026-12-06); fixed in
+tests/_session_factory.py, test_setstimfile.py, test_prf_driver.py. **docs/mr_disp_overlay.md**
+(his answers: a task-organised guide page; examples computed from data -- tSNR, correlation with
+the stimulus model, a difference of conditions, a map into erAnal, saving, NIfTI from other
+programs, a figure), tested by tests/test_dispoverlay_guide.py; two reviews applied. Code fixed on
+the way: load_scan with a group name (crashed), cmap names of mrTools' grays-then-colours maps
+(0 grays, 256 colours), **an implicit open after any read-only session is read-only**
+(core/mlr.py mr_globals: a script whose window closed its session reopened the current folder's
+-- maybe another session -- writable), the CLI help's examples safe when cut ("What session 18
+part 2 did"). Before: 2026-12-07, session 18: **mrDispOverlay in the window, and `mrpytools
 disp-overlay`** (his request: "a port of mrDispOverlay, which is an incredibly useful and
 important tool"; his answers: Decisions, "His answers on mrDispOverlay") -- `mr_disp_overlay(map,
 1, 2)` opens the mrLoadRet window in-process with the map installed (IPython/Jupyter: live, the
@@ -224,6 +239,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-08 (session 18 part 2, the guide page; his runs read): all sixteen parts pass, 4314 passed, 511 skipped (no data folders; dispoverlay compared: 71 of 71). fsync slow again: the sitecustomize.py below, removed afterwards.
    On 2026-12-07 (session 18, mrDispOverlay): all sixteen parts pass, 4228 passed, 582 skipped (no data folders; the 71 dispoverlay reference tests wait for his MATLAB run). The VM's fsync was slow again: the sitecustomize.py of the next line, removed afterwards.
    On 2026-12-06 (session 17, tutorial 5): all sixteen parts pass, 4185 passed, 511 skipped (no data folders). The VM's fsync took ~0.4 s that night (a-d 2 min 50 s, mostly waiting): a `sitecustomize.py` with `os.fsync = lambda fd: None` in /tmp/pp-<uid> (sandbox only, removed afterwards) brought the parts back to their usual times.
    On 2026-12-06 (session 16 part 2, Averages warned about; his stimvol run read): all sixteen parts pass, 4154 passed, 511 skipped (no data folders; stimvol compared: 55 of 55).
@@ -276,9 +292,56 @@ MATLAB's to 3e-16); next the click-through.
    `open_session(folder, read_only=True)` or sets `mlr.read_only = True` itself -- since
    2026-12-07 read-only then sticks to the folder for the rest of the process (core/mlr.py: a
    session closed read-only is opened read-only again, by open_session, mr_globals or new_view,
-   with a warning; `open_session(folder, read_only=False)` undoes it); ask before deleting anything in
+   with a warning; `open_session(folder, read_only=False)` undoes it; and since 2026-12-08, once
+   any session closed read-only, mr_globals / new_view open EVERY folder read-only); scripts and
+   IPython belong outside session folders; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 18 part 2 did (2026-12-08): his runs read; the mr_disp_overlay guide page
+
+- **His runs** (Open items 00000 (j)): dispoverlay_check in MATLAB R2025b (10:17, recorded in
+  the manifest): **71 of 71** reference tests -- every prediction held (the second review had
+  corrected three before his run); the non-GUI suite (09:25-09:44, session18.xml): **4808
+  passed**, 0 failed; the GUI tests (09:18-09:25, gui18.xml): **202 of 203**, the 11 new
+  mrDispOverlay tests among them. The error -- test_set_stimfiles_dialog_shows_each_scan_and_
+  links_the_choices, "modal dialog(s) left open over 120 s, closed by the watchdog: ['QMessageBox']"
+  -- was test-side: tests/test_setstimfile.py's make_session (also _session_factory.make_session,
+  test_prf_driver.make_mini_session) runs mr_init under whatever interface the test installed;
+  under test_gui.py's bare_ui (a QtUI) mrReadme's "Do you want to append any notes?" was a real
+  modal box waiting for a click. He had been answering it by hand: the junit times show 304 s and
+  223 s (2026-12-05) and 70 s and 56 s today (the two other set-stimfile tests and
+  test_graph_window_draws_glm_plot_markers_and_legends); his run of 2026-12-06 that "froze" in
+  test_gui.py most likely waited for it. Fixed: the helpers run mr_init under a HeadlessUI of
+  their own (questions take their defaults); a Qt-free test guards it.
+- **docs/mr_disp_overlay.md** (his request: "a documentation page devoted to using
+  mr_disp_overlay"; his answers: a task-organised **guide page**, **examples computed from data**):
+  setup (venv, `pip install ipython`, start outside session folders), read-only exploring, a
+  quick start (tSNR in IPython), where the map goes, recipes each with a "Needs:" line (tSNR of
+  every run, correlation with the stimulus model, a difference of conditions, into erAnal,
+  saving, `mrpytools disp-overlay` for NIfTI from other programs, a figure with
+  vispy.io.write_png), where to call it from, every option, returns, MATLAB notes,
+  troubleshooting, "Where the numbers come from" (696 lines). tests/test_dispoverlay_guide.py
+  (12 tests): every block runs unchanged on tutorial 4-5's synthetic subject with a fake window
+  (which writes mrLastView.mat as mrQuit does), each recipe after only its declared Needs, the
+  maps against the truth with derived bounds (tSNR chi bounds; r's null spread 1/sqrt(480) and
+  the analytic AR(1) factor 1.220; the estimates' shape bias -- 3-4 % low through the default
+  processing, 2-7 % high with 'Detrend only' --; the late region's shortfall mostly the high-pass
+  filter), the CLI lines (every prefix of each must carry --read-only or --save-name), names and
+  messages, the figure's PNG. Two Fable reviews (newcomer 6 blockers + ~30; technical: statistics
+  bias statements, two now-wrong statements, safety, test gaps) applied by a Fable fixer.
+- **Code fixed** (found while writing / reviewing): `load_scan(v, scan, "Raw")` crashed on a
+  group name (float('Raw')) -- now its number, MATLAB keeps the name in d.groupNum (differences
+  row); `cmap` by name for mrTools' grays-then-colours colormaps (redGreenCmap, coolCmap,
+  hsvDoubleCmap, overlapCmap, cmapExtendedHSV, bicolorCmap, rygbCmap) made with 0 grays and 256
+  colours (name(256) gave 256 grays + 96 colours: a mostly grey overlay; bicolorCmap / rygbCmap
+  failed); **core/mlr.py mr_globals: once any session closed read-only in the process, an
+  implicit open (new_view, mr_disp_overlay's window with no session open) opens every folder
+  read-only, with a warning** -- the technical reviewer showed a script whose read-only window
+  closed its session reopening the current folder's (another session) writable at its next call;
+  `mrpytools disp-overlay --help`'s examples now start with --read-only / --save-name (safe when
+  cut); mr_disp_overlay's docstring quick start opens read-only, and "closing the last window".
+- Suite: all sixteen parts pass, 4314 passed, 511 skipped (dispoverlay compared: 71 of 71).
 
 ## What session 18 did (2026-12-07): mrDispOverlay in the window; `mrpytools disp-overlay`
 
@@ -1599,7 +1662,7 @@ their four failures):
 | validation infrastructure | reference status at the end of every run, `--require-reference`, manifest, ref.meta; the data guard; tools/sandbox_gl (vispy rendering in the sandbox, session 9) |
 | setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his Mac's tests pass (GUI 191 of 191; the non-GUI ones 281 of 281 at 3a0d7dc); **the click-through pending** (Open items 00000 (f)) |
 | loadROITSeries | **ported with every option** (session 15 part 5, 2026-12-05): io/roitseries.py `load_roi_tseries` = `loadROITSeries` (names, files, paths, numbers, structs, lists, the ROI dialog; scan lists; groups by number or name; loadType block/vox/none, keepNAN, matchScanNum/matchGroupNum, straightXform as Python keywords or MATLAB's getArgs strings; MATLAB's messages and return shapes), its docstring the extensive help; core/getargs.py (getArgs), get_roi_coordinates_matching; his two answers (the view's ROIs untouched; matched voxels outside the scan NaN); API only. **validated against his MATLAB** (loadroitseries_check, 87 cases, 2026-12-05 21:43: 85 of 85 reference tests after the disppercent line followed his path's mgl disppercent); his read of the help pending (Open items 00000 (g)) |
-| mrDispOverlay | **shows maps in the window** (session 18, 2026-12-07): `mr_disp_overlay(map, scan, group)` opens the mrLoadRet window in-process (IPython / Jupyter live; a script waits, or `block=False` + `wait_for_windows()`), `get_mlr_view()`, every MATLAB option (keywords or evalargs strings), `mrpytools disp-overlay` for NIfTI maps made by other programs; read-only sticks to the folder (core/mlr.py); save_analysis prints 'Saving <file>...done'. Sandbox tests pass; **his GUI tests, the non-GUI suite, dispoverlay_check in MATLAB and the click-through (IPython, a script, the CLI, the osx experiment) pending** (Open items 00000 (j)) |
+| mrDispOverlay | **shows maps in the window** (session 18, 2026-12-07): `mr_disp_overlay(map, scan, group)` opens the mrLoadRet window in-process (IPython / Jupyter live; a script waits, or `block=False` + `wait_for_windows()`), `get_mlr_view()`, every MATLAB option (keywords or evalargs strings), `mrpytools disp-overlay` for NIfTI maps made by other programs; read-only sticks to the folder (core/mlr.py); save_analysis prints 'Saving <file>...done'. **Validated against his MATLAB** (dispoverlay_check, 2026-12-08: 71 of 71); his GUI tests pass (202 of 203, the error test-side and fixed) and the non-GUI suite (4808). **The guide: docs/mr_disp_overlay.md** (session 18 part 2). **Left**: three GUI tests and the guide's test re-run, his read of the guide and a click-through (Open items 00000 (j)) |
 | tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Tutorial 5, GLM_v2 (everything: core path, then HRF models, ROI tests, interrogators), since session 17 (2026-12-06), tested end to end (his runs and read: Open items 00000 (i)). Next candidates: retinotopy/corAnal, pRF, surfaces and flat maps |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
@@ -1784,6 +1847,21 @@ their four failures):
    above with `mr_disp_overlay(m, 1, 3, block=False)`: is the window drawn and does it answer
    clicks while the prompt waits? (If yes, 'osx' on macOS could be treated as 'qt'.) Open to his
    veto: the calls in Decisions, "His answers on mrDispOverlay".
+   DONE 2026-12-08 ("What session 18 part 2 did"): the GUI tests 202 of 203 (09:18-09:25; the one
+   error test-side, fixed: mrReadme's question under bare_ui), the non-GUI suite 4808 passed
+   (09:25-09:44), dispoverlay_check (10:17; recorded) and its reference test 71 of 71 (10:18).
+   **Left**: (1) the three tests that waited for his click, and the new guide's test (its figure
+   writes a real PNG with his vispy), venv active:
+   ```
+   python -m pytest -m gui tests/test_gui.py -k "set_stimfiles or glm_plot_markers" -rs --junitxml=validation/out/gui18b.xml
+   ```
+   ```
+   python -m pytest tests/test_dispoverlay_guide.py tests/test_setstimfile.py tests/test_read_only.py tests/test_eventrelated.py tests/test_dispoverlay.py -rs --junitxml=validation/out/session18b.xml
+   ```
+   (no dialog should appear; the first command's tests take seconds, not minutes); (2) his read of
+   docs/mr_disp_overlay.md and a click-through of its quick start on his example data, read-only
+   (IPython from his home folder, as the page's setup says), the script above, the CLI line and
+   the osx experiment.
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -3002,6 +3080,16 @@ manifest).
   `open_session(folder, read_only=...)`); **save_analysis prints MATLAB's 'Saving
   <file>...done'** for every analysis; the CLI's defaults (scan 1, group 1, an existing save file
   refused without --overwrite, --read-only with --save-name refused).
+- **His answers on the mr_disp_overlay guide, 2026-12-08** (session 18 part 2; both my
+  recommendation): **a task-organised user guide page**, docs/mr_disp_overlay.md (not a tutorial
+  6), with **examples computed from data** (tSNR, correlation with the stimulus model, a
+  difference of conditions), tested like the tutorials. Main-session calls open to his veto: once
+  any session closed read-only in the process, an implicit open (mr_globals: new_view,
+  mr_disp_overlay's window with no session open) is read-only for every folder, with a warning
+  (core/mlr.py); `load_scan` with a group name puts the number into d.groupNum (MATLAB the name);
+  cmap names of mrTools' grays-then-colours colormaps give 0 grays and 256 colours; the page's
+  figure recipe uses vispy.io.write_png (matplotlib is not in his venv); the page's length (696
+  lines, the reviews' additions included).
 - **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
   pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
   point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;
@@ -3262,6 +3350,7 @@ recorded ones.
 | setStimfile, groupInfo's text, scanInfo's stimfile rows (session 15 part 3) | setstimfile_check.m (his run, 2026-12-05 15:31: MATLAB R2025b, the lab's gru setStimfile.m) | 25 tests: groupInfo's printouts, setStimfile's text and saved links in 22 cases (its traps as predicted, the port's fixes compared case by case), scanInfo's rows -- after one fix (an unknown group's two lines, session 15 part 4) |
 | loadROITSeries with every option, getROICoordinates' struct form, getROICoordinatesMatching, getArgs (session 15 part 5) | loadroitseries_check.m (his run, 2026-12-05 21:43: MATLAB R2025b, mgl's disppercent on his path) | 85 tests over 87 cases: printouts line by line, every field of every struct returned (coordinates, time series, transforms, concatInfo, framePeriod, nFrames), MATLAB's 19 crashes, the matlab=True switches, MATLAB's side effect on the view's ROIs -- after the port's progress line followed mgl's disppercent |
 | getStimvol's stimfiles of every kind (event times, AFNI, stimvol, mgl), concatenations, averages, volTrigRatio, supersampling (session 16) | stimvol_check.m (his run, 2026-12-06 12:52: MATLAB R2025b) | 55 tests over 52 cases: stimvols, names, durations and messages as MATLAB's; MATLAB's misplaced events for a run without a stimfile and its 11 crashes, each where predicted; an average whose stimfiles differ: MATLAB's events, the port's warning added |
+| mrDispOverlay's installs and returns, getMLRView, evalargs' option strings (session 18) | dispoverlay_check.m (his run, 2026-12-08 10:17: MATLAB R2025b) | 71 tests over 66 cases: every overlay and analysis field, the saved file and its variable, the view afterwards, the messages (mgl's disppercent with a warning inside it), MATLAB's 10 crashes and its own error, each where predicted -- after a second review corrected three predictions before his run |
 
 ## Archive: notes from sessions 1–10
 

@@ -494,6 +494,20 @@
       "script": "stimvol_check.m",
       "arguments": [],
       "recorded": "2026-12-06 12:59:08-05:00"
+    },
+    "dispoverlay": {
+      "file": "reference_dispoverlay.mat",
+      "sha256": "c0a2e4d3512a1c40f6cbdac7d810d80b886f88981dde821b7cd652aae27c5cf6",
+      "size": 187744,
+      "created": "2026-12-08 10:17:55",
+      "platform": "MACA64",
+      "matlab_version": "25.2.0.3360999 (R2025b) Update 7",
+      "mrtools_commit": "987169c094e49172719e07bc090db6f5ec74ab0b",
+      "mrtools_modified": false,
+      "mrpytools_commit": "392f2bc75687c859ea419d3807b9f2cc8cc8c815",
+      "script": "dispoverlay_check.m",
+      "arguments": [],
+      "recorded": "2026-12-08 10:28:44-05:00"
     }
   }
 }

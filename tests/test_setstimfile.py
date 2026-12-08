@@ -18,6 +18,7 @@ import pytest
 
 from mrpytools.core.mlr import mlr, open_session
 from mrpytools.core.mrinit import mr_init
+from mrpytools.core.ui import HeadlessUI, use_ui
 from mrpytools.core.view import delete_view, new_view, view_get, view_set
 from mrpytools.edit import setstimfile as SS
 from mrpytools.edit.info import group_info_lines
@@ -79,12 +80,16 @@ def make_session(root, frames=FRAMES, stimfiles=STIM, extras=True, junk=JUNK):
     saved_warn = mlr.warn
     mlr.warn = lambda m: None
     try:
-        sp, gp = mr_init(home_dir=root, just_get_params=True, default_params=True)
-        junk = [junk[k] if k < len(junk) else 0 for k in range(n)]
-        gp.update(description=[DESCRIPTIONS[k] if k < len(DESCRIPTIONS) else f"scan {k + 1}"
-                               for k in range(n)],
-                  junkFrames=junk, nFrames=[f - j for f, j in zip(frames, junk)])
-        mr_init(sp, gp, home_dir=root)
+        # (under a no-GUI interface of its own: mrReadme's question 'Do you want to append any
+        #  notes?' takes its default whatever interface the test installed -- under test_gui.py's
+        #  bare_ui it was a real modal message box waiting for a click)
+        with use_ui(HeadlessUI()):
+            sp, gp = mr_init(home_dir=root, just_get_params=True, default_params=True)
+            junk = [junk[k] if k < len(junk) else 0 for k in range(n)]
+            gp.update(description=[DESCRIPTIONS[k] if k < len(DESCRIPTIONS) else f"scan {k + 1}"
+                                   for k in range(n)],
+                      junkFrames=junk, nFrames=[f - j for f, j in zip(frames, junk)])
+            mr_init(sp, gp, home_dir=root)
     finally:
         mlr.warn = saved_warn
     etc = os.path.join(root, "Etc")
@@ -1127,6 +1132,31 @@ def tutorial_like(root, volumes=(20, 20, 2, 20, 20), frames=(20, 20, 20, 20), ju
 
 def stim_name(k):
     return f"261211_stim{k:02d}.mat"
+
+
+def test_session_helpers_ask_nothing_of_the_installed_interface(tmp_path):
+    """The helpers that build sessions with mr_init -- this module's make_session (and
+    tutorial_like), tests/_session_factory.py's make_session -- run it under a no-GUI interface of
+    their own: mrReadme's question 'Do you want to append any notes?' must not reach the interface
+    a test installed. Under test_gui.py's bare_ui (a QtUI) it was a real modal message box that
+    waited for a click: his GUI runs answered it by hand (2026-12-05: 304 s and 223 s; 2026-12-08:
+    70 s and 56 s) or the 120 s watchdog closed it (2026-12-08) -- and his run of 2026-12-06 that
+    seemed frozen in tests/test_gui.py most likely waited for it. Readme.txt is still written."""
+    from _session_factory import make_session as factory_session
+    from mrpytools.core.ui import HeadlessUI, use_ui
+
+    class NoQuestions(HeadlessUI):
+        def ask_question(self, question, choices, default=None):
+            raise AssertionError(f"a session helper asked the test's interface: {question!r}")
+
+    with use_ui(NoQuestions()):
+        root = make_session(tmp_path / "s")
+        assert os.path.isfile(os.path.join(root, "Readme.txt"))
+        root = tutorial_like(tmp_path / "t", volumes=(4, 4), frames=(4, 4), junk=(0, 0))
+        assert os.path.isfile(os.path.join(root, "Readme.txt"))
+        v = factory_session(str(tmp_path / "f"), [np.zeros((2, 2, 2, 3), np.float32)])
+        assert v is not None and os.path.isfile(str(tmp_path / "f" / "Readme.txt"))
+        delete_view(v)
 
 
 def test_stimfile_volumes():

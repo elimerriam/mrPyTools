@@ -8,6 +8,12 @@ for the detailed specs extracted from the MATLAB source.
 **New to mrPyTools?** Start with the [tutorials](docs/tutorials/README.md). The first one makes a
 session from your NIfTI files (`mrpytools init`, MATLAB's mrInit with its dialogs) and opens it.
 
+**Your own maps in the mrLoadRet window** (MATLAB's mrDispOverlay): the user guide
+[docs/mr_disp_overlay.md](docs/mr_disp_overlay.md) -- compute a map from a session's time series
+in Python (temporal SNR, correlation with the stimulus model, a difference between conditions),
+look at it in the window, click to interrogate it; maps made by other programs with `mrpytools
+disp-overlay`.
+
 **Status:** see HANDOFF.md (current state, open items, how to run the tests). Validated against MATLAB: file I/O, the view model with all of viewGet/viewSet, mrInit, the reference renderer, corAnal, event-related analysis, the canonical-HRF GLM, motion compensation, the surface, FreeSurfer and flat imports, makeFlat, and (2026-11-27) the Plots menu, spike detection and Display EPI Images, Combine/Transform Overlays, File > Import / Export and the 3D Viewer, (2026-11-28) the mlrAnatomy plugin, and (2026-11-29) GLM_v2's GLM analysis, its dialogs, glmPlot and interrogators. The mrLoadRet window (PySide6 + vispy): `python -m mrpytools.gui <session> --read-only`.
 
 | module | MATLAB counterpart |
@@ -775,7 +781,9 @@ mrDispOverlay (mrLoadRet/Analysis/QuickAnalysis/mrDispOverlay.m) shows a map com
 as an overlay in the mrLoadRet window; the port is src/mrpytools/analysis/dispoverlay.py
 (`mr_disp_overlay`, also as `mrDispOverlay`; its docstring is the full help) with
 src/mrpytools/gui/show.py for the window, `get_mlr_view` (getMLRView) for the open window's view
-and `wait_for_windows` for the end of a script. In IPython or Jupyter the window stays live and
+and `wait_for_windows` for the end of a script. **How to use it** -- by task, with maps computed
+from a session's time series and the terminal command -- is the user guide
+[docs/mr_disp_overlay.md](docs/mr_disp_overlay.md). In IPython or Jupyter the window stays live and
 the prompt comes back (the first call turns IPython's Qt event loop on -- `%gui qt` -- when no
 event loop runs). IPython is not in the venv by default: `pip install ipython` there once, then
 `ipython`. In IPython, on the example data read-only -- nothing is written, not even

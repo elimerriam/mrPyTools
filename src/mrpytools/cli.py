@@ -692,16 +692,18 @@ overlay names: --overlay-names, one per overlay (the missing ones <first name>2,
 --name (also spelt --overlay-name); by default the files' names without their extensions
 ('<name> (frame k)' for the frames of a 4-D file).
 
-Put the options after the files (--scan takes several numbers). Negative numbers for --range
-and --clip may be written as -5, -0.5 or -5e-1.
+Give --read-only (or --save-name NAME) first, right after disp-overlay: a line cut short then
+stays harmless (a window without them writes mrLastView.mat into the session when it is
+closed -- for your own sessions only). Options that take several values (--scan 1 2,
+--overlay-names) go after the files. Negative numbers for --range and --clip may be written as
+-5, -0.5 or -5e-1. The guide: docs/mr_disp_overlay.md.
 
 examples:
-  mrpytools disp-overlay ~/data/mysession zstat1.nii.gz --scan 1 --group MotionComp
-  mrpytools disp-overlay ~/data/mysession map.nii --scan 1 --group Raw --name myMap
-  mrpytools disp-overlay ~/data/mysession tstat.nii --group 2 --range -5 5 --clip 2 -2 --colormap-type setRangeToMaxAroundZero
-  mrpytools disp-overlay ~/data/mysession run1_r2.nii run2_r2.nii --scan 1 2 --name r2
-  mrpytools disp-overlay ~/data/mysession betas.nii --save-name betaAnal --anal-name betas
-  mrpytools disp-overlay ~/data/mysession zstat1.nii.gz --read-only
+  mrpytools disp-overlay --read-only ~/data/mysession zstat1.nii.gz --scan 1 --group MotionComp
+  mrpytools disp-overlay --read-only ~/data/mysession map.nii --scan 1 --group Raw --name myMap
+  mrpytools disp-overlay --read-only ~/data/mysession tstat.nii --group 2 --range -5 5 --clip 2 -2 --colormap-type setRangeToMaxAroundZero
+  mrpytools disp-overlay --read-only ~/data/mysession run1_r2.nii run2_r2.nii --scan 1 2 --name r2
+  mrpytools disp-overlay --save-name betaAnal --anal-name betas ~/data/mysession betas.nii
 
 exit status: 0 the window was closed (or the analysis saved); 1 refused -- before anything is
 shown or saved: a file that cannot be read or put into the scan, a group or scan the session
