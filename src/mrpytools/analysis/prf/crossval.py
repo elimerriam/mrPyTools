@@ -150,7 +150,8 @@ hipassfilter) as it is; one without hipassfilter divided by its mean, its linear
 taken out, times 100 (pRFFit's percentTSeries) -- of the frames pRFFit is given: the training
 frames in the training call, each held-out run's frames alone for its prediction. A
 concatenation's own junk frames are 0 (concatTSeries removes the component scans' junk frames and
-records them per run in concatInfo.junkFrames / totalJunkedFrames, which the models use per run).
+records them per run in concatInfo.junkFrames / totalJunkedFrames, which the models use per run:
+totalJunkedFrames by default, each model file's own rule with ``matlab=True``).
 
 **Exploding predictions** (:data:`EXTREME_FACTOR`): R2 has no lower bound, so one held-out run
 whose prediction explodes can dominate an ROI mean (one voxel of 100 at R2 = -250 on one run

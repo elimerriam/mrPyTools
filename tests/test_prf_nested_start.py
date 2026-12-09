@@ -12,7 +12,8 @@ fitted from the Gaussian's fitted point, and the better end is kept.
    divNorms, whose ``(gc*p+ + ac)/dc - ac/dc`` rounds (within 1e-12 of the scale; measured
    3e-14 with a concatenation's filtering); a single scan and a concatenation, the canonical HRF
    and library kernels, single and double products. None for pRF_gaussian itself and wherever a
-   model computes other frames than the Gaussian (junk frames dropped). The point lies inside
+   model computes other frames than the Gaussian (with matlab=True the junk frames a model file
+   drops and pRF_gaussian.m keeps; by default every model drops the same). The point lies inside
    the model's default constraints (on a bound for the surround gains, DoG-CSS's surround
    amplitude and the elliptical sigmaRatio: documented).
 2. pRFFit (``nested``): a synthetic voxel whose usual start ends in a local optimum below the
@@ -243,29 +244,39 @@ def test_nested_point_is_the_gaussian(lay):
 
 
 def test_no_nested_point_where_frames_differ():
-    """A concatenation whose stimulus has junk frames the models drop (pRF_gaussian drops none):
+    """A concatenation whose stimulus has junk frames: by default every model drops the runs'
+    totalJunkedFrames (models.Model.junk), pRF_gaussian too, so every model contains the Gaussian
+    there -- a nested point for each, and fit.nested_start_applies says so for the voxels' calls
+    (fit.voxel_concat_info: isConcat true; a scan's own junk frames added to totalJunkedFrames).
+    With matlab=True each file's own rule (models.Model.file_junk): pRF_gaussian drops none, so
     every model that drops them (gaussian-css, -diffs, -divs: junkFrames; gaussian-hdr,
     -DoG-CSS, the divNorms: totalJunkedFrames) does not contain the Gaussian there -- no nested
-    point --, 'gaussian-elliptical' (which drops none) does; fit.nested_start_applies says the
-    same for the voxels' calls (fit.voxel_concat_info: isConcat true; a scan's own junk frames
-    added to totalJunkedFrames)."""
+    point --, 'gaussian-elliptical' (pRF_gaussian's rule: none) does."""
     stim, ci = layout("junk", np.float64)
     op = M.prepare_stim(stim)
     for rf in NESTING:
         fp = fit_params(rf, op, ci, LM)
-        got = M.nested_point(M.get_model(rf), fp, [1.0, 1.0, 1.5])
+        assert M.nested_point(M.get_model(rf), fp, [1.0, 1.0, 1.5]) is not None, rf
+        assert F.nested_start_applies(ftp(rfType=rf, nestedStart="on"), M.prf_model_name(rf), op,
+                                      ci)
+        got = M.nested_point(M.get_model(rf), fp, [1.0, 1.0, 1.5], matlab=True)
         assert (got is not None) == (rf == "gaussian-elliptical"), rf
         assert F.nested_start_applies(ftp(rfType=rf, nestedStart="on"), M.prf_model_name(rf), op,
-                                      ci) == (rf == "gaussian-elliptical")
+                                      ci, matlab=True) == (rf == "gaussian-elliptical")
     stim, ci = layout("single", np.float64)
     for rf in NESTING:
+        for matlab in (False, True):
+            assert F.nested_start_applies(ftp(rfType=rf, nestedStart="on"), M.prf_model_name(rf),
+                                          stim, ci, matlab=matlab)
+        # (a single scan's own junk frames, added to totalJunkedFrames: by default every model
+        # drops them; with matlab=True only the files that drop totalJunkedFrames, which then
+        # differ from pRF_gaussian.m's none)
         assert F.nested_start_applies(ftp(rfType=rf, nestedStart="on"), M.prf_model_name(rf),
-                                      stim, ci)
-        # (a single scan's own junk frames: totalJunkedFrames for the models that drop them)
+                                      stim, ci, 2.0), rf
         drops_total = M.prf_model_name(rf) in ("pRF_gaussianhdr", "pRF_DoG_CSS", "pRF_divNorm",
                                                "pRF_divNormNeural")
         assert F.nested_start_applies(ftp(rfType=rf, nestedStart="on"), M.prf_model_name(rf),
-                                      stim, ci, 2.0) == (not drops_total), rf
+                                      stim, ci, 2.0, matlab=True) == (not drops_total), rf
     vci = F.voxel_concat_info(ci, 2.0)
     assert vci.isConcat is True and float(np.ravel(vci.totalJunkedFrames)[0]) == 2.0
     assert not ci.get("totalJunkedFramesIncludesJunked")

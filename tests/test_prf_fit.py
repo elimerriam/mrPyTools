@@ -430,22 +430,38 @@ def test_parse_args_forms():
 def test_concat_info_quirks():
     """A concatInfo passed in is marked isConcat (MATLAB's pRFFit does so for pRF.m's own single
     scan concatInfo too) -- on a copy: the caller's struct is not changed. Junk frames given are
-    dropped and added to totalJunkedFrames once."""
+    dropped from the series and added to totalJunkedFrames once, and the model drops them too:
+    the stimulus covers every volume of the stimfile, the junk ones included (mrTools'
+    convention: here n stimulus frames, a scan of n - 2 frames after its 2 junk frames) -- by
+    default for every model (models.Model.junk); matlab=True keeps pRF_gaussian.m's rule, which
+    drops none: its model, longer than the run, is resampled from t = 0, before the stimulus'
+    first time (NaN there), and the fit fails (r2 NaN)."""
     stim = bar_stim()
     n = stim[0].im.shape[2]
-    ci = single_concat_info(n)
-    fit0 = first_call(stim, ci, quickPrefit=1)
-    assert fit0.concatInfo.isConcat is True and ci.isConcat is False
-    # (percentTSeries runs before the junk frames are dropped, as in MATLAB: junk at the
-    # baseline leaves the rest's normalisation unchanged)
-    ts = np.concatenate([[100.0, 100.0], 100 + model_series(fit0, [2.5, -1.625, 1.0])])
-    said = []
-    stim2 = [s.copy(deep=False) for s in stim]
-    fit = F.pRFFit(None, 1, 10, 20, 3, stim=stim2, concatInfo=ci, prefit=fit0.prefit,
-                   fitTypeParams=ftp(quickPrefit=1), tSeries=ts, framePeriod=1.5, junkFrames=2.0,
-                   paramsInfo=fit0.paramsInfo, disp=said.append)
-    assert "(pRFFit) Dropping 2 junk frames" in said
-    assert fit.r2 > 0.999
+    fit_all = first_call(stim, single_concat_info(n), quickPrefit=1)   # (every volume's model)
+    ci = single_concat_info(n - 2)
+    fits = {}
+    for matlab in (False, True):
+        fit0 = F.pRFFit(None, 1, None, None, None, stim=stim, concatInfo=ci,
+                        fitTypeParams=ftp(quickPrefit=1), returnPrefit=True, framePeriod=1.5,
+                        junkFrames=2.0, disp=quiet, warn=quiet, matlab=matlab)
+        assert fit0.concatInfo.isConcat is True and ci.isConcat is False
+        assert float(np.ravel(fit0.concatInfo.totalJunkedFrames)[0]) == 2.0
+        assert float(np.ravel(ci.totalJunkedFrames)[0]) == 0.0
+        # (percentTSeries runs before the junk frames are dropped, as in MATLAB)
+        ts = 100 + model_series(fit_all, [2.5, -1.625, 1.0])
+        said = []
+        stim2 = [s.copy(deep=False) for s in stim]
+        fits[matlab] = F.pRFFit(None, 1, 10, 20, 3, stim=stim2, concatInfo=ci,
+                                prefit=fit0.prefit, fitTypeParams=ftp(quickPrefit=1), tSeries=ts,
+                                framePeriod=1.5, junkFrames=2.0, paramsInfo=fit0.paramsInfo,
+                                disp=said.append, warn=quiet, matlab=matlab)
+        assert "(pRFFit) Dropping 2 junk frames" in said
+    # (the series' linear detrend over all n volumes, junk ones included, against the model's
+    # mean removal: not an exact fit)
+    assert fits[False].r2 > 0.998
+    np.testing.assert_allclose(np.ravel(fits[False].params), [2.5, -1.625, 1.0], atol=0.02)
+    assert np.isnan(fits[True].r2)
 
 
 def test_nan_tseries_and_unknown_algorithm():
@@ -500,6 +516,164 @@ def test_prefit_rows_normalised_as_matlab():
         m = model_series(fit0, [pre.x[k, 0], pre.y[k, 0], pre.rfHalfWidth[k, 0]], quickPrefit=1)
         want = (m - m.mean()) / np.sqrt(np.sum(m ** 2))
         np.testing.assert_allclose(pre.modelResponse[k], want, rtol=1e-12, atol=1e-15)
+
+
+# ----------------------------------------------------------------------------------------------
+# prefitOnly's r2 and r (2026-12-08, found by tutorial 7: fixed by default, matlab=True MATLAB's)
+# ----------------------------------------------------------------------------------------------
+PREFIT_ONLY_ALGORITHMS = ("nelder-mead", "nelder-mead-bnd", "levenberg-marquardt")
+#: a pRF off the quick prefit's grid (x, y, rfHalfWidth in deg)
+OFF_GRID = [1.3, -2.1, 1.7]
+
+
+def _corr(a, b) -> float:
+    return float(np.corrcoef(np.ravel(a), np.ravel(b))[0, 1])
+
+
+def _prefit_only(fit0, ts, matlab=False, prefit=None, **kw):
+    """A voxel's prefit-only call (quick prefit) as pRF.m makes it."""
+    return F.pRFFit(None, 1, 10, 20, 3, stim=fit0.stim, concatInfo=fit0.concatInfo,
+                    prefit=fit0.prefit if prefit is None else prefit,
+                    fitTypeParams=ftp(prefitOnly=1, quickPrefit=1, **kw), tSeries=ts,
+                    framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo, disp=quiet,
+                    warn=quiet, matlab=matlab)
+
+
+def _run_parts(fit0, x):
+    """``x`` (frames) cut into the concatenation's runs."""
+    rt = np.asarray(fit0.concatInfo.runTransition, int).reshape(-1, 2)
+    return [np.ravel(x)[a - 1:b] for a, b in rt]
+
+
+@pytest.mark.parametrize("algorithm", PREFIT_ONLY_ALGORITHMS)
+def test_prefit_only_r2_single_scan(algorithm):
+    """A prefit-only fit of a single scan reports by default what the nonlinear fit reports at
+    the prefit's point: r2 the correlation of the model there with the series pRFFit made
+    (percentTSeries: mean 0), squared -- for 'levenberg-marquardt' 1 - SSres/SStot after the
+    scale and offset, the same number -- and r its per-run correlation (1 x 1). matlab=True:
+    MATLAB's maxr^2 and maxr (pRFFit.m lines 192-208), which for a single scan -- its series of
+    mean 0 -- is that correlation, to rounding. The point, bestFitVoxel and the parameters are the
+    same either way."""
+    stim = bar_stim()
+    n = stim[0].im.shape[2]
+    fit0 = first_call(stim, single_concat_info(n), quickPrefit=1, algorithm=algorithm)
+    m = model_series(fit0, OFF_GRID, quickPrefit=1)
+    ts = 100 + m / np.std(m) + np.random.default_rng(3).normal(0, 0.5, n)
+    pts = F.percent_tseries_linear(ts)
+    maxr, best, _r = F.best_prefit(fit0.prefit.modelResponse, pts)
+    fit = _prefit_only(fit0, ts, algorithm=algorithm)
+    mat = _prefit_only(fit0, ts, matlab=True, algorithm=algorithm)
+    assert fit.bestFitVoxel == mat.bestFitVoxel == best
+    np.testing.assert_array_equal(fit.params, mat.params)
+    assert (fit.x, fit.y, fit.std, fit.polarAngle) == (mat.x, mat.y, mat.std, mat.polarAngle)
+    corr = _corr(model_series(fit0, np.ravel(fit.params), quickPrefit=1), pts)
+    assert 0.5 < corr < 0.95                       # (a response, the grid point not the truth)
+    assert fit.r2 == pytest.approx(corr ** 2, rel=1e-9)
+    assert np.shape(fit.r) == (1, 1) and fit.r[0, 0] == pytest.approx(corr, rel=1e-9)
+    assert mat.r2 == maxr ** 2 and mat.r == maxr
+    assert fit.r2 == pytest.approx(mat.r2, rel=1e-9)
+
+
+@pytest.mark.parametrize("algorithm", PREFIT_ONLY_ALGORITHMS)
+def test_prefit_only_r2_concatenation(algorithm):
+    """A concatenation filtered with 'Detrend and highpass' carries concatInfo.hipassfilter, so
+    pRFFit leaves its series as concatTSeries made it (no percentTSeries: pRFFit.m line 69) --
+    the percent signal, divided by its mean and not centred: values around 1 --, and MATLAB's
+    prefit r (matlab=True: maxr, line 194) divides the centred series by the norm of the
+    uncentred one (line 192): maxr^2 is the correlation squared times
+    sum((t-mean(t)).^2)/sum(t.^2), here (1 % signal) about 1e-4 of it. By default the fit's r2 at
+    the prefit's point (the correlation squared) and each run's correlation; the point and the
+    parameters are MATLAB's."""
+    stim = bar_stim(n_runs=2)
+    fit0 = first_call(stim, concat_info(stim), quickPrefit=1, algorithm=algorithm)
+    m = model_series(fit0, OFF_GRID, quickPrefit=1)
+    ts = 1 + 0.01 * m / np.std(m) + np.random.default_rng(4).normal(0, 0.005, m.size)
+    maxr, best, _r = F.best_prefit(fit0.prefit.modelResponse, ts)
+    fit = _prefit_only(fit0, ts, algorithm=algorithm)
+    mat = _prefit_only(fit0, ts, matlab=True, algorithm=algorithm)
+    assert fit.bestFitVoxel == mat.bestFitVoxel == best
+    np.testing.assert_array_equal(fit.params, mat.params)
+    mp = model_series(fit0, np.ravel(fit.params), quickPrefit=1)
+    corr = _corr(mp, ts)
+    assert 0.5 < corr < 0.95
+    assert fit.r2 == pytest.approx(corr ** 2, rel=1e-9)
+    want_r = [_corr(a, b) for a, b in zip(_run_parts(fit0, mp), _run_parts(fit0, ts))]
+    assert np.shape(fit.r) == (1, 2)
+    np.testing.assert_allclose(np.ravel(fit.r), want_r, rtol=1e-9)
+    # MATLAB's: the same correlation times the series' centred over its uncentred sum of squares
+    factor = np.sum((ts - ts.mean()) ** 2) / np.sum(ts ** 2)
+    assert mat.r2 == maxr ** 2 and mat.r == maxr
+    assert mat.r2 == pytest.approx(fit.r2 * factor, rel=1e-9)
+    assert 5e3 < fit.r2 / mat.r2 < 2e4
+
+
+@pytest.mark.parametrize("algorithm", PREFIT_ONLY_ALGORITHMS)
+def test_prefit_only_negative_best_correlation(algorithm):
+    """A voxel that correlates negatively with every grid point (here a prefit of one grid point
+    and a series of its model upside down): MATLAB's maxr^2 squares the negative correlation --
+    r2 near 1 for a voxel the model cannot fit with a positive amplitude --; the fit's r2 at the
+    point, where scaleAndOffset clips the amplitude at 0 (a constant model), is 0 for
+    'levenberg-marquardt' and NaN for 'nelder-mead(-bnd)' (the correlation of a constant), as a
+    fit ending there reports it; r, each run's correlation before the scaling, stays negative."""
+    stim = bar_stim()
+    n = stim[0].im.shape[2]
+    fit0 = first_call(stim, single_concat_info(n), quickPrefit=1, algorithm=algorithm)
+    pre = fit0.prefit
+    k = 3 + 7 * 2 + 49                              # the grid point (0, -3.25, 1)
+    one = MatStruct(quickPrefit=pre.quickPrefit, n=1.0, x=pre.x[k:k + 1], y=pre.y[k:k + 1],
+                    rfHalfWidth=pre.rfHalfWidth[k:k + 1],
+                    modelResponse=pre.modelResponse[k:k + 1])
+    m = model_series(fit0, [pre.x[k, 0], pre.y[k, 0], pre.rfHalfWidth[k, 0]], quickPrefit=1)
+    ts = 100 - m / np.std(m) + np.random.default_rng(5).normal(0, 0.1, n)
+    fit = _prefit_only(fit0, ts, prefit=one, algorithm=algorithm)
+    mat = _prefit_only(fit0, ts, matlab=True, prefit=one, algorithm=algorithm)
+    assert mat.r < -0.9 and mat.r2 == mat.r ** 2
+    if algorithm == "levenberg-marquardt":
+        assert fit.r2 == pytest.approx(0.0, abs=1e-12)
+    else:
+        assert np.isnan(fit.r2)
+    assert fit.r[0, 0] == pytest.approx(_corr(m, F.percent_tseries_linear(ts)), rel=1e-9)
+    assert fit.r[0, 0] < -0.9
+
+
+def test_prefit_only_draws_nothing_and_says_the_r2(monkeypatch):
+    """The prefit-only r2's evaluation of getModelResidual draws no fit figure, also where one
+    would be drawn (a view, dispFit: the interrogator) -- MATLAB's prefit-only call returns
+    before any getModelResidual --, and leaves the call's drawing as it was; the verbose line
+    shows the r2 reported."""
+    stim = bar_stim()
+    n = stim[0].im.shape[2]
+    fit0 = first_call(stim, single_concat_info(n), quickPrefit=1)
+    drawn = []
+    monkeypatch.setattr(F, "disp_model_fit", lambda *a, **k: drawn.append(1))
+    m = model_series(fit0, OFF_GRID, quickPrefit=1)
+    ts = 100 + m / np.std(m) + np.random.default_rng(6).normal(0, 0.5, n)
+    fp = MatStruct()
+    for k, v in ftp(quickPrefit=1, prefitOnly=1).items():
+        fp[k] = v
+    fp.stim = fit0.stim
+    fp.concatInfo = fit0.concatInfo.copy(deep=False)
+    fp.framePeriod = 1.5
+    fp.optimDisplay = "off"
+    F.set_fit_params(fp, disp=quiet)
+    fp.dispFit = 1
+    fp.initParams = np.array([OFF_GRID])
+    ctx = F._Ctx(False, quiet, quiet, None)
+    ctx.has_view = True
+    pts = F.percent_tseries_linear(ts)
+    r2, r = F._prefit_only_r2(fp, pts, ctx)
+    assert not drawn and ctx.draw is True
+    F.get_model_residual(fp.initParams, pts, fp, ctx=ctx)
+    assert drawn                                    # (the spy works: a fit's evaluation draws)
+    corr = _corr(model_series(fit0, OFF_GRID, quickPrefit=1), pts)
+    assert r2 == pytest.approx(corr ** 2, rel=1e-9) and r[0, 0] == pytest.approx(corr, rel=1e-9)
+    said = []
+    fit = F.pRFFit(None, 1, 10, 20, 3, stim=fit0.stim, concatInfo=fit0.concatInfo,
+                   prefit=fit0.prefit, fitTypeParams=ftp(prefitOnly=1, quickPrefit=1, verbose=1),
+                   tSeries=ts, framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo,
+                   disp=said.append, warn=quiet, dispIndex=1.0, dispN=1.0)
+    assert said[-1].startswith("Voxel 1/1 (prefit only): [10 20  3] r2=%0.2f " % fit.r2)
+    assert fit.r2 > 0.3
 
 
 def test_percent_tseries_linear_equals_signalproc():
@@ -1110,7 +1284,9 @@ def test_dog_css_literal_power_gives_the_old_nan():
 # ----------------------------------------------------------------------------------------------
 def saved_stim(session, name):
     """pRFGetStimImageFromStimfile's stim for a stimfile holding pRFStimImage, flips off: the
-    saved image, each frame fliplr'ed (MATLAB's default y flip)."""
+    saved image, each frame fliplr'ed (MATLAB's default y flip) -- with the saved x / y, MATLAB's
+    grid (the reader's with pixel_centres=False; by default it moves them to the pixel centres,
+    stimulus.to_pixel_centres)."""
     m = loadmat(os.path.join(session, "Etc", name))
     st = m["pRFStimImage"].copy(deep=False)
     st["im"] = np.asfortranarray(st.im[:, ::-1, :])
@@ -1175,3 +1351,9 @@ def test_session_stim_matches_get_stim(prf_session_dir):
     assert len(got) == 1
     np.testing.assert_array_equal(got[0]["im"], want.im)
     np.testing.assert_array_equal(np.ravel(got[0]["t"]), np.ravel(want.t))
+    # (x / y at the drawn pixels' centres by default: across the drawing screen's degrees)
+    myscreen = loadmat(os.path.join(prf_session_dir, "Etc", "240228_stim04.mat"),
+                       variable_names=["myscreen"])["myscreen"]
+    centres = stimulus.to_pixel_centres(want, stimulus.device_size(myscreen, 192, 108))
+    np.testing.assert_array_equal(got[0]["x"], centres.x)
+    np.testing.assert_array_equal(got[0]["y"], centres.y)

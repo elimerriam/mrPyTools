@@ -14,6 +14,8 @@ mrTools opens as before.
 | [3. Align the session to the subject's anatomy](03_alignment.md) | align the session anatomy to the subject's canonical volume with mrAlign, then the runs to the session anatomy, and export the alignment to the session |
 | [4. Event-related analysis](04_event_related.md) | link the runs to their mgl stimfiles (or to files of event times), concatenate the runs, estimate the response to each condition by deconvolution, look at the r2 map and at the responses of a voxel and of an ROI, and read them in a script |
 | [5. GLM analysis](05_glm.md) | estimate each condition's response with an HRF (GLM analysis (v2)), test contrasts (T-tests) and an F-test, correct for multiple comparisons (FDR, FWE), read the statistic overlays and glmPlot, run and read the analysis in a script; then other HRF models, ROI analyses and tests, and the GLM's other interrogators |
+| [6. Retinotopy with corAnal](06_retinotopy.md) | analyse rotating-wedge and expanding-ring runs: measure the shift for the reversed runs, average each pair of runs (one reversed), run the correlation analysis, read its coherence, amplitude and phase maps on slices and with corAnalPlot, and turn phases into polar angle and eccentricity maps |
+| [7. Population receptive fields (pRF)](07_prf.md) | link every run to its mgl stimfile, concatenate the runs, draw an ROI, fit a Gaussian pRF to each of its voxels (pRF Analysis (v2)), read the r2, polar angle, eccentricity and size maps and a voxel's fit with pRFPlot, compare them with corAnal's and read the maps in a script; then an ROI from corAnal's coherence and the fit from scripts, the fitted parameters, speed, the other pRF models, the HRF library and continuing an analysis |
 
 To show maps you compute yourself in Python -- a temporal SNR, a correlation with the stimulus,
 a difference between conditions -- in the mrLoadRet window, see the user guide
@@ -53,4 +55,4 @@ anything. Please keep it that way in your own notes.
 The Python blocks of these tutorials are run by the test suite (tests/test_tutorials.py) on small
 stand-in files, so the code shown here works with the version of mrPyTools it ships with. The
 numbers the tutorials report from an analysis come from those stand-ins, not from a real session
-(tutorials 4 and 5 describe theirs).
+(tutorials 4 to 7 describe theirs).

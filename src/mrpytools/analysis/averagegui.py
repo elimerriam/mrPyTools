@@ -15,10 +15,11 @@ Scan box. MATLAB's handles are the model's fields (``include``, ``shift``, ``rev
 :meth:`select_ave_group`), :meth:`params` is the OutputFcn and :meth:`cancel` the Cancel button.
 
 Differences from MATLAB (docs/differences.md): a typed shift that is not a number puts the old shift
-back (MATLAB stores NaN, which fails later in circshift); 'New' in the group popup with Cancel or an
-empty name keeps the group selected before (MATLAB leaves 'New' selected, and a group named 'New'
-would be made, or one named '' fail); the interpolation popup lists the methods that warp (all four
-of MATLAB's once 'cubic' and 'spline' are ported)."""
+back (MATLAB stores NaN, which fails later in circshift), and a typeset minus sign (U+2212, as in a
+pasted "−4") reads as '-'; 'New' in the group popup with Cancel or an empty name keeps the group
+selected before (MATLAB leaves 'New' selected, and a group named 'New' would be made, or one named
+'' fail); the interpolation popup lists the methods that warp (all four of MATLAB's once 'cubic' and
+'spline' are ported)."""
 
 from __future__ import annotations
 
@@ -36,10 +37,18 @@ __all__ = ["AverageGuiModel", "NEW_GROUP"]
 NEW_GROUP = "New"
 
 
+#: the minus sign of typeset text (U+2212): what a value copied from a web page, a PDF or a
+#: tutorial's prose holds where a typed one has '-'
+TYPESET_MINUS = "\u2212"
+
+
 def _str2double(text):
-    """``str2double``: the number the text holds, NaN if it is none."""
+    """``str2double``: the number the text holds, NaN if it is none. Port leniency
+    (docs/differences.md): a typeset minus sign (:data:`TYPESET_MINUS`) reads as '-' -- MATLAB's
+    str2double gives NaN for "−4", and a pasted shift then did not count (the port put the old
+    shift back: an average made without its shift)."""
     try:
-        return float(str(text).strip())
+        return float(str(text).strip().replace(TYPESET_MINUS, "-"))
     except ValueError:
         return float("nan")
 

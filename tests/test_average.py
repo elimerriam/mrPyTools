@@ -152,6 +152,114 @@ def test_cancel_and_dialog(sess3, monkeypatch):
     assert average_tseries(v) is None
 
 
+#: a typeset minus sign (U+2212), as a value copied from a web page, a PDF or a tutorial's prose
+#: holds it
+MINUS = "\u2212"
+
+
+def test_a_typeset_minus_sign_reads_as_a_minus(sess3, monkeypatch):
+    """A port leniency (docs/differences.md, "Motion Compensation and Average Time Series: the
+    dialogs"): MATLAB's str2double gives NaN for "−4" (U+2212), so the figure's shift box stored
+    NaN, and the port's put the old shift back -- a pasted "−4" averaged without its shift. Now it
+    is -4: in the figure's shift and Scan boxes (averagegui._str2double) and in the typed lists of
+    the generic dialog; text that is no number is still refused as before."""
+    from mrpytools.analysis.averagegui import TYPESET_MINUS, AverageGuiModel, _str2double
+    v, datas = sess3
+    assert TYPESET_MINUS == MINUS and MINUS != "-"
+    assert _str2double(MINUS + "4") == -4.0 and _str2double(" " + MINUS + "4.5 ") == -4.5
+    assert _str2double("-4") == -4.0 and _str2double("4") == 4.0
+    assert np.isnan(_str2double(MINUS)) and np.isnan(_str2double("oops"))
+    m = AverageGuiModel("Raw")
+    m.set_scan(2)
+    assert m.shift_text_edited(MINUS + "4") == "-4" and m.shift.tolist() == [0, -4, 0]
+    assert m.shift_text_edited("oops") == "-4"                  # (no number: the old shift back)
+    assert m.scan_text_edited(MINUS + "3") == 1                 # (kept between 1 and nScans)
+    # the generic dialog's typed lists, and the average they make
+    monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(
+        d, scanList="1 2", shiftList="0 " + MINUS + "2", reverseList="0 1", aveGroupName="AvgM"))
+    p = average_tseries(v)
+    np.testing.assert_array_equal(p.shiftList, [[0, -2]])
+    ave = load_tseries(v, 1, None, None, None, None, "double", view_get(v, "groupNum", "AvgM"))
+    b = np.roll(datas[1][..., JUNK:], -2, axis=3)[..., ::-1]
+    np.testing.assert_allclose(ave, (datas[0][..., JUNK:] + b) / 2, rtol=1e-5, atol=1e-5)
+
+
+def test_a_shift_that_is_no_whole_number_is_refused(sess3, monkeypatch):
+    """MATLAB's circshift refuses a shift that is no whole number; the port's np.roll took int()
+    of it -- a script's -4.6 averaged with -4, without a word. Refused now (docs/differences.md),
+    before the average's group is made or anything computed: a script's params with a ValueError
+    that names the value (also NaN and Inf), the generic dialog's typed list with a warning; whole
+    numbers written as floats (-4.0) average as before."""
+    from mrpytools.analysis.average import bad_shifts
+    v, datas = sess3
+    assert bad_shifts([0.0, -4.0, 3]) == [] and bad_shifts(np.array([[0, -4.6]])) == [-4.6]
+    assert bad_shifts([np.nan, 2.5, np.inf, -1])[1] == 2.5
+    assert len(bad_shifts([np.nan, np.inf])) == 2
+    for value, shown in ((-4.6, "-4.6 is"), (np.nan, "nan is"), (np.inf, "inf is")):
+        p = average_reconcile_params("Raw", None, scan_list=[1, 2])
+        p.shiftList = np.array([[0.0, value]])
+        p.reverseList = np.array([[0.0, 1.0]])
+        with pytest.raises(ValueError, match=r"\(averageTSeries\) shiftList: %s no whole number of "
+                                             r"frames" % shown):
+            average_tseries(v, p)
+        assert view_get(v, "groupNames") == ["Raw"]               # (nothing made)
+    assert average_tseries(v, p, just_get_params=True) is not None   # (params only: not refused)
+    warned = []
+    monkeypatch.setattr(mlr, "warn", warned.append)
+    monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(
+        d, scanList="1 2", shiftList="0 2.5", reverseList="0 1"))
+    assert average_tseries(v) is None
+    assert warned[-1] == ("(averageTSeries) shiftList: 2.5 is no whole number of frames (a scan is "
+                          "shifted by whole frames, as MATLAB's circshift requires)")
+    assert view_get(v, "groupNames") == ["Raw"]
+    p.shiftList = np.array([[0.0, -4.0]])
+    average_tseries(v, p)
+    ave, _ = _ave_data(v)
+    b = np.roll(datas[1][..., JUNK:], -4, axis=3)[..., ::-1]
+    np.testing.assert_allclose(ave, (datas[0][..., JUNK:] + b) / 2, rtol=1e-5, atol=1e-5)
+
+
+def test_scans_3_and_4_without_a_window(tmp_path, monkeypatch):
+    """A script's average_tseries(v, scan_list=[3, 4]) without params and without a window: the
+    generic dialog (which answers its defaults without a GUI) gives one shift and one reverse per
+    listed scan; its params name the listed scans' files (as averageTSeriesGUI's OK does), so the
+    reconcile pairs each scan with its own entries -- with tseriesfiles 'any' it looked them up by
+    scan number and averaging scans 3 and 4 raised IndexError. Then the dialog's answers: a shift
+    and a reverse of scan 4 applied to scan 4, and a scan that is not in the group refused."""
+    rng = np.random.default_rng(3)
+    datas = [(rng.standard_normal(DIMS + (T,)) + 10 * k).astype(np.float32) for k in range(4)]
+    v = make_session(str(tmp_path / "s"), datas, junk=JUNK, monkeypatch=monkeypatch)
+    try:
+        p = average_tseries(v, scan_list=[3, 4])
+        np.testing.assert_array_equal(p.scanList, [[3, 4]])
+        np.testing.assert_array_equal(p.shiftList, [[0, 0]])
+        np.testing.assert_array_equal(p.reverseList, [[0, 0]])
+        assert list(np.ravel(p.tseriesfiles)) == ["run03.nii", "run04.nii"]
+        assert p.description == "Average from Raw of scans: 3  4"
+        ave, g = _ave_data(v)
+        np.testing.assert_allclose(ave, (datas[2][..., JUNK:] + datas[3][..., JUNK:]) / 2,
+                                   rtol=1e-5, atol=1e-5)
+        assert view_get(v, "description", 1, g) == "Average from Raw of scans: 3  4"
+        # the dialog's answers, per listed scan
+        monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(
+            d, shiftList="0 -2", reverseList="0 1", aveGroupName="Avg34"))
+        p = average_tseries(v, scan_list=[3, 4])
+        np.testing.assert_array_equal(p.shiftList, [[0, -2]])
+        np.testing.assert_array_equal(p.reverseList, [[0, 1]])
+        g = view_get(v, "groupNum", "Avg34")
+        ave = load_tseries(v, 1, None, None, None, None, "double", g)
+        b = np.roll(datas[3][..., JUNK:], -2, axis=3)[..., ::-1]
+        np.testing.assert_allclose(ave, (datas[2][..., JUNK:] + b) / 2, rtol=1e-5, atol=1e-5)
+        warned = []
+        monkeypatch.setattr(mlr, "warn", warned.append)
+        monkeypatch.setattr(mlr, "params_dialog", lambda t, i, d=None, **k: dict(
+            d, scanList="3 5", shiftList="0 0", reverseList="0 0"))
+        assert average_tseries(v, scan_list=[3, 4]) is None
+        assert warned and "scanList: 5 not a scan of group Raw (1 to 4)" in warned[-1]
+    finally:
+        mlr.reset()
+
+
 # ---------------------------------------------------------------- a second writer of mrSession.mat
 MATLAB_HEADER = "MATLAB 5.0 MAT-file, Platform: MACA64, Created on: Wed Nov 25 10:41:17 2026"
 

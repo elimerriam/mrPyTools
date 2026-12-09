@@ -787,6 +787,9 @@ def test_differential_against_the_source_before(tmp_path, prf_session_dir, monke
     src = os.path.realpath(SOURCE_BEFORE)
     assert os.path.isfile(os.path.join(src, "mrpytools", "analysis", "prf", "driver.py")), src
     assert ELL in M.RF_TYPES                         # (this process: the source with the model)
+    # (MATLAB's stimulus grid in this process, as the source before 2026-12-08 has it: since then
+    # the reader puts x / y at the drawn pixels' centres by default -- stimulus.py, "Coordinates")
+    monkeypatch.setattr(S, "MATLAB_STIM_COORDINATES", True)
     from mrpytools.analysis.concat import concat_tseries
     new_root, old_root = str(tmp_path / "new"), str(tmp_path / "old")
     v = make_mini_session(new_root, prf_session_dir, scans=(1, 2))

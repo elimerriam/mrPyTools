@@ -39,7 +39,9 @@ it runs in the three stages of notes/05 (core/jobs.py):
   ``global canonIdx``).
 * :func:`install_prf` (GUI thread): the analysis struct, its overlays (pRF.m's four, and the
   scans' model's own: :func:`overlay_names`), saveAnalysis -- with the overwritePolicy 'Merge'
-  for a continued analysis (``params.mergeAnalysis``) --, the redraw; returns MATLAB's ``d``.
+  for a continued analysis (``params.mergeAnalysis``), the merge function pRFMergeParams
+  registered first where nothing registered it (a script that did not load the pRFv2 plugin:
+  :func:`ensure_merge_function`) --, the redraw; returns MATLAB's ``d``.
 
 Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
 
@@ -79,6 +81,23 @@ Not MATLAB's (docs/differences.md, "pRF analysis (v2)", "pRF driver"):
   the fit's precision (fit.fit_in_double: fit.MATLAB_LM_SINGLE) and the objective
   (fit.LEAN_OBJECTIVE: the job's ``lean``) --, since a module switch set in the GUI process
   does not reach a spawned process.
+* The stimulus' coordinates (2026-12-08, the user's decision: stimulus.py "Coordinates"): the
+  reader puts x / y at the centres of the drawn pixels unless ``matlab=True`` or
+  stimulus.MATLAB_STIM_COORDINATES (MATLAB's grid from edge to edge); the analysis' d.stim keeps
+  what the fits used (merge.stim_grid_used: its stim structs say 'pixel centres', MATLAB's say
+  nothing). One analysis holds, per scan, fits on one grid: a continued analysis fits its new
+  voxels on the grid its voxels were fitted on -- MATLAB's grid for an analysis MATLAB made, or
+  the port before 2026-12-08 --, said once per scan (:func:`_continue_coordinates`), and is
+  refused before anything is computed when the view's analysis and its file hold fits on two
+  grids; saveAnalysis' Merge refuses to join fits on two grids (merge.StimGridMismatch).
+* The junk frames of the models (2026-12-08): every model drops the run's totalJunkedFrames from
+  its response by default -- MATLAB's model files' own rules with ``matlab=True``
+  (models.Model.junk; docs/differences.md) --, so that on runs with junk frames pRF_gaussian's
+  model is not NaN and the nested start applies to every model that contains the Gaussian.
+* A prefit-only run's r2 overlay and d.r (2026-12-08): what the nonlinear fit reports, at each
+  voxel's prefit point, by default -- MATLAB's prefit r2 on a concatenation is some ten thousand
+  times smaller (fit.py "Fixes by default"; ``matlab=True`` MATLAB's maxr^2, and maxr in every
+  run's column of d.r).
 * One analysis holds the fits of one model: a continued analysis (pRFGUI's 'Continue existing
   analysis?', ``params.mergeAnalysis``) fits its new voxels with the model its voxels were
   fitted with -- pRF_divNorm for a 'gaussian-DoG-CSS' analysis MATLAB made --, saying so once:
@@ -208,7 +227,8 @@ __all__ = ["pRF", "prf", "prepare_prf", "compute_prf", "install_prf", "check_prf
            "DIVNORM_UNDERSHOOT_WARNING", "UNDERSHOOT_STEP", "hrf_undershoot", "NESTED_WON_FIELD",
            "NESTED_POINT_TEXT", "NESTED_START_NOTE", "nested_start_of", "divnorm_model_text",
            "NESTED_LIBRARY_COST", "NESTED_POOL_TEXT", "NESTED_BOUND_TEXT", "NESTED_AUTO_OFF_NOTE",
-           "NESTED_NELDER_MEAD_WARNING"]
+           "NESTED_NELDER_MEAD_WARNING", "MERGE_FUNCTION", "MERGE_FUNCTION_REF",
+           "ensure_merge_function"]
 
 #: pRF.m's pRFVersion
 PRF_VERSION = 1
@@ -438,6 +458,29 @@ READ_ONLY_MESSAGE = ("pRF analysis (v2): not run -- the session is open read-onl
 #: the error a worker process that died ends the run with
 BROKEN_POOL_MESSAGE = ("(pRF) A worker process of the pRF fits ended unexpectedly (killed, or out "
                        "of memory?): the fits were stopped and nothing was installed")
+#: the merge function every pRF analysis and its overlays name (pRF.m's mergeFunction) and where
+#: it is (plugins/pRFv2.py registers the same): :func:`ensure_merge_function`
+MERGE_FUNCTION = "pRFMergeParams"
+MERGE_FUNCTION_REF = "mrpytools.analysis.prf.merge:pRFMergeParams"
+
+
+def ensure_merge_function() -> bool:
+    """:data:`MERGE_FUNCTION` in the reconcile/merge function table (plugins/registry.py), which
+    saveAnalysis' Merge looks the analysis' and its overlays' mergeFunction up in: registered here
+    (:data:`MERGE_FUNCTION_REF`) when nothing is registered under the name -- a script that runs
+    pRF without loading the pRFv2 plugin. Without it a second run with the same saveName -- the
+    file exists: saveAnalysis merges, a continued analysis always --, after computing everything,
+    stopped with "(saveAnalysis) Merge function pRFMergeParams is not available, so the old and
+    new analyses cannot be merged. Save analysis aborted." and saved nothing; MATLAB's
+    pRFMergeParams is on the path with pRFv2's folder, the plugin selected in mrLoadRet or not.
+    A function registered under the name already (the plugin's, or one a user registered) is
+    kept. :func:`install_prf` calls it for every analysis it installs, so that a later save of
+    it from a script merges too. Returns True when this call registered it."""
+    from ...plugins import registry
+    if registry.has_function(MERGE_FUNCTION):
+        return False
+    registry.register_function(MERGE_FUNCTION, MERGE_FUNCTION_REF)
+    return True
 
 
 def _num(x, default=None):
@@ -1277,6 +1320,47 @@ def _continue_nested(params, scan, sources, nested):
     return old
 
 
+def _continue_coordinates(params, scan, sources, centres):
+    """A continued run's stimulus grid for ``scan``, against the analysis it continues
+    (``sources``: :func:`_scan_models`' (who, analysis) pairs): one analysis holds, for each scan,
+    fits made on one stimulus grid -- the pixel centres (the port's default since 2026-12-08) or
+    MATLAB's grid from edge to edge (MATLAB's analyses, the port's before, ``matlab=True``'s), as
+    its d.stim says (merge.stim_grid_used) --, which saveAnalysis' Merge checks too
+    (merge.StimGridMismatch). ``centres``: what these settings give (stimulus.use_pixel_centres).
+    Where the analysis' scan holds fits on the other grid, the new voxels are fitted on the
+    analysis' grid -- said once per scan --; analyses whose view and file disagree are refused
+    (said). Returns True (the pixel centres) or False (MATLAB's grid), or None (refused: nothing
+    is computed)."""
+    from . import merge as MG
+    from .stimulus import PIXEL_CENTRES
+    held = []
+    for who, a in sources:
+        d = a.get("d")
+        cells = [] if d is None or is_empty(d) else list(mlab.as_cell_items(d))
+        grid = MG.stim_grid_used(cells[scan - 1]) if len(cells) >= scan else None
+        if grid is not None:
+            held.append((who, grid))
+    name = str(_get(params, "saveName", "") or "")
+    for (who1, g1), (who2, g2) in zip(held, held[1:]):
+        if g1 != g2:
+            mlr.warn("(pRF) Analysis '%s' cannot be continued: %s holds fits of scan %i made on "
+                     "%s, %s holds fits made on %s -- one analysis holds the fits of one stimulus "
+                     "grid. Nothing was computed. (Save the view's analysis under another name -- "
+                     "File > Analysis > Save -- or load the file's, and continue that one.)"
+                     % (name, who1, scan, MG.GRID_TEXT[g1], who2, MG.GRID_TEXT[g2]))
+            return None
+    if not held:
+        return bool(centres)
+    old = held[0][1] == PIXEL_CENTRES
+    if old != bool(centres):
+        mlr.warn("(pRF) Continuing analysis '%s': the voxels of its scan %i were fitted on %s, so "
+                 "the new voxels are fitted on it too -- one analysis holds the fits of one "
+                 "stimulus grid (a new analysis with these settings would use %s)"
+                 % (name, scan, MG.GRID_TEXT[held[0][1]],
+                    MG.GRID_TEXT[PIXEL_CENTRES if centres else "matlab"]))
+    return old
+
+
 def _first_tasks(n) -> int:
     """How many FitPool tasks a scan of ``n`` voxels' first block makes (compute_prf's
     n_tasks): with more than one, a pool of several workers starts its processes."""
@@ -1338,8 +1422,10 @@ def _nested_notes(params, fit_type_params, scans, rf_type, n_workers=1):
                    if sj.model == M.GAUSSIAN_MODEL else
                    "%s.m does not contain the circular Gaussian" % sj.model)
         else:
-            why = ("%s.m drops junk frames (or computes frames) of scan %i that pRF_gaussian "
-                   "keeps, so it does not contain the Gaussian there" % (sj.model, sj.scan))
+            why = ("%s.m computes other frames of scan %i than pRF_gaussian (it allocates "
+                   "more, or -- with matlab=True, each model file's own junk frames -- drops junk "
+                   "frames pRF_gaussian.m keeps), so it does not contain the Gaussian there"
+                   % (sj.model, sj.scan))
         mlr.warn("(pRF) nestedStart 'on': scan %i's voxels are fitted from the usual start only "
                  "-- %s" % (sj.scan, why))
 
@@ -1445,7 +1531,7 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
     from . import fit as FIT
     from . import models as M
     from .fit import prepare_fit_constraints
-    from .stimulus import get_stim
+    from .stimulus import get_stim, use_pixel_centres
     if save and _refuse_read_only(v):
         return None
     n_workers = _worker_count(params, n_workers)
@@ -1491,7 +1577,14 @@ def prepare_prf(v, params, *, save=True, n_workers=None, matlab=False, disp=None
         ci = first_fit_concat_info(v, scan, group_num, matlab=matlab)
         fp = fit.copy(deep=False)
         fp.concatInfo = ci
-        stim = get_stim(v, scan, fp, matlab=matlab, group_num=group_num)
+        # (the stimulus' coordinates: the pixel centres unless matlab or
+        # stimulus.MATLAB_STIM_COORDINATES -- a continued run the analysis' own grid)
+        centres = use_pixel_centres(matlab)
+        if continued and sources:
+            centres = _continue_coordinates(params, scan, sources, centres)
+            if centres is None:
+                return None
+        stim = get_stim(v, scan, fp, matlab=matlab, group_num=group_num, pixel_centres=centres)
         if stim is None:
             return None
         params_info = prepare_fit_constraints(v, scan, fit_type_params, stim, concatInfo=ci,
@@ -2432,8 +2525,9 @@ def prf_overlays(group_name, n_scans, date, extra=()):
 def install_prf(v, result):
     """pRF's install stage (GUI thread): the view on the job's group, the analysis struct and its
     overlays (viewSet newAnalysis: pRF.m's four, the scans' model's own and -- hrfType
-    'GLMsingle library' -- hrfIndex, :func:`overlay_names`), saveAnalysis -- Merge for a
-    continued analysis, without
+    'GLMsingle library' -- hrfIndex, :func:`overlay_names`), its merge function registered when
+    nothing registered it (:func:`ensure_merge_function`: a script without the pRFv2 plugin),
+    saveAnalysis -- Merge for a continued analysis, without
     touching the overwritePolicy preference; a merge pRFMergeParams refuses (the file holds
     another model's fits, written there since prepare checked) is said and saves nothing, the
     analysis staying in the view --, the redraw. Returns MATLAB's ``d`` (None when MATLAB's pRF
@@ -2484,6 +2578,9 @@ def install_prf(v, result):
     a.curOverlay = 1.0
     a.date = job.date
     a.d = to_cell(dcell)
+    # (its mergeFunction reachable for saveAnalysis' Merge, also where no plugin registered it: a
+    # script's second run with the same saveName merges, as in the window and in MATLAB)
+    ensure_merge_function()
     view_set(v, "newAnalysis", a)
     if job.save:
         from ...edit.filesave import save_analysis

@@ -18,7 +18,7 @@ from ..mlab import as_row, cell_row
 from .registration import warp_affine3, warp_series_method
 
 __all__ = ["average_tseries", "average_reconcile_params", "num2str_row", "INTERP_METHODS",
-           "added_scan_file", "warp_methods", "average_dialog"]
+           "added_scan_file", "warp_methods", "average_dialog", "bad_shifts", "shifts_message"]
 
 #: the entries of averageTSeriesGUI's (and motionCompGUImrParams') interpolation popup
 INTERP_METHODS = ["nearest", "linear", "cubic", "spline"]
@@ -99,10 +99,27 @@ def average_reconcile_params(group_name, params=None, scan_list=None):
 
 
 def _parse_ints(text, what):
+    from .averagegui import TYPESET_MINUS
+    text = str(text).replace(TYPESET_MINUS, "-")       # (a pasted typeset minus, as _str2double)
     try:
-        return [float(t) for t in str(text).replace(",", " ").replace("[", " ").replace("]", " ").split()]
+        return [float(t) for t in text.replace(",", " ").replace("[", " ").replace("]", " ").split()]
     except ValueError:
         raise ValueError(f"{what}: numbers expected")
+
+
+def bad_shifts(shift_list) -> list:
+    """The entries of ``shift_list`` that are no whole number of frames (fractions, NaN, Inf):
+    circshift refuses them in MATLAB, and a shift by part of a frame does not exist -- the port
+    refuses them before anything is made (docs/differences.md)."""
+    return [float(x) for x in np.ravel(np.asarray(shift_list, dtype=float))
+            if not (np.isfinite(x) and float(x) == np.round(x))]
+
+
+def shifts_message(bad) -> str:
+    """The refusal of :func:`bad_shifts`' entries."""
+    return ("(averageTSeries) shiftList: %s %s no whole number of frames (a scan is shifted by "
+            "whole frames, as MATLAB's circshift requires)"
+            % (", ".join("%g" % b for b in bad), "is" if len(bad) == 1 else "are"))
 
 
 def average_dialog(group_name, params):
@@ -144,9 +161,22 @@ def average_dialog(group_name, params):
     if not (len(scans) == len(shift) == len(rev)):
         mlr.warn("(averageTSeries) scanList, shiftList and reverseList must have the same number of entries")
         return None
+    bad = [s for s in scans if s != int(s) or not 1 <= int(s) <= n]
+    if bad:
+        mlr.warn("(averageTSeries) scanList: %s not a scan of group %s (1 to %i)"
+                 % (", ".join("%g" % s for s in bad), group_name, n))
+        return None
+    if bad_shifts(shift):
+        mlr.warn(shifts_message(bad_shifts(shift)))
+        return None
     q = MatStruct()
     q.scanList, q.shiftList, q.reverseList = as_row(scans), as_row(shift), as_row(rev)
-    q.tseriesfiles = "any"
+    # (the listed scans' files, as averageTSeriesGUI's OK sets them -- params.tseriesfiles =
+    # handles.tseriesfiles(scanList) --: the reconcile matches each scan to its entry of these
+    # lists. 'any' would match it to its entry among all the group's scans, which MATLAB's
+    # shiftList / reverseList then need one value per scan of the group for: the listed lists
+    # indexed by scan number ran past their end -- averaging scans 3 and 4 raised IndexError)
+    q.tseriesfiles = cell_row([view_get(None, "tseriesFile", int(s), group_num) for s in scans])
     q.baseScan = float(out["baseScan"])
     q.groupName = group_name
     q.aveGroupName = out["aveGroupName"].strip() or "Averages"
@@ -175,6 +205,11 @@ def average_tseries(v, params=None, *, just_get_params=False, default_params=Fal
         # (MATLAB fails at scanList(1) -- the window's OK with no scan included)
         mlr.warn("(averageTSeries) No scans selected to average")
         return None
+    # not in MATLAB, whose circshift refuses a shift that is no whole number: np.roll took int()
+    # of it (-4.6 shifted by -4, without a word) -- refused here, before a group is made or
+    # anything computed (docs/differences.md)
+    if bad_shifts(params.shiftList):
+        raise ValueError(shifts_message(bad_shifts(params.shiftList)))
     # not in MATLAB: if mrSession.mat was changed by another program, ask now, before anything is
     # computed or written, rather than when the new scan is saved (core/mlr.py)
     check_session_file("Average time series")

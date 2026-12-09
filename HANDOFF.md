@@ -9,7 +9,20 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-08, session 18 part 2: **his session-18 runs read, and a guide page for
+Last updated: 2026-12-09, session 19: **tutorials 6 (retinotopy with corAnal) and 7 (pRF
+fitting)** (his request; his answers: Decisions, "His answers on tutorials 6-7" -- tutorial 1-3's
+session, an ROI drawn on slices, core path then "Going further"; no surfaces or flat maps yet),
+each written on a synthetic retinotopy subject with real mglRetinotopy stimfiles (its timing
+checked against his 7T stimfiles, which he connected), two reviews each, fixed; and the pRF fixes
+they uncovered: **every model drops the runs' junk frames** (MATLAB's default Gaussian dropped
+none: NaN fits on concatenations of runs with junk frames), **the stimulus' coordinates at the
+drawn pixel centres in the degrees mgl drew** (his two answers; matlab=True keeps MATLAB's 0.8 /
+2 % larger grid), **prefitOnly's r2** the fit's own (MATLAB's ~1e4 too small on a concatenation),
+the merge function registered by the driver, the stimulus cache keyed on the linked stimfiles,
+gaussian-css's warnings quiet; Average's fallback crash (scans 3-4), U+2212 minus accepted,
+fractional shifts refused; the session helpers' mrReadme question (GUI tests) fixed. The sandbox
+suite has twenty parts now ("What session 19 did"; his runs: Open items 00000 (k)). Before:
+2026-12-08, session 18 part 2: **his session-18 runs read, and a guide page for
 mr_disp_overlay** -- his runs (Open items 00000 (j)): **dispoverlay_check recorded, 71 of 71**
 (every prediction of MATLAB's behaviour held; manifest recorded), the non-GUI suite **4808
 passed**, the GUI tests **202 of 203**: the one error was test-side -- the session helpers ran
@@ -230,7 +243,12 @@ MATLAB's to 3e-16); next the click-through.
    and /home can be a network automount.
 4. Run the tests in the sandbox: `bash <mnt>/mrPyTools/tools/sandbox_tests.sh setup` once, then
    `... a-d`, `... al`, `... e-f`, `... g1`, `... g2`, `... g3`, `... g4`, `... h-m`, `... n-p`, `... prf1`,
-   `... prf2`, `... prf3`, `... prf4`, `... q-r`, `... s-s`, `... t-z` as sixteen separate shell commands (`<mnt>` is the sandbox's
+   `... prf2`, `... prf3`, `... prf4`, `... q-r`, `... s-s`, `... t-z`, `... tut`, `... tut6`, `... tut7`, `... tut7f` as twenty separate shell commands (since 2026-12-08: t-z leaves out
+   test_tutorial*.py -- tut is test_tutorials.py, tut6 tutorial 6's file, tut7 / tut7f tutorial 7's;
+   `MRPY_SANDBOX_PYTHONPATH=<folder>` puts a folder of one's own first on the path, e.g. one holding
+   the fsync sitecustomize.py, instead of /tmp/pp-<uid>; with the 7T retinotopy session connected,
+   `MRPY_TEST_PRF_SESSION=<mnt>/CBPatient4_scan2_retinotopy` lets prf1 compare the four pRF
+   references) (`<mnt>` is the sandbox's
    mount point, /sessions/<id>/mnt, where the connected folders appear under their own names; each
    part takes 20-150 s; g1-g4 split test_g*, which with the GLM_v2 MATLAB references runs past the
    limit; `al` is mrAlign's tests/test_align*.py, which a-d leaves out since 2026-12-01; prf1 /
@@ -239,6 +257,7 @@ MATLAB's to 3e-16); next the click-through.
    **made without a dot in its name** (`TMPDIR=$(mktemp -d /tmp/sa$(id -u)XXXXXX)`, not plain
    `mktemp -d`, which makes `tmp.XXXX`): MATLAB's getext, which the port keeps, reads an
    "extension" from a dot anywhere in the path, and two export tests of e-f then fail.
+   On 2026-12-09 (session 19, tutorials 6-7 and the pRF fixes): all twenty parts pass, 4463 passed, 422 skipped (the 7T retinotopy session connected: prffit, prf, hrflib and afniprf6 compared; the other data folders not). fsync slow: MRPY_SANDBOX_PYTHONPATH with the sitecustomize.py.
    On 2026-12-08 (session 18 part 2, the guide page; his runs read): all sixteen parts pass, 4314 passed, 511 skipped (no data folders; dispoverlay compared: 71 of 71). fsync slow again: the sitecustomize.py below, removed afterwards.
    On 2026-12-07 (session 18, mrDispOverlay): all sixteen parts pass, 4228 passed, 582 skipped (no data folders; the 71 dispoverlay reference tests wait for his MATLAB run). The VM's fsync was slow again: the sitecustomize.py of the next line, removed afterwards.
    On 2026-12-06 (session 17, tutorial 5): all sixteen parts pass, 4185 passed, 511 skipped (no data folders). The VM's fsync took ~0.4 s that night (a-d 2 min 50 s, mostly waiting): a `sitecustomize.py` with `os.fsync = lambda fd: None` in /tmp/pp-<uid> (sandbox only, removed afterwards) brought the parts back to their usual times.
@@ -297,6 +316,57 @@ MATLAB's to 3e-16); next the click-through.
    IPython belong outside session folders; ask before deleting anything in
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
+
+## What session 19 did (2026-12-08/09): tutorials 6 and 7; the pRF fixes they uncovered
+
+- **His request**: "Let's do tutorials for retinotopy with corAnal, and pRF fitting. I would like
+  to leave the surfaces and flat maps for later." His answers (Decisions, "His answers on tutorials
+  6-7"): continue tutorials 1-3's session; an ROI drawn on slices; core path, then "Going further".
+- **Synthetic data** (tests/_tutorial_data.py `RetinotopySubject`): tutorials 1-3's head, a slab
+  of runs (168 frames, 8 junk, TR 1.5 s), two blocks of 6x6x4 voxels with pRFs (polar angle along
+  x, eccentricity along y, sigma = 0.5 + 0.2*ecc), mglRetinotopy stimfiles written as mgl writes
+  them (7-step first trial, cycles from volume 8) -- **checked volume by volume against his 7T
+  stimfiles** (240228_stim04-07, the same parameters: he connected
+  ~/dataLocal/CB_data/CBPatient4_scan2_retinotopy) --, responses from the port's pRF_gaussian and
+  canonical HRF through the reader's own images (noise-free fits return the truth).
+- **docs/tutorials/06_retinotopy.md** (729 lines; tests/test_tutorial_retinotopy.py): what corAnal
+  computes, the stimulus' timing, corAnal of single runs, the shift for the reversed runs derived
+  (s = 2 - 2d; -4 here) and measured, Average Time Series, corAnal of the averages, the maps on
+  slices (co clip; chance counts for white and correlated noise simulated), corAnalPlot, phase to
+  polar angle / eccentricity (within the drawn rings; corAnal's eccentricity biased outward by
+  about sigma^2/(2*ecc): geometry), troubleshooting; MATLAB note: mrTools' own tutorial's "+2 on
+  every scan" equals "+4 on the reversed run" and cancels the responses with today's mglRetinotopy.
+- **docs/tutorials/07_prf.md** (934 lines; tests/test_tutorial_prf.py, test_tutorial_prf_further.py,
+  _tutorial_prf.py): pRF concepts, linking the stimfiles, the concatenation, an ROI drawn over the
+  co map, Analysis > pRF Analysis (v2) restricted to it (every row), the overlays, r2 of noise
+  simulated (0.1 an example threshold for this ROI only), pRFPlot, comparison with corAnal, scripts;
+  Going further: a coherence ROI and the fit from scripts, speed (his 2026-12-03 benchmark), the
+  other models with the nested start (elliptical: wedges and rings cannot pin oblique elongation --
+  bars do), the HRF library, continuing; troubleshooting.
+- **pRF fixes** (all `matlab=True` = MATLAB's; docs/differences.md pRF sections): (a) every model
+  drops each run's totalJunkedFrames (MATLAB's files disagree: pRF_gaussian drops none -> NaN fits
+  on a concatenation of runs with junk frames); (b) **stim.x / stim.y at the drawn pixel centres in
+  the degrees mgl drew** (his two answers, the first not my recommendation; MATLAB's grid is
+  N/(N-1) x imageWidth/deviceWidth larger: 1.0080 / 1.0197 on his 7T stimuli; saved stimulus files
+  keep MATLAB's grid, a loaded one is converted; Continue and Merge refuse to mix grids;
+  pRFPlot's on-the-fly fits use the analysis' grid); (c) prefitOnly's r2 = the fit's r2 at the
+  prefit's point (MATLAB's divides by the un-centred series' norm: ~1e4 too small on a
+  'Detrend and highpass' concatenation); (d) the driver registers pRFMergeParams itself (a script's
+  second run merged nothing: "Save analysis aborted"); (e) getStim's cache keys the linked
+  stimfiles (a relinked run kept the old images until restart); (f) gaussian-css runaways quiet.
+  Every pRF reference (prffit, prf, hrflib, afniprf6) still compares with the 7T session connected.
+- **Other fixes**: Average Time Series' fallback dialog (no window) crashed for scans 3-4; a pasted
+  U+2212 minus is read as a minus (leniency); a fractional shift is refused (was truncated);
+  load_scan with a group name (session 18 part 2); test helpers ran mr_init under the GUI test's
+  QtUI (the mrReadme question).
+- Reviews: tutorial 6 (newcomer 11 wrong + 15 unclear; technical: co misleads for the shift --
+  use amp --, chance counts, autocorrelation, eccentricity beyond the rings), tutorial 7 (newcomer:
+  the stale stimulus cache (fixed), restrict None trap, ...; technical: corAnal's eccentricity bias
+  is geometric, elliptical inflation, length-mismatch NaN, ...); all applied.
+- **Kept, veto-able**: Display stimulus shows the stimulus upside down in mlrVol (three y flips,
+  MATLAB's too; the tutorial says so); the "(pRFFit) Data length ... (concatNum:i)" warning prints
+  where run i ends (MATLAB's message).
+- Suite: twenty parts, 4463 passed, 422 skipped.
 
 ## What session 18 part 2 did (2026-12-08): his runs read; the mr_disp_overlay guide page
 
@@ -1663,7 +1733,7 @@ their four failures):
 | setStimfile | **ported** (session 15 part 3, 2026-12-05): gru's setStimfile.m as `mrpytools set-stimfile`, `set_stimfile()` and Edit > Scan > Set Stimfiles... (port-only dialog), MATLAB's traps fixed; Scan Info shows the linked stimfiles and the scan's .mat params; **validated against his MATLAB** (setstimfile_check, 2026-12-05 15:31: 25 of 25 after part 4's groupInfo fix) and his Mac's tests pass (GUI 191 of 191; the non-GUI ones 281 of 281 at 3a0d7dc); **the click-through pending** (Open items 00000 (f)) |
 | loadROITSeries | **ported with every option** (session 15 part 5, 2026-12-05): io/roitseries.py `load_roi_tseries` = `loadROITSeries` (names, files, paths, numbers, structs, lists, the ROI dialog; scan lists; groups by number or name; loadType block/vox/none, keepNAN, matchScanNum/matchGroupNum, straightXform as Python keywords or MATLAB's getArgs strings; MATLAB's messages and return shapes), its docstring the extensive help; core/getargs.py (getArgs), get_roi_coordinates_matching; his two answers (the view's ROIs untouched; matched voxels outside the scan NaN); API only. **validated against his MATLAB** (loadroitseries_check, 87 cases, 2026-12-05 21:43: 85 of 85 reference tests after the disppercent line followed his path's mgl disppercent); his read of the help pending (Open items 00000 (g)) |
 | mrDispOverlay | **shows maps in the window** (session 18, 2026-12-07): `mr_disp_overlay(map, scan, group)` opens the mrLoadRet window in-process (IPython / Jupyter live; a script waits, or `block=False` + `wait_for_windows()`), `get_mlr_view()`, every MATLAB option (keywords or evalargs strings), `mrpytools disp-overlay` for NIfTI maps made by other programs; read-only sticks to the folder (core/mlr.py); save_analysis prints 'Saving <file>...done'. **Validated against his MATLAB** (dispoverlay_check, 2026-12-08: 71 of 71); his GUI tests pass (202 of 203, the error test-side and fixed) and the non-GUI suite (4808). **The guide: docs/mr_disp_overlay.md** (session 18 part 2; its tests pass on his Mac, 2026-12-08 14:59). **Left**: his read of the guide and a click-through (Open items 00000 (j)) |
-| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Tutorial 5, GLM_v2 (everything: core path, then HRF models, ROI tests, interrogators), since session 17 (2026-12-06), tested end to end (his runs and read: Open items 00000 (i)). Next candidates: retinotopy/corAnal, pRF, surfaces and flat maps |
+| tutorials | **docs/tutorials/** (session 15, 2026-12-05): README (conventions) and 1, "Start a session from your NIfTI files" -- for newcomers, with MATLAB notes; tests/test_tutorials.py runs its commands and code end to end. `mrpytools init` (mrInit's two dialogs, core/mrinit.py MrInitGroupDialog, gui/initapp.py): sandbox tests pass, and on his Mac the GUI tests (187 of 187) and the tutorial's tests (65 of 65, 2026-12-05); **the click-through pending** (Open items 00000). Tutorials 2 (motion compensation) and 3 (alignment, mrTools' two-step route) since session 15 part 2, tested end to end on synthetic data; on his Mac their tests and the GUI tests pass (2026-12-05), the click-through and his read pending (Open items 00000 (e)). Tutorial 4, event-related analysis with deconvolution, since session 16 (2026-12-06), tested end to end on a synthetic subject (his runs and read: Open items 00000 (h)). Tutorial 5, GLM_v2 (everything: core path, then HRF models, ROI tests, interrogators), since session 17 (2026-12-06), tested end to end (his runs and read: Open items 00000 (i)). Tutorials 6 (retinotopy with corAnal) and 7 (pRF fitting: core, then going further) since session 19 (2026-12-09), on tutorial 1-3's session with a synthetic retinotopy subject and real mglRetinotopy stimfiles (his runs and read: Open items 00000 (k)). Next candidates: surfaces and flat maps (after their development, his decision) |
 | 7 — polish | not started (PLAN.md §4) |
 | mrAlign | **ported in full** (session 12 part 2, 2026-12-01: `python -m mrpytools.align`): the window (mrAlignGUI.fig's controls and every menu), computeAlignment coarse / fine in the background, Check Alignment, the Talairach tool, the File menu's loads / saves / imports / exports, Export to mrLoadRet-4.5 and Export Talairach; its 520 Qt-free tests pass in the sandbox, its 27 GUI tests on the work Mac (2026-12-01), and its three MATLAB scripts compare (session 12 part 3: mralign 19, mraligndisplay 41, mralignfile 80 -- 2 more after one re-run of mralignfile_check); **the click-through is pending** (Open items 0) |
 | pRF (v2) | **ported** (session 12 part 5, 2026-12-02): gru/plugins/pRFv2 -- Analysis > pRF Analysis (v2), the seven RF models, prefit, Nelder-Mead / bounded Nelder-Mead / lsqnonlin (trust-region-reflective, what MATLAB's 'levenberg-marquardt' runs), stimulus images saved or drawn, process pool with Cancel, pRFPlot / pRFFit interrogators, continue / merge; 'gaussian-DoG-CSS' runs pRF_DoG_CSS.m with a sign-preserving power (his decisions of 2026-12-02); **validated against his MATLAB 2026-12-02** (prffit_check, prf_check: every test passes on his Mac, 22:00, and his GUI tests pass); **the click-through pending** (Open items 00); **faster since session 13** (2026-12-03: the lean objective, every core by default with the dialog row numWorkers, BLAS pinned per worker, no barrier per block; the sandbox suite and both MATLAB references pass; his Mac runs pending, Open items 0000); **an eighth, port-only rfType since session 14, 'gaussian-elliptical'** (Silson et al. 2018 as corrected; an AFNI reference check and a recovery simulation; the AFNI run pending, Open items 0000); **an HRF option for every rfType since session 14 part 3, the GLMsingle library** (joint prefit + re-check; a MATLAB check against GLMsingle pending; his hypothesis simulated: more efficient and stable than gaussian-hdr); not ported: the cluster splitting, mrTools' own Plugin/pRF and pRFNext |
@@ -1871,6 +1941,22 @@ their four failures):
    18 passes on his Mac. Left: (2)** -- his read of docs/mr_disp_overlay.md, the click-through of
    its quick start (read-only, IPython from his home folder), the script, the CLI line, the osx
    experiment.
+
+   (k) **Session 19 (tutorials 6-7; the pRF fixes)**: on his Mac, venv active. The non-GUI suite
+   (the pRF changes touch many files; his 7T session lets the references compare):
+   ```
+   python -m pytest -m "not gui" -rs --junitxml=validation/out/session19.xml
+   ```
+   the GUI tests (pRFPlot's on-the-fly fit now passes the analysis' grid):
+   ```
+   python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui19.xml
+   ```
+   Then his read of docs/tutorials/06_retinotopy.md and 07_prf.md, and a click-through on a COPY of
+   a retinotopy session (the steps the tests cover only without Qt: corAnal's dialog, Average Time
+   Series' dialog, the Clipping overlays list, corAnalPlot; Edit > Select Plugins, drawing the ROI
+   polygons, the Min field, "Choose scans" / "Continue existing analysis?", mlrVol and Display HDR,
+   the progress bar and Cancel, pRFPlot and Shift-click refits, File > Analysis / ROI > Load).
+   Open to his veto: the calls in Decisions, "His answers on tutorials 6-7".
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -3099,6 +3185,22 @@ manifest).
   cmap names of mrTools' grays-then-colours colormaps give 0 grays and 256 colours; the page's
   figure recipe uses vispy.io.write_png (matplotlib is not in his venv); the page's length (696
   lines, the reviews' additions included).
+- **His answers on tutorials 6-7, 2026-12-08** (session 19; AskUserQuestion, all my
+  recommendations): (1) **continue tutorials 1-3's 'Retinotopy' session**: tutorial 6 averages
+  (CCW / contracting reversed and shifted) and runs corAnal, tutorial 7 fits pRFs on a
+  concatenation of the same runs from their mglRetinotopy stimfiles; (2) **the pRF voxels: an ROI
+  drawn on slices** (restrict row), an ROI from corAnal's coherence in a script later; (3) **pRF:
+  core path, then "Going further"**; no surfaces or flat maps until their development is done.
+  **His answers on the pRF stimulus coordinates, 2026-12-08**: (a) **fix MATLAB's N/(N-1) stretch
+  by default** (NOT my recommendation, which was to keep MATLAB's), then (b) **label the pixels in
+  the degrees mgl drew them in** (my recommendation; MATLAB's labels use the calibration's
+  imageWidth): positions and sizes 0.8 % (x) / 2 % (y) smaller than MATLAB's on his 7T stimuli;
+  `matlab=True` keeps MATLAB's grid. Main-session calls open to his veto: every pRF model drops
+  the runs' totalJunkedFrames by default; prefitOnly's r2 is the fit's own; the driver registers
+  its merge function; the stimulus cache keys the linked stimfiles; Average refuses fractional
+  shifts and reads U+2212 as minus; mr_globals opens folders read-only after any read-only
+  session (session 18 part 2); Display stimulus's upside-down image and the data-length message
+  kept as MATLAB's; the tutorials' lengths (729 and 934 lines).
 - **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
   pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
   point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;

@@ -1146,8 +1146,11 @@ What the user sees in MATLAB (mrTools as in ~/proj/mrTools):
 | the interpolation popup lists nearest, linear, cubic, spline | the methods the warps can do now (`average.warp_methods()`, probing warpAffine3): all four since 'cubic' and 'spline' were ported (row above) | As MATLAB |
 | averageTSeriesGUI: the port's old dialog typed scanList, shiftList and reverseList | the figure: 'ave group' popup, 'interpolation method', 'base scan', 'Scan' number with '<' '>' and 'Copy', the scan's description, 'include in average', 'shift', 'reverse', OK, Cancel (analysis/averagegui.py; gui/mcdialogs.py AverageTSeriesDialog, modal). Scripts and tests without a GUI keep the typed generic dialog, which answers its defaults; `params` given to the drivers are used exactly as before | As MATLAB |
 | shift typed as text that is no number: `round(str2double)` is NaN, stored; circshift fails at the run | the old shift is put back in the box | Fixed (crash) |
+| a shift typed or pasted with a typeset minus sign (U+2212, "−4", as text copied from a web page, a PDF or a tutorial's prose holds it): `str2double` gives NaN, stored as above | read as -4 -- in the shift and Scan boxes (analysis/averagegui.py `_str2double`) and in the generic dialog's typed lists. Before (2026-12-08, found by tutorial 6's review) the port put the old shift back: a pasted "−4" averaged the run without its shift, silently | Deviation (a leniency) |
+| a script's shiftList with an entry that is no whole number (-4.6), NaN or Inf: circshift errors at the run | refused before the average's group is made or anything computed: ValueError '(averageTSeries) shiftList: -4.6 is no whole number of frames (a scan is shifted by whole frames, as MATLAB's circshift requires)'; the generic dialog's typed list with that warning, nothing run. Before (2026-12-08) the port's np.roll took int() of it: -4.6 averaged with a shift of -4, without a word (and NaN failed after the group was made). `just_get_params` returns the params unchecked, as MATLAB's | Fixed (data error) |
 | 'New' in the ave group popup with Cancel in inputdlg: 'New' stays selected and the run makes a group named 'New'; an empty name is appended and fails in newGroup | the group selected before stays; a name already in the list selects that group | Fixed (data: a stray group; crash) |
 | OK with no scan included: the run fails at `scanList(1)` | a warning "(averageTSeries) No scans selected to average", nothing run, nothing made (also for a script's empty scanList) | Fixed (crash) |
+| the typed generic dialog (no window: a script's `average_tseries(v, scan_list=[3, 4])` without params) -- the port's own; averageTSeriesGUI's OK sets `params.tseriesfiles = handles.tseriesfiles(scanList)`, the listed scans' files, so that averageTSeriesReconcileParams pairs each listed scan with its own shift and reverse | its params named 'any' for tseriesfiles -- averageTSeriesReconcileParams' rule, kept: every scan of the group, shiftList and reverseList one value per scan of the group --, so the reconcile looked the listed scans' entries up by scan number in lists of one per listed scan: averaging scans 3 and 4 raised IndexError (2026-12-08, found by tutorial 6). Now the listed scans' files, as averageTSeriesGUI's OK sets them; a scan number not in the group is refused with a warning before anything runs | Fixed (crash) |
 | the Scan box: text that is no number gives scan 1 (`min(max(1, NaN), nScans)`), a number is rounded and kept between 1 and nScans | the same | Kept |
 | the figures have no key handler: Return in a number box commits it, Esc does nothing; the window's close button ends the dialog with `[]` | the same (the buttons are not default buttons). OK, '<', '>' and Copy first commit a number typed and not yet committed (MATLAB's edit box commits when another uicontrol is clicked; a macOS button does not take the focus) | As MATLAB |
 | averageTSeriesGUI.m:93 prints the params (no semicolon) | not printed | Cosmetic |
@@ -3335,6 +3338,21 @@ single).
   keeps MATLAB's rank rule `max(size)*eps(norm)`; `corr` is the Statistics Toolbox's Pearson
   (centred by `sum/n`, NaN for a constant series); applyConcatFiltering is transcribed
   (signalproc's eventRelatedDetrend computes the same regression another way).
+* **Models that run off say no RuntimeWarning** (2026-12-08; found by tutorial 7): gaussian-css
+  fitted with nelder-mead (unbounded) on a voxel without a response can drive its exponent to
+  hundreds -- of the 56 voxels without a response in tutorial 7's ROI, 7 ended between 166 and
+  536 --;
+  the model's values then square beyond float64 (corr's `x'*x`) or reach Inf, and the filter's
+  FFT, its product with the filter and the mean taken out give Inf / NaN. numpy said up to eight
+  kinds of RuntimeWarning for it (overflow in matmul, fft, ifft; invalid values in fft, ifft,
+  multiply, the mean's sum and subtract), once per process -- in every worker process of a run.
+  The results are handled where they arrive (scaleAndOffset leaves a model holding Inf / NaN and
+  returns the series as the residual; corr's NaN is the nelder-mead objective; MATLAB's arithmetic
+  gives the same numbers without a word), so `models.corr` and `models.apply_concat_filtering`
+  now compute with these floating-point exceptions quiet, as gaussian_rf, the css power,
+  convolveModelResponseWithHRF and the lean objective already did. No number changes (an
+  errstate changes none: 13 runaway and ordinary fits of null voxels and the 56 of tutorial 7's,
+  bit for bit; tests/test_prf_retinotopy_subject.py, tests/test_prf_models.py).
 * getCanonicalHRF is computed again for every run of every evaluation in MATLAB; the port keeps
   the last one per call (the same arguments give the same HRF).
 * Subnormal singles: on Raw scan 1, 8 of the 7623 prefit grid points (narrow RFs far from every
@@ -3401,7 +3419,9 @@ single).
 | **'gaussian-DoG-CSS' fits pRF_DoG_CSS.m** (the user's decision of 2026-12-02) | prfModel's `otherwise` runs `@pRF_divNorm` -- its comment says `% 'gaussian-DoG-CSS'`, but "Only need to change this line to specify a new model" was changed to divNorm when divNorm was added --, so pRF_DoG_CSS.m is never run: every analysis MATLAB made with this rfType holds divNorm fits (eight parameters named as divNorm's) | the model its name says, models/pRF_DoG_CSS.m (seven parameters: x, y, rfWidth, surroundWidth, centerAmplitude, surroundAmplitude, exponent), with that file's two bugs fixed (rows below: the frame count on a concatenation; the power of a negative drive sign-preserving, not complex); its constraints, initParams, constraint dialog (its file sets paramMin / paramMax), prefit (initParams(4:end) = [4 1 0 1]: no surround, exponent 1 -- the gaussian's prefit, bit for bit, whichever power), overlays (polarAngle and eccentricity of its centre, rfHalfWidth its rfWidth), canonical and pRFPlot follow. A run that fits it says once "(pRF) 'gaussian-DoG-CSS' fits pRF_DoG_CSS.m; MATLAB's pRFv2 fits the divNorm model for this rfType (its prfModel's catch-all), so analyses made by MATLAB with it are divNorm fits (models.DOG_CSS_MODEL = 'pRF_divNorm' reproduces MATLAB)" (`models.DOG_CSS_WARNING`; prepare, before the constraint dialog; the pRFFit interrogator once per parameters asked) -- and when the run saves its analysis, ". MATLAB's pRFPlot and its Continue cannot use the analysis this run saves (its pRFPlot computes divNorm from these seven parameters and stops; its Continue fits divNorm and stops at the merge)" (`models.DOG_CSS_SAVE_NOTE`; "What MATLAB does with the port's 'gaussian-DoG-CSS' analyses", below). `models.DOG_CSS_MODEL = "pRF_divNorm"` or `matlab=True` (pRFFit's, pRF's) fit MATLAB's divNorm. An analysis that already holds fits keeps its model ("An analysis keeps its model", below) |
 | **'levenberg-marquardt' with a single stimulus** | lsqnonlin's forward finite-difference Jacobian (step `sqrt(eps)*|x|`) of a model computed in single precision is rounding noise: measured with the port computing in single as MATLAB (`matlab=True`) on his concatenation, the Jacobian's columns are off by 245-570 %, and the fits stop early (step tolerance) at worse points -- e.g. voxel [68 19 16] rfHalfWidth 0.74 against the optimum's 1.06, r2 0.801 against 0.810 (MATLAB's own fits: the check script) | the fit's model (every evaluation of the nonlinear fit, the final r2, getModelResponse) is computed with the stimulus products in double for 'levenberg-marquardt'; the fits then reach the optimum: on his concatenation the three algorithms agree (parameters within ~2e-3 on the voxels with signal, r2 within 1e-5); on Raw scan 1 'nelder-mead', unconstrained, leaves the screen (x = 87-148 deg on three of four voxels tried, r2 NaN on one), while 'levenberg-marquardt' and 'nelder-mead-bnd' end at the same bound (x = 14.3 or y = 8.1: the stimulus extent rounded) and agree with each other. The prefit stays single (it only picks the start). The other algorithms stay single as MATLAB: their tolerances (1e-4) are far above single rounding. pRFGUI's help says "Levenberg-marquardt seems to get stuck in local minimum": this is probably why. MATLAB's single precision alone (without matlab=True's crashes): `fit.MATLAB_LM_SINGLE = True`. **Open to his decision** (below) |
 | gaussian-hdr (pRF_gaussianhdr.m) and pRF_DoG_CSS.m on a concatenation | the model of run i is given `runTransition(i,2)` frames -- the run's END in the concatenation -- so from run 2 on its length is not the run's, and getModelResidual's resample indexes stimT past its end: MATLAB stops ("Index exceeds the number of array elements"). pRF_DoG_CSS.m has the same line (`nFrames = fitParams.concatInfo.runTransition(i,2)`) | the run's own frame count (the same for a single scan: one run's runTransition is [1 nFrames]) |
+| **The junk frames the models drop** (2026-12-08; found by tutorial 6, the bug policy: a data error) | the stimulus images cover every volume of a run's stimfile, the junk ones too, while the data of a run lack its junk frames (a concatenation's runs: `concatInfo.junkFrames(i)` / `totalJunkedFrames(i)`; a scan's own junkFrames, which pRFFit adds to totalJunkedFrames once). The model files disagree on what they drop from run i's response: pRF_gaussian.m none (its line is commented out: "Maybe uncomment this later"), pRF_css.m / pRF_diffGaussian.m / pRF_divGaussian.m `junkFrames(i)` when isConcat, pRF_gaussianhdr.m / pRF_DoG_CSS.m / pRF_divNorm.m (and pRFModelTemplate.m) `totalJunkedFrames(i)`. pRF_gaussian's model of a run with junk frames -- 168 frames for a run of 160 on tutorial 6's session (8 junk frames, mglRetinotopy's half cycle) -- is resampled from t = 0, before the stimulus' first time (NaN there), and shifted by the junk frames; on a concatenation the filter spreads the NaN over the run, so the model is NaN in every frame and every voxel's fit fails (r2 NaN): MATLAB's default model cannot fit a concatenation of runs with junk frames. The junkFrames rule drops none on a concatenation of averages (averageTSeries dropped the junk frames: junkFrames 0, totalJunkedFrames 8), whose models are then shifted and resampled. pRFFit's scan-length warning ('(pRFFit) Data length of 160 for scan 1 (concatNum:1) does not match stimfile length 168') comes for every run with junk frames | every model -- MATLAB's files and the port's own 'gaussian-elliptical' and 'divNorm-neural' -- drops the run's `totalJunkedFrames(i)` (`models.Model.junk`, `models.total_junked_frames`; 0 where concatInfo has none). Checked to be the stimfile's volumes before the run's first frame of data in every case (tests/test_prf_retinotopy_subject.py): a scan with junk frames (pRFFit's own concatInfo: its totalJunkedFrames, 0 for a raw scan, plus its junkFrames), a concatenation of raw runs with junk frames (junkFrames plus the frames junked before, per run), a concatenation of averages (averageTSeries' count, the averaged scans' junkFrames), runs without junk frames (0) -- mrTools' convention, which getStimvol uses too (it takes the same count off each run's events). Every model's response then has the run's frames (pRF_gaussianhdr's and pRF_DoG_CSS's allocation, the run's frames, padded to the stimulus'): on tutorial 6's noise-free concatenation of four runs the driver's Gaussian fit returns the truth (2e-3 deg, r2 1 - 1e-7, levenberg-marquardt and nelder-mead-bnd), and every model that contains the Gaussian has the noise-free data as its model at its nested point (within 2e-5 of the range: the data are float32) and returns the truth from its nested start -- which MATLAB's rules made unavailable on runs with junk frames (models.nests_gaussian_in: the model must drop pRF_gaussian's frames). The lean objective, the prefit, the nested start, the GLMsingle library's path and crossval.py's held-out predictions use the same pieces (`matlab` passed to `Model.after` / `drop_junk`). The scan-length warning compares the run's frames with the stimulus' less the junk frames the model drops -- it says when the model will be resampled, stimulus and run not pairing -- with "less its N junk frames" after MATLAB's text where there are some. `matlab=True` keeps each file's own rule (`Model.file_junk`: pRF_elliptical pRF_gaussian's, none; pRF_divNormNeural pRF_divNorm's) and MATLAB's warning. MATLAB's analyses: pRF_gaussian's on runs with junk frames were NaN; the junkFrames models' on a concatenation of averages were shifted (refit them). The user's 7T session has no junk frames: its MATLAB comparisons are unaffected |
 | betaEachScan with applyFiltering off and a model that is resampled (its length not the run's) | resample gives the run's model as a column (squeeze of the timeseries' Data; the check script records the orientation, misc.resampleRowData), scaleAndOffset gets `thisModelResponse'` -- a row -- and `pinv(designMatrix)*tSeries` stops (incorrect dimensions) | every run's model and series are columns: it fits |
+| **A prefit-only fit's r2 and r** (2026-12-08; found by tutorial 7, the bug policy: a data error) | pRFFit.m reports the prefit's inner product: `tSeriesNorm = (tSeries-mean(tSeries))/sqrt(sum(tSeries.^2))` (line 192), `r = fitParams.prefit.modelResponse*tSeriesNorm`, `fit.r2 = maxr^2`, `fit.r = maxr` (lines 194-208; pRF.m's `r(i,:) = fit.r` puts maxr into every run's column of d.r). The prefit's rows are unit vectors -- each run's model is centred (applyConcatFiltering, line 1076, or line 410 without filtering) before the row is divided by its norm (lines 163/173) --, but the series is divided by the norm of the series before its mean is taken out. A single scan's series has been made mean 0 (percentTSeries with subtractMean, line 70), so maxr is the correlation -- smaller by under 1 % for a scan with junk frames: percentTSeries takes out the mean over the file's frames, before the junk frames are dropped (lines 84-92) --; a concatenation filtered with 'Detrend and highpass' carries concatInfo.hipassfilter (concatTSeries.m lines 416-418), so pRFFit skips percentTSeries (line 69, "not necessary for concats"), and its series is concatTSeries' percent signal: divided by its mean, the mean not subtracted (values around 1: concatTSeries.m lines 69 and 340-355); maxr is then the correlation times sqrt(sum((t-mean(t)).^2)/sum(t.^2)) -- about the series' SD in units of its mean --, and r2 some ten thousand times smaller than the fit's: on tutorial 7's concatenation (1 % noise) 3.2e-5 to 5.5e-5 against the full fits' 0.34-0.52 on the responding voxels (the factor 1/11,000), on his 7T concatenation 0.0012 against 0.81 for voxel [68 19 16] (1/660). (A concatenation made with 'Detrend only' or 'None' carries no hipassfilter: pRFFit's percentTSeries makes its series mean 0, and maxr is the correlation.) The grid point it picks is unaffected (the factor is the same for every grid point), but the r2 overlay of a prefit-only analysis -- and any threshold on it -- means nothing on a concatenation | what the nonlinear fit reports, at the prefit's point: getModelResidual at the prefit's parameters (the best grid point's x, y and rfHalfWidth with the model's initParams(4:end); with the GLMsingle library the joint prefit's HRF) in the fit's precision, r2 by the algorithm's formula -- levenberg-marquardt `1-sum((residual-mean(residual)).^2)/sum((tSeries-mean(tSeries)).^2)`, nelder-mead(-bnd) `corr(modelResponse,tSeries)^2`: the full fit's own code (fit.py `_fit_r2`, `_prefit_only_r2`) -- and r its per-run correlations (1 x runs, as a fit's). On tutorial 7's responding voxels 0.335-0.519 (the full fits 0.339-0.525), on [68 19 16] 0.797 (0.810). The point, bestFitVoxel, the parameters, polarAngle, eccentricity and rfHalfWidth are MATLAB's; a single scan's r2 is MATLAB's to rounding (but for the < 1 % above). A voxel whose best grid point correlates negatively gets what a fit ending there reports -- 0 with levenberg-marquardt, NaN with nelder-mead (scaleAndOffset clips the amplitude at 0: a constant model) --, where MATLAB squares the negative correlation. The evaluation draws nothing (MATLAB's prefit-only interrogator click draws no fit). Cost: one model evaluation per voxel -- on his 7T concatenation (7623 grid points, 1,244 frames) 2.7 ms per voxel became 9.2 ms (nelder-mead) or 12.4 ms (levenberg-marquardt, in double); a full fit takes 100-400 ms. `matlab=True` (pRFFit's, pRF's): MATLAB's maxr^2 and maxr. Analyses made before -- MATLAB's, the port's before 2026-12-08 -- keep their prefit-only r2 (run them again: a prefit-only run is quick); a continued prefit-only analysis made before would join its new voxels' r2 to the old voxels' MATLAB r2 |
 | the interrogator's prefit | MATLAB's global keeps the last prefit and reuses it for any scan of any group while quickPrefit matches: wrong start points between scans of the same length, an error between scans of different lengths (Raw 168 frames, the concatenation 1244) | reused only for the same group, scan, rfType, model file (and pRF_DoG_CSS's power), flips, time shift, filtering, HRF parameters (canonicalFunction and canonicalParams too) and junk frames (`fit.MATLAB_INTERROGATOR_PREFIT = True` gives MATLAB's reuse for any scan and group -- but never another model's prefit: MATLAB has one model per rfType, while the port's 'gaussian-DoG-CSS' runs pRF_DoG_CSS and, for an analysis MATLAB made, divNorm; until 2026-12-02 the switch reused a divNorm prefit for a pRF_DoG_CSS click) |
 | pRF.m's prefit in the interrogator's global | every pRFFit call with a prefit stores it in `gpRFFitTypeParams.prefit`, pRF.m's calls too: after a pRF run with the global empty, the next pRFFit interrogator click took that struct (holding only a prefit) for its parameters and failed (no diffOfGamma field) | not ported: only the interrogator stores its prefit |
 | pRFFit's progress display in a fresh MATLAB session | the serial prefit loop calls `disppercent(i/n)`, and `disppercent(inf)` after it, but starts a disppercent (`disppercent(-inf,...)`) only when fitParams.verbose is 1 (pRFFit.m lines 147-180): in a MATLAB session in which nothing has started one yet the global gDisppercent has no field verbose, and pRFFit stops ('Unrecognized field name "verbose"'). Inside mrLoadRet an earlier call has always started one; prffit_check and prf_check, which call pRFFit directly, stopped there in his run of 2026-12-02 (they start one first now) | no global display state: the prefit's progress goes to the job runner's progress bar (or nowhere) |
@@ -3527,10 +3547,12 @@ it. The rule: nothing computes an analysis' voxels with another model than their
   arguments after the options, which R2023a+ could also read as linear constraints); the voxel
   fits are compared at their ends.
 * A concatInfo passed in is marked `isConcat = true`, also pRF.m's own single-scan concatInfo
-  returned by the first call: in the per-voxel calls pRF_css / pRF_diffGaussian /
-  pRF_divGaussian then drop `concatInfo.junkFrames(i)` frames, in the first call (the prefit)
-  not. Invisible on his data (no junk frames). (The driver's first call passes its own
-  concatInfo with `concatInfoIsOwn=True`, which keeps MATLAB's first-call value.)
+  returned by the first call: with `matlab=True` (the model files' own junk frames) pRF_css /
+  pRF_diffGaussian / pRF_divGaussian then drop `concatInfo.junkFrames(i)` frames in the
+  per-voxel calls, in the first call (the prefit) not; by default every model drops
+  totalJunkedFrames(i), isConcat or not (the row "The junk frames the models drop" above).
+  Invisible on his data (no junk frames). (The driver's first call passes its own concatInfo
+  with `concatInfoIsOwn=True`, which keeps MATLAB's first-call value.)
 * The nelder-mead fits get `(tSeries-mean(tSeries))/var(tSeries.^2)` (a scale: correlation does
   not see it); r2 is then `corr(model, tSeries)^2` with the unscaled series. For an RF run so far
   off the screen that its model is ~1e-14, pinv drops the model (MATLAB's rank rule) and the
@@ -3539,7 +3561,10 @@ it. The rule: nothing computes an analysis' voxels with another model than their
 * 'nelder-mead' is unconstrained: fits can leave the screen (the port's fit of Raw scan 1
   voxel [68 19 16] ends at x = 147 deg).
 * The prefit normalises each response by the norm of the response before its mean is taken out
-  (`./sqrt(sum(modelResponse.^2))`); the time series likewise.
+  (`./sqrt(sum(modelResponse.^2))`); the time series likewise -- the grid point it picks is
+  MATLAB's (each run's model is centred, and the series' factor is the same for every grid
+  point); what a prefit-only fit reports as its r2 and r is fixed by default (the table above,
+  "A prefit-only fit's r2 and r").
 * parseArgs reads a 'quickPrefit' argument but uses only fitTypeParams' field; setFitParams'
   flip defaults are fields 'xFlip' / 'yFlip' (unused); the scan-length warning prints
   `runTransition(i,2)` where it says "Data length"; the prefit message says "using 1
@@ -3699,8 +3724,9 @@ prefit, the HRF (fitParams' canonical, with canonicalFunction), the concatenatio
 scaleAndOffset / correlation, the three optimizers -- so that its fits can be compared with theirs
 on the same data (the user's planned model comparison): only the RF differs.
 
-**Nesting.** Everything but the RF is pRF_gaussian's (its frames, the HRF after the RF, no junk
-frames dropped, its canonical), and elliptical_rf is written so that sigmaRatio 1 and theta 0
+**Nesting.** Everything but the RF is pRF_gaussian's (its frames, the HRF after the RF, its junk
+frames -- the run's totalJunkedFrames by default since 2026-12-08, none with matlab=True as
+pRF_gaussian.m --, its canonical), and elliptical_rf is written so that sigmaRatio 1 and theta 0
 give gaussian_rf's values bit for bit (cos(0) = 1 and sin(0) = 0 exactly: u = dx, v = dy; R*s = s;
 gaussian_rf's arithmetic in its order -- also for non-finite parameters: where sin(theta) is
 exactly 0 the cross terms are left out, as inf*0 would be NaN): 'gaussian-elliptical' at R = 1,
@@ -5005,13 +5031,16 @@ single and levenberg-marquardt's double stimulus products, the canonical HRF and
 started this expected none** ("fitted HRF"): at its start values its HRF is fitParams' canonical
 gamma, the HRF the Gaussian is fitted with, and the time courses agree bit for bit -- so it
 contains the Gaussian (off under 'auto', as every MATLAB model). **Frames**: a model contains the
-Gaussian only where it computes the Gaussian's frames (`models.gaussian_frames`): pRF_gaussian
-drops no junk frames (its line is commented out) while pRF_css / diffGaussian / divGaussian drop
-a concatenation's junkFrames(i) and pRF_DoG_CSS / divNorm / gaussianhdr totalJunkedFrames(i), and
-pRF_gaussianhdr / DoG_CSS allocate the run's frames; with junk frames (or a scan's own junk frames
-the voxels' calls add to totalJunkedFrames: `fit.voxel_concat_info`) those models have no nested
-point there -- 'gaussian-elliptical' still has --, and the run says so for 'on'. (The user's
-sessions have none: his concatenation's junkFrames and totalJunkedFrames are 0.)
+Gaussian only where it computes the Gaussian's frames (`models.gaussian_frames`; pRF_gaussianhdr
+/ DoG_CSS allocate the run's frames). By default every model drops the run's
+totalJunkedFrames(i) (since 2026-12-08: "The junk frames the models drop" above), so junk frames
+take no nested point away. With matlab=True each file's own rule: pRF_gaussian drops no junk
+frames (its line is commented out) while pRF_css / diffGaussian / divGaussian drop a
+concatenation's junkFrames(i) and pRF_DoG_CSS / divNorm / gaussianhdr totalJunkedFrames(i); with
+junk frames (or a scan's own junk frames the voxels' calls add to totalJunkedFrames:
+`fit.voxel_concat_info`) those models have no nested point there -- 'gaussian-elliptical' still
+has --, and the run says so for 'on'. (The user's sessions have none: his concatenation's
+junkFrames and totalJunkedFrames are 0.)
 
 **Constraints.** The Gaussian is fitted within the model's own constraints on x, y and the width
 (`fit.nested_params_info`: the model's paramsInfo's first three -- every model's first three
@@ -5160,7 +5189,8 @@ one task of four voxels in a scan's first block: one worker fits in this process
 folder, which the note claimed before 2026-12-04's review fixes; "nestedStart 'on'", or for a
 continued run that follows its analysis "as the analysis this run continues was fitted", in place
 of 'auto''s reason). With 'on' where a scan's model does not contain the Gaussian ('gaussian'
-itself, junk frames) or for a prefit-only run, it says why the nested start is not used; with
+itself, junk frames with matlab=True) or for a prefit-only run, it says why the nested start is
+not used; with
 plain nelder-mead the note or the warning of "Nelder-mead and the bound" above. 'auto' with
 MATLAB's models says nothing new.
 **Memory**: the Gaussian's prefit is as large as a 'gaussian' run's -- 76 MB canonical (float64),
@@ -5326,9 +5356,11 @@ the top of the screen), not yet flipped. Measured against those images, MATLAB d
 * the screen's visual angle is mglVisualAngleCoordinates with mgl's defaults --
   visualAngleCalibProportion 0.5, square pixels: 0.148732 degrees per pixel in x and y --
   not the display's own settings the stimfile records (calibration proportion 0.36, no square
-  pixels: imageWidth 28.636 x imageHeight 16.228 degrees), with which stim.x / stim.y are made.
-  (A MATLAB inconsistency, kept: the images are drawn at 28.557 x 16.063 degrees, the grid that
-  labels them spans 28.636 x 16.228, edge to edge.)
+  pixels: imageWidth 28.636 x imageHeight 16.228 degrees), with which MATLAB makes stim.x /
+  stim.y. (A MATLAB inconsistency: the images are drawn at 28.557 x 16.063 degrees, the grid that
+  labels them spans 28.636 x 16.228, edge to edge. Kept until 2026-12-08; since, by default, the
+  port labels them with the drawn pixels' centres across 28.557 x 16.063 -- "Fixed by default",
+  below, "The stimulus' coordinates" --, MATLAB's grid with `matlab=True`.)
 * a pixel is covered when its centre is inside a polygon or on its edge, with the vertices on
   OpenGL's 1/256-pixel grid.
 
@@ -5400,12 +5432,53 @@ of the code made them. (Only the products' precision in the models follows: 0 an
   draws the bar's aperture.
 * getStim's cache (MATLAB's global gpRFFitStimImage) is keyed by scan, group, flips and time
   shift only: another session's scan of the same numbers got the old images; the key holds the
-  session's folder too. It is a registered memo cache (core/memo.py): closing the session or
-  deleting a view empties it.
+  session's folder too -- and (2026-12-08, the review of tutorial 7) the stimfiles the images are
+  drawn from, each with its size and modification time: after a link was changed in the open
+  window (Edit > Scan > Set Stimfiles..., Link Stimfile) or a stimfile was replaced, MATLAB's
+  next fit used the old images until mrLoadRet restarted (``matlab=True`` keeps MATLAB's key).
+  It is a registered memo cache (core/memo.py): closing the session or deleting a view empties
+  it.
 * checkStimForAverages stops in the debugger for an average with a shiftList / reverseList and
   for an average of concatenations (keyboard): the port raises an error with MATLAB's message
   (shiftList / reverseList) or returns nothing after it (the concatenation cases, as MATLAB
   returns [] after its keyboard).
+* **The stimulus' coordinates** (2026-12-08, found by tutorial 6; the user's decision, "Fix by
+  default" -- Claude's recommendation had been to keep MATLAB's): MATLAB labels the pixels
+  `[stim.x stim.y] = ndgrid(-imageWidth/2:imageWidth/(screenWidth-1):imageWidth/2, ...)`
+  (pRFGetStimImageFromStimfile.m:139) -- the first and the last pixel AT the edges of the
+  stimfile's imageWidth x imageHeight --, while mgl draws the masks, in degrees, on a screen of N
+  pixels whose pixel k covers `[-w/2 + k*w/N, -w/2 + (k+1)*w/N]` (mglVisualAngleCoordinates: w
+  the device width of the reader's screen). So every position and size fitted on MATLAB's labels
+  is stretched by `N/(N-1) * imageWidth/w` against where the stimulus was drawn: N/(N-1) where the
+  stimfile's imageWidth is the drawing's width -- an experiment run with mgl's default
+  visual-angle settings on a screen whose tenth keeps its proportions; tutorial 6's session: 80/79
+  = 1.0127 in x, 60/59 = 1.0169 in y --, and on the user's 7T session, whose display's settings
+  were not the drawing's (the paragraph above), 192/191 x 28.636/28.557 = 1.0080 in x and 108/107
+  x 16.228/16.063 = 1.0197 in y. The port by default: x / y at the drawn pixels' centres,
+  `(k + 1/2 - N/2)*w/N` across the drawing screen's extent (stimulus.py `to_pixel_centres`,
+  `device_size`: the stimfile's displayDistance and displaySize with mgl's defaults, or the
+  reader's `visual_angle` -- the numbers MglScreen draws with), for a drawn image and a loaded one
+  alike; the struct says so (`stim.coordinates = 'pixel centres'`; kept in an analysis' d.stim,
+  which MATLAB reads as its own). What derives from the grid follows it: pRFFit's stimX / stimY,
+  stimExtents -- the outermost pixel centres -- and the x / y constraints taken from them, the
+  prefit grid (fractions of stimWidth / stimHeight), pRF_elliptical's floor of one stimulus pixel
+  (w/N: 0.148732 deg on the 7T images, MATLAB's grid 0.14993). Stimfiles keep MATLAB's grid:
+  saveStimImage writes the drawn image with it, as MATLAB does (a struct at the centres given to
+  `saveStimImageToStimfile` is put back on the stimfile's grid first), so MATLAB reads every
+  stimfile as before, and the port reads every saved pRFStimImage -- MATLAB's, an older port's,
+  its own -- as MATLAB's grid and moves it to the drawn centres (one that says 'pixel centres',
+  written so by another program, is taken at its word). An analysis keeps its stimulus in d.stim
+  (pRFPlot draws a stored voxel's RF and model on it); a continued analysis fits its new voxels
+  on its own grid -- MATLAB's for an analysis MATLAB made or the port made before 2026-12-08 --,
+  said once per scan, and is refused when the view's analysis and its file hold fits on two
+  grids; saveAnalysis' Merge refuses to join fits on two grids (`merge.StimGridMismatch`).
+  getStim's cache keys the grid. pRFFit takes `pixel_centres=` for the stimulus it reads itself
+  (pRFPlot's fit of a voxel the analysis does not hold uses the reader's default: on an analysis
+  made on MATLAB's grid its values, written into the overlays, are then on the drawn grid -- plot/
+  prfplot.py would pass the analysis' grid). Tutorial 6's quoted corAnal numbers moved (its
+  synthetic responses are made on the reader's default grid). `matlab=True` (the reader's,
+  get_stim's, pRF's), `pixel_centres=False` or `stimulus.MATLAB_STIM_COORDINATES = True` give
+  MATLAB's grid; the MATLAB reference tests (prffit, prf) set the switch.
 
 Kept as MATLAB's error, with a message that says it: a concatenation's volTrigRatio that is a
 number, or a cell with fewer values than stimfiles (MATLAB's ``volTrigRatio{i}``: 'Brace indexing
@@ -5414,7 +5487,8 @@ is not supported' / 'Index exceeds ...'): a StimError.
 Kept: the y flip MATLAB makes by default (fliplr of each image unless yFlip -- 'yFlipStimulus'
 ticked means *no* flip); xFlip flips x (flipud of each x-by-y image); timeShift is circshift
 along time; the stimulus disk has no hole at minRadius and no fixation disk (MATLAB's model of the
-aperture, which the subject saw with both: a question for the user); stim.x / stim.y as above.
+aperture, which the subject saw with both: a question for the user). (stim.x / stim.y: MATLAB's
+grid with `matlab=True` only since 2026-12-08, the bullet above.)
 
 ##### saveStimImage
 
@@ -5553,7 +5627,8 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   false for a scan that is no concatenation); compute passes the concatInfo prepared the same way
   with ``concatInfoIsOwn`` (fit.py), so it keeps that isConcat -- the prefit (and the stored
   d.concatInfo) as MATLAB's; the voxels' calls get it back and mark it isConcat true, as
-  MATLAB's do (which changes which junk frames gaussian-css / diffs / divs drop).
+  MATLAB's do (which, with matlab=True, changes which junk frames gaussian-css / diffs / divs
+  drop; by default every model drops totalJunkedFrames whatever isConcat says).
 * **The canonical model** (MATLAB's `global canonIdx`, cleared at the start of a run): after
   each block, pRFFit's getModelResponse on voxel canonIdx, the next voxels when that gives no
   fit. MATLAB passes the first voxel's params whatever voxel it tries (NaN params when that fit
@@ -5569,7 +5644,17 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   'Merge' when the merge stops: "What MATLAB does with the port's 'gaussian-DoG-CSS' analyses",
   in the fitting core above); pRFMergeParams
   is registered for saveAnalysis' Merge (edit/filesave.py refuses a merge function it does not
-  have, and reports a merge pRFMergeParams refuses: the install says it and goes on).
+  have, and reports a merge pRFMergeParams refuses: the install says it and goes on) -- by the
+  plugin, and since 2026-12-08 (found by tutorial 7) also by the driver itself when it installs
+  an analysis and nothing has registered the name (`driver.ensure_merge_function`, the plugin's
+  reference; a function registered under the name is kept): a script that ran pRF without
+  `load_plugins(["pRFv2"])` saw its second run with the same saveName stop, after computing
+  everything, with "(saveAnalysis) Merge function pRFMergeParams is not available, so the old
+  and new analyses cannot be merged. Save analysis aborted." -- nothing saved. Now it merges, as
+  in the window and as in MATLAB, where pRFMergeParams is on the path with pRFv2's folder whether
+  mrLoadRet selected the plugin or not (no difference from MATLAB left there). A pRF analysis
+  loaded from a file and saved over it by a process that neither loaded the plugin nor ran pRF
+  still meets the refusal (edit/filesave.py; MATLAB merges).
 * **The returned d**: MATLAB adds each scan's r2 in a loop over `length(d)` of the still-empty
   `d`, so it never does; the port adds it (`matlab=True`: without). As MATLAB, d is the new
   analysis' -- before saveAnalysis merged it with the file's.
@@ -5602,6 +5687,24 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   MATLAB's pRFPlot and Continue would use the canonical HRF; the canonical HRF changes nothing:
   "the port's own HRF option 'GLMsingle library'" above, its part "The application side of the
   HRF option".
+* **The stimulus grid of a continued analysis** (2026-12-08, with "The stimulus' coordinates"
+  under Stimulus images above): the reader puts x / y at the drawn pixels' centres by default, so
+  an analysis MATLAB made -- or the port before 2026-12-08, or with `matlab=True` -- holds fits
+  on MATLAB's grid (its d.stim without the port's `coordinates` field). Continue fits the new
+  voxels on the grid of the analysis' fits, saying once per scan "(pRF) Continuing analysis
+  '<name>': the voxels of its scan <s> were fitted on MATLAB's stimulus grid (x / y from edge to
+  edge: N/(N-1) stretched), so the new voxels are fitted on it too -- one analysis holds the fits
+  of one stimulus grid (a new analysis with these settings would use the stimulus' pixel centres
+  (mrPyTools' default))", and refuses before anything is computed when the view's analysis and
+  its file hold fits on two grids; saveAnalysis' Merge refuses to join fits on two grids
+  (merge.StimGridMismatch, a ModelMismatch: the file unchanged, the new analysis kept in the
+  view). MATLAB continues on its own grid whatever the analysis holds.
+* **The junk frames of the models** (2026-12-08): every model drops the run's totalJunkedFrames
+  by default ("The junk frames the models drop", the fitting core's fixes above), so the driver's
+  default Gaussian fits concatenations of runs with junk frames -- MATLAB's pRF_gaussian.m gives a
+  NaN model and fails every voxel there -- and the nested start applies on them; pRFFit's
+  scan-length warning, which the driver says once per scan, is no longer given for runs whose
+  stimulus is their frames plus their junk frames.
 
 #### pRFGUI
 

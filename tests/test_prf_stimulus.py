@@ -111,7 +111,8 @@ def _stimfile(prf_session_dir, name):
 @pytest.mark.parametrize("name", RAW_STIMFILES)
 def test_drawn_images_match_saved(prf_session_dir, name):
     """The stimulus drawn again (recomputeStimImage, no flips: yFlip=1) against the
-    pRFStimImage MATLAB saved in the stimfile: the times and degrees bit for bit, the images
+    pRFStimImage MATLAB saved in the stimfile: the times and degrees bit for bit (MATLAB's grid,
+    pixel_centres=False; by default both at the pixels' centres, the same values), the images
     equal but for single lines of pixels whose centres lie within a few hundredths of a pixel
     of an edge -- at most SAVED_IMAGE_AGREEMENT[name] pixels (0.007-0.04 % of the run). The
     class as today's createMaskImage gives it: stim.im takes its first image's class -- single
@@ -120,13 +121,28 @@ def test_drawn_images_match_saved(prf_session_dir, name):
     all the same: an earlier version of the code made them.)"""
     path = _stimfile(prf_session_dir, name)
     drawn = S.pRFGetStimImageFromStimfile(path, recomputeStimImage=1, yFlip=1, verbose=0,
-                                          disp=_quiet)
+                                          disp=_quiet, pixel_centres=False)
     saved = loadmat(path, variable_names=["pRFStimImage"])["pRFStimImage"]
     bars = name in RAW_STIMFILES[4:]
     assert drawn.im.dtype == (np.float64 if bars else np.float32)
     assert saved.im.dtype == np.float32 and drawn.im.shape == saved.im.shape
     assert np.array_equal(drawn.t, saved.t)
     assert np.array_equal(drawn.x, saved.x) and np.array_equal(drawn.y, saved.y)
+    assert S.stim_coordinates(drawn) == S.MATLAB_GRID
+    # (by default the drawn pixels' centres across the drawing screen's degrees -- mgl's
+    # defaults: 0.148732 deg a pixel in x and y, where the display's own settings made the grid
+    # MATLAB labels them with span imageWidth x imageHeight, 28.636 x 16.228 --, for the loaded
+    # image as for a drawn one)
+    myscreen = loadmat(path, variable_names=["myscreen"])["myscreen"]
+    device = S.device_size(myscreen, *saved.im.shape[:2])
+    loaded = S.pRFGetStimImageFromStimfile(path, yFlip=1, verbose=0, disp=_quiet)
+    centres = S.to_pixel_centres(saved, device)
+    assert S.stim_coordinates(loaded) == S.PIXEL_CENTRES
+    assert np.array_equal(loaded.x, centres.x) and np.array_equal(loaded.y, centres.y)
+    screen = S.MglScreen(*saved.im.shape[:2])
+    screen.visual_angle_coordinates(float(myscreen.displayDistance), np.ravel(myscreen.displaySize))
+    assert (screen.device_width, screen.device_height) == device
+    assert np.allclose(np.diff(loaded.x[:, 0]), screen.xpix2deg, rtol=1e-12)
     diff = int((drawn.im != saved.im).sum())
     assert diff <= S.SAVED_IMAGE_AGREEMENT[name], diff
     assert diff / drawn.im.size < 4.1e-4
@@ -353,7 +369,8 @@ def test_vol_trig_ratio_of_several_stimfiles(prf_session_dir):
 def test_stim_cache_is_a_registered_memo_cache(prf_session_dir, headless_ui):
     """getStim's cache (MATLAB's global gpRFFitStimImage) is a registered memo cache -- closing
     the session empties it (tests/test_memo.py) -- holding one stim cell under a key with the
-    session's folder."""
+    session's folder and (since 2026-12-08) the linked stimfiles, each with its size and
+    modification time."""
     from mrpytools.core import memo
     from mrpytools.core.mlr import close_session
     from mrpytools.analysis.prf.driver import first_fit_concat_info
@@ -366,7 +383,10 @@ def test_stim_cache_is_a_registered_memo_cache(prf_session_dir, headless_ui):
         stim = S.get_stim(v, 2, fp)
         (key, cached), = S.stim_cache.items()
         assert cached is stim and key[:2] == (2, 1)
-        assert key[-1] == os.path.realpath(prf_session_dir)
+        assert key[-2] == os.path.realpath(prf_session_dir)
+        (path, size, mtime), = key[-1]
+        assert os.path.basename(path) == "240228_stim05.mat"
+        assert (size, mtime) == (os.stat(path).st_size, os.stat(path).st_mtime_ns)
     finally:
         close_session()
     assert not S.stim_cache

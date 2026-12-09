@@ -114,7 +114,8 @@ canonical gamma there (:meth:`_Ctx.library_hrf_shown`); the re-check's evaluatio
 ``hrfIndex=`` (a MATLAB-style argument) forces an HRF: getModelResponse of a
 stored voxel needs it; a fit given it uses that HRF throughout (its prefit's slab, no re-check:
 a script's option -- pRFPlot's fits choose the HRF again). prefitOnly returns the joint prefit's
-pair. The interrogator's kept prefit is keyed by hrfType too; its dialog's answer is refused
+pair (its r2 and r the fit's there, with that HRF: 'Fixes by default' below). The interrogator's
+kept prefit is keyed by hrfType too; its dialog's answer is refused
 before it is kept where pRFFit would refuse it (gaussian-hdr with the library).
 
 **The nested start** (the port's own, 2026-12-04, the user's decision; docs/differences.md, "the
@@ -181,14 +182,37 @@ Fixes by default (``matlab=True`` gives MATLAB's), docs/differences.md:
   ``pinv(designMatrix)*tSeries`` stops (incorrect dimensions) -- every run is a column here,
   so it fits.
 
+* the junk frames of the model (models.Model.junk; 2026-12-08): the stimulus covers every
+  volume of a run's stimfile, junk ones included, and MATLAB's model files disagree on what they
+  drop -- pRF_gaussian.m none (its model of a run with junk frames is resampled from t = 0, NaN
+  there, which a concatenation's filter spreads: every fit fails), pRF_css / diffGaussian /
+  divGaussian junkFrames(i) of a concatenation (none for a concatenation of averages),
+  pRF_gaussianhdr / DoG_CSS / divNorm totalJunkedFrames(i) --; every model drops the run's
+  totalJunkedFrames(i) (each file's own rule with ``matlab=True``). With it the scan-length
+  warning compares the run's frames with the stimulus' less the junk frames the model drops (it
+  says when the model is resampled: stimulus and run do not pair), adding "less its N junk
+  frames" when there are some; MATLAB's compares them with the stimulus' frames, so it warns for
+  every run with junk frames (``matlab=True``).
+* a prefit-only fit's r2 and r (2026-12-08; found by tutorial 7): MATLAB reports the prefit's
+  inner product ``maxr`` and its square (pRFFit.m lines 192-208), whose series is divided by
+  its norm before the mean is taken out -- the correlation for a single scan (percentTSeries
+  made it mean 0), but on a concatenation filtered with 'Detrend and highpass' (its concatInfo
+  has hipassfilter: pRFFit skips percentTSeries) concatTSeries' percent signal is around 1, and
+  r2 comes out some ten thousand times smaller than the fit's (5e-5 against 0.34-0.52 on the
+  tutorial's responding voxels): an overlay no threshold can be read on. By default a prefit-only
+  fit reports what the nonlinear fit reports, at the prefit's point -- getModelResidual's r2 by
+  the algorithm's formula and its per-run r (:func:`_prefit_only_r2`); the point itself, the
+  parameters and the other outputs are MATLAB's. ``matlab=True``: MATLAB's maxr^2 and maxr.
+
 Kept as MATLAB (visible behaviour): 'levenberg-marquardt' runs lsqnonlin's default
 trust-region-reflective algorithm (optim.py); a concatInfo passed in is marked ``isConcat =
 true`` even for a single scan (pRF.m passes the first call's back), which changes which junk
-frames some models drop;
+frames some model files drop (with ``matlab=True``: their own rules);
 the nelder-mead fits pass ``(tSeries-mean(tSeries))/var(tSeries.^2)``; the prefit normalises by
-the norm of the un-centred response; the 'quickPrefit' argument is read but only fitTypeParams'
-field is used; the scan-length warning is given at every call (a driver shows each text once
-per scan: :data:`SCAN_LENGTH_WARNING`).
+the norm of the un-centred response and series (the grid point it picks is MATLAB's: each run's
+model is centred, and the series' factor is common to every grid point); the 'quickPrefit'
+argument is read but only fitTypeParams' field is used; the scan-length warning is given at every
+call (a driver shows each text once per scan: :data:`SCAN_LENGTH_WARNING`).
 """
 
 from __future__ import annotations
@@ -369,6 +393,7 @@ class _Ctx:
         self.draw = True                        # dispFit's figure at each evaluation (False:
         #                                         the library's re-check, :func:`_hrf_values`)
         self.nested = None                      # the ``nested`` keyword: the Gaussian's fit
+        self.pixel_centres = None               # the ``pixel_centres`` keyword (getStim's)
 
     def stim_operator(self, fp, double=None):
         """The stimulus as matrices, single as MATLAB's or double (default: the call's
@@ -1250,6 +1275,50 @@ def best_prefit_pair(model_response, t_series, hrf_indices=None, only=None):
     return float(flat[idx]), g + 1, ks[slabs[a]], r
 
 
+def _fit_r2(residual, model_response, t_series, algorithm) -> float:
+    """pRFFit.m's r2 of a fit (its lines 242-249) from getModelResidual's outputs at the fit's
+    parameters with the unscaled ``t_series``: for 'levenberg-marquardt' ``1 -
+    sum((residual-mean(residual)).^2)/sum((tSeries-mean(tSeries)).^2)``, for 'nelder-mead(-bnd)'
+    ``residual^2`` (the residual is ``-corr(modelResponse,tSeries)``, the model scaled and offset
+    to the series). An algorithm pRFFit does not know -- only a prefit-only call gets that far:
+    the nonlinear fit stops before (MATLAB's too) -- the nelder-mead form,
+    ``corr(modelResponse,tSeries)^2``."""
+    if algorithm == "levenberg-marquardt":
+        res = np.asarray(residual, dtype=float).ravel()
+        return float(1 - np.sum((res - np.mean(res)) ** 2)
+                     / np.sum((t_series - np.mean(t_series)) ** 2))
+    if algorithm in ("nelder-mead", "nelder-mead-bnd"):
+        return float(residual) ** 2
+    return float(M.corr(model_response, t_series)) ** 2
+
+
+def _prefit_only_r2(fp, t_series, ctx):
+    """A prefit-only fit's (r2, r) -- fixed by default, the module docstring's 'Fixes by
+    default': what the nonlinear fit reports (:func:`_fit_r2` of getModelResidual, and its per-run
+    correlations ``r``, 1 x runs), at the prefit's point (``fp.initParams``, the best grid
+    point's x, y and rfHalfWidth with the model's initParams(4:end): the prefit's own model,
+    whose normalised time course the prefit compared; with hrfType 'GLMsingle library' with the
+    joint prefit's HRF, ctx.hrf_index). getModelResidual's model of the point -- in the fit's
+    precision (ctx.double: 'levenberg-marquardt' in double), never drawn (a prefit-only call of
+    the interrogator draws no fit, as MATLAB's) --, not the stored prefit row, which only picks
+    the point. MATLAB's ``maxr^2`` (``matlab=True``) is the prefit's inner product of the row with
+    the series divided by its norm before the mean is taken out (pRFFit.m line 192): the
+    correlation for a single scan, whose series pRFFit made mean 0 (percentTSeries, line 70), but
+    on a concatenation filtered with 'Detrend and highpass' -- which carries concatInfo.hipassfilter,
+    so that pRFFit skips percentTSeries (line 69) -- its series is concatTSeries' percent signal,
+    divided by its mean and not centred (values around 1), and the correlation is multiplied by
+    std/rms of the series, about the percent signal change (0.01 for 1 %): r2 some ten thousand
+    times smaller than the fit's."""
+    draw, ctx.draw = ctx.draw, False
+    try:
+        residual, model_response, _rf, r = get_model_residual(fp.initParams, t_series, fp,
+                                                              ctx=ctx)
+    finally:
+        ctx.draw = draw
+    return (_fit_r2(residual, model_response, t_series, str(fp.algorithm).lower()),
+            np.asarray(r, dtype=float).reshape(1, -1))
+
+
 # ----------------------------------------------------------------------------------------------
 # dispModelFit
 # ----------------------------------------------------------------------------------------------
@@ -1360,7 +1429,7 @@ def _flush_fit_figure(ctx):
 # ----------------------------------------------------------------------------------------------
 def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=False,
            optim_info=None, concatInfoIsOwn=False, model=None, literal_power=None, double=None,
-           lean=None, nested=None, **kw):
+           lean=None, nested=None, pixel_centres=None, **kw):
     """pRFFit(v, scanNum, x, y, z, **kw) -> fit (MatStruct) or None; or the interrogator form
     pRFFit(v, overlayNum, scan, x, y, s, roi, fitTypeParams=..., shift_down=...). See the module
     docstring. ``optim_info``: a dict the nonlinear fit fills with what the optimizer reported
@@ -1412,7 +1481,11 @@ def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=
     nested end's re-check -- 'hrfRecheckValues', 'hrfRefit', 'refit', 'hrfRefitKept', 'hrfIndex'
     --; 'error' where the nested fit raised: the usual end is kept) and 'gaussianR2'; with the
     library the top-level re-check fields are the usual end's and 'hrfIndex' the kept end's.
-    Ignored for prefitOnly, returnPrefit and getModelResponse."""
+    Ignored for prefitOnly, returnPrefit and getModelResponse.
+    ``pixel_centres``: where pRFFit reads the stimulus itself (no ``stim`` given: getStim), its
+    x / y at the drawn pixels' centres or on MATLAB's grid (stimulus.get_stim's; None: the
+    reader's default, the centres unless ``matlab`` or stimulus.MATLAB_STIM_COORDINATES) -- for a
+    caller fitting a voxel of an analysis on that analysis' grid (merge.stim_grid_used)."""
     v0 = args[0] if args else None
     ctx = _Ctx(matlab, disp or _default_disp(v0), warn or _default_warn(v0), progress)
     ctx.optim_info = optim_info
@@ -1424,6 +1497,7 @@ def pRFFit(*args, matlab=False, disp=None, warn=None, progress=None, shift_down=
     ctx.double_given = None if double is None else bool(double)
     ctx.lean = bool(LEAN_OBJECTIVE) if lean is None else bool(lean)
     ctx.nested = nested
+    ctx.pixel_centres = pixel_centres
     try:
         return _prf_fit(args, kw, ctx, shift_down)
     except _Abort:
@@ -1499,7 +1573,7 @@ def _prf_fit(args, kw, ctx, shift_down):
         fp.stim = ctx.given_op.stim
     if not _isfield(fp, "stim") or _empty(fp.stim):
         from .stimulus import get_stim
-        fp.stim = get_stim(v, scan_num, fp, matlab=ctx.matlab)
+        fp.stim = get_stim(v, scan_num, fp, matlab=ctx.matlab, pixel_centres=ctx.pixel_centres)
     if _empty(fp.stim):
         return None
     fp.stim = _cell_list(fp.stim)
@@ -1591,14 +1665,26 @@ def _prf_fit(args, kw, ctx, shift_down):
         info[name] = fp[name]
     fit.paramsInfo = info
 
-    # scan lengths against stimulus lengths
+    # scan lengths against stimulus lengths (MATLAB compares the run's frames with the stimulus'
+    # -- which always differ for a run with junk frames, whose volumes the stimulus covers --;
+    # the port with the stimulus' frames less the junk frames the model drops: the warning says
+    # when the model will be resampled, i.e. when stimulus and run do not pair; matlab=True:
+    # MATLAB's comparison)
     rt = np.asarray(ci.runTransition, dtype=float).reshape(-1, 2)
+    check_model = M.model_by_name(model_name)
     for i in range(int(_scalar(ci.n))):
         s_length = rt[i, 1] - rt[i, 0] + 1
         n_stim = int(np.shape(fp.stim[i]["im"])[2]) if np.ndim(fp.stim[i]["im"]) >= 3 else 1
-        if s_length != n_stim:
+        drop = 0
+        if not ctx.matlab:
+            try:
+                drop = int(check_model.junk(fp, i + 1) or 0)
+            except (IndexError, ValueError, TypeError):
+                drop = 0                        # (a concatInfo the model cannot read: it stops)
+        if s_length != n_stim - drop:
             ctx.warn("(pRFFit) Data length of %s for scan %s (concatNum:%i) does not match "
-                     "stimfile length %i" % (sprintf_i(rt[i, 1]), sprintf_i(scan_num), i + 1, n_stim))
+                     "stimfile length %i" % (sprintf_i(rt[i, 1]), sprintf_i(scan_num), i + 1, n_stim)
+                     + (" less its %i junk frames" % drop if drop else ""))
 
     # the prefit
     if _isfield(fp, "prefit") and not _empty(fp.prefit):
@@ -1676,8 +1762,15 @@ def _prf_fit(args, kw, ctx, shift_down):
             fit.tSeries = t_series.reshape(-1, 1)
             fit.rfType = fp.rfType
             fit.params = fp.initParams
-            fit.r2 = maxr ** 2
-            fit.r = maxr
+            if ctx.matlab:
+                # MATLAB's: the prefit's inner product, whose series is divided by the norm of
+                # the series before its mean is taken out -- on a concatenation (values around
+                # 1) the correlation times about the percent signal change (module docstring)
+                fit.r2 = maxr ** 2
+                fit.r = maxr
+            else:
+                # what the nonlinear fit reports, at the prefit's point (module docstring)
+                fit.r2, fit.r = _prefit_only_r2(fp, t_series, ctx)
             fit.bestFitVoxel = float(best)
             fit.polarAngle, fit.eccentricity = M.cart2pol(fit.x, fit.y)
             if ctx.library:
@@ -1773,14 +1866,9 @@ def _prf_fit(args, kw, ctx, shift_down):
         fit.canonicalModel = get_canonical_hrf(fit.canonical, _scalar(fp.framePeriod))
     if ctx.nested is not None:
         fit.nestedStartWon = float("nan") if nested_won is None else float(nested_won)
-    residual, _model, _rf, r = get_model_residual(params, t_series, fp, ctx=ctx)
+    residual, model_response, _rf, r = get_model_residual(params, t_series, fp, ctx=ctx)
     fit.r = np.asarray(r, dtype=float).reshape(1, -1)
-    if algorithm == "levenberg-marquardt":
-        res = np.asarray(residual, dtype=float).ravel()
-        fit.r2 = float(1 - np.sum((res - np.mean(res)) ** 2)
-                       / np.sum((t_series - np.mean(t_series)) ** 2))
-    else:
-        fit.r2 = float(residual) ** 2
+    fit.r2 = _fit_r2(residual, model_response, t_series, algorithm)
     fit.polarAngle, fit.eccentricity = M.cart2pol(fit.x, fit.y)
     if ctx.optim_info is not None:
         ctx.optim_info.update(fit_info)

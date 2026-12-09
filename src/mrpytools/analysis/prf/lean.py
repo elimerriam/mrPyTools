@@ -385,7 +385,7 @@ def _build(fp, op, model, matlab, hrf=None):
         r.n_vols = int(rt[i - 1, 1] - rt[i - 1, 0] + 1)
         r.ts0, r.ts1 = int(rt[i - 1, 0]) - 1, int(rt[i - 1, 1])
         eye = np.eye(r.n_eff)
-        dropped = model.drop_junk(fp, eye, i)
+        dropped = model.drop_junk(fp, eye, i, matlab)
         if dropped.shape[1] != r.n_vols:
             return None                     # getModelResidual resamples this run's model
         if apply_filtering:
@@ -403,10 +403,10 @@ def _build(fp, op, model, matlab, hrf=None):
         elif model.hrf_first:
             r.kind = "C"
             r.mats = (np.ascontiguousarray(model.before(eye, hrf)),
-                      np.ascontiguousarray(filt(model.after(fp, eye, hrf, i))))
+                      np.ascontiguousarray(filt(model.after(fp, eye, hrf, i, matlab))))
         else:
             r.kind = "L"
-            r.mats = (np.ascontiguousarray(filt(model.after(fp, eye, hrf, i))),)
+            r.mats = (np.ascontiguousarray(filt(model.after(fp, eye, hrf, i, matlab))),)
         if not all(np.all(np.isfinite(a)) for a in r.mats):
             return None
         r.start, r.stop = start, start + r.n_vols

@@ -295,7 +295,10 @@ def test_lean_value_agrees(rf_type, monkeypatch):
         fp, ctx = setup(rf_type, alg, dtype, lay, beta, filtering, matlab)
         model = M.model_by_name(F._model_name(fp, ctx))
         p0 = truth(fp, rng)
-        resampled = (lay == "junk" and model.name == "pRF_gaussian") or (
+        # (by default every model drops the runs' junk frames; with matlab pRF_gaussian.m drops
+        # none -- its model longer than the run is resampled -- and pRF_gaussianhdr.m /
+        # pRF_DoG_CSS.m allocate runTransition(2,2) frames for run 2 -- MATLAB stops)
+        resampled = (lay == "junk" and model.name == "pRF_gaussian" and matlab) or (
             lay != "single" and matlab and model.n_alloc(fp, 2, None, True) is not None)
         if resampled:
             # getModelResidual resamples (or, matlab, stops): no lean path for the fit

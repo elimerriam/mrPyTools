@@ -895,6 +895,9 @@ def test_differential_canonical_against_the_source_before(tmp_path, prf_session_
     files -- all the same but the dates."""
     src = os.path.realpath(SOURCE_BEFORE)
     assert os.path.isfile(os.path.join(src, "mrpytools", "analysis", "prf", "driver.py")), src
+    # (MATLAB's stimulus grid in this process, as the source before 2026-12-08 has it: since then
+    # the reader puts x / y at the drawn pixels' centres by default -- stimulus.py, "Coordinates")
+    monkeypatch.setattr(S, "MATLAB_STIM_COORDINATES", True)
     with open(os.path.join(src, "mrpytools", "analysis", "prf", "models.py")) as f:
         old_has_ellipse = "gaussian-elliptical" in f.read()
     new_root, old_root = str(tmp_path / "new"), str(tmp_path / "old")

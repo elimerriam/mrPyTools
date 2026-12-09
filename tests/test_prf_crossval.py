@@ -548,7 +548,8 @@ def test_sub_concatenation_model_is_the_full_one_restricted():
     """The full concatenation's model time course restricted to the runs S equals S's
     sub-concatenation's bit for bit -- every rfType, both hrfTypes, single (nelder-mead) and
     double (levenberg-marquardt) stimulus products, a concatenation whose runs have junk frames
-    (the models drop concatInfo.junkFrames(i) or totalJunkedFrames(i)), high-pass filters and
+    (the models drop totalJunkedFrames(i); with matlab=True their files' own junkFrames(i) or
+    totalJunkedFrames(i), equal here), high-pass filters and
     projections: each run's piece is computed alone, from the same arrays (the runs share the
     grid and the time step here). The full concatenation's model is pinned to pRFFit's own
     getModelResponse (its scaleAndOffset to a series, bit for bit), so that the comparison is not

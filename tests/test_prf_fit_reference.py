@@ -112,6 +112,20 @@ def ref():
     return reference("prffit")
 
 
+@pytest.fixture(autouse=True)
+def _matlab_stim_grid(monkeypatch):
+    """MATLAB's stimulus grid -- x / y from edge to edge, as pRFGetStimImageFromStimfile.m makes
+    them -- for part B's stimulus (stimulus.get_stim): since 2026-12-08 the port puts them at the
+    centres of the drawn pixels by default (stimulus.MATLAB_STIM_COORDINATES; the user's
+    decision), which moves every fitted position and size by (N-1)/N. The module switch, not
+    ``matlab=True``: only the grid is MATLAB's. (Part A's synthetic stimuli carry MATLAB's own
+    x / y; the junk frames of the models, which MATLAB's files drop by their own rules, are
+    compared with ``matlab=True`` there -- part B's session has none: its concatInfo's junkFrames
+    and totalJunkedFrames are 0.)"""
+    from mrpytools.analysis.prf import stimulus
+    monkeypatch.setattr(stimulus, "MATLAB_STIM_COORDINATES", True)
+
+
 # ----------------------------------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------------------------------

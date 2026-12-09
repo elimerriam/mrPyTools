@@ -474,8 +474,9 @@ def test_nesting_bit_for_bit(dtype, lay, matlab):
     """At sigmaRatio 1 and theta 0 the elliptical model's responses (batches, as the prefit
     computes them), its prefit (pRFFit's first call) and getModelResidual's every output (both
     algorithms' residuals, the model, the RF, r) are np.array_equal to pRF_gaussian's with the same
-    x, y, s -- single scan, concatenation (with junk frames: pRF_gaussian's model is resampled
-    there, NaN included), both precisions, matlab on and off."""
+    x, y, s -- single scan, concatenation (with junk frames: both drop them by default; with
+    matlab both keep pRF_gaussian.m's rule, which drops none -- their models resampled there, NaN
+    included), both precisions, matlab on and off."""
     rng = np.random.default_rng(5)
     for alg in ("nelder-mead", "levenberg-marquardt"):
         fpg, ctxg = lean_setup("gaussian", alg, dtype, lay, matlab=matlab)
@@ -727,8 +728,8 @@ def _ell_truth(rng):
 def test_lean_value_agrees_elliptical(monkeypatch):
     """As tests/test_prf_lean.py's test_lean_value_agrees, for pRF_elliptical (its RF by
     elliptical_rf on the kept pixels): every algorithm, precision, layout (the junk-frame
-    concatenation resampled: no lean path, as pRF_gaussian), betaEachScan, applyFiltering and
-    matlab -- the lean value equals getModelResidual's to 1e-12 where both compute the products
+    concatenation with matlab resampled -- pRF_gaussian.m's rule drops no junk frames --: no lean
+    path, as pRF_gaussian), betaEachScan, applyFiltering and matlab -- the lean value equals getModelResidual's to 1e-12 where both compute the products
     in double, and getModelResidual given the lean products equals it to 1e-12 in both
     precisions; an evaluation left to getModelResidual returns its value, bit for bit; no
     fallback at the true parameters and nearly none around them."""
@@ -738,7 +739,7 @@ def test_lean_value_agrees_elliptical(monkeypatch):
     for alg, dtype, lay, beta, filtering, matlab in LEAN_CASES:
         fp, ctx = lean_setup(ELL, alg, dtype, lay, beta, filtering, matlab)
         p0 = _ell_truth(rng)
-        if lay == "junk":
+        if lay == "junk" and matlab:
             series = np.zeros(int(np.asarray(fp.concatInfo.runTransition)[-1, -1])) + 1.0
             assert lean_objective(fp, ctx, series) is None
             continue

@@ -74,8 +74,23 @@ Each model file answers three commands, here three methods of a :class:`Model`:
   (x, y, std, the model's own fields and the ``canonical`` HRF parameters);
 * ``getModelResponse`` -- :meth:`Model.get_model_response`: run ``i``'s model time course --
   the RF(s) times each stimulus frame, the model's combination, the HRF convolution and the
-  junk frames dropped, as the file does (``literal_power``: pRF_DoG_CSS's power, the others
-  ignore it).
+  junk frames dropped (``literal_power``: pRF_DoG_CSS's power, the others ignore it).
+
+**Junk frames** (:meth:`Model.junk`; fixed by default 2026-12-08, docs/differences.md): the
+stimulus images cover every volume of a run's stimfile, the junk ones too, and the data of a run
+lack its junk frames (a concatenation's runs: concatInfo.totalJunkedFrames; a scan's own
+junkFrames, which pRFFit adds to totalJunkedFrames once). By default every model -- MATLAB's
+files and the port's own -- drops the run's totalJunkedFrames(i) from its response
+(:func:`total_junked_frames`: the stimfile's volumes before the run's first frame of data, in
+every case -- a scan, a concatenation of scans or of averages --, getStimvol's count too), so
+that its response is the run's frames. MATLAB's files disagree (:meth:`Model.file_junk`, what
+``matlab=True`` runs): pRF_gaussian.m drops none (its line commented out, "Maybe uncomment this
+later") -- on runs with junk frames its model is longer than the run, resampled from t = 0,
+before the stimulus' first time (NaN there, which a concatenation's filter spreads over the
+run: every fit fails) --, pRF_css / pRF_diffGaussian / pRF_divGaussian drop junkFrames(i) of a
+concatenation (0 for a concatenation of averages: shifted, resampled), pRF_gaussianhdr /
+pRF_DoG_CSS / pRF_divNorm (and pRFModelTemplate) totalJunkedFrames(i); the port's own
+pRF_elliptical keeps pRF_gaussian's rule there (none) and pRF_divNormNeural pRF_divNorm's.
 
 The model responses are computed for a *batch* of parameter sets at once (one row each): the
 prefit's 7623 grid points go through the same code as one evaluation of a fit (a batch of
@@ -335,15 +350,18 @@ def r2d(angle):
 def corr(a, b) -> float:
     """The Statistics Toolbox's ``corr(x, y)`` of two vectors (Pearson): the columns centred
     (``x - sum(x)/n``), ``x'*y`` over the product of their norms, limited to [-1, 1]; NaN for a
-    constant vector (0/0), as MATLAB."""
+    constant vector (0/0), as MATLAB. Floating-point exceptions are quiet: a model that ran off
+    (gaussian-css' exponent of hundreds on a voxel without a response, nelder-mead) has values
+    whose sums of squares overflow, or Inf / NaN, and gives NaN or a limited value here -- what
+    the fit then handles (an objective of NaN), as MATLAB's corr gives without a word."""
     a = np.asarray(a, dtype=float).ravel()
     b = np.asarray(b, dtype=float).ravel()
     n = a.size
     if b.size != n:
         raise ValueError("X and Y must have the same number of rows.")
-    a = a - np.sum(a) / n
-    b = b - np.sum(b) / n
-    with np.errstate(invalid="ignore", divide="ignore"):
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        a = a - np.sum(a) / n
+        b = b - np.sum(b) / n
         coef = float(np.float64(a @ b) / np.sqrt(np.float64(a @ a)) / np.sqrt(np.float64(b @ b)))
     if abs(coef) > 1:
         coef = coef / abs(coef)
@@ -412,28 +430,34 @@ def apply_concat_filtering(tseries, concat_info, runnum: int, *, disp=None):
     filterType or one with 'detrend' in it, the stored ``hipassfilter{runnum}`` applied in the
     frequency domain (``real(ifft(fft(tSeries).*filter'))``; a length mismatch is reported and
     skipped), the mean vector of ``projection{runnum}`` projected out -- then the mean removed.
-    Returns the same rank as the input (MATLAB returns a row)."""
+    Returns the same rank as the input (MATLAB returns a row). Floating-point exceptions are
+    quiet: a model that ran off (gaussian-css' exponent of hundreds, nelder-mead on a voxel
+    without a response) overflows the FFT's sums or holds Inf, and comes out with Inf / NaN,
+    which getModelResidual handles (scaleAndOffset leaves such a model, corr gives NaN) -- as
+    MATLAB's fft and arithmetic do without a word."""
     a = np.asarray(tseries, dtype=float)
     vec = a.ndim == 1
     cols = (a[:, None] if vec else a.T).copy()            # frames x series, as MATLAB's tSeries(:)
     filter_type = _get(concat_info, "filterType")
-    if filter_type is None or "detrend" in str(filter_type).lower():
-        cols = event_related_detrend(cols)
-    hipass = _cell_item(_get(concat_info, "hipassfilter"), runnum)
-    if hipass is not None and np.size(hipass):
-        f = np.asarray(hipass, dtype=float).ravel()
-        if f.size != cols.shape[0]:
-            (disp or (lambda s: None))(
-                "(pRFFit:applyConcatFiltering) Mismatch dimensions of tSeries (length: %i) and "
-                "concat filter (length: %i)" % (cols.shape[0], f.size))
-        else:
-            cols = np.real(np.fft.ifft(np.fft.fft(cols, axis=0) * f[:, None], axis=0))
-    projection = _cell_item(_get(concat_info, "projection"), runnum)
-    if projection is not None and not (isinstance(projection, np.ndarray) and projection.size == 0):
-        smv = np.asarray(_get(projection, "sourceMeanVector"), dtype=float).ravel()
-        weight = smv[None, :] @ cols                      # sourceMeanVector * tSeries
-        cols = cols - smv[:, None] @ weight
-    cols = cols - np.mean(cols, axis=0)[None, :]
+    with np.errstate(over="ignore", invalid="ignore"):
+        if filter_type is None or "detrend" in str(filter_type).lower():
+            cols = event_related_detrend(cols)
+        hipass = _cell_item(_get(concat_info, "hipassfilter"), runnum)
+        if hipass is not None and np.size(hipass):
+            f = np.asarray(hipass, dtype=float).ravel()
+            if f.size != cols.shape[0]:
+                (disp or (lambda s: None))(
+                    "(pRFFit:applyConcatFiltering) Mismatch dimensions of tSeries (length: %i) "
+                    "and concat filter (length: %i)" % (cols.shape[0], f.size))
+            else:
+                cols = np.real(np.fft.ifft(np.fft.fft(cols, axis=0) * f[:, None], axis=0))
+        projection = _cell_item(_get(concat_info, "projection"), runnum)
+        if projection is not None and not (isinstance(projection, np.ndarray)
+                                           and projection.size == 0):
+            smv = np.asarray(_get(projection, "sourceMeanVector"), dtype=float).ravel()
+            weight = smv[None, :] @ cols                  # sourceMeanVector * tSeries
+            cols = cols - smv[:, None] @ weight
+        cols = cols - np.mean(cols, axis=0)[None, :]
     return cols[:, 0] if vec else cols.T
 
 
@@ -830,8 +854,11 @@ def stimulus_pixel(fp) -> float:
     """One stimulus pixel, in degrees: the smallest spacing of the stimulus grid -- of its x and
     of its y coordinates (pixel to pixel along each image axis), over every run of fitParams'
     ``stim`` (pRFFit computes every run's products with the first run's stimX / stimY; else, with
-    no stim, fitParams' stimX / stimY) -- for the user's stimulus images (192 x 108 pixels,
-    x 0.14993 and y 0.15166 deg apart) 0.14993 deg. 0 when no axis has two pixels.
+    no stim, fitParams' stimX / stimY) -- for the user's stimulus images (192 x 108 pixels at
+    the drawn pixels' centres, the reader's default since 2026-12-08: 0.148732 deg apart in x and
+    y, mgl's default square pixels) 0.148732 deg (on MATLAB's grid, stimulus.py
+    MATLAB_STIM_COORDINATES / matlab=True: x 0.14993 and y 0.15166 apart, 0.14993). 0 when no
+    axis has two pixels.
     pRF_elliptical's default minimum of rfWidth (the user's decision of 2026-12-03)."""
     runs = _cell_list(_get(fp, "stim"))
     grids = [(_get(st, "x"), _get(st, "y")) for st in runs] or [(_get(fp, "stimX"),
@@ -962,7 +989,7 @@ class Model:
         MATLAB's, for every model file); this puts back the model's own values that must not be
         rounded, from ``min_params`` / ``max_params`` (setParams' minParams / maxParams before
         the rounding) into ``fp``: here nothing. pRF_elliptical: rfWidth's minimum, one stimulus
-        pixel (0.14993 deg would be rounded to 0.1)."""
+        pixel (0.148732 deg -- 0.14993 on MATLAB's grid -- would be rounded to 0.1)."""
 
     def start_candidates(self, init, lower=None):
         """Start points for the nonlinear fit from the prefit's start ``init`` (a parameter
@@ -1087,24 +1114,26 @@ class Model:
         hrfType 'GLMsingle library' one of the library's kernels (hrflibrary.py), which enters
         exactly where the canonical one does (before the nonlinearity for the ``hrf_first``
         models, after it for the others). ``drives`` is not changed (the prefit with the
-        library responds to the same drives with each HRF)."""
+        library responds to the same drives with each HRF). ``matlab``: the file's own junk
+        frames (:meth:`junk`) and, for pRF_DoG_CSS, its power."""
         drives = [self.before(d, hrf) for d in drives]
-        return self.after(fp, self.combine(fp, drives, p, matlab, literal_power), hrf, i)
+        return self.after(fp, self.combine(fp, drives, p, matlab, literal_power), hrf, i,
+                          matlab)
 
     def before(self, x, hrf):
         """The steps before the nonlinearity: the HRF convolution when ``hrf_first``."""
         return convolve_model_response_with_hrf(x, hrf) if self.hrf_first else x
 
-    def after(self, fp, x, hrf, i):
+    def after(self, fp, x, hrf, i, matlab=False):
         """The steps after the nonlinearity: the HRF convolution (unless ``hrf_first``), then
-        the junk frames dropped (:meth:`drop_junk`)."""
+        the junk frames dropped (:meth:`drop_junk`; ``matlab``: the file's own count)."""
         if not self.hrf_first:
             x = convolve_model_response_with_hrf(x, hrf)
-        return self.drop_junk(fp, x, i)
+        return self.drop_junk(fp, x, i, matlab)
 
-    def drop_junk(self, fp, x, i):
+    def drop_junk(self, fp, x, i, matlab=False):
         """``thisModelResponse(junk+1:end)`` with :meth:`junk`'s count (nothing when None)."""
-        k = self.junk(fp, i)
+        k = self.junk(fp, i, matlab)
         return x if k is None else _drop(x, k)
 
     # the formula's pieces (the defaults: pRF_gaussian's)
@@ -1123,9 +1152,49 @@ class Model:
         frames each, convolved with the HRF when ``hrf_first``)."""
         return drives[0]
 
-    def junk(self, fp, i):
-        """How many junk frames the model drops from run ``i``'s response; None: none."""
+    def junk(self, fp, i, matlab=False):
+        """How many junk frames the model drops from run ``i``'s response (None: none). By
+        default -- every model, MATLAB's files and the port's own -- the run's
+        ``concatInfo.totalJunkedFrames(i)`` (:func:`total_junked_frames`): the volumes of the
+        run's stimfile before its first frame of data, which the stimulus images cover and the
+        data do not. ``matlab``: the file's own rule (:meth:`file_junk`), on which MATLAB's
+        model files disagree -- pRF_gaussian drops none (its line is commented out, "Maybe
+        uncomment this later"), pRF_css / pRF_diffGaussian / pRF_divGaussian drop
+        ``junkFrames(i)`` of a concatenation, pRF_gaussianhdr / pRF_DoG_CSS / pRF_divNorm (and
+        pRFModelTemplate) ``totalJunkedFrames(i)`` -- so that on runs with junk frames
+        pRF_gaussian's model is shifted by them (its first sample NaN: resampled from before the
+        stimulus' first time) and the junkFrames rule drops none for a concatenation of averages
+        (their junkFrames 0). docs/differences.md, "pRF analysis (v2)"."""
+        if matlab:
+            return self.file_junk(fp, i)
+        return total_junked_frames(fp, i)
+
+    def file_junk(self, fp, i):
+        """The model file's own count of junk frames dropped from run ``i``'s response (what
+        :meth:`junk` gives with ``matlab``); None: none -- pRF_gaussian's (and pRF_elliptical's,
+        which is pRF_gaussian's model with another RF)."""
         return None
+
+
+def total_junked_frames(fp, i) -> int:
+    """The port's junk frames of run ``i`` (every model's, :meth:`Model.junk`):
+    ``fitParams.concatInfo.totalJunkedFrames(i)`` -- 0 when concatInfo has no totalJunkedFrames
+    or an empty one (viewGet's own default: no frame junked), its one value for every run when it
+    holds one (pRFFit's concatInfo of a scan), MATLAB's index error past the end of a longer one.
+    The count per case (pRFFit's concatInfo: driver.first_fit_concat_info, fit.voxel_concat_info):
+    a scan that is no concatenation -- its totalJunkedFrames (an average's: the junk frames
+    averageTSeries dropped) plus its own junkFrames, which pRFFit adds once
+    (totalJunkedFramesIncludesJunked); a concatenation -- concatTSeries' per run, each run's
+    junkFrames plus the frames junked before it (a run that is an average: averageTSeries'
+    count), the concatenation's own junkFrames 0. In each case the volumes of the run's stimfile
+    before the run's first frame of data -- mrTools' convention, which getStimvol uses too (it
+    takes the same count off each run's events)."""
+    a = _get(_ci(fp), "totalJunkedFrames")
+    if a is None or np.size(a) == 0:
+        return 0
+    if np.size(a) == 1:
+        return int(np.asarray(a, dtype=float).ravel()[0])
+    return _ci_item(fp, "totalJunkedFrames", i)
 
 
 def _index_error(k, n):
@@ -1203,8 +1272,9 @@ class _Gaussian(Model):
             c[k] = v
         return c
 
-    # getModelResponse: the RF times the stimulus, convolved with the HRF (pRF_gaussian drops no
-    # junk frames: thisModelResponse(1:end) when isConcat) -- Model's defaults
+    # getModelResponse: the RF times the stimulus, convolved with the HRF, the run's
+    # totalJunkedFrames dropped (Model.junk; the file drops none -- thisModelResponse(1:end) when
+    # isConcat --: Model.file_junk, matlab=True) -- Model's defaults
 
 
 class _GaussianHdr(Model):
@@ -1265,11 +1335,11 @@ class _GaussianHdr(Model):
 
     # getModelResponse: the RF times the stimulus in nFrames = runTransition(i,2) frames (the
     # run's own count unless matlab: _alloc_frames), convolved with the HRF, totalJunkedFrames
-    # dropped
+    # dropped (the file's rule too)
     def n_alloc(self, fp, i, op, matlab):
         return _alloc_frames(fp, i, op, matlab)
 
-    def junk(self, fp, i):
+    def file_junk(self, fp, i):
         return _ci_item(fp, "totalJunkedFrames", i)
 
 
@@ -1297,7 +1367,8 @@ class _CSS(Model):
         return P
 
     # getModelResponse: the RF times the stimulus raised to the css exponent (rfType
-    # 'gaussian-css' only), convolved with the HRF, junkFrames(i) dropped when isConcat
+    # 'gaussian-css' only), convolved with the HRF, the run's totalJunkedFrames dropped (Model.junk;
+    # the file drops junkFrames(i) when isConcat: file_junk, matlab=True)
     def combine(self, fp, drives, p, matlab=False, literal_power=None):
         resp = drives[0]
         if _get(fp, "rfType") == "gaussian-css":
@@ -1310,7 +1381,7 @@ class _CSS(Model):
             resp = np.where(ok[:, None], powered, resp)
         return resp
 
-    def junk(self, fp, i):
+    def file_junk(self, fp, i):
         return _ci_item(fp, "junkFrames", i) if _is_concat(fp) else None
 
 
@@ -1333,7 +1404,8 @@ class _DiffGaussian(Model):
         p.B2 = col(5)
 
     # getModelResponse: centre minus surround (std*stdRatio), each times the stimulus and
-    # weighted, convolved with the HRF, junkFrames(i) dropped when isConcat
+    # weighted, convolved with the HRF, the run's totalJunkedFrames dropped (Model.junk; the file
+    # drops junkFrames(i) when isConcat: file_junk, matlab=True)
     def surround_std(self, p):
         return np.asarray(p.std, dtype=float) * np.asarray(p.stdRatio, dtype=float)
 
@@ -1343,7 +1415,7 @@ class _DiffGaussian(Model):
         b2 = np.asarray(p.B2, dtype=float).reshape(-1, 1)
         return r_plus * b1 - r_minus * b2
 
-    def junk(self, fp, i):
+    def file_junk(self, fp, i):
         return _ci_item(fp, "junkFrames", i) if _is_concat(fp) else None
 
     nests_gaussian = True
@@ -1379,7 +1451,8 @@ class _DivGaussian(Model):
         p.b1 = col(4)
 
     # getModelResponse: centre over (1 + gain times surround (std*stdRatio)), each times the
-    # stimulus, convolved with the HRF, junkFrames(i) dropped when isConcat
+    # stimulus, convolved with the HRF, the run's totalJunkedFrames dropped (Model.junk; the file
+    # drops junkFrames(i) when isConcat: file_junk, matlab=True)
     def surround_std(self, p):
         return np.asarray(p.std, dtype=float) * np.asarray(p.stdRatio, dtype=float)
 
@@ -1389,7 +1462,7 @@ class _DivGaussian(Model):
         with np.errstate(divide="ignore", invalid="ignore"):
             return r_plus / (1 + b1 * r_minus)
 
-    def junk(self, fp, i):
+    def file_junk(self, fp, i):
         return _ci_item(fp, "junkFrames", i) if _is_concat(fp) else None
 
     nests_gaussian = True
@@ -1436,7 +1509,7 @@ class _DoGCSS(Model):
 
     # getModelResponse: centre and surround (std2), each times the stimulus in nFrames frames
     # (_alloc_frames) and convolved with the HRF, weighted and summed -- the drive --, raised to
-    # the exponent (dog_css_power), totalJunkedFrames dropped
+    # the exponent (dog_css_power), totalJunkedFrames dropped (the file's rule too)
     def surround_std(self, p):
         return p.std2
 
@@ -1452,7 +1525,7 @@ class _DoGCSS(Model):
                                    else bool(literal_power))
         return dog_css_power(p_plus * b1 + p_minus * b2, e, literal=literal)
 
-    def junk(self, fp, i):
+    def file_junk(self, fp, i):
         return _ci_item(fp, "totalJunkedFrames", i)
 
     nests_gaussian = True
@@ -1498,7 +1571,7 @@ class _DivNorm(Model):
         p.divConst = col(7)
 
     # getModelResponse: centre and surround (stdSurround), each times the stimulus and convolved
-    # with the HRF, divisively normalised, totalJunkedFrames dropped
+    # with the HRF, divisively normalised, totalJunkedFrames dropped (the file's rule too)
     def surround_std(self, p):
         return p.stdSurround
 
@@ -1509,7 +1582,7 @@ class _DivNorm(Model):
         with np.errstate(divide="ignore", invalid="ignore"):
             return (gc * p_plus + ac) / (gs * p_minus + dc) - ac / dc
 
-    def junk(self, fp, i):
+    def file_junk(self, fp, i):
         return _ci_item(fp, "totalJunkedFrames", i)
 
     nests_gaussian = True
@@ -1578,8 +1651,9 @@ class _Elliptical(_Gaussian):
     :func:`elliptical_rf` -- in pRFv2's machinery. Parameters x, y, rfWidth (the minor axis' SD:
     Conv_PRF_6's sigma), sigmaRatio (the major SD over the minor: its sigrat) and theta (the major
     axis' counter-clockwise angle from +x, radians). Everything but the RF is pRF_gaussian's --
-    the frames, the HRF after the RF (with canonicalFunction / canonicalParams), no junk frames
-    dropped --, so at sigmaRatio 1 and theta 0 it IS pRF_gaussian, bit for bit: its
+    the frames, the HRF after the RF (with canonicalFunction / canonicalParams), the junk frames
+    (the run's totalJunkedFrames by default; with matlab=True pRF_gaussian.m's rule, none) --, so
+    at sigmaRatio 1 and theta 0 it IS pRF_gaussian, bit for bit: its
     initParams(4:end) = [1 0] make the prefit pRF_gaussian's (circles: the prefit grid has no
     shapes, and at sigmaRatio 1 the fit has no gradient in theta), and the shape comes from
     :meth:`start_candidates` (the shape grid) and the nonlinear fit. Its fits are reported in the
@@ -1783,12 +1857,13 @@ def gaussian_frames(model, fp, matlab=False) -> bool:
     """Whether ``model`` computes, in fitParams ``fp`` (the concatInfo and stimulus of the
     fit's calls), the frames pRF_gaussian computes there: in every run as many frames as the
     stimulus has (pRF_gaussian's ``zeros(1,nStimFrames)``; pRF_gaussianhdr's and pRF_DoG_CSS's
-    allocation of the run's frames is padded with zeros where it is longer) and no junk frames
-    dropped (pRF_gaussian drops none -- its line is commented out --, pRF_css / diffGaussian /
-    divGaussian drop junkFrames(i) of a concatenation, pRF_DoG_CSS / divNorm / gaussianhdr
-    totalJunkedFrames(i)). Where they differ the model does not contain the Gaussian in this fit
-    (its time course is another length, resampled differently, or shifted by the junk frames).
-    False too where the concatInfo cannot be read for a run (the model itself would stop
+    allocation of the run's frames is padded with zeros where it is longer) and the same junk
+    frames dropped -- by default every model drops the run's totalJunkedFrames (Model.junk); with
+    ``matlab`` each file's own rule: pRF_gaussian drops none (its line is commented out),
+    pRF_css / diffGaussian / divGaussian junkFrames(i) of a concatenation, pRF_DoG_CSS / divNorm /
+    gaussianhdr totalJunkedFrames(i). Where they differ the model does not contain the Gaussian
+    in this fit (its time course is another length, resampled differently, or shifted by the junk
+    frames). False too where the concatInfo cannot be read for a run (the model itself would stop
     there)."""
     if isinstance(model, str):
         model = model_by_name(model)
@@ -1796,7 +1871,7 @@ def gaussian_frames(model, fp, matlab=False) -> bool:
     try:
         n_runs = int(_scalar(_get(_ci(fp), "n")))
         for i in range(1, n_runs + 1):
-            if (model.junk(fp, i) or 0) != (gauss.junk(fp, i) or 0):
+            if (model.junk(fp, i, matlab) or 0) != (gauss.junk(fp, i, matlab) or 0):
                 return False
             n_stim = _stim_frames(fp, i)
             alloc = model.n_alloc(fp, i, None, matlab)

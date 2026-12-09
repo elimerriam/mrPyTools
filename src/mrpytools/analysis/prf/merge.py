@@ -43,6 +43,13 @@ only one has it, the same refusal (the driver's Continue follows the analysis, o
 computing: driver.py) -- but the fits of a prefit-only run (the new analysis' params have
 prefitOnly on) join either kind: they have no nonlinear fit, which the nested start is a start of
 (the driver's Continue fits them without it; the merged d's nestedStartWon is NaN for them).
+**Nor, for one scan, fits on two stimulus grids** (:class:`StimGridMismatch`, a ModelMismatch):
+since 2026-12-08 the port's stim structs put x / y at the centres of the drawn pixels and say so
+(stimulus.COORDINATES_FIELD); MATLAB's -- and the port's before, and with ``matlab=True`` -- have
+MATLAB's grid from edge to edge, which stretches positions and sizes by N/(N-1). Where the file's
+and the new analysis' d of a scan both hold fits and their d.stim name different grids
+(:func:`stim_grid_used`), the same refusal -- prefit-only fits too (their prefit grid is in the
+stimulus' degrees) --; the driver's Continue fits the new voxels on the analysis' grid.
 """
 
 from __future__ import annotations
@@ -54,8 +61,9 @@ from ...io.matfile import MatStruct, is_empty
 from ...mlab import as_cell_items, cell_row
 
 __all__ = ["pRFMergeParams", "prf_merge_params", "ModelMismatch", "HRFMismatch",
-           "NestedStartMismatch", "NESTED_WON", "nested_start_used", "check_models", "fits_of",
-           "first_mismatch", "describe_fits", "analysis_hrf_type"]
+           "NestedStartMismatch", "StimGridMismatch", "NESTED_WON", "nested_start_used",
+           "stim_grid_used", "GRID_TEXT", "check_models", "fits_of", "first_mismatch",
+           "describe_fits", "analysis_hrf_type"]
 
 
 class ModelMismatch(MergeRefused):
@@ -73,6 +81,12 @@ class NestedStartMismatch(ModelMismatch):
     (their d has nestedStartWon) and fits made without it into one analysis."""
 
 
+class StimGridMismatch(ModelMismatch):
+    """pRFMergeParams refuses to join, for one scan, fits made on the stimulus' pixel centres
+    (the port's default since 2026-12-08) and fits made on MATLAB's grid into one analysis
+    (:func:`stim_grid_used`)."""
+
+
 #: the field of a scan's d whose presence says that its voxels were fitted with the port's own
 #: nested start (driver.py: 1 where the nested start's end was kept, 0 the usual start's, NaN
 #: no fit)
@@ -88,6 +102,28 @@ def nested_start_used(d):
     if _empty(d.get("params")) and not isinstance(info, MatStruct):
         return None
     return NESTED_WON in d
+
+
+def stim_grid_used(d):
+    """The stimulus grid one scan's ``d`` holds fits on -- stimulus.stim_coordinates of its
+    d.stim's first struct: 'pixel centres' (the port's default since 2026-12-08: x / y at the
+    centres of the drawn pixels) or 'matlab' (MATLAB's grid: MATLAB's analyses, the port's before,
+    ``matlab=True``'s) --; None when it holds no fits or no stimulus."""
+    from .stimulus import stim_coordinates
+    if not isinstance(d, MatStruct):
+        return None
+    info = d.get("paramsInfo")
+    if _empty(d.get("params")) and not isinstance(info, MatStruct):
+        return None
+    stims = _items(d.get("stim"))
+    if not stims or not isinstance(stims[0], (MatStruct, dict)):
+        return None
+    return stim_coordinates(stims[0])
+
+
+#: how messages name the two grids (:func:`stim_grid_used`'s values)
+GRID_TEXT = {"pixel centres": "the stimulus' pixel centres (mrPyTools' default)",
+             "matlab": "MATLAB's stimulus grid (x / y from edge to edge: N/(N-1) stretched)"}
 
 
 def _iscell(x) -> bool:
@@ -252,9 +288,18 @@ def check_models(oldParams, newParams, oldData, newData):
                 "hold the fits of two HRF settings. The file is unchanged; the new analysis "
                 "stays in the view (File > Analysis > Save can save it under another name)."
                 % (h_old, h_new))
+    old_d, new_d = _items(oldData), _items(newData)
+    for s in range(1, min(len(old_d), len(new_d)) + 1):
+        g_old, g_new = stim_grid_used(old_d[s - 1]), stim_grid_used(new_d[s - 1])
+        if g_old is not None and g_new is not None and g_old != g_new:
+            raise StimGridMismatch(
+                "(pRFMergeParams) Not merged: for scan %i the analysis in the file holds fits "
+                "made on %s, this analysis fits made on %s -- one analysis cannot hold fits on "
+                "two grids (their positions and sizes differ by N/(N-1)). The file is unchanged; "
+                "the new analysis stays in the view (File > Analysis > Save can save it under "
+                "another name)." % (s, GRID_TEXT.get(g_old, g_old), GRID_TEXT.get(g_new, g_new)))
     if _prefit_only(newParams):
         return
-    old_d, new_d = _items(oldData), _items(newData)
     for s in range(1, min(len(old_d), len(new_d)) + 1):
         u_old, u_new = nested_start_used(old_d[s - 1]), nested_start_used(new_d[s - 1])
         if u_old is not None and u_new is not None and u_old != u_new:

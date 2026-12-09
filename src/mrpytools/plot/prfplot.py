@@ -670,11 +670,18 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     if not shift_down:
         _say_model(a, model, rf_type, matlab)
     if which.size == 0 or shift_down:
+        # (a voxel the analysis does not hold, fitted now: on the analysis' own stimulus grid --
+        #  MATLAB's for an analysis made by MATLAB or by the port before 2026-12-08, the drawn
+        #  pixel centres otherwise -- so that it agrees with its neighbours)
+        from ..analysis.prf import merge as prf_merge, stimulus as prf_stimulus
+        grid = prf_merge.stim_grid_used(d)
+        centres = None if grid is None else grid == prf_stimulus.PIXEL_CENTRES
         if shift_down:
-            fit = pRFFit(v, overlay_num, scan, x, y, z, roi, shift_down=True, matlab=matlab)
+            fit = pRFFit(v, overlay_num, scan, x, y, z, roi, shift_down=True, matlab=matlab,
+                         pixel_centres=centres)
         else:
             fit = pRFFit(v, overlay_num, scan, x, y, z, roi, fitTypeParams=fit_params,
-                         model=model, matlab=matlab)
+                         model=model, matlab=matlab, pixel_centres=centres)
         if fit is None:
             return None
         pa_fit = float(np.ravel(fit.polarAngle)[0])

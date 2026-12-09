@@ -24,6 +24,38 @@ makes *by default* -- fliplr of each image unless yFlip is set ("we actually fli
 since that seems to make everything right in the analysis") -- and timeShift (circshift along
 time). saveStimImage writes the drawn image into the stimfile (:func:`saveStimImageToStimfile`).
 
+**Coordinates** (fixed by default since 2026-12-08 -- the user's decision, "Fix by default" --;
+docs/differences.md, "pRF analysis (v2)"): MATLAB's pRFGetStimImageFromStimfile.m labels the
+pixels ``[stim.x stim.y] = ndgrid(-imageWidth/2:imageWidth/(screenWidth-1):imageWidth/2, ...)``:
+the first and the last pixel AT the edges of the stimfile's imageWidth x imageHeight. mgl draws
+the masks, in degrees, on a screen of screenWidth pixels across the device width
+mglVisualAngleCoordinates gives it (pixel k covers ``[-w/2 + k*w/N, -w/2 + (k+1)*w/N]``, its
+centre ``(k + 1/2 - N/2)*w/N``), so MATLAB's labels are the drawn pixels' centres stretched by
+``N/(N-1) * imageWidth/w`` -- and every position and size fitted on them with them. Where the
+experiment ran with mgl's default visual-angle settings (and its screen keeps its proportions
+at a tenth of its pixels, the reader's screen), w is imageWidth and the stretch N/(N-1): 192/191
+in x and 108/107 in y on 192 x 108 images (0.5 and 0.9 %). The user's 7T session's display had
+other settings (calibration proportion 0.36, no square pixels: imageWidth x imageHeight 28.636 x
+16.228 deg) while its images were drawn with mgl's defaults (28.557 x 16.063 deg, 0.148732 deg a
+pixel): there MATLAB's labels are the drawn centres times 1.0080 in x and 1.0197 in y. By default
+the reader returns x / y at the drawn pixels' centres (:func:`to_pixel_centres` across
+:func:`device_size` -- the extent its :class:`MglScreen` draws with, from the stimfile's display,
+mgl's defaults or ``visual_angle`` --; the struct marked :data:`COORDINATES_FIELD` =
+:data:`PIXEL_CENTRES`), for a drawn image and for a saved one alike; ``matlab=True``,
+:data:`MATLAB_STIM_COORDINATES` or ``pixel_centres=False`` give MATLAB's grid. A stimfile's
+pRFStimImage holds MATLAB's grid -- MATLAB saved it so, the port before 2026-12-08 too, and the
+port still saves it so (:func:`saveStimImageToStimfile` puts a struct at the centres back on
+MATLAB's grid of the stimfile's imageWidth x imageHeight, :func:`to_matlab_grid`) --: loaded, it
+is moved to the drawn centres by default (the 7T session's saved images were drawn with mgl's
+defaults: docs/differences.md) and kept with ``matlab=True``, so that a drawn and a loaded image
+give the same coordinates and MATLAB reads every stimfile as before. What depends on the grid
+follows it: pRFFit's stimX / stimY, stimExtents (the outermost pixel centres), the x / y
+constraints taken from them, the prefit grid (fractions of stimWidth / stimHeight),
+pRF_elliptical's floor of one stimulus pixel (models.stimulus_pixel: w/N); an analysis keeps its
+stimulus in d.stim (pRFPlot draws its RFs on d.stimX), a continued analysis is fitted on its own
+grid (driver.py) and saveAnalysis' Merge refuses to join fits on two grids (merge.py). The flips
+do not move the coordinates (the centres are symmetric about 0, as MATLAB's grid is).
+
 :func:`get_stim` is pRFFit.m's getStim: the stimfiles of a scan (one per run of a concatenation,
 the averaged scans' of an average), their stim images, :func:`check_stim_for_averages` (a
 concatenation keeps one stim per run; an average keeps the first scan's after checking that the
@@ -79,7 +111,10 @@ __all__ = ["pRFGetStimImageFromStimfile", "get_stim_image_from_stimfile", "get_s
            "saveStimImageToStimfile", "write_stim_image", "MglScreen",
            "visual_angle_coordinates", "clear_stim_cache", "stim_cache", "PRF_TASK_NAMES",
            "SAVED_IMAGE_AGREEMENT", "StimError", "cell_array", "stim_image_bytes",
-           "window_read_only", "READ_ONLY_SAVE_MESSAGE"]
+           "window_read_only", "READ_ONLY_SAVE_MESSAGE", "MATLAB_STIM_COORDINATES",
+           "COORDINATES_FIELD", "PIXEL_CENTRES", "MATLAB_GRID", "centre_axis", "edge_axis",
+           "device_size", "image_size", "stim_coordinates", "to_pixel_centres",
+           "to_matlab_grid", "use_pixel_centres"]
 
 #: checkStimfile's list of tasks pRFFit can analyse (pRFGetStimImageFromStimfile.m:562)
 PRF_TASK_NAMES = ("mglRetinotopy.m", "gruRetinotopy.m", "offsetRetinotopy.m", "mglDoublebars.m",
@@ -99,11 +134,34 @@ SAVED_IMAGE_AGREEMENT = {
 #: memo cache (core/memo.py): closing the session or deleting a view empties it.
 stim_cache = memo.register("analysis.prf.stimulus.stim_cache", limit=1)
 
-#: what saveStimImage says when the session is open read-only (the GUI's --read-only): said
+#: What saveStimImage says when the session is open read-only (the GUI's --read-only): said
 #: before the stimulus is drawn, which then goes on without saving
 READ_ONLY_SAVE_MESSAGE = ("(pRFGetStimImageFromStimfile:saveStimImageToStimfile) The session is "
                           "open read-only: saveStimImage refused, the stim image is not saved "
                           "back to the stimfile")
+
+#: True: stim.x / stim.y as MATLAB's pRFGetStimImageFromStimfile.m makes them, ``ndgrid(
+#: -imageWidth/2:imageWidth/(screenWidth-1):imageWidth/2, ...)`` -- the first and the last pixel
+#: AT the edges of imageWidth x imageHeight, which stretches every position and size fitted on
+#: them by N/(N-1) * imageWidth/deviceWidth against where the stimulus was drawn (N the image's
+#: pixels along the axis: 192/191 = 1.0052 in x, 108/107 = 1.0093 in y on 192 x 108 images
+#: where the drawing's width is imageWidth; 1.0080 and 1.0197 on the user's 7T session, whose
+#: display's settings were not the drawing's: module docstring, "Coordinates"). False (default;
+#: the user's decision of 2026-12-08, "Fix by default"): at the centres of the drawn pixels --
+#: :func:`to_pixel_centres`. ``matlab=True`` (the reader's, get_stim's, a driver's) gives
+#: MATLAB's too; a driver continuing an analysis follows the analysis' own grid (driver.py).
+MATLAB_STIM_COORDINATES = False
+
+#: The field the port's stim structs carry when their x / y are at the pixel centres
+#: (:func:`to_pixel_centres`; its value :data:`PIXEL_CENTRES`). MATLAB's structs have no such field:
+#: a struct without it has MATLAB's grid (:func:`stim_coordinates`). Kept in a pRF analysis' d.stim
+#: (which MATLAB reads as it reads its own: it uses x, y, t, im). The port never writes it into a
+#: stimfile's pRFStimImage, which it saves with MATLAB's grid (:func:`saveStimImageToStimfile`);
+#: a pRFStimImage that carries it (written so by another program) is taken at its word.
+COORDINATES_FIELD = "coordinates"
+PIXEL_CENTRES = "pixel centres"
+#: what :func:`stim_coordinates` calls MATLAB's grid
+MATLAB_GRID = "matlab"
 
 
 class StimError(RuntimeError):
@@ -180,6 +238,161 @@ def stim_image_bytes(stim) -> int:
     """Bytes the images of a stim struct (or a list of them) hold."""
     return int(sum(np.asarray(_field(s, "im")).nbytes for s in cell_array(stim)
                    if _field(s, "im") is not None))
+
+
+# ==============================================================================================
+# the coordinates of the pixels: MATLAB's grid, or the centres of the drawn pixels
+# ==============================================================================================
+def _ndgrid_axes(x, y):
+    """``(xa, ya)``, the axes of the ndgrid ``x``, ``y`` (x varying along axis 0 and constant
+    along axis 1, y the other way round: pRFGetStimImageFromStimfile's), or None."""
+    X = np.asarray(x, dtype=float)
+    Y = np.asarray(y, dtype=float)
+    if X.ndim != 2 or X.shape != Y.shape or X.size == 0:
+        return None
+    if not (np.array_equal(X, np.broadcast_to(X[:, :1], X.shape))
+            and np.array_equal(Y, np.broadcast_to(Y[:1, :], Y.shape))):
+        return None
+    return X[:, 0].copy(), Y[0, :].copy()
+
+
+def _uniform(a) -> bool:
+    """Whether the axis ``a`` is finite, increasing and uniform to rounding (MATLAB's colon)."""
+    a = np.asarray(a, dtype=float)
+    if a.size < 2 or not np.all(np.isfinite(a)):
+        return False
+    step = (a[-1] - a[0]) / (a.size - 1)
+    if not step > 0:
+        return False
+    return bool(np.all(np.abs(np.diff(a) - step) <= 1e-9 * step))
+
+
+def centre_axis(n, width) -> np.ndarray:
+    """The centres of ``n`` pixels across ``width`` degrees centred at 0 -- pixel k (0-based)
+    covers ``[-w/2 + k*w/n, -w/2 + (k+1)*w/n]`` --: ``(k + 1/2 - n/2) * (w/n)``, MglScreen's own
+    pixel centres (mglVisualAngleCoordinates: the device's width w across the screen's n pixels,
+    0 at its centre). The steps ``k + 1/2 - n/2`` are exact: symmetric about 0 bit for bit."""
+    n = int(n)
+    return (np.arange(n) + 0.5 - n / 2) * (float(width) / n)
+
+
+def edge_axis(n, width) -> np.ndarray:
+    """MATLAB's grid along one axis of an image of ``n`` pixels and width ``width``:
+    ``-w/2:w/(n-1):w/2`` (MATLAB's colon, mlab.mcolon -- pRFGetStimImageFromStimfile.m's ndgrid,
+    the first and the last pixel AT the image's edges)."""
+    n = int(n)
+    w = float(width)
+    if n < 2:
+        return np.full(n, -w / 2)
+    out = mlab.mcolon(-w / 2, w / (n - 1), w / 2).ravel()
+    return out if out.size == n else -w / 2 + np.arange(n) * (w / (n - 1))
+
+
+def device_size(myscreen, n_x, n_y, visual_angle=None):
+    """``(deviceWidth, deviceHeight)``, degrees: the drawing screen's extent -- what
+    mglVisualAngleCoordinates(myscreen.displayDistance, myscreen.displaySize) gives for a screen
+    of ``n_x`` x ``n_y`` pixels (the reader's: the stimfile's screen / 10), with mgl's defaults
+    or ``visual_angle`` (:func:`visual_angle_coordinates`' keywords) --, the same numbers the
+    reader's :class:`MglScreen` draws with; None when ``myscreen`` lacks the display's distance
+    or size."""
+    if myscreen is None:
+        return None
+    dist = _num(_field(myscreen, "displayDistance"))
+    size = _vec(_field(myscreen, "displaySize"))
+    if dist is None or size.size < 2:
+        return None
+    return visual_angle_coordinates(dist, size, int(n_x), int(n_y), **(visual_angle or {}))
+
+
+def image_size(myscreen):
+    """``(imageWidth, imageHeight)`` of a stimfile's myscreen -- what MATLAB's grid spans --, or
+    None."""
+    if myscreen is None:
+        return None
+    w, h = _num(_field(myscreen, "imageWidth")), _num(_field(myscreen, "imageHeight"))
+    return None if w is None or h is None else (w, h)
+
+
+def stim_coordinates(stim) -> str:
+    """Which coordinates a stim struct's x / y hold: :data:`PIXEL_CENTRES` when its
+    :data:`COORDINATES_FIELD` says so (the port's default since 2026-12-08), else
+    :data:`MATLAB_GRID` -- MATLAB's (every struct MATLAB makes, every stimfile's pRFStimImage the
+    port saves, the port's before 2026-12-08 and with ``matlab=True``)."""
+    value = _field(stim, COORDINATES_FIELD)
+    return PIXEL_CENTRES if isinstance(value, str) and value == PIXEL_CENTRES else MATLAB_GRID
+
+
+def _with_axes(stim, xa, ya, field):
+    """A shallow copy of ``stim`` with x, y the ndgrid of ``xa``, ``ya`` (None: x, y kept) and
+    :data:`COORDINATES_FIELD` ``field`` (None: removed)."""
+    out = stim.copy(deep=False) if isinstance(stim, MatStruct) else MatStruct(dict(stim))
+    if xa is not None:
+        out.x, out.y = np.meshgrid(xa, ya, indexing="ij")
+    if field is None:
+        if COORDINATES_FIELD in out:
+            out.rmfield(COORDINATES_FIELD)
+    else:
+        out[COORDINATES_FIELD] = field
+    return out
+
+
+def to_pixel_centres(stim, device=None, *, disp=None):
+    """The stim struct ``stim`` with its x and y at the centres of the drawn pixels (a shallow
+    copy, :data:`COORDINATES_FIELD` = :data:`PIXEL_CENTRES`): along each axis :func:`centre_axis`
+    of the image's pixels across the drawing screen's extent ``device`` = (deviceWidth,
+    deviceHeight) -- :func:`device_size`, the degrees mgl drew the masks in: pixel k covers
+    ``[-w/2 + k*w/N, -w/2 + (k+1)*w/N]`` --, where MATLAB's ndgrid labels the same pixels
+    ``-imageWidth/2:imageWidth/(N-1):imageWidth/2``: MATLAB's values are the centres times
+    ``N/(N-1) * imageWidth/deviceWidth`` -- N/(N-1) where the stimfile's imageWidth is the drawing's
+    width (the experiment ran with mgl's default visual-angle settings and the screen keeps its
+    proportions at a tenth of its pixels), more where it is not (the user's 7T session: the
+    display's calibration proportion 0.36 without square pixels gave imageWidth 28.636 x 16.228
+    deg, mgl's defaults draw 28.557 x 16.063). ``device`` None (a stimulus without a stimfile's
+    display): the grid's own extent, MATLAB's ``x(end) - x(1)``, taken as the width (the N/(N-1)
+    alone). A struct that holds pixel centres already comes back as it is; a grid that is not an
+    ndgrid of increasing, uniform axes (no image pRFGetStimImageFromStimfile made) as it is too,
+    with a message."""
+    if stim_coordinates(stim) == PIXEL_CENTRES:
+        return stim
+    axes = _ndgrid_axes(_field(stim, "x"), _field(stim, "y"))
+    if axes is None or not (_uniform(axes[0]) and _uniform(axes[1])):
+        (disp or mlr.disp)("(pRFGetStimImageFromStimfile) The stimulus' x / y are not the grid "
+                           "pRFGetStimImageFromStimfile makes: kept as they are (not moved to "
+                           "the pixels' centres)")
+        return stim
+    xa, ya = axes
+    if device is None:
+        device = (xa[-1] - xa[0], ya[-1] - ya[0])
+    return _with_axes(stim, centre_axis(xa.size, device[0]), centre_axis(ya.size, device[1]),
+                      PIXEL_CENTRES)
+
+
+def to_matlab_grid(stim, image=None):
+    """The stim struct ``stim`` with MATLAB's grid (a shallow copy without
+    :data:`COORDINATES_FIELD`): :func:`edge_axis` of its pixels across ``image`` =
+    (imageWidth, imageHeight) (:func:`image_size` of the stimfile's myscreen) -- bit for bit what
+    MATLAB makes there; ``image`` None: the width taken as N times the centres' spacing (what
+    :func:`to_pixel_centres` without a device undoes, to rounding). A struct with MATLAB's grid
+    already comes back as it is."""
+    if stim_coordinates(stim) != PIXEL_CENTRES:
+        return stim
+    axes = _ndgrid_axes(_field(stim, "x"), _field(stim, "y"))
+    if axes is None or axes[0].size < 2 or axes[1].size < 2:
+        return _with_axes(stim, None, None, None)
+    xa, ya = axes
+    if image is None:
+        image = (xa.size * (xa[-1] - xa[0]) / (xa.size - 1),
+                 ya.size * (ya[-1] - ya[0]) / (ya.size - 1))
+    return _with_axes(stim, edge_axis(xa.size, image[0]), edge_axis(ya.size, image[1]), None)
+
+
+def use_pixel_centres(matlab=False, pixel_centres=None) -> bool:
+    """Whether the reader puts stim.x / stim.y at the pixel centres: ``pixel_centres`` when
+    given (a driver continuing an analysis: its grid), else not with ``matlab`` or
+    :data:`MATLAB_STIM_COORDINATES`, else yes (the default)."""
+    if pixel_centres is not None:
+        return bool(pixel_centres)
+    return not (bool(matlab) or bool(MATLAB_STIM_COORDINATES))
 
 
 # ==============================================================================================
@@ -729,7 +942,7 @@ def pRFGetStimImageFromStimfile(stimfile, timePoints=None, screenWidth=None, scr
                                 volTrigRatio=None, xFlip=0, yFlip=0, timeShift=0, verbose=1,
                                 saveStimImage=0, recomputeStimImage=0, *, matlab=False,
                                 renderer="opengl", visual_angle=None, disp=None, ask=None,
-                                progress=None, read_only=None, warn=None):
+                                progress=None, read_only=None, warn=None, pixel_centres=None):
     """``stim = pRFGetStimImageFromStimfile(stimfile, ...)`` with MATLAB's keywords: the stim
     struct (MatStruct with ``t``, ``x``, ``y``, ``im``), a list of them for a list of stimfiles
     (a concatenation's), or None.
@@ -742,16 +955,20 @@ def pRFGetStimImageFromStimfile(stimfile, timePoints=None, screenWidth=None, scr
     :class:`MglScreen`), ``visual_angle`` (a dict of :func:`visual_angle_coordinates`' keywords:
     the mgl parameters of the MATLAB session that draws), ``disp`` / ``ask`` / ``warn``
     (MATLAB's messages and askuser; ``mlr`` by default), ``progress`` (``progress(fraction,
-    text)``, MATLAB's disppercent) and ``read_only`` (refuse saveStimImage -- said before the
+    text)``, MATLAB's disppercent), ``read_only`` (refuse saveStimImage -- said before the
     drawing, which goes on without saving --; default: whether the asking window is read-only,
-    :func:`window_read_only`)."""
+    :func:`window_read_only`) and ``pixel_centres`` (x / y at the centres of the drawn pixels,
+    :func:`to_pixel_centres` -- the image drawn or loaded, after the flips --, else MATLAB's grid;
+    None: :func:`use_pixel_centres`, the centres unless ``matlab`` or
+    :data:`MATLAB_STIM_COORDINATES`). A drawn image is saved (saveStimImage) with MATLAB's grid,
+    as MATLAB saves it."""
     disp = disp or mlr.disp
     ask = ask or _ask_continue
     kw = dict(timePoints=timePoints, screenWidth=screenWidth, screenHeight=screenHeight,
               xFlip=xFlip, yFlip=yFlip, timeShift=timeShift, verbose=verbose,
               saveStimImage=saveStimImage, recomputeStimImage=recomputeStimImage, matlab=matlab,
               renderer=renderer, visual_angle=visual_angle, disp=disp, ask=ask,
-              progress=progress, read_only=read_only, warn=warn)
+              progress=progress, read_only=read_only, warn=warn, pixel_centres=pixel_centres)
     if isinstance(stimfile, (list, tuple)) and (len(stimfile) > 1 or (
             len(stimfile) == 1 and isinstance(stimfile[0], (list, tuple))
             and len(stimfile[0]) > 1)):
@@ -795,8 +1012,20 @@ def pRFGetStimImageFromStimfile(stimfile, timePoints=None, screenWidth=None, scr
             saveStimImageToStimfile(stim, stimfile, disp=disp, read_only=read_only)
     else:
         disp("(pRFGetStimImageFromStimfile) Loaded stim image from stimfile.")
+        # (a stimfile's pRFStimImage holds MATLAB's grid -- MATLAB's, the port's before
+        # 2026-12-08 and since, which saves MATLAB's grid -- unless its COORDINATES_FIELD says
+        # otherwise: written so by another program, it is taken at its word)
         stim = s.pRFStimImage.copy(deep=False)
-    return _transform(stim, xFlip, yFlip, timeShift, disp=disp)
+    stim = _transform(stim, xFlip, yFlip, timeShift, disp=disp)
+    # (the coordinates: the drawn pixels' centres across the drawing screen's degrees -- the
+    # extent the reader's MglScreen draws with, from the stimfile's display --, or MATLAB's grid
+    # across imageWidth x imageHeight)
+    ms = s.get("myscreen") if isinstance(s, MatStruct) else None
+    im = np.asarray(stim.im)
+    n_x, n_y = (int(im.shape[0]), int(im.shape[1])) if im.ndim >= 2 else (0, 0)
+    if use_pixel_centres(matlab, pixel_centres):
+        return to_pixel_centres(stim, device_size(ms, n_x, n_y, visual_angle), disp=disp)
+    return to_matlab_grid(stim, image_size(ms))
 
 
 #: snake_case name of :func:`pRFGetStimImageFromStimfile`
@@ -981,11 +1210,17 @@ def saveStimImageToStimfile(stim, stimfile, *, disp=None, read_only=None):
     nothing written, MATLAB's 'Unable to save' message -- when ``read_only`` (or the asking
     window is read-only), the file cannot be written, or it cannot be edited so (a MAT file
     this package cannot rewrite: a v7.3 (HDF5) or big-endian file, which MATLAB would save again
-    as v7): the analysis goes on. Returns the paths written."""
+    as v7): the analysis goes on. Returns the paths written. The image is written with MATLAB's
+    grid -- a stim struct whose x / y are at the pixel centres (:func:`to_pixel_centres`) is put
+    back on it first (:func:`to_matlab_grid`) --, so that a stimfile holds what MATLAB would have
+    saved there and every reader of it, MATLAB's or the port's, gets the same coordinates."""
     disp = disp or mlr.disp
     written = []
     for one in cell_array(stimfile):
         name = _field(one, "filename") if isinstance(one, (MatStruct, dict)) else None
+        # (MATLAB's grid across the stimfile's imageWidth x imageHeight)
+        stim_out = to_matlab_grid(stim, image_size(_field(one, "myscreen")) if isinstance(
+            one, (MatStruct, dict)) else None)
         if not name:
             disp("(pRFGetStimImageFromStimfile:saveStimImageToStimfile) Missing filename in "
                  "stimfile structure, could not save stimImage back to stimfile")
@@ -998,7 +1233,7 @@ def saveStimImageToStimfile(stim, stimfile, *, disp=None, read_only=None):
                  f"{name}. Unable to save stim image back to stimfile ({why})")
             continue
         try:
-            write_stim_image(name, stim)
+            write_stim_image(name, stim_out)
         except (MatFileError, OSError) as e:
             disp("(pRFGetStimImageFromStimfile:saveStimImageToStimfile) Could not load stimfile "
                  f"{name}. Unable to save stim image back to stimfile ({e})")
@@ -1203,14 +1438,53 @@ def check_stim_for_averages(v, scanNum, groupNum, stim, concatInfo, stimImageDif
     return stim[0], ignore
 
 
-def _stim_key(v, scanNum, groupNum, fit_params, matlab):
+def _stim_key(v, scanNum, groupNum, fit_params, matlab, centres):
+    """getStim's cache key: MATLAB's (scan, group, flips, time shift) -- and, not MATLAB's, the
+    coordinates (``centres``: :func:`use_pixel_centres`) and, unless ``matlab``, the session's
+    folder and the stimfiles the images are read from (:func:`_stimfiles_identity`): MATLAB's
+    gpRFFitStimImage keys on the scan alone, so after a link was changed in the open window (Edit >
+    Scan > Set Stimfiles..., Link Stimfile) or a stimfile replaced, the next fit used the old
+    images until mrLoadRet restarted (found writing tutorial 7, 2026-12-08)."""
     from ...core.view import view_get
     key = (int(scanNum), int(groupNum), _num(_fp(fit_params, "xFlipStimulus", 0), 0),
            _num(_fp(fit_params, "yFlipStimulus", 0), 0),
-           _num(_fp(fit_params, "timeShiftStimulus", 0), 0))
+           _num(_fp(fit_params, "timeShiftStimulus", 0), 0), bool(centres))
     if not matlab:
-        key = key + (os.path.realpath(view_get(v, "homeDir") or ""),)
+        key = key + (os.path.realpath(view_get(v, "homeDir") or ""),
+                     _stimfiles_identity(v, scanNum, groupNum))
     return key
+
+
+def _stimfiles_identity(v, scanNum, groupNum) -> tuple:
+    """The stimfiles a scan's stimulus images are drawn from (viewGet stimFileName: the original
+    runs' for a concatenation or an average), each as (real path, size, modification time) --
+    (path, None, None) for one that cannot be read; () when none can be named."""
+    from ...core.view import view_get
+    try:
+        names = view_get(v, "stimFileName", scanNum, groupNum)
+    except Exception:  # noqa: BLE001  (no key part: the images are drawn and the error said there)
+        return ()
+    flat = []
+
+    def walk(x):
+        if isinstance(x, str):
+            if x:
+                flat.append(x)
+        elif isinstance(x, (list, tuple)):
+            for e in x:
+                walk(e)
+        elif isinstance(x, np.ndarray) and x.dtype == object:
+            for e in x.ravel(order="F"):
+                walk(e)
+    walk(names)
+    out = []
+    for p in flat:
+        try:
+            st = os.stat(p)
+            out.append((os.path.realpath(p), st.st_size, st.st_mtime_ns))
+        except OSError:
+            out.append((p, None, None))
+    return tuple(out)
 
 
 def _run_is_average(v, scan, group) -> bool:
@@ -1257,7 +1531,7 @@ def _check_stimfiles_per_run(v, scanNum, group_num, stimfile):
 
 
 def get_stim(v, scanNum, fitParams, *, matlab=False, renderer="opengl", progress=None,
-             group_num=None):
+             group_num=None, pixel_centres=None):
     """pRFFit.m's ``stim = getStim(v,scanNum,fitParams)``: the scan's stim cell -- a list of stim
     structs, one per run of a concatenation (one for a scan or an average) -- or None.
 
@@ -1271,7 +1545,10 @@ def get_stim(v, scanNum, fitParams, *, matlab=False, renderer="opengl", progress
     drawing) when the view's window is read-only (:func:`window_read_only`).
     ``group_num`` (not MATLAB's): the scan's group -- MATLAB's getStim reads the view's current
     group, which pRF.m sets first; the driver, which changes nothing in the view before it
-    installs, names it."""
+    installs, names it. ``pixel_centres`` (not MATLAB's): the images' x / y at the centres of the
+    drawn pixels (:func:`to_pixel_centres`), else MATLAB's grid; None: :func:`use_pixel_centres`
+    (the centres unless ``matlab`` or :data:`MATLAB_STIM_COORDINATES`) -- part of the cache's
+    key."""
     from ...core.view import view_get
     if group_num is None:
         group_num = int(view_get(v, "curGroup"))
@@ -1281,7 +1558,8 @@ def get_stim(v, scanNum, fitParams, *, matlab=False, renderer="opengl", progress
         _check_stimfiles_per_run(v, scanNum, group_num, stimfile)
     vol_trig_ratio = view_get(v, "auxParam", "volTrigRatio", scanNum, group_num)
     recompute = bool(_num(_fp(fitParams, "recomputeStimImage", 0), 0))
-    key = _stim_key(v, scanNum, group_num, fitParams, matlab)
+    centres = use_pixel_centres(matlab, pixel_centres)
+    key = _stim_key(v, scanNum, group_num, fitParams, matlab, centres)
     cached = None if recompute else stim_cache.get(key)
     if cached is None:
         mlr.disp("(pRFFit) Computing stim image")
@@ -1297,7 +1575,7 @@ def get_stim(v, scanNum, fitParams, *, matlab=False, renderer="opengl", progress
             saveStimImage=_num(_fp(fitParams, "saveStimImage", 0), 0),
             recomputeStimImage=_num(_fp(fitParams, "recomputeStimImage", 0), 0),
             matlab=matlab, renderer=renderer, progress=progress,
-            read_only=window_read_only(v))
+            read_only=window_read_only(v), pixel_centres=centres)
         stim, _ = check_stim_for_averages(
             v, scanNum, group_num, stim, _fp(fitParams, "concatInfo", None),
             _num(_fp(fitParams, "stimImageDiffTolerance", 5), 5), matlab=matlab)

@@ -14,14 +14,18 @@
 #   tools/sandbox_tests.sh s-z             ... test_[s-z]*.py
 #   tools/sandbox_tests.sh g1 (g2, g3, g4) test_g*.py in four parts: with the GLM_v2 MATLAB
 #                                          references present (2026-11-29) test_[g-g] alone
-#                                          runs past the limit. The sixteen parts that fit:
+#                                          runs past the limit. The twenty parts that fit:
 #                                          a-d al e-f g1 g2 g3 g4 h-m n-p prf1 prf2 prf3 prf4 q-r
-#                                          s-s t-z (a-d leaves out test_align*.py, which is part
-#                                          al: mrAlign's tests, 2026-12-01; n-p leaves out
-#                                          test_prf*.py, part prf: pRFv2's, 2026-12-02 -- in
-#                                          three parts since 2026-12-03: prf1 its reference
-#                                          tests, prf2 the driver-level ones, prf3 the rest; prf4
-#                                          the model-comparison tests since 2026-12-04)
+#                                          s-s t-z tut tut6 tut7 tut7f (a-d leaves out
+#                                          test_align*.py, which is part al: mrAlign's tests,
+#                                          2026-12-01; n-p leaves out test_prf*.py, part prf:
+#                                          pRFv2's, 2026-12-02 -- in three parts since
+#                                          2026-12-03: prf1 its reference tests, prf2 the
+#                                          driver-level ones, prf3 the rest; prf4 the
+#                                          model-comparison tests since 2026-12-04; t-z leaves
+#                                          out test_tutorial*.py since 2026-12-08: tut is
+#                                          test_tutorials.py, tut6 tutorial 6's file, tut7 and
+#                                          tut7f tutorial 7's)
 #                                          (any letter range works; these five take 35-125 s
 #                                          each with the eight MATLAB references of the work
 #                                          Mac, 2026-11-28; e-m in one part takes ~125 s alone
@@ -37,6 +41,8 @@
 # that need missing data skip. pytest's temporary directories are deleted before and after every
 # run: one full run leaves ~1.5 GB, and a full disk shows up as hundreds of OSErrors that look like
 # code bugs. tests/conftest.py itself sets MRPY_STRICT_ARRAYS, MRPY_MRDEFAULTS and MRPY_LOG_FILE.
+# MRPY_SANDBOX_PYTHONPATH, if set, is put first on PYTHONPATH: e.g. a folder of one's own TMPDIR
+# with a sitecustomize.py of `import os; os.fsync = lambda fd: None` when the VM's fsync is slow.
 set -u
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The data folders are mounted at <mnt>. The repository is mounted there as <mnt>/mrPyTools and,
@@ -91,7 +97,11 @@ setup() {
 run() {
     local d status
     [ -d "$PP/pytest" ] && [ -f "$INI" ] || setup || return 1
-    export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PP:$REPO/src"
+    # (MRPY_SANDBOX_PYTHONPATH: folders put first, e.g. one with a sitecustomize.py holding
+    # `import os; os.fsync = lambda fd: None` for a run of one's own when the VM's fsync is slow --
+    # instead of one in $PP, which every run of this user would pick up)
+    export PYTHONDONTWRITEBYTECODE=1 \
+        PYTHONPATH="${MRPY_SANDBOX_PYTHONPATH:+$MRPY_SANDBOX_PYTHONPATH:}$PP:$REPO/src"
     d="$MNT/s001720171026";             [ -f "$d/mrSession.mat" ] && export MRPY_TEST_SESSION="$d"
     d="$MNT/CBPatient4_20240228_scan3";   [ -f "$d/mrSession.mat" ] && export MRPY_TEST_ER_SESSION="$d"
     d="$MNT/CBPatient4_scan2_retinotopy"; [ -f "$d/mrSession.mat" ] && export MRPY_TEST_PRF_SESSION="$d"
@@ -129,6 +139,16 @@ case "${1:-}" in
                      "$REPO"/tests/test_prf_nested_start.py \
                      "$REPO"/tests/test_prf_model_comparison_sim_tool.py \
                      "$REPO"/tests/test_prf_v1_truths_tool.py "$@" ;;
+    # (the tutorials' end-to-end tests, tests/test_tutorial*.py, took ~150 s of the ~170 s limit
+    # for test_tutorials.py alone when the VM's fsync was slow, 2026-12-08: t-z leaves them out,
+    # and they run one file a part -- tut, test_tutorials.py (tutorials 1-5 and the checks of
+    # every tutorial's text); tut6, tutorial 6's; tut7 and tut7f, tutorial 7's and its 'going
+    # further')
+    tut) shift; run "$REPO"/tests/test_tutorials.py "$@" ;;
+    tut6) shift; run "$REPO"/tests/test_tutorial_retinotopy.py "$@" ;;
+    tut7) shift; run "$REPO"/tests/test_tutorial_prf.py "$@" ;;
+    tut7f) shift; run $(ls "$REPO"/tests/test_tutorial_prf_*.py) "$@" ;;
+    t-z) shift; run $(ls "$REPO"/tests/test_[t-z]*.py | grep -v '/test_tutorial') "$@" ;;
     [a-z]-[a-z]) part="$1"; shift; run "$REPO"/tests/test_[$part]*.py "$@" ;;
     # test_g* alone runs past the ~170 s limit once the GLM_v2 MATLAB references are present:
     # its four parts

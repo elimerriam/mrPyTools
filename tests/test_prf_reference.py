@@ -83,6 +83,17 @@ def _clean():
     close_session()
 
 
+@pytest.fixture(autouse=True)
+def _matlab_stim_grid(monkeypatch):
+    """MATLAB's stimulus grid -- x / y from edge to edge, as pRFGetStimImageFromStimfile.m makes
+    them -- for every comparison here: since 2026-12-08 the port puts them at the centres of the
+    drawn pixels by default (stimulus.MATLAB_STIM_COORDINATES; the user's decision), which moves
+    every fitted position and size by (N-1)/N. The module switch, not ``matlab=True``: only the
+    grid is MATLAB's, everything else the port's defaults these comparisons were made with
+    (the driver's own fixes stay on, as before)."""
+    monkeypatch.setattr(S, "MATLAB_STIM_COORDINATES", True)
+
+
 @pytest.fixture
 def no_saving(monkeypatch):
     """The real session is only read: saveAnalysis raises if anything gets that far."""

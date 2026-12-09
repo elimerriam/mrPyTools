@@ -13,7 +13,11 @@ mlrAdjustGUI,
   clicked voxel), with the overlays' own interrogator pRFPlot (plot/prfplot.py).
 
 Loaded at start when the selectedPlugins preference names 'pRFv2' (edit/plugins.py). The
-analysis code lives in mrpytools.analysis.prf; this module only registers it.
+analysis code lives in mrpytools.analysis.prf; this module only registers it. The analysis'
+merge function, pRFMergeParams, is also registered by the driver itself (analysis/prf/driver.py
+ensure_merge_function, the same reference) when it installs an analysis in a process where this
+module was not loaded -- a script --, so that saveAnalysis' Merge finds it as MATLAB finds
+pRFMergeParams on its path.
 """
 
 from __future__ import annotations

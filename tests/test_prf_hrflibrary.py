@@ -848,9 +848,12 @@ def test_float32_storage_and_near_ties():
 
 def test_prefit_only_returns_the_pair():
     """prefitOnly with the library: the joint prefit's pair -- the grid point's parameters,
-    hrfIndex (float), r and r2 from best_prefit_pair, bestFitVoxel, canonicalModel the library
-    kernel at the frame period --; the verbose line ends with the hrfIndex; a canonical
-    prefitOnly fit has no hrfIndex."""
+    hrfIndex (float), bestFitVoxel, canonicalModel the library kernel at the frame period --, r2
+    and r what the nonlinear fit reports at the pair's point (2026-12-08: getModelResidual's
+    correlation of that HRF's model with the series, squared, and its per-run r), which on this
+    single scan (its series made mean 0) is best_prefit_pair's maxr to the float32 rows'
+    rounding; ``matlab=True`` gives MATLAB's maxr and maxr^2 themselves; the verbose line ends
+    with the hrfIndex; a canonical prefitOnly fit has no hrfIndex."""
     stim, ci = _bars()
     op = _op(stim, NM)
     f0 = _first(op, ci, hrfType=LIB)
@@ -859,12 +862,23 @@ def test_prefit_only_returns_the_pair():
     ts = 1000 + 10 * _tc(P, fp, ctx, 6) + np.random.default_rng(7).normal(0, 2, 108)
     said = []
     pf = _fit(f0, op, ci, ts, prefitOnly=1, hrfType=LIB, verbose=1, disp=said.append)
-    maxr, g, k, _r = F.best_prefit_pair(f0.prefit.modelResponse, F.percent_tseries_linear(ts))
-    assert pf.hrfIndex == float(k) and pf.bestFitVoxel == float(g) and pf.r == maxr
-    assert pf.r2 == maxr ** 2
-    np.testing.assert_array_equal(np.ravel(pf.params), [np.ravel(f0.prefit.x)[g - 1],
-                                                        np.ravel(f0.prefit.y)[g - 1],
-                                                        np.ravel(f0.prefit.rfHalfWidth)[g - 1]])
+    pts = F.percent_tseries_linear(ts)
+    maxr, g, k, _r = F.best_prefit_pair(f0.prefit.modelResponse, pts)
+    assert pf.hrfIndex == float(k) and pf.bestFitVoxel == float(g)
+    point = [np.ravel(f0.prefit.x)[g - 1], np.ravel(f0.prefit.y)[g - 1],
+             np.ravel(f0.prefit.rfHalfWidth)[g - 1]]
+    np.testing.assert_array_equal(np.ravel(pf.params), point)
+    # (the model pRFFit fits with HRF k at the point -- single products, as nelder-mead's)
+    m = F._model_time_courses(np.asarray(point, float), fp, ctx, double=False, hrf_index=k)[0][0]
+    corr = np.corrcoef(m, pts)[0, 1]
+    assert pf.r.shape == (1, 1) and pf.r[0, 0] == pytest.approx(corr, rel=1e-9)
+    assert pf.r2 == pytest.approx(corr ** 2, rel=1e-9)
+    assert pf.r2 == pytest.approx(maxr ** 2, rel=1e-5)
+    mat = F.pRFFit(None, 1, 10, 20, 3, stim=op, concatInfo=ci, prefit=f0.prefit,
+                   fitTypeParams=ftp(prefitOnly=1, hrfType=LIB), tSeries=ts, framePeriod=1.5,
+                   junkFrames=0.0, paramsInfo=f0.paramsInfo, disp=quiet, warn=quiet, matlab=True)
+    assert mat.r == maxr and mat.r2 == maxr ** 2 and mat.hrfIndex == float(k)
+    np.testing.assert_array_equal(mat.params, pf.params)
     np.testing.assert_array_equal(pf.canonicalModel.hrf, HL.library_hrf(1.5, k).hrf)
     assert pf.modelResponse is f0.prefit.modelResponse
     assert said[-1].endswith(" hrfIndex=%i" % k)
@@ -1239,8 +1253,9 @@ def test_lean_value_agrees_with_library_hrfs(rf_type, monkeypatch):
                 fp, ctx = setup(rf_type, alg, dtype, lay, extra={"hrfType": LIB})
                 ctx.hrf_type = LIB
                 model = M.model_by_name(F._model_name(fp, ctx))
-                if lay == "junk" and model.name in ("pRF_gaussian", "pRF_elliptical"):
-                    continue                    # (getModelResidual resamples: no lean path)
+                # (the junk-frame concatenation: every model drops the runs' junk frames by
+                # default -- pRF_gaussian and pRF_elliptical too, which with matlab=True keep
+                # pRF_gaussian.m's rule and are resampled there: no lean path)
                 double = ctx.stim_operator(fp).matrix(1).dtype == np.float64
                 for k in (1, 12, 20):
                     ctx.hrf_index = k

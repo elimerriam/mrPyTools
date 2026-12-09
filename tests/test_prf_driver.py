@@ -626,6 +626,48 @@ def test_continue_and_merge(tmp_path, prf_session_dir):
     assert mlr.disp is not None
 
 
+def test_second_run_merges_without_the_plugin(tmp_path, monkeypatch, headless_ui):
+    """A script that runs pRF twice with the same saveName and never loads the pRFv2 plugin
+    (2026-12-08, found by tutorial 7): the first run's install registers the analysis' merge
+    function, which nothing had registered (driver.ensure_merge_function, the plugin's own
+    reference), and saves; the second, on other voxels, finds the file and merges into it -- as
+    in the window, where the plugin registered pRFMergeParams, and in MATLAB, where it is on the
+    path -- instead of stopping after its computation with "(saveAnalysis) Merge function
+    pRFMergeParams is not available, so the old and new analyses cannot be merged. Save analysis
+    aborted.": the file holds both runs' voxels, their fits as each run made them. A function
+    registered under the name already is kept."""
+    from mrpytools.plugins import pRFv2, registry
+    registry.FUNCTIONS.pop(D.MERGE_FUNCTION, None)     # (conftest restores the registry after)
+    assert not registry.has_function(D.MERGE_FUNCTION)
+    v, warns, _said = dog_session(tmp_path, monkeypatch)
+    _add_roi(v, "first", [[1, 1, 1], [2, 1, 1]])
+    _add_roi(v, "second", [[3, 1, 1], [4, 1, 1]])
+    runs = []
+    for roi in ("first", "second"):
+        params = quick_params(v, [1])
+        params.restrict = "ROI: " + roi
+        runs.append(D.pRF(v, params, n_workers=1))
+        assert registry.has_function(D.MERGE_FUNCTION)
+        assert registry.FUNCTIONS.ref(D.MERGE_FUNCTION) == D.MERGE_FUNCTION_REF
+    assert not [w for w in warns if "Merge function" in w or "aborted" in w], warns
+    path = os.path.join(view_get(v, "homeDir"), "Raw", "pRFAnal", "pRF.mat")
+    saved = loadmat(path)["pRF"].d[0, 0]
+    lin = np.ravel(saved.linearCoords)
+    assert sorted(lin) == [1.0, 2.0, 3.0, 4.0]
+    for d in runs:
+        for k, voxel in enumerate(np.ravel(d.linearCoords)):
+            j = list(lin).index(voxel)
+            np.testing.assert_array_equal(np.asarray(saved.params)[:, j], d.params[:, k])
+    # the plugin's registration is the same function; one registered under the name is kept
+    pRFv2.register()
+    assert registry.FUNCTIONS.ref(D.MERGE_FUNCTION) == D.MERGE_FUNCTION_REF
+    mine = lambda *a: a                                 # noqa: E731
+    registry.register_function(D.MERGE_FUNCTION, mine, replace=True)
+    assert D.ensure_merge_function() is False and registry.FUNCTIONS.ref(D.MERGE_FUNCTION) is mine
+    registry.FUNCTIONS.pop(D.MERGE_FUNCTION)
+    assert D.ensure_merge_function() is True and D.ensure_merge_function() is False
+
+
 def test_merge_params_unit():
     """pRFMergeParams on its own: overlay cells (old values fill the new NaNs; a scan only the
     old one has comes over) and the analysis' d (new voxels first, then the old voxels the new
@@ -759,6 +801,9 @@ def dog_session(tmp_path, monkeypatch, n_vox=4):
         resp = np.convolve(resp, np.ravel(hrf.hrf))[:n]
         data[k, 0, 0] = 100 + 2 * resp / resp.max()
     v = make_session(str(tmp_path / "dog"), [data], junk=0, tr=1.5, monkeypatch=monkeypatch)
+    # (the reader's struct by default: x / y at the pixel centres, which it says -- what a
+    # continued analysis' d.stim tells the driver: driver._continue_coordinates)
+    stim[S.COORDINATES_FIELD] = S.PIXEL_CENTRES
     monkeypatch.setattr(S, "get_stim", lambda *a, **k: [stim])
     warns, said = [], []
     mlr.warn, mlr.disp = warns.append, said.append

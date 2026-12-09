@@ -262,6 +262,42 @@ def test_apply_concat_filtering():
     np.testing.assert_allclose(got2, ts - ts.mean(), atol=1e-13)
 
 
+def test_runaway_models_are_quiet():
+    """A model that ran off -- gaussian-css' exponent of hundreds (nelder-mead on a voxel without a
+    response, found by tutorial 7) gives values whose sums of squares overflow, or Inf / NaN
+    after the filter's FFT --: corr and applyConcatFiltering say no RuntimeWarning (2026-12-08)
+    and give what they gave -- NaN where MATLAB's arithmetic gives NaN, a correlation limited to
+    [-1, 1] --, which getModelResidual handles (scaleAndOffset leaves a model with Inf / NaN,
+    corr's NaN is the objective)."""
+    import warnings
+    rng = np.random.default_rng(4)
+    n = 40
+    t = rng.standard_normal(n)
+    huge = np.exp(rng.uniform(0, 1, n)) * 1e200          # finite; its squares overflow
+    with_inf = huge.copy()
+    with_inf[5] = np.inf
+    f = 1 - np.exp(-((np.arange(n) / n * 10) ** 2))
+    f[n - 1:n // 2:-1] = f[1:n // 2]
+    f[0] = 1
+    filters = np.empty((1, 1), dtype=object)
+    filters[0, 0] = f.reshape(1, -1)
+    ci = MatStruct(filterType="Detrend and highpass", hipassfilter=filters)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                  # (any warning raises)
+        c1 = M.corr(huge, t)
+        c2 = M.corr(with_inf, t)
+        m1 = M.apply_concat_filtering(np.where(np.arange(n) % 2, 9e307, -9e307), ci, 1)
+        m2 = M.apply_concat_filtering(with_inf, ci, 1)
+        c3 = M.corr(m2, t)
+    with np.errstate(all="ignore"):                     # (the same numbers, computed loudly)
+        a = huge - np.sum(huge) / n
+        want1 = float(a @ (t - t.sum() / n) / np.sqrt(a @ a) / np.sqrt((t - t.sum() / n) @
+                                                                        (t - t.sum() / n)))
+    assert c1 == want1 or (np.isnan(c1) and np.isnan(want1))
+    assert np.isnan(c2) and np.isnan(c3)
+    assert not np.all(np.isfinite(m1)) and np.all(np.isnan(m2))
+
+
 def test_resample_timeseries():
     out = M.resample_timeseries(np.array([1.0, 2, 4, 8, 16]), np.arange(5) + 0.5,
                                 np.arange(6.0))
@@ -386,7 +422,11 @@ def test_get_fit_params_fields():
 
 
 def _t_model_response(name, fp, params, i, matlab_alloc=True):
-    """The model file's getModelResponse, transcribed (double precision, loops over frames)."""
+    """The model file's getModelResponse, transcribed (double precision, loops over frames).
+    ``matlab_alloc`` (the port's matlab=True): the file's own frame count, power and junk frames
+    -- pRF_gaussian drops none, pRF_css / pRF_diffGaussian / pRF_divGaussian junkFrames(i) of a
+    concatenation, the others totalJunkedFrames(i); else the port's defaults -- every model
+    drops totalJunkedFrames(i)."""
     X, Y = fp.stimX, fp.stimY
     p = params
     rf1 = t_gauss(X, Y, p[0], p[1], p[2])
@@ -400,8 +440,13 @@ def _t_model_response(name, fp, params, i, matlab_alloc=True):
     tjunk = int(np.ravel(ci.totalJunkedFrames)[i - 1])
     rt = np.asarray(ci.runTransition).reshape(-1, 2)
     n_frames = int(rt[i - 1, 1]) if matlab_alloc else int(rt[i - 1, 1] - rt[i - 1, 0] + 1)
+    if not matlab_alloc:
+        # (the port's default: every model drops the run's totalJunkedFrames)
+        is_concat, junk = True, tjunk
     if name == "pRF_gaussian":
         r = t_conv_cut(t_stim_response(rf1, im), h)
+        if not matlab_alloc:
+            r = r[tjunk:]
     elif name == "pRF_gaussianhdr":
         r = t_conv_cut(t_stim_response(rf1, im, n_frames), h)[tjunk:]
     elif name == "pRF_css":
