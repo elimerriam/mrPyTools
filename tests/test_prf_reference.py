@@ -23,7 +23,10 @@ C. pRF on the ROI of the six voxels MATLAB chose (Raw scan 1, Concatenation scan
    the run (the port leaves no block ROI; MATLAB's -- recorded -- only block ROIs if any) and
    saveAnalysis' request.
 D. pRFPlot's figure for the first voxel: the titles, the time series and model lines, and -- with
-   MATLAB's own fitted parameters for that voxel -- the RF image and the five stimulus images.
+   MATLAB's own fitted parameters for that voxel -- the RF image and the five stimulus images,
+   drawn with matlab=True (MATLAB's flipud in axis ij: its axes' YDir 'reverse' recorded, the y
+   labels upside down); the default's images, unflipped with ydir 'normal', are the same
+   pictures on the screen.
 E. getVoxelRestriction's 'Base: ...' restrictions on Raw scan 1: the session's surface base, a
    flat made from it as the script makes it, both ('Base: ALL'), computedVoxels: the voxels
    exactly as MATLAB's transcription of pRF.m found them."""
@@ -507,13 +510,14 @@ def test_prf_plot_figure(ref, prf_session_dir, no_saving):
     stim_titles = sorted(_text(a.title) for a in axes if _text(a.title).startswith("t="))
     assert stim_titles == sorted(p.title for p in spec.panels[3:])
     # the images, drawn with MATLAB's own fitted parameters for the voxel (the port's fit agrees
-    # only to the fits' tolerance): the RF and the five stimulus images
+    # only to the fits' tolerance): the RF and the five stimulus images -- MATLAB's way
+    # (matlab=True: flipud of the transposed images, axis ij) compared with its recorded CData
     m = pRFFit(v, 1, x, y, z, stim=d.stim, getModelResponse=1, params=params.reshape(1, -1),
                concatInfo=d.concatInfo, fitTypeParams=a.params.pRFFit, paramsInfo=d.paramsInfo)
     mo = _cells(ref.driver.raw.analysis.overlays)
     values = tuple(float(np.ravel(o.valuesAtVoxels)[k]) for o in mo)
     exact = PRFPlot(d, m, (x, y, z), values, str(a.params.pRFFit.rfType),
-                    np.asarray(md.r, dtype=float)[k, :]).spec()
+                    np.asarray(md.r, dtype=float)[k, :], matlab=True).spec()
     assert exact.panels[0].title == want_title
     # with MATLAB's parameters the model line as every model time course: single-precision
     # stimulus sums in another order, 1e-4 of its scale (test_prf_fit_reference.py)
@@ -523,13 +527,37 @@ def test_prf_plot_figure(ref, prf_session_dir, no_saving):
     assert len(rf_axes) == 1
     assert np.allclose(exact.panels[1].image.data, np.asarray(_cells(rf_axes[0].images)[0].cdata),
                        rtol=1e-9, atol=1e-12)
+    stim_axes = []
     for panel in exact.panels[3:]:
         ax = _axes_titled(axes, panel.title)
         assert len(ax) == 1, panel.title
+        stim_axes.append(ax[0])
         want = np.asarray(_cells(ax[0].images)[0].cdata, dtype=float)
         assert want.shape == panel.image.data.shape, panel.title
         assert np.allclose(panel.image.data, np.clip(want, 0, 1), rtol=1e-6, atol=1e-7), \
             panel.title
+    # MATLAB's RF and stimulus axes are imagesc's / image's axis ij -- YDir 'reverse', which
+    # nothing sets back -- with the images' YData rising from stimY(1,1) < 0: row 1 (flipud's
+    # highest y) is drawn at the top, so the pictures are right side up, but the top is labelled
+    # with the lowest y (the y labels upside down; matlab=True draws them so) ...
+    for ax in rf_axes + stim_axes:
+        assert _text(ax.ydir) == "reverse", _text(ax.title)
+        ydata = np.ravel(np.asarray(_cells(ax.images)[0].ydata, dtype=float))
+        assert ydata[0] < 0 < ydata[-1], _text(ax.title)
+    assert all(p.ydir == "reverse" for p in [exact.panels[1]] + exact.panels[3:])
+    # ... and the port's default draws the same pictures on the screen with the stimulus' y as
+    # labels: its images unflipped with ydir 'normal' (row 1, the lowest y, at the bottom), so
+    # its rows from the top -- the images flipped -- are MATLAB's CData, the same YData rising
+    default = PRFPlot(d, m, (x, y, z), values, str(a.params.pRFFit.rfType),
+                      np.asarray(md.r, dtype=float)[k, :]).spec()
+    assert all(p.ydir == "normal" for p in [default.panels[1]] + default.panels[3:])
+    assert np.allclose(np.flipud(default.panels[1].image.data),
+                       np.asarray(_cells(rf_axes[0].images)[0].cdata), rtol=1e-9, atol=1e-12)
+    for panel, ax in zip(default.panels[3:], stim_axes):
+        want = np.asarray(_cells(ax.images)[0].cdata, dtype=float)
+        assert np.allclose(np.flipud(panel.image.data), np.clip(want, 0, 1), rtol=1e-6,
+                           atol=1e-7), panel.title
+        assert panel.image.ydata == exact.panels[3].image.ydata
 
 
 # ----------------------------------------------------------------------------------------------

@@ -14,6 +14,14 @@ A click on a voxel the analysis fitted shows, in the graph window (selectGraphWi
   it: moving the mouse over the time series moves the rectangle and the five volumes
   (pRFPlotMoveMouse) -- the figure's ``on_move``.
 
+The RF and the five stimulus panels are drawn right side up with their y axis' labels the
+stimulus' y, upwards (:func:`stimulus_grid_image`: the images unflipped, ydir 'normal', MATLAB's
+``axis xy``). MATLAB draws ``flipud(rfModel')`` and ``flipud(im')`` with imagesc / image, which
+leave the axes' YDir 'reverse' (axis ij) and their YData rising: the pictures are right side up
+too, but the y ticks run from -h/2 at the top to +h/2 at the bottom, so an RF in the upper field
+sits next to a negative label (the title's [x= y=] is right) -- ``matlab=True`` (:class:`PRFPlot`,
+:func:`prf_plot`) draws them so (docs/differences.md, "pRFPlot").
+
 The model comes from analysis/prf/fit.py pRFFit (getModelResponse with the voxel's stored
 params) -- computed with the model the analysis' voxels were fitted with, which its d names
 (:func:`analysis_model`: a 'gaussian-DoG-CSS' analysis MATLAB made holds pRF_divNorm fits, one
@@ -75,8 +83,8 @@ from ..mlab import as_cell_items, mcolon, mround
 from .figure import BLACK, FigureSpec, Image, Panel, Trace
 
 __all__ = ["prf_plot", "pRFPlot", "PRFPlot", "prf_plot_roi_spec", "r2d", "plot_circle",
-           "plot_ellipse", "parula", "plot_mean", "analysis_model", "ROI_WINDOW", "START_T",
-           "TITLE_SHAPE", "SHAPE_OVERLAYS", "HRF_TITLE"]
+           "plot_ellipse", "parula", "plot_mean", "analysis_model", "stimulus_grid_image",
+           "ROI_WINDOW", "START_T", "TITLE_SHAPE", "SHAPE_OVERLAYS", "HRF_TITLE"]
 
 #: mlrSmartfig('pRFPlotROI','reuse')
 ROI_WINDOW = "pRFPlotROI"
@@ -150,6 +158,26 @@ def plot_ellipse(xc, yc, major, minor, theta, color) -> Trace:
     return Trace(xc + u * c - w * s, yc + u * s + w * c, "line", tuple(color))
 
 
+def stimulus_grid_image(a, *, matlab=False):
+    """``(data, ydir)``: how a panel draws an array on the stimulus' grid -- ``a[i, j]`` at
+    (stimX[i, j], stimY[i, j]) with stimY rising along j, as pRFFit's rfModel and the analysis'
+    stimulus images are (stim.y rises with the second index: y up, as mgl drew them) -- for an
+    :class:`~mrpytools.plot.figure.Image` with ``ydata=(stimY[0, 0], stimY[0, -1])`` and its
+    panel's ``ydir``. ``a`` is x by y (or x by y by 3, true colour).
+
+    By default ``a`` transposed, row 1 the lowest y, with ydir 'normal' (MATLAB's ``axis xy``):
+    each row drawn at its own y, so the picture is right side up and the y axis' labels are the
+    stimulus' y. ``matlab``: MATLAB's ``flipud(a')`` -- pRFPlot.m's and pRFFit.m's dispModelFit's
+    imagesc / image --, with the YDir 'reverse' that imagesc and image give a new axes (axis ij,
+    which nothing sets back): the highest y in row 1, at the top, so the picture is right side up
+    as well, but the YData rise from the top row, so the y ticks run from -h/2 at the top to +h/2
+    at the bottom -- an RF in the upper field sits next to a negative label."""
+    data = np.swapaxes(np.asarray(a), 0, 1)
+    if matlab:
+        return np.flipud(data), "reverse"
+    return data, "normal"
+
+
 def _matlab_f2(x) -> str:
     """MATLAB's sprintf('%0.2f', x): NaN, Inf and -Inf as MATLAB writes them."""
     x = float(x)
@@ -189,15 +217,20 @@ class PRFPlot:
     ``shape``: (name, value) pairs the title shows after rfHalfWidth -- the elliptical pRF's
     sigmaRatio and theta (:data:`TITLE_SHAPE`); none (MATLAB's title) for the other rfTypes.
     ``hrf_index``: the voxel's GLMsingle library HRF (hrfType 'GLMsingle library'), which the
-    HRF panel's title names (:data:`HRF_TITLE`); None: MATLAB's 'lag: tau:' title."""
+    HRF panel's title names (:data:`HRF_TITLE`); None: MATLAB's 'lag: tau:' title.
+    ``matlab``: the RF and stimulus panels as MATLAB draws them -- right side up, their y labels
+    upside down (:func:`stimulus_grid_image`) --, in every redraw the mouse makes too; by default
+    right side up with the stimulus' y as labels."""
 
-    def __init__(self, d, model, xyz, values, rf_type, r, shape=(), hrf_index=None):
+    def __init__(self, d, model, xyz, values, rf_type, r, shape=(), hrf_index=None, *,
+                 matlab=False):
         self.d = d
         self.model = model
         self.xyz = xyz
         self.values = values               # (r2, polarAngle, eccentricity, rfHalfWidth)
         self.shape = tuple(shape)
         self.hrf_index = hrf_index
+        self.matlab = bool(matlab)
         self.rf_type = rf_type
         self.r = np.ravel(np.asarray(r, dtype=float)) if r is not None else np.zeros(0)
         self.t = START_T
@@ -246,13 +279,18 @@ class PRFPlot:
                      ylim=self.ylim, tag="tseries")
 
     def _rf_panel(self) -> Panel:
+        """The RF: imagesc(stimX(:,1), stimY(1,:), ...) of the model's RF, axis equal and tight,
+        hline(0) / vline(0) 'w:' -- right side up with the stimulus' y as the y axis' labels
+        (``matlab``: MATLAB's flipud(rfModel') in its axis ij, the labels upside down:
+        :func:`stimulus_grid_image`)."""
         sx = np.asarray(self.d.stimX, dtype=float)
         sy = np.asarray(self.d.stimY, dtype=float)
-        img = np.flipud(self.rf.T)
+        img, ydir = stimulus_grid_image(self.rf, matlab=self.matlab)
         image = Image(img, cmap=parula(256), xdata=(float(sx[0, 0]), float(sx[-1, 0])),
                       ydata=(float(sy[0, 0]), float(sy[0, -1])))
         y0, y1 = float(sy[0, 0]), float(sy[0, -1])
-        return Panel(1, 4, rowspan=3, image=image, equal=True, hlines=[(0.0, WHITE, ":")],
+        return Panel(1, 4, rowspan=3, image=image, ydir=ydir, equal=True,
+                     hlines=[(0.0, WHITE, ":")],
                      traces=[Trace(np.array([0.0, 0.0]), np.array([y0, y1]), "line", WHITE,
                                    linestyle=":")], tag="rf")
 
@@ -271,7 +309,9 @@ class PRFPlot:
 
     def stim_panels(self, t) -> list:
         """plotStim(t): the five volumes t-4 .. t, the stimulus in grey (0.7) with the RF (0.3)
-        added in red, flipped as MATLAB's flipud of the transposed images."""
+        added in red, right side up with the stimulus' y as the y axis' labels (``matlab``:
+        MATLAB's flipud of the transposed images in image's axis ij, the labels upside down:
+        :func:`stimulus_grid_image`)."""
         panels = []
         ci = self.d.concatInfo
         which_scan = np.ravel(np.asarray(ci.whichScan, dtype=float))
@@ -288,10 +328,11 @@ class PRFPlot:
                 vol = int(which_vol[thist - 1])
                 junk = int(tjf[min(scan, tjf.size) - 1]) if tjf.size else 0
                 im = np.asarray(stims[scan - 1].im, dtype=float)[:, :, vol + junk - 1]
-                gray = np.flipud(0.7 * im.T)
-                red = np.flipud(0.7 * im.T + 0.3 * self.rf.T)
-                rgb = np.stack([red, gray, gray], axis=2)
-                panel = Panel(4, i - 1, title="t=%i" % thist, equal=True,
+                gray = 0.7 * im
+                red = 0.7 * im + 0.3 * self.rf
+                rgb, ydir = stimulus_grid_image(np.stack([red, gray, gray], axis=2),
+                                                matlab=self.matlab)
+                panel = Panel(4, i - 1, title="t=%i" % thist, equal=True, ydir=ydir,
                               image=Image(np.clip(rgb, 0, 1), direct=False,
                                           xdata=(float(sx[0, 0]), float(sx[-1, 0])),
                                           ydata=(float(sy[0, 0]), float(sy[0, -1]))),
@@ -630,14 +671,16 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
     ``show=False``: the spec only (no ROI window). The model is the one the analysis' voxels
     were fitted with (:func:`analysis_model`) -- for the stored voxels and for a voxel fitted
     now --; with Shift the parameters asked again decide. ``matlab``: pRFFit's (MATLAB's
-    dispatch where the analysis does not tell). A voxel fitted now gets its r2, polarAngle and
-    eccentricity, and rfHalfWidth and the analysis model's own overlays (pRF_elliptical's shape)
-    from the fit's model's overlay_values -- the fit's std for the model files, as MATLAB's
-    (NaN in an overlay of the analysis' model that the fit's model, asked again with Shift,
-    does not have) -- and, in an analysis fitted with hrfType 'GLMsingle library', the hrfIndex
-    overlay the fit's hrfIndex (NaN for a Shift refit with the canonical HRF). A stored voxel of
-    such an analysis: getModelResponse with its hrfIndex (d.hrfIndex, else the overlay's; none:
-    said, and None), the HRF panel that kernel, titled :data:`HRF_TITLE`."""
+    dispatch where the analysis does not tell), and the RF and stimulus panels as MATLAB draws
+    them, their y labels upside down (:class:`PRFPlot`). A voxel fitted now gets its r2,
+    polarAngle and eccentricity, and rfHalfWidth and the analysis model's own overlays
+    (pRF_elliptical's shape) from the fit's model's overlay_values -- the fit's std for the
+    model files, as MATLAB's (NaN in an overlay of the analysis' model that the fit's model,
+    asked again with Shift, does not have) -- and, in an analysis fitted with hrfType
+    'GLMsingle library', the hrfIndex overlay the fit's hrfIndex (NaN for a Shift refit with
+    the canonical HRF). A stored voxel of such an analysis: getModelResponse with its hrfIndex
+    (d.hrfIndex, else the overlay's; none: said, and None), the HRF panel that kernel, titled
+    :data:`HRF_TITLE`."""
     from ..analysis.prf.driver import OVERLAY_NAMES
     from ..analysis.prf.fit import pRFFit
     roi = list(roi or [])
@@ -731,7 +774,7 @@ def prf_plot(v, overlay_num, scan, x, y, z, roi=None, shift_down=False, *, show=
         shape.append((name, float(_as3d(data)[xi, yi, zi]) if data is not None
                       and not is_empty(data) else np.nan))
     plot = PRFPlot(d, m, (int(x), int(y), int(z)), values, str(fit_params.get("rfType", "")), r,
-                   shape=shape, hrf_index=hrf_index)
+                   shape=shape, hrf_index=hrf_index, matlab=matlab)
     return plot.spec()
 
 

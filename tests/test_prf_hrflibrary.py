@@ -1064,7 +1064,7 @@ def test_interrogator_refuses_before_keeping(headless_ui, tmp_path, monkeypatch)
     answers = [ftp(rfType="gaussian-hdr", hrfType=LIB), ftp(hrfType=LIB)]
     asked = []
     monkeypatch.setattr(F, "_ask_fit_type_params",
-                        lambda v_: asked.append(1) or dict(answers[len(asked) - 1]))
+                        lambda v_, **k: asked.append(1) or dict(answers[len(asked) - 1]))
     for shift in (True, False):
         F.clear_interrogator_state()
         asked.clear()

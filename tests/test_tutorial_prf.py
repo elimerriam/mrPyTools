@@ -28,11 +28,14 @@ further").
   ring's geometry; step 8's line against the truth's by an exact identity; every number the
   tutorial quotes is recomputed.
 * What it names: the dialogs' titles and rows (pRFGUI's code, in order), the plugin's menu item,
-  the overlays' colormaps and ranges, the messages it quotes, mlrVol's view of the stimulus
-  (upside down); its MATLAB notes (the junk frames MATLAB's pRF_gaussian keeps: NaN; the stimulus
-  grid's N/(N-1)) and troubleshooting claims (prefitOnly's r2 and MATLAB's on a concatenation, a
-  run whose frames do not pair with its stimfile -- its model NaN --, a stimfile of another
-  experiment, an average with a reversed run, an empty restriction and none, a missing analysis).
+  the overlays' colormaps and ranges, the messages it quotes, mlrVol's view of the stimulus (as
+  presented: the clockwise run's wedge turns clockwise; MATLAB's upside down) and pRFPlot's pRF
+  (y up, numbered upwards); its MATLAB notes (the junk frames MATLAB's pRF_gaussian keeps: NaN;
+  the stimulus grid's N/(N-1); MATLAB's Display stimulus upside down, its pRFPlot's y axis
+  numbered upside down) and troubleshooting claims (prefitOnly's r2 and MATLAB's on a
+  concatenation, a run whose frames do not pair with its stimfile -- its model NaN --, a stimfile
+  of another experiment, an average with a reversed run, an empty restriction and none, a missing
+  analysis).
 """
 
 import builtins
@@ -476,8 +479,9 @@ def test_step4_dialogs_and_the_run(run):
     # Display stimulus, pressed in the dialog: it draws the images; the fit takes them again
     pressed = run["display_messages"]
     assert pressed[0] == "(pRFFit) Computing stim image"
-    assert pressed[-1] == ("(pRFGUI) Flipping image in y dimension so that appears in mlrVol the "
-                           "way it was presented")
+    # (as the fit uses them, as presented: no flip, nor MATLAB's message claiming one)
+    assert pressed[-1] == G.DISPLAY_STIMULUS_NOTE
+    assert not any("Flipping" in m for m in pressed)
     messages = run["messages"]
     start = messages.index("(pRF) Running on scans Concatenation:1 (restrict ROI: visual)")
     assert "(pRFFit) Using precomputed stim image" in messages[start:]
@@ -530,13 +534,18 @@ def test_step4_dialogs_and_the_run(run):
            "stimulus' width and height with 7 sizes for each" in flat
 
 
-def test_step4_display_stimulus_in_mlrvol(run):
+def test_step4_display_stimulus_in_mlrvol(run, monkeypatch):
     """Display stimulus: 672 images of 80 x 60 in mlrVol (imageOrientation 1); its view titled
-    Axial shows one image (X across, Y up and down), the Z field's buttons step and animate --
-    and the images are upside down there: on the clockwise run's first frames analysed the wedge
-    the model sees at 45, 22.5, 0, -22.5 degrees (polar angle in the stimulus' coordinates,
-    turning clockwise) is drawn at -45, -22.5, 0, 22.5 degrees on the screen (turning
-    counter-clockwise)."""
+    Axial shows one image (X to the right, Y up), the Z field's buttons step and animate -- and
+    the images are drawn as they were presented (the user's request of 2026-12-09): on the
+    clockwise run's first frames analysed the wedge the model sees at 45, 22.5, 0, -22.5 degrees
+    (polar angle in the stimulus' coordinates, turning clockwise) is drawn at the same angles on
+    the screen, turning clockwise; the tutorial's runs as it describes them. MATLAB's Display
+    stimulus (``matlab=True``: its second flip in y) draws the wedge at -45, -22.5, 0, 22.5
+    degrees, turning counter-clockwise -- the tutorial's MATLAB note."""
+    from mrpytools.analysis.prf import gui as G
+    from mrpytools.analysis.prf import stimulus as S
+    from mrpytools.io.matfile import MatStruct
     from mrpytools.plot.figure import panel_ydir
     from mrpytools.plot.mlrvol import mlr_vol
     flat = P.flat()
@@ -546,28 +555,56 @@ def test_step4_display_stimulus_in_mlrvol(run):
     _a, d, _ov = _analysis(run)
     stim = list(np.ravel(d.stim)) if isinstance(d.stim, np.ndarray) else list(d.stim)
     X, Y = (np.asarray(q, float) for q in (stim[0].x, stim[0].y))
-    with use_ui(HeadlessUI()):
-        vol = mlr_vol(im, imageOrientation=1)
-        rows = vol.coord_params_info()
-        assert any("buttonString=Animate Z" in row for row in rows)
-        assert [r[0] for r in rows][:3] == ["X", "Y", "Z"]
-        model, screen = [], []
-        for volume in (9, 10, 11, 12):                  # (run 1, the first frames analysed)
-            a = np.asarray(stim[0].im, float)[:, :, volume - 1]
-            model.append(math.degrees(math.atan2((a * Y).sum(), (a * X).sum())))
-            vol.set_coordinate(3, volume)
-            (axial,) = [p for p in vol.spec().panels if p.image is not None and "Axial" in p.title]
-            assert (axial.xlabel, axial.ylabel) == ("X", "Y") and panel_ydir(axial) == "reverse"
-            img = np.nan_to_num(np.asarray(axial.image.data, float))
-            r, c = np.nonzero(img > img.max() / 2)
-            r0, c0 = (img.shape[0] - 1) / 2, (img.shape[1] - 1) / 2
-            screen.append(math.degrees(math.atan2(-(r.mean() - r0), c.mean() - c0)))   # y up
-        vol.close()
+    volumes = (9, 10, 11, 12)                           # (run 1, the first frames analysed)
+    model = []
+    for volume in volumes:
+        a = np.asarray(stim[0].im, float)[:, :, volume - 1]
+        model.append(math.degrees(math.atan2((a * Y).sum(), (a * X).sum())))
     assert np.allclose(model, [45, 22.5, 0, -22.5], atol=0.5)
-    assert np.allclose(screen, [-m for m in model], atol=0.5)
-    assert "Its view titled Axial shows one image" in flat and "**Animate Z** plays them" in flat
-    assert "mlrVol shows the images upside down" in flat
-    assert "so the clockwise run's wedge turns counter-clockwise there" in flat
+
+    def screen_angles(volume_images):
+        """The wedge's polar angle on mlrVol's view Axial (x to the right, y up on the screen)
+        in each of ``volumes``."""
+        with use_ui(HeadlessUI()):
+            vol = mlr_vol(volume_images, imageOrientation=1)
+            rows = vol.coord_params_info()
+            assert any("buttonString=Animate Z" in row for row in rows)
+            assert [r[0] for r in rows][:3] == ["X", "Y", "Z"]
+            out = []
+            for volume in volumes:
+                vol.set_coordinate(3, volume)
+                (axial,) = [p for p in vol.spec().panels
+                            if p.image is not None and "Axial" in p.title]
+                assert (axial.xlabel, axial.ylabel) == ("X", "Y")
+                assert panel_ydir(axial) == "reverse"        # (row 1 at the top: y up is -row)
+                img = np.nan_to_num(np.asarray(axial.image.data, float))
+                r, c = np.nonzero(img > img.max() / 2)
+                r0, c0 = (img.shape[0] - 1) / 2, (img.shape[1] - 1) / 2
+                out.append(math.degrees(math.atan2(-(r.mean() - r0), c.mean() - c0)))
+            vol.close()
+        return out
+    assert np.allclose(screen_angles(im), model, atol=0.5)
+    # MATLAB's Display stimulus (matlab=True), with the analysis' own images
+    values = {row[0]: row[1] for row in run["dialogs"].seen[0][1]}
+    v = _open_analysis(run["folder"])
+    try:
+        monkeypatch.setattr(S, "get_stim", lambda *a, **k: stim)
+        im_matlab = G.stimulus_volume(v, MatStruct(**values), matlab=True)
+    finally:
+        close_session()
+    assert np.array_equal(im_matlab, im[:, ::-1, :])
+    assert np.allclose(screen_angles(im_matlab), [-m for m in model], atol=0.5)
+    assert "Its view titled Axial shows one image as it was presented, X to the right and Y " \
+           "up" in flat and "**Animate Z** plays them" in flat
+    assert "in the example the first run's wedge turns clockwise and the second's " \
+           "counter-clockwise, the third run's rings expand and the fourth's contract" in flat
+    assert "tick yFlipStimulus (mirrored up-down) or xFlipStimulus (left-right), and the model " \
+           "gets, and Display stimulus shows, what the subject saw" in flat
+    assert "MATLAB's **Display stimulus** shows the images upside down" in flat
+    assert "so a clockwise wedge turns counter-clockwise there (`matlab=True` keeps MATLAB's)" \
+        in flat
+    assert "mlrVol shows the images upside down" not in flat
+    assert "turns counter-clockwise there. Check" not in flat
 
 
 # ----------------------------------------------------------------------------------------------
@@ -811,6 +848,20 @@ def test_step6_prfplot_and_the_roi_window(run):
     assert spec.panels[1].tag == "rf" and spec.panels[2].title == "lag: 1.00 tau: 0.60"
     assert '("lag: 1.00 tau: 0.60")' in flat
     assert [p.tag for p in spec.panels[3:]] == [f"stim{i}" for i in range(1, 6)]
+    # the pRF right side up and numbered upwards (2026-12-09): the voxel's centre, below the
+    # horizontal meridian (the title's y), drawn in the lower half of the panel at the y axis'
+    # value of its y (within a stimulus pixel); the stimulus panels drawn the same way
+    from test_prf_gui_logic import _where_drawn
+    top, y_drawn = _where_drawn(spec.panels[1])
+    y_title = float(re.search(r" y=(-?[\d.]+)\]", first).group(1))
+    sy = np.asarray(d.stimY, float)
+    assert spec.panels[1].ydir == "normal" and y_title < 0 and top > 0.5
+    assert abs(y_drawn - y_title) <= abs(sy[0, 1] - sy[0, 0])
+    assert all(p.ydir == "normal" for p in spec.panels[3:])
+    assert "the pRF on the stimulus' degrees, x to the right and y up as in the visual field " \
+           "(the axes' numbers are the pRF's x and y)" in flat
+    assert "MATLAB's pRFPlot draws the pRF and the stimulus images right side up but numbers " \
+           "their y axis upside down, from −h/2 at the top to +h/2 at the bottom" in flat
     # the mouse over the time series: the rectangle and the five images follow it
     ts_panel = spec.panels[0]
     y_mid = sum(ts_panel.ylim) / 2

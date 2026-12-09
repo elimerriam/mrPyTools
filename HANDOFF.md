@@ -9,7 +9,11 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-09, session 19: **tutorials 6 (retinotopy with corAnal) and 7 (pRF
+Last updated: 2026-12-09, session 19 part 2: **the upside-down stimulus corrected** (his
+request): Display stimulus shows the images as presented (MATLAB's flips them once more), and
+pRFPlot's / dispModelFit's RF and stimulus panels number their y axis upwards (MATLAB's labels
+are upside down); `matlab=True` keeps MATLAB's ("What session 19 part 2 did"). Before:
+2026-12-09, session 19: **tutorials 6 (retinotopy with corAnal) and 7 (pRF
 fitting)** (his request; his answers: Decisions, "His answers on tutorials 6-7" -- tutorial 1-3's
 session, an ROI drawn on slices, core path then "Going further"; no surfaces or flat maps yet),
 each written on a synthetic retinotopy subject with real mglRetinotopy stimfiles (its timing
@@ -317,6 +321,29 @@ MATLAB's to 3e-16); next the click-through.
    his data folders; leave ~/dataLocal/freesurfer/s0108cm (a Box link) alone; no git in
    sub-agents.
 
+## What session 19 part 2 did (2026-12-09): the upside-down stimulus corrected
+
+- **His request**: "please correct the upsidedown stimulus". Display stimulus (the pRF dialog's
+  button: the stimulus images in mlrVol) showed them upside down, in MATLAB too: three y flips --
+  pRFGetStimImageFromStimfile's own (right: the analysis images are y up, as mgl drew them),
+  pRFGUIDispStimulus' `mlrImageXform(im,'flipY')` (the error), mlrVol's imageOrientation-1
+  display (second index upwards). Now by default no second flip, and the line "(pRFGUI)
+  Displaying the stimulus as the fit uses it (in mlrVol's Axial view x to the right, y up)";
+  `matlab=True` (pRFGUI's keyword, which now reaches the button -- also from pRF(v, matlab=True)
+  and pRFFit's interrogator dialog) keeps MATLAB's flip and message. Measured: a clockwise run's
+  wedge now turns clockwise in mlrVol's Axial view (tutorial 7's test and a synthetic one).
+- **Related, my call (veto-able)**: pRFPlot's RF panel and five stimulus panels and pRFFit's
+  dispModelFit RF panel were drawn as MATLAB's `imagesc(stimX, stimY, flipud(rf'))` in axis ij:
+  right-side-up pictures with the y ticks upside down (an RF in the upper field beside a negative
+  number; his MATLAB figure in reference_prf.mat shows the same). Now unflipped with ydir 'normal'
+  (MATLAB's `axis xy`): the axis' numbers are the pRF's y; `matlab=True` keeps MATLAB's
+  (plot/prfplot.py stimulus_grid_image). The reference test compares MATLAB's images with
+  matlab=True and checks that the default draws the same picture.
+- Tutorial 7 (step 4, step 6, troubleshooting, MATLAB notes) and docs/differences.md updated.
+  Tests: prf1 (prffit, prf, hrflib, afniprf6 compared with the 7T session) 93, prf2 64, prf3
+  317, prf4 108, tut7 16, tut7f 6, n-p 207, hygiene/figure 21 -- all pass; the GUI test
+  test_prf_plot_interrogator_window now checks the panels are upright (his Mac).
+
 ## What session 19 did (2026-12-08/09): tutorials 6 and 7; the pRF fixes they uncovered
 
 - **His request**: "Let's do tutorials for retinotopy with corAnal, and pRF fitting. I would like
@@ -363,9 +390,9 @@ MATLAB's to 3e-16); next the click-through.
   use amp --, chance counts, autocorrelation, eccentricity beyond the rings), tutorial 7 (newcomer:
   the stale stimulus cache (fixed), restrict None trap, ...; technical: corAnal's eccentricity bias
   is geometric, elliptical inflation, length-mismatch NaN, ...); all applied.
-- **Kept, veto-able**: Display stimulus shows the stimulus upside down in mlrVol (three y flips,
-  MATLAB's too; the tutorial says so); the "(pRFFit) Data length ... (concatNum:i)" warning prints
-  where run i ends (MATLAB's message).
+- **Kept, veto-able**: the "(pRFFit) Data length ... (concatNum:i)" warning prints where run i
+  ends (MATLAB's message). (Display stimulus's upside-down image, first kept, was corrected on his
+  request the next day: "What session 19 part 2 did".)
 - Suite: twenty parts, 4463 passed, 422 skipped.
 
 ## What session 18 part 2 did (2026-12-08): his runs read; the mr_disp_overlay guide page
@@ -1947,7 +1974,8 @@ their four failures):
    ```
    python -m pytest -m "not gui" -rs --junitxml=validation/out/session19.xml
    ```
-   the GUI tests (pRFPlot's on-the-fly fit now passes the analysis' grid):
+   the GUI tests (pRFPlot's on-the-fly fit now passes the analysis' grid; since part 2
+   test_prf_plot_interrogator_window also checks that the RF and stimulus panels are upright):
    ```
    python -m pytest -m gui tests/test_gui.py -rs --junitxml=validation/out/gui19.xml
    ```
@@ -3199,8 +3227,12 @@ manifest).
   the runs' totalJunkedFrames by default; prefitOnly's r2 is the fit's own; the driver registers
   its merge function; the stimulus cache keys the linked stimfiles; Average refuses fractional
   shifts and reads U+2212 as minus; mr_globals opens folders read-only after any read-only
-  session (session 18 part 2); Display stimulus's upside-down image and the data-length message
-  kept as MATLAB's; the tutorials' lengths (729 and 934 lines).
+  session (session 18 part 2); the data-length message kept as MATLAB's; the tutorials' lengths
+  (729 and 934 lines). **His request of 2026-12-09, "please correct the upsidedown stimulus"**:
+  Display stimulus shows the images as they were presented (MATLAB's pRFGUIDispStimulus flips
+  them once more: upside down in mlrVol), `matlab=True` keeps MATLAB's; with it, a call of mine
+  open to his veto: pRFPlot's and dispModelFit's RF / stimulus panels number their y axis upwards
+  (MATLAB's imagesc of flipud(...') in axis ij: right-side-up pictures, y ticks upside down).
 - **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
   pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
   point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;

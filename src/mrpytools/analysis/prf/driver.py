@@ -2619,7 +2619,8 @@ def pRF(v, params=None, justGetParams=0, defaultParams=0, scanList=None, groupNu
     if params is None:
         if groupNum is None:
             groupNum = view_get(v, "curGroup")
-        params = pRFGUI(v=v, groupNum=groupNum, defaultParams=defaultParams, scanList=scanList)
+        params = pRFGUI(v=v, groupNum=groupNum, defaultParams=defaultParams, scanList=scanList,
+                        matlab=matlab)                # (the Display stimulus button's: MATLAB's)
     if justGetParams:
         return params
     if params is None or is_empty(params):

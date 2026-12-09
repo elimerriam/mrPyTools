@@ -889,6 +889,9 @@ def test_disp_model_fit_figure(headless_ui, tmp_path, monkeypatch):
     F.pRFFit(None, 1, 10, 20, 3, **args)
     assert not [c for c in headless_ui.calls if c.name in ("show_figure", "figure_update")]
     v = a_view(tmp_path, monkeypatch)
+    drawn = []
+    real = F.disp_model_fit
+    monkeypatch.setattr(F, "disp_model_fit", lambda *a, **k: drawn.append((a, k)) or real(*a, **k))
     fit = F.pRFFit(v, 1, 10, 20, 3, **args)
     shown = [c for c in headless_ui.calls if c.name in ("show_figure", "figure_update")]
     assert len(shown) == 1                       # headless: only the last evaluation is drawn
@@ -899,10 +902,62 @@ def test_disp_model_fit_figure(headless_ui, tmp_path, monkeypatch):
     assert (p2.row, p2.col, p2.rowspan) == (1, 3, 3)
     # (mlrnum2str gives at least one decimal: MATLAB's getSigFigs starts at 1)
     assert p1.title.startswith("x: ") and "\n(timelag: 1.0 tau: 0.6 exponent: 6.0)" in p1.title
-    np.testing.assert_array_equal(p2.image.data, np.flipud(
-        M.gaussian_rf(stim[0].x, stim[0].y, fit.x, fit.y, fit.std).T))
+    # the RF right side up with the stimulus' y as labels (2026-12-09): unflipped, ydir 'normal'
+    rf = M.gaussian_rf(stim[0].x, stim[0].y, fit.x, fit.y, fit.std)
+    np.testing.assert_array_equal(p2.image.data, rf.T)
+    assert p2.ydir == "normal"
     assert p2.image.xdata == (-10.0, 10.0) and p2.image.ydata == (-6.5, 6.5)
     assert p1.xlabel == "Time (sec)" and p1.ylabel == "BOLD (% sig change)"
+    # matlab (the call's: ctx.matlab; or the keyword) -- MATLAB's imagesc of flipud(rfModel')
+    # in axis ij, the rest of the figure the same
+    a, k = drawn[-1]
+    ctx = k["ctx"]
+    assert ctx.matlab is False
+    for spec_m in (real(*a, **dict(k, show=False, matlab=True)),
+                   real(*a, **dict(k, show=False, ctx=_matlab_ctx(ctx)))):
+        q1, q2, q3 = spec_m.panels
+        np.testing.assert_array_equal(q2.image.data, np.flipud(rf.T))
+        assert q2.ydir == "reverse" and (q2.image.xdata, q2.image.ydata) == \
+            (p2.image.xdata, p2.image.ydata)
+        assert (q2.hlines, q2.vlines) == (p2.hlines, p2.vlines) and q1.title == p1.title
+        np.testing.assert_array_equal(q3.traces[0].y, p3.traces[0].y)
+
+
+def _matlab_ctx(ctx):
+    """A copy of a pRFFit call's context with MATLAB's rules (``matlab=True``)."""
+    import copy
+    out = copy.copy(ctx)
+    out.matlab = True
+    return out
+
+
+def test_disp_model_fit_rf_right_side_up():
+    """dispModelFit's RF panel (2026-12-09): an RF in the upper visual field (y 3 degrees) is
+    drawn in the upper half of the panel and at the y axis' positive value (its own y: the RF
+    unflipped, ydir 'normal'); ``matlab=True`` draws MATLAB's flipud(rfModel') in imagesc's axis
+    ij -- in the upper half too, but at the axis' negative value."""
+    from test_prf_gui_logic import _where_drawn
+    stim = bar_stim()
+    fit0 = first_call(stim, single_concat_info(stim[0].im.shape[2]), quickPrefit=1)
+    fp = MatStruct()
+    for k, v in ftp().items():
+        fp[k] = v
+    fp.stim = fit0.stim
+    fp.concatInfo = fit0.concatInfo.copy(deep=False)
+    fp.framePeriod = 1.5
+    fp.optimDisplay = "off"
+    fp.dispFit = 0
+    F.set_fit_params(fp, disp=quiet)
+    P = np.array([2.5, 3.0, 1.0])
+    for matlab in (False, True):
+        ctx = F._Ctx(matlab, quiet, quiet, None)
+        _r, m, rf, _ = F.get_model_residual(P, None, fp, True, ctx=ctx)
+        y_peak = float(np.asarray(fp.stimY).ravel()[np.argmax(rf)])
+        assert 2.9 < y_peak < 3.4
+        p2 = F.disp_model_fit(P, fp, m, m, rf, ctx=ctx, show=False).panels[1]
+        top, y = _where_drawn(p2)
+        assert top < 0.5 and p2.ydir == ("reverse" if matlab else "normal")
+        assert y == pytest.approx(-y_peak if matlab else y_peak, abs=1e-9)
 
 
 def test_interrogator(headless_ui, monkeypatch, prf_session_dir):
@@ -917,8 +972,9 @@ def test_interrogator(headless_ui, monkeypatch, prf_session_dir):
     F.clear_interrogator_state()
     asked = []
 
-    def ask(v_):
+    def ask(v_, **k):
         asked.append(1)
+        assert k == {"matlab": False}            # (the dialog's Display stimulus: the port's)
         return ftp(quickPrefit=1)
 
     monkeypatch.setattr(F, "_ask_fit_type_params", ask)
@@ -936,14 +992,19 @@ def test_interrogator(headless_ui, monkeypatch, prf_session_dir):
     assert asked == [1] and computed == [1] and fit2 is not None
     assert any("Using already set parameters" in s for s in said)
     # shift asks again; another rfType computes its own prefit
-    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_: asked.append(2) or
+    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_, **k: asked.append(2) or
                         ftp(quickPrefit=1, rfType="gaussian-css"))
     F.pRFFit(v, 1, 1, 68, 19, 16, [], shift_down=True, disp=quiet)
     assert asked == [1, 2] and computed == [1, 1]
     # cancelled: nothing
     F.clear_interrogator_state()
-    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_: None)
+    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_, **k: None)
     assert F.prf_fit_interrogator(v, 1, 1, 68, 19, 16, []) is None
+    # matlab=True reaches the dialog (its Display stimulus button: MATLAB's flip in y)
+    got = []
+    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_, **k: got.append(k) or None)
+    assert F.pRFFit(v, 1, 1, 68, 19, 16, [], matlab=True, disp=quiet) is None
+    assert got == [{"matlab": True}]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1120,7 +1181,7 @@ def test_interrogator_dog_css_warning_and_prefit(headless_ui, tmp_path, monkeypa
     monkeypatch.setattr(S_, "get_stim",
                         lambda v_, scan, fp, **k: [s.copy(deep=False) for s in stim])
     F.clear_interrogator_state()
-    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_: ftp(quickPrefit=1, rfType=DOG))
+    monkeypatch.setattr(F, "_ask_fit_type_params", lambda v_, **k: ftp(quickPrefit=1, rfType=DOG))
     computed = []
     real = F.prefit_model_responses
     monkeypatch.setattr(F, "prefit_model_responses",

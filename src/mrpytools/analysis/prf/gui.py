@@ -30,7 +30,11 @@ pRFFitParamsOnly=0)`` has MATLAB's arguments:
   pRFGUI.m:195-196 truncates params.paramInfo before it copies the rest).
 
 Fixed (docs/differences.md, "pRF analysis (v2)"): continuing an analysis that is no pRF analysis (the
-current analysis MATLAB lists) stops with a message instead of MATLAB's error in pRF.
+current analysis MATLAB lists) stops with a message instead of MATLAB's error in pRF. And
+Display stimulus shows the images as the fit uses them -- as they were presented, a clockwise
+wedge turning clockwise in mlrVol --, where MATLAB's pRFGUIDispStimulus flips them in y once
+more and shows them upside down (the user's request of 2026-12-09; ``matlab=True`` -- pRFGUI's
+keyword, which reaches the button -- keeps MATLAB's flip and message: :func:`stimulus_volume`).
 
 mrPyTools' own (docs/differences.md, "pRFGUI"): the numWorkers row after restrict -- the worker
 processes of the fits, 1 to this computer's cores, which its help names; the value chosen is
@@ -61,6 +65,8 @@ only).
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 
 from ...core.mlr import mlr
@@ -76,7 +82,8 @@ __all__ = ["pRFGUI", "prf_gui", "restrict_choices", "prf_analyses", "fit_params_
            "disp_params", "disp_params_info", "disp_hdr", "hdr_figure", "disp_stimulus",
            "stimulus_volume", "recompute_prf", "FIT_PARAM_NAMES", "MATLAB_FIT_PARAM_NAMES",
            "PORT_ONLY_ROWS", "PORT_ONLY_FIT_ROWS", "DIALOG_TITLE", "CONTINUE_TITLE",
-           "DISPLAY_TITLE", "HDR_WINDOW", "RF_TYPES", "MATLAB_RF_TYPES", "PORT_ONLY_RF_TYPES",
+           "DISPLAY_TITLE", "HDR_WINDOW", "DISPLAY_STIMULUS_NOTE", "MATLAB_FLIP_NOTE", "RF_TYPES",
+           "MATLAB_RF_TYPES", "PORT_ONLY_RF_TYPES",
            "ELLIPTICAL_HELP", "DIVNORM_NEURAL_HELP", "HRF_TYPES", "HRF_TYPE_HELP",
            "nested_start_row", "NESTED_START_CHOICES", "NESTED_START_HELP"]
 
@@ -84,6 +91,15 @@ DIALOG_TITLE = "Set pRF parameters"
 CONTINUE_TITLE = "Continue existing analysis?"
 DISPLAY_TITLE = "pRF parameters"
 HDR_WINDOW = "pRFGUIDispHDR"
+#: what Display stimulus says before mlrVol opens (:func:`stimulus_volume`): the images as the
+#: fit uses them -- as they were presented, unless the dialog's yFlipStimulus / xFlipStimulus
+#: flip them -- and how mlrVol (imageOrientation 1) lays them out
+DISPLAY_STIMULUS_NOTE = ("(pRFGUI) Displaying the stimulus as the fit uses it (in mlrVol's "
+                         "Axial view x to the right, y up)")
+#: pRFGUIDispStimulus' message (``matlab=True``), before its flip, which turns the images upside
+#: down in mlrVol (pRFGetStimImageFromStimfile's own flip already makes them y up)
+MATLAB_FLIP_NOTE = ("(pRFGUI) Flipping image in y dimension so that appears in mlrVol the way it "
+                    "was presented")
 
 #: MATLAB's pRFGUI's rfType choices, in its order
 MATLAB_RF_TYPES = ["gaussian", "gaussian-hdr", "gaussian-css", "gaussian-diffs", "gaussian-divs",
@@ -324,10 +340,12 @@ def hrf_type_row() -> list:
     return ["hrfType", list(HRF_TYPES), HRF_TYPE_HELP]
 
 
-def fit_params_info(v=None) -> list:
+def fit_params_info(v=None, *, matlab=False) -> list:
     """pRFFit's rows, from rfType to crossval (pRFGUI.m:119-148), with mrPyTools' nestedStart
     (:func:`nested_start_row`) right after quickPrefit and hrfType (:func:`hrf_type_row`) just
-    before the HDR's rows; the Display stimulus button and dispStimScan only with a view."""
+    before the HDR's rows; the Display stimulus button and dispStimScan only with a view. The
+    button shows the images as the fit uses them, y up; ``matlab``: as MATLAB's, flipped upside
+    down (:func:`stimulus_volume`)."""
     rows = [
         ["rfType", list(RF_TYPES), "Type of pRF fit. Gaussian fits a gaussian with x,y,width as "
          "parameters to each voxel. gaussian-hdr fits also the hemodynamic response with the "
@@ -378,8 +396,9 @@ def fit_params_info(v=None) -> list:
         n_scans = int(view_get(v, "nScans") or 0)
         rows.append(["dispStim", 0, "type=pushbutton", "buttonString=Display stimulus",
                      "Display the stimulus for scan number: dispStimScan with the current "
-                     "parameters", "callback", _disp_stimulus_button, "passParams=1",
-                     "callbackArg", v])
+                     "parameters", "callback",
+                     functools.partial(_disp_stimulus_button, matlab=bool(matlab)),
+                     "passParams=1", "callbackArg", v])
         rows.append(["dispStimScan", view_get(v, "curScan"), "incdec=[-1 1]",
                      f"minmax=[1 {n_scans}]", "round=1",
                      "Sets which scans stimulus will be displayed when you press Display "
@@ -522,7 +541,8 @@ def pRFGUI(params=None, groupNum=None, defaultParams=0, scanList=None, v=None,
            pRFFitParamsOnly=0, *, matlab=False):
     """``params = pRFGUI('params',..,'groupNum',..,'defaultParams',..,'scanList',..,'v',v,
     'pRFFitParamsOnly',..)`` (module docstring): the params struct or None (cancelled, or a
-    display of ``params``)."""
+    display of ``params``). ``matlab`` reaches the dialog's Display stimulus button
+    (:func:`fit_params_info`: MATLAB's images, upside down)."""
     from ...core.view import delete_view, new_view
     if params is not None:
         disp_params(params)
@@ -541,7 +561,7 @@ def pRFGUI(params=None, groupNum=None, defaultParams=0, scanList=None, v=None,
             if cont is not None:
                 return cont
         n_top = len(info)
-        info = info + fit_params_info(v)
+        info = info + fit_params_info(v, matlab=matlab)
         if pRFFitParamsOnly:
             # (pRFFit's interrogator fits from the usual start only: no nestedStart row)
             info = [row for row in info if row[0] != "nestedStart"]
@@ -721,13 +741,19 @@ def _disp_hdr_button(params):
     return None
 
 
-def stimulus_volume(v, params):
+def stimulus_volume(v, params, *, matlab=False):
     """What pRFGUIDispStimulus shows: the stimulus of scan ``params.dispStimScan`` with the
     dialog's flips and time shift (pRFFit's justGetStimImage -- its stim cell), the runs'
-    images concatenated in time and flipped in y (mlrImageXform 'flipY': as presented). None
-    when there is no stimulus. The dialog's saveStimImage writes the drawn images into the
-    stimfiles as MATLAB's does -- except in a window opened read-only, where the save is refused
-    before anything is drawn (stimulus.py get_stim) and the stimulus is shown all the same."""
+    images concatenated in time, x by y by frame -- by default as the fit uses them, so that
+    mlrVol (imageOrientation 1: the first index to the right, the second upwards in its view
+    Axial) shows them as they were presented, y up (:data:`DISPLAY_STIMULUS_NOTE` said).
+    ``matlab``: flipped in y with MATLAB's message (:data:`MATLAB_FLIP_NOTE`), as
+    pRFGUIDispStimulus does -- mlrImageXform 'flipY' after pRFGetStimImageFromStimfile's own
+    flip, which already makes the images y up: mlrVol then shows them upside down, a clockwise
+    wedge turning counter-clockwise (docs/differences.md, "pRFGUI"). None when there is no
+    stimulus. The dialog's saveStimImage writes the drawn images into the stimfiles as MATLAB's
+    does -- except in a window opened read-only, where the save is refused before anything is
+    drawn (stimulus.py get_stim) and the stimulus is shown all the same."""
     from .stimulus import get_stim
     from .driver import first_fit_concat_info
     scan = int(mround(_num(_get(params, "dispStimScan"), _num(view_get(v, "curScan"), 1))))
@@ -742,24 +768,28 @@ def stimulus_volume(v, params):
     if not stim:
         return None
     im = np.concatenate([np.asarray(s.im) for s in stim], axis=2)
-    mlr.disp("(pRFGUI) Flipping image in y dimension so that appears in mlrVol the way it was "
-             "presented")
-    return np.asfortranarray(im[:, ::-1, :])
+    if matlab:
+        mlr.disp(MATLAB_FLIP_NOTE)
+        return np.asfortranarray(im[:, ::-1, :])
+    mlr.disp(DISPLAY_STIMULUS_NOTE)
+    return np.asfortranarray(im)
 
 
-def disp_stimulus(v, params):
-    """pRFGUIDispStimulus(v, params): the stimulus volume (:func:`stimulus_volume`) in mlrVol
-    (``mlrVol(im,'imageOrientation=1')``). Returns None."""
-    im = stimulus_volume(v, params)
+def disp_stimulus(v, params, *, matlab=False):
+    """pRFGUIDispStimulus(v, params): the stimulus volume (:func:`stimulus_volume`; ``matlab``:
+    MATLAB's, upside down) in mlrVol (``mlrVol(im,'imageOrientation=1')``). Returns None."""
+    im = stimulus_volume(v, params, matlab=matlab)
     if im is not None:
         from ...plot.mlrvol import mlr_vol
         mlr_vol(im, imageOrientation=1)
     return None
 
 
-def _disp_stimulus_button(v, params):
+def _disp_stimulus_button(v, params, *, matlab=False):
+    """The Display stimulus button's callback (passParams, callbackArg the view): ``matlab``
+    bound by :func:`fit_params_info` (functools.partial)."""
     try:
-        disp_stimulus(v, params)
+        disp_stimulus(v, params, matlab=matlab)
     except Exception as e:  # noqa: BLE001
         from ...core.ui import report_error
         report_error(e, "(pRFGUI) Display stimulus")

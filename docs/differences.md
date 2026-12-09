@@ -3577,10 +3577,16 @@ it. The rule: nothing computes an analysis' voxels with another model than their
 * dispModelFit (the interrogator's live figure, 'pRFFit_getModelResidual') is redrawn at every
   evaluation in MATLAB; the port redraws at most 20 times a second and always shows the last
   evaluation; without a GUI only the last figure is kept; a call without a view draws nothing.
-  Its RF panel uses MATLAB's default colormap (plot/prfplot.py's parula) with imagesc's axes
-  (`flipud(rfModel')`, the y axis labelled from -y at the top, as MATLAB's).
+  Its RF panel uses MATLAB's default colormap (plot/prfplot.py's parula). **Fixed by default
+  (2026-12-09), `matlab=True` keeps MATLAB's:** the RF is drawn right side up with the
+  stimulus' y as the y axis' labels (the RF unflipped, ydir 'normal', MATLAB's `axis xy`);
+  MATLAB's `imagesc(stimX(:,1), stimY(1,:), flipud(rfModel'))` (pRFFit.m:487) leaves the axes'
+  YDir 'reverse', so its picture is right side up but its y axis is labelled from -h/2 at the
+  top to +h/2 at the bottom -- pRFPlot's error, below ("pRFPlot"). The call's `matlab`
+  (pRFFit's, the context's) decides; `disp_model_fit(..., matlab=...)` for a direct call.
 * The interrogator's parameters are asked through pRFGUI (`analysis/prf/gui.py`:
-  `pRFGUI(pRFFitParamsOnly=1, v=v)`); a shift-click asks again (MATLAB: CurrentModifier).
+  `pRFGUI(pRFFitParamsOnly=1, v=v)`, with the call's `matlab`, which reaches the dialog's Display
+  stimulus button); a shift-click asks again (MATLAB: CurrentModifier).
 * **lsqnonlin's "Square root error in trdog/quad1d"** (found 2026-12-02, open: optim.py, for
   the main session): quad1d finds the step to the trust region's boundary from
   `b = 2*ss'*x` with `sign(b)`, and `sign(0) = 0` loses the positive root -- so when the
@@ -5717,8 +5723,31 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   (pRFGUI.m:195-196 truncates params.paramInfo before it copies the rest); with params pRFGUI
   only shows them read-only and returns [] -- so View/Modify Params & Recompute only displays
   (the registry's recompute is that display).
-* Display stimulus: the runs' images concatenated, flipped in y, in mlrVol (plot/mlrvol.py) with
-  imageOrientation 1, as MATLAB's. Display HDR: the named window 'pRFGUIDispHDR'.
+* **Display stimulus shows the images as they were presented -- fixed by default (the user's
+  request of 2026-12-09, "please correct the upside-down stimulus"), `matlab=True` keeps
+  MATLAB's.** The runs' images concatenated, in mlrVol (plot/mlrvol.py) with imageOrientation 1,
+  as MATLAB's -- but not flipped. MATLAB flips y three times on the way: (1)
+  pRFGetStimImageFromStimfile.m (helpers/, lines 192-200) flips each image by default ("that
+  seems to make everything right in the analysis") -- rightly: mglFrameGrab's rows run from the
+  top of the screen, and after the flip stim.im(x, y) is y up, stim.y rising with the second
+  index, as mgl drew it (the port's reader does the same; tutorial 6's test checked the wedges
+  against mglRetinotopy's geometry and the 7T stimfiles, and the fits recover the truth); (2)
+  pRFGUI.m's pRFGUIDispStimulus flips again (`mlrImageXform(im,'flipY')`, "(pRFGUI) Flipping
+  image in y dimension so that appears in mlrVol the way it was presented"); (3) mlrVol with
+  imageOrientation 1 (updateVolAxisInfo: axisMapping [1 2 3], axisDir [1 1 1]; dispSlice
+  transposes and flipuds for axisDir(yDim) == 1) already draws the second index upwards and the
+  first to the right. So MATLAB's display is upside down: on tutorial 7's clockwise run the
+  wedge the model sees at 45, 22.5, 0, -22.5 degrees (turning clockwise) is drawn at -45, -22.5,
+  0, 22.5 (turning counter-clockwise), and a reader checking the runs against what the subject
+  saw is misled. The port leaves out flip 2 and says "(pRFGUI) Displaying the stimulus as the fit
+  uses it (in mlrVol's Axial view x to the right, y up)" (gui.py DISPLAY_STIMULUS_NOTE);
+  `matlab=True` -- pRFGUI's keyword, which reaches the button (fit_params_info binds it), also in
+  pRFFitParamsOnly's dialog (pRFFit's ``matlab``) -- flips with MATLAB's message
+  (gui.py stimulus_volume, disp_stimulus). The stimulus itself is read as before in both (no
+  ``matlab`` for the reader there). Tested: tests/test_prf_gui_logic.py test_stimulus_volume,
+  test_display_stimulus_wedges_on_mlrvol_axial (a wedge's angle on the view Axial is its angle in
+  the stimulus' coordinates; minus it with `matlab=True`), tests/test_tutorial_prf.py
+  test_step4_display_stimulus_in_mlrvol. Display HDR: the named window 'pRFGUIDispHDR'.
 * **numWorkers** (mrPyTools' own row, right after restrict; MATLAB's parfor uses the open
   parallel pool and its dialog has no such row): the number of processes that fit the voxels
   at the same time, 1 to this computer's usable cores (minmax, incdec 1, round), by default the
@@ -5769,6 +5798,26 @@ same. As MATLAB, a stimfile given by name (not a loaded stimfile with `filename`
   MATLAB's table (within ~0.01; MathWorks' exact table is not public).
 * A voxel the analysis did not fit -- or any voxel with Shift -- is fitted by pRFFit's
   interrogator and the four overlays get its values (overlayDataReplace), as MATLAB does.
+* **The RF panel and the five stimulus panels are labelled the right way up -- fixed by default
+  (2026-12-09, found with the Display stimulus request), `matlab=True` keeps MATLAB's.** MATLAB
+  draws `imagesc(stimX(:,1), stimY(1,:), flipud(rfModel'))` (pRFPlot.m:123) and `image(stimX(:,1),
+  stimY(1,:), im)` with `im` = flipud of the transposed stimulus (plotStim, pRFPlot.m:179-183) on
+  new axes, where imagesc / image set YDir 'reverse' (axis ij) and nothing sets it back: the
+  pictures are right side up (flipud puts the highest y in row 1, drawn at the top), but the y
+  ticks run from -h/2 at the top to +h/2 at the bottom, so an RF in the upper field sits next to
+  a negative label (the title's [x= y=] is right). His MATLAB's recorded figure
+  (validation/reference_prf.mat, part D) has YDir 'reverse' on all six axes with the images'
+  YData rising from stimY(1,1) < 0. The port draws the images unflipped with ydir 'normal'
+  (MATLAB's `axis xy`): each row at its own y, the picture the same, the labels the stimulus'
+  y (plot/prfplot.py stimulus_grid_image); the zero lines and the limits (the image's extent) as
+  before; the mouse's redraws of the stimulus panels too. `matlab=True` (prf_plot's keyword,
+  PRFPlot's) draws MATLAB's flipud in axis ij. pRFFit's dispModelFit has the same RF panel and
+  the same fix (the fitting core's section above). Tested: tests/test_prf_gui_logic.py
+  test_prf_plot_panels_right_side_up (an RF at y = 3 drawn in the upper half at the axis' +3.25,
+  MATLAB's at -3.25), tests/test_prf_fit.py test_disp_model_fit_rf_right_side_up,
+  tests/test_prf_reference.py test_prf_plot_figure (`matlab=True` against MATLAB's CData; the
+  default's rows from the top are MATLAB's CData, the same picture on the screen),
+  tests/test_tutorial_prf.py step 6.
 * pRFPlotROI ('pRFPlotROI' window): drawn again only when the ROIs, the r2 minimum, the analysis,
   the scan or the group changed (MATLAB's global gpRFPlotROI); the analysis is compared by name
   and date (MATLAB compares the whole struct). MATLAB's ``axis square`` -- a square box with the

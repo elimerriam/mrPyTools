@@ -36,8 +36,9 @@ session and names. The numbers quoted come from a stand-in of this session ("Abo
 > `pRFGUI`, `pRFFit`, `pRFPlot`), not mrTools' own Plugin/pRF, which mrPyTools does not port, on
 > the path of mrTools' pRF tutorial: concatenate without shifting or reversing, fit, read the
 > overlays and pRFPlot. The analysis is saved as MATLAB saves it and opens in MATLAB. The junk
-> frames (step 2) and the stimulus' coordinates (step 4) give numbers that differ from MATLAB's;
-> docs/differences.md, "pRF analysis (v2)", lists every difference.
+> frames (step 2) and the stimulus' coordinates (step 4) give numbers that differ from MATLAB's,
+> and pRFPlot numbers the y axis of its pRF the right way up (step 6); docs/differences.md, "pRF
+> analysis (v2)", lists every difference.
 
 ## What a pRF model is
 
@@ -323,11 +324,14 @@ Load** (`visual`) and start again.
 Before you start the fit, click **Display stimulus** to see what the model will be given. A window,
 mlrVol, shows the stimulus images of the concatenation, the four runs one after the other: 672
 images (4 × 168) of 80 × 60 pixels in the example, white where the stimulus was. Its view titled
-Axial shows one image, X across and Y up and down; the arrows of the Z field step from image to
-image, and **Animate Z** plays them. mlrVol shows the images upside down (MATLAB's Display stimulus
-does the same), so the clockwise run's wedge turns counter-clockwise there. Check the runs against
-each other: the first two show wedges turning opposite ways, the last two rings, expanding in the
-third and contracting in the fourth. **Display HDR** draws the HRF from 0 to 25 s.
+Axial shows one image as it was presented, X to the right and Y up; the arrows of the Z field step
+from image to image, and **Animate Z** plays them. Check each run against its description: in the
+example the first run's wedge turns clockwise and the second's counter-clockwise, the third run's
+rings expand and the fourth's contract. A run that moves the other way than its description says
+is linked to another run's stimfile (step 1's check). The images are what the program drew on the
+screen: if the subject saw the screen mirrored (through a mirror, or a projector that flipped it),
+tick yFlipStimulus (mirrored up-down) or xFlipStimulus (left-right), and the model gets, and
+Display stimulus shows, what the subject saw. **Display HDR** draws the HRF from 0 to 25 s.
 
 Click **OK**. A list, "Choose scans", shows the group's scans with none selected: select the
 concatenation (`1:Concatenation of MotionComp: [1-4] (...)`) and click OK.
@@ -373,7 +377,9 @@ Simplest: give each new fit its own saveName.
 > edge of the display, stretching positions and sizes by N/(N−1): 80/79 (1.3 %) in x and 60/59
 > (1.7 %) in y here, 0.8 % in x and 2.0 % in y on the lab's 7T stimuli. mrPyTools uses the centres
 > of the pixels mgl drew (`matlab=True`: MATLAB's grid); docs/differences.md, "The stimulus'
-> coordinates".
+> coordinates". MATLAB's **Display stimulus** shows the images upside down: pRFGUI flips them in y
+> once more ("Flipping image in y dimension so that appears in mlrVol the way it was presented"),
+> so a clockwise wedge turns counter-clockwise there (`matlab=True` keeps MATLAB's).
 
 ## Step 5: the maps
 
@@ -426,14 +432,20 @@ bottom of the window says pRFPlot. Click a voxel of the ROI. A graph window open
   second line the correlation of each run with the prediction. For voxel [10 12 9] of the example:
   "[10 12 9] r^2=0.44 polarAngle=-19.09 eccentricity=2.70 rfHalfWidth=1.39 gaussian [x=2.55
   y=-0.88]" and "0.63 0.65 0.69 0.69".
-- At the right, the pRF on the stimulus' degrees, and above it the HRF ("lag: 1.00 tau: 0.60").
-- At the bottom, five consecutive stimulus images in grey with the pRF in red over them: the
-  frames under the grey rectangle in the time series. Move the mouse over the time series and the
-  rectangle and the images follow it: the prediction rises when the stimulus covers the pRF, a few
-  seconds later (the HRF's delay).
+- At the right, the pRF on the stimulus' degrees, x to the right and y up as in the visual field
+  (the axes' numbers are the pRF's x and y), and above it the HRF ("lag: 1.00 tau: 0.60").
+- At the bottom, five consecutive stimulus images in grey with the pRF in red over them, drawn the
+  same way: the frames under the grey rectangle in the time series. Move the mouse over the time
+  series and the rectangle and the images follow it: the prediction rises when the stimulus covers
+  the pRF, a few seconds later (the HRF's delay).
 
 A good fit follows the time series' rises and falls in every run; a voxel without a response has a
 flat or erratic prediction and a low r2.
+
+> **If you know MATLAB mrTools:** MATLAB's pRFPlot draws the pRF and the stimulus images right side
+> up but numbers their y axis upside down, from −h/2 at the top to +h/2 at the bottom: a pRF in the
+> upper field sits next to a negative number (the title's x and y are right). mrPyTools numbers it
+> upwards; `matlab=True` keeps MATLAB's.
 
 A click on a voxel the analysis did not fit, outside the ROI, fits it there and then: the terminal
 shows its prefit lines, pRFFit's own window shows the fit (not pRFPlot's), and the voxel's values
@@ -867,10 +879,11 @@ runs, or a filter that removed the responses (a filterCutoff above the stimulus'
 whose correlations (the second line of pRFPlot's title) are much lower than the others' points at
 that run.
 
-**Display stimulus shows the wrong motion**: a run's rings contract where its description says
-expanding, or the two wedge runs turn the same way. That run is linked to another run's stimfile:
-step 1's check prints each run's direction. (Both wedge runs turning the other way than their names
-say is only mlrVol's upside-down display: step 4.)
+**Display stimulus shows the wrong motion**: a run's wedge turns the other way than its description
+says, its rings contract where the description says expanding, or the two wedge runs turn the same
+way. That run is linked to another run's stimfile: step 1's check prints each run's direction.
+(With yFlipStimulus or xFlipStimulus ticked every wedge turns the other way than its description
+says: the flip mirrors the images, as the mirror did for the subject.)
 
 **The polar angles are mirrored** (the left hemisphere's map in the left visual field) **or upside
 down**: the subject saw the display through a mirror, or the projector flipped it. Fit again with

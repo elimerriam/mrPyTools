@@ -766,7 +766,7 @@ def test_prf_plot_of_a_library_voxel(tmp_path, prf_session_dir, monkeypatch):
         np.testing.assert_array_equal(after[n][mask], before[n][mask], err_msg=n)
     # Shift: the dialog's hrfType decides (canonical: NaN; the library: the new index)
     for hrf in ("canonical", LIB):
-        def ask(v_, hrf=hrf):
+        def ask(v_, hrf=hrf, **k):
             f = view_get(v, "analysis").params.pRFFit.copy(deep=False)
             f.hrfType = hrf
             return f
@@ -818,9 +818,15 @@ def run_all(runs):
     def figure(spec):
         if spec is None:
             return None
+        from mrpytools.plot import figure as FIG
         out = []
         for p in spec.panels:
             image = None if p.image is None else np.asarray(p.image.data)
+            if image is not None and hasattr(FIG, "panel_ydir") and FIG.panel_ydir(p) == "normal":
+                # (the image as drawn, its top row first: since 2026-12-09 pRFPlot draws its RF
+                # and stimulus panels unflipped with ydir 'normal', the source before flipped with
+                # ydir 'reverse' -- the same picture on the screen)
+                image = image[::-1]
             out.append((p.title, [(np.asarray(t.x), np.asarray(t.y)) for t in p.traces], image,
                         p.xlim, p.ylim))
         return out

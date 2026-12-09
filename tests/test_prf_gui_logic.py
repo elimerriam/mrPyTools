@@ -215,15 +215,167 @@ def test_hdr_figure():
     assert np.allclose(spec.panels[0].traces[0].y, want2 / want2.max())
 
 
-def test_stimulus_volume(mini):
-    """Display stimulus: scan dispStimScan's stimulus with the dialog's flips, its runs
-    concatenated and flipped in y (as presented), for mlrVol."""
-    vol = G.stimulus_volume(mini, {"dispStimScan": 2, "yFlipStimulus": 0, "xFlipStimulus": 0,
-                                   "timeShiftStimulus": 0})
+def test_stimulus_volume(mini, headless_ui, monkeypatch):
+    """Display stimulus (the user's request of 2026-12-09): scan dispStimScan's stimulus with
+    the dialog's flips, its runs concatenated -- by default as the fit uses them, y up (mlrVol's
+    view Axial then shows them as they were presented), with its note --; ``matlab=True``
+    flipped in y with MATLAB's message, as pRFGUIDispStimulus does (upside down in mlrVol). The
+    dialog's button carries pRFGUI's ``matlab`` (also in pRFFitParamsOnly's dialog) and, pressed,
+    shows that volume in mlrVol with imageOrientation 1."""
+    from mrpytools.plot import mlrvol as MV
+    params = {"dispStimScan": 2, "yFlipStimulus": 0, "xFlipStimulus": 0, "timeShiftStimulus": 0}
     fp = MatStruct(xFlipStimulus=0, yFlipStimulus=0, timeShiftStimulus=0)
     fp.concatInfo = D.first_fit_concat_info(mini, 2, 1)
     stim = S.get_stim(mini, 2, fp)
-    assert vol.shape == (192, 108, 168) and np.array_equal(vol, stim[0].im[:, ::-1, :])
+    said = []
+    for matlab, note, want in ((False, G.DISPLAY_STIMULUS_NOTE, stim[0].im),
+                               (True, G.MATLAB_FLIP_NOTE, stim[0].im[:, ::-1, :])):
+        n = len(headless_ui.messages)
+        vol = G.stimulus_volume(mini, params, matlab=matlab)
+        said.append([m.strip("\n") for m in headless_ui.messages[n:]])
+        assert vol.shape == (192, 108, 168) and np.array_equal(vol, want)
+        assert said[-1][-1] == note
+    assert not any("Flipping" in m for m in said[0])
+    assert said[1][-1] == ("(pRFGUI) Flipping image in y dimension so that appears in mlrVol the "
+                           "way it was presented")
+    # the button (passParams, callbackArg the view): pressed, the volume in mlrVol
+    shown = []
+    monkeypatch.setattr(MV, "mlr_vol", lambda im, **k: shown.append((np.array(im), k)))
+    for matlab in (False, True):
+        rows = G.fit_params_info(mini, matlab=True) if matlab else G.fit_params_info(mini)
+        row = [r for r in rows if r[0] == "dispStim"][0]
+        callback, arg = row[row.index("callback") + 1], row[row.index("callbackArg") + 1]
+        assert arg is mini and callback.keywords == {"matlab": matlab}
+        assert callback(arg, params) is None
+        want = stim[0].im[:, ::-1, :] if matlab else stim[0].im
+        assert np.array_equal(shown[-1][0], want) and shown[-1][1] == {"imageOrientation": 1}
+    # pRFGUI's matlab reaches the button, in the main dialog and in pRFFitParamsOnly's
+    infos = []
+
+    def dialog(title, info, defaults=None, **kw):
+        infos.append(info)
+        return None                                          # (cancelled)
+    monkeypatch.setattr(mlr.ui, "params_dialog", dialog)
+    for matlab in (False, True):
+        for fit_only in (0, 1):
+            assert G.pRFGUI(v=mini, pRFFitParamsOnly=fit_only, matlab=matlab) is None
+            row = [r for r in infos[-1] if r[0] == "dispStim"][0]
+            assert row[row.index("callback") + 1].keywords == {"matlab": matlab}
+
+
+def test_display_stimulus_wedges_on_mlrvol_axial(tmp_path, monkeypatch, headless_ui):
+    """Display stimulus on wedges at known polar angles -- 45, 135, -135 and -45 degrees in the
+    stimulus' coordinates (x to the right, y up: stim.y rising with the second index, as the
+    reader gives it), one per frame --: in mlrVol's view Axial (imageOrientation 1, as the button
+    opens it) each wedge is drawn at its own angle on the screen by default; ``matlab=True``,
+    MATLAB's second flip in y, draws it at minus its angle (upside down: a clockwise run turns
+    counter-clockwise). Synthetic images through the display chain -- independent of tutorial 7's
+    check, which reads mglRetinotopy stimfiles."""
+    import math
+    from _session_factory import make_session
+    from mrpytools.plot.figure import panel_ydir
+    from mrpytools.plot.mlrvol import mlr_vol
+    v = make_session(str(tmp_path / "s"), [np.zeros((2, 2, 1, 6))], junk=0,
+                     monkeypatch=monkeypatch)
+    xs, ys = np.linspace(-9.75, 9.75, 40), np.linspace(-7.25, 7.25, 30)    # (0.5-deg pixels)
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    radius, theta = np.hypot(X, Y), np.degrees(np.arctan2(Y, X))
+    angles = [45.0, 135.0, -135.0, -45.0]
+    frames = [((np.abs((theta - a + 180) % 360 - 180) <= 15) & (radius >= 1) & (radius <= 7))
+              for a in angles]
+    stim = [MatStruct(x=X, y=Y, im=np.stack(frames, axis=2).astype(np.float32))]
+    model = [math.degrees(math.atan2((f * Y).sum(), (f * X).sum())) for f in frames]
+    assert np.allclose(model, angles, atol=0.5)          # (the wedges where they were drawn)
+    monkeypatch.setattr(S, "get_stim", lambda v_, scan, fp, **k: stim)
+    monkeypatch.setattr(D, "first_fit_concat_info", lambda *a, **k: None)
+    for matlab in (False, True):
+        display = mlr_vol(G.stimulus_volume(v, {"dispStimScan": 1}, matlab=matlab),
+                          imageOrientation=1)
+        drawn = []
+        for frame in range(1, len(angles) + 1):
+            display.set_coordinate(3, frame)
+            (axial,) = [p for p in display.spec().panels
+                        if p.image is not None and "Axial" in p.title]
+            assert (axial.xlabel, axial.ylabel) == ("X", "Y") and panel_ydir(axial) == "reverse"
+            img = np.nan_to_num(np.asarray(axial.image.data, dtype=float))
+            r, c = np.nonzero(img > img.max() / 2)
+            r0, c0 = (img.shape[0] - 1) / 2, (img.shape[1] - 1) / 2
+            # (row 1 at the top -- ydir 'reverse' --: up on the screen is the row decreasing)
+            drawn.append(math.degrees(math.atan2(-(r.mean() - r0), c.mean() - c0)))
+        display.close()
+        assert np.allclose(drawn, [-a for a in model] if matlab else model, atol=1.0), matlab
+
+
+def _where_drawn(panel, values=None):
+    """Where ``panel`` draws the largest of its image's ``values`` (default: the image's own),
+    as plot/figure.py lays an image out and gui/graphwindow.py draws it -- row r spans 1/n of
+    :func:`image_extent`'s y range from its y0 (the first row's edge: ImageItem.setRect), and
+    ydir 'reverse' puts the axis' smallest y at the top --: (the row centre's distance from the
+    top of the axes as a fraction of their height, the y axis' value there: the tick it sits
+    at)."""
+    from mrpytools.plot.figure import image_extent, panel_ydir
+    data = np.asarray(panel.image.data if values is None else values, dtype=float)
+    row = int(np.unravel_index(np.nanargmax(data), data.shape)[0])
+    _x0, _x1, y0, y1 = image_extent(panel.image)
+    y = y0 + (row + 0.5) * (y1 - y0) / data.shape[0]
+    lo, hi = panel.ylim if panel.ylim is not None else (min(y0, y1), max(y0, y1))
+    top = (y - lo) / (hi - lo) if panel_ydir(panel) == "reverse" else (hi - y) / (hi - lo)
+    return top, y
+
+
+def _red_added(panel):
+    """A stimulus panel's red less its green: the RF pRFPlot adds (0.3 of it) over the stimulus."""
+    rgb = np.asarray(panel.image.data, dtype=float)
+    return rgb[:, :, 0] - rgb[:, :, 1]
+
+
+def test_prf_plot_panels_right_side_up():
+    """pRFPlot's RF panel and stimulus panels (2026-12-09): an RF in the upper visual field (x 4,
+    y 3 degrees) is drawn in the upper half of each panel and at the y axis' positive value --
+    its own y: the images unflipped, ydir 'normal' (MATLAB's axis xy) --, also in the panels the
+    mouse redraws; ``matlab=True`` draws MATLAB's flipud(rfModel') and flipud(im') in image's axis
+    ij: in the upper half as well, but at the axis' negative value (MATLAB's labels upside down:
+    the YDir 'reverse' its recorded figure has, tests/test_prf_reference.py). The hline / vline
+    at 0 and the limits (the image's extent) are the same either way."""
+    from mrpytools.analysis.prf import models as M
+    from mrpytools.mlab import mcolon
+    from mrpytools.plot import prfplot as PP
+    xs, ys = mcolon(-10, 20 / 32, 10).ravel(), mcolon(-6.5, 13 / 20, 6.5).ravel()
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    n = 60
+    stim = np.empty((1, 1), dtype=object)
+    stim[0, 0] = MatStruct(x=X, y=Y, im=np.zeros(X.shape + (n,)))          # (blank frames)
+    ci = MatStruct(n=1.0, whichScan=np.ones((1, n)), whichVolume=np.arange(1, n + 1.0)[None],
+                   totalJunkedFrames=0.0, runTransition=np.array([[1.0, n]]))
+    d = MatStruct(stimX=X, stimY=Y, stim=stim, concatInfo=ci)
+    rf = M.gaussian_rf(X, Y, 4.0, 3.0, 1.0)
+    y_peak = float(Y.ravel()[np.argmax(rf)])                 # (the pixel row nearest y = 3)
+    assert 2.9 < y_peak < 3.4
+    m = MatStruct(tSeries=np.random.default_rng(0).standard_normal(n), modelResponse=np.zeros(n),
+                  rfModel=rf, canonical=MatStruct(time=np.arange(10.0), hrf=np.zeros(10)),
+                  p=MatStruct(canonical=MatStruct(timelag=1.0, tau=0.6)))
+    values = (0.5, float(np.arctan2(3.0, 4.0)), 5.0, 1.0)
+    for matlab in (False, True):
+        plot = PP.PRFPlot(d, m, (1, 1, 1), values, "gaussian", [0.5], matlab=matlab)
+        spec = plot.spec()
+        moved = spec.on_move(0, 55.2, float(np.mean(m.tSeries)))
+        assert moved is not None and moved.panels[-1].title == "t=55"
+        rf_panel = spec.panels[1]
+        assert rf_panel.tag == "rf" and rf_panel.ydir == ("reverse" if matlab else "normal")
+        np.testing.assert_array_equal(rf_panel.image.data, np.flipud(rf.T) if matlab else rf.T)
+        for p, vals in ((rf_panel, None), (spec.panels[-1], _red_added(spec.panels[-1])),
+                        (moved.panels[3], _red_added(moved.panels[3]))):
+            top, y = _where_drawn(p, vals)
+            assert top < 0.5, (matlab, p.tag)                # the upper half: right side up
+            assert y == pytest.approx(-y_peak if matlab else y_peak, abs=1e-9), (matlab, p.tag)
+            assert p.ydir == ("reverse" if matlab else "normal")
+            assert p.hlines[0][0] == 0.0 and np.array_equal(p.traces[0].x, [0.0, 0.0])
+            assert tuple(p.traces[0].y) == (ys[0], ys[-1])
+            assert (p.image.xdata, p.image.ydata) == ((xs[0], xs[-1]), (ys[0], ys[-1]))
+            assert p.xlim is None and p.ylim is None         # (the image's extent: axis tight)
+        # the stimulus panels: the RF added in red (0.3) over the grey stimulus (0.7), as MATLAB
+        red = _red_added(spec.panels[-1])
+        np.testing.assert_allclose(red, 0.3 * (np.flipud(rf.T) if matlab else rf.T), atol=1e-12)
 
 
 def test_plugin_registrations():
@@ -261,6 +413,7 @@ def test_prf_plot_figure(mini):
     assert [p.title for p in spec.panels[3:]] == ["t=46", "t=47", "t=48", "t=49", "t=50"]
     rf = spec.panels[1]
     assert rf.image is not None and rf.image.data.shape == (108, 192)
+    assert rf.ydir == "normal" and all(p.ydir == "normal" for p in spec.panels[3:])
     assert spec.panels[2].title.startswith("lag: 1.00 tau: 0.60")
     new = spec.on_move(0, 80.2, float(np.mean(ts.traces[1].y)))
     assert new is not None and [p.title for p in new.panels[3:]][-1] == "t=80"

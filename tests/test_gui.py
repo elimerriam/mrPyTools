@@ -6710,7 +6710,13 @@ def test_prf_menu_item_runs_the_analysis(prf_win, qtbot, monkeypatch):
 
 def test_prf_plot_interrogator_window(prf_win, qtbot, monkeypatch):
     """pRFPlot on a fitted voxel in a graph window: the time series, the RF, the HRF and five
-    stimulus panels; a mouse move over the time series redraws the five panels."""
+    stimulus panels; a mouse move over the time series redraws the five panels. The RF and the
+    stimulus panels right side up with the stimulus' y as labels (2026-12-09): their y axes not
+    inverted, each image's first row (the lowest y) at stimY's first value -- at the bottom --,
+    also in the five panels the mouse redraws (MATLAB's flipud in axis ij with matlab=True:
+    tests/test_prf_gui_logic.py)."""
+    from PySide6 import QtCore
+    from pyqtgraph import ImageItem
     from mrpytools.core.view import view_get
     from mrpytools.plot.interrogators import run_interrogator
     w, _root = prf_win
@@ -6724,8 +6730,22 @@ def test_prf_plot_interrogator_window(prf_win, qtbot, monkeypatch):
     h = w._ui.show_figure(spec)
     qtbot.waitUntil(lambda: h.window.isVisible(), timeout=5000)
     assert h.window.windowTitle() == "pRFPlot"
+    sy = np.asarray(d.stimY, dtype=float)
+
+    def check_upright(window):
+        for k in [1] + list(range(3, 8)):                 # (the RF, the five stimulus panels)
+            plot = window.plots[k]
+            assert not plot.getViewBox().yInverted(), k
+            (item,) = [it for it in plot.items if isinstance(it, ImageItem)]
+            first_row = item.mapToView(QtCore.QPointF(0.5, 0.5))       # (row 1's centre)
+            assert abs(first_row.y() - sy[0, 0]) < 1e-4 * max(1.0, abs(sy[0, 0])), k
+    qtbot.wait(200)                                       # (the layout settles)
+    check_upright(h.window)
     h.move(0, 90.0, float(np.mean(spec.panels[0].traces[1].y)))
     qtbot.waitUntil(lambda: h.spec.panels[-1].title == "t=90", timeout=5000)
+    qtbot.waitUntil(lambda: h.window.spec is not None and h.window.spec.panels[-1].title
+                    == "t=90", timeout=5000)
+    check_upright(h.window)
     h.close()
 
 

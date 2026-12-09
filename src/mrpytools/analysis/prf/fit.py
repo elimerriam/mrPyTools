@@ -203,6 +203,10 @@ Fixes by default (``matlab=True`` gives MATLAB's), docs/differences.md:
   fit reports what the nonlinear fit reports, at the prefit's point -- getModelResidual's r2 by
   the algorithm's formula and its per-run r (:func:`_prefit_only_r2`); the point itself, the
   parameters and the other outputs are MATLAB's. ``matlab=True``: MATLAB's maxr^2 and maxr.
+* dispModelFit's RF panel (2026-12-09, with pRFPlot's: docs/differences.md, "pRFPlot"): drawn
+  right side up with the stimulus' y as its y axis' labels; MATLAB's ``imagesc(...,
+  flipud(rfModel'))`` leaves the axes' YDir 'reverse', so its picture is right side up but its
+  y ticks run from -h/2 at the top to +h/2 at the bottom (``matlab=True``: so).
 
 Kept as MATLAB (visible behaviour): 'levenberg-marquardt' runs lsqnonlin's default
 trust-region-reflective algorithm (optim.py); a concatInfo passed in is marked ``isConcat =
@@ -654,7 +658,7 @@ def _parse_args(args, kw, ctx, shift_down):
                 _state_put("dogCssWarned", None)
             fit_type_params = _state_get("fitTypeParams")
             if _empty(fit_type_params):
-                fit_type_params = _ask_fit_type_params(v)
+                fit_type_params = _ask_fit_type_params(v, matlab=ctx.matlab)
                 if _empty(fit_type_params):
                     raise _Abort()
                 # (what pRFFit refuses -- hrfType 'GLMsingle library' with a model that fits its
@@ -741,8 +745,9 @@ def _view_get(v, *a):
     return view_get(v, *a)
 
 
-def _ask_fit_type_params(v):
-    """``pRFGUI('pRFFitParamsOnly=1','v',v)`` (S's analysis/prf/gui.py)."""
+def _ask_fit_type_params(v, *, matlab=False):
+    """``pRFGUI('pRFFitParamsOnly=1','v',v)`` (S's analysis/prf/gui.py); ``matlab`` reaches its
+    Display stimulus button (MATLAB's flip: gui.py stimulus_volume)."""
     try:
         from . import gui as _gui
     except ImportError as e:  # pragma: no cover - until S's module exists
@@ -750,7 +755,7 @@ def _ask_fit_type_params(v):
     fn = getattr(_gui, "pRFGUI", None) or getattr(_gui, "prf_gui", None)
     if fn is None:  # pragma: no cover
         raise RuntimeError("(pRFFit) analysis/prf/gui.py has no pRFGUI")
-    return fn(pRFFitParamsOnly=1, v=v)
+    return fn(pRFFitParamsOnly=1, v=v, matlab=matlab)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1323,7 +1328,7 @@ def _prefit_only_r2(fp, t_series, ctx):
 # dispModelFit
 # ----------------------------------------------------------------------------------------------
 def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, show=True,
-                   hrf_index=None):
+                   hrf_index=None, matlab=None):
     """pRFFit.m's dispModelFit as a FigureSpec in the 'pRFFit_getModelResidual' window
     (mlrSmartfig reuse): the time series (black) and the model (red) over subplot(4,4,[1:3 5:7
     9:11 13:15]) with the parameters as title, the RF (``imagesc(stimX(:,1), stimY(1,:),
@@ -1334,9 +1339,16 @@ def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, 
     last is kept. With hrfType 'GLMsingle library' (``ctx``) the title's second line names the
     library HRF of the evaluation (``hrf_index``; None: the call's current one) and the HRF
     panel shows that kernel as canonicalModel keeps it (its response function sampled at the
-    frame period: :meth:`_Ctx.library_hrf_shown`). Returns the spec."""
+    frame period: :meth:`_Ctx.library_hrf_shown`). The RF is drawn right side up with the
+    stimulus' y as the y axis' labels; ``matlab`` (None: the call's, ``ctx.matlab``; False
+    without ``ctx``) draws MATLAB's flipud(rfModel') in imagesc's axis ij, right side up but its
+    y labels upside down (plot/prfplot.py stimulus_grid_image; docs/differences.md, "pRFPlot").
+    Returns the spec."""
     from ...io.mlrimage import mlrnum2str
     from ...plot.figure import BLACK, RED, FigureSpec, Image, Panel, Trace
+    from ...plot.prfplot import stimulus_grid_image
+    if matlab is None:
+        matlab = bool(ctx.matlab) if ctx is not None else False
     p = get_fit_params(params, fp, model=_model_name(fp, ctx))
     c = p.canonical
     title = "x: %s y: %s rfHalfWidth: %s" % (mlrnum2str(p.x), mlrnum2str(p.y), mlrnum2str(p.std))
@@ -1369,9 +1381,10 @@ def disp_model_fit(params, fp, model_response, t_series, rf_model, *, ctx=None, 
     sx = np.asarray(fp.stimX, dtype=float)
     sy = np.asarray(fp.stimY, dtype=float)
     rf = np.asarray(rf_model, dtype=float)
-    img = Image(np.flipud(rf.T), cmap=_parula(), xdata=(float(sx[0, 0]), float(sx[-1, 0])),
+    data, ydir = stimulus_grid_image(rf, matlab=matlab)
+    img = Image(data, cmap=_parula(), xdata=(float(sx[0, 0]), float(sx[-1, 0])),
                 ydata=(float(sy[0, 0]), float(sy[0, -1])))
-    p2 = Panel(1, 3, rowspan=3, image=img, equal=True, hlines=[(0.0, BLACK, ":")],
+    p2 = Panel(1, 3, rowspan=3, image=img, ydir=ydir, equal=True, hlines=[(0.0, BLACK, ":")],
                vlines=[(0.0, BLACK, ":")])
     if library_index is not None:
         canonical = ctx.library_hrf_shown(fp, library_index)

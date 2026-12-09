@@ -452,7 +452,10 @@ def test_prf_plot_of_an_elliptical_voxel(tmp_path, prf_session_dir):
     assert spec.panels[0].title.split("\n")[0] == want
     assert th == _ellipse().overlay_values(P[:, k], pa)["theta"]
     rf = M.elliptical_rf(d.stimX, d.stimY, *P[:, k])
-    np.testing.assert_array_equal(spec.panels[1].image.data, np.flipud(rf.T))
+    # (the RF right side up with the stimulus' y as labels: unflipped, ydir 'normal' -- MATLAB's
+    # flipud(rfModel') in axis ij with matlab=True: tests/test_prf_gui_logic.py)
+    np.testing.assert_array_equal(spec.panels[1].image.data, rf.T)
+    assert spec.panels[1].ydir == "normal"
     gauss = M.gaussian_rf(d.stimX, d.stimY, P[0, k], P[1, k], P[2, k])
     assert not np.allclose(rf, gauss)
     # pRFPlotROI: one ellipse per voxel with an r2 above the cutoff (0), at its centre dot, in
@@ -580,7 +583,7 @@ def test_prf_plot_roi_takes_the_shape_from_the_overlays(tmp_path, prf_session_di
     assert P[3, k] > 1.05
     asked = []
 
-    def ask(v_):
+    def ask(v_, **k):
         asked.append(1)
         fit = a.params.pRFFit.copy(deep=False)
         fit.rfType = "gaussian"
