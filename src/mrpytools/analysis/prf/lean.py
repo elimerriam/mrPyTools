@@ -130,7 +130,8 @@ of the parameters), without them most stay (78 of 84: the closed form still roun
 differently); along flat directions of a model the series hardly determines (gaussian-divs,
 divNorm's constants, pRF_DoG_CSS under 'levenberg-marquardt') the parameters can move a lot --
 by factors -- at nearly the same r2 (within ~1e-3 on synthetic voxels); for a nelder-mead fit
-driven far off the screen, r2 can turn NaN or finite; 'levenberg-marquardt''s finite-difference
+driven far off the screen, r2 can turn 0 (a constant scaled model: fit._constant_scaled; NaN or
+finite with ``matlab=True``) or positive; 'levenberg-marquardt''s finite-difference
 Jacobian magnifies any rounding difference by 1/sqrt(eps), so its ends differ at its
 tolerances.
 

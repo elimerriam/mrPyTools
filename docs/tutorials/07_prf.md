@@ -892,11 +892,16 @@ and the upper visual field lies below the calcarine sulcus: compare with the ana
 
 **r2 is NaN for some voxels**: "(pRFFit) Nan found in tSeries for voxel … Abandoning fit" for voxels
 without data in some frames (at the edges of the volume, which motion compensation could not fill:
-tutorial 4, step 4), or the fit of a voxel without a response ended where the prediction is flat,
-a pRF outside the stimulus or smaller than a pixel of the stimulus image. Neither has a response to
-read; the threshold on r2 hides them. **For every voxel**: a run whose frames do not pair with its
-stimfile ("Data length", above), or MATLAB's rules (`matlab=True`), with which the gaussian's model
-of a concatenation of runs with junk frames is NaN (step 2).
+tutorial 4, step 4); their other maps are NaN too, so they do not show. **For every voxel**: a run
+whose frames do not pair with its stimfile ("Data length", above), or MATLAB's rules
+(`matlab=True`), with which the gaussian's model of a concatenation of runs with junk frames is NaN
+(step 2).
+
+**r2 is 0 for some voxels**: voxels without a response whose fit ended where the prediction is
+flat, a pRF outside the stimulus or smaller than a pixel of the stimulus image: the model explains
+nothing, and the threshold on r2 hides them. (MATLAB computes 0/0 there, up to rounding: NaN on
+some computers, and mrTools lets a NaN through a threshold, so in MATLAB such a voxel can show with
+its polar angle.)
 
 **"(pRF) No voxels to analyze with current restriction"**: the ROI chosen in restrict has no voxel
 in the scan (an empty ROI, or one drawn on a base of another session), or a base chosen in

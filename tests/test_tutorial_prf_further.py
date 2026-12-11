@@ -424,20 +424,23 @@ def test_hrf_library_on_the_roi(state):
     assert np.abs(ov["r2"][resp] - ov0["r2"][resp]).max() < 0.01
     assert "chose its HRF 7 or 8 for every responding voxel of the ROI, with r2 within 0.01 of " \
            "the canonical fit's" in flat
-    # voxels whose r2 is NaN (here, of this run): voxels without a response whose fit ended where
-    # the prediction is flat -- a pRF outside the stimulus' disc (a few of its widths beyond its
-    # edge) or narrower than a pixel of the stimulus image ("If something goes wrong")
+    # voxels whose r2 is 0 (here, of this run; never NaN: fit._constant_scaled): voxels without a
+    # response whose fit ended where the prediction is flat -- a pRF outside the stimulus' disc (a
+    # few of its widths beyond its edge) or narrower than a pixel of the stimulus image ("If
+    # something goes wrong")
     from mrpytools.io.matfile import loadmat
     stimulus = loadmat(os.path.join(folder, "Etc", "261204_stim01.mat"))["stimulus"]
     edge = float(stimulus.maxRadius)
     pixel = float(np.diff(np.asarray(d.stimX, float)[:2, 0])[0])
     vox = P.analysis_voxels(d)
     params = np.asarray(d.params, float)
-    nan = [k for k in range(params.shape[1]) if not np.isfinite(ov["r2"][tuple(c[k] for c in vox)])]
-    for k in nan:
+    r2_all = np.array([ov["r2"][tuple(c[k] for c in vox)] for k in range(params.shape[1])])
+    assert not np.isnan(r2_all).any()
+    for k in np.flatnonzero(~(r2_all > 0)):
         assert not subject.responding[tuple(c[k] for c in vox)]
         assert P.flat_prediction(params[:3, k], edge, pixel), params[:3, k]
     assert "a pRF outside the stimulus or smaller than a pixel of the stimulus image" in flat
+    assert "the model explains nothing, and the threshold on r2 hides them" in flat
     v = _view_on_roi(folder, "pRFlibrary")
     try:
         spec = prf_plot(v, 1, 1, *P.VOXEL, show=False)

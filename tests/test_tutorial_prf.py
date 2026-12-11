@@ -648,7 +648,10 @@ def test_step5_overlays_and_the_threshold(run):
     _a, d, ov = _analysis(run)
     r2 = ov["r2"]
     roi = _roi_mask()
-    assert np.isnan(r2[~roi]).all() and np.isfinite(r2[roi]).sum() >= 126
+    # (every voxel of the ROI has a finite r2 on every computer: a fit that ends where the
+    # prediction is flat reports 0, fit._constant_scaled -- (5, 9, 8)'s, NaN on the user's Mac
+    # before 2026-12-11, which r2's threshold then let through)
+    assert np.isnan(r2[~roi]).all() and np.isfinite(r2[roi]).all()
     resp = subject.responding
     vals_resp, vals_null = r2[roi & resp], r2[roi & ~resp]
     assert vals_resp.size == 72 and vals_null.size == 56
@@ -708,8 +711,9 @@ def test_step5_noise_r2(run):
     """What r2 a voxel without a response reaches. The helper that fits series of one's own with
     the analysis' fit gives the driver's own fits, bit for bit (a subset of the ROI's voxels).
     Then 200 series of noise processed as the concatenation processes the data -- white, and
-    AR(1) with 0.3 between neighbouring frames (fixed seeds) --: a fit whose r2 is NaN is one that
-    ended where its prediction is flat (it explains nothing: counted as 0); the numbers quoted
+    AR(1) with 0.3 between neighbouring frames (fixed seeds) --: a fit whose r2 is 0 is one that
+    ended where its prediction is flat (it explains nothing; never NaN: fit._constant_scaled,
+    MATLAB's computation is 0/0 there up to rounding); the numbers quoted
     (step 5's summary, "About the numbers"); the ROI's own voxels without a response (white noise
     after motion compensation's resampling, which r2 does not see) against the white null by a
     two-sided rank test (Mann-Whitney, P = 1e-4)."""
@@ -727,9 +731,10 @@ def test_step5_noise_r2(run):
     for name, rho, seed in (("white", 0.0, 7), ("ar", 0.3, 8)):
         params, r2s = P.null_r2(fit, rho, seed=seed)
         assert r2s.size == 200
-        for i in np.flatnonzero(~np.isfinite(r2s)):
+        assert not np.isnan(r2s).any()
+        for i in np.flatnonzero(~(r2s > 0)):
             assert P.flat_prediction(params[i], edge, pixel), params[i]
-        sims[name] = np.nan_to_num(r2s, nan=0.0)
+        sims[name] = r2s
     white, ar = sims["white"], sims["ar"]
     assert round(white.mean(), 2) == round(ar.mean(), 2) == 0.01 and max(white.max(),
                                                                         ar.max()) < 0.05

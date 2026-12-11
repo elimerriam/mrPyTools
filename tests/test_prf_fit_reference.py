@@ -844,12 +844,13 @@ def _check_nm_fit(label, got_params, got_r2, case, f, ts, f_single=None, port_ex
                 f"{label}: params {pp} vs MATLAB {pm} (1/2 dp'H dp = {q:.3g}; the objective " \
                 f"rises {rise:.3g} between them)"
     r2m = float(_f(case.r2))
-    if np.isnan(r2m) or np.isnan(got_r2):
+    if np.isnan(r2m) or np.isnan(got_r2) or got_r2 == 0.0:
         # r2 comes from the unscaled series, the fit from the scaled one: for an RF run far off
         # the screen the model is ~1e-14 and pinv drops it (MATLAB's rank rule), the sign of its
         # weight is then rounding noise and a negative one, clipped to 0, makes r2 NaN -- in
         # MATLAB as here, but not necessarily for the same voxel; and a constant scaled model
-        # gives 0/0 up to rounding on either side (ROUNDING_CORR)
+        # gives 0/0 up to rounding on either side (ROUNDING_CORR) -- which the port reports as 0
+        # (fit._constant_scaled: exactly 0 only there)
         far = lambda p: float(np.hypot(p[0], p[1])) > 30.0  # noqa: E731
         rounding = all(np.isnan(v) or abs(v) <= ROUNDING_CORR ** 2 for v in (r2m, got_r2))
         assert rounding or (far(pm) and far(pp)), (label, got_r2, r2m)

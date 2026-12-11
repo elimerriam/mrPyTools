@@ -452,6 +452,13 @@ def _title_fields(line):
     return [int(q) for q in g[:3]], float(g[3]), [float(q) for q in g[4:7] + g[8:10]], g[7]
 
 
+def _undefined_r2(v) -> bool:
+    """An r2 of a scaled model that is constant (pinv dropped the model, or its slope was
+    clipped at 0): 0/0 up to rounding -- NaN, or a rounding value printed 0.00 -- in MATLAB, 0 in
+    the port by default (fit._constant_scaled)."""
+    return bool(np.isnan(v) or v == 0)
+
+
 def _same_title_line(got, want, far):
     """The port's own fit's title line against MATLAB's: the voxel and rfType exactly; r2 and
     the parameters to the fits' tolerance (FIT_RTOL / FIT_ATOL: the overlays' -- polarAngle's
@@ -463,8 +470,12 @@ def _same_title_line(got, want, far):
     assert (gv, gt) == (wv, wt), (got, want)
     rounding = 0.01
     if np.isnan(gr2) or np.isnan(wr2):
-        assert far or (np.isnan(gr2) and np.isnan(wr2)), (got, want)
-    else:
+        # (a scaled model that is constant: MATLAB's r2 0/0 up to rounding -- NaN, or 0.00
+        # printed --, the port's 0: fit._constant_scaled)
+        assert far or (_undefined_r2(gr2) and _undefined_r2(wr2)), (got, want)
+    elif not (far and _undefined_r2(gr2) != _undefined_r2(wr2)):
+        # (far off the screen one fit's scaled model can be constant -- the port's r2 0 -- and
+        # the other's not: as with NaN above)
         assert abs(gr2 - wr2) <= rounding + FIT_ATOL + FIT_RTOL * abs(wr2), (got, want)
     if not far:
         ecc = abs(wp[1])
@@ -508,11 +519,12 @@ def test_prf_plot_figure(ref, prf_session_dir, no_saving):
     scale = float(np.max(np.abs(want_model)))
     # the port's own fit's model line: to the fits' tolerance of the line's scale (where both
     # fits ran far off the screen, ten times that: the ends differ along the flat valley; and
-    # not at all where only one r2 is NaN -- pinv dropped that fit's model, its line is the
+    # not at all where only one r2 is undefined (NaN, or the port's 0) -- pinv dropped that fit's
+    # model, its line is the
     # constant: the line with MATLAB's parameters below is compared all the same)
     g_r2 = _title_fields(spec.panels[0].title.split("\n")[0])[1]
     w_r2 = _title_fields(want_title.split("\n")[0])[1]
-    if not (far and np.isnan(g_r2) != np.isnan(w_r2)):
+    if not (far and _undefined_r2(g_r2) != _undefined_r2(w_r2)):
         assert np.allclose(spec.panels[0].traces[2].y, want_model, rtol=0,
                            atol=(10 if far else 1) * FIT_ATOL * scale)
     assert tuple(spec.panels[0].xlim) == tuple(np.ravel(ts_axes[0].xlim))

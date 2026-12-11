@@ -9,7 +9,18 @@ registered), notes/06_gui_plan.md (GUI decisions), docs/differences.md (every de
 from MATLAB, and the statistics audit), notes/01–04 (specs extracted from the MATLAB source),
 docs/gui_mockup.html (interactive replica of the MATLAB window).
 
-Last updated: 2026-12-11, session 20: **the repository is public (his step, 2026-12-10):
+Last updated: 2026-12-11, session 20 part 2: **his session-20 runs read** -- the GUI tests
+**203 of 203**, the non-GUI suite 4893 of 4896 (every real-data test found its data through
+tests/local_data_paths.json): the 3 failures, all in tests/test_tutorial_prf.py, had one cause,
+**a fit whose scaled model is constant reports r2 0/0 up to rounding** -- tutorial 7's voxel
+(5, 9, 8), without a response, starts at an RF off the stimulus (the prefit) and ends there:
+r2 3e-29 in the sandbox, NaN on his Mac, where r2's threshold let it through (maskOverlay's
+`| isnan`) and step 8 counted 127 voxels. **Fixed by default: such a fit reports r2 0**
+(fit.py `_constant_scaled`; the optimizer, the parameters and r unchanged; `matlab=True` the
+computation's own value) -- open to his veto; the tutorial's troubleshooting text corrected (it
+said the threshold hides NaN voxels). His two answers: his e-mail stays as the commits' author,
+the mockup's renders stay ('What session 20 part 2 did'; his re-run: Open items 00000 (l)).
+Before: 2026-12-11, session 20: **the repository is public (his step, 2026-12-10):
 every subject code, scan date, data path and personal detail taken out of the current files**
 (his request; his clarification: the coded identifiers cannot be linked to a person, but he wants
 them out of the repository -- the git history need not be rewritten). The tests find the data
@@ -362,6 +373,48 @@ MATLAB's to 3e-16); next the click-through.
    IPython belong outside session folders; ask before deleting anything in
    his data folders; leave the cloud-linked subject alone; no git in sub-agents; and no subject
    code, scan date, data path or personal detail in anything tracked (step 1).
+
+## What session 20 part 2 did (2026-12-11): his runs read; the r2 of a constant scaled model
+
+- **His runs** (Open items 00000 (l)), validation/out/session20.xml and gui20.xml: the GUI tests
+  203 of 203 (session 19's included: the upright stimulus panels); the non-GUI suite 4896 tests,
+  4893 passed, 31 skipped (the usual: phase0/4/5 and motion references never made, two
+  glmv2plots parts that failed in MATLAB, MRPY_SLOW_TESTS, matplotlib, Linux's /dev/full,
+  MRPY_PRF_SOURCE_BEFORE) -- no real-data test skipped for want of its data: the scrubbed tests
+  find his data through tests/local_data_paths.json. He pushed f16f6cb.
+- **The 3 failures** (test_tutorial_prf.py: step 5's thresholded map, step 8's "128 voxels
+  fitted", the troubleshooting claims) had one cause. Tutorial 7's voxel (5, 9, 8), without a
+  response: the prefit's best grid point is an RF of 0.38 deg 3.5 deg outside the stimulus' disc
+  (the prefit normalises each grid point's response, so the tail of an RF off the stimulus
+  competes; its correlation 0.0004 x the series' scale, tied with other such points), whose model
+  (~1e-19) pinv drops in scaleAndOffset (MATLAB's rank rule): the scaled model is a constant and
+  nelder-mead's r2, corr^2, is 0/0 up to rounding -- 3.2e-29 in the sandbox (numpy 2.2), NaN on
+  his Mac (numpy 2.5: the constant's mean exact). maskOverlay lets a NaN through a clip, so on his
+  Mac the voxel showed in step 5's map through r2's Min 0.1, and step 8 counted 127 fitted voxels.
+  The reference tests already knew the phenomenon (ROUNDING_CORR: MATLAB's correlations a few
+  1e-18 to 1e-17 there, the port NaN) and allowed it; the tutorial's tests did not.
+- **Fixed by default** (fit.py `_constant_scaled`, docs/differences.md "The r2 of a scaled model
+  that is constant"; open to his veto): where the scaled model is constant to 8 ulps (with
+  betaEachScan every run's part) -- the slope clipped at 0, or the model's column dropped by
+  pinv -- the fit's r2 and a prefit-only fit's are reported as 0, whatever the algorithm: the same
+  on every computer, and hidden by a threshold, as MATLAB's rounding values hide them. The
+  optimizer's objective is unchanged (the fit's path, parameters, polarAngle, eccentricity,
+  rfHalfWidth and r as before); a model with a NaN or Inf keeps r2 NaN; `matlab=True` keeps the
+  computation's value. Considered and not done: keeping the prefit from choosing RFs off the
+  stimulus (a change of starts and so of noise voxels' parameters, for no visible gain once r2 is
+  0). Tests: test_prf_fit.py (the negative-correlation prefit-only r2 now 0 for every algorithm;
+  a new test emulating his Mac's arithmetic -- corr NaN for a constant -- for the prefit-only and
+  a full nelder-mead fit, `matlab=True` NaN), the reference tests (an r2 of 0 treated as NaN was
+  where the scaled model is constant: test_prf_fit_reference `_check_nm_fit`, test_prf_reference
+  `_undefined_r2`), the tutorial's tests (every ROI voxel finite; r2 0 only at flat predictions;
+  never NaN). Tutorial 7's troubleshooting: "r2 is NaN" now only for NaN data (whose maps are NaN
+  too), and "r2 is 0 for some voxels" for flat ends (it had said the threshold hides NaN voxels:
+  not so in mrTools).
+- **His two answers** (2026-12-11): his e-mail stays as the commits' author ("public anyway"),
+  and docs/gui_mockup.html's two renders of the example session stay (no PII).
+- **Tests** (sandbox, all five data sets): prf1 93 (prffit, prf, hrflib, afniprf6 compared),
+  prf2 64, prf3 318, prf4 112, tut7 16, tut7f 6, tests/test_tutorials.py + hygiene +
+  test_public_repo 39 -- all pass.
 
 ## What session 20 did (2026-12-10/11): the public repository scrubbed
 
@@ -2120,6 +2173,14 @@ their four failures):
    new commit in place of main's history (as for dofmricnap: the history kept in a local branch
    that is never pushed), or a rewrite of the old commits (git filter-repo; clones and forks would
    need cloning again); (3) optionally GitHub's noreply address as the commits' e-mail from now on.
+   DONE 2026-12-11 13:12-13:43: the GUI tests 203 of 203, the non-GUI suite 4893 of 4896 -- the 3
+   failures (tutorial 7's tests: a voxel's r2 NaN on his Mac) fixed in session 20 part 2. His
+   answers: (3) no -- his e-mail stays; the mockup's renders stay. **Left**: (1); (2) is left as
+   it is unless he asks; the re-run of the pRF tests and tutorial 7's after part 2's fix:
+   ```
+   python -m pytest tests/test_tutorial_prf.py tests/test_tutorial_prf_further.py tests/test_prf_fit.py tests/test_prf_fit_reference.py tests/test_prf_reference.py -rs --junitxml=validation/out/session20b.xml
+   ```
+   and his veto or not on part 2's fix (a constant scaled model's r2 reported as 0).
 
 0000a. **Model comparison (session 14 part 5, 2026-12-04)**. DONE: his choice of divNorm ((a):
    the port-only 'divNorm-neural', built), the model-recovery simulation, his choice on local
@@ -3379,6 +3440,9 @@ manifest).
   identifiers: they are impossible to link to an actual individual, he wants every mention out of
   the repository, but "its not absolutly critical to remove them from the git history": the
   history is left unless he asks (Open items 00000 (l)).
+- **His answers on the public repository's details, 2026-12-11** (session 20 part 2): his
+  e-mail stays as the commits' author ("thats public anyway"); docs/gui_mockup.html's two renders
+  of the example session stay ("they don't contain PII"). Don't re-ask.
 - **His answer on local optima, 2026-12-04** (his choice of the recommendation): a port-only
   pRFGUI option -- models that contain the Gaussian are also fitted from the Gaussian's fitted
   point (divNorm-neural at surround gain 0, CSS at exponent 1, ...) and the better fit is kept;

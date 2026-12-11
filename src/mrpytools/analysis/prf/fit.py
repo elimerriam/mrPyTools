@@ -53,7 +53,7 @@ ends -- its params and with them r2, polarAngle, eccentricity, std -- differ wit
 optimizer's tolerance (in single precision with an aperture almost every nelder-mead end
 moves; along flat directions -- gaussian-divs, pRF_DoG_CSS under 'levenberg-marquardt' -- the
 parameters can move a lot at nearly the same r2; for a nelder-mead fit driven far off the
-screen, r2 can turn NaN or finite).
+screen, r2 can turn 0 -- a constant scaled model, :func:`_constant_scaled` -- or positive).
 
 **Which model** (models.py): ``model`` when given; else the one the parameters given name --
 paramsInfo's paramNames (or their count; for getModelResponse without paramsInfo the count of
@@ -207,6 +207,17 @@ Fixes by default (``matlab=True`` gives MATLAB's), docs/differences.md:
   right side up with the stimulus' y as its y axis' labels; MATLAB's ``imagesc(...,
   flipud(rfModel'))`` leaves the axes' YDir 'reverse', so its picture is right side up but its
   y ticks run from -h/2 at the top to +h/2 at the bottom (``matlab=True``: so).
+* the r2 of a scaled model that is constant (2026-12-11; found by tutorial 7's tests on the
+  user's Mac; :func:`_constant_scaled`): where scaleAndOffset clips the slope at 0 or pinv
+  drops the model's column (an RF the stimulus does not reach -- a voxel without a response can
+  end there, or start there from the prefit), the fit's r2 is 0/0 up to rounding: NaN where the
+  constant's mean comes out exact, a rounding value where it does not -- which one depends on
+  the arithmetic (MATLAB's reference runs gave correlations of a few 1e-18 to 1e-17; the port
+  NaN on the Mac's numpy 2.5 where the sandbox's numpy 2.2 gave ~1e-15). A
+  NaN passes an r2 threshold (maskOverlay lets NaN through a clip), so such a voxel showed in
+  thresholded maps on one computer and not on another. Reported as 0 (the model explains
+  nothing), whatever the algorithm -- the fit's and a prefit-only fit's r2; the optimizer's
+  objective, the parameters and r are unchanged. ``matlab=True``: the computation's own value.
 
 Kept as MATLAB (visible behaviour): 'levenberg-marquardt' runs lsqnonlin's default
 trust-region-reflective algorithm (optim.py); a concatInfo passed in is marked ``isConcat =
@@ -1297,6 +1308,31 @@ def _fit_r2(residual, model_response, t_series, algorithm) -> float:
     return float(M.corr(model_response, t_series)) ** 2
 
 
+_TINY = float(np.finfo(float).tiny)
+
+
+def _constant_scaled(model_response, fp) -> bool:
+    """Whether getModelResidual's scaled model (scaleAndOffset's; with betaEachScan each run's
+    part) is constant up to rounding: its slope clipped at 0 (``max(beta(1),0)``: the model
+    correlates negatively with the series), or the model's column under pinv's tolerance (a model
+    tiny against sqrt(T): an RF the stimulus does not reach). The fit's r2 there is MATLAB's 0/0
+    up to rounding -- NaN where the constant's mean comes out exact, a rounding value (~1e-17
+    correlations) where it does not, which depends on the computer's arithmetic --; by default it
+    is reported as 0 (the module docstring's 'Fixes by default'). A model with a NaN or Inf is
+    not constant here (its r2 stays NaN)."""
+    m = np.asarray(model_response, dtype=float).ravel()
+    if m.size == 0 or not np.all(np.isfinite(m)):
+        return False
+    pieces = [m]
+    if _true(fp.get("betaEachScan")):
+        rt = np.asarray(fp.concatInfo.runTransition, dtype=float).reshape(-1, 2)
+        lengths = (rt[:, 1] - rt[:, 0] + 1).astype(int)
+        if int(lengths.sum()) == m.size:
+            pieces = np.split(m, np.cumsum(lengths)[:-1])
+    return all(float(np.ptp(p)) <= 8 * float(np.spacing(max(float(np.max(np.abs(p))), _TINY)))
+               for p in pieces)
+
+
 def _prefit_only_r2(fp, t_series, ctx):
     """A prefit-only fit's (r2, r) -- fixed by default, the module docstring's 'Fixes by
     default': what the nonlinear fit reports (:func:`_fit_r2` of getModelResidual, and its per-run
@@ -1320,8 +1356,10 @@ def _prefit_only_r2(fp, t_series, ctx):
                                                               ctx=ctx)
     finally:
         ctx.draw = draw
-    return (_fit_r2(residual, model_response, t_series, str(fp.algorithm).lower()),
-            np.asarray(r, dtype=float).reshape(1, -1))
+    r2 = _fit_r2(residual, model_response, t_series, str(fp.algorithm).lower())
+    if _constant_scaled(model_response, fp):
+        r2 = 0.0                                # (0/0 up to rounding: _constant_scaled)
+    return r2, np.asarray(r, dtype=float).reshape(1, -1)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1882,6 +1920,8 @@ def _prf_fit(args, kw, ctx, shift_down):
     residual, model_response, _rf, r = get_model_residual(params, t_series, fp, ctx=ctx)
     fit.r = np.asarray(r, dtype=float).reshape(1, -1)
     fit.r2 = _fit_r2(residual, model_response, t_series, algorithm)
+    if not ctx.matlab and _constant_scaled(model_response, fp):
+        fit.r2 = 0.0                            # (0/0 up to rounding: _constant_scaled)
     fit.polarAngle, fit.eccentricity = M.cart2pol(fit.x, fit.y)
     if ctx.optim_info is not None:
         ctx.optim_info.update(fit_info)

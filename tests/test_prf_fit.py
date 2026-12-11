@@ -611,9 +611,10 @@ def test_prefit_only_negative_best_correlation(algorithm):
     """A voxel that correlates negatively with every grid point (here a prefit of one grid point
     and a series of its model upside down): MATLAB's maxr^2 squares the negative correlation --
     r2 near 1 for a voxel the model cannot fit with a positive amplitude --; the fit's r2 at the
-    point, where scaleAndOffset clips the amplitude at 0 (a constant model), is 0 for
-    'levenberg-marquardt' and NaN for 'nelder-mead(-bnd)' (the correlation of a constant), as a
-    fit ending there reports it; r, each run's correlation before the scaling, stays negative."""
+    point, where scaleAndOffset clips the amplitude at 0 (a constant model), is 0 -- by default
+    for every algorithm (fit._constant_scaled: the correlation of a constant is 0/0 up to
+    rounding, NaN or ~1e-17 depending on the computer), as a fit ending there reports it; r,
+    each run's correlation before the scaling, stays negative."""
     stim = bar_stim()
     n = stim[0].im.shape[2]
     fit0 = first_call(stim, single_concat_info(n), quickPrefit=1, algorithm=algorithm)
@@ -627,12 +628,59 @@ def test_prefit_only_negative_best_correlation(algorithm):
     fit = _prefit_only(fit0, ts, prefit=one, algorithm=algorithm)
     mat = _prefit_only(fit0, ts, matlab=True, prefit=one, algorithm=algorithm)
     assert mat.r < -0.9 and mat.r2 == mat.r ** 2
-    if algorithm == "levenberg-marquardt":
-        assert fit.r2 == pytest.approx(0.0, abs=1e-12)
-    else:
-        assert np.isnan(fit.r2)
+    assert fit.r2 == 0.0
     assert fit.r[0, 0] == pytest.approx(_corr(m, F.percent_tseries_linear(ts)), rel=1e-9)
     assert fit.r[0, 0] < -0.9
+
+
+def test_constant_scaled_model_r2_is_zero_on_every_computer(monkeypatch):
+    """fit._constant_scaled: a scaled model constant up to rounding (its slope clipped at 0, or
+    pinv dropping the model's column: an RF the stimulus does not reach) -- with betaEachScan
+    every run's part. Its correlation with the series is 0/0 up to rounding: a rounding value
+    here (numpy 2.2), NaN on the user's Mac (numpy 2.5: the constant's mean comes out exact --
+    tutorial 7's tests failed there: a voxel without a response NaN, shown through r2's
+    threshold). With corr giving NaN for a constant, as there, the fit's r2 and a prefit-only
+    fit's are still 0 by default; ``matlab=True`` keeps the computation's NaN."""
+    ci = MatStruct(runTransition=np.array([[1.0, 4.0], [5.0, 7.0]]))
+    fp = MatStruct(betaEachScan=False, concatInfo=ci)
+    c = np.full(7, 1.0 + 2 ** -40)
+    assert F._constant_scaled(c, fp)
+    assert F._constant_scaled(c + np.spacing(c) * np.array([0, 1, 0, 2, 0, 1, 0]), fp)
+    assert not F._constant_scaled(c + 1e-12 * np.arange(7), fp)
+    assert not F._constant_scaled(np.r_[c[:6], np.nan], fp)
+    assert not F._constant_scaled(np.zeros(0), fp)
+    runs = np.r_[np.full(4, 0.5), np.full(3, -2.0)]
+    assert not F._constant_scaled(runs, fp)
+    fp.betaEachScan = True
+    assert F._constant_scaled(runs, fp)
+    assert not F._constant_scaled(np.r_[runs[:4], -2.0, -2.0, -1.0], fp)
+    real_corr = M.corr
+
+    def exact_mean_corr(a, b):                  # (the Mac's arithmetic: NaN for a constant)
+        a = np.asarray(a, dtype=float)
+        return float("nan") if np.ptp(a) == 0 else real_corr(a, b)
+    monkeypatch.setattr(M, "corr", exact_mean_corr)
+    stim = bar_stim()
+    n = stim[0].im.shape[2]
+    fit0 = first_call(stim, single_concat_info(n), quickPrefit=1, algorithm="nelder-mead")
+    pre = fit0.prefit
+    k = 3 + 7 * 2 + 49                              # the grid point (0, -3.25, 1)
+    one = MatStruct(quickPrefit=pre.quickPrefit, n=1.0, x=pre.x[k:k + 1], y=pre.y[k:k + 1],
+                    rfHalfWidth=pre.rfHalfWidth[k:k + 1],
+                    modelResponse=pre.modelResponse[k:k + 1])
+    m = model_series(fit0, [pre.x[k, 0], pre.y[k, 0], pre.rfHalfWidth[k, 0]], quickPrefit=1)
+    ts = 100 - m / np.std(m) + np.random.default_rng(5).normal(0, 0.1, n)
+    assert _prefit_only(fit0, ts, prefit=one, algorithm="nelder-mead").r2 == 0.0
+    # a nelder-mead fit from that start: every model near it correlates negatively (its slope
+    # clipped: constant), so the fit ends where the scaled model is constant
+    kw = dict(stim=fit0.stim, concatInfo=fit0.concatInfo, prefit=one, tSeries=ts,
+              framePeriod=1.5, junkFrames=0.0, paramsInfo=fit0.paramsInfo, disp=quiet,
+              warn=quiet)
+    fit = F.pRFFit(None, 1, 10, 20, 3, fitTypeParams=ftp(quickPrefit=1, algorithm="nelder-mead"),
+                   **kw)
+    mat = F.pRFFit(None, 1, 10, 20, 3, fitTypeParams=ftp(quickPrefit=1, algorithm="nelder-mead"),
+                   matlab=True, **kw)
+    assert fit.r2 == 0.0 and np.isnan(mat.r2)
 
 
 def test_prefit_only_draws_nothing_and_says_the_r2(monkeypatch):
